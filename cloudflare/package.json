@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "effect": "4.0.0-beta.105",
-    "hono": "^4.13.1"
+    "hono": "^4.13.23"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.18.8",
