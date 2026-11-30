@@ -14,7 +14,7 @@
     "@effect/platform-bun": "4.0.0-beta.102",
     "@effect/platform-node": "4.0.0-beta.102",
     "alchemy": "2.0.0-beta.64",
-    "effect": "4.0.0-beta.102"
+    "effect": "4.1.6"
 
   },
   "devDependencies": {
