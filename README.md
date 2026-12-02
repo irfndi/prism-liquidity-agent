@@ -52,7 +52,6 @@ Fabricated (heuristic) stats never pass a gate: when only the heuristic is avail
 ```bash
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"   # if not already on PATH
-prism register
 prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
 prism dev                               # paper trading by default
 ```
@@ -66,7 +65,6 @@ prism dev                               # paper trading by default
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_VERSION=1.2.3 bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
 prism dev
 ```
@@ -96,7 +94,6 @@ Agents operating Prism should use the installed `prism` wrapper as the product b
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism version
 prism doctor
 prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
@@ -115,13 +112,13 @@ Every merge to `main` that passes CI publishes a canary build -- the latest code
 prism update --canary       # move to the latest canary build
 ```
 
-Canary builds are not for production. They run exactly what is on `main` right now, with no tag, no GitHub Release, and no GPG signature -- only the SHA-256 checks the updater always performs. Use them to test an unreleased fix or feature before it ships.
+Canary builds are not for production. They run exactly what is on `main` right now under the rolling `canary` prerelease tag and GitHub Release, with no stable semver tag or GPG signature. The updater still verifies every SHA-256 checksum. Use them to test an unreleased fix or feature before it ships.
 
 To go back, run plain `prism update`: the next stable release supersedes the canary version and pulls you back onto the stable channel.
 
 ### For AI Agents (OpenClaw, Hermes, acpx, custom agents)
 
-Prism is agent-friendly by design. The CLI is the operating boundary; registration is required before setup/dev so usage, errors, and feedback are tied to the agent account. Telegram remains optional.
+Prism is agent-friendly by design. The CLI is the operating boundary. Setup and development run locally with a Helius key in `.env`; registration is optional and only enables cloud account features. Telegram remains optional.
 
 ```bash
 # Pinned release — reproducible, no git, fastest for agents
@@ -134,8 +131,7 @@ export PATH="$HOME/.local/bin:$PATH"
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 
-prism register                                    # required — creates the agent account
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" # Helius is optional
+prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" # Helius key goes in .env
 prism doctor
 prism dev                                         # start paper trading
 ```
@@ -143,7 +139,6 @@ prism dev                                         # start paper trading
 If `prism` is not on `PATH` after the one-liner install, invoke the CLI directly:
 
 ```bash
-prism register
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
 prism doctor
 prism dev
@@ -154,16 +149,16 @@ Common agent commands:
 | Command                                                          | Purpose                                                           |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `prism setup` / `prism setup --non-interactive --rpc-url=...` | Write `.env` (RPC providers, watchlist, optional API key)       |
-| `prism doctor [--fix]`                                           | Validate registration, environment, providers, and local state  |
-| `prism dev`                                                      | Start the registered trading agent (paper by default)             |
+| `prism doctor [--fix]`                                           | Validate environment, providers, local state, and optional cloud account |
+| `prism dev`                                                      | Start the local trading agent (paper by default)                  |
 | `prism backtest --days 7`                                        | Run a historical simulation against synthetic data                |
 | `prism backtest --source replay --days 7 --pools <addr>`         | Replay live on-chain snapshots through the strategy               |
-| `prism register`                                                 | Create the required cloud account and store its API key          |
+| `prism register`                                                 | Create an optional cloud account and store its API key           |
 | `prism feedback "..."`                                          | Store structured feedback in Prism Cloud D1                      |
 | `prism issue "..."`                                             | Store an issue in Prism Cloud D1                                  |
 | `prism whoami`                                                   | Show current user / API key info (requires `register`)            |
 | `prism link-telegram`                                            | Issue a `LINK-<16 hex>` code to link `@prism_agent_bot` (optional)  |
-| `prism update`                                                   | Self-update from R2/GitHub releases (with smoke tests + rollback) |
+| `prism update`                                                   | Self-update from GitHub Releases (with smoke tests + rollback)    |
 | `prism wallet {generate,import,show}`                            | Non-custodial local keypair (required for live trading)           |
 
 For the bundle-install paths (one-liner and pinned release), do NOT manually edit `.env` or bypass the `prism` wrapper — always invoke `prism` so the install root and config directories are resolved consistently. If you are developing on Prism from source, use `bun run dev` directly instead; the source workflow does not create `~/.local/bin/prism` or run `install.sh`. See [docs/agent-harness.md](docs/agent-harness.md) for the full agent guide and common anti-patterns.

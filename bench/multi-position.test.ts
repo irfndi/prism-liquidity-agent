@@ -789,6 +789,9 @@ function makePaperDb() {
       Effect.sync(() => {
         calls.closed.push({ id, pnl });
       }),
+    markClosePendingVerification: () => Effect.void,
+    clearClosePendingVerification: () => Effect.void,
+    getPendingCloseVerificationPositions: () => Effect.succeed([]),
     markPaperExited: (id: string) =>
       Effect.sync(() => {
         calls.paperExited.push(id);

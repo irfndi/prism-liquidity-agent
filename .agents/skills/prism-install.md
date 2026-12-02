@@ -9,19 +9,19 @@ Use this skill when an agent needs to install, configure, or run the Prism liqui
 - User wants to earn fees from concentrated-liquidity pools without manual management
 - User mentions `prism`, `prism-liquidity-agent`, or `@irfndi/prism-liquidity-agent`
 
-## Three Layers (CLI boundary plus required account)
+## Three Layers (local CLI plus optional cloud features)
 
-Prism is designed in three layers. The CLI is the operating boundary, and a
-registered API account is required before setup or agent execution. Telegram is optional.
+Prism is designed in three layers. The CLI is the operating boundary and runs locally.
+A registered API account is optional. Telegram is optional.
 
 | Layer | Purpose | Required? |
 |---|---|---|
 | CLI (local) | Runs the trading engine, reads `.env`, persists positions to SQLite | **Yes** |
-| API (cloud) | Account, telemetry, errors, feedback, whoami, subscription | **Yes for agents** |
+| API (cloud) | Account, telemetry, errors, feedback, whoami, subscription | No |
 | Telegram (chat) | Monitor and control the agent from `@prism_agent_bot` | No |
 
-`prism register` must complete before `prism setup` or `prism dev` so usage and
-error telemetry have an owner.
+`prism setup` and `prism dev` work without registration. Run `prism register` only
+when cloud account features are wanted.
 
 ## Install
 
@@ -40,7 +40,6 @@ Use the installed `prism` wrapper as the product boundary. It is the supported g
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism version
 prism doctor
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
@@ -82,12 +81,12 @@ This spawns the engine. Decisions are logged to `logs/audit-trail.jsonl`. To sto
 | Command | Purpose |
 |---|---|
 | `prism whoami` | Show cloud account info (requires `prism register`) |
-| `prism register` | Create the required cloud account and store an API key |
+| `prism register` | Create an optional cloud account and store an API key |
 | `prism doctor [--fix]` | Validate registration, providers, and local state |
 | `prism setup` | Interactive `.env` wizard |
 | `prism dev` | Start the trading engine |
 | `prism backtest` | Run a historical simulation (synthetic or replay from snapshots) |
-| `prism update` | Check for and apply updates from R2/GitHub releases |
+| `prism update` | Check for and apply updates from GitHub Releases |
 | `prism wallet {generate,import,show}` | Manage the local Solana keypair (required for live trading) |
 | `prism link-telegram` | Link the cloud account to `@prism_agent_bot` |
 
@@ -95,7 +94,7 @@ This spawns the engine. Decisions are logged to `logs/audit-trail.jsonl`. To sto
 
 1. **Running `bun run dev` instead of `prism dev`.** Both start the engine, but `prism dev` goes through the CLI wrapper that resolves the install root and respects config. `bun run dev` bypasses that and may write `.env` to the wrong directory.
 2. **Manually editing `.env`.** Use `prism setup` to update config. Hand-edits work but skip validation.
-3. **Skipping `prism register`.** Registration is required before setup and dev.
+3. **Registering before local setup.** Registration is optional; run `prism setup` directly.
 4. **Setting `PAPER_TRADING=false` without a wallet.** Live mode requires `WALLET_PRIVATE_KEY` in `.env`. Generate a keypair with `prism wallet generate` (saves to `~/.config/prism/wallet.json`) and copy the private key into `WALLET_PRIVATE_KEY=` in `.env`.
 5. **Forgetting to export `PATH`.** After the one-liner install, `~/.local/bin` must be on `PATH` for the `prism` wrapper to be found.
 

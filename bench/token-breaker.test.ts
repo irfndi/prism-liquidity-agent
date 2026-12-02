@@ -358,7 +358,7 @@ function provideLayer<R, E, Req>(
 }
 
 describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
-  it("(a)+(b)+(c): failed EXIT blocks both legs; a different pool sharing a leg is [token-block] rejected; clean tokens proceed", async () => {
+  it("(a)+(b)+(c): failed EXIT blocks both legs; shared legs get [token-block] and clean legs wait for wallet reconciliation", async () => {
     const layer = makeProgramLayer({
       adapter: makeProgramAdapter(makePools(), {
         exitPosition: () => Effect.fail(new Error("close tx failed")),
@@ -408,11 +408,15 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
     );
     expect(sharedEnter!.executed, "a blocked-token ENTER must never execute").toBe(false);
 
-    // (c) an ENTER with clean legs proceeds untouched.
+    // (c) clean legs are not token-blocked, but the unknown close still makes
+    // wallet-plus-position equity uncertain for the rest of this cycle.
     const cleanEnter = decisions.find((d) => d.poolAddress === CLEAN_POOL && d.action === "ENTER");
     expect(cleanEnter, "the clean pool must produce an ENTER decision").toBeDefined();
     expect(cleanEnter!.reasoning).not.toContain("[token-block]");
-    expect(cleanEnter!.executed, "clean-token ENTER must execute").toBe(true);
+    expect(cleanEnter!.reasoning).toContain("[wallet-refresh]");
+    expect(cleanEnter!.executed, "clean-token ENTER must wait for chain reconciliation").toBe(
+      false,
+    );
   }, 20_000);
 
   it("(d): the block expires after tokenFailureBlockMs and the ENTER proceeds", async () => {

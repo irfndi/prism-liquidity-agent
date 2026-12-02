@@ -1695,6 +1695,10 @@ mod config {
         pub scan_interval_ms: u64,
         pub paper_portfolio_usd: f64,
         pub jev_enabled: bool,
+        pub jev_api_key: String,
+        pub jev_base_url: String,
+        pub jev_model: String,
+        pub jev_timeout_ms: u64,
         pub bend_bin: String,
         pub min_yield_exit_age_ms: i64,
         pub paper_trading: bool,
@@ -1820,6 +1824,35 @@ mod config {
             Err(format!(
                 "PAPER_PORTFOLIO_USD={s:?} must be finite and >= {PAPER_PORTFOLIO_MIN_USD}"
             ))
+        }
+    }
+
+    pub fn parse_jev_base_url(raw: Option<&str>) -> String {
+        raw.map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("https://api.typesafe.ai/v1/systemone")
+            .to_string()
+    }
+
+    pub fn parse_jev_model(raw: Option<&str>) -> String {
+        raw.map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("jev-latest")
+            .to_string()
+    }
+
+    pub fn parse_jev_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
+        let Some(value) = raw else {
+            return Ok(10_000);
+        };
+        let parsed: u64 = value
+            .trim()
+            .parse()
+            .map_err(|_| format!("JEV_TIMEOUT_MS={value:?} is not a number"))?;
+        if (1_000..=60_000).contains(&parsed) {
+            Ok(parsed)
+        } else {
+            Err("JEV_TIMEOUT_MS must be between 1000 and 60000".into())
         }
     }
 
@@ -2626,6 +2659,16 @@ mod config {
         }
     }
 
+    pub(super) fn resolve_jev_api_key(canonical: Option<&str>, legacy: Option<&str>) -> String {
+        [canonical, legacy]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|value| !value.is_empty())
+            .unwrap_or_default()
+            .to_string()
+    }
+
     impl Config {
         pub fn from_env() -> Result<Self, String> {
             Ok(Config {
@@ -2640,6 +2683,13 @@ mod config {
                     env::var("PAPER_PORTFOLIO_USD").ok().as_deref(),
                 )?,
                 jev_enabled: flag("JEV_ENABLED"),
+                jev_api_key: resolve_jev_api_key(
+                    env::var("TYPESAFE_API_KEY").ok().as_deref(),
+                    env::var("TYPESAFEAI_API").ok().as_deref(),
+                ),
+                jev_base_url: parse_jev_base_url(env::var("JEV_BASE_URL").ok().as_deref()),
+                jev_model: parse_jev_model(env::var("JEV_MODEL").ok().as_deref()),
+                jev_timeout_ms: parse_jev_timeout_ms(env::var("JEV_TIMEOUT_MS").ok().as_deref())?,
                 bend_bin: env::var("BEND_BIN").unwrap_or_else(|_| "bend".into()),
                 min_yield_exit_age_ms: parse_min_yield_exit_age_ms(
                     env::var("MIN_YIELD_EXIT_AGE_MS").ok().as_deref(),
@@ -2777,30 +2827,160 @@ mod config {
     }
 }
 
-/// Jev advisory client behind a trait; stub impl only (zero new deps).
-///
-/// Mirrors `engine/jev-service.ts`: judgments are shadow/advisory, the engine
-/// keeps its deterministic fallback, and every failure class
-/// (`disabled|error|timeout|rate_limited|invalid`) collapses to `None` =
-/// "no opinion". `None` never blocks ENTER and is ignored on the EXIT path
-/// (see `exit_approved`). A real HTTP transport (reqwest + rustls) implements
-/// this same trait later; the stub keeps paper shadow green now.
+/// Jev advisory client. The HTTP transport is shadow-only: every failure
+/// collapses to `None`, and no score can veto ENTER or EXIT.
 mod jev {
+    use reqwest::blocking::Client;
+    use serde_json::{json, Value};
+    use std::time::Duration;
+
     /// Advisory score consult: `Some(score)` in [0,1], or `None` = no opinion.
     pub trait JevClient {
         fn consult(&self, positions: i64) -> Option<f64>;
     }
 
-    /// Unwired transport: always `None` (fail-open). `enabled` only records
-    /// intent from `JEV_ENABLED`; even enabled, nothing is fetched yet.
-    pub struct StubJev {
-        pub enabled: bool,
+    pub struct HttpJev {
+        enabled: bool,
+        api_key: String,
+        base_url: String,
+        model: String,
+        max_positions: i64,
+        client: Option<Client>,
     }
 
-    impl JevClient for StubJev {
-        fn consult(&self, _positions: i64) -> Option<f64> {
-            // ponytail: route through the shared gate so stub + future HTTP share fail-open semantics.
-            super::jev_soft_gate(self.enabled, Err("jev client not wired"))
+    impl HttpJev {
+        pub fn new(
+            enabled: bool,
+            api_key: &str,
+            base_url: &str,
+            model: &str,
+            timeout_ms: u64,
+            max_positions: i64,
+        ) -> Self {
+            let client = if enabled && !api_key.trim().is_empty() {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                Client::builder()
+                    .timeout(Duration::from_millis(timeout_ms))
+                    .build()
+                    .ok()
+            } else {
+                None
+            };
+            Self {
+                enabled,
+                api_key: api_key.trim().to_string(),
+                base_url: base_url.trim().to_string(),
+                model: model.trim().to_string(),
+                max_positions,
+                client,
+            }
+        }
+    }
+
+    fn stress_score(body: Value) -> Option<f64> {
+        let answers = body.get("answers")?.as_object()?;
+        let answer = answers.get("regime_stress")?.as_object()?;
+        let score = answer.get("noul")?.as_f64()?;
+        (score.is_finite() && (0.0..=1.0).contains(&score)).then_some(score)
+    }
+
+    impl JevClient for HttpJev {
+        fn consult(&self, positions: i64) -> Option<f64> {
+            if !self.enabled || self.api_key.is_empty() || positions >= self.max_positions {
+                return None;
+            }
+            let client = self.client.as_ref()?;
+            let body = json!({
+                "state": { "portfolio": { "openPositions": positions } },
+                "model": self.model,
+                "questions": {
+                    "regime_stress": {
+                        "type": "noul",
+                        "instructions": "Is the portfolio in systemic stress where new capital should pause?"
+                    }
+                }
+            });
+            let response = client
+                .post(&self.base_url)
+                .bearer_auth(&self.api_key)
+                .json(&body)
+                .send()
+                .ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            stress_score(response.json().ok()?)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        fn serve_once(status: &str, body: &str) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let address = listener.local_addr().expect("address");
+            let status = status.to_string();
+            let body = body.to_string();
+            thread::spawn(move || {
+                let (mut socket, _) = listener.accept().expect("accept");
+                let mut request = [0u8; 4096];
+                let read = socket.read(&mut request).expect("read");
+                let request = String::from_utf8_lossy(&request[..read]);
+                assert!(request.starts_with("POST "));
+                assert!(request
+                    .to_lowercase()
+                    .contains("authorization: bearer secret"));
+                let content_length = request
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let header_end = request.find("\r\n\r\n").expect("header end");
+                let received = request.len() - header_end - 4;
+                if received < content_length {
+                    let mut remaining = vec![0u8; content_length - received];
+                    socket.read_exact(&mut remaining).expect("read body");
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .expect("write");
+            });
+            format!("http://{}", address)
+        }
+
+        #[test]
+        fn http_consult_parses_stress_and_fails_open() {
+            let url = serve_once("200 OK", r#"{"answers":{"regime_stress":{"noul":0.72}}}"#);
+            let jev = HttpJev::new(true, "secret", &url, "jev-latest", 1_000, 3);
+            assert_eq!(jev.consult(1), Some(0.72));
+            assert_eq!(jev.consult(3), None);
+
+            let invalid = serve_once("200 OK", r#"{"answers":{"regime_stress":{"noul":2}}}"#);
+            let jev = HttpJev::new(true, "secret", &invalid, "jev-latest", 1_000, 3);
+            assert_eq!(jev.consult(1), None);
+
+            let limited = serve_once("429 Too Many Requests", "{}");
+            let jev = HttpJev::new(true, "secret", &limited, "jev-latest", 1_000, 3);
+            assert_eq!(jev.consult(1), None);
+        }
+
+        #[test]
+        fn disabled_or_missing_key_never_calls_http() {
+            let jev = HttpJev::new(false, "secret", "http://127.0.0.1:1", "jev-latest", 10, 3);
+            assert_eq!(jev.consult(1), None);
+            let jev = HttpJev::new(true, "", "http://127.0.0.1:1", "jev-latest", 10, 3);
+            assert_eq!(jev.consult(1), None);
         }
     }
 }
@@ -2845,7 +3025,7 @@ fn positions_count(sqlite_path: &str) -> i64 {
     }
 }
 
-/// Read-only OPEN positions count (`closed_at IS NULL`) — the denominator TS
+/// Read-only OPEN positions count (not paper-exited, closed, or pending verification) — the denominator TS
 /// enforces MAX_OPEN_POSITIONS against. Fail-open → 0 like `positions_count`
 /// (which stays untouched for the existing tick log).
 fn open_positions_count(sqlite_path: &str) -> i64 {
@@ -2860,7 +3040,7 @@ fn open_positions_count(sqlite_path: &str) -> i64 {
         }
     };
     match conn.query_row(
-        "SELECT COUNT(*) FROM positions WHERE closed_at IS NULL",
+        "SELECT COUNT(*) FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL",
         [],
         |r| r.get(0),
     ) {
@@ -2872,7 +3052,7 @@ fn open_positions_count(sqlite_path: &str) -> i64 {
     }
 }
 
-/// Read-only per-pool OPEN counts (`closed_at IS NULL` grouped by pool) — the
+/// Read-only per-pool OPEN counts (active rows grouped by pool) — the
 /// denominator TS enforces MAX_POSITIONS_PER_POOL against. Fail-open → empty
 /// (shadow logs nothing per-pool). Same connection pattern as the counters.
 fn open_positions_per_pool(sqlite_path: &str) -> Vec<(String, i64)> {
@@ -2887,7 +3067,7 @@ fn open_positions_per_pool(sqlite_path: &str) -> Vec<(String, i64)> {
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT pool_address, COUNT(*) FROM positions WHERE closed_at IS NULL GROUP BY pool_address",
+        "SELECT pool_address, COUNT(*) FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL GROUP BY pool_address",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -2922,7 +3102,7 @@ fn open_exposure_per_pool(sqlite_path: &str) -> Vec<(String, f64)> {
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT pool_address, COALESCE(SUM(current_value_usd), 0.0) FROM positions WHERE closed_at IS NULL GROUP BY pool_address",
+        "SELECT pool_address, COALESCE(SUM(current_value_usd), 0.0) FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL GROUP BY pool_address",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -3335,7 +3515,7 @@ fn fee_il_shadows_capped(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let mut stmt = match conn.prepare(
-        "SELECT position_id, pool_address, timestamp, position_pubkey, deposited_usd, current_value_usd, cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd, lower_bin_id, upper_bin_id, last_rebalance_at, oor_cycle_count FROM positions WHERE closed_at IS NULL",
+        "SELECT position_id, pool_address, timestamp, position_pubkey, deposited_usd, current_value_usd, cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd, lower_bin_id, upper_bin_id, last_rebalance_at, oor_cycle_count FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -3489,10 +3669,15 @@ fn fee_il_shadows_capped(
 fn tick(cfg: &config::Config, n: u64) {
     use crate::jev::JevClient;
     let count = positions_count(&cfg.sqlite_path);
-    // Jev soft consult via stub transport (fail-open None until HTTP lands).
-    let jev: Option<f64> = jev::StubJev {
-        enabled: cfg.jev_enabled,
-    }
+    // Jev soft consult. Full-book and disabled/missing-key cases skip HTTP.
+    let jev: Option<f64> = jev::HttpJev::new(
+        cfg.jev_enabled,
+        &cfg.jev_api_key,
+        &cfg.jev_base_url,
+        &cfg.jev_model,
+        cfg.jev_timeout_ms,
+        cfg.max_open_positions,
+    )
     .consult(count);
     // EXIT path stays ungated regardless of soft signals.
     debug_assert!(exit_approved());
@@ -3514,7 +3699,7 @@ fn tick(cfg: &config::Config, n: u64) {
         cfg.realized_pnl_halt_enabled, cfg.realized_pnl_halt_window, cfg.realized_pnl_halt_threshold_usd, halt_values.len()
     );
     // Open-capacity shadow: would TS admit one more ENTER this tick? `open`
-    // counts only `closed_at IS NULL` (the same rows the TS cap enforces
+    // counts only active rows (the same rows the TS cap enforces
     // against); `at_capacity = open >= max`. Observational only — the host
     // admits no candidates yet, so this never blocks anything.
     let open = open_positions_count(&cfg.sqlite_path);
@@ -3590,9 +3775,11 @@ fn tick(cfg: &config::Config, n: u64) {
     // the per-pool loop (program.ts:6140), same relative position here.
     // Shadow-only: the top-3 candidates are logged (TS's exact console
     // lines); the ENTER gate chain does not consume them yet (next wave).
-    if discovery::should_discover(cfg.enable_pool_discovery, cfg.paper_trading) {
-        discovery::run(cfg);
-    }
+    let candidates = if discovery::should_discover(cfg.enable_pool_discovery, cfg.paper_trading) {
+        discovery::run(cfg)
+    } else {
+        Vec::new()
+    };
     // Fee/IL EXIT + paper-accrual + ENTER-floor + drift shadows:
     // observational only, mirror checkFeeIlExit / accruePaperPositionFees /
     // feeIlHardFloorReason / driftHardFloorReason core predicates against
@@ -3634,7 +3821,7 @@ fn tick(cfg: &config::Config, n: u64) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     ) {
         Ok(conn) => conn
-            .prepare("SELECT DISTINCT pool_address FROM positions WHERE closed_at IS NULL")
+            .prepare("SELECT DISTINCT pool_address FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL")
             .and_then(|mut stmt| {
                 let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
                 rows.collect::<Result<Vec<_>, _>>()
@@ -4243,8 +4430,48 @@ fn tick(cfg: &config::Config, n: u64) {
         cfg.paper_validation_min_days,
         cfg.paper_validation_enforce,
     );
+    let paper_candidate = candidates.first();
+    let paper_risk = paper_enter::RiskFacts {
+        open,
+        max_open: cfg.max_open_positions,
+        pool_open: paper_candidate
+            .and_then(|candidate| {
+                per_pool
+                    .iter()
+                    .find(|(pool, _)| pool == &candidate.address)
+                    .map(|(_, count)| *count)
+            })
+            .unwrap_or(0),
+        max_per_pool: cfg.max_positions_per_pool,
+        pool_exposure_usd: paper_candidate
+            .and_then(|candidate| {
+                exposure
+                    .iter()
+                    .find(|(pool, _)| pool == &candidate.address)
+                    .map(|(_, value)| *value)
+            })
+            .unwrap_or(0.0),
+        portfolio_usd,
+        max_allocation_pct: cfg.max_per_pool_allocation_pct,
+        max_entry_usd: cfg.max_entry_size_usd,
+        cooldown_until: paper_candidate.and_then(|candidate| {
+            cooldowns
+                .iter()
+                .find(|(pool, _, _)| pool == &candidate.address)
+                .map(|(_, until, _)| *until)
+        }),
+        now_ms: tick_now_cool_ms,
+        halted,
+        drawdown_veto: drawdown,
+        paper_pass,
+    };
+    let paper_verdict = paper_enter::run(cfg, &candidates, paper_risk, tick_now_cool_ms);
     println!(
-        "[prismd] decision open={open} exit_shadow={exit_shadow} enter_blocked_shadow={enter_blocked_shadow} danger_shadow={danger_shadow} drift_rejects_shadow={drift_rejects_shadow} capital_exits_shadow={capital_exits_shadow} stop_loss_shadow={stop_loss_shadow} band_health_shadow={band_health_shadow} gas_hold_shadow={gas_hold_shadow} recovery_hold_shadow={recovery_hold_shadow} interval_hold_shadow={interval_hold_shadow} vol_exit_shadow={vol_exit_shadow} exit_order_loss_shadow={exit_order_loss_shadow} il_dominance_shadow={il_dominance_shadow} paper_days={paper_days:?} paper_pass={paper_pass:?} cooldown_holds={cooldown_hold_shadow} wallet_value_usd={wallet_value_usd:?} drawdown_veto={drawdown:?} at_capacity={at_capacity} (observational)",
+        "[prismd] decision open={open} exit_shadow={exit_shadow} enter_blocked_shadow={enter_blocked_shadow} danger_shadow={danger_shadow} drift_rejects_shadow={drift_rejects_shadow} capital_exits_shadow={capital_exits_shadow} stop_loss_shadow={stop_loss_shadow} band_health_shadow={band_health_shadow} gas_hold_shadow={gas_hold_shadow} recovery_hold_shadow={recovery_hold_shadow} interval_hold_shadow={interval_hold_shadow} vol_exit_shadow={vol_exit_shadow} exit_order_loss_shadow={exit_order_loss_shadow} il_dominance_shadow={il_dominance_shadow} paper_days={paper_days:?} paper_pass={paper_pass:?} cooldown_holds={cooldown_hold_shadow} wallet_value_usd={wallet_value_usd:?} drawdown_veto={drawdown:?} at_capacity={at_capacity} paper_enter={} paper_candidate={} paper_reason={} paper_size_usd={:.2} (observational)",
+        paper_verdict.action.as_str(),
+        paper_verdict.candidate,
+        paper_verdict.reason,
+        paper_verdict.size_usd
     );
 
     // Evolution shadow: what WOULD one evolveThresholds round do to the live
@@ -4272,7 +4499,12 @@ fn tick(cfg: &config::Config, n: u64) {
              band_health_shadow={band_health_shadow} gas_hold_shadow={gas_hold_shadow} \
              recovery_hold_shadow={recovery_hold_shadow} interval_hold_shadow={interval_hold_shadow} \
              vol_exit_shadow={vol_exit_shadow} exit_order_loss_shadow={exit_order_loss_shadow} \
-             il_dominance_shadow={il_dominance_shadow} at_capacity={at_capacity}"
+             il_dominance_shadow={il_dominance_shadow} at_capacity={at_capacity} \
+             paper_enter={} paper_candidate={} paper_reason={} paper_size_usd={:.2}",
+            paper_verdict.action.as_str(),
+            paper_verdict.candidate,
+            paper_verdict.reason,
+            paper_verdict.size_usd
         );
         write_shadow_observation(&cfg.sqlite_path, n, &shadow_decision);
     }
@@ -5090,6 +5322,7 @@ mod discovery {
         pub fee_il_ratio: f64,
         pub volume_auth: f64,
         pub bin_utilization: f64,
+        pub bin_utilization_known: bool,
         pub token_x: String,
         pub token_y: String,
         pub created_at_ms: Option<f64>,
@@ -5440,6 +5673,7 @@ mod discovery {
                 fee_il_ratio: fee_to_tvl,
                 volume_auth: auth,
                 bin_utilization: 0.0,
+                bin_utilization_known: false,
                 address: pool.address,
                 tvl_usd: pool.tvl_usd,
                 volume24h_usd: pool.volume24h_usd,
@@ -5487,6 +5721,7 @@ mod discovery {
                 Some(utilization) => {
                     let mut annotated = candidate;
                     annotated.bin_utilization = utilization;
+                    annotated.bin_utilization_known = true;
                     enriched.push(annotated);
                 }
             }
@@ -5509,7 +5744,7 @@ mod discovery {
     /// the transport arm carries the host's own reqwest wording — different
     /// logger, same diagnostic, never asserted). The top-3 candidates are
     /// NOT yet consumed by the host loop (next wave) — logged only.
-    pub fn run(cfg: &crate::config::Config) {
+    pub fn run(cfg: &crate::config::Config) -> Vec<ScreenedPool> {
         let timeout = Duration::from_secs(10);
         let url = cfg.meteora_pools_url.as_str();
         let pools = match crate::rpc::get_json(url, timeout, None)
@@ -5520,7 +5755,7 @@ mod discovery {
                 eprintln!(
                     "[prismd] Pool discovery failed; falling back to watchlist-only mode: {msg}"
                 );
-                return;
+                return Vec::new();
             }
         };
         let screener_cfg = ScreenerCfg {
@@ -5540,7 +5775,7 @@ mod discovery {
             }
         });
         if screened.is_empty() {
-            return;
+            return Vec::new();
         }
         // TS's own console lines (program.ts:5583-5586), byte-mirrored:
         // console.info → stdout, toFixed(2) → {:.2}.
@@ -5549,6 +5784,387 @@ mod discovery {
             println!(
                 "  Candidate: {} (fee/IL: {:.2})",
                 candidate.address, candidate.fee_il_ratio
+            );
+        }
+        screened
+    }
+}
+
+// ─── Paper ENTER shadow: discovery → supported gates → persisted verdict ───
+// This is deliberately not a position writer. The candidate shape still lacks
+// the full safety screen, weighted score, confidence policy, and range inputs.
+mod paper_enter {
+    use super::discovery::ScreenedPool;
+    use super::{config, datapi, gecko, PoolStatEntry};
+    use std::time::Duration;
+
+    pub const MIN_ENTRY_SIZE_USD: f64 = 10.0;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Action {
+        None,
+        Would,
+        Blocked,
+    }
+
+    impl Action {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Would => "would",
+                Self::Blocked => "blocked",
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Verdict {
+        pub action: Action,
+        pub candidate: String,
+        pub reason: &'static str,
+        pub size_usd: f64,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct RiskFacts {
+        pub open: i64,
+        pub max_open: i64,
+        pub pool_open: i64,
+        pub max_per_pool: i64,
+        pub pool_exposure_usd: f64,
+        pub portfolio_usd: f64,
+        pub max_allocation_pct: f64,
+        pub max_entry_usd: f64,
+        pub cooldown_until: Option<i64>,
+        pub now_ms: i64,
+        pub halted: bool,
+        pub drawdown_veto: Option<bool>,
+        pub paper_pass: Option<bool>,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct Evidence {
+        pub active_bin_id: Option<i32>,
+        pub bin_step: Option<i64>,
+        pub current_price: Option<f64>,
+        pub fee_il_ratio: Option<f64>,
+    }
+
+    fn none() -> Verdict {
+        Verdict {
+            action: Action::None,
+            candidate: String::new(),
+            reason: "no-candidate",
+            size_usd: 0.0,
+        }
+    }
+
+    fn blocked(candidate: &ScreenedPool, reason: &'static str) -> Verdict {
+        Verdict {
+            action: Action::Blocked,
+            candidate: candidate.address.clone(),
+            reason,
+            size_usd: 0.0,
+        }
+    }
+
+    fn risk_reason(risk: RiskFacts) -> Option<&'static str> {
+        if risk.open >= risk.max_open {
+            return Some("portfolio-capacity");
+        }
+        if risk.pool_open >= risk.max_per_pool {
+            return Some("pool-capacity");
+        }
+        if risk.cooldown_until.is_some_and(|until| until > risk.now_ms) {
+            return Some("cooldown");
+        }
+        if risk.halted {
+            return Some("rolling-pnl-halt");
+        }
+        if risk.drawdown_veto == Some(true) {
+            return Some("drawdown-veto");
+        }
+        if risk.paper_pass != Some(true) {
+            return Some("paper-validation");
+        }
+        None
+    }
+
+    fn funded_size(risk: RiskFacts) -> f64 {
+        let cap = risk.portfolio_usd * risk.max_allocation_pct;
+        let headroom = (cap - risk.pool_exposure_usd).max(0.0);
+        risk.max_entry_usd.min(headroom)
+    }
+
+    pub fn enrich(cfg: &config::Config, candidate: &ScreenedPool, now_ms: i64) -> Evidence {
+        let timeout = Duration::from_secs(10);
+        let chain =
+            crate::rpc::get_lb_pair_state(&cfg.solana_rpc_url, &candidate.address, timeout).ok();
+        let chain_bin_step = chain.map(|(_, step)| i64::from(step));
+        let stats = datapi::get_pool_stats(&cfg.meteora_data_api_url, &candidate.address, timeout)
+            .map(|stats| PoolStatEntry::from_datapi(stats, chain_bin_step))
+            .or_else(|| {
+                if !cfg.gecko_terminal_enabled {
+                    return None;
+                }
+                let bin_step = chain_bin_step?;
+                let base_fee_rate = 0.0025 + (bin_step as f64) / 10_000.0;
+                gecko::get_pool_stats(
+                    &cfg.gecko_base_url,
+                    &candidate.address,
+                    base_fee_rate,
+                    timeout,
+                )
+                .map(|stats| PoolStatEntry::from_gecko(stats, chain_bin_step))
+            });
+        let active_bin_id = chain.map(|(active, _)| active);
+        let concentration = active_bin_id
+            .and_then(|active| {
+                crate::rpc::get_bin_array(
+                    &cfg.solana_rpc_url,
+                    &candidate.address,
+                    i64::from(active),
+                    timeout,
+                )
+                .map(|(_, slots)| slots)
+            })
+            .map(|slots| {
+                super::concentration_multiplier(&slots, i64::from(active_bin_id.unwrap_or(0)))
+            })
+            .unwrap_or(1.0);
+        let window = super::read_pool_price_window(&cfg.sqlite_path, &candidate.address, now_ms);
+        let drift = super::snapshot_price_drift(&window).map(|(price, ts)| super::PriceDrift {
+            previous_price: price,
+            previous_timestamp_ms: ts,
+        });
+        let current_price = stats.as_ref().and_then(|stats| stats.current_price);
+        let fee_il_ratio = stats.as_ref().and_then(|stats| {
+            if !stats.measured {
+                return None;
+            }
+            Some(super::compute_fee_il_ratio(
+                stats.tvl_usd,
+                stats.fees_24h_usd,
+                stats.current_price?,
+                now_ms,
+                stats.bin_step?,
+                concentration,
+                drift,
+            ))
+        });
+        Evidence {
+            active_bin_id,
+            bin_step: chain_bin_step,
+            current_price,
+            fee_il_ratio,
+        }
+    }
+
+    pub fn evaluate(
+        candidate: &ScreenedPool,
+        evidence: Evidence,
+        risk: RiskFacts,
+        il_protection_enabled: bool,
+        min_fee_il_ratio: f64,
+    ) -> Verdict {
+        if let Some(reason) = risk_reason(risk) {
+            return blocked(candidate, reason);
+        }
+        let size = funded_size(risk);
+        if size < MIN_ENTRY_SIZE_USD {
+            return blocked(candidate, "allocation-floor");
+        }
+        if !candidate.bin_utilization_known {
+            return blocked(candidate, "bin-utilization-unknown");
+        }
+        if evidence.active_bin_id.is_none()
+            || evidence.bin_step.is_none()
+            || evidence.current_price.is_none()
+        {
+            return blocked(candidate, "chain-facts-unknown");
+        }
+        if il_protection_enabled {
+            let Some(ratio) = evidence.fee_il_ratio else {
+                return blocked(candidate, "fee-il-unknown");
+            };
+            if ratio < min_fee_il_ratio {
+                return blocked(candidate, "fee-il-floor");
+            }
+        }
+        Verdict {
+            action: Action::Would,
+            candidate: candidate.address.clone(),
+            reason: "supported-gates-pass",
+            size_usd: size,
+        }
+    }
+
+    pub fn run(
+        cfg: &config::Config,
+        candidates: &[ScreenedPool],
+        risk: RiskFacts,
+        now_ms: i64,
+    ) -> Verdict {
+        let Some(candidate) = candidates.first() else {
+            return none();
+        };
+        if let Some(reason) = risk_reason(risk) {
+            return blocked(candidate, reason);
+        }
+        let evidence = enrich(cfg, candidate, now_ms);
+        evaluate(
+            candidate,
+            evidence,
+            risk,
+            cfg.il_protection_enabled,
+            cfg.min_fee_il_ratio,
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn candidate() -> ScreenedPool {
+            ScreenedPool {
+                address: "pool".into(),
+                tvl_usd: 100_000.0,
+                volume24h_usd: 500_000.0,
+                fees24h_usd: 5_000.0,
+                apr: 100.0,
+                fee_il_ratio: 18.25,
+                volume_auth: 0.9,
+                bin_utilization: 0.8,
+                bin_utilization_known: true,
+                token_x: "x".into(),
+                token_y: "y".into(),
+                created_at_ms: None,
+            }
+        }
+
+        fn risk() -> RiskFacts {
+            RiskFacts {
+                open: 0,
+                max_open: 3,
+                pool_open: 0,
+                max_per_pool: 2,
+                pool_exposure_usd: 0.0,
+                portfolio_usd: 10_000.0,
+                max_allocation_pct: 0.4,
+                max_entry_usd: 500.0,
+                cooldown_until: None,
+                now_ms: 1_000,
+                halted: false,
+                drawdown_veto: Some(false),
+                paper_pass: Some(true),
+            }
+        }
+
+        fn evidence() -> Evidence {
+            Evidence {
+                active_bin_id: Some(100),
+                bin_step: Some(20),
+                current_price: Some(1.0),
+                fee_il_ratio: Some(2.0),
+            }
+        }
+
+        #[test]
+        fn capacity_and_risk_precedence_is_stable() {
+            assert_eq!(risk_reason(risk()), None);
+            assert_eq!(
+                risk_reason(RiskFacts { open: 3, ..risk() }),
+                Some("portfolio-capacity")
+            );
+            assert_eq!(
+                risk_reason(RiskFacts {
+                    pool_open: 2,
+                    ..risk()
+                }),
+                Some("pool-capacity")
+            );
+            assert_eq!(
+                risk_reason(RiskFacts {
+                    halted: true,
+                    ..risk()
+                }),
+                Some("rolling-pnl-halt")
+            );
+            assert_eq!(
+                risk_reason(RiskFacts {
+                    drawdown_veto: Some(true),
+                    ..risk()
+                }),
+                Some("drawdown-veto")
+            );
+        }
+
+        #[test]
+        fn would_enter_requires_known_evidence_and_the_fee_floor() {
+            let would = evaluate(&candidate(), evidence(), risk(), true, 1.2);
+            assert_eq!(would.action, Action::Would);
+            assert_eq!(would.size_usd, 500.0);
+            assert_eq!(
+                evaluate(
+                    &candidate(),
+                    Evidence {
+                        fee_il_ratio: None,
+                        ..evidence()
+                    },
+                    risk(),
+                    true,
+                    1.2,
+                )
+                .reason,
+                "fee-il-unknown"
+            );
+            assert_eq!(
+                evaluate(
+                    &candidate(),
+                    Evidence {
+                        fee_il_ratio: Some(1.2),
+                        ..evidence()
+                    },
+                    risk(),
+                    true,
+                    1.2,
+                )
+                .action,
+                Action::Would
+            );
+            assert_eq!(
+                evaluate(
+                    &candidate(),
+                    Evidence {
+                        fee_il_ratio: Some(1.19),
+                        ..evidence()
+                    },
+                    risk(),
+                    true,
+                    1.2,
+                )
+                .reason,
+                "fee-il-floor"
+            );
+        }
+
+        #[test]
+        fn unknown_utilization_and_small_allocation_block() {
+            let unknown = ScreenedPool {
+                bin_utilization_known: false,
+                ..candidate()
+            };
+            assert_eq!(
+                evaluate(&unknown, evidence(), risk(), true, 1.2).reason,
+                "bin-utilization-unknown"
+            );
+            let tight = RiskFacts {
+                pool_exposure_usd: 3_999.0,
+                ..risk()
+            };
+            assert_eq!(
+                evaluate(&candidate(), evidence(), tight, true, 1.2).reason,
+                "allocation-floor"
             );
         }
     }
@@ -6430,6 +7046,21 @@ mod tests {
     }
 
     #[test]
+    fn jev_key_skips_blank_canonical_before_legacy_alias() {
+        use super::config::resolve_jev_api_key;
+        assert_eq!(
+            resolve_jev_api_key(Some("  "), Some(" legacy-key ")),
+            "legacy-key"
+        );
+        assert_eq!(
+            resolve_jev_api_key(Some(" canonical-key "), Some("legacy-key")),
+            "canonical-key"
+        );
+        assert_eq!(resolve_jev_api_key(None, Some("legacy-key")), "legacy-key");
+        assert_eq!(resolve_jev_api_key(Some(""), None), "");
+    }
+
+    #[test]
     fn config_garbage_fails_closed() {
         use super::config::*;
         for bad in ["", "abc", "30s", "-1", "0", "9999", "9_999_999"] {
@@ -6614,15 +7245,6 @@ mod tests {
         ); // default edge
     }
 
-    #[test]
-    fn jev_stub_always_fail_open() {
-        use super::jev::*;
-        for enabled in [false, true] {
-            assert_eq!(StubJev { enabled }.consult(0), None);
-            assert_eq!(StubJev { enabled }.consult(42), None);
-        }
-    }
-
     /// Minimal schema of `positions`/`pool_snapshots`/`signal_snapshots`
     /// (only the tables `fee_il_shadows` touches) in a real temp file — a
     /// `:memory:` DB would not work here, since `fee_il_shadows` opens its
@@ -6634,7 +7256,7 @@ mod tests {
     fn make_shadow_test_db(path: &Path) {
         let conn = rusqlite::Connection::open(path).expect("open scratch db");
         conn.execute_batch(
-            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, timestamp INTEGER, closed_at INTEGER, position_pubkey TEXT, deposited_usd REAL, current_value_usd REAL, cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL, active_bin_id INTEGER, lower_bin_id INTEGER, upper_bin_id INTEGER, last_rebalance_at INTEGER, oor_cycle_count INTEGER);
+            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, timestamp INTEGER, closed_at INTEGER, position_pubkey TEXT, deposited_usd REAL, current_value_usd REAL, cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL, active_bin_id INTEGER, lower_bin_id INTEGER, upper_bin_id INTEGER, last_rebalance_at INTEGER, oor_cycle_count INTEGER, paper_exited_at INTEGER, close_pending_verification_at INTEGER);
              CREATE TABLE pool_snapshots (pool_address TEXT, timestamp INTEGER, stats_source TEXT, active_bin_id INTEGER);
              CREATE TABLE signal_snapshots (pool_address TEXT, timestamp INTEGER, fee_il_ratio REAL);",
         )
@@ -6826,9 +7448,10 @@ mod tests {
     }
 
     #[test]
-    fn open_positions_count_excludes_closed() {
-        // Same scratch schema as the shadow test: 2 open + 1 closed rows.
-        // The capacity shadow must count only `closed_at IS NULL` (the rows
+    fn open_positions_count_excludes_closed_and_paper_exited() {
+        // Same scratch schema as the shadow test: 2 active + closed and
+        // paper-exited rows. Pending-close exposure still consumes capacity.
+        // The capacity shadow must count only active rows (the rows
         // TS enforces MAX_OPEN_POSITIONS against).
         let path = std::env::temp_dir().join(format!("prismd-open-test-{}.db", std::process::id()));
         make_shadow_test_db(&path);
@@ -6841,9 +7464,19 @@ mod tests {
             )
             .unwrap();
         }
+        conn.execute(
+            "INSERT INTO positions (position_id, pool_address, timestamp, close_pending_verification_at) VALUES ('pending', 'poolX', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO positions (position_id, pool_address, timestamp, paper_exited_at) VALUES ('paper', 'poolX', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
         drop(conn);
         let path_str = path.to_str().unwrap().to_string();
-        assert_eq!(open_positions_count(&path_str), 2);
+        assert_eq!(open_positions_count(&path_str), 3);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -7543,6 +8176,10 @@ mod tests {
             scan_interval_ms: 10_000,
             paper_portfolio_usd: 10_000.0,
             jev_enabled: false,
+            jev_api_key: String::new(),
+            jev_base_url: "https://api.typesafe.ai/v1/systemone".into(),
+            jev_model: "jev-latest".into(),
+            jev_timeout_ms: 10_000,
             bend_bin: "definitely-not-a-real-binary".to_string(),
             min_yield_exit_age_ms: 43_200_000,
             paper_trading: true,
@@ -8549,7 +9186,7 @@ mod tests {
             std::env::temp_dir().join(format!("prismd-drift-cap-test-{}.db", std::process::id()));
         let conn = rusqlite::Connection::open(&path).expect("open scratch db");
         conn.execute_batch(
-            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, timestamp INTEGER, closed_at INTEGER, position_pubkey TEXT, deposited_usd REAL, current_value_usd REAL, cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL, active_bin_id INTEGER, lower_bin_id INTEGER, upper_bin_id INTEGER, last_rebalance_at INTEGER, oor_cycle_count INTEGER);
+            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, timestamp INTEGER, closed_at INTEGER, position_pubkey TEXT, deposited_usd REAL, current_value_usd REAL, cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL, active_bin_id INTEGER, lower_bin_id INTEGER, upper_bin_id INTEGER, last_rebalance_at INTEGER, oor_cycle_count INTEGER, paper_exited_at INTEGER, close_pending_verification_at INTEGER);
              CREATE TABLE signal_snapshots (pool_address TEXT, timestamp INTEGER, fee_il_ratio REAL);",
         )
         .expect("create scratch schema");
@@ -9223,8 +9860,10 @@ mod tests {
         // 2) screener: gates + stable sort + top-10 enrichment (fixture windows).
         let windows = gold["bin_windows"].as_object().expect("windows");
         let mut fetches = 0usize;
+        let mut fetched_addresses: Vec<String> = Vec::new();
         let screened = screen(pools, &cfg, |address| {
             fetches += 1;
+            fetched_addresses.push(address.to_string());
             let w = windows.get(address)?;
             let parts = w.as_array()?;
             if !parts[0].as_bool()? {
@@ -9241,18 +9880,29 @@ mod tests {
             .as_array()
             .expect("gold screened")
             .iter()
-            .map(|e| super::discovery::ScreenedPool {
-                address: e["address"].as_str().expect("address").to_string(),
-                tvl_usd: e["tvlUsd"].as_f64().expect("tvlUsd"),
-                volume24h_usd: e["volume24hUsd"].as_f64().expect("volume24hUsd"),
-                fees24h_usd: e["fees24hUsd"].as_f64().expect("fees24hUsd"),
-                apr: e["apr"].as_f64().expect("apr"),
-                fee_il_ratio: e["feeIlRatio"].as_f64().expect("feeIlRatio"),
-                volume_auth: e["volumeAuth"].as_f64().expect("volumeAuth"),
-                bin_utilization: e["binUtilization"].as_f64().expect("binUtilization"),
-                token_x: e["tokenX"].as_str().expect("tokenX").to_string(),
-                token_y: e["tokenY"].as_str().expect("tokenY").to_string(),
-                created_at_ms: e["createdAtMs"].as_f64(),
+            .map(|e| {
+                let address = e["address"].as_str().expect("address");
+                let known = fetched_addresses.iter().any(|fetched| fetched == address)
+                    && windows
+                        .get(address)
+                        .and_then(|window| window.as_array())
+                        .and_then(|parts| parts.first())
+                        .and_then(|known| known.as_bool())
+                        .unwrap_or(false);
+                super::discovery::ScreenedPool {
+                    address: address.to_string(),
+                    tvl_usd: e["tvlUsd"].as_f64().expect("tvlUsd"),
+                    volume24h_usd: e["volume24hUsd"].as_f64().expect("volume24hUsd"),
+                    fees24h_usd: e["fees24hUsd"].as_f64().expect("fees24hUsd"),
+                    apr: e["apr"].as_f64().expect("apr"),
+                    fee_il_ratio: e["feeIlRatio"].as_f64().expect("feeIlRatio"),
+                    volume_auth: e["volumeAuth"].as_f64().expect("volumeAuth"),
+                    bin_utilization: e["binUtilization"].as_f64().expect("binUtilization"),
+                    bin_utilization_known: known,
+                    token_x: e["tokenX"].as_str().expect("tokenX").to_string(),
+                    token_y: e["tokenY"].as_str().expect("tokenY").to_string(),
+                    created_at_ms: e["createdAtMs"].as_f64(),
+                }
             })
             .collect();
         assert_eq!(screened, expected_screened, "screen chain vs TS gold");

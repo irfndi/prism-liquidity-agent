@@ -4,7 +4,7 @@
 
 ## Prism Architecture
 
-Prism has 3 layers. The CLI is the operating boundary, and the API account is required before an agent can configure or run so telemetry, errors, and feedback have an owner. Telegram is optional.
+Prism has 3 layers. The CLI is the operating boundary and runs locally. A cloud API account is optional and only enables account, telemetry, feedback, subscription, and Telegram features. Telegram is optional.
 
 1. **CLI (Local)** — The trading agent runs on your machine. All strategy, memory,
    risk management, and position execution lives here. Commands: `prism dev`,
@@ -14,7 +14,7 @@ Prism has 3 layers. The CLI is the operating boundary, and the API account is re
 2. **API (Cloud)** — A Cloudflare Worker that handles user accounts, API keys,
    and subscription tiers. Commands that need it: `prism register`, `prism whoami`,
    `prism login`, `prism link-telegram`, `prism subscription`.
-   **REQUIRED for setup and agent operation.** `prism register` stores the account key locally.
+   **OPTIONAL.** `prism register` stores the cloud account key locally.
 
 3. **Telegram (Chat)** — A Telegram bot (`@prism_agent_bot`) for monitoring and
    control from your phone. Requires the API layer for auth.
@@ -24,19 +24,18 @@ Prism has 3 layers. The CLI is the operating boundary, and the API account is re
 
 Pick the option that matches your use case:
 
-**Option A: Standard (CLI + API)** — The supported agent and user flow.
+**Option A: Local CLI** — Setup and paper trading need no cloud account.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
 prism doctor
 prism dev                                                  # start paper trading
 ```
 
-**Option B: Full (CLI + API + Telegram)** — Adds subscription management, multi-device
-support, and Telegram monitoring.
+**Option B: CLI + optional cloud account + Telegram** — Adds subscription management,
+multi-device support, and Telegram monitoring.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
@@ -90,14 +89,12 @@ What the installer does:
 4. Verifies the bundle's SHA-256 checksum
 5. Extracts it to `~/.prism` (override with `PRISM_INSTALL_DIR`)
 6. Writes a `prism` wrapper at `~/.local/bin/prism` that sets `PRISM_INSTALL_DIR` and `PRISM_VEC0_PATH`, then runs the bundle with Bun
-7. Preserves existing `.env`, `prism.db`, and logs; setup is deferred until registration
+7. Preserves existing `.env`, `prism.db`, and logs; run `prism setup` when configuration is needed
 
 Then:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"   # if not already on PATH
-
-prism register                          # required before setup/dev
 
 # Required for reliable live trading:
 prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
@@ -109,19 +106,18 @@ prism dev                               # start paper trading
 
 Choose your path based on the architecture above. The recommended path is the one-liner installer; the manual source path is for contributors.
 
-**Registered CLI agent:**
+**Local CLI agent:**
 
 ```bash
 # One-liner installer (recommended)
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism setup     # interactive RPC/.env wizard
 prism doctor
 prism dev       # start paper trading
 ```
 
-**With cloud account (same required flow):**
+**With an optional cloud account:**
 
 ```bash
 # One-liner installer (recommended)
@@ -165,7 +161,7 @@ bun install  # postinstall writes a default .env next to package.json
 If the postinstall hook is disabled (`bun install --ignore-scripts`), run
 `bun run setup:env` manually to write the default `.env`.
 
-### 2. Register (Get API Key) — REQUIRED
+### 2. Register for optional cloud features
 
 ```bash
 prism register
@@ -174,8 +170,8 @@ prism register
 Creates your identity with Prism's Cloudflare Worker and returns an API key. Store it
 securely in `~/.config/prism/credentials.json`.
 
-Setup, dev, feedback, issue, error reporting, and registered telemetry require the
-stored account key. Telegram remains optional.
+Setup and dev run locally without this key. Feedback, issue reporting, cloud telemetry,
+subscriptions, and Telegram use the stored account key.
 
 ### 3. Configure RPC providers
 

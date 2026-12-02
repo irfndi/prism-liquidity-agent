@@ -366,6 +366,7 @@ interface CycleResult {
     reasoning: string;
     poolAddress: string;
     confidence: number;
+    positionId: string | null;
   }>;
 }
 
@@ -436,6 +437,9 @@ describe("program — idle-capital auto-redeploy gate", () => {
     );
     expect(redeployExecuted).toHaveLength(1);
     expect(redeployExecuted[0]!.poolAddress).toBe(POOL);
+    const redeployPosition = positions.find((position) => position.depositedUsd === 2_000);
+    expect(redeployPosition).toBeDefined();
+    expect(redeployExecuted[0]!.positionId).toBe(redeployPosition!.positionId);
   }, 15_000);
 
   it("keeps idle redeploy from executing live in autonomous shadow mode (no-send)", async () => {

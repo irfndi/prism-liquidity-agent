@@ -22,8 +22,8 @@ prism login sk-prism-xxxxxxxx
 
 ### `prism setup`
 
-Interactive wizard to configure the trading agent. Run `prism register` first;
-setup validates the stored account and writes a timestamped `.env` backup.
+Interactive wizard to configure the local trading agent. No cloud account is required.
+Setup writes a timestamped `.env` backup before changing provider settings.
 
 ```bash
 # Interactive mode
@@ -35,8 +35,8 @@ prism setup --non-interactive --helius-key=your-key --rpc-fallback-url=https://s
 
 ### `prism doctor`
 
-Validate runtime, registration, local paths, RPC providers, wallet mode, and error
-telemetry. `--fix` creates missing directories and repairs permissions without
+Validate runtime, local paths, RPC providers, wallet mode, and optional cloud account
+state. `--fix` creates missing directories and repairs permissions without
 changing provider keys or wallet data.
 
 ```bash

@@ -4,6 +4,11 @@ import { AuditService, type AuditApi } from "./services.js";
 import { DbService } from "./services.js";
 import type { PoolMetrics } from "./types.js";
 import { stringifySafe, parseBigIntSafe } from "./bigint-json.js";
+import {
+  LEGACY_DECISION_POLICY_VERSION,
+  parseRuleIdsJson,
+  resolveAuditRuleIds,
+} from "./rule-attribution.js";
 
 interface RiskResult {
   approved: boolean;
@@ -81,6 +86,11 @@ export const AuditLive = Layer.effect(
             paperTrading: record.paperTrading,
             txSignature: record.txSignature ?? null,
             error: record.error ?? null,
+            ruleIdsJson: stringifySafe(
+              resolveAuditRuleIds(record.ruleIds, record.reasoning, record.riskResult.reason),
+            ),
+            policyVersion: record.policyVersion ?? LEGACY_DECISION_POLICY_VERSION,
+            positionId: record.positionId ?? null,
           });
         }),
 
@@ -100,6 +110,9 @@ export const AuditLive = Layer.effect(
             paperTrading: row.paperTrading,
             txSignature: row.txSignature ?? undefined,
             error: row.error ?? undefined,
+            ruleIds: parseRuleIdsJson(row.ruleIdsJson) ?? undefined,
+            policyVersion: row.policyVersion ?? undefined,
+            positionId: row.positionId ?? undefined,
           }));
         }),
     };

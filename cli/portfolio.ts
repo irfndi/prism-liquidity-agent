@@ -42,6 +42,24 @@ function buildProgram(): Layer.Layer<DbService | AdapterService, Error, never> {
  * the wallet cannot be read (no wallet, RPC down, timeout) so the caller
  * falls back to positions-only equity — never fabricates a number.
  */
+export function readPositionsWithPending(db: DbApi): Effect.Effect<PositionRecord[], Error> {
+  return Effect.gen(function* () {
+    const active = yield* db.getAllPositions();
+    const pendingIds = yield* db.getPendingCloseVerificationPositions();
+    const pending = yield* Effect.forEach(pendingIds, (positionId) =>
+      db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null))),
+    );
+    const seen = new Set(active.map((position) => position.positionId));
+    return [
+      ...active,
+      ...pending.filter(
+        (position): position is PositionRecord =>
+          position !== null && !seen.has(position.positionId),
+      ),
+    ];
+  });
+}
+
 export function readCliWalletBalance(): Effect.Effect<number | null, never, AdapterService> {
   return Effect.gen(function* () {
     const adapter = yield* AdapterService;
@@ -184,6 +202,9 @@ export function formatPosition(pos: PositionRecord, currentPriceUsd: number | nu
     `  ${poolName} ${range}`,
     `    Pool:       ${pos.poolAddress}`,
     `    Position:   ${pos.positionId}`,
+    pos.closePendingVerificationAt != null
+      ? "    Status:     EXIT PENDING chain verification (still counted as exposure)"
+      : "",
     `    Deposited:  ${formatCurrency(pos.depositedUsd)}`,
     `    Current:    ${formatCurrency(pos.currentValueUsd)}`,
     `    P&L:        ${coloredPnl}`,
@@ -249,13 +270,20 @@ function formatPositionsList(
     return "No active positions.\n";
   }
 
+  const active = positions.filter((position) => position.closePendingVerificationAt == null);
+  const pending = positions.filter((position) => position.closePendingVerificationAt != null);
   const lines: string[] = [];
-  lines.push(`Active Positions (${positions.length})`);
-  lines.push("=".repeat(40));
-
-  for (const pos of positions) {
-    lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null));
-    lines.push("");
+  if (active.length > 0) {
+    lines.push(`Active Positions (${active.length})`, "=".repeat(40));
+    for (const pos of active) {
+      lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null), "");
+    }
+  }
+  if (pending.length > 0) {
+    lines.push(`Pending Close Verification (${pending.length})`, "=".repeat(40));
+    for (const pos of pending) {
+      lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null), "");
+    }
   }
 
   return lines.join("\n");
@@ -778,6 +806,7 @@ export interface PortfolioJsonOutput {
     poolName: string;
     positionId: string;
     positionPubKey: string | null;
+    closePendingVerificationAt: number | null;
     depositedUsd: number;
     currentValueUsd: number;
     unrealizedPnlUsd: number;
@@ -836,6 +865,7 @@ export function toJsonOutput(
         poolName: `${pos.tokenXSymbol}/${pos.tokenYSymbol}`,
         positionId: pos.positionId,
         positionPubKey: pos.positionPubKey,
+        closePendingVerificationAt: pos.closePendingVerificationAt ?? null,
         depositedUsd: pos.depositedUsd,
         currentValueUsd: pos.currentValueUsd,
         unrealizedPnlUsd: analytics.unrealizedPnlUsd,
@@ -895,7 +925,7 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
     await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
-        const positions = yield* db.getAllPositions();
+        const positions = yield* readPositionsWithPending(db);
         const prices = yield* latestPrices(db, positions);
         const walletBalanceUsd = yield* readCliWalletBalance();
 
@@ -925,7 +955,7 @@ portfolioCommand
       await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;
-          const positions = yield* db.getAllPositions();
+          const positions = yield* readPositionsWithPending(db);
           const walletBalanceUsd = yield* readCliWalletBalance();
           const summary = computeSummaryWithEquity(positions, walletBalanceUsd);
 

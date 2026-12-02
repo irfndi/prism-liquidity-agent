@@ -41,7 +41,8 @@
     "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) — type-aware effect lint disabled\"",
     "verify": "bash scripts/verify.sh",
     "verify:bend": "cd native/bend && ${BEND_BIN:-$HOME/.bend/bin/bend} PROOF.bend",
-    "verify:tla": "bash scripts/tla-verify.sh"
+    "verify:tla": "bash scripts/tla-verify.sh",
+    "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
@@ -66,6 +67,7 @@
     "@vitest/coverage-istanbul": "^5.1.2",
     "bigint-buffer": "^1.1.5",
     "bun-types": "1.4.5",
+    "everystate": "^0.4.1",
     "fast-check": "^4.11.0",
     "oxfmt": "^0.80.0",
     "oxlint": "1.95.0",

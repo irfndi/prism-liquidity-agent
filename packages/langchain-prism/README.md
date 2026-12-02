@@ -43,7 +43,7 @@ result = tool.run("setup --non-interactive --helius-key YOUR_KEY")
 | `setup [--helius-key KEY] [--non-interactive]` | Configure the Prism agent |
 | `whoami` | Show cloud account info (requires `prism register`) |
 | `wallet show` | Show wallet info |
-| `update` | Self-update from R2/GitHub releases |
+| `update` | Self-update from GitHub Releases |
 | `version` | Current version |
 
 ## Use with LangChain agent

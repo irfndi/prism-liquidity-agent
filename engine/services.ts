@@ -311,6 +311,7 @@ export interface AdapterApi {
        * the wallet delta around the entry tx. `null` when unmeasurable.
        */
       entryOverheadUsd?: number | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
     },
     Error
   >;
@@ -361,6 +362,8 @@ export interface AdapterApi {
   ) => Effect.Effect<
     {
       txSignature: string;
+      /** Every confirmed close transaction, in broadcast order. */
+      txSignatures?: ReadonlyArray<string> | undefined;
       withdrawnXAtomic?: string | undefined;
       withdrawnYAtomic?: string | undefined;
       /** Deposit-only realized value: gross measured withdrawal − entry overhead. */
@@ -899,6 +902,9 @@ export interface DecisionRecord {
   readonly paperTrading: boolean;
   readonly txSignature?: string | undefined;
   readonly error?: string | undefined;
+  readonly ruleIds?: readonly string[] | undefined;
+  readonly policyVersion?: string | undefined;
+  readonly positionId?: string | null | undefined;
 }
 
 export interface AuditApi {
@@ -1026,6 +1032,7 @@ export interface DbApi {
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
     } | null,
     Error
   >;
@@ -1068,6 +1075,7 @@ export interface DbApi {
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
     }>,
     Error
   >;
@@ -1110,6 +1118,7 @@ export interface DbApi {
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
     }>,
     Error
   >;
@@ -1119,6 +1128,12 @@ export interface DbApi {
     positionId: string,
     realizedPnlUsd: number | null,
   ) => Effect.Effect<void, Error>;
+  readonly markClosePendingVerification: (
+    positionId: string,
+    at: number,
+  ) => Effect.Effect<void, Error>;
+  readonly clearClosePendingVerification: (positionId: string) => Effect.Effect<void, Error>;
+  readonly getPendingCloseVerificationPositions: () => Effect.Effect<ReadonlyArray<string>, Error>;
   readonly finalizeSettlementGroup: (input: {
     readonly positionId: string;
     readonly realizedPnlUsd: number | null;
@@ -1165,6 +1180,7 @@ export interface DbApi {
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      closePendingVerificationAt?: number | null | undefined;
     }>,
     Error
   >;
@@ -1173,7 +1189,7 @@ export interface DbApi {
     poolAddress: string;
     positionPubKey: string | null;
     positionId: string | null;
-    event: "ENTER" | "EXIT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+    event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
     valueUsd: number | null;
     feesUsd: number | null;
     price: number | null;
@@ -1189,7 +1205,7 @@ export interface DbApi {
       poolAddress: string;
       positionPubKey: string | null;
       positionId: string | null;
-      event: "ENTER" | "EXIT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
       valueUsd: number | null;
       feesUsd: number | null;
       price: number | null;
@@ -1218,6 +1234,9 @@ export interface DbApi {
     paperTrading: boolean;
     txSignature: string | null;
     error: string | null;
+    ruleIdsJson: string | null;
+    policyVersion: string | null;
+    positionId: string | null;
   }) => Effect.Effect<void, Error>;
   readonly getRecentAudit: (limit: number) => Effect.Effect<
     ReadonlyArray<{
@@ -1234,6 +1253,9 @@ export interface DbApi {
       paperTrading: boolean;
       txSignature: string | null;
       error: string | null;
+      ruleIdsJson: string | null;
+      policyVersion: string | null;
+      positionId: string | null;
     }>,
     Error
   >;

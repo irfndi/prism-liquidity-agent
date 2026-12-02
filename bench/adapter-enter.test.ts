@@ -263,6 +263,58 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     }
   });
 
+  it("invalidates cached wallet funds when entry confirmation fails", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+    vi.spyOn(Connection.prototype, "confirmTransaction").mockRejectedValue(
+      new Error("confirmation timeout"),
+    );
+
+    try {
+      const outcome = await Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            {
+              before: number | null;
+              after: number | null;
+              entry:
+                | { readonly _tag: "Success" }
+                | { readonly _tag: "Failure"; readonly failure: Error };
+            },
+            Error,
+            never
+          >
+        >(
+          Effect.provide(
+            Effect.gen(function* () {
+              const adapter = yield* AdapterService;
+              const before = yield* adapter.getWalletBalanceUsd();
+              const entry = yield* adapter
+                .enterPosition(POOL_ADDRESS, LOWER_BIN_ID, UPPER_BIN_ID, POSITION_SIZE_USD)
+                .pipe(Effect.result);
+              dlmmState.nativeLamports = 1_000_000_000n;
+              dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 125_000_000n]]);
+              const after = yield* adapter.getWalletBalanceUsd();
+              return { before, after, entry };
+            }),
+            makeAdapterLayer(),
+          ),
+        ),
+      );
+      expect(outcome.before).toBe(300);
+      expect(outcome.entry._tag).toBe("Failure");
+      if (outcome.entry._tag === "Failure") {
+        expect(String(outcome.entry.failure)).toContain("confirmation timeout");
+      }
+      expect(outcome.after).toBe(150);
+    } finally {
+      restore();
+    }
+  });
+
   it("maps ENTRY_STRATEGY_TYPE=curve to StrategyType.Curve", async () => {
     setupFakeDlmm();
     mockRpcAndBalances();

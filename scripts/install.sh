@@ -445,7 +445,7 @@ if [ -z "$SKIP_SETUP" ]; then
     log_step "Running Prism setup..."
     "$WRAPPER" setup
   else
-    log_step "Setup deferred until registration. Run 'prism register' then 'prism setup'."
+    log_step "Setup not run. Run 'prism setup' to configure RPC providers locally."
   fi
 fi
 

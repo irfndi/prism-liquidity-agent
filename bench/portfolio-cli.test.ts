@@ -19,6 +19,7 @@ import {
   formatAge,
   formatPosition,
   groupClosedTradeUnits,
+  readPositionsWithPending,
   toJsonOutput,
   toHistoryJsonOutput,
 } from "../cli/portfolio.js";
@@ -271,6 +272,31 @@ describe("formatAge", () => {
 });
 
 describe("toJsonOutput", () => {
+  it("includes pending-close exposure with an explicit marker", async () => {
+    const layer = DbLive(":memory:");
+    const positions = await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const position = makePosition({
+          positionId: "pending-position",
+          positionPubKey: "pending-position",
+          depositedUsd: 1_000,
+          currentValueUsd: 900,
+        });
+        yield* db.savePosition(position);
+        yield* db.markClosePendingVerification(position.positionId, 123);
+        return yield* readPositionsWithPending(db);
+      }),
+      layer,
+    );
+    expect(positions).toHaveLength(1);
+    expect(positions[0]?.closePendingVerificationAt).toBe(123);
+    const json = toJsonOutput(positions);
+    expect(json.equity.positionCount).toBe(1);
+    expect(json.positions[0]?.closePendingVerificationAt).toBe(123);
+    expect(formatPosition(positions[0]!, null)).toContain("EXIT PENDING");
+  });
+
   it("produces correct JSON structure for active positions", () => {
     const positions = [
       makePosition({

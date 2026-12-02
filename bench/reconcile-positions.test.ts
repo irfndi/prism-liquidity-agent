@@ -90,7 +90,7 @@ function makePosition(poolAddress: string, positionPubKey: string | null): Posit
 }
 
 describe("reconcilePositions — integration", () => {
-  it("removes tracked positions that no longer exist on-chain", () => {
+  it("closes the ledger for tracked positions that no longer exist on-chain", () => {
     const dbLayer = DbLive(":memory:");
 
     run(
@@ -118,6 +118,188 @@ describe("reconcilePositions — integration", () => {
 
         const all = yield* db.getAllPositions();
         expect(all).toHaveLength(0);
+        const closed = yield* db.getClosedPositions();
+        expect(closed).toHaveLength(2);
+        expect(closed.every((position) => position.realizedPnlUsd === null)).toBe(true);
+        const events = yield* db.getPositionEvents("pool1");
+        expect(
+          events.some(
+            (event) =>
+              event.event === "EXIT_ATTEMPT" &&
+              event.metadata?.includes("resolution_attempt") &&
+              event.metadata?.includes("chain_absent"),
+          ),
+        ).toBe(true);
+      }),
+      dbLayer,
+    );
+  });
+
+  it("resolves a pending close only when an authoritative chain read proves absence", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pos = makePosition("pool1", "pubkey1");
+        const sibling = makePosition("pool1", "pubkey2");
+        yield* db.savePosition(pos);
+        yield* db.savePosition(sibling);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        const trackedPositions = new Map<string, PositionRecord>([[sibling.positionId, sibling]]);
+        const reconciled = yield* reconcilePositions(
+          makeMockAdapter({
+            getAllWalletPositions: () =>
+              Effect.succeed([
+                {
+                  poolAddress: "pool1",
+                  positionPubKey: "pubkey2",
+                  lowerBinId: 4980,
+                  upperBinId: 5020,
+                },
+              ]),
+          }),
+          db,
+          makeMockMemory(),
+          trackedPositions,
+          ["pool1"],
+        );
+        expect(reconciled.succeeded).toBe(true);
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([]);
+        const closed = yield* db.getPosition(pos.positionId);
+        expect(closed?.closedAt).not.toBeNull();
+        expect(closed?.realizedPnlUsd).toBeNull();
+        expect(trackedPositions.has(sibling.positionId)).toBe(true);
+        const events = yield* db.getPositionEvents("pool1");
+        expect(
+          events.some(
+            (event) =>
+              event.event === "EXIT_ATTEMPT" &&
+              event.metadata?.includes("resolution_attempt") &&
+              event.metadata?.includes("chain_absent") &&
+              event.metadata?.includes("pricing"),
+          ),
+        ).toBe(true);
+      }),
+      dbLayer,
+    );
+  });
+
+  it("keeps a pending close unresolved when the database close fails", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pos = makePosition("pool1", "pubkey1");
+        yield* db.savePosition(pos);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        const failingDb = {
+          ...db,
+          closePosition: () => Effect.fail(new Error("disk full")),
+        };
+        yield* reconcilePositions(
+          makeMockAdapter({ getAllWalletPositions: () => Effect.succeed([]) }),
+          failingDb,
+          makeMockMemory(),
+          new Map<string, PositionRecord>(),
+          ["pool1"],
+        );
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([pos.positionId]);
+        expect(yield* db.getPosition(pos.positionId)).not.toBeNull();
+        const events = yield* db.getPositionEvents("pool1");
+        expect(
+          events.some(
+            (event) =>
+              event.event === "EXIT_ATTEMPT" && event.metadata?.includes("resolution_attempt"),
+          ),
+        ).toBe(true);
+      }),
+      dbLayer,
+    );
+  });
+
+  it("keeps a pending close unresolved when resolution metadata cannot be persisted", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pos = makePosition("pool1", "pubkey1");
+        yield* db.savePosition(pos);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        const failingDb = {
+          ...db,
+          savePositionEvent: () => Effect.fail(new Error("disk full")),
+        };
+        yield* reconcilePositions(
+          makeMockAdapter({ getAllWalletPositions: () => Effect.succeed([]) }),
+          failingDb,
+          makeMockMemory(),
+          new Map<string, PositionRecord>(),
+          ["pool1"],
+        );
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([pos.positionId]);
+        expect((yield* db.getPosition(pos.positionId))?.closedAt).toBeNull();
+      }),
+      dbLayer,
+    );
+  });
+
+  it("restores a pending position when the chain proves it still exists", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pos = makePosition("pool1", "pubkey1");
+        yield* db.savePosition(pos);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        const trackedPositions = new Map<string, PositionRecord>();
+        const reconciled = yield* reconcilePositions(
+          makeMockAdapter({
+            getAllWalletPositions: () =>
+              Effect.succeed([
+                {
+                  poolAddress: "pool1",
+                  positionPubKey: "pubkey1",
+                  lowerBinId: 4980,
+                  upperBinId: 5020,
+                },
+              ]),
+          }),
+          db,
+          makeMockMemory(),
+          trackedPositions,
+          ["pool1"],
+        );
+        expect(reconciled.succeeded).toBe(true);
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([]);
+        expect(trackedPositions.has(pos.positionId)).toBe(true);
+        expect(yield* db.getAllPositions()).toHaveLength(1);
+      }),
+      dbLayer,
+    );
+  });
+
+  it("leaves a pending close unresolved on RPC failure or Data API omission", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pos = makePosition("pool1", "pubkey1");
+        yield* db.savePosition(pos);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC timeout")),
+          getWalletPositionsFromDatapi: () => Effect.succeed([]),
+        });
+        const reconciled = yield* reconcilePositions(
+          adapter,
+          db,
+          makeMockMemory(),
+          new Map<string, PositionRecord>(),
+          ["pool1"],
+        );
+        expect(reconciled.succeeded).toBe(true);
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([pos.positionId]);
+        expect(yield* db.getAllPositions()).toEqual([]);
       }),
       dbLayer,
     );

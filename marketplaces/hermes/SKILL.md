@@ -46,7 +46,6 @@ Use the installed `prism` wrapper as the product boundary. The release installer
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism version
 prism doctor
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
@@ -73,15 +72,15 @@ prism dev
 
 Decisions are logged to `logs/audit-trail.jsonl`. To stop, send SIGINT (Ctrl+C).
 
-## Three Layers (CLI boundary plus required account)
+## Three Layers (local CLI plus optional cloud features)
 
-The API account is required before `prism setup` and `prism dev` so telemetry,
-errors, feedback, and usage have an owner. Telegram remains optional.
+`prism setup` and `prism dev` run locally. The API account only enables cloud
+telemetry, errors, feedback, subscriptions, and Telegram. Telegram remains optional.
 
 | Layer | Purpose | Required? |
 |---|---|---|
 | CLI (local) | Runs the trading engine, persists positions to SQLite | **Yes** |
-| API (cloud) | Account, telemetry, errors, feedback, whoami, subscription | **Yes for agents** |
+| API (cloud) | Account, telemetry, errors, feedback, whoami, subscription | No |
 | Telegram (chat) | Monitor and control the agent from `@prism_agent_bot` | No |
 
 ## Available Commands
@@ -90,8 +89,8 @@ errors, feedback, and usage have an owner. Telegram remains optional.
 |---|---|
 | `prism dev` | Start the trading engine |
 | `prism setup` | Interactive `.env` wizard |
-| `prism register` | Create the required cloud account |
-| `prism doctor [--fix]` | Validate registration, providers, and local state |
+| `prism register` | Create an optional cloud account |
+| `prism doctor [--fix]` | Validate providers, local state, and optional account |
 | `prism whoami` | Show cloud account info (requires `prism register`) |
 | `prism backtest` | Run a historical simulation |
 | `prism update` | Check for and apply updates |
@@ -103,7 +102,7 @@ errors, feedback, and usage have an owner. Telegram remains optional.
 
 1. **Running `bun run dev` instead of `prism dev`.** `prism dev` goes through the CLI wrapper that resolves the install root and respects config. `bun run dev` bypasses that and may write `.env` to the wrong directory.
 2. **Manually editing `.env`.** Use `prism setup` to update config. Hand-edits work but skip validation.
-3. **Skipping `prism register`.** Registration is required before setup and dev.
+3. **Registering before local setup.** Registration is optional; run `prism setup` directly.
 4. **Setting `PAPER_TRADING=false` without a wallet.** Live mode requires `WALLET_PRIVATE_KEY` in `.env`. Use `prism wallet generate` to create one.
 5. **Forgetting to export `PATH`.** After the one-liner install, `~/.local/bin` must be on `PATH` for the `prism` wrapper to be found.
 

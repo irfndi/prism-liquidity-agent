@@ -31,7 +31,6 @@ Use the installed `prism` wrapper as the product boundary. The release installer
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
-prism register
 prism version
 prism doctor
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL"
@@ -62,27 +61,27 @@ Decisions are logged to `logs/audit-trail.jsonl`. To stop, send SIGINT (Ctrl+C).
 - `prism backtest` — Run backtest
 - `prism update` — Check for updates
 - `prism issue "<msg>"` — Store an issue in Prism Cloud D1
-- `prism register` — Create the required cloud account
-- `prism doctor [--fix]` — Validate registration, providers, and local state
+- `prism register` — Create an optional cloud account
+- `prism doctor [--fix]` — Validate providers, local state, and optional account
 - `prism wallet {generate,import,show}` — Manage the local Solana keypair
 - `prism link-telegram` — Link to `@prism_agent_bot`
 
-## Three Layers (CLI boundary plus required account)
+## Three Layers (local CLI plus optional cloud features)
 
-The API account is required before `prism setup` and `prism dev` so telemetry,
-errors, feedback, and usage have an owner. Telegram remains optional.
+`prism setup` and `prism dev` run locally. The API account only enables cloud
+telemetry, errors, feedback, subscriptions, and Telegram. Telegram remains optional.
 
 | Layer | Purpose | Required? |
 |---|---|---|
 | CLI (local) | Runs the trading engine | **Yes** |
-| API (cloud) | Account, telemetry, errors, feedback, whoami, subscription | **Yes for agents** |
+| API (cloud) | Account, telemetry, errors, feedback, whoami, subscription | No |
 | Telegram (chat) | Monitor from `@prism_agent_bot` | No |
 
 ## Common Mistakes
 
 1. Running `bun run dev` instead of `prism dev` — `prism dev` respects the install root.
 2. Manually editing `.env` — use `prism setup`.
-3. Skipping `prism register` — registration is required before setup and dev.
+3. Registering before local setup — registration is optional; run `prism setup` directly.
 4. Setting `PAPER_TRADING=false` without a wallet — use `prism wallet generate` first.
 5. Forgetting to export `PATH` after install.
 

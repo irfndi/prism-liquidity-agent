@@ -27,6 +27,7 @@ import {
   paperClmmMarkUsd,
 } from "../engine/pnl.js";
 import { makePosition } from "./helpers.js";
+import { PositionCloseError } from "../engine/errors.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -1295,6 +1296,7 @@ type ExitResult = Effect.Success<ReturnType<AdapterApi["exitPosition"]>>;
 function exitResult(overrides: Partial<ExitResult> = {}): ExitResult {
   return {
     txSignature: "tx-exit",
+    txSignatures: ["tx-exit"],
     withdrawnXAtomic: "0",
     withdrawnYAtomic: "0",
     withdrawnUsd: null,
@@ -1543,6 +1545,163 @@ describe("live lifecycle PnL accounting", () => {
     );
   }
 
+  async function runFailedLiveExit(outcome: "unknown" | "not_submitted") {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    let exitCalls = 0;
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      currentPrice: 100,
+    };
+    return runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const deps = {
+          adapter: makeLiveAdapter({
+            exitPosition: () => {
+              exitCalls += 1;
+              return Effect.fail(
+                new PositionCloseError({
+                  message: "close failed",
+                  poolAddress: "pool1",
+                  positionPubKey: "pos-1",
+                  outcome,
+                  stage: outcome === "unknown" ? "confirm" : "build",
+                  confirmedTxSignatures: outcome === "unknown" ? ["sig-1"] : [],
+                  submittedTxSignature: outcome === "unknown" ? "sig-2" : null,
+                  failedIndex: outcome === "unknown" ? 1 : null,
+                  transactionCount: outcome === "unknown" ? 2 : 0,
+                }),
+              );
+            },
+          }),
+          strategy: liveStrategy,
+          db,
+          revenueConfigSvc: liveRevenueConfig,
+          trackedPositions,
+          entryPrep: liveEntryPrep,
+          solPriceUsd: 150,
+          entryStrategySpec: "spot" as const,
+        };
+        yield* executeLive(
+          deps,
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+        );
+        const exit = yield* executeLive(
+          deps,
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "exit" },
+          pool,
+        );
+        const repeated =
+          outcome === "unknown"
+            ? yield* executeLive(
+                deps,
+                { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "exit" },
+                pool,
+              )
+            : null;
+        return {
+          exit,
+          repeated,
+          exitCalls,
+          active: yield* db.getAllPositions(),
+          pending: yield* db.getPendingCloseVerificationPositions(),
+          events: yield* db.getPositionEvents("pool1"),
+          tracked: trackedPositions.get("pos-1"),
+        };
+      }),
+      layer,
+    );
+  }
+
+  it("does not broadcast an EXIT when the durable position row is missing", async () => {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>([
+      [
+        "map-only",
+        makePosition({
+          positionId: "map-only",
+          positionPubKey: "map-only",
+          poolAddress: "pool1",
+        }),
+      ],
+    ]);
+    let exitCalls = 0;
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const exit = yield* executeLive(
+          {
+            adapter: makeLiveAdapter({
+              exitPosition: () => {
+                exitCalls += 1;
+                return Effect.succeed(exitResult({ withdrawnUsd: 1_000 }));
+              },
+            }),
+            strategy: liveStrategy,
+            db,
+            revenueConfigSvc: liveRevenueConfig,
+            trackedPositions,
+            entryPrep: liveEntryPrep,
+            solPriceUsd: 150,
+            entryStrategySpec: "spot" as const,
+          },
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "exit" },
+          {
+            activeBinId: 5000,
+            binStep: 10,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "USDC",
+            currentPrice: 100,
+          },
+        );
+        return {
+          exit,
+          pending: yield* db.getPendingCloseVerificationPositions(),
+          marker: trackedPositions.get("map-only")?.closePendingVerificationAt,
+        };
+      }),
+      layer,
+    );
+    expect(outcome.exit.executed).toBe(false);
+    expect(outcome.exit.error).toContain("Unable to persist pending close verification");
+    expect(outcome.pending).toEqual([]);
+    expect(outcome.marker).toBeUndefined();
+    expect(exitCalls).toBe(0);
+  });
+
+  it("keeps an unknown close tracked as pending exposure and suppresses another send", async () => {
+    const outcome = await runFailedLiveExit("unknown");
+    expect(outcome.exit.executed).toBe(false);
+    expect(outcome.active).toEqual([]);
+    expect(outcome.pending).toEqual(["pos-1"]);
+    expect(outcome.tracked?.closePendingVerificationAt).toEqual(expect.any(Number));
+    expect(outcome.repeated?.skipped).toBe(true);
+    expect(outcome.exit.pendingVerification).toBe(true);
+    expect(outcome.exitCalls).toBe(1);
+    const attempt = outcome.events.find((event) => event.event === "EXIT_ATTEMPT");
+    expect(attempt?.metadata).toContain("sig-1");
+    expect(attempt?.metadata).toContain("sig-2");
+  });
+
+  it("clears pending state when the close was deterministically not submitted", async () => {
+    const outcome = await runFailedLiveExit("not_submitted");
+    expect(outcome.exit.executed).toBe(false);
+    expect(outcome.active).toHaveLength(1);
+    expect(outcome.pending).toEqual([]);
+    expect(outcome.tracked?.closePendingVerificationAt).toBeNull();
+  });
+
   it("debits live close costs from realized PnL and records modeledCostsUsd", async () => {
     // Flat GROSS close: withdrawn 1000 against a 1000 basis. The exit swap and
     // the entry/exit transactions are spent on-chain but carried by no measured
@@ -1566,6 +1725,21 @@ describe("live lifecycle PnL accounting", () => {
     const exitEvent = outcome.events.find((e) => e.event === "EXIT")!;
     const metadata = JSON.parse(exitEvent.metadata ?? "{}");
     expect(metadata.modeledCostsUsd).toBeCloseTo(expectedCostsUsd, 6);
+  });
+
+  it("persists every confirmed close signature for chain reconciliation", async () => {
+    const outcome = await runLiveExitScenario({
+      exit: exitResult({
+        txSignature: "close-sig-1",
+        txSignatures: ["close-sig-1", "close-sig-2"],
+        withdrawnUsd: 1000,
+      }),
+    });
+
+    const exitEvent = outcome.events.find((event) => event.event === "EXIT")!;
+    const metadata = JSON.parse(exitEvent.metadata ?? "{}");
+    expect(metadata.txSignature).toBe("close-sig-1");
+    expect(metadata.txSignatures).toEqual(["close-sig-1", "close-sig-2"]);
   });
 
   it("exit before the claim gate sweeps unclaimed fees into realized PnL (the live-bug pin)", async () => {

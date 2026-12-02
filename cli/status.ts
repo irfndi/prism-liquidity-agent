@@ -8,6 +8,7 @@ import { AdapterLive } from "../engine/adapter-service.js";
 import {
   computeSummaryWithEquity,
   readCliWalletBalance,
+  readPositionsWithPending,
   toJsonOutput,
   type PortfolioSummary,
 } from "./portfolio.js";
@@ -201,6 +202,7 @@ function lastDecisionTimestamp(recentAudit: ReadonlyArray<DecisionRecord>): numb
 function buildPortfolioStatusLines(
   dbPath: string,
   activeCount: number,
+  pendingCloseCount: number,
   summary: PortfolioSummary,
   agentiveMode: boolean,
   agentRuntime: string,
@@ -212,6 +214,9 @@ function buildPortfolioStatusLines(
   return [
     `  Database:    ${dbPath}`,
     `  Positions:   ${activeCount} active`,
+    ...(pendingCloseCount > 0
+      ? [`  Pending EXIT: ${pendingCloseCount} (chain verification, still counted as exposure)`]
+      : []),
     `  Deposited:   $${summary.totalDepositedUsd.toFixed(2)}`,
     `  Current:     $${summary.totalCurrentValueUsd.toFixed(2)}`,
     ...(summary.walletKnown
@@ -327,7 +332,7 @@ network; with no stranded settlements it is fully offline.`,
           const audit = yield* AuditService;
           const config = yield* ConfigService;
 
-          const positions = yield* db.getAllPositions();
+          const positions = yield* readPositionsWithPending(db);
           const recentAudit = yield* audit.getRecentDecisions(10);
           const walletBalanceUsd = yield* readCliWalletBalance();
           const summary = computeSummaryWithEquity(positions, walletBalanceUsd);
@@ -351,6 +356,9 @@ network; with no stranded settlements it is fully offline.`,
           };
 
           const activePositions = positions.filter((p) => p.paperExitedAt === null);
+          const pendingClosePositions = activePositions.filter(
+            (position) => position.closePendingVerificationAt != null,
+          );
 
           function loadSnapshotPrices(): Effect.Effect<Map<string, number>> {
             return Effect.gen(function* () {
@@ -487,7 +495,7 @@ network; with no stranded settlements it is fully offline.`,
             const lines = [
               "🔺 *Prism Status*",
               "",
-              `Positions: ${activePositions.length} active`,
+              `Positions: ${activePositions.length - pendingClosePositions.length} active + ${pendingClosePositions.length} pending close`,
               `Deposited: $${summary.totalDepositedUsd.toFixed(2)}`,
               `Current:   $${summary.totalCurrentValueUsd.toFixed(2)}`,
               ...(summary.walletKnown
@@ -744,7 +752,8 @@ network; with no stranded settlements it is fully offline.`,
               "============",
               ...buildPortfolioStatusLines(
                 dbPath,
-                activePositions.length,
+                activePositions.length - pendingClosePositions.length,
+                pendingClosePositions.length,
                 summary,
                 config.agentiveMode,
                 config.agentRuntime,

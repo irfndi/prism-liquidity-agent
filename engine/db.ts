@@ -437,7 +437,10 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
           executed INTEGER,
           paper_trading INTEGER,
           tx_signature TEXT,
-          error TEXT
+          error TEXT,
+          rule_ids_json TEXT,
+          policy_version TEXT,
+          position_id TEXT
         );
       `);
 
@@ -1067,6 +1070,38 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       // behaviour, never a fabricated credit).
       if (hasTable(db, "positions") && !hasColumn(db, "positions", "entry_overhead_usd")) {
         db.exec("ALTER TABLE positions ADD COLUMN entry_overhead_usd REAL");
+      }
+    },
+  },
+  {
+    version: 27,
+    name: "audit_attribution",
+    up(db) {
+      if (hasTable(db, "audit") && !hasColumn(db, "audit", "rule_ids_json")) {
+        db.exec("ALTER TABLE audit ADD COLUMN rule_ids_json TEXT");
+      }
+      if (hasTable(db, "audit") && !hasColumn(db, "audit", "policy_version")) {
+        db.exec("ALTER TABLE audit ADD COLUMN policy_version TEXT");
+      }
+      if (hasTable(db, "audit") && !hasColumn(db, "audit", "position_id")) {
+        db.exec("ALTER TABLE audit ADD COLUMN position_id TEXT");
+      }
+      if (hasTable(db, "audit")) {
+        db.exec(
+          "CREATE INDEX IF NOT EXISTS idx_audit_position_id ON audit(position_id, action, timestamp)",
+        );
+      }
+    },
+  },
+  {
+    version: 28,
+    name: "close_pending_verification",
+    up(db) {
+      if (
+        hasTable(db, "positions") &&
+        !hasColumn(db, "positions", "close_pending_verification_at")
+      ) {
+        db.exec("ALTER TABLE positions ADD COLUMN close_pending_verification_at INTEGER");
       }
     },
   },

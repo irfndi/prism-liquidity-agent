@@ -13,8 +13,8 @@
 \* and `NoEconomicExitOnPositiveCarry` is the invariant it violates.
 \*
 \* Run:
-\*   java -cp tla2tools.jar tlc2.TLC -config PolicyFixed.cfg Policy.tla
-\*   java -cp tla2tools.jar tlc2.TLC -config PolicyBuggy.cfg Policy.tla
+\*   bunx everystate -config PolicyFixed.cfg Policy.tla
+\*   bunx everystate -config PolicyBuggy.cfg Policy.tla
 
 EXTENDS Naturals, Integers, TLC
 

@@ -12,6 +12,19 @@ export class AdapterError extends Data.TaggedError("AdapterError")<{
   readonly cause?: unknown;
 }> {}
 
+export class PositionCloseError extends Data.TaggedError("PositionCloseError")<{
+  readonly message: string;
+  readonly poolAddress: string;
+  readonly positionPubKey: string;
+  readonly outcome: "unknown" | "not_submitted";
+  readonly stage: "build" | "send" | "confirm" | "post_broadcast";
+  readonly confirmedTxSignatures: readonly string[];
+  readonly submittedTxSignature: string | null;
+  readonly failedIndex: number | null;
+  readonly transactionCount: number;
+  readonly cause?: unknown;
+}> {}
+
 export class SwapQuoteError extends Data.TaggedError("SwapQuoteError")<{
   readonly message: string;
   readonly cause?: unknown;

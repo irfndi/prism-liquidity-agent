@@ -70,7 +70,7 @@ There are also optional peripheral subprojects:
 
 | File                                                  | Purpose                                                                                                                                       |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `package.json`                                        | Root manifest, scripts, dependencies. Current version `0.1.3`.                                                                                |
+| `package.json`                                        | Root manifest, scripts, dependencies. Current version `0.2.52`.                                                                                |
 | `tsconfig.json`                                       | Strict TypeScript config for `engine/`, `ops/`, `bench/`, `cli/`, `types/`.                                                                   |
 | `vitest.config.ts`                                    | Engine test config; coverage thresholds and exclusions.                                                                                       |
 | `tsdown.config.ts`                                    | Build config for the engine bundle (`engine/index.ts` → `dist/index.mjs`).                                                                    |
@@ -187,7 +187,7 @@ Do not import service implementations directly in program logic. `Layer.provide`
 6. Decision rules evaluate per position, in order: `EXIT` → `REBALANCE` → `HOLD`, then at most one `ENTER` per pool. Deterministic `EXIT` conditions (TVL drop, low fee/IL, volume authenticity, volatility gate, trailing stop) only fire for pools with a tracked position — positionless pools take the ENTER/HOLD path only. Pool-level EXIT triggers exit every position on the pool; the trailing stop, OOR tracking and REBALANCE evaluation run independently per position (see Multiple positions per pool). An OOR or low-yield EXIT puts the pool behind a re-entry cooldown (`OOR_COOLDOWN_MS`, escalating to `REPEAT_OOR_COOLDOWN_MS` after repeated OOR exits); with `FEE_DENSITY_COOLDOWNS` on, the low-yield cooldown is linearly interpolated between the static `OOR_COOLDOWN_MS` and `FEE_DENSITY_COOLDOWN_MIN_MS` by the Data-API-measured fee density (`fees24hUsd / tvlUsd` per day), so high-fee-density pools re-enter sooner while thin pools stay cooled down — modeled (DexScreener/gecko) and fabricated (heuristic) fees are excluded, and the duration falls back to the static cooldown whenever measured fees are unavailable.
 7. `risk.evaluate` gates execution per decision: `EXIT` is always approved first (capital protection beats the confidence gate), then the confidence gate and remaining structural checks. `HOLD` skips risk evaluation entirely (it executes nothing; rejections used to spam warning memory and suppress the good-HOLD branch). Portfolio value for the drawdown/allocation/size gates is `walletBalanceUsd + Σ openPositions.currentValueUsd`; the per-pool gates measure the pool's AGGREGATE exposure across all its positions.
 8. `audit.recordDecision` logs every decision (errors swallowed).
-9. Execution updates the in-memory `trackedPositions` Map (keyed by position identity, not pool address) and persists to SQLite via `db.savePosition`. EXIT soft-closes the targeted row via `db.closePosition(positionId, …)` (sets `closed_at` + `realized_pnl_usd`, row kept for history); `db.deletePosition` is reserved for true cleanup (stale paper rows, externally-closed positions).
+9. Execution updates the in-memory `trackedPositions` Map (keyed by position identity, not pool address) and persists to SQLite via `db.savePosition`. EXIT soft-closes the targeted row via `db.closePosition(positionId, …)` (sets `closed_at` + `realized_pnl_usd`, row kept for history). An unknown close stays tracked as pending exposure until chain resolution; chain absence closes the retained row with `realized_pnl_usd = NULL`. `db.deletePosition` is reserved for true cleanup (stale paper rows and identity replacement).
 
 ### Market-scan mode (universe-driven trading, no manual watchlist)
 
@@ -224,6 +224,7 @@ The engine is not position-count-limited by code: `MAX_OPEN_POSITIONS` has a def
 | `FEE_DENSITY_COOLDOWNS` | `true` | `false` (or keep — floor is configurable to 0) |
 | `MIN_REBALANCE_INTERVAL_MS` | `86400000` (24 h) | `0` |
 | `TRAILING_STOP_CONFIRM_CYCLES` | `2` | `1` |
+| `DECISION_KERNEL_PROTECT_SHADOW` | `false` | `true` for parity logging only; never changes decisions |
 | `MARKET_SCAN_TOP_K` / `MAX_POOLS` | `30` / `60` | `100`-`200` / `200`-`500` |
 | `MARKET_SCAN_MIN_FEE_APR` | `25` | `25`-`50` (hot pools only) |
 
@@ -236,7 +237,8 @@ Systemic constraints, not config: (1) **RPC budget** — ~4-8 calls per pool per
 - **What it counts (live):** native SOL lamports (`getBalance`) plus **every SPL token account the wallet holds across BOTH the Token Program and Token-2022** — two unfiltered `getParsedTokenAccountsByOwner` reads, zero-amount (rent-only) ATAs skipped, amounts accumulated per mint. This includes wSOL ATAs (distinct storage from native SOL, so no double-count) and the pool-token residues / single-sided-entry leftovers / reward mints the old SOL+USDC-only read left invisible.
 - **Valuation is fail-closed:** all discovered mints plus native SOL are priced in ONE batched `fetchTokenPrices(allMints, { useFallback: false })` (Jupiter accepts the csv; the price chain handles caching). A token with **no resolvable USD price is SKIPPED** with a one-time-per-process warn — there is deliberately **NO fallback price** in the wallet path (the old hardcoded `$165` SOL fallback is how a SOL-heavy wallet over-reported by ~$27). Shrinking the measured portfolio only pauses new entries; EXITs stay free and sizing keeps its own min floor, so capital is protected. An RPC/parse error in the read fails the Effect (the caller degrades).
 - **Live read failure degrades, never fails a pool:** on a failed wallet read the cycle reuses the last known value (stale) with **one** `console.error` warn for that cycle, and keeps evaluating every pool. Paper mode (and walletless live) uses `config.paperPortfolioUsd` and never touches the chain read. The previous per-pool "live + no EXIT pending + read failed → fail the pool" branch is removed.
-- **Cache + invalidation:** the 30s adapter cache (`cachedWalletBalance`) and `invalidateBalanceCaches` are unchanged; `invalidateBalanceCaches` runs after every mutating tx. `enterPosition` invalidates **AFTER** `confirmTransaction` (mirroring exit/rebalance/claims) — invalidating before confirmation re-fills the cache with the pre-tx balance and serves that stale value for the whole TTL.
+- **Post-attempt refresh:** after any live ENTER/EXIT attempt, including a failed or unknown result, the cycle re-reads the wallet before sizing later pools. A failed re-read blocks further entries for that cycle. An unknown close also blocks further entries even when the re-read succeeds, because returned cash and retained pending exposure may overlap until chain resolution.
+- **Cache + invalidation:** the 30s adapter cache (`cachedWalletBalance`) is invalidated after every mutating tx and on every `enterPosition` / `exitPosition` attempt, including broadcast/confirmation failure. `enterPosition` still invalidates **AFTER** a successful `confirmTransaction` before measuring entry overhead — invalidating too early re-fills the cache with the pre-tx balance — and an `ensuring` invalidation covers every failure path.
 
 ### Batch wallet-reserve gate (SOL-funded entries, issue #170)
 
@@ -250,7 +252,7 @@ In SOL-funded mode (autonomous `canary`/`live`), entries buy pool-token deficits
 
 ### Position persistence
 
-`trackedPositions` is only an in-memory cache, keyed by **position identity** (`PositionRecord.positionId`): the on-chain position pubkey for live positions, a stable synthetic `paper-<pool>-<uuid>` id for paper positions. At startup `program.ts` loads all rows from `positions` into the Map by `position_id`, and every state change (ENTER, EXIT, REBALANCE, trailing-stop update, fee claim) is written back to SQLite per position row. Active-position queries (`getAllPositions`) exclude rows with `paper_exited_at` or `closed_at` set; history queries (`getClosedPositions`) return them. Every per-position DB method (`getPosition`, `closePosition`, `markPaperExited`, `deletePosition`, `updatePositionValue`) takes the position id — pool addresses are no longer unique keys.
+`trackedPositions` is only an in-memory cache, keyed by **position identity** (`PositionRecord.positionId`): the on-chain position pubkey for live positions, a stable synthetic `paper-<pool>-<uuid>` id for paper positions. At startup `program.ts` loads active rows plus durable pending-close rows into the Map by `position_id`, and every state change (ENTER, EXIT, REBALANCE, trailing-stop update, fee claim) is written back to SQLite per position row. `getAllPositions` excludes rows with `paper_exited_at`, `closed_at`, or `close_pending_verification_at` set; pending rows are restored separately so they still count as exposure and capacity. History queries (`getClosedPositions`) return closed and paper-exited rows. Every per-position DB method (`getPosition`, `closePosition`, `markPaperExited`, `deletePosition`, `updatePositionValue`) takes the position id — pool addresses are no longer unique keys.
 
 ### Multiple positions per pool (Wave 10)
 
@@ -259,7 +261,7 @@ DLMM natively supports many positions per pool (a tight+wide range pair is a nor
 - **Key model.** The `positions` table is keyed by `position_id` (migration v18 rebuilds the table; live rows keep their pubkey, legacy paper rows get `paper-<pool>` synthetic ids). `position_events` gained a `position_id` column (backfilled from `position_pubkey`) so lifecycle events stay attributable per position, paper included.
 - **Risk gate 2 rework.** The old duplicate-pool guard ("Already holding position in pool — use REBALANCE instead") is replaced by the per-pool position-count cap: ENTER is rejected only when the pool is at `MAX_POSITIONS_PER_POOL`. Per-pool exposure is bounded by the allocation framework across the SUM of that pool's positions: `evaluatePerPoolAllocation` and risk gate 6 both compute `poolCap = maxPerPoolAllocationPct × portfolioValue − Σ poolPositions.currentValueUsd` and cap/reject the proposed size against the remaining headroom.
 - **Decision loop.** `evaluatePool` returns one decision per held position plus at most one ENTER per pool-cycle. The ENTER slot is skipped when any position of the pool exits in the same cycle (never exit-and-reenter in one pass). `AgentDecision.positionId` carries the target position through risk evaluation and execution; untargeted EXIT/REBALANCE decisions resolve to the pool's single position or fail closed when ambiguous.
-- **Reconcile.** `reconcilePositions` matches on-chain positions to rows by `position_pubkey`: a tracked live position missing from the wallet's on-chain set is treated as externally closed and only its own row is removed; range drift syncs onto the record with the same pubkey; a newly discovered on-chain position on a watched pool adds a new row (a second position on an already-tracked pool is discovered, not skipped).
+- **Reconcile.** `reconcilePositions` matches on-chain positions to rows by `position_pubkey`: a tracked live position missing from the wallet's authoritative on-chain set is closed with `realized_pnl_usd = NULL` and a resolution event, while its ledger row is retained; range drift syncs onto the record with the same pubkey; a newly discovered on-chain position on a watched pool adds a new row (a second position on an already-tracked pool is discovered, not skipped). Data API fallback is add-only and never closes or removes a row.
 - **Events & alerts.** `position_events` rows carry both `pool_address` and `position_id`; per-position flows (OOR tracking, range-consumption warnings, fee claims, exits) target the right row. Telegram alert cooldowns key on `type + pool + positionId` for position-originated alerts so two positions on one pool throttle independently.
 - **CLI.** `prism portfolio` and `prism portfolio history` list every position individually, each labeled with a `Position:` identity line (pubkey or synthetic id); summaries aggregate across all positions. `prism status` is unchanged in shape.
 
@@ -361,12 +363,15 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
 ## Testing
 
 - **The gate is `bun run verify`** (`scripts/verify.sh`): the toolchain matrix
-  (`check:toolchain`), typecheck + lint + format, the full vitest suite, `bend PROOF.bend`, TLC on
-  every fixed config (`LedgerFixed`, `PolicyFixed`, `TaExhaustionFixed`, `TaExhaustionWin`,
-  `TaExhaustionToxic`, `ResilienceFixed`), and TLC on every buggy config (`LedgerBuggy`,
-  `PolicyBuggy`, `TaExhaustionBuggy`, `ResilienceBuggy`) which **must fail**. The buggy configs are
-  the negative controls — if one ever passes, the model stopped detecting the regression it exists
-  for. A change that cannot pass all gates is not done.
+  (`check:toolchain`), typecheck + lint + format, the full vitest suite, `bend PROOF.bend`,
+  everystate on every fixed config (`LedgerFixed`, `PolicyFixed`, `TaExhaustionFixed`,
+  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`), and everystate on every buggy
+  config (`LedgerBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`, `ResilienceBuggy`) which **must
+  fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
+  detecting the regression it exists for. A change that cannot pass all gates is not done.
+- CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
+  change. everystate is a lockfile-pinned devDependency with a native launcher, so the gate needs
+  no JDK and downloads no mutable jar.
 - Formal assets: `native/bend/{kernels,LAWS,PROOF}.bend` (strategy + PnL + selection + hold +
   TA-exhaustion policy + entry-momentum laws, proved by closed evaluation; a wrong constant makes
   `bend` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt), `Policy.tla`
