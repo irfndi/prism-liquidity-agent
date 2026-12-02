@@ -11,8 +11,8 @@
 \* without bound while the wallet drains, so `halt` can never arm.
 \* SubtractOverhead = TRUE models the fix.
 \*
-\* Run: java -cp tla2tools.jar tlc2.TLC -config LedgerFixed.cfg Ledger.tla
-\*      java -cp tla2tools.jar tlc2.TLC -config LedgerBuggy.cfg Ledger.tla
+\* Run: bunx everystate -config LedgerFixed.cfg Ledger.tla
+\*      bunx everystate -config LedgerBuggy.cfg Ledger.tla
 
 EXTENDS Naturals, Integers
 

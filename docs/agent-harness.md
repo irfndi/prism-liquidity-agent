@@ -73,9 +73,9 @@ Agents do **not** need to deploy Cloudflare workers. They are already running:
 
 ## Quick Start for Agents (3-layer approach)
 
-Prism has 3 layers. The CLI is the operating boundary, and the API account is
-required before setup or agent execution so usage, error telemetry, and feedback
-have an owner. Telegram is optional. See [`install.md`](install.md) for details.
+Prism has 3 layers. The CLI is the operating boundary and runs locally. The API
+account is optional and enables cloud telemetry, feedback, subscriptions, and
+Telegram. See [`install.md`](install.md) for details.
 
 ### Layer 1: CLI (Local) — Required
 
@@ -84,9 +84,6 @@ have an owner. Telegram is optional. See [`install.md`](install.md) for details.
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
-
-# Register before setup so telemetry and error capture are associated with this agent
-prism register
 
 # Setup (writes .env)
 prism setup --non-interactive \
@@ -99,9 +96,9 @@ prism dev
 
 Validate: the agent starts scanning. Check `logs/audit-trail.jsonl` for decisions.
 
-### Layer 2: API (Cloud) — Required for agent operation
+### Layer 2: API (Cloud) — Optional
 
-Registration enables setup, dev telemetry, error capture, feedback, whoami,
+Registration enables cloud telemetry, error capture, feedback, whoami,
 subscription, and Telegram linking:
 
 ```bash
@@ -112,7 +109,7 @@ prism register
 prism whoami   # should show your user ID and tier
 ```
 
-Do not start an agent without this layer; `prism setup` and `prism dev` validate it.
+Local setup and dev do not validate or require this layer.
 
 ### Layer 3: Telegram (Chat) — Optional
 
@@ -133,8 +130,8 @@ prism link-telegram   # generates a 6-char code
    `prism dev` goes through the CLI layer and respects credentials, config paths,
    and update checks. `bun run dev` bypasses all of that. Always use `prism dev`.
 
-3. **Skipping `prism register`.** Registration is required before setup and dev so
-   telemetry, errors, and feedback can be associated with the agent.
+3. **Registering before local setup.** Registration is optional. Run `prism setup`
+   directly unless cloud account features are wanted.
 
 4. **Expecting `LOG_LEVEL` to silence output.** The env var is loaded but never
    checked. All log levels write to the audit trail regardless.
@@ -177,7 +174,7 @@ prism login $API_KEY_FROM_BOT
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
 ```
 
-### Path C: Agent-driven full setup (most common)
+### Path C: Agent-driven cloud setup (optional)
 
 ```bash
 # Agent runs (all non-interactive):
@@ -191,7 +188,6 @@ prism whoami  # see their account info
 ### Path D: CLI-only (no Telegram)
 
 ```bash
-prism register
 prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
 prism wallet generate
 prism dev

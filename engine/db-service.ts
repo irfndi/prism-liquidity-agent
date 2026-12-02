@@ -102,9 +102,17 @@ export interface PositionRecord {
    * deposit-only. NULL on legacy rows → no subtraction (old behaviour).
    */
   entryOverheadUsd?: number | null | undefined;
+  /** Durable marker for a close whose chain outcome is not yet known. */
+  closePendingVerificationAt?: number | null | undefined;
 }
 
-export type PositionEventType = "ENTER" | "EXIT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+export type PositionEventType =
+  | "ENTER"
+  | "EXIT"
+  | "EXIT_ATTEMPT"
+  | "REBALANCE"
+  | "CLAIM"
+  | "COMPOUND";
 
 export interface PositionEventRecord {
   id: string;
@@ -133,6 +141,9 @@ export interface AuditRecord {
   paperTrading: boolean;
   txSignature: string | null;
   error: string | null;
+  ruleIdsJson: string | null;
+  policyVersion: string | null;
+  positionId: string | null;
 }
 
 /**
@@ -152,9 +163,17 @@ function queryAll<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): 
   return db.query<T, SQLQueryBindings[]>(sql).all(...params);
 }
 
-function runOne(db: Database, sql: string, ...params: unknown[]): void {
+function runOne(db: Database, sql: string, ...params: unknown[]): number {
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  (db.run as (sql: string, ...params: unknown[]) => void)(sql, ...params);
+  const result = (db.run as (sql: string, ...params: unknown[]) => { changes: number | bigint })(
+    sql,
+    ...params,
+  );
+  return Number(result.changes);
+}
+
+function requireOneChange(changes: number, entity: string): void {
+  if (changes !== 1) throw new Error(`${entity} affected ${changes} rows; expected exactly one`);
 }
 
 function isVecMemoryMissingError(e: Error): boolean {
@@ -375,7 +394,7 @@ export const DbLive = (dbPath?: string) =>
           Effect.sync(() => {
             const rows = queryAll<DbRow>(
               db,
-              "SELECT * FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL",
+              "SELECT * FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL AND close_pending_verification_at IS NULL",
             );
             return rows.map(rowToPosition);
           }),
@@ -416,14 +435,60 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         closePosition: (positionId, realizedPnlUsd) =>
+          Effect.try({
+            try: () => {
+              requireOneChange(
+                runOne(
+                  db,
+                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                  Date.now(),
+                  realizedPnlUsd,
+                  positionId,
+                ),
+                `closePosition ${positionId}`,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        markClosePendingVerification: (positionId, at) =>
+          Effect.try({
+            try: () => {
+              requireOneChange(
+                runOne(
+                  db,
+                  "UPDATE positions SET close_pending_verification_at = ? WHERE position_id = ?",
+                  at,
+                  positionId,
+                ),
+                `markClosePendingVerification ${positionId}`,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        clearClosePendingVerification: (positionId) =>
+          Effect.try({
+            try: () => {
+              requireOneChange(
+                runOne(
+                  db,
+                  "UPDATE positions SET close_pending_verification_at = NULL WHERE position_id = ?",
+                  positionId,
+                ),
+                `clearClosePendingVerification ${positionId}`,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getPendingCloseVerificationPositions: () =>
           Effect.sync(() => {
-            runOne(
+            const rows = queryAll<DbRow>(
               db,
-              "UPDATE positions SET closed_at = ?, realized_pnl_usd = ? WHERE position_id = ?",
-              Date.now(),
-              realizedPnlUsd,
-              positionId,
+              "SELECT position_id FROM positions WHERE close_pending_verification_at IS NOT NULL",
             );
+            return rows.map((row) => String(row.position_id));
           }),
 
         finalizeSettlementGroup: (input) =>
@@ -432,7 +497,7 @@ export const DbLive = (dbPath?: string) =>
               db.transaction(() => {
                 runOne(
                   db,
-                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ? WHERE position_id = ?",
+                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, close_pending_verification_at = NULL WHERE position_id = ?",
                   input.finalizedAt,
                   input.realizedPnlUsd,
                   input.positionId,
@@ -535,8 +600,9 @@ export const DbLive = (dbPath?: string) =>
               db,
               `INSERT INTO audit (
               id, timestamp, cycle_id, pool_address, action, confidence, reasoning,
-              metrics_json, risk_result_json, executed, paper_trading, tx_signature, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              metrics_json, risk_result_json, executed, paper_trading, tx_signature, error,
+              rule_ids_json, policy_version, position_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               record.id,
               record.timestamp,
               record.cycleId,
@@ -550,6 +616,9 @@ export const DbLive = (dbPath?: string) =>
               record.paperTrading ? 1 : 0,
               record.txSignature,
               record.error,
+              record.ruleIdsJson,
+              record.policyVersion,
+              record.positionId,
             );
           }),
 
@@ -1797,6 +1866,7 @@ function rowToPosition(row: DbRow): PositionRecord {
     valuationAnchorBinId: nullableNumberColumn(row.valuation_anchor_bin_id),
     valuationAnchorValueUsd: nullableNumberColumn(row.valuation_anchor_value_usd),
     entryOverheadUsd: nullableNumberColumn(row.entry_overhead_usd),
+    closePendingVerificationAt: nullableNumberColumn(row.close_pending_verification_at),
     tpLadderJson: nullableTextColumn(row.tp_ladder_json),
     invalidationStopPrice: nullableNumberColumn(row.invalidation_stop_price),
   };
@@ -1877,6 +1947,9 @@ function rowToAudit(row: DbRow): AuditRecord {
     paperTrading: Boolean(row.paper_trading),
     txSignature: auditOptionalText(row.tx_signature),
     error: auditOptionalText(row.error),
+    ruleIdsJson: auditOptionalText(row.rule_ids_json),
+    policyVersion: auditOptionalText(row.policy_version),
+    positionId: auditOptionalText(row.position_id),
   };
 }
 

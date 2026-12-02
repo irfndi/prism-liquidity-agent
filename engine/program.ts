@@ -128,6 +128,7 @@ import {
   BlacklistError,
   DiscoverPoolsError,
   EntryPrepError,
+  PositionCloseError,
   underlyingErrorMessage,
 } from "./errors.js";
 import {
@@ -1395,6 +1396,15 @@ function resolveTargetPosition(
   return poolPositions.length === 1 ? poolPositions[0] : undefined;
 }
 
+function pendingMutationPosition(
+  trackedPositions: Map<string, PositionRecord>,
+  decision: AgentDecision,
+): PositionRecord | undefined {
+  if (decision.action !== "EXIT" && decision.action !== "REBALANCE") return undefined;
+  const target = resolveTargetPosition(trackedPositions, decision);
+  return target?.closePendingVerificationAt != null ? target : undefined;
+}
+
 /** On-chain position identity from either reconcile source (chain or Data API). */
 interface ReconcilablePosition {
   readonly poolAddress: string;
@@ -1410,9 +1420,9 @@ function resolveReconcileWallet(adapter: AdapterApi): string | null | undefined 
 }
 
 /**
- * Delete loop — chain-only. A Data API feed must never drive a removal:
- * a stale/partial crawl would falsely mark a live position as externally
- * closed and delete real capital.
+ * Chain-only external-close resolution. A Data API feed must never drive a
+ * close: a stale/partial crawl would falsely mark a live position as absent.
+ * The ledger row is retained with unknown realized PnL for forensics.
  */
 function pruneExternallyClosedPositions(
   db: DbApi,
@@ -1424,10 +1434,11 @@ function pruneExternallyClosedPositions(
     for (const [positionId, pos] of trackedPositions) {
       if (pos.positionPubKey && !onChainByPubkey.has(pos.positionPubKey)) {
         console.warn(
-          `Reconciling: position ${positionId} on ${pos.poolAddress} no longer on-chain — removing from tracking`,
+          `Reconciling: position ${positionId} on ${pos.poolAddress} no longer on-chain — closing ledger without realized PnL`,
         );
+        const closed = yield* closeExternallyAbsent(db, pos, "cycle");
+        if (!closed) continue;
         trackedPositions.delete(positionId);
-        yield* persist(`deletePosition ${positionId}`, db.deletePosition(positionId));
         yield* memory
           .upsert({
             category: "warning",
@@ -1436,6 +1447,95 @@ function pruneExternallyClosedPositions(
           })
           .pipe(Effect.catch(() => Effect.void));
       }
+    }
+  });
+}
+
+function saveCloseResolutionEvent(
+  db: DbApi,
+  pos: PositionRecord,
+  resolution: "chain_absent" | "chain_present",
+  source: "cycle" | "pending",
+): Effect.Effect<boolean, never> {
+  return db
+    .savePositionEvent({
+      id: randomUUID(),
+      poolAddress: pos.poolAddress,
+      positionPubKey: pos.positionPubKey,
+      positionId: pos.positionId,
+      event: "EXIT_ATTEMPT",
+      valueUsd: null,
+      feesUsd: null,
+      price: null,
+      metadata: {
+        phase: resolution === "chain_absent" ? "resolution_attempt" : "resolution",
+        resolution,
+        source,
+        ...(resolution === "chain_absent"
+          ? { realizedPnlUsd: null, pricing: "unresolved" }
+          : undefined),
+      },
+      createdAt: Date.now(),
+    })
+    .pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+}
+
+/** Preserve the ledger when an authoritative chain read proves the account absent. */
+function closeExternallyAbsent(
+  db: DbApi,
+  pos: PositionRecord,
+  source: "cycle" | "pending",
+): Effect.Effect<boolean, never> {
+  return Effect.gen(function* () {
+    const recorded = yield* saveCloseResolutionEvent(db, pos, "chain_absent", source);
+    if (!recorded) return false;
+    return yield* db.closePosition(pos.positionId, null).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+  });
+}
+
+function resolvePendingCloses(
+  db: DbApi,
+  memory: MemoryApi,
+  trackedPositions: Map<string, PositionRecord>,
+  onChainByPubkey: ReadonlyMap<string, ReconcilablePosition>,
+  pendingIds: readonly string[],
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    for (const positionId of pendingIds) {
+      const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (pos === null || pos.positionPubKey === null) continue;
+      if (onChainByPubkey.has(pos.positionPubKey)) {
+        const restored = { ...pos, closePendingVerificationAt: null };
+        const saved = yield* db.savePosition(restored).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        if (!saved) continue;
+        const cleared = yield* db.clearClosePendingVerification(positionId).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        if (!cleared) continue;
+        trackedPositions.set(positionId, restored);
+        yield* saveCloseResolutionEvent(db, pos, "chain_present", "pending");
+        continue;
+      }
+      const closed = yield* closeExternallyAbsent(db, pos, "pending");
+      if (!closed) continue;
+      trackedPositions.delete(positionId);
+      yield* memory
+        .upsert({
+          category: "warning",
+          content: `Pending close for ${positionId} resolved from an authoritative chain read: position is absent.`,
+          poolAddress: pos.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
     }
   });
 }
@@ -1618,11 +1718,13 @@ export function reconcilePositions(
     const watchedPoolSet = new Set(poolsToScan);
     const unresolvedPoolAddresses = new Set<string>();
 
-    // # Delete loop — chain-only. A Data API feed must never drive a removal:
-    // a stale/partial crawl would falsely mark a live position as externally
-    // closed and delete real capital. On the Data API path this loop is
-    // skipped entirely.
+    // Chain-only close resolution. A Data API feed may discover positions but
+    // must never close or remove one from a stale or partial crawl.
     if (source === "chain") {
+      const pendingIds = yield* db
+        .getPendingCloseVerificationPositions()
+        .pipe(Effect.catch(() => Effect.succeed([])));
+      yield* resolvePendingCloses(db, memory, trackedPositions, onChainByPubkey, pendingIds);
       yield* pruneExternallyClosedPositions(db, memory, trackedPositions, onChainByPubkey);
     }
 
@@ -1992,7 +2094,7 @@ function savePaperLadderLeg(
   halfSize: number,
   label: "tight" | "wide",
   pairId: string,
-): Effect.Effect<void, never> {
+): Effect.Effect<string, never> {
   return Effect.gen(function* () {
     const pos = makePaperPositionRecord({
       decision,
@@ -2039,7 +2141,16 @@ function savePaperLadderLeg(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
+    return pos.positionId;
   });
+}
+
+interface DecisionExecutionResult {
+  executed: boolean;
+  error: string | undefined;
+  skipped?: boolean | undefined;
+  pendingVerification?: boolean | undefined;
+  positionIds?: readonly string[] | undefined;
 }
 
 /** Paper ENTER: laddered tight+wide pair or a single position (paper/live parity range). */
@@ -2050,7 +2161,7 @@ function executePaperEnter(
   entryStrategySpec: EntryStrategySpec,
   signalTimestamp: number | undefined,
   signalSnapshotId: number | undefined,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     // Legacy parity: re-entering a pool whose live position was paper-exited
     // keeps the live identity so the rows merge instead of duplicating.
@@ -2078,22 +2189,25 @@ function executePaperEnter(
         ladderPlan.wideHalf,
         deps.entryDipOffsetBins,
       );
+      const positionIds: string[] = [];
       for (const [range, label] of [[tightRange, "tight"] as const, [wideRange, "wide"] as const]) {
-        yield* savePaperLadderLeg(
-          deps,
-          decision,
-          pool,
-          entryStrategySpec,
-          signalTimestamp,
-          signalSnapshotId,
-          range.lowerBinId,
-          range.upperBinId,
-          halfSize,
-          label,
-          pairId,
+        positionIds.push(
+          yield* savePaperLadderLeg(
+            deps,
+            decision,
+            pool,
+            entryStrategySpec,
+            signalTimestamp,
+            signalSnapshotId,
+            range.lowerBinId,
+            range.upperBinId,
+            halfSize,
+            label,
+            pairId,
+          ),
         );
       }
-      return { executed: true, error: undefined };
+      return { executed: true, error: undefined, positionIds };
     }
     // Paper/live parity: the simulated range comes from the same
     // recommendBinRange live entries use, so paper validates real behavior.
@@ -2151,7 +2265,7 @@ function executePaperEnter(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
-    return { executed: true, error: undefined };
+    return { executed: true, error: undefined, positionIds: [pos.positionId] };
   });
 }
 
@@ -2340,7 +2454,7 @@ function executePaperExit(
   deps: PaperExecDeps,
   decision: AgentDecision,
   pool: PaperExecPool,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     const pos = resolveTargetPosition(deps.trackedPositions, decision);
     if (!pos) {
@@ -2479,7 +2593,7 @@ function executePaperRebalance(
   deps: PaperExecDeps,
   decision: AgentDecision,
   pool: PaperExecPool,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   const params = decision.rebalanceParams;
   if (!params) {
     return Effect.succeed({
@@ -2597,7 +2711,7 @@ export function executePaper(
   },
   signalTimestamp?: number,
   signalSnapshotId?: number,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     if (decision.action === "ENTER" && decision.positionSizeUsd) {
       return yield* executePaperEnter(
@@ -2715,6 +2829,35 @@ interface RotationArmDeps {
 
 /** Live EXIT result data (adapter withdrawal + sweep accounting). */
 type LiveExitResultData = Effect.Success<ReturnType<AdapterApi["exitPosition"]>>;
+
+function targetPositionId(decision: AgentDecision, pos: PositionRecord | undefined): string | null {
+  return decision.positionId ?? pos?.positionId ?? null;
+}
+
+function finalAuditPositionIds(
+  decision: AgentDecision,
+  pos: PositionRecord | undefined,
+  positionIds: readonly string[],
+): readonly (string | null)[] {
+  if (decision.action === "ENTER" && positionIds.length > 0) return [...new Set(positionIds)];
+  return [targetPositionId(decision, pos)];
+}
+
+function exitTxEvidence(exitResultData: LiveExitResultData | null) {
+  const candidates = [
+    ...(exitResultData?.txSignatures ?? []),
+    ...(exitResultData?.txSignature ? [exitResultData.txSignature] : []),
+  ];
+  const txSignatures = [
+    ...new Set(
+      candidates.filter(
+        (signature) =>
+          signature.length > 0 && signature !== "batch-confirmed" && signature !== "empty-reap",
+      ),
+    ),
+  ];
+  return { txSignature: txSignatures[0] ?? null, txSignatures };
+}
 
 /**
  * Rug detection: a live position closed at a catastrophic realized loss arms
@@ -3230,7 +3373,7 @@ function executeLiveEnterPosition(
   signalSnapshotId: number | undefined,
   preparation: EntryPreparationOutcome | null,
   entryOperation: ExecutionOperationRecord | null,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   const autonomous = deps.autonomous;
   return Effect.gen(function* () {
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
@@ -3306,7 +3449,7 @@ function executeLiveEnterPosition(
       pos.positionId,
       enterResult.result.txSignature,
     );
-    return { executed: true, error: undefined };
+    return { executed: true, error: undefined, positionIds: [pos.positionId] };
   });
 }
 
@@ -3359,6 +3502,138 @@ function planLiveExitOperation(
   });
 }
 
+function closeAttemptMetadata(
+  closeError: PositionCloseError | null,
+  message: string,
+  exitReason: string,
+) {
+  const base = {
+    phase: "attempt",
+    pendingVerification: true,
+    error: message,
+    exitReason,
+  };
+  if (closeError === null) {
+    return {
+      ...base,
+      outcome: "unknown",
+      stage: "post_broadcast",
+      confirmedTxSignatures: [],
+      submittedTxSignature: null,
+      failedIndex: null,
+      transactionCount: 0,
+    };
+  }
+  return {
+    ...base,
+    outcome: closeError.outcome,
+    stage: closeError.stage,
+    confirmedTxSignatures: closeError.confirmedTxSignatures,
+    submittedTxSignature: closeError.submittedTxSignature,
+    failedIndex: closeError.failedIndex,
+    transactionCount: closeError.transactionCount,
+  };
+}
+
+function recordExitAttempt(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pos: PositionRecord,
+  closeError: PositionCloseError | null,
+  message: string,
+): Effect.Effect<void, never> {
+  return deps.db
+    .savePositionEvent({
+      id: randomUUID(),
+      poolAddress: decision.poolAddress,
+      positionPubKey: pos.positionPubKey,
+      positionId: pos.positionId,
+      event: "EXIT_ATTEMPT",
+      valueUsd: null,
+      feesUsd: null,
+      price: null,
+      metadata: closeAttemptMetadata(closeError, message, decision.reasoning),
+      createdAt: Date.now(),
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+function clearNotSubmittedPending(
+  db: LiveExecDeps["db"],
+  pos: PositionRecord,
+  closeError: PositionCloseError | null,
+) {
+  if (closeError?.outcome !== "not_submitted") return Effect.succeed(false);
+  return db.clearClosePendingVerification(pos.positionId).pipe(
+    Effect.as(true),
+    Effect.catch(() => Effect.succeed(false)),
+    Effect.tap(() =>
+      Effect.sync(() => {
+        pos.closePendingVerificationAt = null;
+      }),
+    ),
+  );
+}
+
+function handleLiveExitFailure<T>(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pos: PositionRecord,
+  err: T,
+) {
+  const closeError = err instanceof PositionCloseError ? err : null;
+  const message = err instanceof Error ? err.message : String(err);
+  return Effect.gen(function* () {
+    if (yield* clearNotSubmittedPending(deps.db, pos, closeError)) {
+      console.error("Live EXIT failed", { pool: decision.poolAddress, err: message });
+      return { result: null, error: message, closeError };
+    }
+    yield* recordExitAttempt(deps, decision, pos, closeError, message);
+    console.error("Live EXIT failed", { pool: decision.poolAddress, err: message });
+    return { result: null, error: message, closeError };
+  });
+}
+
+function saveFailedExitOperation(
+  db: LiveExecDeps["db"],
+  operation: ExecutionOperationRecord,
+  closeError: PositionCloseError | null,
+  error: string,
+): Effect.Effect<void, never> {
+  const unknown = closeError?.outcome !== "not_submitted";
+  return db
+    .saveExecutionOperation({
+      ...operation,
+      status: unknown ? "submitted" : "failed",
+      txSignature: closeError?.submittedTxSignature ?? operation.txSignature,
+      error,
+      updatedAt: Date.now(),
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+function preparePendingClose(
+  deps: LiveExecDeps,
+  pos: PositionRecord,
+  exitOperation: ExecutionOperationRecord | null,
+): Effect.Effect<boolean, never> {
+  return Effect.gen(function* () {
+    const pendingAt = Date.now();
+    const marked = yield* deps.db.markClosePendingVerification(pos.positionId, pendingAt).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+    if (!marked) return false;
+    pos.closePendingVerificationAt = pendingAt;
+    if (exitOperation) {
+      yield* deps.db
+        .saveExecutionOperation({ ...exitOperation, status: "submitted", updatedAt: pendingAt })
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    return true;
+  });
+}
+
 /** Run the on-chain EXIT + confirm/fail bookkeeping for a live position row. */
 function runLiveExitPosition(
   deps: LiveExecDeps,
@@ -3371,10 +3646,19 @@ function runLiveExitPosition(
     readonly exited: boolean;
     readonly exitError: string | undefined;
     readonly exitResultData: LiveExitResultData | null;
+    readonly closeError: PositionCloseError | null;
   },
   never
 > {
   return Effect.gen(function* () {
+    if (!(yield* preparePendingClose(deps, pos, exitOperation))) {
+      return {
+        exited: false,
+        exitError: "Unable to persist pending close verification before EXIT",
+        exitResultData: null,
+        closeError: null,
+      };
+    }
     const exitResult = yield* deps.adapter
       .exitPosition(decision.poolAddress, positionPubKey, {
         entryOverheadUsd: pos.entryOverheadUsd ?? undefined,
@@ -3388,20 +3672,13 @@ function runLiveExitPosition(
             }),
           ),
         ),
-        // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-        Effect.map((r) => ({ result: r, error: undefined as string | undefined })),
-        Effect.catch((err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.error("Live EXIT failed", {
-            pool: decision.poolAddress,
-            err: msg,
-          });
-          return Effect.succeed({ result: null, error: msg });
-        }),
+        Effect.map((result) => ({ result, error: undefined, closeError: null })),
+        Effect.catch((err) => handleLiveExitFailure(deps, decision, pos, err)),
       );
     const exited = exitResult.result !== null;
     const exitError = exitResult.error;
     const exitResultData = exitResult.result;
+    if (exited) deps.trackedPositions.delete(pos.positionId);
     if (exitOperation && exitResult.result) {
       const confirmedOperation = {
         ...exitOperation,
@@ -3415,23 +3692,16 @@ function runLiveExitPosition(
     }
     if (!exited) {
       if (exitOperation) {
-        yield* deps.db
-          .saveExecutionOperation({
-            ...exitOperation,
-            status: "failed",
-            error: exitError ?? "Live EXIT failed",
-            updatedAt: Date.now(),
-          })
-          .pipe(Effect.catch(() => Effect.void));
+        yield* saveFailedExitOperation(
+          deps.db,
+          exitOperation,
+          exitResult.closeError,
+          exitError ?? "Live EXIT failed",
+        );
       }
-      // A failed close may have left the position half-closed on-chain
-      // (the $27 phantom-row candidate: wallet holds withdrawn funds while
-      // the row still counts in Σpositions). Flag the pool so the next
-      // cycle's reconcile re-reads the wallet's real positions and drops
-      // the row if it is gone — mirroring the atomic-rebalance failure path.
       deps.reconcileRequestedPools?.add(decision.poolAddress);
     }
-    return { exited, exitError, exitResultData };
+    return { exited, exitError, exitResultData, closeError: exitResult.closeError };
   });
 }
 
@@ -4059,6 +4329,14 @@ function recordSignalOutcomeIfKnown(
     .pipe(Effect.catch(() => Effect.void));
 }
 
+/** Pricing provenance for an unpriced exit (rent unknown vs value unknown). */
+function unpricedPricing(overheadUnknown: boolean, isEmptyReap: boolean) {
+  return {
+    pricing: overheadUnknown ? ("rentUnresolved" as const) : ("unresolved" as const),
+    ...(isEmptyReap ? { emptyReap: true as const } : undefined),
+  };
+}
+
 /** EXIT event metadata: full forensics when pricing is unresolved, PnL alone otherwise. */
 function buildExitMetadata(
   realizedPnlUsd: number | null,
@@ -4077,13 +4355,16 @@ function buildExitMetadata(
     grossWithdrawnUsd: exitResultData?.grossWithdrawnUsd ?? null,
     entryOverheadUsd: exitResultData?.entryOverheadUsd ?? 0,
   };
-  if (!pricingUnresolved) return { realizedPnlUsd, modeledCostsUsd, ...basis, ...reason };
-
+  const tx = exitTxEvidence(exitResultData);
+  const isEmptyReap = exitResultData?.isEmptyReap === true;
+  const unpriced = pricingUnresolved || isEmptyReap;
+  if (!unpriced) return { realizedPnlUsd, modeledCostsUsd, ...basis, ...tx, ...reason };
   return {
     realizedPnlUsd,
     modeledCostsUsd,
     ...basis,
-    pricing: overheadUnknown ? "rentUnresolved" : "unresolved",
+    ...tx,
+    ...unpricedPricing(overheadUnknown, isEmptyReap),
     lastMarkUsd: currentValueUsd,
     ...reason,
     ...unresolvedExitRaw(exitResultData),
@@ -5328,7 +5609,10 @@ function bookPreRebalanceClaim(
         valueUsd: null,
         feesUsd: claimedFeesUsd,
         price: pool.currentPrice,
-        metadata: { txSignature: claimResult.txSignature },
+        metadata: {
+          txSignature: claimResult.txSignature,
+          feeTransferTxSignature: claimResult.feeTransferTxSignature ?? null,
+        },
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
@@ -5518,7 +5802,7 @@ function executeLiveRebalance(
   decision: AgentDecision,
   pool: LiveExecPool,
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     const pos = resolveTargetPosition(deps.trackedPositions, decision);
     if (!pos?.positionPubKey) {
@@ -5635,7 +5919,7 @@ function executeLiveExit(
   deps: LiveExecDeps,
   decision: AgentDecision,
   pool: LiveExecPool,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     const pos = resolveTargetPosition(deps.trackedPositions, decision);
     if (!pos) {
@@ -5657,7 +5941,11 @@ function executeLiveExit(
     const exitError = exitRun.exitError;
     const exitResultData = exitRun.exitResultData;
     if (!exited) {
-      return { executed: false, error: exitError };
+      return {
+        executed: false,
+        error: exitError,
+        pendingVerification: pos.closePendingVerificationAt != null,
+      };
     }
     const autonomous = deps.autonomous;
     const attribution = liveAttributionInputs(
@@ -5709,7 +5997,7 @@ function executeLiveEnterPipeline(
   pool: LiveExecPool,
   signalTimestamp: number | undefined,
   signalSnapshotId: number | undefined,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never> {
+): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     const planned = yield* planLiveEntryOperation(deps, decision, pool.tokenX);
     if (planned.fatalError) {
@@ -5791,11 +6079,19 @@ export function executeLive(
   },
   signalTimestamp?: number,
   signalSnapshotId?: number,
-): Effect.Effect<{ executed: boolean; error: string | undefined }, never, never> {
+): Effect.Effect<DecisionExecutionResult, never, never> {
   return Effect.gen(function* () {
     if (!deps.adapter.hasWallet()) {
       console.error("Live trading enabled but no wallet configured");
       return { executed: false, error: "Live trading enabled but no wallet configured" };
+    }
+    const pending = pendingMutationPosition(deps.trackedPositions, decision);
+    if (pending !== undefined) {
+      return {
+        executed: false,
+        skipped: true,
+        error: `Position ${pending.positionId} has an EXIT awaiting chain verification`,
+      };
     }
     if (decision.action === "ENTER" && decision.positionSizeUsd) {
       return yield* executeLiveEnterPipeline(
@@ -5932,8 +6228,12 @@ function cleanupLegacyPaperPositions(
 
     for (const [positionId, pos] of trackedPositions) {
       if (!pos.positionPubKey) {
+        const deleted = yield* db.deletePosition(positionId).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        if (!deleted) continue;
         trackedPositions.delete(positionId);
-        yield* persist(`deletePosition ${positionId}`, db.deletePosition(positionId));
       }
     }
   });
@@ -6237,6 +6537,15 @@ export const program = Effect.gen(function* () {
   const trackedPositions = new Map<string, PositionRecord>();
   for (const pos of allPositions) {
     trackedPositions.set(pos.positionId, pos);
+  }
+  // Unknown closes stay exposed until an authoritative chain read resolves them.
+  // They are excluded from getAllPositions, so restore them explicitly at startup.
+  const pendingCloseIds = yield* db
+    .getPendingCloseVerificationPositions()
+    .pipe(Effect.catch(() => Effect.succeed([])));
+  for (const positionId of pendingCloseIds) {
+    const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (pos !== null) trackedPositions.set(positionId, pos);
   }
 
   const entryFailureBackoff = new Map<string, EntryFailureBackoff>();
@@ -8022,6 +8331,7 @@ export const program = Effect.gen(function* () {
     readonly verdict: "next" | "done" | "go";
     readonly executed: boolean;
     readonly executionError: string | undefined;
+    readonly positionIds: readonly string[] | undefined;
   }
 
   function dispatchRedeployExecution(
@@ -8036,6 +8346,7 @@ export const program = Effect.gen(function* () {
       const snapshotId = signalSnapshotId ?? undefined;
       let executed = false;
       let executionError: string | undefined = undefined;
+      let positionIds: readonly string[] | undefined;
       if (config.paperTrading) {
         const paperResult = yield* executePaper(
           {
@@ -8061,6 +8372,7 @@ export const program = Effect.gen(function* () {
         );
         executed = paperResult.executed;
         executionError = paperResult.error;
+        positionIds = paperResult.positionIds;
       } else if (config.autonomousTokenMode === "shadow") {
         // Shadow mode is no-send for live execution — the redeploy has no HOLD
         // execution path, so the shadow-skipped redeploy is a recorded skip.
@@ -8073,7 +8385,7 @@ export const program = Effect.gen(function* () {
           "[idle-redeploy] skipped — AUTONOMOUS_TOKEN_MODE=shadow blocks live execution (no-send)",
           "[idle-redeploy] shadow mode is no-send for live entries",
         );
-        return { verdict: "next", executed: false, executionError: undefined };
+        return { verdict: "next", executed: false, executionError: undefined, positionIds: [] };
       } else {
         // The live path runs the unchanged paper-validation gate first, then
         // the batch SOL reserve gate, execution, and post-tx refresh.
@@ -8085,6 +8397,7 @@ export const program = Effect.gen(function* () {
           return Effect.gen(function* () {
             let executed = false;
             let executionError: string | undefined = undefined;
+            let positionIds: readonly string[] | undefined;
             // The live path runs the unchanged paper-validation gate first.
             const paperDays = yield* readPaperDays;
             const validation = evaluatePaperValidation({
@@ -8104,7 +8417,12 @@ export const program = Effect.gen(function* () {
                 `[idle-redeploy] [paper-validation] ${validation.reason}`,
                 validation.reason,
               );
-              return { verdict: "done", executed: false, executionError: undefined };
+              return {
+                verdict: "done",
+                executed: false,
+                executionError: undefined,
+                positionIds: [],
+              };
             }
             // Issue #170: the same batch wallet-reserve gate as the in-slot ENTER
             // path — shrink to the free SOL when the widened size does not fit,
@@ -8132,7 +8450,12 @@ export const program = Effect.gen(function* () {
                   "[idle-redeploy] wallet SOL reserve insufficient",
                 );
                 yield* finalizeAppliedProposal(agentState, undefined, false, decision.action);
-                return { verdict: "next", executed: false, executionError: undefined };
+                return {
+                  verdict: "next",
+                  executed: false,
+                  executionError: undefined,
+                  positionIds: [],
+                };
               }
               if (gate.kind === "resized") {
                 idleRedeployLogger.info("Idle redeploy resized to fit free SOL (wallet reserve)", {
@@ -8173,6 +8496,7 @@ export const program = Effect.gen(function* () {
             );
             executed = liveResult.executed;
             executionError = liveResult.error;
+            positionIds = liveResult.positionIds;
             // A live redeploy moved funds out of the wallet: re-read so the rest
             // of the engine sees the post-transaction balance (mirrors the in-slot
             // tail). A failed re-read blocks further entries this cycle.
@@ -8198,13 +8522,13 @@ export const program = Effect.gen(function* () {
               );
               entrySolBudgetKnown = true;
             }
-            return { verdict: "go", executed, executionError };
+            return { verdict: "go", executed, executionError, positionIds };
           });
         }
 
         return yield* dispatchRedeployLive();
       }
-      return { verdict: "go", executed, executionError } as const;
+      return { verdict: "go", executed, executionError, positionIds } as const;
     });
   }
 
@@ -8218,6 +8542,7 @@ export const program = Effect.gen(function* () {
     appliedProposalId: string | undefined,
     executed: boolean,
     executionError: string | undefined,
+    positionIds: readonly string[] | undefined,
   ): Effect.Effect<void, never> {
     const { candidate } = ctx;
     return Effect.gen(function* () {
@@ -8265,21 +8590,24 @@ export const program = Effect.gen(function* () {
         cycle.poolsFailed++;
         recordExecutionOutcome(false);
       }
-      yield* audit
-        .recordDecision({
-          timestamp: Date.now(),
-          cycleId: ctx.cycleId,
-          poolAddress: candidate.poolAddress,
-          action: "ENTER",
-          confidence: decision.confidence,
-          reasoning: decision.reasoning,
-          metrics: candidate.metrics,
-          riskResult,
-          executed,
-          error: executionError,
-          paperTrading: config.paperTrading,
-        })
-        .pipe(Effect.catch(() => Effect.void));
+      for (const positionId of finalAuditPositionIds(decision, undefined, positionIds ?? [])) {
+        yield* audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: ctx.cycleId,
+            poolAddress: candidate.poolAddress,
+            action: "ENTER",
+            confidence: decision.confidence,
+            reasoning: decision.reasoning,
+            metrics: candidate.metrics,
+            riskResult,
+            executed,
+            error: executionError,
+            paperTrading: config.paperTrading,
+            positionId,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
       cycle.decisions.push(decision);
     });
   }
@@ -8396,6 +8724,7 @@ export const program = Effect.gen(function* () {
               overlay.appliedProposalId,
               outcome.executed,
               outcome.executionError,
+              outcome.positionIds,
             );
             // This candidate survived every fresh gate and was dispatched (whether or
             // not the tx landed) — the walk stops here. At most one redeploy ENTER per
@@ -10566,15 +10895,13 @@ export const program = Effect.gen(function* () {
         executionError: string | undefined;
         executionSkipped: boolean;
         movedLiveFunds: boolean;
-        movedLiveFundsFromEnter: boolean;
+        positionIds: readonly string[];
       },
       Error
     >,
     refreshPostExecutionWallet: (
       decision: AgentDecision,
-      executed: boolean,
       movedLiveFunds: boolean,
-      movedLiveFundsFromEnter: boolean,
     ) => Effect.Effect<void, Error>,
     recordPostExecutionAudit: (
       decision: AgentDecision,
@@ -10589,6 +10916,7 @@ export const program = Effect.gen(function* () {
       pos: PositionRecord | undefined,
       appliedQueuedProposalId: string | undefined,
       riskResult: RiskResult,
+      positionIds: readonly string[],
     ) => Effect.Effect<void, Error>,
   ): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
@@ -10629,12 +10957,7 @@ export const program = Effect.gen(function* () {
           preRisk.appliedQueuedProposalId,
         );
         if (execResult.done) continue;
-        yield* refreshPostExecutionWallet(
-          decision,
-          execResult.executed,
-          execResult.movedLiveFunds,
-          execResult.movedLiveFundsFromEnter,
-        );
+        yield* refreshPostExecutionWallet(decision, execResult.movedLiveFunds);
         yield* recordPostExecutionAudit(
           decision,
           execResult.executed,
@@ -10648,6 +10971,7 @@ export const program = Effect.gen(function* () {
           pos,
           preRisk.appliedQueuedProposalId,
           riskResult,
+          execResult.positionIds,
         );
         finalDecisions.push(decision);
       }
@@ -10792,10 +11116,14 @@ export const program = Effect.gen(function* () {
           for (const pos of poolPositions) {
             if (pos.positionPubKey && !onChainPositions.some((p) => p.id === pos.positionPubKey)) {
               console.warn(
-                `Per-cycle reconcile: position ${pos.positionId} on ${poolAddress} no longer on-chain — removing from tracking`,
+                `Per-cycle reconcile: position ${pos.positionId} on ${poolAddress} no longer on-chain — closing ledger without realized PnL`,
               );
+              const closed = yield* closeExternallyAbsent(db, pos, "cycle");
+              if (!closed) {
+                survivors.push(pos);
+                continue;
+              }
               trackedPositions.delete(pos.positionId);
-              yield* persist(`deletePosition ${pos.positionId}`, db.deletePosition(pos.positionId));
               yield* memory
                 .upsert({
                   category: "warning",
@@ -12441,6 +12769,7 @@ export const program = Effect.gen(function* () {
                 riskResult: { approved: false, reason: `[gas-gate] ${gasGate.reason}` },
                 executed: false,
                 paperTrading: config.paperTrading,
+                positionId: pos.positionId,
               })
               .pipe(Effect.catch(() => Effect.void));
             return null;
@@ -12482,6 +12811,7 @@ export const program = Effect.gen(function* () {
                 },
                 executed: false,
                 paperTrading: config.paperTrading,
+                positionId: pos.positionId,
               })
               .pipe(Effect.catch(() => Effect.void));
             return null;
@@ -12713,10 +13043,9 @@ export const program = Effect.gen(function* () {
         });
       }
 
-      // Fail-closed live-entry gate: if a post-transaction wallet re-read
-      // failed after a successful LIVE ENTER earlier this cycle, the stale
-      // cycle-top balance still counts the deployed capital alongside the
-      // already-tracked new position. Block further entries until re-read.
+      // Fail-closed live-entry gate: a failed wallet re-read or an unknown close
+      // makes wallet-plus-position equity uncertain. Block further entries until
+      // the next cycle reconciles chain state; capital-protection exits stay free.
       function checkEnterWalletRefreshGate(
         enterGateRejected: boolean,
       ): Effect.Effect<boolean, never> {
@@ -12732,12 +13061,11 @@ export const program = Effect.gen(function* () {
               action: "ENTER",
               confidence: 0,
               reasoning:
-                "[wallet-refresh] Wallet balance refresh failed after a live entry this cycle — further entries blocked until the next cycle keeps allocation caps honest",
+                "[wallet-refresh] Wallet state is uncertain after an earlier live attempt — further entries blocked until the next cycle keeps allocation caps honest",
               metrics,
               riskResult: {
                 approved: false,
-                reason:
-                  "[wallet-refresh] Wallet balance refresh failed after a live entry this cycle",
+                reason: "[wallet-refresh] Wallet state is uncertain after an earlier live attempt",
               },
               executed: false,
               paperTrading: config.paperTrading,
@@ -12980,10 +13308,10 @@ export const program = Effect.gen(function* () {
           if (!hotLane?.some((decision) => decision.action === "ENTER")) return;
           let rejected = !checkEnterPoolEligibility(true);
           rejected = yield* checkEnterWalletReadGate(rejected);
+          rejected = yield* checkEnterTokenBlockGate(rejected);
           rejected = yield* checkEnterWalletRefreshGate(rejected);
           rejected = yield* checkEnterBackoffGate(rejected);
           rejected = yield* checkEnterCooldownGate(rejected);
-          rejected = yield* checkEnterTokenBlockGate(rejected);
           rejected = yield* checkEnterWashGate(rejected);
           if (rejected) {
             for (let i = rawDecisions.length - 1; i >= 0; i--) {
@@ -12996,11 +13324,11 @@ export const program = Effect.gen(function* () {
 
       let enterGateRejected = safetyRejected || !checkEnterPoolEligibility(false);
       enterGateRejected = yield* checkEnterWalletReadGate(enterGateRejected);
+      enterGateRejected = yield* checkEnterTokenBlockGate(enterGateRejected);
       enterGateRejected = yield* checkEnterWalletRefreshGate(enterGateRejected);
       enterGateRejected = yield* checkEnterBackoffGate(enterGateRejected);
       enterGateRejected = yield* checkEnterCooldownGate(enterGateRejected);
       enterGateRejected = yield* checkEnterChurnGate(enterGateRejected);
-      enterGateRejected = yield* checkEnterTokenBlockGate(enterGateRejected);
       enterGateRejected = yield* checkEnterWashGate(enterGateRejected);
       enterGateRejected = yield* evaluateFallenAngelEnter(enterGateRejected);
 
@@ -14809,6 +15137,7 @@ export const program = Effect.gen(function* () {
                 riskResult,
                 executed: false,
                 paperTrading: config.paperTrading,
+                positionId: targetPositionId(decision, pos),
               })
               .pipe(Effect.catch(() => Effect.void));
             yield* memory
@@ -15092,7 +15421,7 @@ export const program = Effect.gen(function* () {
           executionError: string | undefined;
           executionSkipped: boolean;
           movedLiveFunds: boolean;
-          movedLiveFundsFromEnter: boolean;
+          positionIds: readonly string[];
         },
         Error
       > {
@@ -15133,6 +15462,7 @@ export const program = Effect.gen(function* () {
           let executed = false;
           let executionError: string | undefined = undefined;
           let executionSkipped = false;
+          let positionIds: readonly string[] = [];
 
           // F6: paper-trading validation gate — only blocks ENTER, runs only in live mode
           const enterPrep = yield* prepareEnterExecution(decision, pos, appliedQueuedProposalId);
@@ -15143,7 +15473,7 @@ export const program = Effect.gen(function* () {
               executionError: undefined,
               executionSkipped: false,
               movedLiveFunds: false,
-              movedLiveFundsFromEnter: false,
+              positionIds: [],
             };
 
           const paperExitShouldGoLive =
@@ -15156,11 +15486,6 @@ export const program = Effect.gen(function* () {
           // may have moved funds wallet<->position; only then do we re-read the
           // wallet so later pools in the same cycle don't double-count capital.
           let movedLiveFunds = false;
-          // True only when the live mutation was an ENTER. A failed post-ENTER
-          // re-read must block further entries this cycle (the deployed capital
-          // is still in the stale balance → double-count); a failed post-EXIT
-          // re-read is safe (stale balance under-counts → gates tighten).
-          let movedLiveFundsFromEnter = false;
           const dispatchDerived = resolveDispatchDerived();
           const autonomousCandidateId = dispatchDerived.autonomousCandidateId;
           const entryDipOffsetBins = dispatchDerived.entryDipOffsetBins;
@@ -15204,7 +15529,9 @@ export const program = Effect.gen(function* () {
               );
               executed = liveResult.executed;
               executionError = liveResult.error;
-              movedLiveFunds = true;
+              executionSkipped = liveResult.skipped === true;
+              positionIds = liveResult.positionIds ?? [];
+              movedLiveFunds = !executionSkipped;
             });
           }
 
@@ -15239,6 +15566,7 @@ export const program = Effect.gen(function* () {
               );
               executed = paperResult.executed;
               executionError = paperResult.error;
+              positionIds = paperResult.positionIds ?? [];
             });
           }
 
@@ -15277,8 +15605,12 @@ export const program = Effect.gen(function* () {
               );
               executed = liveResult.executed;
               executionError = liveResult.error;
-              movedLiveFunds = true;
-              movedLiveFundsFromEnter = decision.action === "ENTER";
+              executionSkipped = liveResult.skipped === true;
+              positionIds = liveResult.positionIds ?? [];
+              movedLiveFunds = !executionSkipped;
+              if (liveResult.pendingVerification === true) {
+                liveEntriesBlockedRestOfCycle = true;
+              }
             });
           }
 
@@ -15340,7 +15672,7 @@ export const program = Effect.gen(function* () {
             executionError,
             executionSkipped,
             movedLiveFunds,
-            movedLiveFundsFromEnter,
+            positionIds,
           };
         });
       }
@@ -15348,18 +15680,13 @@ export const program = Effect.gen(function* () {
       // Post-execution wallet refresh (live mutations only).
       function refreshPostExecutionWallet(
         decision: AgentDecision,
-        executed: boolean,
         movedLiveFunds: boolean,
-        movedLiveFundsFromEnter: boolean,
       ): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
-          // After a SUCCESSFUL live ENTER/EXIT, funds moved wallet<->position but
-          // later pools still hold the cycle-top wallet capture (which includes
-          // the just-deployed/returned funds) alongside the already-updated
-          // trackedPositions — counting that capital twice. Re-read the wallet so
-          // the next pool's portfolioValue sees the post-mutation balance. The
-          // post-tx cache invalidation in the adapter guarantees a fresh chain
-          // read. REBALANCE moves no NET funds wallet<->position, so skip it.
+          // After any live ENTER/EXIT attempt, funds may have moved even when the
+          // result is unknown. Re-read the wallet so later pools do not combine a
+          // stale balance with updated or pending exposure. The adapter invalidates
+          // its balance caches on every exit attempt. REBALANCE moves no NET funds.
           // Paper cycles never refresh from chain — gated on !paperTrading so a
           // hybrid live EXIT (PAPER_MODE_EXIT_LIVE) cannot replace the paper
           // portfolio with real chain funds mid-cycle and size later paper pools
@@ -15367,16 +15694,17 @@ export const program = Effect.gen(function* () {
           if (
             !config.paperTrading &&
             movedLiveFunds &&
-            executed &&
             (decision.action === "ENTER" || decision.action === "EXIT")
           ) {
             lastWalletBalanceUsd = yield* adapter.getWalletBalanceUsd().pipe(
               Effect.catch(() => {
-                if (movedLiveFundsFromEnter) {
-                  // Fail closed: the new position is already in trackedPositions
-                  // while the stale balance still counts its deployed capital, so
-                  // later pools would double-count and breach the allocation cap.
-                  // Block further entries until the next cycle re-reads the wallet.
+                // An ENTER-origin failure may have deployed capital while the
+                // stale balance still counts it; block further entries so later
+                // pools cannot double-count and breach the allocation cap. An
+                // EXIT only returns cash, so an EXIT-origin failure leaves the
+                // cycle-top balance conservative (never overstates capacity);
+                // an unknown close is blocked separately by its pending marker.
+                if (decision.action === "ENTER") {
                   liveEntriesBlockedRestOfCycle = true;
                   logger.warn(
                     "Wallet balance refresh failed after a live entry — blocking further entries this cycle",
@@ -15385,7 +15713,9 @@ export const program = Effect.gen(function* () {
                 } else {
                   logger.warn(
                     "Wallet re-read after live execution failed; keeping cycle-top balance",
-                    { pool: poolAddress },
+                    {
+                      pool: poolAddress,
+                    },
                   );
                 }
                 return Effect.succeed(lastWalletBalanceUsd);
@@ -15507,6 +15837,7 @@ export const program = Effect.gen(function* () {
         pos: PositionRecord | undefined,
         appliedQueuedProposalId: string | undefined,
         riskResult: RiskResult,
+        positionIds: readonly string[],
       ): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           function coolExitCandidate(): Effect.Effect<void, Error> {
@@ -15597,22 +15928,25 @@ export const program = Effect.gen(function* () {
             decision.action,
           );
 
-          // Audit after execution
-          yield* audit
-            .recordDecision({
-              timestamp: Date.now(),
-              cycleId,
-              poolAddress,
-              action: decision.action,
-              confidence: decision.confidence,
-              reasoning: decision.reasoning,
-              metrics,
-              riskResult,
-              executed,
-              error: executionError,
-              paperTrading: config.paperTrading,
-            })
-            .pipe(Effect.catch(() => Effect.void));
+          // Audit after execution. Ladder ENTERs emit one row per created position.
+          for (const positionId of finalAuditPositionIds(decision, pos, positionIds)) {
+            yield* audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId,
+                poolAddress,
+                action: decision.action,
+                confidence: decision.confidence,
+                reasoning: decision.reasoning,
+                metrics,
+                riskResult,
+                executed,
+                error: executionError,
+                paperTrading: config.paperTrading,
+                positionId,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+          }
 
           // Threshold evolution: increment counter on EXIT, try evolve at interval
           if (decision.action === "EXIT" && executed) {
@@ -16257,7 +16591,10 @@ export const program = Effect.gen(function* () {
                       valueUsd: netFeesUsd,
                       feesUsd: null,
                       price: null,
-                      metadata: { savingsUsd: compoundGate.savingsUsd },
+                      metadata: {
+                        savingsUsd: compoundGate.savingsUsd,
+                        txSignatures: compoundResult.txSignatures,
+                      },
                       createdAt: Date.now(),
                     })
                     .pipe(Effect.catch(() => Effect.void));
@@ -16333,7 +16670,10 @@ export const program = Effect.gen(function* () {
                 valueUsd: null,
                 feesUsd: netFeesUsd,
                 price: null,
-                metadata: { txSignature: result.txSignature },
+                metadata: {
+                  txSignature: result.txSignature,
+                  feeTransferTxSignature: result.feeTransferTxSignature ?? null,
+                },
                 createdAt: Date.now(),
               })
               .pipe(Effect.catch(() => Effect.void));
@@ -16351,6 +16691,7 @@ export const program = Effect.gen(function* () {
       }
 
       for (const pos of trackedPositions.values()) {
+        if (pos.closePendingVerificationAt != null) continue;
         yield* claimPositionFees(pos);
       }
     });
@@ -16375,6 +16716,7 @@ export const program = Effect.gen(function* () {
         ...approvedPoolAddresses,
         ...marketScanPools,
         ...autonomousCandidatePoolAddresses,
+        ...reconcileRequestedPools,
       ]),
     ]);
     reconcileRequestedPools.clear();

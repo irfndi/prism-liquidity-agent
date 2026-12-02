@@ -7,7 +7,7 @@
 // pattern). Skip (don't fail) when prismd is not built.
 //
 // Pass bar (native/rust/README.md, "Parity plan vs Bun shadow" step 2):
-//   decision open == TS open-position count (positions WHERE closed_at IS NULL)
+//   decision open == TS active-position count (not paper-exited, closed, or pending verification)
 //   exit_shadow  <=  TS Exits   (shadow never fires alone)
 // Per-gate bar: each shadow leg that has a TS same-gate counterpart is
 // compared by gate name, keyed off `audit.reasoning` via the engine's own
@@ -52,6 +52,10 @@ const DECISION_KEYS = [
   "wallet_value_usd",
   "drawdown_veto",
   "at_capacity",
+  "paper_enter",
+  "paper_candidate",
+  "paper_reason",
+  "paper_size_usd",
 ];
 
 /** Host decision key → the TS exit tag it mirrors (same gate, same book). */
@@ -216,7 +220,9 @@ function readTsSide(twin: string, ticks: number): TsSide {
     requireTable("audit");
     // SAFETY: the SELECT aliases the COUNT(*) column to `n`, a BIGINT in SQLite.
     const openRow = db
-      .prepare("SELECT COUNT(*) AS n FROM positions WHERE closed_at IS NULL")
+      .prepare(
+        "SELECT COUNT(*) AS n FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL",
+      )
       .get() as OpenRow;
     const open = openRow.n;
 

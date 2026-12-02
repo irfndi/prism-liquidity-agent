@@ -25,8 +25,8 @@
 \* whole decision table, not samples of it.
 \*
 \* Run:
-\*   java -cp tla2tools.jar tlc2.TLC -config ResilienceFixed.cfg Resilience.tla
-\*   java -cp tla2tools.jar tlc2.TLC -config ResilienceBuggy.cfg Resilience.tla
+\*   bunx everystate -config ResilienceFixed.cfg Resilience.tla
+\*   bunx everystate -config ResilienceBuggy.cfg Resilience.tla
 
 EXTENDS Naturals, TLC
 

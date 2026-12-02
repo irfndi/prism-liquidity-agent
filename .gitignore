@@ -82,8 +82,7 @@ mcp-server/package-lock.json
 .commandcode/
 .cgcignore
 .oh-my-plumb/
+.audit/
 
 # Formal verification artifacts (fetched / regenerated)
-native/tla/tla2tools.jar
 native/tla/*_TTrace_*
-native/tla/states/

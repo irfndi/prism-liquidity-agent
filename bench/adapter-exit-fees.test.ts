@@ -23,6 +23,7 @@ import { DbLive } from "../engine/db-service.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
+import { PositionCloseError } from "../engine/errors.js";
 
 // ─── Adapter exitPosition / claimFees accounting (mocked Meteora DLMM SDK) ───
 //
@@ -312,6 +313,34 @@ describe("AdapterService.exitPosition accounting", () => {
     } finally {
       restore();
     }
+  });
+
+  it("preserves partial close evidence when a later confirmation fails", async () => {
+    dlmmState.current = makeFakeDlmm({ positionData: makePositionData() });
+    dlmmState.current.removeLiquidity.mockResolvedValue([makeTx(), makeTx()]);
+    mockRpcSendPipeline();
+    let confirmation = 0;
+    vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() => {
+      confirmation += 1;
+      return confirmation === 1
+        ? Promise.resolve(asOwner<never>(undefined))
+        : Promise.reject(new Error("confirmation timeout"));
+    });
+    const error = await runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.exitPosition(POOL_ADDRESS, POSITION_ADDRESS).pipe(Effect.flip);
+      }),
+    );
+    expect(error).toBeInstanceOf(PositionCloseError);
+    expect(error).toMatchObject({
+      outcome: "unknown",
+      stage: "confirm",
+      confirmedTxSignatures: ["mock-exit-sig-1"],
+      submittedTxSignature: "mock-exit-sig-2",
+      failedIndex: 1,
+      transactionCount: 2,
+    });
   });
 
   it("reaps an empty (zero-liquidity) position without removeLiquidity and realizes 0", async () => {

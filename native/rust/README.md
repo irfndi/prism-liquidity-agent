@@ -1,4 +1,4 @@
-# prismd — Rust host (paper-first stub)
+# prismd — Rust host (paper-first)
 
 Paper-first runtime host. TS engine stays source of truth until parity green.
 
@@ -32,7 +32,9 @@ Config: `.env` first, then optional profile env-file path arg (existing env wins
 Keys: `SQLITE_DB_PATH` (legacy `SQLITE_PATH` fallback; default `prism.db`),
 `SCAN_INTERVAL_MS` (default 600000, fail-closed outside [10000, 3600000]),
 `PAPER_PORTFOLIO_USD` (default 10000, fail-closed below 1),
-`JEV_ENABLED`, `BEND_BIN` (default `bend`), `SOLANA_RPC_URL` (explicit wins;
+`JEV_ENABLED`, `JEV_BASE_URL` (default `https://api.typesafe.ai/v1/systemone`),
+`JEV_MODEL` (default `jev-latest`), `JEV_TIMEOUT_MS` (default 10000, range 1000–60000),
+`BEND_BIN` (default `bend`), `SOLANA_RPC_URL` (explicit wins;
 blank + `HELIUS_API_KEY` set → derived Helius URL, the `resolvePrimaryRpcUrl`
 twin; else public mainnet-beta), `WALLET_PUBKEY` (empty = walletless), `SOL_PRICE_USD`
 (default 150, [0,10000] — static price, now only the rebalance gas-cost
@@ -55,8 +57,9 @@ ticks) where TS sweeps daily.
 `x-api-key` on the primary price host; the
 keyless lite host is the fallback), `HELIUS_API_KEY` (passthrough AND the
 `SOLANA_RPC_URL` derivation source above — startup reports set/unset, never
-values), `TYPESAFE_API_KEY` (`TYPESAFEAI_API` alias) is passthrough only —
-startup reports set/unset, never values. Garbage numbers exit 2, never guess.
+values), `TYPESAFE_API_KEY` (`TYPESAFEAI_API` alias) authenticates the fail-open
+Jev HTTP consult. Full-book, disabled, missing-key, HTTP, timeout, and invalid
+responses return no opinion. Garbage numbers exit 2, never guess.
 
 ## Test
 
@@ -64,12 +67,12 @@ startup reports set/unset, never values. Garbage numbers exit 2, never guess.
 cargo test
 ```
 
-74 tests (68 unconditional + 6 Bend-gated): discovery/screener gold parity (shared
+78 tests (72 unconditional + 6 Bend-gated): discovery/screener gold parity (shared
 fixture: envelope + pagination messages/arms, the seven row-shape checks, launchpad
 truthiness, created_at ms/seconds/absent branches, gate boundaries incl. the exact
 1.5 fee / 0.7 auth ties, top-10 fetch bound + fetch-fail pass-through, ±20 bin-window
 core + `slot_active` OR legs, config parsers + `should_discover`), fee-IL clamp bands `[0.3, 3.0]`, EXIT-always-approved,
-Jev-fail-open, config defaults, config fail-closed, Jev-stub fail-open, real
+Jev-fail-open, config defaults, config fail-closed, Jev HTTP parse/status/disabled fail-open, real
 SQLite shadow read, drift ring-cap, evolve live-floors-and-lift, loss-cap breach,
 CLI flags, `signal_lift` edges (empty/one-sided/non-finite→None), loss-cap
 tighter-cap monotone superset, open-count excludes-closed, per-pool groups-open-only, stop-loss veto guards, exposure sums-open-only, halt edges, drawdown guards, rebalance-range guards, gas-justified guards, recovery-hold guards, interval-paper guards, cooldown-free guards, compound-parked guards, vol-exit/stddev guards, entry-shape guards,
@@ -82,8 +85,8 @@ features — the first pulls `indexmap` transitively (so `describe()`'s key orde
 matches TS `JSON.parse` on the payload text), the second makes float parsing
 correctly-rounded like the engine (the wave-101 gold caught a 1-ulp default-parser
 divergence); Bend calls shell the `bend`
-CLI via `std::process`; Jev HTTP stays a `JevClient` trait + stub until reqwest
-(rustls) is justified.
+CLI via `std::process`; Jev uses the reqwest blocking client with rustls and
+returns only a soft regime-stress score.
 
 ## Bend kernel wiring (real, as of this wave)
 Sixteen wired shadows (capacity/decision/risk/sizing/halt/drawdown/band-health/gas/recovery/interval/paper/cooldown/vol-exit/entry-shape/range-width/il-dominance/loss-magnitude) + 12 per-tick Bend wrappers (drift_rejects, clamp_thr, evolve_thr, fee_known, fee_exit_fires, enter_blocked, capital_exit, ta_exhausted, accrual_allowed, exit_order dry-run, loss_magnitude_fires, dust_exit_fires) + startup health-check, PLUS four unit-tested-only twins with no tick call (`ep_lane_admits`, `supertrend_break_above`/`supertrend_atr`, `ep_exit_bypass` — see the bullet below) + loopback status (`AGENT_HTTP_PORT`, 0=disabled; `GET /health` open, `GET /status` static shape, loopback-only std listener, never blocks ticks) in `src/main.rs` shell the `bend` CLI against
@@ -101,11 +104,11 @@ Wired today — shadow-only, observational, never acted on. Tick call sites
 confirmed by grep; the four EP/Supertrend twins at the bottom of this list are
 the exception: unit-tested, NOT wired.
 
-- `open_positions_count` + `MAX_OPEN_POSITIONS` (default 3, fail-closed) → per-tick `capacity open/max/at_capacity` shadow (open = `closed_at IS NULL` only; never blocks ENTER).
-- `open_positions_per_pool` + `MAX_POSITIONS_PER_POOL` (default 2, fail-closed) → per-tick `pool-capacity pools/capped/pool/open/max/at_capacity` shadow on the fullest pool (`pools` = distinct pools with opens, `capped` = pools at cap; open per pool, `closed_at IS NULL` only; never blocks ENTER).
+- `open_positions_count` + `MAX_OPEN_POSITIONS` (default 3, fail-closed) → per-tick `capacity open/max/at_capacity` shadow (open = not paper-exited or closed, including pending-close exposure; never blocks ENTER).
+- `open_positions_per_pool` + `MAX_POSITIONS_PER_POOL` (default 2, fail-closed) → per-tick `pool-capacity pools/capped/pool/open/max/at_capacity` shadow on the fullest pool (`pools` = distinct pools with opens, `capped` = pools at cap; open per pool includes pending-close exposure; never blocks ENTER).
 - `stop_loss_veto` + `STOP_LOSS_PCT` (default 0.15, fail-closed; exact TS `lossPct < -pct`, no disabled arm — pct 0 vetoes any loss) → per-position `stop_loss_veto` + `decision … stop_loss_shadow …` tally (breach predicate exact; TS also gates on HOLD/REBALANCE action, host counts breaches regardless — documented in fn doc; never vetoes).
 - `open_exposure_per_pool` + `MAX_PER_POOL_ALLOCATION_PCT` (default 0.4, fail-closed) + `MAX_ENTRY_SIZE_USD` (default 500, fail-closed) → per-tick `allocation pool/exposure_usd/share/cap_pct/cap_usd/headroom_usd/max_entry_usd` on the fullest pool (gate-6 `maxSize` mirror; never blocks).
-- `decision` summary → per-tick `decision open/exit_shadow/enter_blocked_shadow/danger_shadow/drift_rejects_shadow/capital_exits_shadow/stop_loss_shadow/band_health_shadow/gas_hold_shadow/recovery_hold_shadow/interval_hold_shadow/vol_exit_shadow/exit_order_loss_shadow/paper_days/paper_pass/cooldown_holds/wallet_value_usd/drawdown_veto/at_capacity` counts over open positions + book-level halt/drawdown/paper/cooldown verdicts (option legs count Some(true), gas/interval/cooldown count Some(false)-holds, paper logs pass verdict; never blocks). `capital_exits_shadow` tallies the proven `K.capital_exit` kernel verdict — by LAWS it equals `danger_shadow` whenever Bend answers (kernel returns danger; `capital==danger` agreement is the check), and stays 0 with Bend absent while `danger_shadow` still counts natively.
+- `decision` summary → per-tick `decision open/exit_shadow/enter_blocked_shadow/danger_shadow/drift_rejects_shadow/capital_exits_shadow/stop_loss_shadow/band_health_shadow/gas_hold_shadow/recovery_hold_shadow/interval_hold_shadow/vol_exit_shadow/exit_order_loss_shadow/paper_days/paper_pass/cooldown_holds/wallet_value_usd/drawdown_veto/at_capacity/paper_enter/paper_candidate/paper_reason/paper_size_usd` counts over open positions + book-level halt/drawdown/paper/cooldown verdicts (option legs count Some(true), gas/interval/cooldown count Some(false)-holds, paper logs pass verdict; never blocks). `capital_exits_shadow` tallies the proven `K.capital_exit` kernel verdict — by LAWS it equals `danger_shadow` whenever Bend answers (kernel returns danger; `capital==danger` agreement is the check), and stays 0 with Bend absent while `danger_shadow` still counts natively.
 - Startup health-check → proven `K.clamp_thr` via `bend::clamp_fee_il` (band_runaway 13.92→3.0, once at boot; per-tick ENTER floor uses the native `clamp_fee_il`, not a kernel consult).
 - `bend::ta_exhausted` → `K.ta_exhausted` (thirteenth-wave confluence gate:
   RSI-overbought AND (BB-upper OR MACD-green); pure bool AND/OR over the native RSI2/BB/MACD triple
@@ -152,7 +155,7 @@ the exception: unit-tested, NOT wired.
   `EVOLUTION_INTERVAL` outcomes like TS).
 
 Still native-only (no Bend twin yet): none — all 7 per-tick Bend consults (6 per-position fee_exit/accrual/enter/drift/capital/fee_known + per-tick evolve_thr; `clamp_fee_il` at tick is the native ENTER-floor clamp, not a kernel consult) have a proven
-Twin; `K.ta_exhausted` + `K.exit_order` are truth-table-probed, LAWS pending strategy review (not proven);
+Twin; `K.ta_exhausted` is proven by its three LAWS, while `K.exit_order` remains truth-table-probed with LAWS pending strategy review;
 `K.fee_ratio` stays kernel-only: since wave 100 the host HAS the estimator
 context (chain bin array + drift) and computes the ratio natively, but the
 runtime agreement wrapper is deliberately unwired — honest USD magnitudes are
@@ -171,7 +174,7 @@ kernel's contract stays covered by its bench parity vectors.
 - `rebalance_interval_cooled` + `MIN_REBALANCE_INTERVAL_MS` (86400000) + `OOR_GRACE_PERIOD_CYCLES` (3) → per-position `interval_cooled/oor_grace/last_rebal_ms` + `decision … interval_hold_shadow` tally (capital-gate first arm: now-last >= min OR grace count>=cycles; cold last=0 → cooled; never blocks). `paper_validation_pass` + `PAPER_VALIDATION_MIN_DAYS` (7) + `PAPER_VALIDATION_ENFORCE` (false) → book-level `paper_days/paper_pass` in `decision` (F6 mirror over `metadata.paperTradingDaysAccumulated`; paper → pass; !enforce → warn-pass; never blocks).
 - `pool_cooldown_free` + `read_pool_cooldowns` → per-pool `cooldown pool/until/reason/free` + `decision … cooldown_holds` tally (F7 mirror: no row or now>=until → free; active cooldown → hold; missing table → empty, never blocks).
 - `compound_approved` PARKED (unit-tested only, no tick call): exact F3 twin (net clears min+buffer+gas, fail-closed refuse arms, fail-open None) — needs the per-claim `netFeesUsd` leg (live claim result, program.ts:15218); `positions` cumulative is the wrong leg (false-approves), `fee_claims`/CLAIM events empty live. Wire only when a claim-time leg lands.
-- `vol_exit_fires` + `bin_volatility_stddev` + `VOLATILITY_EXIT_STDDEV` (5.0, [0,∞)) over a persisted `pool_snapshots` vol window sliced to max(2, `VOLATILITY_LOOKBACK_SNAPSHOTS`) + driftPct = |active−center|/halfWidth from stored band legs + reused interval `cooled`/grace → per-position `vol_stddev/vol_drift_pct/vol_thr/vol_fires` and `decision … vol_exit_shadow` tally (native twin of `decidePhase2Exit` vol arm: high-vol AND drifted AND cooled; runner exempt in the twin but unreachable — host has no runner flag yet, so all rows report as normal-lane; never exits).
+- `vol_exit_fires` + `bin_volatility_stddev` + `VOLATILITY_EXIT_STDDEV` (5.0, [0,∞)) over the chain-fed bin-history ring sliced to max(2, `VOLATILITY_LOOKBACK_SNAPSHOTS`) + driftPct = |active−center|/halfWidth from stored band legs + reused interval `cooled`/grace → per-position `vol_stddev/vol_drift_pct/vol_thr/vol_fires` and `decision … vol_exit_shadow` tally (native twin of `decidePhase2Exit` vol arm: high-vol AND drifted AND cooled; runner exempt in the twin but unreachable — host has no runner flag yet, so all rows report as normal-lane; never exits).
 - `resolve_range_half_width` over stored `bin_step` + vol σ (tier 25/20/15 + coverage floor + σ-clamp(σ/2,0.5,2) + half-cap min(maxFull/2,34) + floor 5) → per-position `range_half_width/pool_bin_step/pool_current_price` (price provenance-only; never acts).
 - `recommend_entry_strategy` over the stored vol/drift legs (σ, `VOLATILITY_EXIT_STDDEV`, `net_drift_bins` cold→0) → per-position `entry_shape/shape_drift` (`|drift|>=max(3,2σ)`→bidask, `σ>=thr`→spot, else curve; non-finite→curve; `auto` arm only, non-auto stays TS-owned; never acts).
 - `hodl_value_usd` + `il_dominant` + `IL_DOMINANCE_EXIT_FACTOR` (2, min 1) + `IL_DOMINANCE_MIN_USD` (5, min 0) → per-position `shadow il_dominance gated/hodl_usd/il_usd/fees_usd/factor/min_usd/fires` + `decision … il_dominance_shadow` tally (computeIlDominance mirror: protection-on AND OOR AND HODL-priced AND il > fees × factor + floor; host-native floats, no Bend F32 kernel; missing legs → None, never fires; never exits).
@@ -186,9 +189,9 @@ kernel's contract stays covered by its bench parity vectors.
    `tick=` (total rows) → `capacity open/max/at_capacity` (portfolio ENTER
    headroom) → `pool-capacity pools/capped/pool/open/max/at_capacity` (fullest pool + aggregates) →
    `Discovered N candidate pools` + top-3 `  Candidate: <addr> (fee/IL: x.xx)`
-   (the host-built ENTER universe — TS's exact console lines, logged only;
-   the ENTER chain that consumes them is the next wave) →
-   per-position `shadow fee_il_exit …` → `shadow il_dominance …` → `shadow loss_magnitude …` → `decision open/exit_shadow/enter_blocked_shadow/danger_shadow/drift_rejects_shadow/capital_exits_shadow/stop_loss_shadow/band_health_shadow/gas_hold_shadow/recovery_hold_shadow/interval_hold_shadow/vol_exit_shadow/exit_order_loss_shadow/il_dominance_shadow/paper_days/paper_pass/cooldown_holds/wallet_value_usd/drawdown_veto/at_capacity` (one-line
+   (the host-built ENTER universe;
+   `paper_enter=none|would|blocked` carries candidate, reason, and size from the supported gate subset. This is a would-ENTER shadow, not a position writer or full normal-lane parity claim) →
+   per-position `shadow fee_il_exit …` → `shadow il_dominance …` → `shadow loss_magnitude …` → `decision open/exit_shadow/enter_blocked_shadow/danger_shadow/drift_rejects_shadow/capital_exits_shadow/stop_loss_shadow/band_health_shadow/gas_hold_shadow/recovery_hold_shadow/interval_hold_shadow/vol_exit_shadow/exit_order_loss_shadow/il_dominance_shadow/paper_days/paper_pass/cooldown_holds/wallet_value_usd/drawdown_veto/at_capacity/paper_enter/paper_candidate/paper_reason/paper_size_usd` (one-line
    verdict to diff against the TS `decided/executed/failed` cycle log).
 2. Pass bar for the N-cycle compare: `decision open` == TS open count;
    `exit_shadow` ⊆ TS exits (shadow never fires alone); `capacity` /
@@ -196,3 +199,5 @@ kernel's contract stays covered by its bench parity vectors.
 3. Wire the Jev client keeping fail-open soft semantics; promote gates only
    after verify-unit soak shows expectancy lift vs growth control.
 4. Cut over verify unit, then growth; live only after both prove parity.
+
+Repeatable paper-ENTER E2E: `bun run test:prismd-paper-enter`. It builds prismd, runs one tick against a loopback discovery/RPC stub and a temporary SQLite database, verifies the `paper_enter` verdict and host-owned shadow row, and proves TS-owned `positions` stays unchanged. The artifact is written to `.audit/prismd-paper-enter.json`.

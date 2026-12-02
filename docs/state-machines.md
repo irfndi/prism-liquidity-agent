@@ -69,21 +69,24 @@ anchor below the market.
 
 ## 1. Position (`positions` table, one row per position identity)
 
-**States.** Three independent NULL-able markers, not one enum:
-`paper_exited_at`, `closed_at`, and the settlement group's `finalized_at`
-(on `settlement_jobs`, mirrored onto the row by
-`finalizeSettlementGroup`, `engine/db-service.ts:407`).
+**States.** Independent NULL-able markers, not one enum: `paper_exited_at`,
+`closed_at`, `close_pending_verification_at`, and the settlement group's
+`finalized_at` (on `settlement_jobs`, mirrored onto the row by
+`finalizeSettlementGroup`).
 
 | State | Predicate | Read by |
 | --- | --- | --- |
-| active | `paper_exited_at IS NULL AND closed_at IS NULL` | `getAllPositions` (`engine/db-service.ts:352`) |
-| paper-exited (ledger tombstone) | `paper_exited_at IS NOT NULL` | `getPaperExitedPositions` (`:361`), `cleanupLegacyPaperPositions` (`engine/program.ts:5699`) |
-| closed | `closed_at IS NOT NULL` | `getClosedPositions` (`:370`) |
+| active | `paper_exited_at IS NULL AND closed_at IS NULL` | `getAllPositions` plus pending IDs restored at startup; risk accounting uses `trackedPositions` |
+| pending close (still active exposure) | `close_pending_verification_at IS NOT NULL` | `getPendingCloseVerificationPositions`, chain reconciliation, Rust capacity shadows |
+| paper-exited (ledger tombstone) | `paper_exited_at IS NOT NULL` | `getPaperExitedPositions`, `cleanupLegacyPaperPositions` |
+| closed | `closed_at IS NOT NULL` | `getClosedPositions` |
 | deleted | row gone | `deletePosition` |
 
+`getAllPositions` excludes pending closes so ordinary active-row readers do not
+mistake them for confirmed positions. The engine explicitly reloads those rows
+at startup and keeps them in risk accounting until chain resolution.
 `getClosedPositions` returns `closed_at IS NOT NULL OR paper_exited_at IS NOT
-NULL`, so "closed" and "paper-exited" overlap by query, and exactly one
-predicate owns "active".
+NULL`, so "closed" and "paper-exited" overlap by query.
 
 **Invariants (intended).**
 
@@ -112,7 +115,7 @@ predicate owns "active".
 
 **Invalid states the code can reach.**
 
-### 1.1 [OPEN, high] A close that throws after the remove-liquidity tx confirmed leaves the row active forever
+### 1.1 [FIXED, high] A close that throws after the remove-liquidity tx confirmed leaves the row active forever
 
 `exitPosition` wraps its whole body in one `Effect.catch` that converts any
 failure into `AdapterError` (`engine/adapter-service.ts:5130`). Between
@@ -129,23 +132,20 @@ landed.
 to `reconcileRequestedPools` (`engine/program.ts:3358`). That flag does not
 skip reconcile — `reconcilePositions` is called with the full pool list and
 the set is only logged then cleared (`engine/program.ts:15740`) — so the
-chain-delete loop (`pruneExternallyClosedPositions`, `:1341`) would remove the
+chain-close resolver (`pruneExternallyClosedPositions`) would close the retained
 row on the next successful reconcile.
 
 **The reachable bad state:** the next reconcile's chain read returns
 `null` (all positions unreadable → `succeeded: false`, `:1530`) or the
-Data-API source is used, which **skips the delete loop entirely**
+Data-API source is used, which **skips close resolution entirely**
 (`if (source === "chain")`, `:1548`). The position is gone on chain, the row
 stays active, `trackedPositions` still counts it, so `portfolioValueUsd`
 overstates, the pool is pinned at `MAX_POSITIONS_PER_POOL`, and the slot is
 consumed until a reconcile with a healthy chain read runs.
 
-Severity is bounded by that recovery, which is why this is documented rather
-than patched: a delete needs positive chain evidence (the file's own
-invariant, `:1329`), so the fix is a *pending-verification* state, not a
-guess.
+Resolution: migration v28 adds `close_pending_verification_at`. The marker is persisted before the adapter call. An unknown close stays in `trackedPositions` as pending exposure, writes an `EXIT_ATTEMPT`, consumes capacity, and suppresses another EXIT or REBALANCE. The wallet balance is refreshed after every broadcast attempt; a failed refresh blocks further entries for that cycle. An unknown close blocks further entries even when the refresh succeeds, because returned cash and pending exposure may overlap. The pending marker requires exactly one updated row before any broadcast. Only a successful authoritative chain read resolves the marker. Chain presence restores active tracking. Chain absence writes resolution metadata first, then closes the retained ledger row with `realized_pnl_usd = NULL`; a failed metadata write leaves it pending. RPC failure and Data API fallback leave it pending.
 
-### 1.2 [OPEN, medium] A failed close leaves `realized_pnl_usd` untouched, so a partly-withdrawn position reads as open
+### 1.2 [FIXED, medium] A failed close leaves `realized_pnl_usd` untouched, so a partly-withdrawn position reads as open
 
 `executeLiveExit` returns `{executed: false, error}` when
 `runExitOrMarkExited` reports a failure (`engine/program.ts:5456`) and no
@@ -161,6 +161,8 @@ removes, or a close whose batch includes a fee-claim tx). The next EXIT
 re-runs `removeLiquidity` against the same pubkey; the SDK raises for the
 already-emptied bins and the loop repeats until one attempt happens to
 succeed or reconcile drops the row (1.1).
+
+Resolution: pending rows are excluded from `getAllPositions`, portfolio value, and position caps. A deterministic `not_submitted` error clears the marker and keeps the row active. An unknown send or confirmation error keeps the durable marker and suppresses repeated EXIT attempts until chain verification resolves it.
 
 ---
 

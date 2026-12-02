@@ -52,7 +52,7 @@ import {
   PositionCrawlCache,
   type OpenPosition,
 } from "./datapi-position-service.js";
-import { AdapterError, underlyingErrorMessage } from "./errors.js";
+import { AdapterError, PositionCloseError, underlyingErrorMessage } from "./errors.js";
 import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
@@ -67,6 +67,7 @@ import {
 import { jupiterFetch } from "./jupiter-client.js";
 import { fetchDefillamaCoins, type DefillamaCoinData } from "./defillama-service.js";
 import { getDexscreenerTokenPrices } from "./dexscreener-service.js";
+import { resolveHeliusEnhancedHost } from "./helius-host.js";
 import bs58 from "bs58";
 import fs from "fs";
 import path from "path";
@@ -1647,27 +1648,6 @@ function computeSwapOutputAtomic(
   const outputAtomic = BigInt(postBalance - preBalance);
   if (outputAtomic <= 0n) return null;
   return { outputAtomic, feeAtomic: BigInt(fee) };
-}
-
-function mapWashEnhancedHost(host: string): string {
-  // Helius serves the enhanced address-history API from the
-  // api- prefixed host (api-mainnet.helius-rpc.com), NOT the RPC
-  // host — reusing the RPC host would silently null every response
-  // under the standard setup. map per network; the bare host keeps.
-  if (host.startsWith("mainnet.")) return `api-mainnet.${host.slice("mainnet.".length)}`;
-  if (host.startsWith("devnet.")) return `api-devnet.${host.slice("devnet.".length)}`;
-  return host;
-}
-
-function resolveWashEnhancedHost(rpcUrl: string): string | null {
-  let host: string;
-  try {
-    host = new URL(rpcUrl).host;
-  } catch {
-    return null;
-  }
-  if (host !== "helius-rpc.com" && !host.endsWith(".helius-rpc.com")) return null;
-  return mapWashEnhancedHost(host);
 }
 
 function parseWashRow(tx: JsonValue): WashTradeRow | null {
@@ -4229,21 +4209,64 @@ export const makeAdapterLive = (
         });
       }
 
-      function broadcastCloseTransactions(txs: ReadonlyArray<Transaction>) {
+      function broadcastCloseTransactions(
+        txs: ReadonlyArray<Transaction>,
+        positionPubKey: string,
+        poolAddress: string,
+      ) {
         return Effect.gen(function* () {
-          for (const tx of txs) {
-            const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
-            tx.feePayer = wallet!.publicKey;
-            tx.recentBlockhash = blockhash;
-            tx.sign(wallet!);
-            const signature = yield* rpcCall((conn) =>
-              conn.sendRawTransaction(tx.serialize(), {
-                skipPreflight: false,
-                preflightCommitment: "confirmed",
-              }),
-            );
-            yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
-          }
+          const confirmedTxSignatures: string[] = [];
+          let submittedTxSignature: string | null = null;
+          let failedIndex: number | null = null;
+          let stage: "send" | "confirm" = "send";
+          let sendAttempted = false;
+          return yield* Effect.gen(function* () {
+            for (const [index, tx] of txs.entries()) {
+              failedIndex = index;
+              const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+              const serialized = yield* Effect.try(() => {
+                tx.feePayer = wallet!.publicKey;
+                tx.recentBlockhash = blockhash;
+                tx.sign(wallet!);
+                return tx.serialize();
+              });
+              sendAttempted = true;
+              const signature = yield* rpcCall((conn) =>
+                conn.sendRawTransaction(serialized, {
+                  skipPreflight: false,
+                  preflightCommitment: "confirmed",
+                }),
+              );
+              submittedTxSignature = signature;
+              stage = "confirm";
+              yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+              confirmedTxSignatures.push(signature);
+              submittedTxSignature = null;
+            }
+            return confirmedTxSignatures;
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.fail(
+                new PositionCloseError({
+                  message: `Failed to close position: ${underlyingErrorMessage(cause)}`,
+                  poolAddress,
+                  positionPubKey,
+                  outcome:
+                    sendAttempted ||
+                    confirmedTxSignatures.length > 0 ||
+                    submittedTxSignature !== null
+                      ? "unknown"
+                      : "not_submitted",
+                  stage,
+                  confirmedTxSignatures,
+                  submittedTxSignature,
+                  failedIndex,
+                  transactionCount: txs.length,
+                  cause,
+                }),
+              ),
+            ),
+          );
         });
       }
 
@@ -4661,7 +4684,7 @@ export const makeAdapterLive = (
           Effect.gen(function* () {
             if (config.launchWashForensicsEnabled !== true) return null;
             if (!config.heliusApiKey) return null;
-            const enhancedHost = resolveWashEnhancedHost(config.solanaRpcUrl);
+            const enhancedHost = resolveHeliusEnhancedHost(config.solanaRpcUrl);
             if (enhancedHost === null) return null;
             const url =
               `https://${enhancedHost}/v0/addresses/${poolAddress}/transactions` +
@@ -5285,6 +5308,7 @@ export const makeAdapterLive = (
                 }),
               ),
             ),
+            Effect.ensuring(invalidateBalanceCaches),
           ),
 
         exitPosition: (poolAddress, positionPubKey, options) =>
@@ -5323,7 +5347,6 @@ export const makeAdapterLive = (
                 position,
                 positionPubkey.toBase58(),
               );
-              yield* invalidateBalanceCaches;
               return {
                 txSignature,
                 withdrawnXAtomic: "0",
@@ -5380,10 +5403,30 @@ export const makeAdapterLive = (
                 bps: new BN(10000),
                 shouldClaimAndClose: true,
               }),
+            ).pipe(
+              Effect.catch((err) =>
+                Effect.fail(
+                  new PositionCloseError({
+                    message: `Failed to build close: ${underlyingErrorMessage(err)}`,
+                    poolAddress,
+                    positionPubKey: positionPubkey.toBase58(),
+                    outcome: "not_submitted",
+                    stage: "build",
+                    confirmedTxSignatures: [],
+                    submittedTxSignature: null,
+                    failedIndex: null,
+                    transactionCount: 0,
+                    cause: err,
+                  }),
+                ),
+              ),
             );
 
-            yield* broadcastCloseTransactions(txs);
-            yield* invalidateBalanceCaches;
+            const txSignatures = yield* broadcastCloseTransactions(
+              txs,
+              positionPubkey.toBase58(),
+              poolAddress,
+            );
 
             const snapshotWithdrawnXAtomic = positionData.totalXAmountExcludeTransferFee
               .add(positionData.feeXExcludeTransferFee)
@@ -5447,7 +5490,8 @@ export const makeAdapterLive = (
             const withdrawnUsd = netWithdrawnUsd(grossWithdrawnUsd, entryOverheadUsd);
 
             return {
-              txSignature: "batch-confirmed",
+              txSignature: txSignatures[0] ?? "batch-confirmed",
+              txSignatures,
               withdrawnXAtomic,
               withdrawnYAtomic,
               withdrawnUsd,
@@ -5461,13 +5505,16 @@ export const makeAdapterLive = (
           }).pipe(
             Effect.catch((err) =>
               Effect.fail(
-                new AdapterError({
-                  message: `Failed to exit position: ${String(err)}`,
-                  poolAddress,
-                  cause: err,
-                }),
+                err instanceof PositionCloseError
+                  ? err
+                  : new AdapterError({
+                      message: `Failed to exit position: ${String(err)}`,
+                      poolAddress,
+                      cause: err,
+                    }),
               ),
             ),
+            Effect.ensuring(invalidateBalanceCaches),
           ),
 
         placeLimitOrder: (poolAddress, request: LimitOrderRequest) =>

@@ -355,7 +355,7 @@ Replace the Bun long-lived process:
 
 - `native/rust/` crate: config load, scan loop, SQLite (`rusqlite`), HTTP (Helius/Meteora/Gecko/Jupiter/Jev), Solana wallet/tx via existing Rust Solana stack, call Bend kernels for decisions.
 - Port adapters incrementally; start paper-only path (matches project paper-first rule).
-- Wire Jev client in Rust with the same fail-open / soft-halve contract.
+- Wire Jev client in Rust with the same fail-open contract. Landed as a soft regime-stress HTTP score; gate promotion remains disabled until measured expectancy lift.
 - systemd units point at `prismd` binary + profile env dirs.
 
 Exit criteria: verify unit runs paper on `prismd` with decision parity vs Bun shadow for N cycles; then cut over growth; only then consider live.

@@ -1,11 +1,23 @@
-import { existsSync } from "fs";
+import { existsSync, writeFileSync } from "fs";
 import { Database } from "bun:sqlite";
 import { Command } from "commander";
+import { PublicKey } from "@solana/web3.js";
 import { Schema } from "effect";
 import { getPrismDbPath } from "../engine/paths.js";
+import { resolveEffectivePubkey } from "./wallet.js";
+import { resolveHeliusEnhancedHost } from "../engine/helius-host.js";
+import { fetchEnhancedTransactions, type FetchLike } from "../engine/helius-transactions.js";
+import { createPythHistoricalPriceBook } from "../engine/pyth-historical-price.js";
+import {
+  buildReconciliationReport,
+  readReconciliationPositions,
+  sealReconciliationArtifact,
+  type ReconciliationChain,
+} from "../engine/pnl-reconcile.js";
 import {
   buildRuleAttribution,
   DEFAULT_ENTER_LOOKBACK_MS,
+  parseRuleIdsJson,
   type AttributionDecision,
   type AttributionPosition,
   type RuleAttributionReport,
@@ -20,6 +32,9 @@ interface AuditRow {
   readonly reasoning: string | null;
   readonly executed: number | boolean;
   readonly risk_result_json: string | null;
+  readonly rule_ids_json: string | null;
+  readonly policy_version: string | null;
+  readonly position_id: string | null;
 }
 
 interface PositionRow {
@@ -66,6 +81,9 @@ function toDecision(row: AuditRow): AttributionDecision {
     reasoning: row.reasoning ?? "",
     executed: Boolean(row.executed),
     riskReason: readRiskReason(row.risk_result_json),
+    ruleIds: parseRuleIdsJson(row.rule_ids_json),
+    policyVersion: row.policy_version,
+    positionId: row.position_id,
   };
 }
 
@@ -83,7 +101,8 @@ function toPosition(row: PositionRow): AttributionPosition {
 }
 
 function loadAuditRows(db: Database, windowMs: number, cutoff: number): readonly AuditRow[] {
-  const sql = `SELECT timestamp, pool_address, action, reasoning, executed, risk_result_json
+  const sql = `SELECT timestamp, pool_address, action, reasoning, executed, risk_result_json,
+      rule_ids_json, policy_version, position_id
       FROM audit${windowMs > 0 ? " WHERE timestamp >= ?" : ""} ORDER BY timestamp DESC`;
   const statement = db.query(sql);
   // SAFETY: the SELECT list is fixed and matches AuditRow field-for-field.
@@ -242,6 +261,121 @@ export function formatForensicsReport(
   return lines.join("\n");
 }
 
+export interface ForensicsReconcileOptions {
+  readonly dbPath: string;
+  readonly all: boolean;
+  readonly windowDays: number;
+  readonly outPath?: string | undefined;
+}
+
+export interface ForensicsReconcileDeps {
+  readonly chain?: ReconciliationChain;
+  readonly walletAddress?: string;
+  readonly now?: number;
+  readonly fetchImpl?: FetchLike;
+}
+
+interface ForensicsCommandOptions {
+  readonly db?: string;
+  readonly window: string;
+  readonly all?: boolean;
+  readonly top: string;
+  readonly json?: boolean;
+  readonly reconcile?: boolean;
+  readonly out?: string;
+  readonly wallet?: string;
+}
+
+function resolveReconcileWallet(explicit: string | undefined): string {
+  if (explicit !== undefined && explicit.length > 0) return new PublicKey(explicit).toBase58();
+  const resolved = resolveEffectivePubkey();
+  if (resolved?.error) throw new Error(resolved.error);
+  if (resolved?.pubkey) return resolved.pubkey;
+  throw new Error("No wallet found. Pass --wallet <pubkey> or configure WALLET_PRIVATE_KEY.");
+}
+
+function resolveReconcileHelius() {
+  const apiKey = process.env.HELIUS_API_KEY?.trim() ?? "";
+  const rpcUrl =
+    process.env.SOLANA_RPC_URL?.trim() || (apiKey ? "https://mainnet.helius-rpc.com" : "");
+  const enhancedHost =
+    resolveHeliusEnhancedHost(rpcUrl) ?? (apiKey ? "api-mainnet.helius-rpc.com" : null);
+  if (enhancedHost === null) {
+    throw new Error("Reconciliation requires a Helius SOLANA_RPC_URL or HELIUS_API_KEY.");
+  }
+  if (apiKey.length === 0) throw new Error("Reconciliation requires HELIUS_API_KEY.");
+  return { enhancedHost, apiKey };
+}
+
+function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
+  const { enhancedHost, apiKey } = resolveReconcileHelius();
+  const prices = createPythHistoricalPriceBook({
+    apiKey: process.env.PYTH_API_KEY?.trim() ?? "",
+    baseUrl: process.env.PYTH_BASE_URL,
+    fetchImpl,
+  });
+  return {
+    fetchTransactions: (signatures) =>
+      fetchEnhancedTransactions({ enhancedHost, apiKey, signatures, fetchImpl }),
+    getPriceUsd: (mint, timestampMs) => prices.getPriceUsd(mint, timestampMs),
+  };
+}
+
+function readReconcileRows(dbPath: string, windowMs: number, now: number) {
+  if (!existsSync(dbPath)) throw new Error(`Database not found: ${dbPath}`);
+  const cutoff = windowMs > 0 ? now - windowMs : 0;
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return readReconciliationPositions(db, { windowMs, cutoff, now });
+  } finally {
+    db.close();
+  }
+}
+
+function reconcileExitCode(status: "matched" | "drift" | "incomplete"): 0 | 1 | 3 {
+  if (status === "matched") return 0;
+  if (status === "drift") return 1;
+  return 3;
+}
+
+export async function runForensicsReconcile(
+  options: ForensicsReconcileOptions,
+  deps: ForensicsReconcileDeps = {},
+): Promise<0 | 1 | 2 | 3> {
+  const now = deps.now ?? Date.now();
+  const windowMs =
+    options.all === true
+      ? 0
+      : Math.max(1, Math.trunc(Number.isFinite(options.windowDays) ? options.windowDays : 30)) *
+        86_400_000;
+  const report = await buildReconciliationReport({
+    rows: readReconcileRows(options.dbPath, windowMs, now),
+    walletAddress: deps.walletAddress ?? resolveReconcileWallet(undefined),
+    chain: deps.chain ?? productionReconcileChain(deps.fetchImpl),
+    generatedAt: now,
+    windowMs,
+  });
+  const artifact = sealReconciliationArtifact(report);
+  const json = JSON.stringify(artifact, null, 2);
+  if (options.outPath !== undefined) writeFileSync(options.outPath, `${json}\n`, { mode: 0o600 });
+  console.log(json);
+  return reconcileExitCode(artifact.comparison.status);
+}
+
+async function runReconcileCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  parsedWindow: number,
+): Promise<0 | 1 | 2 | 3> {
+  const base: ForensicsReconcileOptions = {
+    dbPath,
+    all: opts.all === true,
+    windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
+  };
+  const options = opts.out === undefined ? base : { ...base, outPath: opts.out };
+  return runForensicsReconcile(options, { walletAddress: resolveReconcileWallet(opts.wallet) });
+}
+
 export const forensicsCommand = new Command("forensics")
   .description("Per-rule and per-pool PnL attribution from the local ledger (read-only)")
   .option("-d, --db <path>", "SQLite database path")
@@ -249,35 +383,30 @@ export const forensicsCommand = new Command("forensics")
   .option("-a, --all", "Scan all history")
   .option("-n, --top <n>", "Rows per table", "15")
   .option("-j, --json", "Emit the full report as JSON")
-  .action(
-    (opts: {
-      readonly db?: string;
-      readonly window: string;
-      readonly all?: boolean;
-      readonly top: string;
-      readonly json?: boolean;
-    }) => {
-      const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
-      const parsedWindow = Number(opts.window);
-      const parsedTop = Number(opts.top);
-      const top = Number.isFinite(parsedTop)
-        ? Math.min(200, Math.max(1, Math.trunc(parsedTop)))
-        : 15;
-      try {
-        const report = readForensicsReport(dbPath, {
-          all: opts.all === true,
-          windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
-        });
-        if (opts.json === true) {
-          console.log(JSON.stringify(report, null, 2));
-        } else {
-          console.log(formatForensicsReport(report, dbPath, top));
-        }
-      } catch (error) {
-        console.error(
-          `forensics failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        process.exitCode = 1;
+  .option("--reconcile", "Compare closed-position PnL with chain transaction evidence")
+  .option("--out <path>", "Also write the reconciliation artifact to a file")
+  .option("--wallet <pubkey>", "Wallet to reconcile (defaults to the configured wallet)")
+  .action(async (opts: ForensicsCommandOptions) => {
+    const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
+    const parsedWindow = Number(opts.window);
+    const parsedTop = Number(opts.top);
+    const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
+    try {
+      if (opts.reconcile === true) {
+        process.exitCode = await runReconcileCommand(opts, dbPath, parsedWindow);
+        return;
       }
-    },
-  );
+      const report = readForensicsReport(dbPath, {
+        all: opts.all === true,
+        windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
+      });
+      if (opts.json === true) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(formatForensicsReport(report, dbPath, top));
+      }
+    } catch (error) {
+      console.error(`forensics failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = opts.reconcile === true ? 2 : 1;
+    }
+  });

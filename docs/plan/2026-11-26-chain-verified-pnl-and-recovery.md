@@ -1,6 +1,6 @@
 # Chain-verified PnL and recovery plan — 2026-11-26
 
-**Status:** diagnosis complete and chain-verified. No code changed yet; this is the plan.
+**Status:** diagnosis complete and chain-verified. The accounting fix and reconciliation command have landed. Production backfill and lane decisions remain open.
 
 **Supersedes** the PnL sections of `2026-10-30-profitability-triage.md`. The triage measured the
 ledger; this measures the wallet. They disagree by ~$230 and the wallet is right.
@@ -335,8 +335,7 @@ Artifacts: `/tmp/chain-ledger.json` (2,924 txs), `/tmp/chain-pnl.json` (holdings
 
 ## 9. What landed — 2026-11-26
 
-Phase 0 is implemented and Phase 1's code parts are in. Everything below passes
-`bun run verify` (§10).
+Phase 0 code is implemented except the historical chain backfill. Phase 1's code parts are in. Everything below passes `bun run verify` (§10).
 
 ### The fix
 
@@ -349,6 +348,7 @@ Phase 0 is implemented and Phase 1's code parts are in. Everything below passes
 | `engine/program.ts` | Stores the measured overhead at ENTER (position row + ENTER event metadata); passes it to the EXIT; EXIT event metadata now carries `grossWithdrawnUsd` + `entryOverheadUsd` so the ledger can be recomputed either way. |
 | `engine/pnl-audit.ts` (new) | Regression guard: re-derives every closed position's realized value from its stored legs and flags `drift` (identity broken) or `rent-unaccounted` (live close after 2026-08-09 with no measured basis). |
 | `cli/pnl-audit.ts` (new) | `prism audit-pnl [--db] [--apply-rent-backfill] [--json]` — prints reported vs **trusted-only** PnL, exits 1 on drift, and with `--apply-rent-backfill` voids the phantom rows to NULL with a `pricing: "rentUnaccounted"` marker (same convention as an unpriced exit: unknown, never 0). |
+| `cli/forensics.ts` + `engine/pnl-reconcile.ts` (new) | `prism forensics --reconcile` reads SQLite read-only, joins live closes to persisted ENTER/EXIT signatures, values Helius wallet deltas with historical Pyth quotes for supported mints, writes a SHA-256 artifact, and exits 0 on match, 1 on drift, or 3 on incomplete evidence. Paper rows and missing signatures/prices never become false matches. |
 
 ### Proof, not just tests
 
@@ -357,7 +357,7 @@ Phase 0 is implemented and Phase 1's code parts are in. Everything below passes
 | `bench/pnl-entry-overhead.test.ts` (15 tests) | The rent gap is measured; a flat round trip realizes exactly 0 across a grid of deposits; legacy NULL subtracts nothing; the column round-trips through SQLite. |
 | `bench/pnl-audit.test.ts` (11 tests) | The 2026-11 shape is classified `rent-unaccounted`; pre-regression rows are not; drift is caught at ±$0.05; the backfill is idempotent. |
 | `native/bend/kernels.bend` + `LAWS.bend` + `PROOF.bend` (21 new laws) | **Proved**: `realized = net_withdrawn + fees + rewards − deposit`, `flat_round_trip = 0`, `rent_booked_as_profit_without_overhead = +rent` (the regression, pinned as a law), overhead is never a credit, break-even-hold arithmetic. `bend PROOF.bend` fails on any wrong constant (verified by deliberately breaking one). |
-| `native/tla/Ledger.tla` + `LedgerFixed.cfg` / `LedgerBuggy.cfg` | **Model-checked**: the fixed model holds `HaltImpliesLoss`, `NoPhantomProfit`, `LedgerMatchesTruePnl` and eventually arms the halt; the buggy model **violates** `LedgerMatchesTruePnl` (TLC exit 12) with the counterexample trace. |
+| `native/tla/Ledger.tla` + `LedgerFixed.cfg` / `LedgerBuggy.cfg` | **Model-checked**: the fixed model holds `HaltImpliesLoss`, `NoPhantomProfit`, `LedgerMatchesTruePnl` and eventually arms the halt; the buggy model **violates** `LedgerMatchesTruePnl` (everystate exit 12) with the counterexample trace. |
 
 ### What this does NOT do
 
@@ -389,8 +389,8 @@ bun run verify          # 5 gates, ~2 min
 1. typecheck + lint + format
 2. 2,314 tests (unit/property/persistence)
 3. `bend PROOF.bend` — every law proved, exit 1 on any failure
-4. TLC on `LedgerFixed.cfg` — all invariants hold, halt arms
-5. TLC on `LedgerBuggy.cfg` — **must fail**, proving the model still detects the regression it was
+4. everystate on `LedgerFixed.cfg` — all invariants hold, halt arms
+5. everystate on `LedgerBuggy.cfg` — **must fail**, proving the model still detects the regression it was
    written for
 
 Gate 5 is the negative control. A suite that cannot fail is decoration, so it is checked on every

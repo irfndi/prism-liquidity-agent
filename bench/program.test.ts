@@ -219,6 +219,9 @@ describe("executeLive", () => {
       deletePosition: () => Effect.void,
       markPaperExited: () => Effect.void,
       closePosition: () => Effect.void,
+      markClosePendingVerification: () => Effect.void,
+      clearClosePendingVerification: () => Effect.void,
+      getPendingCloseVerificationPositions: () => Effect.succeed([]),
       finalizeSettlementGroup: () => Effect.void,
       getClosedPositions: () => Effect.succeed([]),
       savePositionEvent: () => Effect.void,
@@ -569,6 +572,7 @@ describe("executePaper paper/live parity", () => {
     );
 
     expect(result.executed).toBe(true);
+    expect(result.positionIds).toEqual([...trackedPositions.keys()]);
     expect(recommendBinRangeSpy).toHaveBeenCalledWith(5000, 10, 34, undefined);
     // Paper positions are keyed by a generated synthetic id.
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
@@ -578,6 +582,61 @@ describe("executePaper paper/live parity", () => {
     // Parity: the paper range is exactly what live would use — not a hardcoded ±20.
     expect(pos?.lowerBinId).toBe(5000 - 34);
     expect(pos?.upperBinId).toBe(5000 + 34);
+  });
+
+  it("paper ladder ENTER returns both created position ids for audit attribution", () => {
+    const strategy: StrategyApi = {
+      computeMetrics: () => {
+        throw new Error("not used");
+      },
+      checkVolumeAuthenticity: () => ({ score: 1, flags: [] }),
+      computeBinUtilization: () => 1,
+      computeFeeIlRatio: () => 1,
+      recommendBinRange: (activeBinId, _binStep, halfWidth) => ({
+        lowerBinId: activeBinId - (halfWidth ?? 20),
+        upperBinId: activeBinId + (halfWidth ?? 20),
+      }),
+      passesPreFilter: () => true,
+    };
+    const db = asOwner<DbApi>({
+      savePosition: () => Effect.void,
+      savePositionEvent: () => Effect.void,
+      getMetadata: () => Effect.succeed(null),
+      setMetadata: () => Effect.void,
+    });
+    const trackedPositions = new Map();
+    const result = Effect.runSync(
+      executePaper(
+        {
+          db,
+          trackedPositions,
+          strategy,
+          entryStrategySpec: "spot",
+          entryRangeHalfWidth: 20,
+          ladderEnabled: true,
+          maxOpenPositions: 3,
+          maxPositionsPerPool: 2,
+        },
+        // SAFETY: This fixture supplies every field required by the ENTER decision contract.
+        {
+          action: "ENTER",
+          poolAddress: "TestPool333333333333333333333333333333333333",
+          confidence: 0.8,
+          reasoning: "test",
+          positionSizeUsd: 100,
+        } as AgentDecision,
+        {
+          activeBinId: 5000,
+          binStep: 10,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "USDC",
+          currentPrice: 150,
+        },
+      ),
+    );
+    expect(result.executed).toBe(true);
+    expect(result.positionIds).toHaveLength(2);
+    expect(new Set(result.positionIds)).toEqual(new Set(trackedPositions.keys()));
   });
 
   it("paper ENTER passes the runner dip offset into the range (reaches execution)", () => {

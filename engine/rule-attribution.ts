@@ -2,17 +2,18 @@
  * Read-only per-rule / per-pool attribution over recorded decisions and the
  * closed-position ledger.
  *
- * The engine has always tagged decisions (`[fee-il-gate]`, `[drift-gate]`, …)
- * inside the human-readable reasoning string. This module turns that existing
- * vocabulary into a ledger: which rules co-fired on the ENTER for a position,
- * and what that position actually realized net of costs.
+ * New audit rows store structured rule ids and position identity. Legacy rows
+ * keep their bracket tags in reasoning and use the historical pool/time match.
+ * This module turns both sources into a ledger: which rules co-fired on the
+ * ENTER for a position, and what that position actually realized net of costs.
  *
  * Pure module (like regime-gate.ts / fee-capture.ts): no Effect services, no
  * I/O, deterministic output. The CLI supplies rows from SQLite.
  *
  * Attribution model (deliberately conservative):
- * - A closed position is attributed to the latest ENTER decision on the same
- *   pool at or before the position's open time, within a lookback window.
+ * - A closed position is attributed to the ENTER audit row with the same
+ *   position id. Legacy rows without structured identity fall back to the latest
+ *   ENTER on the same pool within the lookback window.
  * - When several rules co-fire on that ENTER, each receives an EQUAL fractional
  *   share of the realized PnL — a trade is never counted twice across rules.
  * - `solo*` fields report the subset where exactly one rule fired, i.e. the
@@ -21,8 +22,32 @@
  *   toward PnL.
  */
 
+import { Schema } from "effect";
+
 /** Default window in which an ENTER audit row is considered the cause of a position. */
 export const DEFAULT_ENTER_LOOKBACK_MS = 6 * 60 * 60 * 1000;
+
+export const LEGACY_DECISION_POLICY_VERSION = "legacy-decision-chain-v1";
+
+const RuleIdsJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+
+export function parseRuleIdsJson(json: string | null): readonly string[] | null {
+  if (json === null) return null;
+  try {
+    return Schema.decodeUnknownSync(RuleIdsJsonSchema)(json);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveAuditRuleIds(
+  explicit: readonly string[] | undefined,
+  reasoning: string,
+  riskReason: string | undefined,
+): readonly string[] {
+  if (explicit !== undefined) return [...new Set(explicit)];
+  return extractRuleTags(`${reasoning}\n${riskReason ?? ""}`);
+}
 
 /** Clock skew tolerated between an audit timestamp and a position row. */
 const CLOCK_SKEW_MS = 60_000;
@@ -38,6 +63,10 @@ export interface AttributionDecision {
   readonly executed: boolean;
   /** `risk_result_json.reason` when the row carried one, else null. */
   readonly riskReason: string | null;
+  /** Structured rule ids. NULL identifies a pre-v27 legacy row. */
+  readonly ruleIds?: readonly string[] | null | undefined;
+  readonly positionId?: string | null | undefined;
+  readonly policyVersion?: string | null | undefined;
 }
 
 export interface AttributionPosition {
@@ -244,6 +273,7 @@ function findAttributionEnter(
 ): AttributionDecision | null {
   if (poolDecisions === undefined || !Number.isFinite(openedAt)) return null;
   for (const decision of poolDecisions) {
+    if (decision.ruleIds !== undefined && decision.ruleIds !== null) continue;
     if (decision.timestamp > openedAt + CLOCK_SKEW_MS) continue;
     if (openedAt - decision.timestamp > lookbackMs) return null;
     return decision;
@@ -251,26 +281,38 @@ function findAttributionEnter(
   return null;
 }
 
-function indexEnters(
-  decisions: readonly AttributionDecision[],
-): ReadonlyMap<string, readonly AttributionDecision[]> {
+interface EnterIndex {
+  readonly byPool: ReadonlyMap<string, readonly AttributionDecision[]>;
+  readonly byPosition: ReadonlyMap<string, readonly AttributionDecision[]>;
+}
+
+function addEnter(
+  index: Map<string, AttributionDecision[]>,
+  key: string,
+  decision: AttributionDecision,
+): void {
+  const bucket = index.get(key);
+  if (bucket === undefined) index.set(key, [decision]);
+  else bucket.push(decision);
+}
+
+function indexEnters(decisions: readonly AttributionDecision[]): EnterIndex {
   const byPool = new Map<string, AttributionDecision[]>();
+  const byPosition = new Map<string, AttributionDecision[]>();
   for (const decision of decisions) {
     // Only an EXECUTED enter created the position being attributed. A rejected
     // or shadow-skipped ENTER is recorded in the same window and would
     // otherwise be credited with a later close's PnL.
     if (decision.action !== "ENTER" || decision.executed !== true) continue;
-    const bucket = byPool.get(decision.poolAddress);
-    if (bucket === undefined) {
-      byPool.set(decision.poolAddress, [decision]);
-    } else {
-      bucket.push(decision);
+    addEnter(byPool, decision.poolAddress, decision);
+    if (decision.positionId !== undefined && decision.positionId !== null) {
+      addEnter(byPosition, decision.positionId, decision);
     }
   }
-  for (const bucket of byPool.values()) {
+  for (const bucket of [...byPool.values(), ...byPosition.values()]) {
     bucket.sort((a, b) => b.timestamp - a.timestamp);
   }
-  return byPool;
+  return { byPool, byPosition };
 }
 
 function collectRejections(
@@ -279,10 +321,11 @@ function collectRejections(
   const rejections = new Map<string, RejectionRow>();
   for (const decision of decisions) {
     if (decision.executed) continue;
-    const tags = new Set([
-      ...extractRuleTags(decision.reasoning),
-      ...extractRuleTags(decision.riskReason),
-    ]);
+    const tags = new Set(
+      decision.ruleIds === undefined || decision.ruleIds === null
+        ? [...extractRuleTags(decision.reasoning), ...extractRuleTags(decision.riskReason)]
+        : decision.ruleIds,
+    );
     for (const ruleId of tags) {
       const key = `${decision.action}\u0000${ruleId}`;
       const existing = rejections.get(key);
@@ -298,12 +341,20 @@ function collectRejections(
 
 function resolveCloseAttribution(
   close: AttributionPosition,
-  enters: ReadonlyMap<string, readonly AttributionDecision[]>,
+  enters: EnterIndex,
   lookbackMs: number,
 ): CloseAttribution {
-  const enter = findAttributionEnter(enters.get(close.poolAddress), close.openedAt, lookbackMs);
-  if (enter === null) return { attributed: false, tagged: false, tags: [] };
-  const tags = extractRuleTags(enter.reasoning);
+  const exact =
+    close.positionId === undefined || close.positionId === null
+      ? undefined
+      : enters.byPosition.get(close.positionId)?.[0];
+  const enter =
+    exact ?? findAttributionEnter(enters.byPool.get(close.poolAddress), close.openedAt, lookbackMs);
+  if (enter === undefined || enter === null) return { attributed: false, tagged: false, tags: [] };
+  const tags =
+    enter.ruleIds === undefined || enter.ruleIds === null
+      ? extractRuleTags(enter.reasoning)
+      : enter.ruleIds;
   return { attributed: true, tagged: tags.length > 0, tags };
 }
 

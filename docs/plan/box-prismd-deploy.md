@@ -1,8 +1,9 @@
 # Box prismd deploy (217.216.35.77) — artifacts only, no box mutation from here
 
-Status: prepare-only. SSH from this workstation to `217.216.35.77` as `root`
-now works (confirmed 2026-09-18). Nothing here restarts units, touches live
-DBs, or mutates the box unless a step explicitly says "ON the box".
+Status: the Rust shadow unit is deployed additively. The TS binary-drop path
+remains blocked by `bun#42664`. SSH from this workstation to `217.216.35.77` as
+`root` was verified on 2026-09-23. Nothing here restarts units, touches live DBs,
+or mutates the box unless a step explicitly says "ON the box".
 
 **BLOCKER (2026-09-18, confirmed): `scripts/build-bundle.ts` /
 `scripts/compile-binary.ts` binaries currently CRASH ON STARTUP.**
@@ -56,7 +57,7 @@ cp paper-runner.env ~/.config/prism-paper-bin20/.env
 cp paper-aggressive.env ~/.config/prism-paper-growth/.env
 ```
 
-Release source note (`engine/update-utils.ts:432-439`, `scripts/build-bundle.ts`): `prism update` is GitHub-first with R2 fallback (canary stays R2-only, no GitHub representation). R2 `releases/v<version>/` is a cold mirror until the explicit data-delete follow-up. `scripts/build-bundle.ts` names the tarball `prism-v<version>-<platform>-<arch>.tar.gz` + `.sha256`. For box drops below (§3), prefer the GitHub asset hash, not R2.
+Release source note (`engine/update-utils.ts`, `scripts/build-bundle.ts`): `prism update` reads GitHub Releases for stable, beta, dev, and the rolling canary prerelease. R2 is deprecated for distribution and retained only as a cold backup until the explicit data-delete follow-up. `scripts/build-bundle.ts` names the tarball `prism-v<version>-<platform>-<arch>.tar.gz` + `.sha256`. For box drops below (§3), use the GitHub asset hash.
 
 ## 2. systemd unit template (2 profiles, one binary)
 
@@ -119,9 +120,9 @@ match what exists, do not migrate unit scope as part of a binary drop.
 
 Preferred source: the `prismd-<version>-linux-x64` GitHub Release asset (built by
 `release.yml` `build-bundles` on linux-x64 alongside the TS tarballs, SHA-256
-checksummed, `gh release upload` — R2 `releases/v<version>/` is a cold mirror).
-This matches the `prism update` client, which is GitHub-first with R2 fallback. Fallback, pre-release: the `prismd-linux-x64`
-CI artifact from the latest green `prismd-binary` run (Actions → CI), or build
+checksummed, `gh release upload`). This matches the `prism update` client,
+which reads GitHub Releases. Pre-release fallback: the `prismd-linux-x64` CI
+artifact from the latest green `prismd-binary` run (Actions → CI), or build
 from source ON the box (`cargo build --release --manifest-path
 native/rust/Cargo.toml`). All three are the same fail-open shadow binary with
 no Bun involved, so the `bun#42664` blocker below does NOT apply to this path.

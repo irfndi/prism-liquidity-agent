@@ -711,9 +711,8 @@ jobs:
           grep -q 300n /tmp/bend-proof.out
 
   # TLA+ gate: every fixed model must hold and every buggy model must FAIL —
-  # the negative controls are the point. Java and the digest-pinned
-  # tla2tools.jar are cached; tla-verify.sh re-verifies the digest each run, so
-  # a poisoned cache fails instead of executing.
+  # the negative controls are the point. everystate is a lockfile-pinned
+  # devDependency with a native launcher: no JDK and no mutable jar download.
   tla-proof:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -723,17 +722,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Java
-        uses: actions/setup-java@v6
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          distribution: temurin
-          java-version: "21"
+          bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Cache TLC
+      - name: Cache Bun install artifacts
         uses: actions/cache@v6
         with:
-          path: native/tla/tla2tools.jar
-          key: ${{ runner.os }}-tla2tools-1.7.4
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
       - name: Run TLA+ models
         run: bash scripts/tla-verify.sh

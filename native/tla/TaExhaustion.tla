@@ -15,10 +15,10 @@
 \* config must violate NoLossTaClose, which is the whole point of this model.
 \*
 \* Run:
-\*   java -cp tla2tools.jar tlc2.TLC -config TaExhaustionFixed.cfg TaExhaustion.tla
-\*   java -cp tla2tools.jar tlc2.TLC -config TaExhaustionWin.cfg TaExhaustion.tla
-\*   java -cp tla2tools.jar tlc2.TLC -config TaExhaustionToxic.cfg TaExhaustion.tla
-\*   java -cp tla2tools.jar tlc2.TLC -config TaExhaustionBuggy.cfg TaExhaustion.tla
+\*   bunx everystate -config TaExhaustionFixed.cfg TaExhaustion.tla
+\*   bunx everystate -config TaExhaustionWin.cfg TaExhaustion.tla
+\*   bunx everystate -config TaExhaustionToxic.cfg TaExhaustion.tla
+\*   bunx everystate -config TaExhaustionBuggy.cfg TaExhaustion.tla
 
 EXTENDS Naturals
 
