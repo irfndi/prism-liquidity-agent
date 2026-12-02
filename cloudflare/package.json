@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit && bun run --cwd infra typecheck"
   },
   "dependencies": {
-    "effect": "4.0.0-beta.105",
+    "effect": "4.1.6",
     "hono": "^4.13.1"
   },
   "devDependencies": {
