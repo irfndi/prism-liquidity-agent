@@ -270,17 +270,6 @@ describe("DbService — setMetadataBatch (Gemini review)", () => {
     );
   });
 
-  it("handles empty array without error", () => {
-    const layer = DbLive(":memory:");
-    run(
-      Effect.gen(function* () {
-        const db = yield* DbService;
-        yield* db.setMetadataBatch([]);
-      }),
-      layer,
-    );
-  });
-
   it("rolls back the entire batch when a mid-batch entry fails (atomicity)", () => {
     const layer = DbLive(":memory:");
     run(

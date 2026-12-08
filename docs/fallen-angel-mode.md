@@ -70,7 +70,7 @@ tokens, take profit in a **ladder** of price targets, and cut the position on an
   (env > DB > defaults). Guarded so test mode never opens a DB.
 - `cli/config.ts` — `prism config get|set|unset|list` against the `metadata`
   table via `DbService.getMetadata`/`setMetadata`. Register in `cli/index.ts`.
-- Tests: `bench/db-config.test.ts`, `bench/cli-config.test.ts`.
+- Tests: `bench/db-config.test.ts`, `bench/config-service.test.ts`.
 
 ### Wave B — Data fetchers (self-contained, live-verified contracts)
 
@@ -112,12 +112,11 @@ tokens, take profit in a **ladder** of price targets, and cut the position on an
   - next-cycle remainder re-open (scale-out via close-and-reopen).
 - Config: `fallenAngelTpRungs` (e.g. `[0.15,0.30,0.50]`), `fallenAngelTpFractions`
   (e.g. `[0.4,0.3,0.3]`), `fallenAngelInvalidationStopPct` (e.g. `0.25`).
-- Tests: `bench/tp-ladder.test.ts`, `bench/fallen-angel-lifecycle.test.ts`.
+- Tests: `bench/tp-ladder.test.ts`, `bench/fallen-angel-service.test.ts`, `bench/fallen-angel-discovery.test.ts`.
 
 ### Wave E — verify + PR
 
 - `bun run lint`, `bun run build`, `bun run test`, `bun run format:check`.
-- Manual QA notes in `docs/fallen-angel-mode-qa.md`.
 - Branch + `gh pr create`.
 
 ## Upgrade helper for NEXT releases (must-have)

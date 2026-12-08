@@ -37,6 +37,7 @@
     "format": "oxfmt --write engine ops bench cli scripts",
     "format:check": "oxfmt --check engine ops bench cli scripts",
     "check:toolchain": "bun run scripts/check-toolchain.ts",
+    "docs:audit": "bun run scripts/docs-audit.ts",
     "coverage": "bun --bun vitest run --coverage",
     "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) — type-aware effect lint disabled\"",
     "verify": "bash scripts/verify.sh",

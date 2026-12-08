@@ -84,6 +84,11 @@ jobs:
       - name: Format check
         run: bun run format:check
 
+      # Every checked-in doc claim must still be backed by the repo (paths,
+      # scripts, env vars, single-source AGENTS.md). Prose cannot drift silently.
+      - name: Docs audit
+        run: bun run docs:audit --quiet
+
   # The coverage gate (istanbul thresholds in vitest.config.ts). Sharding with
   # coverage would need a blob merge for a ~45 s saving; the suite runs whole
   # here and shards only in release.yml, where the threshold is not enforced.
