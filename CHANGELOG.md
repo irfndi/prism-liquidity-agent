@@ -2,6 +2,18 @@
 
 All notable changes to Prism are documented here.
 
+## [0.2.53] — 2026-12-08
+
+### Changed
+
+- **Test suite pruned; invariants made executable.** Six low-value test files and three assertion-free tests were deleted (2506 → 2496 cases), and property suites were added for exit cooldowns, the SOL entry budget, range width and the exit taxonomy. Every remaining file was audited against the rule "name the bug it catches or delete it".
+- **Agent-facing docs are gated.** `bun run docs:audit` (wired into `scripts/verify.sh` and CI) verifies that documented paths, package scripts and env vars exist, that `CLAUDE.md` stays a symlink to `AGENTS.md`, and that no two docs are byte-identical. `AGENTS.md` was pruned from 117 KB to 71 KB by deleting restatements of `package.json`, the repo tree, the CI workflows and the environment-variable table.
+
+### Fixed
+
+- **`resolveRangeHalfWidth` could undercut the price-coverage floor.** Calm-regime adaptation (0.5×) was applied after the floor, so the resolved range could be narrower than the bins needed for `MIN_RANGE_HALF_WIDTH_PCT` — re-opening the unbounded out-of-range IL the floor exists to prevent on fine-binStep pools.
+- **`fitEntrySizeToSolBudget` returned `null` for a fractional floor.** When `minSizeUsd` fit but `Math.floor(desiredSizeUsd)` fell below it, the shrink search was skipped; the floor is now tested directly.
+
 ## [0.2.52] — 2026-11-28
 
 ### Changed
