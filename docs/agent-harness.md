@@ -133,8 +133,8 @@ prism link-telegram   # generates a 6-char code
 3. **Registering before local setup.** Registration is optional. Run `prism setup`
    directly unless cloud account features are wanted.
 
-4. **Expecting `LOG_LEVEL` to silence output.** The env var is loaded but never
-   checked. All log levels write to the audit trail regardless.
+4. **Expecting `LOG_LEVEL` to silence output.** It is not a supported knob: the
+   logger never reads it, and all log levels write to the audit trail.
 
 5. **Editing the Prism checkout while operating the agent.** Use the installed
    `prism` wrapper and `prism update` instead. `bun install`, `bun run dev`, and

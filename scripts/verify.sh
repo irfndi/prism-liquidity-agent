@@ -25,6 +25,9 @@ bun run lint
 echo "== 1/5 format =="
 bun run format:check
 
+echo "== 1/5 docs =="
+bun run docs:audit --quiet
+
 echo "== 2/5 tests =="
 bun run test
 

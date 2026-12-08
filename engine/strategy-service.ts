@@ -503,7 +503,11 @@ export function resolveRangeHalfWidth(args: {
     Math.max(ADAPTIVE_RANGE_MIN_MULTIPLIER, rawMultiplier),
   );
   const scaled = Math.round(effectiveBase * multiplier);
-  return Math.min(halfCap, Math.max(effectiveMin, scaled));
+  // The coverage floor is a floor on the RESULT, not just on the base: calm-
+  // regime adaptation legitimately halves the base, but it must never undo the
+  // price-coverage protection (that would re-open the unbounded-IL hole on
+  // fine-binStep pools the floor was added to close).
+  return Math.min(halfCap, Math.max(effectiveMin, coverageFloor, scaled));
 }
 
 // ─── Entry strategy shape regime pick (ENTRY_STRATEGY_TYPE=auto) ─────────────

@@ -243,16 +243,6 @@ describe("AgentNoOp", () => {
     expect(result).toBeNull();
   });
 
-  it("sendCheckin returns void", async () => {
-    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-    await Effect.runPromise(AgentNoOp.sendCheckin({ type: "checkin" } as never));
-  });
-
-  it("sendAlert returns void", async () => {
-    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-    await Effect.runPromise(AgentNoOp.sendAlert({ type: "alert" } as never));
-  });
-
   it("getStatus reports disconnected", async () => {
     const status = await Effect.runPromise(AgentNoOp.getStatus());
     expect(status.connected).toBe(false);

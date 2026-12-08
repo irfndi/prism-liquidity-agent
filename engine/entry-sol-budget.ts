@@ -122,7 +122,15 @@ export function fitEntrySizeToSolBudget(input: FitEntrySizeInput): number | null
   const maxUsd = maxAffordableEntryUsd(input);
   if (maxUsd === null) return null;
   const fitted = Math.floor(Math.min(input.desiredSizeUsd, maxUsd));
-  if (!Number.isFinite(fitted) || fitted < input.minSizeUsd) return null;
+  if (!Number.isFinite(fitted)) return null;
+  if (fitted < input.minSizeUsd) {
+    // A fractional floor can sit above the floored size: test the floor itself
+    // rather than declaring failure (the contract is null only when even the
+    // minimum does not fit).
+    return input.minSizeUsd <= input.desiredSizeUsd && fitsSolBudget(input.minSizeUsd, input)
+      ? input.minSizeUsd
+      : null;
+  }
 
   // Re-check the exact estimate (ceil/floor edges) and step down if needed.
   for (let size = fitted; size >= input.minSizeUsd; size -= 1) {
