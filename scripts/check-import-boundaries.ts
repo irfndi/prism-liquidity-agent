@@ -34,8 +34,11 @@ import { join } from "node:path";
 
 // Block comments may sit between the keyword and the specifier
 // (`import /* note */ "../cli/x.js"` is valid and must still be caught).
+// The comment body is tempered — it cannot cross the first `*/` — otherwise
+// backtracking would swallow a following forbidden import into the comment
+// match of an earlier import and never surface its specifier.
 const IMPORT_RE =
-  /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\s*\(\s*)(?:\/\*[\s\S]*?\*\/\s*)*["'`]([^"'`]+)["'`]/g;
+  /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\s*\(\s*)(?:\/\*(?:(?!\*\/)[\s\S])*?\*\/\s*)*["'`]([^"'`]+)["'`]/g;
 
 /** Every import/require/dynamic-import specifier in `content`, in order. */
 export function specifiersIn(content: string): string[] {

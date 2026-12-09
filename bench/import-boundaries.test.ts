@@ -31,6 +31,14 @@ describe("specifiersIn (scanner)", () => {
     ]);
   });
 
+  it("does not let one import's comment swallow the next import", () => {
+    const content = [
+      'import /* one */ { x } from "../cli/index.js";',
+      'import /* two */ "./types.js";',
+    ].join("\n");
+    expect(specifiersIn(content)).toEqual(["../cli/index.js", "./types.js"]);
+  });
+
   it("a commented engine->cli import is caught end-to-end by brokenRule", () => {
     for (const spec of specifiersIn('import /* note */ "../cli/index.js";')) {
       expect(brokenRule("engine/program.ts", spec)).not.toBeNull();
