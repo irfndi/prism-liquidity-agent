@@ -1898,10 +1898,13 @@ describe("live lifecycle PnL accounting", () => {
     });
 
     const closed = outcome.closed[0]!;
-    // The settled withdrawal is attributed to chain settlement jobs, so the
-    // exit's realized PnL stays n/a pending their confirmation — but the swept
-    // amounts are still credited exactly once for APR/display/IL-dominance.
-    expect(closed.realizedPnlUsd).toBeNull();
+    // The attributed path books the SAME ledger realized figure as the
+    // non-attributed path (net withdrawn + prior fees + swept-priced rewards
+    // − basis − modeled costs; here 1000 + 0 + 1.5 − 1000 − 0 = 1.5), so the
+    // row is fully valued at exit and the settlement finalize only fills
+    // genuinely unpriced (null) rows — it never re-derives a non-null one.
+    // Sweep amounts are still credited exactly once for APR/display/IL.
+    expect(closed.realizedPnlUsd).toBeCloseTo(1.5, 8);
     expect(closed.cumulativeFeesClaimedUsd).toBeCloseTo(3, 8);
     expect(closed.cumulativeRewardsClaimedUsd).toBeCloseTo(1.5, 8);
 
