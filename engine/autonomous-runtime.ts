@@ -451,12 +451,20 @@ function reconciliationJob<T>(
   now: number,
   error: T,
 ): SettlementJobRecord {
+  // Like retryableJob/retainSubmittedSettlement, the max-pending window is a
+  // hard bound: a broadcast whose output evidence never materializes must
+  // terminalize at expiry instead of looping prepared forever (observed
+  // live: one job at 3,004 attempts over 210h, permanently re-arming the
+  // settlement_overdue pause). Terminal here means "unprovable in-window —
+  // operator reconciles from chain", never a silent success.
+  const expired = now >= job.expiresAt;
+  const message = error instanceof Error ? error.message : String(error);
   return {
     ...job,
-    status: "prepared",
+    status: expired ? "terminal" : "prepared",
     attempts: job.attempts + 1,
     nextRetryAt: null,
-    error: error instanceof Error ? error.message : String(error),
+    error: expired ? `${message} — expired without evidence; terminal` : message,
     updatedAt: now,
   };
 }

@@ -1178,6 +1178,35 @@ describe("settlement job processing", () => {
     });
   });
 
+  it("terminalizes an evidence-less reconciliation job once its max-pending window has passed", async () => {
+    // Given: the same evidence-unavailable broadcast, but the job's expiry
+    // (created + settlementMaxPendingMs) is already past at processor time.
+    // Regression: reconciliationJob used to re-prepare forever (one live job
+    // reached 3,004 attempts / 210h and permanently re-armed the
+    // settlement_overdue pause).
+    const job = settlementJob({
+      status: "confirmed",
+      txSignature: "confirmed-sig",
+      confirmedOutputAtomic: null,
+      outputUsd: null,
+      executionCostUsd: null,
+      expiresAt: 5_000,
+    });
+    const savedJobs: SettlementJobRecord[] = [];
+    const adapter = makeAdapter(
+      {},
+      {
+        getSwapStatus: () => Effect.succeed({ state: "confirmed", error: null }),
+        getConfirmedSwapOutput: () => Effect.succeed(null),
+      },
+    );
+
+    const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
+
+    expect(processed?.status).toBe("terminal");
+    expect(processed?.error).toContain("expired without evidence");
+  });
+
   it("distinguishes confirmed swap evidence from an unavailable SOL price", async () => {
     // Given
     const job = settlementJob({
