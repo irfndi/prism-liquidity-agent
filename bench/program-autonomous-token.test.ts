@@ -998,6 +998,51 @@ describe("settlement job processing", () => {
     expect(finalizedPnl).toBeCloseTo(0.79, 2);
   });
 
+  it("never fills realized from settlement output when entry overhead is unknown", async () => {
+    // Given an exit whose realized is NULL because entry overhead was never
+    // measured (gross withdrawal, rent basis unknown) — settlement output
+    // derives from post-swap proceeds that exclude the rent refund, so
+    // filling from it would book a gross-of-rent figure.
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 41.91,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    const position = {
+      cumulativeFeesClaimedUsd: 0.51,
+      cumulativeRewardsClaimedUsd: 0,
+      depositedUsd: 41.63,
+      realizedPnlUsd: null,
+      entryOverheadUsd: null,
+      positionPubKey: "LivePubkey999",
+      entrySignalSnapshotId: null,
+    };
+    let finalizedPnl: number | null | undefined;
+    const db = makeDb({
+      saveSettlementJob: () => Effect.void,
+      getPosition: () => Effect.succeed(makePosition(position)),
+      finalizeSettlementGroup: (input: { readonly realizedPnlUsd: number | null }) =>
+        Effect.sync(() => {
+          finalizedPnl = input.realizedPnlUsd;
+        }),
+    });
+
+    await Effect.runPromise(
+      processSettlementJobs({
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        adapter: {} as AdapterApi,
+        db,
+        jobs: [job],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+      }),
+    );
+
+    expect(finalizedPnl).toBeNull();
+  });
+
   it("debits live gas and claim costs from the settlement-derived realized PnL", async () => {
     // Given a settlement whose `outputUsd` is already post-swap (slippage is
     // inside it) and an exit left unresolved — the finalize must still book the

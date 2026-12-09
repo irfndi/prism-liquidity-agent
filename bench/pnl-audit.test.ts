@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
 import { netWithdrawnUsd } from "../engine/adapter-service.js";
+import { computeLedgerExitRealized } from "../engine/program.js";
+import { makePosition } from "./helpers.js";
 import { computeRealizedPnlUsd } from "../engine/pnl.js";
 import {
   RENT_BASIS_EPOCH_MS,
@@ -217,5 +219,74 @@ describe("writer -> auditor round trip (end to end)", () => {
     expect(audit.rentBackfill).toEqual(["p2"]);
     expect(audit.adjustedUsd).toBeCloseTo(0, 9);
     db.close();
+  });
+});
+
+describe("writer -> auditor agreement (settlement-path regression)", () => {
+  // Regression shape found live 2026-12-09: the autonomous settlement path
+  // booked realized from post-swap settlement output while the EXIT event
+  // recorded net withdrawn — every attributable close drifted by exactly its
+  // entry overhead (~$2.96) and the ledger reported +$123.60 against an
+  // on-chain cash flow of ~$0. The fix books computeLedgerExitRealized on
+  // BOTH paths; this test pins that the booked figure re-derives clean.
+  const COSTS = {
+    positionSizeUsd: 20,
+    ageDays: 0.1,
+    swapCostPct: 0.005,
+    harvestCostUsd: 0.01,
+    txCostUsd: 0.004,
+  };
+
+  it("booked realized re-derives exactly from the EXIT event legs", () => {
+    const deposit = 20;
+    const overhead = 2.96;
+    const gross = 23.4; // token value incl. swept fees, rent refund inside
+    const net = netWithdrawnUsd(gross, overhead) ?? Number.NaN;
+    const pos = makePosition({
+      positionId: "p-settle",
+      positionPubKey: "LivePubkey333",
+      depositedUsd: deposit,
+      cumulativeFeesClaimedUsd: 0.5,
+      cumulativeRewardsClaimedUsd: 0.2,
+      entryOverheadUsd: overhead,
+    });
+    // SAFETY: only the fields computeLedgerExitRealized reads are populated;
+    // the cast stands in for the full adapter exit result.
+    const exitData = {
+      withdrawnUsd: net,
+      sweptRewards: [{ amountUsd: 0.1 }],
+      isEmptyReap: false,
+    } as never;
+    const computed = computeLedgerExitRealized(pos, exitData, COSTS);
+    expect(computed.realizedPnlUsd).not.toBeNull();
+    const finding = auditRow({
+      positionId: "p-settle",
+      closedAt: AFTER_FIX,
+      positionPubKey: "LivePubkey333",
+      depositedUsd: deposit,
+      realizedPnlUsd: computed.realizedPnlUsd,
+      entryOverheadUsd: overhead,
+      withdrawnUsd: net,
+      modeledCostsUsd: computed.modeledCostsUsd,
+      // Lifetime cumulatives after the sweep credit (0.3 fees / 0.1 reward):
+      feesUsd: 0.8,
+      rewardsUsd: 0.3,
+      sweepFeeUsd: 0.3,
+    });
+    expect(finding.status).toBe("ok");
+  });
+
+  it("books null (never gross) when entry overhead was never measured", () => {
+    const pos = makePosition({
+      positionId: "p-no-overhead",
+      positionPubKey: "LivePubkey444",
+      depositedUsd: 20,
+      entryOverheadUsd: null,
+    });
+    // SAFETY: same minimal exit-result stand-in as above.
+    const exitData = { withdrawnUsd: 22, sweptRewards: [], isEmptyReap: false } as never;
+    const computed = computeLedgerExitRealized(pos, exitData, COSTS);
+    expect(computed.realizedPnlUsd).toBeNull();
+    expect(computed.overheadUnknown).toBe(true);
   });
 });

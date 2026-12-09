@@ -1905,8 +1905,12 @@ function entryDepositUsd(input: EntryOverheadInput, priceX: number, priceY: numb
  *
  * Returns null when unmeasurable (missing snapshot, a used leg with no price,
  * non-finite arithmetic) — the caller records "unknown" rather than a
- * fabricated 0. Clamped at 0: an entry that costs less than the deposit reports
- * no overhead (it never reports a credit).
+ * fabricated 0. A non-positive gap on a POSITIVE deposit is also null, never
+ * a clamped 0: a funded entry always pays rent + tx fee, so spent ≤ deposit
+ * means the delta snapshot failed (stale cache, unpriced SOL leg) — booking
+ * 0 there re-opens exactly the rent-as-profit hole this measurement exists
+ * to close (live-verified 2026-12-09: entries recorded 0.0 while the exit
+ * refunded ~$2.96 of rent into realized).
  */
 export function computeEntryOverheadUsd(input: EntryOverheadInput): number | null {
   const spentX = legSpendUnits(input, input.tokenXMint, input.decimalsX, input.depositXAtomic);
@@ -1921,7 +1925,9 @@ export function computeEntryOverheadUsd(input: EntryOverheadInput): number | nul
     legPrice(input, input.tokenYMint) ?? 0,
   );
   if (!Number.isFinite(spentUsd) || !Number.isFinite(depositUsd)) return null;
-  return Math.max(0, spentUsd - depositUsd);
+  const gapUsd = spentUsd - depositUsd;
+  if (gapUsd <= 0) return depositUsd > 0 ? null : 0;
+  return gapUsd;
 }
 
 /** USD for one leg, or null when it spent something it cannot price. */

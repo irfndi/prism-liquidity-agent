@@ -27,6 +27,7 @@ import {
   paperClmmMarkUsd,
 } from "../engine/pnl.js";
 import { makePosition } from "./helpers.js";
+import { auditRow } from "../engine/pnl-audit.js";
 import { PositionCloseError } from "../engine/errors.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1478,6 +1479,8 @@ describe("live lifecycle PnL accounting", () => {
       feeCaptureHarvestCostUsd?: number;
       harvestTxCostUsdEst?: number;
     };
+    /** Persist an entry signal snapshot and attach it to the position. */
+    withSignalSnapshot?: boolean;
   }) {
     const layer = DbLive(":memory:");
     const trackedPositions = new Map<string, PositionRecord>();
@@ -1530,6 +1533,23 @@ describe("live lifecycle PnL accounting", () => {
         const pos = trackedPositions.get("pos-1")!;
         if (options.seed) options.seed(pos);
         yield* db.savePosition(pos);
+        if (options.withSignalSnapshot === true) {
+          const sid = yield* db.saveSignalSnapshot({
+            poolAddress: "pool1",
+            timestamp: Date.now(),
+            feeIlRatio: 1,
+            volumeAuthenticity: 0.9,
+            binUtilization: 0.5,
+            tvlUsd: 1000,
+            tvlVelocity: 0,
+            volatilityStddev: 0,
+            binStep: 10,
+            action: "ENTER",
+            confidence: 0.8,
+          });
+          pos.entrySignalSnapshotId = sid;
+          yield* db.savePosition(pos);
+        }
         const exit = yield* executeLive(
           deps,
           { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "exit" },
@@ -1539,7 +1559,8 @@ describe("live lifecycle PnL accounting", () => {
         const closed = yield* db.getClosedPositions();
         const events = yield* db.getPositionEvents("pool1");
         const feeClaims = yield* db.getUnreportedFeeClaims();
-        return { closed, events, feeClaims };
+        const signalSnapshots = yield* db.getSignalSnapshots("pool1", 0, Date.now() + 60_000);
+        return { closed, events, feeClaims, signalSnapshots };
       }),
       layer,
     );
@@ -1858,7 +1879,7 @@ describe("live lifecycle PnL accounting", () => {
     expect(rewardClaim.valueUsd).toBeCloseTo(7, 8);
   });
 
-  it("records an unpriceable reward with null USD, leaves realized unaffected, still closes", async () => {
+  it("records an unpriceable reward with null USD, leaves realized unresolved, still closes", async () => {
     const outcome = await runLiveExitScenario({
       exit: exitResult({
         withdrawnUsd: 1000,
@@ -1870,7 +1891,10 @@ describe("live lifecycle PnL accounting", () => {
 
     const closed = outcome.closed[0]!;
     expect(closed.closedAt).not.toBeNull();
-    expect(closed.realizedPnlUsd).toBeCloseTo(0, 8);
+    // An unpriced swept reward is unknown value inside the withdrawal, so
+    // realized stays unresolved (n/a) rather than booking a figure that
+    // silently omits the reward.
+    expect(closed.realizedPnlUsd).toBeNull();
     // Unpriceable reward is NOT credited to cumulativeRewardsClaimedUsd.
     expect(closed.cumulativeRewardsClaimedUsd).toBeCloseTo(0, 8);
 
@@ -1888,6 +1912,7 @@ describe("live lifecycle PnL accounting", () => {
     // of IL-dominance and misreported IL as always dominant.
     const outcome = await runLiveExitScenario({
       attributed: true,
+      withSignalSnapshot: true,
       exit: exitResult({
         withdrawnUsd: 1000,
         withdrawnXAtomic: "5000000000",
@@ -1898,10 +1923,13 @@ describe("live lifecycle PnL accounting", () => {
     });
 
     const closed = outcome.closed[0]!;
-    // The settled withdrawal is attributed to chain settlement jobs, so the
-    // exit's realized PnL stays n/a pending their confirmation — but the swept
-    // amounts are still credited exactly once for APR/display/IL-dominance.
-    expect(closed.realizedPnlUsd).toBeNull();
+    // The attributed path books the SAME ledger realized figure as the
+    // non-attributed path (net withdrawn + prior fees + swept-priced rewards
+    // − basis − modeled costs; here 1000 + 0 + 1.5 − 1000 − 0 = 1.5), so the
+    // row is fully valued at exit and the settlement finalize only fills
+    // genuinely unpriced (null) rows — it never re-derives a non-null one.
+    // Sweep amounts are still credited exactly once for APR/display/IL.
+    expect(closed.realizedPnlUsd).toBeCloseTo(1.5, 8);
     expect(closed.cumulativeFeesClaimedUsd).toBeCloseTo(3, 8);
     expect(closed.cumulativeRewardsClaimedUsd).toBeCloseTo(1.5, 8);
 
@@ -1914,6 +1942,40 @@ describe("live lifecycle PnL accounting", () => {
     // always did): without it the sweep is visible in events but invisible to
     // every fee-claims consumer, and the last live row was 2026-09-07.
     expect(outcome.feeClaims.some((c) => c.txSignature?.startsWith("exit-sweep:"))).toBe(true);
+
+    // The entry signal's outcome is recorded at exit (mirrors the ledger
+    // path): it must not depend on settlement finalization completing.
+    expect(outcome.signalSnapshots[0]?.outcomePnlUsd).toBeCloseTo(1.5, 8);
+
+    // Writer↔auditor agreement on the PERSISTED legs: re-derive realized
+    // from the EXIT event the writer actually persisted (value + metadata
+    // modeled costs) and the closed row — if the writer stopped persisting
+    // modeledCostsUsd/cost basis, this fails instead of passing on
+    // hand-built legs.
+    const exitEvent = outcome.events.find((e) => e.event === "EXIT")!;
+    // SAFETY: the EXIT metadata JSON written by the writer under test carries
+    // modeledCostsUsd; the cast only reads that one numeric field.
+    const exitMeta = JSON.parse(exitEvent.metadata ?? "{}") as {
+      modeledCostsUsd?: number;
+      entryOverheadUsd?: number;
+    };
+    const sweepFeeUsd = outcome.events
+      .filter((e) => e.event === "CLAIM" && JSON.parse(e.metadata ?? "{}").kind === "exit_sweep")
+      .reduce((sum, e) => sum + (e.feesUsd ?? 0), 0);
+    const finding = auditRow({
+      positionId: closed.positionId,
+      closedAt: closed.closedAt,
+      positionPubKey: closed.positionPubKey,
+      depositedUsd: closed.depositedUsd,
+      realizedPnlUsd: closed.realizedPnlUsd,
+      entryOverheadUsd: closed.entryOverheadUsd ?? null,
+      withdrawnUsd: exitEvent.valueUsd,
+      modeledCostsUsd: exitMeta.modeledCostsUsd ?? null,
+      feesUsd: closed.cumulativeFeesClaimedUsd,
+      rewardsUsd: closed.cumulativeRewardsClaimedUsd,
+      sweepFeeUsd,
+    });
+    expect(finding.status).toBe("ok");
   });
 
   it("records NULL realized when exit pricing is unresolved, but still closes with raw amounts", async () => {
