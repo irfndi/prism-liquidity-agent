@@ -3986,6 +3986,10 @@ function settleLiveExitAttribution(
       tokenX: pool.tokenX,
       tokenY: pool.tokenY,
     });
+    // Mirror the ledger path: an attributed close with known realized books
+    // its entry-signal outcome now, instead of depending on settlement
+    // finalization (which skips groups that never complete).
+    yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     deps.trackedPositions.delete(pos.positionId);
     yield* deps.db
       .savePositionEvent({
@@ -4085,6 +4089,17 @@ function exitOverheadUnknown(pos: PositionRecord, isEmptyReap: boolean): boolean
   return (pos.entryOverheadUsd ?? null) === null;
 }
 
+/**
+ * True when the close swept at least one reward with no USD price. Such a
+ * reward is unknown value inside the withdrawal: booking realized without
+ * it fabricates precision (the reward may be material), so realized stays
+ * n/a — the same convention as an unpriced withdrawal leg. The sweep-credit
+ * path still records the reward event with null USD.
+ */
+function hasUnpricedReward(exitResultData: LiveExitResultData | null): boolean {
+  return (exitResultData?.sweptRewards ?? []).some((reward) => reward.amountUsd == null);
+}
+
 export function computeLedgerExitRealized(
   pos: PositionRecord,
   exitResultData: LiveExitResultData | null,
@@ -4105,7 +4120,8 @@ export function computeLedgerExitRealized(
   // convention as an unpriced exit. An empty reap has no basis at all and is
   // handled separately below.
   const overheadUnknown = exitOverheadUnknown(pos, isEmptyReap);
-  const pricingUnresolved = withdrawnUsd === null || overheadUnknown;
+  const pricingUnresolved =
+    withdrawnUsd === null || overheadUnknown || hasUnpricedReward(exitResultData);
   // 2. Compute on the PRIOR cumulatives only — the exit sweep is credited
   //    AFTER this (step 4) so it is never double-counted. Live close costs
   //    (exit swap, entry/exit gas, claim txs) debit the gross figure: they

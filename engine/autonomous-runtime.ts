@@ -915,6 +915,33 @@ function processOneSettlementJob(
   });
 }
 
+interface EffectiveRealizedPosition {
+  readonly realizedPnlUsd: number | null;
+  readonly positionPubKey: string | null;
+  readonly entryOverheadUsd?: number | null | undefined;
+}
+
+/**
+ * Issue #205: the exit's withdrawal-based realized PnL is authoritative once
+ * resolved — never clobber it with a settlement-output-derived figure. The
+ * settlement can be PARTIAL (observed: $24.38 sold of a $41.91 withdrawal
+ * recomputed a correct +$0.78 exit into -$16.78). Only fill the NULL case
+ * (exit pricing was unresolved) — and never when the null means UNKNOWN
+ * ENTRY OVERHEAD: settlement output excludes the rent refund, so deriving
+ * realized from it on an overhead-unknown row books a gross-of-rent figure
+ * (the #243 defect through the settlement door). Unknown overhead stays
+ * unknown.
+ */
+function effectiveSettlementRealized(
+  position: EffectiveRealizedPosition,
+  settlementRealizedPnlUsd: number,
+): number | null {
+  if (position.realizedPnlUsd !== null) return position.realizedPnlUsd;
+  const overheadUnknown =
+    position.positionPubKey !== null && (position.entryOverheadUsd ?? null) === null;
+  return overheadUnknown ? null : settlementRealizedPnlUsd;
+}
+
 /** Finalizes positions whose every settlement job confirmed (never clobbers withdrawal-priced PnL). */
 function finalizeSettlementGroups(
   input: SettlementProcessorInput,
@@ -955,12 +982,7 @@ function finalizeSettlementGroups(
         settlementCostUsd: executionCostUsd,
         executionCostUsd: closeCostsUsd,
       });
-      // Issue #205: the exit's withdrawal-based realized PnL is authoritative
-      // once resolved — never clobber it with a settlement-output-derived
-      // figure. The settlement can be PARTIAL (observed: $24.38 sold of a
-      // $41.91 withdrawal recomputed a correct +$0.78 exit into -$16.78).
-      // Only fill the NULL case (exit pricing was unresolved).
-      const effectiveRealizedPnlUsd = position.realizedPnlUsd ?? realizedPnlUsd;
+      const effectiveRealizedPnlUsd = effectiveSettlementRealized(position, realizedPnlUsd);
       yield* input.db
         .finalizeSettlementGroup({
           positionId,
