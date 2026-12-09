@@ -45,6 +45,7 @@ interface CliArgs {
   exitCostBps: number;
   fixedActionCostUsd: number;
   feeShareDilutionRefWidth?: number;
+  trailingStopPct?: number;
 }
 
 export const MAX_SYNTHETIC_SWEEP_SEEDS = 32;
@@ -199,6 +200,15 @@ const ARG_HANDLERS: ArgHandlerTable = {
       "--fee-share-ref-width",
       10_000,
       "bins",
+    );
+    return 1;
+  },
+  "--trailing-stop-pct": (out, next) => {
+    out.trailingStopPct = parseBoundedNonnegative(
+      requireCostValue(next, "--trailing-stop-pct"),
+      "--trailing-stop-pct",
+      0.5,
+      "fraction",
     );
     return 1;
   },
@@ -382,6 +392,13 @@ export interface BacktestConfig {
   entryCostBps?: number;
   exitCostBps?: number;
   fixedActionCostUsd?: number;
+  /**
+   * Trailing-stop distance as a fraction (0.07 = 7% below peak). Omitted
+   * preserves the historical replay default of 0.10. The live engine reads
+   * TRAILING_STOP_PCT from config; this exists so offline replay can sweep
+   * the stop distance against real snapshots before a paper/live change.
+   */
+  trailingStopPct?: number;
   /**
    * Price-coverage floor for the entry range half-width (percent each side),
    * mirroring the engine's MIN_RANGE_HALF_WIDTH_PCT. When > 0, the effective
@@ -891,7 +908,7 @@ export function runBacktestFromTicks(
       recentPnlUsd: portfolioValueUsd - initialValue,
       memoryWarningCount: 0,
       confidenceThreshold: 0.65,
-      trailingStopPct: 0.1,
+      trailingStopPct: cfg.trailingStopPct ?? 0.1,
       risk: {
         confidenceThreshold: 0.65,
         maxRebalanceRangeBins: effectiveHalfWidth * 2,
@@ -1241,11 +1258,16 @@ function withBacktestExecutionCosts(
   exitCostBps: number,
   fixedActionCostUsd: number,
   feeShareDilutionRefWidth: number | undefined,
+  trailingStopPct?: number,
 ): BacktestConfig {
-  if (feeShareDilutionRefWidth === undefined) {
-    return { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd };
+  const out: BacktestConfig = { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd };
+  if (feeShareDilutionRefWidth !== undefined) {
+    out.feeShareDilutionRefWidth = feeShareDilutionRefWidth;
   }
-  return { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd, feeShareDilutionRefWidth };
+  if (trailingStopPct !== undefined) {
+    out.trailingStopPct = trailingStopPct;
+  }
+  return out;
 }
 
 /** The four sweep configurations with the run's execution costs applied. */
@@ -1255,6 +1277,7 @@ function buildBacktestConfigs(
   exitCostBps: number,
   fixedActionCostUsd: number,
   feeShareDilutionRefWidth: number | undefined,
+  trailingStopPct?: number,
 ): ReadonlyArray<NamedBacktestConfig> {
   const base: ReadonlyArray<NamedBacktestConfig> = [
     {
@@ -1314,6 +1337,7 @@ function buildBacktestConfigs(
       exitCostBps,
       fixedActionCostUsd,
       feeShareDilutionRefWidth,
+      trailingStopPct,
     ),
   }));
 }
@@ -1456,6 +1480,7 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
     args.exitCostBps,
     args.fixedActionCostUsd,
     args.feeShareDilutionRefWidth,
+    args.trailingStopPct,
   );
 
   for (const pool of args.pools) {

@@ -26,6 +26,10 @@ export const backtestCommand = new Command("backtest")
     "--fee-share-ref-width <bins>",
     "Reference width in bins for concentration-aware fee share (0-10000)",
   )
+  .option(
+    "--trailing-stop-pct <fraction>",
+    "Trailing-stop distance as a fraction (0-0.5); default replay 0.10",
+  )
   .action(async () => {
     logger.info("Starting backtest...");
     // Filter out the subcommand name so the underlying backtest parser sees only
