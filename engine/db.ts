@@ -1111,7 +1111,9 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     version: 29,
     name: "positions_closed_at_index",
     up(db) {
-      if (hasTable(db, "positions")) {
+      // Column guard: partially-migrated/fixture schemas may have the table
+      // before closed_at exists (index creation would throw SQLITE_ERROR).
+      if (hasTable(db, "positions") && hasColumn(db, "positions", "closed_at")) {
         db.exec("CREATE INDEX IF NOT EXISTS idx_positions_closed_at ON positions(closed_at)");
       }
     },
