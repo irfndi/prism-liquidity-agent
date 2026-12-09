@@ -8,9 +8,10 @@
  * consultJevJudgments with live fetch; dry-run skips network (state build only).
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { consultJevJudgments, type JevPoolState } from "../engine/jev-service.js";
+import { consultJevJudgments } from "../engine/jev-service.js";
 import { computeBinVolatilityStddev, DLMMStrategy } from "../engine/strategy-service.js";
 import type { BinArray, PoolState } from "../engine/types.js";
+import { hasMeasuredFees, hasMeasuredVolume } from "../engine/types.js";
 
 interface CohortRow {
   pool: string;
@@ -114,8 +115,8 @@ export function buildJevBacktestState(row: CohortRow) {
       volume24hUsd: row.vol,
       fees24hUsd: row.fees,
       statsSource: row.src,
-      volumeAuthenticityKnown: metrics.volumeAuthenticityKnown,
-      feeIlRatioKnown: metrics.feeIlRatioKnown,
+      volumeAuthenticityKnown: hasMeasuredVolume(metrics),
+      feeIlRatioKnown: hasMeasuredFees(metrics),
       binUtilizationKnown: false,
       feeIlRatio: metrics.feeIlRatio,
       volumeAuthenticity: metrics.volumeAuthenticity,

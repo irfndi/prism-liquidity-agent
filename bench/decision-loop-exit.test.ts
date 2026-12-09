@@ -1,43 +1,18 @@
 import { describe, it, expect, vi } from "vitest";
-import { Effect, Layer } from "effect";
-import { StrategyLive } from "../engine/strategy-service.js";
+import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { DbLive } from "../engine/db-service.js";
-import { MemoryLive } from "../engine/memory-service.js";
-import { RiskLive } from "../engine/risk-service.js";
-import { AuditLive } from "../engine/audit-service.js";
 import { AgentNoOp } from "../engine/agent-service.js";
-import { AgentStateMutable } from "../engine/state-service.js";
-import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import {
-  AdapterService,
-  BlacklistService,
   AuditService,
-  ScreenerService,
   DbService,
-  MemoryService,
-  RevenueService,
-  RevenueConfigService,
-  ReferralService,
-  AgentService,
-  McpServerService,
-  HttpStatusServerService,
-  EntryPrepService,
-  MeteoraDatapiService,
-  GeckoTerminalService,
-  AlertService,
-  type AdapterApi,
   type AgentApi,
-  type MemoryApi,
   type MeteoraDatapiApi,
-  type MeteoraPoolStats,
   type DiscoveredPool,
 } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { AgentPositionState, AgentRuntimeContext } from "../engine/agent-transport.js";
 import {
-  defaultAppConfig,
   makePool,
   makeBinArray,
   makePosition,
@@ -509,7 +484,7 @@ describe("agent position context wiring", () => {
         ...AgentNoOp,
         getStatus: () =>
           Effect.succeed({ connected: true, transport: "acp", lastPromptAt: null, errorCount: 0 }),
-        enhanceDecision: (decision, context) => {
+        enhanceDecision: (_decision, context) => {
           capturedContext = context;
           return Effect.succeed(null);
         },

@@ -150,13 +150,16 @@ function repoText(): string {
     .split("\0")
     .filter(
       (f) =>
-        f.endsWith(".ts") ||
-        f.endsWith(".js") ||
-        f.endsWith(".mjs") ||
-        f.endsWith(".sh") ||
-        f.endsWith(".rs") ||
-        f.endsWith(".bend") ||
-        f.endsWith(".tla"),
+        // Deleted-but-not-yet-staged files are still in the git index; skip
+        // them instead of crashing (their text must not count as evidence).
+        existsSync(f) &&
+        (f.endsWith(".ts") ||
+          f.endsWith(".js") ||
+          f.endsWith(".mjs") ||
+          f.endsWith(".sh") ||
+          f.endsWith(".rs") ||
+          f.endsWith(".bend") ||
+          f.endsWith(".tla")),
     );
   return files.map((f) => readFileSync(f, "utf8")).join("\n");
 }

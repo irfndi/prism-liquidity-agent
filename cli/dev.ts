@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { pingInstall, requireRegistered, type PrismCredentials } from "./api.js";
+import { requireRegistered, type PrismCredentials } from "./api.js";
 import { acquireLock, releaseLock, LOCKFILE_PATH } from "./lockfile.js";
 import { runEngine } from "../engine/run-engine.js";
 import { reportDevStartTelemetry } from "./dev-telemetry.js";

@@ -37,13 +37,15 @@
     "format": "oxfmt --write engine ops bench cli scripts",
     "format:check": "oxfmt --check engine ops bench cli scripts",
     "check:toolchain": "bun run scripts/check-toolchain.ts",
+    "check:boundaries": "bun run scripts/check-import-boundaries.ts",
     "docs:audit": "bun run scripts/docs-audit.ts",
     "coverage": "bun --bun vitest run --coverage",
-    "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) \u2014 type-aware effect lint disabled\"",
+    "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) — type-aware effect lint disabled\"",
     "verify": "bash scripts/verify.sh",
     "verify:bend": "cd native/bend && ${BEND_BIN:-$HOME/.bend/bin/bend} PROOF.bend",
     "verify:tla": "bash scripts/tla-verify.sh",
-    "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts"
+    "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts",
+    "test:mutation": "bun run scripts/mutation-smoke.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",

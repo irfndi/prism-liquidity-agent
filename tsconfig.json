@@ -14,7 +14,9 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "exactOptionalPropertyTypes": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "include": ["engine/**/*", "ops/**/*", "types/**/*", "bench/**/*", "cli/**/*", "scripts/**/*", "*.config.ts"],
   "exclude": ["node_modules", "dist"]

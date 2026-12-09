@@ -12,7 +12,7 @@ import { getCurrentVersion } from "./version.js";
 
 const logger = createLogger("HttpStatusServer");
 
-function sanitizeConfig(cfg: AppConfig, snapshot: PrismStateSnapshot): JsonValue {
+function sanitizeConfig(cfg: AppConfig): JsonValue {
   return {
     paperTrading: cfg.paperTrading,
     scanIntervalMs: cfg.scanIntervalMs,
@@ -117,8 +117,8 @@ function decisionsResponse(
   return Response.json({ decisions: decisions.slice(0, limit) });
 }
 
-function configResponse(cfg: AppConfig, snapshot: PrismStateSnapshot): Response {
-  return Response.json(sanitizeConfig(cfg, snapshot));
+function configResponse(cfg: AppConfig): Response {
+  return Response.json(sanitizeConfig(cfg));
 }
 
 function policyResponse(snapshot: PrismStateSnapshot): Response {
@@ -569,7 +569,7 @@ export class HttpStatusServer {
     }
 
     if (url.pathname === "/config") {
-      return configResponse(this.config, snapshot);
+      return configResponse(this.config);
     }
 
     if (url.pathname === "/agent-policy") {

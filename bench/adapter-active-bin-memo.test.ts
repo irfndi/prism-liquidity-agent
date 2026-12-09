@@ -5,7 +5,7 @@
  * The short-TTL memo must make the within-cycle pair share ONE SDK fetch.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { Keypair, Connection, PublicKey } from "@solana/web3.js";
+import { Keypair, Connection } from "@solana/web3.js";
 import bs58 from "bs58";
 import { Effect, Layer } from "effect";
 import { AdapterService } from "../engine/services.js";

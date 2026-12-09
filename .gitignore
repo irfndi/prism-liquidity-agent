@@ -43,6 +43,7 @@ site/
 
 # Test artifacts
 bench/tmp-audit/
+bench/tmp-e2e/
 bench/tmp-backup-drill.json
 
 # Bundle build artifacts

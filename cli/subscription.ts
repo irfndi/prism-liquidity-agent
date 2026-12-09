@@ -49,7 +49,7 @@ function getCredentials() {
   }
   try {
     return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, "utf-8"));
-  } catch (err) {
+  } catch {
     console.error("Error: Failed to parse credentials file. Run 'prism register' first.");
     process.exit(1);
   }
@@ -186,7 +186,7 @@ export const subscriptionCommand = new Command("subscription")
         const tierName = options.tier;
 
         // Import revenue service
-        void import("../engine/revenue-service.js").then(({ TIERS }) => {
+        void import("../engine/revenue.js").then(({ TIERS }) => {
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           const tier = TIERS[tierName as keyof typeof TIERS];
           if (!tier) {

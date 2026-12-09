@@ -207,7 +207,7 @@ describe("PositionCrawlCache", () => {
   });
 
   it("does not cache a failed fetch", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const fetchImpl = vi.fn(() => Promise.reject(new TypeError("fetch failed")));
     const cache = new PositionCrawlCache(60_000);
 

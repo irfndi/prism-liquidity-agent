@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { AuditService, type AuditApi } from "./services.js";
 import { DbService } from "./services.js";
 import type { PoolMetrics } from "./types.js";
+import { withDerivedProvenance } from "./types.js";
 import { stringifySafe, parseBigIntSafe } from "./bigint-json.js";
 import {
   LEGACY_DECISION_POLICY_VERSION,
@@ -104,7 +105,11 @@ export const AuditLive = Layer.effect(
             action: row.action,
             confidence: row.confidence,
             reasoning: row.reasoning,
-            metrics: row.metricsJson ? parseBigIntSafe<PoolMetrics>(row.metricsJson) : undefined,
+            // Pre-provenance persisted rows carry the old boolean pair;
+            // derive the tag so hasMeasured* mean the same on replayed reads.
+            metrics: row.metricsJson
+              ? withDerivedProvenance(parseBigIntSafe<PoolMetrics>(row.metricsJson))
+              : undefined,
             riskResult: parseRiskResult(row.riskResultJson),
             executed: row.executed,
             paperTrading: row.paperTrading,

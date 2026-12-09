@@ -7,13 +7,12 @@ import {
   type EnhancedTransaction,
   type WalletTransactionDelta,
 } from "./helius-transactions.js";
-import type { HistoricalPrice, HistoricalPriceBook } from "./pyth-historical-price.js";
+import type { HistoricalPrice } from "./pyth-historical-price.js";
 import { auditRows, type AuditRow, type AuditStatus, type PnlAudit } from "./pnl-audit.js";
 
 const SIGNATURES_JSON = Schema.fromJsonString(Schema.Array(Schema.String));
 const DEFAULT_TOLERANCE_PCT = 0.02;
 const DEFAULT_ABSOLUTE_TOLERANCE_USD = 0.01;
-const LAMPORTS_PER_SOL = 1_000_000_000;
 
 export interface ReconciliationChain {
   fetchTransactions(signatures: readonly string[]): Promise<readonly EnhancedTransaction[]>;

@@ -35,6 +35,7 @@ import type { LimitOrderRequest } from "./limit-orders.js";
 import type { DiscoverPoolsError, EntryPrepError } from "./errors.js";
 import type { CopySignalApi } from "./copy-trading-signals.js";
 import type { WashEvidence } from "./wash-forensics.js";
+import type { PnlAudit } from "./pnl-audit.js";
 
 /**
  * A JSON-serializable value graph. Used where external/opaque JSON payloads
@@ -1184,6 +1185,16 @@ export interface DbApi {
     }>,
     Error
   >;
+  /**
+   * Re-derive realized PnL for positions closed at/after `sinceMs` and report
+   * ledger drift / missing rent provenance (the per-cycle runtime invariant;
+   * see engine/pnl-audit.ts). Resolves null when the read itself failed —
+   * distinguishable from a successful empty audit so the caller can RETAIN
+   * its watermark and retry the same window next cycle instead of silently
+   * skipping the failed window's closes. Never fails as an Effect. Optional
+   * so existing DbApi test doubles stay valid; production DbLive provides it.
+   */
+  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, never>;
   readonly savePositionEvent: (event: {
     id: string;
     poolAddress: string;
@@ -1567,38 +1578,6 @@ export interface FeedbackApi {
 
 export class FeedbackService extends Context.Service<FeedbackService, FeedbackApi>()(
   "FeedbackService",
-) {}
-
-// ─── Referral Service ───────────────────────────────────────────────────────
-
-export interface ReferralApi {
-  readonly generateCode: (userId: string) => Effect.Effect<string, Error>;
-  readonly validateCode: (
-    code: string,
-  ) => Effect.Effect<{ valid: boolean; referrerId?: string }, Error>;
-  readonly applyReferral: (code: string, refereeId: string) => Effect.Effect<void, Error>;
-  readonly getReferralCount: (userId: string) => Effect.Effect<number, Error>;
-}
-
-export class ReferralService extends Context.Service<ReferralService, ReferralApi>()(
-  "ReferralService",
-) {}
-
-// ─── Revenue Service ────────────────────────────────────────────────────────
-
-export interface RevenueApi {
-  readonly calculateTier: (walletSol: number, referralCount: number) => string;
-  readonly calculatePlatformFee: (
-    tier: string,
-    feeXAmount: number,
-    feeYAmount: number,
-    tokenPrices: { x: number; y: number },
-  ) => { platformFeeUsd: number; netFeeX: number; netFeeY: number };
-  readonly calculateCreditDiscount: (credits: number, feeUsd: number) => number;
-}
-
-export class RevenueService extends Context.Service<RevenueService, RevenueApi>()(
-  "RevenueService",
 ) {}
 
 // ─── Revenue Config Service ─────────────────────────────────────────────────

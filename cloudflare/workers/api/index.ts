@@ -466,7 +466,7 @@ function createFreeSubscription(db: D1Database, userId: string): Effect.Effect<v
   );
 }
 
-// Tier configuration - must match engine/revenue-service.ts
+// Tier configuration - must match engine/revenue.ts
 const TIERS: Record<string, { platformFeeRate: number }> = {
   free: { platformFeeRate: 0 },
   pro: { platformFeeRate: 0.05 },

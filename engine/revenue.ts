@@ -1,7 +1,6 @@
-import { Layer } from "effect";
-import { RevenueService } from "./services.js";
-
-// Tier definitions — based on wallet size and referral count
+// Tier definitions — based on wallet size and referral count.
+// Pure functions/constants only: there is no Effect service wrapper (the
+// former RevenueService tag had no production consumer and was deleted).
 export interface TierConfig {
   readonly name: string;
   readonly minWalletSol: number;
@@ -122,9 +121,3 @@ export interface FeeCalculation {
   readonly totalFee: number;
   readonly newHighWatermark: number;
 }
-
-export const RevenueLive = Layer.succeed(RevenueService, {
-  calculateTier,
-  calculatePlatformFee,
-  calculateCreditDiscount,
-});

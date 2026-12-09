@@ -15,26 +15,18 @@
  */
 import { Effect } from "effect";
 import { createLogger } from "../engine/logger.js";
-import {
-  DLMMStrategy,
-  halfWidthForPriceCoveragePct,
-  type VolumeAuthResult,
-} from "../engine/strategy-service.js";
-import type { PoolMetrics } from "../engine/types.js";
+import { DLMMStrategy, halfWidthForPriceCoveragePct } from "../engine/strategy-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BacktestResult, BinArray, PoolSnapshot, PoolState } from "../engine/types.js";
+import { hasMeasuredVolume } from "../engine/types.js";
 import {
   binRangePrices,
   clmmPositionValue,
   type BinRangePrices,
   type ClmmPositionValue,
 } from "../engine/pnl.js";
-import {
-  evaluateReplayPool,
-  type ReplayEvaluation,
-  type ReplayPosition,
-} from "../engine/cycle/evaluate-pool.js";
+import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -786,8 +778,8 @@ export function runBacktestFromTicks(
       0.7,
       0.3,
       // Mirror the live call: unknown metrics skip their gate instead of
-      // auto-failing on a fabricated 0 (metrics.volumeAuthenticityKnown).
-      metrics.volumeAuthenticityKnown,
+      // auto-failing on a fabricated 0 (hasMeasuredVolume(metrics)).
+      hasMeasuredVolume(metrics),
       binUtilKnown,
     );
     if (preFilterPass) return null;
@@ -795,7 +787,7 @@ export function runBacktestFromTicks(
     // (branch order mirrors passesPreFilter's && chain).
     return tick.pool.tvlUsd < 50_000
       ? "[tvl-gate]"
-      : metrics.volumeAuthenticityKnown && auth.score < 0.7
+      : hasMeasuredVolume(metrics) && auth.score < 0.7
         ? "[auth-gate]"
         : "[bin-util-gate]";
   }

@@ -17,7 +17,7 @@ import {
 } from "@meteora-ag/dlmm";
 import bs58 from "bs58";
 import { AdapterService } from "../engine/services.js";
-import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";
+import { makeAdapterLive } from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";

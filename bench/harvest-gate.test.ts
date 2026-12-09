@@ -2,9 +2,6 @@
  * $1.00. Pure decision logic + the wiring proof: a below-floor pending claim
  * is skipped and the claim interval is NOT re-armed; a healthy claim runs. */
 import { describe, expect, it, vi } from "vitest";
-type JsonPrimitive = string | number | boolean | null;
-type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
-type JsonRecord = { [key: string]: JsonValue };
 type ClaimResult = {
   feeX: number;
   feeY: number;

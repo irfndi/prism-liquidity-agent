@@ -8,7 +8,6 @@ import { DbLive } from "../engine/db-service.js";
 import { LEGACY_DECISION_POLICY_VERSION } from "../engine/rule-attribution.js";
 
 const tmpDir = path.resolve("bench/tmp-audit");
-let testId = 0;
 
 describe("AuditService", () => {
   beforeAll(() => {
@@ -53,7 +52,6 @@ describe("AuditService", () => {
   }
 
   it("records a decision", () => {
-    testId++;
     const layer = makeLayer();
     const api = run(
       Effect.gen(function* () {
@@ -70,7 +68,6 @@ describe("AuditService", () => {
   });
 
   it("returns recent decisions in reverse order", () => {
-    testId++;
     const layer = makeLayer();
     const api = run(
       Effect.gen(function* () {
@@ -89,7 +86,6 @@ describe("AuditService", () => {
   });
 
   it("limits results", () => {
-    testId++;
     const layer = makeLayer();
     const api = run(
       Effect.gen(function* () {
@@ -107,7 +103,6 @@ describe("AuditService", () => {
   });
 
   it("keeps same-cycle same-millisecond decisions unique", () => {
-    testId++;
     const layer = makeLayer();
     const api = run(
       Effect.gen(function* () {
@@ -171,7 +166,6 @@ describe("AuditService", () => {
   });
 
   it("returns empty array when no records", () => {
-    testId++;
     const layer = makeLayer();
     const api = run(
       Effect.gen(function* () {
