@@ -256,6 +256,9 @@ export interface AppConfig {
   readonly marketScanUniverseSort?: "tvl" | "fee";
   /** Minimum TVL for a pool to pass the market gate. Default $250K. */
   readonly marketScanMinTvlUsd?: number;
+  /** Maximum TVL for market-gate admission; 0 (default) disables. Deep pools
+   *  dilute fee share at small sizes — see MarketGateConfig.maxTvlUsd. */
+  readonly marketScanMaxTvlUsd?: number;
   /** Minimum annualized fee/TVL percent for the market gate (fees24h × 365 /
    *  tvl × 100). Default 100 (only real-yield pools enter the active set). */
   readonly marketScanMinFeeApr?: number;
@@ -2039,6 +2042,7 @@ const loadConfig = Effect.gen(function* () {
     "tvl",
   );
   const marketScanMinTvlUsd = yield* validatedNumber("MARKET_SCAN_MIN_TVL_USD", 0, 50_000);
+  const marketScanMaxTvlUsd = yield* validatedNumber("MARKET_SCAN_MAX_TVL_USD", 0, 0, 100_000_000);
   const marketScanMinFeeApr = yield* validatedNumber("MARKET_SCAN_MIN_FEE_APR", 0, 100);
   // Flat SOL/stable majors need a higher measured APR than the general market
   // floor — historical ledger: two SOL/USDC pools ≈ −$217 all-time.
@@ -2569,6 +2573,7 @@ const loadConfig = Effect.gen(function* () {
     marketScanUniversePages,
     marketScanUniverseSort,
     marketScanMinTvlUsd,
+    marketScanMaxTvlUsd,
     marketScanMinFeeApr,
     marketScanMajorMinFeeApr,
     marketScanRunnerEnabled,
