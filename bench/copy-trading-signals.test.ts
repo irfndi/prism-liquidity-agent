@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { applyCopySignalBoost, parseCopySignalPayload } from "../engine/copy-trading-signals.js";
+import {
+  applyCopySignalBoost,
+  copySignalFetchInit,
+  parseCopySignalPayload,
+} from "../engine/copy-trading-signals.js";
 import type { AgentDecision } from "../engine/types.js";
 
 const wallet = "11111111111111111111111111111111";
@@ -43,6 +47,13 @@ describe("copy-trading signals", () => {
       },
     ]);
     expect(parsed).toHaveLength(1);
+  });
+
+  it("sends the bearer token to the authenticated copy-feed server", () => {
+    const withToken = copySignalFetchInit({ token: "s3cret-token" });
+    expect(withToken.headers).toEqual({ Authorization: "Bearer s3cret-token" });
+    const withoutToken = copySignalFetchInit({ token: "" });
+    expect(withoutToken.headers).toEqual({});
   });
 
   it("leaves disabled or zero-signal decisions unchanged", () => {

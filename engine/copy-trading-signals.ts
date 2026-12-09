@@ -31,6 +31,7 @@ export type CopySignalResult = {
 type CopySignalConfig = {
   readonly enabled: boolean;
   readonly endpoint: string;
+  readonly token: string;
   readonly wallets: ReadonlyArray<string>;
   readonly staleMs: number;
   readonly maxBoost: number;
@@ -136,11 +137,23 @@ export function applyCopySignalBoost(
   };
 }
 
+/**
+ * Fetch init for the signal feed. The shipped `prism copy-feed` server
+ * requires `Authorization: Bearer <COPY_SIGNALS_TOKEN>` on every request;
+ * without a configured token the header is omitted (open/local feeds).
+ */
+export function copySignalFetchInit(config: Pick<CopySignalConfig, "token">): RequestInit {
+  return {
+    signal: AbortSignal.timeout(10_000),
+    headers: config.token.length > 0 ? { Authorization: `Bearer ${config.token}` } : {},
+  };
+}
+
 const fetchSignals = (config: CopySignalConfig) =>
   retryEffectWithBackoff(
     Effect.tryPromise({
       try: () =>
-        fetch(config.endpoint, { signal: AbortSignal.timeout(10_000) }).then((response) => {
+        fetch(config.endpoint, copySignalFetchInit(config)).then((response) => {
           if (!response.ok) throw new Error(`copy-signal HTTP ${response.status}`);
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           return response.json() as Promise<unknown>;
@@ -157,6 +170,7 @@ export const CopySignalLive = Layer.effect(
     const settings: CopySignalConfig = {
       enabled: config.copySignalsEnabled ?? false,
       endpoint: config.copySignalsEndpoint ?? "",
+      token: config.copySignalsToken ?? "",
       wallets: config.copySignalWallets ?? [],
       staleMs: config.copySignalsStaleMs ?? 900_000,
       maxBoost: config.copySignalsMaxBoost ?? MAX_BOOST,
