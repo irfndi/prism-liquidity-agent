@@ -273,6 +273,7 @@ async function runAllMutants(): Promise<string[]> {
         `SETUP-ERROR ${mutant.name}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    if (cancelledSignal !== null) break;
     console.log(`${killed ? "KILLED  " : "SURVIVED"}  ${mutant.name}`);
     if (!killed) survivors.push(mutant.name);
   }
