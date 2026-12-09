@@ -909,6 +909,8 @@ export interface AppConfig {
   readonly alertFeeMilestoneUsd: number;
   readonly copySignalsEnabled?: boolean;
   readonly copySignalsEndpoint?: string;
+  /** Bearer token for the copy-feed server (`prism copy-feed` refuses to serve without one). */
+  readonly copySignalsToken?: string;
   readonly copySignalWallets?: ReadonlyArray<string>;
   readonly copySignalsStaleMs?: number;
   readonly copySignalsMaxBoost?: number;
@@ -1914,6 +1916,9 @@ const loadConfig = Effect.gen(function* () {
   const copySignalsEndpoint = yield* Config.String("COPY_SIGNALS_ENDPOINT").pipe(
     Effect.orElseSucceed(() => ""),
   );
+  const copySignalsToken = yield* Config.String("COPY_SIGNALS_TOKEN").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
   const copySignalWalletsRaw = yield* Config.String("COPY_SIGNAL_WALLETS").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -2807,6 +2812,7 @@ const loadConfig = Effect.gen(function* () {
     alertFeeMilestoneUsd,
     copySignalsEnabled,
     copySignalsEndpoint,
+    copySignalsToken,
     copySignalWallets,
     copySignalsStaleMs,
     copySignalsMaxBoost,
