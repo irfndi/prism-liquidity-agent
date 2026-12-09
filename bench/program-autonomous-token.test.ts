@@ -2304,7 +2304,8 @@ describe("issue #166 settlement recovery", () => {
       getAllPositions: () => Effect.succeed([]),
     });
 
-    // When
+    // When (now far past the broadcast landing grace: the dead signature's
+    // blockhash expired long ago, so a fresh sale cannot double-sell)
     const jobs = await Effect.runPromise(
       sweepOrphanSettlements({
         adapter,
@@ -2313,7 +2314,7 @@ describe("issue #166 settlement recovery", () => {
         agentInstanceId: "primary",
         settlementMaxPendingMs: 3_600_000,
         settlementDustUsd: 0.1,
-        now: 10_000,
+        now: 10_000_000,
       }),
     );
 
@@ -2327,6 +2328,51 @@ describe("issue #166 settlement recovery", () => {
       txSignature: null,
       positionId: expect.stringMatching(/^orphan:/),
     });
+  });
+
+  it("reserves a recently-terminalized broadcast mint inside the landing grace window", async () => {
+    // Given the same signed-terminal shape, but terminalized 60s ago (inside
+    // the 10-min landing grace): the broadcast could still land, so the
+    // sweep must not start a competing sale for the same tokens.
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      ["stranded-1", { amountAtomic: 15_413n, decimals: 6 }],
+    ]);
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletHoldings: () => Effect.succeed(holdings),
+        getTokenPrices: (mints: readonly string[]) =>
+          Effect.succeed(Object.fromEntries(mints.map((mint) => [mint, 1000]))),
+      },
+    );
+    const db = makeDb({
+      listSettlementJobs: () =>
+        Effect.succeed([
+          settlementJob({
+            id: "signed-recent",
+            tokenMint: "stranded-1",
+            status: "terminal",
+            txSignature: "recent-sig",
+            updatedAt: 9_940_000,
+          }),
+        ]),
+      getAllPositions: () => Effect.succeed([]),
+    });
+
+    const jobs = await Effect.runPromise(
+      sweepOrphanSettlements({
+        adapter,
+        db,
+        walletAddress: "wallet-1",
+        agentInstanceId: "primary",
+        settlementMaxPendingMs: 3_600_000,
+        settlementDustUsd: 0.1,
+        now: 10_000_000,
+      }),
+    );
+
+    expect(jobs).toHaveLength(0);
   });
 
   it("fails open when the holdings read errors", async () => {

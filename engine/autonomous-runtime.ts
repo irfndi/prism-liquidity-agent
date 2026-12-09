@@ -1228,6 +1228,9 @@ export function persistSweptSettlementJobs(
   });
 }
 
+/** How long after a broadcast a terminal job's mint stays reserved from orphan sweeping. */
+const BROADCAST_LANDING_GRACE_MS = 600_000;
+
 export function sweepOrphanSettlements(
   input: OrphanSettlementSweepInput,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
@@ -1255,17 +1258,24 @@ export function sweepOrphanSettlements(
     // evidence exists for the mint (a terminal job with unspent balance is
     // proof the wallet-held excess was never sold; it wins over position
     // backing so the sweep revives it with the live wallet amount).
-    // NOTE: terminal rows carrying a txSignature are deliberately NOT
-    // reserved here. A broadcast swap uses a recent blockhash, which expires
-    // on-chain within ~90 seconds — far inside the max-pending window — so
-    // by the time such a job terminalizes, its tx can no longer land and a
-    // fresh sweep sale of the still-held balance cannot double-sell. (This
-    // is the #166 stranded-token recovery path; reserving the mint would
-    // strand the capital until manual intervention. The unresolved-broadcast
-    // visibility lives in `prism status`'s expired-unresolved line instead.)
+    // Terminal rows carrying a txSignature reserve their mint only while
+    // the broadcast could still land: a swap's recent blockhash expires
+    // on-chain within ~90s of broadcast, so reservation is time-bounded by
+    // BROADCAST_LANDING_GRACE_MS measured from the job's last update (its
+    // terminalization attempt ≈ broadcast recency). Past the grace window
+    // the tx provably cannot land and the #166 fresh-sale recovery proceeds;
+    // inside it, a fresh competing sale could double-sell if the original
+    // lands. Unresolved-broadcast visibility also lives in `prism status`'s
+    // expired-unresolved line.
     const activeJobMints = new Set<string>(
       existingJobs
-        .filter((job) => job.status !== "terminal" && job.status !== "confirmed")
+        .filter(
+          (job) =>
+            (job.status !== "terminal" && job.status !== "confirmed") ||
+            (job.status === "terminal" &&
+              job.txSignature !== null &&
+              job.updatedAt >= input.now - BROADCAST_LANDING_GRACE_MS),
+        )
         .map((job) => job.tokenMint),
     );
     const positionBackedMints = yield* loadPositionBackedMints(input);

@@ -60,6 +60,27 @@ describe("saveSettlementJob confirmed-preservation guard", () => {
     );
   });
 
+  it("a terminal write lands over a confirmed row whose output fields are NULL (migration-21 shape)", async () => {
+    const layer = DbLive(":memory:");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        // Pre-migration-21 row shape: status confirmed, outputs never backfilled.
+        yield* db.saveSettlementJob(
+          job({
+            status: "confirmed",
+            confirmedOutputAtomic: null,
+            outputUsd: null,
+            executionCostUsd: null,
+          }),
+        );
+        yield* db.saveSettlementJob(job({ status: "terminal", error: "expired without evidence" }));
+        const jobs = yield* db.listSettlementJobs("wallet-1", "primary");
+        expect(jobs[0]?.status).toBe("terminal");
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
   it("a later confirmed write still lands after a terminal save", async () => {
     const layer = DbLive(":memory:");
     await Effect.runPromise(
