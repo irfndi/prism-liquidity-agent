@@ -6438,6 +6438,10 @@ export const program = Effect.gen(function* () {
   // finalizeScanCycle (empty scan set after the settlement phase) are still
   // audited by the next finalizing cycle instead of falling between windows.
   let lastPnlAuditAt = 0;
+  // The first cycle's start, captured once: if that cycle (or several) return
+  // early before any audit completes, the opening window must still begin
+  // here — not at the first finalizing cycle's own start.
+  let firstPnlAuditBoundary = 0;
 
   // F2: per-pool recent active-bin history (in-memory ring buffer; resets on restart)
   const binHistoryCap = Math.max(
@@ -9222,8 +9226,17 @@ export const program = Effect.gen(function* () {
       const audit = Effect.gen(function* () {
         const auditRecentCloses = db.auditRecentCloses;
         if (!auditRecentCloses) return;
-        const sinceMs = lastPnlAuditAt > 0 ? lastPnlAuditAt : cycle.startedAt;
+        const sinceMs =
+          lastPnlAuditAt > 0
+            ? lastPnlAuditAt
+            : firstPnlAuditBoundary > 0
+              ? firstPnlAuditBoundary
+              : cycle.startedAt;
         const recentClosesAudit = yield* auditRecentCloses(sinceMs);
+        // Null = the read failed (already logged by DbLive). Retain the
+        // watermark so the next cycle retries this exact window instead of
+        // advancing past closes that were never checked.
+        if (recentClosesAudit === null) return;
         lastPnlAuditAt = Date.now();
         const alarmFindings = pnlAuditAlarmFindings(recentClosesAudit);
         if (alarmFindings.length > 0) {
@@ -9360,6 +9373,9 @@ export const program = Effect.gen(function* () {
         paperTrading: config.paperTrading,
         rollingRealizedPnlHalted: cycleRealizedPnlHalted,
       };
+      // Capture the opening PnL-audit boundary on the first cycle, before any
+      // early return can skip past it (see firstPnlAuditBoundary).
+      if (firstPnlAuditBoundary === 0) firstPnlAuditBoundary = cycle.startedAt;
 
       console.info("Scan cycle started", { cycleId: cycle.cycleId });
 

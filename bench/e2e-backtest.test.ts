@@ -44,18 +44,26 @@ function stripAnsi(text: string): string {
 
 function runSeededBacktest() {
   // Hermetic: the CLI loads the prism config dir + .env and appends to the
-  // audit log at startup, so point HOME at a throwaway dir (same isolation
-  // pattern as bench/wallet.test.ts) instead of touching the developer's.
+  // audit log at startup. HOME isolation alone is NOT enough: when running
+  // from a source checkout that contains `.env`, paths.ts resolves config/
+  // data dirs to the checkout regardless of HOME. So also pin
+  // PRISM_INSTALL_DIR to an empty sandbox dir (not a source install, so the
+  // resolver falls back to the env config/data dirs) and point those at the
+  // sandbox too.
   const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-e2e-home-"));
+  const sandboxInstall = path.join(isolatedHome, "install");
+  fs.mkdirSync(sandboxInstall, { recursive: true });
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries({
     ...process.env,
     NO_COLOR: "1",
     HOME: isolatedHome,
+    PRISM_INSTALL_DIR: sandboxInstall,
+    PRISM_CONFIG_DIR: path.join(isolatedHome, ".config", "prism"),
+    PRISM_DATA_DIR: path.join(isolatedHome, ".local", "share", "prism"),
   })) {
     if (value !== undefined) childEnv[key] = value;
   }
-  delete childEnv.PRISM_CONFIG_DIR;
   const result = Bun.spawnSync(
     [
       process.execPath,

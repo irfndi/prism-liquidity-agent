@@ -1105,6 +1105,17 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // The per-cycle PnL audit filters positions by closed_at every cycle;
+    // without an index that scan is O(all retained history), not O(window).
+    version: 29,
+    name: "positions_closed_at_index",
+    up(db) {
+      if (hasTable(db, "positions")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_positions_closed_at ON positions(closed_at)");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

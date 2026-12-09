@@ -423,16 +423,19 @@ export const DbLive = (dbPath?: string) =>
         auditRecentCloses: (sinceMs) =>
           Effect.sync(() => {
             // Fail-open by contract (DbApi declares `never`): a failed audit
-            // read must never break the scan cycle. It degrades to "no
-            // findings this cycle" — but LOUDLY: a silently-swallowed throw
-            // would disable the invariant forever while looking clean.
+            // read must never break the scan cycle. It resolves null (NOT an
+            // empty audit) so the caller retains its watermark and retries
+            // the same window next cycle — returning an empty audit here
+            // would let the caller advance past closes it never checked.
+            // Logged loudly: a silently-swallowed throw would disable the
+            // invariant forever while looking clean.
             try {
               return auditRows(readClosedPositionsSince(db, sinceMs));
             } catch (error) {
-              console.error("[db] auditRecentCloses failed; cycle PnL audit degraded", {
+              console.error("[db] auditRecentCloses failed; cycle PnL audit deferred", {
                 error: error instanceof Error ? error.message : String(error),
               });
-              return auditRows([]);
+              return null;
             }
           }),
 

@@ -24,7 +24,14 @@ import {
   readClosedPositionsSince,
   RENT_BASIS_EPOCH_MS,
   type AuditRow,
+  type PnlAudit,
 } from "../engine/pnl-audit.js";
+
+/** Unwrap a successful audit; null means the read failed (DbLive contract). */
+function mustAudit(audit: PnlAudit | null): PnlAudit {
+  if (audit === null) throw new Error("expected a successful audit, got failure null");
+  return audit;
+}
 import { hasMeasuredFees, hasMeasuredVolume, withDerivedProvenance } from "../engine/types.js";
 import { makePosition } from "./helpers.js";
 
@@ -122,7 +129,7 @@ describe("DbLive.auditRecentCloses (the cycle-end invariant)", () => {
         yield* db.closePosition("p-drift", 999);
         const recent = db.auditRecentCloses;
         if (!recent) throw new Error("DbLive must provide auditRecentCloses");
-        return yield* recent(0);
+        return mustAudit(yield* recent(0));
       }),
     );
     expect(audit.counts.drift).toBe(1);
@@ -157,8 +164,8 @@ describe("DbLive.auditRecentCloses (the cycle-end invariant)", () => {
         yield* db.closePosition("p-ok", 1);
         const recent = db.auditRecentCloses;
         if (!recent) throw new Error("DbLive must provide auditRecentCloses");
-        const inWindow = yield* recent(0);
-        const futureWindow = yield* recent(Date.now() + 60_000);
+        const inWindow = mustAudit(yield* recent(0));
+        const futureWindow = mustAudit(yield* recent(Date.now() + 60_000));
         return { inWindow, futureWindow };
       }),
     );
@@ -202,7 +209,7 @@ describe("DbLive.auditRecentCloses (the cycle-end invariant)", () => {
         yield* db.closePosition("paper-unpriced", null);
         const recent = db.auditRecentCloses;
         if (!recent) throw new Error("DbLive must provide auditRecentCloses");
-        return yield* recent(0);
+        return mustAudit(yield* recent(0));
       }),
     );
     expect(audit.counts["rent-unaccounted"]).toBe(1);
@@ -216,7 +223,7 @@ describe("DbLive.auditRecentCloses (the cycle-end invariant)", () => {
         const db = yield* DbService;
         const recent = db.auditRecentCloses;
         if (!recent) throw new Error("DbLive must provide auditRecentCloses");
-        return yield* recent(0);
+        return mustAudit(yield* recent(0));
       }),
     );
     expect(audit.closedCount).toBe(0);

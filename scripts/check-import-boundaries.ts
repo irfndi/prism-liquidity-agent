@@ -32,7 +32,15 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const IMPORT_RE = /(?:from\s+|import\s*\(?\s*|require\s*\(\s*)["'`]([^"'`]+)["'`]/g;
+// Block comments may sit between the keyword and the specifier
+// (`import /* note */ "../cli/x.js"` is valid and must still be caught).
+const IMPORT_RE =
+  /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\s*\(\s*)(?:\/\*[\s\S]*?\*\/\s*)*["'`]([^"'`]+)["'`]/g;
+
+/** Every import/require/dynamic-import specifier in `content`, in order. */
+export function specifiersIn(content: string): string[] {
+  return [...content.matchAll(IMPORT_RE)].map((m) => m[1] ?? "");
+}
 
 interface Violation {
   readonly file: string;

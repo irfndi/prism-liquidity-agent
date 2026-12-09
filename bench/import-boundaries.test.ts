@@ -5,7 +5,38 @@
  * negative-control discipline exists to prevent).
  */
 import { describe, it, expect } from "vitest";
-import { brokenRule } from "../scripts/check-import-boundaries.js";
+import { brokenRule, specifiersIn } from "../scripts/check-import-boundaries.js";
+
+describe("specifiersIn (scanner)", () => {
+  it("extracts specifiers past intervening block comments", () => {
+    expect(specifiersIn('import /* boundary note */ "../cli/index.js";')).toEqual([
+      "../cli/index.js",
+    ]);
+    expect(specifiersIn('import /* a */ /* b */ "./program.js";')).toEqual(["./program.js"]);
+    expect(specifiersIn('const x = require(/*c*/ "../bench/y.js");')).toEqual(["../bench/y.js"]);
+  });
+
+  it("extracts static, re-export, dynamic, template and multi-line forms", () => {
+    const content = [
+      'import { a } from "../engine/types.js";',
+      'export { b } from "../ops/x.js";',
+      "const m = import(`./program.js`);",
+      'import {\n  c\n} from "../cli/y.js";',
+    ].join("\n");
+    expect(specifiersIn(content)).toEqual([
+      "../engine/types.js",
+      "../ops/x.js",
+      "./program.js",
+      "../cli/y.js",
+    ]);
+  });
+
+  it("a commented engine->cli import is caught end-to-end by brokenRule", () => {
+    for (const spec of specifiersIn('import /* note */ "../cli/index.js";')) {
+      expect(brokenRule("engine/program.ts", spec)).not.toBeNull();
+    }
+  });
+});
 
 describe("brokenRule: engine layering", () => {
   it("flags engine -> cli/ops/bench at any depth, extensionless included", () => {

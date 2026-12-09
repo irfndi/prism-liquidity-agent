@@ -1188,11 +1188,13 @@ export interface DbApi {
   /**
    * Re-derive realized PnL for positions closed at/after `sinceMs` and report
    * ledger drift / missing rent provenance (the per-cycle runtime invariant;
-   * see engine/pnl-audit.ts). Never fails — a read error yields an empty
-   * audit. Optional so existing DbApi test doubles stay valid; production
-   * DbLive always provides it.
+   * see engine/pnl-audit.ts). Resolves null when the read itself failed —
+   * distinguishable from a successful empty audit so the caller can RETAIN
+   * its watermark and retry the same window next cycle instead of silently
+   * skipping the failed window's closes. Never fails as an Effect. Optional
+   * so existing DbApi test doubles stay valid; production DbLive provides it.
    */
-  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit, never>;
+  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, never>;
   readonly savePositionEvent: (event: {
     id: string;
     poolAddress: string;

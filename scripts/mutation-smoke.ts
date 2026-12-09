@@ -13,15 +13,16 @@
  * the arithmetic that protects the ledger.
  *
  * Safety: the script refuses to start when a target file already has
- * uncommitted changes (git diff), restores each file in a `finally`, installs
- * SIGINT/SIGTERM/SIGHUP handlers that restore the in-flight mutant before
- * exiting (a bare `finally` does NOT run on signal death — and this repo
- * mandates `timeout 300`, which SIGTERMs long runs), and verifies the
- * restoration byte-for-byte. A mutant whose search string occurs != 1 time
- * is a setup error, never a guess. A baseline (unmutated) targeted run must
- * pass first, so a pre-existing failure can never masquerade as a kill; a
- * mutant run that times out / is signalled / exits non-1 is an ERROR, not a
- * kill (only a genuine vitest failure exit 1 counts).
+ * uncommitted changes (git diff), restores each file in a `finally`, and
+ * verifies the restoration byte-for-byte. Test runs are ASYNC subprocesses
+ * (Bun.spawnSync blocks the event loop and defers JS signal callbacks):
+ * SIGINT/SIGTERM/SIGHUP handlers record the signal and kill the active
+ * child, the awaiting run resolves abnormally, the finally restores the
+ * mutant, and the loop stops before any next mutant. A mutant whose search
+ * string occurs != 1 time is a setup error, never a guess. A baseline
+ * (unmutated) targeted run must pass first, so a pre-existing failure can
+ * never masquerade as a kill; a mutant run that times out / is signalled /
+ * exits non-1 is an ERROR, not a kill (only vitest exit 1 counts).
  *
  * Usage: bun run scripts/mutation-smoke.ts   (or: bun run test:mutation)
  * Exit 1 if the baseline fails, a mutant survives, or a mutant cannot be
@@ -106,22 +107,47 @@ interface RunOutcome {
   readonly outputTail: string;
 }
 
-function runTests(files: ReadonlyArray<string>): RunOutcome {
-  const result = Bun.spawnSync([process.execPath, "--bun", "vitest", "run", ...files], {
+/**
+ * Runs vitest ASYNCHRONOUSLY: on Bun 1.4.5, `Bun.spawnSync` blocks the event
+ * loop and defers JS signal callbacks until it returns — a SIGTERM during a
+ * mutant run could then be handled only after later mutants had started.
+ * With async waiting, the handler runs promptly: it records the signal and
+ * kills the active child; the awaiting runTests resolves abnormally, the
+ * finally restores the mutant file, and the loop stops before any next mutant.
+ */
+let activeChild: { kill: () => void } | null = null;
+let cancelledSignal: "SIGINT" | "SIGTERM" | "SIGHUP" | null = null;
+
+async function runTests(files: ReadonlyArray<string>): Promise<RunOutcome> {
+  const proc = Bun.spawn([process.execPath, "--bun", "vitest", "run", ...files], {
     cwd: ROOT,
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 240_000,
   });
-  const text = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
-  return {
-    exitCode: result.exitCode,
-    signalCode: result.signalCode == null ? null : String(result.signalCode),
-    outputTail: text.slice(-1500),
-  };
+  activeChild = proc;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill();
+  }, 240_000);
+  try {
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    return {
+      exitCode: timedOut || cancelledSignal !== null ? null : exitCode,
+      signalCode: timedOut ? "timeout" : cancelledSignal,
+      outputTail: (stdout + stderr).slice(-1500),
+    };
+  } finally {
+    clearTimeout(timer);
+    activeChild = null;
+  }
 }
 
-/** In-flight mutant awaiting restore, for the signal handlers below. */
+/** In-flight mutant awaiting restore (its finally also restores; belt and braces). */
 let pendingRestore: { readonly path: string; readonly content: string } | null = null;
 
 function restorePending(): void {
@@ -131,18 +157,21 @@ function restorePending(): void {
   }
 }
 
+const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
+
 function installSignalHandlers(): void {
-  const exits = [
-    ["SIGINT", 130],
-    ["SIGTERM", 143],
-    ["SIGHUP", 129],
-  ] as const;
-  for (const [signal, code] of exits) {
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) {
     process.on(signal, () => {
-      restorePending();
-      process.exit(code);
+      cancelledSignal = signal;
+      activeChild?.kill();
     });
   }
+}
+
+function exitCodeForSignal(): number {
+  if (cancelledSignal === null) return 1;
+  return SIGNAL_EXIT_CODES[cancelledSignal];
 }
 
 /** Refuse to run over uncommitted edits to a mutant target (restore would clobber them). */
@@ -186,12 +215,12 @@ function restoreMutant(path: string, original: string): void {
  * exit 1). Exit 0 = survived. Anything else (timeout/signal/other) throws —
  * infra noise must never masquerade as a kill. Restores the file.
  */
-function checkMutant(mutant: Mutant): boolean {
+async function checkMutant(mutant: Mutant): Promise<boolean> {
   const path = join(ROOT, mutant.file);
   const original = applyMutant(mutant);
   pendingRestore = { path, content: original };
   try {
-    const outcome = runTests(mutant.tests);
+    const outcome = await runTests(mutant.tests);
     if (outcome.exitCode === 1) return true;
     if (outcome.exitCode === 0) return false;
     throw new Error(
@@ -202,29 +231,24 @@ function checkMutant(mutant: Mutant): boolean {
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   installSignalHandlers();
   refuseDirtyTargets();
   console.log("== mutation baseline (unmutated targeted tests must pass) ==");
-  const baseline = runTests(BASELINE_TESTS);
+  const baseline = await runTests(BASELINE_TESTS);
   if (baseline.exitCode !== 0) {
     console.error(
       `FAIL: baseline targeted tests already failing (exit=${String(baseline.exitCode)}, signal=${baseline.signalCode ?? "none"}); tail:\n${baseline.outputTail}`,
     );
     process.exit(1);
   }
-  const survivors: string[] = [];
-  for (const mutant of MUTANTS) {
-    let killed = false;
-    try {
-      killed = checkMutant(mutant);
-    } catch (error) {
-      console.error(
-        `SETUP-ERROR ${mutant.name}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    console.log(`${killed ? "KILLED  " : "SURVIVED"}  ${mutant.name}`);
-    if (!killed) survivors.push(mutant.name);
+  const survivors = await runAllMutants();
+  restorePending();
+  if (cancelledSignal !== null) {
+    console.error(
+      `\nCANCELLED by ${cancelledSignal} — in-flight mutant restored, remaining mutants not run.`,
+    );
+    process.exit(exitCodeForSignal());
   }
   if (survivors.length > 0) {
     console.error(
@@ -236,4 +260,29 @@ function main(): void {
   console.log(`\nOK: all ${MUTANTS.length} mutants killed.`);
 }
 
-main();
+/** Run every mutant in order until cancellation; returns surviving names. */
+async function runAllMutants(): Promise<string[]> {
+  const survivors: string[] = [];
+  for (const mutant of MUTANTS) {
+    if (cancelledSignal !== null) break;
+    let killed = false;
+    try {
+      killed = await checkMutant(mutant);
+    } catch (error) {
+      console.error(
+        `SETUP-ERROR ${mutant.name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    console.log(`${killed ? "KILLED  " : "SURVIVED"}  ${mutant.name}`);
+    if (!killed) survivors.push(mutant.name);
+  }
+  return survivors;
+}
+
+main().catch((error) => {
+  restorePending();
+  console.error(
+    `FAIL: mutation-smoke crashed: ${error instanceof Error ? error.message : String(error)}`,
+  );
+  process.exit(cancelledSignal === null ? 1 : exitCodeForSignal());
+});
