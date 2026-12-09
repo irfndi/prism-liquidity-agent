@@ -1178,6 +1178,35 @@ describe("settlement job processing", () => {
     });
   });
 
+  it("terminalizes an evidence-less reconciliation job once its max-pending window has passed", async () => {
+    // Given: the same evidence-unavailable broadcast, but the job's expiry
+    // (created + settlementMaxPendingMs) is already past at processor time.
+    // Regression: reconciliationJob used to re-prepare forever (one live job
+    // reached 3,004 attempts / 210h and permanently re-armed the
+    // settlement_overdue pause).
+    const job = settlementJob({
+      status: "confirmed",
+      txSignature: "confirmed-sig",
+      confirmedOutputAtomic: null,
+      outputUsd: null,
+      executionCostUsd: null,
+      expiresAt: 5_000,
+    });
+    const savedJobs: SettlementJobRecord[] = [];
+    const adapter = makeAdapter(
+      {},
+      {
+        getSwapStatus: () => Effect.succeed({ state: "confirmed", error: null }),
+        getConfirmedSwapOutput: () => Effect.succeed(null),
+      },
+    );
+
+    const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
+
+    expect(processed?.status).toBe("terminal");
+    expect(processed?.error).toContain("reconciliation expired");
+  });
+
   it("distinguishes confirmed swap evidence from an unavailable SOL price", async () => {
     // Given
     const job = settlementJob({
@@ -1205,6 +1234,9 @@ describe("settlement job processing", () => {
     expect(processed).toMatchObject({
       status: "prepared",
       error: "Confirmed swap output found but SOL price unavailable for USD conversion",
+      // The observed output is retained on the job even while unpriceable,
+      // so a later retry (or terminal record) never loses known proceeds.
+      confirmedOutputAtomic: "1000000000",
     });
   });
 
@@ -1393,7 +1425,7 @@ describe("issue #166 settlement recovery", () => {
     expect(isTransientSettlementError(null)).toBe(false);
   });
 
-  it("never terminalizes a rate-limited settlement past expiry — it stays retryable", async () => {
+  it("terminalizes a rate-limited settlement once the max-pending window passes (bounded retries)", async () => {
     // Given a pending job whose max-pending window already passed, and a
     // Jupiter rate limit on every quote.
     const job = settlementJob({ expiresAt: 9_000 });
@@ -1418,14 +1450,17 @@ describe("issue #166 settlement recovery", () => {
     // When
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
 
-    // Then the job resumes with backoff instead of going terminal — a 429
-    // clears, so the token still gets sold on a later attempt.
+    // Then the job terminalizes at expiry even though the failure is
+    // transient: unbounded transient retries past the window kept expired
+    // jobs active forever and re-armed settlement_overdue through outages.
+    // Nothing was broadcast (quote-stage failure), so terminal is safe —
+    // the orphan sweep re-creates the sale once the outage clears.
     expect(processed).toMatchObject({
-      status: "retryable",
+      status: "terminal",
       attempts: 1,
-      nextRetryAt: 11_000,
-      error: "Jupiter quote failed: 429",
+      nextRetryAt: null,
     });
+    expect(processed?.error).toContain("expired during outage");
   });
 
   it("terminalizes a non-transient settlement failure once the max-pending window passes", async () => {
@@ -2269,7 +2304,8 @@ describe("issue #166 settlement recovery", () => {
       getAllPositions: () => Effect.succeed([]),
     });
 
-    // When
+    // When (now far past the broadcast landing grace: the dead signature's
+    // blockhash expired long ago, so a fresh sale cannot double-sell)
     const jobs = await Effect.runPromise(
       sweepOrphanSettlements({
         adapter,
@@ -2278,7 +2314,7 @@ describe("issue #166 settlement recovery", () => {
         agentInstanceId: "primary",
         settlementMaxPendingMs: 3_600_000,
         settlementDustUsd: 0.1,
-        now: 10_000,
+        now: 10_000_000,
       }),
     );
 
@@ -2292,6 +2328,51 @@ describe("issue #166 settlement recovery", () => {
       txSignature: null,
       positionId: expect.stringMatching(/^orphan:/),
     });
+  });
+
+  it("reserves a recently-terminalized broadcast mint inside the landing grace window", async () => {
+    // Given the same signed-terminal shape, but terminalized 60s ago (inside
+    // the 10-min landing grace): the broadcast could still land, so the
+    // sweep must not start a competing sale for the same tokens.
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      ["stranded-1", { amountAtomic: 15_413n, decimals: 6 }],
+    ]);
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletHoldings: () => Effect.succeed(holdings),
+        getTokenPrices: (mints: readonly string[]) =>
+          Effect.succeed(Object.fromEntries(mints.map((mint) => [mint, 1000]))),
+      },
+    );
+    const db = makeDb({
+      listSettlementJobs: () =>
+        Effect.succeed([
+          settlementJob({
+            id: "signed-recent",
+            tokenMint: "stranded-1",
+            status: "terminal",
+            txSignature: "recent-sig",
+            updatedAt: 9_940_000,
+          }),
+        ]),
+      getAllPositions: () => Effect.succeed([]),
+    });
+
+    const jobs = await Effect.runPromise(
+      sweepOrphanSettlements({
+        adapter,
+        db,
+        walletAddress: "wallet-1",
+        agentInstanceId: "primary",
+        settlementMaxPendingMs: 3_600_000,
+        settlementDustUsd: 0.1,
+        now: 10_000_000,
+      }),
+    );
+
+    expect(jobs).toHaveLength(0);
   });
 
   it("fails open when the holdings read errors", async () => {

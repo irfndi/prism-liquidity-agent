@@ -286,6 +286,18 @@ function unpriceableStatusLines(
   ];
 }
 
+/** Expired-unresolved (broadcast, no priced output) terminal line. */
+function expiredUnresolvedStatusLines(
+  entries: ReadonlyArray<SettlementJobRecord>,
+): ReadonlyArray<string> {
+  if (entries.length === 0) return [];
+  return [
+    `  Expired unresolved: ${entries.length} terminal settlement(s) with a broadcast signature but no priced output (${entries
+      .map((entry) => formatTerminalMint(entry))
+      .join(", ")}) — operator reconciliation required`,
+  ];
+}
+
 /** Lookup-unreachable terminal line for the human status output. */
 function unavailableStatusLines(
   entries: ReadonlyArray<{ readonly settlement: SettlementJobRecord }>,
@@ -718,6 +730,18 @@ network; with no stranded settlements it is fully offline.`,
                 Date.now() - settlement.createdAt > config.settlementMaxPendingMs,
             )
             .sort((a, b) => a.createdAt - b.createdAt);
+          // Broadcast settlements that expired without priced output
+          // evidence: terminal, so they never latch the pause — but the
+          // swap's proceeds are unaccounted until an operator reconciles
+          // them from chain. Surfaced regardless of output sentinels.
+          const expiredUnresolvedSettlements = autonomous.settlements
+            .filter(
+              (settlement) =>
+                settlement.status === "terminal" &&
+                settlement.txSignature !== null &&
+                settlement.outputUsd === null,
+            )
+            .sort((a, b) => a.createdAt - b.createdAt);
 
           // Acceptance for issue #167: an active settlement_overdue pause
           // names the non-terminal jobs keeping it latched (oldest first).
@@ -768,6 +792,7 @@ network; with no stranded settlements it is fully offline.`,
               ...strandedStatusLines(strandedSettlements),
               ...unpriceableStatusLines(unpriceableStranded),
               ...unavailableStatusLines(unavailableStranded),
+              ...expiredUnresolvedStatusLines(expiredUnresolvedSettlements),
               `  Safety pause: ${formatSafetyPauseStatus(autonomous.safetyPause)}`,
               ...latchedByLines,
               "",

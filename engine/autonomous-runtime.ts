@@ -430,18 +430,23 @@ export function isTransientSettlementError<T>(error: T): boolean {
 
 function retryableJob<T>(job: SettlementJobRecord, now: number, error: T): SettlementJobRecord {
   const attempts = job.attempts + 1;
-  // Transient failures (rate limits, network blips) never terminalize — the
-  // failure mode is time, not logic, so the retry budget stays unbounded and
-  // the job resumes as soon as the outage clears. Only non-transient failures
-  // expire into terminal once the max-pending window passes.
+  // Transient failures (rate limits, network blips) retry unbounded WITHIN
+  // the max-pending window — the failure mode is time, not logic. But expiry
+  // bounds every path: a job still failing transiently past expiresAt
+  // terminalizes (operator-reconciliation error) instead of retrying forever
+  // and re-arming settlement_overdue indefinitely. Pre-submit jobs are safe
+  // to terminalize (nothing was broadcast; the orphan sweep re-creates the
+  // sale once the outage clears), and signature-bearing terminal rows stay
+  // reserved from the sweep (see sweepOrphanSettlements).
   const transient = isTransientSettlementError(error);
-  const expired = !transient && now >= job.expiresAt;
+  const expired = now >= job.expiresAt;
+  const message = error instanceof Error ? error.message : String(error);
   return {
     ...job,
     status: expired ? "terminal" : "retryable",
     attempts,
     nextRetryAt: expired ? null : nextSettlementRetryAt(now, attempts),
-    error: error instanceof Error ? error.message : String(error),
+    error: expired && transient ? `${message} — expired during outage; terminal` : message,
     updatedAt: now,
   };
 }
@@ -451,12 +456,20 @@ function reconciliationJob<T>(
   now: number,
   error: T,
 ): SettlementJobRecord {
+  // Like retryableJob/retainSubmittedSettlement, the max-pending window is a
+  // hard bound: a broadcast whose output evidence never materializes must
+  // terminalize at expiry instead of looping prepared forever (observed
+  // live: one job at 3,004 attempts over 210h, permanently re-arming the
+  // settlement_overdue pause). Terminal here means "unprovable in-window —
+  // operator reconciles from chain", never a silent success.
+  const expired = now >= job.expiresAt;
+  const message = error instanceof Error ? error.message : String(error);
   return {
     ...job,
-    status: "prepared",
+    status: expired ? "terminal" : "prepared",
     attempts: job.attempts + 1,
     nextRetryAt: null,
-    error: error instanceof Error ? error.message : String(error),
+    error: expired ? `${message} — reconciliation expired; terminal` : message,
     updatedAt: now,
   };
 }
@@ -514,8 +527,11 @@ function confirmFromSwapEvidence(
     const prices = yield* input.adapter.getTokenPrices([SOL_MINT]);
     const solPriceUsd = prices[SOL_MINT] ?? 0;
     if (!(solPriceUsd > 0)) {
+      // Retain the observed output on the job: the proceeds are KNOWN even
+      // while unpriceable, and a later retry (or the terminal record) must
+      // not lose them. The execution fee is re-derivable from evidence.
       return reconciliationJob(
-        job,
+        { ...job, confirmedOutputAtomic: evidence.outputAtomic.toString() },
         input.now,
         new Error("Confirmed swap output found but SOL price unavailable for USD conversion"),
       );
@@ -1212,6 +1228,9 @@ export function persistSweptSettlementJobs(
   });
 }
 
+/** How long after a broadcast a terminal job's mint stays reserved from orphan sweeping. */
+const BROADCAST_LANDING_GRACE_MS = 600_000;
+
 export function sweepOrphanSettlements(
   input: OrphanSettlementSweepInput,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
@@ -1239,9 +1258,24 @@ export function sweepOrphanSettlements(
     // evidence exists for the mint (a terminal job with unspent balance is
     // proof the wallet-held excess was never sold; it wins over position
     // backing so the sweep revives it with the live wallet amount).
+    // Terminal rows carrying a txSignature reserve their mint only while
+    // the broadcast could still land: a swap's recent blockhash expires
+    // on-chain within ~90s of broadcast, so reservation is time-bounded by
+    // BROADCAST_LANDING_GRACE_MS measured from the job's last update (its
+    // terminalization attempt ≈ broadcast recency). Past the grace window
+    // the tx provably cannot land and the #166 fresh-sale recovery proceeds;
+    // inside it, a fresh competing sale could double-sell if the original
+    // lands. Unresolved-broadcast visibility also lives in `prism status`'s
+    // expired-unresolved line.
     const activeJobMints = new Set<string>(
       existingJobs
-        .filter((job) => job.status !== "terminal" && job.status !== "confirmed")
+        .filter(
+          (job) =>
+            (job.status !== "terminal" && job.status !== "confirmed") ||
+            (job.status === "terminal" &&
+              job.txSignature !== null &&
+              job.updatedAt >= input.now - BROADCAST_LANDING_GRACE_MS),
+        )
         .map((job) => job.tokenMint),
     );
     const positionBackedMints = yield* loadPositionBackedMints(input);
