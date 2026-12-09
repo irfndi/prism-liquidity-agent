@@ -225,9 +225,14 @@ export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
     fixedActionCostUsd: 0,
   };
   for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
-    if (flag !== undefined && Object.hasOwn(ARG_HANDLERS, flag)) {
-      i += ARG_HANDLERS[flag]!(out, argv[i + 1]);
+    const token = argv[i];
+    if (token === undefined) continue;
+    // Equals form (`--seed=42`): split the inline value at the first `=`.
+    const eq = token.indexOf("=");
+    const flag = eq > 0 ? token.slice(0, eq) : token;
+    const inlineValue = eq > 0 ? token.slice(eq + 1) : undefined;
+    if (Object.hasOwn(ARG_HANDLERS, flag)) {
+      i += ARG_HANDLERS[flag]!(out, inlineValue ?? argv[i + 1]);
     }
   }
   if (out.seeds !== undefined && out.source !== "synthetic") {
@@ -987,14 +992,20 @@ export function runBacktestFromTicks(
       // The IL-dominance exit fires EARLIER than the trail stop, so it caps
       // the unbounded OOR bleed instead of waiting for a drawn-down breach.
       const isIlDominance = replay.decision.reasoning.startsWith("IL dominance");
-      const realizedLoss =
-        isIlDominance && replayPosition !== undefined
-          ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
-          : 0;
       const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
       const exitCostUsd = executionCostUsd(exitNotionalUsd, cfg.exitCostBps);
-      totalIl += realizedLoss;
-      value -= realizedLoss + exitCostUsd;
+      // Settle the position at its exit value on EVERY exit kind: the
+      // portfolio was never marked down during the hold (fees accrue in,
+      // price moves don't), so the full (exitNotional − size) delta — token
+      // depreciation AND IL — must land here. Previously only IL-dominance
+      // exits deducted anything (and only the IL slice), so trailing-stop
+      // sweeps reported stop exits as free.
+      const ilUsd =
+        replayPosition !== undefined
+          ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
+          : 0;
+      totalIl += ilUsd;
+      value += exitNotionalUsd - positionSizeUsd - exitCostUsd;
       recordExit(
         exitReasonTag(isIlDominance),
         tickIndex,
@@ -1093,13 +1104,13 @@ export function runBacktestFromTicks(
       const configuredExitCostUsd = executionCostUsd(driftExitNotionalUsd, cfg.exitCostBps);
       const existingDriftExitCostUsd = value * 0.0005;
       const driftExitRealizedUsd =
-        driftExitNotionalUsd +
-        positionFeesUsd -
-        driftIlUsd -
-        existingDriftExitCostUsd -
-        configuredExitCostUsd;
+        driftExitNotionalUsd + positionFeesUsd - existingDriftExitCostUsd - configuredExitCostUsd;
       totalIl += driftIlUsd;
-      value -= driftIlUsd + existingDriftExitCostUsd + configuredExitCostUsd;
+      // Settle at exit value like the EXIT branch: the full
+      // (notional − size) delta lands here, IL is reporting-only — deducting
+      // IL alone (the old code) left token depreciation unbooked.
+      value +=
+        driftExitNotionalUsd - positionSizeUsd - existingDriftExitCostUsd - configuredExitCostUsd;
       recordExit("drift", tickIndex, driftExitRealizedUsd);
       hasPosition = false;
       positionSizeUsd = 0;
