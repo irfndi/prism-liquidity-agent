@@ -45,6 +45,7 @@ interface CliArgs {
   exitCostBps: number;
   fixedActionCostUsd: number;
   feeShareDilutionRefWidth?: number;
+  trailingStopPct?: number;
 }
 
 export const MAX_SYNTHETIC_SWEEP_SEEDS = 32;
@@ -202,6 +203,15 @@ const ARG_HANDLERS: ArgHandlerTable = {
     );
     return 1;
   },
+  "--trailing-stop-pct": (out, next) => {
+    out.trailingStopPct = parseBoundedNonnegative(
+      requireCostValue(next, "--trailing-stop-pct"),
+      "--trailing-stop-pct",
+      0.5,
+      "fraction",
+    );
+    return 1;
+  },
 };
 
 export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
@@ -215,9 +225,14 @@ export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
     fixedActionCostUsd: 0,
   };
   for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
-    if (flag !== undefined && Object.hasOwn(ARG_HANDLERS, flag)) {
-      i += ARG_HANDLERS[flag]!(out, argv[i + 1]);
+    const token = argv[i];
+    if (token === undefined) continue;
+    // Equals form (`--seed=42`): split the inline value at the first `=`.
+    const eq = token.indexOf("=");
+    const flag = eq > 0 ? token.slice(0, eq) : token;
+    const inlineValue = eq > 0 ? token.slice(eq + 1) : undefined;
+    if (Object.hasOwn(ARG_HANDLERS, flag)) {
+      i += ARG_HANDLERS[flag]!(out, inlineValue ?? argv[i + 1]);
     }
   }
   if (out.seeds !== undefined && out.source !== "synthetic") {
@@ -382,6 +397,13 @@ export interface BacktestConfig {
   entryCostBps?: number;
   exitCostBps?: number;
   fixedActionCostUsd?: number;
+  /**
+   * Trailing-stop distance as a fraction (0.07 = 7% below peak). Omitted
+   * preserves the historical replay default of 0.10. The live engine reads
+   * TRAILING_STOP_PCT from config; this exists so offline replay can sweep
+   * the stop distance against real snapshots before a paper/live change.
+   */
+  trailingStopPct?: number;
   /**
    * Price-coverage floor for the entry range half-width (percent each side),
    * mirroring the engine's MIN_RANGE_HALF_WIDTH_PCT. When > 0, the effective
@@ -891,7 +913,7 @@ export function runBacktestFromTicks(
       recentPnlUsd: portfolioValueUsd - initialValue,
       memoryWarningCount: 0,
       confidenceThreshold: 0.65,
-      trailingStopPct: 0.1,
+      trailingStopPct: cfg.trailingStopPct ?? 0.1,
       risk: {
         confidenceThreshold: 0.65,
         maxRebalanceRangeBins: effectiveHalfWidth * 2,
@@ -970,14 +992,20 @@ export function runBacktestFromTicks(
       // The IL-dominance exit fires EARLIER than the trail stop, so it caps
       // the unbounded OOR bleed instead of waiting for a drawn-down breach.
       const isIlDominance = replay.decision.reasoning.startsWith("IL dominance");
-      const realizedLoss =
-        isIlDominance && replayPosition !== undefined
-          ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
-          : 0;
       const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
       const exitCostUsd = executionCostUsd(exitNotionalUsd, cfg.exitCostBps);
-      totalIl += realizedLoss;
-      value -= realizedLoss + exitCostUsd;
+      // Settle the position at its exit value on EVERY exit kind: the
+      // portfolio was never marked down during the hold (fees accrue in,
+      // price moves don't), so the full (exitNotional − size) delta — token
+      // depreciation AND IL — must land here. Previously only IL-dominance
+      // exits deducted anything (and only the IL slice), so trailing-stop
+      // sweeps reported stop exits as free.
+      const ilUsd =
+        replayPosition !== undefined
+          ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
+          : 0;
+      totalIl += ilUsd;
+      value += exitNotionalUsd - positionSizeUsd - exitCostUsd;
       recordExit(
         exitReasonTag(isIlDominance),
         tickIndex,
@@ -1076,13 +1104,13 @@ export function runBacktestFromTicks(
       const configuredExitCostUsd = executionCostUsd(driftExitNotionalUsd, cfg.exitCostBps);
       const existingDriftExitCostUsd = value * 0.0005;
       const driftExitRealizedUsd =
-        driftExitNotionalUsd +
-        positionFeesUsd -
-        driftIlUsd -
-        existingDriftExitCostUsd -
-        configuredExitCostUsd;
+        driftExitNotionalUsd + positionFeesUsd - existingDriftExitCostUsd - configuredExitCostUsd;
       totalIl += driftIlUsd;
-      value -= driftIlUsd + existingDriftExitCostUsd + configuredExitCostUsd;
+      // Settle at exit value like the EXIT branch: the full
+      // (notional − size) delta lands here, IL is reporting-only — deducting
+      // IL alone (the old code) left token depreciation unbooked.
+      value +=
+        driftExitNotionalUsd - positionSizeUsd - existingDriftExitCostUsd - configuredExitCostUsd;
       recordExit("drift", tickIndex, driftExitRealizedUsd);
       hasPosition = false;
       positionSizeUsd = 0;
@@ -1241,11 +1269,16 @@ function withBacktestExecutionCosts(
   exitCostBps: number,
   fixedActionCostUsd: number,
   feeShareDilutionRefWidth: number | undefined,
+  trailingStopPct?: number,
 ): BacktestConfig {
-  if (feeShareDilutionRefWidth === undefined) {
-    return { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd };
+  const out: BacktestConfig = { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd };
+  if (feeShareDilutionRefWidth !== undefined) {
+    out.feeShareDilutionRefWidth = feeShareDilutionRefWidth;
   }
-  return { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd, feeShareDilutionRefWidth };
+  if (trailingStopPct !== undefined) {
+    out.trailingStopPct = trailingStopPct;
+  }
+  return out;
 }
 
 /** The four sweep configurations with the run's execution costs applied. */
@@ -1255,6 +1288,7 @@ function buildBacktestConfigs(
   exitCostBps: number,
   fixedActionCostUsd: number,
   feeShareDilutionRefWidth: number | undefined,
+  trailingStopPct?: number,
 ): ReadonlyArray<NamedBacktestConfig> {
   const base: ReadonlyArray<NamedBacktestConfig> = [
     {
@@ -1314,6 +1348,7 @@ function buildBacktestConfigs(
       exitCostBps,
       fixedActionCostUsd,
       feeShareDilutionRefWidth,
+      trailingStopPct,
     ),
   }));
 }
@@ -1456,6 +1491,7 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
     args.exitCostBps,
     args.fixedActionCostUsd,
     args.feeShareDilutionRefWidth,
+    args.trailingStopPct,
   );
 
   for (const pool of args.pools) {

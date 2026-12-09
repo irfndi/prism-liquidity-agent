@@ -103,8 +103,10 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     ]);
     // Independent expectations from the reference run (not snapshot-derived):
     // seed 42 / 3 days admits 5 entries under the conservative config at a
-    // small loss on this synthetic strip.
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-40");
+    // loss on this synthetic strip. (Pre-accounting-fix replay reported
+    // $-40 here by never debiting non-IL exit losses; honest settling at
+    // exit value gives $-197.)
+    expect(first.rows[0]?.["Net PnL"]).toBe("$-197");
     expect(first.rows[0]?.Admits).toBe("5/5");
     expect(first.rows[0]?.Rebal).toBe(0);
 

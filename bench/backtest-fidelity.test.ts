@@ -128,6 +128,22 @@ describe("backtest replay fidelity", () => {
       expect(() => parseArgs(["--fee-share-ref-width", "-1"])).toThrow(/finite, nonnegative/);
       expect(() => parseArgs(["--fee-share-ref-width", "10001"])).toThrow(/at most 10000 bins/);
     });
+
+    it("accepts the --flag=value equals form for valued options", () => {
+      expect(parseArgs(["--trailing-stop-pct=0.07"]).trailingStopPct).toBe(0.07);
+      expect(parseArgs(["--seed=42"]).seed).toBe(42);
+      expect(parseArgs(["--days=3"]).days).toBe(3);
+      expect(() => parseArgs(["--trailing-stop-pct="])).toThrow();
+    });
+
+    it("parses and validates the optional trailing-stop fraction", () => {
+      expect(parseArgs([]).trailingStopPct).toBeUndefined();
+      expect(parseArgs(["--trailing-stop-pct", "0.07"]).trailingStopPct).toBe(0.07);
+      expect(parseArgs(["--trailing-stop-pct", "0"]).trailingStopPct).toBe(0);
+      expect(() => parseArgs(["--trailing-stop-pct", "-0.1"])).toThrow(/finite, nonnegative/);
+      expect(() => parseArgs(["--trailing-stop-pct", "0.6"])).toThrow(/at most 0.5 fraction/);
+      expect(() => parseArgs(["--trailing-stop-pct"])).toThrow();
+    });
   });
 
   describe("synthetic sweep aggregation", () => {
