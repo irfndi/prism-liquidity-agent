@@ -6,6 +6,7 @@ import {
   isMajorPair,
   marketLegPasses,
   mintAuthorityRejectReason,
+  resolveMarketScanConfig,
   type MarketGateConfig,
 } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
@@ -78,6 +79,23 @@ describe("gateAndRankMarketPools", () => {
     expect(result.rejected.map((r) => r.address).sort()).toEqual(
       ["nofees", "slow", "tiny", "wash"].sort(),
     );
+  });
+
+  it("rejects pools above the optional max TVL (diluted fee share) only when set", () => {
+    const big = makePool({ address: "deep", tvlUsd: 900_000, fees24hUsd: 4_000 });
+    const capped = gateAndRankMarketPools([big], { ...config, maxTvlUsd: 500_000 });
+    expect(capped.ranked).toHaveLength(0);
+    expect(capped.rejected[0]!.reason).toContain("diluted fee share");
+    // Uncapped (absent) and explicitly-zero caps both admit.
+    expect(gateAndRankMarketPools([big], config).ranked).toHaveLength(1);
+    expect(gateAndRankMarketPools([big], { ...config, maxTvlUsd: 0 }).ranked).toHaveLength(1);
+    // resolveMarketScanConfig threads the cap through from AppConfig.
+    expect(
+      gateAndRankMarketPools([big], {
+        ...config,
+        maxTvlUsd: resolveMarketScanConfig({ marketScanMaxTvlUsd: 500_000 }).maxTvlUsd,
+      }).ranked,
+    ).toHaveLength(0);
   });
 
   it("rejects ultra-fine and ultra-wide bin steps (churn / dilution)", () => {

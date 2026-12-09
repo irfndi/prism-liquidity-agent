@@ -21,6 +21,14 @@ import {
 
 export interface MarketGateConfig {
   readonly minTvlUsd: number;
+  /**
+   * Maximum pool TVL (USD) admitted to the active set; 0/absent disables.
+   * At small position sizes a deep pool dilutes fee share to near-zero while
+   * price/IL risk stays — box data (2026-12-09) showed verify profits
+   * concentrated in 100–500k TVL pools (+$300 of +$335) with >$500k pools
+   * churning at ~breakeven.
+   */
+  readonly maxTvlUsd?: number | undefined;
   /** Minimum annualized fee/TVL percent: fees24h × 365 / tvl × 100. */
   readonly minFeeApr: number;
   /**
@@ -304,6 +312,10 @@ function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): 
   if (isBelowMarketTvlFloor(pool, config)) {
     return `tvl ${pool.tvlUsd} < ${config.minTvlUsd}`;
   }
+  const maxTvlReason = marketMaxTvlRejectReason(pool, config);
+  if (maxTvlReason !== null) {
+    return maxTvlReason;
+  }
   const ageReason = marketAgeRejectReason(pool, config);
   if (ageReason !== null) {
     return ageReason;
@@ -327,6 +339,18 @@ function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): 
   const legReason = marketLegRejectReason(pool, config);
   if (legReason !== null) {
     return legReason;
+  }
+  return null;
+}
+
+function marketMaxTvlRejectReason(pool: DiscoveredPool, config: MarketGateConfig): string | null {
+  if (
+    config.maxTvlUsd !== undefined &&
+    config.maxTvlUsd > 0 &&
+    Number.isFinite(pool.tvlUsd) &&
+    pool.tvlUsd > config.maxTvlUsd
+  ) {
+    return `tvl ${pool.tvlUsd} > ${config.maxTvlUsd} (diluted fee share)`;
   }
   return null;
 }
@@ -501,6 +525,7 @@ export function gateAndRankMarketPools(
 /** The config fields the market gate reads (AppConfig satisfies this). */
 export interface MarketScanConfigSource {
   readonly marketScanMinTvlUsd?: number | undefined;
+  readonly marketScanMaxTvlUsd?: number | undefined;
   readonly marketScanMinFeeApr?: number | undefined;
   readonly marketScanMajorMinFeeApr?: number | undefined;
   readonly marketScanMinFees24hUsd?: number | undefined;
@@ -523,6 +548,7 @@ export function resolveMarketScanConfig(
 ): Omit<MarketGateConfig, "minVolumeTurnover" | "maxVolumeTurnover"> {
   return {
     minTvlUsd: config.marketScanMinTvlUsd ?? 250_000,
+    maxTvlUsd: config.marketScanMaxTvlUsd,
     minFeeApr: config.marketScanMinFeeApr ?? 25,
     majorMinFeeApr: config.marketScanMajorMinFeeApr ?? 200,
     minFees24hUsd: config.marketScanMinFees24hUsd,

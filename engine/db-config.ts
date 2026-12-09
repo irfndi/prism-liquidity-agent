@@ -204,6 +204,13 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
   },
   {
+    envKey: "MARKET_SCAN_MAX_TVL_USD",
+    kind: "number",
+    field: "marketScanMaxTvlUsd",
+    min: 0,
+    max: 100_000_000,
+  },
+  {
     envKey: "MARKET_SCAN_MIN_FEE_APR",
     kind: "number",
     field: "marketScanMinFeeApr",
