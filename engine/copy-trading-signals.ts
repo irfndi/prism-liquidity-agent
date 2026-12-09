@@ -137,16 +137,37 @@ export function applyCopySignalBoost(
   };
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
 /**
  * Fetch init for the signal feed. The shipped `prism copy-feed` server
- * requires `Authorization: Bearer <COPY_SIGNALS_TOKEN>` on every request;
- * without a configured token the header is omitted (open/local feeds).
+ * requires `Authorization: Bearer <COPY_SIGNALS_TOKEN>` on every request.
+ * The header is attached only when a token is configured AND the endpoint
+ * is safe to send it to: HTTPS anywhere, or plain HTTP on a loopback host.
+ * A bearer token must never traverse cleartext HTTP to a remote host (the
+ * same token authorizes POSTs that inject signals) — a remote feed needs
+ * TLS or an authenticated tunnel; without one the header is omitted and
+ * the (fail-open) fetch simply yields no boost.
  */
-export function copySignalFetchInit(config: Pick<CopySignalConfig, "token">): RequestInit {
+export function copySignalFetchInit(
+  config: Pick<CopySignalConfig, "token" | "endpoint">,
+): RequestInit {
   return {
     signal: AbortSignal.timeout(10_000),
-    headers: config.token.length > 0 ? { Authorization: `Bearer ${config.token}` } : {},
+    headers: shouldSendCopySignalToken(config) ? { Authorization: `Bearer ${config.token}` } : {},
   };
+}
+
+export function shouldSendCopySignalToken(
+  config: Pick<CopySignalConfig, "token" | "endpoint">,
+): boolean {
+  if (config.token.length === 0) return false;
+  try {
+    const url = new URL(config.endpoint);
+    return url.protocol === "https:" || LOOPBACK_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 const fetchSignals = (config: CopySignalConfig) =>
@@ -175,6 +196,11 @@ export const CopySignalLive = Layer.effect(
       staleMs: config.copySignalsStaleMs ?? 900_000,
       maxBoost: config.copySignalsMaxBoost ?? MAX_BOOST,
     };
+    if (settings.enabled && settings.endpoint.length > 0 && settings.token.length === 0) {
+      logger.warn(
+        "Copy signals enabled but COPY_SIGNALS_TOKEN is unset — prism copy-feed will reject every poll with 401 and no boost will ever apply. Set COPY_SIGNALS_TOKEN to the feed server's token.",
+      );
+    }
     // Fetch the signal feed at most once per staleness window instead of once
     // per pool per cycle; the raw feed is shared by every pool in the cycle.
     let cachedFeed: { readonly fetchedAt: number; readonly raw: unknown } | null = null;

@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
 import {
   applyCopySignalBoost,
+  CopySignalLive,
   copySignalFetchInit,
   parseCopySignalPayload,
 } from "../engine/copy-trading-signals.js";
+import { CopySignalService } from "../engine/services.js";
+import { ConfigService } from "../engine/config-service.js";
+import { defaultAppConfig } from "./helpers.js";
 import type { AgentDecision } from "../engine/types.js";
 
 const wallet = "11111111111111111111111111111111";
@@ -49,11 +54,64 @@ describe("copy-trading signals", () => {
     expect(parsed).toHaveLength(1);
   });
 
-  it("sends the bearer token to the authenticated copy-feed server", () => {
-    const withToken = copySignalFetchInit({ token: "s3cret-token" });
-    expect(withToken.headers).toEqual({ Authorization: "Bearer s3cret-token" });
-    const withoutToken = copySignalFetchInit({ token: "" });
-    expect(withoutToken.headers).toEqual({});
+  it("sends the bearer token only over HTTPS or to a loopback endpoint", () => {
+    const tok = { token: "s3cret-token" };
+    expect(
+      copySignalFetchInit({ ...tok, endpoint: "http://127.0.0.1:18793/signals" }).headers,
+    ).toEqual({ Authorization: "Bearer s3cret-token" });
+    expect(
+      copySignalFetchInit({ ...tok, endpoint: "https://feed.example.com/signals" }).headers,
+    ).toEqual({ Authorization: "Bearer s3cret-token" });
+    // Cleartext to a remote host must never carry the bearer token.
+    expect(
+      copySignalFetchInit({ ...tok, endpoint: "http://feed.example.com/signals" }).headers,
+    ).toEqual({});
+    expect(
+      copySignalFetchInit({ token: "", endpoint: "https://feed.example.com/signals" }).headers,
+    ).toEqual({});
+    expect(copySignalFetchInit({ ...tok, endpoint: "not a url" }).headers).toEqual({});
+  });
+
+  it("wires the bearer header through the live client fetch", async () => {
+    const now = 1_800_000_000_000;
+    const seen: Array<RequestInit | undefined> = [];
+    const fetchMock = vi.fn(async (...args: Parameters<typeof fetch>) => {
+      seen.push(args[1]);
+      return {
+        ok: true,
+        json: async () => ({
+          signals: [
+            { wallet, poolAddress: "pool", action: "ENTER", confidence: 0.9, observedAt: now },
+          ],
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const layer = Layer.provide(
+        CopySignalLive,
+        Layer.succeed(
+          ConfigService,
+          defaultAppConfig({
+            copySignalsEnabled: true,
+            copySignalsEndpoint: "http://127.0.0.1:18793/signals",
+            copySignalsToken: "s3cret-token",
+            copySignalWallets: [wallet],
+          }),
+        ),
+      );
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const svc = yield* CopySignalService;
+          return yield* svc.getBoost("pool", now);
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(result.boost).toBeGreaterThan(0);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen[0]?.headers).toEqual({ Authorization: "Bearer s3cret-token" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("leaves disabled or zero-signal decisions unchanged", () => {
