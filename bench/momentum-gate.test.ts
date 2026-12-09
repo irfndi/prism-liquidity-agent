@@ -12,14 +12,7 @@ import {
   normalEntryConfidence,
 } from "../engine/strategy-service.js";
 import { program } from "../engine/program.js";
-import {
-  makeTestLayer,
-  makeAdapter,
-  makeDatapiStats,
-  makePool,
-  makePosition,
-  asOwner,
-} from "./helpers.js";
+import { makeTestLayer, makeAdapter, makeDatapiStats, makePool, asOwner } from "./helpers.js";
 import { AuditService, DbService } from "../engine/services.js";
 import type { PoolMetrics } from "../engine/types.js";
 import type { SignalWeights } from "../engine/types.js";
@@ -51,14 +44,12 @@ function metricSignalDefaults(
 }
 
 function metricKnowledgeDefaults(
-  volumeAuthenticityKnown: boolean | undefined,
-  feeIlRatioKnown: boolean | undefined,
+  provenance: PoolMetrics["provenance"] | undefined,
   binUtilizationKnown: boolean | undefined,
   farmAprPct: number | null | undefined,
 ) {
   return {
-    volumeAuthenticityKnown: volumeAuthenticityKnown ?? true,
-    feeIlRatioKnown: feeIlRatioKnown ?? true,
+    provenance: provenance ?? "datapi",
     binUtilizationKnown: binUtilizationKnown ?? true,
     farmAprPct: farmAprPct ?? null,
   };
@@ -89,8 +80,7 @@ function makeMetrics(overrides: Partial<PoolMetrics> = {}): PoolMetrics {
       overrides.binUtilization,
     ),
     ...metricKnowledgeDefaults(
-      overrides.volumeAuthenticityKnown,
-      overrides.feeIlRatioKnown,
+      overrides.provenance,
       overrides.binUtilizationKnown,
       overrides.farmAprPct,
     ),

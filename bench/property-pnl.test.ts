@@ -179,6 +179,15 @@ describe("property: fee APR purity (rewards never leak into fee APR)", () => {
       { numRuns: NUM_RUNS },
     );
   });
+
+  it("fee APR annualizes by year/age exactly (10% over half a year is a 20% APR)", () => {
+    const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+    expect(computeFeeAprPct(10, 100, YEAR_MS / 2)).toBeCloseTo(20, 9);
+    expect(computeFeeAprPct(10, 100, YEAR_MS)).toBeCloseTo(10, 9);
+    expect(computeFeeAprPct(10, 100, YEAR_MS * 2)).toBeCloseTo(5, 9);
+    expect(computeFeeAprPct(10, 0, YEAR_MS)).toBeNull();
+    expect(computeFeeAprPct(10, 100, 0)).toBeNull();
+  });
 });
 
 // ─── HODL benchmark ────────────────────────────────────────────────────────────

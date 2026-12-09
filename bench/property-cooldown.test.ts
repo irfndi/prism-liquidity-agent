@@ -85,6 +85,25 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
     );
   });
 
+  it("interpolates linearly between the endpoints (exact interior values)", () => {
+    // Bounds/endpoints alone cannot distinguish the true interpolation from a
+    // widened span that the clamp then truncates; pin exact interior points.
+    const config: ExitCooldownConfig = {
+      oorCooldownMs: 1000,
+      repeatOorCooldownMs: 2000,
+      maxOorCooldownExits: 3,
+      feeDensityCooldowns: true,
+      feeDensityCooldownMinMs: 200,
+      feeDensityHighPct: 0.005,
+      feeDensityLowPct: 0.001,
+    };
+    // t = 0.5 (density midway): 1000 − 0.5·(1000−200) = 600.
+    expect(lowYield(config, 0.003)).toBe(600);
+    // t = 0.25: 1000 − 0.25·800 = 800. t = 0.75: 1000 − 600 = 400.
+    expect(lowYield(config, 0.002)).toBe(800);
+    expect(lowYield(config, 0.004)).toBe(400);
+  });
+
   it("pins the band endpoints exactly", () => {
     fc.assert(
       fc.property(configArb, fc.double({ min: 0, max: 1, noNaN: true }), (config, d) => {

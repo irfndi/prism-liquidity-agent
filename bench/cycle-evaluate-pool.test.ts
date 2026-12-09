@@ -12,8 +12,7 @@ const metrics: PoolMetrics = {
   feeIlRatio: 2,
   volumeAuthenticity: 0.9,
   binUtilization: 0.8,
-  volumeAuthenticityKnown: true,
-  feeIlRatioKnown: true,
+  provenance: "datapi",
   binUtilizationKnown: true,
   farmAprPct: null,
 };

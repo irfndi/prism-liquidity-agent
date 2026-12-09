@@ -8,7 +8,7 @@ import type {
   PriceDriftContext,
   SignalWeights,
 } from "./types.js";
-import { isMeasuredStatsSource } from "./types.js";
+import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
 
 /**
  * Upper bound for the fee/IL ratio. Also the value reported when observed
@@ -139,7 +139,7 @@ export const DLMMStrategy: StrategyApi = {
 
     const feeIlRatio = DLMMStrategy.computeFeeIlRatio(pool, binArray, priceDrift);
     // Fees are MEASURED only under the Data API (real per-pool fee data) — the
-    // same definition as feeIlRatioKnown below. Gecko's fees are a binStep
+    // same definition as hasMeasuredFees below. Gecko's fees are a binStep
     // base-rate MODEL, so the fee-rate-band component of volume authenticity
     // must be skipped for gecko (feesMeasured=false); the real volume/TVL
     // components stay.
@@ -156,14 +156,15 @@ export const DLMMStrategy: StrategyApi = {
       feeIlRatio,
       volumeAuthenticity: volumeAuthenticity.score,
       binUtilization,
-      // Known-flag SPLIT by what each source actually measures:
+      // Provenance SPLIT by what each source actually measures (derived via
+      // hasMeasuredVolume / hasMeasuredFees — never stored as booleans):
       // - Volume + TVL are REAL under BOTH datapi and geckoterminal, so
-      //   volumeAuthenticityKnown treats either as measured; only heuristic
+      //   hasMeasuredVolume treats either as measured; only heuristic
       //   (fabricated) volume is unknown.
       // - Fees are MEASURED only under datapi (real per-pool fee data).
       //   GeckoTerminal's `pool_fee_percentage` is null for every CL pool, so
       //   gecko fees are a binStep base-rate MODEL applied to real volume —
-      //   feeIlRatioKnown is datapi-only, and every fee-driven consumer of the
+      //   hasMeasuredFees is datapi-only, and every fee-driven consumer of the
       //   ratio — the fee/IL < 0.5 EXIT, the [fee-il-gate] hard ENTER floor, the
       //   ×1.5 candidate requirement, the weightedEntryScore fee term, and paper
       //   fee accrual — SKIPS the modeled gecko ratio rather than acting on it.
@@ -173,10 +174,9 @@ export const DLMMStrategy: StrategyApi = {
       //   from every ENTER gate (neither helps nor hurts), not trusted
       //   conservatively. A high-quality gecko pool still ENTERs via the measured
       //   volume / bin-util / TVL candidate conditions (its volume IS real).
-      // - Heuristic knows nothing (both flags false) — fabricated values would
+      // - Heuristic/unknown knows nothing — fabricated values would
       //   just re-validate their own assumptions, so no gate touches them.
-      volumeAuthenticityKnown: isMeasuredStatsSource(pool.statsSource),
-      feeIlRatioKnown: pool.statsSource === "datapi",
+      provenance: pool.statsSource ?? "unknown",
       binUtilizationKnown: binArray.reservesKnown !== false,
       // Farm APR only flows from the Data API overlay: a pool with a farm but
       // an unknown APR reports 0 (known farm, no rate), non-farm/unknown null.
@@ -989,14 +989,14 @@ export function normalEntryConfidence(
  * Mirrors the [fee-il-gate] floor and the ×1.5 candidate requirement, which
  * likewise skip the modeled ratio (program.ts). */
 function feeScoreTerm(metrics: PoolMetrics, weights: SignalWeights): number {
-  if (!metrics.feeIlRatioKnown) return 0;
+  if (!hasMeasuredFees(metrics)) return 0;
   return Math.min(metrics.feeIlRatio, MAX_FEE_IL_RATIO) * weights.feeIlRatio;
 }
 
 /** Volume-authenticity term. Unknown metrics contribute 0 (fail-closed) rather
  * than a fabricated 1.0. */
 function authenticityScoreTerm(metrics: PoolMetrics, weights: SignalWeights): number {
-  if (!metrics.volumeAuthenticityKnown) return 0;
+  if (!hasMeasuredVolume(metrics)) return 0;
   return metrics.volumeAuthenticity * weights.volumeAuthenticity;
 }
 

@@ -20,7 +20,7 @@ engine/
 ├── embeddings.ts        Hash fallback or ONNX (Xenova/all-MiniLM-L6-v2)
 ├── logger.ts            createLogger(component) -> console + jsonl
 ├── update-utils.ts      Semver, GitHub API helpers
-├── revenue-service.ts   Subscription / fee modeling
+├── revenue.ts           Subscription tiers / fee modeling (pure functions)
 ├── feedback-service.ts  Agent feedback, dedup, rate-limit, GitHub Issues
 ├── bigint-json.ts       BigInt-safe JSON serializer
 ├── error-reporter.ts    Privacy-first error telemetry (sanitizes secrets)

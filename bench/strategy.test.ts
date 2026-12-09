@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { DLMMStrategy, preFilterFailures, recommendStrategy } from "../engine/strategy-service.js";
 import type { PoolState, BinArray } from "../engine/types.js";
+import { hasMeasuredVolume } from "../engine/types.js";
 
 function makePool(overrides: Partial<PoolState> = {}): PoolState {
   return {
@@ -131,7 +132,7 @@ describe("DLMMStrategy", () => {
 
       // Penalty-free real volume/TVL authenticity, still a measured source.
       expect(metrics.volumeAuthenticity).toBe(1);
-      expect(metrics.volumeAuthenticityKnown).toBe(true);
+      expect(hasMeasuredVolume(metrics)).toBe(true);
       // The modeled artifact (0.8) is gone: an evolved EXIT threshold above 0.8
       // can no longer fire, and the strict > 0.8 ENTER gate passes.
       expect(metrics.volumeAuthenticity).toBeGreaterThan(0.8);
@@ -148,7 +149,7 @@ describe("DLMMStrategy", () => {
       const binArray = makeBinArray();
       const metrics = DLMMStrategy.computeMetrics(datapiPool, binArray, 0);
       expect(metrics.volumeAuthenticity).toBe(0.8);
-      expect(metrics.volumeAuthenticityKnown).toBe(true);
+      expect(hasMeasuredVolume(metrics)).toBe(true);
     });
   });
 

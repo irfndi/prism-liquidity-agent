@@ -77,6 +77,10 @@ jobs:
 
       - name: Toolchain compatibility matrix
         run: bun run check:toolchain
+        # Import boundaries (engine/cli/ops/scripts layering) — the rules that
+        # used to be prose in AGENTS.md are enforced here and in verify.sh.
+      - name: Import boundaries
+        run: bun run check:boundaries --quiet
 
       - name: Type check + lint
         run: bun run lint
@@ -233,53 +237,6 @@ jobs:
             fi
             printf '%s\n' "$out"
           done
-
-  # Cloudflare worker suites (API route tests + Telegram bot) on
-  # vitest-pool-workers, which simulates D1/KV/R2 locally — no Cloudflare
-  # credentials needed. The root coverage gate only measures bench/** and
-  # deploy-cloudflare.yml only typechecks, so without this job a regression in
-  # the worker suites could pass every required check and reach the live
-  # Workers. Deliberately standalone (no `needs: build`) and limited to the
-  # cloudflare/ subproject so it stays green independent of engine changes.
-  cloudflare-tests:
-    if: false  # SUNSET (2026-09-18 rust-bend hybrid): Cloudflare compute undeployed — job gated off, not deleted.
-    runs-on: ubuntu-latest
-    # Split the worker suite across parallel shards (Vitest --shard). Each
-    # shard runs a disjoint subset of the worker test files; the suite is only
-    # green when every shard passes.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-        total: [4]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Cache Bun install artifacts
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-        working-directory: cloudflare
-
-      - name: Type check workers
-        run: bun run typecheck
-        working-directory: cloudflare
-
-      - name: Run worker tests (shard ${{ matrix.shard }}/${{ matrix.total }})
-        run: bun --bun vitest run --shard=${{ matrix.shard }}/${{ matrix.total }}
-        working-directory: cloudflare
 
   # Canary release channel: build + publish a per-merge canary bundle as the
   # rolling GitHub prerelease `canary` whenever CI passes on main. Mirrors

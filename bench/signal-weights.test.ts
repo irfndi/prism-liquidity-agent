@@ -43,8 +43,7 @@ function makeMetrics(overrides: Partial<PoolMetrics> = {}): PoolMetrics {
     feeIlRatio: overrides.feeIlRatio ?? 1.5,
     volumeAuthenticity: overrides.volumeAuthenticity ?? 0.85,
     binUtilization: overrides.binUtilization ?? 0.6,
-    volumeAuthenticityKnown: overrides.volumeAuthenticityKnown ?? true,
-    feeIlRatioKnown: overrides.feeIlRatioKnown ?? true,
+    provenance: overrides.provenance ?? "datapi",
     binUtilizationKnown: overrides.binUtilizationKnown ?? true,
     farmAprPct: overrides.farmAprPct ?? null,
   };
@@ -312,11 +311,11 @@ describe("weightedEntryScore modeled fee/IL exclusion", () => {
       tvlVelocity: 0,
     });
     const knownScore = weightedEntryScore(
-      makeMetrics({ feeIlRatio: 1.5, feeIlRatioKnown: true }),
+      makeMetrics({ feeIlRatio: 1.5, provenance: "datapi" }),
       weights,
     );
     const modeledScore = weightedEntryScore(
-      makeMetrics({ feeIlRatio: 1.5, feeIlRatioKnown: false }),
+      makeMetrics({ feeIlRatio: 1.5, provenance: "geckoterminal" }),
       weights,
     );
     expect(knownScore).toBeCloseTo(Math.min(1.5, MAX_FEE_IL_RATIO) * 2.0, 10);
@@ -327,9 +326,9 @@ describe("weightedEntryScore modeled fee/IL exclusion", () => {
   it("known vs unknown differ by exactly the fee term under full weights", () => {
     const weights = makeWeights();
     const base = { feeIlRatio: 1.5, volumeAuthenticity: 0.85, binUtilization: 0.6 };
-    const knownScore = weightedEntryScore(makeMetrics({ ...base, feeIlRatioKnown: true }), weights);
+    const knownScore = weightedEntryScore(makeMetrics({ ...base, provenance: "datapi" }), weights);
     const modeledScore = weightedEntryScore(
-      makeMetrics({ ...base, feeIlRatioKnown: false }),
+      makeMetrics({ ...base, provenance: "geckoterminal" }),
       weights,
     );
     expect(knownScore - modeledScore).toBeCloseTo(
@@ -341,11 +340,11 @@ describe("weightedEntryScore modeled fee/IL exclusion", () => {
   it("a modeled ratio gets no directional vote: high and zero ratio score identically when unknown", () => {
     const weights = makeWeights();
     const high = weightedEntryScore(
-      makeMetrics({ feeIlRatio: 20, feeIlRatioKnown: false }),
+      makeMetrics({ feeIlRatio: 20, provenance: "geckoterminal" }),
       weights,
     );
     const zero = weightedEntryScore(
-      makeMetrics({ feeIlRatio: 0, feeIlRatioKnown: false }),
+      makeMetrics({ feeIlRatio: 0, provenance: "geckoterminal" }),
       weights,
     );
     expect(high).toBeCloseTo(zero, 10);
@@ -356,13 +355,13 @@ describe("weightedEntryScore modeled fee/IL exclusion", () => {
     const withFarm = weightedEntryScore(
       makeMetrics({
         feeIlRatio: 20,
-        feeIlRatioKnown: false,
+        provenance: "geckoterminal",
         farmAprPct: FARM_APR_SCORE_REFERENCE_PCT,
       }),
       weights,
     );
     const noFarm = weightedEntryScore(
-      makeMetrics({ feeIlRatio: 20, feeIlRatioKnown: false, farmAprPct: null }),
+      makeMetrics({ feeIlRatio: 20, provenance: "geckoterminal", farmAprPct: null }),
       weights,
     );
     expect(withFarm - noFarm).toBeCloseTo(FARM_SCORE_WEIGHT, 10);

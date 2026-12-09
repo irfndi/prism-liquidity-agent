@@ -15,11 +15,8 @@ import {
   AdapterService,
   BlacklistService,
   ScreenerService,
-  DbService,
   MemoryService,
-  RevenueService,
   RevenueConfigService,
-  ReferralService,
   AgentService,
   McpServerService,
   HttpStatusServerService,
@@ -689,11 +686,6 @@ export function makeTestLayer(opts: {
     Layer.provide(AuditLive, dbLayer),
     Layer.succeed(ScreenerService, { screenPools: () => Effect.succeed([]) }),
     dbLayer,
-    Layer.succeed(RevenueService, {
-      calculateTier: () => "free",
-      calculatePlatformFee: () => ({ platformFeeUsd: 0, netFeeX: 0, netFeeY: 0 }),
-      calculateCreditDiscount: () => 0,
-    }),
     Layer.succeed(RevenueConfigService, {
       getConfig: () =>
         Effect.succeed({
@@ -711,12 +703,6 @@ export function makeTestLayer(opts: {
           revenueShareOperatorPct: 0,
           feeWalletAddress: "",
         }),
-    }),
-    Layer.succeed(ReferralService, {
-      generateCode: () => Effect.succeed("code"),
-      validateCode: () => Effect.succeed({ valid: false }),
-      applyReferral: () => Effect.void,
-      getReferralCount: () => Effect.succeed(0),
     }),
     Layer.succeed(AgentService, opts.agent ?? AgentNoOp),
     AgentStateMutable({ maxPendingProposals: 50 }).layer,

@@ -32,7 +32,7 @@
     "correctness": "error"
   },
   "rules": {
-    "no-unused-vars": "off",
+    "no-unused-vars": "error",
     "complexity": ["error", { "max": 10 }],
     "require-yield": "off",
     "effecttsgo/any-unknown-in-error-context": "error",

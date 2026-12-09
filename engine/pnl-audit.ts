@@ -139,6 +139,16 @@ export function auditRow(row: AuditRow): AuditFinding {
   return { positionId: row.positionId, status: "ok", driftUsd: 0, reason: "" };
 }
 
+/**
+ * The findings that must alarm (ledger drift or missing rent provenance).
+ * Unpriced closes are unknown-but-honest and never alarm. Extracted as a
+ * pure function so the cycle-end alarm condition is unit-testable without
+ * running the scan loop.
+ */
+export function pnlAuditAlarmFindings(audit: PnlAudit): ReadonlyArray<AuditFinding> {
+  return audit.findings.filter((f) => f.status === "drift" || f.status === "rent-unaccounted");
+}
+
 export function auditRows(rows: readonly AuditRow[]): PnlAudit {
   const findings = rows.map(auditRow);
   const counts: Record<AuditStatus, number> = {
@@ -193,8 +203,11 @@ function columnExists(db: Database, table: string, column: string): boolean {
   return rows.some((r) => r.name === column);
 }
 
-/** Read every closed position with the legs the audit needs (EXIT event joined). */
-export function readClosedPositions(db: Database): AuditRow[] {
+function queryClosedPositions(
+  db: Database,
+  whereClause: string,
+  params: ReadonlyArray<string | number>,
+): AuditRow[] {
   // A pre-v26 database has no `entry_overhead_usd` column yet (the engine adds
   // it on its next start). Reading it directly would make the audit and the
   // backfill unusable exactly when they are most needed, so the column is
@@ -220,9 +233,9 @@ export function readClosedPositions(db: Database): AuditRow[] {
                  WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
                    AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd
          FROM positions p
-        WHERE p.closed_at IS NOT NULL`,
+        WHERE ${whereClause}`,
     )
-    .all() as PositionDbRow[];
+    .all(...params) as PositionDbRow[];
   return rows.map((r) => ({
     positionId: r.position_id,
     closedAt: r.closed_at,
@@ -236,6 +249,21 @@ export function readClosedPositions(db: Database): AuditRow[] {
     rewardsUsd: r.cumulative_rewards_claimed_usd ?? 0,
     sweepFeeUsd: r.sweep_fee_usd ?? 0,
   }));
+}
+
+/** Read every closed position with the legs the audit needs (EXIT event joined). */
+export function readClosedPositions(db: Database): AuditRow[] {
+  return queryClosedPositions(db, "p.closed_at IS NOT NULL", []);
+}
+
+/**
+ * Read only the positions closed at/after `sinceMs` (epoch ms). The scan loop
+ * audits just the current cycle's closes on every cycle, so the check stays
+ * O(this cycle) instead of O(all history) and a fresh ledger bug alarms the
+ * same cycle it writes — not months later via a manual `prism audit-pnl`.
+ */
+export function readClosedPositionsSince(db: Database, sinceMs: number): AuditRow[] {
+  return queryClosedPositions(db, "p.closed_at IS NOT NULL AND p.closed_at >= ?", [sinceMs]);
 }
 
 /**

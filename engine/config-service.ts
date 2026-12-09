@@ -1148,33 +1148,6 @@ function resolveFeeDensityCooldownMinMs(raw: number, oorCooldownMs: number): num
   return Math.min(raw, Math.max(oorCooldownMs - 1, 0));
 }
 
-/** An inverted (or collapsed) fee-density band breaks the interpolation; fall
- *  back to defaults for BOTH so the pair stays sane (same warn channel as
- *  validatedNumber). This also catches high == 0, since low >= 0. */
-/** Owner contract for the validated fee-density band pair. */
-interface FeeDensityBand {
-  readonly high: number;
-  readonly low: number;
-}
-
-function resolveFeeDensityBand(highRaw: number, lowRaw: number): FeeDensityBand {
-  const DEFAULT_FEE_DENSITY_HIGH_PCT = 0.005;
-  const DEFAULT_FEE_DENSITY_LOW_PCT = 0.0005;
-  const inverted = lowRaw >= highRaw;
-  if (!inverted) {
-    return { high: highRaw, low: lowRaw };
-  }
-  logger.warn("FEE_DENSITY_LOW_PCT must be below FEE_DENSITY_HIGH_PCT; using defaults for both", {
-    feeDensityHighPct: highRaw,
-    feeDensityLowPct: lowRaw,
-    fallback: {
-      feeDensityHighPct: DEFAULT_FEE_DENSITY_HIGH_PCT,
-      feeDensityLowPct: DEFAULT_FEE_DENSITY_LOW_PCT,
-    },
-  });
-  return { high: DEFAULT_FEE_DENSITY_HIGH_PCT, low: DEFAULT_FEE_DENSITY_LOW_PCT };
-}
-
 /* Test/prod default pairs stay inline (ts-no-tiny-functions: one-use wrappers cost more than they save). */
 /**
  * WALLET_PRIVATE_KEY (env / .env) takes precedence; otherwise fall back to the local

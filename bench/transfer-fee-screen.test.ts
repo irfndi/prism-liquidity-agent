@@ -8,7 +8,6 @@ import {
   marketLegPasses,
   type MarketGateConfig,
 } from "../engine/market-gate.js";
-import { legHasTransferFee } from "../engine/transfer-fee.js";
 import { parsedMintHasTransferFee, type ParsedMintInfo } from "../engine/adapter-service.js";
 import { asOwner } from "./helpers.js";
 import type { DiscoveredPool } from "../engine/services.js";
@@ -172,14 +171,6 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     );
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]?.reason).toContain("charges a transfer fee");
-  });
-});
-
-describe("legHasTransferFee", () => {
-  it("reports true only for a known fee flag", () => {
-    expect(legHasTransferFee("mintX", { transferFeeEnabled: true })).toBe(true);
-    expect(legHasTransferFee("mintX", { transferFeeEnabled: false })).toBe(false);
-    expect(legHasTransferFee("mintX", { transferFeeEnabled: undefined })).toBe(false);
   });
 });
 

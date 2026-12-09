@@ -1,0 +1,244 @@
+/**
+ * Pure launch/runner/hot-window decision helpers extracted from program.ts.
+ *
+ * These were module-level pure functions inside the scan-loop module; they
+ * take only primitive/type inputs and return values (no Effect, no service
+ * access), so they belong in a deep, independently testable module. Behavior
+ * is unchanged by the move — program.ts imports them back under the same
+ * names.
+ */
+import type { PoolState } from "../types.js";
+import { isAprSelfOutlier } from "../regime-gate.js";
+import type { VolumeSpikeResult } from "../hot-window.js";
+import { estimateEntrySolLamports } from "../entry-sol-budget.js";
+
+/** Measured-APR self-outlier flag for runner classification. */
+export function resolveRunnerAprOutlier(
+  outlierEnabled: boolean | undefined,
+  priorAprs: ReadonlyArray<number>,
+  currentApr: number,
+  outlierPercentile: number | undefined,
+): boolean {
+  return outlierEnabled === true && isAprSelfOutlier({ priorAprs, currentApr, outlierPercentile });
+}
+
+/** Hot-window size band with operator defaults. */
+export function resolveHotWindowSizeBand(
+  entrySizeUsd: number | undefined,
+  maxPoolTvlUsd: number | undefined,
+  minPoolTvlUsd: number | undefined,
+  printingRatio1h: number | undefined,
+) {
+  return {
+    entrySizeUsd: entrySizeUsd ?? 30,
+    maxPoolTvlUsd: maxPoolTvlUsd ?? 25_000,
+    minPoolTvlUsd: minPoolTvlUsd ?? 500,
+    printingRatio1h: printingRatio1h ?? 1,
+  };
+}
+
+/** Flash volume-trigger config (undefined when the trigger is off). */
+export function buildHotWindowVolumeSpike(
+  flashVolumeTriggerEnabled: boolean | undefined,
+  flashBaselineWindow: number | undefined,
+  flashMinSpikeRatio: number | undefined,
+  flashMinVolumeUsd: number | undefined,
+):
+  | {
+      readonly baselineWindow: number;
+      readonly spikeRatio: number;
+      readonly minPoints: number;
+      readonly minVolumeUsd: number;
+    }
+  | undefined {
+  if (flashVolumeTriggerEnabled !== true) return undefined;
+  return {
+    baselineWindow: flashBaselineWindow ?? 8,
+    spikeRatio: flashMinSpikeRatio ?? 2.5,
+    minPoints: 5,
+    minVolumeUsd: flashMinVolumeUsd ?? 10_000,
+  };
+}
+
+/** Burst entry: measured spike above the printing floor. */
+export function isHotBurstEntry(
+  volumeSpikeVerdict: VolumeSpikeResult | null,
+  feeTvlRatio1h: number | null | undefined,
+  printingRatio1h: number,
+): boolean {
+  return (
+    volumeSpikeVerdict !== null &&
+    volumeSpikeVerdict.isSpike &&
+    (feeTvlRatio1h ?? 0) < printingRatio1h
+  );
+}
+
+/** Hot-window ENTER reasoning (burst vs printing trigger). */
+export function buildHotEnterReasoning(
+  burstEntry: boolean,
+  volumeSpikeRatio: number | null,
+  feeTvlRatio1h: number | null | undefined,
+  tvlUsd: number,
+  sizeUsd: number,
+  tripsToday: number,
+  maxTripsPerDay: number,
+): string {
+  const trigger = burstEntry
+    ? `:burst] volume burst x${(volumeSpikeRatio ?? 0).toFixed(1)} vs baseline`
+    : `] pool printing (1h ratio ${(feeTvlRatio1h ?? 0).toFixed(2)}%/h)`;
+  return `[hot-window${trigger}, depth $${tvlUsd.toFixed(0)}, size $${sizeUsd.toFixed(0)}, trips ${tripsToday}/${maxTripsPerDay}`;
+}
+
+/** SOL cost of a runner scale-in top-up (0 outside SOL-funded mode). */
+export function resolveScaleInSolCost(
+  solFundedEntryMode: boolean,
+  topUpUsd: number,
+  solPriceUsd: number,
+  poolHasSolLeg: boolean,
+): bigint {
+  return solFundedEntryMode
+    ? estimateEntrySolLamports({
+        positionSizeUsd: topUpUsd,
+        solPriceUsd,
+        poolHasSolLeg,
+        solFunded: true,
+      })
+    : 0n;
+}
+
+/** Scale-in trigger inputs with operator defaults. */
+export function resolveScaleInTrigger(
+  anchorPrice: number | null | undefined,
+  currentPrice: number,
+  stepPct: number | undefined,
+  steps: number | null | undefined,
+  maxSteps: number | undefined,
+) {
+  return {
+    anchorPrice: anchorPrice ?? 0,
+    currentPrice,
+    stepPct: stepPct ?? 0.05,
+    steps: steps ?? 0,
+    maxSteps: maxSteps ?? 3,
+  };
+}
+
+/** Measured 1h launch fees (null unless datapi-measured over positive TVL). */
+export function measureCurrentLaunchFees1h(
+  statsSource: PoolState["statsSource"],
+  feeTvlRatio1h: number | null,
+  tvlUsd: number,
+): number | null {
+  if (
+    statsSource !== "datapi" ||
+    feeTvlRatio1h === null ||
+    !Number.isFinite(feeTvlRatio1h) ||
+    tvlUsd <= 0
+  ) {
+    return null;
+  }
+  return (feeTvlRatio1h / 100) * tvlUsd;
+}
+
+/** Track the per-position peak 1h fees; returns the stored peak. */
+export function trackLaunchFeePeak(
+  peaks: Map<string, number>,
+  positionId: string,
+  currentFees1hUsd: number | null,
+): number | null {
+  const prevPeak = peaks.get(positionId);
+  if (currentFees1hUsd !== null && (prevPeak === undefined || currentFees1hUsd > prevPeak)) {
+    peaks.set(positionId, currentFees1hUsd);
+  }
+  return peaks.get(positionId) ?? null;
+}
+
+/** Time-box leg of a launch-lifecycle exit reason. */
+export function describeLaunchTimeboxExit(
+  positionTimestamp: number,
+  timeboxHours: number | undefined,
+): string {
+  return `age ${((Date.now() - positionTimestamp) / 3.6e6).toFixed(1)}h >= ${timeboxHours ?? 6}h`;
+}
+
+/** Volume-decay leg of a launch-lifecycle exit reason. */
+export function describeLaunchVolumeDecayExit(
+  currentFees1hUsd: number | null,
+  volumeDecayExitPct: number | undefined,
+  peakFees1hUsd: number | null,
+): string {
+  return `1h fees $${(currentFees1hUsd ?? 0).toFixed(2)} < ${(volumeDecayExitPct ?? 0.1) * 100}% of peak $${(peakFees1hUsd ?? 0).toFixed(2)}`;
+}
+
+/** Drawdown pct for a launch position (shakeout-tolerant for runners). */
+export function resolveLaunchDrawdownPct(
+  launchRunner: boolean | null | undefined,
+  runnerDrawdownPct: number | undefined,
+  exitDrawdownPct: number | undefined,
+): number {
+  return launchRunner === true ? (runnerDrawdownPct ?? 0.25) : (exitDrawdownPct ?? 0.25);
+}
+
+/** Drawdown leg of a launch-lifecycle exit reason. */
+export function describeLaunchDrawdownExit(
+  currentValueUsd: number,
+  drawdownPct: number,
+  peakValueUsd: number | null,
+): string {
+  return `value $${currentValueUsd.toFixed(2)} <= ${(1 - drawdownPct) * 100}% of peak $${(peakValueUsd ?? 0).toFixed(2)}`;
+}
+
+/** IL-dominance trigger: IL exceeds fees by factor and floor. */
+export function isIlDominant(
+  ilUsd: number,
+  feesClaimedUsd: number,
+  exitFactor: number | undefined,
+  minUsd: number | undefined,
+): boolean {
+  return ilUsd > 0 && ilUsd > feesClaimedUsd * (exitFactor ?? 2) && ilUsd > (minUsd ?? 5);
+}
+
+/** Runner net-bleed candidacy (measured fees only; unmeasured size fails closed). */
+export function isNetBleedCandidate(
+  launchRunner: boolean | null | undefined,
+  positionMode: string | null | undefined,
+  runnerEnabled: boolean | undefined,
+  feeIlRatioKnown: boolean,
+  currentValueUsd: number,
+  depositedUsd: number,
+): boolean {
+  return (
+    launchRunner === true &&
+    positionMode === "launch" &&
+    runnerEnabled === true &&
+    feeIlRatioKnown &&
+    (currentValueUsd ?? depositedUsd ?? 0) > 0
+  );
+}
+
+/** Runner size for net-yield math (0 when unmeasurable). */
+export function resolveRunnerSizeUsd(currentValueUsd: number, depositedUsd: number): number {
+  return currentValueUsd ?? depositedUsd ?? 0;
+}
+
+/** Runner half-width (finite positive override, else the pool width). */
+export function resolveRunnerHalfWidth(positionHalfWidth: number, rangeHalfWidth: number): number {
+  return Number.isFinite(positionHalfWidth) && positionHalfWidth > 0
+    ? positionHalfWidth
+    : rangeHalfWidth;
+}
+
+/** Peak + drawdown from the trailing-stop mark. */
+export function computeTrailingDrawdown(
+  currentValueUsd: number,
+  highestValueUsd: number | null,
+  depositedUsd: number,
+) {
+  const highest = highestValueUsd ?? depositedUsd;
+  return { highest, drawdown: highest > 0 ? (highest - currentValueUsd) / highest : 0 };
+}
+
+/** Unrealized PnL fraction (0 when the deposit is unknown). */
+export function computeUnrealizedPnlPct(depositedUsd: number, estimatedValue: number): number {
+  return depositedUsd > 0 ? (estimatedValue - depositedUsd) / depositedUsd : 0;
+}

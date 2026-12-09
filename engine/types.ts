@@ -1,5 +1,18 @@
 export type AutonomousTokenMode = "off" | "shadow" | "canary" | "live";
 
+/**
+ * Where a pool's TVL/volume/fees came from. "datapi" measures real fees;
+ * "geckoterminal" (DexScreener/GeckoTerminal overlay) measures real
+ * volume/TVL but MODELS fees from volume × base-fee rate; "heuristic"
+ * fabricates both. The measured-ness of volume and of fees is DERIVED from
+ * this tag (see hasMeasuredVolume/hasMeasuredFees) — it is never stored as
+ * separate booleans that could disagree with the source.
+ */
+export type StatsSource = "datapi" | "geckoterminal" | "heuristic";
+
+/** StatsSource plus the never-recorded case (legacy rows/fixtures). */
+export type StatsProvenance = StatsSource | "unknown";
+
 export type SettlementAsset = "SOL";
 
 export type TokenCandidateState =
@@ -146,7 +159,7 @@ export interface PoolState {
    * Volume-authenticity and the fee/IL ratio are only meaningful for
    * non-heuristic stats; gates skip them when heuristic.
    */
-  statsSource?: "datapi" | "geckoterminal" | "heuristic" | undefined;
+  statsSource?: StatsSource | undefined;
   /**
    * Whether the pool has an LM farm, from the Data API's `has_farm`. Only set
    * when statsSource is "datapi"; undefined otherwise (unknown).
@@ -169,6 +182,39 @@ export function isMeasuredStatsSource(
   source: PoolState["statsSource"],
 ): source is "datapi" | "geckoterminal" {
   return source === "datapi" || source === "geckoterminal";
+}
+
+/** Fees are measured ONLY by the Data API; modeled secondary/heuristic fees never count. */
+export function hasMeasuredFees(metrics: Pick<PoolMetrics, "provenance">): boolean {
+  return metrics.provenance === "datapi";
+}
+
+/** Volume/TVL are real for datapi and the measured secondary sources. */
+export function hasMeasuredVolume(metrics: Pick<PoolMetrics, "provenance">): boolean {
+  return metrics.provenance === "datapi" || metrics.provenance === "geckoterminal";
+}
+
+/**
+ * Restore `provenance` on metrics persisted before the provenance field
+ * existed (audit-trail JSON rows carry the old boolean pair instead).
+ * Derives the tag from those booleans with the same semantics computeMetrics
+ * used; rows already carrying provenance pass through untouched.
+ */
+export function withDerivedProvenance(metrics: PoolMetrics): PoolMetrics {
+  if (metrics.provenance !== undefined) return metrics;
+  // SAFETY: pre-provenance persisted rows are the only input here; the legacy
+  // boolean fields are read defensively (absent = false) and never written.
+  const legacy = metrics as PoolMetrics & {
+    feeIlRatioKnown?: boolean | undefined;
+    volumeAuthenticityKnown?: boolean | undefined;
+  };
+  const provenance: StatsProvenance =
+    legacy.feeIlRatioKnown === true
+      ? "datapi"
+      : legacy.volumeAuthenticityKnown === true
+        ? "geckoterminal"
+        : "heuristic";
+  return { ...metrics, provenance };
 }
 
 export interface PoolSnapshot {
@@ -195,7 +241,7 @@ export interface PoolSnapshot {
    * `undefined`. Conservative fail-closed default: a snapshot whose provenance
    * was never recorded is treated as fabricated (`heuristic`), NOT datapi.
    */
-  statsSource?: "datapi" | "geckoterminal" | "heuristic" | undefined;
+  statsSource?: StatsSource | undefined;
 }
 
 export interface PoolMetrics {
@@ -205,20 +251,17 @@ export interface PoolMetrics {
   feeIlRatio: number;
   volumeAuthenticity: number; // 0–1 score (0 when unknown)
   binUtilization: number; // active bins / total bins (0 when unknown)
-  /** False when volume/fees are heuristic estimates — auth gates must skip. */
-  readonly volumeAuthenticityKnown: boolean;
   /**
-   * True ONLY for the datapi source, which measures real per-pool fees. False
-   * for geckoterminal (pool_fee_percentage is null for every CL pool, so gecko
-   * fees are a binStep base-rate MODEL on real volume, not measured) and for
-   * heuristic (fabricated volume AND fees). When false, every consumer of the
-   * ratio skips it: the fee/IL EXIT gate and all three ENTER gates (the
-   * [fee-il-gate] floor, the ×1.5 candidate requirement, and the
-   * weightedEntryScore fee term). The modeled ratio can OVERSTATE economics
-   * (the Data API exposes per-pool baseFeePct the generic model ignores), so it
-   * is EXCLUDED — neither forcing an exit nor blocking/gating entry.
+   * Single provenance tag replacing the former volumeAuthenticityKnown /
+   * feeIlRatioKnown boolean pair: measured-ness is derived via
+   * hasMeasuredVolume()/hasMeasuredFees() so the flags can never disagree
+   * with the source. Fees are measured ONLY for "datapi" (secondary fees are
+   * a binStep base-rate MODEL on real volume; the modeled fee/IL ratio is
+   * excluded from every gate — it can overstate economics). Volume/TVL are
+   * real for "datapi" and "geckoterminal"; "heuristic"/"unknown" know
+   * nothing and every auth gate skips.
    */
-  readonly feeIlRatioKnown: boolean;
+  readonly provenance: StatsProvenance;
   /** False when real per-bin reserves were unavailable — util gates must skip. */
   readonly binUtilizationKnown: boolean;
   /**

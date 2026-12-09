@@ -4,7 +4,7 @@ import {
   calculatePlatformFee,
   calculateCreditDiscount,
   TIERS,
-} from "../engine/revenue-service.js";
+} from "../engine/revenue.js";
 
 describe("calculateTier", () => {
   it("returns 'free' for zero wallet and zero referrals", () => {

@@ -16,9 +16,7 @@ import {
   AuditService,
   ScreenerService,
   DbService,
-  RevenueService,
   RevenueConfigService,
-  ReferralService,
   AgentService,
   McpServerService,
   HttpStatusServerService,
@@ -472,11 +470,6 @@ function makeLoopLayer(opts: {
     Layer.provide(AuditLive, dbLayer),
     Layer.succeed(ScreenerService, { screenPools: () => Effect.succeed([]) }),
     dbLayer,
-    Layer.succeed(RevenueService, {
-      calculateTier: () => "free",
-      calculatePlatformFee: () => ({ platformFeeUsd: 0, netFeeX: 0, netFeeY: 0 }),
-      calculateCreditDiscount: () => 0,
-    }),
     Layer.succeed(RevenueConfigService, {
       getConfig: () =>
         Effect.succeed({
@@ -494,12 +487,6 @@ function makeLoopLayer(opts: {
           revenueShareOperatorPct: 0,
           feeWalletAddress: "",
         }),
-    }),
-    Layer.succeed(ReferralService, {
-      generateCode: () => Effect.succeed("code"),
-      validateCode: () => Effect.succeed({ valid: false }),
-      applyReferral: () => Effect.void,
-      getReferralCount: () => Effect.succeed(0),
     }),
     Layer.succeed(AgentService, AgentNoOp),
     AgentStateMutable({ maxPendingProposals: 50 }).layer,

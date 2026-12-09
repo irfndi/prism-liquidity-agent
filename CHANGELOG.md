@@ -2,6 +2,22 @@
 
 All notable changes to Prism are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- **Dead code is now a compile error.** `noUnusedLocals`/`noUnusedParameters` enabled in tsconfig and oxlint `no-unused-vars` set to error; the 58 findings it surfaced were fixed or deleted (incl. the dead `resolveFeeDensityBand` in config-service and the unused `legHasTransferFee` helper). The unwired `RevenueService`/`ReferralService` Effect tags were deleted — the referral impl was a dummy stub (`dummy_referrer`, count always 0) — while the revenue tier/fee pure functions moved to `engine/revenue.ts` (their only consumer, `cli/subscription.ts`, kept working).
+- **Measured-ness is derived, not stored.** `PoolMetrics.volumeAuthenticityKnown`/`feeIlRatioKnown` boolean pair replaced by a single `provenance` tag (`StatsProvenance`); consumers call `hasMeasuredVolume()`/`hasMeasuredFees()`. Illegal flag/source combinations are now unrepresentable. Behavior-identical by construction (datapi = both measured, geckoterminal = volume only, heuristic/unknown = neither).
+- **Import boundaries enforced mechanically.** New `scripts/check-import-boundaries.ts` (`bun run check:boundaries`, wired into `verify.sh` step 0 and the CI lint job): engine never imports cli/ops/bench, only `engine/run-engine.ts` imports `program.ts`, and production code never imports `bench/`.
+- **Launch/runner helpers extracted from `program.ts`** into `engine/cycle/launch-helpers.ts` (19 pure functions, −230 lines from the scan-loop module) with direct unit tests (`bench/launch-helpers.test.ts`).
+- **Dead CI job removed.** The `if: false` `cloudflare-tests` job (sunset 2026-09-18) was deleted from `ci.yml` instead of lingering as a disabled block.
+
+### Added
+
+- **Per-cycle runtime ledger invariant.** Every scan cycle now re-derives realized PnL for the positions that cycle closed (`DbApi.auditRecentCloses` over `readClosedPositionsSince`, fail-open) and logs an error the same cycle a writer breaks the identity or drops rent provenance — the 2026-08 rent bug previously ran three months because only a manual `prism audit-pnl` could see it. Covered at the audit/DbService layer plus the extracted alarm predicate by `bench/pnl-cycle-audit.test.ts` (the scan-loop wiring itself is exercised by the program suites).
+- **End-to-end golden backtest test** (`bench/e2e-backtest.test.ts`): spawns the real CLI (seeded synthetic backtest), golden-checks the committed snapshot (`bench/__snapshots__/e2e-backtest-seed42.json`), writes a runtime artifact to `bench/tmp-e2e/`, and asserts byte-repeatability.
+- **Mutation smoke gate** (`bun run test:mutation`, weekly + manual CI in `mutation.yml`): six curated semantic mutants in the pure PnL/fee-capture/cooldown kernels must each be killed by their targeted tests (Stryker crashes on the pinned TypeScript 7, hence the zero-dependency script). It immediately caught two surviving mutants — fee-APR annualization scale and cooldown interpolation interior points were unpinned — and both suites were strengthened.
+
 ## [0.2.53] — 2026-12-08
 
 ### Changed

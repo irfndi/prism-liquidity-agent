@@ -59,12 +59,7 @@ import {
   lowestAprHeldPosition,
   shouldRotate,
 } from "./market-runner.js";
-import {
-  assessHerding,
-  herdingBlocksEntry,
-  isAprSelfOutlier,
-  type ReturnSeries,
-} from "./regime-gate.js";
+import { assessHerding, herdingBlocksEntry, type ReturnSeries } from "./regime-gate.js";
 import { consultJevJudgments, type JevJudgments, type JevPoolState } from "./jev-service.js";
 import { jevCacheKey, jevCachedVerdict, jevStoreVerdict } from "./jev-gate.js";
 import {
@@ -228,6 +223,29 @@ import type {
   SettlementJobRecord,
   TokenCandidateRecord,
 } from "./types.js";
+import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import { pnlAuditAlarmFindings } from "./pnl-audit.js";
+import {
+  buildHotEnterReasoning,
+  buildHotWindowVolumeSpike,
+  computeTrailingDrawdown,
+  computeUnrealizedPnlPct,
+  describeLaunchDrawdownExit,
+  describeLaunchTimeboxExit,
+  describeLaunchVolumeDecayExit,
+  isHotBurstEntry,
+  isIlDominant,
+  isNetBleedCandidate,
+  measureCurrentLaunchFees1h,
+  resolveHotWindowSizeBand,
+  resolveLaunchDrawdownPct,
+  resolveRunnerAprOutlier,
+  resolveRunnerHalfWidth,
+  resolveRunnerSizeUsd,
+  resolveScaleInSolCost,
+  resolveScaleInTrigger,
+  trackLaunchFeePeak,
+} from "./cycle/launch-helpers.js";
 
 import type {
   AgentPositionState,
@@ -267,12 +285,6 @@ import {
   persistSweptSettlementJobs,
 } from "./autonomous-runtime.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
-import {
-  RUNNER_PRESET_DEFAULTS,
-  RUNNER_PRESET_MAX_EFFECTIVE_FEE_RATE,
-  RUNNER_PRESET_MIN_BIN_STEP,
-  RUNNER_PRESET_MIN_FEE_TVL_30M_PCT,
-} from "./runner-preset.js";
 import {
   estimateEntrySolLamports,
   fitEntrySizeToSolBudget,
@@ -469,8 +481,8 @@ function buildJevShadowState(inputs: JevShadowInputs): JevPoolState {
     volume24hUsd: inputs.pool.volume24hUsd,
     fees24hUsd: inputs.pool.fees24hUsd,
     statsSource: inputs.pool.statsSource,
-    volumeAuthenticityKnown: inputs.metrics.volumeAuthenticityKnown,
-    feeIlRatioKnown: inputs.metrics.feeIlRatioKnown,
+    volumeAuthenticityKnown: hasMeasuredVolume(inputs.metrics),
+    feeIlRatioKnown: hasMeasuredFees(inputs.metrics),
     binUtilizationKnown: inputs.metrics.binUtilizationKnown,
     feeIlRatio: inputs.metrics.feeIlRatio,
     volumeAuthenticity: inputs.metrics.volumeAuthenticity,
@@ -2999,7 +3011,6 @@ function failPlannedEntryOp(
 
 function checkLiveEntrySolGate(
   deps: LiveExecDeps,
-  decision: AgentDecision,
   solPriceUsd: number,
   entryOperation: ExecutionOperationRecord | null,
 ): Effect.Effect<{ readonly fatalError: string | null }, never> {
@@ -4802,237 +4813,6 @@ function resolveMintAuthority(
   return auth?.mintAuthority ?? undefined;
 }
 
-/** Measured-APR self-outlier flag for runner classification. */
-function resolveRunnerAprOutlier(
-  outlierEnabled: boolean | undefined,
-  priorAprs: ReadonlyArray<number>,
-  currentApr: number,
-  outlierPercentile: number | undefined,
-): boolean {
-  return outlierEnabled === true && isAprSelfOutlier({ priorAprs, currentApr, outlierPercentile });
-}
-
-/** Hot-window size band with operator defaults. */
-function resolveHotWindowSizeBand(
-  entrySizeUsd: number | undefined,
-  maxPoolTvlUsd: number | undefined,
-  minPoolTvlUsd: number | undefined,
-  printingRatio1h: number | undefined,
-) {
-  return {
-    entrySizeUsd: entrySizeUsd ?? 30,
-    maxPoolTvlUsd: maxPoolTvlUsd ?? 25_000,
-    minPoolTvlUsd: minPoolTvlUsd ?? 500,
-    printingRatio1h: printingRatio1h ?? 1,
-  };
-}
-
-/** Flash volume-trigger config (undefined when the trigger is off). */
-function buildHotWindowVolumeSpike(
-  flashVolumeTriggerEnabled: boolean | undefined,
-  flashBaselineWindow: number | undefined,
-  flashMinSpikeRatio: number | undefined,
-  flashMinVolumeUsd: number | undefined,
-):
-  | {
-      readonly baselineWindow: number;
-      readonly spikeRatio: number;
-      readonly minPoints: number;
-      readonly minVolumeUsd: number;
-    }
-  | undefined {
-  if (flashVolumeTriggerEnabled !== true) return undefined;
-  return {
-    baselineWindow: flashBaselineWindow ?? 8,
-    spikeRatio: flashMinSpikeRatio ?? 2.5,
-    minPoints: 5,
-    minVolumeUsd: flashMinVolumeUsd ?? 10_000,
-  };
-}
-
-/** Burst entry: measured spike above the printing floor. */
-function isHotBurstEntry(
-  volumeSpikeVerdict: VolumeSpikeResult | null,
-  feeTvlRatio1h: number | null | undefined,
-  printingRatio1h: number,
-): boolean {
-  return (
-    volumeSpikeVerdict !== null &&
-    volumeSpikeVerdict.isSpike &&
-    (feeTvlRatio1h ?? 0) < printingRatio1h
-  );
-}
-
-/** Hot-window ENTER reasoning (burst vs printing trigger). */
-function buildHotEnterReasoning(
-  burstEntry: boolean,
-  volumeSpikeRatio: number | null,
-  feeTvlRatio1h: number | null | undefined,
-  tvlUsd: number,
-  sizeUsd: number,
-  tripsToday: number,
-  maxTripsPerDay: number,
-): string {
-  const trigger = burstEntry
-    ? `:burst] volume burst x${(volumeSpikeRatio ?? 0).toFixed(1)} vs baseline`
-    : `] pool printing (1h ratio ${(feeTvlRatio1h ?? 0).toFixed(2)}%/h)`;
-  return `[hot-window${trigger}, depth $${tvlUsd.toFixed(0)}, size $${sizeUsd.toFixed(0)}, trips ${tripsToday}/${maxTripsPerDay}`;
-}
-
-/** SOL cost of a runner scale-in top-up (0 outside SOL-funded mode). */
-function resolveScaleInSolCost(
-  solFundedEntryMode: boolean,
-  topUpUsd: number,
-  solPriceUsd: number,
-  poolHasSolLeg: boolean,
-): bigint {
-  return solFundedEntryMode
-    ? estimateEntrySolLamports({
-        positionSizeUsd: topUpUsd,
-        solPriceUsd,
-        poolHasSolLeg,
-        solFunded: true,
-      })
-    : 0n;
-}
-
-/** Scale-in trigger inputs with operator defaults. */
-function resolveScaleInTrigger(
-  anchorPrice: number | null | undefined,
-  currentPrice: number,
-  stepPct: number | undefined,
-  steps: number | null | undefined,
-  maxSteps: number | undefined,
-) {
-  return {
-    anchorPrice: anchorPrice ?? 0,
-    currentPrice,
-    stepPct: stepPct ?? 0.05,
-    steps: steps ?? 0,
-    maxSteps: maxSteps ?? 3,
-  };
-}
-
-/** Measured 1h launch fees (null unless datapi-measured over positive TVL). */
-function measureCurrentLaunchFees1h(
-  statsSource: PoolState["statsSource"],
-  feeTvlRatio1h: number | null,
-  tvlUsd: number,
-): number | null {
-  if (
-    statsSource !== "datapi" ||
-    feeTvlRatio1h === null ||
-    !Number.isFinite(feeTvlRatio1h) ||
-    tvlUsd <= 0
-  ) {
-    return null;
-  }
-  return (feeTvlRatio1h / 100) * tvlUsd;
-}
-
-/** Track the per-position peak 1h fees; returns the stored peak. */
-function trackLaunchFeePeak(
-  peaks: Map<string, number>,
-  positionId: string,
-  currentFees1hUsd: number | null,
-): number | null {
-  const prevPeak = peaks.get(positionId);
-  if (currentFees1hUsd !== null && (prevPeak === undefined || currentFees1hUsd > prevPeak)) {
-    peaks.set(positionId, currentFees1hUsd);
-  }
-  return peaks.get(positionId) ?? null;
-}
-
-/** Time-box leg of a launch-lifecycle exit reason. */
-function describeLaunchTimeboxExit(
-  positionTimestamp: number,
-  timeboxHours: number | undefined,
-): string {
-  return `age ${((Date.now() - positionTimestamp) / 3.6e6).toFixed(1)}h >= ${timeboxHours ?? 6}h`;
-}
-
-/** Volume-decay leg of a launch-lifecycle exit reason. */
-function describeLaunchVolumeDecayExit(
-  currentFees1hUsd: number | null,
-  volumeDecayExitPct: number | undefined,
-  peakFees1hUsd: number | null,
-): string {
-  return `1h fees $${(currentFees1hUsd ?? 0).toFixed(2)} < ${(volumeDecayExitPct ?? 0.1) * 100}% of peak $${(peakFees1hUsd ?? 0).toFixed(2)}`;
-}
-
-/** Drawdown pct for a launch position (shakeout-tolerant for runners). */
-function resolveLaunchDrawdownPct(
-  launchRunner: boolean | null | undefined,
-  runnerDrawdownPct: number | undefined,
-  exitDrawdownPct: number | undefined,
-): number {
-  return launchRunner === true ? (runnerDrawdownPct ?? 0.25) : (exitDrawdownPct ?? 0.25);
-}
-
-/** Drawdown leg of a launch-lifecycle exit reason. */
-function describeLaunchDrawdownExit(
-  currentValueUsd: number,
-  drawdownPct: number,
-  peakValueUsd: number | null,
-): string {
-  return `value $${currentValueUsd.toFixed(2)} <= ${(1 - drawdownPct) * 100}% of peak $${(peakValueUsd ?? 0).toFixed(2)}`;
-}
-
-/** IL-dominance trigger: IL exceeds fees by factor and floor. */
-function isIlDominant(
-  ilUsd: number,
-  feesClaimedUsd: number,
-  exitFactor: number | undefined,
-  minUsd: number | undefined,
-): boolean {
-  return ilUsd > 0 && ilUsd > feesClaimedUsd * (exitFactor ?? 2) && ilUsd > (minUsd ?? 5);
-}
-
-/** Runner net-bleed candidacy (measured fees only; unmeasured size fails closed). */
-function isNetBleedCandidate(
-  launchRunner: boolean | null | undefined,
-  positionMode: string | null | undefined,
-  runnerEnabled: boolean | undefined,
-  feeIlRatioKnown: boolean,
-  currentValueUsd: number,
-  depositedUsd: number,
-): boolean {
-  return (
-    launchRunner === true &&
-    positionMode === "launch" &&
-    runnerEnabled === true &&
-    feeIlRatioKnown &&
-    (currentValueUsd ?? depositedUsd ?? 0) > 0
-  );
-}
-
-/** Runner size for net-yield math (0 when unmeasurable). */
-function resolveRunnerSizeUsd(currentValueUsd: number, depositedUsd: number): number {
-  return currentValueUsd ?? depositedUsd ?? 0;
-}
-
-/** Runner half-width (finite positive override, else the pool width). */
-function resolveRunnerHalfWidth(positionHalfWidth: number, rangeHalfWidth: number): number {
-  return Number.isFinite(positionHalfWidth) && positionHalfWidth > 0
-    ? positionHalfWidth
-    : rangeHalfWidth;
-}
-
-/** Peak + drawdown from the trailing-stop mark. */
-function computeTrailingDrawdown(
-  currentValueUsd: number,
-  highestValueUsd: number | null,
-  depositedUsd: number,
-) {
-  const highest = highestValueUsd ?? depositedUsd;
-  return { highest, drawdown: highest > 0 ? (highest - currentValueUsd) / highest : 0 };
-}
-
-/** Unrealized PnL fraction (0 when the deposit is unknown). */
-function computeUnrealizedPnlPct(depositedUsd: number, estimatedValue: number): number {
-  return depositedUsd > 0 ? (estimatedValue - depositedUsd) / depositedUsd : 0;
-}
-
 /** EXIT cooldown trigger class (null = churn-throttle path). */
 function classifyExitCooldownTrigger(
   exitReasoning: string,
@@ -6003,7 +5783,7 @@ function executeLiveEnterPipeline(
     if (planned.fatalError) {
       return { executed: false, error: planned.fatalError };
     }
-    const gated = yield* checkLiveEntrySolGate(deps, decision, deps.solPriceUsd, planned.operation);
+    const gated = yield* checkLiveEntrySolGate(deps, deps.solPriceUsd, planned.operation);
     if (gated.fatalError) {
       return { executed: false, error: gated.fatalError };
     }
@@ -6451,10 +6231,7 @@ function committedPaperCapitalUsd(
   return Number.isFinite(committedUsd) ? committedUsd : position.depositedUsd;
 }
 
-function paperRebalanceCostForPosition(
-  position: PositionRecord,
-  capital: PaperLedgerCapital | undefined,
-): number {
+function paperRebalanceCostForPosition(capital: PaperLedgerCapital | undefined): number {
   const costUsd = capital?.rebalanceCostUsd ?? 0;
   return finiteNonNegativeNumber(costUsd) ? costUsd : 0;
 }
@@ -6483,7 +6260,7 @@ function loadPaperCashLedger(
       0,
     );
     const openPaperRebalanceCostsUsd = openPaperPositions.reduce(
-      (sum, pos) => sum + paperRebalanceCostForPosition(pos, capitalByPosition.get(pos.positionId)),
+      (sum, pos) => sum + paperRebalanceCostForPosition(capitalByPosition.get(pos.positionId)),
       0,
     );
     return Math.max(
@@ -6656,6 +6433,11 @@ export const program = Effect.gen(function* () {
       return null;
     });
   let lastSnapshotPruneAt = 0;
+  // Lower bound (epoch ms) of the next per-cycle PnL audit window. Advances
+  // after every completed audit so closes from cycles that never reach
+  // finalizeScanCycle (empty scan set after the settlement phase) are still
+  // audited by the next finalizing cycle instead of falling between windows.
+  let lastPnlAuditAt = 0;
 
   // F2: per-pool recent active-bin history (in-memory ring buffer; resets on restart)
   const binHistoryCap = Math.max(
@@ -7652,9 +7434,9 @@ export const program = Effect.gen(function* () {
       // unknown confidence is derived from the signals that ARE known.
       confidence: computeIdleRedeployConfidence({
         feeIlRatio: candidate.feeIlRatio,
-        feeIlRatioKnown: candidate.metrics.feeIlRatioKnown,
+        feeIlRatioKnown: hasMeasuredFees(candidate.metrics),
         volumeAuthenticity: candidate.metrics.volumeAuthenticity,
-        volumeAuthenticityKnown: candidate.metrics.volumeAuthenticityKnown,
+        volumeAuthenticityKnown: hasMeasuredVolume(candidate.metrics),
         binUtilization: candidate.metrics.binUtilization,
         binUtilizationKnown: candidate.metrics.binUtilizationKnown,
       }),
@@ -7867,7 +7649,7 @@ export const program = Effect.gen(function* () {
           const hardRejectReason: string | null =
             feeIlHardFloorReason(
               config.ilProtectionEnabled,
-              candidateMetrics.feeIlRatioKnown,
+              hasMeasuredFees(candidateMetrics),
               candidateMetrics.feeIlRatio,
               config.minFeeIlRatio,
             ) ??
@@ -9425,6 +9207,35 @@ export const program = Effect.gen(function* () {
     executedExitPools: Set<string>,
     oldestSettlementAgeMs: number,
   ): Effect.Effect<void, never, EntryPrepService> {
+    // Runtime ledger invariant: re-derive realized PnL for every close since
+    // the last completed audit and alarm immediately when a writer breaks the
+    // identity (the 2026-08 rent bug ran three months because only a manual
+    // `prism audit-pnl` could see it). The window advances per completed
+    // audit (not per cycle) so settlement-finalized closes from cycles that
+    // return early (empty scan set) are caught by the next finalizing cycle;
+    // a crash before the first finalize of a process still leaves those
+    // closes to the manual audit. Fail-open twice over: the method is
+    // optional on DbApi (test doubles without it skip the check) and any
+    // defect in the audit itself is caught so it can never abort the cycle
+    // tail (pruning, check-in, counters).
+    function auditCycleCloses(): Effect.Effect<void, never> {
+      const audit = Effect.gen(function* () {
+        const auditRecentCloses = db.auditRecentCloses;
+        if (!auditRecentCloses) return;
+        const sinceMs = lastPnlAuditAt > 0 ? lastPnlAuditAt : cycle.startedAt;
+        const recentClosesAudit = yield* auditRecentCloses(sinceMs);
+        lastPnlAuditAt = Date.now();
+        const alarmFindings = pnlAuditAlarmFindings(recentClosesAudit);
+        if (alarmFindings.length > 0) {
+          console.error("[pnl-audit] Ledger invariant violated by recent closes", {
+            drift: recentClosesAudit.counts.drift,
+            rentUnaccounted: recentClosesAudit.counts["rent-unaccounted"],
+            findings: alarmFindings,
+          });
+        }
+      });
+      return audit.pipe(Effect.catchCause(() => Effect.void));
+    }
     return Effect.gen(function* () {
       // Idle-capital auto-redeploy pass (opt-in): when idle wallet capital
       // exceeds the threshold and qualified candidates exist, deploy into the
@@ -9479,6 +9290,7 @@ export const program = Effect.gen(function* () {
       }
       cycle.completedAt = Date.now();
       const durationMs = cycle.completedAt - cycle.startedAt;
+      yield* auditCycleCloses();
       console.info("Scan cycle complete", {
         cycleId: cycle.cycleId,
         scanned: cycle.poolsScanned,
@@ -10299,7 +10111,7 @@ export const program = Effect.gen(function* () {
           `GoPlus token security flags ${describeFreezeLegs(goPlusLegs)} as a contract-level risk with freeze authority enabled`,
         );
       }
-      return yield* resolveUnknownFreezeLegs(poolAddress, cycleId, pool, flaggedLegs);
+      return yield* resolveUnknownFreezeLegs(poolAddress, cycleId, flaggedLegs);
     });
   }
 
@@ -10356,7 +10168,6 @@ export const program = Effect.gen(function* () {
   function resolveUnknownFreezeLegs(
     poolAddress: string,
     cycleId: string,
-    pool: PoolState,
     flaggedLegs: Array<{ symbol: string; mint: string; status: FreezeLegStatus }>,
   ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
     const recordSafetyWarning = (content: string) =>
@@ -10443,7 +10254,7 @@ export const program = Effect.gen(function* () {
         config.minPoolTvlUsd,
         evolvedThresholds.volumeAuthThreshold,
         evolvedThresholds.minBinUtilization,
-        metrics.volumeAuthenticityKnown,
+        hasMeasuredVolume(metrics),
         metrics.binUtilizationKnown,
       );
       if (!entryEligible) {
@@ -10456,7 +10267,7 @@ export const program = Effect.gen(function* () {
             minTvlUsd: config.minPoolTvlUsd,
             minAuthScore: evolvedThresholds.volumeAuthThreshold,
             minBinUtilization: evolvedThresholds.minBinUtilization,
-            authKnown: metrics.volumeAuthenticityKnown,
+            authKnown: hasMeasuredVolume(metrics),
             binUtilizationKnown: metrics.binUtilizationKnown,
           }),
         });
@@ -10885,7 +10696,6 @@ export const program = Effect.gen(function* () {
     ) => Effect.Effect<{ decision: AgentDecision; riskResult: RiskResult; denied: boolean }, Error>,
     executeDecisionTail: (
       decision: AgentDecision,
-      riskResult: RiskResult,
       pos: PositionRecord | undefined,
       appliedQueuedProposalId: string | undefined,
     ) => Effect.Effect<
@@ -10952,7 +10762,6 @@ export const program = Effect.gen(function* () {
         });
         const execResult = yield* executeDecisionTail(
           decision,
-          riskResult,
           pos,
           preRisk.appliedQueuedProposalId,
         );
@@ -11001,7 +10810,6 @@ export const program = Effect.gen(function* () {
       const { warnings, hasRecentWarning, entryEligible } = entryGates.quality;
       const safetyRejected = entryGates.safetyRejected;
       const pool = entryGates.pool;
-      const binArray = entryGates.binArray;
       const datapiStats = entryGates.datapiStats;
       const poolFeeAprPct = entryGates.poolFeeAprPct;
       const runnerAprOutlier = entryGates.runnerAprOutlier;
@@ -11497,7 +11305,7 @@ export const program = Effect.gen(function* () {
           // Fee-purity: a modeled ratio (gecko/heuristic, feeIlRatioKnown
           // false) must never fire the launch fee-il exit — null skips the
           // rule, mirroring the normal chain's feeIlRatioKnown guard.
-          feeIlRatio: metrics.feeIlRatioKnown ? metrics.feeIlRatio : null,
+          feeIlRatio: hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
         });
         if (!launchExitEval.exit) return null;
         // The peak is NOT deleted here: the exit decision may still be
@@ -11867,7 +11675,7 @@ export const program = Effect.gen(function* () {
                 }),
                 // Modeled fee/IL (gecko/heuristic) can never satisfy the gate's
                 // alternative leg — same known-flag split as every other consumer.
-                feeIlRatio: metrics.feeIlRatioKnown ? feeIlRatio : null,
+                feeIlRatio: hasMeasuredFees(metrics) ? feeIlRatio : null,
                 policy,
               });
             });
@@ -11971,7 +11779,7 @@ export const program = Effect.gen(function* () {
       function checkVolumeAuthExit(
         pos: PositionRecord,
       ): Effect.Effect<AgentDecision | null, Error> {
-        if (metrics.volumeAuthenticityKnown && volumeAuth < evolvedThresholds.volumeAuthThreshold) {
+        if (hasMeasuredVolume(metrics) && volumeAuth < evolvedThresholds.volumeAuthThreshold) {
           // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
           // fee-TREND signal — under hold-bias an in-range position keeps
           // collecting fees instead of being recycled through spread cost.
@@ -12026,7 +11834,7 @@ export const program = Effect.gen(function* () {
       }
 
       function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-        if (economicExitMature(pos) && metrics.feeIlRatioKnown && feeIlRatio < 0.5) {
+        if (economicExitMature(pos) && hasMeasuredFees(metrics) && feeIlRatio < 0.5) {
           // feeIlRatioUnknown (heuristic) → skip: a fabricated-low ratio must
           // not force an exit.
           if (
@@ -12542,7 +12350,7 @@ export const program = Effect.gen(function* () {
             pos.launchRunner,
             pos.positionMode,
             config.marketScanRunnerEnabled,
-            metrics.feeIlRatioKnown,
+            hasMeasuredFees(metrics),
             pos.currentValueUsd,
             pos.depositedUsd,
           )
@@ -12651,8 +12459,6 @@ export const program = Effect.gen(function* () {
       function runPhase2Rebalance(
         pos: PositionRecord,
         driftPct: number,
-        timeSinceRebal: number,
-        oorGraceExpired: boolean,
         positionCenter: number,
       ): Effect.Effect<AgentDecision | null, never> {
         return Effect.gen(function* () {
@@ -12899,13 +12705,7 @@ export const program = Effect.gen(function* () {
             (driftPct > 0.6 || oorGraceExpired) &&
             (timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired)
           ) {
-            const rebalanced = yield* runPhase2Rebalance(
-              pos,
-              driftPct,
-              timeSinceRebal,
-              oorGraceExpired,
-              positionCenter,
-            );
+            const rebalanced = yield* runPhase2Rebalance(pos, driftPct, positionCenter);
             if (rebalanced) return rebalanced;
           }
           return decidePhase2Hold(pos, null);
@@ -12944,10 +12744,10 @@ export const program = Effect.gen(function* () {
         if (!entryEligible || hotLane !== null) return null;
         if (
           passesMeasuredCandidateGates(
-            metrics.feeIlRatioKnown,
+            hasMeasuredFees(metrics),
             feeIlRatio,
             evolvedThresholds.minFeeIlRatio,
-            metrics.volumeAuthenticityKnown,
+            hasMeasuredVolume(metrics),
             volumeAuth,
             metrics.binUtilizationKnown,
             binUtilization,
@@ -13560,7 +13360,7 @@ export const program = Effect.gen(function* () {
               if (
                 !(
                   config.ilProtectionEnabled === true &&
-                  metrics.feeIlRatioKnown &&
+                  hasMeasuredFees(metrics) &&
                   feeIlRatio < config.minFeeIlRatio
                 )
               ) {
@@ -13642,10 +13442,10 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           if (
             passesMeasuredCandidateGates(
-              metrics.feeIlRatioKnown,
+              hasMeasuredFees(metrics),
               feeIlRatio,
               evolvedThresholds.minFeeIlRatio,
-              metrics.volumeAuthenticityKnown,
+              hasMeasuredVolume(metrics),
               volumeAuth,
               metrics.binUtilizationKnown,
               binUtilization,
@@ -13969,7 +13769,7 @@ export const program = Effect.gen(function* () {
                     if (
                       !(
                         config.marketScanRunnerEnabled === true &&
-                        metrics.feeIlRatioKnown &&
+                        hasMeasuredFees(metrics) &&
                         launchSizeUsd > 0
                       )
                     ) {
@@ -14771,7 +14571,7 @@ export const program = Effect.gen(function* () {
                 const hardRejectReason =
                   feeIlHardFloorReason(
                     config.ilProtectionEnabled,
-                    metrics.feeIlRatioKnown,
+                    hasMeasuredFees(metrics),
                     feeIlRatio,
                     config.minFeeIlRatio,
                   ) ??
@@ -15188,7 +14988,6 @@ export const program = Effect.gen(function* () {
       // done=true means the decision was fully handled (pushed + audited); skip the rest.
       function prepareEnterExecution(
         decision: AgentDecision,
-        pos: PositionRecord | undefined,
         appliedQueuedProposalId: string | undefined,
       ): Effect.Effect<{ done: boolean }, never> {
         return Effect.gen(function* () {
@@ -15411,7 +15210,6 @@ export const program = Effect.gen(function* () {
       // done=true means the decision was fully handled; skip the rest.
       function executeDecisionTail(
         decision: AgentDecision,
-        riskResult: RiskResult,
         pos: PositionRecord | undefined,
         appliedQueuedProposalId: string | undefined,
       ): Effect.Effect<
@@ -15465,7 +15263,7 @@ export const program = Effect.gen(function* () {
           let positionIds: readonly string[] = [];
 
           // F6: paper-trading validation gate — only blocks ENTER, runs only in live mode
-          const enterPrep = yield* prepareEnterExecution(decision, pos, appliedQueuedProposalId);
+          const enterPrep = yield* prepareEnterExecution(decision, appliedQueuedProposalId);
           if (enterPrep.done)
             return {
               done: true,
@@ -16194,15 +15992,15 @@ export const program = Effect.gen(function* () {
           );
 
           if (
-            !metrics.volumeAuthenticityKnown ||
+            !hasMeasuredVolume(metrics) ||
             !metrics.binUtilizationKnown ||
-            !metrics.feeIlRatioKnown
+            !hasMeasuredFees(metrics)
           ) {
             logger.warn("Metric data unavailable — skipping the affected gates for this pool", {
               pool: poolAddress,
-              volumeAuthenticityKnown: metrics.volumeAuthenticityKnown,
+              volumeAuthenticityKnown: hasMeasuredVolume(metrics),
               binUtilizationKnown: metrics.binUtilizationKnown,
-              feeIlRatioKnown: metrics.feeIlRatioKnown,
+              feeIlRatioKnown: hasMeasuredFees(metrics),
             });
           }
 

@@ -20,8 +20,6 @@ import DLMM, {
   ConcreteFunctionType,
   StrategyType,
   MAX_ACTIVE_BIN_SLIPPAGE,
-  type BinLiquidity,
-  type PositionData,
   type RebalanceWithDeposit,
   type RebalanceWithWithdraw,
   type RebalancePositionResponse,
@@ -41,12 +39,7 @@ import {
 } from "./services.js";
 import { ConfigService, parseRpcPoolUrls } from "./config-service.js";
 import { DbService } from "./services.js";
-import {
-  deserializeCache,
-  loadPersistedCache,
-  savePersistedCache,
-  type CacheEntry,
-} from "./token-metadata-cache.js";
+import { loadPersistedCache, savePersistedCache, type CacheEntry } from "./token-metadata-cache.js";
 import {
   effectGetOpenPositions,
   PositionCrawlCache,

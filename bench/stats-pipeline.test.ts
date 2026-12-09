@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { hasMeasuredFees, hasMeasuredVolume } from "../engine/types.js";
 import { Effect, Layer } from "effect";
 import { StrategyLive } from "../engine/strategy-service.js";
 import { program } from "../engine/program.js";
@@ -20,9 +21,7 @@ import {
   AuditService,
   ScreenerService,
   DbService,
-  RevenueService,
   RevenueConfigService,
-  ReferralService,
   AgentService,
   McpServerService,
   HttpStatusServerService,
@@ -159,11 +158,6 @@ function makeTestLayer(opts: {
     Layer.provide(AuditLive, dbLayer),
     Layer.succeed(ScreenerService, { screenPools: () => Effect.succeed([]) }),
     dbLayer,
-    Layer.succeed(RevenueService, {
-      calculateTier: () => "free",
-      calculatePlatformFee: () => ({ platformFeeUsd: 0, netFeeX: 0, netFeeY: 0 }),
-      calculateCreditDiscount: () => 0,
-    }),
     Layer.succeed(RevenueConfigService, {
       getConfig: () =>
         Effect.succeed({
@@ -181,12 +175,6 @@ function makeTestLayer(opts: {
           revenueShareOperatorPct: 0,
           feeWalletAddress: "",
         }),
-    }),
-    Layer.succeed(ReferralService, {
-      generateCode: () => Effect.succeed("code"),
-      validateCode: () => Effect.succeed({ valid: false }),
-      applyReferral: () => Effect.void,
-      getReferralCount: () => Effect.succeed(0),
     }),
     Layer.succeed(AgentService, AgentNoOp),
     AgentStateMutable({ maxPendingProposals: 50 }).layer,
@@ -351,8 +339,8 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics, "expected an audited decision carrying metrics").toBeDefined();
     expect(metrics!.pool.statsSource).toBe("geckoterminal");
-    expect(metrics!.volumeAuthenticityKnown, "gecko volume + TVL ARE real").toBe(true);
-    expect(metrics!.feeIlRatioKnown, "gecko fees are modeled, not measured").toBe(false);
+    expect(hasMeasuredVolume(metrics!), "gecko volume + TVL ARE real").toBe(true);
+    expect(hasMeasuredFees(metrics!), "gecko fees are modeled, not measured").toBe(false);
     const gateRejects = rows_.filter(
       (d) => d.action === "ENTER" && d.reasoning.includes("[fee-il-gate]"),
     );
@@ -402,8 +390,8 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics).toBeDefined();
     expect(metrics!.pool.statsSource).toBe("heuristic");
-    expect(metrics!.volumeAuthenticityKnown).toBe(false);
-    expect(metrics!.feeIlRatioKnown).toBe(false);
+    expect(hasMeasuredVolume(metrics!)).toBe(false);
+    expect(hasMeasuredFees(metrics!)).toBe(false);
     // No [fee-il-gate] rejection (fabricated ratio must not reject), and no
     // ENTER at all (volume-unknown path).
     const gateRejects = rows_.filter((d) => d.reasoning.includes("[fee-il-gate]"));
@@ -438,7 +426,7 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     expect(feeIlExits, "heuristic fabricated-low fee/IL must not force an EXIT").toHaveLength(0);
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics).toBeDefined();
-    expect(metrics!.feeIlRatioKnown).toBe(false);
+    expect(hasMeasuredFees(metrics!)).toBe(false);
     const exits = rows_.filter((d) => d.action === "EXIT");
     expect(exits, "stable in-range heuristic position is held, not exited").toHaveLength(0);
   }, 15_000);
@@ -490,8 +478,8 @@ describe("modeled fee/IL is excluded from EVERY ENTER gate (fees unknown)", () =
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics, "expected an audited decision carrying metrics").toBeDefined();
     expect(metrics!.pool.statsSource).toBe("geckoterminal");
-    expect(metrics!.volumeAuthenticityKnown).toBe(true);
-    expect(metrics!.feeIlRatioKnown, "gecko fees are modeled, not measured").toBe(false);
+    expect(hasMeasuredVolume(metrics!)).toBe(true);
+    expect(hasMeasuredFees(metrics!), "gecko fees are modeled, not measured").toBe(false);
     // The modeled ratio WOULD have failed the old ×1.5 candidate conjunct…
     expect(metrics!.feeIlRatio).toBeLessThan(1.8); // default minFeeIlRatio 1.2 × 1.5
     // …yet the pool reaches the ENTER push on measured signals (the "Strong
@@ -523,7 +511,7 @@ describe("modeled fee/IL is excluded from EVERY ENTER gate (fees unknown)", () =
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics, "expected an audited decision carrying metrics").toBeDefined();
     expect(metrics!.pool.statsSource).toBe("datapi");
-    expect(metrics!.feeIlRatioKnown, "datapi fees are measured").toBe(true);
+    expect(hasMeasuredFees(metrics!), "datapi fees are measured").toBe(true);
     expect(metrics!.feeIlRatio).toBeLessThan(1.8); // below the ×1.5 candidate floor
     const enters = rows_.filter((d) => d.action === "ENTER" && d.reasoning.includes("Strong pool"));
     expect(enters, "a known sub-×1.5 ratio must still gate the volume candidate").toHaveLength(0);
