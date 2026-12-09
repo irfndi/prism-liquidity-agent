@@ -51,15 +51,17 @@ describe("computeEntryOverheadUsd", () => {
     );
   });
 
-  it("returns exactly 0 when the entry spent the deposit and nothing else", () => {
+  it("is null (never a fabricated 0) when a positive deposit measured zero gap", () => {
+    // A funded entry always pays rent + tx fee, so spent == deposit means the
+    // delta snapshot failed — booking 0 would re-open the rent-as-profit hole.
     const depositAtomic = 274_889_220n;
-    expect(computeEntryOverheadUsd(solLegCase(depositAtomic, depositAtomic))).toBe(0);
+    expect(computeEntryOverheadUsd(solLegCase(depositAtomic, depositAtomic))).toBeNull();
   });
 
-  it("never reports a credit when the wallet somehow spent less than the deposit", () => {
+  it("is null when the wallet somehow spent less than a positive deposit", () => {
     const depositAtomic = 274_889_220n;
     const spentAtomic = 200_000_000n;
-    expect(computeEntryOverheadUsd(solLegCase(depositAtomic, spentAtomic))).toBe(0);
+    expect(computeEntryOverheadUsd(solLegCase(depositAtomic, spentAtomic))).toBeNull();
   });
 
   it("returns null when the wallet snapshot is missing (unmeasurable, never 0)", () => {
@@ -129,8 +131,9 @@ describe("computeEntryOverheadUsd", () => {
       depositXAtomic: "1000000", // 1.0 token = $0.001
       depositYAtomic: "0",
     };
-    // Both legs measured zero -> spent 0 -> deposit 0.001 -> overhead clamps to 0.
-    expect(computeEntryOverheadUsd(input)).toBe(0);
+    // Both legs measured zero -> spent 0 against a positive deposit -> the
+    // snapshot failed to measure the entry at all -> null (unknown), never 0.
+    expect(computeEntryOverheadUsd(input)).toBeNull();
   });
 });
 

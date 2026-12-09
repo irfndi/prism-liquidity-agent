@@ -3921,29 +3921,6 @@ function recordExitSweepEvents(
   });
 }
 
-/** EXIT event metadata for the chain-attribution path (unpriced reaps flagged). */
-function attributedExitMetadata(
-  pos: PositionRecord,
-  exitResultData: LiveExitResultData,
-  decision: AgentDecision,
-  settlementPending: number,
-  pricingUnresolved: boolean,
-) {
-  const unpriced = exitResultData.isEmptyReap || pricingUnresolved;
-  return {
-    settlementPending,
-    txSignature: exitResultData.txSignature,
-    exitReason: decision.reasoning,
-    ...(unpriced
-      ? {
-          pricing: "unresolved" as const,
-          ...(exitResultData.isEmptyReap ? { emptyReap: true } : undefined),
-          lastMarkUsd: pos.currentValueUsd,
-        }
-      : undefined),
-  };
-}
-
 function settleLiveExitAttribution(
   deps: LiveExecDeps,
   decision: AgentDecision,
@@ -3977,20 +3954,19 @@ function settleLiveExitAttribution(
         fatal: "Unable to persist all exit settlement jobs; reconciliation required",
       };
     }
-    const withdrawnUsd = exitResultData.withdrawnUsd ?? null;
-    const pricingUnresolved = withdrawnUsd === null;
-    // Empty reap: the account held zero liquidity, so the booked deposit
-    // may never have landed. Booking 0 reads as a break-even close and hides
-    // the row from the rolling halt, the pool kill switch and history.
-    const realizedPnlUsd =
-      exitResultData.isEmptyReap || pricingUnresolved || attributable.length > 0
-        ? null
-        : computeRealizedPnlUsd(
-            withdrawnUsd,
-            pos.cumulativeFeesClaimedUsd,
-            pos.depositedUsd,
-            pos.cumulativeRewardsClaimedUsd,
-          );
+    // Book the SAME ledger realized figure the non-attributed path books
+    // (net withdrawn + prior fees/rewards − deposit − modeled close costs;
+    // null when pricing or entry overhead is unresolved), regardless of
+    // settlement attribution. The settlement finalize keeps a non-null
+    // realized (#205: never clobber the withdrawal-based figure with a
+    // settlement-output one), so the EXIT-time booking must already be the
+    // like-measured one. Previously this path booked null for attributable
+    // exits and let post-swap settlement output fill realized later — that
+    // basis never contained the rent refund the entry overhead represents,
+    // so it drifted ~entry-overhead per close against the audit identity
+    // (live-verified 2026-12-09: 55/70 closes drifted ≈ +$2.96 each).
+    const computed = computeLedgerExitRealized(pos, exitResultData, liveCloseCostInput(deps, pos));
+    const realizedPnlUsd = computed.realizedPnlUsd;
     // Credit the sweep after the compute (see the helper): it is the only
     // writer of the fee/reward cumulatives on this path.
     yield* recordExitSweepEvents(deps, decision, pool, pos, exitResultData, now);
@@ -4021,13 +3997,18 @@ function settleLiveExitAttribution(
         valueUsd: exitResultData.withdrawnUsd ?? null,
         feesUsd: pos.cumulativeFeesClaimedUsd,
         price: pool.currentPrice,
-        metadata: attributedExitMetadata(
-          pos,
-          exitResultData,
-          decision,
-          attributable.length,
-          pricingUnresolved,
-        ),
+        metadata: {
+          ...buildExitMetadata(
+            realizedPnlUsd,
+            computed.pricingUnresolved,
+            pos.currentValueUsd,
+            exitResultData,
+            computed.modeledCostsUsd,
+            decision.reasoning,
+            computed.overheadUnknown,
+          ),
+          settlementPending: attributable.length,
+        },
         createdAt: now,
       })
       .pipe(Effect.catch(() => Effect.void));
@@ -4104,7 +4085,7 @@ function exitOverheadUnknown(pos: PositionRecord, isEmptyReap: boolean): boolean
   return (pos.entryOverheadUsd ?? null) === null;
 }
 
-function computeLedgerExitRealized(
+export function computeLedgerExitRealized(
   pos: PositionRecord,
   exitResultData: LiveExitResultData | null,
   costs: LiveCloseCostsParams,
