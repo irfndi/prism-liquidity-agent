@@ -1204,7 +1204,7 @@ describe("settlement job processing", () => {
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
 
     expect(processed?.status).toBe("terminal");
-    expect(processed?.error).toContain("expired without evidence");
+    expect(processed?.error).toContain("reconciliation expired");
   });
 
   it("distinguishes confirmed swap evidence from an unavailable SOL price", async () => {
@@ -1234,6 +1234,9 @@ describe("settlement job processing", () => {
     expect(processed).toMatchObject({
       status: "prepared",
       error: "Confirmed swap output found but SOL price unavailable for USD conversion",
+      // The observed output is retained on the job even while unpriceable,
+      // so a later retry (or terminal record) never loses known proceeds.
+      confirmedOutputAtomic: "1000000000",
     });
   });
 
@@ -1422,7 +1425,7 @@ describe("issue #166 settlement recovery", () => {
     expect(isTransientSettlementError(null)).toBe(false);
   });
 
-  it("never terminalizes a rate-limited settlement past expiry — it stays retryable", async () => {
+  it("terminalizes a rate-limited settlement once the max-pending window passes (bounded retries)", async () => {
     // Given a pending job whose max-pending window already passed, and a
     // Jupiter rate limit on every quote.
     const job = settlementJob({ expiresAt: 9_000 });
@@ -1447,14 +1450,17 @@ describe("issue #166 settlement recovery", () => {
     // When
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
 
-    // Then the job resumes with backoff instead of going terminal — a 429
-    // clears, so the token still gets sold on a later attempt.
+    // Then the job terminalizes at expiry even though the failure is
+    // transient: unbounded transient retries past the window kept expired
+    // jobs active forever and re-armed settlement_overdue through outages.
+    // Nothing was broadcast (quote-stage failure), so terminal is safe —
+    // the orphan sweep re-creates the sale once the outage clears.
     expect(processed).toMatchObject({
-      status: "retryable",
+      status: "terminal",
       attempts: 1,
-      nextRetryAt: 11_000,
-      error: "Jupiter quote failed: 429",
+      nextRetryAt: null,
     });
+    expect(processed?.error).toContain("expired during outage");
   });
 
   it("terminalizes a non-transient settlement failure once the max-pending window passes", async () => {

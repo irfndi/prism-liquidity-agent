@@ -1550,7 +1550,8 @@ export const DbLive = (dbPath?: string) =>
                 -- stamps a fresh one; without this the revival only lived in
                 -- memory and the next cycle reloaded the stale timestamp.
                 created_at = excluded.created_at,
-                updated_at = excluded.updated_at`,
+                updated_at = excluded.updated_at
+              WHERE settlement_jobs.status != 'confirmed' OR excluded.status = 'confirmed'`,
               job.id,
               job.walletAddress,
               job.agentInstanceId,
