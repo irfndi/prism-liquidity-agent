@@ -223,6 +223,95 @@ describe("entryConfidenceForMetrics (provenance-aware)", () => {
   });
 });
 
+describe("momentum boost wiring in the decision loop", () => {
+  const RISING = "MomentumRisingPool11111111111111111111111111111";
+
+  it("executed ENTER confidence includes the drift boost (regression: unstamped metrics zeroed it)", async () => {
+    let call = 0;
+    // Fixture tuned so computeMetrics lands feeIl ≈ 2.5 (static conf ≈0.626
+    // < 0.65; full momentum boost +0.05 → ≈0.676 crosses). Verified against
+    // DLMMStrategy.computeMetrics directly (fees 150/binStep 50/TVL 100k).
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        {
+          [RISING]: makePool({
+            address: RISING,
+            tvlUsd: 100_000,
+            fees24hUsd: 150,
+            binStep: 50,
+          }),
+        },
+        {
+          getPoolState: (addr: string) => {
+            call += 1;
+            const cycle = Math.floor(call / 3);
+            return Effect.succeed(
+              makePool({
+                address: addr,
+                tvlUsd: 100_000,
+                fees24hUsd: 150,
+                binStep: 50,
+                activeBinId: 5000 + 30 * cycle,
+              }),
+            );
+          },
+        },
+      ),
+      configOverrides: {
+        paperTrading: true,
+        scanIntervalMs: 100,
+        watchlistPools: [RISING],
+        marketScanMaxNegativeDriftBins: -8,
+        volatilityLookbackSnapshots: 12,
+        minPoolTvlUsd: 25_000,
+      },
+      datapi: {
+        getPoolData: (addr: string) =>
+          Effect.succeed(
+            addr === RISING
+              ? makeDatapiStats({
+                  address: addr,
+                  tvlUsd: 100_000,
+                  volume24hUsd: 30_000,
+                  fees24hUsd: 150,
+                })
+              : null,
+          ),
+      },
+    });
+    const test = Effect.gen(function* () {
+      const audit = yield* AuditService;
+      const waitForEnter = Effect.gen(function* () {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          const decisions = yield* audit.getRecentDecisions(100);
+          const executed = decisions.filter(
+            (d) => d.action === "ENTER" && d.executed && d.poolAddress === RISING,
+          );
+          if (executed.length > 0) return executed;
+          yield* Effect.sleep(250);
+        }
+        return yield* Effect.fail(new Error("no executed ENTER within 30s of cycles"));
+      });
+      return yield* Effect.raceFirst(program, waitForEnter);
+    });
+    const enters = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{ confidence: number; metrics: { feeIlRatio: number } }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const first = enters[0]!;
+    const staticConf = normalEntryConfidence(first.metrics.feeIlRatio, 0);
+    // The fixture must leave headroom below the 0.85 cap or the boost is
+    // invisible — fail loudly here rather than passing vacuously.
+    expect(staticConf).toBeLessThan(0.85);
+    expect(first.confidence).toBeGreaterThan(staticConf);
+  }, 60_000);
+});
+
 describe("drift gate in the decision loop", () => {
   const POOL = "MomentumFallingPool111111111111111111111111111111";
   const NEUTRAL = "MomentumNeutralPool11111111111111111111111111111";

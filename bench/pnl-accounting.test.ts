@@ -796,15 +796,15 @@ describe("paper lifecycle PnL accounting", () => {
     expect(outcome.cashFlows[0]).toBe(-1000);
     // Cash returns the marked principal, accrued paper fees/rewards, and
     // subtracts the same modeled lifetime costs used by realized PnL.
-    expect(outcome.cashFlows[1]).toBeCloseTo(1113.74, 2);
+    expect(outcome.cashFlows[1]).toBeCloseTo(1113.748, 2);
     expect(outcome.active).toHaveLength(0);
     expect(outcome.closed).toHaveLength(1);
 
     const closed = outcome.closed[0]!;
     // Net realized = gross (1100 + 25 − 1000 = 125) minus modeled lifetime
-    // costs: round trip 2×0.005×1000 + 2×0.005 = 10.01, harvest ~0 (seconds
-    // old), conversion 0.05×25 = 1.25 → 125 − 11.26 = 113.74.
-    expect(closed.realizedPnlUsd).toBeCloseTo(113.74, 2);
+    // costs: round trip 2×0.005×1000 + 2×0.001 = 10.002, harvest ~0 (seconds
+    // old), conversion 0.05×25 = 1.25 → 125 − 11.252 = 113.748.
+    expect(closed.realizedPnlUsd).toBeCloseTo(113.748, 2);
     expect(closed.closedAt).not.toBeNull();
 
     expect(outcome.events.map((e) => e.event)).toEqual(["ENTER", "CLAIM", "EXIT"]);

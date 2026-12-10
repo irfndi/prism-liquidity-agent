@@ -130,6 +130,7 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     kind: "number",
     field: "expectedProfitHoldingMs",
     min: 0,
+    max: 2_592_000_000,
     default: 0,
   },
   {

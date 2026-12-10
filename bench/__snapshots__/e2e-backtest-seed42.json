@@ -1,29 +1,29 @@
 [
   {
     "Config": "C1-conservative",
-    "Net PnL": "$-127",
+    "Net PnL": "$-129",
     "Fees": "$13",
-    "IL": "$83",
+    "IL": "$80",
     "Rebal": 0,
-    "Win %": "0%",
-    "Sharpe": "-7.53",
-    "Admits": "2/2",
-    "Rejects": "-",
-    "Exit WR": "trailing-stop:0% il-dominance:100%",
-    "Hold(h)": "trailing-stop:9.7 il-dominance:34.5"
-  },
-  {
-    "Config": "C2-balanced",
-    "Net PnL": "$-82",
-    "Fees": "$13",
-    "IL": "$129",
-    "Rebal": 0,
-    "Win %": "0%",
-    "Sharpe": "-5.07",
+    "Win %": "50%",
+    "Sharpe": "-7.72",
     "Admits": "3/3",
     "Rejects": "-",
     "Exit WR": "trailing-stop:0% il-dominance:100%",
-    "Hold(h)": "trailing-stop:9.5 il-dominance:25.0"
+    "Hold(h)": "trailing-stop:9.7 il-dominance:35.0"
+  },
+  {
+    "Config": "C2-balanced",
+    "Net PnL": "$-81",
+    "Fees": "$13",
+    "IL": "$122",
+    "Rebal": 0,
+    "Win %": "67%",
+    "Sharpe": "-5.00",
+    "Admits": "4/4",
+    "Rejects": "-",
+    "Exit WR": "trailing-stop:0% il-dominance:100%",
+    "Hold(h)": "trailing-stop:9.5 il-dominance:24.9"
   },
   {
     "Config": "C3-aggressive",
@@ -31,7 +31,7 @@
     "Fees": "$12",
     "IL": "$174",
     "Rebal": 0,
-    "Win %": "0%",
+    "Win %": "67%",
     "Sharpe": "-6.74",
     "Admits": "4/4",
     "Rejects": "-",
@@ -40,15 +40,15 @@
   },
   {
     "Config": "C4-wide-patient",
-    "Net PnL": "$-126",
+    "Net PnL": "$-129",
     "Fees": "$13",
-    "IL": "$92",
+    "IL": "$80",
     "Rebal": 0,
-    "Win %": "0%",
-    "Sharpe": "-7.48",
-    "Admits": "2/2",
+    "Win %": "50%",
+    "Sharpe": "-7.72",
+    "Admits": "3/3",
     "Rejects": "-",
-    "Exit WR": "trailing-stop:0% drift:100%",
-    "Hold(h)": "trailing-stop:9.7 drift:31.5"
+    "Exit WR": "trailing-stop:0% il-dominance:100%",
+    "Hold(h)": "trailing-stop:9.7 il-dominance:35.0"
   }
 ]

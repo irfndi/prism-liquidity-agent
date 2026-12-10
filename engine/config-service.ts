@@ -1637,7 +1637,14 @@ const loadConfig = Effect.gen(function* () {
     1_000_000_000,
   );
   const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
-  const expectedProfitHoldingMs = yield* validatedNumber("EXPECTED_PROFIT_HOLDING_MS", 0, 0);
+  // Clamped to [0, 30d]: unbounded values silently disable the gate
+  // (expected → +inf) or, near 0, block every measured ENTER. 0 = legacy proxy.
+  const expectedProfitHoldingMs = yield* validatedNumber(
+    "EXPECTED_PROFIT_HOLDING_MS",
+    0,
+    0,
+    30 * 24 * 60 * 60 * 1000,
+  );
 
   // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
   const idleRedeployEnabled = yield* Config.Boolean("IDLE_REDEPLOY_ENABLED").pipe(

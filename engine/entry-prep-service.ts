@@ -265,16 +265,16 @@ function priceOrZero(prices: Record<string, number>, mint: string): number {
   return prices[mint] ?? 0;
 }
 
-/** Mints whose prices the preparation must load (runner xOnly skips the Y leg). */
-function prepPriceMints(
-  tokenX: string,
-  tokenY: string,
-  xOnly: boolean,
-  solFunded: boolean,
-): string[] {
-  if (xOnly) return solFunded ? [tokenX, SOL_MINT] : [tokenX];
-  if (solFunded) return [tokenX, tokenY, SOL_MINT];
-  return [tokenX, tokenY];
+/**
+ * Mints whose prices the preparation must load (runner xOnly skips the Y
+ * leg). SOL_MINT is ALWAYS included: prep receipts price their on-chain tx
+ * fee in SOL lamports (`swapFeeUsd`), so a USDC-funded prep on a non-SOL
+ * pool needs the SOL price too — omitting it made every such receipt's
+ * feeUsd null, poisoning entry overhead (and thus realized PnL) forever.
+ */
+function prepPriceMints(tokenX: string, tokenY: string, xOnly: boolean): string[] {
+  const mints = xOnly ? [tokenX] : [tokenX, tokenY];
+  return mints.includes(SOL_MINT) ? mints : [...mints, SOL_MINT];
 }
 
 /** Leg-price gate (runner xOnly skips the Y leg). */
@@ -372,10 +372,18 @@ function swapFeeUsd(
 ): Effect.Effect<number | null, never> {
   const getOutput = adapter.getConfirmedSwapOutput;
   if (!getOutput || !(solPriceUsd > 0)) return Effect.succeed(null);
-  return getOutput(signature).pipe(
-    Effect.map((evidence) => (evidence ? (Number(evidence.feeAtomic) / 1e9) * solPriceUsd : null)),
-    Effect.catch(() => Effect.succeed(null)),
-  );
+  // The swap already confirmed before this read, so a null evidence is RPC
+  // visibility lag, not a missing fee — retry briefly before concluding
+  // unknown (a single miss otherwise permanently NULLs the position's
+  // realized derivation for a ~$0.001 fee).
+  return Effect.gen(function* () {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const evidence = yield* getOutput(signature).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (evidence) return (Number(evidence.feeAtomic) / 1e9) * solPriceUsd;
+      if (attempt < 2) yield* Effect.sleep(150);
+    }
+    return null;
+  });
 }
 
 function solSwapOps(adapter: AdapterApi): SolSwapOps | null {
@@ -610,7 +618,6 @@ export const EntryPrepLive = Layer.effect(
     function loadPrepMarketData(
       poolAddress: string,
       xOnly: boolean,
-      solFunded: boolean,
     ): Effect.Effect<
       {
         pool: Effect.Success<ReturnType<typeof adapter.getPoolState>>;
@@ -638,7 +645,7 @@ export const EntryPrepLive = Layer.effect(
         const [prices, tokenXDecimals, maybeTokenYDecimals] = yield* Effect.all(
           [
             adapter
-              .getTokenPrices(prepPriceMints(pool.tokenX, pool.tokenY, xOnly, solFunded))
+              .getTokenPrices(prepPriceMints(pool.tokenX, pool.tokenY, xOnly))
               .pipe(
                 Effect.mapError((err) =>
                   makePrepError(
@@ -750,7 +757,7 @@ export const EntryPrepLive = Layer.effect(
           }
 
           const { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice } =
-            yield* loadPrepMarketData(poolAddress, xOnly, solFunded);
+            yield* loadPrepMarketData(poolAddress, xOnly);
 
           const { requiredX, requiredY } = yield* resolvePrepRequirements({
             poolAddress,
@@ -986,7 +993,19 @@ export const EntryPrepLive = Layer.effect(
               let submittedCount = 0;
               const receipts: EntryPreparationReceipt[] = [];
               for (const { deficit, operation } of prepared) {
-                const balanceBefore = yield* readMintBalance(deficit.mint, poolAddress);
+                const balanceBefore = yield* readMintBalance(deficit.mint, poolAddress).pipe(
+                  Effect.mapError((err) =>
+                    makePrepError(
+                      "SWAP_TRANSACTION_FAILED",
+                      `Pre-swap balance read failed for ${deficit.mint}: ${String(err)}`,
+                      poolAddress,
+                      err,
+                      receipts.length === 0
+                        ? undefined
+                        : { status: "partial", receipts: [...receipts] },
+                    ),
+                  ),
+                );
                 const signature = yield* swapOps
                   .submitSwap(operation)
                   .pipe(
@@ -1207,7 +1226,19 @@ export const EntryPrepLive = Layer.effect(
                 );
                 yield* failOnTinyUsdcInput(usdcInputAtomic, deficit.mint);
                 const quoteData = preflightedQuotes.get(deficit.mint);
-                const balanceBefore = yield* readMintBalance(deficit.mint, poolAddress);
+                const balanceBefore = yield* readMintBalance(deficit.mint, poolAddress).pipe(
+                  Effect.mapError((err) =>
+                    makePrepError(
+                      "SWAP_TRANSACTION_FAILED",
+                      `Pre-swap balance read failed for ${deficit.mint}: ${String(err)}`,
+                      poolAddress,
+                      err,
+                      receipts.length === 0
+                        ? undefined
+                        : { status: "partial" as const, receipts: [...receipts] },
+                    ),
+                  ),
+                );
                 const txSig = yield* adapter
                   .swapUSDCForToken(deficit.mint, usdcInputAtomic, quoteData)
                   .pipe(
@@ -1235,7 +1266,34 @@ export const EntryPrepLive = Layer.effect(
                     }),
                   );
                 swapped = true;
-                const balanceAfter = yield* readMintBalance(deficit.mint, poolAddress);
+                const balanceAfter = yield* readMintBalance(deficit.mint, poolAddress).pipe(
+                  Effect.mapError((err) =>
+                    makePrepError(
+                      "SWAP_TRANSACTION_FAILED",
+                      `Swap ${txSig} submitted but fill could not be read: ${String(err)}`,
+                      poolAddress,
+                      err,
+                      {
+                        status: "partial",
+                        receipts: [
+                          ...receipts,
+                          {
+                            inputMint: USDC_MINT,
+                            outputMint: deficit.mint,
+                            inputAmountAtomic: usdcInputAtomic,
+                            acquiredAmountAtomic: 0n,
+                            txSignature: txSig,
+                            // Fill unreadable → acquired/fee unknown (cost
+                            // books as unknown, never as zero).
+                            inputUsd: atomicUsdOrNull(usdcInputAtomic, USDC_DECIMALS, 1),
+                            acquiredUsd: null,
+                            feeUsd: null,
+                          },
+                        ],
+                      },
+                    ),
+                  ),
+                );
                 const acquiredAmountAtomic = acquiredFill(balanceBefore, balanceAfter);
                 const feeUsd = yield* swapFeeUsd(adapter, txSig, solPrice);
                 receipts.push({

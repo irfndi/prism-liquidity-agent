@@ -673,7 +673,9 @@ export function evaluateAgentRebalanceCapitalGates(
   input: AgentRebalanceCapitalGateInput,
 ): AgentRebalanceGateResult {
   const timeSinceRebal = input.now - input.lastRebalanceAt;
-  const floorMs = input.minIntervalFloorMs ?? 0;
+  // The floor binds only the grace bypass (mirrors the deterministic path):
+  // satisfying the configured interval on its own terms is never floored.
+  const floorMs = input.oorGraceExpired ? (input.minIntervalFloorMs ?? 0) : 0;
   if (floorMs > 0 && timeSinceRebal < floorMs) {
     return {
       approved: false,

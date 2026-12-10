@@ -5834,8 +5834,8 @@ export const makeAdapterLive = (
         // Mirrors the claimFees pricing above but on the gross pending
         // feeX/feeY (no platform split yet) — the gate compares against the
         // whole claimable amount. Null when either leg is unpriceable so
-        // callers fail open (fee capture is protective). Fails on read errors;
-        // the gate also fails open on failure.
+        // callers fail CLOSED (skip this cycle; exit sweep still credits).
+        // Fails on read errors; the gate also fails closed on failure.
         getClaimableFeesUsd: (poolAddress, positionPubKey) =>
           Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
