@@ -29,7 +29,7 @@ import type {
 import type { PrismStateSnapshot } from "./state-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
-import type { EvolvableThresholds, OutcomeRecord } from "./strategy-service.js";
+import type { EvolvableThresholds, LaneOutcomeRecord } from "./strategy-service.js";
 import type { ClaimedReward } from "./rewards.js";
 import type { DiscoverPoolsError, EntryPrepError } from "./errors.js";
 import type { CopySignalApi } from "./copy-trading-signals.js";
@@ -1494,7 +1494,7 @@ export interface DbApi {
   readonly saveEvolvedThresholds: (thresholds: EvolvableThresholds) => Effect.Effect<void, Error>;
   readonly getClosedPositionOutcomes: (
     limit: number,
-  ) => Effect.Effect<ReadonlyArray<OutcomeRecord>, Error>;
+  ) => Effect.Effect<ReadonlyArray<LaneOutcomeRecord>, Error>;
 
   readonly getSignalWeights: () => Effect.Effect<SignalWeights | null, Error>;
   readonly saveSignalWeights: (weights: SignalWeights) => Effect.Effect<void, Error>;

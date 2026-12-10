@@ -23,6 +23,7 @@ import {
   MIN_FEE_IL_EVOLVED_MIN,
   MIN_FEE_IL_EVOLVED_MAX,
   MAX_FEE_IL_RATIO,
+  laneCapAllows,
 } from "../engine/strategy-service.js";
 import {
   isTaExhausted,
@@ -855,6 +856,20 @@ describeIf("bend parity", () => {
       const bend = runBendBool(
         `K.volume_auth_fires(${bendBool(v.measured)}, ${v.authMilli}n, ${v.thresholdMilli}n)`,
       );
+      expect(bend).toBe(ts);
+    }
+
+    // AX-I: normal-lane cap frontier (cap 0 = unlimited).
+    const laneVectors = [
+      { open: 99, cap: 0 },
+      { open: 2, cap: 3 },
+      { open: 3, cap: 3 },
+      { open: 5, cap: 3 },
+      { open: 0, cap: 1 },
+    ] as const;
+    for (const v of laneVectors) {
+      const ts = laneCapAllows(v.open, v.cap);
+      const bend = runBendBool(`K.lane_cap_allows(${v.open}n, ${v.cap}n)`);
       expect(bend).toBe(ts);
     }
   });

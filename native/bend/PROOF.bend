@@ -592,6 +592,15 @@ def L.volume_auth_at_threshold_holds():
 def L.volume_auth_unmeasured_never_fires():
   {==}
 
+def L.lane_cap_zero_means_unlimited():
+  {==}
+
+def L.lane_cap_below_allows():
+  {==}
+
+def L.lane_cap_at_cap_blocks():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

@@ -1166,7 +1166,7 @@ export const DbLive = (dbPath?: string) =>
                   ...params: unknown[]
                 ) => { lastInsertRowid: number | bigint }
               )(
-                `INSERT INTO signal_snapshots (pool_address, timestamp, fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd, tvl_velocity, volatility_stddev, bin_step, action, confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO signal_snapshots (pool_address, timestamp, fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd, tvl_velocity, volatility_stddev, bin_step, action, confidence, position_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 snapshot.poolAddress,
                 snapshot.timestamp,
                 snapshot.feeIlRatio,
@@ -1178,6 +1178,7 @@ export const DbLive = (dbPath?: string) =>
                 snapshot.binStep,
                 snapshot.action,
                 snapshot.confidence,
+                snapshot.positionMode ?? null,
               );
             return Number(result.lastInsertRowid);
           }),
@@ -1318,7 +1319,8 @@ export const DbLive = (dbPath?: string) =>
                 volume_authenticity as volumeAuthenticity,
                 bin_utilization as binUtilization,
                 outcome_pnl_usd as pnlUsd,
-                outcome_recorded_at as outcomeRecordedAt
+                outcome_recorded_at as outcomeRecordedAt,
+                position_mode as positionMode
               FROM signal_snapshots
               WHERE outcome_recorded_at IS NOT NULL
                 AND outcome_pnl_usd IS NOT NULL
@@ -1333,6 +1335,7 @@ export const DbLive = (dbPath?: string) =>
               binUtilization: Number(r.binUtilization),
               pnlUsd: Number(r.pnlUsd),
               outcomeRecordedAt: Number(r.outcomeRecordedAt),
+              positionMode: r.positionMode != null ? String(r.positionMode) : null,
             }));
           }),
 

@@ -743,5 +743,10 @@ def expected_profit_blocks(
 def volume_auth_fires(measured: Bool, +auth_milli: Nat, +threshold_milli: Nat) -> Bool:
   Bool.and(measured, Nat.is_lt(auth_milli, threshold_milli))
 
+# Normal-lane open-position cap (AX-I): allows iff the cap is disabled
+# (0, encoded cap < 1n) OR the lane is below the cap. Counts are positions.
+def lane_cap_allows(+open_n: Nat, +cap_n: Nat) -> Bool:
+  Bool.or(Nat.is_lt(cap_n, 1n), Nat.is_lt(open_n, cap_n))
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)

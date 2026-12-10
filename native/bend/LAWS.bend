@@ -673,3 +673,14 @@ law volume_auth_at_threshold_holds:
 
 law volume_auth_unmeasured_never_fires:
   {K.volume_auth_fires(False{}, 0n, 700n) == False{} : Bool}
+
+# ── Normal-lane cap (AX-I) ────────────────────────────────────────────────
+
+law lane_cap_zero_means_unlimited:
+  {K.lane_cap_allows(99n, 0n) == True{} : Bool}
+
+law lane_cap_below_allows:
+  {K.lane_cap_allows(2n, 3n) == True{} : Bool}
+
+law lane_cap_at_cap_blocks:
+  {K.lane_cap_allows(3n, 3n) == False{} : Bool}
