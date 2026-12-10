@@ -13249,13 +13249,42 @@ export const program = Effect.gen(function* () {
        * A current stint that began within ~2 scan intervals of entry proves
        * the position was never observed in-range (never filled in paper's
        * cycle-sampled model) — unlike zero booked fees, which an unmeasured
-       * (non-datapi) source also produces for a filled position.
+       * (non-datapi) source also produces for a filled position. The
+       * converse is NOT proof of a fill: a delayed first scan (>2 intervals
+       * after entry, e.g. engine downtime) also returns false here, which
+       * merely fails chase closed. Relist fill evidence is positive-only
+       * (see `paperInRangeObservedFromSnapshots`).
        */
       function paperNeverInRangeSinceEntry(pos: PositionRecord): boolean {
         if (pos.outOfRangeSince === null) return false;
         const sinceEntryMs = pos.outOfRangeSince - pos.timestamp;
         const windowMs = 2 * Math.max(1, config.scanIntervalMs);
         return sinceEntryMs >= 0 && sinceEntryMs <= windowMs;
+      }
+
+      /**
+       * POSITIVE paper in-range evidence for the relist fork: a pool snapshot
+       * since entry with the active bin inside the position's range. The
+       * negation of `paperNeverInRangeSinceEntry` is NOT proof of a fill —
+       * a delayed first scan (engine down / pool unscanned for >2 intervals
+       * after entry) also yields false there. Snapshots are only captured
+       * when the pool is scanned, so no in-range snapshot ⇒ no positive
+       * evidence ⇒ relist stays unproven (fees>0 remains the other proof).
+       * Range changed since entry (`lastRebalanceAt > 0`) makes current
+       * bounds vs old snapshots unsound → no evidence.
+       */
+      function paperInRangeObservedFromSnapshots(
+        pos: PositionRecord,
+      ): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (pos.lastRebalanceAt > 0) return false;
+          const snaps = yield* db
+            .getSnapshots(poolAddress, pos.timestamp, Date.now())
+            .pipe(Effect.catch(() => Effect.succeed([])));
+          return snaps.some(
+            (s) => s.activeBinId >= pos.lowerBinId && s.activeBinId <= pos.upperBinId,
+          );
+        });
       }
 
       /**
@@ -13390,6 +13419,7 @@ export const program = Effect.gen(function* () {
           if (!(pos.launchRunner === true && pos.positionMode === "launch")) return null;
           // Paper repositioning must never reshape a live-tracked row.
           if (config.paperTrading && pos.positionPubKey !== null) return null;
+          const paperInRangeObserved = yield* paperInRangeObservedFromSnapshots(pos);
           const plan = planRunnerRelistForFacts({
             entryAmountXUsd: pos.entryAmountXUsd,
             entryAmountYUsd: pos.entryAmountYUsd,
@@ -13407,7 +13437,7 @@ export const program = Effect.gen(function* () {
               config.launchRunnerHalfWidthBins,
               config.maxRebalanceRangeBins,
             ),
-            paperInRangeObserved: !paperNeverInRangeSinceEntry(pos),
+            paperInRangeObserved,
           });
           if (plan.kind === "blocked-live") {
             logger.info(

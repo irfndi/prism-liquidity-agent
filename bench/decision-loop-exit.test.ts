@@ -724,18 +724,49 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
     expect(saved?.lowerBinId).toBe(4_872);
   }, 15_000);
 
-  it("never chases a paper dip once an in-range scan was observed, even with zero booked fees", async () => {
+  it("a delayed first scan proves neither fork: no chase, and no relist without positive in-range evidence", async () => {
     const pos = dipPosition(0);
     // Entry 5h ago; the current OOR stint began long after entry (past the
-    // 2-scan-interval first-stint window), which proves an in-range
-    // observation intervened (trackPositionRange resets the stint on
-    // in-range scans) — a fill, despite zero fees (unmeasured source books
-    // no accrual).
+    // 2-scan-interval first-stint window). That alone is NOT fill proof —
+    // a delayed first scan (downtime/unscanned pool) looks identical. With
+    // zero fees and no in-range snapshot, neither fork may fire.
     pos.timestamp = Date.now() - 5 * 3_600_000;
     pos.outOfRangeSince = Date.now() - 60_000;
     const { decisions } = await runWithPosition(chaseLayer(), pos);
     expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
-    // The filled fork still fires: relist proves via in-range evidence.
+    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(false);
+  }, 15_000);
+
+  it("relists on positive snapshot evidence of an in-range scan, even with zero booked fees", async () => {
+    const pos = dipPosition(0);
+    const enteredAt = Date.now() - 5 * 3_600_000;
+    pos.timestamp = enteredAt;
+    pos.outOfRangeSince = Date.now() - 60_000;
+    const testRun = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(pos);
+      yield* db.saveSnapshot({
+        poolAddress: POOL,
+        timestamp: enteredAt + 600_000,
+        activeBinId: 4_877, // inside the dip band [4872, 4882] at capture time
+        tvlUsd: 100_000,
+        volume24hUsd: 30_000,
+        fees24hUsd: 300,
+        apr: 60,
+        currentPrice: 150,
+        binStep: 10,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        binArray: makeBinArray(),
+      });
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<DecisionRow[], Error, never>>(Effect.provide(testRun, chaseLayer())),
+    );
+    expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
     expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(true);
   }, 15_000);
 
