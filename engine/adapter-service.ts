@@ -6501,7 +6501,14 @@ export const makeAdapterLive = (
                 }),
               );
             }
-            const pageSize = safeMeteoraPageSize(baseUrl) ?? 1000;
+            // BR6: consumers keep at most 50 pools after the TVL filter
+            // (.slice(0, 50) below); fetching 1,000-row pages (~1.6 MB raw)
+            // for that is the last large /pools consumer (box meter: ~1.6 MB
+            // bursts on screener cycles). Cap at 100 = 2x slice headroom for
+            // the TVL pre-filter. Rotation still advances page by page.
+            const pageSize = Math.min(safeMeteoraPageSize(baseUrl) ?? 1000, 100);
+            // Non-recurring (one-shot) callers keep their operator URL
+            // verbatim; the BR6 cap binds the recurring per-cycle path.
             const url =
               requestedPage === null
                 ? baseUrl
