@@ -1,4 +1,4 @@
-// ../.bun/install/cache/links/@oxlint+plugins@1.95.0-9073b3d1b2a86f35/node_modules/@oxlint/plugins/index.js
+// ../../../../.bun/install/cache/links/@oxlint+plugins@1.97.0-2692bb76b5b33e64/node_modules/@oxlint/plugins/index.js
 function defineRule(rule) {
   return rule;
 }

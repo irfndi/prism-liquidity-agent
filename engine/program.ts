@@ -11245,13 +11245,11 @@ export const program = Effect.gen(function* () {
           // fees (pnl.ts), so crediting the value column too would double-add.
           function accruePaperPositionFees(): Effect.Effect<void, never> {
             return Effect.gen(function* () {
-              if (
-                !(
-                  config.paperTrading &&
-                  pos.positionPubKey == null &&
-                  pool.statsSource === "datapi"
-                )
-              ) {
+              if (!(
+                config.paperTrading &&
+                pos.positionPubKey == null &&
+                pool.statsSource === "datapi"
+              )) {
                 return;
               }
               const now = Date.now();
@@ -12158,14 +12156,12 @@ export const program = Effect.gen(function* () {
         pos: PositionRecord,
       ): Effect.Effect<AgentDecision | null, Error> {
         const yieldWindowMature = economicExitMature(pos);
-        if (
-          !(
-            yieldWindowMature &&
-            pos.positionMode !== "launch" &&
-            pool.statsSource === "datapi" &&
-            poolFeeAprPct > 0
-          )
-        ) {
+        if (!(
+          yieldWindowMature &&
+          pos.positionMode !== "launch" &&
+          pool.statsSource === "datapi" &&
+          poolFeeAprPct > 0
+        )) {
           return Effect.succeed(null);
         }
         return Effect.gen(function* () {
@@ -13559,13 +13555,11 @@ export const program = Effect.gen(function* () {
           // through to the generic gate.
           function checkRunnerDriftGate(): Effect.Effect<boolean, never> {
             return Effect.gen(function* () {
-              if (
-                !(
-                  isMarketRunner(poolAddress) &&
-                  netDriftBins <
-                    (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS)
-                )
-              ) {
+              if (!(
+                isMarketRunner(poolAddress) &&
+                netDriftBins <
+                  (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS)
+              )) {
                 return false;
               }
               console.info(
@@ -13645,16 +13639,14 @@ export const program = Effect.gen(function* () {
           // thesis IS post-drawdown entry. Applies to the NORMAL/market lane only.
           function checkDriftEnterGate(): Effect.Effect<boolean, never> {
             return Effect.gen(function* () {
-              if (
-                !(
-                  !isMarketRunner(poolAddress) &&
-                  !launchScanPools.has(poolAddress) &&
-                  driftGateRejected(
-                    netDriftBins,
-                    config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-                  )
+              if (!(
+                !isMarketRunner(poolAddress) &&
+                !launchScanPools.has(poolAddress) &&
+                driftGateRejected(
+                  netDriftBins,
+                  config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
                 )
-              ) {
+              )) {
                 return false;
               }
               console.info(
@@ -13691,13 +13683,11 @@ export const program = Effect.gen(function* () {
           // from EVERY ENTER gate when feeIlRatioKnown=false (datapi-only).
           function checkFeeIlEnterGate(): Effect.Effect<boolean, never> {
             return Effect.gen(function* () {
-              if (
-                !(
-                  config.ilProtectionEnabled === true &&
-                  hasMeasuredFees(metrics) &&
-                  feeIlRatio < config.minFeeIlRatio
-                )
-              ) {
+              if (!(
+                config.ilProtectionEnabled === true &&
+                hasMeasuredFees(metrics) &&
+                feeIlRatio < config.minFeeIlRatio
+              )) {
                 return false;
               }
               yield* audit
@@ -13944,13 +13934,11 @@ export const program = Effect.gen(function* () {
             // pool with no history cannot prove a decline.
             function checkLaunchDriftGate(): Effect.Effect<boolean, never> {
               return Effect.gen(function* () {
-                if (
-                  !(
-                    config.launchScanEnabled === true &&
-                    netDriftBins <
-                      (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS)
-                  )
-                ) {
+                if (!(
+                  config.launchScanEnabled === true &&
+                  netDriftBins <
+                    (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS)
+                )) {
                   return false;
                 }
                 console.info(
@@ -14100,13 +14088,11 @@ export const program = Effect.gen(function* () {
                   launchSizeUsd: number,
                 ): Effect.Effect<boolean, never> {
                   return Effect.gen(function* () {
-                    if (
-                      !(
-                        config.marketScanRunnerEnabled === true &&
-                        hasMeasuredFees(metrics) &&
-                        launchSizeUsd > 0
-                      )
-                    ) {
+                    if (!(
+                      config.marketScanRunnerEnabled === true &&
+                      hasMeasuredFees(metrics) &&
+                      launchSizeUsd > 0
+                    )) {
                       return false;
                     }
                     const entryNetPct = computePositionNetDailyPct(
@@ -15053,13 +15039,11 @@ export const program = Effect.gen(function* () {
                 decision.positionId,
                 trackedPositions,
               );
-              if (
-                !(
-                  validation.valid &&
-                  validation.adjustedDecision?.action === "REBALANCE" &&
-                  gatePos !== undefined
-                )
-              ) {
+              if (!(
+                validation.valid &&
+                validation.adjustedDecision?.action === "REBALANCE" &&
+                gatePos !== undefined
+              )) {
                 return validation;
               }
               const positionCenter = (gatePos.lowerBinId + gatePos.upperBinId) / 2;
@@ -16270,14 +16254,12 @@ export const program = Effect.gen(function* () {
 
           function armDailyDrawdownPause(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
-              if (
-                !(
-                  autonomousExecution &&
-                  activeSafetyPause?.resolvedAt !== null &&
-                  config.maxDailyDrawdownPct > 0 &&
-                  dailyDrawdownPct >= config.maxDailyDrawdownPct
-                )
-              ) {
+              if (!(
+                autonomousExecution &&
+                activeSafetyPause?.resolvedAt !== null &&
+                config.maxDailyDrawdownPct > 0 &&
+                dailyDrawdownPct >= config.maxDailyDrawdownPct
+              )) {
                 return;
               }
               activeSafetyPause = {

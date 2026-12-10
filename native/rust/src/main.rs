@@ -2858,7 +2858,7 @@ mod jev {
             max_positions: i64,
         ) -> Self {
             let client = if enabled && !api_key.trim().is_empty() {
-                let _ = rustls::crypto::ring::default_provider().install_default();
+                crate::install_ring_provider();
                 Client::builder()
                     .timeout(Duration::from_millis(timeout_ms))
                     .build()
@@ -4948,7 +4948,7 @@ mod datapi {
         // without going through main — and `install_default()` is Err-safe
         // when one is already installed, so this keeps every entry point
         // correct by construction.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_ring_provider();
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
             .build()
@@ -4983,12 +4983,23 @@ fn wants_usage(args: &[String]) -> bool {
     !args.iter().any(|a| a != "--help" && a != "-h")
 }
 
+/// Install the `ring` crypto provider as the process default (idempotent —
+/// `install_default` errors when one is already set, which is fine).
+///
+/// `default_provider()` is deprecated upstream for lacking post-quantum kx
+/// groups; we pin `ring` deliberately (see Cargo.toml: no cmake/nasm/clang
+/// on the build box) and this client talks only to Solana RPC/Data-API
+/// endpoints, so the allow is scoped here with the rationale recorded.
+#[allow(deprecated)]
+fn install_ring_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 fn main() {
     // reqwest with `rustls-no-provider` has no default crypto provider: without
     // this, the first `Client::builder().build()` PANICS (reqwest's own client
-    // construction asserts it). `install_default` returns Err if one is
-    // already installed — harmless here, main runs once per process.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // construction asserts it).
+    install_ring_provider();
 
     load_env_file(Path::new(".env"));
     // argv: [profile_env_path] [--ticks N]
@@ -6211,7 +6222,7 @@ mod rpc {
         // Same boundary rule as the datapi tier: install the rustls provider
         // here so unit tests reach a working Client without going through
         // main(). `install_default` is Err-safe when already installed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_ring_provider();
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
             .build()
@@ -6677,7 +6688,7 @@ mod rpc {
     /// GET JSON without a JSON-RPC envelope. Same rustls-install boundary as
     /// `post`: unit tests reach a working Client without going through main().
     pub fn get_json(url: &str, timeout: Duration, api_key: Option<&str>) -> Result<Value, String> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_ring_provider();
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
             .build()
