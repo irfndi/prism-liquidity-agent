@@ -266,6 +266,21 @@ describe("consecutiveAboveFloorObservations (persistence gate)", () => {
   it("empty history -> 0", () => {
     expect(consecutiveAboveFloorObservations([], 500, now, 3_600_000)).toBe(0);
   });
+
+  it("universe prints 30 min apart stay consecutive under the refresh-cadence gap (BR10 review)", () => {
+    // BR7 reuse serves one print per refresh; judged against the scan-cadence
+    // gap (3×600s=30min) every older print instantly stales and persistence
+    // could never confirm. The refresh-cadence gap (3×30min) counts them.
+    const print = 1_800_001; // refresh interval + processing jitter
+    const obs = [
+      { at: now, apr: 6_000 },
+      { at: now - print, apr: 5_500 },
+      { at: now - 2 * print, apr: 5_200 },
+      { at: now - 3 * print, apr: 5_100 },
+    ];
+    expect(consecutiveAboveFloorObservations(obs, 500, now, 3 * 1_800_000 + 600_000)).toBe(4);
+    expect(consecutiveAboveFloorObservations(obs, 500, now, 3 * 600_000)).toBe(1);
+  });
 });
 
 describe("shouldRotate (APR multiplier gate)", () => {

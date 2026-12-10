@@ -79,6 +79,10 @@ export interface DiscoveredPool {
   readonly hasFarm?: boolean;
   readonly farmAprPct?: number;
   readonly dynamicFeePct?: number;
+  /** List-row blacklist flag (BR10 review): carried verbatim because a
+   *  custom METEORA_POOLS_URL may omit the server-side blacklist filter —
+   *  synthesizing stats must never launder a blacklisted row to clean. */
+  readonly isBlacklisted?: boolean;
   readonly tokenX: string;
   readonly tokenY: string;
   readonly createdAtMs?: number;

@@ -18,6 +18,8 @@ import {
   taExhaustionVote,
   type TaExhaustionPolicy,
 } from "../ta-exhaustion.js";
+import { yieldRegressionFires } from "../hold-policy.js";
+import { expectedEnterProfitUsd } from "../fee-capture.js";
 
 /** Default signal weights (all-1.0, as the live program seeds evolution). */
 const DEFAULT_SIGNAL_WEIGHTS: SignalWeights = {
@@ -99,6 +101,32 @@ export interface ReplayEvaluationInput {
    * (which equal the live populated defaults).
    */
   readonly taRebalanceCostsUsd?: number | undefined;
+  /**
+   * Yield-regression inputs (BR9). Absent entry baseline/maturity = no vote
+   * (fail-open like live). The driver captures the measured entry APR at
+   * ENTER and computes economic maturity via the real hold-policy fns.
+   */
+  readonly yieldEntryAprPct?: number | null | undefined;
+  readonly yieldMature?: boolean | undefined;
+  readonly yieldRegressionPct?: number | undefined;
+  readonly holdBiasEnabled?: boolean | undefined;
+  /**
+   * Expected-profit ENTER gate inputs (BR10). Absent = no gate (legacy
+   * callers); dailyFeesUsd null = unmeasurable → fail open (live parity).
+   */
+  readonly expectedProfit?:
+    | {
+        readonly dailyFeesUsd: number | null;
+        readonly holdingDays: number;
+        readonly rangeHalfWidthBins: number;
+        readonly volatilityStddev: number;
+        readonly swapCostPct?: number | undefined;
+        readonly harvestCostUsd?: number | undefined;
+        readonly conversionCostPct?: number | undefined;
+        readonly txCostUsd?: number | undefined;
+        readonly minNetUsd?: number | undefined;
+      }
+    | undefined;
   /**
    * Settlement-aligned close cost (BR8 review): when supplied, the TA
    * projection debits EXACTLY what the driver's settlement will charge
@@ -326,27 +354,82 @@ function prepareReplayEnter(
   if (gateReject !== null) {
     return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: gateReject };
   }
-  if (input.walletBalanceUsd === undefined) {
-    return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: null };
+  let proposedSizeUsd =
+    input.walletBalanceUsd === undefined
+      ? input.proposedSizeUsd
+      : computeEntrySizeUsd({
+          walletBalanceUsd: input.walletBalanceUsd,
+          tvlUsd: input.metrics.pool.tvlUsd,
+          maxSizeUsd: input.maxEntrySizeUsd,
+          floorUsd: input.entrySizeFloorUsd,
+        });
+  if (input.walletBalanceUsd !== undefined) {
+    // Live order (BR10 review): entry-size floor → per-pool allocation cap
+    // → expected-profit. The floor tags first on dust sizes (census parity).
+    const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+    if (proposedSizeUsd < floorUsd) {
+      return {
+        confidence,
+        proposedSizeUsd,
+        reject: {
+          tag: "[entry-size]",
+          reasoning: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${floorUsd}`,
+        },
+      };
+    }
+    // Allocation basis (live evaluatePerPoolAllocation): expected-profit
+    // prices the CAPPED deposit, not the pre-allocation proposal. Count
+    // caps stay in evaluateRisk (gate 2) — only the size cap applies here.
+    const poolExposureUsd = input.openPositions
+      .filter((p) => p.poolAddress === input.poolAddress)
+      .reduce((sum, p) => sum + p.currentValueUsd, 0);
+    const headroomUsd = Math.max(
+      input.portfolioValueUsd * input.risk.maxPerPoolAllocationPct - poolExposureUsd,
+      0,
+    );
+    proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
   }
-  const proposedSizeUsd = computeEntrySizeUsd({
-    walletBalanceUsd: input.walletBalanceUsd,
-    tvlUsd: input.metrics.pool.tvlUsd,
-    maxSizeUsd: input.maxEntrySizeUsd,
-    floorUsd: input.entrySizeFloorUsd,
-  });
-  const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
-  if (proposedSizeUsd < floorUsd) {
-    return {
-      confidence,
-      proposedSizeUsd,
-      reject: {
-        tag: "[entry-size]",
-        reasoning: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${floorUsd}`,
-      },
-    };
+  // Expected-profit on the allocation-capped size (live order: after
+  // allocation, before Jev halve). Bend frontier: expected_profit_blocks.
+  const profitReject = resolveExpectedProfitReject(input, proposedSizeUsd);
+  if (profitReject !== null) {
+    return { confidence, proposedSizeUsd, reject: profitReject };
   }
   return { confidence, proposedSizeUsd, reject: null };
+}
+
+/**
+ * Expected-profit gate (BR10): blocks when the modeled net over the holding
+ * period is measurable and ≤ minNet (default 0). Unmeasurable (null daily
+ * fees or invalid inputs → expected null) fails open, like live.
+ */
+function resolveExpectedProfitReject(
+  input: ReplayEvaluationInput,
+  proposedSizeUsd: number,
+): EnterGateReject | null {
+  const ep = input.expectedProfit;
+  if (ep === undefined || ep.dailyFeesUsd === null || !(proposedSizeUsd > 0)) return null;
+  const expected = expectedEnterProfitUsd({
+    dailyFeesUsd: ep.dailyFeesUsd,
+    positionSizeUsd: proposedSizeUsd,
+    poolTvlUsd: input.metrics.pool.tvlUsd,
+    rangeHalfWidthBins: ep.rangeHalfWidthBins,
+    binStep: input.metrics.pool.binStep,
+    volatilityStddev: ep.volatilityStddev,
+    holdingDays: ep.holdingDays,
+    swapCostPct: ep.swapCostPct,
+    harvestCostUsd: ep.harvestCostUsd,
+    conversionCostPct: ep.conversionCostPct,
+    txCostUsd: ep.txCostUsd,
+  });
+  // Mirror live validatedNumber sanitization: non-finite → default 0
+  // (a NaN comparison would otherwise block every measurable ENTER).
+  const minNetUsd = ep.minNetUsd !== undefined && Number.isFinite(ep.minNetUsd) ? ep.minNetUsd : 0;
+  if (expected === null || expected > minNetUsd) return null;
+  return {
+    tag: "[expected-profit]",
+    reasoning: `[expected-profit] expected net $${expected.toFixed(2)} over ${(ep.holdingDays * 24).toFixed(1)}h holding period (stable fees $${ep.dailyFeesUsd.toFixed(2)}/day, size $${proposedSizeUsd.toFixed(0)}) — fees do not cover entry/exit costs`,
+  };
 }
 
 /**
@@ -373,10 +456,12 @@ function describeReplayDecision(
   action: ActionType,
   taReason: string | null,
   ilDominanceReason: string | null,
+  yieldReason: string | null,
   trailingReason: string | null,
 ): string {
   if (taReason !== null) return taReason;
   if (ilDominanceReason !== null) return ilDominanceReason;
+  if (yieldReason !== null) return yieldReason;
   if (trailingReason !== null) return trailingReason;
   if (action === "ENTER") return "Replay entry passed strategy gates";
   return "Replay position remains within trailing-stop limit";
@@ -460,9 +545,49 @@ function replayTaNetPnlUsd(
   });
 }
 
+/**
+ * Yield-regression EXIT (BR9, live parity): measured fee APR decayed below
+ * regressionPct × the entry-time baseline, after the economic maturity
+ * window. Launch positions excluded (own lifecycle); modeled sources never
+ * vote (datapi only, like live). Hold-bias suppresses in-range positions
+ * not materially underwater. Confidence 1.0 (live).
+ */
+/** Current measured APR when the source qualifies for yield-regression. */
+function yieldCurrentAprPct(position: ReplayPosition, input: ReplayEvaluationInput): number | null {
+  if (input.yieldMature !== true) return null;
+  if (position.positionMode === "launch") return null;
+  const pool = input.metrics.pool;
+  if (pool.statsSource !== "datapi") return null;
+  return pool.tvlUsd > 0 ? (pool.fees24hUsd * 365 * 100) / pool.tvlUsd : 0;
+}
+
+function resolveYieldRegressionReason(
+  position: ReplayPosition,
+  input: ReplayEvaluationInput,
+): string | null {
+  const currentAprPct = yieldCurrentAprPct(position, input);
+  if (currentAprPct === null) return null;
+  const entryAprPct = input.yieldEntryAprPct ?? null;
+  // Mirror live validatedNumber: non-finite → default 0.5 (never disables).
+  const regressionPct =
+    input.yieldRegressionPct !== undefined && Number.isFinite(input.yieldRegressionPct)
+      ? input.yieldRegressionPct
+      : 0.5;
+  if (!yieldRegressionFires({ entryAprPct, currentAprPct, regressionPct })) return null;
+  if (
+    input.holdBiasEnabled === true &&
+    position.outOfRange !== true &&
+    position.currentValueUsd >= position.depositedUsd * 0.9
+  ) {
+    return null;
+  }
+  return `[yield-regression] APR ${currentAprPct.toFixed(0)}% < ${(regressionPct * 100).toFixed(0)}% of entry ${(entryAprPct ?? 0).toFixed(0)}%`;
+}
+
 interface ReplayExitContext {
   readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
+  readonly yieldReason: string | null;
   readonly trailingReason: string | null;
   /** EXIT confidence override (live: TA/IL 1.0, trailing 0.8); null = entry conf. */
   readonly exitConfidence: number | null;
@@ -601,23 +726,44 @@ function resolveTaAndIlReasons(
 function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
   const position = input.position;
   const { taReason, ilDominanceReason } = resolveTaAndIlReasons(position, input);
+  // Yield-regression sits behind IL in live order (fee/IL + volume-auth
+  // insert before it in PR7); short-circuits trailing like TA/IL.
+  const yieldReason =
+    position !== undefined && taReason === null && ilDominanceReason === null
+      ? resolveYieldRegressionReason(position, input)
+      : null;
   const trailing = resolveTrailingOutcome(
     position,
-    taReason !== null || ilDominanceReason !== null,
+    taReason !== null || ilDominanceReason !== null || yieldReason !== null,
     input,
   );
+  return assembleExitContext(
+    position !== undefined,
+    taReason,
+    ilDominanceReason,
+    yieldReason,
+    trailing,
+  );
+}
+
+/** Action + confidence assembly for the exit prelude (live confidences). */
+function assembleExitContext(
+  hasPosition: boolean,
+  taReason: string | null,
+  ilDominanceReason: string | null,
+  yieldReason: string | null,
+  trailing: TrailingStopOutcome,
+): ReplayExitContext {
+  const deterministicFired =
+    taReason !== null || ilDominanceReason !== null || yieldReason !== null;
   const action =
-    taReason !== null || ilDominanceReason !== null || trailing.reason !== null
-      ? "EXIT"
-      : position !== undefined
-        ? "HOLD"
-        : "ENTER";
+    deterministicFired || trailing.reason !== null ? "EXIT" : hasPosition ? "HOLD" : "ENTER";
   return {
     taReason,
     ilDominanceReason,
+    yieldReason,
     trailingReason: trailing.reason,
-    exitConfidence:
-      taReason !== null || ilDominanceReason !== null ? 1 : trailing.reason !== null ? 0.8 : null,
+    exitConfidence: deterministicFired ? 1 : trailing.reason !== null ? 0.8 : null,
     trailingBreachCount: trailing.breachCount,
     action,
   };
@@ -627,6 +773,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
   const {
     taReason,
     ilDominanceReason,
+    yieldReason,
     trailingReason,
     exitConfidence,
     trailingBreachCount,
@@ -660,7 +807,13 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     action,
     poolAddress: input.poolAddress,
     confidence,
-    reasoning: describeReplayDecision(action, taReason, ilDominanceReason, trailingReason),
+    reasoning: describeReplayDecision(
+      action,
+      taReason,
+      ilDominanceReason,
+      yieldReason,
+      trailingReason,
+    ),
     ...(action === "ENTER" && { positionSizeUsd: proposedSizeUsd }),
   };
   // Live tail parity: HOLD executes nothing, so risk gates are SKIPPED for

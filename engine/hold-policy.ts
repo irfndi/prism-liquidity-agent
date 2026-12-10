@@ -80,6 +80,24 @@ export function resolveExitMaturityMs(input: ExitMaturityInput): number {
   return Math.min(measured, Math.max(0, capValue));
 }
 
+/**
+ * Yield-regression predicate (BR9): a measured fee APR that fell below
+ * `regressionPct` of the entry-time baseline marks dead capital. All three
+ * conditions mirror live checkYieldRegressionExit: a positive entry
+ * baseline (recorded at ENTER, measured prints only), a positive current
+ * print, and a STRICT below-threshold decay. Bend twin: `yield_regression_fires`.
+ */
+export function yieldRegressionFires(input: {
+  readonly entryAprPct: number | null;
+  readonly currentAprPct: number;
+  readonly regressionPct: number;
+}): boolean {
+  const entry = input.entryAprPct;
+  if (entry === null || !(entry > 0)) return false;
+  if (!(input.currentAprPct > 0)) return false;
+  return input.currentAprPct < entry * input.regressionPct;
+}
+
 export interface TaMaturityFloorInput {
   /** TA_EXHAUSTION_MATURITY_FLOOR master switch (default on live). */
   readonly enabled: boolean;

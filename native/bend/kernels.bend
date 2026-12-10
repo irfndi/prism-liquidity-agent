@@ -691,5 +691,51 @@ def ta_maturity_h(
         Nat.is_ge(accrued_c, roundtrip_c), accrued_c, roundtrip_c, age_h, fallback_h, static_h,
       )
 
+# ── Yield-regression predicate (hold-policy yieldRegressionFires) ──────────
+# APRs in MILLI-percent, threshold in milli-fraction (500n = 0.5). Fires iff
+# entry > 0 AND current > 0 AND current*1000 < entry*pct (strict, mirroring
+# the TS `<`). The maturity gate is ta_maturity_dynamic_h above
+# (resolveExitMaturityMs core: break-even, or fallback when unmeasurable)
+# WITHOUT the TA cliff guard — live yield maturity uses
+# economicExitMature = age >= resolveExitMaturityMs directly, so a
+# near-zero-accrual position gets the full exploded break-even there,
+# unlike the TA floor. Do not compose ta_maturity_h for yield.
+#
+# QUANTIZATION: inputs are whole milli-percent. Sub-milli TS values round
+# (4999.6 -> 5000 holds here, fires in TS) and realistic runner APRs
+# (2,628% = 2,628,000 milli) exceed comfortable unary proof sizes — laws
+# pin the small-value domain; pct_milli = 0 pins the disable case.
+# ta_maturity_dynamic_h domain: accrued > 0 whenever reached via
+# ta_maturity_h's coverage branch (accrued >= roundtrip > 0) or via the
+# yield maturity composition on measured prints; a direct accrued=0 call
+# divides by zero (Bend Nat.div is total, yields 0) while TS
+# resolveExitMaturityMs returns the fallback — outside the modeled domain,
+# never reached on composed paths.
+def yield_regression_fires(
+  +current_milli: Nat, +entry_milli: Nat, +pct_milli: Nat,
+) -> Bool:
+  Bool.and(
+    Nat.is_gt(entry_milli, 0n),
+    Bool.and(
+      Nat.is_gt(current_milli, 0n),
+      Nat.is_lt(Nat.mul(current_milli, 1000n), Nat.mul(entry_milli, pct_milli)),
+    ),
+  )
+
+# ── Expected-profit ENTER gate (BR10) ───────────────────────────────────────
+# The decision frontier only (the expected-value arithmetic itself —
+# stable-window selection, concentration share, velocity — stays in TS
+# fee-capture, like activeShareEstimate which has no Bend twin): blocks
+# iff measurable AND gross <= roundtrip cost + min-net allowance, mirroring
+# live `expected == null || expected > minNet` pass condition exactly
+# (frontier equality BLOCKS). Money in whole CENTS.
+def expected_profit_blocks(
+  measurable: Bool, +gross_c: Nat, +cost_c: Nat, +min_net_c: Nat,
+) -> Bool:
+  Bool.and(
+    measurable,
+    Nat.is_le(gross_c, Nat.add(cost_c, min_net_c)),
+  )
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)

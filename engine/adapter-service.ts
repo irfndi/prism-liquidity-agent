@@ -1152,6 +1152,7 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
     hasFarm: p.has_farm,
     farmAprPct: p.farm_apr,
     dynamicFeePct: p.dynamic_fee_pct,
+    isBlacklisted: p.is_blacklisted,
   };
   applyPoolCreatedAt(result, p.created_at);
   applyPoolHourlyRadar(result, p.volume?.["1h"], p.fees?.["1h"], p.fee_tvl_ratio?.["1h"]);

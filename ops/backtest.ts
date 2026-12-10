@@ -15,7 +15,11 @@
  */
 import { Effect } from "effect";
 import { createLogger } from "../engine/logger.js";
-import { DLMMStrategy, halfWidthForPriceCoveragePct } from "../engine/strategy-service.js";
+import {
+  DLMMStrategy,
+  computeBinVolatilityStddev,
+  halfWidthForPriceCoveragePct,
+} from "../engine/strategy-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BacktestResult, BinArray, PoolSnapshot, PoolState } from "../engine/types.js";
@@ -28,9 +32,13 @@ import {
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
-import { liveCloseCostsUsd, paperCloseCostsUsd } from "../engine/fee-capture.js";
+import {
+  liveCloseCostsUsd,
+  paperCloseCostsUsd,
+  resolveEnterDailyFeesUsd,
+} from "../engine/fee-capture.js";
 import { resolveTaExhaustionPolicy } from "../engine/ta-exhaustion.js";
-import { resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
+import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { activeShareEstimate } from "../engine/fee-capture.js";
 import { exitReasonTag } from "../engine/exit-reason.js";
@@ -441,11 +449,19 @@ export interface BacktestConfig {
   taRequireNonnegativePnl?: boolean;
   taMinFeeIlRatio?: number;
   taMaturityFloor?: boolean;
-  minYieldExitAgeMs?: number;
+  minYieldExitAgeMs?: number | undefined;
   taRoundTripSwapCostPct?: number;
   taRoundTripHarvestCostUsd?: number;
   taRoundTripTxCostUsd?: number;
   taConversionCostPct?: number;
+  /** Yield-regression EXIT (BR9): decay threshold fraction (live default 0.5). */
+  yieldRegressionPct?: number | undefined;
+  /** Expected-profit ENTER gate (BR10): holding override ms + min-net allowance. */
+  expectedProfitHoldingMs?: number | undefined;
+  expectedProfitMinNetUsd?: number | undefined;
+  minRebalanceIntervalMs?: number | undefined;
+  /** Hold-bias suppression for fee/IL + yield-regression exits (live default off). */
+  holdBiasEnabled?: boolean;
   /**
    * Price-coverage floor for the entry range half-width (percent each side),
    * mirroring the engine's MIN_RANGE_HALF_WIDTH_PCT. When > 0, the effective
@@ -840,6 +856,8 @@ export function runBacktestFromTicks(
   // the mark re-bases after a rebalance, so both legs must be retained).
   let positionRebalanceCostsUsd = 0;
   let positionEntryCostUsd = 0;
+  // BR9: measured entry APR baseline (datapi prints only; 0 = unrecorded).
+  let entryAprPct = 0;
   let [referencePrice, referenceBinId] = initialReferencePoint(ticks);
   let emptyBinBypassNoted = false;
 
@@ -885,6 +903,7 @@ export function runBacktestFromTicks(
     entryDepositedUsd = 0;
     positionFeesUsd = 0;
     positionRebalanceCostsUsd = 0;
+    entryAprPct = 0;
   }
 
   /**
@@ -987,7 +1006,10 @@ export function runBacktestFromTicks(
     if (tick.pool.statsSource !== "datapi" && cfg.accrueUnmeasuredFees !== true) return 0;
     const elapsedMs =
       tickIndex > 0 ? ticks[tickIndex]!.pool.timestamp - ticks[tickIndex - 1]!.pool.timestamp : 0;
-    const intervalMs = elapsedMs > 0 ? elapsedMs : tickIntervalMs;
+    // Live paper cap (resolvePaperAccrualWindowMs): first cycle one scan
+    // interval, later gaps capped at 2× — a recording gap must not credit
+    // hours of fees live paper never books (BR9 review).
+    const intervalMs = elapsedMs > 0 ? Math.min(elapsedMs, 2 * tickIntervalMs) : tickIntervalMs;
     const ticksPerYearForInterval = (365 * 24 * 60 * 60 * 1000) / intervalMs;
     // Fee share is the deployed position size, not the whole portfolio; fall
     // back to the portfolio value when no position size is recorded yet.
@@ -1152,7 +1174,10 @@ export function runBacktestFromTicks(
       ageMs,
       accruedFeesUsd: positionFeesUsd,
       roundTripCostUsd,
-      fallbackMs: cfg.minYieldExitAgeMs ?? 43_200_000,
+      fallbackMs:
+        cfg.minYieldExitAgeMs !== undefined && Number.isFinite(cfg.minYieldExitAgeMs)
+          ? cfg.minYieldExitAgeMs
+          : 43_200_000,
       staticMinHoldMs: base.minHoldMs,
     });
     // Settlement-aligned projection cost (BR8 review): the exact amount
@@ -1172,6 +1197,91 @@ export function runBacktestFromTicks(
     };
   }
 
+  /**
+   * Measured entry APR baseline (BR9): datapi prints only, captured at
+   * ENTER settle on both entry paths (live records yieldbase at execution;
+   * replay's tick-fresh capture is the documented analogue — live's
+   * idle-redeploy path can read a staler APR-map entry, a pre-existing
+   * live mechanism replay deliberately does not reproduce).
+   */
+  function captureEntryAprPct(tick: HistoryTick): number {
+    return tick.pool.statsSource === "datapi" && tick.pool.tvlUsd > 0
+      ? (tick.pool.fees24hUsd * 365 * 100) / tick.pool.tvlUsd
+      : 0;
+  }
+
+  /** BR9: economic maturity (live economicExitMature composition). */
+  function buildYieldMature(positionAgeMs: number): boolean {
+    const roundTripCostUsd = liveCloseCostsUsd({
+      positionSizeUsd,
+      ageDays: positionAgeMs / 86_400_000,
+      swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
+      harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
+      txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
+    });
+    return (
+      positionAgeMs >=
+      resolveExitMaturityMs({
+        ageMs: positionAgeMs,
+        accruedFeesUsd: positionFeesUsd,
+        roundTripCostUsd,
+        // Mirror live validatedNumber: non-finite → 12h default (never 0).
+        fallbackMs:
+          cfg.minYieldExitAgeMs !== undefined && Number.isFinite(cfg.minYieldExitAgeMs)
+            ? cfg.minYieldExitAgeMs
+            : 43_200_000,
+      })
+    );
+  }
+
+  /**
+   * Expected-profit inputs (BR10): stable daily fees from the tick's fee
+   * windows (live resolveEnterDailyFeesUsd composition), holding period
+   * (override or max(minYieldAge, minRebalanceInterval) proxy), bin
+   * volatility over the trailing ≤12-tick ring (live ring semantics).
+   */
+  function buildExpectedProfitInputs(tick: HistoryTick, tickIndex: number) {
+    const windows = tick.pool.feeYieldWindows;
+    const dailyFeesUsd = resolveEnterDailyFeesUsd(
+      {
+        feeTvlRatio1h: windows?.["1h"],
+        feeTvlRatio12h: windows?.["12h"],
+        feeTvlRatio24h: windows?.["24h"],
+      },
+      tick.pool.tvlUsd,
+      tick.pool.statsSource,
+      tick.pool.fees24hUsd,
+    );
+    // Mirror live validatedNumber: non-finite knobs fall back to defaults
+    // (a NaN here would poison holdingDays and silently fail the gate open).
+    const finiteOr = (v: number | undefined, fallback: number): number =>
+      v !== undefined && Number.isFinite(v) ? v : fallback;
+    const holdingMs =
+      cfg.expectedProfitHoldingMs !== undefined &&
+      Number.isFinite(cfg.expectedProfitHoldingMs) &&
+      cfg.expectedProfitHoldingMs > 0
+        ? cfg.expectedProfitHoldingMs
+        : Math.max(
+            finiteOr(cfg.minYieldExitAgeMs, 43_200_000),
+            finiteOr(cfg.minRebalanceIntervalMs, 86_400_000),
+          );
+    const recentBins: number[] = [];
+    for (let j = Math.max(0, tickIndex - 11); j <= tickIndex; j++) {
+      recentBins.push(ticks[j]!.pool.activeBinId);
+    }
+    return {
+      dailyFeesUsd,
+      holdingDays: holdingMs / 86_400_000,
+      rangeHalfWidthBins: effectiveHalfWidth,
+      volatilityStddev: computeBinVolatilityStddev(recentBins),
+      swapCostPct: cfg.taRoundTripSwapCostPct,
+      harvestCostUsd: cfg.taRoundTripHarvestCostUsd,
+      conversionCostPct: cfg.taConversionCostPct,
+      txCostUsd: cfg.taRoundTripTxCostUsd,
+      minNetUsd: cfg.expectedProfitMinNetUsd,
+    };
+  }
+
   function runReplayKernel(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
@@ -1181,6 +1291,7 @@ export function runBacktestFromTicks(
     tickIndex: number,
   ) {
     const taInputs = buildTaInputs(tickIndex, replayPosition);
+    const yieldMature = buildYieldMature(taInputs.positionAgeMs);
     return evaluateReplayPool({
       poolAddress: tick.pool.address,
       activeBinId: tick.pool.activeBinId,
@@ -1223,6 +1334,11 @@ export function runBacktestFromTicks(
       // prior rebalance debits (settlement-aligned projection, BR8 review).
       taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
       taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
+      yieldEntryAprPct: entryAprPct,
+      yieldMature,
+      yieldRegressionPct: cfg.yieldRegressionPct,
+      holdBiasEnabled: cfg.holdBiasEnabled,
+      expectedProfit: buildExpectedProfitInputs(tick, tickIndex),
     });
   }
 
@@ -1315,6 +1431,7 @@ export function runBacktestFromTicks(
       currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
       const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
       positionEntryCostUsd = entryCostUsd;
+      entryAprPct = captureEntryAprPct(tick);
       value -= entryCostUsd;
       admitted++;
       enterAttempts++;
@@ -1366,6 +1483,53 @@ export function runBacktestFromTicks(
     return value;
   }
 
+  /**
+   * Economic rebalance execution (extracted for BR9 complexity): realize
+   * IL + swap cost when expected fees ahead cover them.
+   */
+  function applyEconomicRebalance(
+    tick: HistoryTick,
+    tickIndex: number,
+    feesThisTick: number,
+    value: number,
+  ): number {
+    let nextValue = value;
+    // Real IL vs the HODL benchmark. The position is a concentrated DLMM
+    // range: IL = V_HODL − V_LP, which grows UNBOUNDED once price exits the
+    // range (LP stuck in one token while HODL keeps appreciating).
+    const val = clmmPositionValue({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: tick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: tick.pool.binStep,
+    });
+    const ilCost = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
+    const swapCost = value * 0.0005;
+    const totalCost = ilCost + swapCost;
+    const expectedFeesAhead = feesThisTick * cfg.minHoldTicks * 0.7;
+    const netBenefit = expectedFeesAhead - totalCost;
+
+    if (netBenefit > cfg.minNetBenefitUsd) {
+      rebalances++;
+      totalIl += totalCost;
+      nextValue -= totalCost;
+      positionRebalanceCostsUsd += totalCost;
+      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+      referencePrice = tick.pool.currentPrice;
+      referenceBinId = tick.pool.activeBinId;
+      lastRebalanceTick = tickIndex;
+      // No lookahead win labeling: the old code peeked at future ticks'
+      // fees to count rebalance "wins", contaminating the ranking
+      // tiebreak with hindsight. winRate stays 0 (inert tiebreak);
+      // exit quality is reported via Exit WR from realized outcomes.
+    }
+    return nextValue;
+  }
+
   // Post-decision drift handling: economic rebalance (IL + swap cost vs
   // expected fees), drift exit, or automatic re-entry on a calm pool.
   function applyRebalanceDriftOrReenter(
@@ -1391,40 +1555,7 @@ export function runBacktestFromTicks(
         cfg.driftThreshold,
       )
     ) {
-      // Real IL vs the HODL benchmark. The position is a concentrated DLMM
-      // range: IL = V_HODL − V_LP, which grows UNBOUNDED once price exits the
-      // range (LP stuck in one token while HODL keeps appreciating).
-      const val = clmmPositionValue({
-        sizeUsd: positionSizeUsd,
-        anchorPrice: referencePrice,
-        anchorBinId: referenceBinId,
-        currentPrice: tick.pool.currentPrice,
-        lowerBinId: currentLowerBinId,
-        upperBinId: currentUpperBinId,
-        binStep: tick.pool.binStep,
-      });
-      const ilCost = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
-      const swapCost = value * 0.0005;
-      const totalCost = ilCost + swapCost;
-      const expectedFeesAhead = feesThisTick * cfg.minHoldTicks * 0.7;
-      const netBenefit = expectedFeesAhead - totalCost;
-
-      if (netBenefit > cfg.minNetBenefitUsd) {
-        rebalances++;
-        totalIl += totalCost;
-        value -= totalCost;
-        positionRebalanceCostsUsd += totalCost;
-        currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
-        currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
-        referencePrice = tick.pool.currentPrice;
-        referenceBinId = tick.pool.activeBinId;
-        lastRebalanceTick = tickIndex;
-        // No lookahead win labeling: the old code peeked at future ticks'
-        // fees to count rebalance "wins", contaminating the ranking
-        // tiebreak with hindsight. winRate stays 0 (inert tiebreak);
-        // exit quality is reported via Exit WR from realized outcomes.
-      }
-      return value;
+      return applyEconomicRebalance(tick, tickIndex, feesThisTick, value);
     }
     if (shouldExitOnDrift(binDrift, hasPosition)) {
       // Drift exit realizes the same range-aware IL vs HODL, plus a small exit
@@ -1485,6 +1616,7 @@ export function runBacktestFromTicks(
       entryTimestamp = tick.pool.timestamp;
       const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
       positionEntryCostUsd = entryCostUsd;
+      entryAprPct = captureEntryAprPct(tick);
       value -= entryCostUsd;
       entryDepositedUsd = positionSizeUsd + entryCostUsd;
       positionFeesUsd = 0;
