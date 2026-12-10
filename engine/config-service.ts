@@ -722,6 +722,12 @@ export interface AppConfig {
    *  modeled entry net is ≤ $0). Negative values deliberately admit
    *  modeled-negative entries (paid micro experiments only). */
   readonly expectedProfitMinNetUsd?: number;
+  /** Holding period (ms) the expected-profit ENTER gate prices fees over.
+   *  0 (default) = legacy planned-reshape proxy max(minYieldExitAgeMs,
+   *  minRebalanceIntervalMs). Set >0 to price at a MEASURED hold — realized
+   *  median holds run ~0.9h when age-free exits (TA/trailing) dominate, so
+   *  the proxy admits pools whose fees never accrue before the exit fires. */
+  readonly expectedProfitHoldingMs?: number;
 
   // ─── F6: Paper-trading validation period ────────────────────────────────────
   /** Require N days of paper trading before allowing live ENTER. */
@@ -1619,6 +1625,7 @@ const loadConfig = Effect.gen(function* () {
     1_000_000_000,
   );
   const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
+  const expectedProfitHoldingMs = yield* validatedNumber("EXPECTED_PROFIT_HOLDING_MS", 0, 0);
 
   // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
   const idleRedeployEnabled = yield* Config.Boolean("IDLE_REDEPLOY_ENABLED").pipe(
@@ -2811,6 +2818,7 @@ const loadConfig = Effect.gen(function* () {
     solGasReserveLamports,
     solWrapBufferLamports,
     expectedProfitMinNetUsd,
+    expectedProfitHoldingMs,
     paperValidationMinDays,
     paperValidationEnforce,
     oorCooldownMs,

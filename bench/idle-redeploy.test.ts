@@ -60,10 +60,19 @@ describe("computeEntrySizeUsd — legacy-identical conservative sizing", () => {
     expect(computeEntrySizeUsd({ walletBalanceUsd: 10_000, tvlUsd: 1_000_000 })).toBe(500);
   });
 
-  it("the $10 floor lifts degenerate inputs", () => {
+  it("the floor never fabricates size the caps cannot fund", () => {
     expect(ENTRY_SIZE_FLOOR_USD).toBe(10);
-    expect(computeEntrySizeUsd({ walletBalanceUsd: 10, tvlUsd: 100 })).toBe(10);
-    expect(computeEntrySizeUsd({ walletBalanceUsd: 0, tvlUsd: 0 })).toBe(10);
+    // Wallet-half $5 / TVL-share $0.50 bind below the floor: size is what
+    // the caps fund (downstream dust gates reject), not an invented $10.
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 10, tvlUsd: 100 })).toBe(0.5);
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 0, tvlUsd: 0 })).toBe(0);
+    // An $8 wallet no longer gets a $10 (125%-of-wallet) entry.
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 8, tvlUsd: 1_000_000 })).toBe(4);
+  });
+
+  it("a micro floorUsd override follows the profile", () => {
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 8, tvlUsd: 1_000_000, floorUsd: 5 })).toBe(4); // still capped by wallet-half
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 100, tvlUsd: 1_000, floorUsd: 5 })).toBe(5); // TVL share $5 binds at the micro floor
   });
 
   it("a caller-supplied maxSizeUsd replaces the $500 cap (high-frequency rotation)", () => {
@@ -73,21 +82,20 @@ describe("computeEntrySizeUsd — legacy-identical conservative sizing", () => {
     expect(
       computeEntrySizeUsd({ walletBalanceUsd: 10_000, tvlUsd: 1_000_000, maxSizeUsd: 100 }),
     ).toBe(100);
-    // The floor still binds under a tiny override.
-    expect(computeEntrySizeUsd({ walletBalanceUsd: 0, tvlUsd: 0, maxSizeUsd: 100 })).toBe(10);
+    // The floor is capped by the shares — degenerate inputs size to 0.
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 0, tvlUsd: 0, maxSizeUsd: 100 })).toBe(0);
   });
 
-  it("matches the legacy inline formula max(min(w*0.5, tvl*0.005, 500), 10) over a grid", () => {
+  it("matches max(min(w*0.5, tvl*0.005, cap), min(floor, w*0.5, tvl*0.005), 0) over a grid", () => {
     for (const walletBalanceUsd of [0, 10, 100, 999, 1000, 10_000, 123_456]) {
       for (const tvlUsd of [0, 1000, 50_000, 100_000, 1_000_000, 12_345_678]) {
+        const walletHalf = walletBalanceUsd * ENTRY_SIZE_WALLET_FRACTION;
+        const tvlShare = tvlUsd * ENTRY_SIZE_TVL_FRACTION;
         expect(computeEntrySizeUsd({ walletBalanceUsd, tvlUsd })).toBe(
           Math.max(
-            Math.min(
-              walletBalanceUsd * ENTRY_SIZE_WALLET_FRACTION,
-              tvlUsd * ENTRY_SIZE_TVL_FRACTION,
-              ENTRY_SIZE_CAP_USD,
-            ),
-            ENTRY_SIZE_FLOOR_USD,
+            Math.min(walletHalf, tvlShare, ENTRY_SIZE_CAP_USD),
+            Math.min(ENTRY_SIZE_FLOOR_USD, walletHalf, tvlShare),
+            0,
           ),
         );
       }

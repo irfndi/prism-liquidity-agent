@@ -126,6 +126,13 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     default: 0,
   },
   {
+    envKey: "EXPECTED_PROFIT_HOLDING_MS",
+    kind: "number",
+    field: "expectedProfitHoldingMs",
+    min: 0,
+    default: 0,
+  },
+  {
     envKey: "POOL_PNL_KILL_SWITCH_ENABLED",
     kind: "boolean",
     field: "poolPnlKillSwitchEnabled",
