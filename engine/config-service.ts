@@ -456,7 +456,9 @@ export interface AppConfig {
   /** Top-N launch pools logged per refresh. Default 30 (1..200). */
   readonly launchScanTopK?: number;
   /** Candidate universe fetched per refresh BEFORE gating (the gate rejects
-   *  most candidates, so fetch wide then slice top-K). Default 500 (1..1000). */
+   *  most candidates, so fetch wide then slice top-K). Default 100 (1..1000)
+   *  — BR2: 500 cost ~0.79 MB raw per 120 s radar fetch (≈569 MB/day) for
+   *  pools ranked 100-500 by fee/TVL that the topK slice never kept. */
   readonly launchScanUniverseSize?: number;
   /** Minimum TVL for a launch pool. Default $5K. */
   readonly launchScanMinTvlUsd?: number;
@@ -2425,7 +2427,7 @@ const loadConfig = Effect.gen(function* () {
     120_000,
   );
   const launchScanTopK = yield* validatedNumber("LAUNCH_SCAN_TOP_K", 1, 30, 200);
-  const launchScanUniverseSize = yield* validatedNumber("LAUNCH_SCAN_UNIVERSE_SIZE", 1, 500, 1000);
+  const launchScanUniverseSize = yield* validatedNumber("LAUNCH_SCAN_UNIVERSE_SIZE", 1, 100, 1000);
   const launchScanMinTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MIN_TVL_USD", 0, 5_000);
   const launchScanMaxTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MAX_TVL_USD", 0, 1_000_000);
   const launchScanMaxTurnover = yield* validatedNumber("LAUNCH_SCAN_MAX_TURNOVER", 0, 50);
