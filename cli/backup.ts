@@ -9,7 +9,7 @@ import {
   type BackupSource,
   type RestoreReport,
 } from "../engine/backup.js";
-import { getPrismConfigDir, getPrismDbPath } from "../engine/paths.js";
+import { getPrismDbPath } from "../engine/paths.js";
 
 interface SourceOptions {
   readonly db?: string;
@@ -157,4 +157,3 @@ export const restoreCommand = new Command("restore")
   );
 
 /** Shared by the CLI description string so the config dir shows up in help. */
-export const backupDefaultConfigDir = getPrismConfigDir();

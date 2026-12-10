@@ -31,7 +31,6 @@ import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
 import type { EvolvableThresholds, OutcomeRecord } from "./strategy-service.js";
 import type { ClaimedReward } from "./rewards.js";
-import type { LimitOrderRequest } from "./limit-orders.js";
 import type { DiscoverPoolsError, EntryPrepError } from "./errors.js";
 import type { CopySignalApi } from "./copy-trading-signals.js";
 import type { WashEvidence } from "./wash-forensics.js";
@@ -390,15 +389,6 @@ export interface AdapterApi {
     },
     Error
   >;
-  readonly placeLimitOrder?: (
-    poolAddress: string,
-    request: LimitOrderRequest,
-  ) => Effect.Effect<{ orderPubKey: string; txSignature: string }, Error>;
-  readonly cancelLimitOrder?: (
-    poolAddress: string,
-    orderPubKey: string,
-    binIds: ReadonlyArray<number>,
-  ) => Effect.Effect<{ txSignature: string }, Error>;
   /**
    * Atomically rebalance a position into a new range via the Meteora SDK's
    * `rebalancePosition` instruction. The position account — and therefore its

@@ -35,7 +35,6 @@ export const POSITION_LB_PAIR_OFFSET = 8;
 export const POSITION_OWNER_OFFSET = 40;
 /** 8 (disc) + 32 + 32 + 70×16 (liquidity) + 70×48 (rewards) + 70×48 (fees). */
 export const POSITION_LOWER_BIN_OFFSET = 7912;
-export const POSITION_UPPER_BIN_OFFSET = 7916;
 
 /** Head slice covering discriminator + lb_pair (owner is server-filtered). */
 export const POSITION_HEAD_SLICE = { offset: 0, length: 40 } as const;
