@@ -8774,7 +8774,7 @@ export const program = Effect.gen(function* () {
       const intervalMs = Math.max(config.launchScanRefreshIntervalMs ?? 120_000, 10_000);
       if (now - lastLaunchScanAt < intervalMs) return;
       lastLaunchScanAt = now;
-      const discovered = yield* adapter.discoverHotPools(config.launchScanUniverseSize ?? 500);
+      const discovered = yield* adapter.discoverHotPools(config.launchScanUniverseSize ?? 100);
       function handleEmptyLaunchUniverse(): void {
         logger.warn("Launch radar: hot-pool fetch returned nothing");
         // Fail closed for new launch entries (issue #201 review P2): the
