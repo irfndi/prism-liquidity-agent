@@ -77,6 +77,13 @@ fs.mkdirSync(stageDir, { recursive: true });
 
 fs.cpSync(path.join(repoRoot, "dist"), path.join(stageDir, "dist"), { recursive: true });
 
+// Ship the agent skills so bundle-installed agents have a local skill tree to
+// link into their harness (the repo-checkout path previously assumed skills/).
+fs.cpSync(path.join(repoRoot, "skills"), path.join(stageDir, "skills"), {
+  recursive: true,
+  dereference: true,
+});
+
 const libDir = path.join(stageDir, "lib");
 fs.mkdirSync(libDir, { recursive: true });
 
@@ -102,7 +109,7 @@ const tarballPath = path.join(repoRoot, tarballName);
 
 execFileSync(
   "tar",
-  ["-czf", tarballName, "-C", stageDir, "dist", "lib", ...(binsStaged ? ["bin"] : [])],
+  ["-czf", tarballName, "-C", stageDir, "dist", "lib", "skills", ...(binsStaged ? ["bin"] : [])],
   {
     cwd: repoRoot,
     stdio: "inherit",

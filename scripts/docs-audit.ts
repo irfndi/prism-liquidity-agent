@@ -295,12 +295,43 @@ function duplicateViolations(entries: DocEntry[]): Violation[] {
     }));
 }
 
+/**
+ * `.env.example` is executable config shipped to users: every assignment
+ * name must be read somewhere in source (or explicitly external), and no
+ * name may be assigned twice. (Values are config-service defaults' job;
+ * this gate catches stale/typo'd/duplicate keys — the drift class that
+ * previously shipped six wrong defaults undetected.)
+ */
+function envExampleViolations(source: string): Violation[] {
+  if (!existsSync(".env.example")) return [];
+  const violations: Violation[] = [];
+  const seen = new Set<string>();
+  for (const line of readFileSync(".env.example", "utf8").split("\n")) {
+    const match = /^([A-Z][A-Z0-9_]*)=/.exec(line.trim());
+    if (!match) continue;
+    const name = match[1] ?? "";
+    if (seen.has(name)) {
+      violations.push({ doc: ".env.example", claim: name, reason: "assigned more than once" });
+      continue;
+    }
+    seen.add(name);
+    if (EXTERNAL_ENV.has(name) || source.includes(name)) continue;
+    violations.push({
+      doc: ".env.example",
+      claim: name,
+      reason: "env var never referenced in source",
+    });
+  }
+  return violations;
+}
+
 function checkDocs(entries: DocEntry[]): Violation[] {
   const source = repoText();
   return [
     ...entries.flatMap((entry) => entryViolations(entry, source)),
     ...symlinkViolations(),
     ...duplicateViolations(entries),
+    ...envExampleViolations(source),
   ];
 }
 

@@ -47,7 +47,7 @@ prism dev
 
 ```bash
 # Same as Standard, then:
-prism link-telegram   # generates 6-char code
+prism link-telegram   # generates a LINK-<16 hex char> code (10 min expiry)
 # Send the code to @prism_agent_bot on Telegram
 ```
 

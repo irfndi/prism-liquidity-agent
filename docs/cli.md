@@ -29,9 +29,20 @@ Setup writes a timestamped `.env` backup before changing provider settings.
 # Interactive mode
 prism setup
 
-# Non-interactive (for agents/CI)
-prism setup --non-interactive --helius-key=your-key --rpc-fallback-url=https://second-rpc.example.com
+# Non-interactive (for agents/CI) — secrets via env, never argv:
+SOLANA_RPC_URL=https://your-rpc.example.com prism setup --non-interactive
+HELIUS_API_KEY=... prism setup --non-interactive
 ```
+
+**Setup options:**
+- `--non-interactive` — flag/env-driven setup (required in non-TTY shells; interactive setup refuses to hang)
+- `--rpc-url <url>` — primary Solana RPC URL (or `SOLANA_RPC_URL` env)
+- `--helius-key <key>` — Helius API key (or `HELIUS_API_KEY` env; prefer env)
+- `--rpc-fallback-url <url>` — optional fallback Solana RPC URL
+- `--jupiter-api-key <key>` — optional Jupiter Price API v3 key
+- `--wallet-key-file <path>` — Solana wallet keypair file (optional)
+- `--watchlist <pools>` — Comma-separated pool addresses (optional)
+- `--paper-trading` / `--no-paper-trading` — Enable paper trading (default) or live (requires wallet)
 
 ### `prism doctor`
 
@@ -46,13 +57,8 @@ prism doctor --json
 ```
 
 **Options:**
-- `--helius-key <key>` — Helius API key (optional when `--rpc-url` is provided)
-- `--rpc-url <url>` — primary Solana RPC URL
-- `--rpc-fallback-url <url>` — optional fallback Solana RPC URL
-- `--jupiter-api-key <key>` — optional Jupiter Price API v3 key
-- `--wallet-key-file <path>` — Solana wallet keypair file (optional)
-- `--watchlist <pools>` — Comma-separated pool addresses (optional)
-- `--paper-trading` — Enable paper trading (default: true)
+- `--fix` — create missing directories / repair permissions
+- `--json` — machine-readable check list (exit 1 on any FAIL)
 
 ### `prism whoami`
 
@@ -63,9 +69,9 @@ prism whoami
 # Output:
 # User ID: abc123
 # Tier: free
-# Wallet: 7xKx...3f2a (pubkey)
-# Telegram: linked (@username)
-# API Key: sk-prism-xxxxxxxx (last 4)
+# Telegram: linked (123456789)   # or "not linked"
+# Created: 2026-01-01T00:00:00.000Z
+# API Key: …last4                # masked; never a key prefix
 ```
 
 ## Wallet Commands
@@ -99,15 +105,6 @@ prism wallet show
 # Output: 7xKx...3f2a
 ```
 
-### `prism wallet register`
-
-Register wallet pubkey with Prism Worker.
-
-```bash
-prism wallet register
-# Output: Wallet 7xKx...3f2a registered
-```
-
 ## Telegram Commands
 
 ### `prism link-telegram`
@@ -116,7 +113,7 @@ Generate a one-time code to link your Telegram account.
 
 ```bash
 prism link-telegram
-# Output: Link code: LINK-AB12CD (expires in 10 minutes)
+# Output: Link code: LINK-<16 hex chars> (expires in 10 minutes)
 # Send this code to @prism_agent_bot
 ```
 
@@ -218,11 +215,11 @@ Key env vars (set via `prism setup` or `.env`):
 | `WALLET_PRIVATE_KEY` | NO | empty | Solana wallet (live trading only) |
 | `WATCHLIST_POOLS` | NO | empty | Comma-separated pool addresses |
 | `PAPER_TRADING` | NO | `true` | Paper vs live trading |
-| `SQLITE_DB_PATH` | NO | `./prism.db` | SQLite database file |
+| `SQLITE_DB_PATH` | NO | data dir | SQLite database file (default resolves under the Prism data dir) |
 
-`prism setup`, `prism dev`, `prism feedback`, and `prism issue` require a valid
-registered account. Feedback and issues are stored in the Prism Cloud D1 store;
-local storage is only an outage fallback.
+`prism setup` and `prism dev` are local-first: no registered account is required
+(registration only owns opt-in cloud features). `prism feedback`/`prism issue`
+submit to Prism Cloud when registered and fall back to local records otherwise.
 
 ## Free public-data path
 

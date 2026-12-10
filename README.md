@@ -39,11 +39,12 @@ Before any decision, the agent scores each pool's volume on a 0-1 scale. Volume/
 
 Volume, TVL and fees come from the first source that answers, and the pool is tagged with where they came from:
 
-1. **Meteora Data API** — real TVL/volume/fees, and the only source of the safety signals (blacklist / freeze / verification / farm).
-2. **GeckoTerminal** — real 24h volume and reserve TVL from the keyless public API (fees derived as real volume × the pool's base fee rate), used when the Data API is down.
-3. **Heuristic** — on-chain reserves × a modeled turnover. The last-resort safety net for a total API outage; it fabricates volume/fees.
+1. **Meteora Data API** — real TVL/volume/fees, and the only source of the safety signals (blacklist / freeze / verification / farm) and of *measured* fees.
+2. **DexScreener** — real 24h volume and liquidity TVL from the keyless public API, used when the Data API returns nothing.
+3. **GeckoTerminal** — real 24h volume and reserve TVL from the keyless public API, used when both sources above return nothing.
+4. **Heuristic** — on-chain reserves × a modeled turnover. The last-resort safety net for a total API outage; it fabricates volume/fees.
 
-Fabricated (heuristic) stats never pass a gate: when only the heuristic is available, the volume-authenticity and fee/IL gates are skipped rather than acting on made-up numbers, so a pool is held (not entered or force-exited) until real data returns.
+Secondary-source fees are modeled (real volume × the pool's binStep base fee rate — GeckoTerminal's own fee field is null for concentrated-liquidity pools), so modeled and fabricated fees never vote in any gate: fee/IL, volume-authenticity fee-band, paper accrual, and confidence all treat unmeasured fees as *unknown* (skip, never act on the model in either direction). Volume and TVL from DexScreener/GeckoTerminal are real and do count. Under the heuristic (both volume and fees fabricated), a pool is held — not entered, not force-exited on made-up numbers.
 
 ## Quickstart
 
@@ -77,10 +78,12 @@ Use the pinned form when you need a specific release version (CI, reproducible d
 git clone https://github.com/irfndi/prism-liquidity-agent
 cd prism-liquidity-agent
 bun install
-bun run dev          # during development; uses the local source, no wrapper needed
+bun run dev          # during development (routes through cli/index.ts dev)
+prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
+prism dev              # or the CLI directly in a source checkout
 ```
 
-Development requires Bun 1.4.2. The checked-in `bunfig.toml` files use Bun's
+Development requires Bun >= 1.4.0. The checked-in `bunfig.toml` files use Bun's
 isolated linker and shared global virtual store, reducing duplicated dependency
 materialization across the root, Cloudflare workspace, and worktrees.
 
@@ -193,7 +196,7 @@ Key `.env` variables:
 | `SCAN_INTERVAL_MS`        | `600000`     | Scan frequency (default 10 min)          |
 | `CONFIDENCE_THRESHOLD`    | `0.65`       | Minimum agent confidence to act          |
 | `TRAILING_STOP_PCT`       | `0.10`       | Drawdown from peak that triggers EXIT    |
-| `SQLITE_DB_PATH`          | `./prism.db` | SQLite database file path                |
+| `SQLITE_DB_PATH`          | data dir     | SQLite database file path (default resolves under the Prism data dir; `prism doctor` shows it) |
 | `ENABLE_SNAPSHOT_CAPTURE` | `false`      | Dump pool snapshots to DB (paper only)   |
 | `MAX_POSITIONS_PER_POOL`  | `2`          | Concurrent positions per pool (Wave 10)  |
 | `ENTRY_STRATEGY_TYPE`     | `spot`       | Deposit shape: spot\|curve\|bidask\|auto |
@@ -223,14 +226,18 @@ rejected decisions recorded in the audit trail, not execution failures.
 Prism integrates with agent harnesses at two layers:
 
 1. **Operating boundary (always on)** — a harness drives Prism through the `prism` CLI
-   and the auto-discovered skill files (`skills/`, `marketplaces/`), e.g.
-   `prism status --message` for a chat-ready summary. See
+   and the auto-discovered skill files (`.agents/skills/prism/`, `skills/`,
+   `marketplaces/`), e.g. `prism status --message` for a chat-ready summary. The
+   machine-readable index is [`llms.txt`](llms.txt); harness setup snippets live in
    [docs/agent-harness.md](docs/agent-harness.md).
 2. **Decision overlay (opt-in)** — set `AGENTIC_MODE=true` and Prism connects *back* to
    a local agent harness so it can **review each decision and receive proactive
-   check-ins/alerts**. No remote LLM API keys are used. The overlay can only reduce
-   confidence or change an action to `HOLD`; it can never raise confidence, promote to
-   `ENTER`, or force an `EXIT`.
+   check-ins/alerts**. No remote LLM API keys are used. Authority depends on
+   `AGENT_PROPOSAL_MODE`: `veto` (default — reduce confidence or force `HOLD` only),
+   `suggest` (advisory log, never applied), `supervised` (only human-approved queued
+   proposals execute; deterministic `EXIT` stays free), or `full` (may change the
+   action after validation, except promoting non-`ENTER` to `ENTER` or downgrading a
+   safety `EXIT`). Defaults stay fail-closed.
 
 ### Decision-review runtimes (the overlay)
 
@@ -327,7 +334,7 @@ HOLD executes nothing, so it skips risk evaluation entirely. Deterministic EXIT 
 
 ## Stack
 
-- **Runtime**: Bun 1.4.2
+- **Runtime**: Bun >= 1.4.0
 - **Strategy**: Rule-based engine with DLMM probes
 - **Memory**: SQLite + sqlite-vec, 30-day recency decay
 - **On-chain**: `@meteora-ag/dlmm` SDK, Helius RPC
