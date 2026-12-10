@@ -50,6 +50,16 @@ import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
 import { meteredFetch } from "./wire-meter.js";
+import {
+  DLMM_PROGRAM_ID,
+  POSITION_HEAD_SLICE,
+  POSITION_TAIL_SLICE,
+  decodePositionHead,
+  decodePositionTail,
+  positionLbPairFilter,
+  positionOwnerFilter,
+  positionV2Filter,
+} from "./position-layout.js";
 import { getPrismUserConfigDir } from "./paths.js";
 import type { BinData, EntryDepositMode, EntryStrategySpec } from "./types.js";
 import {
@@ -2284,6 +2294,93 @@ export const makeAdapterLive = (
         return Effect.gen(function* () {
           const [cached, invalidate] = yield* getDlmmCached(poolAddress);
           return yield* cached.pipe(Effect.tapError(() => invalidate));
+        });
+      }
+
+      // ─── Sliced position discovery (BR3) ───────────────────────────────────
+      // web3 returns account.data as a Buffer for base64+sliced reads at
+      // runtime, but its typings widen it to ParsedAccountData; normalize
+      // both shapes defensively (Buffer subarray vs [base64, "base64"]).
+      function slicedBytes(data: Buffer | [string, string]): Uint8Array {
+        return Buffer.isBuffer(data) ? data : Buffer.from(data[0], "base64");
+      }
+
+      interface PositionSliceRow {
+        readonly pubkey: string;
+        readonly poolAddress: string;
+        readonly lowerBinId: number | null;
+        readonly upperBinId: number | null;
+      }
+
+      /**
+       * Wallet positions via two sliced reads instead of the SDK crawl:
+       * getProgramAccounts with a 40 B head slice (discriminator + lb_pair,
+       * server-side memcmp filters for version/owner[/pool]) and batched
+       * getMultipleAccountsInfo with an 8 B tail slice (lower/upper bin ids
+       * at offset 7912). Wire ≈ 0.35 KB/position vs ~12-40 KB previously.
+       * Rows whose head fails to decode are skipped (filter scope makes
+       * this defense-in-depth only); tail failures degrade range to null.
+       */
+      function fetchPositionSlices(
+        walletAddress: string,
+        lbPairAddress?: string,
+      ): Effect.Effect<ReadonlyArray<PositionSliceRow>, Error> {
+        return Effect.gen(function* () {
+          const wallet = new PublicKey(walletAddress);
+          const filters = [positionV2Filter(), positionOwnerFilter(wallet)];
+          if (lbPairAddress !== undefined) {
+            filters.push(positionLbPairFilter(new PublicKey(lbPairAddress)));
+          }
+          const heads = yield* rpcCall((conn) =>
+            conn.getProgramAccounts(DLMM_PROGRAM_ID, {
+              encoding: "base64",
+              filters,
+              dataSlice: { ...POSITION_HEAD_SLICE },
+            }),
+          );
+          interface HeadRow {
+            readonly pubkey: PublicKey;
+            readonly poolAddress: string;
+          }
+          const headRows: HeadRow[] = [];
+          for (const head of heads) {
+            // SAFETY: encoding:"base64" returns Buffer data at runtime
+            // (verified live); slicedBytes also handles the [b64,enc] tuple.
+            const bytes = slicedBytes(head.account.data as Buffer);
+            const pool = decodePositionHead(bytes);
+            if (pool !== null) {
+              headRows.push({ pubkey: head.pubkey, poolAddress: pool.toBase58() });
+            }
+          }
+          const tails = new Map<string, { lowerBinId: number; upperBinId: number }>();
+          for (let i = 0; i < headRows.length; i += 100) {
+            const chunk = headRows.slice(i, i + 100);
+            const infos = yield* rpcCall((conn) =>
+              // GMAI always returns base64 Buffers (no encoding option).
+              conn.getMultipleAccountsInfo(
+                chunk.map((row) => row.pubkey),
+                {
+                  dataSlice: { ...POSITION_TAIL_SLICE },
+                },
+              ),
+            );
+            infos.forEach((info, idx) => {
+              const row = chunk[idx];
+              if (info === null || row === undefined) return;
+              // SAFETY: same base64+slice runtime shape as heads above.
+              const decoded = decodePositionTail(slicedBytes(info.data as Buffer));
+              if (decoded !== null) tails.set(row.pubkey.toBase58(), decoded);
+            });
+          }
+          return headRows.map((row) => {
+            const tail = tails.get(row.pubkey.toBase58());
+            return {
+              pubkey: row.pubkey.toBase58(),
+              poolAddress: row.poolAddress,
+              lowerBinId: tail?.lowerBinId ?? null,
+              upperBinId: tail?.upperBinId ?? null,
+            };
+          });
         });
       }
 
@@ -4895,30 +4992,29 @@ export const makeAdapterLive = (
             };
           }),
 
+        // BR3: header/tail-sliced discovery (position-layout.ts) instead of
+        // the SDK crawl (~65 KB/held-pool: full position accounts + covering
+        // bin arrays). The sole consumer (reconcileExternalCloses) needs
+        // existence + range only; value-ish fields the slice cannot carry
+        // (liquidityShares/fees/openedAt) report 0 — they were already
+        // placeholders (depositedUsd/currentValueUsd were 0) and no other
+        // caller reads them (grep-verified).
         getPositions: (poolAddress, walletAddress) =>
           Effect.gen(function* () {
-            const wallet = new PublicKey(walletAddress);
-            const dlmm = yield* getDlmm(poolAddress);
-            const { userPositions } = yield* Effect.tryPromise(() =>
-              dlmm.getPositionsByUserAndLbPair(wallet),
-            );
-
-            return userPositions.map((p) => {
-              const data = p.positionData;
-              return {
-                id: p.publicKey.toBase58(),
-                poolAddress,
-                poolName: `${poolAddress.slice(0, 6)}...`,
-                lowerBinId: data.lowerBinId,
-                upperBinId: data.upperBinId,
-                liquidityShares: BigInt(data.totalXAmount.toString()),
-                depositedUsd: 0,
-                currentValueUsd: 0,
-                unrealizedPnlUsd: 0,
-                feesEarnedUsd: Number(data.feeX.toString()) + Number(data.feeY.toString()),
-                openedAt: data.lastUpdatedAt * 1000,
-              };
-            });
+            const rows = yield* fetchPositionSlices(walletAddress, poolAddress);
+            return rows.map((row) => ({
+              id: row.pubkey,
+              poolAddress,
+              poolName: `${poolAddress.slice(0, 6)}...`,
+              lowerBinId: row.lowerBinId ?? 0,
+              upperBinId: row.upperBinId ?? 0,
+              liquidityShares: 0n,
+              depositedUsd: 0,
+              currentValueUsd: 0,
+              unrealizedPnlUsd: 0,
+              feesEarnedUsd: 0,
+              openedAt: 0,
+            }));
           }),
 
         // Real on-chain position mark (trailing-stop / PnL source of truth).
@@ -4972,29 +5068,27 @@ export const makeAdapterLive = (
           );
         },
 
+        // BR3: same sliced discovery wallet-wide. Replaces
+        // DLMM.getAllLbPairPositionsByUser (full position accounts + every
+        // covering bin array + lbPair/reserve/mint crawls, ~12-40 KB per
+        // position) with a 40 B head slice + an 8 B tail slice per position.
+        // Return shape unchanged: {poolAddress, positionPubKey, lower/upper}.
         getAllWalletPositions: (walletAddress) =>
           Effect.gen(function* () {
-            const wallet = new PublicKey(walletAddress);
-            // DLMM.getAllLbPairPositionsByUser returns a Map<poolAddress, PositionInfo> for all pools
-            const allPositions = yield* rpcCall((conn) =>
-              DLMM.getAllLbPairPositionsByUser(conn, wallet),
-            );
-
+            const rows = yield* fetchPositionSlices(walletAddress);
             const result: Array<{
               poolAddress: string;
               positionPubKey: string;
               lowerBinId: number;
               upperBinId: number;
             }> = [];
-            for (const [poolAddress, info] of allPositions.entries()) {
-              for (const pos of info.lbPairPositionsData) {
-                result.push({
-                  poolAddress,
-                  positionPubKey: pos.publicKey.toBase58(),
-                  lowerBinId: pos.positionData.lowerBinId,
-                  upperBinId: pos.positionData.upperBinId,
-                });
-              }
+            for (const row of rows) {
+              result.push({
+                poolAddress: row.poolAddress,
+                positionPubKey: row.pubkey,
+                lowerBinId: row.lowerBinId ?? 0,
+                upperBinId: row.upperBinId ?? 0,
+              });
             }
             return result;
           }),
