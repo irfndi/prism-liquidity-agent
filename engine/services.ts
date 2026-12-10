@@ -74,6 +74,11 @@ export interface DiscoveredPool {
   /** Rolling-window volume curves, same labels. Optional. */
   readonly volumeWindows?: Readonly<Partial<Record<DiscoveredWindow, number>>>;
   readonly baseFeePct?: number;
+  /** Farm/dynamic-fee fields from the list payload (BR7: universe-row reuse
+   *  for per-pool datapi stats needs farm parity with the detail payload). */
+  readonly hasFarm?: boolean;
+  readonly farmAprPct?: number;
+  readonly dynamicFeePct?: number;
   readonly tokenX: string;
   readonly tokenY: string;
   readonly createdAtMs?: number;

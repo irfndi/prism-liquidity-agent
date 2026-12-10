@@ -5,7 +5,11 @@ import {
   FARM_SCORE_WEIGHT,
   FARM_APR_SCORE_REFERENCE_PCT,
 } from "../engine/strategy-service.js";
-import { parseMeteoraPoolStats, enrichPoolWithDatapi } from "../engine/meteora-datapi-service.js";
+import {
+  parseMeteoraPoolStats,
+  enrichPoolWithDatapi,
+  datapiStatsFromDiscovered,
+} from "../engine/meteora-datapi-service.js";
 import type { MeteoraPoolStats } from "../engine/services.js";
 import type { PoolMetrics, SignalWeights } from "../engine/types.js";
 import { makePool, makeBinArray } from "./helpers.js";
@@ -180,5 +184,69 @@ describe("enrichPoolWithDatapi farm fields", () => {
     const enriched = enrichPoolWithDatapi(makePool(), makeStats({ hasFarm: false, farmApr: 0 }));
     expect(enriched.hasFarm).toBe(false);
     expect(enriched.farmAprPct).toBeNull();
+  });
+});
+
+// ─── BR7: universe-row → datapi stats synthesis ──────────────────────────────
+
+describe("datapiStatsFromDiscovered (BR7)", () => {
+  it("maps a full universe row onto detail-shaped stats", () => {
+    const stats = datapiStatsFromDiscovered({
+      address: "PoolBR7",
+      tvlUsd: 250_000,
+      volume24hUsd: 80_000,
+      fees24hUsd: 400,
+      apr: 58,
+      binStep: 10,
+      tokenX: "X",
+      tokenY: "Y",
+      feeYieldWindows: { "30m": 0.5, "1h": 0.6, "24h": 0.16 },
+      baseFeePct: 0.25,
+      dynamicFeePct: 0.3,
+      hasFarm: true,
+      farmAprPct: 169.2,
+      tokenXFreezeDisabled: true,
+      tokenYFreezeDisabled: false,
+      tokenXVerified: true,
+    });
+    expect(stats.address).toBe("PoolBR7");
+    expect(stats.tvlUsd).toBe(250_000);
+    expect(stats.fees24hUsd).toBe(400);
+    expect(stats.feeTvlRatio30m).toBe(0.5);
+    expect(stats.feeTvlRatio1h).toBe(0.6);
+    expect(stats.feeTvlRatio24h).toBe(0.16);
+    expect(stats.feeTvlRatio12h).toBeNull();
+    expect(stats.baseFeePct).toBe(0.25);
+    expect(stats.dynamicFeePct).toBe(0.3);
+    expect(stats.hasFarm).toBe(true);
+    expect(stats.farmApr).toBe(169.2);
+    expect(stats.isBlacklisted).toBe(false);
+    expect(stats.tokenXFreezeAuthorityDisabled).toBe(true);
+    expect(stats.tokenYFreezeAuthorityDisabled).toBe(false);
+    expect(stats.tokenYVerified).toBeNull();
+    // Enriches identically to a detail payload (farm fields land on PoolState).
+    const enriched = enrichPoolWithDatapi(makePool(), stats);
+    expect(enriched.hasFarm).toBe(true);
+    expect(enriched.farmAprPct).toBeCloseTo(169.2, 8);
+    expect(enriched.statsSource).toBe("datapi");
+  });
+
+  it("absent optionals degrade to null (unknown), never fabricated values", () => {
+    const stats = datapiStatsFromDiscovered({
+      address: "PoolBR7Min",
+      tvlUsd: 10_000,
+      volume24hUsd: 1_000,
+      fees24hUsd: 2,
+      apr: 7,
+      binStep: 10,
+      tokenX: "X",
+      tokenY: "Y",
+    });
+    expect(stats.hasFarm).toBeNull();
+    expect(stats.farmApr).toBeNull();
+    expect(stats.dynamicFeePct).toBeNull();
+    expect(stats.baseFeePct).toBeNull();
+    expect(stats.feeTvlRatio24h).toBeNull();
+    expect(stats.tokenXVerified).toBeNull();
   });
 });

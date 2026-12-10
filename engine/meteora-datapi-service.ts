@@ -1,6 +1,11 @@
 import { Effect, Layer } from "effect";
 import { ConfigService } from "./config-service.js";
-import { MeteoraDatapiService, type MeteoraDatapiApi, type MeteoraPoolStats } from "./services.js";
+import {
+  MeteoraDatapiService,
+  type DiscoveredPool,
+  type MeteoraDatapiApi,
+  type MeteoraPoolStats,
+} from "./services.js";
 import type { PoolState } from "./types.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
@@ -172,6 +177,47 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     tokenYFreezeAuthorityDisabled: readTokenFlag(tokenY, "freeze_authority_disabled"),
     tokenXVerified: readTokenFlag(tokenX, "is_verified"),
     tokenYVerified: readTokenFlag(tokenY, "is_verified"),
+  };
+}
+
+/**
+ * Synthesize detail-shaped stats from a universe LIST row (BR7). The list
+ * payload and the detail payload are the same Data API pool object, so the
+ * mapped fields are identical; `isBlacklisted` is false because the list
+ * fetch is server-filtered (`filter_by=is_blacklisted=false`) — the caller
+ * MUST bound reuse by the universe refresh age (blacklist state can flip).
+ * `apy`/`currentPrice` are not carried on DiscoveredPool and are unread by
+ * enrichPoolWithDatapi, so they stay 0. Absent optional row fields map to
+ * null (unknown), exactly like a detail payload that omits them.
+ */
+export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats {
+  const window = (label: "30m" | "1h" | "2h" | "4h" | "12h" | "24h"): number | null =>
+    row.feeYieldWindows?.[label] ?? null;
+  return {
+    address: row.address,
+    name: "",
+    tvlUsd: row.tvlUsd,
+    volume24hUsd: row.volume24hUsd,
+    fees24hUsd: row.fees24hUsd,
+    apr: row.apr,
+    apy: 0,
+    currentPrice: 0,
+    feeTvlRatio24h: window("24h"),
+    feeTvlRatio12h: window("12h"),
+    feeTvlRatio4h: window("4h"),
+    feeTvlRatio2h: window("2h"),
+    feeTvlRatio1h: window("1h"),
+    feeTvlRatio30m: window("30m"),
+    dynamicFeePct: row.dynamicFeePct ?? null,
+    baseFeePct: row.baseFeePct ?? null,
+    hasFarm: row.hasFarm ?? null,
+    farmApr: row.farmAprPct ?? null,
+    farmApy: null,
+    isBlacklisted: false,
+    tokenXFreezeAuthorityDisabled: row.tokenXFreezeDisabled ?? null,
+    tokenYFreezeAuthorityDisabled: row.tokenYFreezeDisabled ?? null,
+    tokenXVerified: row.tokenXVerified ?? null,
+    tokenYVerified: row.tokenYVerified ?? null,
   };
 }
 
