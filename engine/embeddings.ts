@@ -1,50 +1,15 @@
-// Fallback is default: the ONNX transformers runtime crashes in Node when
-// serializing BigInt. Set EMBEDDINGS_BACKEND=onnx to opt back into ONNX.
+// Deterministic hash embeddings are the only backend. The optional ONNX
+// path (@huggingface/transformers, ~80MB model download) was removed: it
+// crashed under Node BigInt serialization, was opt-in only, and no
+// deployment used it — the FNV-1a hash vectors below are stable, fast,
+// and need no network or native deps.
 import { Effect } from "effect";
 import { createLogger } from "./logger.js";
 
 const logger = createLogger("embeddings");
 const VECTOR_DIM = 384;
 
-type Embedder = (text: string) => Effect.Effect<number[], Error>;
-
-let onnxCache: Effect.Effect<[Effect.Effect<Embedder, Error>, Effect.Effect<void>], never> | null =
-  null;
-
-function loadOnnxUncached(): Effect.Effect<Embedder, Error> {
-  return Effect.gen(function* () {
-    const mod = yield* Effect.tryPromise({
-      try: () => import("@huggingface/transformers"),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const extractor = yield* Effect.tryPromise({
-      try: () => mod.pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2"),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-    return (text: string) =>
-      Effect.tryPromise({
-        try: () =>
-          extractor(text, {
-            pooling: "mean",
-            normalize: true,
-          }),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-        // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      }).pipe(Effect.map((output) => Array.from(output.data as Float32Array)));
-  });
-}
-
-function loadOnnx(): Effect.Effect<Embedder, Error> {
-  if (onnxCache === null) {
-    onnxCache = Effect.cachedInvalidateWithTTL(loadOnnxUncached(), "1 day");
-  }
-  return Effect.gen(function* () {
-    const [cached, invalidate] = yield* onnxCache!;
-    return yield* cached.pipe(Effect.tapError(() => invalidate));
-  });
-}
+let warnedOnnxIgnored = false;
 
 function fallbackEmbedding(text: string): number[] {
   const vec = Array.from<number>({ length: VECTOR_DIM }).fill(0);
@@ -71,21 +36,11 @@ function fallbackEmbedding(text: string): number[] {
 }
 
 export function getEmbedding(text: string): Effect.Effect<number[], never> {
-  if (process.env.EMBEDDINGS_BACKEND !== "onnx") {
-    return Effect.succeed(fallbackEmbedding(text));
+  if (process.env.EMBEDDINGS_BACKEND === "onnx" && !warnedOnnxIgnored) {
+    warnedOnnxIgnored = true;
+    logger.warn(
+      "EMBEDDINGS_BACKEND=onnx is no longer supported (ONNX backend removed); using deterministic hash vectors.",
+    );
   }
-  return loadOnnx().pipe(
-    Effect.flatMap((embed) => embed(text)),
-    Effect.catch((err) =>
-      Effect.sync(() => {
-        logger.warn(
-          "ONNX embedding model unavailable; falling back to deterministic hash vectors. Memory similarity will be reduced.",
-          { error: err instanceof Error ? err.message : String(err) },
-        );
-        return fallbackEmbedding(text);
-      }),
-    ),
-  );
+  return Effect.succeed(fallbackEmbedding(text));
 }
-
-export const EMBEDDING_DIM = VECTOR_DIM;

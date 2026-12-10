@@ -150,17 +150,6 @@ function formatPct(value: number): string {
   return `${sign}${value.toFixed(2)}%`;
 }
 
-export interface PnlResult {
-  readonly pnlUsd: number;
-  readonly pnlPct: number;
-}
-
-export function computePnl(depositedUsd: number, currentValueUsd: number): PnlResult {
-  const pnlUsd = currentValueUsd - depositedUsd;
-  const pnlPct = depositedUsd > 0 ? (pnlUsd / depositedUsd) * 100 : 0;
-  return { pnlUsd, pnlPct };
-}
-
 function colorize(text: string, colorCode: string): string {
   if (process.env.NO_COLOR || !process.stdout.isTTY) return text;
   return `${colorCode}${text}\x1b[0m`;
@@ -328,11 +317,6 @@ export function exitReasonTag(reason: string | null | undefined): string {
 export interface EnterEvidence {
   readonly cohort: string;
   readonly pairId: string | null;
-}
-
-/** Split-vs-single cohort from an ENTER event's metadata JSON (ladder leg or single). */
-export function enterCohortLabel(metadataJson: string | null | undefined): string {
-  return enterEvidenceFromMetadata(metadataJson).cohort;
 }
 
 /** Cohort + pair id from an ENTER event's metadata JSON ("unknown"/null on legacy rows). */

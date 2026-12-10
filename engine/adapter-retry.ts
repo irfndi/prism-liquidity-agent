@@ -246,39 +246,6 @@ const DEFAULT_RETRY_OPTIONS: Required<Omit<RetryOptions, "rateLimitBaseDelayMs">
   rateLimitBaseDelayMs: 5_000,
 };
 
-export function retryWithBackoff<T>(
-  fn: () => Promise<T>,
-  opts?: RetryOptions,
-): Effect.Effect<T, Error> {
-  return retryEffectWithBackoff(
-    Effect.tryPromise({
-      try: () => fn(),
-      // The channel promises Error — normalize non-Error rejections (plain
-      // rate-limit objects, primitives) into a real Error, preserving the
-      // original value as `cause` so retry metadata stays reachable.
-      catch: (cause) => {
-        if (cause instanceof Error) return cause;
-        const message =
-          isObject(cause) &&
-          "message" in cause &&
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          isStringLike((cause as { message?: unknown }).message)
-            ? // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-              (cause as { message: string }).message
-            : String(cause);
-        const normalized = new Error(message, { cause });
-        // The retry loop reads rate-limit metadata (headers/response/status)
-        // off the rejected value — carry plain-object fields onto the Error.
-        if (isObject(cause)) {
-          Object.assign(normalized, cause);
-        }
-        return normalized;
-      },
-    }),
-    opts,
-  );
-}
-
 export function retryEffectWithBackoff<T, E>(
   effect: Effect.Effect<T, E>,
   opts?: RetryOptions,

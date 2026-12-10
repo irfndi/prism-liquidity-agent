@@ -385,33 +385,6 @@ export function crawlOpenPortfolio(
 }
 
 /**
- * Crawl a wallet's open DLMM positions from the Meteora Data API. Fail-open:
- * any network, HTTP, or parse error returns `[]` (with a warning) and never
- * rejects the caller. `fetchImpl` is injectable for tests (defaults to the
- * global `fetch`).
- */
-export function fetchOpenPortfolio(
-  baseUrl: string,
-  wallet: string,
-  fetchImpl?: FetchImpl,
-): Promise<OpenPosition[]> {
-  return Effect.runPromise(
-    crawlOpenPortfolio(baseUrl, wallet, fetchImpl).pipe(
-      Effect.catch((err) =>
-        Effect.sync(() => {
-          logger.warn("Meteora Data API portfolio crawl failed — returning empty portfolio", {
-            wallet,
-            error: String(err),
-          });
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          return [] as OpenPosition[];
-        }),
-      ),
-    ),
-  );
-}
-
-/**
  * Cached, fail-open read of a wallet's open positions. Returns the cached
  * value within the TTL without re-fetching; otherwise fetches and stores the
  * result. Only a genuine success (including a real empty portfolio) is

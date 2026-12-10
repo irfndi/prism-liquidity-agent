@@ -12,8 +12,7 @@ async function runAsync<T, E>(
 import {
   computeClosedTradeStats,
   computeSummary,
-  computePnl,
-  enterCohortLabel,
+  enterEvidenceFromMetadata,
   exitReasonFromMetadata,
   exitReasonTag,
   formatAge,
@@ -151,32 +150,6 @@ function makePosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
     ...positionLifecycleDefaults(overrides),
   };
 }
-
-describe("computePnl", () => {
-  it("computes profit correctly", () => {
-    const { pnlUsd, pnlPct } = computePnl(1000, 1200);
-    expect(pnlUsd).toBe(200);
-    expect(pnlPct).toBe(20);
-  });
-
-  it("computes loss correctly", () => {
-    const { pnlUsd, pnlPct } = computePnl(1000, 800);
-    expect(pnlUsd).toBe(-200);
-    expect(pnlPct).toBe(-20);
-  });
-
-  it("handles break-even", () => {
-    const { pnlUsd, pnlPct } = computePnl(1000, 1000);
-    expect(pnlUsd).toBe(0);
-    expect(pnlPct).toBe(0);
-  });
-
-  it("handles zero deposited", () => {
-    const { pnlUsd, pnlPct } = computePnl(0, 100);
-    expect(pnlUsd).toBe(100);
-    expect(pnlPct).toBe(0);
-  });
-});
 
 describe("computeSummary", () => {
   it("returns zeros for empty positions", () => {
@@ -664,11 +637,13 @@ describe("closed-trade evidence", () => {
     expect(exitReasonTag("Fee/IL ratio 0.20 below 0.5")).toBe("fee-il");
     expect(exitReasonTag("Rotation: runner net 5000% APR >= 5x held net")).toBe("rotation");
     expect(exitReasonTag("[oor] High volatility aftershock")).toBe("oor");
-    expect(enterCohortLabel(JSON.stringify({ ladder: "tight" }))).toBe("tight");
-    expect(enterCohortLabel(JSON.stringify({ ladder: "wide" }))).toBe("wide");
-    expect(enterCohortLabel(JSON.stringify({ strategySpec: "spot" }))).toBe("single");
-    expect(enterCohortLabel(null)).toBe("unknown");
-    expect(enterCohortLabel("not-json")).toBe("unknown");
+    expect(enterEvidenceFromMetadata(JSON.stringify({ ladder: "tight" })).cohort).toBe("tight");
+    expect(enterEvidenceFromMetadata(JSON.stringify({ ladder: "wide" })).cohort).toBe("wide");
+    expect(enterEvidenceFromMetadata(JSON.stringify({ strategySpec: "spot" })).cohort).toBe(
+      "single",
+    );
+    expect(enterEvidenceFromMetadata(null).cohort).toBe("unknown");
+    expect(enterEvidenceFromMetadata("not-json").cohort).toBe("unknown");
     expect(exitReasonFromMetadata(JSON.stringify({ exitReason: "[oor] out" }))).toBe("oor");
     expect(exitReasonFromMetadata(JSON.stringify({}))).toBe("unknown");
     expect(exitReasonFromMetadata(null)).toBe("unknown");

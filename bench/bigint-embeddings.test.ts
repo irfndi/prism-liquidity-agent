@@ -6,7 +6,7 @@ import {
   stringifySafe,
   parseBigIntSafe,
 } from "../engine/bigint-json.js";
-import { getEmbedding, EMBEDDING_DIM } from "../engine/embeddings.js";
+import { getEmbedding } from "../engine/embeddings.js";
 
 describe("bigintReplacer", () => {
   it("converts bigint values to decimal strings", () => {
@@ -88,7 +88,7 @@ describe("getEmbedding fallback", () => {
     clearEnv();
     try {
       const vec = await Effect.runPromise(getEmbedding("hello world"));
-      expect(vec).toHaveLength(EMBEDDING_DIM);
+      expect(vec).toHaveLength(384);
       const norm = Math.sqrt(vec.reduce((s, v) => s + v * v, 0));
       expect(norm).toBeCloseTo(1, 5);
     } finally {

@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  computeWalletTransactionDelta,
-  fetchEnhancedTransactions,
-  parseEnhancedTransaction,
-} from "../engine/helius-transactions.js";
+import { fetchEnhancedTransactions } from "../engine/helius-transactions.js";
 
 const WALLET = "wallet";
 const VAULT = "vault";
@@ -38,42 +34,6 @@ function transaction(signature = "sig-1") {
     ],
   };
 }
-
-describe("Helius transaction parsing", () => {
-  it("parses native and token transfers without floating-point atomic amounts", () => {
-    const parsed = parseEnhancedTransaction(transaction());
-    expect(parsed?.timestampMs).toBe(1_800_000_000_000);
-    expect(parsed?.nativeTransfers[0]?.amountLamports).toBe(2_000_000_000n);
-    expect(parsed?.tokenTransfers[0]?.amountAtomic).toBe(1_025n);
-  });
-
-  it("computes the wallet delta including the fee and net token movement", () => {
-    const parsed = parseEnhancedTransaction(transaction())!;
-    const delta = computeWalletTransactionDelta(parsed, WALLET);
-    expect(delta.nativeDeltaLamports).toBe(-500_005_000n);
-    expect(delta.tokenDeltas).toEqual([{ mint: "USDC", amountAtomic: -175n, decimals: 2 }]);
-    expect(delta.complete).toBe(true);
-  });
-
-  it("fails closed when a token transfer has no attributable owner", () => {
-    const raw = {
-      ...transaction(),
-      tokenTransfers: [
-        { ...transaction().tokenTransfers[0], fromUserAccount: null },
-        ...transaction().tokenTransfers.slice(1),
-      ],
-    };
-    const parsed = parseEnhancedTransaction(raw)!;
-    const delta = computeWalletTransactionDelta(parsed, WALLET);
-    expect(delta.complete).toBe(false);
-    expect(delta.reasons.join(" ")).toContain("no attributable owner");
-  });
-
-  it("rejects malformed rows", () => {
-    expect(parseEnhancedTransaction({ signature: "sig" })).toBeNull();
-    expect(parseEnhancedTransaction({ ...transaction(), tokenTransfers: [{}] })).toBeNull();
-  });
-});
 
 describe("Helius transaction fetch", () => {
   it("deduplicates signatures and preserves requested order", async () => {

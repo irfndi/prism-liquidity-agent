@@ -137,6 +137,29 @@ jobs:
       - name: Run tests with coverage gate
         run: bun run coverage
 
+  python-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install pytest pytest-mock "langchain-core>=0.3" auto-gpt-plugin-template
+
+      - name: Test langchain-prism
+        run: PYTHONPATH=packages/langchain-prism python -m pytest packages/langchain-prism/tests -q
+
+      - name: Test autogpt-prism
+        run: PYTHONPATH=packages/autogpt-prism python -m pytest packages/autogpt-prism/tests -q
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

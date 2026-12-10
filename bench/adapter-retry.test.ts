@@ -3,7 +3,6 @@ import { Effect } from "effect";
 import {
   isRetriableError,
   isRpcNetworkError,
-  retryWithBackoff,
   retryAfterMs,
   safeErrorMessage,
   CircuitBreaker,
@@ -101,106 +100,6 @@ describe("retryAfterMs", () => {
 
   it("ignores invalid Retry-After values", () => {
     expect(retryAfterMs({ headers: { get: () => "not-a-number" } })).toBeUndefined();
-  });
-});
-
-// ── retryWithBackoff ──────────────────────────────────────────────
-
-describe("retryWithBackoff", () => {
-  it("succeeds on first attempt", async () => {
-    const fn = vi.fn(async () => "ok");
-    const result = await Effect.runPromise(retryWithBackoff(fn, { baseDelayMs: 10 }));
-    expect(result).toBe("ok");
-    expect(fn).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries on retriable error then succeeds", async () => {
-    let call = 0;
-    const fn = vi.fn(async () => {
-      call++;
-      if (call <= 2) {
-        throw Object.assign(new Error("rate limited"), { code: 429 });
-      }
-      return "ok";
-    });
-    const result = await Effect.runPromise(
-      retryWithBackoff(fn, {
-        baseDelayMs: 100,
-        rateLimitBaseDelayMs: 10,
-        maxRetries: 5,
-      }),
-    );
-    expect(result).toBe("ok");
-    expect(fn).toHaveBeenCalledTimes(3);
-  });
-
-  it("throws after maxRetries exhausted", async () => {
-    const fn = vi.fn(async () => {
-      throw Object.assign(new Error("rate limited"), { code: 429 });
-    });
-    await expect(
-      Effect.runPromise(
-        retryWithBackoff(fn, { maxRetries: 3, baseDelayMs: 10, rateLimitBaseDelayMs: 10 }),
-      ),
-    ).rejects.toThrow();
-    // attempts: 0,1,2,3 = 4 total (maxRetries+1)
-    expect(fn).toHaveBeenCalledTimes(4);
-  });
-
-  it("does not retry on non-retriable error", async () => {
-    const fn = vi.fn(async () => {
-      throw new Error("bad input");
-    });
-    await expect(Effect.runPromise(retryWithBackoff(fn, { baseDelayMs: 10 }))).rejects.toThrow(
-      "bad input",
-    );
-    expect(fn).toHaveBeenCalledTimes(1);
-  });
-
-  it("honors Retry-After headers when rate limited", async () => {
-    let call = 0;
-    const startedAt = Date.now();
-    const fn = vi.fn(async () => {
-      call++;
-      if (call === 1) {
-        throw {
-          code: 429,
-          headers: { get: () => "0.02" },
-          message: "too many requests",
-        };
-      }
-      return "ok";
-    });
-
-    await Effect.runPromise(
-      retryWithBackoff(fn, { baseDelayMs: 1, rateLimitBaseDelayMs: 1, maxRetries: 1 }),
-    );
-
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(15);
-    expect(fn).toHaveBeenCalledTimes(2);
-  });
-
-  it("honors Retry-After from plain object headers", async () => {
-    let call = 0;
-    const startedAt = Date.now();
-    const fn = vi.fn(async () => {
-      call++;
-      if (call === 1) {
-        throw {
-          code: 429,
-          headers: { "retry-after": "0.02" },
-          message: "too many requests",
-        };
-      }
-      return "ok";
-    });
-
-    await Effect.runPromise(
-      retryWithBackoff(fn, { baseDelayMs: 1, rateLimitBaseDelayMs: 1, maxRetries: 1 }),
-    );
-
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(15);
-    expect(fn).toHaveBeenCalledTimes(2);
   });
 });
 

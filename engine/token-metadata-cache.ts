@@ -60,60 +60,6 @@ export function metaCacheKey(namespace: string): string {
   return `token_meta_cache:${namespace}`;
 }
 
-/**
- * An in-memory token metadata cache with a configurable TTL. Plain synchronous —
- * no side effects. Age is measured against an injectable `now` so callers (and
- * tests) can simulate time without touching a clock.
- */
-export class TokenMetadataCache {
-  private readonly entries = new Map<string, CacheEntry>();
-
-  constructor(private readonly ttlMs: number = TOKEN_META_HARD_TTL_MS) {}
-
-  /** Return the cached metadata for a mint, or undefined when absent/expired. */
-  get(mint: string, now: number = Date.now()): TokenMeta | undefined {
-    const entry = this.entries.get(mint);
-    if (entry === undefined) return undefined;
-    if (now - entry.fetchedAt > this.ttlMs) {
-      this.entries.delete(mint);
-      return undefined;
-    }
-    return entry.meta;
-  }
-
-  /** Store metadata for a mint, recording when it was fetched. */
-  set(mint: string, meta: TokenMeta, fetchedAt: number = Date.now()): void {
-    this.entries.set(mint, { meta, fetchedAt });
-  }
-
-  /** Age in ms of the cached entry for a mint, or undefined when absent. */
-  getAgeMs(mint: string, now: number = Date.now()): number | undefined {
-    const entry = this.entries.get(mint);
-    return entry === undefined ? undefined : now - entry.fetchedAt;
-  }
-
-  /** Drop every entry older than the configured TTL. */
-  prune(now: number = Date.now()): void {
-    for (const [mint, entry] of this.entries) {
-      if (now - entry.fetchedAt > this.ttlMs) this.entries.delete(mint);
-    }
-  }
-
-  /** Number of live (non-expired at `now`) entries. */
-  size(now: number = Date.now()): number {
-    let count = 0;
-    for (const [, entry] of this.entries) {
-      if (now - entry.fetchedAt <= this.ttlMs) count += 1;
-    }
-    return count;
-  }
-
-  /** Internal accessor for round-tripping the whole map. */
-  entriesView(): Map<string, CacheEntry> {
-    return this.entries;
-  }
-}
-
 interface RawTokenMeta {
   readonly symbol: unknown;
   readonly decimals: unknown;

@@ -2,6 +2,8 @@
 
 This directory contains Prism installation skills for various agent harness marketplaces. Issue #33 tracked the full plan; this file documents the current status.
 
+**Two skill trees, different jobs (not duplicates):** `marketplaces/<harness>/SKILL.md` here are *install* skills — copy one into your harness to get Prism set up. `skills/prism/`, `skills/prism-hermes/`, and `skills/prism-openclaw/` are *operating* skills that ship in the release bundle (see `skills/prism/SKILL.md`, also linked at `.agents/skills/prism/`). Edit install content here and operating content under `skills/`; they intentionally diverge.
+
 ## Status by Marketplace
 
 | # | Marketplace | Status | Skill file | Local install path |
