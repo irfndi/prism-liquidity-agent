@@ -221,6 +221,21 @@ describe("datapiStatsFromDiscovered (BR7)", () => {
     expect(stats.hasFarm).toBe(true);
     expect(stats.farmApr).toBe(169.2);
     expect(stats.isBlacklisted).toBe(false);
+    // Row flag carries verbatim: a custom METEORA_POOLS_URL without the
+    // server-side blacklist filter must not launder the row clean (BR10 CR).
+    expect(
+      datapiStatsFromDiscovered({
+        address: "PoolBR7",
+        tvlUsd: 1,
+        volume24hUsd: 1,
+        fees24hUsd: 1,
+        apr: 1,
+        binStep: 10,
+        tokenX: "X",
+        tokenY: "Y",
+        isBlacklisted: true,
+      }).isBlacklisted,
+    ).toBe(true);
     expect(stats.tokenXFreezeAuthorityDisabled).toBe(true);
     expect(stats.tokenYFreezeAuthorityDisabled).toBe(false);
     expect(stats.tokenYVerified).toBeNull();

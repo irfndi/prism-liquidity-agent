@@ -19,6 +19,7 @@ import {
   type TaExhaustionPolicy,
 } from "../ta-exhaustion.js";
 import { yieldRegressionFires } from "../hold-policy.js";
+import { expectedEnterProfitUsd } from "../fee-capture.js";
 
 /** Default signal weights (all-1.0, as the live program seeds evolution). */
 const DEFAULT_SIGNAL_WEIGHTS: SignalWeights = {
@@ -109,6 +110,23 @@ export interface ReplayEvaluationInput {
   readonly yieldMature?: boolean | undefined;
   readonly yieldRegressionPct?: number | undefined;
   readonly holdBiasEnabled?: boolean | undefined;
+  /**
+   * Expected-profit ENTER gate inputs (BR10). Absent = no gate (legacy
+   * callers); dailyFeesUsd null = unmeasurable → fail open (live parity).
+   */
+  readonly expectedProfit?:
+    | {
+        readonly dailyFeesUsd: number | null;
+        readonly holdingDays: number;
+        readonly rangeHalfWidthBins: number;
+        readonly volatilityStddev: number;
+        readonly swapCostPct?: number | undefined;
+        readonly harvestCostUsd?: number | undefined;
+        readonly conversionCostPct?: number | undefined;
+        readonly txCostUsd?: number | undefined;
+        readonly minNetUsd?: number | undefined;
+      }
+    | undefined;
   /**
    * Settlement-aligned close cost (BR8 review): when supplied, the TA
    * projection debits EXACTLY what the driver's settlement will charge
@@ -336,27 +354,82 @@ function prepareReplayEnter(
   if (gateReject !== null) {
     return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: gateReject };
   }
-  if (input.walletBalanceUsd === undefined) {
-    return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: null };
+  let proposedSizeUsd =
+    input.walletBalanceUsd === undefined
+      ? input.proposedSizeUsd
+      : computeEntrySizeUsd({
+          walletBalanceUsd: input.walletBalanceUsd,
+          tvlUsd: input.metrics.pool.tvlUsd,
+          maxSizeUsd: input.maxEntrySizeUsd,
+          floorUsd: input.entrySizeFloorUsd,
+        });
+  if (input.walletBalanceUsd !== undefined) {
+    // Live order (BR10 review): entry-size floor → per-pool allocation cap
+    // → expected-profit. The floor tags first on dust sizes (census parity).
+    const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+    if (proposedSizeUsd < floorUsd) {
+      return {
+        confidence,
+        proposedSizeUsd,
+        reject: {
+          tag: "[entry-size]",
+          reasoning: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${floorUsd}`,
+        },
+      };
+    }
+    // Allocation basis (live evaluatePerPoolAllocation): expected-profit
+    // prices the CAPPED deposit, not the pre-allocation proposal. Count
+    // caps stay in evaluateRisk (gate 2) — only the size cap applies here.
+    const poolExposureUsd = input.openPositions
+      .filter((p) => p.poolAddress === input.poolAddress)
+      .reduce((sum, p) => sum + p.currentValueUsd, 0);
+    const headroomUsd = Math.max(
+      input.portfolioValueUsd * input.risk.maxPerPoolAllocationPct - poolExposureUsd,
+      0,
+    );
+    proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
   }
-  const proposedSizeUsd = computeEntrySizeUsd({
-    walletBalanceUsd: input.walletBalanceUsd,
-    tvlUsd: input.metrics.pool.tvlUsd,
-    maxSizeUsd: input.maxEntrySizeUsd,
-    floorUsd: input.entrySizeFloorUsd,
-  });
-  const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
-  if (proposedSizeUsd < floorUsd) {
-    return {
-      confidence,
-      proposedSizeUsd,
-      reject: {
-        tag: "[entry-size]",
-        reasoning: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${floorUsd}`,
-      },
-    };
+  // Expected-profit on the allocation-capped size (live order: after
+  // allocation, before Jev halve). Bend frontier: expected_profit_blocks.
+  const profitReject = resolveExpectedProfitReject(input, proposedSizeUsd);
+  if (profitReject !== null) {
+    return { confidence, proposedSizeUsd, reject: profitReject };
   }
   return { confidence, proposedSizeUsd, reject: null };
+}
+
+/**
+ * Expected-profit gate (BR10): blocks when the modeled net over the holding
+ * period is measurable and ≤ minNet (default 0). Unmeasurable (null daily
+ * fees or invalid inputs → expected null) fails open, like live.
+ */
+function resolveExpectedProfitReject(
+  input: ReplayEvaluationInput,
+  proposedSizeUsd: number,
+): EnterGateReject | null {
+  const ep = input.expectedProfit;
+  if (ep === undefined || ep.dailyFeesUsd === null || !(proposedSizeUsd > 0)) return null;
+  const expected = expectedEnterProfitUsd({
+    dailyFeesUsd: ep.dailyFeesUsd,
+    positionSizeUsd: proposedSizeUsd,
+    poolTvlUsd: input.metrics.pool.tvlUsd,
+    rangeHalfWidthBins: ep.rangeHalfWidthBins,
+    binStep: input.metrics.pool.binStep,
+    volatilityStddev: ep.volatilityStddev,
+    holdingDays: ep.holdingDays,
+    swapCostPct: ep.swapCostPct,
+    harvestCostUsd: ep.harvestCostUsd,
+    conversionCostPct: ep.conversionCostPct,
+    txCostUsd: ep.txCostUsd,
+  });
+  // Mirror live validatedNumber sanitization: non-finite → default 0
+  // (a NaN comparison would otherwise block every measurable ENTER).
+  const minNetUsd = ep.minNetUsd !== undefined && Number.isFinite(ep.minNetUsd) ? ep.minNetUsd : 0;
+  if (expected === null || expected > minNetUsd) return null;
+  return {
+    tag: "[expected-profit]",
+    reasoning: `[expected-profit] expected net $${expected.toFixed(2)} over ${(ep.holdingDays * 24).toFixed(1)}h holding period (stable fees $${ep.dailyFeesUsd.toFixed(2)}/day, size $${proposedSizeUsd.toFixed(0)}) — fees do not cover entry/exit costs`,
+  };
 }
 
 /**

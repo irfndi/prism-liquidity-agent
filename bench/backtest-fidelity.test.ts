@@ -809,6 +809,89 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
+  describe("expected-profit ENTER gate (BR10 driver wiring)", () => {
+    // Flat strip at tiny fees: candidate/score gates pass (IL≈0 in flat
+    // market) but modeled net over the holding period is negative — the
+    // expected-profit gate is the only blocker. A 365-day holding override
+    // flips the same strip profitable (fees amortize the round trip).
+    const flatTicks = (fees24hUsd: number) =>
+      snapshotsToTicks(
+        Array.from({ length: 8 }, (_v, k) =>
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            fees24hUsd,
+            volume24hUsd: fees24hUsd * 100,
+            binArray: makeBinArray(5000),
+          }),
+        ),
+      );
+
+    it("blocks the ENTER on negative modeled net; long holding override admits", () => {
+      const blocked = runBacktestFromTicks(flatTicks(3), {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+        driftThreshold: 10,
+        ilProtectionEnabled: false,
+        taExhaustionEnabled: false,
+      });
+      expect(blocked.rejectionsByReason?.["[expected-profit]"] ?? 0).toBeGreaterThan(0);
+      expect(blocked.admitted ?? 0).toBe(0);
+
+      const admitted = runBacktestFromTicks(flatTicks(3), {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+        driftThreshold: 10,
+        ilProtectionEnabled: false,
+        taExhaustionEnabled: false,
+        expectedProfitHoldingMs: 365 * 86_400_000,
+      });
+      expect(admitted.admitted ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+  });
+
+  describe("expected-profit stable-window composition (BR10 review)", () => {
+    // High 24h fees pass the fallback, but a near-zero 1h fee/TVL window
+    // drags the stable minimum negative — the live composition, exercised
+    // end-to-end through snapshot windows (previously fallback-only).
+    const windowedTicks = (withWindows: boolean) =>
+      snapshotsToTicks(
+        Array.from({ length: 8 }, (_v, k) => {
+          const snap = makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            fees24hUsd: 7_200,
+            volume24hUsd: 720_000,
+            binArray: makeBinArray(5000),
+          });
+          if (withWindows) {
+            snap.feeTvlRatio1h = 0.0001;
+            snap.feeTvlRatio12h = 7.2;
+            snap.feeTvlRatio24h = 7.2;
+          }
+          return snap;
+        }),
+      );
+
+    it("stable-min window blocks where the 24h fallback would admit", () => {
+      const cfg: BacktestConfig = {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+        driftThreshold: 10,
+        ilProtectionEnabled: false,
+        taExhaustionEnabled: false,
+      };
+      const blocked = runBacktestFromTicks(windowedTicks(true), cfg);
+      expect(blocked.rejectionsByReason?.["[expected-profit]"] ?? 0).toBeGreaterThan(0);
+      expect(blocked.admitted ?? 0).toBe(0);
+
+      const admitted = runBacktestFromTicks(windowedTicks(false), cfg);
+      expect(admitted.admitted ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+  });
+
   describe("trailingMedianTickDeltaMs (no look-ahead)", () => {
     const ticksOf = (deltas: number[]) => {
       const ticks: Array<{ pool: { timestamp: number } }> = [{ pool: { timestamp: 0 } }];

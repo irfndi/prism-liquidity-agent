@@ -635,3 +635,30 @@ law yield_regression_slight_decay_holds:
 # pct = 0 disables the exit entirely (the sweep off-switch).
 law yield_regression_zero_pct_never_fires:
   {K.yield_regression_fires(100n, 10000n, 0n) == False{} : Bool}
+
+# ── Expected-profit ENTER gate (BR10) ───────────────────────────────────────
+
+# Unmeasurable expected value fails open — never blocks.
+law expected_profit_unmeasurable_passes:
+  {K.expected_profit_blocks(False{}, 0n, 9999n, 0n) == False{} : Bool}
+
+# Zero gross income never covers any round trip.
+law expected_profit_zero_gross_blocks:
+  {K.expected_profit_blocks(True{}, 0n, 500n, 0n) == True{} : Bool}
+
+# Comfortably profitable passes.
+law expected_profit_profitable_passes:
+  {K.expected_profit_blocks(True{}, 1000n, 100n, 0n) == False{} : Bool}
+
+# Frontier equality blocks (live pass condition is strict >).
+law expected_profit_frontier_blocks:
+  {K.expected_profit_blocks(True{}, 600n, 500n, 100n) == True{} : Bool}
+
+# One cent past the frontier passes.
+law expected_profit_past_frontier_passes:
+  {K.expected_profit_blocks(True{}, 601n, 500n, 100n) == False{} : Bool}
+
+# A positive min-net allowance blocks thin-but-positive expectancy:
+# gross 550 vs cost 500 nets 50 <= allowance 100.
+law expected_profit_min_net_shifts_frontier:
+  {K.expected_profit_blocks(True{}, 550n, 500n, 100n) == True{} : Bool}

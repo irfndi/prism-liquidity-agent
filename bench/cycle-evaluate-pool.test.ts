@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
+import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { evaluateRisk } from "../engine/risk-service.js";
 import type { PoolMetrics, Position } from "../engine/types.js";
 
@@ -779,6 +780,123 @@ describe("evaluateReplayPool", () => {
       taPolicy,
     });
     expect(both.decision.reasoning).toContain("[ta-exhaustion]");
+  });
+
+  // ─── Expected-profit ENTER gate (BR10) ────────────────────────────────────
+
+  const profitMetrics = (fees24hUsd: number) => ({
+    ...metrics,
+    // SAFETY: fixture pool carries only kernel-read fields (see yieldMetrics).
+    pool: {
+      tvlUsd: 200_000,
+      fees24hUsd,
+      statsSource: "datapi",
+      binStep: 10,
+    } as PoolMetrics["pool"],
+  });
+
+  it("blocks ENTER when modeled net over the holding period is ≤ 0", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: profitMetrics(1_000),
+      expectedProfit: {
+        dailyFeesUsd: 0.5, // ~$0.48/day captured vs ~$90 round trip at $9k size
+        holdingDays: 1,
+        rangeHalfWidthBins: 10,
+        volatilityStddev: 0,
+      },
+    });
+
+    expect(result.riskApproved).toBe(false);
+    expect(result.rejectTag).toBe("[expected-profit]");
+    expect(result.decision.reasoning).toContain("[expected-profit] expected net $");
+    expect(result.decision.reasoning).toContain("fees do not cover entry/exit costs");
+  });
+
+  it("passes expected-profit when modeled net clears the allowance", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: profitMetrics(1_000),
+      expectedProfit: {
+        dailyFeesUsd: 500,
+        holdingDays: 1,
+        rangeHalfWidthBins: 10,
+        volatilityStddev: 0,
+      },
+    });
+
+    expect(result.decision.action).toBe("ENTER");
+    expect(result.riskApproved).toBe(true);
+  });
+
+  it("fails open on unmeasurable daily fees (null)", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: profitMetrics(1_000),
+      expectedProfit: {
+        dailyFeesUsd: null,
+        holdingDays: 1,
+        rangeHalfWidthBins: 10,
+        volatilityStddev: 0,
+      },
+    });
+
+    expect(result.decision.action).toBe("ENTER");
+    expect(result.riskApproved).toBe(true);
+  });
+
+  it("expected-profit frontier: expected == minNet blocks; epsilon above passes; null fails open", () => {
+    const ep = {
+      dailyFeesUsd: 500,
+      holdingDays: 1,
+      rangeHalfWidthBins: 10,
+      volatilityStddev: 0,
+    };
+    const expected = expectedEnterProfitUsd({
+      ...ep,
+      positionSizeUsd: 9_000,
+      poolTvlUsd: 200_000,
+      binStep: 10,
+      swapCostPct: undefined,
+      harvestCostUsd: undefined,
+      conversionCostPct: undefined,
+      txCostUsd: undefined,
+    });
+    if (expected === null) throw new Error("fixture must be measurable");
+
+    const atFrontier = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: profitMetrics(1_000),
+      expectedProfit: { ...ep, minNetUsd: expected },
+    });
+    expect(atFrontier.rejectTag).toBe("[expected-profit]");
+
+    const aboveFrontier = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: profitMetrics(1_000),
+      expectedProfit: { ...ep, minNetUsd: expected - 0.01 },
+    });
+    expect(aboveFrontier.decision.action).toBe("ENTER");
+
+    // holdingDays 0 → expectedEnterProfitUsd null → fail open (no reject).
+    const nullExpected = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: profitMetrics(1_000),
+      expectedProfit: { ...ep, holdingDays: 0 },
+    });
+    expect(nullExpected.rejectTag).not.toBe("[expected-profit]");
   });
 
   it("holds and resets when equity sits above the recorded peak", () => {

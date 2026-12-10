@@ -66,13 +66,13 @@ import { consultJevJudgments, type JevJudgments, type JevPoolState } from "./jev
 import { jevCacheKey, jevCachedVerdict, jevStoreVerdict } from "./jev-gate.js";
 import {
   activeShareEstimate,
-  expectedNetProfitUsd,
+  expectedEnterProfitUsd,
+  resolveEnterDailyFeesUsd,
   liveCloseCostsUsd,
   type LiveCloseCostsParams,
   paperCloseCostsUsd,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
-  stableDailyFeesUsd,
 } from "./fee-capture.js";
 import { advanceScreenedCandidates } from "./candidate-discovery.js";
 import {
@@ -5054,66 +5054,6 @@ function computePositionNetDailyPct(
   });
 }
 
-/**
- * Stable daily fees for the normal-lane [expected-profit] ENTER gate:
- * minimum across Data API fee/TVL windows (a lone 24h spike never
- * qualifies), falling back to datapi fees24h when windows are absent.
- * Null when unmeasurable (non-datapi source) — callers fail open.
- */
-export function resolveEnterDailyFeesUsd(
-  feeWindows:
-    | Pick<MeteoraPoolStats, "feeTvlRatio1h" | "feeTvlRatio12h" | "feeTvlRatio24h">
-    | null
-    | undefined,
-  poolTvlUsd: number,
-  statsSource: PoolState["statsSource"],
-  fees24hUsd: number,
-): number | null {
-  const stable = stableDailyFeesUsd(
-    {
-      "1h": feeWindows?.feeTvlRatio1h ?? undefined,
-      "12h": feeWindows?.feeTvlRatio12h ?? undefined,
-      "24h": feeWindows?.feeTvlRatio24h ?? undefined,
-    },
-    poolTvlUsd,
-  );
-  if (stable != null) return stable;
-  return statsSource === "datapi" ? fees24hUsd : null;
-}
-
-/**
- * Expected net USD for a normal-lane ENTER over its holding period
- * (null = unmeasurable → fail open). Operator cost options fall back to
- * the runner lane's defaults so an unset knob never fabricates a pass.
- */
-export function expectedEnterProfitUsd(input: {
-  readonly dailyFeesUsd: number;
-  readonly positionSizeUsd: number;
-  readonly poolTvlUsd: number;
-  readonly rangeHalfWidthBins: number;
-  readonly binStep: number;
-  readonly volatilityStddev: number;
-  readonly holdingDays: number;
-  readonly swapCostPct: number | undefined;
-  readonly harvestCostUsd: number | undefined;
-  readonly conversionCostPct: number | undefined;
-  readonly txCostUsd: number | undefined;
-}): number | null {
-  return expectedNetProfitUsd({
-    dailyFeesUsd: input.dailyFeesUsd,
-    positionSizeUsd: input.positionSizeUsd,
-    poolTvlUsd: input.poolTvlUsd,
-    rangeHalfWidthBins: input.rangeHalfWidthBins,
-    binStep: input.binStep,
-    volatilityStddev: input.volatilityStddev,
-    holdingDays: input.holdingDays,
-    swapCostPct: input.swapCostPct ?? 0.005,
-    harvestCostUsd: input.harvestCostUsd ?? 0.01,
-    conversionCostPct: input.conversionCostPct ?? 0.05,
-    txCostUsd: input.txCostUsd ?? 0.001,
-  });
-}
-
 /** Hard-risk reason for one token leg (null = clean). */
 function resolveLegRiskReason(
   risks: ReadonlyMap<string, TokenRiskSignal>,
@@ -9855,6 +9795,17 @@ export const program = Effect.gen(function* () {
     readonly runnerConsecutiveCount: number;
   }
 
+  function parseAprObsRing(raw: string | null): Array<{ at: number; apr: number }> {
+    if (!raw) return [];
+    try {
+      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+      const parsed = JSON.parse(raw) as Array<{ at: number; apr: number }>;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Record this cycle's fee-APR observation; persistence across the
    * confirm window keeps single-cycle spikes from qualifying a runner. */
   function recordRunnerAprObservation(
@@ -9874,29 +9825,32 @@ export const program = Effect.gen(function* () {
       const aprObsRaw = yield* db
         .getMetadata(`aprob:${poolAddress}`)
         .pipe(Effect.catch(() => Effect.succeed(null)));
-      let aprObs: Array<{ at: number; apr: number }> = [];
-      if (aprObsRaw) {
-        try {
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          const parsed = JSON.parse(aprObsRaw) as Array<{ at: number; apr: number }>;
-          if (Array.isArray(parsed)) aprObs = parsed;
-        } catch {
-          aprObs = [];
-        }
-      }
+      const aprObs = parseAprObsRing(aprObsRaw);
       const obsNow = observedAtMs ?? Date.now();
-      // BR7 dedupe: a universe print served across multiple cycles carries
-      // the same observedAtMs — appending it again would fake persistence.
-      if (aprObs[0]?.at === obsNow) {
-        const runnerMaxGapMs = (config.scanIntervalMs ?? 600_000) * 3;
+      // Gap tolerance follows the PRINT cadence: detail prints arrive per
+      // scan (3×scan), universe prints per refresh (3×refresh) — judging
+      // 30-min-apart prints against a 30-min scan-gap would reset every
+      // print and starve runner persistence under reuse (BR10 review).
+      const runnerMaxGapMs =
+        (observedAtMs !== null
+          ? (config.marketScanRefreshIntervalMs ?? 1_800_000)
+          : (config.scanIntervalMs ?? 600_000)) * 3;
+      // BR7 dedupe (BR10 review): a universe print served across cycles
+      // carries the same observedAtMs — appending it again fakes
+      // persistence. Reject ANY already-seen-or-older timestamp, not just
+      // a duplicate head (a detail print can land between two servings of
+      // the same universe print; appending the older one would corrupt
+      // the newest-first ring and double-count one print).
+      const isDuplicatePrint = observedAtMs !== null && aprObs.some((o) => o.at >= observedAtMs);
+      if (isDuplicatePrint) {
         return {
           consecutiveCount: consecutiveAboveFloorObservations(
             aprObs,
             runnerFloorApr,
-            obsNow,
+            aprObs[0]?.at ?? obsNow,
             runnerMaxGapMs,
           ),
-          priorAprs: aprObs.slice(1).map((o) => o.apr),
+          priorAprs: aprObs.filter((o) => o.at !== observedAtMs).map((o) => o.apr),
         };
       }
       const aprObservations = [{ at: obsNow, apr: poolFeeAprPct }, ...aprObs].slice(
@@ -9906,7 +9860,6 @@ export const program = Effect.gen(function* () {
       yield* db
         .setMetadata(`aprob:${poolAddress}`, JSON.stringify(aprObservations))
         .pipe(Effect.catch(() => Effect.void));
-      const runnerMaxGapMs = (config.scanIntervalMs ?? 600_000) * 3;
       return {
         consecutiveCount: consecutiveAboveFloorObservations(
           aprObservations,

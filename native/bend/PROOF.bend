@@ -565,6 +565,24 @@ def L.yield_regression_slight_decay_holds():
 def L.yield_regression_zero_pct_never_fires():
   {==}
 
+def L.expected_profit_unmeasurable_passes():
+  {==}
+
+def L.expected_profit_zero_gross_blocks():
+  {==}
+
+def L.expected_profit_profitable_passes():
+  {==}
+
+def L.expected_profit_frontier_blocks():
+  {==}
+
+def L.expected_profit_past_frontier_passes():
+  {==}
+
+def L.expected_profit_min_net_shifts_frontier():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

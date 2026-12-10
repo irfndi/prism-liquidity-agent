@@ -43,6 +43,7 @@ import {
   resolveTaMaturityFloorMs,
   yieldRegressionFires,
 } from "../engine/hold-policy.js";
+import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { trackPositionPeak } from "../ops/backtest.js";
 import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
 import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
@@ -739,7 +740,10 @@ describeIf("bend parity", () => {
       );
       expect(Number(bend) * H).toBe(tsMs);
     }
+  });
 
+  it("yield-regression predicate + dynamic maturity + expected-profit frontier (BR9/BR10)", () => {
+    const H = 3_600_000;
     // BR9: yield-regression predicate + dynamic maturity core.
     // Small milli values keep unary products (≤100k nodes) far inside the
     // 60 s probe deadline — 10,000-milli vectors multiply to ~10M nodes.
@@ -784,6 +788,59 @@ describeIf("bend parity", () => {
         `K.ta_maturity_dynamic_h(${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n)`,
       );
       expect(Number(bend) * H).toBe(tsMs);
+    }
+
+    // BR10: expected-profit frontier (measurable ∧ gross ≤ cost + minNet).
+    const profitVectors = [
+      { measurable: false, grossC: 0, costC: 9999, minNetC: 0 },
+      { measurable: true, grossC: 0, costC: 500, minNetC: 0 },
+      { measurable: true, grossC: 1000, costC: 100, minNetC: 0 },
+      { measurable: true, grossC: 600, costC: 500, minNetC: 100 },
+      { measurable: true, grossC: 601, costC: 500, minNetC: 100 },
+      { measurable: true, grossC: 550, costC: 500, minNetC: 100 },
+    ] as const;
+    for (const v of profitVectors) {
+      const expectedC = v.grossC - v.costC;
+      const ts = v.measurable && expectedC <= v.minNetC;
+      const bend = runBendBool(
+        `K.expected_profit_blocks(${bendBool(v.measurable)}, ${v.grossC}n, ${v.costC}n, ${v.minNetC}n)`,
+      );
+      expect(bend).toBe(ts);
+    }
+  });
+
+  it("expected-profit frontier bridges to the real expectedEnterProfitUsd (BR10)", () => {
+    // gross = expected + roundTrip (fee-capture:510 formula replicated);
+    // measurable ⇔ expected !== null. Vectors sit far from the frontier
+    // (>>1c) so cent rounding cannot flip the side.
+    const params = {
+      positionSizeUsd: 1_000,
+      poolTvlUsd: 100_000,
+      rangeHalfWidthBins: 10,
+      binStep: 10,
+      volatilityStddev: 0,
+      holdingDays: 1,
+      swapCostPct: 0.005,
+      harvestCostUsd: 0.01,
+      conversionCostPct: 0.05,
+      txCostUsd: 0.001,
+    } as const;
+    const roundTripUsd =
+      2 * Math.min(1, Math.max(0, params.swapCostPct)) * params.positionSizeUsd +
+      2 * Math.max(params.txCostUsd, 0);
+    const cases = [
+      { dailyFeesUsd: 100, holdingDays: 1 },
+      { dailyFeesUsd: 0.01, holdingDays: 1 },
+      { dailyFeesUsd: 100, holdingDays: 0 },
+    ] as const;
+    for (const c of cases) {
+      const expected = expectedEnterProfitUsd({ ...params, ...c });
+      const tsBlocks = expected !== null && expected <= 0;
+      const grossC = expected === null ? 0 : Math.round((expected + roundTripUsd) * 100);
+      const bend = runBendBool(
+        `K.expected_profit_blocks(${bendBool(expected !== null)}, ${grossC}n, ${Math.round(roundTripUsd * 100)}n, 0n)`,
+      );
+      expect(bend).toBe(tsBlocks);
     }
   });
 

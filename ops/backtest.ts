@@ -15,7 +15,11 @@
  */
 import { Effect } from "effect";
 import { createLogger } from "../engine/logger.js";
-import { DLMMStrategy, halfWidthForPriceCoveragePct } from "../engine/strategy-service.js";
+import {
+  DLMMStrategy,
+  computeBinVolatilityStddev,
+  halfWidthForPriceCoveragePct,
+} from "../engine/strategy-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BacktestResult, BinArray, PoolSnapshot, PoolState } from "../engine/types.js";
@@ -28,7 +32,11 @@ import {
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
-import { liveCloseCostsUsd, paperCloseCostsUsd } from "../engine/fee-capture.js";
+import {
+  liveCloseCostsUsd,
+  paperCloseCostsUsd,
+  resolveEnterDailyFeesUsd,
+} from "../engine/fee-capture.js";
 import { resolveTaExhaustionPolicy } from "../engine/ta-exhaustion.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
@@ -448,6 +456,10 @@ export interface BacktestConfig {
   taConversionCostPct?: number;
   /** Yield-regression EXIT (BR9): decay threshold fraction (live default 0.5). */
   yieldRegressionPct?: number | undefined;
+  /** Expected-profit ENTER gate (BR10): holding override ms + min-net allowance. */
+  expectedProfitHoldingMs?: number | undefined;
+  expectedProfitMinNetUsd?: number | undefined;
+  minRebalanceIntervalMs?: number | undefined;
   /** Hold-bias suppression for fee/IL + yield-regression exits (live default off). */
   holdBiasEnabled?: boolean;
   /**
@@ -1222,6 +1234,54 @@ export function runBacktestFromTicks(
     );
   }
 
+  /**
+   * Expected-profit inputs (BR10): stable daily fees from the tick's fee
+   * windows (live resolveEnterDailyFeesUsd composition), holding period
+   * (override or max(minYieldAge, minRebalanceInterval) proxy), bin
+   * volatility over the trailing ≤12-tick ring (live ring semantics).
+   */
+  function buildExpectedProfitInputs(tick: HistoryTick, tickIndex: number) {
+    const windows = tick.pool.feeYieldWindows;
+    const dailyFeesUsd = resolveEnterDailyFeesUsd(
+      {
+        feeTvlRatio1h: windows?.["1h"],
+        feeTvlRatio12h: windows?.["12h"],
+        feeTvlRatio24h: windows?.["24h"],
+      },
+      tick.pool.tvlUsd,
+      tick.pool.statsSource,
+      tick.pool.fees24hUsd,
+    );
+    // Mirror live validatedNumber: non-finite knobs fall back to defaults
+    // (a NaN here would poison holdingDays and silently fail the gate open).
+    const finiteOr = (v: number | undefined, fallback: number): number =>
+      v !== undefined && Number.isFinite(v) ? v : fallback;
+    const holdingMs =
+      cfg.expectedProfitHoldingMs !== undefined &&
+      Number.isFinite(cfg.expectedProfitHoldingMs) &&
+      cfg.expectedProfitHoldingMs > 0
+        ? cfg.expectedProfitHoldingMs
+        : Math.max(
+            finiteOr(cfg.minYieldExitAgeMs, 43_200_000),
+            finiteOr(cfg.minRebalanceIntervalMs, 86_400_000),
+          );
+    const recentBins: number[] = [];
+    for (let j = Math.max(0, tickIndex - 11); j <= tickIndex; j++) {
+      recentBins.push(ticks[j]!.pool.activeBinId);
+    }
+    return {
+      dailyFeesUsd,
+      holdingDays: holdingMs / 86_400_000,
+      rangeHalfWidthBins: effectiveHalfWidth,
+      volatilityStddev: computeBinVolatilityStddev(recentBins),
+      swapCostPct: cfg.taRoundTripSwapCostPct,
+      harvestCostUsd: cfg.taRoundTripHarvestCostUsd,
+      conversionCostPct: cfg.taConversionCostPct,
+      txCostUsd: cfg.taRoundTripTxCostUsd,
+      minNetUsd: cfg.expectedProfitMinNetUsd,
+    };
+  }
+
   function runReplayKernel(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
@@ -1278,6 +1338,7 @@ export function runBacktestFromTicks(
       yieldMature,
       yieldRegressionPct: cfg.yieldRegressionPct,
       holdBiasEnabled: cfg.holdBiasEnabled,
+      expectedProfit: buildExpectedProfitInputs(tick, tickIndex),
     });
   }
 

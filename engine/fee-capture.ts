@@ -17,6 +17,8 @@
  * produce 0 — a degenerate pool never ranks above a healthy one.
  */
 
+import type { PoolState } from "./types.js";
+
 export interface ActiveShareParams {
   readonly positionSizeUsd: number;
   readonly poolTvlUsd: number;
@@ -510,6 +512,70 @@ export function expectedNetProfitUsd(params: ExpectedProfitParams): number | nul
   const roundTrip = 2 * clamp01(swapCostPct) * positionSizeUsd + 2 * Math.max(txCostUsd, 0);
   return velocity * positionSizeUsd * holdingDays - roundTrip;
 }
+/**
+ * Conservative daily pool fees for the ENTER expected-profit gate (BR10,
+ * moved from program.ts so live and replay share one composition):
+ * stable-window minimum when usable, else the measured 24h print for
+ * datapi pools, else null (unmeasurable → gate fails open).
+ */
+export function resolveEnterDailyFeesUsd(
+  feeWindows:
+    | {
+        readonly feeTvlRatio1h?: number | null | undefined;
+        readonly feeTvlRatio12h?: number | null | undefined;
+        readonly feeTvlRatio24h?: number | null | undefined;
+      }
+    | null
+    | undefined,
+  poolTvlUsd: number,
+  statsSource: PoolState["statsSource"],
+  fees24hUsd: number,
+): number | null {
+  const stable = stableDailyFeesUsd(
+    {
+      "1h": feeWindows?.feeTvlRatio1h ?? undefined,
+      "12h": feeWindows?.feeTvlRatio12h ?? undefined,
+      "24h": feeWindows?.feeTvlRatio24h ?? undefined,
+    },
+    poolTvlUsd,
+  );
+  if (stable != null) return stable;
+  return statsSource === "datapi" ? fees24hUsd : null;
+}
+
+/**
+ * Expected net USD for a normal-lane ENTER over its holding period
+ * (null = unmeasurable → fail open). Operator cost options fall back to
+ * the runner lane's defaults so an unset knob never fabricates a pass.
+ */
+export function expectedEnterProfitUsd(input: {
+  readonly dailyFeesUsd: number;
+  readonly positionSizeUsd: number;
+  readonly poolTvlUsd: number;
+  readonly rangeHalfWidthBins: number;
+  readonly binStep: number;
+  readonly volatilityStddev: number;
+  readonly holdingDays: number;
+  readonly swapCostPct: number | undefined;
+  readonly harvestCostUsd: number | undefined;
+  readonly conversionCostPct: number | undefined;
+  readonly txCostUsd: number | undefined;
+}): number | null {
+  return expectedNetProfitUsd({
+    dailyFeesUsd: input.dailyFeesUsd,
+    positionSizeUsd: input.positionSizeUsd,
+    poolTvlUsd: input.poolTvlUsd,
+    rangeHalfWidthBins: input.rangeHalfWidthBins,
+    binStep: input.binStep,
+    volatilityStddev: input.volatilityStddev,
+    holdingDays: input.holdingDays,
+    swapCostPct: input.swapCostPct ?? 0.005,
+    harvestCostUsd: input.harvestCostUsd ?? 0.01,
+    conversionCostPct: input.conversionCostPct ?? 0.05,
+    txCostUsd: input.txCostUsd ?? 0.001,
+  });
+}
+
 export interface PaperCloseCostsParams {
   /** Deployed position size, USD (round-trip swaps scale with it). */
   readonly positionSizeUsd: number;

@@ -722,5 +722,20 @@ def yield_regression_fires(
     ),
   )
 
+# ── Expected-profit ENTER gate (BR10) ───────────────────────────────────────
+# The decision frontier only (the expected-value arithmetic itself —
+# stable-window selection, concentration share, velocity — stays in TS
+# fee-capture, like activeShareEstimate which has no Bend twin): blocks
+# iff measurable AND gross <= roundtrip cost + min-net allowance, mirroring
+# live `expected == null || expected > minNet` pass condition exactly
+# (frontier equality BLOCKS). Money in whole CENTS.
+def expected_profit_blocks(
+  measurable: Bool, +gross_c: Nat, +cost_c: Nat, +min_net_c: Nat,
+) -> Bool:
+  Bool.and(
+    measurable,
+    Nat.is_le(gross_c, Nat.add(cost_c, min_net_c)),
+  )
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)

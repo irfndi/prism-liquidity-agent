@@ -14,13 +14,13 @@ import {
   hasSyncProposalTransport,
   isProposalStale,
   decisionChangesExecutableBehavior,
-  resolveEnterDailyFeesUsd,
   recordAppliedProposalRiskApproval,
   recordAppliedProposalRiskDenial,
   shouldHoldForSupervisedApproval,
   shouldPenalizeAppliedProposalDenial,
 } from "../engine/program.js";
 import type { ProposalBackoff } from "../engine/proposal-backoff.js";
+import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
 import { ConfigService } from "../engine/config-service.js";
 import { EntryPrepError } from "../engine/errors.js";
