@@ -583,6 +583,15 @@ def L.expected_profit_past_frontier_passes():
 def L.expected_profit_min_net_shifts_frontier():
   {==}
 
+def L.volume_auth_fires_below_threshold():
+  {==}
+
+def L.volume_auth_at_threshold_holds():
+  {==}
+
+def L.volume_auth_unmeasured_never_fires():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

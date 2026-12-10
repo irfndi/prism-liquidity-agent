@@ -456,6 +456,8 @@ export interface BacktestConfig {
   taConversionCostPct?: number;
   /** Yield-regression EXIT (BR9): decay threshold fraction (live default 0.5). */
   yieldRegressionPct?: number | undefined;
+  /** Volume-authenticity EXIT threshold (BR11; live static default 0.7, evolved live values not replayed). */
+  volumeAuthThreshold?: number | undefined;
   /** Expected-profit ENTER gate (BR10): holding override ms + min-net allowance. */
   expectedProfitHoldingMs?: number | undefined;
   expectedProfitMinNetUsd?: number | undefined;
@@ -1336,6 +1338,7 @@ export function runBacktestFromTicks(
       taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
       yieldEntryAprPct: entryAprPct,
       yieldMature,
+      volumeAuthThreshold: cfg.volumeAuthThreshold,
       yieldRegressionPct: cfg.yieldRegressionPct,
       holdBiasEnabled: cfg.holdBiasEnabled,
       expectedProfit: buildExpectedProfitInputs(tick, tickIndex),
