@@ -34,5 +34,7 @@ export const whoamiCommand = new Command("whoami")
     console.log("Tier:", tier);
     console.log("Telegram:", telegramId ? `linked (${telegramId})` : "not linked");
     console.log("Created:", createdAt);
-    console.log("API Key:", `${creds.apiKey.slice(0, 12)}...`);
+    // Mask to last 4: printing a key PREFIX leaks credential material into
+    // agent transcripts/logs (AX P2-12).
+    console.log("API Key:", creds.apiKey.length > 4 ? `…${creds.apiKey.slice(-4)}` : "…");
   });

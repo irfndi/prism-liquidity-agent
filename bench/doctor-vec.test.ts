@@ -115,10 +115,10 @@ describe("doctor memory check", () => {
 });
 
 describe("doctor native-bindings check", () => {
-  it("is WARN-only and explains the harmless bigint-buffer fallback", () => {
+  it("passes (no permanent WARN) and explains the harmless bigint-buffer fallback", () => {
     const result = checkNativeBindings();
     expect(result.name).toBe("native-bindings");
-    expect(result.status).toBe("warn");
+    expect(result.status).toBe("pass");
     expect(result.status).not.toBe("fail");
     expect(result.message).toContain("bigint");
     expect(result.message.toLowerCase()).toContain("pure-js");

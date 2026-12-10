@@ -9569,7 +9569,9 @@ export const program = Effect.gen(function* () {
 
       yield* resolveCycleExecutionFailuresPause();
       if (poolsToScan.length === 0) {
-        console.info("No pools configured — skipping cycle");
+        console.info(
+          "No pools configured — skipping cycle (run 'prism setup', set WATCHLIST_POOLS, or enable MARKET_SCAN_ENABLED=true)",
+        );
         // Issue #182: a skipped cycle is a quiet cycle — no execution failure
         // was possible, so the consecutive counter decays like any other
         // quiet cycle (otherwise recovery lags behind skipped cycles).

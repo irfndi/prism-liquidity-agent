@@ -239,6 +239,7 @@ feedbackCommand
 feedbackCommand.action(async (summary: string | undefined, opts: SubmitOptions) => {
   if (summary === undefined) {
     feedbackCommand.help();
+    process.exitCode = 1;
     return;
   }
   const result = await runSubmit(buildFeedback({ ...opts, summary }));

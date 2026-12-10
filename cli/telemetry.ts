@@ -5,9 +5,12 @@ import {
   readTelemetryPreference,
   writeTelemetryPreference,
 } from "../engine/telemetry-preference.js";
+import { resolveReportingActive } from "../engine/error-reporter.js";
 
+// Single source of truth with the reporter (and doctor): explicit opt-in
+// env + preference enabled. The old local check disagreed with both.
 function isEnabled(): boolean {
-  return process.env.PRISM_ERROR_REPORTING !== "false" && readTelemetryPreference().enabled;
+  return resolveReportingActive(undefined, process.env.PRISM_ERROR_REPORTING, undefined);
 }
 
 const statusCommand = new Command("status")
@@ -17,7 +20,7 @@ const statusCommand = new Command("status")
     console.log("Prism telemetry");
     console.log(`  Enabled:       ${isEnabled() ? "yes" : "no"}`);
     console.log(`  Local opt-out: ${preference.enabled ? "no" : "yes"}`);
-    console.log(`  Env override:  ${process.env.PRISM_ERROR_REPORTING ?? "default-on"}`);
+    console.log(`  Env override:  ${process.env.PRISM_ERROR_REPORTING ?? "unset (default off)"}`);
     console.log(`  Registered:    ${readCredentials() ? "yes" : "no"}`);
     console.log(`  Preference:    ${getTelemetryPreferencePath()}`);
   });

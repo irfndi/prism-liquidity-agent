@@ -441,9 +441,14 @@ if [ -z "$SKIP_SETUP" ]; then
   CONFIG_ENV_FILE="$CONFIG_DIR/.env"
   if [ -s "$CONFIG_ENV_FILE" ] || [ -s "${INSTALL_DIR}/.env" ]; then
     log_step "Existing Prism environment preserved; setup not requested."
-  elif [ -s "$CREDENTIALS_FILE" ]; then
+  elif [ -s "$CREDENTIALS_FILE" ] && [ -t 0 ]; then
     log_step "Running Prism setup..."
     "$WRAPPER" setup
+  elif [ -s "$CREDENTIALS_FILE" ]; then
+    # Non-TTY (agent/CI/curl|bash): never hang on the wizard — print the
+    # exact non-interactive invocation instead (AX P0-4).
+    log_warn "Non-interactive shell detected — skipping wizard. Configure with:"
+    echo "    prism setup --non-interactive --rpc-url=<URL> [--helius-key=<KEY>] [--wallet-key-file=<PATH>]"
   else
     log_step "Setup not run. Run 'prism setup' to configure RPC providers locally."
   fi
