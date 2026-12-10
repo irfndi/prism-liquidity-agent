@@ -285,6 +285,67 @@ describe("EntryPrepService", () => {
     expect(submitSpy).toHaveBeenCalledTimes(2);
   });
 
+  it("prices SOL-funded receipts (input/acquired USD + on-chain fee) for overhead booking", async () => {
+    const otherToken = "OtherToken1111111111111111111111111111111";
+    const balances: Record<string, bigint> = {};
+    const layer = buildLayer(
+      {
+        getPoolState: () =>
+          Effect.succeed({
+            address: POOL_ADDRESS,
+            tokenX: TOKEN_Y,
+            tokenY: otherToken,
+            tokenXSymbol: "FAKE",
+            tokenYSymbol: "OTHER",
+            tvlUsd: 100_000,
+            volume24hUsd: 30_000,
+            fees24hUsd: 300,
+            apr: 60,
+            activeBinId: 5000,
+            binStep: 10,
+            currentPrice: 1,
+            timestamp: Date.now(),
+          }),
+        getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
+        getTokenBalance: (mint: string) => Effect.succeed(balances[mint] ?? 0n),
+        getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 150, [TOKEN_Y]: 1, [otherToken]: 1 }),
+        getTokenDecimals: (mint: string) => Effect.succeed(mint === SOL_MINT ? 9 : 6),
+        quoteSwap: (request: SwapRequest) => Effect.succeed(makeQuote(request)),
+        prepareSwap: (quote: SwapQuote) => Effect.succeed(makePrepared(quote)),
+        simulateSwap: () =>
+          Effect.succeed({ successful: true as const, logs: [], unitsConsumed: 1 }),
+        submitSwap: (prepared: PreparedSwap) => {
+          balances[prepared.quote.request.outputMint] = 1_000_000_000n;
+          return Effect.succeed(`sig-${prepared.quote.request.outputMint}`);
+        },
+        // meta.fee evidence: 10,000 lamports × $150 SOL = $0.0015 per swap.
+        getConfirmedSwapOutput: () =>
+          Effect.succeed({ outputAtomic: 1_000_000_000n, feeAtomic: 10_000n }),
+      },
+      false,
+      "live",
+    );
+
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const prep = yield* EntryPrepService;
+        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 1_000);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(outcome?.status).toBe("complete");
+    expect(outcome?.receipts).toHaveLength(2);
+    for (const receipt of outcome?.receipts ?? []) {
+      expect(receipt.inputMint).toBe(SOL_MINT);
+      expect(receipt.inputUsd).not.toBeNull();
+      // Acquired 1.0 token @ $1 (6 decimals → 1e9 atomic = 1000 units? the
+      // fill is balance-delta 1e9 atomic at 6 decimals = 1000.0 units) —
+      // just assert it priced positively and the fee converted.
+      expect(receipt.acquiredUsd ?? 0).toBeGreaterThan(0);
+      expect(receipt.feeUsd).toBeCloseTo(0.0015, 6);
+    }
+  });
+
   it("prepares and simulates every SOL-funded route before submitting any transaction", async () => {
     const otherToken = "OtherToken1111111111111111111111111111111";
     const submitSpy = vi.fn(() => Effect.succeed("must-not-submit"));

@@ -1255,13 +1255,20 @@ export function evaluateHarvestGate(
   netUsd: number | null,
   config: HarvestGateConfig,
 ): HarvestGateDecision {
-  const minNetUsd = config.harvestMinNetUsd ?? 1;
+  const minNetUsd = config.harvestMinNetUsd ?? 0.02;
   const maxCostPct = config.harvestMaxCostPct ?? 0.15;
-  const costUsd = config.harvestTxCostUsdEst ?? 0.005;
+  const costUsd = config.harvestTxCostUsdEst ?? 0.001;
   if (netUsd == null) {
+    // Fail CLOSED (was fail-open): unpriceable legs are exactly the thin
+    // memecoin/runner pools where a blind claim tx can cost more than the
+    // fees it chases, and skipping loses nothing — unswept fees still
+    // credit at exit. The poll retries next cycle; once a price resolves
+    // the claim proceeds. (A missing getClaimableFeesUsd method still
+    // fails open at the call site: no read exists to be conservative with.)
     return {
-      approved: true,
-      reason: "[harvest-gate] pending USD unavailable — fail open (claim anyway)",
+      approved: false,
+      reason:
+        "[harvest-gate] pending USD unavailable — claim skipped this cycle (exit sweep still credits pending fees)",
     };
   }
   if (netUsd < minNetUsd) {
@@ -3168,6 +3175,37 @@ function persistRollbackSettlements(
   });
 }
 
+/**
+ * Cash cost of the entry-prep swaps (slippage vs prep-time spot + on-chain
+ * tx fees incl. Jupiter priority fees), summed over receipts. Prep settles
+ * BEFORE the adapter's entry-overhead snapshot, so without this the cost
+ * never entered PnL — at $5 sizes it is 0.4-6% of the position, unbooked.
+ * Returns 0 when no prep ran (no receipts = no swaps), and null when any
+ * receipt is unpriceable — unknown cost must poison entry overhead to
+ * null (realized stays unresolved), never fabricate a zero.
+ */
+export function bookedPrepCostUsd(
+  preparation: EntryPreparationOutcome | null | undefined,
+): number | null {
+  if (!preparation || preparation.receipts.length === 0) return 0;
+  let totalUsd = 0;
+  for (const receipt of preparation.receipts) {
+    const { inputUsd, acquiredUsd, feeUsd } = receipt;
+    if (
+      inputUsd == null ||
+      acquiredUsd == null ||
+      feeUsd == null ||
+      !Number.isFinite(inputUsd) ||
+      !Number.isFinite(acquiredUsd) ||
+      !Number.isFinite(feeUsd)
+    ) {
+      return null;
+    }
+    totalUsd += Math.max(0, inputUsd - acquiredUsd) + feeUsd;
+  }
+  return totalUsd;
+}
+
 /** Fund the ENTER legs via entry-prep; failed funding persists rollback settlements.
  * A failed prep never reaches the chain — the ENTER is rejected deterministically. */
 function prepareLiveEntryTokens(
@@ -3441,6 +3479,13 @@ function executeLiveEnterPosition(
       );
       return { executed: false, error: enterResult.error };
     }
+    // Entry overhead = adapter-measured rent/fee/wrap PLUS prep-swap cost
+    // (slippage + Jupiter fees settle before the adapter snapshot). Either
+    // side unknown → overhead unknown (null), never a fabricated partial.
+    const prepCostUsd = bookedPrepCostUsd(preparation);
+    const adapterOverheadUsd = enterResult.result.entryOverheadUsd ?? null;
+    const entryOverheadUsd =
+      prepCostUsd == null || adapterOverheadUsd == null ? null : adapterOverheadUsd + prepCostUsd;
     const pos = makeLivePositionRecord({
       decision,
       pool,
@@ -3453,7 +3498,7 @@ function executeLiveEnterPosition(
       entryDipOffsetBins,
       signalTimestamp,
       signalSnapshotId,
-      entryOverheadUsd: enterResult.result.entryOverheadUsd ?? null,
+      entryOverheadUsd,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -3477,6 +3522,17 @@ function executeLiveEnterPosition(
           depositMode: enterResult.result.depositMode,
           strategySpec: entryStrategySpec,
           entryOverheadUsd: pos.entryOverheadUsd ?? null,
+          prepCostUsd,
+          prepReceipts: (preparation?.receipts ?? []).map((r) => ({
+            inputMint: r.inputMint,
+            outputMint: r.outputMint,
+            inputAmountAtomic: r.inputAmountAtomic.toString(),
+            acquiredAmountAtomic: r.acquiredAmountAtomic.toString(),
+            txSignature: r.txSignature,
+            inputUsd: r.inputUsd ?? null,
+            acquiredUsd: r.acquiredUsd ?? null,
+            feeUsd: r.feeUsd ?? null,
+          })),
         },
         createdAt: Date.now(),
       })
@@ -16181,6 +16237,26 @@ export const program = Effect.gen(function* () {
 
       // Non-null claimFees outcome shared by the per-position claim helpers.
       type ClaimFeesResult = Exclude<Effect.Success<ReturnType<typeof adapter.claimFees>>, null>;
+
+      // Negative claim-poll cache: a harvest-gate skip or a zero-fee claim
+      // result used to retry EVERY scan forever — 3 position fetches per
+      // position per scan (rewards read, gate read, claim read) for zero
+      // economic output. Stamp the next poll instead: at most hourly, or
+      // at the configured claim interval when that is shorter. In-memory
+      // only (a restart costs one extra poll round); a successful claim
+      // clears the stamp. Fees never expire while polling is suppressed —
+      // they keep accruing on-chain and sweep at exit regardless.
+      const claimPollNextAtMs = new Map<string, number>();
+      const claimPollDelayMs =
+        config.feeClaimIntervalMs > 0 ? Math.min(config.feeClaimIntervalMs, 3_600_000) : 0;
+      const stampClaimPoll = (positionId: string): Effect.Effect<void, never> =>
+        Effect.sync(() => {
+          if (claimPollDelayMs > 0) {
+            claimPollNextAtMs.set(positionId, Date.now() + claimPollDelayMs);
+          }
+        });
+      const claimPollDue = (positionId: string): boolean =>
+        Date.now() >= (claimPollNextAtMs.get(positionId) ?? 0);
       // LM farm rewards ride the same periodic cadence as swap-fee claims.
       // Extracted so the per-position claim flow stays readable.
       function settlePositionRewards(pos: PositionRecord): Effect.Effect<void, never> {
@@ -16249,8 +16325,9 @@ export const program = Effect.gen(function* () {
                 Effect.map((netUsd) => evaluateHarvestGate(netUsd, config)),
                 Effect.catch(() =>
                   Effect.succeed({
-                    approved: true,
-                    reason: "[harvest-gate] pending read failed — fail open (claim anyway)",
+                    approved: false,
+                    reason:
+                      "[harvest-gate] pending read failed — claim skipped this cycle (retries next scan)",
                   }),
                 ),
               )
@@ -16309,6 +16386,7 @@ export const program = Effect.gen(function* () {
           poolAddress: string,
           result: ClaimFeesResult,
           feeDestination: "accumulate-quote" | "accumulate-sol",
+          bookedNetFeesUsd: number,
         ): Effect.Effect<void, never> {
           return Effect.gen(function* () {
             const liveConversion = adapter.convertClaimedFees
@@ -16327,6 +16405,25 @@ export const program = Effect.gen(function* () {
               : liveConversion;
             const converted = yield* conversion;
             if (converted) {
+              // Book the conversion shortfall: fees were credited to
+              // cumulativeFeesClaimedUsd at their pre-swap mint value, but
+              // the swap keeps slippage + Jupiter fees. Without this debit
+              // the loss vanishes from realized PnL entirely (at $5 sizes
+              // one conversion can cost more than the claim). Paper mode
+              // reports outputUsd null → no adjustment (no tx happened).
+              const shortfallUsd =
+                converted.outputUsd != null &&
+                Number.isFinite(converted.outputUsd) &&
+                Number.isFinite(bookedNetFeesUsd)
+                  ? Math.max(0, bookedNetFeesUsd - converted.outputUsd)
+                  : 0;
+              if (shortfallUsd > 0) {
+                pos.cumulativeFeesClaimedUsd = Math.max(
+                  0,
+                  pos.cumulativeFeesClaimedUsd - shortfallUsd,
+                );
+                yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+              }
               yield* db
                 .savePositionEvent({
                   id: randomUUID(),
@@ -16342,6 +16439,7 @@ export const program = Effect.gen(function* () {
                     destination: converted.destination,
                     outputAtomic: converted.outputAtomic.toString(),
                     txSignatures: converted.txSignatures,
+                    conversionShortfallUsd: shortfallUsd,
                   },
                   createdAt: Date.now(),
                 })
@@ -16469,11 +16567,15 @@ export const program = Effect.gen(function* () {
           const poolAddress = pos.poolAddress;
           if (
             pos.positionPubKey &&
-            isClaimIntervalElapsed(pos.lastFeeClaimAt, Date.now(), config.feeClaimIntervalMs)
+            isClaimIntervalElapsed(pos.lastFeeClaimAt, Date.now(), config.feeClaimIntervalMs) &&
+            claimPollDue(pos.positionId)
           ) {
             yield* settlePositionRewards(pos);
             const proceed = yield* checkHarvestGate(pos);
-            if (!proceed) return;
+            if (!proceed) {
+              yield* stampClaimPoll(pos.positionId);
+              return;
+            }
             const result = yield* adapter
               .claimFees(
                 poolAddress,
@@ -16502,8 +16604,10 @@ export const program = Effect.gen(function* () {
                 Effect.catch(() => Effect.succeed(null)),
               );
             if (!hasClaimableFees(result)) {
+              yield* stampClaimPoll(pos.positionId);
               return;
             }
+            claimPollNextAtMs.delete(pos.positionId);
             // Mint-based net-fee USD from the adapter; null → 0 fails the
             // compound gate closed (see convertClaimFeesToUsd deprecation).
             const netFeesUsd = result.netFeesUsd ?? 0;
@@ -16536,7 +16640,7 @@ export const program = Effect.gen(function* () {
             yield* alertSvc.recordFeeClaim(poolAddress, netFeesUsd);
             const feeDestination = config.feeDestination ?? "compound";
             if (feeDestination !== "compound") {
-              yield* convertClaimedFees(poolAddress, result, feeDestination);
+              yield* convertClaimedFees(poolAddress, result, feeDestination, netFeesUsd);
               return;
             }
             yield* compoundPositionFees(poolAddress, netFeesUsd, result.netFeeX, result.netFeeY);

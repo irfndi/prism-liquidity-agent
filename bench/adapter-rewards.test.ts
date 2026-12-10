@@ -53,7 +53,7 @@ interface FakePositionData {
 }
 
 function makePositionData(overrides: Partial<FakePositionData> = {}): FakePositionData {
-  return {
+  const merged: FakePositionData = {
     totalXAmount: "2000000000",
     totalYAmount: "300000000",
     lowerBinId: 4960,
@@ -71,6 +71,16 @@ function makePositionData(overrides: Partial<FakePositionData> = {}): FakePositi
     lastUpdatedAt: 0,
     ...overrides,
   };
+  // claimRewards books the net-of-transfer-fee pending amounts, so a gross
+  // reward override mirrors into its ExcludeTransferFee twin unless the
+  // test overrides that field explicitly (transfer-fee divergence cases).
+  if (overrides.rewardOne && !overrides.rewardOneExcludeTransferFee) {
+    merged.rewardOneExcludeTransferFee = overrides.rewardOne;
+  }
+  if (overrides.rewardTwo && !overrides.rewardTwoExcludeTransferFee) {
+    merged.rewardTwoExcludeTransferFee = overrides.rewardTwo;
+  }
+  return merged;
 }
 
 function makeIx(): TransactionInstruction {

@@ -1577,12 +1577,12 @@ mod config {
     /// disabled arm — pct 0 vetoes any loss).
     pub const STOP_LOSS_DEFAULT_PCT: f64 = 0.15;
     pub const STOP_LOSS_MIN_PCT: f64 = 0.0;
-    /// Mirrors engine/config-service.ts validatedNumber("REBALANCE_GAS_COST_SOL", 0, 0.01)
+    /// Mirrors engine/config-service.ts validatedNumber("REBALANCE_GAS_COST_SOL", 0, 0.00003)
     /// + validatedNumber("SOL_PRICE_USD", 0, 150, 10_000)
     /// + validatedNumber("GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD", 0, 3).
     ///   TS clamps below-min to min and above-max to max with a warn (absent ->
     ///   fallback); the host fails closed on garbage/non-finite instead.
-    pub const REBALANCE_GAS_COST_DEFAULT_SOL: f64 = 0.01;
+    pub const REBALANCE_GAS_COST_DEFAULT_SOL: f64 = 0.00003;
     pub const REBALANCE_GAS_COST_MIN_SOL: f64 = 0.0;
     pub const SOL_PRICE_DEFAULT_USD: f64 = 150.0;
     pub const SOL_PRICE_MIN_USD: f64 = 0.0;
@@ -2137,7 +2137,7 @@ mod config {
     }
     /// Parse-or-default for `REBALANCE_GAS_COST_SOL` / `SOL_PRICE_USD` /
     /// `GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD`. Absent -> TS fallbacks
-    /// (0.01 / 150 / 3); garbage/non-finite/below-min (or above-max for SOL)
+    /// (0.00003 / 150 / 3); garbage/non-finite/below-min (or above-max for SOL)
     /// -> `Err`. Only feed the gas shadow.
     pub fn parse_rebalance_gas_cost_sol(raw: Option<&str>) -> Result<f64, String> {
         let Some(s) = raw else {
@@ -9292,7 +9292,7 @@ mod tests {
         assert_eq!(position_share_pct(0.0, 500.0), 0.0);
         assert_eq!(position_share_pct(1000.0, -5.0), 0.0);
         assert_eq!(position_share_pct(f64::NAN, 500.0), 0.0);
-        assert_eq!(config::parse_rebalance_gas_cost_sol(None), Ok(0.01));
+        assert_eq!(config::parse_rebalance_gas_cost_sol(None), Ok(0.00003));
         assert_eq!(config::parse_sol_price_usd(None), Ok(150.0));
         assert_eq!(config::parse_gas_aware_min_days(None), Ok(3.0));
         assert_eq!(
