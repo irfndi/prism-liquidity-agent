@@ -38,7 +38,11 @@ import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
-import { resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
+import {
+  resolveExitMaturityMs,
+  resolveTaMaturityFloorMs,
+  yieldRegressionFires,
+} from "../engine/hold-policy.js";
 import { trackPositionPeak } from "../ops/backtest.js";
 import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
 import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
@@ -732,6 +736,52 @@ describeIf("bend parity", () => {
       });
       const bend = runBendNat(
         `K.ta_maturity_h(${bendBool(v.floor)}, ${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n, ${v.staticH}n)`,
+      );
+      expect(Number(bend) * H).toBe(tsMs);
+    }
+
+    // BR9: yield-regression predicate + dynamic maturity core.
+    // Small milli values keep unary products (≤100k nodes) far inside the
+    // 60 s probe deadline — 10,000-milli vectors multiply to ~10M nodes.
+    const yieldVectors = [
+      { current: 40, entry: 100, pctMilli: 500 },
+      { current: 50, entry: 100, pctMilli: 500 },
+      { current: 1, entry: 0, pctMilli: 500 },
+      { current: 0, entry: 100, pctMilli: 500 },
+      { current: 90, entry: 100, pctMilli: 500 },
+      { current: 99, entry: 100, pctMilli: 1000 },
+      { current: 1, entry: 100, pctMilli: 0 },
+    ] as const;
+    for (const v of yieldVectors) {
+      const ts = yieldRegressionFires({
+        entryAprPct: v.entry / 1000,
+        currentAprPct: v.current / 1000,
+        regressionPct: v.pctMilli / 1000,
+      });
+      const bend = runBendBool(
+        `K.yield_regression_fires(${v.current}n, ${v.entry}n, ${v.pctMilli}n)`,
+      );
+      expect(bend).toBe(ts);
+    }
+
+    // Dynamic maturity core (resolveExitMaturityMs) vs ta_maturity_dynamic_h.
+    // (accrued=0 is outside the dynamic kernel's domain — the composed
+    // ta_maturity_h guards it via the coverage branch; TS null→fallback.)
+    const dynVectors = [
+      { accrued: 2.0, rt: 1.0, ageH: 6, fallbackH: 12 },
+      { accrued: 1.0, rt: 1.0, ageH: 6, fallbackH: 12 },
+      { accrued: 1.0, rt: 1.0, ageH: 0, fallbackH: 12 },
+      { accrued: 1.0, rt: 0.0, ageH: 6, fallbackH: 12 },
+    ] as const;
+    for (const v of dynVectors) {
+      const tsMs = resolveExitMaturityMs({
+        ageMs: v.ageH * H,
+        accruedFeesUsd: v.accrued,
+        roundTripCostUsd: v.rt,
+        fallbackMs: v.fallbackH * H,
+      });
+      const bend = runBendNat(
+        `K.ta_maturity_dynamic_h(${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n)`,
       );
       expect(Number(bend) * H).toBe(tsMs);
     }

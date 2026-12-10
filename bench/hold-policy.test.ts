@@ -3,6 +3,7 @@ import {
   breakEvenHoldMs,
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
+  yieldRegressionFires,
 } from "../engine/hold-policy.js";
 
 const DAY = 86_400_000;
@@ -146,7 +147,7 @@ describe("resolveTaMaturityFloorMs (BR8 composition)", () => {
     ).toBe(24 * HOUR);
   });
 
-  it("sanitizes NaN/negative bounds instead of propagating them", () => {
+  it("sanitizes NaN/negative bounds instead of propagating them (BR9)", () => {
     expect(resolveTaMaturityFloorMs({ ...base, fallbackMs: Number.NaN })).toBe(3 * HOUR);
     expect(
       resolveTaMaturityFloorMs({
@@ -158,6 +159,60 @@ describe("resolveTaMaturityFloorMs (BR8 composition)", () => {
     ).toBe(0);
     expect(resolveTaMaturityFloorMs({ ...base, staticMinHoldMs: Number.NaN, enabled: false })).toBe(
       0,
+    );
+  });
+});
+
+// BR9: yield-regression predicate — unconditional units (not Bend-gated).
+describe("yieldRegressionFires", () => {
+  it("fires strictly below pct × entry; holds at/above it", () => {
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 249, regressionPct: 0.5 })).toBe(
+      true,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 250, regressionPct: 0.5 })).toBe(
+      false,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 499, regressionPct: 0.5 })).toBe(
+      false,
+    );
+  });
+
+  it("never fires without a positive entry baseline or current print", () => {
+    expect(yieldRegressionFires({ entryAprPct: null, currentAprPct: 1, regressionPct: 0.5 })).toBe(
+      false,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 0, currentAprPct: 1, regressionPct: 0.5 })).toBe(
+      false,
+    );
+    expect(yieldRegressionFires({ entryAprPct: -5, currentAprPct: 1, regressionPct: 0.5 })).toBe(
+      false,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 0, regressionPct: 0.5 })).toBe(
+      false,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: -1, regressionPct: 0.5 })).toBe(
+      false,
+    );
+  });
+
+  it("NaN inputs never fire (live inline condition parity)", () => {
+    expect(
+      yieldRegressionFires({ entryAprPct: Number.NaN, currentAprPct: 1, regressionPct: 0.5 }),
+    ).toBe(false);
+    expect(
+      yieldRegressionFires({ entryAprPct: 500, currentAprPct: Number.NaN, regressionPct: 0.5 }),
+    ).toBe(false);
+  });
+
+  it("pct 0 disables; pct 1 fires on any decline", () => {
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 0.001, regressionPct: 0 })).toBe(
+      false,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 499.9, regressionPct: 1 })).toBe(
+      true,
+    );
+    expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: -1, regressionPct: 0 })).toBe(
+      false,
     );
   });
 });

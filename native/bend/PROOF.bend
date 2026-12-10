@@ -547,6 +547,24 @@ def L.ta_maturity_subhour_rounds_to_zero():
 def L.ta_maturity_subcent_rounds_to_fallback():
   {==}
 
+def L.yield_regression_fires_below_half():
+  {==}
+
+def L.yield_regression_at_threshold_holds():
+  {==}
+
+def L.yield_regression_zero_entry_holds():
+  {==}
+
+def L.yield_regression_zero_current_holds():
+  {==}
+
+def L.yield_regression_slight_decay_holds():
+  {==}
+
+def L.yield_regression_zero_pct_never_fires():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

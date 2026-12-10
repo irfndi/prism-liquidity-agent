@@ -609,3 +609,29 @@ law ta_maturity_subhour_rounds_to_zero:
 # Sub-cent money rounds to 0c on both sides -> RT=0 fallback branch.
 law ta_maturity_subcent_rounds_to_fallback:
   {K.ta_maturity_h(True{}, 0n, 0n, 6n, 12n, 0n) == 12n : Nat}
+
+# ── Yield-regression predicate (BR9) ────────────────────────────────────────
+
+# APR decayed past half the entry baseline fires.
+law yield_regression_fires_below_half:
+  {K.yield_regression_fires(4000n, 10000n, 500n) == True{} : Bool}
+
+# Exactly AT the threshold holds (strict <).
+law yield_regression_at_threshold_holds:
+  {K.yield_regression_fires(5000n, 10000n, 500n) == False{} : Bool}
+
+# No entry baseline (0) never fires.
+law yield_regression_zero_entry_holds:
+  {K.yield_regression_fires(100n, 0n, 500n) == False{} : Bool}
+
+# Zero current print never fires (live poolFeeAprPct > 0 gate).
+law yield_regression_zero_current_holds:
+  {K.yield_regression_fires(0n, 10000n, 500n) == False{} : Bool}
+
+# Above threshold (just under entry) holds.
+law yield_regression_slight_decay_holds:
+  {K.yield_regression_fires(9000n, 10000n, 500n) == False{} : Bool}
+
+# pct = 0 disables the exit entirely (the sweep off-switch).
+law yield_regression_zero_pct_never_fires:
+  {K.yield_regression_fires(100n, 10000n, 0n) == False{} : Bool}
