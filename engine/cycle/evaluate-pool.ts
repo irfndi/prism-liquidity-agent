@@ -11,6 +11,13 @@ import {
 import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
+import {
+  taExhaustionNetPnlUsd,
+  taExhaustionPnlGateSatisfied,
+  taExhaustionReasoning,
+  taExhaustionVote,
+  type TaExhaustionPolicy,
+} from "../ta-exhaustion.js";
 
 /** Default signal weights (all-1.0, as the live program seeds evolution). */
 const DEFAULT_SIGNAL_WEIGHTS: SignalWeights = {
@@ -75,6 +82,38 @@ export interface ReplayEvaluationInput {
   readonly trailingStopConfirmCycles?: number | undefined;
   /** Driver-owned breach counter BEFORE this tick (live map semantics). */
   readonly trailingBreachCount?: number | undefined;
+  /**
+   * TA-exhaustion inputs (BR8, live parity). All optional: absent closes =
+   * no vote (cold start, fail-open like live). The driver supplies the
+   * measured-source closes ring, position age, and the EFFECTIVE policy
+   * (base policy with the dynamic maturity floor already composed via
+   * hold-policy resolveTaMaturityFloorMs, mirroring program taPolicy).
+   */
+  readonly taCloses?: readonly number[] | undefined;
+  readonly positionAgeMs?: number | undefined;
+  readonly taPolicy?: TaExhaustionPolicy | undefined;
+  /**
+   * TA projection inputs (BR8 review): prior modeled rebalance costs the
+   * settlement path debits (live paper parity) and close-cost overrides
+   * mirroring live fee-capture config. Absent = 0 costs / internal defaults
+   * (which equal the live populated defaults).
+   */
+  readonly taRebalanceCostsUsd?: number | undefined;
+  /**
+   * Settlement-aligned close cost (BR8 review): when supplied, the TA
+   * projection debits EXACTLY what the driver's settlement will charge
+   * (resolveCloseCostUsd incl. bps/fixed overrides) instead of the modeled
+   * paper defaults — projection and settlement can never disagree.
+   */
+  readonly taProjectionCloseCostUsd?: number | undefined;
+  readonly taCloseCosts?:
+    | {
+        readonly swapCostPct?: number | undefined;
+        readonly harvestCostUsd?: number | undefined;
+        readonly conversionCostPct?: number | undefined;
+        readonly txCostUsd?: number | undefined;
+      }
+    | undefined;
   /**
    * ENTER quality chain inputs (live parity). All optional with live
    * defaults so legacy kernel callers keep the pre-chain behavior ONLY
@@ -332,19 +371,100 @@ export function trailingStopFires(args: {
 /** Human-readable reasoning mirroring the live engine's decision vocabulary. */
 function describeReplayDecision(
   action: ActionType,
+  taReason: string | null,
   ilDominanceReason: string | null,
   trailingReason: string | null,
 ): string {
+  if (taReason !== null) return taReason;
   if (ilDominanceReason !== null) return ilDominanceReason;
   if (trailingReason !== null) return trailingReason;
   if (action === "ENTER") return "Replay entry passed strategy gates";
   return "Replay position remains within trailing-stop limit";
 }
 
+/**
+ * TA-exhaustion EXIT (BR8, live parity): pure vote preflight, then the
+ * P&L-honest projection (paper accounting: accruals already booked in
+ * cumulativeFeesClaimedUsd, pending = 0 exactly like live paper) and the
+ * optional P&L gate. Confidence 1.0 via maybeTaExhaustionExit semantics.
+ * Returns the live-shaped `[ta-exhaustion]` reasoning or null.
+ */
+function resolveTaExitReason(
+  position: ReplayPosition,
+  input: ReplayEvaluationInput,
+): string | null {
+  // Age is required context: defaulting a missing age to 0 would let a
+  // minHold-0 policy vote on a newborn position (BR8 review).
+  if (
+    input.taCloses === undefined ||
+    input.taPolicy === undefined ||
+    input.positionAgeMs === undefined
+  ) {
+    return null;
+  }
+  const ageMs = input.positionAgeMs;
+  const vote = taExhaustionVote({ closes: input.taCloses, ageMs, policy: input.taPolicy });
+  if (vote === null) return null;
+  const netPnlUsd = replayTaNetPnlUsd(position, input, ageMs);
+  if (
+    !taExhaustionPnlGateSatisfied({
+      netPnlUsd,
+      feeIlRatio: hasMeasuredFees(input.metrics) ? input.metrics.feeIlRatio : null,
+      policy: input.taPolicy,
+    })
+  ) {
+    return null;
+  }
+  return taExhaustionReasoning(vote, netPnlUsd);
+}
+
+/**
+ * Paper-accounting projection (replay is paper-only by construction; the
+ * live hybrid PAPER_MODE_EXIT_LIVE projection is unmodeled — documented
+ * scope): pending reads are 0 exactly like live paper, marks are known.
+ */
+function replayTaNetPnlUsd(
+  position: ReplayPosition,
+  input: ReplayEvaluationInput,
+  ageMs: number,
+): number {
+  const cumulativeFees = position.cumulativeFeesClaimedUsd ?? 0;
+  const cumulativeRewards = position.cumulativeRewardsClaimedUsd ?? 0;
+  const rebalanceCosts = input.taRebalanceCostsUsd ?? 0;
+  if (input.taProjectionCloseCostUsd !== undefined) {
+    const gross =
+      position.currentValueUsd +
+      cumulativeFees +
+      cumulativeRewards -
+      position.depositedUsd -
+      rebalanceCosts;
+    return Number.isFinite(gross) ? gross - input.taProjectionCloseCostUsd : Number.NaN;
+  }
+  return taExhaustionNetPnlUsd({
+    depositedUsd: position.depositedUsd,
+    currentValueUsd: position.currentValueUsd,
+    cumulativeFeesClaimedUsd: cumulativeFees,
+    cumulativeRewardsClaimedUsd: cumulativeRewards,
+    pendingFeesUsd: 0,
+    pendingRewardsUsd: 0,
+    rebalanceCostsUsd: rebalanceCosts,
+    markKnown: true,
+    entryOverheadKnown: true,
+    transferFeeKnown: true,
+    ageMs,
+    paperTrading: true,
+    swapCostPct: input.taCloseCosts?.swapCostPct,
+    harvestCostUsd: input.taCloseCosts?.harvestCostUsd,
+    conversionCostPct: input.taCloseCosts?.conversionCostPct,
+    txCostUsd: input.taCloseCosts?.txCostUsd,
+  });
+}
+
 interface ReplayExitContext {
+  readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
   readonly trailingReason: string | null;
-  /** EXIT confidence override (live: IL 1.0, trailing 0.8); null = entry conf. */
+  /** EXIT confidence override (live: TA/IL 1.0, trailing 0.8); null = entry conf. */
   readonly exitConfidence: number | null;
   /** Breach counter after this tick (driver persists it). */
   readonly trailingBreachCount: number;
@@ -435,53 +555,83 @@ function resolveTrailingStop(
 
 /**
  * Trailing outcome selection (live parity): deterministic exits short-circuit
- * via the ?? chain in decidePositionExit — when IL-dominance fires, the
+ * via the ?? chain in decidePositionExit — when TA or IL-dominance fires, the
  * trailing check never runs and the breach counter is left UNTOUCHED
  * (neither incremented nor reset), exactly like the launch pass-through.
  */
 function resolveTrailingOutcome(
   position: ReplayPosition | undefined,
-  ilDominanceReason: string | null,
+  priorExitFired: boolean,
   input: ReplayEvaluationInput,
 ): TrailingStopOutcome {
   if (position === undefined) return { reason: null, breachCount: 0 };
-  if (ilDominanceReason !== null) {
+  if (priorExitFired) {
     return { reason: null, breachCount: input.trailingBreachCount ?? 0 };
   }
   return resolveTrailingStop(position, input);
 }
 
-/** IL-dominance + trailing-stop prelude (live exit order: IL first). */
+interface ExitPrelude {
+  readonly taReason: string | null;
+  readonly ilDominanceReason: string | null;
+}
+
+/** TA → IL-dominance prelude (live order; each short-circuits the next). */
+function resolveTaAndIlReasons(
+  position: ReplayPosition | undefined,
+  input: ReplayEvaluationInput,
+): ExitPrelude {
+  const taReason = position !== undefined ? resolveTaExitReason(position, input) : null;
+  // IL-dominance mirrors live: only when IL protection is on, the position
+  // is out of range, IL is real, and it exceeds fees × factor and the USD
+  // floor. Skipped (fail-open) on missing inputs — legacy caller default.
+  const ilDominanceReason =
+    taReason !== null
+      ? null
+      : resolveIlDominanceReason(
+          position,
+          input.ilProtectionEnabled === true,
+          input.ilDominanceExitFactor ?? 2,
+          input.ilDominanceMinUsd ?? 5,
+        );
+  return { taReason, ilDominanceReason };
+}
+
+/** TA → IL-dominance → trailing-stop prelude (live exit order, lifecycle/W15 unmodeled in replay). */
 function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
   const position = input.position;
-  // Mirrors the live engine: fires only when IL protection is on, the position
-  // is actively out of range (fees stopped accruing → pure bleed), IL is real
-  // (HODL > LP value), and it exceeds both cumulative fees × factor and the USD
-  // floor. Skipped (fail-open) whenever any input is missing or off  — the
-  // default for legacy replay callers.
-  const ilEnabled = input.ilProtectionEnabled === true;
-  const factor = input.ilDominanceExitFactor ?? 2;
-  const minUsd = input.ilDominanceMinUsd ?? 5;
-  const ilDominanceReason = resolveIlDominanceReason(position, ilEnabled, factor, minUsd);
-  const trailing = resolveTrailingOutcome(position, ilDominanceReason, input);
+  const { taReason, ilDominanceReason } = resolveTaAndIlReasons(position, input);
+  const trailing = resolveTrailingOutcome(
+    position,
+    taReason !== null || ilDominanceReason !== null,
+    input,
+  );
   const action =
-    ilDominanceReason !== null || trailing.reason !== null
+    taReason !== null || ilDominanceReason !== null || trailing.reason !== null
       ? "EXIT"
       : position !== undefined
         ? "HOLD"
         : "ENTER";
   return {
+    taReason,
     ilDominanceReason,
     trailingReason: trailing.reason,
-    exitConfidence: ilDominanceReason !== null ? 1 : trailing.reason !== null ? 0.8 : null,
+    exitConfidence:
+      taReason !== null || ilDominanceReason !== null ? 1 : trailing.reason !== null ? 0.8 : null,
     trailingBreachCount: trailing.breachCount,
     action,
   };
 }
 
 export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluation {
-  const { ilDominanceReason, trailingReason, exitConfidence, trailingBreachCount, action } =
-    resolveReplayExitContext(input);
+  const {
+    taReason,
+    ilDominanceReason,
+    trailingReason,
+    exitConfidence,
+    trailingBreachCount,
+    action,
+  } = resolveReplayExitContext(input);
   // Provenance-aware confidence on the drift-stamped metrics copy (live:
   // momentumMetrics). The invented 0.75-constant formula is gone — replay
   // confidence is the same number live would mint for the same metrics.
@@ -510,7 +660,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     action,
     poolAddress: input.poolAddress,
     confidence,
-    reasoning: describeReplayDecision(action, ilDominanceReason, trailingReason),
+    reasoning: describeReplayDecision(action, taReason, ilDominanceReason, trailingReason),
     ...(action === "ENTER" && { positionSizeUsd: proposedSizeUsd }),
   };
   // Live tail parity: HOLD executes nothing, so risk gates are SKIPPED for

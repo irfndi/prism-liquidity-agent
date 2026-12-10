@@ -28,9 +28,12 @@ import {
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
-import { paperCloseCostsUsd } from "../engine/fee-capture.js";
+import { liveCloseCostsUsd, paperCloseCostsUsd } from "../engine/fee-capture.js";
+import { resolveTaExhaustionPolicy } from "../engine/ta-exhaustion.js";
+import { resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { activeShareEstimate } from "../engine/fee-capture.js";
+import { exitReasonTag } from "../engine/exit-reason.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -427,6 +430,23 @@ export interface BacktestConfig {
    */
   trailingStopConfirmCycles?: number;
   /**
+   * TA-exhaustion EXIT knobs mirroring live config defaults (all optional;
+   * absent = live defaults: enabled, RSI>90, no static hold, maturity floor
+   * on with 12h fallback, no P&L gate, round-trip costs swap 0.005 /
+   * harvest $0.01 / tx $0.001 as config-service populates them).
+   */
+  taExhaustionEnabled?: boolean;
+  taRsiThreshold?: number;
+  taMinHoldMs?: number;
+  taRequireNonnegativePnl?: boolean;
+  taMinFeeIlRatio?: number;
+  taMaturityFloor?: boolean;
+  minYieldExitAgeMs?: number;
+  taRoundTripSwapCostPct?: number;
+  taRoundTripHarvestCostUsd?: number;
+  taRoundTripTxCostUsd?: number;
+  taConversionCostPct?: number;
+  /**
    * Price-coverage floor for the entry range half-width (percent each side),
    * mirroring the engine's MIN_RANGE_HALF_WIDTH_PCT. When > 0, the effective
    * half-width is max(halfWidth, halfWidthForPriceCoveragePct(binStep, pct)) —
@@ -679,9 +699,27 @@ export function trackPositionPeak(peakUsd: number, currentValueUsd: number | und
   return Math.max(peakUsd, currentValueUsd ?? 0);
 }
 
-/** Census tag for an EXIT: the IL-dominance fast exit versus trailing stop. */
-function exitReasonTag(isIlDominance: boolean): string {
-  return isIlDominance ? "il-dominance" : "trailing-stop";
+// Census tags come from engine/exit-reason.ts exitReasonTag (shared with
+// live ledger slicing) — no local reimplementation to drift.
+
+/**
+ * Median tick delta over the trailing ≤70 ticks ENDING at tickIndex
+ * (BR8 review): prefix-only by construction — appending future ticks can
+ * never change the cadence (and thus the TA closes window) of an earlier
+ * decision. Exported for a direct no-look-ahead unit test.
+ */
+export function trailingMedianTickDeltaMs(
+  ticks: ReadonlyArray<{ readonly pool: { readonly timestamp: number } }>,
+  tickIndex: number,
+): number {
+  const deltas: number[] = [];
+  for (let j = Math.max(1, tickIndex - 69); j <= tickIndex; j++) {
+    const d = ticks[j]!.pool.timestamp - ticks[j - 1]!.pool.timestamp;
+    if (d > 0) deltas.push(d);
+  }
+  if (deltas.length === 0) return 600_000;
+  deltas.sort((a, b) => a - b);
+  return deltas[Math.floor(deltas.length / 2)]!;
 }
 
 /** Half of a symmetric bin range, never zero so drift stays finite. */
@@ -768,6 +806,10 @@ export function runBacktestFromTicks(
   // proxy forever — fine pools got a permanent free pass).
   let driftWindowAnchorIdx = 0;
   const DRIFT_WINDOW_MS = 26 * 60 * 60 * 1000;
+  // TA closes window (BR8 review): live uses max(1h, 2×35 × scanInterval).
+  // Replay cadence is estimated from TRAILING ticks only (no look-ahead:
+  // a full-history median would let future ticks resize earlier windows).
+  const TA_WINDOW_TICKS = 70;
   let currentLowerBinId = ticks[0]!.pool.activeBinId - effectiveHalfWidth;
   let currentUpperBinId = ticks[0]!.pool.activeBinId + effectiveHalfWidth;
   let hasPosition = false;
@@ -793,6 +835,11 @@ export function runBacktestFromTicks(
   let entryTimestamp = 0;
   let entryDepositedUsd = 0;
   let positionFeesUsd = 0;
+  // BR8 review: lifetime debits the TA projection must carry to predict
+  // settlement — paid entry charge + prior rebalance debits (IL + swap;
+  // the mark re-bases after a rebalance, so both legs must be retained).
+  let positionRebalanceCostsUsd = 0;
+  let positionEntryCostUsd = 0;
   let [referencePrice, referenceBinId] = initialReferencePoint(ticks);
   let emptyBinBypassNoted = false;
 
@@ -837,6 +884,7 @@ export function runBacktestFromTicks(
     entryTimestamp = 0;
     entryDepositedUsd = 0;
     positionFeesUsd = 0;
+    positionRebalanceCostsUsd = 0;
   }
 
   /**
@@ -1046,13 +1094,93 @@ export function runBacktestFromTicks(
   }
 
   // Feed one tick through the shared decision/risk kernel.
+  /**
+   * TA-exhaustion inputs for one tick (BR8): measured-source closes ring
+   * (live filters datapi/geckoterminal snapshots; window = last 70 ticks ≈
+   * live's 2×35-point window), position age, and the EFFECTIVE policy
+   * (base + dynamic maturity floor via hold-policy, mirroring program
+   * taPolicy composition; accrued = replay paper fees).
+   */
+  /**
+   * Measured-source closes in the live time window: max(1h, 70 × median
+   * tick cadence) ending at this tick (count-based windows stretch stale
+   * closes across gaps and diverge from live seeding).
+   */
+  function collectTaCloses(tickIndex: number): number[] {
+    const taWindowMs = Math.max(
+      3_600_000,
+      TA_WINDOW_TICKS * trailingMedianTickDeltaMs(ticks, tickIndex),
+    );
+    const windowStart = ticks[tickIndex]!.pool.timestamp - taWindowMs;
+    const taCloses: number[] = [];
+    for (let j = tickIndex; j >= 0; j--) {
+      const t = ticks[j]!;
+      if (t.pool.timestamp < windowStart) break;
+      if (t.pool.statsSource === "datapi" || t.pool.statsSource === "geckoterminal") {
+        taCloses.push(t.pool.currentPrice);
+      }
+    }
+    taCloses.reverse();
+    return taCloses;
+  }
+
+  function buildTaInputs(
+    tickIndex: number,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+  ) {
+    const ageMs = hasPosition ? Math.max(ticks[tickIndex]!.pool.timestamp - entryTimestamp, 0) : 0;
+    const base = resolveTaExhaustionPolicy({
+      enabled: cfg.taExhaustionEnabled,
+      rsiThreshold: cfg.taRsiThreshold,
+      minHoldMs: cfg.taMinHoldMs,
+      requireNonnegativePnl: cfg.taRequireNonnegativePnl,
+      minFeeIlRatio: cfg.taMinFeeIlRatio,
+    });
+    // Defaults mirror the LIVE populated config values (config-service
+    // always populates them): swap 0.005, harvest 0.01, tx 0.001. Defaulting
+    // to 0 here would collapse the maturity floor to the static fallback and
+    // never let the dynamic break-even bind (BR8 review HIGH).
+    const roundTripCostUsd = liveCloseCostsUsd({
+      positionSizeUsd,
+      ageDays: ageMs / 86_400_000,
+      swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
+      harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
+      txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
+    });
+    const minHoldMs = resolveTaMaturityFloorMs({
+      enabled: cfg.taMaturityFloor ?? true,
+      ageMs,
+      accruedFeesUsd: positionFeesUsd,
+      roundTripCostUsd,
+      fallbackMs: cfg.minYieldExitAgeMs ?? 43_200_000,
+      staticMinHoldMs: base.minHoldMs,
+    });
+    // Settlement-aligned projection cost (BR8 review): the exact amount
+    // resolveCloseCostUsd would debit if the position closed at this tick's
+    // mark — projection and settlement can never disagree.
+    const taProjectionCloseCostUsd = resolveCloseCostUsd({
+      positionSizeUsd,
+      exitNotionalUsd: replayPosition?.currentValueUsd ?? positionSizeUsd,
+      grossFeesUsd: positionFeesUsd,
+      tickTimestampMs: ticks[tickIndex]!.pool.timestamp,
+    });
+    return {
+      taCloses: collectTaCloses(tickIndex),
+      positionAgeMs: ageMs,
+      taPolicy: { ...base, minHoldMs },
+      taProjectionCloseCostUsd,
+    };
+  }
+
   function runReplayKernel(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
     replayPosition: ReturnType<typeof buildReplayPosition>,
     portfolioValueUsd: number,
     netDriftBins: number,
+    tickIndex: number,
   ) {
+    const taInputs = buildTaInputs(tickIndex, replayPosition);
     return evaluateReplayPool({
       poolAddress: tick.pool.address,
       activeBinId: tick.pool.activeBinId,
@@ -1088,6 +1216,13 @@ export function runBacktestFromTicks(
       ilProtectionEnabled: cfg.ilProtectionEnabled ?? true,
       ilDominanceExitFactor: cfg.ilDominanceExitFactor ?? 2,
       ilDominanceMinUsd: cfg.ilDominanceMinUsd ?? 5,
+      taCloses: taInputs.taCloses,
+      positionAgeMs: taInputs.positionAgeMs,
+      taPolicy: taInputs.taPolicy,
+      // Lifetime debits the projection must carry: paid entry charge +
+      // prior rebalance debits (settlement-aligned projection, BR8 review).
+      taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
+      taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
     });
   }
 
@@ -1138,7 +1273,7 @@ export function runBacktestFromTicks(
     // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
     const driftRingStartIdx = Math.max(0, i - 11);
     const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
-    const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue, netDriftBins);
+    const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue, netDriftBins, i);
     trailingBreachCount = replay.trailingBreachCount;
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
@@ -1179,12 +1314,14 @@ export function runBacktestFromTicks(
       currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
       currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
       const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
+      positionEntryCostUsd = entryCostUsd;
       value -= entryCostUsd;
       admitted++;
       enterAttempts++;
       entryTimestamp = tick.pool.timestamp;
       entryDepositedUsd = positionSizeUsd + entryCostUsd;
       positionFeesUsd = 0;
+      positionRebalanceCostsUsd = 0;
       referencePrice = tick.pool.currentPrice;
       referenceBinId = tick.pool.activeBinId;
       return value;
@@ -1192,7 +1329,7 @@ export function runBacktestFromTicks(
     if (replay.decision.action === "EXIT") {
       // The IL-dominance exit fires EARLIER than the trail stop, so it caps
       // the unbounded OOR bleed instead of waiting for a drawn-down breach.
-      const isIlDominance = replay.decision.reasoning.startsWith("IL dominance");
+      // (Exit-kind census tags derive from the reasoning in exitReasonTag.)
       const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
       const exitCostUsd = resolveCloseCostUsd({
         positionSizeUsd,
@@ -1213,7 +1350,7 @@ export function runBacktestFromTicks(
       totalIl += ilUsd;
       value += exitNotionalUsd - positionSizeUsd - exitCostUsd;
       recordExit(
-        exitReasonTag(isIlDominance),
+        exitReasonTag(replay.decision.reasoning),
         tickIndex,
         exitNotionalUsd + positionFeesUsd - exitCostUsd,
       );
@@ -1276,6 +1413,7 @@ export function runBacktestFromTicks(
         rebalances++;
         totalIl += totalCost;
         value -= totalCost;
+        positionRebalanceCostsUsd += totalCost;
         currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
         currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
         referencePrice = tick.pool.currentPrice;
@@ -1346,9 +1484,11 @@ export function runBacktestFromTicks(
       // tick, but keep the census hold-trackers correct if that ever changes.
       entryTimestamp = tick.pool.timestamp;
       const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
+      positionEntryCostUsd = entryCostUsd;
       value -= entryCostUsd;
       entryDepositedUsd = positionSizeUsd + entryCostUsd;
       positionFeesUsd = 0;
+      positionRebalanceCostsUsd = 0;
       referencePrice = tick.pool.currentPrice;
       referenceBinId = tick.pool.activeBinId;
     }

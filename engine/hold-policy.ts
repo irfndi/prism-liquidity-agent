@@ -79,3 +79,45 @@ export function resolveExitMaturityMs(input: ExitMaturityInput): number {
   if (capValue === undefined || !Number.isFinite(capValue)) return measured;
   return Math.min(measured, Math.max(0, capValue));
 }
+
+export interface TaMaturityFloorInput {
+  /** TA_EXHAUSTION_MATURITY_FLOOR master switch (default on live). */
+  readonly enabled: boolean;
+  readonly ageMs: number;
+  /** Cumulative claimed fees (+ pending mark, per caller) in USD. */
+  readonly accruedFeesUsd: number;
+  /** One modeled round trip in USD (liveCloseCostsUsd at current age). */
+  readonly roundTripCostUsd: number;
+  /** Static fallback gate (MIN_YIELD_EXIT_AGE_MS). */
+  readonly fallbackMs: number;
+  /** Configured static TA min-hold (TA_EXHAUSTION_MIN_HOLD_MS). */
+  readonly staticMinHoldMs: number;
+}
+
+/**
+ * Effective TA min-hold after the dynamic maturity floor (extracted from
+ * program.ts taPolicy so live and replay compose identically — BR8):
+ * floor off → static. Floor on: the break-even hold binds ONLY once
+ * accrued fees cover the round trip (cliff guard — below that the static
+ * fallback governs, so near-zero earners don't get a 300h maturity longer
+ * than the zero-fee fallback); the result never goes below the static hold.
+ */
+export function resolveTaMaturityFloorMs(input: TaMaturityFloorInput): number {
+  // Sanitize both bounds: NaN must never propagate into a policy min-hold
+  // (a NaN comparison downstream silently disables the floor). Live config
+  // is validated, but hand-built replay configs are not.
+  const sanitize = (v: number): number => (Number.isFinite(v) ? Math.max(0, v) : 0);
+  const staticMs = sanitize(input.staticMinHoldMs);
+  const fallbackMs = sanitize(input.fallbackMs);
+  if (input.enabled !== true) return staticMs;
+  const maturityMs =
+    input.accruedFeesUsd >= input.roundTripCostUsd
+      ? resolveExitMaturityMs({
+          ageMs: input.ageMs,
+          accruedFeesUsd: input.accruedFeesUsd,
+          roundTripCostUsd: input.roundTripCostUsd,
+          fallbackMs,
+        })
+      : fallbackMs;
+  return Math.max(staticMs, maturityMs);
+}

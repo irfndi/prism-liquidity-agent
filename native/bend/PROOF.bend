@@ -517,6 +517,36 @@ def L.trailing_at_threshold_holds():
 def L.trailing_launch_exempt():
   {==}
 
+def L.ta_maturity_floor_off_is_static():
+  {==}
+
+def L.ta_maturity_cliff_guard():
+  {==}
+
+def L.ta_maturity_breakeven_at_cover():
+  {==}
+
+def L.ta_maturity_breakeven_halves():
+  {==}
+
+def L.ta_maturity_zero_age_fallback():
+  {==}
+
+def L.ta_maturity_zero_roundtrip_fallback():
+  {==}
+
+def L.ta_maturity_static_dominates():
+  {==}
+
+def L.ta_maturity_uncovered_static_wins():
+  {==}
+
+def L.ta_maturity_subhour_rounds_to_zero():
+  {==}
+
+def L.ta_maturity_subcent_rounds_to_fallback():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

@@ -639,5 +639,57 @@ def trailing_fires(
     Bool.and(Nat.is_gt(dd_milli, threshold_milli), Nat.is_ge(breaches, required)),
   )
 
+# ── TA maturity floor (hold-policy resolveTaMaturityFloorMs) ───────────────
+# Money in CENTS, time in HOURS (Bend Nat is unary; ms/usd floats would
+# explode the prover). Composition mirrors program.ts taPolicy:
+#
+# QUANTIZATION BAND (same caveat class as drawdown_milli): break-even is
+# round_div to whole hours and money rounds to cents, so outside
+# hour/cent-exact inputs the kernel can differ from the TS ms/float value
+# by up to ~0.5h + cent rounding (e.g. accrued $3.00 / RT $1.00 at 1h: TS
+# floor 20min, kernel round_div(100,300)=0h — pinned by
+# ta_maturity_subhour_rounds_to_zero). Sub-cent money (accrued=RT=$0.004)
+# rounds both sides to 0c -> RT=0 branch -> fallback, while TS computes a
+# 6h break-even (pinned by ta_maturity_subcent_rounds_to_fallback). The
+# runtime kernel (evaluate-pool) uses the real TS functions; these kernels
+# model the policy at hour/cent resolution.
+#   floor off -> static hold
+#   accrued < roundtrip -> max(static, fallback)         [cliff guard]
+#   accrued >= roundtrip -> max(static, break-even)      [roundtrip*age/accrued]
+#   unmeasurable (age 0 or roundtrip 0) -> fallback branch of the above.
+def ta_maturity_rt_h(+accrued_c: Nat, +roundtrip_c: Nat, +age_h: Nat, +fallback_h: Nat) -> Nat:
+  match roundtrip_c:
+    case 0n:
+      fallback_h
+    case 1n+r:
+      round_div(Nat.mul(roundtrip_c, age_h), accrued_c)
+
+def ta_maturity_dynamic_h(+accrued_c: Nat, +roundtrip_c: Nat, +age_h: Nat, +fallback_h: Nat) -> Nat:
+  match age_h:
+    case 0n:
+      fallback_h
+    case 1n+a:
+      ta_maturity_rt_h(accrued_c, roundtrip_c, age_h, fallback_h)
+
+def ta_maturity_ge(
+  covered: Bool, +accrued_c: Nat, +roundtrip_c: Nat, +age_h: Nat, +fallback_h: Nat, +static_h: Nat,
+) -> Nat:
+  match covered:
+    case False{}:
+      Nat.max(static_h, fallback_h)
+    case True{}:
+      Nat.max(static_h, ta_maturity_dynamic_h(accrued_c, roundtrip_c, age_h, fallback_h))
+
+def ta_maturity_h(
+  floor_on: Bool, +accrued_c: Nat, +roundtrip_c: Nat, +age_h: Nat, +fallback_h: Nat, +static_h: Nat,
+) -> Nat:
+  match floor_on:
+    case False{}:
+      static_h
+    case True{}:
+      ta_maturity_ge(
+        Nat.is_ge(accrued_c, roundtrip_c), accrued_c, roundtrip_c, age_h, fallback_h, static_h,
+      )
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { breakEvenHoldMs, resolveExitMaturityMs } from "../engine/hold-policy.js";
+import {
+  breakEvenHoldMs,
+  resolveExitMaturityMs,
+  resolveTaMaturityFloorMs,
+} from "../engine/hold-policy.js";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -97,5 +101,63 @@ describe("resolveExitMaturityMs", () => {
     expect(
       resolveExitMaturityMs({ ...base, fallbackMs: -5, accruedFeesUsd: 0, roundTripCostUsd: 1 }),
     ).toBe(0);
+  });
+});
+
+// BR8: the TA maturity composition (cliff guard + static max + floor toggle),
+// tested unconditionally (not only behind the Bend-availability gate).
+describe("resolveTaMaturityFloorMs (BR8 composition)", () => {
+  const base = {
+    enabled: true,
+    ageMs: 6 * HOUR,
+    accruedFeesUsd: 2,
+    roundTripCostUsd: 1,
+    fallbackMs: 12 * HOUR,
+    staticMinHoldMs: 0,
+  };
+
+  it("floor off returns the static hold verbatim", () => {
+    expect(resolveTaMaturityFloorMs({ ...base, enabled: false, staticMinHoldMs: 2 * HOUR })).toBe(
+      2 * HOUR,
+    );
+  });
+
+  it("cliff guard: uncovered fees take the fallback, never the exploded identity", () => {
+    // $0.01 accrued vs $5 roundtrip at 1h: raw break-even would be 500h.
+    expect(
+      resolveTaMaturityFloorMs({ ...base, ageMs: HOUR, accruedFeesUsd: 0.01, roundTripCostUsd: 5 }),
+    ).toBe(12 * HOUR);
+  });
+
+  it("covered fees bind the break-even hold (halved at 2x cover)", () => {
+    expect(resolveTaMaturityFloorMs(base)).toBe(3 * HOUR);
+    expect(resolveTaMaturityFloorMs({ ...base, accruedFeesUsd: 1 })).toBe(6 * HOUR);
+  });
+
+  it("static hold dominates when larger; uncovered static-vs-fallback max applies", () => {
+    expect(resolveTaMaturityFloorMs({ ...base, staticMinHoldMs: 24 * HOUR })).toBe(24 * HOUR);
+    expect(
+      resolveTaMaturityFloorMs({
+        ...base,
+        accruedFeesUsd: 0.01,
+        roundTripCostUsd: 5,
+        staticMinHoldMs: 24 * HOUR,
+      }),
+    ).toBe(24 * HOUR);
+  });
+
+  it("sanitizes NaN/negative bounds instead of propagating them", () => {
+    expect(resolveTaMaturityFloorMs({ ...base, fallbackMs: Number.NaN })).toBe(3 * HOUR);
+    expect(
+      resolveTaMaturityFloorMs({
+        ...base,
+        accruedFeesUsd: 0.01,
+        roundTripCostUsd: 5,
+        fallbackMs: Number.NaN,
+      }),
+    ).toBe(0);
+    expect(resolveTaMaturityFloorMs({ ...base, staticMinHoldMs: Number.NaN, enabled: false })).toBe(
+      0,
+    );
   });
 });
