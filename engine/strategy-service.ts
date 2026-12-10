@@ -981,6 +981,66 @@ export function normalEntryConfidence(
   return Math.min(0.5 + feeIlRatio * 0.05 + boost, 0.85);
 }
 
+/**
+ * Provenance-aware ENTER confidence (`computeIdleRedeployConfidence`'s
+ * doctrine, extended to every lane): the modeled fee/IL ratio gets NO vote
+ * when fees are unmeasured — it previously voted through the confidence
+ * back door on the normal/launch lanes (a gecko pool's binStep-modeled
+ * ratio could push confidence across the 0.65 risk line in EITHER
+ * direction, while every other consumer excludes it). Measured fees use
+ * the static formula unchanged (Bend-proved kernel); unmeasured pools
+ * derive confidence from the signals that ARE known (measured volume
+ * authenticity + on-chain bin utilization) plus the same momentum boost.
+ */
+export function entryConfidenceForMetrics(
+  metrics: PoolMetrics,
+  opts?: { readonly referenceBins?: number; readonly confBoost?: number },
+): number {
+  const driftBins = metrics.netDriftBins ?? 0;
+  if (hasMeasuredFees(metrics)) {
+    return normalEntryConfidence(metrics.feeIlRatio, driftBins, {
+      referenceBins: opts?.referenceBins ?? DEFAULT_MOMENTUM_REFERENCE_BINS,
+      confBoost: opts?.confBoost ?? DEFAULT_MOMENTUM_CONF_BOOST,
+    });
+  }
+  return confidenceFromKnownSignals(metrics, driftBins, opts);
+}
+
+/** Unmeasured-fee confidence from the KNOWN signals only (same shape as
+ *  computeIdleRedeployConfidence's unknown branch, plus momentum). */
+function confidenceFromKnownSignals(
+  metrics: PoolMetrics,
+  driftBins: number,
+  opts?: { readonly referenceBins?: number; readonly confBoost?: number },
+): number {
+  let confidence = 0.5;
+  if (hasMeasuredVolume(metrics)) {
+    confidence += 0.1 + Math.max(0, metrics.volumeAuthenticity - 0.8) * 0.25;
+  }
+  if (metrics.binUtilizationKnown) {
+    confidence += 0.05 + metrics.binUtilization * 0.1;
+  }
+  confidence += entryMomentumBoost(
+    driftBins,
+    opts?.referenceBins ?? DEFAULT_MOMENTUM_REFERENCE_BINS,
+    opts?.confBoost ?? DEFAULT_MOMENTUM_CONF_BOOST,
+  );
+  return Math.min(Math.max(confidence, 0), 0.85);
+}
+
+/** REBALANCE/HOLD-lane confidence: measured fees take the lane formula;
+ *  a modeled ratio contributes NOTHING (base only — the modeled number
+ *  gets no vote in either direction, and the base alone is what the
+ *  structural gates adjudicate). */
+export function laneConfidenceFromMetrics(
+  metrics: PoolMetrics,
+  base: number,
+  slope: number,
+  cap: number,
+): number {
+  return hasMeasuredFees(metrics) ? Math.min(base + metrics.feeIlRatio * slope, cap) : base;
+}
+
 /** Fee/IL score term. EXCLUDED (0, not trusted in either direction) when the
  * ratio is modeled/fabricated (feeIlRatioKnown=false): GeckoTerminal's
  * pool_fee_percentage is null for every CL pool, so gecko fees are a generic

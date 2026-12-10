@@ -31,7 +31,8 @@ import {
   computeSignalWeights,
   weightedEntryScore,
   driftGateRejected,
-  normalEntryConfidence,
+  entryConfidenceForMetrics,
+  laneConfidenceFromMetrics,
   clampEvolvedThresholds,
   preFilterFailures,
   DEFAULT_MOMENTUM_REFERENCE_BINS,
@@ -529,6 +530,8 @@ export interface JevStressHalveInput {
   readonly threshold: number;
   readonly judgments: Pick<JevJudgments, "ok" | "regimeStressNoul"> | null;
   readonly fullSizeUsd: number;
+  /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
+  readonly minSizeUsd?: number | undefined;
 }
 
 /** Owner contract for the halve-size verdict. */
@@ -640,7 +643,7 @@ export function planRedeploySolGate(input: {
   };
 }
 
-/** Halve the full size on stress, floored at ENTRY_SIZE_FLOOR_USD. Pure. */
+/** Halve the full size on stress, floored at the configured dust floor. Pure. */
 export function resolveJevStressHalve(input: JevStressHalveInput): JevStressHalveResult {
   const halved =
     input.paperTrading === true &&
@@ -648,7 +651,10 @@ export function resolveJevStressHalve(input: JevStressHalveInput): JevStressHalv
     jevStressHalvesSize(input.judgments, input.threshold);
   if (!halved) return { halved: false, floored: false, positionSizeUsd: input.fullSizeUsd };
   const halvedRaw = input.fullSizeUsd / 2;
-  const positionSizeUsd = Math.max(halvedRaw, ENTRY_SIZE_FLOOR_USD);
+  // Floor follows the profile (micro floors), and never exceeds the full
+  // size — a $8 entry must not "halve" UP to a $10 floor.
+  const floorUsd = Math.min(input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD, input.fullSizeUsd);
+  const positionSizeUsd = Math.max(halvedRaw, floorUsd);
   return { halved: true, floored: positionSizeUsd !== halvedRaw, positionSizeUsd };
 }
 
@@ -791,6 +797,8 @@ export interface NormalEnterSizeInput {
   readonly jevBaseUrl: string | undefined;
   readonly jevModel: string | undefined;
   readonly jevTimeoutMs: number | undefined;
+  /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
+  readonly minSizeUsd?: number | undefined;
   readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
 }
 
@@ -832,6 +840,7 @@ export function resolveNormalEnterSize(
       threshold: input.threshold,
       judgments: halveJudgments,
       fullSizeUsd: input.fullSizeUsd,
+      minSizeUsd: input.minSizeUsd,
     });
     return {
       positionSizeUsd: halve.positionSizeUsd,
@@ -4965,14 +4974,15 @@ function resolveNormalEnterTpLadder(
   });
 }
 
-/** Momentum-boosted normal ENTER confidence with operator defaults. */
+/** Momentum-boosted normal ENTER confidence with operator defaults.
+ *  Provenance-aware: modeled fee/IL (gecko/heuristic) gets no vote — see
+ *  entryConfidenceForMetrics in strategy-service. */
 function resolveNormalEntryConfidence(
-  feeIlRatio: number,
-  netDriftBins: number,
+  metrics: PoolMetrics,
   referenceBins: number | undefined,
   confBoost: number | undefined,
 ): number {
-  return normalEntryConfidence(feeIlRatio, netDriftBins, {
+  return entryConfidenceForMetrics(metrics, {
     referenceBins: referenceBins ?? DEFAULT_MOMENTUM_REFERENCE_BINS,
     confBoost: confBoost ?? DEFAULT_MOMENTUM_CONF_BOOST,
   });
@@ -12752,7 +12762,7 @@ export const program = Effect.gen(function* () {
               action: "REBALANCE",
               poolAddress,
               positionId: pos.positionId,
-              confidence: Math.min(0.7 + feeIlRatio * 0.1, 0.9),
+              confidence: laneConfidenceFromMetrics(metrics, 0.7, 0.1, 0.9),
               reasoning: forceRebalance
                 ? `[recovery-gate] force-rebalance — probability ${recoveryProb.toFixed(2)} <= ${config.oorRecoveryForceRebalanceThreshold}. Drift ${(driftPct * 100).toFixed(0)}%`
                 : `Drift ${(driftPct * 100).toFixed(0)}%. Net benefit: $${netBenefitUsd.toFixed(2)}`,
@@ -12780,7 +12790,7 @@ export const program = Effect.gen(function* () {
             action: "HOLD",
             poolAddress,
             positionId: pos.positionId,
-            confidence: Math.min(0.6 + feeIlRatio * 0.05, 0.9),
+            confidence: laneConfidenceFromMetrics(metrics, 0.6, 0.05, 0.9),
             reasoning: `Fee/IL ${feeIlRatio.toFixed(2)} above threshold. Holding.`,
           };
         }
@@ -12889,6 +12899,7 @@ export const program = Effect.gen(function* () {
                 walletBalanceUsd,
                 tvlUsd: pool.tvlUsd,
                 maxSizeUsd: config.maxEntrySizeUsd,
+                floorUsd: entrySizeFloorUsd,
               }),
               volatilityStddev,
               netDriftBins,
@@ -13279,6 +13290,7 @@ export const program = Effect.gen(function* () {
             walletBalanceUsd,
             tvlUsd: pool.tvlUsd,
             maxSizeUsd: config.maxEntrySizeUsd,
+            floorUsd: entrySizeFloorUsd,
           });
           const faAllocation = evaluatePerPoolAllocation({
             proposedDepositUsd: faProposedSizeUsd,
@@ -13488,7 +13500,7 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                   action: "ENTER",
                   confidence: 0,
-                  reasoning: `[fee-il-gate] Fee/IL ratio ${feeIlRatio.toFixed(2)} below minimum ${config.minFeeIlRatio} — would-be conf ${normalEntryConfidence(feeIlRatio, netDriftBins, { referenceBins: config.entryMomentumReferenceBins ?? 20, confBoost: config.entryMomentumConfBoost ?? 0.05 }).toFixed(2)}`,
+                  reasoning: `[fee-il-gate] Fee/IL ratio ${feeIlRatio.toFixed(2)} below minimum ${config.minFeeIlRatio} — would-be conf ${resolveNormalEntryConfidence(metrics, config.entryMomentumReferenceBins, config.entryMomentumConfBoost).toFixed(2)}`,
                   metrics,
                   riskResult: {
                     approved: false,
@@ -13541,7 +13553,7 @@ export const program = Effect.gen(function* () {
                 poolAddress,
                 action: "ENTER",
                 confidence: 0,
-                reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${config.weightedEntryScoreThreshold} (would-be conf ${normalEntryConfidence(feeIlRatio, netDriftBins, { referenceBins: config.entryMomentumReferenceBins ?? 20, confBoost: config.entryMomentumConfBoost ?? 0.05 }).toFixed(2)})`,
+                reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(metrics, config.entryMomentumReferenceBins, config.entryMomentumConfBoost).toFixed(2)})`,
                 metrics,
                 riskResult: {
                   approved: false,
@@ -13965,7 +13977,10 @@ export const program = Effect.gen(function* () {
                 rawDecisions.push({
                   action: "ENTER",
                   poolAddress,
-                  confidence: Math.min(0.5 + feeIlRatio * 0.05, 0.85),
+                  // Static formula (confBoost 0 — launch keeps no momentum
+                  // vote), but provenance-aware: launch pools are datapi in
+                  // practice, yet a modeled ratio must never vote here.
+                  confidence: entryConfidenceForMetrics(metrics, { confBoost: 0 }),
                   reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}`,
                   positionSizeUsd: launchAllocation.adjustedDepositUsd,
                   positionMode: "launch",
@@ -14035,6 +14050,7 @@ export const program = Effect.gen(function* () {
               walletBalanceUsd,
               tvlUsd: pool.tvlUsd,
               maxSizeUsd: config.maxEntrySizeUsd,
+              floorUsd: entrySizeFloorUsd,
             });
 
             // F5: per-pool allocation cap — aggregate across the pool's
@@ -14153,11 +14169,18 @@ export const program = Effect.gen(function* () {
                   // planned reshape (rebalance interval) or economic-exit
                   // maturity — whichever is later. Positions are built to
                   // hold days; a 4h-minimum hold can never amortize a trip.
+                  // EXPECTED_PROFIT_HOLDING_MS overrides the proxy with a
+                  // measured hold for paper A/B calibration: age-free exits
+                  // (TA/trailing) close positions far earlier than the proxy
+                  // assumes, and pricing 12h of fees for a 0.9h hold admits
+                  // pools that mathematically cannot break even.
                   const holdingDays =
-                    Math.max(
-                      config.minYieldExitAgeMs ?? 43_200_000,
-                      config.minRebalanceIntervalMs ?? 86_400_000,
-                    ) / DAY_MS;
+                    (config.expectedProfitHoldingMs != null && config.expectedProfitHoldingMs > 0
+                      ? config.expectedProfitHoldingMs
+                      : Math.max(
+                          config.minYieldExitAgeMs ?? 43_200_000,
+                          config.minRebalanceIntervalMs ?? 86_400_000,
+                        )) / DAY_MS;
                   const expected = expectedEnterProfitUsd({
                     dailyFeesUsd,
                     positionSizeUsd,
@@ -14224,6 +14247,7 @@ export const program = Effect.gen(function* () {
                 jevBaseUrl: config.jevBaseUrl,
                 jevModel: config.jevModel,
                 jevTimeoutMs: config.jevTimeoutMs,
+                minSizeUsd: entrySizeFloorUsd,
                 checkExpectedProfit,
               });
               if (enterSize === null) return true;
@@ -14249,8 +14273,7 @@ export const program = Effect.gen(function* () {
                 // (negative → 0), still capped at 0.85. Runner/launch lanes
                 // keep the static formula — this is the normal lane only.
                 confidence: resolveNormalEntryConfidence(
-                  feeIlRatio,
-                  netDriftBins,
+                  metrics,
                   config.entryMomentumReferenceBins,
                   config.entryMomentumConfBoost,
                 ),

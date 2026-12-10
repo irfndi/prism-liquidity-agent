@@ -18,25 +18,36 @@ export interface EntrySizeInput {
   readonly tvlUsd: number;
   /** Hard dollar ceiling on the entry; defaults to ENTRY_SIZE_CAP_USD. */
   readonly maxSizeUsd?: number;
+  /** Dust floor; defaults to ENTRY_SIZE_FLOOR_USD ($10). Micro profiles pass
+   *  the configured ENTRY_SIZE_FLOOR_USD so the floor follows the profile. */
+  readonly floorUsd?: number;
 }
 
 /**
  * Conservative base entry size: the tightest of half the wallet balance,
  * 0.5% of pool TVL, and the ceiling (ENTRY_SIZE_CAP_USD by default, or the
- * caller's `maxSizeUsd`), with a $10 floor. Byte-identical to the legacy
- * inline formula (`max(min(walletBalanceUsd * 0.5, tvlUsd * 0.005, 500), 10)`)
- * when no override is supplied — this path is UNCHANGED by the idle-redeploy
- * feature; the wider redeploy size is computed separately by the redeploy
- * pass (see computeIdleRedeploySizeUsd) and still re-capped by every risk
- * gate downstream.
+ * caller's `maxSizeUsd`), floored at the dust floor — except the floor is
+ * itself capped by the wallet/TVL shares, so a wallet that cannot fund the
+ * floor sizes at what it CAN fund (often 0) and lets the downstream dust
+ * gates reject, instead of fabricating an unfundable $10. The wider
+ * redeploy size is computed separately (see computeIdleRedeploySizeUsd)
+ * and still re-capped by every risk gate downstream.
  */
 export function computeEntrySizeUsd(input: EntrySizeInput): number {
+  const walletHalfUsd = input.walletBalanceUsd * ENTRY_SIZE_WALLET_FRACTION;
+  const tvlShareUsd = input.tvlUsd * ENTRY_SIZE_TVL_FRACTION;
   const maxPositionSize = Math.min(
-    input.walletBalanceUsd * ENTRY_SIZE_WALLET_FRACTION,
-    input.tvlUsd * ENTRY_SIZE_TVL_FRACTION,
+    walletHalfUsd,
+    tvlShareUsd,
     input.maxSizeUsd ?? ENTRY_SIZE_CAP_USD,
   );
-  return Math.max(maxPositionSize, ENTRY_SIZE_FLOOR_USD);
+  // The floor must never fabricate size the caps cannot fund: the old
+  // unconditional $10 floor sized a $10 entry on an $8 wallet (125% of
+  // wallet), which then churned risk-gate dust rejections forever. The
+  // floor is itself capped by the wallet/TVL shares; what remains below
+  // the dust floor is rejected downstream instead of being invented here.
+  const floorUsd = Math.min(input.floorUsd ?? ENTRY_SIZE_FLOOR_USD, walletHalfUsd, tvlShareUsd);
+  return Math.max(maxPositionSize, floorUsd, 0);
 }
 
 export interface IdleRedeploySizeInput {

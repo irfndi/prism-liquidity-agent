@@ -10,6 +10,8 @@ import {
   entryMomentumBoost,
   driftGateRejected,
   normalEntryConfidence,
+  entryConfidenceForMetrics,
+  laneConfidenceFromMetrics,
 } from "../engine/strategy-service.js";
 import { program } from "../engine/program.js";
 import { makeTestLayer, makeAdapter, makeDatapiStats, makePool, asOwner } from "./helpers.js";
@@ -177,6 +179,47 @@ describe("normalEntryConfidence (pure)", () => {
 
   it("defaults mirror the config values when opts omitted", () => {
     expect(normalEntryConfidence(2.0, 20)).toBeCloseTo(0.65, 6); // 20/20 × 0.05 = full boost
+  });
+});
+
+describe("entryConfidenceForMetrics (provenance-aware)", () => {
+  it("measured fees (datapi): identical to the static formula", () => {
+    const m = makeMetrics({ provenance: "datapi", feeIlRatio: 3.0, netDriftBins: 0 });
+    expect(entryConfidenceForMetrics(m)).toBeCloseTo(normalEntryConfidence(3.0, 0), 9);
+  });
+
+  it("modeled fees (gecko): a huge modeled ratio gets NO vote — known signals carry it", () => {
+    // Old lane math would give min(0.5 + 20*0.05, 0.85) = 0.85 on a modeled
+    // ratio. Now: 0.5 + volume-known 0.1 + max(0, 0.85-0.8)*0.25 + bin-known
+    // 0.05 + 0.6*0.1 = 0.7225, drift 0 → no boost.
+    const m = makeMetrics({
+      provenance: "geckoterminal",
+      feeIlRatio: 20,
+      volumeAuthenticity: 0.85,
+      binUtilization: 0.6,
+      netDriftBins: 0,
+    });
+    expect(entryConfidenceForMetrics(m)).toBeCloseTo(0.5 + 0.1 + 0.05 * 0.25 + 0.05 + 0.06, 9);
+  });
+
+  it("modeled fees (gecko): a terrible modeled ratio does not block a volume-qualified pool", () => {
+    const base = {
+      provenance: "geckoterminal" as const,
+      volumeAuthenticity: 0.95,
+      binUtilization: 0.8,
+      netDriftBins: 20,
+    };
+    const low = entryConfidenceForMetrics(makeMetrics({ ...base, feeIlRatio: 0 }));
+    const high = entryConfidenceForMetrics(makeMetrics({ ...base, feeIlRatio: 20 }));
+    expect(low).toBeCloseTo(high, 9); // ratio-invariant
+    expect(low).toBeGreaterThanOrEqual(0.65); // known signals clear the floor
+  });
+
+  it("laneConfidenceFromMetrics: modeled ratio contributes nothing", () => {
+    const gecko = makeMetrics({ provenance: "geckoterminal", feeIlRatio: 20 });
+    expect(laneConfidenceFromMetrics(gecko, 0.7, 0.1, 0.9)).toBe(0.7);
+    const datapi = makeMetrics({ provenance: "datapi", feeIlRatio: 20 });
+    expect(laneConfidenceFromMetrics(datapi, 0.7, 0.1, 0.9)).toBe(0.9);
   });
 });
 
