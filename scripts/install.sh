@@ -342,7 +342,7 @@ if [ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]; then
   log_error "SHA-256 mismatch: expected ${EXPECTED_HASH}, got ${ACTUAL_HASH}"
   exit 1
 fi
-log_done "Checksum verified"
+log_done "SHA-256 integrity verified (same-origin checksum; release GPG signature is verified by 'prism update' when a signing key is embedded — see engine/release-pubkey.ts)"
 
 log_step "Installing Prism to ${INSTALL_DIR}"
 mkdir -p "$BIN_DIR" "$INSTALL_DIR"

@@ -49,6 +49,7 @@ export interface DoctorReport {
 interface DoctorOptions {
   fix?: boolean;
   json?: boolean;
+  skipNetwork?: boolean;
 }
 
 function check(name: string, status: DoctorStatus, message: string): DoctorCheck {
@@ -563,13 +564,23 @@ function checkTelemetry(): DoctorCheck {
 async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   const fix = options.fix === true;
   const checks = collectLocalChecks(fix, isSourceInstall(getPrismConfigDir()));
-  const [rpcConnectivity, heliusApiKey] = await Promise.all([
-    checkRpcConnectivity(),
-    checkHeliusApiKey(),
-  ]);
-  checks.push(rpcConnectivity, heliusApiKey);
+  if (options.skipNetwork === true) {
+    // Offline/sandbox runs: live probes would FAIL on connectivity alone.
+    // Report them as skipped warns so the local verdict stays meaningful.
+    checks.push(
+      check("rpc-connectivity", "warn", "Skipped (--skip-network)"),
+      check("helius-api-key", "warn", "Skipped (--skip-network)"),
+      check("public-data", "warn", "Skipped (--skip-network)"),
+    );
+  } else {
+    const [rpcConnectivity, heliusApiKey] = await Promise.all([
+      checkRpcConnectivity(),
+      checkHeliusApiKey(),
+    ]);
+    checks.push(rpcConnectivity, heliusApiKey);
+    checks.push(await checkPublicDataProviders());
+  }
   checks.push(checkPriceProviders());
-  checks.push(await checkPublicDataProviders());
   checks.push(checkWallet());
   checks.push(await checkConfig());
   checks.push(await checkRegistration());
@@ -597,6 +608,7 @@ export const doctorCommand = new Command("doctor")
   .description("Validate Prism installation, registration, providers, and local state")
   .option("--fix", "Create missing Prism directories and repair permissions")
   .option("--json", "Print machine-readable JSON")
+  .option("--skip-network", "Skip live network probes (RPC/Helius/public-data); local checks only")
   .action(async (options: DoctorOptions) => {
     const report = await runDoctor(options);
     if (options.json) {
