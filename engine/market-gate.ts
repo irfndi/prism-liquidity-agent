@@ -618,6 +618,24 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
   };
 }
 
+/**
+ * Universe fetch page size (BR1 wire reduction). A positive configured
+ * value wins verbatim; otherwise derive from the active-set size so the
+ * fetch covers ~3× the slots actually kept, clamped to [150, 1000]. The
+ * old fixed 1000 pulled 6,000 records/refresh (≈456 MB/day decompressed)
+ * to keep 30 pools; at topK 30 this derives 150 (900 records/refresh,
+ * −85% universe bytes), scaling back up automatically at topK 200 (600).
+ */
+export function resolveUniversePageSize(
+  activeCount: number,
+  configuredPageSize: number | undefined,
+): number {
+  if (configuredPageSize !== undefined && configuredPageSize > 0) {
+    return Math.min(1000, Math.floor(configuredPageSize));
+  }
+  return Math.min(1000, Math.max(150, Math.floor(activeCount) * 3));
+}
+
 /** Coarse rejection bucket from a gate reason ("tvl 4.9e-9 < 5000" -> "tvl"). */
 export function rejectionCategory(reason: string): string {
   const head = reason.split(" ", 1)[0] ?? reason;

@@ -190,6 +190,7 @@ export interface AdapterApi {
    */
   readonly discoverPoolsTopPages?: (
     pages: number,
+    pageSize?: number,
   ) => Effect.Effect<ReadonlyArray<DiscoveredPool>, never>;
   /**
    * Discover the hottest DLMM pools for the launch radar — the top of the

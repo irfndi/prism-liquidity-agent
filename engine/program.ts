@@ -78,6 +78,7 @@ import { advanceScreenedCandidates } from "./candidate-discovery.js";
 import {
   gateAndRankMarketPools,
   resolveMarketScanConfig,
+  resolveUniversePageSize,
   summarizeRejections,
   mintAuthorityRejectReason,
   type MarketPoolRank,
@@ -8707,7 +8708,13 @@ export const program = Effect.gen(function* () {
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const discovered = yield* (
         adapter
-          .discoverPoolsTopPages(config.marketScanUniversePages ?? 3)
+          .discoverPoolsTopPages(
+            config.marketScanUniversePages ?? 3,
+            resolveUniversePageSize(
+              resolveMarketActiveCount(config),
+              config.marketScanUniversePageSize,
+            ),
+          )
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<DiscoveredPool>)))

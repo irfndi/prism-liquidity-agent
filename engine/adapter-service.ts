@@ -81,11 +81,16 @@ function safeMeteoraPageSize(baseUrl: string): number | null {
     return null;
   }
 }
-function buildMarketScanPageUrl(baseUrl: string, page: number, sort: "tvl" | "fee"): string | null {
+function buildMarketScanPageUrl(
+  baseUrl: string,
+  page: number,
+  sort: "tvl" | "fee",
+  pageSize: number,
+): string | null {
   try {
     const url = new URL(baseUrl);
     url.searchParams.set("page", String(page));
-    url.searchParams.set("page_size", "1000");
+    url.searchParams.set("page_size", String(Math.min(1000, Math.max(1, Math.floor(pageSize)))));
     url.searchParams.set("sort_by", sort === "fee" ? "fee_tvl_ratio_24h:desc" : "tvl:desc");
     return url.toString();
   } catch {
@@ -6132,12 +6137,17 @@ export const makeAdapterLive = (
         // with the Data API's token-safety metadata attached for the market
         // gate. Never fails: any page/network/parse problem logs a warning and
         // yields [] so the scan falls back to its last ranked set.
-        discoverPoolsTopPages: (pages) =>
+        discoverPoolsTopPages: (pages, pageSize) =>
           Effect.gen(function* () {
             const baseUrl =
               config.meteoraPoolsUrl ||
               "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc";
             const pageCount = Math.min(Math.max(Math.floor(pages), 1), 10);
+            // BR1: caller derives page size from the active-set size (or an
+            // explicit env override). Absent (legacy callers/tests) keeps the
+            // historical 1000.
+            const effectivePageSize =
+              pageSize !== undefined && pageSize > 0 ? Math.floor(pageSize) : 1000;
             // Dual-axis fetch: TVL-sorted pages alone miss every fee-hot
             // pool below the ~3000th TVL rank (much of the profitable
             // 100-500k band); fee-sorted pages alone fill the slots with
@@ -6151,7 +6161,7 @@ export const makeAdapterLive = (
               sort: "tvl" | "fee",
             ): Effect.Effect<ReadonlyArray<DiscoveredPool>, Error> =>
               Effect.gen(function* () {
-                const url = buildMarketScanPageUrl(baseUrl, page, sort);
+                const url = buildMarketScanPageUrl(baseUrl, page, sort, effectivePageSize);
                 if (url === null) return [];
                 const res = yield* Effect.tryPromise({
                   try: () => fetch(url.toString(), { signal: AbortSignal.timeout(15_000) }),
@@ -6211,6 +6221,7 @@ export const makeAdapterLive = (
             if (merged.length > 0) {
               logger.info("Market scan: universe refresh complete", {
                 pages: pageCount,
+                pageSize: effectivePageSize,
                 sorts: sorts.join("+"),
                 pools: merged.length,
               });

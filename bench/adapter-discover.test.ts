@@ -566,6 +566,45 @@ describe("Meteora discovery pagination", () => {
     }
   });
 
+  it("discoverPoolsTopPages requests the BR1-derived page size on both axes", async () => {
+    // Given: empty-envelope stub recording every requested URL.
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      // When: 2 pages at the derived size for topK 30 (150).
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverPoolsTopPages!(2, 150);
+      });
+      await Effect.runPromise(
+        Effect.provide(
+          program,
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
+          }),
+        ),
+      );
+
+      // Then: 2 pages × 2 axes (dual-axis default), each page_size=150.
+      expect(requestedUrls).toHaveLength(4);
+      for (const url of requestedUrls) {
+        expect(new URL(url).searchParams.get("page_size")).toBe("150");
+      }
+      const sorts = requestedUrls.map((u) => new URL(u).searchParams.get("sort_by"));
+      expect(sorts.filter((s) => s === "tvl:desc")).toHaveLength(2);
+      expect(sorts.filter((s) => s === "fee_tvl_ratio_24h:desc")).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it("rotates discovery pages deterministically across recurring scans", () => {
     // Given
     const pageCount = 3;

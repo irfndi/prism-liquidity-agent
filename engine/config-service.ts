@@ -250,9 +250,14 @@ export interface AppConfig {
   /** How often the universe gate re-runs and the ranked set is rebuilt.
    *  Default 30 min; minimum 60 s. */
   readonly marketScanRefreshIntervalMs?: number;
-  /** Top-N pages (1000 pools each) of the TVL-ranked universe fetched per
-   *  refresh. Default 3 (covers every pool above ~$50-100K TVL). */
+  /** Top-N pages of the TVL-ranked universe fetched per refresh.
+   *  Default 3 (covers every pool above ~$50-100K TVL). */
   readonly marketScanUniversePages?: number;
+  /** Rows per universe page (BR1 wire reduction). 0/unset = derived from the
+   *  active-set size: clamp(activeCount × 3, 150, 1000). A positive value is
+   *  an explicit override in [1, 1000]. The old fixed 1000 fetched ~6,000
+   *  records/refresh to keep 30 pools (≈456 MB/day decompressed). */
+  readonly marketScanUniversePageSize?: number;
   /** Universe sort for the market scan: `tvl` (TVL desc, default, large pools
    *  first) or `fee` (24h fee/TVL ratio desc — surfaces the hot yield pools
    *  in the first pages, aligning the fetch with the market gate's fee-APR
@@ -2108,6 +2113,12 @@ const loadConfig = Effect.gen(function* () {
     30 * 60_000,
   );
   const marketScanUniversePages = yield* validatedNumber("MARKET_SCAN_UNIVERSE_PAGES", 1, 3, 10);
+  const marketScanUniversePageSize = yield* validatedNumber(
+    "MARKET_SCAN_UNIVERSE_PAGE_SIZE",
+    0,
+    0,
+    1000,
+  );
   const marketScanUniverseSortRaw = yield* Config.String("MARKET_SCAN_UNIVERSE_SORT").pipe(
     Effect.orElseSucceed(() => "tvl"),
   );
@@ -2659,6 +2670,7 @@ const loadConfig = Effect.gen(function* () {
     marketScanEnabled,
     marketScanRefreshIntervalMs,
     marketScanUniversePages,
+    marketScanUniversePageSize,
     marketScanUniverseSort,
     marketScanMinTvlUsd,
     marketScanMaxTvlUsd,
