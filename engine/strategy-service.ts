@@ -148,6 +148,15 @@ export const DLMMStrategy: StrategyApi = {
       pool.statsSource === "datapi",
     );
     const binUtilization = DLMMStrategy.computeBinUtilization(binArray);
+    // Capture-time scalar (v30) counts as measured utilization for replay
+    // ticks whose stored bin array is the lightweight empty-bins form:
+    // the value WAS computed from full bins live (BR12 calibration).
+    const capturedOverride = binArray.binUtilizationOverride;
+    const hasCaptureOverride =
+      capturedOverride != null &&
+      Number.isFinite(capturedOverride) &&
+      capturedOverride >= 0 &&
+      capturedOverride <= 1;
 
     return {
       pool,
@@ -183,7 +192,8 @@ export const DLMMStrategy: StrategyApi = {
       // fee/IL-EXIT bin guard exists to prevent. No stocked bins → unknown.
       binUtilizationKnown:
         binArray.reservesKnown !== false &&
-        binArray.bins.some((b) => b.liquiditySupply > 0n || b.reserveX > 0n || b.reserveY > 0n),
+        (hasCaptureOverride ||
+          binArray.bins.some((b) => b.liquiditySupply > 0n || b.reserveX > 0n || b.reserveY > 0n)),
       // Farm APR only flows from the Data API overlay: a pool with a farm but
       // an unknown APR reports 0 (known farm, no rate), non-farm/unknown null.
       farmAprPct: pool.hasFarm === true ? (pool.farmAprPct ?? 0) : null,
