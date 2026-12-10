@@ -147,6 +147,24 @@ def L.real_gain_survives():
 def L.prior_fees_credit():
   {==}
 
+def L.close_costs_on_flat_trip_are_loss():
+  {==}
+
+def L.close_costs_on_flat_trip_no_gain():
+  {==}
+
+def L.close_costs_reduce_gain():
+  {==}
+
+def L.fees_cover_close_costs():
+  {==}
+
+def L.close_costs_saturate_at_zero():
+  {==}
+
+def L.close_costs_saturation_loss_counts_all_debits():
+  {==}
+
 def L.halt_arms_on_real_loss():
   {==}
 

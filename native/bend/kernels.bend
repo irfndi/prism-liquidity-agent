@@ -214,6 +214,34 @@ def realized_loss_c(
     Nat.add(Nat.add(net_withdrawn(gross_c, overhead_c), prior_fees_c), rewards_c),
   )
 
+# Net realized PnL with the CLOSE-cost leg (settlement + execution costs the
+# exit debits after measuring the withdrawal — engine/pnl.ts
+# `computeNetRealizedPnlUsd`, whose settlementCostUsd + executionCostUsd sum
+# is the host-supplied `close_costs_c` precomputed floor). The pre-existing
+# gain/loss pair above has NO cost leg: a flat round trip nets exactly the
+# close costs here, never zero — costs are never silent-zero in the proved
+# identity (Ledger-fixed `SubtractOverhead` shape, extended). Totals form
+# (in = gross+fees+rewards, out = overhead+costs+deposit) with NO
+# intermediate saturation, so it matches the TS float identity exactly even
+# when debits exceed the withdrawal.
+def realized_net_gain_c(
+  +gross_c: Nat, +overhead_c: Nat, +close_costs_c: Nat,
+  +prior_fees_c: Nat, +rewards_c: Nat, +deposit_c: Nat,
+) -> Nat:
+  Nat.sub(
+    Nat.add(Nat.add(gross_c, prior_fees_c), rewards_c),
+    Nat.add(Nat.add(overhead_c, close_costs_c), deposit_c),
+  )
+
+def realized_net_loss_c(
+  +gross_c: Nat, +overhead_c: Nat, +close_costs_c: Nat,
+  +prior_fees_c: Nat, +rewards_c: Nat, +deposit_c: Nat,
+) -> Nat:
+  Nat.sub(
+    Nat.add(Nat.add(overhead_c, close_costs_c), deposit_c),
+    Nat.add(Nat.add(gross_c, prior_fees_c), rewards_c),
+  )
+
 # Rolling realized-PnL halt: arms strictly BELOW the threshold. The bug's
 # damage was not this predicate — it was feeding it rent-inflated input.
 def halt_armed(+rolling_neg: Bool, +rolling_mag: Nat, +threshold_mag: Nat) -> Bool:
