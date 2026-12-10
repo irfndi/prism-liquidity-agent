@@ -411,6 +411,36 @@ describe("backtest replay fidelity", () => {
     }
   }, 15_000);
 
+  it("empty-bin ticks carrying the v30 bin-utilization scalar pass the candidate gate (BR12)", () => {
+    // Calibration finding (2026-12-10): deployed captures predating the v30
+    // scalar left replay admitting 0 while live closed 78 on the same
+    // pools/window. With the scalar present it is measured utilization —
+    // known=true — so the candidate gate must not reject on bin-util.
+    const emptyBins = { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 };
+    const ticks = snapshotsToTicks([
+      makeSnapshot({
+        timestamp: 1_800_000_000_000,
+        binArray: emptyBins,
+        binUtilization: 0.9,
+        reservesKnown: true,
+      }),
+      makeSnapshot({
+        timestamp: 1_800_600_000,
+        binArray: emptyBins,
+        binUtilization: 0.9,
+        reservesKnown: true,
+      }),
+      makeSnapshot({
+        timestamp: 1_801_200_000,
+        binArray: emptyBins,
+        binUtilization: 0.9,
+        reservesKnown: true,
+      }),
+    ]);
+    const result = runBacktestFromTicks(ticks, BASE_CONFIG);
+    expect(result.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBe(0);
+  }, 15_000);
+
   it("the result shape includes winrate + avg-hold by exit reason", () => {
     const result = runWithBins(makeBinArray(5000), true);
     expect(result.winrateByExitReason).toBeTypeOf("object");
