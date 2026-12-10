@@ -133,8 +133,19 @@ export async function runTui(): Promise<void> {
     );
     process.exit(1);
   }
-  const renderer = await createCliRenderer({ exitOnCtrlC: true });
-  await render(() => <App />, renderer);
-  await renderer.closed;
+  try {
+    const renderer = await createCliRenderer({ exitOnCtrlC: true });
+    await render(() => <App />, renderer);
+    await renderer.closed;
+  } catch (err) {
+    // Bundle installs resolve the native OpenTUI package on demand; if it
+    // is unavailable (offline, partial cache), degrade to prism watch
+    // with the reason instead of a raw module-resolution stack.
+    console.error(
+      `prism tui unavailable: ${err instanceof Error ? err.message : String(err)}\n` +
+        "Use `prism watch` (same data) or run from a source checkout with `bun install`.",
+    );
+    process.exit(1);
+  }
   process.exit(0);
 }
