@@ -9,6 +9,8 @@ import {
   weightedEntryScore,
 } from "../strategy-service.js";
 import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
+import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
+import { taggedExitReason } from "../exit-reason.js";
 
 /** Default signal weights (all-1.0, as the live program seeds evolution). */
 const DEFAULT_SIGNAL_WEIGHTS: SignalWeights = {
@@ -27,6 +29,12 @@ export interface ReplayPosition {
   readonly upperBinId: number;
   readonly depositedUsd: number;
   readonly currentValueUsd: number;
+  /**
+   * EQUITY peak (mark + banked net recompounded), already ratcheted by the
+   * caller on PRE-accrual equity this cycle (live refreshPositionValue
+   * order). The driver seeds it to the deposited size at ENTER — the replay
+   * equivalent of live's `highestValueUsd ?? depositedUsd` fallback.
+   */
   readonly highestValueUsd: number;
   /**
    * IL-dominance fast-EXIT inputs, mirroring the live engine's W15 seam. All
@@ -38,6 +46,16 @@ export interface ReplayPosition {
   readonly hodlValueUsd?: number;
   /** Cumulative swap fees claimed over the position's lifecycle (USD). */
   readonly cumulativeFeesClaimedUsd?: number;
+  /** Cumulative farm rewards claimed (USD); absent = 0 (replay accrues none). */
+  readonly cumulativeRewardsClaimedUsd?: number;
+  /**
+   * Entry-leg USD values for the trailing-equity recompounded netting.
+   * Absent/null legs = legacy row: recompounded counts as 0 (live parity).
+   */
+  readonly entryAmountXUsd?: number | null;
+  readonly entryAmountYUsd?: number | null;
+  /** Launch-mode positions are exempt from the generic trailing stop. */
+  readonly positionMode?: "launch" | "normal";
 }
 
 export interface ReplayEvaluationInput {
@@ -49,6 +67,14 @@ export interface ReplayEvaluationInput {
   readonly portfolioValueUsd: number;
   readonly recentPnlUsd: number;
   readonly trailingStopPct: number;
+  /**
+   * Consecutive breach cycles required before the trailing stop fires
+   * (live TRAILING_STOP_CONFIRM_CYCLES, default 2). Absent = 1 (legacy
+   * immediate-fire for pre-confirm kernel callers; the driver supplies it).
+   */
+  readonly trailingStopConfirmCycles?: number | undefined;
+  /** Driver-owned breach counter BEFORE this tick (live map semantics). */
+  readonly trailingBreachCount?: number | undefined;
   /**
    * ENTER quality chain inputs (live parity). All optional with live
    * defaults so legacy kernel callers keep the pre-chain behavior ONLY
@@ -88,6 +114,13 @@ export interface ReplayEvaluation {
   readonly riskReason: string;
   readonly adjustedSizeUsd: number;
   /**
+   * Breach counter AFTER this tick (0 when not breaching; passes through
+   * untouched for launch-exempt positions, mirroring live). The driver
+   * persists it back as the next tick's `trailingBreachCount` — the kernel
+   * stays stateless like the live per-cycle evaluation.
+   */
+  readonly trailingBreachCount: number;
+  /**
    * Audit tag for the admit/reject census, set only when riskApproved is false.
    * Speaks the live chain's tag vocabulary where the gates overlap
    * ([alloc-gate] for allocation/cap/dust), [risk-gate] otherwise.
@@ -101,6 +134,7 @@ interface RiskAssessmentBuild {
   riskApproved: boolean;
   riskReason: string;
   adjustedSizeUsd: number;
+  trailingBreachCount: number;
   rejectTag?: string;
 }
 
@@ -152,19 +186,6 @@ function resolveIlDominanceReason(
     return `IL dominance: $${ilUsd.toFixed(2)} IL exceeds ${factor}× cumulative fees ($${feesUsd.toFixed(2)}) while out of range`;
   }
   return null;
-}
-
-/** Trailing-stop exit beats HOLD beats ENTER; IL dominance exits first. */
-function resolveReplayAction(
-  position: ReplayPosition | undefined,
-  drawdown: number,
-  trailingStopPct: number,
-  ilDominanceReason: string | null,
-): ActionType {
-  if (ilDominanceReason !== null) return "EXIT";
-  if (position !== undefined && drawdown > trailingStopPct) return "EXIT";
-  if (position !== undefined) return "HOLD";
-  return "ENTER";
 }
 
 interface EnterGateReject {
@@ -289,24 +310,145 @@ function prepareReplayEnter(
   return { confidence, proposedSizeUsd, reject: null };
 }
 
+/**
+ * Trailing-stop fire predicate (live checkTrailingStopExit): launch positions
+ * are exempt, the drawdown must STRICTLY exceed the threshold, and the
+ * confirmed breach count (including the current cycle) must have reached the
+ * required consecutive cycles. Bend kernel: `trailing_fires`.
+ */
+export function trailingStopFires(args: {
+  readonly isLaunch: boolean;
+  readonly drawdown: number;
+  readonly thresholdPct: number;
+  /** Breach count INCLUDING the current cycle. */
+  readonly breaches: number;
+  readonly requiredCycles: number;
+}): boolean {
+  return (
+    !args.isLaunch && args.drawdown > args.thresholdPct && args.breaches >= args.requiredCycles
+  );
+}
+
 /** Human-readable reasoning mirroring the live engine's decision vocabulary. */
 function describeReplayDecision(
   action: ActionType,
   ilDominanceReason: string | null,
-  drawdown: number,
+  trailingReason: string | null,
 ): string {
   if (ilDominanceReason !== null) return ilDominanceReason;
-  if (action === "EXIT") {
-    return `Trailing stop: value dropped ${(drawdown * 100).toFixed(1)}% from peak`;
-  }
+  if (trailingReason !== null) return trailingReason;
   if (action === "ENTER") return "Replay entry passed strategy gates";
   return "Replay position remains within trailing-stop limit";
 }
 
 interface ReplayExitContext {
   readonly ilDominanceReason: string | null;
-  readonly drawdown: number;
+  readonly trailingReason: string | null;
+  /** EXIT confidence override (live: IL 1.0, trailing 0.8); null = entry conf. */
+  readonly exitConfidence: number | null;
+  /** Breach counter after this tick (driver persists it). */
+  readonly trailingBreachCount: number;
   readonly action: ActionType;
+}
+
+/**
+ * Counter transition (Bend `next_breach_count`): breach increments, recovery
+ * resets. Launch positions pass through untouched — live returns before
+ * touching the counter, and an exempt position can never fire on it.
+ */
+export function nextTrailingBreachCount(
+  isLaunch: boolean,
+  breached: boolean,
+  previous: number,
+): number {
+  if (isLaunch) return previous;
+  return breached ? previous + 1 : 0;
+}
+
+interface TrailingStopOutcome {
+  readonly reason: string | null;
+  /** Breach counter after this tick (passes through untouched for launch). */
+  readonly breachCount: number;
+}
+
+/**
+ * Required consecutive breach cycles, clamped to the live config domain
+ * [1, 10] integers (config-service validatedNumber). Absent = 1 (legacy
+ * immediate-fire); programmatic 0/fractional values clamp instead of
+ * silently disabling or over-counting the confirmation.
+ */
+function resolveConfirmCycles(input: ReplayEvaluationInput): number {
+  const raw = input.trailingStopConfirmCycles ?? 1;
+  return Math.min(10, Math.max(1, Math.floor(raw)));
+}
+
+/**
+ * Equity trailing stop (live parity): equity = mark + banked fees/rewards
+ * net of recompounded vs the EQUITY peak in `position.highestValueUsd`.
+ * The CALLER owns the peak ratchet — live ratchets on PRE-accrual equity
+ * (refreshPositionValue runs before paper fee accrual), so the driver
+ * ratchets `positionPeakUsd` before accruing this tick's fees and the
+ * kernel consumes the already-ratcheted peak. The fee-blind mark-only
+ * drawdown crystallized round trips on fee-positive positions.
+ */
+function resolveTrailingStop(
+  position: ReplayPosition,
+  input: ReplayEvaluationInput,
+): TrailingStopOutcome {
+  const equityValueUsd = trailingEquityUsd({
+    currentValueUsd: position.currentValueUsd,
+    cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd ?? 0,
+    cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd ?? 0,
+    depositedUsd: position.depositedUsd,
+    entryAmountXUsd: position.entryAmountXUsd ?? null,
+    entryAmountYUsd: position.entryAmountYUsd ?? null,
+  });
+  const { drawdown } = computeTrailingDrawdown(
+    equityValueUsd,
+    position.highestValueUsd,
+    position.depositedUsd,
+  );
+  const isLaunch = position.positionMode === "launch";
+  const breachCount = nextTrailingBreachCount(
+    isLaunch,
+    drawdown > input.trailingStopPct,
+    input.trailingBreachCount ?? 0,
+  );
+  const requiredCycles = resolveConfirmCycles(input);
+  const fires = trailingStopFires({
+    isLaunch,
+    drawdown,
+    thresholdPct: input.trailingStopPct,
+    breaches: breachCount,
+    requiredCycles,
+  });
+  return {
+    reason: fires
+      ? taggedExitReason(
+          "trailing-stop",
+          `value dropped ${(drawdown * 100).toFixed(1)}% from peak $${position.highestValueUsd.toFixed(2)} (${breachCount}/${requiredCycles} cycles)`,
+        )
+      : null,
+    breachCount,
+  };
+}
+
+/**
+ * Trailing outcome selection (live parity): deterministic exits short-circuit
+ * via the ?? chain in decidePositionExit — when IL-dominance fires, the
+ * trailing check never runs and the breach counter is left UNTOUCHED
+ * (neither incremented nor reset), exactly like the launch pass-through.
+ */
+function resolveTrailingOutcome(
+  position: ReplayPosition | undefined,
+  ilDominanceReason: string | null,
+  input: ReplayEvaluationInput,
+): TrailingStopOutcome {
+  if (position === undefined) return { reason: null, breachCount: 0 };
+  if (ilDominanceReason !== null) {
+    return { reason: null, breachCount: input.trailingBreachCount ?? 0 };
+  }
+  return resolveTrailingStop(position, input);
 }
 
 /** IL-dominance + trailing-stop prelude (live exit order: IL first). */
@@ -321,21 +463,32 @@ function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitConte
   const factor = input.ilDominanceExitFactor ?? 2;
   const minUsd = input.ilDominanceMinUsd ?? 5;
   const ilDominanceReason = resolveIlDominanceReason(position, ilEnabled, factor, minUsd);
-  const drawdown = position
-    ? Math.max(0, (position.highestValueUsd - position.currentValueUsd) / position.highestValueUsd)
-    : 0;
-  const action = resolveReplayAction(position, drawdown, input.trailingStopPct, ilDominanceReason);
-  return { ilDominanceReason, drawdown, action };
+  const trailing = resolveTrailingOutcome(position, ilDominanceReason, input);
+  const action =
+    ilDominanceReason !== null || trailing.reason !== null
+      ? "EXIT"
+      : position !== undefined
+        ? "HOLD"
+        : "ENTER";
+  return {
+    ilDominanceReason,
+    trailingReason: trailing.reason,
+    exitConfidence: ilDominanceReason !== null ? 1 : trailing.reason !== null ? 0.8 : null,
+    trailingBreachCount: trailing.breachCount,
+    action,
+  };
 }
 
 export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluation {
-  const { ilDominanceReason, drawdown, action } = resolveReplayExitContext(input);
+  const { ilDominanceReason, trailingReason, exitConfidence, trailingBreachCount, action } =
+    resolveReplayExitContext(input);
   // Provenance-aware confidence on the drift-stamped metrics copy (live:
   // momentumMetrics). The invented 0.75-constant formula is gone — replay
   // confidence is the same number live would mint for the same metrics.
+  // Deterministic EXITs carry their live confidences (IL 1.0, trailing 0.8).
   const momentumMetrics: PoolMetrics = { ...input.metrics, netDriftBins: input.netDriftBins ?? 0 };
   const prepared = prepareReplayEnter(input, momentumMetrics);
-  const confidence = prepared.confidence;
+  const confidence = exitConfidence ?? prepared.confidence;
   const proposedSizeUsd = prepared.proposedSizeUsd;
   if (action === "ENTER" && prepared.reject !== null) {
     return {
@@ -349,6 +502,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
       riskApproved: false,
       riskReason: prepared.reject.reasoning,
       adjustedSizeUsd: proposedSizeUsd,
+      trailingBreachCount,
       rejectTag: prepared.reject.tag,
     };
   }
@@ -356,7 +510,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     action,
     poolAddress: input.poolAddress,
     confidence,
-    reasoning: describeReplayDecision(action, ilDominanceReason, drawdown),
+    reasoning: describeReplayDecision(action, ilDominanceReason, trailingReason),
     ...(action === "ENTER" && { positionSizeUsd: proposedSizeUsd }),
   };
   // Live tail parity: HOLD executes nothing, so risk gates are SKIPPED for
@@ -368,6 +522,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
       riskApproved: true,
       riskReason: "HOLD executes nothing — risk gates skipped (live parity)",
       adjustedSizeUsd: proposedSizeUsd,
+      trailingBreachCount,
     };
   }
   const openPositions = input.openPositions.map(toRiskPosition);
@@ -384,6 +539,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     riskApproved: riskResult.approved,
     riskReason: riskResult.reason,
     adjustedSizeUsd: riskResult.adjustedSizeUsd ?? proposedSizeUsd,
+    trailingBreachCount,
   };
   if (!riskResult.approved) {
     result.rejectTag = tagRiskRejection(riskResult.reason);

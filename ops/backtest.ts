@@ -27,6 +27,7 @@ import {
   type ClmmPositionValue,
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
+import { trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { activeShareEstimate } from "../engine/fee-capture.js";
@@ -49,6 +50,7 @@ interface CliArgs {
   fixedActionCostUsd?: number | undefined;
   feeShareDilutionRefWidth?: number;
   trailingStopPct?: number;
+  trailingStopConfirmCycles?: number;
 }
 
 export const MAX_SYNTHETIC_SWEEP_SEEDS = 32;
@@ -213,6 +215,15 @@ const ARG_HANDLERS: ArgHandlerTable = {
       0.5,
       "fraction",
     );
+    return 1;
+  },
+  "--trailing-stop-confirm-cycles": (out, next) => {
+    const flag = "--trailing-stop-confirm-cycles";
+    const value = parseBoundedNonnegative(requireCostValue(next, flag), flag, 10, "cycles");
+    if (!Number.isInteger(value) || value < 1) {
+      throw new Error(`${flag} value: ${value}. Must be an integer in [1, 10].`);
+    }
+    out.trailingStopConfirmCycles = value;
     return 1;
   },
 };
@@ -409,6 +420,12 @@ export interface BacktestConfig {
    * the stop distance against real snapshots before a paper/live change.
    */
   trailingStopPct?: number;
+  /**
+   * Consecutive breach cycles the equity trailing stop must persist before
+   * firing (live TRAILING_STOP_CONFIRM_CYCLES). Omitted = live default 2.
+   * Set 1 for the pre-confirm immediate-fire replay behavior.
+   */
+  trailingStopConfirmCycles?: number;
   /**
    * Price-coverage floor for the entry range half-width (percent each side),
    * mirroring the engine's MIN_RANGE_HALF_WIDTH_PCT. When > 0, the effective
@@ -653,8 +670,12 @@ function resolveExitNotional(currentValueUsd: number | undefined, positionSizeUs
   return currentValueUsd ?? positionSizeUsd;
 }
 
-/** HOLD bookkeeping: ratchet the position peak to the live value. */
-function trackPositionPeak(peakUsd: number, currentValueUsd: number | undefined): number {
+/**
+ * HOLD bookkeeping: ratchet the position peak to the EQUITY value (mark +
+ * banked fees net of recompounded — live highestValueUsd semantics). The
+ * fee-blind mark peak understated drawdown protection on fee earners.
+ */
+export function trackPositionPeak(peakUsd: number, currentValueUsd: number | undefined): number {
   return Math.max(peakUsd, currentValueUsd ?? 0);
 }
 
@@ -755,6 +776,9 @@ export function runBacktestFromTicks(
   let exitedThisTick = false;
   let positionSizeUsd = 0;
   let positionPeakUsd = 0;
+  // Consecutive trailing-stop breach cycles (live trailingStopBreachCount):
+  // the kernel computes the next count; the driver persists it across ticks.
+  let trailingBreachCount = 0;
   let lastRebalanceTick = -cfg.minHoldTicks;
 
   // ── Admit/reject census + exit stats (backtest fidelity telemetry) ────────
@@ -963,6 +987,33 @@ export function runBacktestFromTicks(
     }).lpValueUsd;
   }
 
+  /**
+   * Ratchet the equity peak on PRE-accrual equity (live refreshPositionValue
+   * order: the peak update runs before paper fee accrual). Replay banks fees
+   * without redepositing, so legs stay null and recompounded nets to 0 —
+   * exactly the live-paper equity stock.
+   */
+  /** Post-accrual view: same mark/peak, cumulative fees including this tick. */
+  function withAccruedFees(position: ReturnType<typeof buildReplayPosition>) {
+    if (position === undefined) return undefined;
+    return { ...position, cumulativeFeesClaimedUsd: positionFeesUsd };
+  }
+
+  function ratchetPeakPreAccrual(position: ReturnType<typeof buildReplayPosition>) {
+    if (!hasPosition || position === undefined) return;
+    positionPeakUsd = trackPositionPeak(
+      positionPeakUsd,
+      trailingEquityUsd({
+        currentValueUsd: position.currentValueUsd,
+        cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd ?? 0,
+        cumulativeRewardsClaimedUsd: 0,
+        depositedUsd: positionSizeUsd,
+        entryAmountXUsd: null,
+        entryAmountYUsd: null,
+      }),
+    );
+  }
+
   // Build the replay kernel's view of the open position: range-aware CLMM
   // valuation (LP value + the HODL benchmark buried in the same model) so the
   // IL-dominance fast EXIT can mark real IL. Undefined when no position.
@@ -1011,6 +1062,8 @@ export function runBacktestFromTicks(
       portfolioValueUsd,
       recentPnlUsd: portfolioValueUsd - initialValue,
       trailingStopPct: cfg.trailingStopPct ?? 0.1,
+      trailingStopConfirmCycles: cfg.trailingStopConfirmCycles ?? 2,
+      trailingBreachCount,
       netDriftBins,
       momentumReferenceBins: cfg.momentumReferenceBins,
       momentumConfBoost: cfg.momentumConfBoost,
@@ -1073,14 +1126,20 @@ export function runBacktestFromTicks(
     if (handlePrefilterRejection(tick, rejectionTag)) continue;
 
     const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
+    // Live order (refreshPositionValue): ratchet the EQUITY peak on the
+    // PRE-accrual equity first, THEN accrue this tick's paper fees. Ratcheting
+    // post-accrual would record fee-driven peaks live never records and could
+    // fire the trailing stop on a later dip live would have held.
+    const preAccrualPosition = buildReplayPosition(tick, inRange);
+    ratchetPeakPreAccrual(preAccrualPosition);
     const feesThisTick = accrueFees(i, inRange);
-
-    const replayPosition = buildReplayPosition(tick, inRange);
+    const replayPosition = withAccruedFees(preAccrualPosition);
     // Net drift over the trailing ≤12-tick active-bin ring (live binHistory
     // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
     const driftRingStartIdx = Math.max(0, i - 11);
     const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
     const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue, netDriftBins);
+    trailingBreachCount = replay.trailingBreachCount;
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
       skipTick(tick);
@@ -1098,7 +1157,8 @@ export function runBacktestFromTicks(
   // Replay decision application: ENTER opens the position (paying the entry
   // cost), EXIT realizes it (the IL-dominance exit ALSO realizes the IL it
   // capped — mirroring the live engine, where closing an out-of-range
-  // position converts its IL into a realized loss), HOLD tracks the peak.
+  // position converts its IL into a realized loss), HOLD books nothing (the
+  // peak ratchet already happened pre-kernel).
   function applyReplayDecision(
     replay: ReturnType<typeof runReplayKernel>,
     replayPosition: ReturnType<typeof buildReplayPosition>,
@@ -1111,6 +1171,7 @@ export function runBacktestFromTicks(
       hasPosition = true;
       positionSizeUsd = replay.adjustedSizeUsd;
       positionPeakUsd = positionSizeUsd;
+      trailingBreachCount = 0;
       // Re-center the range on ENTER (live recommendBinRange at the active
       // bin): the range was initialized once at tick 0, so without this a
       // re-entry days later was marked/accrued against a stale range around
@@ -1160,11 +1221,11 @@ export function runBacktestFromTicks(
       hasPosition = false;
       positionSizeUsd = 0;
       positionPeakUsd = 0;
+      trailingBreachCount = 0;
       return value;
     }
-    if (hasPosition) {
-      positionPeakUsd = trackPositionPeak(positionPeakUsd, replayPosition?.currentValueUsd);
-    }
+    // HOLD: peak already ratcheted pre-kernel on pre-accrual equity (live
+    // refreshPositionValue order) — nothing left to bookkeep here.
     return value;
   }
 
@@ -1264,6 +1325,7 @@ export function runBacktestFromTicks(
       hasPosition = false;
       positionSizeUsd = 0;
       positionPeakUsd = 0;
+      trailingBreachCount = 0;
       return value;
     }
     if (shouldReenterAfterDrift(hasPosition, binDrift) && !exitedThisTick) {
@@ -1276,6 +1338,7 @@ export function runBacktestFromTicks(
       // fee accrual stay consistent after an automatic re-entry.
       positionSizeUsd = Math.min(value * 0.2, 2_000);
       positionPeakUsd = positionSizeUsd;
+      trailingBreachCount = 0;
       currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
       currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
       lastRebalanceTick = tickIndex;
@@ -1472,6 +1535,7 @@ function withBacktestExecutionCosts(
   fixedActionCostUsd: number | undefined,
   feeShareDilutionRefWidth: number | undefined,
   trailingStopPct?: number,
+  trailingStopConfirmCycles?: number,
 ): BacktestConfig {
   const out: BacktestConfig = { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd };
   if (feeShareDilutionRefWidth !== undefined) {
@@ -1479,6 +1543,9 @@ function withBacktestExecutionCosts(
   }
   if (trailingStopPct !== undefined) {
     out.trailingStopPct = trailingStopPct;
+  }
+  if (trailingStopConfirmCycles !== undefined) {
+    out.trailingStopConfirmCycles = trailingStopConfirmCycles;
   }
   return out;
 }
@@ -1491,6 +1558,7 @@ function buildBacktestConfigs(
   fixedActionCostUsd: number | undefined,
   feeShareDilutionRefWidth: number | undefined,
   trailingStopPct?: number,
+  trailingStopConfirmCycles?: number,
 ): ReadonlyArray<NamedBacktestConfig> {
   const base: ReadonlyArray<NamedBacktestConfig> = [
     {
@@ -1551,6 +1619,7 @@ function buildBacktestConfigs(
       fixedActionCostUsd,
       feeShareDilutionRefWidth,
       trailingStopPct,
+      trailingStopConfirmCycles,
     ),
   }));
 }
@@ -1699,6 +1768,7 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
     args.fixedActionCostUsd,
     args.feeShareDilutionRefWidth,
     args.trailingStopPct,
+    args.trailingStopConfirmCycles,
   );
 
   for (const pool of args.pools) {

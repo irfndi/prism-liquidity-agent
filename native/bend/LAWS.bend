@@ -499,3 +499,69 @@ law lane_conf_measured_formula:
 
 law lane_conf_measured_cap:
   {K.lane_conf(True{}, 20000n, 700n, 100n, 900n) == 900n : Nat}
+
+# ── Equity trailing stop ────────────────────────────────────────────────────
+
+# Equity is mark plus net banked fees; recompounded amounts are subtracted
+# back out (they already sit inside the mark after redeposit).
+law equity_adds_net_banked:
+  {K.equity_cents(10000n, 500n, 200n) == 10300n : Nat}
+
+# Banked fees fully recompounded contribute nothing — equity is the mark.
+law equity_fully_recompounded_is_mark:
+  {K.equity_cents(10000n, 300n, 300n) == 10000n : Nat}
+
+# Over-recompounded (legacy rows) saturates at the mark, never below it.
+law equity_never_below_mark:
+  {K.equity_cents(10000n, 100n, 900n) == 10000n : Nat}
+
+# The peak only ever ratchets up, and at least to the current equity.
+law equity_peak_ratchets:
+  {K.equity_peak_c(11000n, 10300n) == 11000n : Nat}
+
+law equity_peak_takes_new_high:
+  {K.equity_peak_c(11000n, 11500n) == 11500n : Nat}
+
+# A 10% equity dip from the peak reads exactly 100 milli.
+law drawdown_ten_percent:
+  {K.drawdown_milli(11000n, 9900n) == 100n : Nat}
+
+# Quantization band edge: a 10.04% dip rounds DOWN to 100 milli, so composed
+# with trailing_fires' strict > at a 100 milli threshold it does NOT fire —
+# the documented divergence from the TS float compare (see kernels.bend).
+law drawdown_milli_quantizes_down_to_threshold:
+  {K.drawdown_milli(10000n, 8996n) == 100n : Nat}
+
+# Equity at/above the peak is zero drawdown (fresh-high cycles never breach).
+law drawdown_at_peak_zero:
+  {K.drawdown_milli(11000n, 11000n) == 0n : Nat}
+
+law drawdown_above_peak_zero:
+  {K.drawdown_milli(11000n, 12000n) == 0n : Nat}
+
+# Degenerate peak (no capital at risk recorded) reads zero, never NaN/Inf.
+law drawdown_zero_peak_zero:
+  {K.drawdown_milli(0n, 5000n) == 0n : Nat}
+
+# Counter: breach increments, recovery resets to zero.
+law breach_count_increments:
+  {K.next_breach_count(True{}, 1n) == 2n : Nat}
+
+law breach_count_resets_on_recovery:
+  {K.next_breach_count(False{}, 3n) == 0n : Nat}
+
+# Fire: breached past threshold with the required confirmations reached.
+law trailing_fires_when_confirmed:
+  {K.trailing_fires(False{}, 150n, 100n, 2n, 2n) == True{} : Bool}
+
+# One noisy breach never fires with the default 2-cycle confirmation.
+law trailing_single_breach_holds:
+  {K.trailing_fires(False{}, 150n, 100n, 1n, 2n) == False{} : Bool}
+
+# Exactly AT the threshold does not breach (strict >).
+law trailing_at_threshold_holds:
+  {K.trailing_fires(False{}, 100n, 100n, 5n, 2n) == False{} : Bool}
+
+# Launch positions are exempt no matter the drawdown or confirmations.
+law trailing_launch_exempt:
+  {K.trailing_fires(True{}, 900n, 100n, 9n, 2n) == False{} : Bool}

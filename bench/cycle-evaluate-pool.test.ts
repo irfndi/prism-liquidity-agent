@@ -206,7 +206,28 @@ describe("evaluateReplayPool", () => {
 
     expect(result.decision.action).toBe("EXIT");
     expect(result.decision.reasoning).toContain("IL dominance");
+    expect(result.decision.confidence).toBe(1); // live IL-dominance confidence
     expect(result.riskApproved).toBe(true);
+  });
+
+  it("leaves the trailing counter untouched when IL-dominance fires (live ?? chain)", () => {
+    // Both exits would fire (mark 800 vs peak 1000 = 20% trailing breach);
+    // live short-circuits on IL, so the trailing counter is neither
+    // incremented nor reset.
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...ilPosition, currentValueUsd: 800 },
+      openPositions: [],
+      ilProtectionEnabled: true,
+      ilDominanceExitFactor: 2,
+      ilDominanceMinUsd: 5,
+      trailingStopConfirmCycles: 2,
+      trailingBreachCount: 1,
+    });
+
+    expect(result.decision.action).toBe("EXIT");
+    expect(result.decision.reasoning).toContain("IL dominance");
+    expect(result.trailingBreachCount).toBe(1);
   });
 
   it("does NOT fire the IL-dominance EXIT when IL protection is off", () => {
@@ -263,5 +284,189 @@ describe("evaluateReplayPool", () => {
     });
 
     expect(result.decision.action).toBe("HOLD");
+  });
+
+  // ─── Equity trailing stop (confirm cycles + launch exemption) ─────────────
+
+  const trailingPosition = {
+    poolAddress: "pool-a",
+    positionPubKey: "position-1",
+    lowerBinId: 90,
+    upperBinId: 110,
+    depositedUsd: 1_000,
+    currentValueUsd: 800, // 20% mark drawdown vs peak 1000
+    highestValueUsd: 1_000,
+  };
+
+  it("holds when banked fees cover the mark dip (equity drawdown, not mark)", () => {
+    // Equity = 800 + 150 banked = 950 → 5% equity drawdown < 10% stop.
+    // The fee-blind mark drawdown (20%) would have exited.
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, cumulativeFeesClaimedUsd: 150 },
+      openPositions: [],
+      trailingStopConfirmCycles: 1,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+    expect(result.trailingBreachCount).toBe(0);
+  });
+
+  it("requires consecutive breach confirmations before firing (live default 2)", () => {
+    const firstBreach = evaluateReplayPool({
+      ...base,
+      position: trailingPosition,
+      openPositions: [],
+      trailingStopConfirmCycles: 2,
+      trailingBreachCount: 0,
+    });
+    expect(firstBreach.decision.action).toBe("HOLD");
+    expect(firstBreach.trailingBreachCount).toBe(1);
+
+    const confirmed = evaluateReplayPool({
+      ...base,
+      position: trailingPosition,
+      openPositions: [],
+      trailingStopConfirmCycles: 2,
+      trailingBreachCount: firstBreach.trailingBreachCount,
+    });
+    expect(confirmed.decision.action).toBe("EXIT");
+    expect(confirmed.decision.confidence).toBe(0.8); // live trailing-stop confidence
+    expect(confirmed.decision.reasoning).toContain("[trailing-stop]");
+    expect(confirmed.decision.reasoning).toContain("(2/2 cycles)");
+    expect(confirmed.trailingBreachCount).toBe(2);
+  });
+
+  it("resets the breach counter on a non-breaching cycle", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, currentValueUsd: 995 },
+      openPositions: [],
+      trailingStopConfirmCycles: 2,
+      trailingBreachCount: 1,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+    expect(result.trailingBreachCount).toBe(0);
+  });
+
+  it("exempts launch-mode positions from the trailing stop entirely", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, positionMode: "launch" as const },
+      openPositions: [],
+      trailingStopConfirmCycles: 1,
+      // prev > 0: a reset-to-0 bug would also pass with prev=0 — pin pass-through.
+      trailingBreachCount: 3,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+    // Live returns before touching the counter — passes through untouched.
+    expect(result.trailingBreachCount).toBe(3);
+  });
+
+  it("fires at the third confirmation with (n/3 cycles) reasoning", () => {
+    const secondBreach = evaluateReplayPool({
+      ...base,
+      position: trailingPosition,
+      openPositions: [],
+      trailingStopConfirmCycles: 3,
+      trailingBreachCount: 1,
+    });
+    expect(secondBreach.decision.action).toBe("HOLD");
+    expect(secondBreach.trailingBreachCount).toBe(2);
+
+    const thirdBreach = evaluateReplayPool({
+      ...base,
+      position: trailingPosition,
+      openPositions: [],
+      trailingStopConfirmCycles: 3,
+      trailingBreachCount: secondBreach.trailingBreachCount,
+    });
+    expect(thirdBreach.decision.action).toBe("EXIT");
+    expect(thirdBreach.decision.reasoning).toContain("(3/3 cycles)");
+  });
+
+  it("fires immediately on a stale counter already past the requirement", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: trailingPosition,
+      openPositions: [],
+      trailingStopConfirmCycles: 2,
+      trailingBreachCount: 5,
+    });
+
+    expect(result.decision.action).toBe("EXIT");
+    expect(result.decision.reasoning).toContain("(6/2 cycles)");
+  });
+
+  it("clamps programmatic confirm-cycle values into the live [1,10] domain", () => {
+    const zeroRequired = evaluateReplayPool({
+      ...base,
+      position: trailingPosition,
+      openPositions: [],
+      trailingStopConfirmCycles: 0, // clamps to 1: first breach fires
+      trailingBreachCount: 0,
+    });
+    expect(zeroRequired.decision.action).toBe("EXIT");
+    expect(zeroRequired.decision.reasoning).toContain("(1/1 cycles)");
+  });
+
+  it("treats trailingStopPct 0 as breach-on-any-drawdown (and only then)", () => {
+    const atPeak = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, currentValueUsd: 1_000 },
+      openPositions: [],
+      trailingStopPct: 0,
+      trailingStopConfirmCycles: 1,
+    });
+    expect(atPeak.decision.action).toBe("HOLD");
+    expect(atPeak.trailingBreachCount).toBe(0);
+
+    const belowPeak = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, currentValueUsd: 999 },
+      openPositions: [],
+      trailingStopPct: 0,
+      trailingStopConfirmCycles: 1,
+    });
+    expect(belowPeak.decision.action).toBe("EXIT");
+  });
+
+  it("seeds the peak at the deposited size (live null-peak fallback equivalent)", () => {
+    // highestValueUsd == depositedUsd is the driver's ENTER seed; a 20% mark
+    // drop from it must breach exactly like a ratcheted peak would.
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, highestValueUsd: 1_000, depositedUsd: 1_000 },
+      openPositions: [],
+      trailingStopConfirmCycles: 1,
+    });
+    expect(result.decision.action).toBe("EXIT");
+  });
+
+  it("holds and resets when equity sits above the recorded peak", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, currentValueUsd: 1_100 },
+      openPositions: [],
+      trailingStopConfirmCycles: 2,
+      trailingBreachCount: 2,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+    expect(result.trailingBreachCount).toBe(0);
+  });
+
+  it("does not breach at exactly the threshold (strict >)", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...trailingPosition, currentValueUsd: 900 }, // exactly 10%
+      openPositions: [],
+      trailingStopConfirmCycles: 1,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+    expect(result.trailingBreachCount).toBe(0);
   });
 });

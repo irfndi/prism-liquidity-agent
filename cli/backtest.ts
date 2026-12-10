@@ -30,6 +30,10 @@ export const backtestCommand = new Command("backtest")
     "--trailing-stop-pct <fraction>",
     "Trailing-stop distance as a fraction (0-0.5); default replay 0.10",
   )
+  .option(
+    "--trailing-stop-confirm-cycles <n>",
+    "Consecutive breach cycles before the trailing stop fires (1-10); default replay 2 (live default)",
+  )
   .action(async () => {
     logger.info("Starting backtest...");
     // Filter out the subcommand name so the underlying backtest parser sees only

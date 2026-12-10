@@ -36,6 +36,9 @@ import {
 } from "../engine/ta-exhaustion.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
+import { computeTrailingDrawdown, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
+import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
+import { trackPositionPeak } from "../ops/backtest.js";
 import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
 import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
 
@@ -579,6 +582,130 @@ describeIf("bend parity", () => {
       );
       expect(bend).toBe(BigInt(tsMilli));
     }
+  });
+
+  it("equity trailing stop matches Bend kernels (equity/peak/drawdown/fires)", () => {
+    // Money vectors in exact cents; TS helpers are the real functions the
+    // replay kernel calls (trailingEquityUsd/computeTrailingDrawdown), and
+    // trailingStopFires is the kernel's exported fire predicate.
+    // TS derives recompounded = max(0, deposited − (legX+legY)) only when
+    // BOTH legs are known; vectors carry explicit legs + the recompounded
+    // amount the Bend side should net.
+    const equityVectors = [
+      { mark: 10.0, fees: 0.5, rewards: 0, deposited: 10.0, legX: 4.9, legY: 4.9, recomp: 0.2 },
+      { mark: 10.0, fees: 0.3, rewards: 0, deposited: 10.0, legX: 4.85, legY: 4.85, recomp: 0.3 },
+      { mark: 10.0, fees: 0.1, rewards: 0, deposited: 10.0, legX: 4.55, legY: 4.55, recomp: 0.9 },
+      { mark: 9.5, fees: 1.5, rewards: 0, deposited: 10.0, legX: 5.0, legY: 5.0, recomp: 0 },
+      // Rewards bank alongside fees (separate accounting, same equity stock).
+      { mark: 10.0, fees: 0.3, rewards: 0.2, deposited: 10.0, legX: 5.0, legY: 5.0, recomp: 0 },
+      // One-null leg (legacy row): recompounded counts as 0 in TS.
+      { mark: 10.0, fees: 0.4, rewards: 0, deposited: 10.0, legX: null, legY: 4.0, recomp: 0 },
+      // Legs sum above the deposit (inconsistent legacy row): saturates to 0.
+      { mark: 10.0, fees: 0.4, rewards: 0, deposited: 10.0, legX: 6.0, legY: 6.0, recomp: 0 },
+    ] as const;
+    for (const v of equityVectors) {
+      const ts = trailingEquityUsd({
+        currentValueUsd: v.mark,
+        cumulativeFeesClaimedUsd: v.fees,
+        cumulativeRewardsClaimedUsd: v.rewards,
+        depositedUsd: v.deposited,
+        entryAmountXUsd: v.legX,
+        entryAmountYUsd: v.legY,
+      });
+      const bend = runBendNat(
+        `K.equity_cents(${Math.round(v.mark * 100)}n, ${Math.round((v.fees + v.rewards) * 100)}n, ${Math.round(v.recomp * 100)}n)`,
+      );
+      expect(Number(bend)).toBe(Math.round(ts * 100));
+    }
+
+    // Peak ratchet: TS side is the driver's real trackPositionPeak helper.
+    const peakVectors: ReadonlyArray<readonly [number, number]> = [
+      [11.0, 10.3],
+      [11.0, 11.5],
+    ];
+    for (const [highest, equity] of peakVectors) {
+      const ts = trackPositionPeak(highest, equity);
+      const bend = runBendNat(
+        `K.equity_peak_c(${Math.round(highest * 100)}n, ${Math.round(equity * 100)}n)`,
+      );
+      expect(Number(bend)).toBe(Math.round(ts * 100));
+    }
+
+    // Drawdown milli: TS float ratio vs Bend round_div — vectors chosen off
+    // exact .5-milli boundaries (documented IEEE caveat in kernels.bend) and
+    // at small cent scales (Bend Nat is unary; drawdown is scale-free, and
+    // (peak−equity)×1000 must stay computable).
+    const ddVectors: ReadonlyArray<readonly [number, number]> = [
+      [11.0, 9.9],
+      [11.0, 11.0],
+      [11.0, 12.0],
+      [0.0, 5.0],
+      [20.0, 15.0],
+      [10.0, 8.0],
+    ];
+    for (const [highest, equity] of ddVectors) {
+      // Distinct deposit arg: pins that the PEAK (not the deposit fallback)
+      // drives the drawdown whenever a peak is recorded.
+      const { drawdown } = computeTrailingDrawdown(equity, highest, 123.45);
+      const tsMilli = Math.max(0, Math.round(drawdown * 1000));
+      const bend = runBendNat(
+        `K.drawdown_milli(${Math.round(highest * 100)}n, ${Math.round(equity * 100)}n)`,
+      );
+      expect(Number(bend)).toBe(tsMilli);
+    }
+
+    const fireVectors = [
+      { isLaunch: false, dd: 0.15, pct: 0.1, breaches: 2, required: 2 },
+      { isLaunch: false, dd: 0.15, pct: 0.1, breaches: 1, required: 2 },
+      { isLaunch: false, dd: 0.1, pct: 0.1, breaches: 5, required: 2 },
+      { isLaunch: true, dd: 0.9, pct: 0.1, breaches: 9, required: 2 },
+      { isLaunch: false, dd: 0.2, pct: 0.1, breaches: 1, required: 1 },
+    ] as const;
+    for (const v of fireVectors) {
+      const ts = trailingStopFires({
+        isLaunch: v.isLaunch,
+        drawdown: v.dd,
+        thresholdPct: v.pct,
+        breaches: v.breaches,
+        requiredCycles: v.required,
+      });
+      const bend = runBendBool(
+        `K.trailing_fires(${bendBool(v.isLaunch)}, ${Math.round(v.dd * 1000)}n, ${Math.round(v.pct * 1000)}n, ${v.breaches}n, ${v.required}n)`,
+      );
+      expect(bend).toBe(ts);
+    }
+
+    // Counter transition parity (Bend has no launch arg — launch pass-through
+    // is pinned by the kernel unit tests, not by this kernel).
+    const countVectors = [
+      { breached: true, prev: 0 },
+      { breached: true, prev: 1 },
+      { breached: true, prev: 5 },
+      { breached: false, prev: 0 },
+      { breached: false, prev: 3 },
+    ] as const;
+    for (const v of countVectors) {
+      const ts = nextTrailingBreachCount(false, v.breached, v.prev);
+      const bend = runBendNat(`K.next_breach_count(${bendBool(v.breached)}, ${v.prev}n)`);
+      expect(Number(bend)).toBe(ts);
+    }
+
+    // DOCUMENTED DIVERGENCE (milli quantization band, kernels.bend): a 10.04%
+    // dip breaches the TS float compare at a 10% stop, but Bend milli rounds
+    // to 100 and trailing_fires' strict > holds. Pinned explicitly so the
+    // band can never silently widen. Peak 2500c/equity 2249c = 10.04%.
+    const { drawdown: bandDrawdown } = computeTrailingDrawdown(22.49, 25.0, 25.0);
+    expect(
+      trailingStopFires({
+        isLaunch: false,
+        drawdown: bandDrawdown,
+        thresholdPct: 0.1,
+        breaches: 1,
+        requiredCycles: 1,
+      }),
+    ).toBe(true);
+    expect(runBendNat("K.drawdown_milli(2500n, 2249n)")).toBe(100n);
+    expect(runBendBool("K.trailing_fires(False{}, 100n, 100n, 1n, 1n)")).toBe(false);
   });
 
   it("TA P&L gate matches the Bend gate (off/on, unknown ratio, floor) (#237)", () => {

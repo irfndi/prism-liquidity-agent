@@ -573,5 +573,71 @@ def lane_conf(
     case False{}:
       base_milli
 
+# ── Equity trailing stop ────────────────────────────────────────────────────
+# Ports: launch-helpers.ts trailingEquityUsd + computeTrailingDrawdown, and
+# program.ts checkTrailingStopExit (launch exemption + confirm-cycle counter).
+# Money is in CENTS, fractions in MILLI (the conf-kernel convention).
+#
+# equity = mark + max(0, fees+rewards - recompounded) — Nat.sub saturates, so
+# recompounded >= banked contributes zero and equity never drops below mark.
+# The peak is the EQUITY peak (highestValueUsd tracks equity live), ratcheted
+# by the caller on PRE-accrual equity before the drawdown check.
+#
+# Money inputs are whole cents: TS monies are floats, so sub-cent inputs can
+# differ by a cent between per-term Bend rounding and the TS float sum
+# (e.g. mark 10.0049 + banked 0.0049 → TS rounds the total to 1001c). Parity
+# vectors use exact cents; the kernels model the cent-quantized policy.
+def equity_cents(+mark_c: Nat, +banked_c: Nat, +recomp_c: Nat) -> Nat:
+  Nat.add(mark_c, Nat.sub(banked_c, recomp_c))
+
+def equity_peak_c(+highest_c: Nat, +equity_c: Nat) -> Nat:
+  Nat.max(highest_c, equity_c)
+
+# Drawdown vs the peak in milli, rounded to nearest (round_div). TS computes
+# the float ratio; exact .5 milli results can differ by one unit in IEEE-754
+# (same documented caveat as the conf kernels) — parity vectors avoid them.
+# QUANTIZATION BAND: milli rounding followed by trailing_fires' strict >
+# flips breach decisions in (threshold, threshold + 0.05pp] vs the TS float
+# compare (e.g. peak 10000c, equity 8996c: TS DD 10.04% breaches a 10% stop;
+# milli rounds to 100 → no fire). The runtime kernel uses the float compare;
+# these kernels model the policy at milli resolution — laws pin the band
+# edge (drawdown_milli_quantizes_down_to_threshold) so it stays explicit.
+# Equity above the peak clamps to 0 (TS goes negative; breached=false either
+# way, which is the only consumer).
+def drawdown_below_peak(above_peak: Bool, +highest_c: Nat, +equity_c: Nat) -> Nat:
+  match above_peak:
+    case True{}:
+      0n
+    case False{}:
+      round_div(Nat.mul(Nat.sub(highest_c, equity_c), 1000n), highest_c)
+
+def drawdown_milli(+highest_c: Nat, +equity_c: Nat) -> Nat:
+  match highest_c:
+    case 0n:
+      0n
+    case 1n+h:
+      drawdown_below_peak(Nat.is_gt(equity_c, highest_c), highest_c, equity_c)
+
+# Confirm-cycle counter: a non-breaching cycle RESETS the count (live deletes
+# the map entry); a breaching cycle increments it. The caller passes the count
+# INCLUDING the current cycle to trailing_fires.
+def next_breach_count(breached: Bool, +prev: Nat) -> Nat:
+  match breached:
+    case True{}:
+      Nat.add(prev, 1n)
+    case False{}:
+      0n
+
+# Fire condition: launch positions are EXEMPT (their own drawdown lifecycle
+# owns the downside); otherwise strict drawdown > threshold AND the confirmed
+# breach count has reached the required cycles.
+def trailing_fires(
+  is_launch: Bool, +dd_milli: Nat, +threshold_milli: Nat, +breaches: Nat, +required: Nat,
+) -> Bool:
+  Bool.and(
+    Bool.not(is_launch),
+    Bool.and(Nat.is_gt(dd_milli, threshold_milli), Nat.is_ge(breaches, required)),
+  )
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)
