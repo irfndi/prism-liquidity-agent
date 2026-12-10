@@ -33,6 +33,30 @@ async function loadUniverse(pages: number): Promise<ReadonlyArray<DiscoveredPool
   return Effect.runPromise(Effect.provide(program, layer));
 }
 
+/**
+ * Run `run` with console output redirected to stderr. `--json` stdout must
+ * carry only the JSON document: adapter/logger lines during universe
+ * discovery would corrupt it, so they are diverted for the load only.
+ */
+async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
+  const originalLog = console.log;
+  const originalInfo = console.info;
+  const originalWarn = console.warn;
+  const originalDebug = console.debug;
+  console.log = (...args: Parameters<typeof console.log>) => console.error(...args);
+  console.info = (...args: Parameters<typeof console.info>) => console.error(...args);
+  console.warn = (...args: Parameters<typeof console.warn>) => console.error(...args);
+  console.debug = (...args: Parameters<typeof console.debug>) => console.error(...args);
+  try {
+    return await run();
+  } finally {
+    console.log = originalLog;
+    console.info = originalInfo;
+    console.warn = originalWarn;
+    console.debug = originalDebug;
+  }
+}
+
 async function loadAppConfig() {
   // The tag's value IS the resolved AppConfig (same contract cli/status uses).
   return Effect.runPromise(
@@ -135,8 +159,13 @@ export function registerScanDiagCommand(program: Command): void {
     .action(async (options: { pages?: string; top?: string; json?: boolean }) => {
       const pages = Math.min(Math.max(Number(options.pages ?? 3) || 3, 1), 10);
       const top = Math.min(Math.max(Number(options.top ?? 10) || 10, 0), 50);
-      const gateConfig = gateConfigFrom(await loadAppConfig());
-      const universe = await loadUniverse(pages);
+      const loadAll = async () => ({
+        appConfig: await loadAppConfig(),
+        universe: await loadUniverse(pages),
+      });
+      const { appConfig, universe } =
+        options.json === true ? await withConsoleOnStderr(loadAll) : await loadAll();
+      const gateConfig = gateConfigFrom(appConfig);
       const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
       const result: DiagResult = {
         universe: universe.length,
