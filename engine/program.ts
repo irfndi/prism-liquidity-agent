@@ -2156,6 +2156,11 @@ function paperLadderPlan(
   return { halfSize: sizeUsd / 2, tightHalf: halves.tightHalf, wideHalf: halves.wideHalf };
 }
 
+/** Lane identity stamped on ENTER events (normal lane has no positionMode). */
+function strategyIdOf(pos: PositionRecord): string {
+  return pos.positionMode ?? "normal";
+}
+
 /** Persist one paper ladder leg (record + baseline + ENTER event). */
 function savePaperLadderLeg(
   deps: PaperExecDeps,
@@ -2210,6 +2215,7 @@ function savePaperLadderLeg(
           upperBinId: pos.upperBinId,
           lowerBinId: pos.lowerBinId,
           strategySpec: entryStrategySpec,
+          strategyId: strategyIdOf(pos),
           ladder: label,
           pairId,
         },
@@ -2335,6 +2341,7 @@ function executePaperEnter(
           lowerBinId: pos.lowerBinId,
           upperBinId: pos.upperBinId,
           strategySpec: entryStrategySpec,
+          strategyId: strategyIdOf(pos),
           pairId: pos.positionId,
         },
         createdAt: Date.now(),
@@ -3555,6 +3562,7 @@ function executeLiveEnterPosition(
           txSignature: enterResult.result.txSignature,
           depositMode: enterResult.result.depositMode,
           strategySpec: entryStrategySpec,
+          strategyId: strategyIdOf(pos),
           entryOverheadUsd: pos.entryOverheadUsd ?? null,
           prepCostUsd,
           prepReceipts: (preparation?.receipts ?? []).map((r) => ({
@@ -14254,6 +14262,17 @@ export const program = Effect.gen(function* () {
                   reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}`,
                   positionSizeUsd: launchAllocation.adjustedDepositUsd,
                   positionMode: "launch",
+                  // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
+                  // defaulting to the global ENTRY_STRATEGY_TYPE): the
+                  // execution tail honors per-decision specs, so launch
+                  // runners can run a different curve than the normal lane
+                  // in the same process.
+                  entryStrategySpec: resolveEntryStrategySpec(
+                    config.launchEntryStrategyType ?? config.entryStrategyType,
+                    volatilityStddev,
+                    config.volatilityExitStddev,
+                    netDriftBins,
+                  ),
                 });
                 // Consume the ENTER slot: the launch branch pushed the
                 // decision, so the normal ENTER below must not duplicate.
@@ -15750,7 +15769,7 @@ export const program = Effect.gen(function* () {
                   trackedPositions,
                   entryPrep,
                   solPriceUsd: config.solPriceUsd,
-                  entryStrategySpec,
+                  entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
                   runnerSingleSidedX: entryDipOffsetBins !== 0,
@@ -15791,7 +15810,7 @@ export const program = Effect.gen(function* () {
                   db,
                   trackedPositions,
                   strategy,
-                  entryStrategySpec,
+                  entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
                   ladderEnabled: config.ladderEnabled ?? false,
@@ -15826,7 +15845,7 @@ export const program = Effect.gen(function* () {
                   trackedPositions,
                   entryPrep,
                   solPriceUsd: config.solPriceUsd,
-                  entryStrategySpec,
+                  entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
                   runnerSingleSidedX: entryDipOffsetBins !== 0,
