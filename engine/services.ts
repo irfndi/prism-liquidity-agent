@@ -449,9 +449,10 @@ export interface AdapterApi {
    * read BEFORE any claim tx so the engine can skip uneconomic claims.
    * `null` when either leg is unpriceable; the effect fails when the
    * position read fails. Callers treat both as "pending amount genuinely
-   * unavailable" and FAIL OPEN (claim anyway — fee capture is protective).
-   * Optional so existing claimFees mocks compile unchanged; when absent the
-   * gate fails open.
+   * unavailable" and FAIL CLOSED (skip this cycle — unswept fees still
+   * credit at exit, and a blind claim on an unpriceable thin pool can cost
+   * more than it chases). Optional so existing claimFees mocks compile
+   * unchanged; when the method itself is absent the gate fails open.
    */
   readonly getClaimableFeesUsd?: (
     poolAddress: string,
@@ -608,6 +609,19 @@ export interface EntryPreparationReceipt {
   readonly inputAmountAtomic: bigint;
   readonly acquiredAmountAtomic: bigint;
   readonly txSignature: string;
+  /**
+   * USD value of the swap INPUT at prep-time prices (null/undefined =
+   * unpriceable or unrecorded). Paired with acquiredUsd + feeUsd so the
+   * caller can book the prep swap's true cost (slippage vs spot + the
+   * on-chain tx fee incl. Jupiter priority fee) into entry overhead —
+   * previously prep swaps settled before the adapter's overhead snapshot
+   * and their cost never entered PnL at all.
+   */
+  readonly inputUsd?: number | null;
+  /** USD value of the ACQUIRED output (balance-delta fill) at prep prices. */
+  readonly acquiredUsd?: number | null;
+  /** On-chain tx fee (meta.fee, incl. priority) in USD; null = unreadable. */
+  readonly feeUsd?: number | null;
 }
 
 export interface EntryPreparationOutcome {

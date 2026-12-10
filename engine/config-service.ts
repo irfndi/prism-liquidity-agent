@@ -1500,7 +1500,12 @@ const loadConfig = Effect.gen(function* () {
   );
 
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
-  const rebalanceGasCostSol = yield* validatedNumber("REBALANCE_GAS_COST_SOL", 0, 0.01);
+  // Measured: an atomic DLMM rebalance is 1-3 base-fee txs (5,000 lamports
+  // each, no priority-fee instruction anywhere in the adapter) — ~0.000015 SOL.
+  // 0.00003 leaves 2x headroom. The old 0.01 default (~$1.50 phantom gas)
+  // gated compounding/rebalancing behind ~$2 of fees that never clear at
+  // realistic sizes, so FEE_DESTINATION=compound was a no-op in practice.
+  const rebalanceGasCostSol = yield* validatedNumber("REBALANCE_GAS_COST_SOL", 0, 0.00003);
   const solPriceUsd = yield* validatedNumber("SOL_PRICE_USD", 0, 150, 10_000);
   const gasAwareMinDaysOfFeesPaidAhead = yield* validatedNumber(
     "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
@@ -2232,9 +2237,15 @@ const loadConfig = Effect.gen(function* () {
 
   // G4 economic harvest gate: claim only when net proceeds clear the floor
   // and estimated tx cost stays under the fraction of gross fees.
-  const harvestMinNetUsd = yield* validatedNumber("HARVEST_MIN_NET_USD", 0, 1);
+  // Measured claim cost: one base-fee DLMM tx (5,000 lamports ≈ $0.0005 at
+  // $100 SOL), two when the platform-fee split transfer rides along. The old
+  // $1 floor / $0.005 estimate blocked every sub-$1 claim — i.e. every claim
+  // a small position ever accumulates mid-hold — while the real cost is
+  // three orders of magnitude smaller. Floor $0.02 keeps dust polling out
+  // without stranding economic claims; unswept fees still credit at exit.
+  const harvestMinNetUsd = yield* validatedNumber("HARVEST_MIN_NET_USD", 0, 0.02);
   const harvestMaxCostPct = yield* validatedNumber("HARVEST_MAX_COST_PCT", 0, 0.15);
-  const harvestTxCostUsdEst = yield* validatedNumber("HARVEST_TX_COST_USD_EST", 0, 0.005);
+  const harvestTxCostUsdEst = yield* validatedNumber("HARVEST_TX_COST_USD_EST", 0, 0.001);
   // G5 transfer-tax screen: reject legs with an enabled Token-2022
   // transfer-fee extension unless explicitly allowed.
   const allowTransferFeeTokens = yield* Config.Boolean("ALLOW_TRANSFER_FEE_TOKENS").pipe(

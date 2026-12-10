@@ -67,10 +67,21 @@ describe("evaluateHarvestGate (pure decision)", () => {
     expect(gate(1).approved).toBe(true);
   });
 
-  it("fail-open: unknown pending amount always claims (fee capture is protective)", () => {
+  it("fail-closed: unknown pending amount skips this cycle (exit sweep still credits)", () => {
     const g = gate(null);
+    expect(g.approved).toBe(false);
+    expect(g.reason).toContain("pending USD unavailable");
+    expect(g.reason).toContain("skipped");
+  });
+
+  it("recalibrated defaults: a $0.50 pending claim clears the $0.02 floor (was blocked by the $1 floor)", () => {
+    // SAFETY: see gate() above — an empty config exercises the production
+    // fallbacks in evaluateHarvestGate, which is the invariant under test.
+    const g = evaluateHarvestGate(0.5, {} as never);
     expect(g.approved).toBe(true);
-    expect(g.reason).toContain("fail open");
+    // ...but true dust still skips.
+    // SAFETY: same empty-config defaults probe as above.
+    expect(evaluateHarvestGate(0.01, {} as never).approved).toBe(false);
   });
 
   it("a high-cost config can still approve large claims", () => {
@@ -151,7 +162,9 @@ describe("claim wiring (cadence-block gate)", () => {
 
   it("below the USD floor -> claim skipped, interval NOT re-armed", async () => {
     const { saved, claimCalls } = await runClaimCycle({
-      pendingUsd: 0.05,
+      // Below the recalibrated $0.02 floor (the old $1 floor is gone — a
+      // $0.05 claim now legitimately clears at a measured ~$0.001 tx cost).
+      pendingUsd: 0.005,
       claimFeesImpl: () =>
         Effect.succeed({
           feeX: 100,

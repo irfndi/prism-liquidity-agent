@@ -5953,8 +5953,12 @@ export const makeAdapterLive = (
             const dlmm = yield* getDlmm(poolAddress);
             const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
 
-            const pendingOne = Number(position.positionData.rewardOne.toString());
-            const pendingTwo = Number(position.positionData.rewardTwo.toString());
+            // Net-of-transfer-fee pending amounts: the wallet RECEIVES the
+            // ExcludeTransferFee figure, so booking the gross rewardOne/Two
+            // overstates Token-2022 farm income (same basis
+            // getClaimableRewardsUsd already uses).
+            const pendingOne = Number(position.positionData.rewardOneExcludeTransferFee.toString());
+            const pendingTwo = Number(position.positionData.rewardTwoExcludeTransferFee.toString());
             // ConcreteFunctionType gate: post-0.12.0 pools are LimitOrder-xor-
             // LiquidityMining. Legacy pools predate the field and read 0
             // (LimitOrder) — pending reward amounts are objective proof that

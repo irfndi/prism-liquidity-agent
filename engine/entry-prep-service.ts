@@ -349,6 +349,35 @@ function acquiredFill(balanceBefore: bigint, balanceAfter: bigint): bigint {
   return balanceAfter > balanceBefore ? balanceAfter - balanceBefore : 0n;
 }
 
+/** USD value of an atomic amount at a price; null when unpriceable. */
+function atomicUsdOrNull(
+  amount: bigint,
+  decimals: number,
+  priceUsd: number | null | undefined,
+): number | null {
+  if (priceUsd == null || !Number.isFinite(priceUsd) || priceUsd <= 0) return null;
+  return (Number(amount) / 10 ** decimals) * priceUsd;
+}
+
+/**
+ * On-chain tx fee (meta.fee — base + any Jupiter priority fee) in USD for a
+ * submitted prep swap, via the adapter's confirmed-output evidence. Null
+ * when the evidence read is unavailable/fails or SOL is unpriceable — the
+ * caller books prep cost as unknown rather than guessing.
+ */
+function swapFeeUsd(
+  adapter: AdapterApi,
+  signature: string,
+  solPriceUsd: number,
+): Effect.Effect<number | null, never> {
+  const getOutput = adapter.getConfirmedSwapOutput;
+  if (!getOutput || !(solPriceUsd > 0)) return Effect.succeed(null);
+  return getOutput(signature).pipe(
+    Effect.map((evidence) => (evidence ? (Number(evidence.feeAtomic) / 1e9) * solPriceUsd : null)),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+}
+
 function solSwapOps(adapter: AdapterApi): SolSwapOps | null {
   const { quoteSwap, prepareSwap, simulateSwap, submitSwap } = adapter;
   if (!quoteSwap || !prepareSwap || !simulateSwap || !submitSwap) return null;
@@ -991,6 +1020,15 @@ export const EntryPrepLive = Layer.effect(
                             inputAmountAtomic: operation.quote.request.amountAtomic,
                             acquiredAmountAtomic: 0n,
                             txSignature: signature,
+                            // Fill unreadable → acquired/fee unknown (cost
+                            // books as unknown, never as zero).
+                            inputUsd: atomicUsdOrNull(
+                              operation.quote.request.amountAtomic,
+                              9,
+                              solPrice,
+                            ),
+                            acquiredUsd: null,
+                            feeUsd: null,
                           },
                         ],
                       },
@@ -998,12 +1036,26 @@ export const EntryPrepLive = Layer.effect(
                   ),
                 );
                 const acquiredAmountAtomic = acquiredFill(balanceBefore, balanceAfter);
+                const outputPriceUsd =
+                  deficit.mint === pool.tokenX
+                    ? priceX
+                    : deficit.mint === pool.tokenY
+                      ? priceY
+                      : null;
+                const feeUsd = yield* swapFeeUsd(adapter, signature, solPrice);
                 receipts.push({
                   inputMint: SOL_MINT,
                   outputMint: deficit.mint,
                   inputAmountAtomic: operation.quote.request.amountAtomic,
                   acquiredAmountAtomic,
                   txSignature: signature,
+                  inputUsd: atomicUsdOrNull(operation.quote.request.amountAtomic, 9, solPrice),
+                  acquiredUsd: atomicUsdOrNull(
+                    acquiredAmountAtomic,
+                    deficit.decimals,
+                    outputPriceUsd,
+                  ),
+                  feeUsd,
                 });
                 logger.info("Submitted SOL-funded pool-token swap", {
                   poolAddress,
@@ -1058,7 +1110,7 @@ export const EntryPrepLive = Layer.effect(
           // USDC-funded phase: preflight every leg quote, swap USDC for the
           // missing legs, then reconcile. Nested so the main preparation flow
           // stays a thin orchestrator; every name below closes over the context.
-          function runUsdcPhase(): Effect.Effect<void, EntryPrepError> {
+          function runUsdcPhase(): Effect.Effect<EntryPreparationOutcome, EntryPrepError> {
             return Effect.gen(function* () {
               const usdcBalance = yield* readMintBalance(USDC_MINT, poolAddress);
               // Issue #201: even when neither pool leg is USDC, the funding swaps
@@ -1146,6 +1198,7 @@ export const EntryPrepLive = Layer.effect(
                 quoteResults.map(({ deficit, quoteData }) => [deficit.mint, quoteData]),
               );
               let swapped = false;
+              const receipts: EntryPreparationReceipt[] = [];
               for (const deficit of deficits) {
                 const usdcInputAtomic = computeUsdcInputAtomic(
                   deficit.amount,
@@ -1154,16 +1207,22 @@ export const EntryPrepLive = Layer.effect(
                 );
                 yield* failOnTinyUsdcInput(usdcInputAtomic, deficit.mint);
                 const quoteData = preflightedQuotes.get(deficit.mint);
+                const balanceBefore = yield* readMintBalance(deficit.mint, poolAddress);
                 const txSig = yield* adapter
                   .swapUSDCForToken(deficit.mint, usdcInputAtomic, quoteData)
                   .pipe(
                     Effect.mapError((err) => {
+                      const partial =
+                        receipts.length === 0
+                          ? undefined
+                          : { status: "partial" as const, receipts: [...receipts] };
                       if (isSwapQuoteError(err)) {
                         return makePrepError(
                           "SWAP_QUOTE_FAILED",
                           `Failed to quote swap USDC -> ${deficit.mint}: ${String(err)}`,
                           poolAddress,
                           err,
+                          partial,
                         );
                       }
                       return makePrepError(
@@ -1171,10 +1230,28 @@ export const EntryPrepLive = Layer.effect(
                         `Failed to swap USDC -> ${deficit.mint}: ${String(err)}`,
                         poolAddress,
                         err,
+                        partial,
                       );
                     }),
                   );
                 swapped = true;
+                const balanceAfter = yield* readMintBalance(deficit.mint, poolAddress);
+                const acquiredAmountAtomic = acquiredFill(balanceBefore, balanceAfter);
+                const feeUsd = yield* swapFeeUsd(adapter, txSig, solPrice);
+                receipts.push({
+                  inputMint: USDC_MINT,
+                  outputMint: deficit.mint,
+                  inputAmountAtomic: usdcInputAtomic,
+                  acquiredAmountAtomic,
+                  txSignature: txSig,
+                  inputUsd: atomicUsdOrNull(usdcInputAtomic, USDC_DECIMALS, 1),
+                  acquiredUsd: atomicUsdOrNull(
+                    acquiredAmountAtomic,
+                    deficit.decimals,
+                    deficit.price,
+                  ),
+                  feeUsd,
+                });
                 logger.info("Swapped USDC for pool token", {
                   poolAddress,
                   mint: deficit.mint,
@@ -1194,6 +1271,10 @@ export const EntryPrepLive = Layer.effect(
                     "INSUFFICIENT_BALANCE_AFTER_SWAP",
                     `Balances still insufficient after swap: X=${formatAtomic(balanceXAfter, tokenXDecimals)}/${formatAtomic(requiredX, tokenXDecimals)}, Y=${formatAtomic(balanceYAfter, tokenYDecimals)}/${formatAtomic(requiredY, tokenYDecimals)}`,
                     poolAddress,
+                    undefined,
+                    receipts.length === 0
+                      ? undefined
+                      : { status: "partial", receipts: [...receipts] },
                   ),
                 );
               }
@@ -1206,14 +1287,19 @@ export const EntryPrepLive = Layer.effect(
                     "INSUFFICIENT_BALANCE_AFTER_SWAP",
                     `Native SOL balance ${formatAtomic(nativeSolAfter, 9)} is below minimum ${formatAtomic(MIN_SOL_FOR_GAS_LAMPORTS, 9)} required for gas after swap`,
                     poolAddress,
+                    undefined,
+                    receipts.length === 0
+                      ? undefined
+                      : { status: "partial", receipts: [...receipts] },
                   ),
                 );
               }
               logger.info("Entry token preparation complete", { poolAddress });
+              return { status: "complete" as const, receipts };
             });
           }
 
-          yield* runUsdcPhase();
+          return yield* runUsdcPhase();
         }),
     };
 
