@@ -38,6 +38,7 @@ import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
+import { resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { trackPositionPeak } from "../ops/backtest.js";
 import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
 import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
@@ -706,6 +707,34 @@ describeIf("bend parity", () => {
     ).toBe(true);
     expect(runBendNat("K.drawdown_milli(2500n, 2249n)")).toBe(100n);
     expect(runBendBool("K.trailing_fires(False{}, 100n, 100n, 1n, 1n)")).toBe(false);
+
+    // TA maturity floor (BR8): TS ms vs Bend hours/cents on hour-exact
+    // vectors (break-even identity divides evenly by construction).
+    const H = 3_600_000;
+    const maturityVectors = [
+      { floor: false, accrued: 99.99, rt: 0.1, ageH: 100, fallbackH: 12, staticH: 2 },
+      { floor: true, accrued: 0.01, rt: 5.0, ageH: 1, fallbackH: 12, staticH: 0 },
+      { floor: true, accrued: 1.0, rt: 1.0, ageH: 6, fallbackH: 12, staticH: 0 },
+      { floor: true, accrued: 2.0, rt: 1.0, ageH: 6, fallbackH: 12, staticH: 0 },
+      { floor: true, accrued: 1.0, rt: 1.0, ageH: 0, fallbackH: 12, staticH: 0 },
+      { floor: true, accrued: 1.0, rt: 0.0, ageH: 6, fallbackH: 12, staticH: 0 },
+      { floor: true, accrued: 2.0, rt: 1.0, ageH: 6, fallbackH: 12, staticH: 24 },
+      { floor: true, accrued: 0.01, rt: 5.0, ageH: 1, fallbackH: 12, staticH: 24 },
+    ] as const;
+    for (const v of maturityVectors) {
+      const tsMs = resolveTaMaturityFloorMs({
+        enabled: v.floor,
+        ageMs: v.ageH * H,
+        accruedFeesUsd: v.accrued,
+        roundTripCostUsd: v.rt,
+        fallbackMs: v.fallbackH * H,
+        staticMinHoldMs: v.staticH * H,
+      });
+      const bend = runBendNat(
+        `K.ta_maturity_h(${bendBool(v.floor)}, ${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n, ${v.staticH}n)`,
+      );
+      expect(Number(bend) * H).toBe(tsMs);
+    }
   });
 
   it("TA P&L gate matches the Bend gate (off/on, unknown ratio, floor) (#237)", () => {

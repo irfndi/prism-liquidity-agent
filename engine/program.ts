@@ -263,7 +263,7 @@ import type {
 } from "./agent-transport.js";
 import { randomUUID } from "crypto";
 import { AgentLive, AgentNoOp } from "./agent-service.js";
-import { resolveExitMaturityMs } from "./hold-policy.js";
+import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "./hold-policy.js";
 import { createLogger } from "./logger.js";
 import { snapshotAndResetWireBytes } from "./wire-meter.js";
 import {
@@ -11924,9 +11924,7 @@ export const program = Effect.gen(function* () {
             // exits. Without it the gate fired at ~0.9h median holds and
             // paid certain round-trip costs for a noise-spike price leg.
             // A zero-fee position falls back to MIN_YIELD_EXIT_AGE_MS.
-            if (config.taExhaustionMaturityFloor !== true) return base;
             const ageMs = Math.max(Date.now() - position.timestamp, 0);
-            const fallbackMs = config.minYieldExitAgeMs ?? 43_200_000;
             const roundTripCostUsd = liveCloseCostsUsd({
               positionSizeUsd: position.depositedUsd,
               ageDays: ageMs / DAY_MS,
@@ -11934,21 +11932,17 @@ export const program = Effect.gen(function* () {
               harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
               txCostUsd: config.harvestTxCostUsdEst ?? 0,
             });
-            // Cliff guard: break-even identity explodes for near-zero earners
-            // (accrued $0.001 at 1h → 300h maturity, LONGER than the zero-fee
-            // fallback). Only let the dynamic value bind once accrued fees
-            // actually cover the round trip; below that the static fallback
-            // governs — same maturity, no cliff.
-            const maturityMs =
-              position.cumulativeFeesClaimedUsd >= roundTripCostUsd
-                ? resolveExitMaturityMs({
-                    ageMs,
-                    accruedFeesUsd: position.cumulativeFeesClaimedUsd,
-                    roundTripCostUsd,
-                    fallbackMs,
-                  })
-                : fallbackMs;
-            return maturityMs > base.minHoldMs ? { ...base, minHoldMs: maturityMs } : base;
+            // Composition (cliff guard included) lives in hold-policy so the
+            // replay kernel binds the identical floor (BR8).
+            const minHoldMs = resolveTaMaturityFloorMs({
+              enabled: config.taExhaustionMaturityFloor === true,
+              ageMs,
+              accruedFeesUsd: position.cumulativeFeesClaimedUsd,
+              roundTripCostUsd,
+              fallbackMs: config.minYieldExitAgeMs ?? 43_200_000,
+              staticMinHoldMs: base.minHoldMs,
+            });
+            return minHoldMs > base.minHoldMs ? { ...base, minHoldMs } : base;
           }
           // Mirror the EXIT execution dispatch: live mode always uses live
           // accounting, and paper mode's PAPER_MODE_EXIT_LIVE hybrid uses it for

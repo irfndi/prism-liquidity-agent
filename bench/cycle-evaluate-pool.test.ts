@@ -445,6 +445,163 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("EXIT");
   });
 
+  // ─── TA-exhaustion EXIT (BR8) ─────────────────────────────────────────────
+
+  // Flat 100 ×30 then a sharp rise: RSI(2) saturates and the close breaks
+  // the Bollinger upper band (confluence the live vote requires).
+  const taCloses = [...Array.from({ length: 30 }, () => 100), 102, 104, 107, 111, 116, 122, 130];
+  const taPosition = {
+    poolAddress: "pool-a",
+    positionPubKey: "position-1",
+    lowerBinId: 90,
+    upperBinId: 110,
+    depositedUsd: 1_000,
+    currentValueUsd: 1_050,
+    highestValueUsd: 1_050,
+    cumulativeFeesClaimedUsd: 20,
+  };
+  const taPolicy = {
+    enabled: true,
+    rsiThreshold: 90,
+    minHoldMs: 0,
+    requireNonnegativePnl: false,
+    minFeeIlRatio: 1.2,
+  } as const;
+
+  it("fires a TA-exhaustion EXIT at confidence 1 on confluence + maturity", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy,
+      trailingBreachCount: 2,
+    });
+
+    expect(result.decision.action).toBe("EXIT");
+    expect(result.decision.confidence).toBe(1);
+    expect(result.decision.reasoning).toContain("[ta-exhaustion]");
+    // TA short-circuits the trailing check (live ?? chain): counter untouched.
+    expect(result.trailingBreachCount).toBe(2);
+  });
+
+  it("does not vote on cold closes (<35 points, fail-open)", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      taCloses: taCloses.slice(0, 20),
+      positionAgeMs: 86_400_000,
+      taPolicy,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+  });
+
+  it("respects the maturity min-hold even with confluence present", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 6 * 3_600_000, // 6h < 12h floor
+      taPolicy: { ...taPolicy, minHoldMs: 12 * 3_600_000 },
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+  });
+
+  it("P&L gate blocks a losing exhaustion exit unless measured fee/IL clears", () => {
+    const losing = {
+      ...taPosition,
+      currentValueUsd: 700,
+      highestValueUsd: 1_000,
+      cumulativeFeesClaimedUsd: 0,
+    };
+    const gated = evaluateReplayPool({
+      ...base,
+      // trailingStopPct 0.9 isolates the TA gate (mark DD is 30%).
+      trailingStopPct: 0.9,
+      position: losing,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
+      metrics: { ...metrics, feeIlRatio: 0.5 },
+    });
+    expect(gated.decision.action).toBe("HOLD");
+
+    const feeIlLeg = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: losing,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
+      metrics: { ...metrics, feeIlRatio: 2 },
+    });
+    expect(feeIlLeg.decision.action).toBe("EXIT");
+    expect(feeIlLeg.decision.reasoning).toContain("[ta-exhaustion]");
+    expect(feeIlLeg.decision.reasoning).toContain("losing position");
+  });
+
+  it("TA preempts IL-dominance when both would fire (live ?? chain order)", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      // IL = 100 (hodl 1000 − mark 900) > fees 10 × 2 and > $5 floor.
+      position: { ...ilPosition, currentValueUsd: 900 },
+      openPositions: [],
+      ilProtectionEnabled: true,
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy,
+      trailingBreachCount: 1,
+    });
+
+    expect(result.decision.action).toBe("EXIT");
+    expect(result.decision.reasoning).toContain("[ta-exhaustion]");
+    expect(result.trailingBreachCount).toBe(1); // untouched (short-circuit)
+  });
+
+  it("falls through to IL-dominance when the TA P&L gate blocks", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: { ...ilPosition, currentValueUsd: 800 },
+      openPositions: [],
+      ilProtectionEnabled: true,
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
+      metrics: { ...metrics, feeIlRatio: 0.5 },
+    });
+
+    expect(result.decision.action).toBe("EXIT");
+    expect(result.decision.reasoning).toContain("IL dominance");
+  });
+
+  it("modeled (geckoterminal) fee/IL cannot satisfy the TA P&L gate", () => {
+    const losing = {
+      ...taPosition,
+      currentValueUsd: 700,
+      highestValueUsd: 1_000,
+      cumulativeFeesClaimedUsd: 0,
+    };
+    const result = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: losing,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
+      metrics: { ...metrics, provenance: "geckoterminal", feeIlRatio: 5 },
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+  });
+
   it("holds and resets when equity sits above the recorded peak", () => {
     const result = evaluateReplayPool({
       ...base,

@@ -1,54 +1,54 @@
 [
   {
     "Config": "C1-conservative",
-    "Net PnL": "$-46",
+    "Net PnL": "$-44",
     "Fees": "$2",
-    "IL": "$24",
+    "IL": "$25",
     "Rebal": 0,
-    "Win %": "50%",
-    "Sharpe": "-9.33",
-    "Admits": "3/117",
-    "Rejects": "[candidate-gate]:9 [fee-il-gate]:51 [drift-gate]:52 [risk-gate]:2",
-    "Exit WR": "trailing-stop:0% il-dominance:100%",
-    "Hold(h)": "trailing-stop:5.7 il-dominance:32.0"
+    "Win %": "67%",
+    "Sharpe": "-8.89",
+    "Admits": "4/119",
+    "Rejects": "[candidate-gate]:10 [fee-il-gate]:51 [drift-gate]:52 [risk-gate]:2",
+    "Exit WR": "trailing-stop:0% ta-exhaustion:100%",
+    "Hold(h)": "trailing-stop:5.7 ta-exhaustion:18.4"
   },
   {
     "Config": "C2-balanced",
-    "Net PnL": "$-51",
+    "Net PnL": "$-48",
     "Fees": "$2",
     "IL": "$28",
     "Rebal": 0,
-    "Win %": "50%",
-    "Sharpe": "-9.74",
-    "Admits": "3/118",
-    "Rejects": "[candidate-gate]:9 [fee-il-gate]:52 [drift-gate]:52 [risk-gate]:2",
-    "Exit WR": "trailing-stop:0% il-dominance:100%",
-    "Hold(h)": "trailing-stop:5.5 il-dominance:32.0"
+    "Win %": "67%",
+    "Sharpe": "-9.31",
+    "Admits": "4/120",
+    "Rejects": "[candidate-gate]:10 [fee-il-gate]:52 [drift-gate]:52 [risk-gate]:2",
+    "Exit WR": "trailing-stop:0% ta-exhaustion:100%",
+    "Hold(h)": "trailing-stop:5.5 ta-exhaustion:18.4"
   },
   {
     "Config": "C3-aggressive",
     "Net PnL": "$-53",
     "Fees": "$2",
-    "IL": "$35",
+    "IL": "$33",
     "Rebal": 0,
     "Win %": "67%",
-    "Sharpe": "-9.76",
-    "Admits": "3/123",
-    "Rejects": "[candidate-gate]:10 [fee-il-gate]:52 [drift-gate]:56 [risk-gate]:2",
-    "Exit WR": "trailing-stop:0% il-dominance:100%",
-    "Hold(h)": "trailing-stop:5.5 il-dominance:23.0"
+    "Sharpe": "-9.85",
+    "Admits": "4/120",
+    "Rejects": "[candidate-gate]:10 [fee-il-gate]:52 [drift-gate]:52 [risk-gate]:2",
+    "Exit WR": "trailing-stop:0% ta-exhaustion:100%",
+    "Hold(h)": "trailing-stop:5.5 ta-exhaustion:18.4"
   },
   {
     "Config": "C4-wide-patient",
-    "Net PnL": "$-46",
+    "Net PnL": "$-44",
     "Fees": "$2",
-    "IL": "$24",
+    "IL": "$25",
     "Rebal": 0,
-    "Win %": "50%",
-    "Sharpe": "-9.33",
-    "Admits": "3/117",
-    "Rejects": "[candidate-gate]:9 [fee-il-gate]:51 [drift-gate]:52 [risk-gate]:2",
-    "Exit WR": "trailing-stop:0% il-dominance:100%",
-    "Hold(h)": "trailing-stop:5.7 il-dominance:32.0"
+    "Win %": "67%",
+    "Sharpe": "-8.89",
+    "Admits": "4/119",
+    "Rejects": "[candidate-gate]:10 [fee-il-gate]:51 [drift-gate]:52 [risk-gate]:2",
+    "Exit WR": "trailing-stop:0% ta-exhaustion:100%",
+    "Hold(h)": "trailing-stop:5.7 ta-exhaustion:18.4"
   }
 ]

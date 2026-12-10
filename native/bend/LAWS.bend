@@ -565,3 +565,47 @@ law trailing_at_threshold_holds:
 # Launch positions are exempt no matter the drawdown or confirmations.
 law trailing_launch_exempt:
   {K.trailing_fires(True{}, 900n, 100n, 9n, 2n) == False{} : Bool}
+
+# ── TA maturity floor (BR8) ─────────────────────────────────────────────────
+
+# Floor off: static hold governs no matter the fees.
+law ta_maturity_floor_off_is_static:
+  {K.ta_maturity_h(False{}, 9999n, 10n, 100n, 12n, 2n) == 2n : Nat}
+
+# Cliff guard: accrued $0.01 vs $5 roundtrip at 1h — the break-even identity
+# would say 500h; the guard substitutes the 12h fallback instead.
+law ta_maturity_cliff_guard:
+  {K.ta_maturity_h(True{}, 1n, 500n, 1n, 12n, 0n) == 12n : Nat}
+
+# Accrued exactly covers the round trip at 6h: break-even IS the age.
+law ta_maturity_breakeven_at_cover:
+  {K.ta_maturity_h(True{}, 100n, 100n, 6n, 12n, 0n) == 6n : Nat}
+
+# Accrued 2x roundtrip at 6h: break-even halves to 3h.
+law ta_maturity_breakeven_halves:
+  {K.ta_maturity_h(True{}, 200n, 100n, 6n, 12n, 0n) == 3n : Nat}
+
+# Zero age is unmeasurable -> fallback branch (never zero).
+law ta_maturity_zero_age_fallback:
+  {K.ta_maturity_h(True{}, 100n, 100n, 0n, 12n, 0n) == 12n : Nat}
+
+# Zero roundtrip is unmeasurable -> fallback branch.
+law ta_maturity_zero_roundtrip_fallback:
+  {K.ta_maturity_h(True{}, 100n, 0n, 6n, 12n, 0n) == 12n : Nat}
+
+# A larger static hold always dominates the dynamic value.
+law ta_maturity_static_dominates:
+  {K.ta_maturity_h(True{}, 200n, 100n, 6n, 12n, 24n) == 24n : Nat}
+
+# Uncovered fees with static above fallback: static governs.
+law ta_maturity_uncovered_static_wins:
+  {K.ta_maturity_h(True{}, 1n, 500n, 1n, 12n, 24n) == 24n : Nat}
+
+# Quantization band: sub-hour break-even (TS 20min) rounds to 0h in the
+# kernel — the documented ±0.5h band edge, pinned so it cannot widen.
+law ta_maturity_subhour_rounds_to_zero:
+  {K.ta_maturity_h(True{}, 300n, 100n, 1n, 12n, 0n) == 0n : Nat}
+
+# Sub-cent money rounds to 0c on both sides -> RT=0 fallback branch.
+law ta_maturity_subcent_rounds_to_fallback:
+  {K.ta_maturity_h(True{}, 0n, 0n, 6n, 12n, 0n) == 12n : Nat}

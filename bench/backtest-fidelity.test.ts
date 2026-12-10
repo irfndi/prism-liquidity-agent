@@ -12,6 +12,7 @@ import {
   rankBacktestResults,
   runBacktestFromTicks,
   snapshotsToTicks,
+  trailingMedianTickDeltaMs,
   type BacktestConfig,
 } from "../ops/backtest.js";
 import type { BacktestResult } from "../engine/types.js";
@@ -635,5 +636,133 @@ describe("backtest replay fidelity", () => {
       expect(feeCovered.exitsByReason?.["trailing-stop"] ?? 0).toBe(0);
       expect(feeCovered.totalFeesUsd).toBeGreaterThan(0);
     }, 15_000);
+  });
+
+  describe("TA-exhaustion EXIT (BR8 driver wiring)", () => {
+    // 40 flat ticks then a +2%/tick rise: RSI(2) saturates and price breaks
+    // the Bollinger upper band — the live confluence. Maturity floor off in
+    // the first case to isolate the vote; the contrast case disables TA.
+    const riseTicks = (fees24hUsd = 300, statsSource: PoolSnapshot["statsSource"] = "datapi") => {
+      const snaps: PoolSnapshot[] = [];
+      for (let k = 0; k < 40; k++) {
+        snaps.push(
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            fees24hUsd,
+            volume24hUsd: fees24hUsd * 100,
+            statsSource,
+            binArray: makeBinArray(5000),
+          }),
+        );
+      }
+      for (let k = 0; k < 9; k++) {
+        const price = 150 * Math.pow(1.02, k + 1);
+        const binId = 5000 + (k + 1) * 20;
+        snaps.push(
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + (40 + k) * 600_000,
+            currentPrice: price,
+            activeBinId: binId,
+            fees24hUsd,
+            volume24hUsd: fees24hUsd * 100,
+            statsSource,
+            binArray: makeBinArray(binId),
+          }),
+        );
+      }
+      return snapshotsToTicks(snaps);
+    };
+    const taConfig = (enabled: boolean): BacktestConfig => ({
+      ...BASE_CONFIG,
+      minHoldTicks: 1,
+      driftThreshold: 10,
+      ilProtectionEnabled: false,
+      taExhaustionEnabled: enabled,
+      taMaturityFloor: false, // isolate the vote from the 12h fallback
+    });
+
+    it("records a ta-exhaustion exit on the confluence (and none when disabled)", () => {
+      const on = runBacktestFromTicks(riseTicks(), taConfig(true));
+      expect(on.exitsByReason?.["ta-exhaustion"] ?? 0).toBeGreaterThan(0);
+
+      const off = runBacktestFromTicks(riseTicks(), taConfig(false));
+      expect(off.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("dynamic maturity floor binds from covered fees before the 12h fallback (BR8 HIGH regression)", () => {
+      // High-fee strip: accrued fees cover the modeled round trip long
+      // before 12h, so the break-even floor (≈0h) lets TA fire at ~8h.
+      // With round-trip costs explicitly zeroed, break-even is unmeasurable
+      // and the 12h fallback blocks the same exit — pins live defaults.
+      const covered = runBacktestFromTicks(riseTicks(7_200), {
+        ...taConfig(true),
+        taMaturityFloor: true,
+      });
+      expect(covered.exitsByReason?.["ta-exhaustion"] ?? 0).toBeGreaterThan(0);
+
+      const zeroRt = runBacktestFromTicks(riseTicks(7_200), {
+        ...taConfig(true),
+        taMaturityFloor: true,
+        taRoundTripSwapCostPct: 0,
+        taRoundTripHarvestCostUsd: 0,
+        taRoundTripTxCostUsd: 0,
+      });
+      expect(zeroRt.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("heuristic-source closes never vote (live measured-source filter)", () => {
+      const result = runBacktestFromTicks(riseTicks(300, "heuristic"), taConfig(true));
+      expect(result.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("TA projection debits the settlement close cost + entry charge (BR8 review)", () => {
+      // 100% exit-cost override: settlement would charge the full notional,
+      // so the projection must go deeply negative and the P&L gate blocks —
+      // even though the modeled paper costs alone would pass it.
+      // taMinFeeIlRatio 999 closes the fee/IL alternative leg (ratio caps
+      // at 20), isolating the projection leg of the gate.
+      const blocked = runBacktestFromTicks(riseTicks(), {
+        ...taConfig(true),
+        taRequireNonnegativePnl: true,
+        taMinFeeIlRatio: 999,
+        exitCostBps: 10_000,
+      });
+      expect(blocked.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
+
+      // 50% entry charge: paid entry cost eats the modeled gain.
+      const entryBlocked = runBacktestFromTicks(riseTicks(), {
+        ...taConfig(true),
+        taRequireNonnegativePnl: true,
+        taMinFeeIlRatio: 999,
+        entryCostBps: 5_000,
+      });
+      expect(entryBlocked.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
+    }, 15_000);
+  });
+
+  describe("trailingMedianTickDeltaMs (no look-ahead)", () => {
+    const ticksOf = (deltas: number[]) => {
+      const ticks: Array<{ pool: { timestamp: number } }> = [{ pool: { timestamp: 0 } }];
+      let t = 0;
+      for (const d of deltas) {
+        t += d;
+        ticks.push({ pool: { timestamp: t } });
+      }
+      return ticks;
+    };
+
+    it("appends to the future never change an earlier decision's cadence", () => {
+      const base = ticksOf(Array.from({ length: 40 }, () => 600_000));
+      const extended = ticksOf([
+        ...Array.from({ length: 40 }, () => 600_000),
+        ...Array.from({ length: 40 }, () => 3_600_000),
+      ]);
+      expect(trailingMedianTickDeltaMs(base, 39)).toBe(600_000);
+      expect(trailingMedianTickDeltaMs(extended, 39)).toBe(600_000);
+      // …while a full-history median WOULD have shifted to 1h (the old bug).
+      expect(trailingMedianTickDeltaMs(extended, extended.length - 1)).toBeGreaterThan(600_000);
+    });
   });
 });
