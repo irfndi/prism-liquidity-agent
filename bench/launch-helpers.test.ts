@@ -24,6 +24,7 @@ import {
   resolveScaleInTrigger,
   resolveRunnerSizeUsd,
   trackLaunchFeePeak,
+  trailingEquityUsd,
 } from "../engine/cycle/launch-helpers.js";
 
 describe("measureCurrentLaunchFees1h", () => {
@@ -86,6 +87,66 @@ describe("computeTrailingDrawdown / computeUnrealizedPnlPct", () => {
   it("is 0 when the deposit is unknown", () => {
     expect(computeUnrealizedPnlPct(0, 50)).toBe(0);
     expect(computeUnrealizedPnlPct(100, 110)).toBeCloseTo(0.1, 12);
+  });
+});
+
+describe("trailingEquityUsd (equity stock for the trailing stop)", () => {
+  const base = {
+    currentValueUsd: 100,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    depositedUsd: 100,
+    entryAmountXUsd: 50,
+    entryAmountYUsd: 50,
+  };
+
+  it("no banked fees: equity is the mark", () => {
+    expect(trailingEquityUsd(base)).toBe(100);
+  });
+
+  it("banked fees/rewards add to the mark (fee-positive dip is not a drawdown)", () => {
+    // Mark dipped 11% but $15 of fees are banked: equity drawdown vs a
+    // $100 deposit peak is ~0 — the old mark-only stop exited here.
+    const dipped = trailingEquityUsd({
+      ...base,
+      currentValueUsd: 89,
+      cumulativeFeesClaimedUsd: 15,
+    });
+    expect(dipped).toBe(104);
+    // Negative drawdown (equity above the seed peak) never breaches.
+    expect(computeTrailingDrawdown(dipped, 100, 100).drawdown).toBeCloseTo(-0.04, 12);
+  });
+
+  it("recompounded fees are netted out (no double count after compound)", () => {
+    // Claimed $10, compounded it back: mark and basis both +$10, banked
+    // contribution must stay $0 beyond the mark itself.
+    const afterCompound = trailingEquityUsd({
+      currentValueUsd: 110,
+      cumulativeFeesClaimedUsd: 10,
+      cumulativeRewardsClaimedUsd: 0,
+      depositedUsd: 110,
+      entryAmountXUsd: 50,
+      entryAmountYUsd: 50,
+    });
+    expect(afterCompound).toBe(110);
+  });
+
+  it("legacy rows without entry legs count banked fees in full", () => {
+    expect(
+      trailingEquityUsd({
+        ...base,
+        entryAmountXUsd: null,
+        entryAmountYUsd: null,
+        cumulativeFeesClaimedUsd: 7,
+        cumulativeRewardsClaimedUsd: 3,
+      }),
+    ).toBe(110);
+  });
+
+  it("banked contribution floors at 0", () => {
+    expect(trailingEquityUsd({ ...base, depositedUsd: 500, cumulativeFeesClaimedUsd: 1 })).toBe(
+      100,
+    );
   });
 });
 

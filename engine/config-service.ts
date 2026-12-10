@@ -215,6 +215,10 @@ export interface AppConfig {
   readonly tvlDropExitPct: number;
   readonly volumeAuthThreshold: number;
   readonly minRebalanceIntervalMs: number;
+  /** Hard floor (ms) under the OOR-grace interval bypass: grace expiry may
+   *  override `minRebalanceIntervalMs` but never this floor, so a trending
+   *  pool cannot rebalance every few minutes. Default 1h; 0 disables. */
+  readonly rebalanceGraceFloorMs?: number;
   readonly minRebalanceNetBenefitUsd: number;
   readonly confidenceThreshold: number;
   readonly paperPortfolioUsd: number;
@@ -396,6 +400,13 @@ export interface AppConfig {
   /** Minimum position age before the TA-exhaustion EXIT may fire (#237).
    *  0 disables the floor (default). */
   readonly taExhaustionMinHoldMs?: number;
+  /** Floor the TA exit at the position's dynamic economic maturity
+   *  (break-even hold from realized fees, hold-policy) in addition to
+   *  `taExhaustionMinHoldMs`. Default true: without it the gate fired at
+   *  median 0.9h holds — before fees could cover the round trip — making
+   *  it a price-noise exit that paid certain costs. False restores the
+   *  static-only floor. */
+  readonly taExhaustionMaturityFloor?: boolean;
   /** Require non-negative projected P&L before the TA-exhaustion EXIT fires
    *  (#237). Default false; a measured fee/IL at or above
    *  `taExhaustionMinFeeIlRatio` satisfies the gate's alternative leg. */
@@ -1419,6 +1430,7 @@ const loadConfig = Effect.gen(function* () {
     0,
     24 * 60 * 60 * 1000,
   );
+  const rebalanceGraceFloorMs = yield* validatedNumber("REBALANCE_GRACE_FLOOR_MS", 0, 3_600_000);
   const minRebalanceNetBenefitUsd = yield* validatedNumber("MIN_REBALANCE_NET_BENEFIT_USD", 0, 10);
   const confidenceThreshold = yield* validatedNumber("CONFIDENCE_THRESHOLD", 0, 0.65, 1);
   const paperPortfolioUsd = yield* validatedNumber("PAPER_PORTFOLIO_USD", 1, 10_000);
@@ -2350,6 +2362,9 @@ const loadConfig = Effect.gen(function* () {
     0,
     604_800_000,
   );
+  const taExhaustionMaturityFloor = yield* Config.Boolean("TA_EXHAUSTION_MATURITY_FLOOR").pipe(
+    Effect.orElseSucceed(() => true),
+  );
   const taExhaustionRequireNonnegativePnl = yield* Config.Boolean(
     "TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL",
   ).pipe(Effect.orElseSucceed(() => false));
@@ -2619,6 +2634,7 @@ const loadConfig = Effect.gen(function* () {
     tvlDropExitPct,
     volumeAuthThreshold,
     minRebalanceIntervalMs,
+    rebalanceGraceFloorMs,
     minRebalanceNetBenefitUsd,
     confidenceThreshold,
     paperPortfolioUsd,
@@ -2693,6 +2709,7 @@ const loadConfig = Effect.gen(function* () {
     taExhaustionEnabled,
     taExhaustionRsiThreshold,
     taExhaustionMinHoldMs,
+    taExhaustionMaturityFloor,
     taExhaustionRequireNonnegativePnl,
     taExhaustionMinFeeIlRatio,
     backtestTolerateEmptyBins,

@@ -648,6 +648,8 @@ export interface AgentRebalanceCapitalGateInput {
   readonly minRebalanceIntervalMs: number;
   /** When true (OOR grace expired), min-interval may be bypassed. */
   readonly oorGraceExpired: boolean;
+  /** Hard floor (ms) the grace bypass may never cross; absent/0 = no floor. */
+  readonly minIntervalFloorMs?: number | undefined;
   readonly rebalanceGasCostSol: number;
   readonly solPriceUsd: number;
   readonly positionDailyFeesUsd: number;
@@ -671,6 +673,15 @@ export function evaluateAgentRebalanceCapitalGates(
   input: AgentRebalanceCapitalGateInput,
 ): AgentRebalanceGateResult {
   const timeSinceRebal = input.now - input.lastRebalanceAt;
+  const floorMs = input.minIntervalFloorMs ?? 0;
+  if (floorMs > 0 && timeSinceRebal < floorMs) {
+    return {
+      approved: false,
+      reason:
+        `Agent REBALANCE blocked by min-interval floor: ${timeSinceRebal}ms < ` +
+        `${floorMs}ms (OOR grace cannot bypass the floor)`,
+    };
+  }
   if (timeSinceRebal < input.minRebalanceIntervalMs && !input.oorGraceExpired) {
     return {
       approved: false,

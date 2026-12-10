@@ -246,6 +246,7 @@ import {
   resolveScaleInSolCost,
   resolveScaleInTrigger,
   trackLaunchFeePeak,
+  trailingEquityUsd,
 } from "./cycle/launch-helpers.js";
 
 import type {
@@ -11120,9 +11121,21 @@ export const program = Effect.gen(function* () {
           // NOT a valuation of what a close would withdraw, while paper's
           // fallback is exactly the mark its settlement books.
           pos.valueMarkKnown = realMark !== null || pos.positionPubKey == null;
+          // Peak tracks the trailing-stop EQUITY stock (mark + banked fees
+          // net of recompounded), not the fee-blind principal mark — see
+          // trailingEquityUsd. Legacy mark-only peaks are ≤ equity peaks, so
+          // the first post-deploy cycles can only understate drawdown.
+          const equityValueUsd = trailingEquityUsd({
+            currentValueUsd: estimatedValue,
+            cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+            cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+            depositedUsd: pos.depositedUsd,
+            entryAmountXUsd: pos.entryAmountXUsd,
+            entryAmountYUsd: pos.entryAmountYUsd,
+          });
           const highest = pos.highestValueUsd ?? pos.depositedUsd;
-          if (estimatedValue > highest) {
-            pos.highestValueUsd = estimatedValue;
+          if (equityValueUsd > highest) {
+            pos.highestValueUsd = equityValueUsd;
           }
           // Paper notional-fee accrual (parity with live): a paper position
           // never claims on-chain, so accrue its concentration-aware GROSS
@@ -11391,7 +11404,7 @@ export const program = Effect.gen(function* () {
         }
         if (launchReason === "drawdown") {
           return describeLaunchDrawdownExit(
-            pos.currentValueUsd,
+            trailingEquityUsd(pos),
             resolveLaunchDrawdownPct(
               pos.launchRunner,
               config.launchRunnerDrawdownPct,
@@ -11422,7 +11435,10 @@ export const program = Effect.gen(function* () {
           ),
           currentFees1hUsd: fees.currentFees1hUsd,
           peakFees1hUsd: fees.peakFees1hUsd,
-          currentValueUsd: pos.currentValueUsd,
+          // Equity stock vs equity peak (highestValueUsd now tracks equity):
+          // comparing banked-fee-inclusive peak to a fee-exclusive mark
+          // would overstate drawdown by the banked amount.
+          currentValueUsd: trailingEquityUsd(pos),
           // Seed the drawdown peak from the deposit: highestValueUsd stays
           // null until the position appreciates, so an initial 25% loss
           // would otherwise never trip the drawdown gate.
@@ -11676,14 +11692,36 @@ export const program = Effect.gen(function* () {
               buildW15ExitReasoning(w15Signals.depeg, w15Signals.liquidityDrain),
             );
           }
-          function taPolicy() {
-            return resolveTaExhaustionPolicy({
+          function taPolicy(position: PositionRecord) {
+            const base = resolveTaExhaustionPolicy({
               enabled: config.taExhaustionEnabled,
               rsiThreshold: config.taExhaustionRsiThreshold,
               minHoldMs: config.taExhaustionMinHoldMs,
               requireNonnegativePnl: config.taExhaustionRequireNonnegativePnl,
               minFeeIlRatio: config.taExhaustionMinFeeIlRatio,
             });
+            // Dynamic maturity floor (TA_EXHAUSTION_MATURITY_FLOOR, default
+            // on): the TA exit may not fire before this position's realized
+            // fees cover one round trip — the same break-even identity
+            // economicExitMature applies to fee/IL and yield-regression
+            // exits. Without it the gate fired at ~0.9h median holds and
+            // paid certain round-trip costs for a noise-spike price leg.
+            // A zero-fee position falls back to MIN_YIELD_EXIT_AGE_MS.
+            if (config.taExhaustionMaturityFloor !== true) return base;
+            const ageMs = Math.max(Date.now() - position.timestamp, 0);
+            const maturityMs = resolveExitMaturityMs({
+              ageMs,
+              accruedFeesUsd: position.cumulativeFeesClaimedUsd,
+              roundTripCostUsd: liveCloseCostsUsd({
+                positionSizeUsd: position.depositedUsd,
+                ageDays: ageMs / DAY_MS,
+                swapCostPct: config.runnerSwapCostPct ?? 0,
+                harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
+                txCostUsd: config.harvestTxCostUsdEst ?? 0,
+              }),
+              fallbackMs: config.minYieldExitAgeMs ?? 43_200_000,
+            });
+            return maturityMs > base.minHoldMs ? { ...base, minHoldMs: maturityMs } : base;
           }
           // Mirror the EXIT execution dispatch: live mode always uses live
           // accounting, and paper mode's PAPER_MODE_EXIT_LIVE hybrid uses it for
@@ -11756,7 +11794,7 @@ export const program = Effect.gen(function* () {
             position: PositionRecord,
           ): Effect.Effect<AgentDecision | null, never> {
             return Effect.gen(function* () {
-              const policy = taPolicy();
+              const policy = taPolicy(position);
               const ageMs = Math.max(Date.now() - position.timestamp, 0);
               // Pure preflight: the per-position DB/SDK reads below only run
               // when the confluence would actually vote.
@@ -12074,9 +12112,19 @@ export const program = Effect.gen(function* () {
         }
 
         return Effect.gen(function* () {
+          // Launch positions are exempt: the launch lifecycle's own
+          // drawdown (25% shakeout-tolerant) owns their downside. The
+          // generic trailing stop preempted it — a dip-anchored runner sits
+          // underwater by design pre-fill, and a 10-20% generic stop fired
+          // before the ladder could fill.
+          if (pos.positionMode === "launch") return null;
           const estimatedValue = pos.currentValueUsd;
+          // Equity-based drawdown (mark + banked fees net of recompounded
+          // vs the equity peak) — a fee-blind mark drawdown crystallized
+          // round trips on positions whose banked fees already covered the dip.
+          const equityValueUsd = trailingEquityUsd(pos);
           const { highest, drawdown } = computeTrailingDrawdown(
-            pos.currentValueUsd,
+            equityValueUsd,
             pos.highestValueUsd,
             pos.depositedUsd,
           );
@@ -12825,10 +12873,17 @@ export const program = Effect.gen(function* () {
             bleed.reason,
           );
           if (exitDecision) return exitDecision;
+          // Grace expiry may bypass the drift condition and the configured
+          // interval — but never the hard floor: without it a trending pool
+          // rebalances every ~10-30 min (3 cycles to re-expire grace).
+          const intervalSatisfied =
+            timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired;
+          const floorSatisfied = timeSinceRebal >= (config.rebalanceGraceFloorMs ?? 3_600_000);
           if (
             !isRunnerPosition &&
             (driftPct > 0.6 || oorGraceExpired) &&
-            (timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired)
+            intervalSatisfied &&
+            floorSatisfied
           ) {
             const rebalanced = yield* runPhase2Rebalance(pos, driftPct, positionCenter);
             if (rebalanced) return rebalanced;
@@ -14844,6 +14899,7 @@ export const program = Effect.gen(function* () {
                 lastRebalanceAt: gatePos.lastRebalanceAt ?? 0,
                 minRebalanceIntervalMs: config.minRebalanceIntervalMs,
                 oorGraceExpired,
+                minIntervalFloorMs: config.rebalanceGraceFloorMs ?? 3_600_000,
                 rebalanceGasCostSol: config.rebalanceGasCostSol,
                 solPriceUsd: config.solPriceUsd,
                 positionDailyFeesUsd,
@@ -16723,8 +16779,32 @@ export const program = Effect.gen(function* () {
     ),
   );
 
+  // Start-time pacing: the next cycle is scheduled from the PREVIOUS
+  // cycle's start, not its completion. Sleep-then-cycle drifted the
+  // effective cadence to interval+duration (120s nominal → 261s actual on
+  // the box: −54% cycles/day, and every cycle-counted gate silently
+  // stretched). An overrun starts the next cycle immediately and warns —
+  // cycles still never overlap (single fiber).
   const schedulerFiber = yield* Effect.forkChild(
-    Effect.forever(Effect.sleep(config.scanIntervalMs).pipe(Effect.andThen(runScheduledCycle))),
+    Effect.gen(function* () {
+      // First scheduled cycle lands one interval after boot (the startup
+      // cycle above already ran); later cycles pace start-to-start.
+      let nextStartAtMs = Date.now() + config.scanIntervalMs;
+      while (!shuttingDown) {
+        const waitMs = nextStartAtMs - Date.now();
+        if (waitMs > 0) yield* Effect.sleep(waitMs);
+        const startedAtMs = Date.now();
+        yield* runScheduledCycle;
+        const elapsedMs = Date.now() - startedAtMs;
+        if (elapsedMs > config.scanIntervalMs) {
+          logger.warn(
+            "Scan cycle overran its interval — next cycle starts immediately (cadence slips until cycles fit)",
+            { elapsedMs, intervalMs: config.scanIntervalMs },
+          );
+        }
+        nextStartAtMs = startedAtMs + config.scanIntervalMs;
+      }
+    }),
   );
 
   const gracefulShutdown = (signal: string) => {

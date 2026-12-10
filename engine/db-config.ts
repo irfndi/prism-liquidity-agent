@@ -364,6 +364,18 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     field: "minRebalanceIntervalMs",
     min: 0,
   },
+  {
+    envKey: "REBALANCE_GRACE_FLOOR_MS",
+    kind: "number",
+    field: "rebalanceGraceFloorMs",
+    min: 0,
+    default: 3_600_000,
+  },
+  {
+    envKey: "TA_EXHAUSTION_MATURITY_FLOOR",
+    kind: "boolean",
+    field: "taExhaustionMaturityFloor",
+  },
   { envKey: "IDLE_REDEPLOY_ENABLED", kind: "boolean", field: "idleRedeployEnabled" },
   {
     envKey: "IDLE_REDEPLOY_THRESHOLD_USD",
