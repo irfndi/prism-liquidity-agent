@@ -1118,6 +1118,34 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Snapshot capture enrichments for replay parity: leg mints, farm flags,
+    // Data-API fee/TVL windows (1h/12h/24h), per-pool base fee %, and the
+    // bin-utilization/reserves scalars computed at capture. All nullable —
+    // legacy rows keep NULL (unknown), which replay treats conservatively.
+    version: 30,
+    name: "snapshot_capture_columns",
+    up(db) {
+      if (!hasTable(db, "pool_snapshots")) return;
+      const columns: ReadonlyArray<readonly [string, string]> = [
+        ["token_x_mint", "TEXT"],
+        ["token_y_mint", "TEXT"],
+        ["has_farm", "INTEGER"],
+        ["farm_apr_pct", "REAL"],
+        ["fee_tvl_ratio_1h", "REAL"],
+        ["fee_tvl_ratio_12h", "REAL"],
+        ["fee_tvl_ratio_24h", "REAL"],
+        ["base_fee_pct", "REAL"],
+        ["bin_utilization", "REAL"],
+        ["reserves_known", "INTEGER"],
+      ];
+      for (const [name, type] of columns) {
+        if (!hasColumn(db, "pool_snapshots", name)) {
+          db.exec(`ALTER TABLE pool_snapshots ADD COLUMN ${name} ${type}`);
+        }
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

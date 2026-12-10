@@ -200,7 +200,24 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
     // unknown APR keeps null here — computeMetrics reports 0 for it.
     farmAprPct: stats.hasFarm === true ? stats.farmApr : null,
     statsSource: "datapi",
+    // Per-pool base fee + fee/TVL windows ride the enriched state so
+    // capture persists them (schema v30) and replay ticks restore them —
+    // the generic binStep fee model overstates per-pool base fees ~4x.
+    baseFeePct: stats.baseFeePct ?? null,
+    feeYieldWindows: feeYieldWindowsFromStats(stats),
   };
+}
+
+/** Fee/TVL window map from Data-API ratios; only present windows included. */
+function feeYieldWindowsFromStats(stats: MeteoraPoolStats) {
+  const windows: Record<string, number> = {};
+  if (stats.feeTvlRatio30m != null) windows["30m"] = stats.feeTvlRatio30m;
+  if (stats.feeTvlRatio1h != null) windows["1h"] = stats.feeTvlRatio1h;
+  if (stats.feeTvlRatio2h != null) windows["2h"] = stats.feeTvlRatio2h;
+  if (stats.feeTvlRatio4h != null) windows["4h"] = stats.feeTvlRatio4h;
+  if (stats.feeTvlRatio12h != null) windows["12h"] = stats.feeTvlRatio12h;
+  if (stats.feeTvlRatio24h != null) windows["24h"] = stats.feeTvlRatio24h;
+  return windows;
 }
 
 // ─── Live layer ──────────────────────────────────────────────────────────────

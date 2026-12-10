@@ -1235,12 +1235,23 @@ export function runBacktestFromTicks(
   };
 }
 
+/** Fee-window map from a v30 snapshot; null when no window was captured
+ *  (consumers keep their unassessable fallback, never a fabricated zero). */
+function snapshotFeeYieldWindows(s: PoolSnapshot): Record<string, number> | undefined {
+  const windows: Record<string, number> = {};
+  if (s.feeTvlRatio1h != null) windows["1h"] = s.feeTvlRatio1h;
+  if (s.feeTvlRatio12h != null) windows["12h"] = s.feeTvlRatio12h;
+  if (s.feeTvlRatio24h != null) windows["24h"] = s.feeTvlRatio24h;
+  return Object.keys(windows).length > 0 ? windows : undefined;
+}
+
 export function snapshotsToTicks(snaps: ReadonlyArray<PoolSnapshot>): HistoryTick[] {
   return snaps.map((s) => {
+    const feeYieldWindows = snapshotFeeYieldWindows(s);
     const pool: PoolState = {
       address: s.poolAddress,
-      tokenX: "",
-      tokenY: "",
+      tokenX: s.tokenXMint ?? "",
+      tokenY: s.tokenYMint ?? "",
       tokenXSymbol: s.tokenXSymbol,
       tokenYSymbol: s.tokenYSymbol,
       tvlUsd: s.tvlUsd,
@@ -1255,6 +1266,10 @@ export function snapshotsToTicks(snaps: ReadonlyArray<PoolSnapshot>): HistoryTic
       // datapi snapshot replays gate-on, a source-less legacy row replays as the
       // conservative "heuristic" (gate off). Never leave the tick undefined.
       statsSource: s.statsSource ?? "heuristic",
+      hasFarm: s.hasFarm ?? null,
+      farmAprPct: s.farmAprPct ?? null,
+      baseFeePct: s.baseFeePct ?? null,
+      feeYieldWindows,
     };
     return { pool, binArray: s.binArray };
   });

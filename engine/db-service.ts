@@ -864,8 +864,11 @@ export const DbLive = (dbPath?: string) =>
               `INSERT OR REPLACE INTO pool_snapshots (
               pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
               fees_24h_usd, apr, current_price, bin_step,
-              token_x_symbol, token_y_symbol, bin_array_json, stats_source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              token_x_symbol, token_y_symbol, bin_array_json, stats_source,
+              token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+              fee_tvl_ratio_1h, fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+              base_fee_pct, bin_utilization, reserves_known
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               snapshot.poolAddress,
               snapshot.timestamp,
               snapshot.activeBinId,
@@ -879,6 +882,16 @@ export const DbLive = (dbPath?: string) =>
               snapshot.tokenYSymbol,
               serializeBinArray(snapshot.binArray),
               snapshot.statsSource ?? "heuristic",
+              orNull(snapshot.tokenXMint),
+              orNull(snapshot.tokenYMint),
+              writeBooleanColumn(snapshot.hasFarm),
+              orNull(snapshot.farmAprPct),
+              orNull(snapshot.feeTvlRatio1h),
+              orNull(snapshot.feeTvlRatio12h),
+              orNull(snapshot.feeTvlRatio24h),
+              orNull(snapshot.baseFeePct),
+              orNull(snapshot.binUtilization),
+              writeBooleanColumn(snapshot.reservesKnown),
             );
           }),
 
@@ -1940,6 +1953,18 @@ function rowToSnapshot(row: DbRow): PoolSnapshot {
     tokenYSymbol: String((row.token_y_symbol ?? "") as unknown),
     binArray: deserializeBinArray(String(row.bin_array_json)),
     statsSource: parseStatsSource(String(row.stats_source)),
+    // v30 capture enrichments: absent columns (pre-v30 rows read during
+    // migration) and NULLs both surface as null = unknown.
+    tokenXMint: row.token_x_mint == null ? undefined : String(row.token_x_mint),
+    tokenYMint: row.token_y_mint == null ? undefined : String(row.token_y_mint),
+    hasFarm: nullableBooleanColumn(row.has_farm),
+    farmAprPct: nullableNumberColumn(row.farm_apr_pct),
+    feeTvlRatio1h: nullableNumberColumn(row.fee_tvl_ratio_1h),
+    feeTvlRatio12h: nullableNumberColumn(row.fee_tvl_ratio_12h),
+    feeTvlRatio24h: nullableNumberColumn(row.fee_tvl_ratio_24h),
+    baseFeePct: nullableNumberColumn(row.base_fee_pct),
+    binUtilization: nullableNumberColumn(row.bin_utilization),
+    reservesKnown: nullableBooleanColumn(row.reserves_known),
   };
 }
 

@@ -9925,8 +9925,9 @@ export const program = Effect.gen(function* () {
       // the TVL-drop EXIT are dead code without per-cycle history. The full
       // bin-array detail is only stored under ENABLE_SNAPSHOT_CAPTURE (paper)
       // as before; routine rows stay lightweight.
-      yield* db
-        .saveSnapshot({
+      function buildPersistedSnapshot(): PoolSnapshot {
+        const windowRatio = (key: string): number | null => pool.feeYieldWindows?.[key] ?? null;
+        return {
           poolAddress: poolAddress,
           timestamp: pool.timestamp,
           activeBinId: pool.activeBinId,
@@ -9939,6 +9940,23 @@ export const program = Effect.gen(function* () {
           statsSource: pool.statsSource,
           tokenXSymbol: pool.tokenXSymbol,
           tokenYSymbol: pool.tokenYSymbol,
+          // v30 capture enrichments: everything replay needs that the 24h
+          // aggregates alone cannot reconstruct — leg mints (safety/W15
+          // replay), farm flags (score/confidence terms), Data-API fee
+          // windows (stable-fee expected-profit + launch decay), per-pool
+          // base fee (modeled-fee honesty), and the bin-utilization scalar
+          // computed from the FULL fetched bins even when the stored
+          // bin_array_json below is the lightweight empty-bins form.
+          tokenXMint: pool.tokenX,
+          tokenYMint: pool.tokenY,
+          hasFarm: pool.hasFarm ?? null,
+          farmAprPct: pool.farmAprPct ?? null,
+          feeTvlRatio1h: windowRatio("1h"),
+          feeTvlRatio12h: windowRatio("12h"),
+          feeTvlRatio24h: windowRatio("24h"),
+          baseFeePct: pool.baseFeePct ?? null,
+          binUtilization: strategy.computeBinUtilization(binArray),
+          reservesKnown: binArray.reservesKnown ?? null,
           binArray:
             config.enableSnapshotCapture && config.paperTrading
               ? { ...binArray, binStep: pool.binStep }
@@ -9950,13 +9968,14 @@ export const program = Effect.gen(function* () {
                   binStep: pool.binStep,
                   reservesKnown: binArray.reservesKnown,
                 },
-        })
-        .pipe(
-          Effect.catch((err) => {
-            console.warn("Snapshot save failed", { pool: poolAddress, err });
-            return Effect.void;
-          }),
-        );
+        };
+      }
+      yield* db.saveSnapshot(buildPersistedSnapshot()).pipe(
+        Effect.catch((err) => {
+          console.warn("Snapshot save failed", { pool: poolAddress, err });
+          return Effect.void;
+        }),
+      );
       return { previousSnapshot, previousSnapshots, w15Signals };
     });
   }

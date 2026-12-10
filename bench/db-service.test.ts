@@ -296,6 +296,104 @@ describe("DbService — setMetadataBatch (Gemini review)", () => {
   });
 });
 
+describe("DbService — snapshot capture columns (v30)", () => {
+  it("round-trips mints/farm/fee-windows/base-fee/bin-utilization", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveSnapshot({
+          poolAddress: "PoolV30",
+          timestamp: 1_800_000_000_000,
+          activeBinId: 5000,
+          tvlUsd: 100_000,
+          volume24hUsd: 30_000,
+          fees24hUsd: 300,
+          apr: 60,
+          currentPrice: 150,
+          binStep: 10,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "USDC",
+          binArray: {
+            lowerBinId: 4980,
+            upperBinId: 5020,
+            bins: [],
+            activeBinId: 5000,
+            binStep: 10,
+            reservesKnown: true,
+          },
+          statsSource: "datapi",
+          tokenXMint: "MintX111",
+          tokenYMint: "MintY222",
+          hasFarm: true,
+          farmAprPct: 42.5,
+          feeTvlRatio1h: 0.05,
+          feeTvlRatio12h: 0.12,
+          feeTvlRatio24h: 0.3,
+          baseFeePct: 0.35,
+          binUtilization: 0.62,
+          reservesKnown: true,
+        });
+        const snaps = yield* db.getSnapshots("PoolV30", 0, 1_900_000_000_000);
+        return snaps[0];
+      }),
+      layer,
+    );
+    expect(result).toBeDefined();
+    const snap = result!;
+    expect(snap.tokenXMint).toBe("MintX111");
+    expect(snap.tokenYMint).toBe("MintY222");
+    expect(snap.hasFarm).toBe(true);
+    expect(snap.farmAprPct).toBeCloseTo(42.5, 9);
+    expect(snap.feeTvlRatio1h).toBeCloseTo(0.05, 12);
+    expect(snap.feeTvlRatio12h).toBeCloseTo(0.12, 12);
+    expect(snap.feeTvlRatio24h).toBeCloseTo(0.3, 12);
+    expect(snap.baseFeePct).toBeCloseTo(0.35, 12);
+    expect(snap.binUtilization).toBeCloseTo(0.62, 12);
+    expect(snap.reservesKnown).toBe(true);
+  });
+
+  it("legacy snapshots without v30 fields read back null/undefined (unknown)", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveSnapshot({
+          poolAddress: "PoolLegacy",
+          timestamp: 1_800_000_000_000,
+          activeBinId: 5000,
+          tvlUsd: 100_000,
+          volume24hUsd: 30_000,
+          fees24hUsd: 300,
+          apr: 60,
+          currentPrice: 150,
+          binStep: 10,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "USDC",
+          binArray: {
+            lowerBinId: 4980,
+            upperBinId: 5020,
+            bins: [],
+            activeBinId: 5000,
+            binStep: 10,
+          },
+          statsSource: "datapi",
+        });
+        const snaps = yield* db.getSnapshots("PoolLegacy", 0, 1_900_000_000_000);
+        return snaps[0];
+      }),
+      layer,
+    );
+    expect(result).toBeDefined();
+    const snap = result!;
+    expect(snap.tokenXMint).toBeUndefined();
+    expect(snap.hasFarm).toBeNull();
+    expect(snap.feeTvlRatio1h).toBeNull();
+    expect(snap.binUtilization).toBeNull();
+    expect(snap.reservesKnown).toBeNull();
+  });
+});
+
 describe("DbService — price-scale migration", () => {
   it("rescales legacy raw entry_price_usd and current_price and marks applied", () => {
     const layer = DbLive(":memory:");
