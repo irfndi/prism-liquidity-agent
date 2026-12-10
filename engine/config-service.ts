@@ -758,6 +758,9 @@ export interface AppConfig {
   readonly maxPerPoolAllocationPct: number;
   /** Hard cap on number of simultaneously open positions. */
   readonly maxOpenPositions: number;
+  /** Normal-lane sub-cap on open positions (AX-I). 0 = unlimited (global
+   *  cap only); launch/fallen-angel/hot-window lanes are unaffected. */
+  readonly normalLaneMaxOpenPositions?: number;
   /**
    * Max simultaneous positions on a single pool (Wave 10). DLMM natively
    * supports many positions per pool (e.g. a tight+wide range pair); the
@@ -1664,6 +1667,14 @@ const loadConfig = Effect.gen(function* () {
     1.0,
   );
   const maxOpenPositions = yield* validatedNumber("MAX_OPEN_POSITIONS", 1, 3);
+  // Normal-lane sub-cap (AX-I): 0 = unlimited (global cap only). Launch /
+  // fallen-angel / hot-window lanes keep their own sub-caps regardless.
+  const normalLaneMaxOpenPositions = yield* validatedNumber(
+    "NORMAL_LANE_MAX_OPEN_POSITIONS",
+    0,
+    0,
+    10_000,
+  );
   const maxPositionsPerPool = yield* validatedNumber("MAX_POSITIONS_PER_POOL", 1, 2);
   // Hard USD ceiling per conservative entry (the sizing formula's cap term).
   // Raisable for high-frequency rotation profiles where the default $500
@@ -2903,6 +2914,7 @@ const loadConfig = Effect.gen(function* () {
     oorRecoveryForceRebalanceThreshold,
     maxPerPoolAllocationPct,
     maxOpenPositions,
+    normalLaneMaxOpenPositions,
     maxPositionsPerPool,
     maxEntrySizeUsd,
     entrySizeFloorUsd,

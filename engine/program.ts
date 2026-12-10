@@ -28,6 +28,7 @@ import {
   estimateRecoveryProbability,
   shouldHoldForRecovery,
   evolveThresholds,
+  laneCapAllows,
   computeSignalWeights,
   weightedEntryScore,
   driftGateRejected,
@@ -41,7 +42,7 @@ import {
   DEFAULT_MOMENTUM_CONF_BOOST,
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
 } from "./strategy-service.js";
-import type { EvolvableThresholds } from "./strategy-service.js";
+import type { EvolvableThresholds, LaneOutcomeRecord } from "./strategy-service.js";
 import { BlacklistLive } from "./blacklist-service.js";
 import { AuditLive } from "./audit-service.js";
 import { ScreenerLive, type ScreenerConfig } from "./screener-service.js";
@@ -6651,6 +6652,92 @@ export const program = Effect.gen(function* () {
 
   yield* loadEvolvedThresholds;
 
+  // ─── Per-lane evolved thresholds (AX-I) ─────────────────────────────────
+  // Outcomes carry the producing lane (signal_snapshots.position_mode);
+  // each lane evolves its own thresholds so launch-runner outcomes cannot
+  // tighten the normal lane's exits (and vice versa). Consumed only where
+  // the lane is already known (position-known EXIT/HOLD sites); ENTER and
+  // pre-filter gates keep the global evolved thresholds (the lane is not
+  // known until branch dispatch). Signal weights stay global.
+  type LaneId = "normal" | "launch" | "fallen-angel" | "hot-window";
+  const LANE_IDS: ReadonlyArray<LaneId> = ["normal", "launch", "fallen-angel", "hot-window"];
+  function laneIdOf(mode: string | null | undefined): LaneId {
+    return mode === "launch" || mode === "fallen-angel" || mode === "hot-window" ? mode : "normal";
+  }
+  const laneThresholds: Record<LaneId, EvolvableThresholds> = {
+    normal: evolvedThresholds,
+    launch: evolvedThresholds,
+    "fallen-angel": evolvedThresholds,
+    "hot-window": evolvedThresholds,
+  };
+  function thresholdsFor(pos: PositionRecord): EvolvableThresholds {
+    return laneThresholds[laneIdOf(pos.positionMode)];
+  }
+  interface LaneThresholdsRecord {
+    readonly minFeeIlRatio?: unknown;
+    readonly volumeAuthThreshold?: unknown;
+    readonly minBinUtilization?: unknown;
+  }
+  function readFiniteLaneNumber<T>(value: T): number | null {
+    if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+    // SAFETY: The preceding runtime branch establishes the asserted primitive type.
+    const number = value as number;
+    return Number.isFinite(number) ? number : null;
+  }
+  function parseLaneThresholdsJson(raw: string): EvolvableThresholds | null {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+      // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
+      const rec = parsed as LaneThresholdsRecord;
+      const minFeeIlRatio = readFiniteLaneNumber(rec.minFeeIlRatio);
+      const volumeAuthThreshold = readFiniteLaneNumber(rec.volumeAuthThreshold);
+      const minBinUtilization = readFiniteLaneNumber(rec.minBinUtilization);
+      if (minFeeIlRatio === null || volumeAuthThreshold === null || minBinUtilization === null) {
+        return null;
+      }
+      return clampEvolvedThresholds({ minFeeIlRatio, volumeAuthThreshold, minBinUtilization });
+    } catch {
+      return null;
+    }
+  }
+
+  const loadLaneThresholds = Effect.gen(function* () {
+    for (const lane of LANE_IDS) {
+      const raw = yield* db
+        .getMetadata(`evolved_thresholds:${lane}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (raw === null) continue;
+      const parsed = parseLaneThresholdsJson(raw);
+      if (parsed !== null) laneThresholds[lane] = parsed;
+    }
+  });
+
+  yield* loadLaneThresholds;
+
+  /** Per-lane evolution pass over the same outcome window as the global one. */
+  const evolveLaneThresholds = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
+    Effect.gen(function* () {
+      for (const lane of LANE_IDS) {
+        const laneOutcomes = outcomes.filter((o) => laneIdOf(o.positionMode) === lane);
+        const laneResult = evolveThresholds(laneOutcomes, laneThresholds[lane], {
+          maxChangePct: config.evolutionMaxChangePct,
+          minOutcomes: config.evolutionInterval,
+        });
+        if (!laneResult.changed) continue;
+        laneThresholds[lane] = laneResult.thresholds;
+        yield* db
+          .setMetadata(`evolved_thresholds:${lane}`, JSON.stringify(laneResult.thresholds))
+          .pipe(Effect.catch(() => Effect.void));
+        console.info("[threshold-evolution] Evolved lane thresholds", {
+          lane,
+          minFeeIlRatio: laneResult.thresholds.minFeeIlRatio.toFixed(3),
+          volumeAuthThreshold: laneResult.thresholds.volumeAuthThreshold.toFixed(3),
+          minBinUtilization: laneResult.thresholds.minBinUtilization.toFixed(3),
+        });
+      }
+    });
+
   const tryEvolveThresholds = Effect.gen(function* () {
     const countStr = yield* db
       .getMetadata(EVOLUTION_COUNT_KEY)
@@ -6697,6 +6784,7 @@ export const program = Effect.gen(function* () {
         });
       }
     }
+    yield* evolveLaneThresholds(outcomes);
     yield* db.setMetadata(EVOLUTION_COUNT_KEY, "0").pipe(Effect.catch(() => Effect.void));
   });
 
@@ -8141,6 +8229,7 @@ export const program = Effect.gen(function* () {
           binStep: candidate.pool.binStep,
           action: decision.action,
           confidence: decision.confidence,
+          positionMode: decision.positionMode ?? null,
         })
         .pipe(Effect.catch(() => Effect.succeed(null)));
       // Token-level execution-failure breaker (Robinhood rule 12): a redeploy
@@ -12130,7 +12219,7 @@ export const program = Effect.gen(function* () {
       function checkVolumeAuthExit(
         pos: PositionRecord,
       ): Effect.Effect<AgentDecision | null, Error> {
-        if (hasMeasuredVolume(metrics) && volumeAuth < evolvedThresholds.volumeAuthThreshold) {
+        if (hasMeasuredVolume(metrics) && volumeAuth < thresholdsFor(pos).volumeAuthThreshold) {
           // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
           // fee-TREND signal — under hold-bias an in-range position keeps
           // collecting fees instead of being recycled through spread cost.
@@ -13039,7 +13128,7 @@ export const program = Effect.gen(function* () {
       ): AgentDecision | null {
         // HOLD — a held position with a healthy fee/IL and no recent warnings
         // stays put; anything else falls through to the pool's default HOLD.
-        if (!decision && feeIlRatio > evolvedThresholds.minFeeIlRatio && !hasRecentWarning) {
+        if (!decision && feeIlRatio > thresholdsFor(pos).minFeeIlRatio && !hasRecentWarning) {
           return {
             action: "HOLD",
             poolAddress,
@@ -14335,6 +14424,34 @@ export const program = Effect.gen(function* () {
         function evaluateNormalEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
           if (enterGateRejected) return Effect.succeed(true);
           return Effect.gen(function* () {
+            // Normal-lane sub-cap (AX-I, Bend lane_cap_allows): reserves
+            // global slots for launch/fallen-angel/hot lanes. 0 = unlimited.
+            const normalLaneCap = config.normalLaneMaxOpenPositions ?? 0;
+            if (normalLaneCap > 0) {
+              const openNormal = Array.from(trackedPositions.values()).filter(
+                (p) => !p.positionMode,
+              ).length;
+              if (!laneCapAllows(openNormal, normalLaneCap)) {
+                yield* audit
+                  .recordDecision({
+                    timestamp: Date.now(),
+                    cycleId,
+                    poolAddress,
+                    action: "ENTER",
+                    confidence: 0,
+                    reasoning: `[lane-cap] normal lane at cap ${normalLaneCap} (${openNormal} open) — NORMAL_LANE_MAX_OPEN_POSITIONS reached; launch/fallen-angel/hot lanes unaffected`,
+                    metrics,
+                    riskResult: {
+                      approved: false,
+                      reason: `[lane-cap] normal lane ${openNormal}/${normalLaneCap}`,
+                    },
+                    executed: false,
+                    paperTrading: config.paperTrading,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+                return true;
+              }
+            }
             const proposedSizeUsd = computeEntrySizeUsd({
               walletBalanceUsd,
               tvlUsd: pool.tvlUsd,
@@ -15718,6 +15835,7 @@ export const program = Effect.gen(function* () {
               binStep: pool.binStep,
               action: decision.action,
               confidence: decision.confidence,
+              positionMode: decision.positionMode ?? null,
             })
             .pipe(Effect.catch(() => Effect.succeed(null)));
 

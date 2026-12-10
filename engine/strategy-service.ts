@@ -565,6 +565,19 @@ export interface OutcomeRecord {
   readonly outcomeRecordedAt: number;
 }
 
+/** Outcome with its producing lane (AX-I; null/absent = normal lane). */
+export interface LaneOutcomeRecord extends OutcomeRecord {
+  readonly positionMode?: string | null | undefined;
+}
+
+/**
+ * Normal-lane open-position cap (AX-I, Bend `lane_cap_allows`): cap 0 (or
+ * unset) means unlimited — the global MAX_OPEN_POSITIONS still applies.
+ */
+export function laneCapAllows(openInLane: number, cap: number): boolean {
+  return cap <= 0 || openInLane < cap;
+}
+
 /** Owner contract for `checkVolumeAuthenticity`, a score plus evidence flags. */
 export interface VolumeAuthResult {
   readonly score: number;

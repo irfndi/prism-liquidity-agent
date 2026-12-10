@@ -670,7 +670,8 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
           action TEXT NOT NULL,
           confidence REAL NOT NULL,
           outcome_pnl_usd REAL,
-          outcome_recorded_at INTEGER
+          outcome_recorded_at INTEGER,
+          position_mode TEXT
         );
       `);
       db.exec(`
@@ -1155,6 +1156,19 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     up(db) {
       if (hasTable(db, "audit")) {
         db.exec("CREATE INDEX IF NOT EXISTS idx_audit_pool_time ON audit(pool_address, timestamp)");
+      }
+    },
+  },
+  {
+    // Lane attribution for signal snapshots (AX-I): outcomes feed per-lane
+    // threshold evolution, so the producing lane is recorded at decision
+    // time. NULL = normal lane / pre-migration rows (unknown).
+    version: 32,
+    name: "signal_snapshot_position_mode",
+    up(db) {
+      if (!hasTable(db, "signal_snapshots")) return;
+      if (!hasColumn(db, "signal_snapshots", "position_mode")) {
+        db.exec("ALTER TABLE signal_snapshots ADD COLUMN position_mode TEXT");
       }
     },
   },

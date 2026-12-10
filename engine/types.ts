@@ -346,6 +346,8 @@ export interface SignalSnapshot {
   readonly binStep: number;
   readonly action: ActionType;
   readonly confidence: number;
+  /** Lane that produced the decision (positionMode; null = normal lane). */
+  readonly positionMode?: string | null | undefined;
 }
 
 // ─── Position ────────────────────────────────────────────────────────────────
