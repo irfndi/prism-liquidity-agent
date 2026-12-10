@@ -49,6 +49,14 @@ export interface UnfilledSingleSidedFacts {
   readonly activeBinId: number;
   readonly upperBinId: number;
   readonly paperTrading: boolean;
+  /**
+   * Paper only: the position was NEVER observed in-range since entry (its
+   * first out-of-range stint began at entry). Zero booked fees alone do NOT
+   * prove unfilled in paper — accrual requires datapi-measured fees, so a
+   * filled position on an unmeasured source also books zero. Required true
+   * in paper; ignored live.
+   */
+  readonly paperNeverInRange?: boolean | undefined;
   /** Live on-chain holdings; ignored in paper. Null/unknown fails closed live. */
   readonly liveAmountXAtomic?: bigint | null | undefined;
   readonly liveAmountYAtomic?: bigint | null | undefined;
@@ -95,6 +103,7 @@ export function isProvablyUnfilledSingleSidedX(facts: UnfilledSingleSidedFacts):
   if (!Number.isFinite(facts.activeBinId) || !Number.isFinite(facts.upperBinId)) return false;
   if (facts.activeBinId <= facts.upperBinId) return false;
   if (!zeroBookings(facts)) return false;
+  if (facts.paperTrading && facts.paperNeverInRange !== true) return false;
   if (!facts.paperTrading && !liveHoldingsXOnly(facts)) return false;
   return true;
 }
@@ -150,19 +159,26 @@ export function planRelistRange(input: {
 /**
  * Paper fill proof for a single-sided-X dip position: paper fee accrual only
  * books while the active bin is inside the range, so booked fees > 0 prove
- * the position traded (filled at least partially). Live relist is never
- * emitted today (see {@link evaluateRunnerRelist}), so no live variant of
- * this proof is needed.
+ * the position traded (filled at least partially). Fee income is NOT the
+ * only evidence — accrual requires datapi-measured fees, so a filled
+ * position on an unmeasured source books zero; an observed in-range scan
+ * (`inRangeObserved`, durable via the OOR-stint reset) proves the fill
+ * independently. Live relist is never emitted today (see
+ * {@link evaluateRunnerRelist}), so no live variant of this proof is needed.
  */
 export function paperFillProvenByFees(facts: {
   readonly entryAmountXUsd: number | null;
   readonly entryAmountYUsd: number | null;
   readonly cumulativeFeesClaimedUsd: number;
+  readonly inRangeObserved?: boolean | undefined;
 }): boolean {
   if (facts.entryAmountXUsd === null || facts.entryAmountYUsd === null) return false;
   if (!Number.isFinite(facts.entryAmountXUsd) || facts.entryAmountXUsd <= 0) return false;
   if (facts.entryAmountYUsd !== 0) return false;
-  return Number.isFinite(facts.cumulativeFeesClaimedUsd) && facts.cumulativeFeesClaimedUsd > 0;
+  if (Number.isFinite(facts.cumulativeFeesClaimedUsd) && facts.cumulativeFeesClaimedUsd > 0) {
+    return true;
+  }
+  return facts.inRangeObserved === true;
 }
 
 export interface RelistLegResolution {
@@ -318,6 +334,9 @@ export function planRunnerRelistForFacts(input: {
   readonly solMint: string;
   readonly stableMints: ReadonlySet<string>;
   readonly halfWidthBins: number;
+  /** Paper only: an in-range scan was observed since entry (fill evidence
+   * independent of fee income). Ignored live. */
+  readonly paperInRangeObserved?: boolean | undefined;
 }): RunnerRelistPlan {
   const leg = resolveRelistLeg({
     tokenXMint: input.tokenXMint,
@@ -331,6 +350,7 @@ export function planRunnerRelistForFacts(input: {
       entryAmountXUsd: input.entryAmountXUsd,
       entryAmountYUsd: input.entryAmountYUsd,
       cumulativeFeesClaimedUsd: input.cumulativeFeesClaimedUsd,
+      inRangeObserved: input.paperInRangeObserved,
     }),
     activeBinId: input.activeBinId,
     lowerBinId: input.lowerBinId,

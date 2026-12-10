@@ -2671,10 +2671,40 @@ function buildPaperRebalancedPosition(
     // moved, so the mark re-bases to the current (post-top-up) value
     // instead of re-pricing the original deposit across new bins (which
     // fabricates P&L). Entry fields stay untouched — cost basis and HODL
-    // survive.
-    valuationAnchorPriceUsd: pool.currentPrice,
-    valuationAnchorBinId: pool.activeBinId,
-    valuationAnchorValueUsd: scaled.currentValueUsd,
+    // survive. Exception — flagged relist ABOVE market: the active bin is
+    // outside the new range, so paperClmmMarkUsd would return null and fall
+    // back to HODL on the ORIGINAL (pre-flip) legs, valuing the wrong asset.
+    // Anchor at the range's lower edge instead (price derived by bin offset,
+    // value = current holdings value); entry legs stay untouched for cost
+    // basis/HODL reporting. Chase-up bands (below market) keep the active
+    // anchor: unfilled X-only holdings are exactly what the HODL fallback
+    // prices, and the anchor bin doubles as the chase drift origin.
+    ...(() => {
+      const relistAbove =
+        params.allowOutsideActiveBin === true && pool.activeBinId < params.newLowerBinId;
+      if (!relistAbove || !(pool.binStep > 0) || !(pool.currentPrice > 0)) {
+        return {
+          valuationAnchorPriceUsd: pool.currentPrice,
+          valuationAnchorBinId: pool.activeBinId,
+          valuationAnchorValueUsd: scaled.currentValueUsd,
+        };
+      }
+      const edgePrice =
+        pool.currentPrice *
+        Math.pow(1 + pool.binStep / 1e4, params.newLowerBinId - pool.activeBinId);
+      if (!Number.isFinite(edgePrice) || edgePrice <= 0) {
+        return {
+          valuationAnchorPriceUsd: pool.currentPrice,
+          valuationAnchorBinId: pool.activeBinId,
+          valuationAnchorValueUsd: scaled.currentValueUsd,
+        };
+      }
+      return {
+        valuationAnchorPriceUsd: edgePrice,
+        valuationAnchorBinId: params.newLowerBinId,
+        valuationAnchorValueUsd: scaled.currentValueUsd,
+      };
+    })(),
     lastRebalanceAt: Date.now(),
   };
 }
@@ -13213,10 +13243,29 @@ export const program = Effect.gen(function* () {
        * (range validation, safety pause) still run unchanged.
        */
       /**
-       * Live fill proof for chase-up: on-chain holdings via the adapter PLUS
-       * the SDK simulation (zero claimable fees — a traded position accrues
-       * fees). Any missing method/read/simulation fails closed. Paper needs
-       * no proof beyond the record predicate (no on-chain account exists).
+       * Paper in-range evidence, durable across cycles: a dip band starts
+       * out-of-range (above its upper bin), so the FIRST OOR stint begins at
+       * entry; `trackPositionRange` resets the stint on any in-range scan.
+       * A current stint that began within ~2 scan intervals of entry proves
+       * the position was never observed in-range (never filled in paper's
+       * cycle-sampled model) — unlike zero booked fees, which an unmeasured
+       * (non-datapi) source also produces for a filled position.
+       */
+      function paperNeverInRangeSinceEntry(pos: PositionRecord): boolean {
+        if (pos.outOfRangeSince === null) return false;
+        const sinceEntryMs = pos.outOfRangeSince - pos.timestamp;
+        const windowMs = 2 * Math.max(1, config.scanIntervalMs);
+        return sinceEntryMs >= 0 && sinceEntryMs <= windowMs;
+      }
+
+      /**
+       * Live fill proof for chase-up: the SDK simulation FIRST (it refetches
+       * states and reads the position fresh; raw claimable-fee atomics come
+       * from that same snapshot — the USD estimate is 0 for unpriceable
+       * legs), THEN a fresh uncached holdings read. Any missing
+       * method/read/simulation, timeout, or positive claimable fee fails
+       * closed. Paper needs no on-chain proof beyond the record predicate
+       * (no on-chain account exists).
        */
       function proveLiveUnfilledForChase(
         pos: PositionRecord,
@@ -13236,10 +13285,6 @@ export const program = Effect.gen(function* () {
           if (!pos.positionPubKey || adapter.getPositionTokenAmounts === undefined) {
             return { ok: false, amountXAtomic: null, amountYAtomic: null };
           }
-          const amounts = yield* adapter
-            .getPositionTokenAmounts(poolAddress, pos.positionPubKey)
-            .pipe(Effect.catch(() => Effect.succeed(null)));
-          if (amounts === null) return { ok: false, amountXAtomic: null, amountYAtomic: null };
           const sim = yield* adapter
             .simulateRebalance(
               poolAddress,
@@ -13247,10 +13292,23 @@ export const program = Effect.gen(function* () {
               planned.newLowerBinId,
               planned.newUpperBinId,
             )
+            .pipe(
+              Effect.catch(() => Effect.succeed(null)),
+              Effect.timeoutOrElse({
+                duration: "15 seconds",
+                orElse: () => Effect.succeed(null),
+              }),
+            );
+          if (sim === null) return { ok: false, amountXAtomic: null, amountYAtomic: null };
+          const feesZero =
+            sim.claimableFeeXAtomic !== undefined && sim.claimableFeeYAtomic !== undefined
+              ? sim.claimableFeeXAtomic === 0n && sim.claimableFeeYAtomic === 0n
+              : sim.estimatedFeesUsd === 0;
+          if (!feesZero) return { ok: false, amountXAtomic: null, amountYAtomic: null };
+          const amounts = yield* adapter
+            .getPositionTokenAmounts(poolAddress, pos.positionPubKey)
             .pipe(Effect.catch(() => Effect.succeed(null)));
-          if (sim === null || sim.estimatedFeesUsd !== 0) {
-            return { ok: false, amountXAtomic: null, amountYAtomic: null };
-          }
+          if (amounts === null) return { ok: false, amountXAtomic: null, amountYAtomic: null };
           return {
             ok: true,
             amountXAtomic: amounts.amountXAtomic,
@@ -13259,10 +13317,20 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      /** Chase eligibility: flag on, launch runner, and (paper) never a
+       *  live-tracked row — paper repositioning must not reshape one. */
+      function chaseRunnerEligible(pos: PositionRecord): boolean {
+        return (
+          config.runnerChaseUpEnabled === true &&
+          pos.launchRunner === true &&
+          pos.positionMode === "launch" &&
+          !(config.paperTrading && pos.positionPubKey !== null)
+        );
+      }
+
       function maybeChaseUpRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
         return Effect.gen(function* () {
-          if (config.runnerChaseUpEnabled !== true) return null;
-          if (!(pos.launchRunner === true && pos.positionMode === "launch")) return null;
+          if (!chaseRunnerEligible(pos)) return null;
           const dipOffset = resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct);
           const planned = planRunnerChaseUp({
             anchorBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
@@ -13285,6 +13353,7 @@ export const program = Effect.gen(function* () {
             activeBinId: pool.activeBinId,
             upperBinId: pos.upperBinId,
             paperTrading: config.paperTrading,
+            paperNeverInRange: paperNeverInRangeSinceEntry(pos),
             liveAmountXAtomic: proof.amountXAtomic,
             liveAmountYAtomic: proof.amountYAtomic,
           });
@@ -13319,6 +13388,8 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           if (config.runnerRelistAboveEnabled !== true) return null;
           if (!(pos.launchRunner === true && pos.positionMode === "launch")) return null;
+          // Paper repositioning must never reshape a live-tracked row.
+          if (config.paperTrading && pos.positionPubKey !== null) return null;
           const plan = planRunnerRelistForFacts({
             entryAmountXUsd: pos.entryAmountXUsd,
             entryAmountYUsd: pos.entryAmountYUsd,
@@ -13336,6 +13407,7 @@ export const program = Effect.gen(function* () {
               config.launchRunnerHalfWidthBins,
               config.maxRebalanceRangeBins,
             ),
+            paperInRangeObserved: !paperNeverInRangeSinceEntry(pos),
           });
           if (plan.kind === "blocked-live") {
             logger.info(

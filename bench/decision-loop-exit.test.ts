@@ -706,11 +706,43 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
     // Wholly above the active bin: lower 5006, upper 5016 (width 5).
     expect(saved?.lowerBinId).toBe(5_006);
     expect(saved?.upperBinId).toBe(5_016);
+    // Valuation anchor sits at the relisted range's lower edge (inside the
+    // range, price derived by bin offset) so the CLMM paper mark prices the
+    // flipped holdings instead of falling back to HODL on the original legs.
+    expect(saved?.valuationAnchorBinId).toBe(5_006);
+    expect(saved?.valuationAnchorPriceUsd).toBeCloseTo(150 * Math.pow(1.001, 6), 6);
+    // Original entry legs stay untouched (cost basis / HODL reporting).
+    expect(saved?.entryAmountXUsd).toBe(1_000);
+    expect(saved?.entryAmountYUsd).toBe(0);
   }, 15_000);
 
   it("stays off by default: no chase/relist decisions with the flags unset", async () => {
     const layer = chaseLayer({ runnerChaseUpEnabled: false, runnerRelistAboveEnabled: false });
     const { saved, decisions } = await runWithPosition(layer, dipPosition(0));
+    expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
+    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(false);
+    expect(saved?.lowerBinId).toBe(4_872);
+  }, 15_000);
+
+  it("never chases a paper dip once an in-range scan was observed, even with zero booked fees", async () => {
+    const pos = dipPosition(0);
+    // Entry 5h ago; the current OOR stint began long after entry (past the
+    // 2-scan-interval first-stint window), which proves an in-range
+    // observation intervened (trackPositionRange resets the stint on
+    // in-range scans) — a fill, despite zero fees (unmeasured source books
+    // no accrual).
+    pos.timestamp = Date.now() - 5 * 3_600_000;
+    pos.outOfRangeSince = Date.now() - 60_000;
+    const { decisions } = await runWithPosition(chaseLayer(), pos);
+    expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
+    // The filled fork still fires: relist proves via in-range evidence.
+    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(true);
+  }, 15_000);
+
+  it("paper repositioning never reshapes a live-tracked row (pubkey guard)", async () => {
+    const pos = dipPosition(0);
+    pos.positionPubKey = "LivePubkey111111111111111111111111111111111";
+    const { saved, decisions } = await runWithPosition(chaseLayer(), pos);
     expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
     expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(false);
     expect(saved?.lowerBinId).toBe(4_872);

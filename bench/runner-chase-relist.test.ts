@@ -25,6 +25,7 @@ function paperFacts(overrides: Partial<UnfilledSingleSidedFacts> = {}): Unfilled
     activeBinId: 5_000,
     upperBinId: 4_882,
     paperTrading: true,
+    paperNeverInRange: true,
     ...overrides,
   };
 }
@@ -39,6 +40,13 @@ describe("isProvablyUnfilledSingleSidedX (chase-up fill proof)", () => {
       false,
     );
     expect(isProvablyUnfilledSingleSidedX(paperFacts({ cumulativeRewardsClaimedUsd: 1 }))).toBe(
+      false,
+    );
+  });
+
+  it("fails closed in paper without never-in-range evidence (zero fees on an unmeasured source prove nothing)", () => {
+    expect(isProvablyUnfilledSingleSidedX(paperFacts({ paperNeverInRange: false }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedX(paperFacts({ paperNeverInRange: undefined }))).toBe(
       false,
     );
   });
@@ -280,6 +288,23 @@ describe("planRunnerRelistForFacts + planRelistRange", () => {
     expect(planRunnerRelistForFacts({ ...facts, cumulativeFeesClaimedUsd: 0 })).toEqual({
       kind: "none",
     });
+  });
+
+  it("relist fill proof accepts observed in-range evidence when fees book zero (unmeasured source)", () => {
+    expect(
+      planRunnerRelistForFacts({
+        ...facts,
+        cumulativeFeesClaimedUsd: 0,
+        paperInRangeObserved: true,
+      }),
+    ).toEqual({ kind: "relist", range: { newLowerBinId: 5_006, newUpperBinId: 5_016 } });
+    expect(
+      planRunnerRelistForFacts({
+        ...facts,
+        cumulativeFeesClaimedUsd: 0,
+        paperInRangeObserved: false,
+      }),
+    ).toEqual({ kind: "none" });
   });
 
   it("drift-down is a dump verdict (none — existing exits own it)", () => {

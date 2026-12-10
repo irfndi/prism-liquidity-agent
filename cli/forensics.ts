@@ -17,7 +17,6 @@ import {
 import {
   buildRuleAttribution,
   DEFAULT_ENTER_LOOKBACK_MS,
-  extractRuleTags,
   parseRuleIdsJson,
   type AttributionDecision,
   type AttributionPosition,
@@ -138,26 +137,42 @@ interface ExitReasonRow {
 }
 
 /**
+ * First bracket tag in an EXIT reasoning string, exit-lane forms included.
+ * `extractRuleTags` (entry-rule contract) rejects colon forms such as
+ * `[hot-window:timebox]`, which are real EXIT tags — so hold-bucket exit
+ * reasons parse separately here without widening the entry parser.
+ */
+function extractExitTag(reasoning: string | null): string | null {
+  if (reasoning === null || reasoning.length === 0) return null;
+  for (const match of reasoning.matchAll(/\[([^\]\n]{1,64})\]/g)) {
+    const raw = match[1]?.trim().toLowerCase();
+    if (raw === undefined || raw.length < 3) continue;
+    if (!/^[a-z][a-z0-9:-]*$/.test(raw)) continue;
+    if (raw === "unknown") continue;
+    return raw;
+  }
+  return null;
+}
+
+/**
  * Latest executed EXIT audit reasoning tag per position id (newest first —
  * the first row seen per position wins). Positions closed without a
- * structured EXIT audit row keep an unknown reason.
+ * structured EXIT audit row keep an unknown reason. No timestamp cutoff:
+ * the window applies to position selection only, so `--window` and `--all`
+ * resolve the same reason for the same close.
  */
-function loadExitReasons(
-  db: Database,
-  windowMs: number,
-  cutoff: number,
-): ReadonlyMap<string, string> {
+function loadExitReasons(db: Database): ReadonlyMap<string, string> {
   const sql = `SELECT position_id, reasoning FROM audit
-      WHERE action = 'EXIT' AND executed != 0${windowMs > 0 ? " AND timestamp >= ?" : ""}
+      WHERE action = 'EXIT' AND executed != 0
       ORDER BY timestamp DESC`;
   const statement = db.query(sql);
   // SAFETY: the SELECT list is fixed and matches ExitReasonRow field-for-field.
-  const rows = (windowMs > 0 ? statement.all(cutoff) : statement.all()) as ExitReasonRow[];
+  const rows = statement.all() as ExitReasonRow[];
   const reasons = new Map<string, string>();
   for (const row of rows) {
     if (row.position_id === null || reasons.has(row.position_id)) continue;
-    const tag = extractRuleTags(row.reasoning ?? "")[0];
-    if (tag !== undefined) reasons.set(row.position_id, tag);
+    const tag = extractExitTag(row.reasoning);
+    if (tag !== null) reasons.set(row.position_id, tag);
   }
   return reasons;
 }
@@ -221,10 +236,11 @@ export function readHoldBucketReport(
   const db = new Database(dbPath, { readonly: true });
   try {
     const positionRows = loadPositionRows(db, windowMs, cutoff);
-    const exitReasons = loadExitReasons(db, windowMs, cutoff);
+    const exitReasons = loadExitReasons(db);
     return buildHoldBucketReport(
       positionRows.map((row) => ({
-        openedAtMs: Number(row.timestamp ?? 0),
+        // NULL open time stays NaN (→ `unknown` bucket), never epoch 0 (→ `>48h`).
+        openedAtMs: row.timestamp === null ? Number.NaN : Number(row.timestamp),
         closedAtMs: row.closed_at === null ? null : Number(row.closed_at),
         realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
         positionMode: row.position_mode,

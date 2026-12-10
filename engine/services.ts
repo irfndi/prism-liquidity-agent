@@ -296,6 +296,13 @@ export interface AdapterApi {
       estimatedCostUsd: number;
       netBenefitUsd: number;
       source: "sdk-simulation" | "pool-heuristic";
+      /**
+       * Raw claimable-fee atomics from the simulation's fresh position read
+       * (sdk-simulation only). `estimatedFeesUsd` reads 0 for an unpriceable
+       * leg, so fill proofs key on these instead.
+       */
+      claimableFeeXAtomic?: bigint;
+      claimableFeeYAtomic?: bigint;
     },
     Error
   >;

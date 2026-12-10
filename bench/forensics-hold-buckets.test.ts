@@ -54,7 +54,7 @@ function insertPosition(
   dbPath: string,
   row: {
     id: string;
-    openedAt: number;
+    openedAt: number | null;
     closedAt: number;
     realized: number | null;
     mode?: string | null;
@@ -175,5 +175,37 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     const lanes = report.rows.map((r) => r.closes);
     expect(report.rows).toHaveLength(1);
     expect(lanes[0]).toBe(1);
+  });
+
+  it("parses hot-window colon exit tags and resolves reasons independent of the audit cutoff", () => {
+    const dbPath = makeDb(true);
+    insertPosition(dbPath, {
+      id: "pos-hot",
+      openedAt: NOW - 2 * HOUR,
+      closedAt: NOW - HOUR,
+      realized: 1.5,
+      mode: "hot-window",
+      withMode: true,
+    });
+    // EXIT audit timestamped BEFORE the 30d window cutoff: the window filters
+    // positions, not the reason lookup, so --window and --all agree.
+    insertExitAudit(dbPath, "pos-hot", NOW - 40 * 24 * HOUR, "[hot-window:timebox] aged out");
+    const report = readHoldBucketReport(dbPath, { windowDays: 30, now: NOW });
+    expect(report.rows).toHaveLength(1);
+    expect(report.rows[0]!.exitReason).toBe("hot-window:timebox");
+  });
+
+  it("NULL open timestamp lands in the unknown bucket, never >48h via epoch zero", () => {
+    const dbPath = makeDb(true);
+    insertPosition(dbPath, {
+      id: "pos-notime",
+      openedAt: null,
+      closedAt: NOW - HOUR,
+      realized: 2,
+      withMode: true,
+    });
+    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    expect(report.rows).toHaveLength(1);
+    expect(report.rows[0]!.bucket).toBe("unknown");
   });
 });
