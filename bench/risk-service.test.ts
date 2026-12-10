@@ -1031,4 +1031,34 @@ describe("evaluateAgentRebalanceCapitalGates", () => {
     const result = evaluateAgentRebalanceCapitalGates(baseInput);
     expect(result.approved).toBe(true);
   });
+
+  it("the grace floor blocks even when OOR grace expired", () => {
+    const result = evaluateAgentRebalanceCapitalGates({
+      ...baseInput,
+      lastRebalanceAt: baseInput.now - 60_000,
+      oorGraceExpired: true,
+      minIntervalFloorMs: 3_600_000,
+    });
+    expect(result.approved).toBe(false);
+    expect(result.reason).toMatch(/min-interval floor/);
+  });
+
+  it("the grace floor passes once the floor window elapses", () => {
+    const result = evaluateAgentRebalanceCapitalGates({
+      ...baseInput,
+      lastRebalanceAt: baseInput.now - 3_600_000,
+      oorGraceExpired: true,
+      minIntervalFloorMs: 3_600_000,
+    });
+    expect(result.approved).toBe(true);
+  });
+
+  it("absent floor (legacy callers) keeps grace-bypass behavior", () => {
+    const result = evaluateAgentRebalanceCapitalGates({
+      ...baseInput,
+      lastRebalanceAt: baseInput.now - 60_000,
+      oorGraceExpired: true,
+    });
+    expect(result.approved).toBe(true);
+  });
 });

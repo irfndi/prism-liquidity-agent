@@ -238,6 +238,35 @@ export function computeTrailingDrawdown(
   return { highest, drawdown: highest > 0 ? (highest - currentValueUsd) / highest : 0 };
 }
 
+/**
+ * Trailing-stop EQUITY stock: principal mark + banked (claimed) fees/rewards
+ * net of recompounded amounts. The mark-only trailing stop was fee-blind —
+ * a position flat on mark with fees banked trailing-exited "to protect" a
+ * profit that was never at risk (verify: trailing slice −$238 while earning
+ * +$156 fees on those trades). Recompounded fees sit in BOTH the mark (after
+ * redeposit) and cumulativeFeesClaimed (at claim), so they are subtracted
+ *back out via the basis growth over the original entry legs; legacy rows
+ * without entry legs count banked fees in full (conservative: fewer exits).
+ */
+export function trailingEquityUsd(input: {
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly cumulativeRewardsClaimedUsd: number;
+  readonly depositedUsd: number;
+  readonly entryAmountXUsd: number | null;
+  readonly entryAmountYUsd: number | null;
+}): number {
+  const recompoundedUsd =
+    input.entryAmountXUsd != null && input.entryAmountYUsd != null
+      ? Math.max(0, input.depositedUsd - (input.entryAmountXUsd + input.entryAmountYUsd))
+      : 0;
+  const bankedUsd = Math.max(
+    0,
+    input.cumulativeFeesClaimedUsd + input.cumulativeRewardsClaimedUsd - recompoundedUsd,
+  );
+  return input.currentValueUsd + bankedUsd;
+}
+
 /** Unrealized PnL fraction (0 when the deposit is unknown). */
 export function computeUnrealizedPnlPct(depositedUsd: number, estimatedValue: number): number {
   return depositedUsd > 0 ? (estimatedValue - depositedUsd) / depositedUsd : 0;
