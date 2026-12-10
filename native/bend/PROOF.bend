@@ -469,6 +469,54 @@ def L.lane_conf_measured_formula():
 def L.lane_conf_measured_cap():
   {==}
 
+def L.equity_adds_net_banked():
+  {==}
+
+def L.equity_fully_recompounded_is_mark():
+  {==}
+
+def L.equity_never_below_mark():
+  {==}
+
+def L.equity_peak_ratchets():
+  {==}
+
+def L.equity_peak_takes_new_high():
+  {==}
+
+def L.drawdown_ten_percent():
+  {==}
+
+def L.drawdown_milli_quantizes_down_to_threshold():
+  {==}
+
+def L.drawdown_at_peak_zero():
+  {==}
+
+def L.drawdown_above_peak_zero():
+  {==}
+
+def L.drawdown_zero_peak_zero():
+  {==}
+
+def L.breach_count_increments():
+  {==}
+
+def L.breach_count_resets_on_recovery():
+  {==}
+
+def L.trailing_fires_when_confirmed():
+  {==}
+
+def L.trailing_single_breach_holds():
+  {==}
+
+def L.trailing_at_threshold_holds():
+  {==}
+
+def L.trailing_launch_exempt():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

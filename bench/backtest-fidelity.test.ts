@@ -155,6 +155,22 @@ describe("backtest replay fidelity", () => {
       expect(() => parseArgs(["--trailing-stop-pct", "0.6"])).toThrow(/at most 0.5 fraction/);
       expect(() => parseArgs(["--trailing-stop-pct"])).toThrow();
     });
+
+    it("parses and validates the trailing-stop confirm-cycle count", () => {
+      expect(parseArgs([]).trailingStopConfirmCycles).toBeUndefined();
+      expect(parseArgs(["--trailing-stop-confirm-cycles", "2"]).trailingStopConfirmCycles).toBe(2);
+      expect(parseArgs(["--trailing-stop-confirm-cycles=1"]).trailingStopConfirmCycles).toBe(1);
+      expect(() => parseArgs(["--trailing-stop-confirm-cycles", "0"])).toThrow(
+        /integer in \[1, 10\]/,
+      );
+      expect(() => parseArgs(["--trailing-stop-confirm-cycles", "11"])).toThrow(
+        /at most 10 cycles/,
+      );
+      expect(() => parseArgs(["--trailing-stop-confirm-cycles", "1.5"])).toThrow(
+        /integer in \[1, 10\]/,
+      );
+      expect(() => parseArgs(["--trailing-stop-confirm-cycles"])).toThrow();
+    });
   });
 
   describe("synthetic sweep aggregation", () => {
@@ -566,6 +582,58 @@ describe("backtest replay fidelity", () => {
       // for the total to clear this bar — the stale-range bug accrued ~0
       // after re-entry.
       expect(result.totalFeesUsd).toBeGreaterThan(5);
+    }, 15_000);
+  });
+
+  describe("equity trailing stop (driver confirm cycles + fee-covered dip)", () => {
+    // Enter at 150 (6 ticks of accrual), one-tick dip to 128 (mark ≈ −15%),
+    // then recovery to 150. With baseline fees the equity drawdown breaches
+    // the 10% stop; with fees24hUsd=7200 the banked fees (≈$25/tick × 5
+    // accrual ticks ≈ 25% of the $500 size) keep equity DD ≈ 8% — the peak
+    // ratchets with fees too, so covering needs fees AFTER peak formation,
+    // hence the shallower dip + longer accrual runway. Volume scales with
+    // fees (1% fee rate) to stay inside the authenticity band.
+    const dipTicks = (fees24hUsd: number) => {
+      const seg = (from: number, count: number, price: number, activeBinId: number) =>
+        Array.from({ length: count }, (_, k) =>
+          makeSnapshot({
+            timestamp: from + k * 600_000,
+            currentPrice: price,
+            activeBinId,
+            fees24hUsd,
+            volume24hUsd: fees24hUsd * 100,
+            binArray: makeBinArray(activeBinId),
+          }),
+        );
+      return snapshotsToTicks([
+        ...seg(1_800_000_000_000, 6, 150, 5000),
+        ...seg(1_800_000_000_000 + 6 * 600_000, 1, 128, 4840),
+        ...seg(1_800_000_000_000 + 7 * 600_000, 3, 150, 5000),
+      ]);
+    };
+    const dipConfig = (confirmCycles: number): BacktestConfig => ({
+      ...BASE_CONFIG,
+      minHoldTicks: 1,
+      driftThreshold: 10, // neutralize the drift-exit path; isolate trailing
+      ilProtectionEnabled: false, // isolate trailing from IL-dominance
+      trailingStopPct: 0.1,
+      trailingStopConfirmCycles: confirmCycles,
+    });
+
+    it("a one-tick breach exits with confirm=1 but holds with confirm=2 (live default)", () => {
+      const immediate = runBacktestFromTicks(dipTicks(300), dipConfig(1));
+      expect(immediate.exitsByReason?.["trailing-stop"] ?? 0).toBeGreaterThan(0);
+
+      const confirmed = runBacktestFromTicks(dipTicks(300), dipConfig(2));
+      expect(confirmed.exitsByReason?.["trailing-stop"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("banked fees covering the dip suppress the equity trailing stop", () => {
+      // Same dip, but fees24hUsd large enough that accrued banked fees keep
+      // the EQUITY drawdown under the stop (mark-only DD ≈ 20% would fire).
+      const feeCovered = runBacktestFromTicks(dipTicks(7_200), dipConfig(1));
+      expect(feeCovered.exitsByReason?.["trailing-stop"] ?? 0).toBe(0);
+      expect(feeCovered.totalFeesUsd).toBeGreaterThan(0);
     }, 15_000);
   });
 });

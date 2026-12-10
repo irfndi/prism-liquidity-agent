@@ -112,9 +112,10 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // round trips to $-170, and the replay ENTER quality chain (drift /
     // fee-IL / candidate / score / provenance confidence parity; synthetic
     // ticks now datapi-tagged) gates out the worst synthetic admissions
-    // → $-47.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-47");
-    expect(first.rows[0]?.Admits).toBe("3/118");
+    // → $-47. The equity trailing stop with 2-cycle confirmation (PR3) then
+    // delays one synthetic exit by a tick → $-46.)
+    expect(first.rows[0]?.["Net PnL"]).toBe("$-46");
+    expect(first.rows[0]?.Admits).toBe("3/117");
     expect(first.rows[0]?.Rebal).toBe(0);
 
     // The verifiable artifact: the exact summary the CLI reported.
