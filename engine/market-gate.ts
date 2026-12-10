@@ -504,15 +504,29 @@ export function gateAndRankMarketPools(
       continue;
     }
 
-    // Composite rank: fee APR is the profit engine; TVL adds a liquidity
-    // factor (deeper pools → less IL per dollar and more stable fees), capped
-    // so a 5×-APR small pool still outranks a deep slow pool.
+    // Composite rank on the STABLE fee rate — the min across fee windows,
+    // the same conservative basis admission's spike guard uses — not the
+    // raw trailing-24h print. Ranking on the spike while admitting on the
+    // floor crowned dying pools (TVL halves, lagging 24h fees → APR
+    // explodes) ~4× over steady earners, and rank order is capital
+    // priority. Unassessable (<2 windows) → 24h fees at half credit.
     const feeAprPct = (pool.fees24hUsd * 365 * 100) / pool.tvlUsd;
+    const stableDailyFees = stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd);
+    const stableAssessable =
+      stableDailyFees !== null && usableFeeWindows(pool.feeYieldWindows) >= 2;
+    const rankDailyFeesUsd = stableAssessable ? stableDailyFees : pool.fees24hUsd * 0.5;
+    const rankAprPct = (rankDailyFeesUsd * 365 * 100) / pool.tvlUsd;
     const volumeTurnover = pool.volume24hUsd / pool.tvlUsd;
-    const liquidityFactor = Math.min(Math.max(Math.log10(pool.tvlUsd) / 6, 0.6), 1.4);
-    const score = feeAprPct * liquidityFactor;
+    // Depth earns NO bonus above ~$1M (factor capped at 1.0; was 1.4):
+    // production data shows >$500k pools are breakeven churn at our sizes
+    // while the 100–500k band concentrates the profit.
+    const liquidityFactor = Math.min(Math.max(Math.log10(pool.tvlUsd) / 6, 0.6), 1.0);
+    const score = rankAprPct * liquidityFactor;
     const notes: string[] = [
       `fee APR ${feeAprPct.toFixed(1)}%`,
+      stableAssessable
+        ? `stable APR ${rankAprPct.toFixed(1)}%`
+        : `rank APR ${rankAprPct.toFixed(1)}% (24h halved, windows unassessable)`,
       `turnover ${volumeTurnover.toFixed(2)}`,
     ];
     ranked.push({ pool, feeAprPct, volumeTurnover, score, notes });
@@ -534,6 +548,8 @@ export interface MarketScanConfigSource {
   readonly marketScanMinPoolAgeHours?: number | undefined;
   readonly marketScanMinBinStep?: number | undefined;
   readonly marketScanMaxBinStep?: number | undefined;
+  readonly marketScanMinTurnover?: number | undefined;
+  readonly marketScanMaxTurnover?: number | undefined;
   readonly stablecoinMints?: ReadonlySet<string> | undefined;
   readonly runnerPresetEnabled?: boolean | undefined;
 }
@@ -543,9 +559,14 @@ export interface MarketScanConfigSource {
  * on-demand diagnostic (`prism scan-diag`) builds the SAME gate the scan loop
  * runs — a diagnostic that drifts from production is worse than none.
  */
-export function resolveMarketScanConfig(
-  config: MarketScanConfigSource,
-): Omit<MarketGateConfig, "minVolumeTurnover" | "maxVolumeTurnover"> {
+function resolveTurnoverBand(config: MarketScanConfigSource) {
+  return {
+    minVolumeTurnover: config.marketScanMinTurnover ?? 0.02,
+    maxVolumeTurnover: config.marketScanMaxTurnover ?? 50,
+  };
+}
+
+export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketGateConfig {
   return {
     minTvlUsd: config.marketScanMinTvlUsd ?? 250_000,
     maxTvlUsd: config.marketScanMaxTvlUsd,
@@ -553,6 +574,7 @@ export function resolveMarketScanConfig(
     majorMinFeeApr: config.marketScanMajorMinFeeApr ?? 200,
     minFees24hUsd: config.marketScanMinFees24hUsd,
     minVolume24hUsd: config.marketScanMinVolume24hUsd,
+    ...resolveTurnoverBand(config),
     minHolders: config.marketScanMinHolders ?? 1000,
     minPoolAgeHours: config.marketScanMinPoolAgeHours ?? 24,
     minBinStep: config.marketScanMinBinStep ?? 2,

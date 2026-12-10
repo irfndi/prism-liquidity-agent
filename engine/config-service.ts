@@ -259,6 +259,10 @@ export interface AppConfig {
   /** Maximum TVL for market-gate admission; 0 (default) disables. Deep pools
    *  dilute fee share at small sizes — see MarketGateConfig.maxTvlUsd. */
   readonly marketScanMaxTvlUsd?: number;
+  /** Volume-turnover admission band (volume24h / tvl): below min = dead pool,
+   *  above max = wash. Defaults 0.02 / 50 (were hardcoded in program.ts). */
+  readonly marketScanMinTurnover?: number;
+  readonly marketScanMaxTurnover?: number;
   /** Minimum annualized fee/TVL percent for the market gate (fees24h × 365 /
    *  tvl × 100). Default 100 (only real-yield pools enter the active set). */
   readonly marketScanMinFeeApr?: number;
@@ -442,6 +446,8 @@ export interface AppConfig {
   readonly launchScanMinTvlUsd?: number;
   /** Maximum TVL — above this the pool is established, not a launch. Default $1M. */
   readonly launchScanMaxTvlUsd?: number;
+  /** Wash guard: reject launch pools with volume1h/tvl above this. Default 50 (was hardcoded). */
+  readonly launchScanMaxTurnover?: number;
   /** Maximum pool age in hours (from pool creation). Default 6 (1..72). */
   readonly launchScanMaxAgeHours?: number;
   /** Minimum 1h volume (USD) for a launch pool. Default $50K. */
@@ -2086,6 +2092,8 @@ const loadConfig = Effect.gen(function* () {
   );
   const marketScanMinTvlUsd = yield* validatedNumber("MARKET_SCAN_MIN_TVL_USD", 0, 50_000);
   const marketScanMaxTvlUsd = yield* validatedNumber("MARKET_SCAN_MAX_TVL_USD", 0, 0, 100_000_000);
+  const marketScanMinTurnover = yield* validatedNumber("MARKET_SCAN_MIN_TURNOVER", 0, 0.02);
+  const marketScanMaxTurnover = yield* validatedNumber("MARKET_SCAN_MAX_TURNOVER", 0, 50);
   const marketScanMinFeeApr = yield* validatedNumber("MARKET_SCAN_MIN_FEE_APR", 0, 100);
   // Flat SOL/stable majors need a higher measured APR than the general market
   // floor — historical ledger: two SOL/USDC pools ≈ −$217 all-time.
@@ -2380,6 +2388,7 @@ const loadConfig = Effect.gen(function* () {
   const launchScanUniverseSize = yield* validatedNumber("LAUNCH_SCAN_UNIVERSE_SIZE", 1, 500, 1000);
   const launchScanMinTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MIN_TVL_USD", 0, 5_000);
   const launchScanMaxTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MAX_TVL_USD", 0, 1_000_000);
+  const launchScanMaxTurnover = yield* validatedNumber("LAUNCH_SCAN_MAX_TURNOVER", 0, 50);
   const launchScanMaxAgeHours = yield* validatedNumber("LAUNCH_SCAN_MAX_AGE_HOURS", 1, 6, 72);
   const launchScanMinVolume1hUsd = yield* validatedNumber(
     "LAUNCH_SCAN_MIN_VOLUME_1H_USD",
@@ -2623,6 +2632,8 @@ const loadConfig = Effect.gen(function* () {
     marketScanUniverseSort,
     marketScanMinTvlUsd,
     marketScanMaxTvlUsd,
+    marketScanMinTurnover,
+    marketScanMaxTurnover,
     marketScanMinFeeApr,
     marketScanMajorMinFeeApr,
     marketScanRunnerEnabled,
@@ -2692,6 +2703,7 @@ const loadConfig = Effect.gen(function* () {
     launchScanUniverseSize,
     launchScanMinTvlUsd,
     launchScanMaxTvlUsd,
+    launchScanMaxTurnover,
     launchScanMaxAgeHours,
     launchScanMinVolume1hUsd,
     launchScanMinBaseFeePct,

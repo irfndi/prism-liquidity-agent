@@ -107,11 +107,9 @@ interface DiagResult {
 }
 
 function gateConfigFrom(config: Awaited<ReturnType<typeof loadAppConfig>>): MarketGateConfig {
-  return {
-    ...resolveMarketScanConfig(config),
-    minVolumeTurnover: 0.02,
-    maxVolumeTurnover: 50,
-  };
+  // resolveMarketScanConfig is the production gate verbatim (incl. the
+  // turnover band) — the diagnostic must not drift from scan behavior.
+  return resolveMarketScanConfig(config);
 }
 
 function printJson(result: DiagResult): void {

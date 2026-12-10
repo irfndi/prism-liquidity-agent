@@ -74,8 +74,24 @@ describe("gateAndRankLaunchPools", () => {
     const rank = result.ranked[0]!;
     expect(rank.feeYield1hPct).toBe(12);
     expect(rank.volume1hUsd).toBe(300_000);
-    expect(rank.score).toBe(12);
+    // Score = feeYield1hPct × sqrt(TVL) (default fixture TVL $100k).
+    expect(rank.score).toBeCloseTo(12 * Math.sqrt(100_000), 6);
     expect(rank.notes.join(" ")).toContain("age");
+  });
+
+  it("ranks a deep steady pool above a micro-TVL 1h spike at equal premise", () => {
+    // Pure-% ranking crowned the $5k spike (40%) over the $400k pool (5%)
+    // despite the deep pool printing ~2.7x the fee dollars per hour.
+    const spike = makePool({
+      address: "spike",
+      tvlUsd: 5_000,
+      feeYield1hPct: 40,
+      volume1hUsd: 150_000,
+      volume24hUsd: 150_000, // 24h turnover 30x — inside the wash guard
+    });
+    const deep = makePool({ address: "deep", tvlUsd: 400_000, feeYield1hPct: 5 });
+    const result = gateAndRankLaunchPools([spike, deep], config);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["deep", "spike"]);
   });
 
   it("rejects a pool older than maxAgeHours", () => {
