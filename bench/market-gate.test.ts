@@ -67,6 +67,57 @@ describe("gateAndRankMarketPools", () => {
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["high", "low"]);
   });
 
+  it("ranks on stable fees: a dying pool's lagging 24h spike no longer outranks a steady earner", () => {
+    const loose = { ...config, minTvlUsd: 50_000 };
+    const meme = "Meme111111111111111111111111111111111111111";
+    // TVL halved $200k→$100k while trailing fees still read $2,000/day
+    // (730% raw APR) — but every window confirms only 0.24%/day min.
+    const dying = makePool({
+      address: "dying",
+      tokenY: meme,
+      tvlUsd: 100_000,
+      fees24hUsd: 2_000,
+      feeYieldWindows: { "1h": 0.01, "12h": 0.3, "24h": 0.6 },
+    });
+    // Steady $200k pool printing $1,000/day across all windows (182% APR).
+    const steady = makePool({
+      address: "steady",
+      tokenY: meme,
+      tvlUsd: 200_000,
+      fees24hUsd: 1_000,
+      feeYieldWindows: { "1h": 0.021, "12h": 0.25, "24h": 0.5 },
+    });
+    const result = gateAndRankMarketPools([dying, steady], loose);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["steady", "dying"]);
+    // Raw feeAprPct field stays the trailing-24h figure for consumers.
+    expect(result.ranked[1]!.feeAprPct).toBeCloseTo(730, 0);
+  });
+
+  it("gives no depth bonus above $1M TVL (liquidity factor capped at 1.0)", () => {
+    const loose = { ...config, minTvlUsd: 50_000 };
+    const at1m = makePool({ address: "at1m", tvlUsd: 1_000_000, fees24hUsd: 5_000 });
+    const at10m = makePool({
+      address: "at10m",
+      tvlUsd: 10_000_000,
+      fees24hUsd: 50_000, // same raw APR as at1m
+      volume24hUsd: 5_000_000,
+    });
+    const result = gateAndRankMarketPools([at1m, at10m], loose);
+    const byAddr = new Map(result.ranked.map((r) => [r.pool.address, r.score]));
+    expect(byAddr.get("at10m")).toBeCloseTo(byAddr.get("at1m")!, 6);
+  });
+
+  it("halves rank credit when fee windows are unassessable", () => {
+    const withWindows = makePool({
+      address: "windowed",
+      // Windows consistent with the default $1,500/day on $1M TVL (0.15%/day).
+      feeYieldWindows: { "1h": 0.00625, "12h": 0.075, "24h": 0.15 },
+    });
+    const bare = makePool({ address: "bare" }); // same TVL/fees, no windows
+    const result = gateAndRankMarketPools([bare, withWindows], config);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["windowed", "bare"]);
+  });
+
   it("rejects below-TVL, fee-less, low-turnover, and wash-turnover pools", () => {
     const cases = [
       makePool({ address: "tiny", tvlUsd: 100_000 }),

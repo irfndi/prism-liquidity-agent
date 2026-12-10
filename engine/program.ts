@@ -6180,7 +6180,7 @@ function launchGateConfig(config: AppConfig, now: number): LaunchGateConfig {
     minBaseFeePct: config.launchScanMinBaseFeePct ?? 1,
     minBinStep: config.launchScanMinBinStep ?? 50,
     maxBinStep: config.launchScanMaxBinStep ?? 200,
-    maxVolumeTurnover: 50,
+    maxVolumeTurnover: config.launchScanMaxTurnover ?? 50,
     minHolders: 1000,
     stablecoinMints: config.stablecoinMints ?? new Set<string>(),
     now,
@@ -6832,6 +6832,10 @@ export const program = Effect.gen(function* () {
   // positions (exits must never stall).
   let marketRankedPools: ReadonlyArray<MarketPoolRank> = [];
   let lastMarketRefreshAt = 0;
+  // Raw merged size of the last successful universe fetch: a later fetch
+  // merging at <50% of it is a partial-page-failure incident (the adapter
+  // isolates failed pages to []), not a market event — keep the last set.
+  let lastUniverseFetchCount = 0;
   const marketScanPools = new Set<string>();
   // RugCheck reports cached for the process lifetime (security facts change
   // slowly; mints recur across discovery pages). Previously constructed per
@@ -8640,12 +8644,18 @@ export const program = Effect.gen(function* () {
         logger.warn("Market scan: universe fetch returned nothing — keeping last ranked set");
         return;
       }
-      const marketCfg = resolveMarketScanConfig(config);
-      const { ranked, rejected } = gateAndRankMarketPools(discovered, {
-        ...marketCfg,
-        minVolumeTurnover: 0.02,
-        maxVolumeTurnover: 50,
-      });
+      if (lastUniverseFetchCount > 0 && discovered.length < lastUniverseFetchCount * 0.5) {
+        logger.warn(
+          "Market scan: universe fetch truncated (partial page failure?) — keeping last ranked set",
+          { fetched: discovered.length, previous: lastUniverseFetchCount },
+        );
+        return;
+      }
+      lastUniverseFetchCount = discovered.length;
+      const { ranked, rejected } = gateAndRankMarketPools(
+        discovered,
+        resolveMarketScanConfig(config),
+      );
       marketRankedPools = ranked;
       const activeCount = resolveMarketActiveCount(config);
       marketScanPools.clear();

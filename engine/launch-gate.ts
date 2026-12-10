@@ -349,16 +349,22 @@ export function gateAndRankLaunchPools(
       });
       continue;
     }
+    const feeYield1hPct = admissionSafe(pool.feeYield1hPct);
     ranked.push({
       pool,
       // Unreachable in practice: launchAdmission rejects pools with missing
       // fee yield / 1h volume (missing-data category) before rank
-      feeYield1hPct: admissionSafe(pool.feeYield1hPct),
+      feeYield1hPct,
       volume1hUsd: admissionSafe(pool.volume1hUsd),
-      score: admissionSafe(pool.feeYield1hPct),
+      // Rank by 1h fee yield scaled by sqrt(TVL): pure-% ranking crowned
+      // $5k-TVL one-hour spikes over $400k pools printing more fee dollars
+      // per hour. sqrt weighting prefers real fee dollars without giving
+      // up the launch premise (hot-and-new still beats big-and-old).
+      score: feeYield1hPct * Math.sqrt(Math.max(pool.tvlUsd, 0)),
       notes: [
         `age ${admission.ageHours.toFixed(1)}h`,
         `turnover ${admission.volumeTurnover.toFixed(2)}`,
+        `tvl $${Math.round(pool.tvlUsd)}`,
       ],
     });
   }

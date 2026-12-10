@@ -80,12 +80,12 @@ function safeMeteoraPageSize(baseUrl: string): number | null {
     return null;
   }
 }
-function buildMarketScanPageUrl(baseUrl: string, page: number, sortByFee: boolean): string | null {
+function buildMarketScanPageUrl(baseUrl: string, page: number, sort: "tvl" | "fee"): string | null {
   try {
     const url = new URL(baseUrl);
     url.searchParams.set("page", String(page));
     url.searchParams.set("page_size", "1000");
-    if (sortByFee) url.searchParams.set("sort_by", "fee_tvl_ratio_24h:desc");
+    url.searchParams.set("sort_by", sort === "fee" ? "fee_tvl_ratio_24h:desc" : "tvl:desc");
     return url.toString();
   } catch {
     return null;
@@ -6135,13 +6135,20 @@ export const makeAdapterLive = (
               config.meteoraPoolsUrl ||
               "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc";
             const pageCount = Math.min(Math.max(Math.floor(pages), 1), 10);
-            const fetchPage = (page: number): Effect.Effect<ReadonlyArray<DiscoveredPool>, Error> =>
+            // Dual-axis fetch: TVL-sorted pages alone miss every fee-hot
+            // pool below the ~3000th TVL rank (much of the profitable
+            // 100-500k band); fee-sorted pages alone fill the slots with
+            // micro-TVL pools the gate then rejects. The default `tvl`
+            // sort now fetches BOTH axes (deduped by address below); an
+            // explicit `fee` sort keeps the operator's single-axis choice.
+            const sorts: ReadonlyArray<"tvl" | "fee"> =
+              config.marketScanUniverseSort === "fee" ? ["fee"] : ["tvl", "fee"];
+            const fetchPage = (
+              page: number,
+              sort: "tvl" | "fee",
+            ): Effect.Effect<ReadonlyArray<DiscoveredPool>, Error> =>
               Effect.gen(function* () {
-                const url = buildMarketScanPageUrl(
-                  baseUrl,
-                  page,
-                  config.marketScanUniverseSort === "fee",
-                );
+                const url = buildMarketScanPageUrl(baseUrl, page, sort);
                 if (url === null) return [];
                 const res = yield* Effect.tryPromise({
                   try: () => fetch(url.toString(), { signal: AbortSignal.timeout(15_000) }),
@@ -6149,7 +6156,11 @@ export const makeAdapterLive = (
                   catch: (cause) => cause as Error,
                 });
                 if (!res.ok) {
-                  logger.warn("Market scan: page fetch non-OK", { page, status: res.status });
+                  logger.warn("Market scan: page fetch non-OK", {
+                    page,
+                    sort,
+                    status: res.status,
+                  });
                   return [];
                 }
                 const parsed: JsonValue = yield* Effect.tryPromise({
@@ -6168,14 +6179,18 @@ export const makeAdapterLive = (
                 Effect.catch((cause) => {
                   logger.warn("Market scan: page fetch failed", {
                     page,
+                    sort,
                     error: underlyingErrorMessage(cause),
                   });
                   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
                   return Effect.succeed([] as ReadonlyArray<DiscoveredPool>);
                 }),
               );
+            const pageRequests = sorts.flatMap((sort) =>
+              Array.from({ length: pageCount }, (_, i) => ({ page: i + 1, sort })),
+            );
             const pagesResult = yield* Effect.all(
-              Array.from({ length: pageCount }, (_, i) => fetchPage(i + 1)),
+              pageRequests.map(({ page, sort }) => fetchPage(page, sort)),
               { concurrency: 3 },
             ).pipe(
               // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -6193,6 +6208,7 @@ export const makeAdapterLive = (
             if (merged.length > 0) {
               logger.info("Market scan: universe refresh complete", {
                 pages: pageCount,
+                sorts: sorts.join("+"),
                 pools: merged.length,
               });
             }
