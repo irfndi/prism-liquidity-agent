@@ -362,6 +362,12 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.marketScanUniversePages).toBe(3);
     expect(cfg.marketScanUniverseSort).toBe("tvl");
     expect(cfg.marketScanMinTvlUsd).toBe(50_000);
+    expect(cfg.marketScanMaxTvlUsd).toBe(0);
+    expect(cfg.entrySizeFloorUsd).toBe(10);
+    expect(cfg.solMinEntryLamports).toBe(180_000_000);
+    expect(cfg.solGasReserveLamports).toBe(20_000_000);
+    expect(cfg.solWrapBufferLamports).toBe(50_000_000);
+    expect(cfg.expectedProfitMinNetUsd).toBe(0);
     expect(cfg.marketScanMinFeeApr).toBe(100);
     expect(cfg.marketScanTopK).toBe(30);
     expect(cfg.marketScanMaxPools).toBe(60);

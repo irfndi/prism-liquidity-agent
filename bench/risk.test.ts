@@ -124,6 +124,17 @@ describe("RiskEngine", () => {
       expect(result.reason).toContain("25%");
     });
 
+    it("honors a configured micro entry floor below the default $10", () => {
+      const micro = { ...riskConfig, entrySizeFloorUsd: 5 };
+      const decision = makeDecision({ action: "ENTER", confidence: 0.8, positionSizeUsd: 7 });
+      const result = evaluateRisk(micro, decision, makeContext({ portfolioValueUsd: 10_000 }));
+      expect(result.approved).toBe(true);
+      const dust = makeDecision({ action: "ENTER", confidence: 0.8, positionSizeUsd: 3 });
+      expect(evaluateRisk(micro, dust, makeContext({ portfolioValueUsd: 10_000 })).approved).toBe(
+        false,
+      );
+    });
+
     it("rejects ENTER below the minimum entry size outright", () => {
       const decision = makeDecision({ action: "ENTER", confidence: 0.8, positionSizeUsd: 2 });
       const result = evaluateRisk(riskConfig, decision, makeContext({ portfolioValueUsd: 10_000 }));

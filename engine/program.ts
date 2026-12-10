@@ -553,11 +553,15 @@ export function resizeEnterToFreeSol(input: {
   readonly freeSolLamports: bigint;
   readonly solPriceUsd: number;
   readonly poolHasSolLeg: boolean;
+  /** Floor override (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
+  readonly minSizeUsd?: number | undefined;
+  readonly minEntryLamports?: bigint | undefined;
+  readonly wrapBufferLamports?: bigint | undefined;
 }): { readonly sizeUsd: number; readonly lamports: bigint } | null {
   const sizeUsd = fitEntrySizeToSolBudget({
     ...input,
     solFunded: true,
-    minSizeUsd: ENTRY_SIZE_FLOOR_USD,
+    minSizeUsd: input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD,
   });
   if (sizeUsd === null || sizeUsd >= input.desiredSizeUsd) return null;
   return {
@@ -567,6 +571,8 @@ export function resizeEnterToFreeSol(input: {
       solPriceUsd: input.solPriceUsd,
       poolHasSolLeg: input.poolHasSolLeg,
       solFunded: true,
+      minEntryLamports: input.minEntryLamports,
+      wrapBufferLamports: input.wrapBufferLamports,
     }),
   };
 }
@@ -591,6 +597,9 @@ export function planRedeploySolGate(input: {
   readonly freeSolLamports: bigint;
   readonly solPriceUsd: number;
   readonly poolHasSolLeg: boolean;
+  readonly minSizeUsd?: number | undefined;
+  readonly minEntryLamports?: bigint | undefined;
+  readonly wrapBufferLamports?: bigint | undefined;
 }): RedeploySolGate {
   const needed = (sizeUsd: number): bigint =>
     estimateEntrySolLamports({
@@ -598,6 +607,8 @@ export function planRedeploySolGate(input: {
       solPriceUsd: input.solPriceUsd,
       poolHasSolLeg: input.poolHasSolLeg,
       solFunded: true,
+      minEntryLamports: input.minEntryLamports,
+      wrapBufferLamports: input.wrapBufferLamports,
     });
   const neededLamports = needed(input.requestedSizeUsd);
   if (input.budgetKnown && neededLamports <= input.freeSolLamports) {
@@ -612,6 +623,9 @@ export function planRedeploySolGate(input: {
         freeSolLamports: input.freeSolLamports,
         solPriceUsd: input.solPriceUsd,
         poolHasSolLeg: input.poolHasSolLeg,
+        minSizeUsd: input.minSizeUsd,
+        minEntryLamports: input.minEntryLamports,
+        wrapBufferLamports: input.wrapBufferLamports,
       })
     : null;
   if (resized !== null && resized.sizeUsd > input.normalEntrySizeUsd) {
@@ -1803,6 +1817,17 @@ function screenerLayerConfig(cfg?: AppConfig): ScreenerConfig {
   };
 }
 
+/** Micro-capital SOL-budget values resolved once from config (defaults = constants). */
+function resolveMicroSolConfig(cfg: AppConfig) {
+  return {
+    minEntryLamports: BigInt(cfg.solMinEntryLamports ?? 180_000_000),
+    gasReserveLamports: BigInt(cfg.solGasReserveLamports ?? 20_000_000),
+    wrapBufferLamports: BigInt(cfg.solWrapBufferLamports ?? 50_000_000),
+    entrySizeFloorUsd: cfg.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD,
+    expectedProfitMinNetUsd: cfg.expectedProfitMinNetUsd ?? 0,
+  };
+}
+
 function riskLayerConfig(cfg?: AppConfig): RiskConfig {
   const {
     confidenceThreshold = 0.65,
@@ -1810,6 +1835,7 @@ function riskLayerConfig(cfg?: AppConfig): RiskConfig {
     stopLossPct = 0.15,
     maxPerPoolAllocationPct = 0.4,
     maxPositionsPerPool = 2,
+    entrySizeFloorUsd,
   } = cfg ?? {};
   return {
     confidenceThreshold,
@@ -1817,6 +1843,7 @@ function riskLayerConfig(cfg?: AppConfig): RiskConfig {
     stopLossPct,
     maxPerPoolAllocationPct,
     maxPositionsPerPool,
+    entrySizeFloorUsd,
   };
 }
 
@@ -6272,6 +6299,12 @@ function loadPaperCashLedger(
 
 export const program = Effect.gen(function* () {
   const config = yield* ConfigService;
+  // Micro-capital SOL-budget overrides (defaults preserve the constants).
+  const microSol = resolveMicroSolConfig(config);
+  const solMinEntryLamports = microSol.minEntryLamports;
+  const solGasReserveLamports = microSol.gasReserveLamports;
+  const solWrapBufferLamports = microSol.wrapBufferLamports;
+  const entrySizeFloorUsd = microSol.entrySizeFloorUsd;
   const adapter = yield* AdapterService;
   const executionWalletAddress = adapter.getWalletAddress();
   const autonomousExecution: AutonomousExecutionContext | null = resolveAutonomousExecution(
@@ -7385,11 +7418,11 @@ export const program = Effect.gen(function* () {
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
         maxSizeUsd: config.idleRedeployMaxSizeUsd,
       });
-      if (proposedSizeUsd < ENTRY_SIZE_FLOOR_USD) {
+      if (proposedSizeUsd < entrySizeFloorUsd) {
         yield* recordRedeploySkip(
           candidate,
           cycleId,
-          `[idle-redeploy] skipped — widened size $${proposedSizeUsd.toFixed(2)} below $${ENTRY_SIZE_FLOOR_USD} floor`,
+          `[idle-redeploy] skipped — widened size $${proposedSizeUsd.toFixed(2)} below $${entrySizeFloorUsd} floor`,
           "[idle-redeploy] proposed size below entry floor",
         );
         return { verdict: "done" } as const;
@@ -8218,6 +8251,9 @@ export const program = Effect.gen(function* () {
                 freeSolLamports: entrySolBudgetLamports,
                 solPriceUsd: entrySolPriceUsd,
                 poolHasSolLeg: hasNativeSolLeg(candidate.pool),
+                minSizeUsd: entrySizeFloorUsd,
+                minEntryLamports: solMinEntryLamports,
+                wrapBufferLamports: solWrapBufferLamports,
               });
               if (gate.kind === "skip") {
                 idleRedeployLogger.info("Idle redeploy blocked by the wallet SOL reserve", {
@@ -8300,7 +8336,7 @@ export const program = Effect.gen(function* () {
             // SOL). Fail closed on read failure.
             if (solFundedEntryMode) {
               entrySolBudgetLamports = yield* adapter.getNativeSolBalance().pipe(
-                Effect.map((lamports) => freeEntrySolLamports(lamports)),
+                Effect.map((lamports) => freeEntrySolLamports(lamports, solGasReserveLamports)),
                 Effect.catch(() => Effect.succeed(0n)),
               );
               entrySolBudgetKnown = true;
@@ -9096,7 +9132,7 @@ export const program = Effect.gen(function* () {
           // let entries past the gate that consume the full position size.
           config.solPriceUsd > 0;
         if (nativeSol.ok && priceOk) {
-          entrySolBudgetLamports = freeEntrySolLamports(nativeSol.lamports);
+          entrySolBudgetLamports = freeEntrySolLamports(nativeSol.lamports, solGasReserveLamports);
           // min(config, live) is the conservative direction: a lower price
           // prices the same USD entry at MORE lamports (over-estimate is safe).
           entrySolPriceUsd = Math.min(config.solPriceUsd, liveSolPrice);
@@ -14069,7 +14105,9 @@ export const program = Effect.gen(function* () {
                     conversionCostPct: config.feeCaptureConversionCostPct,
                     txCostUsd: config.harvestTxCostUsdEst,
                   });
-                  if (expected == null || expected > 0) return false;
+                  if (expected == null || expected > microSol.expectedProfitMinNetUsd) {
+                    return false;
+                  }
                   yield* audit
                     .recordDecision({
                       timestamp: Date.now(),
@@ -15143,6 +15181,8 @@ export const program = Effect.gen(function* () {
                 solPriceUsd: entrySolPriceUsd,
                 poolHasSolLeg: hasNativeSolLeg(pool),
                 solFunded: true,
+                minEntryLamports: solMinEntryLamports,
+                wrapBufferLamports: solWrapBufferLamports,
               });
               if (entrySolBudgetKnown && neededLamports <= entrySolBudgetLamports) {
                 // Commit the estimate; the budget refreshes from chain after the
@@ -15163,6 +15203,9 @@ export const program = Effect.gen(function* () {
                     freeSolLamports: entrySolBudgetLamports,
                     solPriceUsd: entrySolPriceUsd,
                     poolHasSolLeg: hasNativeSolLeg(pool),
+                    minSizeUsd: entrySizeFloorUsd,
+                    minEntryLamports: solMinEntryLamports,
+                    wrapBufferLamports: solWrapBufferLamports,
                   })
                 : null;
               if (resized !== null) {
@@ -15543,7 +15586,7 @@ export const program = Effect.gen(function* () {
           // further SOL-funded entries this cycle rather than over-committing.
           if (!config.paperTrading && solFundedEntryMode && movedLiveFunds) {
             entrySolBudgetLamports = yield* adapter.getNativeSolBalance().pipe(
-              Effect.map((lamports) => freeEntrySolLamports(lamports)),
+              Effect.map((lamports) => freeEntrySolLamports(lamports, solGasReserveLamports)),
               Effect.catch(() => Effect.succeed(0n)),
             );
             entrySolBudgetKnown = true;
