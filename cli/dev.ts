@@ -1,8 +1,42 @@
 import { Command } from "commander";
+import fs from "fs";
 import { requireRegistered, type PrismCredentials } from "./api.js";
 import { acquireLock, releaseLock, LOCKFILE_PATH } from "./lockfile.js";
 import { runEngine } from "../engine/run-engine.js";
 import { reportDevStartTelemetry } from "./dev-telemetry.js";
+import { getPrismEnvPath } from "../engine/paths.js";
+
+/**
+ * AX preflight (warn-only): name the three zero-pool/no-RPC traps before the
+ * engine starts looping silently (postinstall .env has no RPC keys; a fresh
+ * `prism dev` without setup scans nothing forever).
+ */
+function preflightWarnings(): void {
+  const envPath = getPrismEnvPath();
+  if (!fs.existsSync(envPath)) {
+    console.warn(
+      `⚠️  No config file at ${envPath} — run 'prism setup' first (engine will use defaults: paper trading on the public RPC with no pool source).`,
+    );
+    return;
+  }
+  const hasRpc =
+    (process.env.SOLANA_RPC_URL ?? "").trim() !== "" ||
+    (process.env.HELIUS_API_KEY ?? "").trim() !== "";
+  if (!hasRpc) {
+    console.warn(
+      "⚠️  No SOLANA_RPC_URL or HELIUS_API_KEY configured —engine falls back to the public RPC (rate-limited). Run 'prism setup --non-interactive --rpc-url=<URL>' to fix.",
+    );
+  }
+  const hasPoolSource =
+    (process.env.WATCHLIST_POOLS ?? "").trim() !== "" ||
+    process.env.MARKET_SCAN_ENABLED === "true" ||
+    process.env.ENABLE_POOL_DISCOVERY === "true";
+  if (!hasPoolSource) {
+    console.warn(
+      "⚠️  No pool source configured (WATCHLIST_POOLS empty, MARKET_SCAN_ENABLED and ENABLE_POOL_DISCOVERY off) — the engine will scan zero pools. Run 'prism setup' or set MARKET_SCAN_ENABLED=true.",
+    );
+  }
+}
 
 interface DevCommandOptions {
   exitLive: boolean;
@@ -69,6 +103,7 @@ export const devCommand = new Command("dev")
     // guarantee the lockfile is released once the process actually ends.
     process.on("exit", () => cleanup());
 
+    preflightWarnings();
     console.log("Starting Prism trading agent...");
     await runEngine();
     // runEngine blocks until the engine exits; the following line is only

@@ -43,6 +43,11 @@ const LEVEL_COLOR = {
   error: "\x1b[31m",
 } as const;
 const RESET = "\x1b[0m";
+// AX: ANSI only on a real TTY (and never with NO_COLOR) — piped/file logs
+// (engine.log, agent-captured stdout) stay escape-free and parseable.
+const COLOR_ENABLED =
+  (process.stdout.isTTY === true || process.stderr.isTTY === true) &&
+  process.env.NO_COLOR === undefined;
 
 function emit(level: LogLevel, component: string, msg: string, data?: LoggableData) {
   const entry: LogEntry = {
@@ -53,9 +58,10 @@ function emit(level: LogLevel, component: string, msg: string, data?: LoggableDa
   };
   if (data !== undefined) entry.data = data;
 
-  const color = LEVEL_COLOR[level];
-  const tag = `${color}[${level.toUpperCase().padEnd(5)}]${RESET}`;
-  const comp = `\x1b[35m[${component}]${RESET}`;
+  const color = COLOR_ENABLED ? LEVEL_COLOR[level] : "";
+  const reset = COLOR_ENABLED ? RESET : "";
+  const tag = `${color}[${level.toUpperCase().padEnd(5)}]${reset}`;
+  const comp = COLOR_ENABLED ? `\x1b[35m[${component}]${RESET}` : `[${component}]`;
   const line = `${entry.ts} ${tag} ${comp} ${msg}`;
   if (level === "error") {
     console.error(line, data ?? "");

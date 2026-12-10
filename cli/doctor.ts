@@ -29,6 +29,7 @@ import { parseDefillamaCoinData } from "../engine/defillama-service.js";
 import { parseDexscreenerTokenPrices } from "../engine/dexscreener-service.js";
 import type { JsonValue } from "../engine/services.js";
 import { Effect } from "effect";
+import bs58 from "bs58";
 
 type DoctorStatus = "pass" | "warn" | "fail";
 
@@ -301,7 +302,11 @@ async function checkRpcConnectivity(): Promise<DoctorCheck> {
   const normalizedPrimary = normalizeHeliusUrl(effectivePrimary, helius).url;
   const primaryResult = await probeRpcEndpoint(normalizedPrimary);
   if (!primaryResult.ok) {
-    return check("rpc-connectivity", "fail", `Primary RPC unreachable: ${primaryResult.error}`);
+    return check(
+      "rpc-connectivity",
+      "fail",
+      `Primary RPC unreachable: ${primaryResult.error} — run 'prism setup --non-interactive --rpc-url=<URL>' or check SOLANA_RPC_URL/HELIUS_API_KEY`,
+    );
   }
 
   const effectiveFallback = resolveRpcFallbackUrl(fallback, normalizedPrimary, false);
@@ -329,8 +334,24 @@ function checkWallet(): DoctorCheck {
   }
   // Live trading signs with WALLET_PRIVATE_KEY, falling back to the local keystore the
   // engine also loads (see engine/config-service.ts), so either makes it usable.
-  if (process.env.WALLET_PRIVATE_KEY?.trim()) {
-    return check("wallet", "pass", "Live trading wallet key is configured (WALLET_PRIVATE_KEY)");
+  const walletKey = process.env.WALLET_PRIVATE_KEY?.trim() ?? "";
+  if (walletKey !== "") {
+    // Decode-validate (a garbage value previously PASSed and exploded at
+    // first live signing): Solana keys are 32-byte seeds or 64-byte arrays.
+    let valid = false;
+    try {
+      const bytes = bs58.decode(walletKey);
+      valid = bytes.length === 32 || bytes.length === 64;
+    } catch {
+      valid = false;
+    }
+    return valid
+      ? check("wallet", "pass", "Live trading wallet key is configured (WALLET_PRIVATE_KEY)")
+      : check(
+          "wallet",
+          "fail",
+          "WALLET_PRIVATE_KEY is set but is not a valid base58 Solana secret key (32 or 64 bytes decoded) — live signing would fail",
+        );
   }
   if (loadKeystoreSecretKeyBase58() != null) {
     return check("wallet", "pass", "Live trading wallet key is configured (local keystore)");
@@ -360,10 +381,13 @@ export function checkMemory(probe: () => VecProbeResult = probeVecAvailability):
 }
 
 export function checkNativeBindings(): DoctorCheck {
+  // PASS (not warn): release bundles alias bigint-buffer to its pure-JS
+  // entry and source runs filter the warning at startup, so this never
+  // needs action — a permanent WARN here trains users to ignore doctor.
   return check(
     "native-bindings",
-    "warn",
-    "`bigint: Failed to load bindings` at startup is a harmless warning from bigint-buffer (a @solana/web3.js dependency) using its pure-JS fallback; computation results are identical and no action is needed.",
+    "pass",
+    "bigint-buffer uses its pure-JS fallback (bit-identical results); the startup warning is filtered — no action needed.",
   );
 }
 
@@ -473,19 +497,19 @@ async function checkConfig(): Promise<DoctorCheck> {
     const configView = config as { readonly marketScanEnabled?: boolean };
     const marketScan = resolveMarketScanFlag(spec, envRaw, configView.marketScanEnabled);
     return check(
-      "config",
+      "config-load",
       "pass",
       `Config loaded (scan=${config.scanIntervalMs}ms, maxPositions=${config.maxOpenPositions}, marketScan=${marketScan})`,
     );
   } catch (error) {
-    return check("config", "fail", `Config failed to load: ${String(error)}`);
+    return check("config-load", "fail", `Config failed to load: ${String(error)}`);
   }
 }
 
 function collectLocalChecks(fix: boolean, sourceInstall: boolean): DoctorCheck[] {
   const repair = fix && !sourceInstall;
   const checks: DoctorCheck[] = [checkRuntime()];
-  checks.push(checkDirectory("config", getPrismConfigDir(), repair));
+  checks.push(checkDirectory("config-dir", getPrismConfigDir(), repair));
   checks.push(checkDirectory("data", getPrismDataDir(), repair));
   checks.push(checkDirectory("logs", getPrismLogsDir(), repair));
 

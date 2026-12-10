@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import * as p from "@clack/prompts";
+import { PublicKey } from "@solana/web3.js";
 import fs from "fs";
 import { pingInstall, requireRegistered, type PrismCredentials } from "./api.js";
 import { ensurePrismConfigDir, getPrismEnvPath, getPrismDbPath } from "../engine/paths.js";
@@ -134,10 +135,8 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
   const answers = await p.group(
     {
       heliusKey: () =>
-        p.text({
-          message: "Helius API key (optional with a custom RPC)",
-          placeholder: "leave blank when using another RPC",
-          initialValue: process.env.HELIUS_API_KEY ?? "",
+        p.password({
+          message: "Helius API key (optional with a custom RPC; blank = none)",
           validate: (v) => (v && v.length <= 8 ? "Key too short" : undefined),
         }),
 
@@ -163,10 +162,8 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
         }),
 
       walletKey: () =>
-        p.text({
-          message: "Wallet private key (optional, for live trading)",
-          placeholder: "leave blank for paper trading",
-          initialValue: "",
+        p.password({
+          message: "Wallet private key (optional, for live trading; blank = paper)",
         }),
 
       watchlistPools: () =>
@@ -185,7 +182,8 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
     {
       onCancel: () => {
         p.cancel("Setup cancelled.");
-        process.exit(0);
+        // 130 (SIGINT convention): agents must distinguish cancel from success.
+        process.exit(130);
       },
     },
   );
@@ -261,6 +259,42 @@ function writeEnvFile(envContent: string): void {
   fs.chmodSync(envPath, 0o600);
 }
 
+/**
+ * Fail-fast validation before anything is written (AX P0-4/#6): a malformed
+ * RPC URL or watchlist entry must die HERE with an actionable message, not
+ * as a raw Effect stack at first `prism dev`.
+ */
+function validateSetupAnswers(answers: SetupAnswers): void {
+  for (const [label, url] of [
+    ["SOLANA_RPC_URL", answers.rpcUrl],
+    ["SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl],
+  ] as const) {
+    if (url.trim() === "") continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      console.error(`Error: ${label} is not a valid URL: ${url}`);
+      process.exit(1);
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      console.error(`Error: ${label} must use http(s): ${url}`);
+      process.exit(1);
+    }
+  }
+  for (const entry of answers.watchlistPools
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    try {
+      new PublicKey(entry);
+    } catch {
+      console.error(`Error: WATCHLIST_POOLS entry is not a valid Solana public key: ${entry}`);
+      process.exit(1);
+    }
+  }
+}
+
 function printSetupComplete(isNonInteractive: boolean): void {
   if (!isNonInteractive) {
     p.note(
@@ -276,6 +310,7 @@ function printSetupComplete(isNonInteractive: boolean): void {
     p.outro("Happy rebalancing!");
   } else {
     console.log("✓ .env created");
+    console.log("Next steps: prism doctor  ·  prism dev");
   }
 }
 
@@ -289,8 +324,17 @@ export const setupCommand = new Command("setup")
   .option("--wallet-key-file <path>", "Path to Solana wallet keypair file (optional)")
   .option("--watchlist <pools>", "Comma-separated pool addresses")
   .option("--paper-trading", "Enable paper trading (default: true)")
+  .option("--no-paper-trading", "Disable paper trading (live; requires a wallet key)")
   .action(async (options) => {
     const isNonInteractive = options.nonInteractive;
+    // AX P0-4: never hang an agent/CI job on the interactive wizard.
+    if (!isNonInteractive && !process.stdin.isTTY) {
+      console.error(
+        "Error: stdin is not a terminal — interactive setup would hang. " +
+          "Run: prism setup --non-interactive --rpc-url=<URL> [--helius-key=<KEY>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
+      );
+      process.exit(1);
+    }
     let credentials: PrismCredentials | null = null;
     try {
       credentials = await requireRegistered(true);
@@ -303,6 +347,7 @@ export const setupCommand = new Command("setup")
     const answers = isNonInteractive
       ? loadNonInteractiveAnswers(options)
       : await promptInteractiveSetup();
+    validateSetupAnswers(answers);
 
     writeEnvFile(buildEnvContent(answers));
     await pingInstall("setup", credentials ? { userId: credentials.userId } : {});

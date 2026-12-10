@@ -34,7 +34,22 @@ const program = new Command();
 program
   .name("prism")
   .description("Prism — autonomous liquidity agent")
-  .version(getCurrentVersion());
+  .version(getCurrentVersion())
+  .addHelpText(
+    "after",
+    `
+Quickstart (local-first, paper by default):
+  prism setup --non-interactive --rpc-url=<URL>   # or --helius-key=<KEY>
+  prism doctor                                    # verify config/RPC/wallet
+  prism dev                                       # paper trading (default)
+
+Agents: prefer --json on read commands (status, portfolio, doctor, update
+--check-only); stdout is machine-parseable on those paths. See
+docs/agent-harness.md and llms.txt for the full agent contract.
+
+Exit codes: 0 = ok · 1 = failure (doctor: any FAIL) · 2 = update applied,
+restart required.`,
+  );
 
 program.addCommand(setupCommand);
 program.addCommand(registerCommand);

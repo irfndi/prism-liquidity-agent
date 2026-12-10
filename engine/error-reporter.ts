@@ -201,7 +201,7 @@ function generateId(): string {
   return `${Date.now().toString(36)}-${idCounter.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function resolveReportingActive(
+export function resolveReportingActive(
   configEnabled: boolean | undefined,
   reportingEnv: string | undefined,
   configOptOut: boolean | undefined,

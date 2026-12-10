@@ -185,7 +185,8 @@ closeCommand.action(async function (this: Command, positionId: string) {
         return;
       }
 
-      console.log(
+      // Progress to stderr: stdout carries only the final JSON object.
+      console.error(
         `Closing ${pos.tokenXSymbol}/${pos.tokenYSymbol} (${pos.poolAddress}) position ${pos.positionId} (${pos.positionPubKey})…`,
       );
       // Same accounting as the autonomous EXIT: the stored entry overhead must

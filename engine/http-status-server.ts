@@ -205,6 +205,15 @@ function hasNonStringProposalId(proposalIds: readonly unknown[]): boolean {
   return proposalIds.some((id) => Object.prototype.toString.call(id) !== "[object String]");
 }
 
+/** Shared JSON error envelope for the pull API (AX P0-3): every non-2xx
+ *  route response has the same machine-readable shape. */
+function jsonErrorResponse(status: number, error: string, message: string): Response {
+  return new Response(JSON.stringify({ error, message }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 export class HttpStatusServer {
   private server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -590,11 +599,16 @@ export class HttpStatusServer {
     }
 
     // Read endpoints expose portfolio/positions/decisions on loopback;
-    // require the same Bearer credential as /propose (fail-closed when
-    // no token is configured). Only /health stays open as a liveness probe.
+    // require the same Bearer credential as /propose when a token is
+    // configured. With NO token configured, loopback GET reads are allowed
+    // (the server binds 127.0.0.1 only — AX P0-3: enabling the port must
+    // yield a working read API, not a blanket 401). Writes (/propose,
+    // /approve) always require their tokens. Only /health stays open too.
     if (READ_AUTH_PATHNAMES.includes(url.pathname)) {
-      if (!this.isAuthorized(request, this.config.agentProposalToken)) {
-        return new Response("Unauthorized", { status: 401 });
+      const tokenlessLoopbackRead =
+        request.method === "GET" && this.config.agentProposalToken.length === 0;
+      if (!tokenlessLoopbackRead && !this.isAuthorized(request, this.config.agentProposalToken)) {
+        return jsonErrorResponse(401, "unauthorized", "Unauthorized");
       }
     }
 
@@ -606,7 +620,7 @@ export class HttpStatusServer {
     if (postResponse !== null) {
       return postResponse;
     }
-    return new Response("Not found", { status: 404 });
+    return jsonErrorResponse(404, "not_found", "Not found");
   }
 
   private async postEndpointResponse(request: Request, url: URL): Promise<Response | null> {
@@ -631,7 +645,7 @@ export class HttpStatusServer {
         fetch: async (request) => {
           const url = parseRequestUrl(request.url);
           if (url === null) {
-            return new Response("Bad request", { status: 400 });
+            return jsonErrorResponse(400, "bad_request", "Bad request");
           }
           const snapshot = await Effect.runPromise(this.state.getSnapshot());
           return this.routeFetch(request, url, snapshot);
@@ -639,6 +653,12 @@ export class HttpStatusServer {
       });
 
       logger.info("HTTP status server listening", { port });
+      if (this.config.agentProposalToken.length === 0) {
+        logger.warn(
+          "AGENT_PROPOSAL_TOKEN unset — loopback GET reads are unauthenticated (writes still require tokens)",
+          { port },
+        );
+      }
     });
   }
 
