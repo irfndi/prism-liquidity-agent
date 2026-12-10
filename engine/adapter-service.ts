@@ -49,6 +49,7 @@ import { AdapterError, PositionCloseError, underlyingErrorMessage } from "./erro
 import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
+import { meteredFetch } from "./wire-meter.js";
 import { getPrismUserConfigDir } from "./paths.js";
 import type { BinData, EntryDepositMode, EntryStrategySpec } from "./types.js";
 import {
@@ -2117,7 +2118,9 @@ export const makeAdapterLive = (
       }
       const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) => ({
         url,
-        conn: new Connection(url, "confirmed"),
+        // Metered fetch: every RPC byte (including SDK-internal DLMM reads
+        // on this connection) is counted into the wire-bytes snapshot.
+        conn: new Connection(url, { commitment: "confirmed", fetch: meteredFetch }),
         breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
         nextRpcStartAt: 0,
       }));

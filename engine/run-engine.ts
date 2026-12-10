@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { program, buildLayer } from "./program.js";
 import { ConfigService, ConfigLive } from "./config-service.js";
 import { createLogger } from "./logger.js";
+import { installWireMeter, setWireMeterEnabled } from "./wire-meter.js";
 import { errorReporter } from "./error-reporter.js";
 import { getCurrentVersion } from "./version.js";
 import {
@@ -89,6 +90,15 @@ function redirectStdoutStderrToFile(): void {
 }
 
 redirectStdoutStderrToFile();
+
+// Wire-byte meter (BR0): wrap global fetch so every HTTP API byte is counted
+// per cycle (RPC goes through the metered Connection fetch in the adapter).
+// PRISM_WIRE_METER=0 disables counting entirely (adapter fetch passes through).
+if (process.env.PRISM_WIRE_METER !== "0") {
+  installWireMeter();
+} else {
+  setWireMeterEnabled(false);
+}
 
 function ensureError(cause: unknown): Error {
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
