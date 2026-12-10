@@ -998,8 +998,12 @@ function parseDiscoveryResponse(
   return failWhenAllPoolsInvalid(data.length, valid.length, url, total, pages).pipe(
     Effect.andThen(() => {
       warnWhenPoolsDropped(data.length, valid.length, total, pages);
+      // Launchpad pools flow through like any other: the market/launch
+      // gates + per-pool safety screen (age, holders, verified/freeze,
+      // renounced mint, transfer fee) adjudicate them. A blanket launchpad
+      // ban blinded automatic capture to the fastest-rotating hot pools.
       return Effect.succeed({
-        pools: valid.filter((p) => !p.launchpad).map(toDiscoveredPool),
+        pools: valid.map(toDiscoveredPool),
         pages,
       });
     }),
@@ -6509,7 +6513,8 @@ export const makeAdapterLive = (
                 });
                 if (!isPoolsEnvelope(parsed)) return [];
                 const valid = parsed.data.filter(isValidPoolState);
-                return valid.filter((p) => !p.launchpad).map(toDiscoveredPool);
+                // No launchpad ban: gates adjudicate (see parseDiscoveryResponse).
+                return valid.map(toDiscoveredPool);
               }).pipe(
                 // Per-page failure isolation: a network error, timeout, or parse
                 // failure on ONE page must not discard the pages that succeeded —
@@ -6601,7 +6606,9 @@ export const makeAdapterLive = (
             });
             if (!isPoolsEnvelope(parsed)) return [];
             const valid = parsed.data.filter(isValidPoolState);
-            return valid.filter((p) => !p.launchpad).map(toDiscoveredPool);
+            // No launchpad ban: the launch gate (age/TVL/1h flow/token
+            // safety) is the adjudicator for young hot pools.
+            return valid.map(toDiscoveredPool);
           }).pipe(
             Effect.catch((cause) => {
               logger.warn("Launch radar: hot-pool fetch failed", {

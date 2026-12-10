@@ -1,12 +1,15 @@
 import { Command } from "commander";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
+import { DbLive } from "../engine/db-service.js";
 import {
   gateAndRankMarketPools,
   resolveMarketScanConfig,
   summarizeRejections,
 } from "../engine/market-gate.js";
 import type { MarketGateConfig, MarketPoolRank } from "../engine/market-gate.js";
+import { AdapterService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
 /**
@@ -15,74 +18,43 @@ import type { DiscoveredPool } from "../engine/services.js";
  *
  * The scan loop logs the same histogram once per refresh, but a refresh takes
  * up to 30 minutes and the answer is needed immediately after a config change.
- * This command reuses `resolveMarketScanConfig` and `gateAndRankMarketPools`
- * verbatim, so it cannot drift from production selection.
+ * This command reuses the adapter's `discoverPoolsTopPages` fetch/mapping and
+ * `resolveMarketScanConfig` + `gateAndRankMarketPools` verbatim, so it cannot
+ * drift from production selection.
  */
 
-interface RawPool {
-  readonly address: string;
-  readonly tvl: number;
-  readonly apr: number;
-  readonly volume: Record<string, number>;
-  readonly fees: Record<string, number>;
-  readonly pool_config: { readonly bin_step: number };
-  readonly token_x: TokenLeg;
-  readonly token_y: TokenLeg;
-  readonly created_at: number;
-  readonly launchpad?: boolean;
+async function loadUniverse(pages: number): Promise<ReadonlyArray<DiscoveredPool>> {
+  const program = Effect.gen(function* () {
+    const adapter = yield* AdapterService;
+    if (adapter.discoverPoolsTopPages === undefined) return [];
+    return yield* adapter.discoverPoolsTopPages(pages);
+  });
+  const layer = Layer.provide(AdapterLive, Layer.merge(ConfigLive, DbLive(":memory:")));
+  return Effect.runPromise(Effect.provide(program, layer));
 }
 
-interface TokenLeg {
-  readonly address: string;
-  readonly symbol: string;
-  readonly is_verified: boolean;
-  readonly freeze_authority_disabled: boolean;
-  readonly holders: number;
-}
-
-function toPool(raw: RawPool): DiscoveredPool {
-  return {
-    address: raw.address,
-    tvlUsd: raw.tvl,
-    volume24hUsd: raw.volume["24h"] ?? 0,
-    fees24hUsd: raw.fees["24h"] ?? 0,
-    apr: raw.apr,
-    binStep: raw.pool_config.bin_step,
-    tokenX: raw.token_x.address,
-    tokenY: raw.token_y.address,
-    tokenXSymbol: raw.token_x.symbol,
-    tokenYSymbol: raw.token_y.symbol,
-    tokenXVerified: raw.token_x.is_verified,
-    tokenYVerified: raw.token_y.is_verified,
-    tokenXFreezeDisabled: raw.token_x.freeze_authority_disabled,
-    tokenYFreezeDisabled: raw.token_y.freeze_authority_disabled,
-    tokenXHolders: raw.token_x.holders,
-    tokenYHolders: raw.token_y.holders,
-    createdAtMs: raw.created_at,
-  };
-}
-
-const BASE_URL =
-  "https://dlmm.datapi.meteora.ag/pools?page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc";
-
-async function fetchPage(page: number): Promise<RawPool[]> {
-  const res = await fetch(`${BASE_URL}&page=${page}`, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`page ${page}: HTTP ${res.status}`);
-  const body = await res.json();
-  if (!Array.isArray(body?.data)) return [];
-  // SAFETY: the Data API list envelope is `{ data: RawPool[] }`; the Array
-  // guard above establishes the shape, and toPool only reads known fields.
-  return body.data as RawPool[];
-}
-
-async function loadUniverse(pages: number): Promise<DiscoveredPool[]> {
-  const raw: RawPool[] = [];
-  for (let page = 1; page <= pages; page += 1) {
-    const batch = await fetchPage(page);
-    if (batch.length === 0) break;
-    raw.push(...batch);
+/**
+ * Run `run` with console output redirected to stderr. `--json` stdout must
+ * carry only the JSON document: adapter/logger lines during universe
+ * discovery would corrupt it, so they are diverted for the load only.
+ */
+async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
+  const originalLog = console.log;
+  const originalInfo = console.info;
+  const originalWarn = console.warn;
+  const originalDebug = console.debug;
+  console.log = (...args: Parameters<typeof console.log>) => console.error(...args);
+  console.info = (...args: Parameters<typeof console.info>) => console.error(...args);
+  console.warn = (...args: Parameters<typeof console.warn>) => console.error(...args);
+  console.debug = (...args: Parameters<typeof console.debug>) => console.error(...args);
+  try {
+    return await run();
+  } finally {
+    console.log = originalLog;
+    console.info = originalInfo;
+    console.warn = originalWarn;
+    console.debug = originalDebug;
   }
-  return raw.filter((p) => p.launchpad !== true).map(toPool);
 }
 
 async function loadAppConfig() {
@@ -187,8 +159,13 @@ export function registerScanDiagCommand(program: Command): void {
     .action(async (options: { pages?: string; top?: string; json?: boolean }) => {
       const pages = Math.min(Math.max(Number(options.pages ?? 3) || 3, 1), 10);
       const top = Math.min(Math.max(Number(options.top ?? 10) || 10, 0), 50);
-      const gateConfig = gateConfigFrom(await loadAppConfig());
-      const universe = await loadUniverse(pages);
+      const loadAll = async () => ({
+        appConfig: await loadAppConfig(),
+        universe: await loadUniverse(pages),
+      });
+      const { appConfig, universe } =
+        options.json === true ? await withConsoleOnStderr(loadAll) : await loadAll();
+      const gateConfig = gateConfigFrom(appConfig);
       const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
       const result: DiagResult = {
         universe: universe.length,

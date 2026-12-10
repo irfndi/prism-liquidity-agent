@@ -443,6 +443,34 @@ export function stableDailyFeesUsd(
   return stable;
 }
 
+/**
+ * Pre-hot momentum factor for ranking: recent fee production (1h window,
+ * 30m fallback) normalized to daily, over the 24h baseline (12h fallback),
+ * clamped to [0.6, 1.8]. A pool printing hotter in the last hour than its
+ * daily average is RISING — entering then captures fees before TVL crowds
+ * in; a pool cooling from yesterday's spike is penalized, never rewarded
+ * for stale heat. 1 when windows are absent/unusable (legacy payloads rank
+ * exactly as before). Admission gates are unchanged — this only reorders
+ * pools that already cleared them.
+ */
+export function feeMomentumFactor(
+  windows: Readonly<Record<string, number | null | undefined>> | null | undefined,
+): number {
+  if (windows == null) return 1;
+  const daily = (label: FeeWindowLabel): number | null => {
+    const ratio = windows[label];
+    if (ratio == null || !Number.isFinite(ratio) || ratio < 0) return null;
+    const value = ratio * FEE_WINDOW_DAY_FACTORS[label];
+    return Number.isFinite(value) ? value : null;
+  };
+  const recent = daily("1h") ?? daily("30m");
+  const baseline = daily("24h") ?? daily("12h");
+  if (recent === null || baseline === null || baseline <= 0) return 1;
+  const ratio = recent / baseline;
+  if (!Number.isFinite(ratio)) return 1;
+  return Math.min(1.8, Math.max(0.6, ratio));
+}
+
 export interface ExpectedProfitParams {
   /** Conservative daily pool fees, USD (stableDailyFeesUsd output). */
   readonly dailyFeesUsd: number;

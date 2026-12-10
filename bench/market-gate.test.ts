@@ -119,6 +119,22 @@ describe("gateAndRankMarketPools", () => {
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["windowed", "bare"]);
   });
 
+  it("ranks a rising pool above an equal-APR steady pool (pre-hot momentum)", () => {
+    // Same TVL/fees (same 24h APR): the pool whose 1h window prints hotter
+    // than its 24h baseline outranks the steady one — enter before the crowd.
+    const steady = makePool({
+      address: "steady",
+      feeYieldWindows: { "1h": 0.125, "24h": 3 },
+    });
+    const rising = makePool({
+      address: "rising",
+      feeYieldWindows: { "1h": 0.2, "24h": 2 },
+    });
+    const result = gateAndRankMarketPools([steady, rising], config);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["rising", "steady"]);
+    expect(result.ranked[0]!.notes.join(" ")).toMatch(/momentum 1\.80x/);
+  });
+
   it("rejects below-TVL, fee-less, low-turnover, and wash-turnover pools", () => {
     const cases = [
       makePool({ address: "tiny", tvlUsd: 100_000 }),

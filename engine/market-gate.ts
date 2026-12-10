@@ -10,7 +10,7 @@ import { assessRunnerPool } from "./runner-preset.js";
  */
 
 import type { DiscoveredPool } from "./services.js";
-import { stableDailyFeesUsd } from "./fee-capture.js";
+import { feeMomentumFactor, stableDailyFeesUsd } from "./fee-capture.js";
 import { transferFeeRejectionReason } from "./transfer-fee.js";
 import {
   RUNNER_PRESET_DEFAULTS,
@@ -530,6 +530,9 @@ export function gateAndRankMarketPools(
     // floor crowned dying pools (TVL halves, lagging 24h fees → APR
     // explodes) ~4× over steady earners, and rank order is capital
     // priority. Unassessable (<2 windows) → 24h fees at half credit.
+    // The momentum factor (recent-window fees vs the 24h baseline, clamped
+    // [0.6, 1.8]) then breaks ties toward RISING pools — enter before the
+    // crowd, not after the spike. Admission above is unchanged.
     const feeAprPct = (pool.fees24hUsd * 365 * 100) / pool.tvlUsd;
     const stableDailyFees = stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd);
     const stableAssessable =
@@ -541,13 +544,15 @@ export function gateAndRankMarketPools(
     // production data shows >$500k pools are breakeven churn at our sizes
     // while the 100–500k band concentrates the profit.
     const liquidityFactor = Math.min(Math.max(Math.log10(pool.tvlUsd) / 6, 0.6), 1.0);
-    const score = rankAprPct * liquidityFactor;
+    const momentumFactor = feeMomentumFactor(pool.feeYieldWindows);
+    const score = rankAprPct * liquidityFactor * momentumFactor;
     const notes: string[] = [
       `fee APR ${feeAprPct.toFixed(1)}%`,
       stableAssessable
         ? `stable APR ${rankAprPct.toFixed(1)}%`
         : `rank APR ${rankAprPct.toFixed(1)}% (24h halved, windows unassessable)`,
       `turnover ${volumeTurnover.toFixed(2)}`,
+      ...(momentumFactor !== 1 ? [`momentum ${momentumFactor.toFixed(2)}x`] : []),
     ];
     ranked.push({ pool, feeAprPct, volumeTurnover, score, notes });
   }

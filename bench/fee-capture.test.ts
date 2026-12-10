@@ -10,6 +10,7 @@ import {
   FEE_CAPTURE_REFERENCE_SPAN_PCT,
   netFeeVelocityUsd,
   netFeeVelocityUsdWithCosts,
+  feeMomentumFactor,
   profitableRunner,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
@@ -538,6 +539,35 @@ describe("stableDailyFeesUsd", () => {
     expect(stableDailyFeesUsd({ "1h": Number.NaN }, 100_000)).toBeNull();
     expect(stableDailyFeesUsd({ "1h": -1 }, 100_000)).toBeNull();
     expect(stableDailyFeesUsd({ "24h": 0.3 }, 0)).toBeNull();
+  });
+});
+
+describe("feeMomentumFactor", () => {
+  it("boosts a rising pool (1h daily-normalized above the 24h baseline)", () => {
+    // 1h 0.2%/h → 4.8%/day vs 24h 2%/day → ratio 2.4 → clamped 1.8.
+    expect(feeMomentumFactor({ "1h": 0.2, "24h": 2 })).toBeCloseTo(1.8, 10);
+  });
+
+  it("penalizes a cooling pool (recent below baseline), floored at 0.6", () => {
+    // 1h 0.01%/h → 0.24%/day vs 24h 3%/day → ratio 0.08 → clamped 0.6.
+    expect(feeMomentumFactor({ "1h": 0.01, "24h": 3 })).toBeCloseTo(0.6, 10);
+    // Steady production → exactly 1.
+    expect(feeMomentumFactor({ "1h": 0.125, "24h": 3 })).toBeCloseTo(1, 10);
+  });
+
+  it("falls back to 30m recent / 12h baseline", () => {
+    // 30m 0.1% → 4.8%/day vs 12h 1%/12h → 2%/day → ratio 2.4 → 1.8.
+    expect(feeMomentumFactor({ "30m": 0.1, "12h": 1 })).toBeCloseTo(1.8, 10);
+  });
+
+  it("is neutral (1) when windows are absent or unusable", () => {
+    expect(feeMomentumFactor(null)).toBe(1);
+    expect(feeMomentumFactor(undefined)).toBe(1);
+    expect(feeMomentumFactor({})).toBe(1);
+    expect(feeMomentumFactor({ "1h": 0.2 })).toBe(1);
+    expect(feeMomentumFactor({ "24h": 2 })).toBe(1);
+    expect(feeMomentumFactor({ "1h": Number.NaN, "24h": 2 })).toBe(1);
+    expect(feeMomentumFactor({ "1h": 0.2, "24h": 0 })).toBe(1);
   });
 });
 
