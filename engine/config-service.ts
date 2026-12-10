@@ -2165,6 +2165,10 @@ const loadConfig = Effect.gen(function* () {
     0,
     1000,
   );
+  // Unset/garbage sort fetches BOTH axes (TVL-desc + fee/TVL-desc, deduped)
+  // in the adapter, so hot small-TVL pools enter the fetched universe
+  // automatically; MARKET_SCAN_UNIVERSE_SORT=fee keeps the single-axis
+  // fee fetch. The "tvl" fallback value is the both-axes trigger.
   const marketScanUniverseSortRaw = yield* Config.String("MARKET_SCAN_UNIVERSE_SORT").pipe(
     Effect.orElseSucceed(() => "tvl"),
   );
@@ -2475,11 +2479,17 @@ const loadConfig = Effect.gen(function* () {
   const launchScanMinTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MIN_TVL_USD", 0, 5_000);
   const launchScanMaxTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MAX_TVL_USD", 0, 1_000_000);
   const launchScanMaxTurnover = yield* validatedNumber("LAUNCH_SCAN_MAX_TURNOVER", 0, 50);
-  const launchScanMaxAgeHours = yield* validatedNumber("LAUNCH_SCAN_MAX_AGE_HOURS", 1, 6, 72);
+  // Pre-hot window: launch admits pools up to 24h old (the market lane's
+  // rug-factory age floor), handing off seamlessly at 24h. The 1h-volume
+  // floor below defaults $5k, not $50k: a young pool that must print $50k
+  // in an hour before admission is admitted only AFTER it is already hot —
+  // the floor is scaled to the launch TVL band ($5k+) and the downstream
+  // candidate / entry-net / token-risk gates still adjudicate economics.
+  const launchScanMaxAgeHours = yield* validatedNumber("LAUNCH_SCAN_MAX_AGE_HOURS", 1, 24, 72);
   const launchScanMinVolume1hUsd = yield* validatedNumber(
     "LAUNCH_SCAN_MIN_VOLUME_1H_USD",
     0,
-    50_000,
+    5_000,
   );
   const launchScanMinBaseFeePct = yield* validatedNumber("LAUNCH_SCAN_MIN_BASE_FEE_PCT", 0, 1);
   const launchScanMinBinStep = yield* validatedNumber("LAUNCH_SCAN_MIN_BIN_STEP", 0, 50);

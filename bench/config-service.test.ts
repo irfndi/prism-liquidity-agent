@@ -361,6 +361,8 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.marketScanEnabled).toBe(false);
     expect(cfg.marketScanRefreshIntervalMs).toBe(1_800_000);
     expect(cfg.marketScanUniversePages).toBe(3);
+    // Unset sort = "tvl" sentinel: the adapter fetches BOTH axes (TVL +
+    // fee/TVL) so hot pools enter automatically; "fee" is single-axis.
     expect(cfg.marketScanUniverseSort).toBe("tvl");
     expect(cfg.marketScanMinTvlUsd).toBe(50_000);
     expect(cfg.marketScanMaxTvlUsd).toBe(0);
@@ -375,9 +377,13 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.marketScanMinHolders).toBe(1000);
     expect(cfg.marketScanMinBinStep).toBe(2);
     expect(cfg.marketScanMaxBinStep).toBe(200);
-    // MARKET_SCAN_UNIVERSE_SORT accepts `fee` to surface the hot yield pools
-    // in the first universe pages (aligning the server-side sort with the
-    // market gate's fee-APR rank); any other value falls back to `tvl`.
+    // MARKET_SCAN_UNIVERSE_SORT=fee surfaces the hot yield pools in the
+    // first universe pages (aligning the server-side sort with the market
+    // gate's fee-APR rank); unset/`tvl`/garbage falls back to the both-axes
+    // fetch (the "tvl" sentinel triggers TVL+fee deduped pages).
+    vi.stubEnv("MARKET_SCAN_UNIVERSE_SORT", "tvl");
+    const tvlSorted = await loadConfig();
+    expect(tvlSorted.marketScanUniverseSort).toBe("tvl");
     vi.stubEnv("MARKET_SCAN_UNIVERSE_SORT", "fee");
     const feeSorted = await loadConfig();
     expect(feeSorted.marketScanUniverseSort).toBe("fee");

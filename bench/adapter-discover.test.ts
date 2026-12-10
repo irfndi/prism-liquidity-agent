@@ -130,7 +130,12 @@ describe("AdapterService.discoverPools", () => {
       const layer = buildAdapterLayer({ discoveryMinTvlUsd: 100_000 });
       const result = await runDiscover(layer);
       if (Array.isArray(result)) {
-        expect(result).toHaveLength(2);
+        // Launchpad pools are NOT blanket-dropped: the gates adjudicate them
+        // downstream, so discovery returns all three valid rows.
+        expect(result).toHaveLength(3);
+        expect(result.map((p) => p.address)).toContain(
+          "Pool333333333333333333333333333333333333333",
+        );
         expect(result[0]?.address).toBe("Pool111111111111111111111111111111111111111");
         expect(result[0]?.binStep).toBe(10);
         expect(result[0]?.tokenX).toBe("So11111111111111111111111111111111111111112");

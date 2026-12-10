@@ -33,7 +33,7 @@ describe("migration v27 audit attribution", () => {
       const legacy = db.query("SELECT rule_ids_json, policy_version, position_id FROM audit").get();
       expect(legacy).toEqual({ rule_ids_json: null, policy_version: null, position_id: null });
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 30,
+        version: 31,
       });
       expect(
         db
@@ -42,11 +42,18 @@ describe("migration v27 audit attribution", () => {
           )
           .get(),
       ).toEqual({ name: "idx_audit_position_id" });
+      expect(
+        db
+          .query(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_audit_pool_time'",
+          )
+          .get(),
+      ).toEqual({ name: "idx_audit_pool_time" });
       db.close();
 
       const reopened = createDatabase(dbPath);
       expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 30,
+        version: 31,
       });
       reopened.close();
     } finally {

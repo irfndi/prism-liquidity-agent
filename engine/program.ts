@@ -6173,8 +6173,8 @@ function launchGateConfig(config: AppConfig, now: number): LaunchGateConfig {
   return {
     minTvlUsd: config.launchScanMinTvlUsd ?? 5_000,
     maxTvlUsd: config.launchScanMaxTvlUsd ?? 1_000_000,
-    maxAgeHours: config.launchScanMaxAgeHours ?? 6,
-    minVolume1hUsd: config.launchScanMinVolume1hUsd ?? 50_000,
+    maxAgeHours: config.launchScanMaxAgeHours ?? 24,
+    minVolume1hUsd: config.launchScanMinVolume1hUsd ?? 5_000,
     minBaseFeePct: config.launchScanMinBaseFeePct ?? 1,
     minBinStep: config.launchScanMinBinStep ?? 50,
     maxBinStep: config.launchScanMaxBinStep ?? 200,

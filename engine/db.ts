@@ -1149,6 +1149,15 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    version: 31,
+    name: "audit_pool_time_index",
+    up(db) {
+      if (hasTable(db, "audit")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_audit_pool_time ON audit(pool_address, timestamp)");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

@@ -1,12 +1,15 @@
 import { Command } from "commander";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
+import { DbLive } from "../engine/db-service.js";
 import {
   gateAndRankMarketPools,
   resolveMarketScanConfig,
   summarizeRejections,
 } from "../engine/market-gate.js";
 import type { MarketGateConfig, MarketPoolRank } from "../engine/market-gate.js";
+import { AdapterService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
 /**
@@ -15,74 +18,19 @@ import type { DiscoveredPool } from "../engine/services.js";
  *
  * The scan loop logs the same histogram once per refresh, but a refresh takes
  * up to 30 minutes and the answer is needed immediately after a config change.
- * This command reuses `resolveMarketScanConfig` and `gateAndRankMarketPools`
- * verbatim, so it cannot drift from production selection.
+ * This command reuses the adapter's `discoverPoolsTopPages` fetch/mapping and
+ * `resolveMarketScanConfig` + `gateAndRankMarketPools` verbatim, so it cannot
+ * drift from production selection.
  */
 
-interface RawPool {
-  readonly address: string;
-  readonly tvl: number;
-  readonly apr: number;
-  readonly volume: Record<string, number>;
-  readonly fees: Record<string, number>;
-  readonly pool_config: { readonly bin_step: number };
-  readonly token_x: TokenLeg;
-  readonly token_y: TokenLeg;
-  readonly created_at: number;
-  readonly launchpad?: boolean;
-}
-
-interface TokenLeg {
-  readonly address: string;
-  readonly symbol: string;
-  readonly is_verified: boolean;
-  readonly freeze_authority_disabled: boolean;
-  readonly holders: number;
-}
-
-function toPool(raw: RawPool): DiscoveredPool {
-  return {
-    address: raw.address,
-    tvlUsd: raw.tvl,
-    volume24hUsd: raw.volume["24h"] ?? 0,
-    fees24hUsd: raw.fees["24h"] ?? 0,
-    apr: raw.apr,
-    binStep: raw.pool_config.bin_step,
-    tokenX: raw.token_x.address,
-    tokenY: raw.token_y.address,
-    tokenXSymbol: raw.token_x.symbol,
-    tokenYSymbol: raw.token_y.symbol,
-    tokenXVerified: raw.token_x.is_verified,
-    tokenYVerified: raw.token_y.is_verified,
-    tokenXFreezeDisabled: raw.token_x.freeze_authority_disabled,
-    tokenYFreezeDisabled: raw.token_y.freeze_authority_disabled,
-    tokenXHolders: raw.token_x.holders,
-    tokenYHolders: raw.token_y.holders,
-    createdAtMs: raw.created_at,
-  };
-}
-
-const BASE_URL =
-  "https://dlmm.datapi.meteora.ag/pools?page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc";
-
-async function fetchPage(page: number): Promise<RawPool[]> {
-  const res = await fetch(`${BASE_URL}&page=${page}`, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`page ${page}: HTTP ${res.status}`);
-  const body = await res.json();
-  if (!Array.isArray(body?.data)) return [];
-  // SAFETY: the Data API list envelope is `{ data: RawPool[] }`; the Array
-  // guard above establishes the shape, and toPool only reads known fields.
-  return body.data as RawPool[];
-}
-
-async function loadUniverse(pages: number): Promise<DiscoveredPool[]> {
-  const raw: RawPool[] = [];
-  for (let page = 1; page <= pages; page += 1) {
-    const batch = await fetchPage(page);
-    if (batch.length === 0) break;
-    raw.push(...batch);
-  }
-  return raw.filter((p) => p.launchpad !== true).map(toPool);
+async function loadUniverse(pages: number): Promise<ReadonlyArray<DiscoveredPool>> {
+  const program = Effect.gen(function* () {
+    const adapter = yield* AdapterService;
+    if (adapter.discoverPoolsTopPages === undefined) return [];
+    return yield* adapter.discoverPoolsTopPages(pages);
+  });
+  const layer = Layer.provide(AdapterLive, Layer.merge(ConfigLive, DbLive(":memory:")));
+  return Effect.runPromise(Effect.provide(program, layer));
 }
 
 async function loadAppConfig() {
