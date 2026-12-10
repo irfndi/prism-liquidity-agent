@@ -557,9 +557,10 @@ describe("Meteora discovery pagination", () => {
           meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
         }),
       );
+      // BR6: discovery pages capped at 100 rows (consumers keep ≤50).
       expect(requestedUrls).toEqual([
-        "https://example.test/pools?filter_by=is_blacklisted%3Dfalse&page=1&page_size=1000",
-        "https://example.test/pools?filter_by=is_blacklisted%3Dfalse&page=2&page_size=1000",
+        "https://example.test/pools?filter_by=is_blacklisted%3Dfalse&page=1&page_size=100",
+        "https://example.test/pools?filter_by=is_blacklisted%3Dfalse&page=2&page_size=100",
       ]);
     } finally {
       restore();
