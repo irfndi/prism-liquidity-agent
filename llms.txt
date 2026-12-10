@@ -1,0 +1,37 @@
+# Prism
+
+> Prism is an autonomous liquidity agent for Solana Meteora DLMM pools. It runs
+> locally (Bun >= 1.4.0), paper-trades by default, and can execute live on-chain
+> only with an explicit wallet key and PAPER_TRADING=false. Deterministic rules
+> + risk gates decide HOLD/REBALANCE/EXIT/ENTER; an optional agent overlay may
+> review decisions (mode-dependent authority, fail-closed defaults).
+
+## Install and run
+
+- One-liner (supported agent path): `curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | PRISM_SKIP_SETUP=1 bash`
+- Configure (non-interactive, secrets via env never argv): `SOLANA_RPC_URL=... prism setup --non-interactive` or `HELIUS_API_KEY=... prism setup --non-interactive`
+- Verify: `prism doctor` (exit 1 on any FAIL)
+- Run paper: `prism dev` — Run live: `PAPER_TRADING=false prism dev` (wallet key required)
+- Update check (machine-readable): `prism update --check-only --json`
+
+## Agent surfaces
+
+- Skill (canonical): `.agents/skills/prism/SKILL.md` (source: `skills/prism/SKILL.md`); variants: `skills/prism-hermes/`, `skills/prism-openclaw/`
+- MCP (standalone server, repo checkout): root `.mcp.json` launches `mcp-server/src/index.ts` (tools wrap the prism CLI); published package `@irfndi/prism-mcp` (mcp-server/)
+- MCP (in-engine, opt-in): `AGENT_MCP_ENABLED=true` (stdio tools `prism_status`, `prism_positions`, `prism_decisions`, `prism_config`, proposal tools when enabled)
+- HTTP pull API (opt-in, loopback only): `AGENT_HTTP_PORT` — GET /health (open), /status /positions /decisions /config (Bearer token when configured; tokenless loopback GET allowed otherwise), POST /propose + /approve (token-gated)
+- CLI JSON conventions: `prism status --json`, `portfolio --json`, `doctor --json`, `update --json`; exit codes 0 ok / 1 failure / 2 update-applied-restart-required
+
+## Docs
+
+- Agent harness guide (transports, proposal modes, anti-patterns): docs/agent-harness.md
+- Environment variables (human reference; truth is engine/config-service.ts): docs/environment.md
+- CLI reference: docs/cli.md — Install: docs/install.md
+- Repo conventions for contributors/agents: AGENTS.md
+
+## Safety invariants
+
+- EXIT always passes risk gates (capital protection first); HOLD executes nothing.
+- Modeled/fabricated fees never vote: measured fees are Data-API only; secondary-source (DexScreener/GeckoTerminal) volume/TVL are real, their fees are modeled and excluded from every gate.
+- Blacklist gates are never exempted; freeze-authority legs pass only via stablecoin allowlist / verified overlay / FREEZE_SMART_SCREENING.
+- Live-money config changes require explicit operator go-ahead.

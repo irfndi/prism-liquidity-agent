@@ -9,6 +9,22 @@ import type { AgentStateApi } from "../engine/services.js";
 import type { AgentProposal } from "../engine/types.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
 
+/**
+ * Ephemeral port allocation. Fixed ports (18776+) collide with developer
+ * SSH tunnels and parallel suites; probing port 0 makes the suite hermetic.
+ */
+function ephemeralPort(): number {
+  const probe = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new Response("ok"),
+  });
+  const port = probe.port;
+  void probe.stop(true);
+  if (port === undefined) throw new Error("ephemeral port probe failed");
+  return port;
+}
+
 function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     walletPrivateKey: "",
@@ -210,7 +226,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("serves status endpoint", async () => {
-    const port = 18_799;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
       mockState({
@@ -248,7 +264,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("serves positions endpoint with filter", async () => {
-    const port = 18_798;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
       mockState({
@@ -304,7 +320,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("serves sanitized config endpoint", async () => {
-    const port = 18_797;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
       mockState(),
@@ -328,7 +344,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("returns 404 for unknown paths", async () => {
-    const port = 18_796;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(baseConfig({ agentHttpPort: port }), mockState());
     await Effect.runPromise(server.start());
     try {
@@ -340,7 +356,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("serves agent policy endpoint", async () => {
-    const port = 18_795;
+    const port = ephemeralPort();
     const policy = { ...baseSnapshot().agentPolicy, mode: "suggest" as const };
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
@@ -360,7 +376,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects unauthenticated read endpoints", async () => {
-    const port = 18_794;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
       mockState(),
@@ -383,7 +399,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects propose with bad token", async () => {
-    const port = 18_794;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
@@ -407,7 +423,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("accepts and enqueues valid proposals", async () => {
-    const port = 18_793;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -463,7 +479,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /propose for pools outside the scanned set", async () => {
-    const port = 18_795;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -503,7 +519,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("accepts /propose for held positions outside the watchlist", async () => {
-    const port = 18_786;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -559,7 +575,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("reads positions from live snapshot updates for the /propose scannable set", async () => {
-    const port = 18_776;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     let snapshot = baseSnapshot({ positions: [] });
     const mutableState: AgentStateApi = {
@@ -640,7 +656,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("reports unscannable pools alongside skipped pools when nothing is accepted", async () => {
-    const port = 18_784;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({
         agentHttpPort: port,
@@ -692,7 +708,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("lists unscannable pools in a mixed /propose batch while accepting watchlisted pools", async () => {
-    const port = 18_796;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -736,7 +752,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects batches that exceed the configured limit", async () => {
-    const port = 18_792;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -772,7 +788,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /propose when proposals are not consumed in the current mode", async () => {
-    const port = 18_783;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
@@ -796,7 +812,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /propose when agentic mode is on but proposal mode is veto", async () => {
-    const port = 18_782;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -825,7 +841,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /propose in supervised mode when no approval token is configured", async () => {
-    const port = 18_781;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -860,7 +876,7 @@ describe("HttpStatusServer", () => {
   it("refuses to approve a stale proposal at the HTTP boundary", async () => {
     // Given a proposal whose staleness window has long passed (the operator
     // approved evidence they can no longer see), plus one that is still fresh.
-    const port = 18_792;
+    const port = ephemeralPort();
     const approvedIds: string[] = [];
     const now = Date.now();
     const proposal = (id: string, proposedAt: number) => ({
@@ -916,7 +932,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("approves queued proposals via /approve", async () => {
-    const port = 18_791;
+    const port = ephemeralPort();
     const approvedIds: string[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -979,7 +995,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /approve with bad token", async () => {
-    const port = 18_790;
+    const port = ephemeralPort();
     const approvedIds: string[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -1013,7 +1029,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /approve when only the proposal token is configured", async () => {
-    const port = 18_780;
+    const port = ephemeralPort();
     const approvedIds: string[] = [];
     const server = new HttpStatusServer(
       baseConfig({ agentHttpPort: port, agentProposalToken: "secret-token" }),
@@ -1043,7 +1059,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /approve batches that exceed the configured limit", async () => {
-    const port = 18_789;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({
         agentHttpPort: port,
@@ -1069,7 +1085,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("requires a separate approval token for /approve when configured", async () => {
-    const port = 18_788;
+    const port = ephemeralPort();
     const approvedIds: string[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -1130,7 +1146,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /propose when the in-memory queue is full", async () => {
-    const port = 18_779;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({
         agentHttpPort: port,
@@ -1175,7 +1191,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("dedupes same-pool items in a batch last-wins and only returns live IDs", async () => {
-    const port = 18_785;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({
@@ -1217,7 +1233,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("rejects /propose with JSON 409 when an approved proposal exists for the pool", async () => {
-    const port = 18_778;
+    const port = ephemeralPort();
     const server = new HttpStatusServer(
       baseConfig({
         agentHttpPort: port,
@@ -1264,7 +1280,7 @@ describe("HttpStatusServer", () => {
   });
 
   it("skips approved_exists pools and still accepts healthy pools in the same batch", async () => {
-    const port = 18_777;
+    const port = ephemeralPort();
     const enqueued: AgentProposal[] = [];
     const server = new HttpStatusServer(
       baseConfig({

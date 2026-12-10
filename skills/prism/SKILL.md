@@ -10,7 +10,7 @@ license: MIT
 author: irfndi
 homepage: https://github.com/irfndi/prism-liquidity-agent
 tags: [solana, defi, liquidity, meteora, dlmm, trading-agent]
-compatibility: Requires Bun 1.4+, the `prism` CLI, and a Helius RPC key.
+compatibility: Requires Bun >= 1.4.0 and the `prism` CLI. Any Solana RPC works (Helius key optional — pass it via env, never argv).
 metadata:
   chain: solana
   protocol: meteora-dlmm
@@ -49,20 +49,24 @@ when running as an agent skill.
 
 ## Quick start
 
+Use the supported installer path (works from any shell, including non-TTY agent shells):
+
 ```bash
-# Install dependencies
-bun install
+curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | PRISM_SKIP_SETUP=1 bash
+export PATH="$HOME/.local/bin:$PATH"
 
-# Configure (non-interactive)
-prism setup --non-interactive --helius-key=$HELIUS_API_KEY
+# Configure — secrets via env, never argv (argv lands in ps/history):
+SOLANA_RPC_URL=... prism setup --non-interactive
+# or: HELIUS_API_KEY=... prism setup --non-interactive
 
-# Start paper trading (default)
-prism dev
+prism doctor            # verify config/RPC/wallet before trading
+prism dev               # paper trading (default)
 
-# Live trading (requires wallet)
-export WALLET_PRIVATE_KEY=...
-prism dev
+# Live trading (requires a wallet key in config; PAPER_TRADING=false):
+PAPER_TRADING=false prism dev
 ```
+
+Source checkout (development only): `bun install`, then `bun cli/index.ts setup --non-interactive` / `bun cli/index.ts dev`.
 
 ## Common commands
 
@@ -73,7 +77,9 @@ prism dev
 | `prism dev` | Start the trading agent |
 | `prism backtest --days 7` | Run historical simulation |
 | `prism backtest --source replay --days 7 --pools <addr>` | Replay on-chain snapshots |
-| `prism wallet show` | Show wallet balance |
+| `prism wallet show` | Print wallet public key (stdout = pubkey only) |
+| `prism doctor` | Config/RPC/wallet health checks (exit 1 on FAIL) |
+| `prism update --check-only --json` | Machine-readable update check |
 | `prism whoami` | Show account info |
 
 ## Decision flow
