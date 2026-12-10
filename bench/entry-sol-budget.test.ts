@@ -81,6 +81,30 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS + SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS);
   });
 
+  it("honors micro-profile floor/wrap overrides instead of the constants", () => {
+    // $5 at $60/SOL solFunded: leg = ceil(5 × 1.01 / 60 × 1e9) = 84_166_667.
+    expect(
+      estimateEntrySolLamports({
+        positionSizeUsd: 5,
+        solPriceUsd: 60,
+        poolHasSolLeg: true,
+        solFunded: true,
+        minEntryLamports: 80_000_000n,
+        wrapBufferLamports: 50_000_000n,
+      }),
+    ).toBe(80_000_000n + 84_166_667n + 50_000_000n);
+    // The same entry at default floors needs 0.18 + leg + 0.05 — unaffordable
+    // at a 0.28 SOL wallet, which is exactly the micro-profile problem.
+    expect(
+      estimateEntrySolLamports({
+        positionSizeUsd: 5,
+        solPriceUsd: 60,
+        poolHasSolLeg: true,
+        solFunded: true,
+      }),
+    ).toBeGreaterThan(280_000_000n);
+  });
+
   it("estimates grow with the position size (10x size, solFunded, SOL-leg pool)", () => {
     const small = estimateEntrySolLamports({
       positionSizeUsd: 27,
@@ -162,6 +186,35 @@ describe("freeEntrySolLamports", () => {
   it("is zero when the balance cannot cover the gas reserve", () => {
     expect(freeEntrySolLamports(GAS_RESERVE_LAMPORTS)).toBe(0n);
     expect(freeEntrySolLamports(0n)).toBe(0n);
+  });
+});
+
+describe("micro-profile overrides", () => {
+  it("freeEntrySolLamports honors a custom gas reserve", () => {
+    expect(freeEntrySolLamports(280_000_000n, 20_000_000n)).toBe(260_000_000n);
+    expect(freeEntrySolLamports(280_000_000n, 100_000_000n)).toBe(180_000_000n);
+    expect(freeEntrySolLamports(50_000_000n, 100_000_000n)).toBe(0n);
+  });
+
+  it("fitEntrySizeToSolBudget fits a $5 micro entry at a 0.28 SOL wallet with lowered floors", () => {
+    const base = {
+      solPriceUsd: 60,
+      poolHasSolLeg: true,
+      solFunded: true,
+      freeSolLamports: 260_000_000n,
+      minSizeUsd: 5,
+    };
+    // Default floors: even the $5 minimum does not fit (0.18+0.05+0.084 > free).
+    expect(fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 5 })).toBeNull();
+    // Micro floors (0.08 min + 0.05 wrap): $5 fits with headroom to spare.
+    expect(
+      fitEntrySizeToSolBudget({
+        ...base,
+        desiredSizeUsd: 5,
+        minEntryLamports: 80_000_000n,
+        wrapBufferLamports: 50_000_000n,
+      }),
+    ).toBe(5);
   });
 });
 

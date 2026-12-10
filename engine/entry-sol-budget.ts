@@ -44,22 +44,31 @@ export function estimateEntrySolLamports(input: {
   readonly poolHasSolLeg: boolean;
   /** Autonomous canary/live mode: non-SOL legs are bought with SOL swaps. */
   readonly solFunded: boolean;
+  /** Floor override (micro-capital profiles); defaults to MIN_SOL_FOR_ENTRY_LAMPORTS. */
+  readonly minEntryLamports?: bigint | undefined;
+  /** Wrap-buffer override; defaults to SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS. */
+  readonly wrapBufferLamports?: bigint | undefined;
 }): bigint {
   const legFraction = input.solFunded ? 1 : input.poolHasSolLeg ? 0.5 : 0;
   const legLamports = usdToLamports(
     input.positionSizeUsd * legFraction * SOL_PRICE_BUFFER_PCT,
     input.solPriceUsd,
   );
-  const wrapBuffer = input.poolHasSolLeg ? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS : 0n;
-  return MIN_SOL_FOR_ENTRY_LAMPORTS + legLamports + wrapBuffer;
+  const wrapBuffer = input.poolHasSolLeg
+    ? (input.wrapBufferLamports ?? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)
+    : 0n;
+  return (input.minEntryLamports ?? MIN_SOL_FOR_ENTRY_LAMPORTS) + legLamports + wrapBuffer;
 }
 
 /**
  * Free SOL available for entries: native balance minus the gas reserve the
  * cycle must keep for its remaining transactions. Never negative.
  */
-export function freeEntrySolLamports(nativeSolLamports: bigint): bigint {
-  return nativeSolLamports > GAS_RESERVE_LAMPORTS ? nativeSolLamports - GAS_RESERVE_LAMPORTS : 0n;
+export function freeEntrySolLamports(
+  nativeSolLamports: bigint,
+  gasReserveLamports: bigint = GAS_RESERVE_LAMPORTS,
+): bigint {
+  return nativeSolLamports > gasReserveLamports ? nativeSolLamports - gasReserveLamports : 0n;
 }
 
 export interface FitEntrySizeInput {
@@ -70,6 +79,9 @@ export interface FitEntrySizeInput {
   readonly solFunded: boolean;
   /** Smallest position worth submitting (`ENTRY_SIZE_FLOOR_USD`). */
   readonly minSizeUsd: number;
+  /** Floor/wrap overrides forwarded to the estimator (micro profiles). */
+  readonly minEntryLamports?: bigint | undefined;
+  readonly wrapBufferLamports?: bigint | undefined;
 }
 
 function fitsSolBudget(sizeUsd: number, input: FitEntrySizeInput): boolean {
@@ -79,6 +91,8 @@ function fitsSolBudget(sizeUsd: number, input: FitEntrySizeInput): boolean {
       solPriceUsd: input.solPriceUsd,
       poolHasSolLeg: input.poolHasSolLeg,
       solFunded: input.solFunded,
+      minEntryLamports: input.minEntryLamports,
+      wrapBufferLamports: input.wrapBufferLamports,
     }) <= input.freeSolLamports
   );
 }
@@ -99,7 +113,10 @@ function hasUsableFitInput(input: FitEntrySizeInput): boolean {
 function maxAffordableEntryUsd(input: FitEntrySizeInput): number | null {
   const legFraction = input.solFunded ? 1 : input.poolHasSolLeg ? 0.5 : 0;
   const fixed =
-    MIN_SOL_FOR_ENTRY_LAMPORTS + (input.poolHasSolLeg ? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS : 0n);
+    (input.minEntryLamports ?? MIN_SOL_FOR_ENTRY_LAMPORTS) +
+    (input.poolHasSolLeg
+      ? (input.wrapBufferLamports ?? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)
+      : 0n);
   if (legFraction === 0 || input.freeSolLamports <= fixed) return null;
   const legBudgetSol = Number(input.freeSolLamports - fixed) / 1e9;
   return (legBudgetSol * input.solPriceUsd) / (legFraction * SOL_PRICE_BUFFER_PCT);

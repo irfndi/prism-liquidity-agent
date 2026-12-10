@@ -703,6 +703,19 @@ export interface AppConfig {
   readonly maxPositionsPerPool: number;
   /** Hard USD ceiling per conservative entry (default 500; see MAX_ENTRY_SIZE_USD). */
   readonly maxEntrySizeUsd: number;
+  /** Minimum entry size in USD (default $10). Micro-capital profiles lower
+   *  this WITH the SOL floors below so tiny wallets can trade at all. */
+  readonly entrySizeFloorUsd?: number;
+  /** SOL entry floor in lamports (default 180_000_000 = 0.18 SOL). */
+  readonly solMinEntryLamports?: number;
+  /** SOL kept unspendable as gas reserve, in lamports (default 20_000_000). */
+  readonly solGasReserveLamports?: number;
+  /** wSOL-wrap buffer in lamports (default 50_000_000). */
+  readonly solWrapBufferLamports?: number;
+  /** Expected-profit gate allowance in USD (default 0 = reject when the
+   *  modeled entry net is ≤ $0). Negative values deliberately admit
+   *  modeled-negative entries (paid micro experiments only). */
+  readonly expectedProfitMinNetUsd?: number;
 
   // ─── F6: Paper-trading validation period ────────────────────────────────────
   /** Require N days of paper trading before allowing live ENTER. */
@@ -1570,6 +1583,31 @@ const loadConfig = Effect.gen(function* () {
     ENTRY_SIZE_FLOOR_USD,
     ENTRY_SIZE_CAP_USD,
   );
+  const entrySizeFloorUsd = yield* validatedNumber(
+    "ENTRY_SIZE_FLOOR_USD",
+    0,
+    ENTRY_SIZE_FLOOR_USD,
+    50,
+  );
+  const solMinEntryLamports = yield* validatedNumber(
+    "SOL_MIN_ENTRY_LAMPORTS",
+    0,
+    180_000_000,
+    1_000_000_000,
+  );
+  const solGasReserveLamports = yield* validatedNumber(
+    "SOL_GAS_RESERVE_LAMPORTS",
+    0,
+    20_000_000,
+    1_000_000_000,
+  );
+  const solWrapBufferLamports = yield* validatedNumber(
+    "SOL_WRAP_BUFFER_LAMPORTS",
+    0,
+    50_000_000,
+    1_000_000_000,
+  );
+  const expectedProfitMinNetUsd = yield* validatedNumber("EXPECTED_PROFIT_MIN_NET_USD", -5, 0, 0);
 
   // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
   const idleRedeployEnabled = yield* Config.Boolean("IDLE_REDEPLOY_ENABLED").pipe(
@@ -2745,6 +2783,11 @@ const loadConfig = Effect.gen(function* () {
     maxOpenPositions,
     maxPositionsPerPool,
     maxEntrySizeUsd,
+    entrySizeFloorUsd,
+    solMinEntryLamports,
+    solGasReserveLamports,
+    solWrapBufferLamports,
+    expectedProfitMinNetUsd,
     paperValidationMinDays,
     paperValidationEnforce,
     oorCooldownMs,

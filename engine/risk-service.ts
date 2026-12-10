@@ -11,12 +11,19 @@ import type {
 import { shouldHoldForRecovery } from "./strategy-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 
+/** Effective entry-size dust floor for a risk config (micro profiles may lower it). */
+function entryFloorFor(riskConfig: RiskConfig): number {
+  return riskConfig.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+}
+
 export interface RiskConfig {
   readonly confidenceThreshold: number;
   readonly maxRebalanceRangeBins: number;
   readonly stopLossPct: number;
   readonly maxPerPoolAllocationPct: number;
   readonly maxPositionsPerPool: number;
+  /** Entry-size dust floor in USD; absent = ENTRY_SIZE_FLOOR_USD ($10). */
+  readonly entrySizeFloorUsd?: number | undefined;
 }
 
 export function evaluateRisk(
@@ -194,15 +201,16 @@ function checkPositionSizeGate(
   if (decision.action !== "ENTER" || decision.positionSizeUsd === undefined) {
     return null;
   }
+  const entryFloorUsd = entryFloorFor(riskConfig);
   // Absolute floor first: any ENTER below the minimum entry size is dust
   // (covers agent proposals and any future sizing path, not just the
   // headroom clamp below).
-  if (decision.positionSizeUsd < ENTRY_SIZE_FLOOR_USD) {
+  if (decision.positionSizeUsd < entryFloorUsd) {
     return {
       approved: false,
       reason:
         `Entry size $${decision.positionSizeUsd.toFixed(2)} is below the ` +
-        `$${ENTRY_SIZE_FLOOR_USD.toFixed(0)} minimum entry size`,
+        `$${entryFloorUsd.toFixed(0)} minimum entry size`,
     };
   }
   const capPct = riskConfig.maxPerPoolAllocationPct;
@@ -237,12 +245,12 @@ function checkPositionSizeGate(
   // (and previously produced $0.26 residual positions that churned the
   // trailing stop and occupied per-pool slots). Reject instead of
   // approving a sub-floor clamp.
-  if (adjustedSizeUsd < ENTRY_SIZE_FLOOR_USD) {
+  if (adjustedSizeUsd < entryFloorUsd) {
     return {
       approved: false,
       reason:
         `Remaining per-pool headroom $${adjustedSizeUsd.toFixed(2)} is below the ` +
-        `$${ENTRY_SIZE_FLOOR_USD.toFixed(0)} minimum entry size — skipping dust entry`,
+        `$${entryFloorUsd.toFixed(0)} minimum entry size — skipping dust entry`,
     };
   }
   return {
