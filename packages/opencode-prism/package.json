@@ -1,0 +1,24 @@
+{
+  "name": "@irfndi/opencode-prism",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenCode TUI plugin: Prism status dashboard (/prism route + footer pill) rendered from `prism status --json`",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx"
+  },
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": "^1.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  }
+}

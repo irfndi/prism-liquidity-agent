@@ -38,7 +38,7 @@ HELIUS_API_KEY=... prism setup --non-interactive
 - `--non-interactive` — flag/env-driven setup (required in non-TTY shells; interactive setup refuses to hang)
 - `--rpc-url <url>` — primary Solana RPC URL (or `SOLANA_RPC_URL` env)
 - `--helius-key <key>` — Helius API key (or `HELIUS_API_KEY` env; prefer env)
-- `--rpc-fallback-url <url>` — optional fallback Solana RPC URL
+- `--rpc-url` / `--rpc-fallback-url` accept comma-separated provider lists (deduped + health-routed per leg)
 - `--jupiter-api-key <key>` — optional Jupiter Price API v3 key
 - `--wallet-key-file <path>` — Solana wallet keypair file (optional)
 - `--watchlist <pools>` — Comma-separated pool addresses (optional)
@@ -59,6 +59,27 @@ prism doctor --json
 **Options:**
 - `--fix` — create missing directories / repair permissions
 - `--json` — machine-readable check list (exit 1 on any FAIL)
+
+### `prism watch`
+
+Live terminal dashboard: re-fetches `prism status --json` on an interval and
+redraws engine state, unrealized PnL, open positions, and recent decisions.
+No lock or running engine required (reads the local DB like `status`).
+
+```bash
+prism watch                 # refresh every 10s
+prism watch --interval 30   # slower refresh (min 2)
+```
+
+**Options:**
+- `--interval <sec>` — refresh interval in seconds (default 10)
+
+`prism tui` is the full-screen version, built on the same TUI stack as
+OpenCode itself (OpenTUI + Solid: `@opentui/core`, `@opentui/solid`,
+`solid-js`; keys: `r` refresh, `q` quit; interactive terminal required —
+it refuses pipes/CI and points you at `prism watch`). OpenCode users also
+get the same data inside OpenCode via the TUI plugin in
+`packages/opencode-prism/` (`/prism` route + footer pill).
 
 ### `prism whoami`
 

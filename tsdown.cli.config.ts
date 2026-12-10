@@ -20,6 +20,9 @@ if (!existsSync(bigintBufferPureJs)) {
 
 export default defineConfig({
   entry: ["cli/index.ts"],
+  // Automatic JSX runtime from @opentui/solid for cli/tui.tsx (the root
+  // tsconfig uses jsx:preserve for source runs via the bunfig preload).
+  tsconfig: "tsconfig.cli.json",
   format: ["esm"],
   target: "node26",
   outDir: "dist/cli",
@@ -50,6 +53,13 @@ export default defineConfig({
       "@solana/web3.js",
       "@solana/spl-token",
       "@meteora-ag/dlmm",
+      // TUI stack (cli/tui.tsx): JS inlined; the native platform package
+      // (@opentui/core-<os>-<arch>) is staged into the bundle tarball's
+      // node_modules by scripts/build-bundle.ts (see also AX-F).
+      "@opentui/core",
+      "@opentui/solid",
+      "@opentui/solid/jsx-runtime",
+      "solid-js",
     ],
   },
 });

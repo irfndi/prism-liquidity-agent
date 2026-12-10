@@ -21,6 +21,7 @@
 - MCP (in-engine, opt-in): `AGENT_MCP_ENABLED=true` (stdio tools `prism_status`, `prism_positions`, `prism_decisions`, `prism_config`, proposal tools when enabled)
 - HTTP pull API (opt-in, loopback only): `AGENT_HTTP_PORT` — GET /health (open), /status /positions /decisions /config (Bearer token when configured; tokenless loopback GET allowed otherwise), POST /propose + /approve (token-gated)
 - CLI JSON conventions: `prism status --json`, `portfolio --json`, `doctor --json`, `update --json`; exit codes 0 ok / 1 failure / 2 update-applied-restart-required
+- TUI: `prism tui` (full-screen OpenTUI/Solid dashboard — same stack as OpenCode's own TUI; interactive terminal required), `prism watch` (any terminal incl. pipes, dependency-free live dashboard), and the OpenCode TUI plugin `packages/opencode-prism/` (`/prism` route + footer pill inside OpenCode)
 
 ## Docs
 
