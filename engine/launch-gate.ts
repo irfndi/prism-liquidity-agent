@@ -42,7 +42,8 @@ export interface LaunchPoolRank {
   /** 1h fee/TVL ratio percent (fee_tvl_ratio_1h) — the hotness metric. */
   readonly feeYield1hPct: number;
   readonly volume1hUsd: number;
-  /** Rank score: feeYield1hPct (higher = hotter). */
+  /** Rank score: feeYield1hPct × sqrt(TVL) — fee dollars weighted, so deep
+   *  pools printing more $/h outrank micro-TVL percentage spikes. */
   readonly score: number;
   /** Why the pool was admitted (first N flags). */
   readonly notes: ReadonlyArray<string>;
