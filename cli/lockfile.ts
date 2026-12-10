@@ -1,9 +1,12 @@
 import fs from "fs";
 import path from "path";
-import os from "os";
 import { spawnSync } from "child_process";
+import { getPrismUserConfigDir } from "../engine/paths.js";
 
-export const LOCKFILE_DIR = path.join(os.homedir(), ".config", "prism");
+// Profile-aware: the lock lives in the resolved config dir, so two
+// profiles (PRISM_CONFIG_DIR=~/.config/prism-<name>) can run concurrently —
+// one process per wallet. Export the env before launch (module-level const).
+export const LOCKFILE_DIR = getPrismUserConfigDir();
 export const LOCKFILE_PATH = path.join(LOCKFILE_DIR, "dev.lock");
 
 interface LockfileData {

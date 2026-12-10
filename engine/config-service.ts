@@ -80,30 +80,57 @@ export function resolveRpcFallbackUrl(
   if (isSolanaLabsPublicRpcUrl(primary)) {
     return `${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`;
   }
-  if (primary === PUBLICNODE_SOLANA_RPC_URL) {
+  // Hostname-based (not exact-string): a trailing-slash or ported variant of
+  // PublicNode/Pocket must not re-inject itself as its own fallback.
+  let primaryHost = "";
+  try {
+    primaryHost = new URL(primary).hostname.toLowerCase();
+  } catch {
+    primaryHost = "";
+  }
+  if (primaryHost === "solana-rpc.publicnode.com") {
     return `${PUBLIC_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`;
   }
-  if (primary === POCKET_SOLANA_RPC_URL) {
+  if (primaryHost === "solana.api.pocket.network") {
     return `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL}`;
   }
   return `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`;
 }
 
-/** Parse the primary plus comma-separated fallbacks into distinct provider legs. */
+/**
+ * Parse the primary plus comma-separated fallbacks into distinct provider
+ * legs. Both slots accept comma-separated lists. Dedup uses a canonical
+ * provider key so spelling variants of one endpoint (trailing slash,
+ * default port, query order, both Labs hostnames, Helius host family with
+ * the same key) collapse to a single leg — a duplicate leg would otherwise
+ * get its own pacing clock and circuit breaker against the same quota.
+ * Different Helius keys stay distinct (separate projects, separate quotas).
+ */
 export function parseRpcPoolUrls(primaryUrl: string, fallbackUrls: string): string[] {
   const urls: string[] = [];
   const seenProviders = new Set<string>();
   const providerKey = (url: string): string => {
     try {
-      const hostname = new URL(url).hostname;
-      return hostname === "api.mainnet-beta.solana.com" || hostname === "api.mainnet.solana.com"
-        ? "solana-labs-public"
-        : url;
+      const parsed = new URL(url);
+      const hostname = parsed.hostname.toLowerCase();
+      if (hostname === "api.mainnet-beta.solana.com" || hostname === "api.mainnet.solana.com") {
+        return "solana-labs-public";
+      }
+      if (hostname === "helius-rpc.com" || hostname.endsWith(".helius-rpc.com")) {
+        const key = parsed.searchParams.get("api-key") ?? parsed.searchParams.get("api_key") ?? "";
+        return `helius:${key}`;
+      }
+      const path = parsed.pathname.replace(/\/+$/, "") || "/";
+      const params = [...parsed.searchParams.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => `${k}=${v}`)
+        .join("&");
+      return `${parsed.protocol}//${hostname}${path}${params ? `?${params}` : ""}`;
     } catch {
       return url;
     }
   };
-  for (const raw of [primaryUrl, ...fallbackUrls.split(",")]) {
+  for (const raw of [...primaryUrl.split(","), ...fallbackUrls.split(",")]) {
     const url = raw.trim();
     if (!url) continue;
     const key = providerKey(url);
@@ -181,6 +208,20 @@ export function normalizeHeliusUrl(url: string, heliusApiKey: string): HeliusUrl
   }
 
   return { url: result, normalized };
+}
+
+/**
+ * Normalize every URL in a comma-separated RPC list individually. Running
+ * `normalizeHeliusUrl` on the whole string corrupts lists: URL parsing sees
+ * the first host and appends `?api-key=…` at the END of the string, leaking
+ * the Helius key onto the last (non-Helius) leg and leaving a bare Helius
+ * leg unauthenticated.
+ */
+export function normalizeHeliusUrlList(value: string, heliusApiKey: string): string {
+  return value
+    .split(",")
+    .map((part) => normalizeHeliusUrl(part, heliusApiKey).url)
+    .join(",");
 }
 
 export interface AppConfig {
@@ -1203,8 +1244,11 @@ function resolveFeeDensityCooldownMinMs(raw: number, oorCooldownMs: number): num
  * enables live trading (engine/adapter-service.ts decodes this base58 key).
  */
 function loadWalletPrivateKey(): Effect.Effect<string> {
+  // Blank counts as absent: setup writes `WALLET_PRIVATE_KEY=` empty, and an
+  // empty value must not shadow a generated keystore wallet.
   return Config.String("WALLET_PRIVATE_KEY").pipe(
     Effect.orElseSucceed(() => loadKeystoreSecretKeyBase58() ?? ""),
+    Effect.map((s) => s.trim() || loadKeystoreSecretKeyBase58() || ""),
   );
 }
 
@@ -1322,20 +1366,20 @@ const loadConfig = Effect.gen(function* () {
 
   // If no SOLANA_RPC_URL is configured but a Helius key is present, prefer
   // Helius over the public Solana RPC for reliability.
-  const solanaRpcUrl = normalizeHeliusUrl(
+  const solanaRpcUrl = normalizeHeliusUrlList(
     resolvePrimaryRpcUrl(solanaRpcUrlRaw, isTest, heliusApiKey),
     heliusApiKey,
-  ).url;
+  );
 
   // Default the RPC fallback to the keyless public Solana RPC when the operator
   // left it empty (see resolveRpcFallbackUrl). The operator's shared Helius key
   // 429s under load, and an empty fallback meant the adapter's circuit-breaker
   // failover had nothing to route to; public mainnet-beta is keyless and only
   // used behind the fallback circuit breaker (after repeated primary failures).
-  const solanaRpcFallbackUrl = normalizeHeliusUrl(
+  const solanaRpcFallbackUrl = normalizeHeliusUrlList(
     resolveRpcFallbackUrl(solanaRpcFallbackUrlRaw, solanaRpcUrl, isTest),
     heliusApiKey,
-  ).url;
+  );
   // Rate-limit pacing for Solana RPC. The documented public endpoint allows
   // ~4 req/s per method, so 250ms leaves headroom. Pacing is per endpoint in
   // the adapter: adding independent providers multiplies aggregate capacity.

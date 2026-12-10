@@ -37,6 +37,9 @@ describe("paths", () => {
   });
 
   it("uses the project root for a source install with a .env", () => {
+    // No explicit profile dirs exported: the source pin applies.
+    delete process.env.PRISM_CONFIG_DIR;
+    delete process.env.PRISM_DATA_DIR;
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "prism-source-"));
     fs.writeFileSync(path.join(projectRoot, "package.json"), "{}");
     fs.mkdirSync(path.join(projectRoot, "engine"), { recursive: true });
@@ -48,10 +51,29 @@ describe("paths", () => {
 
     const realProjectRoot = fs.realpathSync(projectRoot);
     expect(getPrismConfigDir()).toBe(realProjectRoot);
-    expect(getPrismUserConfigDir()).toBe(process.env.PRISM_CONFIG_DIR);
+    expect(getPrismUserConfigDir()).toBe(path.join(os.homedir(), ".config", "prism"));
     expect(getPrismDataDir()).toBe(realProjectRoot);
     expect(getPrismEnvPath()).toBe(path.join(realProjectRoot, ".env"));
     expect(getPrismDbPath()).toBe(path.join(realProjectRoot, "prism.db"));
+  });
+
+  it("explicit PRISM_CONFIG_DIR/PRISM_DATA_DIR win over the source pin (multi-profile)", () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "prism-source-profile-"));
+    fs.writeFileSync(path.join(projectRoot, "package.json"), "{}");
+    fs.mkdirSync(path.join(projectRoot, "engine"), { recursive: true });
+    fs.mkdirSync(path.join(projectRoot, "cli"), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, "cli", "index.ts"), "// entry");
+    fs.writeFileSync(path.join(projectRoot, ".env"), "PAPER_TRADING=false");
+
+    setPrismEntryScriptOverride(path.join(projectRoot, "cli", "index.ts"));
+
+    // beforeEach exported tmpHome profile dirs; they must win over the pin.
+    const expectedConfig = path.join(tmpHome, ".config", "prism");
+    const expectedData = path.join(tmpHome, ".local", "share", "prism");
+    expect(getPrismConfigDir()).toBe(expectedConfig);
+    expect(getPrismDataDir()).toBe(expectedData);
+    expect(getPrismEnvPath()).toBe(path.join(expectedConfig, ".env"));
+    expect(getPrismDbPath()).toBe(path.join(expectedData, "prism.db"));
   });
 
   it("falls back to home dirs when a source project has no .env", () => {

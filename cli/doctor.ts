@@ -13,6 +13,7 @@ import { isSourceInstall } from "../engine/install-method.js";
 import { probeVecAvailability, vecRemediationHint, type VecProbeResult } from "../engine/db.js";
 import {
   normalizeHeliusUrl,
+  normalizeHeliusUrlList,
   maskHeliusUrl,
   parseRpcPoolUrls,
   resolveRpcFallbackUrl,
@@ -147,12 +148,10 @@ function checkRuntime(): DoctorCheck {
 }
 
 function effectiveRpcPool(primary: string, fallback: string, helius: string): string[] {
-  const normalizedPrimary = normalizeHeliusUrl(primary, helius).url;
-  const normalizedFallback = fallback
-    .split(",")
-    .map((url) => normalizeHeliusUrl(url, helius).url)
-    .join(",");
-  return parseRpcPoolUrls(normalizedPrimary, normalizedFallback);
+  return parseRpcPoolUrls(
+    normalizeHeliusUrlList(primary, helius),
+    normalizeHeliusUrlList(fallback, helius),
+  );
 }
 
 function checkRpcPair(
@@ -180,7 +179,15 @@ function checkRpc(): DoctorCheck {
   const effectivePrimary =
     primary || (helius ? `https://mainnet.helius-rpc.com/?api-key=${helius}` : "");
   if (!effectivePrimary) {
-    return check("rpc", "fail", "No SOLANA_RPC_URL or HELIUS_API_KEY configured");
+    // The engine defaults to the keyless public RPC, so this is warn-only
+    // in paper; live still fails (a public-only pool is not live-grade).
+    return check(
+      "rpc",
+      paperTrading ? "warn" : "fail",
+      paperTrading
+        ? "No SOLANA_RPC_URL or HELIUS_API_KEY configured — engine defaults to the keyless public RPC (rate-limited); run 'prism setup' to set a provider"
+        : "No SOLANA_RPC_URL or HELIUS_API_KEY configured — live trading requires an RPC provider (run 'prism setup --non-interactive --rpc-url=<URL>')",
+    );
   }
   const normalizedPrimary = normalizeHeliusUrl(effectivePrimary, helius).url;
   if (isSolanaLabsPublicRpcUrl(normalizedPrimary)) {

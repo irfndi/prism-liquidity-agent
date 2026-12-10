@@ -7,8 +7,11 @@ value not set in `.env`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HELIUS_API_KEY` | — | Helius RPC/API key. Required for on-chain data. |
-| `SOLANA_RPC_URL` | `https://mainnet.helius-rpc.com/?api-key=...` | Solana RPC endpoint. |
+| `HELIUS_API_KEY` | — | Helius RPC/API key (optional — any Solana RPC works; keyless public default exists). |
+| `SOLANA_RPC_URL` | Helius URL if key present, else keyless public | Solana RPC endpoint (comma-separated for multiple providers). |
+| `SOLANA_RPC_FALLBACK_URL` | keyless public pool | Fallback RPC endpoint(s), comma-separated; deduped + health-routed per leg. |
+| `WALLET_PRIVATE_KEY` | keystore (`prism wallet generate`) | Live signing key. Blank/absent falls back to the local keystore; paper needs none. |
+| `PRISM_CONFIG_DIR` / `PRISM_DATA_DIR` | `~/.config/prism` / `~/.local/share/prism` | Profile isolation for multi-wallet runs (one process per profile). |
 
 ## Strategy
 
@@ -23,7 +26,7 @@ value not set in `.env`.
 | `CONFIDENCE_THRESHOLD` | `0.65` | Minimum confidence to act. |
 | `PAPER_PORTFOLIO_USD` | `10000` | Paper trading starting balance. |
 | `MIN_BIN_UTILIZATION` | `0.30` | Minimum bin utilization. |
-| `MAX_REBALANCE_RANGE_BINS` | `50` | Max rebalance range width. |
+| `MAX_REBALANCE_RANGE_BINS` | `200` | Max rebalance range width. |
 | `WATCHLIST_POOLS` | — | Comma-separated pool addresses. |
 | `STOP_LOSS_PCT` | `0.15` | Stop-loss drawdown. |
 | `TRAILING_STOP_PCT` | `0.10` | Trailing stop drawdown. |

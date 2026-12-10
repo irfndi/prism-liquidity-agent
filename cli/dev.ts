@@ -5,6 +5,41 @@ import { acquireLock, releaseLock, LOCKFILE_PATH } from "./lockfile.js";
 import { runEngine } from "../engine/run-engine.js";
 import { reportDevStartTelemetry } from "./dev-telemetry.js";
 import { getPrismEnvPath } from "../engine/paths.js";
+import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
+import bs58 from "bs58";
+
+/**
+ * Hard preflight: live mode without a decodable wallet fails EVERY
+ * execution inside the loop (including EXITs — a walletless live agent
+ * cannot de-risk). Refuse to start with the exact remediation instead.
+ * Blank WALLET_PRIVATE_KEY counts as absent (keystore fallback, matching
+ * the engine loader).
+ */
+function hasDecodableWallet(candidate: string | null): boolean {
+  if (!candidate) return false;
+  try {
+    const bytes = bs58.decode(candidate);
+    return bytes.length === 32 || bytes.length === 64;
+  } catch {
+    return false;
+  }
+}
+
+function requireLiveWallet(): void {
+  const paperRaw = (process.env.PAPER_TRADING ?? "").trim().toLowerCase();
+  const live = paperRaw === "false" || paperRaw === "0" || paperRaw === "no";
+  if (!live) return;
+  const candidate = (process.env.WALLET_PRIVATE_KEY ?? "").trim() || loadKeystoreSecretKeyBase58();
+  if (hasDecodableWallet(candidate)) return;
+  console.error(
+    "Error: PAPER_TRADING=false but no usable wallet is configured.\n" +
+      "  prism wallet generate            # new wallet (prints pubkey; key stored 0600)\n" +
+      "  prism wallet import --file <kp>  # existing keypair file\n" +
+      "  prism wallet show && prism doctor\n" +
+      "Or stay in paper: PAPER_TRADING=true prism dev",
+  );
+  process.exit(1);
+}
 
 /**
  * AX preflight (warn-only): name the three zero-pool/no-RPC traps before the
@@ -24,7 +59,7 @@ function preflightWarnings(): void {
     (process.env.HELIUS_API_KEY ?? "").trim() !== "";
   if (!hasRpc) {
     console.warn(
-      "⚠️  No SOLANA_RPC_URL or HELIUS_API_KEY configured —engine falls back to the public RPC (rate-limited). Run 'prism setup --non-interactive --rpc-url=<URL>' to fix.",
+      "⚠️  No SOLANA_RPC_URL or HELIUS_API_KEY configured — engine falls back to the public RPC (rate-limited). Run 'prism setup --non-interactive --rpc-url=<URL>' to fix.",
     );
   }
   const hasPoolSource =
@@ -50,6 +85,7 @@ export const devCommand = new Command("dev")
     false,
   )
   .action(async (options: DevCommandOptions) => {
+    requireLiveWallet();
     let creds: PrismCredentials | null = null;
     try {
       creds = await requireRegistered(true);

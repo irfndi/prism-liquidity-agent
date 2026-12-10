@@ -35,6 +35,12 @@ StartLimitBurst=5
 Type=simple
 # %i is the profile name, e.g. prism-paper-bin20 → ~/.config/prism-paper-bin20/.env
 EnvironmentFile=/root/.config/%i/.env
+# Profile isolation (one process per wallet/strategy): config, data, DB,
+# logs, keystore, and the dev lockfile all derive from these two dirs.
+# Without them, two instances share one DB and the second cannot acquire
+# the lock. Explicit dirs also win over any source-checkout .env pin.
+Environment=PRISM_CONFIG_DIR=/root/.config/%i
+Environment=PRISM_DATA_DIR=/root/.local/share/%i
 # `prism dev` sets the direct-execution flag and owns the scan loop; running the
 # engine entrypoint directly would be refused by engine/index.ts's guard.
 ExecStart=/usr/local/bin/prism dev
@@ -56,7 +62,7 @@ TasksMax=256
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths=/root/.local/share/prism /root/.config/%i /opt/prism/logs
+ReadWritePaths=/root/.local/share/%i /root/.config/%i /opt/prism/logs
 
 StandardOutput=journal
 StandardError=journal
