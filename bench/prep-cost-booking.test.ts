@@ -51,6 +51,16 @@ describe("bookedPrepCostUsd", () => {
     expect(bookedPrepCostUsd(outcome([{ ...base }]))).toBeNull();
   });
 
+  it("zero fill on a positive input is unknown (lagging balance read), not a full-input charge", () => {
+    expect(
+      bookedPrepCostUsd(
+        outcome([
+          { ...base, acquiredAmountAtomic: 0n, inputUsd: 10, acquiredUsd: 0, feeUsd: 0.02 },
+        ]),
+      ),
+    ).toBeNull();
+  });
+
   it("non-finite values are unknown, not arithmetic", () => {
     expect(
       bookedPrepCostUsd(outcome([{ ...base, inputUsd: Number.NaN, acquiredUsd: 9, feeUsd: 0.02 }])),

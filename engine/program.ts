@@ -173,6 +173,7 @@ import {
   type RevenueConfigApi,
   type EntryPrepApi,
   type EntryPreparationOutcome,
+  type EntryPreparationReceipt,
   type AgentStateApi,
 } from "./services.js";
 import { MeteoraDatapiLive, enrichPoolWithDatapi } from "./meteora-datapi-service.js";
@@ -2495,7 +2496,7 @@ function resolvePaperExitSettlement(
     swapCostPct: deps.runnerSwapCostPct ?? 0.005,
     harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0.01,
     conversionCostPct: deps.feeCaptureConversionCostPct ?? 0.05,
-    txCostUsd: deps.harvestTxCostUsdEst ?? 0.005,
+    txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
   });
   const modeledCostsUsd = closeCostsUsd + Math.max(rebalanceCostsUsd, 0);
   return {
@@ -3200,20 +3201,25 @@ export function bookedPrepCostUsd(
   if (!preparation || preparation.receipts.length === 0) return 0;
   let totalUsd = 0;
   for (const receipt of preparation.receipts) {
-    const { inputUsd, acquiredUsd, feeUsd } = receipt;
-    if (
-      inputUsd == null ||
-      acquiredUsd == null ||
-      feeUsd == null ||
-      !Number.isFinite(inputUsd) ||
-      !Number.isFinite(acquiredUsd) ||
-      !Number.isFinite(feeUsd)
-    ) {
-      return null;
-    }
-    totalUsd += Math.max(0, inputUsd - acquiredUsd) + feeUsd;
+    const costUsd = prepReceiptCostUsd(receipt);
+    if (costUsd === null) return null;
+    totalUsd += costUsd;
   }
   return totalUsd;
+}
+
+/** One receipt's booked cost, or null when any component is unknown. */
+function prepReceiptCostUsd(receipt: EntryPreparationReceipt): number | null {
+  const { inputUsd, acquiredUsd, feeUsd } = receipt;
+  // Zero acquired on a positive input means the fill read lagged the swap
+  // (acquiredFill floors at 0): pricing it as $0 acquired would charge the
+  // FULL input as "cost". Treat as unknown — never as a known zero fill.
+  if (receipt.inputAmountAtomic > 0n && receipt.acquiredAmountAtomic === 0n) return null;
+  if (inputUsd == null || acquiredUsd == null || feeUsd == null) return null;
+  if (!Number.isFinite(inputUsd) || !Number.isFinite(acquiredUsd) || !Number.isFinite(feeUsd)) {
+    return null;
+  }
+  return Math.max(0, inputUsd - acquiredUsd) + feeUsd;
 }
 
 /** Fund the ENTER legs via entry-prep; failed funding persists rollback settlements.
@@ -5086,7 +5092,7 @@ export function expectedEnterProfitUsd(input: {
     swapCostPct: input.swapCostPct ?? 0.005,
     harvestCostUsd: input.harvestCostUsd ?? 0.01,
     conversionCostPct: input.conversionCostPct ?? 0.05,
-    txCostUsd: input.txCostUsd ?? 0.005,
+    txCostUsd: input.txCostUsd ?? 0.001,
   });
 }
 
@@ -5224,6 +5230,35 @@ function resolveFallenAngelLadder(
 /** Position share of pool TVL, capped at 100% (0 when unmeasurable). */
 function resolvePositionSharePct(tvlUsd: number, currentValueUsd: number): number {
   return tvlUsd > 0 && currentValueUsd > 0 ? Math.min(currentValueUsd / tvlUsd, 1) : 0;
+}
+
+/**
+ * Daily-fee input to the rebalance gas gate. Paper: measured fees only —
+ * modeled fees must not pass the gate (the paper benefit sim zeroes them
+ * already). Live: the SDK simulation is the real benefit gate; modeled
+ * fees here only size a ~$0.005 threshold.
+ */
+function rebalanceDailyFeesUsd(input: {
+  readonly paperTrading: boolean | undefined;
+  readonly feesMeasured: boolean;
+  readonly fees24hUsd: number;
+  readonly positionSharePct: number;
+}): number {
+  const feesUsd = input.paperTrading === true && !input.feesMeasured ? 0 : input.fees24hUsd;
+  return feesUsd * input.positionSharePct;
+}
+
+/**
+ * Grace-floor check: the hard floor binds ONLY the grace bypass — a
+ * rebalance satisfying the configured interval on its own terms (incl.
+ * interval=0 fast-churn profiles) is never floored.
+ */
+function rebalanceFloorSatisfied(
+  oorGraceExpired: boolean,
+  timeSinceRebalMs: number,
+  floorMs: number,
+): boolean {
+  return !oorGraceExpired || timeSinceRebalMs >= floorMs;
 }
 
 /** Tracked position targeted by a REBALANCE capital-gate re-check. */
@@ -5523,7 +5558,10 @@ function bookPreRebalanceClaim(
 
 /**
  * G4 harvest-gate read for the pre-rebalance claim (rule: never spend $0.80
- * to realize $1.00). Fail open on unknown pending — null means no gate.
+ * to realize $1.00). Fail CLOSED on unknown/read-error pending — same
+ * invariant as the periodic claim path (evaluateHarvestGate null → skip);
+ * a missing reader method still means no gate (null). Skipping the claim
+ * defers the rebalance; unswept fees still credit at exit.
  */
 function readRebalanceHarvestGate(deps: LiveExecDeps, poolAddress: string, positionPubKey: string) {
   if (!deps.adapter.getClaimableFeesUsd) return Effect.succeed(null);
@@ -5531,8 +5569,8 @@ function readRebalanceHarvestGate(deps: LiveExecDeps, poolAddress: string, posit
     Effect.map((netUsd) => evaluateHarvestGate(netUsd, harvestGateOverrides(deps))),
     Effect.catch(() =>
       Effect.succeed({
-        approved: true,
-        reason: "[harvest-gate] pending read failed — fail open (claim anyway)",
+        approved: false,
+        reason: "[harvest-gate] pending read failed — claim skipped this cycle (retries next scan)",
       }),
     ),
   );
@@ -5630,7 +5668,7 @@ function claimPreRebalanceFees(
     // $1.00): skip the pre-rebalance fee claim when the PENDING net
     // fees don't clear the floor / cost gate. The rebalance itself
     // always completes — only the fee claim is skipped (it rides the
-    // normal cadence path next scan). Fail open on unknown pending.
+    // normal cadence path next scan). Fail closed on unknown pending.
     let claimResult: Effect.Success<ReturnType<AdapterApi["claimFees"]>> | null = null;
     const rebalanceHarvestGate = yield* readRebalanceHarvestGate(
       deps,
@@ -6182,6 +6220,12 @@ function loadDiscoveryPools(
   });
 }
 
+/** Cross-validated launch turnover cap: non-positive would wash-reject every
+ *  pool (0 is not a disable sentinel here) — fall back to the default. */
+function resolveLaunchMaxTurnover(configured: number | undefined): number {
+  return configured != null && configured > 0 ? configured : 50;
+}
+
 function launchGateConfig(config: AppConfig, now: number): LaunchGateConfig {
   return {
     minTvlUsd: config.launchScanMinTvlUsd ?? 5_000,
@@ -6191,7 +6235,7 @@ function launchGateConfig(config: AppConfig, now: number): LaunchGateConfig {
     minBaseFeePct: config.launchScanMinBaseFeePct ?? 1,
     minBinStep: config.launchScanMinBinStep ?? 50,
     maxBinStep: config.launchScanMaxBinStep ?? 200,
-    maxVolumeTurnover: config.launchScanMaxTurnover ?? 50,
+    maxVolumeTurnover: resolveLaunchMaxTurnover(config.launchScanMaxTurnover),
     minHolders: 1000,
     stablecoinMints: config.stablecoinMints ?? new Set<string>(),
     now,
@@ -6847,6 +6891,7 @@ export const program = Effect.gen(function* () {
   // merging at <50% of it is a partial-page-failure incident (the adapter
   // isolates failed pages to []), not a market event — keep the last set.
   let lastUniverseFetchCount = 0;
+  let truncatedUniverseFetches = 0;
   const marketScanPools = new Set<string>();
   // RugCheck reports cached for the process lifetime (security facts change
   // slowly; mints recur across discovery pages). Previously constructed per
@@ -6856,13 +6901,18 @@ export const program = Effect.gen(function* () {
   // cycle's values; `measured` keeps modeled gecko/heuristic fees out.
   const poolFeeAprByAddress = new Map<
     string,
-    { feeAprPct: number; tvlUsd: number; measured: boolean }
+    { feeAprPct: number; tvlUsd: number; measured: boolean; scanCount: number }
   >();
   // Dispatch-deps builders shared by the in-slot tail and the idle-redeploy
   // pass: the executor wiring (entry APR, rotation arm, runner floor, harvest
   // values) must not drift between lanes. exactOptionalPropertyTypes-safe.
   const runnerDispatchDeps = (poolAddress: string) => {
-    const entryAprPct = poolFeeAprByAddress.get(poolAddress)?.feeAprPct;
+    // Yield-regression baseline must be MEASURED: a modeled (gecko) entry
+    // APR off the generic binStep model can overstate the true rate ~4x, so
+    // the first datapi print would tautologically read <50% of baseline and
+    // confidence-1 EXIT at maturity. Unmeasured → no baseline (gate inert).
+    const observedApr = poolFeeAprByAddress.get(poolAddress);
+    const entryAprPct = observedApr?.measured === true ? observedApr.feeAprPct : undefined;
     return {
       ...(entryAprPct !== undefined ? { entryAprPct } : undefined),
       poolAprByAddress: poolFeeAprByAddress,
@@ -8634,6 +8684,38 @@ export const program = Effect.gen(function* () {
   // top-K set. Pools that stop qualifying drop out of the active set next
   // cycle (held positions stay scanned via rebuildPoolsToScan). Every
   // failure path fails open: the last ranked set keeps serving.
+  /**
+   * Truncated-fetch keep-last with escape hatch: a fetch merging <50% of the
+   * previous fetch is a partial-page-failure incident (keep last ranked
+   * set) — but a PERSISTENT shrink (API semantics change, broken axis,
+   * genuine contraction) must re-baseline after 3 consecutive truncated
+   * fetches instead of freezing until restart. Returns true = keep last set.
+   */
+  function shouldKeepLastUniverse(fetchedCount: number): boolean {
+    if (lastUniverseFetchCount === 0 || fetchedCount >= lastUniverseFetchCount * 0.5) {
+      truncatedUniverseFetches = 0;
+      return false;
+    }
+    truncatedUniverseFetches++;
+    if (truncatedUniverseFetches < 3) {
+      logger.warn(
+        "Market scan: universe fetch truncated (partial page failure?) — keeping last ranked set",
+        {
+          fetched: fetchedCount,
+          previous: lastUniverseFetchCount,
+          consecutive: truncatedUniverseFetches,
+        },
+      );
+      return true;
+    }
+    logger.warn(
+      "Market scan: universe fetch persistently truncated — accepting smaller universe as new baseline",
+      { fetched: fetchedCount, previous: lastUniverseFetchCount },
+    );
+    truncatedUniverseFetches = 0;
+    return false;
+  }
+
   const refreshMarketUniverse = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.marketScanEnabled !== true) return;
@@ -8655,13 +8737,7 @@ export const program = Effect.gen(function* () {
         logger.warn("Market scan: universe fetch returned nothing — keeping last ranked set");
         return;
       }
-      if (lastUniverseFetchCount > 0 && discovered.length < lastUniverseFetchCount * 0.5) {
-        logger.warn(
-          "Market scan: universe fetch truncated (partial page failure?) — keeping last ranked set",
-          { fetched: discovered.length, previous: lastUniverseFetchCount },
-        );
-        return;
-      }
+      if (shouldKeepLastUniverse(discovered.length)) return;
       lastUniverseFetchCount = discovered.length;
       const { ranked, rejected } = gateAndRankMarketPools(
         discovered,
@@ -9466,6 +9542,14 @@ export const program = Effect.gen(function* () {
   const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> =>
     Effect.gen(function* () {
       coreDataFailuresThisCycle = 0;
+      // Prune APR observations older than the previous cycle: rotation
+      // consumers read incumbents scanned later in the cycle (held pools
+      // scan last), so last-cycle entries must survive — but entries from
+      // pools that left the scan set must not validate rotation arms or
+      // yield baselines forever.
+      for (const [addr, entry] of poolFeeAprByAddress) {
+        if (entry.scanCount < scanCount - 1) poolFeeAprByAddress.delete(addr);
+      }
       assessCycleHerding();
       const closedPositionsForCycle = yield* readClosedLedgerForCycle();
       const cycleRealizedPnlHalted = evaluateCycleRealizedPnlHalt(closedPositionsForCycle);
@@ -9793,7 +9877,12 @@ export const program = Effect.gen(function* () {
     never
   > {
     return Effect.gen(function* () {
-      poolFeeAprByAddress.set(poolAddress, { feeAprPct: poolFeeAprPct, tvlUsd, measured });
+      poolFeeAprByAddress.set(poolAddress, {
+        feeAprPct: poolFeeAprPct,
+        tvlUsd,
+        measured,
+        scanCount,
+      });
       // Without runner or rotation no consumer reads these (isMarketRunner checks
       // enabled; mult doubles only on outlier) — stay at fail-closed defaults.
       const runnerTracking =
@@ -11716,18 +11805,28 @@ export const program = Effect.gen(function* () {
             // A zero-fee position falls back to MIN_YIELD_EXIT_AGE_MS.
             if (config.taExhaustionMaturityFloor !== true) return base;
             const ageMs = Math.max(Date.now() - position.timestamp, 0);
-            const maturityMs = resolveExitMaturityMs({
-              ageMs,
-              accruedFeesUsd: position.cumulativeFeesClaimedUsd,
-              roundTripCostUsd: liveCloseCostsUsd({
-                positionSizeUsd: position.depositedUsd,
-                ageDays: ageMs / DAY_MS,
-                swapCostPct: config.runnerSwapCostPct ?? 0,
-                harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
-                txCostUsd: config.harvestTxCostUsdEst ?? 0,
-              }),
-              fallbackMs: config.minYieldExitAgeMs ?? 43_200_000,
+            const fallbackMs = config.minYieldExitAgeMs ?? 43_200_000;
+            const roundTripCostUsd = liveCloseCostsUsd({
+              positionSizeUsd: position.depositedUsd,
+              ageDays: ageMs / DAY_MS,
+              swapCostPct: config.runnerSwapCostPct ?? 0,
+              harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
+              txCostUsd: config.harvestTxCostUsdEst ?? 0,
             });
+            // Cliff guard: break-even identity explodes for near-zero earners
+            // (accrued $0.001 at 1h → 300h maturity, LONGER than the zero-fee
+            // fallback). Only let the dynamic value bind once accrued fees
+            // actually cover the round trip; below that the static fallback
+            // governs — same maturity, no cliff.
+            const maturityMs =
+              position.cumulativeFeesClaimedUsd >= roundTripCostUsd
+                ? resolveExitMaturityMs({
+                    ageMs,
+                    accruedFeesUsd: position.cumulativeFeesClaimedUsd,
+                    roundTripCostUsd,
+                    fallbackMs,
+                  })
+                : fallbackMs;
             return maturityMs > base.minHoldMs ? { ...base, minHoldMs: maturityMs } : base;
           }
           // Mirror the EXIT execution dispatch: live mode always uses live
@@ -12736,7 +12835,12 @@ export const program = Effect.gen(function* () {
           // position's present value. Unknown value falls back to 0 which
           // makes the gas gate reject — a conservative default.
           const positionSharePct = resolvePositionSharePct(pool.tvlUsd, pos.currentValueUsd);
-          const positionDailyFeesUsd = pool.fees24hUsd * positionSharePct;
+          const positionDailyFeesUsd = rebalanceDailyFeesUsd({
+            paperTrading: config.paperTrading,
+            feesMeasured: hasMeasuredFees(metrics),
+            fees24hUsd: pool.fees24hUsd,
+            positionSharePct,
+          });
           const gasGate = evaluateGasGate({
             rebalanceGasCostSol: config.rebalanceGasCostSol,
             solPriceUsd: config.solPriceUsd,
@@ -12893,10 +12997,17 @@ export const program = Effect.gen(function* () {
           if (exitDecision) return exitDecision;
           // Grace expiry may bypass the drift condition and the configured
           // interval — but never the hard floor: without it a trending pool
-          // rebalances every ~10-30 min (3 cycles to re-expire grace).
+          // rebalances every ~10-30 min (3 cycles to re-expire grace). The
+          // floor binds ONLY the grace bypass: satisfying the configured
+          // interval on its own terms (incl. interval=0 fast-churn profiles)
+          // is never throttled by it.
           const intervalSatisfied =
             timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired;
-          const floorSatisfied = timeSinceRebal >= (config.rebalanceGraceFloorMs ?? 3_600_000);
+          const floorSatisfied = rebalanceFloorSatisfied(
+            oorGraceExpired,
+            timeSinceRebal,
+            config.rebalanceGraceFloorMs ?? 3_600_000,
+          );
           if (
             !isRunnerPosition &&
             (driftPct > 0.6 || oorGraceExpired) &&
@@ -13365,6 +13476,26 @@ export const program = Effect.gen(function* () {
             maxSizeUsd: config.maxEntrySizeUsd,
             floorUsd: entrySizeFloorUsd,
           });
+          if (faProposedSizeUsd < entrySizeFloorUsd) {
+            yield* audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId,
+                poolAddress,
+                action: "ENTER",
+                confidence: 0,
+                reasoning: `[entry-size] FA proposed size $${faProposedSizeUsd.toFixed(2)} below $${entrySizeFloorUsd} floor`,
+                metrics,
+                riskResult: {
+                  approved: false,
+                  reason: `[entry-size] FA proposed $${faProposedSizeUsd.toFixed(2)} < floor $${entrySizeFloorUsd}`,
+                },
+                executed: false,
+                paperTrading: config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return true;
+          }
           const faAllocation = evaluatePerPoolAllocation({
             proposedDepositUsd: faProposedSizeUsd,
             portfolioValueUsd,
@@ -13573,7 +13704,7 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                   action: "ENTER",
                   confidence: 0,
-                  reasoning: `[fee-il-gate] Fee/IL ratio ${feeIlRatio.toFixed(2)} below minimum ${config.minFeeIlRatio} — would-be conf ${resolveNormalEntryConfidence(metrics, config.entryMomentumReferenceBins, config.entryMomentumConfBoost).toFixed(2)}`,
+                  reasoning: `[fee-il-gate] Fee/IL ratio ${feeIlRatio.toFixed(2)} below minimum ${config.minFeeIlRatio} — would-be conf ${resolveNormalEntryConfidence(momentumMetrics, config.entryMomentumReferenceBins, config.entryMomentumConfBoost).toFixed(2)}`,
                   metrics,
                   riskResult: {
                     approved: false,
@@ -13626,7 +13757,7 @@ export const program = Effect.gen(function* () {
                 poolAddress,
                 action: "ENTER",
                 confidence: 0,
-                reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(metrics, config.entryMomentumReferenceBins, config.entryMomentumConfBoost).toFixed(2)})`,
+                reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(momentumMetrics, config.entryMomentumReferenceBins, config.entryMomentumConfBoost).toFixed(2)})`,
                 metrics,
                 riskResult: {
                   approved: false,
@@ -14125,6 +14256,31 @@ export const program = Effect.gen(function* () {
               maxSizeUsd: config.maxEntrySizeUsd,
               floorUsd: entrySizeFloorUsd,
             });
+            // Dust-floor early skip: sizing returned below the entry floor
+            // (wallet/TVL shares too small) — name THIS reason instead of
+            // letting allocation mislabel it "proposed $0 rounds to zero",
+            // and skip its warning-memory upsert (transient wallet state,
+            // not a pattern). Audit row only.
+            if (proposedSizeUsd < entrySizeFloorUsd) {
+              yield* audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId,
+                  poolAddress,
+                  action: "ENTER",
+                  confidence: 0,
+                  reasoning: `[entry-size] proposed size $${proposedSizeUsd.toFixed(2)} below $${entrySizeFloorUsd} floor — wallet/TVL shares cannot fund a dust entry`,
+                  metrics,
+                  riskResult: {
+                    approved: false,
+                    reason: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${entrySizeFloorUsd}`,
+                  },
+                  executed: false,
+                  paperTrading: config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              return true;
+            }
 
             // F5: per-pool allocation cap — aggregate across the pool's
             // positions so stacked exposure can't dominate the portfolio.
@@ -14345,8 +14501,10 @@ export const program = Effect.gen(function* () {
                 // ENTRY_MOMENTUM_CONF_BOOST on the static base confidence
                 // (negative → 0), still capped at 0.85. Runner/launch lanes
                 // keep the static formula — this is the normal lane only.
+                // momentumMetrics (netDriftBins stamped): computeMetrics never
+                // stamps drift, so raw metrics would silently zero the boost.
                 confidence: resolveNormalEntryConfidence(
-                  metrics,
+                  momentumMetrics,
                   config.entryMomentumReferenceBins,
                   config.entryMomentumConfBoost,
                 ),
@@ -14911,7 +15069,12 @@ export const program = Effect.gen(function* () {
                 pool.tvlUsd,
                 gatePos.currentValueUsd,
               );
-              const positionDailyFeesUsd = pool.fees24hUsd * positionSharePct;
+              const positionDailyFeesUsd = rebalanceDailyFeesUsd({
+                paperTrading: config.paperTrading,
+                feesMeasured: hasMeasuredFees(metrics),
+                fees24hUsd: pool.fees24hUsd,
+                positionSharePct,
+              });
               const capitalGate = evaluateAgentRebalanceCapitalGates({
                 now,
                 lastRebalanceAt: gatePos.lastRebalanceAt ?? 0,
@@ -16334,8 +16497,17 @@ export const program = Effect.gen(function* () {
 
   // ─── Periodic fee claiming ─────────────────────────────────────────────────
 
+  // Negative claim-poll cache, PROGRAM-scoped (must outlive one claimAllFees
+  // pass or stamps never suppress the next cycle's poll — the original
+  // placement inside the gen recreated it every call and never worked).
+  const claimPollNextAtMs = new Map<string, number>();
+
   const claimAllFees = (): Effect.Effect<void> =>
     Effect.gen(function* () {
+      // Prune stamps for closed/re-keyed positions (leak guard).
+      for (const stampedId of claimPollNextAtMs.keys()) {
+        if (!trackedPositions.has(stampedId)) claimPollNextAtMs.delete(stampedId);
+      }
       const revenueConfigResult = yield* revenueConfigSvc.getConfig();
       const platformFeeRate = revenueConfigResult.platformFeeRate;
       const revenueShareEnabled = revenueConfigResult.revenueShareEnabled;
@@ -16345,15 +16517,15 @@ export const program = Effect.gen(function* () {
       // Non-null claimFees outcome shared by the per-position claim helpers.
       type ClaimFeesResult = Exclude<Effect.Success<ReturnType<typeof adapter.claimFees>>, null>;
 
-      // Negative claim-poll cache: a harvest-gate skip or a zero-fee claim
-      // result used to retry EVERY scan forever — 3 position fetches per
-      // position per scan (rewards read, gate read, claim read) for zero
-      // economic output. Stamp the next poll instead: at most hourly, or
-      // at the configured claim interval when that is shorter. In-memory
-      // only (a restart costs one extra poll round); a successful claim
-      // clears the stamp. Fees never expire while polling is suppressed —
-      // they keep accruing on-chain and sweep at exit regardless.
-      const claimPollNextAtMs = new Map<string, number>();
+      // Negative claim-poll cache (map is program-scoped, above): a
+      // harvest-gate skip or a zero-fee claim result used to retry EVERY
+      // scan forever — 3 position fetches per position per scan (rewards
+      // read, gate read, claim read) for zero economic output. Stamp the
+      // next poll instead: at most hourly, or at the configured claim
+      // interval when that is shorter. In-memory only (a restart costs one
+      // extra poll round); a successful claim clears the stamp. Fees never
+      // expire while polling is suppressed — they keep accruing on-chain
+      // and sweep at exit regardless.
       const claimPollDelayMs =
         config.feeClaimIntervalMs > 0 ? Math.min(config.feeClaimIntervalMs, 3_600_000) : 0;
       const stampClaimPoll = (positionId: string): Effect.Effect<void, never> =>
@@ -16677,12 +16849,16 @@ export const program = Effect.gen(function* () {
             isClaimIntervalElapsed(pos.lastFeeClaimAt, Date.now(), config.feeClaimIntervalMs) &&
             claimPollDue(pos.positionId)
           ) {
-            yield* settlePositionRewards(pos);
+            // Harvest gate BEFORE reward settlement: a reward claim re-arms
+            // lastFeeClaimAt=now, which would make the ≤1h poll stamp moot
+            // (next eligibility = max(interval, poll) = 24h default) and
+            // delay the fee claim a full interval whenever rewards claimed.
             const proceed = yield* checkHarvestGate(pos);
             if (!proceed) {
               yield* stampClaimPoll(pos.positionId);
               return;
             }
+            yield* settlePositionRewards(pos);
             const result = yield* adapter
               .claimFees(
                 poolAddress,

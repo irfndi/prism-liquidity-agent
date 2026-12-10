@@ -348,7 +348,7 @@ function taCloseCostsUsd(input: TaExhaustionNetPnlInput, ageDays: number): numbe
       swapCostPct: input.swapCostPct ?? 0.005,
       harvestCostUsd: input.harvestCostUsd ?? 0.01,
       conversionCostPct: input.conversionCostPct ?? 0.05,
-      txCostUsd: input.txCostUsd ?? 0.005,
+      txCostUsd: input.txCostUsd ?? 0.001,
     });
   }
   return liveCloseCostsUsd({

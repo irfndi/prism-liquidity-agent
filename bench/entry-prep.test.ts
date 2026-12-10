@@ -346,6 +346,74 @@ describe("EntryPrepService", () => {
     }
   });
 
+  it("prices USDC-phase receipts on a non-SOL pool (SOL always in price mints)", async () => {
+    // Regression (#275 rescan B1): prepPriceMints omitted SOL_MINT in the
+    // USDC-funded branch, so solPrice was 0 and EVERY receipt got
+    // feeUsd=null → entryOverheadUsd=null → realized PnL permanently NULL
+    // for plain-live entries on pools with no SOL leg.
+    const otherToken = "OtherToken1111111111111111111111111111111";
+    const balances: Record<string, bigint> = {};
+    const priceMap = new Map<string, number>([
+      [SOL_MINT, 150],
+      [TOKEN_Y, 2],
+      [otherToken, 3],
+      [USDC_MINT, 1],
+    ]);
+    const layer = buildLayer(
+      {
+        getPoolState: () =>
+          Effect.succeed({
+            address: POOL_ADDRESS,
+            tokenX: TOKEN_Y,
+            tokenY: otherToken,
+            tokenXSymbol: "FAKE",
+            tokenYSymbol: "OTHER",
+            tvlUsd: 100_000,
+            volume24hUsd: 30_000,
+            fees24hUsd: 300,
+            apr: 60,
+            activeBinId: 5000,
+            binStep: 10,
+            currentPrice: 1,
+            timestamp: Date.now(),
+          }),
+        getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
+        getTokenBalance: (mint: string) =>
+          Effect.succeed(mint === USDC_MINT ? 10_000_000_000n : (balances[mint] ?? 0n)),
+        // Strictly keyed by requested mints (like the real price service):
+        // SOL is priced ONLY if prep asks for it.
+        getTokenPrices: (mints: ReadonlyArray<string>) =>
+          Effect.succeed(Object.fromEntries(mints.map((m) => [m, priceMap.get(m) ?? 1]))),
+        getTokenDecimals: (mint: string) => Effect.succeed(mint === SOL_MINT ? 9 : 6),
+        quoteSwapUSDCForToken: () =>
+          Effect.succeed({ routePlan: [{ swapInfo: {} }], outAmount: "10000000000000" }),
+        swapUSDCForToken: (mint: string) => {
+          balances[mint] = 10_000_000_000n;
+          return Effect.succeed(`sig-${mint}`);
+        },
+        getConfirmedSwapOutput: () =>
+          Effect.succeed({ outputAtomic: 1_000_000_000n, feeAtomic: 10_000n }),
+      },
+      true,
+    );
+
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const prep = yield* EntryPrepService;
+        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 1_000);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(outcome?.status).toBe("complete");
+    expect(outcome?.receipts).toHaveLength(2);
+    for (const receipt of outcome?.receipts ?? []) {
+      expect(receipt.inputMint).toBe(USDC_MINT);
+      expect(receipt.feeUsd).not.toBeNull();
+      expect(receipt.feeUsd ?? 0).toBeGreaterThan(0);
+      expect(receipt.acquiredUsd ?? 0).toBeGreaterThan(0);
+    }
+  });
+
   it("prepares and simulates every SOL-funded route before submitting any transaction", async () => {
     const otherToken = "OtherToken1111111111111111111111111111111";
     const submitSpy = vi.fn(() => Effect.succeed("must-not-submit"));

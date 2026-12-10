@@ -270,12 +270,32 @@ function marketFeeRejectReason(pool: DiscoveredPool, config: MarketGateConfig): 
   return null;
 }
 
-/** Count of usable (finite, non-negative) fee/TVL windows. */
+const KNOWN_FEE_WINDOW_LABELS: ReadonlySet<string> = new Set([
+  "30m",
+  "1h",
+  "2h",
+  "4h",
+  "12h",
+  "24h",
+]);
+
+/**
+ * Count of usable fee/TVL windows. Only KNOWN labels count: consumers
+ * (stableDailyFeesUsd) iterate exactly those six, so an unknown-label entry
+ * must not inflate the ≥2-windows assessability check.
+ */
 function usableFeeWindows(windows: DiscoveredPool["feeYieldWindows"]): number {
   if (windows == null) return 0;
   let count = 0;
-  for (const value of Object.values(windows)) {
-    if (value != null && Number.isFinite(value) && value >= 0) count++;
+  for (const [label, value] of Object.entries(windows)) {
+    if (
+      KNOWN_FEE_WINDOW_LABELS.has(label) &&
+      value != null &&
+      Number.isFinite(value) &&
+      value >= 0
+    ) {
+      count++;
+    }
   }
   return count;
 }
@@ -560,10 +580,15 @@ export interface MarketScanConfigSource {
  * runs — a diagnostic that drifts from production is worse than none.
  */
 function resolveTurnoverBand(config: MarketScanConfigSource) {
-  return {
-    minVolumeTurnover: config.marketScanMinTurnover ?? 0.02,
-    maxVolumeTurnover: config.marketScanMaxTurnover ?? 50,
-  };
+  const minVolumeTurnover = config.marketScanMinTurnover ?? 0.02;
+  const maxVolumeTurnover = config.marketScanMaxTurnover ?? 50;
+  // Cross-validate: max<=0 or max<=min would silently reject the entire
+  // universe (every pool fails the wash check) — fall back to defaults.
+  // (Unlike MARKET_SCAN_MAX_TVL_USD, 0 is NOT a disable sentinel here.)
+  if (!(maxVolumeTurnover > 0) || maxVolumeTurnover <= minVolumeTurnover) {
+    return { minVolumeTurnover: 0.02, maxVolumeTurnover: 50 };
+  }
+  return { minVolumeTurnover, maxVolumeTurnover };
 }
 
 export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketGateConfig {

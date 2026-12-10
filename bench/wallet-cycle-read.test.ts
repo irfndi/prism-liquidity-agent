@@ -383,7 +383,7 @@ describe("mid-cycle position close excludes the row from the portfolio sum", () 
     expect(exited, "the seeded position must exit on the TVL drop").toBe(true);
     // Paper EXIT returns the marked value to cash, less the unified round-trip
     // costs; the closed position itself must not remain in the sum.
-    const expectedPaperCash = PAPER - (2 * 0.005 * POSITION_VALUE + 2 * 0.005);
+    const expectedPaperCash = PAPER - (2 * 0.005 * POSITION_VALUE + 2 * 0.001);
     expect(
       snapshot.portfolio.totalValueUsd,
       "closed row must be excluded from the sum",

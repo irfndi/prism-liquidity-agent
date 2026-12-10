@@ -177,7 +177,13 @@ export const DLMMStrategy: StrategyApi = {
       // - Heuristic/unknown knows nothing — fabricated values would
       //   just re-validate their own assumptions, so no gate touches them.
       provenance: pool.statsSource ?? "unknown",
-      binUtilizationKnown: binArray.reservesKnown !== false,
+      // Known requires STOCKED bins, not just reservesKnown: with no stocked
+      // bin the concentration multiplier falls back to its minimum (1×),
+      // understating IL and inflating fee/IL — the exact failure the
+      // fee/IL-EXIT bin guard exists to prevent. No stocked bins → unknown.
+      binUtilizationKnown:
+        binArray.reservesKnown !== false &&
+        binArray.bins.some((b) => b.liquiditySupply > 0n || b.reserveX > 0n || b.reserveY > 0n),
       // Farm APR only flows from the Data API overlay: a pool with a farm but
       // an unknown APR reports 0 (known farm, no rate), non-farm/unknown null.
       farmAprPct: pool.hasFarm === true ? (pool.farmAprPct ?? 0) : null,

@@ -711,7 +711,6 @@ export function runBacktestFromTicks(
   const initialValue = 10_000;
   let portfolioValue = initialValue;
   let rebalances = 0;
-  let wins = 0;
   let totalFees = 0;
   let totalIl = 0;
 
@@ -732,6 +731,9 @@ export function runBacktestFromTicks(
   let currentLowerBinId = ticks[0]!.pool.activeBinId - effectiveHalfWidth;
   let currentUpperBinId = ticks[0]!.pool.activeBinId + effectiveHalfWidth;
   let hasPosition = false;
+  // Set on any EXIT this tick: live forbids exit-and-reenter in one pass;
+  // the drift-reenter below must not resurrect the position same-tick.
+  let exitedThisTick = false;
   let positionSizeUsd = 0;
   let positionPeakUsd = 0;
   let lastRebalanceTick = -cfg.minHoldTicks;
@@ -976,6 +978,7 @@ export function runBacktestFromTicks(
   }
 
   for (let i = 0; i < ticks.length; i++) {
+    exitedThisTick = false;
     const tick = ticks[i]!;
     while (
       driftWindowAnchorIdx < i &&
@@ -1083,6 +1086,7 @@ export function runBacktestFromTicks(
         tickIndex,
         exitNotionalUsd + positionFeesUsd - exitCostUsd,
       );
+      exitedThisTick = true;
       hasPosition = false;
       positionSizeUsd = 0;
       positionPeakUsd = 0;
@@ -1184,8 +1188,12 @@ export function runBacktestFromTicks(
       positionPeakUsd = 0;
       return value;
     }
-    if (shouldReenterAfterDrift(hasPosition, binDrift)) {
+    if (shouldReenterAfterDrift(hasPosition, binDrift) && !exitedThisTick) {
       hasPosition = true;
+      // Census: a drift re-entry is a real entry (the old code opened it
+      // uncounted, under-reporting Admits when it fired).
+      admitted++;
+      enterAttempts++;
       // Same proposed size the replay ENTER path uses, so position value and
       // fee accrual stay consistent after an automatic re-entry.
       positionSizeUsd = Math.min(value * 0.2, 2_000);
@@ -1213,6 +1221,7 @@ export function runBacktestFromTicks(
     exitWins,
     exitHoldHours,
   );
+  const totalExits = Object.values(exitCounts).reduce((sum, n) => sum + n, 0);
 
   return {
     poolAddress: ticks[0]!.pool.address,
@@ -1224,7 +1233,10 @@ export function runBacktestFromTicks(
     totalIlUsd: totalIl,
     netPnlUsd: portfolioValue - initialValue,
     totalRebalances: rebalances,
-    winRate: rebalances > 0 ? wins / rebalances : 0,
+    // Realized-exit win rate (no lookahead): share of closed positions whose
+    // realized value covered their deposited basis incl. entry cost.
+    winRate:
+      totalExits > 0 ? Object.values(exitWins).reduce((sum, n) => sum + n, 0) / totalExits : 0,
     sharpeRatio: sharpe,
     enterAttempts,
     admitted,

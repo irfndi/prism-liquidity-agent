@@ -82,8 +82,9 @@ describe("TA-exhaustion projected P&L (net of modeled close costs)", () => {
       ageMs: 0,
       paperTrading: true,
     });
-    // 2 × 0.5% swaps + 2 × $0.005 txs, no harvest/conversion at age 0.
-    expect(net).toBeCloseTo(-(2 * 0.005 * 48.07 + 2 * 0.005), 6);
+    // 2 × 0.5% swaps + 2 × $0.001 txs (measured claim-tx fallback), no
+    // harvest/conversion at age 0.
+    expect(net).toBeCloseTo(-(2 * 0.005 * 48.07 + 2 * 0.001), 6);
     expect(net).toBeLessThan(0);
   });
 
@@ -96,8 +97,8 @@ describe("TA-exhaustion projected P&L (net of modeled close costs)", () => {
       ageMs: 0,
       paperTrading: true,
     });
-    // gross 12 − (2 × 0.5% swaps + 2 × $0.005 txs + 5% conversion on $10 fees)
-    expect(net).toBeCloseTo(12 - (2 * 0.005 * 1_000 + 2 * 0.005 + 0.05 * 10), 6);
+    // gross 12 − (2 × 0.5% swaps + 2 × $0.001 txs + 5% conversion on $10 fees)
+    expect(net).toBeCloseTo(12 - (2 * 0.005 * 1_000 + 2 * 0.001 + 0.05 * 10), 6);
   });
 
   it("adds pending live fees and rewards the close sweeps (unreadable → unknown)", () => {
@@ -133,8 +134,8 @@ describe("TA-exhaustion projected P&L (net of modeled close costs)", () => {
       paperTrading: true,
       rebalanceCostsUsd: 1.5,
     });
-    // 11 − 10.01 close costs − 1.50 rebalance = −0.51 (settlement-identical sign)
-    expect(net).toBeCloseTo(-0.51, 6);
+    // 11 − 10.002 close costs − 1.50 rebalance = −0.502 (settlement-identical sign)
+    expect(net).toBeCloseTo(-0.502, 6);
   });
 
   it("a fallback mark (live HODL/deposit) is UNKNOWN, never a profit", () => {
