@@ -239,6 +239,35 @@ describe("RiskEngine", () => {
       expect(result.reason).toMatch(/does not contain active bin/);
     });
 
+    it("approves an outside-active range only with the explicit dip-ladder flag", () => {
+      const flagged = makeDecision({
+        action: "REBALANCE",
+        confidence: 0.8,
+        rebalanceParams: {
+          newLowerBinId: 1,
+          newUpperBinId: 10,
+          slippageBps: 50,
+          allowOutsideActiveBin: true,
+        },
+      });
+      expect(evaluateRisk(riskConfig, flagged, makeContext({ activeBinId: 10_000 })).approved).toBe(
+        true,
+      );
+      const unflagged = makeDecision({
+        action: "REBALANCE",
+        confidence: 0.8,
+        rebalanceParams: {
+          newLowerBinId: 1,
+          newUpperBinId: 10,
+          slippageBps: 50,
+          allowOutsideActiveBin: false,
+        },
+      });
+      expect(
+        evaluateRisk(riskConfig, unflagged, makeContext({ activeBinId: 10_000 })).approved,
+      ).toBe(false);
+    });
+
     it("approves a range that contains the active bin", () => {
       const decision = makeDecision({
         action: "REBALANCE",

@@ -552,6 +552,44 @@ describe("evaluateAgentProposal", () => {
     expect(result.reason).toMatch(/does not contain active bin/);
   });
 
+  it("still rejects outside-active proposal ranges even with allowOutsideActiveBin set", () => {
+    // The flag is a deterministic-engine-only exemption (risk gate 7);
+    // agent proposals remain containment-checked unconditionally (gate 8).
+    const result = evaluateAgentProposal(
+      makeProposal({
+        action: "REBALANCE",
+        poolAddress: "pool1",
+        rebalanceParams: {
+          newLowerBinId: 1,
+          newUpperBinId: 10,
+          slippageBps: 0,
+          allowOutsideActiveBin: true,
+        },
+      }),
+      makeContext({
+        activeBinId: 10_000,
+        openPositions: [
+          {
+            id: "pos-1",
+            poolAddress: "pool1",
+            poolName: "SOL/USDC",
+            lowerBinId: 9_980,
+            upperBinId: 10_020,
+            liquidityShares: 0n,
+            depositedUsd: 1_000,
+            currentValueUsd: 1_000,
+            unrealizedPnlUsd: 0,
+            feesEarnedUsd: 0,
+            openedAt: Date.now(),
+          },
+        ],
+      }),
+      makeConfig(),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.reason).toMatch(/does not contain active bin/);
+  });
+
   it("approves REBALANCE when the active bin is inside the proposed range", () => {
     const result = evaluateAgentProposal(
       makeProposal({

@@ -659,19 +659,52 @@ export interface LiveCloseCostsParams {
   readonly ageDays: number;
   /** Exit-swap cost as a fraction (0.005 = 0.5%); 0 when already measured. */
   readonly swapCostPct: number;
+  /**
+   * ACTUAL exit-swap cost in USD, from a settlement/swap receipt, when one
+   * exists for this close. Replaces the modeled `swapCostPct × size` leg;
+   * null/undefined/non-finite/negative falls back to the model. PRE-SWAP
+   * valuation paths only: a caller whose figure is already post-swap
+   * proceeds passes `swapCostPct: 0` and NO actual (passing both would
+   * debit the same slippage twice). The non-autonomous live close withdraws
+   * tokens without swapping them back, so no receipt exists at booking time
+   * there and the modeled leg stays — see `liveCloseSwapComponentUsd`.
+   */
+  readonly actualSwapCostUsd?: number | null | undefined;
   /** Per-claim transaction cost, USD. */
   readonly harvestCostUsd: number;
   /** Per-transaction gas cost, USD (entry + exit = 2 txs). */
   readonly txCostUsd: number;
 }
 
+export interface LiveCloseSwapComponent {
+  readonly swapCostUsd: number;
+  readonly source: "actual" | "modeled";
+}
+
+/**
+ * The exit-swap leg of {@link liveCloseCostsUsd}, resolved actual-over-model:
+ * a finite, non-negative receipt cost wins; anything else (absent, null,
+ * NaN, negative) is the modeled `swapCostPct × positionSizeUsd`. The source
+ * tag lets callers record which leg was actually debited instead of silently
+ * presenting an estimate as a measurement.
+ */
+export function liveCloseSwapComponentUsd(params: LiveCloseCostsParams): LiveCloseSwapComponent {
+  if (!finitePositive(params.positionSizeUsd)) return { swapCostUsd: 0, source: "modeled" };
+  const actual = params.actualSwapCostUsd;
+  if (actual !== null && actual !== undefined && Number.isFinite(actual) && actual >= 0) {
+    return { swapCostUsd: actual, source: "actual" };
+  }
+  const swap = Number.isFinite(params.swapCostPct) ? clamp01(params.swapCostPct) : 0;
+  return { swapCostUsd: swap * params.positionSizeUsd, source: "modeled" };
+}
+
 export function liveCloseCostsUsd(params: LiveCloseCostsParams): number {
   if (!finitePositive(params.positionSizeUsd)) return 0;
-  const swap = Number.isFinite(params.swapCostPct) ? clamp01(params.swapCostPct) : 0;
+  const swap = liveCloseSwapComponentUsd(params).swapCostUsd;
   const tx = Number.isFinite(params.txCostUsd) ? Math.max(params.txCostUsd, 0) : 0;
   const harvestRate = Number.isFinite(params.harvestCostUsd)
     ? Math.max(params.harvestCostUsd, 0)
     : 0;
   const ageDays = Number.isFinite(params.ageDays) ? Math.max(params.ageDays, 0) : 0;
-  return Math.max(swap * params.positionSizeUsd + 2 * tx + harvestRate * ageDays, 0);
+  return Math.max(swap + 2 * tx + harvestRate * ageDays, 0);
 }

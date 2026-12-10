@@ -276,6 +276,30 @@ describe("writer -> auditor agreement (settlement-path regression)", () => {
     expect(finding.status).toBe("ok");
   });
 
+  it("debits the receipt actual over the modeled swap leg and records provenance", () => {
+    const pos = makePosition({
+      positionId: "p-actual-cost",
+      positionPubKey: "LivePubkey555",
+      depositedUsd: 20,
+      entryOverheadUsd: 1,
+    });
+    // SAFETY: same minimal exit-result stand-in as above.
+    const exitData = { withdrawnUsd: 21, sweptRewards: [], isEmptyReap: false } as never;
+    const modeled = computeLedgerExitRealized(pos, exitData, COSTS);
+    const actual = computeLedgerExitRealized(pos, exitData, {
+      ...COSTS,
+      actualSwapCostUsd: 2.5,
+    });
+    expect(modeled.closeCostSource).toBe("modeled");
+    expect(modeled.actualSwapCostUsd).toBeNull();
+    expect(modeled.modeledSwapCostUsd).toBeCloseTo(0.1, 10);
+    expect(actual.closeCostSource).toBe("actual");
+    expect(actual.actualSwapCostUsd).toBe(2.5);
+    expect(actual.modeledSwapCostUsd).toBeCloseTo(0.1, 10);
+    // Realized debits $2.50 actual instead of the $0.10 modeled leg.
+    expect(actual.realizedPnlUsd).toBeCloseTo((modeled.realizedPnlUsd ?? 0) - (2.5 - 0.1), 10);
+  });
+
   it("books null (never gross) when entry overhead was never measured", () => {
     const pos = makePosition({
       positionId: "p-no-overhead",

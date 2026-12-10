@@ -260,6 +260,14 @@ function checkPositionSizeGate(
   };
 }
 
+/** Dip-ladder rebalances (scale-in topUp, chase/relist flag) are exempt from
+ *  active-bin containment by design; ordinary rebalances are not. */
+function rebalanceRangeExemptFromContainment(
+  params: NonNullable<AgentDecision["rebalanceParams"]>,
+): boolean {
+  return params.topUp !== undefined || params.allowOutsideActiveBin === true;
+}
+
 // 7. REBALANCE: validate bin range
 function checkRebalanceRangeGate(
   riskConfig: RiskConfig,
@@ -284,10 +292,12 @@ function checkRebalanceRangeGate(
     };
   }
   // A runner scale-in (topUp present) re-anchors the band BELOW the active
-  // bin by design — the below-market dip ladder is the point. The
-  // containment check applies only to ordinary rebalances.
+  // bin by design — the below-market dip ladder is the point. Runner
+  // chase-up / paper relist carry the explicit `allowOutsideActiveBin` flag
+  // for the same reason. The containment check applies only to ordinary
+  // rebalances. (Agent proposals never get either exemption — gate 8.)
   if (
-    decision.rebalanceParams.topUp === undefined &&
+    !rebalanceRangeExemptFromContainment(decision.rebalanceParams) &&
     ctx.activeBinId !== undefined &&
     Number.isFinite(ctx.activeBinId) &&
     (ctx.activeBinId < newLowerBinId || ctx.activeBinId > newUpperBinId)

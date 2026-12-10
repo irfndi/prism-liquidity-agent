@@ -5399,6 +5399,30 @@ export const makeAdapterLive = (
           );
         },
 
+        // Atomic holdings for fill-proof reads (runner chase-up): a FRESH
+        // (uncached) position read — a ≤15s cache entry could still show
+        // pre-fill holdings — bounded by the RPC timeout so a stalled read
+        // returns null instead of blocking the scan cycle. Fail-open to
+        // null exactly like getPositionValueUsd — the consumer fails closed.
+        getPositionTokenAmounts: (poolAddress, positionPubKey) =>
+          Effect.gen(function* () {
+            const dlmm = yield* getDlmm(poolAddress);
+            const position = yield* Effect.tryPromise(() =>
+              dlmm.getPosition(new PublicKey(positionPubKey)),
+            );
+            const positionData = position.positionData;
+            return {
+              amountXAtomic: BigInt(positionData.totalXAmount.toString()),
+              amountYAtomic: BigInt(positionData.totalYAmount.toString()),
+            };
+          }).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+            Effect.timeoutOrElse({
+              duration: RPC_REQUEST_TIMEOUT_MS,
+              orElse: () => Effect.succeed(null),
+            }),
+          ),
+
         // BR3: same sliced discovery wallet-wide. Replaces
         // DLMM.getAllLbPairPositionsByUser (full position accounts + every
         // covering bin array + lbPair/reserve/mint crawls, ~12-40 KB per
@@ -5533,6 +5557,11 @@ export const makeAdapterLive = (
               estimatedCostUsd,
               netBenefitUsd,
               source: "sdk-simulation" as const,
+              // Raw claimable-fee atomics from the SAME fresh position read:
+              // the USD estimate is 0 whenever a fee leg is unpriceable, so
+              // fill proofs must key on these, not on estimatedFeesUsd.
+              claimableFeeXAtomic: BigInt(positionData.feeX.toString()),
+              claimableFeeYAtomic: BigInt(positionData.feeY.toString()),
             };
           }).pipe(
             Effect.catch((err) =>

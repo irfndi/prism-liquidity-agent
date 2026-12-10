@@ -314,5 +314,30 @@ describe("DLMMStrategy", () => {
         "curve",
       );
     });
+
+    // Direction audit (2026-12 competitor-forensics segmentation review): the
+    // trend rule is deliberately direction-agnostic — Math.abs(drift) — for
+    // CENTRED entries, because BidAsk weights both range edges (a trending
+    // pool fills one edge and earns on the traverse either way). Below-market
+    // dip entries do not rely on this pick: they force single-sided X with an
+    // explicit below-active range, so no direction bug exists to fix here;
+    // these pins keep the symmetry intentional rather than accidental.
+    it("is direction-symmetric: equal up/down dominant trends both pick bidask", () => {
+      const at = (netDriftBins: number) =>
+        recommendStrategy({ volatilityStddev: 1, highVolThreshold: 5, netDriftBins });
+      expect(at(5)).toBe("bidask");
+      expect(at(-5)).toBe("bidask");
+      expect(at(3)).toBe("bidask");
+      expect(at(-3)).toBe("bidask");
+    });
+
+    it("is direction-symmetric below the trend threshold", () => {
+      const at = (netDriftBins: number) =>
+        recommendStrategy({ volatilityStddev: 6, highVolThreshold: 5, netDriftBins });
+      expect(at(11)).toBe("spot");
+      expect(at(-11)).toBe("spot");
+      expect(at(12)).toBe("bidask");
+      expect(at(-12)).toBe("bidask");
+    });
   });
 });
