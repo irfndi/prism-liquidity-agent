@@ -662,3 +662,14 @@ law expected_profit_past_frontier_passes:
 # gross 550 vs cost 500 nets 50 <= allowance 100.
 law expected_profit_min_net_shifts_frontier:
   {K.expected_profit_blocks(True{}, 550n, 500n, 100n) == True{} : Bool}
+
+# ── Volume-authenticity EXIT (BR11) ─────────────────────────────────────────
+
+law volume_auth_fires_below_threshold:
+  {K.volume_auth_fires(True{}, 650n, 700n) == True{} : Bool}
+
+law volume_auth_at_threshold_holds:
+  {K.volume_auth_fires(True{}, 700n, 700n) == False{} : Bool}
+
+law volume_auth_unmeasured_never_fires:
+  {K.volume_auth_fires(False{}, 0n, 700n) == False{} : Bool}

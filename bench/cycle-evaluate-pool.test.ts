@@ -899,6 +899,133 @@ describe("evaluateReplayPool", () => {
     expect(nullExpected.rejectTag).not.toBe("[expected-profit]");
   });
 
+  // ─── Volume-authenticity + fee/IL EXITs (BR11) ────────────────────────────
+
+  it("fires volume-authenticity exit below threshold (measured only, strict <)", () => {
+    const fired = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, volumeAuthenticity: 0.5 },
+    });
+    expect(fired.decision.action).toBe("EXIT");
+    expect(fired.decision.confidence).toBe(0.8);
+    expect(fired.decision.reasoning).toContain("[volume-authenticity]");
+
+    const atThreshold = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, volumeAuthenticity: 0.7 },
+    });
+    expect(atThreshold.decision.action).toBe("HOLD");
+
+    const unmeasured = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, provenance: "heuristic", volumeAuthenticity: 0.1 },
+    });
+    expect(unmeasured.decision.action).toBe("HOLD");
+  });
+
+  it("hold-bias suppresses volume-auth in-range but not out-of-range", () => {
+    const suppressed = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, volumeAuthenticity: 0.5 },
+      holdBiasEnabled: true,
+    });
+    expect(suppressed.decision.action).toBe("HOLD");
+
+    const oor = evaluateReplayPool({
+      ...base,
+      position: { ...taPosition, outOfRange: true },
+      openPositions: [],
+      metrics: { ...metrics, volumeAuthenticity: 0.5 },
+      holdBiasEnabled: true,
+    });
+    expect(oor.decision.action).toBe("EXIT");
+    expect(oor.decision.reasoning).toContain("[volume-authenticity]");
+  });
+
+  it("fires fee/IL exit when mature + measured + bins known + ratio < 0.5", () => {
+    const fired = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, feeIlRatio: 0.4, volumeAuthenticity: 0.95 },
+      yieldMature: true,
+    });
+    expect(fired.decision.action).toBe("EXIT");
+    expect(fired.decision.confidence).toBe(0.75);
+    expect(fired.decision.reasoning).toContain("[fee-il]");
+
+    const immature = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, feeIlRatio: 0.4, volumeAuthenticity: 0.95 },
+      yieldMature: false,
+    });
+    expect(immature.decision.action).toBe("HOLD");
+
+    const binsUnknown = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: taPosition,
+      openPositions: [],
+      metrics: {
+        ...metrics,
+        feeIlRatio: 0.4,
+        volumeAuthenticity: 0.95,
+        binUtilizationKnown: false,
+      },
+      yieldMature: true,
+    });
+    expect(binsUnknown.decision.action).toBe("HOLD");
+  });
+
+  it("fee/IL precedence: volume-auth wins ties; fee/IL preempts yield; counter untouched", () => {
+    const both = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: taPosition,
+      openPositions: [],
+      metrics: { ...metrics, feeIlRatio: 0.4, volumeAuthenticity: 0.5 },
+      yieldMature: true,
+      yieldEntryAprPct: 500,
+    });
+    expect(both.decision.reasoning).toContain("[volume-authenticity]");
+
+    const feeIlFirst = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
+      openPositions: [],
+      metrics: {
+        ...metrics,
+        feeIlRatio: 0.4,
+        volumeAuthenticity: 0.95,
+        // SAFETY: fixture pool carries only kernel-read fields (see yieldMetrics).
+        pool: {
+          tvlUsd: 200_000,
+          fees24hUsd: 1_000,
+          statsSource: "datapi",
+          binStep: 10,
+        } as PoolMetrics["pool"],
+      },
+      yieldMature: true,
+      yieldEntryAprPct: 500,
+      trailingBreachCount: 1,
+    });
+    expect(feeIlFirst.decision.reasoning).toContain("[fee-il]");
+    expect(feeIlFirst.trailingBreachCount).toBe(1);
+  });
+
   it("holds and resets when equity sits above the recorded peak", () => {
     const result = evaluateReplayPool({
       ...base,

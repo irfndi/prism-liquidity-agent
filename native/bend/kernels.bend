@@ -737,5 +737,11 @@ def expected_profit_blocks(
     Nat.is_le(gross_c, Nat.add(cost_c, min_net_c)),
   )
 
+# Volume-authenticity EXIT (BR11): fires iff volume is measured AND the
+# authenticity score is strictly below the threshold. Milli units
+# (700n = 0.7 live default). Maturity does NOT gate this exit live.
+def volume_auth_fires(measured: Bool, +auth_milli: Nat, +threshold_milli: Nat) -> Bool:
+  Bool.and(measured, Nat.is_lt(auth_milli, threshold_milli))
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)

@@ -842,6 +842,21 @@ describeIf("bend parity", () => {
       );
       expect(bend).toBe(tsBlocks);
     }
+
+    // BR11: volume-authenticity frontier.
+    const authVectors = [
+      { measured: true, authMilli: 650, thresholdMilli: 700 },
+      { measured: true, authMilli: 700, thresholdMilli: 700 },
+      { measured: false, authMilli: 0, thresholdMilli: 700 },
+      { measured: true, authMilli: 900, thresholdMilli: 700 },
+    ] as const;
+    for (const v of authVectors) {
+      const ts = v.measured && v.authMilli / 1000 < v.thresholdMilli / 1000;
+      const bend = runBendBool(
+        `K.volume_auth_fires(${bendBool(v.measured)}, ${v.authMilli}n, ${v.thresholdMilli}n)`,
+      );
+      expect(bend).toBe(ts);
+    }
   });
 
   it("TA P&L gate matches the Bend gate (off/on, unknown ratio, floor) (#237)", () => {

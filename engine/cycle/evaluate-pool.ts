@@ -106,6 +106,13 @@ export interface ReplayEvaluationInput {
    * (fail-open like live). The driver captures the measured entry APR at
    * ENTER and computes economic maturity via the real hold-policy fns.
    */
+  /**
+   * Volume-authenticity EXIT threshold (BR11). Absent = live static default
+   * 0.7 (evolved live thresholds are NOT replayed — documented divergence,
+   * same as ENTER-chain evolution). Fee/IL exit reuses yieldMature (the
+   * same economicExitMature composition) + hasMeasuredFees + bin-known.
+   */
+  readonly volumeAuthThreshold?: number | undefined;
   readonly yieldEntryAprPct?: number | null | undefined;
   readonly yieldMature?: boolean | undefined;
   readonly yieldRegressionPct?: number | undefined;
@@ -456,11 +463,15 @@ function describeReplayDecision(
   action: ActionType,
   taReason: string | null,
   ilDominanceReason: string | null,
+  volumeAuthReason: string | null,
+  feeIlReason: string | null,
   yieldReason: string | null,
   trailingReason: string | null,
 ): string {
   if (taReason !== null) return taReason;
   if (ilDominanceReason !== null) return ilDominanceReason;
+  if (volumeAuthReason !== null) return volumeAuthReason;
+  if (feeIlReason !== null) return feeIlReason;
   if (yieldReason !== null) return yieldReason;
   if (trailingReason !== null) return trailingReason;
   if (action === "ENTER") return "Replay entry passed strategy gates";
@@ -561,6 +572,49 @@ function yieldCurrentAprPct(position: ReplayPosition, input: ReplayEvaluationInp
   return pool.tvlUsd > 0 ? (pool.fees24hUsd * 365 * 100) / pool.tvlUsd : 0;
 }
 
+/**
+ * Volume-authenticity EXIT (BR11, live parity): measured volume whose
+ * authenticity fell below threshold (no maturity gate). Hold-bias
+ * suppresses in-range positions (fee-trend signal). Confidence 0.8 (live).
+ * Bend kernel: `volume_auth_fires`.
+ */
+function resolveVolumeAuthReason(
+  position: ReplayPosition,
+  input: ReplayEvaluationInput,
+): string | null {
+  const threshold = input.volumeAuthThreshold ?? 0.7;
+  if (!hasMeasuredVolume(input.metrics)) return null;
+  if (!(input.metrics.volumeAuthenticity < threshold)) return null;
+  if (input.holdBiasEnabled === true && position.outOfRange !== true) return null;
+  return taggedExitReason(
+    "volume-authenticity",
+    `Volume authenticity ${input.metrics.volumeAuthenticity.toFixed(2)} below threshold`,
+  );
+}
+
+/**
+ * Fee/IL EXIT (BR11, live parity): mature + measured fees + known bin
+ * utilization + ratio < 0.5. Hold-bias suppresses in-range positions not
+ * materially underwater. Confidence 0.75 (live). Bend: `fee_exit_fires`.
+ */
+function resolveFeeIlReason(position: ReplayPosition, input: ReplayEvaluationInput): string | null {
+  if (input.yieldMature !== true) return null;
+  if (!hasMeasuredFees(input.metrics)) return null;
+  if (!input.metrics.binUtilizationKnown) return null;
+  if (!(input.metrics.feeIlRatio < 0.5)) return null;
+  if (
+    input.holdBiasEnabled === true &&
+    position.outOfRange !== true &&
+    position.currentValueUsd >= position.depositedUsd * 0.9
+  ) {
+    return null;
+  }
+  return taggedExitReason(
+    "fee-il",
+    `Fee/IL ratio ${input.metrics.feeIlRatio.toFixed(2)} below 0.5`,
+  );
+}
+
 function resolveYieldRegressionReason(
   position: ReplayPosition,
   input: ReplayEvaluationInput,
@@ -587,6 +641,8 @@ function resolveYieldRegressionReason(
 interface ReplayExitContext {
   readonly taReason: string | null;
   readonly ilDominanceReason: string | null;
+  readonly volumeAuthReason: string | null;
+  readonly feeIlReason: string | null;
   readonly yieldReason: string | null;
   readonly trailingReason: string | null;
   /** EXIT confidence override (live: TA/IL 1.0, trailing 0.8); null = entry conf. */
@@ -722,25 +778,58 @@ function resolveTaAndIlReasons(
   return { taReason, ilDominanceReason };
 }
 
-/** TA → IL-dominance → trailing-stop prelude (live exit order, lifecycle/W15 unmodeled in replay). */
-function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
-  const position = input.position;
+interface DeterministicChain {
+  readonly taReason: string | null;
+  readonly ilDominanceReason: string | null;
+  readonly volumeAuthReason: string | null;
+  readonly feeIlReason: string | null;
+  readonly yieldReason: string | null;
+}
+
+/**
+ * Deterministic exit chain in live order (lifecycle/W15 unmodeled in
+ * replay): TA → IL → volume-auth → fee/IL → yield-regression. Each fired
+ * reason short-circuits everything behind it (?? chain parity).
+ */
+function resolveDeterministicChain(
+  position: ReplayPosition | undefined,
+  input: ReplayEvaluationInput,
+): DeterministicChain {
   const { taReason, ilDominanceReason } = resolveTaAndIlReasons(position, input);
-  // Yield-regression sits behind IL in live order (fee/IL + volume-auth
-  // insert before it in PR7); short-circuits trailing like TA/IL.
+  const priorFired = () => taReason !== null || ilDominanceReason !== null;
+  const volumeAuthReason =
+    position !== undefined && !priorFired() ? resolveVolumeAuthReason(position, input) : null;
+  const feeIlReason =
+    position !== undefined && !priorFired() && volumeAuthReason === null
+      ? resolveFeeIlReason(position, input)
+      : null;
   const yieldReason =
-    position !== undefined && taReason === null && ilDominanceReason === null
+    position !== undefined && !priorFired() && volumeAuthReason === null && feeIlReason === null
       ? resolveYieldRegressionReason(position, input)
       : null;
+  return { taReason, ilDominanceReason, volumeAuthReason, feeIlReason, yieldReason };
+}
+
+/** TA → IL → volume-auth → fee/IL → yield → trailing-stop prelude. */
+function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
+  const position = input.position;
+  const { taReason, ilDominanceReason, volumeAuthReason, feeIlReason, yieldReason } =
+    resolveDeterministicChain(position, input);
   const trailing = resolveTrailingOutcome(
     position,
-    taReason !== null || ilDominanceReason !== null || yieldReason !== null,
+    taReason !== null ||
+      ilDominanceReason !== null ||
+      volumeAuthReason !== null ||
+      feeIlReason !== null ||
+      yieldReason !== null,
     input,
   );
   return assembleExitContext(
     position !== undefined,
     taReason,
     ilDominanceReason,
+    volumeAuthReason,
+    feeIlReason,
     yieldReason,
     trailing,
   );
@@ -751,19 +840,35 @@ function assembleExitContext(
   hasPosition: boolean,
   taReason: string | null,
   ilDominanceReason: string | null,
+  volumeAuthReason: string | null,
+  feeIlReason: string | null,
   yieldReason: string | null,
   trailing: TrailingStopOutcome,
 ): ReplayExitContext {
-  const deterministicFired =
-    taReason !== null || ilDominanceReason !== null || yieldReason !== null;
-  const action =
-    deterministicFired || trailing.reason !== null ? "EXIT" : hasPosition ? "HOLD" : "ENTER";
+  const anyFired =
+    taReason !== null ||
+    ilDominanceReason !== null ||
+    volumeAuthReason !== null ||
+    feeIlReason !== null ||
+    yieldReason !== null;
+  const action = anyFired || trailing.reason !== null ? "EXIT" : hasPosition ? "HOLD" : "ENTER";
+  // Live confidences by reason, in chain order (first fired wins).
+  const confidenceLadder: ReadonlyArray<readonly [string | null, number]> = [
+    [taReason, 1],
+    [ilDominanceReason, 1],
+    [yieldReason, 1],
+    [feeIlReason, 0.75],
+    [volumeAuthReason, 0.8],
+    [trailing.reason, 0.8],
+  ];
   return {
     taReason,
     ilDominanceReason,
+    volumeAuthReason,
+    feeIlReason,
     yieldReason,
     trailingReason: trailing.reason,
-    exitConfidence: deterministicFired ? 1 : trailing.reason !== null ? 0.8 : null,
+    exitConfidence: confidenceLadder.find(([reason]) => reason !== null)?.[1] ?? null,
     trailingBreachCount: trailing.breachCount,
     action,
   };
@@ -773,6 +878,8 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
   const {
     taReason,
     ilDominanceReason,
+    volumeAuthReason,
+    feeIlReason,
     yieldReason,
     trailingReason,
     exitConfidence,
@@ -811,6 +918,8 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
       action,
       taReason,
       ilDominanceReason,
+      volumeAuthReason,
+      feeIlReason,
       yieldReason,
       trailingReason,
     ),

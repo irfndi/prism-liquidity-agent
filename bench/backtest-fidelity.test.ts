@@ -892,6 +892,40 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
+  describe("volume-authenticity EXIT (BR11 driver wiring)", () => {
+    // Enter on clean prints (auth 1.0), then fee-rate spikes out of band
+    // (fees/volume 7.2% → −0.2 authenticity) under a 0.9 threshold → exit.
+    const authTicks = () => {
+      const seg = (from: number, count: number, fees24hUsd: number, volume24hUsd: number) =>
+        Array.from({ length: count }, (_v, k) =>
+          makeSnapshot({
+            timestamp: from + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            fees24hUsd,
+            volume24hUsd,
+            binArray: makeBinArray(5000),
+          }),
+        );
+      return snapshotsToTicks([
+        ...seg(1_800_000_000_000, 5, 300, 30_000),
+        ...seg(1_800_000_000_000 + 5 * 600_000, 5, 7_200, 100_000),
+      ]);
+    };
+
+    it("records a volume-authenticity exit after the authenticity collapse", () => {
+      const result = runBacktestFromTicks(authTicks(), {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+        driftThreshold: 10,
+        ilProtectionEnabled: false,
+        taExhaustionEnabled: false,
+        volumeAuthThreshold: 0.9,
+      });
+      expect(result.exitsByReason?.["volume-authenticity"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+  });
+
   describe("trailingMedianTickDeltaMs (no look-ahead)", () => {
     const ticksOf = (deltas: number[]) => {
       const ticks: Array<{ pool: { timestamp: number } }> = [{ pool: { timestamp: 0 } }];
