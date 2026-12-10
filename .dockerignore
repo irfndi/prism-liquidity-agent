@@ -26,7 +26,6 @@ logs/
 *.db-shm
 *.db-wal
 /data/
-chroma-data/
 
 # Test coverage
 coverage/

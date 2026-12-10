@@ -122,10 +122,6 @@ export function getPrismLogsPath(): string {
   return path.join(getPrismLogsDir(), "audit-trail.jsonl");
 }
 
-export function ensurePrismDataDir(): void {
-  fs.mkdirSync(getPrismDataDir(), { recursive: true, mode: 0o700 });
-}
-
 export function ensurePrismConfigDir(): void {
   fs.mkdirSync(getPrismConfigDir(), { recursive: true, mode: 0o700 });
 }

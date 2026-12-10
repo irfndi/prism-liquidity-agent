@@ -24,8 +24,6 @@
  * gate — never to zero, which would remove the protection entirely.
  */
 
-const DAY_MS = 86_400_000;
-
 /**
  * OPTIONAL ceiling on the dynamic grace period. Not applied by default: the
  * measured break-even hold is the whole point, and capping it silently
@@ -35,7 +33,6 @@ const DAY_MS = 86_400_000;
  * that are still wired: `MAX_POSITION_AGE_MS` (7d) and the fee-starvation
  * exit (72h).
  */
-export const LEGACY_MATURITY_CAP_MS = DAY_MS;
 
 export interface BreakEvenHoldInput {
   readonly ageMs: number;
@@ -69,7 +66,7 @@ export interface ExitMaturityInput extends BreakEvenHoldInput {
 /**
  * The age an economic EXIT must wait for: the break-even hold when the
  * position's realized fee rate is known, else the static fallback. No cap by
- * default — a cap would defeat the measurement (see `LEGACY_MATURITY_CAP_MS`).
+ * default — a cap would defeat the measurement.
  */
 export function resolveExitMaturityMs(input: ExitMaturityInput): number {
   const fallback = Number.isFinite(input.fallbackMs) ? Math.max(0, input.fallbackMs) : 0;

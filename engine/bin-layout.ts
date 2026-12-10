@@ -35,8 +35,6 @@ import { DLMM_PROGRAM_ID } from "./position-layout.js";
 
 export const LB_PAIR_ACTIVE_SLICE = { offset: 76, length: 6 } as const;
 /** 8 disc + 32 static + 32 variable + 1 bump + 2 seed + 1 pair_type. */
-export const LB_PAIR_ACTIVE_ID_OFFSET = 76;
-export const LB_PAIR_BIN_STEP_OFFSET = 80;
 
 export const BIN_ARRAY_BINS_OFFSET = 56;
 export const BIN_SLOT_SIZE = 144;

@@ -981,10 +981,6 @@ export interface AppConfig {
   /** Master switch for periodic LM farm reward claims (Wave 8). Default true;
    *  scoring stays farm-aware regardless — this only gates on-chain claims. */
   readonly farmRewardsEnabled: boolean;
-  readonly limitOrdersEnabled?: boolean;
-  readonly limitOrderMode?: "take-profit" | "dca";
-  readonly limitOrderTargetBinOffset?: number;
-  readonly limitOrderMaxActiveBinSlippage?: number;
 
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
   /** Master switch for proactive Telegram alerts. Default true; delivery only
@@ -2022,23 +2018,6 @@ const loadConfig = Effect.gen(function* () {
   const farmRewardsEnabled = yield* Config.Boolean("FARM_REWARDS_ENABLED").pipe(
     Effect.orElseSucceed(() => true),
   );
-  const limitOrdersEnabled = yield* Config.Boolean("LIMIT_ORDERS_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-  const limitOrderModeRaw = yield* Config.String("LIMIT_ORDER_MODE").pipe(
-    Effect.orElseSucceed(() => "take-profit"),
-  );
-  const limitOrderMode = coerceOneOf(
-    limitOrderModeRaw,
-    ["dca", "take-profit"] as const,
-    "take-profit",
-  );
-  const limitOrderTargetBinOffset = yield* validatedNumber("LIMIT_ORDER_TARGET_BIN_OFFSET", 1, 20);
-  const limitOrderMaxActiveBinSlippage = yield* validatedNumber(
-    "LIMIT_ORDER_MAX_ACTIVE_BIN_SLIPPAGE",
-    0,
-    3,
-  );
   const copySignalsEnabled = yield* Config.Boolean("COPY_SIGNALS_ENABLED").pipe(
     Effect.orElseSucceed(() => false),
   );
@@ -2964,10 +2943,6 @@ const loadConfig = Effect.gen(function* () {
     poolPnlKillSwitchThresholdUsd,
     poolPnlKillSwitchCooldownMs,
     farmRewardsEnabled,
-    limitOrdersEnabled,
-    limitOrderMode,
-    limitOrderTargetBinOffset,
-    limitOrderMaxActiveBinSlippage,
     alertsEnabled,
     alertCooldownMinutes,
     alertFeeMilestoneUsd,
