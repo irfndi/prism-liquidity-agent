@@ -938,6 +938,10 @@ export interface AppConfig {
    * from recent volatility/trend metrics in the decision loop).
    */
   readonly entryStrategyType: EntryStrategyType;
+  /** Deposit distribution for LAUNCH-lane entries only
+   *  (LAUNCH_ENTRY_STRATEGY_TYPE). Unset/invalid follows the global
+   *  `entryStrategyType` — lanes share one shape unless explicitly split. */
+  readonly launchEntryStrategyType?: EntryStrategyType | undefined;
 
   // ─── Idle-capital auto-redeploy (opt-in) ──────────────────────────────────
   /** Master switch for the per-cycle idle-capital redeploy gate. Default
@@ -1246,6 +1250,16 @@ function loadWalletPrivateKey(): Effect.Effect<string> {
     Effect.orElseSucceed(() => loadKeystoreSecretKeyBase58() ?? ""),
     Effect.map((s) => s.trim() || loadKeystoreSecretKeyBase58() || ""),
   );
+}
+
+/** Optional entry-strategy enum: valid value or undefined (follow global). */
+function parseEntryStrategyTypeOrUndefined(
+  raw: string,
+  valid: readonly EntryStrategyType[],
+): EntryStrategyType | undefined {
+  // SAFETY: The runtime guard immediately below establishes the required invariant before this value is consumed.
+  const candidate = raw as EntryStrategyType;
+  return valid.includes(candidate) ? candidate : undefined;
 }
 
 /** SETTLEMENT_ASSET must be SOL; anything else dies before the scan loop starts. */
@@ -2009,6 +2023,13 @@ const loadConfig = Effect.gen(function* () {
       // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
       (entryStrategyTypeRaw as (typeof validEntryStrategyTypes)[number])
     : "spot";
+  const launchEntryStrategyTypeRaw = yield* Config.String("LAUNCH_ENTRY_STRATEGY_TYPE").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  const launchEntryStrategyType = parseEntryStrategyTypeOrUndefined(
+    launchEntryStrategyTypeRaw,
+    validEntryStrategyTypes,
+  );
 
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
   const alertsEnabled = yield* Config.Boolean("ALERTS_ENABLED").pipe(
@@ -2932,6 +2953,7 @@ const loadConfig = Effect.gen(function* () {
     weightedEntryScoreThreshold,
     autoSwapEntry,
     entryStrategyType,
+    launchEntryStrategyType,
     idleRedeployEnabled,
     idleRedeployThresholdUsd,
     idleRedeployMaxSizeUsd,
