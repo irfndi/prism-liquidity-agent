@@ -1285,13 +1285,13 @@ export function evaluateHarvestGate(
   if (netUsd < minNetUsd) {
     return {
       approved: false,
-      reason: `[harvest-gate] net $${netUsd.toFixed(4)} below floor $${minNetUsd} — claim skipped (retries next scan)`,
+      reason: `[harvest-gate] net $${netUsd.toFixed(4)} below floor $${minNetUsd} — claim skipped (poll backs off ≤1h; exit sweep still credits)`,
     };
   }
   if (costUsd > maxCostPct * netUsd) {
     return {
       approved: false,
-      reason: `[harvest-gate] est cost $${costUsd} > ${maxCostPct * 100}% of net $${netUsd.toFixed(4)} — claim skipped (retries next scan)`,
+      reason: `[harvest-gate] est cost $${costUsd} > ${maxCostPct * 100}% of net $${netUsd.toFixed(4)} — claim skipped (poll backs off ≤1h; exit sweep still credits)`,
     };
   }
   return {
@@ -16631,7 +16631,7 @@ export const program = Effect.gen(function* () {
                   Effect.succeed({
                     approved: false,
                     reason:
-                      "[harvest-gate] pending read failed — claim skipped this cycle (retries next scan)",
+                      "[harvest-gate] pending read failed — claim skipped this cycle (poll backs off ≤1h; exit sweep still credits)",
                   }),
                 ),
               )
