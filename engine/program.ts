@@ -33,6 +33,7 @@ import {
   driftGateRejected,
   entryConfidenceForMetrics,
   laneConfidenceFromMetrics,
+  passesMeasuredCandidateGates,
   clampEvolvedThresholds,
   preFilterFailures,
   DEFAULT_MOMENTUM_REFERENCE_BINS,
@@ -5177,29 +5178,6 @@ function resolveRotationAprMult(
   rotationAprMult: number | undefined,
 ): number | undefined {
   return runnerAprOutlier ? (rotationAprMult ?? DEFAULT_ROTATION_APR_MULT) * 2 : rotationAprMult;
-}
-
-/** Measured-only ENTER candidate conditions (modeled fee/IL never votes). */
-function passesMeasuredCandidateGates(
-  feeIlRatioKnown: boolean,
-  feeIlRatio: number,
-  minFeeIlRatio: number,
-  volumeAuthKnown: boolean,
-  volumeAuth: number,
-  binUtilKnown: boolean,
-  binUtilization: number,
-  tvlUsd: number,
-  minPoolTvlUsd: number,
-): boolean {
-  const feeIlGate = feeIlRatioKnown ? feeIlRatio > minFeeIlRatio * 1.5 : true;
-  return (
-    feeIlGate &&
-    volumeAuthKnown &&
-    volumeAuth > 0.8 &&
-    binUtilKnown &&
-    binUtilization > 0.4 &&
-    tvlUsd > minPoolTvlUsd * 2
-  );
 }
 
 /** Momentum-score tuning with operator defaults. */

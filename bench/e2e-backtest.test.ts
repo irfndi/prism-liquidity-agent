@@ -102,16 +102,19 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
       "C4-wide-patient",
     ]);
     // Independent expectations from the reference run (not snapshot-derived):
-    // seed 42 / 3 days admits 5 entries under the conservative config at a
-    // loss on this synthetic strip. (Pre-accounting-fix replay reported
+    // seed 42 / 3 days admits a handful of entries under the conservative
+    // config at a loss on this synthetic strip. (Pre-accounting-fix replay reported
     // $-40 here by never debiting non-IL exit losses; honest settling at
     // exit value gives $-197. The ENTER-range re-centering fix — re-entries
     // used to inherit the tick-0 range and bleed instant-OOR IL — improves
     // this strip to $-127. Same-tick exit→drift-reenter guard then moved it
-    // to $-129, and modeled paper close costs as the CLI default (unset
-    // cost flags) debit the round trips to $-170.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-170");
-    expect(first.rows[0]?.Admits).toBe("3/3");
+    // to $-129, modeled paper close costs as the CLI default debit the
+    // round trips to $-170, and the replay ENTER quality chain (drift /
+    // fee-IL / candidate / score / provenance confidence parity; synthetic
+    // ticks now datapi-tagged) gates out the worst synthetic admissions
+    // → $-47.)
+    expect(first.rows[0]?.["Net PnL"]).toBe("$-47");
+    expect(first.rows[0]?.Admits).toBe("3/118");
     expect(first.rows[0]?.Rebal).toBe(0);
 
     // The verifiable artifact: the exact summary the CLI reported.

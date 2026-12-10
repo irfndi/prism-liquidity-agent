@@ -333,11 +333,13 @@ export function generateMockHistory(
       binStep: 10,
       currentPrice: price,
       timestamp,
-      // Synthetic ticks FABRICATE volume/fees, so they are explicitly classified
-      // as the fabricated source — NOT datapi. This keeps the measured-fee-rate
-      // authenticity check DISABLED here, exactly as the trust model intends for
-      // a source-less pool (unknown != datapi).
-      statsSource: "heuristic",
+      // Synthetic ticks simulate a datapi-MEASURED world for gate parity:
+      // tagging them heuristic would exempt every synthetic position from the
+      // candidate/confidence gates live enforces (kernel parity PR2), making
+      // synthetic sweeps measure a strategy live cannot run. The generated
+      // fee/volume values are still modeled numbers (banner disclaims) —
+      // provenance here marks which GATE TRUST MODEL applies, not data truth.
+      statsSource: "datapi",
     };
 
     const bins = Array.from({ length: 40 }, (_, j) => ({
@@ -453,6 +455,22 @@ export interface BacktestConfig {
    * parity claims, and its goldens depend on the accrual.
    */
   accrueUnmeasuredFees?: boolean;
+  /**
+   * ENTER-chain knobs mirroring live config defaults (all optional; absent =
+   * live defaults — minFeeIlRatio 1.2, score threshold 1.8, confidence 0.65,
+   * maxEntrySize $500, entry floor $10, drift floor −8, min TVL $50k,
+   * momentum ref 20 / boost 0.05). Evolved thresholds/weights are NOT
+   * replayed (static defaults + these overrides) — documented divergence.
+   */
+  minFeeIlRatio?: number | undefined;
+  weightedEntryScoreThreshold?: number | undefined;
+  confidenceThreshold?: number | undefined;
+  maxEntrySizeUsd?: number | undefined;
+  entrySizeFloorUsd?: number | undefined;
+  maxNegativeDriftBins?: number | undefined;
+  minPoolTvlUsd?: number | undefined;
+  momentumReferenceBins?: number | undefined;
+  momentumConfBoost?: number | undefined;
 }
 
 export interface NamedBacktestResult {
@@ -982,6 +1000,7 @@ export function runBacktestFromTicks(
     metrics: ReturnType<typeof strategy.computeMetrics>,
     replayPosition: ReturnType<typeof buildReplayPosition>,
     portfolioValueUsd: number,
+    netDriftBins: number,
   ) {
     return evaluateReplayPool({
       poolAddress: tick.pool.address,
@@ -991,11 +1010,22 @@ export function runBacktestFromTicks(
       openPositions: replayPosition ? [replayPosition] : [],
       portfolioValueUsd,
       recentPnlUsd: portfolioValueUsd - initialValue,
-      memoryWarningCount: 0,
-      confidenceThreshold: 0.65,
       trailingStopPct: cfg.trailingStopPct ?? 0.1,
+      netDriftBins,
+      momentumReferenceBins: cfg.momentumReferenceBins,
+      momentumConfBoost: cfg.momentumConfBoost,
+      minFeeIlRatio: cfg.minFeeIlRatio,
+      weightedEntryScoreThreshold: cfg.weightedEntryScoreThreshold,
+      maxNegativeDriftBins: cfg.maxNegativeDriftBins,
+      minPoolTvlUsd: cfg.minPoolTvlUsd,
+      // Cash = portfolio less the open position's deployed size (the driver
+      // never debits size from portfolioValue — settlements move deltas —
+      // so undeployed cash is derivable exactly).
+      walletBalanceUsd: portfolioValueUsd - (hasPosition ? positionSizeUsd : 0),
+      maxEntrySizeUsd: cfg.maxEntrySizeUsd,
+      entrySizeFloorUsd: cfg.entrySizeFloorUsd,
       risk: {
-        confidenceThreshold: 0.65,
+        confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
         maxRebalanceRangeBins: effectiveHalfWidth * 2,
         stopLossPct: 0.15,
         maxPerPoolAllocationPct: 0.4,
@@ -1046,7 +1076,11 @@ export function runBacktestFromTicks(
     const feesThisTick = accrueFees(i, inRange);
 
     const replayPosition = buildReplayPosition(tick, inRange);
-    const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue);
+    // Net drift over the trailing ≤12-tick active-bin ring (live binHistory
+    // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
+    const driftRingStartIdx = Math.max(0, i - 11);
+    const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
+    const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue, netDriftBins);
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
       skipTick(tick);

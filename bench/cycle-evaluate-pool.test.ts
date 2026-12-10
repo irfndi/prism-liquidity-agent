@@ -5,11 +5,12 @@ import type { PoolMetrics, Position } from "../engine/types.js";
 
 const metrics: PoolMetrics = {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-  pool: {} as PoolMetrics["pool"],
+  pool: { tvlUsd: 200_000 } as PoolMetrics["pool"],
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   binArray: {} as PoolMetrics["binArray"],
   tvlVelocity: 0,
-  feeIlRatio: 2,
+  // feeIl 3.0 → static confidence exactly 0.65 (passes the gate at drift 0).
+  feeIlRatio: 3,
   volumeAuthenticity: 0.9,
   binUtilization: 0.8,
   provenance: "datapi",
@@ -23,8 +24,6 @@ const base = {
   metrics,
   portfolioValueUsd: 10_000,
   recentPnlUsd: 0,
-  memoryWarningCount: 0,
-  confidenceThreshold: 0.65,
   trailingStopPct: 0.1,
   risk: {
     confidenceThreshold: 0.65,
@@ -34,6 +33,7 @@ const base = {
     maxPositionsPerPool: 2,
   },
   proposedSizeUsd: 9_000,
+  ilProtectionEnabled: true,
 } as const;
 
 describe("evaluateReplayPool", () => {
@@ -65,16 +65,48 @@ describe("evaluateReplayPool", () => {
     expect(result.riskReason).toContain("capital protection");
   });
 
-  it("lets recent memory warnings reduce confidence below the gate", () => {
+  it("rejects ENTER when provenance confidence falls below the gate (feeIl 2.0 static)", () => {
     const result = evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
-      memoryWarningCount: 3,
+      metrics: { ...metrics, feeIlRatio: 2 },
     });
 
     expect(result.riskApproved).toBe(false);
     expect(result.riskReason).toContain("below threshold");
+  });
+
+  it("rejects ENTER at the fee/IL hard floor and candidate gate (live tags)", () => {
+    const lowFeeIl = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: { ...metrics, feeIlRatio: 0.5 },
+    });
+    expect(lowFeeIl.riskApproved).toBe(false);
+    expect(lowFeeIl.rejectTag).toBe("[fee-il-gate]");
+
+    const lowAuth = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      metrics: { ...metrics, volumeAuthenticity: 0.5 },
+    });
+    expect(lowAuth.riskApproved).toBe(false);
+    expect(lowAuth.rejectTag).toBe("[candidate-gate]");
+  });
+
+  it("sizes ENTER from cash via computeEntrySizeUsd when wallet is supplied", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      walletBalanceUsd: 400,
+    });
+    // min(0.5*400, 0.5%*100000, 500) = 200 (risk allocation cap 40% of 10k does not bind)
+    expect(result.decision.action).toBe("ENTER");
+    expect(result.adjustedSizeUsd).toBe(200);
   });
 
   it("matches the engine decision for a recorded trailing-stop snapshot", () => {

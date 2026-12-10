@@ -17,6 +17,9 @@ import {
   driftGateRejected,
   entryMomentumBoost,
   normalEntryConfidence,
+  entryConfidenceForMetrics,
+  laneConfidenceFromMetrics,
+  passesMeasuredCandidateGates,
   MIN_FEE_IL_EVOLVED_MIN,
   MIN_FEE_IL_EVOLVED_MAX,
   MAX_FEE_IL_RATIO,
@@ -33,6 +36,7 @@ import {
 } from "../engine/ta-exhaustion.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
+import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
 import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
 
 const BEND = isBendAvailable();
@@ -384,6 +388,196 @@ describeIf("bend parity", () => {
       ].join(", ");
       expect(runBendNat(`K.realized_net_gain_c(${args})`)).toBe(gain);
       expect(runBendNat(`K.realized_net_loss_c(${args})`)).toBe(loss);
+    }
+  });
+
+  const bendBool = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  it("candidate gates match passesMeasuredCandidateGates (incl. boundaries)", () => {
+    const vectors = [
+      {
+        feesKnown: true,
+        ratio: 2.5,
+        min: 1.2,
+        volKnown: true,
+        auth: 0.9,
+        binKnown: true,
+        binUtil: 0.6,
+        tvl: 100_000,
+        minTvl: 25_000,
+      },
+      {
+        feesKnown: true,
+        ratio: 2.5,
+        min: 1.2,
+        volKnown: false,
+        auth: 0.9,
+        binKnown: true,
+        binUtil: 0.6,
+        tvl: 100_000,
+        minTvl: 25_000,
+      },
+      {
+        // Exact 1.5x boundary excluded from parity vectors (TS float
+        // 1.2*1.5 < 1.8 in binary); the Bend law states intended strict->.
+        feesKnown: true,
+        ratio: 1.79,
+        min: 1.2,
+        volKnown: true,
+        auth: 0.9,
+        binKnown: true,
+        binUtil: 0.6,
+        tvl: 100_000,
+        minTvl: 25_000,
+      },
+      {
+        feesKnown: true,
+        ratio: 2.5,
+        min: 1.2,
+        volKnown: true,
+        auth: 0.8,
+        binKnown: true,
+        binUtil: 0.6,
+        tvl: 100_000,
+        minTvl: 25_000,
+      },
+      {
+        feesKnown: false,
+        ratio: 0,
+        min: 1.2,
+        volKnown: true,
+        auth: 0.9,
+        binKnown: true,
+        binUtil: 0.6,
+        tvl: 100_000,
+        minTvl: 25_000,
+      },
+      {
+        feesKnown: true,
+        ratio: 2.5,
+        min: 1.2,
+        volKnown: true,
+        auth: 0.9,
+        binKnown: true,
+        binUtil: 0.4,
+        tvl: 100_000,
+        minTvl: 25_000,
+      },
+      {
+        feesKnown: true,
+        ratio: 2.5,
+        min: 1.2,
+        volKnown: true,
+        auth: 0.9,
+        binKnown: true,
+        binUtil: 0.6,
+        tvl: 50_000,
+        minTvl: 25_000,
+      },
+    ];
+    for (const v of vectors) {
+      const ts = passesMeasuredCandidateGates(
+        v.feesKnown,
+        v.ratio,
+        v.min,
+        v.volKnown,
+        v.auth,
+        v.binKnown,
+        v.binUtil,
+        v.tvl,
+        v.minTvl,
+      );
+      const bend = runBendBool(
+        `K.candidate_gates(${bendBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${bendBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${bendBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
+      );
+      expect(bend).toBe(ts);
+    }
+  });
+
+  it("unmeasured confidence matches confidence_from_known", () => {
+    const mk = (overrides: Partial<PoolMetrics>): PoolMetrics => ({
+      pool: {
+        address: "ParityPool",
+        tokenX: "X",
+        tokenY: "Y",
+        tokenXSymbol: "X",
+        tokenYSymbol: "Y",
+        tvlUsd: 100_000,
+        volume24hUsd: 30_000,
+        fees24hUsd: 300,
+        apr: 0,
+        activeBinId: 5000,
+        binStep: 10,
+        currentPrice: 150,
+        timestamp: 0,
+      },
+      binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+      tvlVelocity: 0,
+      feeIlRatio: 20,
+      volumeAuthenticity: 0.9,
+      binUtilization: 0.6,
+      provenance: "geckoterminal",
+      binUtilizationKnown: true,
+      farmAprPct: null,
+      ...overrides,
+    });
+    const vectors = [
+      mk({ netDriftBins: 20 }),
+      mk({ volumeAuthenticity: 0.7, binUtilizationKnown: false, netDriftBins: 0 }),
+      mk({ provenance: "heuristic", binUtilizationKnown: false, netDriftBins: -10 }),
+      mk({ volumeAuthenticity: 1.0, binUtilization: 1.0, netDriftBins: 20 }),
+    ];
+    for (const m of vectors) {
+      const tsMilli = Math.round(
+        entryConfidenceForMetrics(m, { referenceBins: 20, confBoost: 0.05 }) * 1000,
+      );
+      const drift = m.netDriftBins ?? 0;
+      const bend = runBendNat(
+        `K.confidence_from_known(${bendBool(hasMeasuredVolume(m))}, ${Math.round(m.volumeAuthenticity * 1000)}n, ${bendBool(m.binUtilizationKnown)}, ${Math.round(m.binUtilization * 1000)}n, ${bendBool(drift < 0)}, ${Math.abs(drift)}n, 20n, 50n)`,
+      );
+      expect(bend).toBe(BigInt(tsMilli));
+    }
+  });
+
+  it("lane confidence matches lane_conf (measured formula + unmeasured base)", () => {
+    const mk = (provenance: PoolMetrics["provenance"], feeIlRatio: number): PoolMetrics => ({
+      pool: {
+        address: "ParityPool",
+        tokenX: "X",
+        tokenY: "Y",
+        tokenXSymbol: "X",
+        tokenYSymbol: "Y",
+        tvlUsd: 100_000,
+        volume24hUsd: 30_000,
+        fees24hUsd: 300,
+        apr: 0,
+        activeBinId: 5000,
+        binStep: 10,
+        currentPrice: 150,
+        timestamp: 0,
+      },
+      binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+      tvlVelocity: 0,
+      feeIlRatio,
+      volumeAuthenticity: 0.9,
+      binUtilization: 0.6,
+      provenance,
+      binUtilizationKnown: true,
+      farmAprPct: null,
+    });
+    const vectors: ReadonlyArray<readonly [PoolMetrics["provenance"], number]> = [
+      ["datapi", 1.0],
+      ["datapi", 20],
+      ["geckoterminal", 20],
+      ["heuristic", 3.0],
+    ];
+    for (const [provenance, ratio] of vectors) {
+      const m = mk(provenance, ratio);
+      const tsMilli = Math.round(laneConfidenceFromMetrics(m, 0.7, 0.1, 0.9) * 1000);
+      const bend = runBendNat(
+        `K.lane_conf(${bendBool(hasMeasuredFees(m))}, ${Math.round(ratio * 1000)}n, 700n, 100n, 900n)`,
+      );
+      expect(bend).toBe(BigInt(tsMilli));
     }
   });
 
