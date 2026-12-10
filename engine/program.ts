@@ -9958,7 +9958,10 @@ export const program = Effect.gen(function* () {
           feeTvlRatio12h: windowRatio("12h"),
           feeTvlRatio24h: windowRatio("24h"),
           baseFeePct: pool.baseFeePct ?? null,
-          binUtilization: strategy.computeBinUtilization(binArray),
+          // NULL (unknown), not 0, when reserves weren't fetched —
+          // otherwise replay can't distinguish measured-zero from unknown.
+          binUtilization:
+            binArray.reservesKnown === false ? null : strategy.computeBinUtilization(binArray),
           reservesKnown: binArray.reservesKnown ?? null,
           binArray:
             config.enableSnapshotCapture && config.paperTrading
