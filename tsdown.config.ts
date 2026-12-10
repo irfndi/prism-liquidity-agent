@@ -34,9 +34,7 @@ export default defineConfig({
   },
   // See tsdown.cli.config.ts: release bundles ship without node_modules and
   // bare imports resolve from bun's global cache — which broke v0.1.9 (issue
-  // #179). Bundle every runtime dependency; @xenova/transformers stays
-  // external (optional ONNX backend, import failure falls back to hash
-  // vectors).
+  // #179). Bundle every runtime dependency.
   deps: {
     neverBundle: ["bun:sqlite"],
     onlyBundle: false,

@@ -384,19 +384,6 @@ export function runnerNetDailyPctAfterCosts(params: NetFeeWithCostsParams): numb
   return netFeeVelocityUsdWithCosts(params) * 100;
 }
 
-/**
- * True only when the position's net daily capture clears a positive floor —
- * the "no bleeds at all" rule. A degenerate/unknown position (net 0) fails any
- * positive floor; callers with a positive floor therefore fail closed. A zero
- * floor (net >= 0) is trivially met by a zero-net position, so operators should
- * keep the floor above 0 to actually gate on profitability. floorPct must be
- * >= 0; a non-finite/negative floor is treated as 0.
- */
-export function profitableRunner(params: NetFeeWithCostsParams, minNetDailyPct: number): boolean {
-  const floor = Number.isFinite(minNetDailyPct) ? Math.max(0, minNetDailyPct) : 0;
-  return runnerNetDailyPctAfterCosts(params) >= floor;
-}
-
 // ─── Fee-window stability + holding-period profit (normal-lane ENTER) ─────────
 // A 24h fee print alone chases spikes: a pool printing hot for one hour looks
 // identical to one producing all day. The Data API ships fee/TVL windows

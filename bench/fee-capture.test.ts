@@ -11,7 +11,6 @@ import {
   netFeeVelocityUsd,
   netFeeVelocityUsdWithCosts,
   feeMomentumFactor,
-  profitableRunner,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
   stableDailyFeesUsd,
@@ -497,27 +496,6 @@ describe("runner churn / IL / swap cost model (no-bleed gate)", () => {
     expect(netFeeVelocityUsdWithCosts({ ...base, fees24hUsd: 0 })).toBe(0);
     expect(netFeeVelocityUsdWithCosts({ ...base, positionSizeUsd: 0 })).toBe(0);
     expect(netFeeVelocityUsdWithCosts({ ...base, fees24hUsd: Number.NaN })).toBe(0);
-  });
-
-  it("profitableRunner: true only when net daily % clears the floor; degenerate never passes", () => {
-    const healthy = {
-      fees24hUsd: 50000,
-      poolTvlUsd: 100000,
-      positionSizeUsd: 1000,
-      rangeHalfWidthBins: 50,
-      binStep: 20,
-      volatilityStddev: 5,
-      swapCostPct: 0.001,
-      harvestCostUsd: 0.1,
-      timeInRangePct: 0.9,
-      maxExitsPerDay: 200,
-    };
-    expect(profitableRunner(healthy, 1)).toBe(true);
-    expect(profitableRunner(healthy, 100000)).toBe(false); // absurd floor
-    // A zero-net position fails a POSITIVE floor but trivially meets a zero
-    // floor (that's why the gate floor must be > 0 to bind on profitability).
-    expect(profitableRunner({ ...healthy, fees24hUsd: 0 }, 0)).toBe(true);
-    expect(profitableRunner({ ...healthy, fees24hUsd: 0 }, 0.0001)).toBe(false);
   });
 });
 

@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
 import {
-  TokenMetadataCache,
   TOKEN_META_HARD_TTL_MS,
   TOKEN_META_SOFT_REFRESH_MS,
   shouldRefresh,
@@ -39,53 +38,6 @@ function makeFakeDb() {
   };
   return { db, store };
 }
-
-describe("TokenMetadataCache", () => {
-  it("round-trips set/get", () => {
-    const cache = new TokenMetadataCache();
-    const meta = makeMeta();
-    cache.set(MINT_A, meta, 1000);
-    expect(cache.get(MINT_A, 2000)).toEqual(meta);
-  });
-
-  it("returns undefined for an unknown mint", () => {
-    const cache = new TokenMetadataCache();
-    expect(cache.get(MINT_A, 0)).toBeUndefined();
-  });
-
-  it("reports the entry age", () => {
-    const cache = new TokenMetadataCache();
-    cache.set(MINT_A, makeMeta(), 1000);
-    expect(cache.getAgeMs(MINT_A, 2500)).toBe(1500);
-    expect(cache.getAgeMs("unknown", 2500)).toBeUndefined();
-  });
-
-  it("expires entries past the TTL", () => {
-    const cache = new TokenMetadataCache(1000);
-    cache.set(MINT_A, makeMeta(), 0);
-    // Within TTL: still present.
-    expect(cache.get(MINT_A, 999)).toEqual(makeMeta());
-    // Just past TTL: gone.
-    expect(cache.get(MINT_A, 1001)).toBeUndefined();
-  });
-
-  it("prune removes only expired entries", () => {
-    const cache = new TokenMetadataCache(1000);
-    cache.set(MINT_A, makeMeta(), 0); // expires at 1000
-    cache.set(MINT_B, makeMeta(), 500); // expires at 1500
-    cache.prune(1250);
-    expect(cache.get(MINT_A, 1250)).toBeUndefined();
-    expect(cache.get(MINT_B, 1250)).toEqual(makeMeta());
-  });
-
-  it("size counts only live entries", () => {
-    const cache = new TokenMetadataCache(1000);
-    cache.set(MINT_A, makeMeta(), 0);
-    cache.set(MINT_B, makeMeta(), 500);
-    expect(cache.size(750)).toBe(2);
-    expect(cache.size(1250)).toBe(1);
-  });
-});
 
 describe("shouldRefresh / isStale", () => {
   const fetchedAt = 1_000_000;

@@ -32,6 +32,7 @@
     "postinstall": "bun run scripts/postinstall.js",
     "backtest": "bun cli/index.ts backtest",
     "test": "bun --bun vitest run",
+    "test:python": "PYTHONPATH=packages/langchain-prism python3 -m pytest packages/langchain-prism/tests -q && PYTHONPATH=packages/autogpt-prism python3 -m pytest packages/autogpt-prism/tests -q",
     "test:watch": "bun --bun vitest",
     "lint": "tsc --noEmit && oxlint engine ops bench cli scripts",
     "format": "oxfmt --write engine ops bench cli scripts",
@@ -50,7 +51,6 @@
   "dependencies": {
     "@clack/prompts": "^1.9.0",
     "@coral-xyz/anchor": "0.31.0",
-    "@huggingface/transformers": "^4.3.2",
     "@meteora-ag/dlmm": "^1.9.14",
     "@opentui/core": "^0.9.17",
     "@opentui/solid": "^0.9.17",

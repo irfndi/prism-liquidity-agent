@@ -1,7 +1,6 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Effect } from "effect";
 import {
-  fetchOpenPortfolio,
   effectGetOpenPositions,
   PositionCrawlCache,
   parseOpenPortfolio,
@@ -78,71 +77,6 @@ describe("parseOpenPortfolio", () => {
 
   it("drops a position that lacks a usable identity pair", () => {
     expect(parseOpenPosition({ pool: "PoolABC", lower_bin_id: 1, upper_bin_id: 2 })).toBeNull();
-  });
-});
-
-describe("fetchOpenPortfolio", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("parses a 200 response into OpenPosition[] via injected fetchImpl", async () => {
-    const fetchImpl = vi.fn(() =>
-      Promise.resolve(new Response(JSON.stringify(SAMPLE_POOL_FIXTURE), { status: 200 })),
-    );
-    const positions = await fetchOpenPortfolio(
-      "https://dlmm.datapi.meteora.ag",
-      "walletABC",
-      // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-      fetchImpl as never,
-    );
-    expect(positions).toHaveLength(2);
-    expect(positions[0]!.poolAddress).toBe("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
-    // Correct query param: `user=` (not `wallet=`), the API rejects wallet= with 400
-    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-    const calledUrl = String((fetchImpl as ReturnType<typeof vi.fn>).mock.calls[0]![0]);
-    expect(calledUrl).toContain("/portfolio/open");
-    expect(calledUrl).toContain("user=walletABC");
-    expect(calledUrl).toContain("page=1");
-  });
-
-  it("fails open (returns []) on network error", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchImpl = vi.fn(() => Promise.reject(new TypeError("fetch failed")));
-    const positions = await fetchOpenPortfolio(
-      "https://dlmm.datapi.meteora.ag",
-      "walletABC",
-      // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-      fetchImpl as never,
-    );
-    expect(positions).toEqual([]);
-    expect(warnSpy).toHaveBeenCalled();
-  });
-
-  it("fails open (returns []) on non-OK HTTP status", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchImpl = vi.fn(() => Promise.resolve(new Response("server error", { status: 500 })));
-    const positions = await fetchOpenPortfolio(
-      "https://dlmm.datapi.meteora.ag",
-      "walletABC",
-      // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-      fetchImpl as never,
-    );
-    expect(positions).toEqual([]);
-    expect(warnSpy).toHaveBeenCalled();
-  });
-
-  it("fails open (returns []) on malformed JSON", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchImpl = vi.fn(() => Promise.resolve(new Response("{not json", { status: 200 })));
-    const positions = await fetchOpenPortfolio(
-      "https://dlmm.datapi.meteora.ag",
-      "walletABC",
-      // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-      fetchImpl as never,
-    );
-    expect(positions).toEqual([]);
-    expect(warnSpy).toHaveBeenCalled();
   });
 });
 

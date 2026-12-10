@@ -106,10 +106,9 @@ def run_prism(
     Returns:
         PrismExecResult with stdout, stderr, exit code, and status flags.
     """
-    binary = _find_prism_binary()
-    cmd = [binary] + args
-
     try:
+        binary = _find_prism_binary()
+        cmd = [binary] + args
         result = subprocess.run(
             cmd,
             capture_output=True,

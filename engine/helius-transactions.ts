@@ -155,15 +155,6 @@ function toEnhancedTransaction(row: EnhancedTransactionJson): EnhancedTransactio
   };
 }
 
-export function parseEnhancedTransaction<T>(raw: T): EnhancedTransaction | null {
-  try {
-    const decoded = Schema.decodeUnknownSync(EnhancedTransactionJsonSchema)(raw);
-    return toEnhancedTransaction(decoded);
-  } catch {
-    return null;
-  }
-}
-
 function computeNativeDelta(transaction: EnhancedTransaction, walletAddress: string) {
   const reasons: string[] = [];
   let deltaLamports = transaction.feePayer === walletAddress ? -transaction.feeLamports : 0n;
