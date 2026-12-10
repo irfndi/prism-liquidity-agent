@@ -133,6 +133,30 @@ law real_gain_survives:
 law prior_fees_credit:
   {K.realized_gain_c(2288n, 300n, 500n, 0n, 1988n) == 500n : Nat}
 
+# Close-cost leg: a flat round trip nets exactly −close_costs (never zero —
+# costs are never silent-zero in the net identity).
+law close_costs_on_flat_trip_are_loss:
+  {K.realized_net_loss_c(2288n, 300n, 25n, 0n, 0n, 1988n) == 25n : Nat}
+
+law close_costs_on_flat_trip_no_gain:
+  {K.realized_net_gain_c(2288n, 300n, 25n, 0n, 0n, 1988n) == 0n : Nat}
+
+# Close costs reduce a real gain dollar-for-dollar (212 − 25 = 187).
+law close_costs_reduce_gain:
+  {K.realized_net_gain_c(2500n, 300n, 25n, 0n, 0n, 1988n) == 187n : Nat}
+
+# Prior fees cover close costs before touching principal (500 − 25 = 475).
+law fees_cover_close_costs:
+  {K.realized_net_gain_c(2288n, 300n, 25n, 500n, 0n, 1988n) == 475n : Nat}
+
+# Saturation: overhead + close costs above the withdrawal still debit in
+# full (TS float semantics, no intermediate floor): loss = 300+50+1988−200.
+law close_costs_saturate_at_zero:
+  {K.realized_net_gain_c(200n, 300n, 50n, 0n, 0n, 1988n) == 0n : Nat}
+
+law close_costs_saturation_loss_counts_all_debits:
+  {K.realized_net_loss_c(200n, 300n, 50n, 0n, 0n, 1988n) == 2138n : Nat}
+
 # 6. Halt arming: strict-below only, and never on a non-loss.
 law halt_arms_on_real_loss:
   {K.halt_armed(True{}, 488n, 350n) == True{} : Bool}

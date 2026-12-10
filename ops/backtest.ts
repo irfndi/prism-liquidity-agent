@@ -27,6 +27,7 @@ import {
   type ClmmPositionValue,
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
+import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { activeShareEstimate } from "../engine/fee-capture.js";
 
@@ -43,9 +44,9 @@ interface CliArgs {
   dbPath: string;
   seed?: number;
   seeds?: ReadonlyArray<number>;
-  entryCostBps: number;
-  exitCostBps: number;
-  fixedActionCostUsd: number;
+  entryCostBps?: number | undefined;
+  exitCostBps?: number | undefined;
+  fixedActionCostUsd?: number | undefined;
   feeShareDilutionRefWidth?: number;
   trailingStopPct?: number;
 }
@@ -222,9 +223,9 @@ export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
     pools: ["5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"],
     source: "synthetic",
     dbPath: "./prism.db",
-    entryCostBps: 0,
-    exitCostBps: 0,
-    fixedActionCostUsd: 0,
+    // Cost flags absent by default: unset means modeled paper close costs
+    // (see resolveCloseCostUsd); pass --entry-cost-bps/--exit-cost-bps/
+    // --fixed-action-cost-usd (including explicit 0) for the legacy path.
   };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
@@ -396,9 +397,9 @@ export interface BacktestConfig {
   maxRebalances: number;
   maxPositionsPerPool: number;
   /** Optional round-trip execution costs; omitted values preserve zero-cost behavior. */
-  entryCostBps?: number;
-  exitCostBps?: number;
-  fixedActionCostUsd?: number;
+  entryCostBps?: number | undefined;
+  exitCostBps?: number | undefined;
+  fixedActionCostUsd?: number | undefined;
   /**
    * Trailing-stop distance as a fraction (0.07 = 7% below peak). Omitted
    * preserves the historical replay default of 0.10. The live engine reads
@@ -796,6 +797,36 @@ export function runBacktestFromTicks(
     positionFeesUsd = 0;
   }
 
+  /**
+   * Close-cost debit for an EXIT. Default (no explicit bps/fixed flags):
+   * the live PAPER modeled close costs (`paperCloseCostsUsd` at measured
+   * defaults — round-trip swaps, txs, harvest/day, conversion on gross
+   * fees) so replay realized PnL is net like live paper, never gross.
+   * Explicit `--exit-cost-bps`/`--fixed-action-cost-usd` keep the legacy
+   * bps-of-notional sweep override.
+   */
+  function resolveCloseCostUsd(args: {
+    readonly positionSizeUsd: number;
+    readonly exitNotionalUsd: number;
+    readonly grossFeesUsd: number;
+    readonly tickTimestampMs: number;
+  }): number {
+    if (cfg.exitCostBps !== undefined || cfg.fixedActionCostUsd !== undefined) {
+      return executionCostUsd(args.exitNotionalUsd, cfg.exitCostBps);
+    }
+    const ageDays =
+      entryTimestamp > 0 ? Math.max(0, (args.tickTimestampMs - entryTimestamp) / 86_400_000) : 0;
+    return paperCloseCostsUsd({
+      positionSizeUsd: args.positionSizeUsd,
+      ageDays,
+      cumulativeGrossFeesUsd: args.grossFeesUsd,
+      swapCostPct: 0.005,
+      harvestCostUsd: 0.01,
+      conversionCostPct: 0.05,
+      txCostUsd: 0.001,
+    });
+  }
+
   function executionCostUsd(notionalUsd: number, costBps: number | undefined): number {
     const rateBps = costBps !== undefined && Number.isFinite(costBps) && costBps >= 0 ? costBps : 0;
     const fixedCost =
@@ -1068,7 +1099,12 @@ export function runBacktestFromTicks(
       // the unbounded OOR bleed instead of waiting for a drawn-down breach.
       const isIlDominance = replay.decision.reasoning.startsWith("IL dominance");
       const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
-      const exitCostUsd = executionCostUsd(exitNotionalUsd, cfg.exitCostBps);
+      const exitCostUsd = resolveCloseCostUsd({
+        positionSizeUsd,
+        exitNotionalUsd,
+        grossFeesUsd: positionFeesUsd,
+        tickTimestampMs: tick.pool.timestamp,
+      });
       // Settle the position at its exit value on EVERY exit kind: the
       // portfolio was never marked down during the hold (fees accrue in,
       // price moves don't), so the full (exitNotional − size) delta — token
@@ -1172,8 +1208,16 @@ export function runBacktestFromTicks(
       });
       const driftIlUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
       const driftExitNotionalUsd = hasPosition ? markPositionValue(tick) : positionSizeUsd;
-      const configuredExitCostUsd = executionCostUsd(driftExitNotionalUsd, cfg.exitCostBps);
-      const existingDriftExitCostUsd = value * 0.0005;
+      const configuredExitCostUsd = resolveCloseCostUsd({
+        positionSizeUsd,
+        exitNotionalUsd: driftExitNotionalUsd,
+        grossFeesUsd: positionFeesUsd,
+        tickTimestampMs: tick.pool.timestamp,
+      });
+      // The invented 5bp-of-portfolio drift charge applies only on the
+      // legacy explicit-bps path; modeled close costs replace it by default.
+      const existingDriftExitCostUsd =
+        cfg.exitCostBps === undefined && cfg.fixedActionCostUsd === undefined ? 0 : value * 0.0005;
       const driftExitRealizedUsd =
         driftExitNotionalUsd + positionFeesUsd - existingDriftExitCostUsd - configuredExitCostUsd;
       totalIl += driftIlUsd;
@@ -1349,16 +1393,30 @@ function logSyntheticLimitations(
   log.warn("    See generateMockHistory comment for the synthetic model.");
 }
 
-/** Execution-cost line of the banner; silent at zero cost. */
+function costOrZero(value: number | undefined): number {
+  return value != null && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Execution-cost line of the banner. */
 function logExecutionCostWarning(
-  entryCostBps: number,
-  exitCostBps: number,
-  fixedActionCostUsd: number,
+  entryCostBps: number | undefined,
+  exitCostBps: number | undefined,
+  fixedActionCostUsd: number | undefined,
 ): void {
-  if (entryCostBps > 0 || exitCostBps > 0 || fixedActionCostUsd > 0) {
+  if (entryCostBps === undefined && exitCostBps === undefined && fixedActionCostUsd === undefined) {
     log.warn(
-      `  • Execution costs: entry=${entryCostBps}bps, exit=${exitCostBps}bps, ` +
-        `fixed=${fixedActionCostUsd.toFixed(2)} USD/action.`,
+      "  • Execution costs: modeled paper close costs by default " +
+        "(pass --exit-cost-bps/--fixed-action-cost-usd for explicit bps).",
+    );
+    return;
+  }
+  const entry = costOrZero(entryCostBps);
+  const exit = costOrZero(exitCostBps);
+  const fixed = costOrZero(fixedActionCostUsd);
+  if (entry > 0 || exit > 0 || fixed > 0) {
+    log.warn(
+      `  • Execution costs: entry=${entry}bps, exit=${exit}bps, ` +
+        `fixed=${fixed.toFixed(2)} USD/action.`,
     );
   }
 }
@@ -1375,9 +1433,9 @@ function logFeeDilutionWarning(feeShareDilutionRefWidth: number | undefined): vo
 /** One sweep config plus the run's execution-cost overrides. */
 function withBacktestExecutionCosts(
   cfg: BacktestConfig,
-  entryCostBps: number,
-  exitCostBps: number,
-  fixedActionCostUsd: number,
+  entryCostBps: number | undefined,
+  exitCostBps: number | undefined,
+  fixedActionCostUsd: number | undefined,
   feeShareDilutionRefWidth: number | undefined,
   trailingStopPct?: number,
 ): BacktestConfig {
@@ -1394,9 +1452,9 @@ function withBacktestExecutionCosts(
 /** The four sweep configurations with the run's execution costs applied. */
 function buildBacktestConfigs(
   tolerateEmptyBins: boolean,
-  entryCostBps: number,
-  exitCostBps: number,
-  fixedActionCostUsd: number,
+  entryCostBps: number | undefined,
+  exitCostBps: number | undefined,
+  fixedActionCostUsd: number | undefined,
   feeShareDilutionRefWidth: number | undefined,
   trailingStopPct?: number,
 ): ReadonlyArray<NamedBacktestConfig> {

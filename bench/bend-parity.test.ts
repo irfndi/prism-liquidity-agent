@@ -32,6 +32,7 @@ import {
   type TaExhaustionPolicy,
 } from "../engine/ta-exhaustion.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
+import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
 import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
 
 const BEND = isBendAvailable();
@@ -341,6 +342,48 @@ describeIf("bend parity", () => {
       const args = taKernelArgs(vector);
       expect(runBendNat(`K.ta_gain_c(${args})`)).toBe(gain);
       expect(runBendNat(`K.ta_loss_c(${args})`)).toBe(loss);
+    }
+  });
+
+  it("net realized PnL with close-cost leg matches computeNetRealizedPnlUsd", () => {
+    // Kernel args are CENTS; host close_costs_c is settlement+execution
+    // summed (computeNetRealizedPnlUsd subtracts both after the gross leg).
+    const vectors = [
+      { gross: 22.88, overhead: 3.0, closeCosts: 0.25, priorFees: 0, rewards: 0, deposit: 19.88 },
+      { gross: 25.0, overhead: 3.0, closeCosts: 0.25, priorFees: 0, rewards: 0, deposit: 19.88 },
+      { gross: 22.88, overhead: 3.0, closeCosts: 0.25, priorFees: 5.0, rewards: 0, deposit: 19.88 },
+      { gross: 2.0, overhead: 3.0, closeCosts: 0.5, priorFees: 0, rewards: 0, deposit: 19.88 },
+      {
+        gross: 18.0,
+        overhead: 3.0,
+        closeCosts: 0.1,
+        priorFees: 2.5,
+        rewards: 1.25,
+        deposit: 19.88,
+      },
+      { gross: 30.0, overhead: 0, closeCosts: 0, priorFees: 0, rewards: 0, deposit: 19.88 },
+    ];
+    for (const v of vectors) {
+      const net = computeNetRealizedPnlUsd({
+        finalValueUsd: v.gross - v.overhead,
+        cumulativeFeesClaimedUsd: v.priorFees,
+        cumulativeRewardsClaimedUsd: v.rewards,
+        costBasisUsd: v.deposit,
+        settlementCostUsd: v.closeCosts,
+        executionCostUsd: 0,
+      });
+      const gain = BigInt(Math.max(0, Math.round(net * 100)));
+      const loss = BigInt(Math.max(0, -Math.round(net * 100)));
+      const args = [
+        toNat(v.gross),
+        toNat(v.overhead),
+        toNat(v.closeCosts),
+        toNat(v.priorFees),
+        toNat(v.rewards),
+        toNat(v.deposit),
+      ].join(", ");
+      expect(runBendNat(`K.realized_net_gain_c(${args})`)).toBe(gain);
+      expect(runBendNat(`K.realized_net_loss_c(${args})`)).toBe(loss);
     }
   });
 

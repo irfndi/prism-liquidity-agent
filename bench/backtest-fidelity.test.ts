@@ -16,7 +16,7 @@ import {
 } from "../ops/backtest.js";
 import type { BacktestResult } from "../engine/types.js";
 import { makeBinArray } from "./helpers.js";
-import { activeShareEstimate } from "../engine/fee-capture.js";
+import { activeShareEstimate, paperCloseCostsUsd } from "../engine/fee-capture.js";
 import type { PoolSnapshot } from "../engine/types.js";
 
 function makeSnapshot(overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
@@ -102,11 +102,14 @@ describe("backtest replay fidelity", () => {
       expect(() => parseArgs(["--seed", "1", "--seeds", "2,3"])).toThrow(/mutually exclusive/);
     });
 
-    it("parses zero-default execution costs and validates bounded nonnegative values", () => {
-      expect(parseArgs([])).toMatchObject({
-        entryCostBps: 0,
+    it("parses unset-default execution costs (modeled) and validates bounded nonnegative values", () => {
+      // Absent flags stay undefined → modeled paper close costs at runtime.
+      // Explicit 0 (below) selects the legacy zero-cost path.
+      expect(parseArgs([]).entryCostBps).toBeUndefined();
+      expect(parseArgs([]).exitCostBps).toBeUndefined();
+      expect(parseArgs([]).fixedActionCostUsd).toBeUndefined();
+      expect(parseArgs(["--exit-cost-bps", "0"])).toMatchObject({
         exitCostBps: 0,
-        fixedActionCostUsd: 0,
       });
       expect(
         parseArgs([
@@ -221,15 +224,24 @@ describe("backtest replay fidelity", () => {
       ilDominanceMinUsd: 0,
     };
 
-    it("preserves exact results when all execution costs are explicitly zero", () => {
-      const implicitZero = runBacktestFromTicks(roundTripTicks, roundTripConfig);
+    it("explicit zero costs keep the legacy gross result; default debits modeled close costs", () => {
+      const defaulted = runBacktestFromTicks(roundTripTicks, roundTripConfig);
       const explicitZero = runBacktestFromTicks(roundTripTicks, {
         ...roundTripConfig,
         entryCostBps: 0,
         exitCostBps: 0,
         fixedActionCostUsd: 0,
       });
-      expect(explicitZero).toEqual(implicitZero);
+      const explicitZeroAgain = runBacktestFromTicks(roundTripTicks, {
+        ...roundTripConfig,
+        entryCostBps: 0,
+        exitCostBps: 0,
+        fixedActionCostUsd: 0,
+      });
+      expect(explicitZeroAgain).toEqual(explicitZero);
+      // The completed round trip exists in both; only the default debits
+      // modeled close costs, so it nets strictly less.
+      expect(defaulted.netPnlUsd).toBeLessThan(explicitZero.netPnlUsd);
     });
 
     it("makes a fee-poor completed round trip negative when costs are enabled", () => {
@@ -411,6 +423,40 @@ describe("backtest replay fidelity", () => {
 
       expect(result.totalFeesUsd).toBe(expectedFeePerTick * 2);
     });
+
+    it("debits modeled paper close costs by default (explicit zero bps stays legacy)", () => {
+      // Enter at 150, hold 2 ticks, −10% jump at tick 3 forces an exit
+      // (IL-dominance/trailing). Default run must net exactly the modeled
+      // paper close costs below the explicit-zero-costs run — replay
+      // realized PnL is NET like live paper, never gross.
+      const seg = (from: number, count: number, price: number, activeBinId: number) =>
+        Array.from({ length: count }, (_, k) =>
+          makeSnapshot({ timestamp: from + k * tenMinutes, currentPrice: price, activeBinId }),
+        );
+      const snapshots = [
+        ...seg(startTimestamp, 3, 150, 5000),
+        ...seg(startTimestamp + 3 * tenMinutes, 1, 135, 4900),
+      ];
+      const ticks = snapshotsToTicks(snapshots);
+      const defaulted = runBacktestFromTicks(ticks, { ...BASE_CONFIG, minHoldTicks: 1 });
+      const zeroCost = runBacktestFromTicks(ticks, {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+        exitCostBps: 0,
+        fixedActionCostUsd: 0,
+      });
+      const expectedCloseCosts = paperCloseCostsUsd({
+        positionSizeUsd: 2_000,
+        ageDays: (3 * tenMinutes) / 86_400_000,
+        cumulativeGrossFeesUsd: defaulted.totalFeesUsd,
+        swapCostPct: 0.005,
+        harvestCostUsd: 0.01,
+        conversionCostPct: 0.05,
+        txCostUsd: 0.001,
+      });
+      expect(expectedCloseCosts).toBeGreaterThan(0);
+      expect(zeroCost.netPnlUsd - defaulted.netPnlUsd).toBeCloseTo(expectedCloseCosts, 6);
+    }, 15_000);
 
     it("scales a one-hour snapshot gap to six times a ten-minute gap", () => {
       const tenMinuteResult = runFeeHistory([tenMinutes]);
