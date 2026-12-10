@@ -11,6 +11,7 @@ import {
   getAssociatedTokenAddress,
   createAssociatedTokenAccountInstruction,
   createTransferInstruction,
+  unpackAccount,
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
@@ -123,7 +124,7 @@ function buildMarketScanPageUrl(
   }
 }
 
-import { scoreWashEvidence, type WashTradeRow } from "./wash-forensics.js";
+import { scoreWashEvidence, type WashEvidence, type WashTradeRow } from "./wash-forensics.js";
 
 const DEFAULT_PUBLIC_KEY = "11111111111111111111111111111111";
 
@@ -3385,6 +3386,73 @@ export const makeAdapterLive = (
       // per-cycle value loop and the claim path share one position read.
       const POSITION_VALUE_CACHE_TTL_MS = 60_000;
       const positionValueCache = new Map<string, { value: number; fetchedAt: number }>();
+      // BR5: one shared position-account read for the value/claim readers.
+      // dlmm.getPosition costs ~40 KB wire (account + clock + covering bin
+      // arrays); a claim pass previously paid it 4-5x for the same account
+      // (harvest gate + claimFees + claimRewards + TA reads). 15 s TTL —
+      // claim builders tolerate seconds-stale pending amounts (the on-chain
+      // instruction claims actuals; cached data only picks bins). Exit and
+      // rebalance paths deliberately bypass this cache (freshness-critical)
+      // and every mutation clears it via invalidateBalanceCaches.
+      const POSITION_DATA_CACHE_TTL_MS = 15_000;
+      // BR5: wash-evidence TTL. getPoolWashEvidence fetches ~80-200 KB of
+      // Helius enhanced transactions per call and the launch radar cleared
+      // + refetched the top-30 every 120 s (~18 MB raw/cycle when the lane
+      // is on). Evidence is a concentration statistic over the last 40 txs;
+      // 30 min staleness is acceptable for an advisory fail-open gate.
+      // Only scored evidence caches — fetch failures stay uncached (null).
+      const WASH_EVIDENCE_CACHE_TTL_MS = 30 * 60_000;
+      const washEvidenceCache = new Map<string, { evidence: WashEvidence; fetchedAt: number }>();
+
+      /**
+       * Store wash evidence, sweeping expired entries on write: pools
+       * leaving the radar are never read again, so read-path eviction
+       * alone would leak entries unboundedly (BR5 review).
+       */
+      function setWashEvidence(poolAddress: string, evidence: WashEvidence): void {
+        const now = Date.now();
+        for (const [key, entry] of washEvidenceCache) {
+          if (now - entry.fetchedAt >= WASH_EVIDENCE_CACHE_TTL_MS) {
+            washEvidenceCache.delete(key);
+          }
+        }
+        washEvidenceCache.set(poolAddress, { evidence, fetchedAt: now });
+      }
+      const positionDataCache = new Map<
+        string,
+        { position: MeteoraDlmmPosition; fetchedAt: number }
+      >();
+      // Generation guard (BR5 review): a read that STARTED before a mutation
+      // must not resurrect pre-mutation data when it completes after the
+      // invalidation cleared the cache. Bumped in invalidateBalanceCaches.
+      let positionDataGeneration = 0;
+
+      function getPositionCached(
+        dlmm: MeteoraDlmmClient,
+        poolAddress: string,
+        positionPubKey: string,
+      ): Effect.Effect<MeteoraDlmmPosition, Error> {
+        const cacheKey = `${poolAddress}:${positionPubKey}`;
+        const now = Date.now();
+        // Opportunistic prune bounds the map by positions touched per TTL.
+        for (const [key, entry] of positionDataCache) {
+          if (now - entry.fetchedAt >= POSITION_DATA_CACHE_TTL_MS) {
+            positionDataCache.delete(key);
+          }
+        }
+        const cached = positionDataCache.get(cacheKey);
+        if (cached !== undefined) return Effect.succeed(cached.position);
+        return Effect.gen(function* () {
+          const startedGeneration = positionDataGeneration;
+          const position = yield* Effect.tryPromise(() =>
+            dlmm.getPosition(new PublicKey(positionPubKey)),
+          );
+          if (positionDataGeneration === startedGeneration) {
+            positionDataCache.set(cacheKey, { position, fetchedAt: Date.now() });
+          }
+          return position;
+        });
+      }
       const datapiPositionCache = new PositionCrawlCache(90_000);
 
       function readTokenBalance(mintAddress: string): Effect.Effect<bigint, Error> {
@@ -3394,21 +3462,23 @@ export const makeAdapterLive = (
           const cached = tokenBalanceCache.get(mintAddress);
           if (cached && cached.expiresAt > Date.now()) return cached.value;
           const mint = new PublicKey(mintAddress);
+          // BR5: unparsed read + local unpack (165 B/account on the wire vs
+          // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
           const accounts = yield* rpcCall((conn) =>
-            conn.getParsedTokenAccountsByOwner(activeWallet.publicKey, { mint }),
+            conn.getTokenAccountsByOwner(activeWallet.publicKey, { mint }),
           );
           let total = 0n;
           for (const account of accounts.value) {
-            const data = account.account.data;
-            if (!isObject(data)) continue;
-            const parsed = data["parsed"];
-            if (!isObject(parsed)) continue;
-            const info = parsed["info"];
-            if (!isObject(info)) continue;
-            const tokenAmount = info["tokenAmount"];
-            if (!isObject(tokenAmount)) continue;
-            const amount = tokenAmount["amount"];
-            if (isStringValue(amount)) total += BigInt(amount);
+            try {
+              const unpacked = unpackAccount(
+                account.pubkey,
+                account.account,
+                account.account.owner,
+              );
+              if (unpacked.mint.equals(mint)) total += unpacked.amount;
+            } catch {
+              // Foreign/corrupt account shape under this mint filter — skip.
+            }
           }
           tokenBalanceCache.set(mintAddress, {
             value: total,
@@ -3586,6 +3656,8 @@ export const makeAdapterLive = (
         // the next valuation would serve a pre-mutation mark (up to 60s) into
         // trailing-stop / IL / dust decisions.
         positionValueCache.clear();
+        positionDataCache.clear();
+        positionDataGeneration += 1;
       }).pipe(Effect.andThen(invalidateWalletSnapshot));
 
       const quotedByRawPayload = new WeakMap<object, SwapQuote>();
@@ -5035,6 +5107,14 @@ export const makeAdapterLive = (
           Effect.gen(function* () {
             if (config.launchWashForensicsEnabled !== true) return null;
             if (!config.heliusApiKey) return null;
+            const cachedWash = washEvidenceCache.get(poolAddress);
+            if (cachedWash !== undefined) {
+              if (Date.now() - cachedWash.fetchedAt < WASH_EVIDENCE_CACHE_TTL_MS) {
+                return cachedWash.evidence;
+              }
+              // Evict expired on read (bounded by radar pools per TTL window).
+              washEvidenceCache.delete(poolAddress);
+            }
             const enhancedHost = resolveHeliusEnhancedHost(config.solanaRpcUrl);
             if (enhancedHost === null) return null;
             const url =
@@ -5051,7 +5131,10 @@ export const makeAdapterLive = (
             }).pipe(Effect.catch(() => Effect.succeed(null)));
             if (!Array.isArray(parsed) || parsed.length === 0) return null;
             const rows = collectWashRows(parsed);
-            return rows.length > 0 ? scoreWashEvidence(rows) : null;
+            if (rows.length === 0) return null;
+            const evidence = scoreWashEvidence(rows);
+            setWashEvidence(poolAddress, evidence);
+            return evidence;
           }).pipe(Effect.catch(() => Effect.succeed(null))),
 
         getPoolState: (poolAddress, opts) =>
@@ -5282,9 +5365,7 @@ export const makeAdapterLive = (
           }
           return Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
-            const position = yield* Effect.tryPromise(() =>
-              dlmm.getPosition(new PublicKey(positionPubKey)),
-            );
+            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
             const positionData = position.positionData;
             const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
             const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
@@ -6071,10 +6152,14 @@ export const makeAdapterLive = (
               );
             }
 
-            const positionPubkey = new PublicKey(positionPubKey);
             const dlmm = yield* getDlmm(poolAddress);
 
-            const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
+            // Fresh read (BR5 review): claim amounts are booked from this
+            // snapshot — a ≤15 s stale pending figure would misstate them.
+            // The cache still dedupes the value/harvest-gate reads around it.
+            const position = yield* Effect.tryPromise(() =>
+              dlmm.getPosition(new PublicKey(positionPubKey)),
+            );
 
             const feeX = Number(position.positionData.feeX.toString());
             const feeY = Number(position.positionData.feeY.toString());
@@ -6188,9 +6273,7 @@ export const makeAdapterLive = (
         getClaimableFeesUsd: (poolAddress, positionPubKey) =>
           Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
-            const position = yield* Effect.tryPromise(() =>
-              dlmm.getPosition(new PublicKey(positionPubKey)),
-            );
+            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
 
             const feeX = Number(position.positionData.feeX.toString());
             const feeY = Number(position.positionData.feeY.toString());
@@ -6226,9 +6309,7 @@ export const makeAdapterLive = (
         getClaimableRewardsUsd: (poolAddress, positionPubKey) =>
           Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
-            const position = yield* Effect.tryPromise(() =>
-              dlmm.getPosition(new PublicKey(positionPubKey)),
-            );
+            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
             const slots = buildRewardClaimSlots(
               dlmm.lbPair.rewardInfos,
               // Net of a Token-2022 transfer fee, matching exitPosition's
@@ -6298,9 +6379,12 @@ export const makeAdapterLive = (
               );
             }
 
-            const positionPubkey = new PublicKey(positionPubKey);
             const dlmm = yield* getDlmm(poolAddress);
-            const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
+            // Fresh read (BR5 review): booked claim amounts must not come
+            // from a ≤15 s stale snapshot (see claimFees).
+            const position = yield* Effect.tryPromise(() =>
+              dlmm.getPosition(new PublicKey(positionPubKey)),
+            );
 
             // Net-of-transfer-fee pending amounts: the wallet RECEIVES the
             // ExcludeTransferFee figure, so booking the gross rewardOne/Two
