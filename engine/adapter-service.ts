@@ -1149,6 +1149,9 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
     tokenYFreezeDisabled: tokenY.freeze_authority_disabled,
     tokenXHolders: tokenX.holders,
     tokenYHolders: tokenY.holders,
+    hasFarm: p.has_farm,
+    farmAprPct: p.farm_apr,
+    dynamicFeePct: p.dynamic_fee_pct,
   };
   applyPoolCreatedAt(result, p.created_at);
   applyPoolHourlyRadar(result, p.volume?.["1h"], p.fees?.["1h"], p.fee_tvl_ratio?.["1h"]);

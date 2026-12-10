@@ -178,7 +178,11 @@ import {
   type EntryPreparationReceipt,
   type AgentStateApi,
 } from "./services.js";
-import { MeteoraDatapiLive, enrichPoolWithDatapi } from "./meteora-datapi-service.js";
+import {
+  MeteoraDatapiLive,
+  datapiStatsFromDiscovered,
+  enrichPoolWithDatapi,
+} from "./meteora-datapi-service.js";
 import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
 import { DexScreenerLive } from "./dexscreener-service.js";
 import { PythPriceLive } from "./pyth-price-service.js";
@@ -6880,6 +6884,14 @@ export const program = Effect.gen(function* () {
   // active set is rebuilt each cycle from these + eligible candidates + held
   // positions (exits must never stall).
   let marketRankedPools: ReadonlyArray<MarketPoolRank> = [];
+  // BR7: universe-row stats cache for per-pool detail reuse (positionless
+  // pools only — see resolvePoolStats). Rebuilt on each successful refresh;
+  // entries carry the refresh timestamp so reuse is age-bounded and the
+  // runner ring can dedupe by print time.
+  const universeStatsByAddress = new Map<
+    string,
+    { readonly stats: MeteoraPoolStats; readonly fetchedAtMs: number }
+  >();
   let lastMarketRefreshAt = 0;
   // Raw merged size of the last successful universe fetch: a later fetch
   // merging at <50% of it is a partial-page-failure incident (the adapter
@@ -8739,6 +8751,14 @@ export const program = Effect.gen(function* () {
       }
       if (shouldKeepLastUniverse(discovered.length)) return;
       lastUniverseFetchCount = discovered.length;
+      // BR7: snapshot this print's rows for per-pool detail reuse.
+      universeStatsByAddress.clear();
+      for (const row of discovered) {
+        universeStatsByAddress.set(row.address, {
+          stats: datapiStatsFromDiscovered(row),
+          fetchedAtMs: now,
+        });
+      }
       const { ranked, rejected } = gateAndRankMarketPools(
         discovered,
         resolveMarketScanConfig(config),
@@ -9837,6 +9857,7 @@ export const program = Effect.gen(function* () {
     poolAddress: string,
     poolFeeAprPct: number,
     runnerFloorApr: number,
+    observedAtMs: number | null,
   ): Effect.Effect<{ readonly consecutiveCount: number; readonly priorAprs: number[] }, never> {
     return Effect.gen(function* () {
       // G1: runner admission + rotation superiority must PERSIST across
@@ -9859,7 +9880,21 @@ export const program = Effect.gen(function* () {
           aprObs = [];
         }
       }
-      const obsNow = Date.now();
+      const obsNow = observedAtMs ?? Date.now();
+      // BR7 dedupe: a universe print served across multiple cycles carries
+      // the same observedAtMs — appending it again would fake persistence.
+      if (aprObs[0]?.at === obsNow) {
+        const runnerMaxGapMs = (config.scanIntervalMs ?? 600_000) * 3;
+        return {
+          consecutiveCount: consecutiveAboveFloorObservations(
+            aprObs,
+            runnerFloorApr,
+            obsNow,
+            runnerMaxGapMs,
+          ),
+          priorAprs: aprObs.slice(1).map((o) => o.apr),
+        };
+      }
       const aprObservations = [{ at: obsNow, apr: poolFeeAprPct }, ...aprObs].slice(
         0,
         RUNNER_OBS_RING,
@@ -9893,6 +9928,7 @@ export const program = Effect.gen(function* () {
     poolFeeAprPct: number,
     tvlUsd: number,
     measured: boolean,
+    observedAtMs: number | null,
   ): Effect.Effect<
     { readonly runnerConsecutiveCount: number; readonly runnerAprOutlier: boolean },
     never
@@ -9917,7 +9953,12 @@ export const program = Effect.gen(function* () {
       // across the modeled stretch.
       if (!measured) return { runnerConsecutiveCount: 0, runnerAprOutlier: false };
       const runnerFloorApr = config.marketScanRunnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR;
-      const obs = yield* recordRunnerAprObservation(poolAddress, poolFeeAprPct, runnerFloorApr);
+      const obs = yield* recordRunnerAprObservation(
+        poolAddress,
+        poolFeeAprPct,
+        runnerFloorApr,
+        observedAtMs,
+      );
       // Euphoria damper: CURRENT measured APR spiking vs its OWN recent history
       // suppresses runner classification from admission + rotation superiority.
       // Cold-start (<3 prior obs) fail-opens; durable spikes re-classify as
@@ -9932,11 +9973,46 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  /**
+   * Datapi stats resolution (BR7): positionless universe pools reuse this
+   * refresh's list row (age-bounded by the refresh interval); held pools and
+   * non-universe pools fetch fresh detail. Returns the stats print time for
+   * runner-ring dedupe (null = fetched just now).
+   */
+  function resolveDatapiStats(
+    poolAddress: string,
+  ): Effect.Effect<
+    { readonly stats: MeteoraPoolStats | null; readonly observedAtMs: number | null },
+    never
+  > {
+    return Effect.gen(function* () {
+      const hasTrackedPosition = [...trackedPositions.values()].some(
+        (pos) => pos.poolAddress === poolAddress,
+      );
+      const universeEntry = hasTrackedPosition
+        ? undefined
+        : universeStatsByAddress.get(poolAddress);
+      // Completeness gate: a row without the 24h fee window is a partial
+      // payload (schema drift or synthetic fixture) — detail-fetch instead
+      // of synthesizing stats the gates would misread.
+      const reuseUniverseStats =
+        universeEntry !== undefined &&
+        universeEntry.stats.feeTvlRatio24h !== null &&
+        Date.now() - universeEntry.fetchedAtMs < (config.marketScanRefreshIntervalMs ?? 1_800_000);
+      if (reuseUniverseStats) {
+        return { stats: universeEntry.stats, observedAtMs: universeEntry.fetchedAtMs };
+      }
+      const stats = yield* meteoraDatapi.getPoolData(poolAddress);
+      return { stats, observedAtMs: null };
+    });
+  }
+
   function resolvePoolStats(poolAddress: string): Effect.Effect<PoolStatsOutcome, Error> {
     return Effect.gen(function* () {
       // Lazy stats: datapi is cached 30s and hits near-100% on watched pools —
       // check it FIRST so the adapter skips its reserve + price reads entirely.
-      const datapiStats = yield* meteoraDatapi.getPoolData(poolAddress);
+      const { stats: datapiStats, observedAtMs: statsObservedAtMs } =
+        yield* resolveDatapiStats(poolAddress);
       const rawPool = yield* adapter.getPoolState(
         poolAddress,
         datapiStats !== null ? { skipStats: true } : undefined,
@@ -9995,6 +10071,7 @@ export const program = Effect.gen(function* () {
         poolFeeAprPct,
         pool.tvlUsd,
         pool.statsSource === "datapi",
+        statsObservedAtMs,
       );
       if (runnerAprOutlier) {
         console.info(
