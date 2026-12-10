@@ -27,6 +27,7 @@ import {
   type ClmmPositionValue,
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
+import { snapshotPriceDrift } from "../engine/scan-set.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -441,6 +442,15 @@ export interface BacktestConfig {
    * floor on the fee side of any range-widening profitability claim.
    */
   feeShareDilutionRefWidth?: number;
+  /**
+   * Accrue fees from non-datapi ticks (modeled gecko / fabricated heuristic).
+   * Default false — replay parity with live paper accrual, which is
+   * datapi-only: fabricated fees booked as PnL flattered every replay sweep
+   * (and heuristic snapshots dominate during Data API outages). The
+   * synthetic source sets this true explicitly: its ticks are fixtures, not
+   * parity claims, and its goldens depend on the accrual.
+   */
+  accrueUnmeasuredFees?: boolean;
 }
 
 export interface NamedBacktestResult {
@@ -706,6 +716,12 @@ export function runBacktestFromTicks(
   const effectiveHalfWidth = resolveEffectiveHalfWidth(ticks[0]!.pool.binStep, cfg);
 
   let previousTvl = ticks[0]!.pool.tvlUsd;
+  // Sliding 26h window anchor for price-drift metrics (live parity: the
+  // engine anchors fee/IL drift to the oldest snapshot in its 26h window;
+  // replay previously passed no drift context, so IL ran on the binStep
+  // proxy forever — fine pools got a permanent free pass).
+  let driftWindowAnchorIdx = 0;
+  const DRIFT_WINDOW_MS = 26 * 60 * 60 * 1000;
   let currentLowerBinId = ticks[0]!.pool.activeBinId - effectiveHalfWidth;
   let currentUpperBinId = ticks[0]!.pool.activeBinId + effectiveHalfWidth;
   let hasPosition = false;
@@ -821,6 +837,9 @@ export function runBacktestFromTicks(
     const tick = ticks[tickIndex]!;
     const tvl = tick.pool.tvlUsd;
     if (tvl <= 0) return 0;
+    // Honest accrual (default): only datapi-measured fees book as PnL —
+    // modeled/heuristic fees are the binStep fiction the live gates exclude.
+    if (tick.pool.statsSource !== "datapi" && cfg.accrueUnmeasuredFees !== true) return 0;
     const elapsedMs =
       tickIndex > 0 ? ticks[tickIndex]!.pool.timestamp - ticks[tickIndex - 1]!.pool.timestamp : 0;
     const intervalMs = elapsedMs > 0 ? elapsedMs : tickIntervalMs;
@@ -930,7 +949,28 @@ export function runBacktestFromTicks(
 
   for (let i = 0; i < ticks.length; i++) {
     const tick = ticks[i]!;
-    const metrics = strategy.computeMetrics(tick.pool, tick.binArray, previousTvl);
+    while (
+      driftWindowAnchorIdx < i &&
+      ticks[driftWindowAnchorIdx]!.pool.timestamp < tick.pool.timestamp - DRIFT_WINDOW_MS
+    ) {
+      driftWindowAnchorIdx++;
+    }
+    const driftSnapshots = ticks.slice(driftWindowAnchorIdx, i).map((t) => ({
+      currentPrice: t.pool.currentPrice,
+      timestamp: t.pool.timestamp,
+    }));
+    const previousTick = i > 0 ? ticks[i - 1]! : undefined;
+    const metrics = strategy.computeMetrics(
+      tick.pool,
+      tick.binArray,
+      previousTvl,
+      snapshotPriceDrift(
+        driftSnapshots,
+        previousTick
+          ? { currentPrice: previousTick.pool.currentPrice, timestamp: previousTick.pool.timestamp }
+          : undefined,
+      ),
+    );
     // Match computeMetrics' wiring so this standalone auth score stays consistent
     // with metrics.volumeAuthenticity: fees are measured only under the Data API.
     const auth = strategy.checkVolumeAuthenticity(tick.pool, tick.pool.statsSource === "datapi");
@@ -1372,7 +1412,9 @@ function runSeededSweep(
     return configs.map(({ name, cfg }) => ({
       name,
       seed,
-      result: runBacktestFromTicks(ticks, cfg),
+      // Synthetic fixtures accrue their modeled fees by design (see
+      // accrueUnmeasuredFees) — parity rules apply to replay ticks only.
+      result: runBacktestFromTicks(ticks, { ...cfg, accrueUnmeasuredFees: true }),
     }));
   });
   const aggregates = aggregateBacktestResults(seededResults);
@@ -1438,7 +1480,10 @@ async function processBacktestPool(
   if (ticks === null) return;
   const results = configs.map(({ name, cfg }) => ({
     name,
-    result: runBacktestFromTicks(ticks, cfg),
+    result: runBacktestFromTicks(
+      ticks,
+      source === "synthetic" ? { ...cfg, accrueUnmeasuredFees: true } : cfg,
+    ),
   }));
   const table = results.map(({ name, result: r }) => ({
     Config: name,
