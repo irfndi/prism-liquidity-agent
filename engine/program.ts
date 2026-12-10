@@ -63,6 +63,13 @@ import {
   shouldRotate,
 } from "./market-runner.js";
 import { assessHerding, herdingBlocksEntry, type ReturnSeries } from "./regime-gate.js";
+import { RUNNER_PRESET_REANCHOR_EVERY_BINS } from "./runner-preset.js";
+import {
+  isProvablyUnfilledSingleSidedX,
+  planRunnerChaseUp,
+  planRunnerRelistForFacts,
+  type ChaseUpPlan,
+} from "./runner-chase-relist.js";
 import { consultJevJudgments, type JevJudgments, type JevPoolState } from "./jev-service.js";
 import { jevCacheKey, jevCachedVerdict, jevStoreVerdict } from "./jev-gate.js";
 import {
@@ -70,6 +77,7 @@ import {
   expectedEnterProfitUsd,
   resolveEnterDailyFeesUsd,
   liveCloseCostsUsd,
+  liveCloseSwapComponentUsd,
   type LiveCloseCostsParams,
   paperCloseCostsUsd,
   runnerNetAprPct,
@@ -3377,6 +3385,12 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     launchRunner: dipEntry ? true : null,
     launchRunnerSteps: dipEntry ? 0 : null,
     launchRunnerAnchorPrice: dipEntry ? pool.currentPrice : null,
+    // Valuation anchor stamped at ENTER (bin + price + value), mirroring the
+    // paper record: runner chase-up measures drift from this bin, and live
+    // previously left it null so no drift anchor existed on-chain.
+    valuationAnchorPriceUsd: pool.currentPrice,
+    valuationAnchorBinId: pool.activeBinId,
+    valuationAnchorValueUsd: input.depositedUsd,
     entryOverheadUsd: input.entryOverheadUsd,
   };
 }
@@ -4136,6 +4150,7 @@ function settleLiveExitAttribution(
             computed.modeledCostsUsd,
             decision.reasoning,
             computed.overheadUnknown,
+            computed,
           ),
           settlementPending: attributable.length,
         },
@@ -4146,9 +4161,18 @@ function settleLiveExitAttribution(
   });
 }
 
+/** Which leg priced the exit swap at close: a receipt actual or the model. */
+interface CloseCostProvenance {
+  readonly closeCostSource: "actual" | "modeled";
+  /** Receipt swap cost when `closeCostSource` is "actual", else null. */
+  readonly actualSwapCostUsd: number | null;
+  /** Model swap cost (`swapCostPct × size`) for drift comparison. */
+  readonly modeledSwapCostUsd: number;
+}
+
 /** Locked realized-PnL inputs for the non-attributed EXIT ledger path. */
 /** Realized-PnL inputs computed for the non-attributed EXIT ledger path. */
-interface LedgerExitRealized {
+interface LedgerExitRealized extends CloseCostProvenance {
   readonly realizedPnlUsd: number | null;
   readonly pricedSweptRewardUsd: number;
   readonly withdrawnUsd: number | null;
@@ -4263,6 +4287,17 @@ export function computeLedgerExitRealized(
     depositedUsd: pos.depositedUsd,
     modeledCostsUsd,
   });
+  // Close-cost provenance: the non-autonomous live close withdraws tokens
+  // WITHOUT swapping them back, so no exit-swap receipt exists at booking
+  // time and the modeled leg prices it (the autonomous settlement path
+  // records its own post-swap actuals). When a caller supplies a receipt
+  // actual via `costs.actualSwapCostUsd`, it debits instead of the model
+  // and the EXIT event records both figures for drift audit.
+  const swapComponent = liveCloseSwapComponentUsd(costs);
+  const modeledSwapCostUsd = liveCloseSwapComponentUsd({
+    ...costs,
+    actualSwapCostUsd: undefined,
+  }).swapCostUsd;
   return {
     realizedPnlUsd,
     pricedSweptRewardUsd,
@@ -4271,6 +4306,9 @@ export function computeLedgerExitRealized(
     overheadUnknown,
     isEmptyReap,
     modeledCostsUsd,
+    closeCostSource: swapComponent.source,
+    actualSwapCostUsd: swapComponent.source === "actual" ? swapComponent.swapCostUsd : null,
+    modeledSwapCostUsd,
   };
 }
 
@@ -4480,6 +4518,7 @@ function buildExitMetadata(
   modeledCostsUsd: number,
   exitReason?: string,
   overheadUnknown = false,
+  costProvenance?: CloseCostProvenance,
 ) {
   const reason = exitReasonField(exitReason);
   // Cost-basis provenance: the gross measured withdrawal and the entry
@@ -4492,7 +4531,10 @@ function buildExitMetadata(
   const tx = exitTxEvidence(exitResultData);
   const isEmptyReap = exitResultData?.isEmptyReap === true;
   const unpriced = pricingUnresolved || isEmptyReap;
-  if (!unpriced) return { realizedPnlUsd, modeledCostsUsd, ...basis, ...tx, ...reason };
+  const provenance = costProvenance ?? null;
+  if (!unpriced) {
+    return { realizedPnlUsd, modeledCostsUsd, ...basis, ...tx, ...reason, ...provenance };
+  }
   return {
     realizedPnlUsd,
     modeledCostsUsd,
@@ -4501,6 +4543,7 @@ function buildExitMetadata(
     ...unpricedPricing(overheadUnknown, isEmptyReap),
     lastMarkUsd: currentValueUsd,
     ...reason,
+    ...provenance,
     ...unresolvedExitRaw(exitResultData),
   };
 }
@@ -4553,6 +4596,7 @@ function finalizeLiveExitLedger(
   realizedPnlUsd: number | null,
   pricingUnresolved: boolean,
   modeledCostsUsd: number,
+  costProvenance?: CloseCostProvenance,
 ): Effect.Effect<void, never> {
   // Provenance for the EXIT event: a live close with no measured entry
   // overhead reports `rentUnresolved`, so the audit can tell "we could not
@@ -4590,6 +4634,7 @@ function finalizeLiveExitLedger(
       modeledCostsUsd,
       decision.reasoning,
       overheadUnknown,
+      costProvenance,
     );
     yield* deps.db
       .savePositionEvent({
@@ -5571,6 +5616,7 @@ function buildRebalancedRecord(
   currentPrice: number,
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
   resultPubkey: string,
+  activeBinId?: number,
 ): PositionRecord {
   const topUpUsd = rebalanceParams.topUpUsd ?? 0;
   const scaled = applyCompoundToCostBasis({
@@ -5592,6 +5638,16 @@ function buildRebalancedRecord(
       ? {
           launchRunnerAnchorPrice: currentPrice,
           launchRunnerSteps: (pos.launchRunnerSteps ?? 0) + 1,
+        }
+      : undefined),
+    // Re-stamp the valuation anchor at the rebalance print (mirrors the paper
+    // executor): chase-up drift is measured from here, so a stale entry
+    // anchor would re-fire the chase every cycle after the first.
+    ...(activeBinId !== undefined
+      ? {
+          valuationAnchorPriceUsd: currentPrice,
+          valuationAnchorBinId: activeBinId,
+          valuationAnchorValueUsd: scaled.currentValueUsd,
         }
       : undefined),
     lastFeeClaimAt: Date.now(),
@@ -5674,6 +5730,7 @@ function executeLiveRebalance(
         pool.currentPrice,
         rebalanceParams,
         rebalanceResult.result.positionPubKey,
+        pool.activeBinId,
       );
       if (updated.positionId !== pos.positionId) {
         // Defensive re-key: the SDK preserves the account, but if the
@@ -5835,6 +5892,7 @@ function executeLiveExit(
       computed.realizedPnlUsd,
       computed.pricingUnresolved,
       computed.modeledCostsUsd,
+      computed,
     );
     return { executed: true, error: undefined };
   });
@@ -13140,6 +13198,199 @@ export const program = Effect.gen(function* () {
         return decision;
       }
 
+      /**
+       * Runner chase-up (flag-gated, default OFF): re-anchor a PROVABLY
+       * UNFILLED single-sided dip band below market once price has risen
+       * `runnerChaseUpEveryBins` from the anchor bin. Interval-exempt by
+       * placement (runner branch runs before the generic interval gate and
+       * the generic block excludes runners anyway). Fill proof is
+       * fail-closed: paper requires zero booked fees/rewards; live requires
+       * zero claimable fees in the SDK simulation AND zero Y holdings
+       * on-chain — any unknown fails closed. The fee-accrual gates (gas /
+       * recovery / net-benefit) are deliberately NOT applied: an unfilled
+       * position earns no fees by definition, so those gates could never
+       * pass; the simulation gate above and the downstream risk.evaluate
+       * (range validation, safety pause) still run unchanged.
+       */
+      /**
+       * Live fill proof for chase-up: on-chain holdings via the adapter PLUS
+       * the SDK simulation (zero claimable fees — a traded position accrues
+       * fees). Any missing method/read/simulation fails closed. Paper needs
+       * no proof beyond the record predicate (no on-chain account exists).
+       */
+      function proveLiveUnfilledForChase(
+        pos: PositionRecord,
+        planned: ChaseUpPlan,
+      ): Effect.Effect<
+        {
+          readonly ok: boolean;
+          readonly amountXAtomic: bigint | null;
+          readonly amountYAtomic: bigint | null;
+        },
+        never
+      > {
+        if (config.paperTrading) {
+          return Effect.succeed({ ok: true, amountXAtomic: null, amountYAtomic: null });
+        }
+        return Effect.gen(function* () {
+          if (!pos.positionPubKey || adapter.getPositionTokenAmounts === undefined) {
+            return { ok: false, amountXAtomic: null, amountYAtomic: null };
+          }
+          const amounts = yield* adapter
+            .getPositionTokenAmounts(poolAddress, pos.positionPubKey)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (amounts === null) return { ok: false, amountXAtomic: null, amountYAtomic: null };
+          const sim = yield* adapter
+            .simulateRebalance(
+              poolAddress,
+              pos.positionPubKey,
+              planned.newLowerBinId,
+              planned.newUpperBinId,
+            )
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (sim === null || sim.estimatedFeesUsd !== 0) {
+            return { ok: false, amountXAtomic: null, amountYAtomic: null };
+          }
+          return {
+            ok: true,
+            amountXAtomic: amounts.amountXAtomic,
+            amountYAtomic: amounts.amountYAtomic,
+          };
+        });
+      }
+
+      function maybeChaseUpRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
+        return Effect.gen(function* () {
+          if (config.runnerChaseUpEnabled !== true) return null;
+          if (!(pos.launchRunner === true && pos.positionMode === "launch")) return null;
+          const dipOffset = resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct);
+          const planned = planRunnerChaseUp({
+            anchorBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
+            activeBinId: pool.activeBinId,
+            everyBins: config.runnerChaseUpEveryBins ?? RUNNER_PRESET_REANCHOR_EVERY_BINS,
+            dipOffsetBins: dipOffset,
+            halfWidthBins: clampRunnerHalfWidth(
+              dipOffset,
+              config.launchRunnerHalfWidthBins,
+              config.maxRebalanceRangeBins,
+            ),
+          });
+          if (planned === null) return null;
+          const proof = yield* proveLiveUnfilledForChase(pos, planned);
+          const unfilled = isProvablyUnfilledSingleSidedX({
+            entryAmountXUsd: pos.entryAmountXUsd,
+            entryAmountYUsd: pos.entryAmountYUsd,
+            cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+            cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+            activeBinId: pool.activeBinId,
+            upperBinId: pos.upperBinId,
+            paperTrading: config.paperTrading,
+            liveAmountXAtomic: proof.amountXAtomic,
+            liveAmountYAtomic: proof.amountYAtomic,
+          });
+          if (!proof.ok || !unfilled) return null;
+          return {
+            action: "REBALANCE",
+            poolAddress,
+            positionId: pos.positionId,
+            confidence: 0.9,
+            reasoning: `[runner-chase-up] unfilled single-sided dip band re-anchored below market after +${planned.driftBins}-bin up-drift (interval-exempt)`,
+            rebalanceParams: {
+              newLowerBinId: planned.newLowerBinId,
+              newUpperBinId: planned.newUpperBinId,
+              slippageBps: config.maxSwapSlippageBps ?? 50,
+              allowOutsideActiveBin: true,
+            },
+          } as const;
+        });
+      }
+
+      /**
+       * Runner relist-above (flag-gated, default OFF). A FILLED dip position
+       * whose price bounced back above the range relists its acquired token
+       * above market (paper lane: a REBALANCE of the tracked row). Live is
+       * BLOCKED on the current adapter — the acquired leg after a
+       * single-sided-X fill is Y, and `enterPosition` has no
+       * force-single-sided-Y path — so live verdicts log and fall through to
+       * the existing lifecycle (never a faked live relist). Dump verdicts
+       * likewise fall through: the launch/generic exits own the dump.
+       */
+      function maybeRelistRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
+        return Effect.gen(function* () {
+          if (config.runnerRelistAboveEnabled !== true) return null;
+          if (!(pos.launchRunner === true && pos.positionMode === "launch")) return null;
+          const plan = planRunnerRelistForFacts({
+            entryAmountXUsd: pos.entryAmountXUsd,
+            entryAmountYUsd: pos.entryAmountYUsd,
+            cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+            activeBinId: pool.activeBinId,
+            lowerBinId: pos.lowerBinId,
+            upperBinId: pos.upperBinId,
+            paperTrading: config.paperTrading,
+            tokenXMint: pool.tokenX,
+            tokenYMint: pool.tokenY,
+            solMint: SOL_MINT,
+            stableMints: config.stablecoinMints ?? new Set<string>(),
+            halfWidthBins: clampRunnerHalfWidth(
+              resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct),
+              config.launchRunnerHalfWidthBins,
+              config.maxRebalanceRangeBins,
+            ),
+          });
+          if (plan.kind === "blocked-live") {
+            logger.info(
+              "[runner-relist] live relist blocked — adapter cannot force-deposit the acquired leg",
+              { pool: poolAddress, position: pos.positionId, leg: plan.acquiredLeg },
+            );
+            return null;
+          }
+          if (plan.kind !== "relist") return null;
+          return {
+            action: "REBALANCE",
+            poolAddress,
+            positionId: pos.positionId,
+            confidence: 0.9,
+            reasoning: `[runner-relist] filled dip position relisted above market (paper lane; live acquired-leg deposit unsupported)`,
+            rebalanceParams: {
+              newLowerBinId: plan.range.newLowerBinId,
+              newUpperBinId: plan.range.newUpperBinId,
+              slippageBps: config.maxSwapSlippageBps ?? 50,
+              allowOutsideActiveBin: true,
+            },
+          } as const;
+        });
+      }
+
+      /** Generic Phase-2 rebalance gate (runner positions excluded — their
+       *  chase/relist/scale-in lanes own them). */
+      function phase2RebalanceDue(args: {
+        readonly isRunnerPosition: boolean;
+        readonly driftPct: number;
+        readonly oorGraceExpired: boolean;
+        readonly intervalSatisfied: boolean;
+        readonly floorSatisfied: boolean;
+      }): boolean {
+        return (
+          !args.isRunnerPosition &&
+          (args.driftPct > 0.6 || args.oorGraceExpired) &&
+          args.intervalSatisfied &&
+          args.floorSatisfied
+        );
+      }
+
+      /** Chase (unfilled) then relist (filled) — mutually exclusive by proof. */
+      function maybeRunnerReposition(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+      ): Effect.Effect<AgentDecision | null, never> {
+        return Effect.gen(function* () {
+          if (!isRunnerPosition) return null;
+          const chased = yield* maybeChaseUpRunner(pos);
+          if (chased) return chased;
+          return yield* maybeRelistRunner(pos);
+        });
+      }
+
       /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
       function decidePhase2Position(
         pos: PositionRecord,
@@ -13168,6 +13419,13 @@ export const program = Effect.gen(function* () {
             bleed.reason,
           );
           if (exitDecision) return exitDecision;
+          // Runner chase-up / relist-above (flag-gated): chase only a
+          // provably-unfilled dip band (price rose away); relist only a
+          // provably-filled one that bounced back above its range. Both run
+          // AFTER every exit gate above — an EXIT-candidate position is
+          // never repositioned — and mutually exclusive by the fill proof.
+          const runnerReposition = yield* maybeRunnerReposition(pos, isRunnerPosition);
+          if (runnerReposition) return runnerReposition;
           // Grace expiry may bypass the drift condition and the configured
           // interval — but never the hard floor: without it a trending pool
           // rebalances every ~10-30 min (3 cycles to re-expire grace). The
@@ -13182,10 +13440,13 @@ export const program = Effect.gen(function* () {
             config.rebalanceGraceFloorMs ?? 3_600_000,
           );
           if (
-            !isRunnerPosition &&
-            (driftPct > 0.6 || oorGraceExpired) &&
-            intervalSatisfied &&
-            floorSatisfied
+            phase2RebalanceDue({
+              isRunnerPosition,
+              driftPct,
+              oorGraceExpired,
+              intervalSatisfied,
+              floorSatisfied,
+            })
           ) {
             const rebalanced = yield* runPhase2Rebalance(pos, driftPct, positionCenter);
             if (rebalanced) return rebalanced;

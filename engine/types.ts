@@ -402,6 +402,14 @@ export interface RebalanceParams {
   /** USD value of the top-up (cost-basis bookkeeping — the executor must not
    *  re-derive sizing). */
   topUpUsd?: number;
+  /**
+   * Deterministic dip-ladder repositioning only (runner chase-up / paper
+   * relist): the target range deliberately does NOT contain the active bin.
+   * Risk gate 7 honors this flag for engine-originated decisions; agent
+   * proposals are still containment-checked unconditionally (gate 8), so an
+   * advisor cannot use it to move liquidity out of range.
+   */
+  allowOutsideActiveBin?: boolean;
 }
 
 export interface AgentDecision {

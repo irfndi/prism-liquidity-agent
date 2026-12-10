@@ -17,11 +17,13 @@ import {
 import {
   buildRuleAttribution,
   DEFAULT_ENTER_LOOKBACK_MS,
+  extractRuleTags,
   parseRuleIdsJson,
   type AttributionDecision,
   type AttributionPosition,
   type RuleAttributionReport,
 } from "../engine/rule-attribution.js";
+import { buildHoldBucketReport, type HoldBucketReport } from "../engine/hold-buckets.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -46,6 +48,8 @@ interface PositionRow {
   readonly deposited_usd: number | null;
   readonly token_x_symbol: string | null;
   readonly token_y_symbol: string | null;
+  /** Lane column; NULL literal on DBs predating the position_mode migration. */
+  readonly position_mode: string | null;
 }
 
 export interface ForensicsOptions {
@@ -109,14 +113,53 @@ function loadAuditRows(db: Database, windowMs: number, cutoff: number): readonly
   return (windowMs > 0 ? statement.all(cutoff) : statement.all()) as AuditRow[];
 }
 
+function hasPositionModeColumn(db: Database): boolean {
+  // SAFETY: PRAGMA table_info returns {name, ...} rows; only `name` is read.
+  const columns = db.query("PRAGMA table_info(positions)").all() as Array<{ name: string }>;
+  return columns.some((column) => column.name === "position_mode");
+}
+
 function loadPositionRows(db: Database, windowMs: number, cutoff: number): readonly PositionRow[] {
+  // DBs predating the position_mode migration have no lane column: select a
+  // NULL literal so the row shape (and the "normal" lane fallback) holds.
+  const modeExpr = hasPositionModeColumn(db) ? "position_mode" : "NULL";
   const sql = `SELECT position_id, pool_address, timestamp, closed_at,
-        realized_pnl_usd, deposited_usd, token_x_symbol, token_y_symbol
+        realized_pnl_usd, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode
       FROM positions
       WHERE closed_at IS NOT NULL${windowMs > 0 ? " AND closed_at >= ?" : ""}`;
   const statement = db.query(sql);
   // SAFETY: the SELECT list is fixed and matches PositionRow field-for-field.
   return (windowMs > 0 ? statement.all(cutoff) : statement.all()) as PositionRow[];
+}
+
+interface ExitReasonRow {
+  readonly position_id: string | null;
+  readonly reasoning: string | null;
+}
+
+/**
+ * Latest executed EXIT audit reasoning tag per position id (newest first —
+ * the first row seen per position wins). Positions closed without a
+ * structured EXIT audit row keep an unknown reason.
+ */
+function loadExitReasons(
+  db: Database,
+  windowMs: number,
+  cutoff: number,
+): ReadonlyMap<string, string> {
+  const sql = `SELECT position_id, reasoning FROM audit
+      WHERE action = 'EXIT' AND executed != 0${windowMs > 0 ? " AND timestamp >= ?" : ""}
+      ORDER BY timestamp DESC`;
+  const statement = db.query(sql);
+  // SAFETY: the SELECT list is fixed and matches ExitReasonRow field-for-field.
+  const rows = (windowMs > 0 ? statement.all(cutoff) : statement.all()) as ExitReasonRow[];
+  const reasons = new Map<string, string>();
+  for (const row of rows) {
+    if (row.position_id === null || reasons.has(row.position_id)) continue;
+    const tag = extractRuleTags(row.reasoning ?? "")[0];
+    if (tag !== undefined) reasons.set(row.position_id, tag);
+  }
+  return reasons;
 }
 
 /**
@@ -155,6 +198,97 @@ export function readForensicsReport(
   } finally {
     db.close();
   }
+}
+
+/**
+ * Hold-time bucket report (read-only): closed positions sliced by hold
+ * duration × lane × exit reason with expectancy stats. USD only — no
+ * reliable per-close SOL/USD series exists in the ledger (snapshots price
+ * pool legs, not SOL/USD universally), and unknown stays unknown.
+ */
+export function readHoldBucketReport(
+  dbPath: string,
+  options: ForensicsOptions = {},
+): HoldBucketReport {
+  if (!existsSync(dbPath)) {
+    throw new Error(`Database not found: ${dbPath}`);
+  }
+  const now = options.now ?? Date.now();
+  const windowMs =
+    options.all === true ? 0 : Math.max(1, Math.trunc(options.windowDays ?? 30)) * DAY_MS;
+  const cutoff = windowMs > 0 ? now - windowMs : 0;
+
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const positionRows = loadPositionRows(db, windowMs, cutoff);
+    const exitReasons = loadExitReasons(db, windowMs, cutoff);
+    return buildHoldBucketReport(
+      positionRows.map((row) => ({
+        openedAtMs: Number(row.timestamp ?? 0),
+        closedAtMs: row.closed_at === null ? null : Number(row.closed_at),
+        realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+        positionMode: row.position_mode,
+        exitReason: exitReasons.get(row.position_id) ?? null,
+      })),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+export function formatHoldBucketSection(report: HoldBucketReport, top: number): string {
+  const lines: string[] = [];
+  lines.push("HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD)");
+  lines.push(
+    cell("BUCKET", 10) +
+      cell("LANE", 16) +
+      cell("EXIT", 22) +
+      cell("CLOSES", 8, "right") +
+      cell("PRICED", 8, "right") +
+      cell("WIN", 8, "right") +
+      cell("EXPECT", 11, "right") +
+      cell("NET", 12, "right") +
+      cell("PF", 8, "right") +
+      cell("AVG WIN", 11, "right") +
+      cell("AVG LOSS", 11, "right"),
+  );
+  for (const row of report.rows.slice(0, top)) {
+    lines.push(
+      cell(row.bucket, 10) +
+        cell(row.lane, 16) +
+        cell(row.exitReason, 22) +
+        cell(String(row.closes), 8, "right") +
+        cell(String(row.pricedCloses), 8, "right") +
+        cell(fmtPct(row.winRate), 8, "right") +
+        cell(fmtUsd(row.expectancyUsd), 11, "right") +
+        cell(fmtUsd(row.netPnlUsd), 12, "right") +
+        cell(fmtRatio(row.profitFactor), 8, "right") +
+        cell(fmtUsd(row.avgWinUsd), 11, "right") +
+        cell(fmtUsd(row.avgLossUsd), 11, "right"),
+    );
+  }
+  lines.push("");
+  lines.push("BUCKET TOTALS");
+  lines.push(
+    cell("BUCKET", 10) +
+      cell("CLOSES", 8, "right") +
+      cell("NET", 12, "right") +
+      cell("EXPECT", 11, "right") +
+      cell("PF", 8, "right"),
+  );
+  for (const row of report.bucketTotals) {
+    lines.push(
+      cell(row.bucket, 10) +
+        cell(String(row.closes), 8, "right") +
+        cell(fmtUsd(row.netPnlUsd), 12, "right") +
+        cell(fmtUsd(row.expectancyUsd), 11, "right") +
+        cell(fmtRatio(row.profitFactor), 8, "right"),
+    );
+  }
+  lines.push(
+    "USD only: no reliable per-close SOL/USD series in the ledger; win% without expectancy is meaningless.",
+  );
+  return lines.join("\n");
 }
 
 function fmtUsd(value: number | null): string {
@@ -362,6 +496,22 @@ export async function runForensicsReconcile(
   return reconcileExitCode(artifact.comparison.status);
 }
 
+function printForensicsOutputs(
+  report: RuleAttributionReport,
+  holdBuckets: HoldBucketReport,
+  dbPath: string,
+  top: number,
+  json: boolean,
+): void {
+  if (json) {
+    console.log(JSON.stringify({ ...report, holdBuckets }, null, 2));
+    return;
+  }
+  console.log(
+    `${formatForensicsReport(report, dbPath, top)}\n\n${formatHoldBucketSection(holdBuckets, top)}`,
+  );
+}
+
 async function runReconcileCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -400,11 +550,11 @@ export const forensicsCommand = new Command("forensics")
         all: opts.all === true,
         windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
       });
-      if (opts.json === true) {
-        console.log(JSON.stringify(report, null, 2));
-      } else {
-        console.log(formatForensicsReport(report, dbPath, top));
-      }
+      const holdBuckets = readHoldBucketReport(dbPath, {
+        all: opts.all === true,
+        windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
+      });
+      printForensicsOutputs(report, holdBuckets, dbPath, top, opts.json === true);
     } catch (error) {
       console.error(`forensics failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = opts.reconcile === true ? 2 : 1;

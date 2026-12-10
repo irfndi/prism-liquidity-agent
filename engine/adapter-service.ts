@@ -5399,6 +5399,20 @@ export const makeAdapterLive = (
           );
         },
 
+        // Atomic holdings for fill-proof reads (runner chase-up): shares the
+        // cached position read with the value mark above. Fail-open to null
+        // exactly like getPositionValueUsd — the consumer fails closed.
+        getPositionTokenAmounts: (poolAddress, positionPubKey) =>
+          Effect.gen(function* () {
+            const dlmm = yield* getDlmm(poolAddress);
+            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
+            const positionData = position.positionData;
+            return {
+              amountXAtomic: BigInt(positionData.totalXAmount.toString()),
+              amountYAtomic: BigInt(positionData.totalYAmount.toString()),
+            };
+          }).pipe(Effect.catch(() => Effect.succeed(null))),
+
         // BR3: same sliced discovery wallet-wide. Replaces
         // DLMM.getAllLbPairPositionsByUser (full position accounts + every
         // covering bin array + lbPair/reserve/mint crawls, ~12-40 KB per

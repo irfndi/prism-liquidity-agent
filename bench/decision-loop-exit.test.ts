@@ -11,6 +11,7 @@ import {
 } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
 import type { PositionRecord } from "../engine/db-service.js";
+import type { AppConfig } from "../engine/config-service.js";
 import type { AgentPositionState, AgentRuntimeContext } from "../engine/agent-transport.js";
 import {
   makePool,
@@ -616,7 +617,135 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
     const scaleIn = decisions.find((d) => d.reasoning.includes("[launch-scale-in]"));
     expect(scaleIn, "scale-in must be audited").toBeDefined();
   }, 15_000);
+});
 
+describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
+  const POOL = "ChasePool11111111111111111111111111111111111111111";
+
+  function dipPosition(feesClaimed: number): PositionRecord {
+    const position = makePosition({
+      poolAddress: POOL,
+      positionMode: "launch",
+      launchRunner: true,
+      launchRunnerAnchorPrice: 150,
+      launchRunnerSteps: 0,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      entryAmountXUsd: 1_000,
+      entryAmountYUsd: 0,
+      cumulativeFeesClaimedUsd: feesClaimed,
+      timestamp: Date.now(),
+    });
+    // makePosition hardcodes the centred defaults; set the dip band + anchor
+    // the chase lane reads (anchor 4900, band wholly below the 5000 print).
+    position.lowerBinId = 4_872;
+    position.upperBinId = 4_882;
+    position.valuationAnchorBinId = 4_900;
+    return position;
+  }
+
+  function chaseLayer(overrides: Partial<AppConfig> = {}) {
+    return makeTestLayer({
+      adapter: makeAdapter({
+        [POOL]: makePool({ address: POOL, activeBinId: 5_000, binStep: 10, tvlUsd: 500_000 }),
+      }),
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: true,
+        launchRunnerModeEnabled: true,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+        runnerChaseUpEnabled: true,
+        runnerRelistAboveEnabled: true,
+        ...overrides,
+      },
+    });
+  }
+
+  async function runWithPosition(
+    layer: ReturnType<typeof makeTestLayer>,
+    position: PositionRecord,
+  ) {
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(position);
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const saved = yield* db.getPosition(position.positionId);
+      const audit = yield* AuditService;
+      const decisions = yield* audit.getRecentDecisions(50);
+      return { saved, decisions };
+    });
+    return Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          { saved: PositionRecord | null; decisions: ReadonlyArray<DecisionRow> },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+  }
+
+  it("chases an unfilled paper dip band up below market (interval-exempt)", async () => {
+    const { saved, decisions } = await runWithPosition(chaseLayer(), dipPosition(0));
+    const chased = decisions.find((d) => d.reasoning.includes("[runner-chase-up]"));
+    expect(chased, "chase-up must be audited").toBeDefined();
+    expect(chased?.executed).toBe(true);
+    // dip 12% @ binStep 10 -> offset -128; width 5: [4867, 4877] at active 5000.
+    expect(saved?.lowerBinId).toBe(4_867);
+    expect(saved?.upperBinId).toBe(4_877);
+    expect(saved?.valuationAnchorBinId).toBe(5_000);
+  }, 15_000);
+
+  it("never chases once fees prove a fill — relists above market instead (paper)", async () => {
+    const { saved, decisions } = await runWithPosition(chaseLayer(), dipPosition(2.5));
+    expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
+    const relisted = decisions.find((d) => d.reasoning.includes("[runner-relist]"));
+    expect(relisted, "relist must be audited").toBeDefined();
+    expect(relisted?.executed).toBe(true);
+    // Wholly above the active bin: lower 5006, upper 5016 (width 5).
+    expect(saved?.lowerBinId).toBe(5_006);
+    expect(saved?.upperBinId).toBe(5_016);
+  }, 15_000);
+
+  it("stays off by default: no chase/relist decisions with the flags unset", async () => {
+    const layer = chaseLayer({ runnerChaseUpEnabled: false, runnerRelistAboveEnabled: false });
+    const { saved, decisions } = await runWithPosition(layer, dipPosition(0));
+    expect(decisions.some((d) => d.reasoning.includes("[runner-chase-up]"))).toBe(false);
+    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(false);
+    expect(saved?.lowerBinId).toBe(4_872);
+  }, 15_000);
+
+  it("live relist is blocked (no acquired-leg deposit path) — no rebalance fires", async () => {
+    const rebalanceSpy = vi.fn(() =>
+      Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
+    );
+    const adapter = makeAdapter(
+      { [POOL]: makePool({ address: POOL, activeBinId: 5_000, binStep: 10, tvlUsd: 500_000 }) },
+      { rebalancePosition: rebalanceSpy, hasWallet: () => true },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        launchRunnerModeEnabled: true,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+        runnerChaseUpEnabled: true,
+        runnerRelistAboveEnabled: true,
+      },
+    });
+    const position = dipPosition(2.5);
+    position.positionPubKey = "mock-pos";
+    position.positionId = "mock-pos";
+    const { decisions } = await runWithPosition(layer, position);
+    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(false);
+    expect(rebalanceSpy).not.toHaveBeenCalled();
+  }, 15_000);
+});
+
+describe("launch pools never enter idle-redeploy (regression)", () => {
   it("launch pools never enter through the idle-redeploy pass even after a portfolio slot frees (regression)", async () => {
     const LAUNCH_POOL = "LaunchRedeployPool2222222222222222222222222222";
     const EXIT_POOL = "ExitFreesSlotPool11111111111111111111111111111";

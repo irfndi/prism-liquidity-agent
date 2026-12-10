@@ -579,6 +579,16 @@ export interface AppConfig {
   readonly launchRunnerScaleInStepPct?: number;
   readonly launchRunnerScaleInSizePct?: number;
   readonly launchRunnerScaleInMaxSteps?: number;
+  /** Runner chase-up: re-anchor a provably UNFILLED single-sided dip band as
+   *  price rises away (interval-exempt). OFF by default; see
+   *  engine/runner-chase-relist.ts for the fill-proof guards. */
+  readonly runnerChaseUpEnabled?: boolean;
+  readonly runnerChaseUpEveryBins?: number;
+  /** Runner relist-above: after a dip position FILLS and price bounces above
+   *  the range, relist the acquired token above market. PAPER lane only on
+   *  the current adapter (no force-single-sided-Y) — live stays blocked.
+   *  OFF by default. */
+  readonly runnerRelistAboveEnabled?: boolean;
   /** Wash forensics master switch. */
   readonly launchWashForensicsEnabled?: boolean;
   readonly deployerBlacklistPath: string;
@@ -2565,6 +2575,24 @@ const loadConfig = Effect.gen(function* () {
   const launchRunnerScaleInMaxSteps = Math.floor(
     yield* validatedNumber("LAUNCH_RUNNER_SCALE_IN_MAX_STEPS", 1, 3, 10),
   );
+  // Runner chase-up (competitor-forensics behaviour, mined 2026-12): an
+  // UNFILLED single-sided dip band is re-anchored below market once price has
+  // risen `runnerChaseUpEveryBins` from the anchor, exempt from
+  // MIN_REBALANCE_INTERVAL_MS. Fill-proof is enforced in program.ts (paper:
+  // zero booked fees; live: zero claimable fees in simulation AND zero Y
+  // holdings on-chain) — unknown fill state fails closed. OFF by default.
+  const runnerChaseUpEnabled = yield* Config.Boolean("RUNNER_CHASE_UP_ENABLED").pipe(
+    Effect.orElseSucceed(() => false),
+  );
+  const runnerChaseUpEveryBins = Math.floor(
+    yield* validatedNumber("RUNNER_CHASE_UP_EVERY_BINS", 1, 5, 1000),
+  );
+  // Runner relist-above: paper lane evaluates the filled→bounced relist; the
+  // live adapter cannot force-deposit the acquired (Y) leg today, so live
+  // verdicts stay blocked-and-logged. OFF by default.
+  const runnerRelistAboveEnabled = yield* Config.Boolean("RUNNER_RELIST_ABOVE_ENABLED").pipe(
+    Effect.orElseSucceed(() => false),
+  );
   // Wash forensics: one Helius enhanced-API call per admitted launch pool —
   // wallet-concentration / burst-density evidence that flags wash volume
   // before ENTER. OFF by default (RPC cost + heuristic noise); advisory in
@@ -2833,6 +2861,9 @@ const loadConfig = Effect.gen(function* () {
     launchRunnerScaleInStepPct,
     launchRunnerScaleInSizePct,
     launchRunnerScaleInMaxSteps,
+    runnerChaseUpEnabled,
+    runnerChaseUpEveryBins,
+    runnerRelistAboveEnabled,
     launchWashForensicsEnabled,
     hotWindowEnabled,
     hotWindowEntrySizeUsd,

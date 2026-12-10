@@ -5,6 +5,7 @@ import {
   expectedIlCapturedPerExitUsd,
   expectedNetProfitUsd,
   liveCloseCostsUsd,
+  liveCloseSwapComponentUsd,
   paperCloseCostsUsd,
   expectedOorExitsPerDay,
   FEE_CAPTURE_REFERENCE_SPAN_PCT,
@@ -659,5 +660,34 @@ describe("liveCloseCostsUsd", () => {
     expect(
       liveCloseCostsUsd({ ...base, swapCostPct: Number.NaN, harvestCostUsd: Number.NaN }),
     ).toBeCloseTo(0.01, 10);
+  });
+
+  it("debits the ACTUAL swap cost when a receipt exists, replacing the model", () => {
+    // Actual $12.50 receipt vs modeled $5: total = 12.50 + gas + claims.
+    expect(liveCloseCostsUsd({ ...base, actualSwapCostUsd: 12.5 })).toBeCloseTo(12.53, 10);
+    expect(liveCloseSwapComponentUsd({ ...base, actualSwapCostUsd: 12.5 })).toEqual({
+      swapCostUsd: 12.5,
+      source: "actual",
+    });
+    // A measured zero-cost swap is an actual, not a missing value.
+    expect(liveCloseSwapComponentUsd({ ...base, actualSwapCostUsd: 0 })).toEqual({
+      swapCostUsd: 0,
+      source: "actual",
+    });
+  });
+
+  it("falls back to the modeled leg on absent/invalid actuals", () => {
+    for (const actualSwapCostUsd of [null, undefined, Number.NaN, -1, Infinity]) {
+      expect(liveCloseSwapComponentUsd({ ...base, actualSwapCostUsd })).toEqual({
+        swapCostUsd: 5,
+        source: "modeled",
+      });
+    }
+    expect(
+      liveCloseSwapComponentUsd({ ...base, positionSizeUsd: 0, actualSwapCostUsd: 5 }),
+    ).toEqual({
+      swapCostUsd: 0,
+      source: "modeled",
+    });
   });
 });

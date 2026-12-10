@@ -265,6 +265,18 @@ export interface AdapterApi {
     positionPubKey: string,
   ) => Effect.Effect<number | null, never>;
   /**
+   * Atomic X/Y holdings of a live on-chain position (principal only, gross
+   * `totalXAmount`/`totalYAmount`). This is the FILL PROOF for single-sided
+   * positions: a filled single-sided-X deposit holds Y; an unfilled one
+   * holds X only. `null` on any read failure — consumers that need proof
+   * (runner chase-up) fail closed on null. Never fails the caller. Optional
+   * so loop test mocks that do not care compile unchanged.
+   */
+  readonly getPositionTokenAmounts?: (
+    poolAddress: string,
+    positionPubKey: string,
+  ) => Effect.Effect<{ amountXAtomic: bigint; amountYAtomic: bigint } | null, never>;
+  /**
    * Estimate the benefit of rebalancing `positionPubKey` into a new range.
    * Live mode runs the Meteora SDK's atomic-rebalance simulation against the
    * real on-chain position: `estimatedFeesUsd` is the position's real

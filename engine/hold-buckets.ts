@@ -1,0 +1,204 @@
+/**
+ * Hold-time bucket attribution (pure, read-only reporting).
+ *
+ * Competitor-bot forensics: aggregate win-rate said "60% winners" while the
+ * bucket was -$44.7 — losses out-earned wins. This module slices closed
+ * positions by how long they were held (<1h / 1–6h / 6–48h / >48h), crossed
+ * with lane (position_mode) and exit reason, and reports EXPECTANCY (avg
+ * win, avg loss, profit factor) alongside net PnL — the numbers that decide
+ * whether a bucket's activity should exist at all.
+ *
+ * USD only. There is no reliable per-close SOL/USD series in the ledger:
+ * `pool_snapshots.currentPrice` prices each pool's legs (not SOL/USD
+ * universally), and the config SOL price is an operator-static fallback —
+ * using either would fabricate a conversion. Unknown stays unknown: closes
+ * with missing/invalid timestamps land in the `unknown` bucket, NULL
+ * realized PnL counts toward closes but never toward PnL.
+ *
+ * Pure module (like rule-attribution.ts): no I/O. The CLI supplies rows.
+ */
+
+export type HoldBucket = "<1h" | "1-6h" | "6-48h" | ">48h" | "unknown";
+
+export const HOLD_BUCKET_ORDER: ReadonlyArray<HoldBucket> = [
+  "<1h",
+  "1-6h",
+  "6-48h",
+  ">48h",
+  "unknown",
+];
+
+const HOUR_MS = 3_600_000;
+
+/** Bucket a hold duration; anything unmeasurable is `unknown`, never guessed. */
+export function bucketForHoldMs(holdMs: number | null | undefined): HoldBucket {
+  if (holdMs === null || holdMs === undefined || !Number.isFinite(holdMs) || holdMs < 0) {
+    return "unknown";
+  }
+  if (holdMs < HOUR_MS) return "<1h";
+  if (holdMs < 6 * HOUR_MS) return "1-6h";
+  if (holdMs < 48 * HOUR_MS) return "6-48h";
+  return ">48h";
+}
+
+export interface HoldBucketClose {
+  readonly openedAtMs: number;
+  readonly closedAtMs: number | null;
+  readonly realizedPnlUsd: number | null;
+  /** Lane: `position_mode` ("launch" | "fallen-angel" | "hot-window" | …); null → "normal". */
+  readonly positionMode: string | null;
+  /** Exit-reason tag from the EXIT audit row; null → "unknown". */
+  readonly exitReason: string | null;
+}
+
+export interface BucketStats {
+  readonly closes: number;
+  readonly pricedCloses: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRate: number | null;
+  readonly netPnlUsd: number;
+  readonly avgWinUsd: number | null;
+  /** Signed (negative) average loss, or null when there are no losses. */
+  readonly avgLossUsd: number | null;
+  readonly profitFactor: number | null;
+  /** Net USD per priced close — the expectancy the win-rate hides. */
+  readonly expectancyUsd: number | null;
+}
+
+export interface HoldBucketRow extends BucketStats {
+  readonly bucket: HoldBucket;
+  readonly lane: string;
+  readonly exitReason: string;
+}
+
+export interface HoldBucketTotal extends BucketStats {
+  readonly bucket: HoldBucket;
+}
+
+export interface HoldBucketReport {
+  readonly rows: ReadonlyArray<HoldBucketRow>;
+  readonly bucketTotals: ReadonlyArray<HoldBucketTotal>;
+}
+
+interface StatsAccumulator {
+  closes: number;
+  pricedCloses: number;
+  wins: number;
+  losses: number;
+  netPnlUsd: number;
+  grossProfitUsd: number;
+  grossLossUsd: number;
+}
+
+function emptyAccumulator(): StatsAccumulator {
+  return {
+    closes: 0,
+    pricedCloses: 0,
+    wins: 0,
+    losses: 0,
+    netPnlUsd: 0,
+    grossProfitUsd: 0,
+    grossLossUsd: 0,
+  };
+}
+
+function applyClose(acc: StatsAccumulator, close: HoldBucketClose): void {
+  acc.closes += 1;
+  const realized = close.realizedPnlUsd;
+  if (realized === null || !Number.isFinite(realized)) return;
+  acc.pricedCloses += 1;
+  acc.netPnlUsd += realized;
+  if (realized > 0) {
+    acc.wins += 1;
+    acc.grossProfitUsd += realized;
+  } else if (realized < 0) {
+    acc.losses += 1;
+    acc.grossLossUsd += Math.abs(realized);
+  }
+}
+
+function ratio(numerator: number, denominator: number): number | null {
+  return denominator > 0 ? numerator / denominator : null;
+}
+
+function toStats(acc: StatsAccumulator): BucketStats {
+  return {
+    closes: acc.closes,
+    pricedCloses: acc.pricedCloses,
+    wins: acc.wins,
+    losses: acc.losses,
+    winRate: ratio(acc.wins, acc.wins + acc.losses),
+    netPnlUsd: acc.netPnlUsd,
+    avgWinUsd: ratio(acc.grossProfitUsd, acc.wins),
+    avgLossUsd: acc.losses > 0 ? -(acc.grossLossUsd / acc.losses) : null,
+    profitFactor: acc.grossLossUsd > 0 ? acc.grossProfitUsd / acc.grossLossUsd : null,
+    expectancyUsd: ratio(acc.netPnlUsd, acc.pricedCloses),
+  };
+}
+
+function laneLabel(close: HoldBucketClose): string {
+  const mode = close.positionMode?.trim();
+  return mode !== undefined && mode.length > 0 ? mode : "normal";
+}
+
+function exitReasonLabel(close: HoldBucketClose): string {
+  const reason = close.exitReason?.trim();
+  return reason !== undefined && reason.length > 0 ? reason : "unknown";
+}
+
+function bucketOf(close: HoldBucketClose): HoldBucket {
+  if (close.closedAtMs === null || !Number.isFinite(close.closedAtMs)) return "unknown";
+  if (!Number.isFinite(close.openedAtMs)) return "unknown";
+  return bucketForHoldMs(close.closedAtMs - close.openedAtMs);
+}
+
+/**
+ * Build the bucket report. Rows are sorted by bucket order, then lane, then
+ * exit reason; `bucketTotals` carries one aggregate per bucket present.
+ */
+export function buildHoldBucketReport(closes: ReadonlyArray<HoldBucketClose>): HoldBucketReport {
+  const rows = new Map<
+    string,
+    { bucket: HoldBucket; lane: string; exitReason: string; acc: StatsAccumulator }
+  >();
+  const totals = new Map<HoldBucket, StatsAccumulator>();
+
+  for (const close of closes) {
+    const bucket = bucketOf(close);
+    const lane = laneLabel(close);
+    const exitReason = exitReasonLabel(close);
+    const key = `${bucket}\u0000${lane}\u0000${exitReason}`;
+    const existing = rows.get(key);
+    if (existing === undefined) {
+      const acc = emptyAccumulator();
+      rows.set(key, { bucket, lane, exitReason, acc });
+      applyClose(acc, close);
+    } else {
+      applyClose(existing.acc, close);
+    }
+    const total = totals.get(bucket) ?? emptyAccumulator();
+    totals.set(bucket, total);
+    applyClose(total, close);
+  }
+
+  const bucketIndex = new Map(HOLD_BUCKET_ORDER.map((b, i) => [b, i]));
+  const sortedRows: HoldBucketRow[] = [...rows.values()].map((row) => ({
+    bucket: row.bucket,
+    lane: row.lane,
+    exitReason: row.exitReason,
+    ...toStats(row.acc),
+  }));
+  sortedRows.sort(
+    (a, b) =>
+      (bucketIndex.get(a.bucket) ?? 99) - (bucketIndex.get(b.bucket) ?? 99) ||
+      a.lane.localeCompare(b.lane) ||
+      a.exitReason.localeCompare(b.exitReason),
+  );
+
+  const bucketTotals: HoldBucketTotal[] = HOLD_BUCKET_ORDER.filter((b) => totals.has(b)).map(
+    (bucket) => ({ bucket, ...toStats(totals.get(bucket)!) }),
+  );
+
+  return { rows: sortedRows, bucketTotals };
+}
