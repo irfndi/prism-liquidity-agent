@@ -63,11 +63,11 @@ import {
   shouldRotate,
 } from "./market-runner.js";
 import { assessHerding, herdingBlocksEntry, type ReturnSeries } from "./regime-gate.js";
-import { RUNNER_PRESET_REANCHOR_EVERY_BINS } from "./runner-preset.js";
 import {
   isProvablyUnfilledSingleSidedX,
   planRunnerChaseUp,
   planRunnerRelistForFacts,
+  RUNNER_CHASE_UP_EVERY_BINS,
   type ChaseUpPlan,
 } from "./runner-chase-relist.js";
 import { consultJevJudgments, type JevJudgments, type JevPoolState } from "./jev-service.js";
@@ -13267,7 +13267,7 @@ export const program = Effect.gen(function* () {
           const planned = planRunnerChaseUp({
             anchorBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
             activeBinId: pool.activeBinId,
-            everyBins: config.runnerChaseUpEveryBins ?? RUNNER_PRESET_REANCHOR_EVERY_BINS,
+            everyBins: config.runnerChaseUpEveryBins ?? RUNNER_CHASE_UP_EVERY_BINS,
             dipOffsetBins: dipOffset,
             halfWidthBins: clampRunnerHalfWidth(
               dipOffset,

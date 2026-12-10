@@ -205,7 +205,8 @@ export function resolveRelistLeg(input: {
   };
 }
 
-import { shouldReanchorRunner } from "./runner-preset.js";
+/** Default up-drift (bins) that triggers a chase-up when config is absent. */
+export const RUNNER_CHASE_UP_EVERY_BINS = 5;
 
 export type RunnerRelistAction = "relist" | "dump" | "hold" | "blocked-live";
 
@@ -255,18 +256,16 @@ export function planRunnerChaseUp(input: {
   readonly dipOffsetBins: number;
   readonly halfWidthBins: number;
 }): ChaseUpPlan | null {
-  const drift = shouldReanchorRunner({
-    anchorBinId: input.anchorBinId,
-    activeBinId: input.activeBinId,
-    everyBins: input.everyBins,
-  });
-  if (!drift.reanchor || drift.driftBins <= 0) return null;
+  if (!Number.isFinite(input.anchorBinId) || !Number.isFinite(input.activeBinId)) return null;
+  if (!Number.isFinite(input.everyBins) || input.everyBins <= 0) return null;
+  const driftBins = input.activeBinId - input.anchorBinId;
+  if (driftBins < input.everyBins) return null;
   const planned = planChaseUpRange({
     activeBinId: input.activeBinId,
     dipOffsetBins: input.dipOffsetBins,
     halfWidthBins: input.halfWidthBins,
   });
-  return planned === null ? null : { ...planned, driftBins: drift.driftBins };
+  return planned === null ? null : { ...planned, driftBins };
 }
 
 export type RunnerRelistPlan =
