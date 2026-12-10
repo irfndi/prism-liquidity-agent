@@ -32,6 +32,9 @@ function makeSnapshot(overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
     binArray: makeBinArray(5000),
+    // Fixtures mimic fee-bearing paper snapshots: datapi provenance so the
+    // honest-accrual rule (datapi-only) books their fees.
+    statsSource: "datapi",
     ...overrides,
   };
 }

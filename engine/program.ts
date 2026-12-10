@@ -9799,6 +9799,13 @@ export const program = Effect.gen(function* () {
       const runnerTracking =
         config.marketScanRunnerEnabled === true || config.marketScanRotationEnabled === true;
       if (!runnerTracking) return { runnerConsecutiveCount: 0, runnerAprOutlier: false };
+      // Measured-only ring: a modeled (gecko) or fabricated (heuristic) APR
+      // must never satisfy the persistence proof — classification already
+      // requires a datapi print this cycle, so modeled observations would
+      // only let a spike qualify one cycle early through a datapi flicker.
+      // The gap check on the next measured observation breaks consecutiveness
+      // across the modeled stretch.
+      if (!measured) return { runnerConsecutiveCount: 0, runnerAprOutlier: false };
       const runnerFloorApr = config.marketScanRunnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR;
       const obs = yield* recordRunnerAprObservation(poolAddress, poolFeeAprPct, runnerFloorApr);
       // Euphoria damper: CURRENT measured APR spiking vs its OWN recent history
@@ -11997,7 +12004,16 @@ export const program = Effect.gen(function* () {
       }
 
       function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-        if (economicExitMature(pos) && hasMeasuredFees(metrics) && feeIlRatio < 0.5) {
+        // binUtilizationKnown guard: with bin reserves unknown the IL
+        // concentration multiplier falls back to 1 (minimum IL estimate),
+        // inflating the ratio and silently suppressing this exit. Unknown
+        // bins → ratio untrustworthy → skip (trailing/loss-cap still guard).
+        if (
+          economicExitMature(pos) &&
+          hasMeasuredFees(metrics) &&
+          metrics.binUtilizationKnown &&
+          feeIlRatio < 0.5
+        ) {
           // feeIlRatioUnknown (heuristic) → skip: a fabricated-low ratio must
           // not force an exit.
           if (
@@ -12664,7 +12680,9 @@ export const program = Effect.gen(function* () {
             if (config.paperTrading) {
               return Effect.succeed(
                 estimatePaperRebalanceBenefit({
-                  fees24hUsd: pool.fees24hUsd,
+                  // Modeled/fabricated fees must never manufacture a paper
+                  // rebalance benefit — unmeasured → 0 fees → benefit < 0.
+                  fees24hUsd: hasMeasuredFees(metrics) ? pool.fees24hUsd : 0,
                   poolTvlUsd: pool.tvlUsd,
                   positionSizeUsd: pos.currentValueUsd,
                   activeBinId: pool.activeBinId,
