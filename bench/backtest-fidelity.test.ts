@@ -16,6 +16,7 @@ import {
 } from "../ops/backtest.js";
 import type { BacktestResult } from "../engine/types.js";
 import { makeBinArray } from "./helpers.js";
+import { activeShareEstimate } from "../engine/fee-capture.js";
 import type { PoolSnapshot } from "../engine/types.js";
 
 function makeSnapshot(overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
@@ -396,8 +397,17 @@ describe("backtest replay fidelity", () => {
 
     it("preserves the existing fee amount for fixed 10-minute cadence", () => {
       const result = runFeeHistory([tenMinutes, tenMinutes]);
+      // Parity share (datapi ticks): live-paper concentration model, not the
+      // old flat size/TVL slice. halfWidth 10 @ binStep 10 → span 0.02% →
+      // concentration 100 → share capped at 1.
+      const parityShare = activeShareEstimate({
+        positionSizeUsd: 2_000,
+        poolTvlUsd: 100_000,
+        rangeHalfWidthBins: BASE_CONFIG.halfWidth,
+        binStep: 10,
+      });
       const expectedFeePerTick =
-        (300 / ((365 * 24 * 60 * 60 * 1000) / tenMinutes)) * 365 * (2_000 / 100_000);
+        (300 / ((365 * 24 * 60 * 60 * 1000) / tenMinutes)) * 365 * parityShare;
 
       expect(result.totalFeesUsd).toBe(expectedFeePerTick * 2);
     });
@@ -406,7 +416,7 @@ describe("backtest replay fidelity", () => {
       const tenMinuteResult = runFeeHistory([tenMinutes]);
       const oneHourResult = runFeeHistory([6 * tenMinutes]);
 
-      expect(oneHourResult.totalFeesUsd).toBe(tenMinuteResult.totalFeesUsd * 6);
+      expect(oneHourResult.totalFeesUsd).toBeCloseTo(tenMinuteResult.totalFeesUsd * 6, 9);
     });
   });
 
@@ -421,7 +431,7 @@ describe("backtest replay fidelity", () => {
       makeSnapshot({ timestamp: 1_801_200_000, currentPrice: 150, tvlUsd: 100_000 }),
     ]);
 
-    it("default: width-independent fee share (higher fees for wider ranges)", () => {
+    it("default: concentration-aware parity share (narrower range captures more)", () => {
       const wide = runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 40,
@@ -432,9 +442,10 @@ describe("backtest replay fidelity", () => {
         halfWidth: 4,
         minPriceCoveragePct: 0,
       });
-      // Both ranges are in-range the whole time; the wider range accrues the
-      // same or more fees because the model ignores density.
-      expect(wide.totalFeesUsd).toBeGreaterThanOrEqual(narrow.totalFeesUsd);
+      // Parity with live paper accrual: share scales with concentration
+      // (2/spanPct), so the narrow range captures MORE than the wide one —
+      // the old width-independent flat slice scored this backwards.
+      expect(narrow.totalFeesUsd).toBeGreaterThan(wide.totalFeesUsd);
     }, 15_000);
 
     it("opt-in dilution scales the in-range fee share by refWidth/effectiveWidth", () => {
@@ -455,14 +466,46 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
 
     it("dilution is capped at 1 (never inflates beyond the width-independent model)", () => {
-      // ref > effective → dilution = 1 → identical to no dilution.
+      // ref > effective → dilution = 1 → identical to the flat-share model
+      // (accrueUnmeasuredFees selects the legacy flat slice, bypassing parity).
       const capped = runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 4,
         feeShareDilutionRefWidth: 100,
       });
-      const plain = runBacktestFromTicks(ticks, { ...BASE_CONFIG, halfWidth: 4 });
+      const plain = runBacktestFromTicks(ticks, {
+        ...BASE_CONFIG,
+        halfWidth: 4,
+        accrueUnmeasuredFees: true,
+      });
       expect(capped.totalFeesUsd).toBe(plain.totalFeesUsd);
+    }, 15_000);
+
+    it("ENTER re-centers the range (stale tick-0 range bug)", () => {
+      // Enter at 150, jump +10% (outside the ±1% range → IL-dominance exit),
+      // then hold at 165: the re-entry must center on 165 and accrue fees.
+      // With the stale tick-0 range the re-entered position is instantly OOR
+      // and accrues nothing.
+      const seg = (from: number, count: number, price: number, activeBinId: number) =>
+        Array.from({ length: count }, (_, k) =>
+          makeSnapshot({
+            timestamp: from + k * 600_000,
+            currentPrice: price,
+            activeBinId,
+          }),
+        );
+      const snapshots = [
+        ...seg(1_800_000_000_000, 3, 150, 5000),
+        ...seg(1_800_000_000_000 + 3 * 600_000, 6, 165, 5100),
+      ];
+      const result = runBacktestFromTicks(snapshotsToTicks(snapshots), {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+      });
+      // Parity share at halfWidth 10/binStep 10 caps at 1 → ~$2.08/tick
+      // in-range. First segment alone is ~2 accrual ticks; post-re-entry
+      // accrual (5 ticks) must dominate for the total to clear this bar.
+      expect(result.totalFeesUsd).toBeGreaterThan(8);
     }, 15_000);
   });
 });

@@ -28,6 +28,7 @@ import {
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
+import { activeShareEstimate } from "../engine/fee-capture.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -667,25 +668,6 @@ function shouldRebalancePosition(
   );
 }
 
-/** In-range fees the new range would earn over the coming hold window. */
-function sumFeesInNextWindow(
-  ticks: ReadonlyArray<HistoryTick>,
-  tickIndex: number,
-  minHoldTicks: number,
-  lowerBinId: number,
-  upperBinId: number,
-  feeForTick: (tickIndex: number) => number,
-): number {
-  let fees = 0;
-  const end = Math.min(tickIndex + minHoldTicks, ticks.length);
-  for (let j = tickIndex + 1; j < end; j++) {
-    if (isBinInRange(ticks[j]!.pool.activeBinId, lowerBinId, upperBinId)) {
-      fees += feeForTick(j);
-    }
-  }
-  return fees;
-}
-
 /** Drift-exit gate: the active bin has left the position range. */
 function shouldExitOnDrift(binDrift: number, hasPosition: boolean): boolean {
   return binDrift > 0.9 && hasPosition;
@@ -694,6 +676,31 @@ function shouldExitOnDrift(binDrift: number, hasPosition: boolean): boolean {
 /** Calm-pool re-entry gate: flat after an exit and the drift has settled. */
 function shouldReenterAfterDrift(hasPosition: boolean, binDrift: number): boolean {
   return !hasPosition && binDrift < 0.3;
+}
+
+/**
+ * Replay fee share for one tick. Parity mode (real replay ticks): the live
+ * paper accrual's concentration model (activeShareEstimate) — the old flat
+ * size/TVL slice understated narrow-range fees 10-20x vs live paper and made
+ * wide ranges look free. Synthetic fixtures (accrueUnmeasuredFees) and the
+ * opt-in dilution knob keep the legacy flat share.
+ */
+export function resolveReplayFeeShare(input: {
+  readonly cfg: BacktestConfig;
+  readonly sizeUsd: number;
+  readonly tvlUsd: number;
+  readonly effectiveHalfWidth: number;
+  readonly binStep: number;
+}): number {
+  if (input.cfg.accrueUnmeasuredFees === true || input.cfg.feeShareDilutionRefWidth) {
+    return Math.min(input.sizeUsd / input.tvlUsd, 1);
+  }
+  return activeShareEstimate({
+    positionSizeUsd: input.sizeUsd,
+    poolTvlUsd: input.tvlUsd,
+    rangeHalfWidthBins: input.effectiveHalfWidth,
+    binStep: input.binStep,
+  });
 }
 
 export function runBacktestFromTicks(
@@ -757,6 +764,21 @@ export function runBacktestFromTicks(
     if (hasPosition) return;
     enterAttempts++;
     rejections[tag] = (rejections[tag] ?? 0) + 1;
+  }
+
+  /**
+   * Pre-filter verdict handling (live parity): the pre-filter gates ENTER
+   * only. With no position the tick is skipped; held positions proceed
+   * through accrual + kernel so deteriorating TVL/auth cannot suppress the
+   * exits that protect them (Policy.tla SafetyPrecedence). Returns true
+   * when the tick must be skipped.
+   */
+  function handlePrefilterRejection(tick: HistoryTick, tag: string | null): boolean {
+    if (tag === null) return false;
+    recordRejection(tag);
+    if (hasPosition) return false;
+    skipTick(tick);
+    return true;
   }
 
   function recordExit(reason: string, atTick: number, realizedValueUsd: number): void {
@@ -847,7 +869,13 @@ export function runBacktestFromTicks(
     // Fee share is the deployed position size, not the whole portfolio; fall
     // back to the portfolio value when no position size is recorded yet.
     const size = positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
-    const positionShare = Math.min(size / tvl, 1);
+    const positionShare = resolveReplayFeeShare({
+      cfg,
+      sizeUsd: size,
+      tvlUsd: tvl,
+      effectiveHalfWidth,
+      binStep: tick.pool.binStep,
+    });
     // Concentration-aware dilution: a position spread over `effectiveHalfWidth`
     // bins captures ~(refWidth ÷ effectiveWidth) of the fee income the
     // width-independent model assigns, because the same capital is thinned
@@ -955,10 +983,12 @@ export function runBacktestFromTicks(
     ) {
       driftWindowAnchorIdx++;
     }
-    const driftSnapshots = ticks.slice(driftWindowAnchorIdx, i).map((t) => ({
-      currentPrice: t.pool.currentPrice,
-      timestamp: t.pool.timestamp,
-    }));
+    // snapshotPriceDrift reads only element [0] (the window anchor), so
+    // pass the anchor alone — O(1) per tick instead of O(window).
+    const anchorTick = ticks[driftWindowAnchorIdx];
+    const driftSnapshots = [
+      { currentPrice: anchorTick!.pool.currentPrice, timestamp: anchorTick!.pool.timestamp },
+    ];
     const previousTick = i > 0 ? ticks[i - 1]! : undefined;
     const metrics = strategy.computeMetrics(
       tick.pool,
@@ -976,11 +1006,7 @@ export function runBacktestFromTicks(
     const auth = strategy.checkVolumeAuthenticity(tick.pool, tick.pool.statsSource === "datapi");
 
     const rejectionTag = evaluateTickPreFilter(tick, metrics, auth);
-    if (rejectionTag !== null) {
-      recordRejection(rejectionTag);
-      skipTick(tick);
-      continue;
-    }
+    if (handlePrefilterRejection(tick, rejectionTag)) continue;
 
     const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
     const feesThisTick = accrueFees(i, inRange);
@@ -1017,6 +1043,12 @@ export function runBacktestFromTicks(
       hasPosition = true;
       positionSizeUsd = replay.adjustedSizeUsd;
       positionPeakUsd = positionSizeUsd;
+      // Re-center the range on ENTER (live recommendBinRange at the active
+      // bin): the range was initialized once at tick 0, so without this a
+      // re-entry days later was marked/accrued against a stale range around
+      // an old price — instant-OOR or wrong-shape IL arbitrarily far from live.
+      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
       const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
       value -= entryCostUsd;
       admitted++;
@@ -1114,15 +1146,10 @@ export function runBacktestFromTicks(
         referencePrice = tick.pool.currentPrice;
         referenceBinId = tick.pool.activeBinId;
         lastRebalanceTick = tickIndex;
-        const feesInNextWindow = sumFeesInNextWindow(
-          ticks,
-          tickIndex,
-          cfg.minHoldTicks,
-          currentLowerBinId,
-          currentUpperBinId,
-          feesForTick,
-        );
-        if (feesInNextWindow > totalCost) wins++;
+        // No lookahead win labeling: the old code peeked at future ticks'
+        // fees to count rebalance "wins", contaminating the ranking
+        // tiebreak with hindsight. winRate stays 0 (inert tiebreak);
+        // exit quality is reported via Exit WR from realized outcomes.
       }
       return value;
     }
