@@ -60,6 +60,21 @@ import {
   positionOwnerFilter,
   positionV2Filter,
 } from "./position-layout.js";
+import {
+  BIN_ARRAY_BINS_OFFSET,
+  BIN_SLOT_SIZE,
+  LB_PAIR_ACTIVE_SLICE,
+  binArrayIndexFor,
+  decodeActiveSlice,
+  decodeBinSlot,
+  deriveBinArrayPda,
+  pricePerTokenString,
+  slotIndexFor,
+  sliceWindowForArray,
+  u128PriceToDecimalString,
+  type ArraySliceWindow,
+  type BinSlot,
+} from "./bin-layout.js";
 import { getPrismUserConfigDir } from "./paths.js";
 import type { BinData, EntryDepositMode, EntryStrategySpec } from "./types.js";
 import {
@@ -2445,20 +2460,231 @@ export const makeAdapterLive = (
         }
       }
 
+      // ─── Sliced hot reads (BR4) ────────────────────────────────────────────
+      // getActiveBin/getBinsAroundActiveBin via 6 B + slot-sized slices
+      // instead of full accounts (see bin-layout.ts). Any anomaly (short
+      // read, missing array, binStep drift vs the cached client) returns
+      // null and the caller falls back to the SDK path unchanged.
+      function fetchSlicedActiveBin(
+        poolAddress: string,
+        dlmm: MeteoraDlmmClient,
+      ): Effect.Effect<{ binId: number; price: string; pricePerToken: string } | null, Error> {
+        return Effect.gen(function* () {
+          const poolPk = new PublicKey(poolAddress);
+          const active = yield* readActiveSlice(poolPk);
+          if (active === null || active.binStep !== Number(dlmm.lbPair.binStep)) return null;
+          const slot = yield* fetchSlicedBinSlot(poolPk, active.activeId, active.activeId);
+          if (slot === null) return null;
+          // Consistency: the pool must not have moved between the lbPair
+          // slice and the slot slice (separate rpcCalls may span slots).
+          const verify = yield* readActiveSlice(poolPk);
+          if (verify === null || verify.activeId !== active.activeId) return null;
+          const price = u128PriceToDecimalString(slot.priceU128);
+          const priceNum = Number(price);
+          if (!Number.isFinite(priceNum) || priceNum <= 0) return null;
+          return {
+            binId: active.activeId,
+            price,
+            pricePerToken: pricePerTokenString(
+              priceNum,
+              dlmm.tokenX.mint.decimals,
+              dlmm.tokenY.mint.decimals,
+            ),
+          };
+        });
+      }
+
+      /**
+       * Fresh (activeId, binStep) via the 6 B lbPair slice. Length-validated:
+       * a provider that ignores dataSlice returns the full account, whose
+       * bytes would decode as garbage at these offsets — treat any length
+       * mismatch as anomalous (caller falls back to the SDK read).
+       */
+      function readActiveSlice(
+        poolPk: PublicKey,
+      ): Effect.Effect<{ activeId: number; binStep: number } | null, Error> {
+        return Effect.gen(function* () {
+          const lbInfo = yield* rpcCall((conn) =>
+            conn.getAccountInfo(poolPk, {
+              dataSlice: { ...LB_PAIR_ACTIVE_SLICE },
+            }),
+          );
+          if (lbInfo === null) return null;
+          // SAFETY: base64+sliced reads return Buffer data at runtime
+          // (verified live); slicedBytes also handles the tuple shape.
+          const bytes = slicedBytes(lbInfo.data as Buffer);
+          if (bytes.length !== LB_PAIR_ACTIVE_SLICE.length) return null;
+          return decodeActiveSlice(bytes);
+        });
+      }
+
+      /** One bin slot via a 144 B slice; null when the array account is absent/short. */
+      function fetchSlicedBinSlot(
+        poolPk: PublicKey,
+        arrayBinId: number,
+        targetBinId: number,
+      ): Effect.Effect<BinSlot | null, Error> {
+        return Effect.gen(function* () {
+          const arrayIndex = binArrayIndexFor(arrayBinId);
+          const slot = slotIndexFor(targetBinId, arrayIndex);
+          const pda = deriveBinArrayPda(poolPk, arrayIndex);
+          const info = yield* rpcCall((conn) =>
+            conn.getAccountInfo(pda, {
+              dataSlice: {
+                offset: BIN_ARRAY_BINS_OFFSET + slot * BIN_SLOT_SIZE,
+                length: BIN_SLOT_SIZE,
+              },
+            }),
+          );
+          if (info === null) return null;
+          // SAFETY: same base64+slice runtime shape as readActiveSlice.
+          // Length-validated: a full-account response (provider ignored the
+          // slice) must never be decoded as a slot.
+          const bytes = slicedBytes(info.data as Buffer);
+          if (bytes.length !== BIN_SLOT_SIZE) return null;
+          return decodeBinSlot(bytes);
+        });
+      }
+
+      /**
+       * One array window via a single slice. Null account = zero-fill
+       * (uninitialized array) UNLESS the window contains the active bin —
+       * then the read is anomalous and the caller falls back. Length-
+       * validated against the requested window (see readActiveSlice).
+       */
+      function fetchSlicedArrayWindow(
+        poolPk: PublicKey,
+        window: ArraySliceWindow,
+        activeId: number,
+        decimalsX: number,
+        decimalsY: number,
+      ): Effect.Effect<MeteoraDlmmBinsAround["bins"] | null, Error> {
+        return Effect.gen(function* () {
+          const pda = deriveBinArrayPda(poolPk, window.arrayIndex);
+          const info = yield* rpcCall((conn) =>
+            conn.getAccountInfo(pda, {
+              dataSlice: { offset: window.offset, length: window.length },
+            }),
+          );
+          const slotCount = window.length / BIN_SLOT_SIZE;
+          const bins: MeteoraDlmmBinsAround["bins"] = [];
+          // SAFETY: same base64+slice runtime shape as readActiveSlice;
+          // validated below before any slot decode.
+          const bytes = info === null ? null : slicedBytes(info.data as Buffer);
+          if (bytes !== null && bytes.length !== window.length) return null;
+          for (let s = 0; s < slotCount; s += 1) {
+            const binId = window.startBinId + s;
+            if (bytes === null) {
+              if (binId === activeId) return null;
+              bins.push({ binId, price: "", xAmount: 0n, yAmount: 0n, supply: 0n });
+              continue;
+            }
+            const slot = decodeBinSlot(bytes.subarray(s * BIN_SLOT_SIZE, (s + 1) * BIN_SLOT_SIZE));
+            if (slot === null) return null;
+            const price = u128PriceToDecimalString(slot.priceU128);
+            bins.push({
+              binId,
+              price,
+              // Every bin carries its scaled price so buildBinsAroundMemo
+              // never retains a stale/empty pricePerToken (BR4 review High).
+              pricePerToken: pricePerTokenString(Number(price), decimalsX, decimalsY),
+              xAmount: slot.xAmount,
+              yAmount: slot.yAmount,
+              supply: slot.supply,
+            });
+          }
+          return bins;
+        });
+      }
+
+      function fetchSlicedBinsAround(
+        poolAddress: string,
+        dlmm: MeteoraDlmmClient,
+        halfRange: number,
+      ): Effect.Effect<MeteoraDlmmBinsAround | null, Error> {
+        return Effect.gen(function* () {
+          const poolPk = new PublicKey(poolAddress);
+          const active = yield* readActiveSlice(poolPk);
+          if (active === null || active.binStep !== Number(dlmm.lbPair.binStep)) return null;
+          const lo = active.activeId - halfRange;
+          const hi = active.activeId + halfRange;
+          const bins: MeteoraDlmmBinsAround["bins"] = [];
+          for (
+            let arrayIndex = binArrayIndexFor(lo);
+            arrayIndex <= binArrayIndexFor(hi);
+            arrayIndex += 1
+          ) {
+            const window = sliceWindowForArray(lo, hi, arrayIndex);
+            if (window === null) continue;
+            const windowBins = yield* fetchSlicedArrayWindow(
+              poolPk,
+              window,
+              active.activeId,
+              dlmm.tokenX.mint.decimals,
+              dlmm.tokenY.mint.decimals,
+            );
+            if (windowBins === null) return null;
+            bins.push(...windowBins);
+          }
+          // Consistency: active bin must not have moved across the reads
+          // (separate rpcCalls may span slots/endpoints) — mixed snapshots
+          // would mark reserves known from two different chain states.
+          const verify = yield* readActiveSlice(poolPk);
+          if (verify === null || verify.activeId !== active.activeId) return null;
+          return { activeBin: active.activeId, bins };
+        });
+      }
+
+      /**
+       * Generation guard (BR4 review): a slow in-flight read must never
+       * overwrite a memo entry written by a NEWER snapshot that started
+       * after it. `startedAt` is the reader's fetch-start stamp; entries
+       * stamped later win regardless of completion order.
+       */
+      function setActiveBinMemoIfNewer(
+        poolAddress: string,
+        startedAt: number,
+        entry: ActiveBinMemo,
+      ): void {
+        const existing = activeBinMemo.get(poolAddress);
+        if (existing !== undefined && existing.fetchedAt > startedAt) return;
+        activeBinMemo.set(poolAddress, entry);
+      }
+
       function memoizedActiveBin(
         poolAddress: string,
         dlmm: MeteoraDlmmClient,
       ): Effect.Effect<{ binId: number; price: string; pricePerToken: string }, Error> {
         return Effect.gen(function* () {
+          const startedAt = Date.now();
           pruneActiveBinMemo();
           const memo = activeBinMemo.get(poolAddress);
           if (memo && Date.now() - memo.fetchedAt < ACTIVE_BIN_MEMO_TTL_MS) {
             return { binId: memo.binId, price: memo.price, pricePerToken: memo.pricePerToken };
           }
+          const sliced = yield* fetchSlicedActiveBin(poolAddress, dlmm).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+          );
+          if (sliced !== null) {
+            setActiveBinMemoIfNewer(poolAddress, startedAt, {
+              binId: sliced.binId,
+              price: sliced.price,
+              pricePerToken: sliced.pricePerToken,
+              fetchedAt: Date.now(),
+              halfRange: 0,
+              binsAround: null,
+            });
+            return sliced;
+          }
+          // Sliced read anomalous/unavailable — SDK fallback (full-account
+          // reads). Warned so fallback rate is observable via the meter/logs.
+          logger.warn("Sliced active-bin read unavailable — SDK fallback", {
+            pool: poolAddress,
+          });
           const activeBin = yield* paceAnyRpc().pipe(
             Effect.andThen(Effect.tryPromise(() => dlmm.getActiveBin())),
           );
-          activeBinMemo.set(poolAddress, {
+          setActiveBinMemoIfNewer(poolAddress, startedAt, {
             binId: activeBin.binId,
             price: activeBin.price,
             pricePerToken: activeBin.pricePerToken ?? activeBin.price,
@@ -2480,6 +2706,7 @@ export const makeAdapterLive = (
         halfRange: number,
       ): Effect.Effect<MeteoraDlmmBinsAround, Error> {
         return Effect.gen(function* () {
+          const startedAt = Date.now();
           pruneActiveBinMemo();
           const memo = activeBinMemo.get(poolAddress);
           if (
@@ -2489,12 +2716,32 @@ export const makeAdapterLive = (
             const cached = memo.binsAround;
             if (cached !== null) return cached;
           }
+          const slicedBins = yield* fetchSlicedBinsAround(poolAddress, dlmm, halfRange).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+          );
+          if (slicedBins !== null) {
+            setActiveBinMemoIfNewer(
+              poolAddress,
+              startedAt,
+              buildBinsAroundMemo(slicedBins, memo, halfRange),
+            );
+            return slicedBins;
+          }
+          // Sliced read anomalous/unavailable — SDK fallback (see above).
+          logger.warn("Sliced bins-around read unavailable — SDK fallback", {
+            pool: poolAddress,
+            halfRange,
+          });
           const bins = yield* paceAnyRpc().pipe(
             Effect.andThen(
               Effect.tryPromise(() => dlmm.getBinsAroundActiveBin(halfRange, halfRange)),
             ),
           );
-          activeBinMemo.set(poolAddress, buildBinsAroundMemo(bins, memo, halfRange));
+          setActiveBinMemoIfNewer(
+            poolAddress,
+            startedAt,
+            buildBinsAroundMemo(bins, memo, halfRange),
+          );
           return bins;
         });
       }
