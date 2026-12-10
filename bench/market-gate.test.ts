@@ -7,6 +7,7 @@ import {
   marketLegPasses,
   mintAuthorityRejectReason,
   resolveMarketScanConfig,
+  resolveUniversePageSize,
   type MarketGateConfig,
 } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
@@ -519,5 +520,21 @@ describe("fee-window spike guard", () => {
     expect(result.rejected.find((r) => r.address === "major-sol-usdc")!.reason).toMatch(
       /major-pair floor/,
     );
+  });
+});
+
+describe("resolveUniversePageSize (BR1 wire reduction)", () => {
+  it("derives 150 at the default topK 30 and scales with the active set", () => {
+    expect(resolveUniversePageSize(30, undefined)).toBe(150); // clamp floor
+    expect(resolveUniversePageSize(30, 0)).toBe(150); // 0 = derived sentinel
+    expect(resolveUniversePageSize(100, undefined)).toBe(300);
+    expect(resolveUniversePageSize(200, undefined)).toBe(600);
+    expect(resolveUniversePageSize(500, undefined)).toBe(1000); // clamp ceiling
+  });
+
+  it("honors an explicit positive override verbatim (floored, capped)", () => {
+    expect(resolveUniversePageSize(30, 250)).toBe(250);
+    expect(resolveUniversePageSize(30, 250.9)).toBe(250);
+    expect(resolveUniversePageSize(30, 5000)).toBe(1000);
   });
 });
