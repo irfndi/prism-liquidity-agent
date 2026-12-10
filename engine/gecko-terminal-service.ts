@@ -53,6 +53,37 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // cannot absorb.
 
 const DEFAULT_REQUEST_INTERVAL_MS = 2_100;
+// BR5: response cache — this was the only HTTP client with none, so a
+// datapi+DexScreener outage refetched every pool every cycle (and paid the
+// 2.1 s pacing slot each time). Successes cache 5 min (stats are 24h-window
+// aggregates; modeled fees abstain downstream anyway). Failures are NOT
+// cached: the null fall-through + pacing backstop keep working as before.
+const GECKO_STATS_CACHE_TTL_MS = 300_000;
+const geckoStatsCache = new Map<
+  string,
+  { readonly stats: GeckoPoolStats; readonly fetchedAt: number }
+>();
+
+/** Drop every expired entry (write-path sweep; see readGeckoStatsCache). */
+function pruneGeckoStatsCache(now: number): void {
+  for (const [key, entry] of geckoStatsCache) {
+    if (now - entry.fetchedAt >= GECKO_STATS_CACHE_TTL_MS) {
+      geckoStatsCache.delete(key);
+    }
+  }
+}
+
+function readGeckoStatsCache(cacheKey: string): GeckoPoolStats | null {
+  const cached = geckoStatsCache.get(cacheKey);
+  if (cached === undefined) return null;
+  if (Date.now() - cached.fetchedAt >= GECKO_STATS_CACHE_TTL_MS) {
+    // Evict expired entries on read so the map stays bounded by pools
+    // touched within one TTL window (BR5 review).
+    geckoStatsCache.delete(cacheKey);
+    return null;
+  }
+  return cached.stats;
+}
 // Absolute timestamp of the next slot a request may occupy. Reserved
 // synchronously (before any await) so concurrent callers cannot all pass the
 // pacing check at once and burst past the keyless rate limit.
@@ -262,6 +293,11 @@ export async function getGeckoPoolStats(
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const effectiveBase = resolveGeckoBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
   const url = `${effectiveBase}/networks/solana/pools/${poolAddress}`;
+  // Key includes the endpoint: a different baseUrl (env override/tests)
+  // must never be served stats fetched from another host (BR5 review).
+  const cacheKey = `${effectiveBase}|${poolAddress}|${options.baseFeeRate}`;
+  const cachedStats = readGeckoStatsCache(cacheKey);
+  if (cachedStats !== null) return cachedStats;
 
   // Pace toward the 30 req/min keyless limit (see the pacing constants above).
   // JS is single-threaded: reserving the next slot is a synchronous
@@ -295,6 +331,12 @@ export async function getGeckoPoolStats(
       });
       return null;
     }
+    // Sweep expired entries on write so pools that leave the scan set
+    // cannot accumulate unboundedly (read-path eviction only covers keys
+    // that are requested again).
+    const writeNow = Date.now();
+    pruneGeckoStatsCache(writeNow);
+    geckoStatsCache.set(cacheKey, { stats: parsed, fetchedAt: writeNow });
     return parsed;
   } catch (err) {
     logger.warn("GeckoTerminal fetch failed — falling through to next stats source", {

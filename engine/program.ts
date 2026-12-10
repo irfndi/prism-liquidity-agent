@@ -355,13 +355,15 @@ function postEngineStatus(
   status: "running" | "stopped",
   positions: number,
   unrealizedPnlUsd: number,
-): Effect.Effect<void> {
+): Effect.Effect<boolean> {
   const DEFAULT_API_BASE_URL = "https://prism-api.irfndi.workers.dev";
   const TIMEOUT_MS = 5_000;
   return Effect.gen(function* () {
     const baseUrl = process.env.PRISM_API_URL ?? DEFAULT_API_BASE_URL;
     const apiKey = yield* Effect.sync(readEngineStatusApiKey);
-    if (apiKey == null) return;
+    // No credentials: nothing to send — counts as delivered for throttle
+    // purposes (retrying every cycle ages nothing but also sends nothing).
+    if (apiKey == null) return true;
     const response = yield* Effect.tryPromise(() =>
       fetch(`${baseUrl}/v1/agent-status/report`, {
         method: "POST",
@@ -375,10 +377,15 @@ function postEngineStatus(
     );
     if (!response.ok) {
       statusLogger.warn("Engine status report rejected", { status: response.status });
+      return false;
     }
+    return true;
   }).pipe(
     Effect.catchCause((cause) =>
-      Effect.sync(() => statusLogger.warn("Engine status report failed", { cause: String(cause) })),
+      Effect.sync(() => {
+        statusLogger.warn("Engine status report failed", { cause: String(cause) });
+        return false;
+      }),
     ),
   );
 }
@@ -6554,6 +6561,13 @@ export const program = Effect.gen(function* () {
       return null;
     });
   let lastSnapshotPruneAt = 0;
+  // BR5: status-heartbeat throttle. The 46 B report body is trivial, but a
+  // per-cycle POST at fast cadence pays full request/TLS overhead per cycle
+  // (~1 MB/day at 60 s for registered installs; handshakes dominate). A
+  // 15-min cadence keeps liveness semantics with ~99% fewer requests. The
+  // shutdown report bypasses the throttle (separate call site).
+  let lastHeartbeatAtMs = 0;
+  const HEARTBEAT_MIN_INTERVAL_MS = 900_000;
   // Lower bound (epoch ms) of the next per-cycle PnL audit window. Advances
   // after every completed audit so closes from cycles that never reach
   // finalizeScanCycle (empty scan set after the settlement phase) are still
@@ -9512,17 +9526,33 @@ export const program = Effect.gen(function* () {
           });
         }
       }
-      // Report engine status to the Prism Cloud API after every scan cycle.
-      // PnL is the aggregate UNREALIZED figure across tracked positions and
-      // INCLUDES claimed fees + claimed rewards (which live on PositionRecord, not
+      // Report engine status to the Prism Cloud API, throttled to 15 min
+      // (BR5 — per-cycle POSTs were ~99% handshake overhead). PnL is the
+      // aggregate UNREALIZED figure across tracked positions and INCLUDES
+      // claimed fees + claimed rewards (which live on PositionRecord, not
       // the reduced PositionSnapshot), matching the canonical unrealized-PnL
       // formula in engine/pnl.ts. Forked fire-and-forget so a transient report
       // never blocks the cycle.
       {
-        const pnl = computeCycleUnrealizedPnl(trackedPositions);
-        yield* Effect.forkChild(postEngineStatus("running", trackedPositions.size, pnl)).pipe(
-          Effect.asVoid,
-        );
+        const heartbeatNow = Date.now();
+        if (heartbeatNow - lastHeartbeatAtMs >= HEARTBEAT_MIN_INTERVAL_MS) {
+          const pnl = computeCycleUnrealizedPnl(trackedPositions);
+          // Stamp on completion, not on attempt (BR5 review): a failed POST
+          // retries in ~60 s instead of suppressing for the full 15 min;
+          // a delivered one starts the full throttle window.
+          yield* Effect.forkChild(
+            postEngineStatus("running", trackedPositions.size, pnl).pipe(
+              Effect.tap((delivered) =>
+                Effect.sync(() => {
+                  lastHeartbeatAtMs = delivered
+                    ? Date.now()
+                    : Date.now() - HEARTBEAT_MIN_INTERVAL_MS + 60_000;
+                }),
+              ),
+              Effect.asVoid,
+            ),
+          );
+        }
       }
       scanCount += 1;
       yield* maybeSendAgentCheckin("periodic").pipe(Effect.catch(() => Effect.void));

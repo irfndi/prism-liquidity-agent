@@ -170,27 +170,40 @@ function mockRpcAndBalances() {
   vi.spyOn(Connection.prototype, "getBalance").mockImplementation(() =>
     Promise.resolve(Number(dlmmState.nativeLamports)),
   );
-  vi.spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(
-    (_owner, filter) => {
-      // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-      const mint = (filter as { mint: PublicKey }).mint.toBase58();
-      const amount = dlmmState.tokenBalances.get(mint) ?? 0n;
-      const value =
-        amount === 0n
-          ? []
-          : [
-              {
+  // BR5: readTokenBalance switched to unparsed reads + local unpackAccount.
+  // Serve raw 165 B token accounts (mint@0, owner@32, amount u64@64, state@108=1).
+  vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation((_owner, filter) => {
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const mint = (filter as { mint: PublicKey }).mint;
+    const amount = dlmmState.tokenBalances.get(mint.toBase58()) ?? 0n;
+    const value =
+      amount === 0n
+        ? []
+        : [
+            (() => {
+              const data = Buffer.alloc(165);
+              mint.toBuffer().copy(data, 0);
+              Keypair.generate().publicKey.toBuffer().copy(data, 32);
+              data.writeBigUInt64LE(amount, 64);
+              data.writeUInt8(1, 108); // state = initialized
+              return {
                 pubkey: Keypair.generate().publicKey,
                 account: {
-                  data: {
-                    parsed: { info: { tokenAmount: { amount: amount.toString() } } },
-                  },
+                  data,
+                  executable: false,
+                  lamports: 2_039_280,
+                  owner: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+                  rentEpoch: 0,
                 },
-              },
-            ];
-      return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
-    },
-  );
+              };
+            })(),
+          ];
+    return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
+  });
+  // NOTE (BR5 review): no getParsedTokenAccountsByOwner stub here on
+  // purpose — entry balance reads must go through the unparsed path above.
+  // (Holdings enumeration stays parsed in prod; its tests stub it in
+  // adapter-prices.test.ts.)
   vi.spyOn(Connection.prototype, "getTokenAccountBalance").mockImplementation(() =>
     Promise.resolve(
       asOwner<never>({

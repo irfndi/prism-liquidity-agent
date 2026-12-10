@@ -158,6 +158,30 @@ describe("getGeckoPoolStats", () => {
     expect(stats!.tvlUsd).toBeCloseTo(4_947_464.8465);
   });
 
+  it("BR5: caches successes for 5 min — second call never fetches", async () => {
+    const fetchImpl = vi.fn(() =>
+      Promise.resolve(new Response(JSON.stringify(LIVE_RESPONSE), { status: 200 })),
+    );
+    const first = await getGeckoPoolStats("CacheTestPoolBR5", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    const second = await getGeckoPoolStats("CacheTestPoolBR5", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("BR5: failures are not cached — a retry refetches", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(new Response("{}", { status: 429 })));
+    await getGeckoPoolStats("CacheMissPoolBR5", { baseFeeRate: BASE_FEE_RATE, fetchImpl });
+    await getGeckoPoolStats("CacheMissPoolBR5", { baseFeeRate: BASE_FEE_RATE, fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it.each([404, 429, 500, 503])("returns null on HTTP %i (fail-through)", async (status) => {
     const stats = await getGeckoPoolStats("SomePool", {
       baseFeeRate: BASE_FEE_RATE,
