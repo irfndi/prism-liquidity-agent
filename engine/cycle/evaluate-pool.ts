@@ -1,6 +1,24 @@
 import { evaluateRisk, type RiskConfig } from "../risk-service.js";
-import type { ActionType, AgentDecision, PoolMetrics, Position } from "../types.js";
+import type { ActionType, AgentDecision, PoolMetrics, Position, SignalWeights } from "../types.js";
+import { hasMeasuredFees, hasMeasuredVolume } from "../types.js";
 import type { RiskContext } from "../services.js";
+import {
+  driftGateRejected,
+  entryConfidenceForMetrics,
+  passesMeasuredCandidateGates,
+  weightedEntryScore,
+} from "../strategy-service.js";
+import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
+
+/** Default signal weights (all-1.0, as the live program seeds evolution). */
+const DEFAULT_SIGNAL_WEIGHTS: SignalWeights = {
+  feeIlRatio: 1,
+  volumeAuthenticity: 1,
+  binUtilization: 1,
+  tvlUsd: 1,
+  tvlVelocity: 1,
+  updatedAt: 0,
+};
 
 export interface ReplayPosition {
   readonly positionPubKey: string;
@@ -30,9 +48,30 @@ export interface ReplayEvaluationInput {
   readonly openPositions: readonly ReplayPosition[];
   readonly portfolioValueUsd: number;
   readonly recentPnlUsd: number;
-  readonly memoryWarningCount: number;
-  readonly confidenceThreshold: number;
   readonly trailingStopPct: number;
+  /**
+   * ENTER quality chain inputs (live parity). All optional with live
+   * defaults so legacy kernel callers keep the pre-chain behavior ONLY
+   * where a field is absent — the driver always supplies them.
+   */
+  /** Net active-bin drift over the recent ring (driver-stamped, like live). */
+  readonly netDriftBins?: number | undefined;
+  /** Momentum reference/boost for confidence + score (live defaults 20 / 0.05). */
+  readonly momentumReferenceBins?: number | undefined;
+  readonly momentumConfBoost?: number | undefined;
+  /** Hard fee/IL ENTER floor + candidate multiple base (live default 1.2). */
+  readonly minFeeIlRatio?: number | undefined;
+  readonly weightedEntryScoreThreshold?: number | undefined;
+  readonly signalWeights?: SignalWeights | undefined;
+  readonly maxNegativeDriftBins?: number | undefined;
+  readonly minPoolTvlUsd?: number | undefined;
+  /**
+   * Cash available for sizing. When present, ENTER size comes from
+   * `computeEntrySizeUsd` (live formula) instead of `proposedSizeUsd`.
+   */
+  readonly walletBalanceUsd?: number | undefined;
+  readonly maxEntrySizeUsd?: number | undefined;
+  readonly entrySizeFloorUsd?: number | undefined;
   readonly risk: RiskConfig;
   readonly proposedSizeUsd: number;
   /** Master switch for the IL-dominance fast EXIT (default false = off). */
@@ -128,6 +167,128 @@ function resolveReplayAction(
   return "ENTER";
 }
 
+interface EnterGateReject {
+  readonly tag: string;
+  readonly reasoning: string;
+}
+
+/**
+ * Live ENTER quality chain in live order (drift → fee/IL hard floor →
+ * measured candidate conditions → weighted score), returning the first
+ * rejection in live tag vocabulary, or null when the slot may proceed to
+ * confidence/sizing/risk. Expected-profit gating is wired separately
+ * (needs captured fee windows; see ops/backtest honest-accrual notes).
+ */
+function resolveMeasuredGateReject(
+  input: ReplayEvaluationInput,
+  minFeeIlRatio: number,
+): EnterGateReject | null {
+  const metrics = input.metrics;
+  const netDriftBins = input.netDriftBins ?? 0;
+  if (driftGateRejected(netDriftBins, input.maxNegativeDriftBins ?? -8)) {
+    return {
+      tag: "[drift-gate]",
+      reasoning: `[drift-gate] net drift ${netDriftBins} bins below floor — falling price, no momentum entry`,
+    };
+  }
+  if (
+    input.ilProtectionEnabled === true &&
+    hasMeasuredFees(metrics) &&
+    metrics.feeIlRatio < minFeeIlRatio
+  ) {
+    return {
+      tag: "[fee-il-gate]",
+      reasoning: `[fee-il-gate] Fee/IL ratio ${metrics.feeIlRatio.toFixed(2)} below minimum ${minFeeIlRatio}`,
+    };
+  }
+  if (
+    !passesMeasuredCandidateGates(
+      hasMeasuredFees(metrics),
+      metrics.feeIlRatio,
+      minFeeIlRatio,
+      hasMeasuredVolume(metrics),
+      metrics.volumeAuthenticity,
+      metrics.binUtilizationKnown,
+      metrics.binUtilization,
+      metrics.pool.tvlUsd,
+      input.minPoolTvlUsd ?? 50_000,
+    )
+  ) {
+    return {
+      tag: "[candidate-gate]",
+      reasoning: "[candidate-gate] measured candidate conditions not met",
+    };
+  }
+  return null;
+}
+
+function resolveEnterGateReject(
+  input: ReplayEvaluationInput,
+  momentumMetrics: PoolMetrics,
+): EnterGateReject | null {
+  const minFeeIlRatio = input.minFeeIlRatio ?? 1.2;
+  const measuredReject = resolveMeasuredGateReject(input, minFeeIlRatio);
+  if (measuredReject !== null) return measuredReject;
+  const entryScore = weightedEntryScore(
+    momentumMetrics,
+    input.signalWeights ?? DEFAULT_SIGNAL_WEIGHTS,
+    {
+      referenceBins: input.momentumReferenceBins ?? 20,
+      scoreWeight: 0.15,
+    },
+  );
+  const scoreThreshold = input.weightedEntryScoreThreshold ?? 1.8;
+  if (!(entryScore > scoreThreshold)) {
+    return {
+      tag: "[weighted-score]",
+      reasoning: `[weighted-score] score ${entryScore.toFixed(3)} <= threshold ${scoreThreshold}`,
+    };
+  }
+  return null;
+}
+
+interface PreparedEnter {
+  readonly confidence: number;
+  readonly proposedSizeUsd: number;
+  readonly reject: EnterGateReject | null;
+}
+
+/** Confidence + gate chain + cash sizing for a replay ENTER slot. */
+function prepareReplayEnter(
+  input: ReplayEvaluationInput,
+  momentumMetrics: PoolMetrics,
+): PreparedEnter {
+  const confidence = entryConfidenceForMetrics(momentumMetrics, {
+    referenceBins: input.momentumReferenceBins ?? 20,
+    confBoost: input.momentumConfBoost ?? 0.05,
+  });
+  const gateReject = resolveEnterGateReject(input, momentumMetrics);
+  if (gateReject !== null) {
+    return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: gateReject };
+  }
+  if (input.walletBalanceUsd === undefined) {
+    return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: null };
+  }
+  const proposedSizeUsd = computeEntrySizeUsd({
+    walletBalanceUsd: input.walletBalanceUsd,
+    tvlUsd: input.metrics.pool.tvlUsd,
+    maxSizeUsd: input.maxEntrySizeUsd,
+    floorUsd: input.entrySizeFloorUsd,
+  });
+  const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+  if (proposedSizeUsd < floorUsd) {
+    return {
+      confidence,
+      proposedSizeUsd,
+      reject: {
+        tag: "[entry-size]",
+        reasoning: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${floorUsd}`,
+      },
+    };
+  }
+  return { confidence, proposedSizeUsd, reject: null };
+}
+
 /** Human-readable reasoning mirroring the live engine's decision vocabulary. */
 function describeReplayDecision(
   action: ActionType,
@@ -142,10 +303,15 @@ function describeReplayDecision(
   return "Replay position remains within trailing-stop limit";
 }
 
-export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluation {
-  const position = input.position;
+interface ReplayExitContext {
+  readonly ilDominanceReason: string | null;
+  readonly drawdown: number;
+  readonly action: ActionType;
+}
 
-  // ── IL-dominance fast EXIT (W15 seam) ────────────────────────────────────
+/** IL-dominance + trailing-stop prelude (live exit order: IL first). */
+function resolveReplayExitContext(input: ReplayEvaluationInput): ReplayExitContext {
+  const position = input.position;
   // Mirrors the live engine: fires only when IL protection is on, the position
   // is actively out of range (fees stopped accruing → pure bleed), IL is real
   // (HODL > LP value), and it exceeds both cumulative fees × factor and the USD
@@ -155,21 +321,43 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
   const factor = input.ilDominanceExitFactor ?? 2;
   const minUsd = input.ilDominanceMinUsd ?? 5;
   const ilDominanceReason = resolveIlDominanceReason(position, ilEnabled, factor, minUsd);
-
   const drawdown = position
     ? Math.max(0, (position.highestValueUsd - position.currentValueUsd) / position.highestValueUsd)
     : 0;
   const action = resolveReplayAction(position, drawdown, input.trailingStopPct, ilDominanceReason);
-  const confidence = Math.max(
-    0,
-    Math.min(1, 0.75 - input.memoryWarningCount * 0.05 + (input.metrics.farmAprPct ?? 0) / 1000),
-  );
+  return { ilDominanceReason, drawdown, action };
+}
+
+export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluation {
+  const { ilDominanceReason, drawdown, action } = resolveReplayExitContext(input);
+  // Provenance-aware confidence on the drift-stamped metrics copy (live:
+  // momentumMetrics). The invented 0.75-constant formula is gone — replay
+  // confidence is the same number live would mint for the same metrics.
+  const momentumMetrics: PoolMetrics = { ...input.metrics, netDriftBins: input.netDriftBins ?? 0 };
+  const prepared = prepareReplayEnter(input, momentumMetrics);
+  const confidence = prepared.confidence;
+  const proposedSizeUsd = prepared.proposedSizeUsd;
+  if (action === "ENTER" && prepared.reject !== null) {
+    return {
+      decision: {
+        action,
+        poolAddress: input.poolAddress,
+        confidence,
+        reasoning: prepared.reject.reasoning,
+        positionSizeUsd: proposedSizeUsd,
+      },
+      riskApproved: false,
+      riskReason: prepared.reject.reasoning,
+      adjustedSizeUsd: proposedSizeUsd,
+      rejectTag: prepared.reject.tag,
+    };
+  }
   const decision: AgentDecision = {
     action,
     poolAddress: input.poolAddress,
     confidence,
     reasoning: describeReplayDecision(action, ilDominanceReason, drawdown),
-    ...(action === "ENTER" && { positionSizeUsd: input.proposedSizeUsd }),
+    ...(action === "ENTER" && { positionSizeUsd: proposedSizeUsd }),
   };
   // Live tail parity: HOLD executes nothing, so risk gates are SKIPPED for
   // HOLD decisions (program.ts execution tail). Evaluating risk on HOLD let
@@ -179,7 +367,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
       decision,
       riskApproved: true,
       riskReason: "HOLD executes nothing — risk gates skipped (live parity)",
-      adjustedSizeUsd: input.proposedSizeUsd,
+      adjustedSizeUsd: proposedSizeUsd,
     };
   }
   const openPositions = input.openPositions.map(toRiskPosition);
@@ -195,7 +383,7 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     decision,
     riskApproved: riskResult.approved,
     riskReason: riskResult.reason,
-    adjustedSizeUsd: riskResult.adjustedSizeUsd ?? input.proposedSizeUsd,
+    adjustedSizeUsd: riskResult.adjustedSizeUsd ?? proposedSizeUsd,
   };
   if (!riskResult.approved) {
     result.rejectTag = tagRiskRejection(riskResult.reason);

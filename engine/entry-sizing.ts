@@ -17,10 +17,10 @@ export interface EntrySizeInput {
   readonly walletBalanceUsd: number;
   readonly tvlUsd: number;
   /** Hard dollar ceiling on the entry; defaults to ENTRY_SIZE_CAP_USD. */
-  readonly maxSizeUsd?: number;
+  readonly maxSizeUsd?: number | undefined;
   /** Dust floor; defaults to ENTRY_SIZE_FLOOR_USD ($10). Micro profiles pass
    *  the configured ENTRY_SIZE_FLOOR_USD so the floor follows the profile. */
-  readonly floorUsd?: number;
+  readonly floorUsd?: number | undefined;
 }
 
 /**

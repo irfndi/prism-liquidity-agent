@@ -47,6 +47,10 @@ const BASE_CONFIG: BacktestConfig = {
   minNetBenefitUsd: 0,
   maxRebalances: 5,
   maxPositionsPerPool: 2,
+  // Fixtures sit at TVL 100k; the live candidate gate needs TVL > 2×minTvl
+  // (default 50k → >100k fails). Lower the fixture floor so admission tests
+  // exercise the gates they intend, not the TVL boundary.
+  minPoolTvlUsd: 25_000,
 };
 
 function makeResult(overrides: Partial<BacktestResult>): BacktestResult {
@@ -195,21 +199,21 @@ describe("backtest replay fidelity", () => {
     const roundTripTicks = snapshotsToTicks([
       makeSnapshot({
         timestamp: 1_800_000_000_000,
-        fees24hUsd: 12_000,
+        fees24hUsd: 300,
         activeBinId: 5000,
         currentPrice: 150,
         binArray: makeBinArray(5000),
       }),
       makeSnapshot({
         timestamp: 1_800_000_600_000,
-        fees24hUsd: 12_000,
+        fees24hUsd: 300,
         activeBinId: 5000,
         currentPrice: 150,
         binArray: makeBinArray(5000),
       }),
       makeSnapshot({
         timestamp: 1_801_200_000_000,
-        fees24hUsd: 12_000,
+        fees24hUsd: 300,
         activeBinId: 5002,
         currentPrice: 150 * Math.pow(1.001, 2),
         binArray: makeBinArray(5002),
@@ -245,7 +249,12 @@ describe("backtest replay fidelity", () => {
     });
 
     it("makes a fee-poor completed round trip negative when costs are enabled", () => {
-      const noCosts = runBacktestFromTicks(roundTripTicks, roundTripConfig);
+      const noCosts = runBacktestFromTicks(roundTripTicks, {
+        ...roundTripConfig,
+        entryCostBps: 0,
+        exitCostBps: 0,
+        fixedActionCostUsd: 0,
+      });
       const withCosts = runBacktestFromTicks(roundTripTicks, {
         ...roundTripConfig,
         entryCostBps: 100,
@@ -367,16 +376,18 @@ describe("backtest replay fidelity", () => {
     expect(withTolerance.admitted ?? 0).toBe(without.admitted ?? 0);
   }, 15_000);
 
-  it("rejections carry live-vocabulary tags and the census is consistent (tolerate=true admits)", () => {
-    // With empty-bin tolerance ON, the replay ADMITS — exercising the
-    // admitted-counts-as-an-attempt invariant that the all-rejected case
-    // cannot prove.
+  it("rejections carry live-vocabulary tags and the census is consistent (empty bins reject at candidate gate)", () => {
+    // Kernel parity update: empty-bin ticks pass the tolerant pre-filter but
+    // the candidate gate requires KNOWN bin utilization (live: bins are
+    // fetched fresh, so unknown only on fetch failure) — admitted stays 0
+    // and every attempt is census-counted under a bracket tag.
     const result = runWithBins(
       { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
       true,
     );
     const rejectSum = Object.values(result.rejectionsByReason ?? {}).reduce((a, b) => a + b, 0);
-    expect(result.admitted ?? 0).toBeGreaterThan(0);
+    expect(result.admitted ?? 0).toBe(0);
+    expect(rejectSum).toBeGreaterThan(0);
     expect(result.enterAttempts).toBe((result.admitted ?? 0) + rejectSum);
     for (const tag of Object.keys(result.rejectionsByReason ?? {})) {
       expect(tag).toMatch(/^\[.*\]$/); // live-vocabulary bracket tags
@@ -410,10 +421,11 @@ describe("backtest replay fidelity", () => {
     it("preserves the existing fee amount for fixed 10-minute cadence", () => {
       const result = runFeeHistory([tenMinutes, tenMinutes]);
       // Parity share (datapi ticks): live-paper concentration model, not the
-      // old flat size/TVL slice. halfWidth 10 @ binStep 10 → span 0.02% →
-      // concentration 100 → share capped at 1.
+      // old flat size/TVL slice. Size now comes from computeEntrySizeUsd
+      // (min(5000, 500, 500) = $500); halfWidth 10 @ binStep 10 → span 0.02%
+      // → concentration 100 → share = 500/100000×100 = 0.5.
       const parityShare = activeShareEstimate({
-        positionSizeUsd: 2_000,
+        positionSizeUsd: 500,
         poolTvlUsd: 100_000,
         rangeHalfWidthBins: BASE_CONFIG.halfWidth,
         binStep: 10,
@@ -446,7 +458,7 @@ describe("backtest replay fidelity", () => {
         fixedActionCostUsd: 0,
       });
       const expectedCloseCosts = paperCloseCostsUsd({
-        positionSizeUsd: 2_000,
+        positionSizeUsd: 500,
         ageDays: (3 * tenMinutes) / 86_400_000,
         cumulativeGrossFeesUsd: defaulted.totalFeesUsd,
         swapCostPct: 0.005,
@@ -548,10 +560,12 @@ describe("backtest replay fidelity", () => {
         ...BASE_CONFIG,
         minHoldTicks: 1,
       });
-      // Parity share at halfWidth 10/binStep 10 caps at 1 → ~$2.08/tick
-      // in-range. First segment alone is ~2 accrual ticks; post-re-entry
-      // accrual (5 ticks) must dominate for the total to clear this bar.
-      expect(result.totalFeesUsd).toBeGreaterThan(8);
+      // Parity share at size $500 (computeEntrySizeUsd), halfWidth 10/
+      // binStep 10: share 0.5 → ~$1.04/tick in-range. First segment alone is
+      // ~2 accrual ticks (~$2); post-re-entry accrual (5 ticks) must dominate
+      // for the total to clear this bar — the stale-range bug accrued ~0
+      // after re-entry.
+      expect(result.totalFeesUsd).toBeGreaterThan(5);
     }, 15_000);
   });
 });

@@ -1042,6 +1042,29 @@ function confidenceFromKnownSignals(
   return Math.min(Math.max(confidence, 0), 0.85);
 }
 
+/** Measured-only ENTER candidate conditions (modeled fee/IL never votes). */
+export function passesMeasuredCandidateGates(
+  feeIlRatioKnown: boolean,
+  feeIlRatio: number,
+  minFeeIlRatio: number,
+  volumeAuthKnown: boolean,
+  volumeAuth: number,
+  binUtilKnown: boolean,
+  binUtilization: number,
+  tvlUsd: number,
+  minPoolTvlUsd: number,
+): boolean {
+  const feeIlGate = feeIlRatioKnown ? feeIlRatio > minFeeIlRatio * 1.5 : true;
+  return (
+    feeIlGate &&
+    volumeAuthKnown &&
+    volumeAuth > 0.8 &&
+    binUtilKnown &&
+    binUtilization > 0.4 &&
+    tvlUsd > minPoolTvlUsd * 2
+  );
+}
+
 /** REBALANCE/HOLD-lane confidence: measured fees take the lane formula;
  *  a modeled ratio contributes NOTHING (base only — the modeled number
  *  gets no vote in either direction, and the base alone is what the

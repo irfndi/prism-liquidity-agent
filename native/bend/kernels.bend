@@ -500,5 +500,78 @@ def normal_conf_milli(+fee_il_milli: Nat, neg: Bool, +drift: Nat, +ref: Nat, +we
 def with_hard_floor(+evolved: Nat, +hard_floor: Nat) -> Nat:
   Nat.max(evolved, hard_floor)
 
+# ── Candidate gates + provenance-aware confidence (replay parity) ─────────
+# Ported from engine/strategy-service.ts `passesMeasuredCandidateGates`,
+# the unmeasured branch of `entryConfidenceForMetrics`, and
+# `laneConfidenceFromMetrics`. Milli units (thousandths) as above. The
+# modeled fee/IL ratio never votes: unknown fees skip the ratio leg, and
+# unmeasured confidence derives from known signals only.
+
+def candidate_fee_leg(fees_known: Bool, +ratio_milli: Nat, +min_milli: Nat) -> Bool:
+  match fees_known:
+    case True{}:
+      Nat.is_gt(Nat.mul(ratio_milli, 2n), Nat.mul(min_milli, 3n))
+    case False{}:
+      True{}
+
+def candidate_gates(
+  fees_known: Bool, +ratio_milli: Nat, +min_milli: Nat,
+  vol_known: Bool, +auth_milli: Nat,
+  bin_known: Bool, +bin_util_milli: Nat,
+  +tvl_usd: Nat, +min_tvl_usd: Nat,
+) -> Bool:
+  Bool.and(
+    candidate_fee_leg(fees_known, ratio_milli, min_milli),
+    Bool.and(
+      Bool.and(vol_known, Nat.is_gt(auth_milli, 800n)),
+      Bool.and(
+        Bool.and(bin_known, Nat.is_gt(bin_util_milli, 400n)),
+        Nat.is_gt(tvl_usd, Nat.mul(min_tvl_usd, 2n)),
+      ),
+    ),
+  )
+
+def known_conf_vol_term(vol_known: Bool, +auth_milli: Nat) -> Nat:
+  match vol_known:
+    case True{}:
+      Nat.add(100n, round_div(Nat.sub(auth_milli, 800n), 4n))
+    case False{}:
+      0n
+
+def known_conf_bin_term(bin_known: Bool, +bin_util_milli: Nat) -> Nat:
+  match bin_known:
+    case True{}:
+      Nat.add(50n, round_div(bin_util_milli, 10n))
+    case False{}:
+      0n
+
+def confidence_from_known(
+  vol_known: Bool, +auth_milli: Nat,
+  bin_known: Bool, +bin_util_milli: Nat,
+  neg: Bool, +drift: Nat, +ref: Nat, +boost_milli: Nat,
+) -> Nat:
+  Nat.min(
+    Nat.add(
+      Nat.add(
+        Nat.add(500n, known_conf_vol_term(vol_known, auth_milli)),
+        known_conf_bin_term(bin_known, bin_util_milli),
+      ),
+      momentum_scaled(neg, drift, ref, boost_milli),
+    ),
+    850n,
+  )
+
+def lane_conf(
+  measured: Bool, +ratio_milli: Nat, +base_milli: Nat, +slope_milli: Nat, +cap_milli: Nat,
+) -> Nat:
+  match measured:
+    case True{}:
+      Nat.min(
+        Nat.add(base_milli, round_div(Nat.mul(ratio_milli, slope_milli), 1000n)),
+        cap_milli,
+      )
+    case False{}:
+      base_milli
+
 def main() -> Nat:
   clamp_thr(1392n, 30n, 300n)

@@ -433,6 +433,42 @@ def L.confidence_ceiling_holds_with_momentum():
 def L.confidence_monotone_in_fee_il():
   {==}
 
+def L.candidate_happy_path():
+  {==}
+
+def L.candidate_heuristic_never():
+  {==}
+
+def L.candidate_ratio_at_1p5_fails():
+  {==}
+
+def L.candidate_auth_at_0p8_fails():
+  {==}
+
+def L.candidate_unknown_fees_skip_ratio_leg():
+  {==}
+
+def L.known_conf_unknown_everything_is_base():
+  {==}
+
+def L.known_conf_vol_only_below_auth_floor():
+  {==}
+
+def L.known_conf_signals_sum():
+  {==}
+
+def L.known_conf_ceiling():
+  {==}
+
+def L.lane_conf_unmeasured_is_base():
+  {==}
+
+def L.lane_conf_measured_formula():
+  {==}
+
+def L.lane_conf_measured_cap():
+  {==}
+
 # Observable: the runaway pins to the ceiling.
 def main() -> Nat:
   K.clamp_thr(1392n, 30n, 300n)

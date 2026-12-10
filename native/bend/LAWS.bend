@@ -457,3 +457,45 @@ law confidence_ceiling_holds_with_momentum:
 # Better fee quality never lowers confidence.
 law confidence_monotone_in_fee_il:
   {Nat.is_le(K.normal_conf_milli(1200n, False{}, 0n, 20n, 50n), K.normal_conf_milli(2400n, False{}, 0n, 20n, 50n)) == True{} : Bool}
+
+# ── Candidate gates + provenance-aware confidence ─────────────────────────
+
+law candidate_happy_path:
+  {K.candidate_gates(True{}, 2500n, 1200n, True{}, 900n, True{}, 600n, 100000n, 25000n) == True{} : Bool}
+
+# Heuristic/fabricated volume can never satisfy the candidate gate.
+law candidate_heuristic_never:
+  {K.candidate_gates(True{}, 2500n, 1200n, False{}, 900n, True{}, 600n, 100000n, 25000n) == False{} : Bool}
+
+# Exactly 1.5x the floor fails (strict >).
+law candidate_ratio_at_1p5_fails:
+  {K.candidate_gates(True{}, 1800n, 1200n, True{}, 900n, True{}, 600n, 100000n, 25000n) == False{} : Bool}
+
+# Auth exactly 0.8 fails (strict >).
+law candidate_auth_at_0p8_fails:
+  {K.candidate_gates(True{}, 2500n, 1200n, True{}, 800n, True{}, 600n, 100000n, 25000n) == False{} : Bool}
+
+# Unknown (modeled) fees skip the ratio leg entirely — never vote.
+law candidate_unknown_fees_skip_ratio_leg:
+  {K.candidate_gates(False{}, 0n, 1200n, True{}, 900n, True{}, 600n, 100000n, 25000n) == True{} : Bool}
+
+law known_conf_unknown_everything_is_base:
+  {K.confidence_from_known(False{}, 0n, False{}, 0n, True{}, 0n, 20n, 50n) == 500n : Nat}
+
+law known_conf_vol_only_below_auth_floor:
+  {K.confidence_from_known(True{}, 700n, False{}, 0n, True{}, 0n, 20n, 50n) == 600n : Nat}
+
+law known_conf_signals_sum:
+  {K.confidence_from_known(True{}, 900n, True{}, 600n, False{}, 20n, 20n, 50n) == 785n : Nat}
+
+law known_conf_ceiling:
+  {K.confidence_from_known(True{}, 1000n, True{}, 1000n, False{}, 20n, 20n, 50n) == 850n : Nat}
+
+law lane_conf_unmeasured_is_base:
+  {K.lane_conf(False{}, 20000n, 700n, 100n, 900n) == 700n : Nat}
+
+law lane_conf_measured_formula:
+  {K.lane_conf(True{}, 1000n, 700n, 100n, 900n) == 800n : Nat}
+
+law lane_conf_measured_cap:
+  {K.lane_conf(True{}, 20000n, 700n, 100n, 900n) == 900n : Nat}
