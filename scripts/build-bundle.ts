@@ -84,36 +84,13 @@ fs.cpSync(path.join(repoRoot, "skills"), path.join(stageDir, "skills"), {
   dereference: true,
 });
 
-// Stage the OpenTUI native platform package for `prism tui`: the bundled
-// core JS resolves `@opentui/core-<platform>-<arch>` BY NAME at runtime, and
-// resolution walks up from dist/cli to <install>/node_modules. The isolated
-// bun store keeps it under node_modules/.bun/@opentui+core-<...>@<ver>/.
-const opentuiHostPkgs = [
-  `core-${platform}-${arch}`,
-  ...(platform === "linux" ? [`core-${platform}-${arch}-musl`] : []),
-];
-let opentuiStaged = false;
-for (const pkgName of opentuiHostPkgs) {
-  const storeDir = path.join(repoRoot, "node_modules", ".bun");
-  const entry = fs.existsSync(storeDir)
-    ? fs.readdirSync(storeDir).find((n) => n.startsWith(`@opentui+${pkgName}@`))
-    : undefined;
-  const src =
-    entry !== undefined
-      ? path.join(storeDir, entry, "node_modules", "@opentui", pkgName)
-      : path.join(repoRoot, "node_modules", "@opentui", pkgName);
-  if (!fs.existsSync(src)) continue;
-  const dest = path.join(stageDir, "node_modules", "@opentui", pkgName);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.cpSync(src, dest, { recursive: true });
-  opentuiStaged = true;
-  console.log(`Staged OpenTUI native package ${pkgName} (prism tui)`);
-}
-if (!opentuiStaged) {
-  console.warn(
-    "⚠ OpenTUI native package not found — bundle `prism tui` will be unavailable (prism watch fallback); run bun install first",
-  );
-}
+// NOTE: no OpenTUI native package is staged anywhere in the bundle.
+// Field-verified 2026-12-10: ANY node_modules dir in the resolution
+// ancestry (install root or dist/) suppresses bun's auto-install for the
+// bundle's other bare imports (@coral-xyz/anchor) and crash-loops the
+// live profile. The bundled core resolves its native package by name at
+// runtime via bun's normal cache/auto-install; when unavailable,
+// `prism tui` degrades to `prism watch` with an actionable message.
 
 const libDir = path.join(stageDir, "lib");
 fs.mkdirSync(libDir, { recursive: true });
@@ -140,17 +117,7 @@ const tarballPath = path.join(repoRoot, tarballName);
 
 execFileSync(
   "tar",
-  [
-    "-czf",
-    tarballName,
-    "-C",
-    stageDir,
-    "dist",
-    "lib",
-    "skills",
-    ...(binsStaged ? ["bin"] : []),
-    ...(opentuiStaged ? ["node_modules"] : []),
-  ],
+  ["-czf", tarballName, "-C", stageDir, "dist", "lib", "skills", ...(binsStaged ? ["bin"] : [])],
   {
     cwd: repoRoot,
     stdio: "inherit",

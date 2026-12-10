@@ -58,6 +58,7 @@ export default defineConfig({
       "@opentui/solid",
       "@opentui/solid/jsx-runtime",
       "solid-js",
+      "solid-js/dist/solid.js",
     ],
   },
 });

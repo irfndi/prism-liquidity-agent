@@ -82,9 +82,10 @@ mkdirSync(path.dirname(outAbs), { recursive: true });
 // @opentui/core (prism tui) lazily imports its native platform package by
 // computed name for EVERY platform; bun build would try to resolve all of
 // them at compile time and fail on the ones not installed. Externalize all
-// eight: the compiled binary resolves the host package at runtime from the
-// install root's staged node_modules (scripts/build-bundle.ts), same as
-// the un-compiled bundle.
+// eight: the compiled binary resolves the host package at runtime via
+// bun's normal resolution (cache/auto-install); nothing is staged into
+// the bundle for it — any node_modules dir in the ancestry suppresses
+// auto-install for the bundle's other bare imports (see build-bundle.ts).
 const OPENTUI_NATIVE_EXTERNALS = [
   "darwin-x64",
   "darwin-arm64",
