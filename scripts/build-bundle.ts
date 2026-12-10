@@ -84,6 +84,37 @@ fs.cpSync(path.join(repoRoot, "skills"), path.join(stageDir, "skills"), {
   dereference: true,
 });
 
+// Stage the OpenTUI native platform package for `prism tui`: the bundled
+// core JS resolves `@opentui/core-<platform>-<arch>` BY NAME at runtime, and
+// resolution walks up from dist/cli to <install>/node_modules. The isolated
+// bun store keeps it under node_modules/.bun/@opentui+core-<...>@<ver>/.
+const opentuiHostPkgs = [
+  `core-${platform}-${arch}`,
+  ...(platform === "linux" ? [`core-${platform}-${arch}-musl`] : []),
+];
+let opentuiStaged = false;
+for (const pkgName of opentuiHostPkgs) {
+  const storeDir = path.join(repoRoot, "node_modules", ".bun");
+  const entry = fs.existsSync(storeDir)
+    ? fs.readdirSync(storeDir).find((n) => n.startsWith(`@opentui+${pkgName}@`))
+    : undefined;
+  const src =
+    entry !== undefined
+      ? path.join(storeDir, entry, "node_modules", "@opentui", pkgName)
+      : path.join(repoRoot, "node_modules", "@opentui", pkgName);
+  if (!fs.existsSync(src)) continue;
+  const dest = path.join(stageDir, "node_modules", "@opentui", pkgName);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.cpSync(src, dest, { recursive: true });
+  opentuiStaged = true;
+  console.log(`Staged OpenTUI native package ${pkgName} (prism tui)`);
+}
+if (!opentuiStaged) {
+  console.warn(
+    "⚠ OpenTUI native package not found — bundle `prism tui` will be unavailable (prism watch fallback); run bun install first",
+  );
+}
+
 const libDir = path.join(stageDir, "lib");
 fs.mkdirSync(libDir, { recursive: true });
 
@@ -109,7 +140,17 @@ const tarballPath = path.join(repoRoot, tarballName);
 
 execFileSync(
   "tar",
-  ["-czf", tarballName, "-C", stageDir, "dist", "lib", "skills", ...(binsStaged ? ["bin"] : [])],
+  [
+    "-czf",
+    tarballName,
+    "-C",
+    stageDir,
+    "dist",
+    "lib",
+    "skills",
+    ...(binsStaged ? ["bin"] : []),
+    ...(opentuiStaged ? ["node_modules"] : []),
+  ],
   {
     cwd: repoRoot,
     stdio: "inherit",

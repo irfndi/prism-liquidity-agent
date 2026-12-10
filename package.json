@@ -52,6 +52,8 @@
     "@coral-xyz/anchor": "0.31.0",
     "@huggingface/transformers": "^4.3.2",
     "@meteora-ag/dlmm": "^1.9.14",
+    "@opentui/core": "^0.9.17",
+    "@opentui/solid": "^0.9.17",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
     "bs58": "^6.0.0",
@@ -59,6 +61,7 @@
     "dotenv": "^18.0.10",
     "effect": "4.2.1",
     "semver": "^7.8.6",
+    "solid-js": "^1.9.0",
     "sqlite-vec": "^0.1.9"
   },
   "devDependencies": {
