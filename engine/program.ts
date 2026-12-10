@@ -260,6 +260,7 @@ import { randomUUID } from "crypto";
 import { AgentLive, AgentNoOp } from "./agent-service.js";
 import { resolveExitMaturityMs } from "./hold-policy.js";
 import { createLogger } from "./logger.js";
+import { snapshotAndResetWireBytes } from "./wire-meter.js";
 import {
   isInsufficientTokenBalanceError,
   nextEntryFailureBackoff,
@@ -9468,6 +9469,9 @@ export const program = Effect.gen(function* () {
       cycle.completedAt = Date.now();
       const durationMs = cycle.completedAt - cycle.startedAt;
       yield* auditCycleCloses();
+      // Wire-byte meter (BR0): drain counters into the cycle log + audit trail.
+      const wireSnapshot = snapshotAndResetWireBytes();
+      createLogger("wire-bytes").info("cycle", { cycleId: cycle.cycleId, ...wireSnapshot });
       console.info("Scan cycle complete", {
         cycleId: cycle.cycleId,
         scanned: cycle.poolsScanned,
@@ -9482,6 +9486,8 @@ export const program = Effect.gen(function* () {
             avgTrackedPositionAgeMin(trackedPositions, Date.now()).toFixed(1),
           ),
         },
+        wireBytes: wireSnapshot.totals.totalBytes,
+        wireRequests: wireSnapshot.totals.count,
       });
       // Prune expired memories after each cycle
       yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
