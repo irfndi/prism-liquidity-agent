@@ -6,6 +6,7 @@ import {
   capAdvisoryTimeoutMs,
   resolveRpcFallbackUrl,
   parseRpcPoolUrls,
+  normalizeHeliusUrlList,
   PUBLIC_SOLANA_RPC_URL,
   PUBLICNODE_SOLANA_RPC_URL,
   POCKET_SOLANA_RPC_URL,
@@ -561,6 +562,76 @@ describe("parseRpcPoolUrls", () => {
         "https://api.mainnet.solana.com, https://solana-rpc.publicnode.com, https://solana-rpc.publicnode.com",
       ),
     ).toEqual([PUBLIC_SOLANA_RPC_URL, PUBLICNODE_SOLANA_RPC_URL]);
+  });
+
+  it("dedupes canonical variants (trailing slash, Helius host family + same key)", () => {
+    expect(
+      parseRpcPoolUrls("https://solana-rpc.publicnode.com/", "https://solana-rpc.publicnode.com"),
+    ).toEqual(["https://solana-rpc.publicnode.com/"]);
+    expect(
+      parseRpcPoolUrls(
+        "https://mainnet.helius-rpc.com/?api-key=K1",
+        "https://helius-rpc.com/?api-key=K1,https://solana-rpc.publicnode.com",
+      ),
+    ).toEqual(["https://mainnet.helius-rpc.com/?api-key=K1", PUBLICNODE_SOLANA_RPC_URL]);
+  });
+
+  it("keeps different Helius keys as separate legs (separate quotas)", () => {
+    expect(
+      parseRpcPoolUrls(
+        "https://mainnet.helius-rpc.com/?api-key=K1",
+        "https://mainnet.helius-rpc.com/?api-key=K2",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("splits comma-separated lists in the primary slot too", () => {
+    expect(
+      parseRpcPoolUrls("https://solana-rpc.publicnode.com,https://solana.api.pocket.network", ""),
+    ).toEqual([PUBLICNODE_SOLANA_RPC_URL, POCKET_SOLANA_RPC_URL]);
+  });
+
+  it("normalizeHeliusUrlList keys bare Helius legs without leaking onto siblings", () => {
+    const out = normalizeHeliusUrlList(
+      "https://mainnet.helius-rpc.com/,https://solana-rpc.publicnode.com",
+      "SECRETKEY",
+    );
+    const legs = out.split(",");
+    expect(legs[0]).toContain("api-key=SECRETKEY");
+    expect(legs[1]).toBe(PUBLICNODE_SOLANA_RPC_URL);
+    expect(out).not.toContain("publicnode.com?api-key");
+    const typo = normalizeHeliusUrlList(
+      "https://mainnet.helius-rpc.com/?api_key=,https://solana.api.pocket.network",
+      "SECRETKEY",
+    );
+    expect(typo.split(",")[0]).toContain("api-key=SECRETKEY");
+    expect(typo.split(",")[1]).toBe(POCKET_SOLANA_RPC_URL);
+  });
+
+  it("default fallback matching is hostname-based (trailing slash primary)", () => {
+    expect(resolveRpcFallbackUrl("", "https://solana-rpc.publicnode.com/", false)).toBe(
+      `${PUBLIC_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`,
+    );
+  });
+});
+
+describe("wallet key resolution (blank env falls through to keystore)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("empty WALLET_PRIVATE_KEY does not shadow a generated keystore wallet", async () => {
+    const fs = await import("fs");
+    const os = await import("os");
+    const path = await import("path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-wallet-test-"));
+    const secret = Array.from({ length: 64 }, (_v, i) => i + 1);
+    fs.writeFileSync(path.join(dir, "wallet.json"), JSON.stringify({ secretKey: secret }));
+    vi.stubEnv("PRISM_CONFIG_DIR", dir);
+    vi.stubEnv("WALLET_PRIVATE_KEY", "");
+    const cfg = await loadConfig();
+    expect(cfg.walletPrivateKey.length).toBeGreaterThan(0);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 

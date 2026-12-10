@@ -4,6 +4,7 @@ import { PublicKey } from "@solana/web3.js";
 import fs from "fs";
 import { pingInstall, requireRegistered, type PrismCredentials } from "./api.js";
 import { ensurePrismConfigDir, getPrismEnvPath, getPrismDbPath } from "../engine/paths.js";
+import { PUBLIC_SOLANA_RPC_URL } from "../engine/config-service.js";
 import { mergeEnvContent } from "./env-merge.js";
 
 /** Parsed flags of the setup command (commander supplies the option bag). */
@@ -54,7 +55,11 @@ function firstNonEmpty(primary: string | undefined, secondary: string | undefine
   return primary || secondary || "";
 }
 
-/** RPC URL for non-interactive setup: flag, env, then Helius-derived. Exits when empty. */
+/**
+ * RPC URL for non-interactive setup: flag, env, Helius-derived, then the
+ * keyless public RPC. Keyless setup must succeed (paper trading needs no
+ * key); the public endpoint is rate-limited, so say so once on stderr.
+ */
 function resolveNonInteractiveRpcUrl(
   flagUrl: string | undefined,
   envUrl: string | undefined,
@@ -65,8 +70,11 @@ function resolveNonInteractiveRpcUrl(
     rpcUrl = `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`;
   }
   if (rpcUrl === "") {
-    console.error("Error: provide --rpc-url or --helius-key in non-interactive mode");
-    process.exit(1);
+    console.error(
+      "No RPC configured — using the keyless public Solana RPC (rate-limited; " +
+        "fine for paper, not for live). Pass --rpc-url=<URL> or --helius-key for a dedicated provider.",
+    );
+    return PUBLIC_SOLANA_RPC_URL;
   }
   return rpcUrl;
 }
@@ -75,7 +83,9 @@ function resolveNonInteractiveRpcUrl(
 function requireNonInteractiveWallet(paperTrading: boolean, walletKey: string): void {
   if (paperTrading || walletKey.trim() !== "") return;
   console.error("Error: Wallet private key is required when paper trading is disabled.");
-  console.error("Provide via --wallet-key-file or WALLET_PRIVATE_KEY env var.");
+  console.error(
+    "Provide via --wallet-key-file, WALLET_PRIVATE_KEY env var, or run 'prism wallet generate' / 'prism wallet import --file <path>' first.",
+  );
   process.exit(1);
 }
 
@@ -107,15 +117,17 @@ function toTextAnswer(value: string | symbol | undefined): string {
   return (value as string) || "";
 }
 
-/** Interactive RPC URL: answer, else Helius-derived. Cancels when empty. */
+/** Interactive RPC URL: answer, else Helius-derived, else keyless public. */
 function resolveInteractiveRpcUrl(rpcUrl: string, heliusKey: string): string {
   const resolved =
     rpcUrl.trim() === "" && heliusKey.trim() !== ""
       ? `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`
       : rpcUrl;
   if (resolved.trim() === "") {
-    p.cancel("A primary RPC URL or Helius API key is required.");
-    process.exit(1);
+    p.log.warn(
+      "No RPC configured — using the keyless public Solana RPC (rate-limited). You can set a provider later in .env.",
+    );
+    return PUBLIC_SOLANA_RPC_URL;
   }
   return resolved;
 }
@@ -236,6 +248,9 @@ function buildEnvContent(answers: SetupAnswers): string {
     "",
     "# Pools",
     `WATCHLIST_POOLS=${escapeEnv(answers.watchlistPools)}`,
+    // Blank watchlist means discovery (the wizard prompt promises this);
+    // without a pool source a fresh agent scans nothing forever.
+    ...(answers.watchlistPools.trim() === "" ? ["ENABLE_POOL_DISCOVERY=true"] : []),
   ].join("\n");
 }
 
@@ -265,21 +280,26 @@ function writeEnvFile(envContent: string): void {
  * as a raw Effect stack at first `prism dev`.
  */
 function validateSetupAnswers(answers: SetupAnswers): void {
-  for (const [label, url] of [
+  for (const [label, urls] of [
     ["SOLANA_RPC_URL", answers.rpcUrl],
     ["SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl],
   ] as const) {
-    if (url.trim() === "") continue;
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      console.error(`Error: ${label} is not a valid URL: ${url}`);
-      process.exit(1);
-    }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      console.error(`Error: ${label} must use http(s): ${url}`);
-      process.exit(1);
+    // Both slots accept comma-separated provider lists; validate each leg.
+    for (const url of urls
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        console.error(`Error: ${label} entry is not a valid URL: ${url}`);
+        process.exit(1);
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        console.error(`Error: ${label} entry must use http(s): ${url}`);
+        process.exit(1);
+      }
     }
   }
   for (const entry of answers.watchlistPools
@@ -318,8 +338,11 @@ export const setupCommand = new Command("setup")
   .description("Configure Prism trading agent")
   .option("--non-interactive", "Run without prompts (for agents/CI)")
   .option("--helius-key <key>", "Optional Helius API key")
-  .option("--rpc-url <url>", "Primary Solana RPC URL")
-  .option("--rpc-fallback-url <url>", "Optional fallback Solana RPC URL")
+  .option("--rpc-url <url>", "Primary Solana RPC URL (comma-separated for multiple providers)")
+  .option(
+    "--rpc-fallback-url <url>",
+    "Optional fallback RPC URL(s) (comma-separated for multiple providers)",
+  )
   .option("--jupiter-api-key <key>", "Optional Jupiter API key")
   .option("--wallet-key-file <path>", "Path to Solana wallet keypair file (optional)")
   .option("--watchlist <pools>", "Comma-separated pool addresses")

@@ -85,7 +85,9 @@ function getDefaultDataDir(): string {
 }
 
 export function getPrismConfigDir(): string {
-  if (isRunningFromSource() && hasProjectEnv()) {
+  // An explicitly exported profile dir always wins over the source pin:
+  // multi-profile (multi-wallet) runs from a checkout depend on it.
+  if (!process.env.PRISM_CONFIG_DIR && isRunningFromSource() && hasProjectEnv()) {
     return resolveProjectRoot();
   }
   return getDefaultConfigDir();
@@ -96,7 +98,7 @@ export function getPrismUserConfigDir(): string {
 }
 
 export function getPrismDataDir(): string {
-  if (isRunningFromSource() && hasProjectEnv()) {
+  if (!process.env.PRISM_DATA_DIR && isRunningFromSource() && hasProjectEnv()) {
     return resolveProjectRoot();
   }
   return getDefaultDataDir();

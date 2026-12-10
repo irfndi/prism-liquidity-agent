@@ -8,7 +8,8 @@
 | ----------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | `HELIUS_API_KEY`              | —                                                                  | Required for Solana RPC. In test mode defaults to a dummy value.                                                   |
 | `HELIUS_DAS_DISABLED`         | `false`                                                            | Skip the keyed Helius DAS `getAsset` metadata/decimal/price fallback entirely. Use when a free-tier key is exhausted (HTTP 429) and its backoff stalls scan cycles; the keyless standard RPC still resolves decimals for most SPL mints. Gates the shared `fetchHeliusAsset` choke point, so it also suppresses the Helius price and asset paths. |
-| `SOLANA_RPC_URL`              | Helius URL if key present                                          | RPC endpoint. Falls back to public Solana RPC if absent.                                                           |
+| `SOLANA_RPC_URL`              | Helius URL if key present                                          | RPC endpoint (comma-separated for multiple providers). Falls back to public Solana RPC if absent.                  |
+| `SOLANA_RPC_FALLBACK_URL`     | keyless public pool                                                | Fallback RPC endpoint(s), comma-separated. Legs are deduped canonically (variants of one endpoint collapse) and health-routed with per-leg pacing/circuit breakers. Empty in prod defaults to independent keyless providers. |
 | `WALLET_PRIVATE_KEY`          | —                                                                  | Optional; required only for live trading.                                                                          |
 | `PAPER_TRADING`               | `true`                                                             | Simulated positions by default.                                                                                    |
 | `SCAN_INTERVAL_MS`            | `600000`                                                           | Target start-to-start scan interval (10 min); the scheduler paces from cycle start, so overruns shorten the following sleep instead of shifting cadence. |
@@ -144,10 +145,32 @@
 | `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50`                                                             | Max pending proposals in the in-memory queue.                                                                      |
 | `AUTO_UPDATE`                 | `true`                                                             | Check for releases periodically.                                                                                   |
 | `UPDATE_CHANNEL`              | `stable`                                                           | `stable`, `beta`, `dev` or `canary`.                                                                               |
-| `PRISM_CONFIG_DIR`            | `~/.config/prism`                                                  | Override the shared credentials and config directory.                                                              |
+| `PRISM_CONFIG_DIR`            | `~/.config/prism`                                                  | Override the shared credentials and config directory. Explicitly exporting it (and `PRISM_DATA_DIR`) wins over the source-checkout `.env` pin — this is the multi-profile isolation lever (see below). |
+| `PRISM_DATA_DIR`            | `~/.local/share/prism`                                             | Override the data directory (DB + logs). Pair with `PRISM_CONFIG_DIR` per profile.                                  |
 | `PRISM_FEEDBACK_OPT_OUT`      | `false`                                                            | Disable automatic feedback.                                                                                        |
 | `ALERTS_ENABLED`              | `true`                                                             | Master switch for proactive Telegram alerts (engine-side). Delivery still requires registration + Telegram link.   |
 | `ALERT_COOLDOWN_MINUTES`      | `120`                                                              | Per-rule (alert type + pool) cooldown between pushed alerts. Persisted in SQLite metadata.                         |
 | `ALERT_FEE_MILESTONE_USD`     | `10`                                                               | USD step between cumulative-fee milestone alerts.                                                                  |
 
 In test mode (`NODE_ENV=test` or `VITEST=true`), missing `HELIUS_API_KEY` defaults to `test-helius-key` and `SOLANA_RPC_URL` defaults to `https://example.com`.
+
+### Running multiple wallets / strategies (process-per-profile)
+
+One engine process owns exactly one wallet, one DB, and one lock. Run N
+wallets (or N strategy profiles) as N processes, each forked BEFORE launch
+(module-level paths are baked at import):
+
+```bash
+PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
+  prism wallet generate        # or: prism wallet import --file <kp.json>
+PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
+  prism setup --non-interactive --rpc-url=<URL>
+PRISM_CONFIG_DIR=~/.config/prism-wallet2 PRISM_DATA_DIR=~/.local/share/prism-wallet2 \
+  prism dev
+```
+
+Each profile gets its own `.env`, keystore, DB, logs, credentials, and
+`dev.lock`. Also give each profile a distinct `AGENT_HTTP_PORT` if the HTTP
+API is enabled. The `systemd/prism-profile@.service` preset encodes this
+(`%i` → both dirs). Never point two processes at the same `SQLITE_DB_PATH`
+or wallet — they will corrupt each other's book.
