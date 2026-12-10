@@ -602,6 +602,185 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
+  // ─── Yield-regression EXIT (BR9) ──────────────────────────────────────────
+
+  const yieldMetrics = (fees24hUsd: number, statsSource: PoolMetrics["provenance"] = "datapi") => ({
+    ...metrics,
+    provenance: statsSource,
+    // SAFETY: fixture pool carries only the fields the kernel reads
+    // (tvl/fees/statsSource); the cast mirrors the file's pool fixture above.
+    pool: { tvlUsd: 200_000, fees24hUsd, statsSource } as PoolMetrics["pool"],
+  });
+
+  it("fires yield-regression when measured APR decays below half the entry baseline", () => {
+    // Entry 500% APR; current = 2000×36500/200000 = 365% < 250% threshold? No —
+    // 365 > 250, so use fees 1000 → 182.5% < 250% ✓.
+    const result = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+    });
+
+    expect(result.decision.action).toBe("EXIT");
+    expect(result.decision.confidence).toBe(1);
+    expect(result.decision.reasoning).toContain("[yield-regression] APR 183% < 50% of entry 500%");
+  });
+
+  it("holds yield-regression while immature, on modeled sources, and for launch mode", () => {
+    const immature = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: false,
+    });
+    expect(immature.decision.action).toBe("HOLD");
+
+    const modeled = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: yieldMetrics(1_000, "geckoterminal"),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+    });
+    expect(modeled.decision.action).toBe("HOLD");
+
+    const launch = evaluateReplayPool({
+      ...base,
+      position: { ...taPosition, positionMode: "launch" as const },
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+    });
+    expect(launch.decision.action).toBe("HOLD");
+  });
+
+  it("hold-bias suppresses yield-regression on in-range, near-deposit positions", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: taPosition, // mark 1050 ≥ 90% of 1000, outOfRange unset
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+      holdBiasEnabled: true,
+    });
+
+    expect(result.decision.action).toBe("HOLD");
+  });
+
+  it("yield-regression branches: null entry, zero TVL, exact threshold, custom pct", () => {
+    const noEntry = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: null,
+      yieldMature: true,
+    });
+    expect(noEntry.decision.action).toBe("HOLD");
+
+    const zeroTvl = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: {
+        ...yieldMetrics(1_000),
+        // SAFETY: fixture pool carries only kernel-read fields (see yieldMetrics).
+        pool: { tvlUsd: 0, fees24hUsd: 1_000, statsSource: "datapi" } as PoolMetrics["pool"],
+      },
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+    });
+    expect(zeroTvl.decision.action).toBe("HOLD");
+
+    // Exact threshold: current 365% == 0.5 × entry 730% → strict < holds.
+    const atThreshold = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: yieldMetrics(2_000),
+      yieldEntryAprPct: 730,
+      yieldMature: true,
+    });
+    expect(atThreshold.decision.action).toBe("HOLD");
+
+    // Custom pct 0.9: 365 < 450 fires where the 0.5 default would hold.
+    const customPct = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      metrics: yieldMetrics(2_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+      yieldRegressionPct: 0.9,
+    });
+    expect(customPct.decision.action).toBe("EXIT");
+    expect(customPct.decision.reasoning).toContain("[yield-regression]");
+  });
+
+  it("hold-bias does not suppress yield-regression when out-of-range or underwater", () => {
+    const oor = evaluateReplayPool({
+      ...base,
+      position: { ...taPosition, outOfRange: true },
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+      holdBiasEnabled: true,
+    });
+    expect(oor.decision.action).toBe("EXIT");
+
+    const underwater = evaluateReplayPool({
+      ...base,
+      trailingStopPct: 0.9,
+      position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+      holdBiasEnabled: true,
+    });
+    expect(underwater.decision.action).toBe("EXIT");
+    expect(underwater.decision.reasoning).toContain("[yield-regression]");
+  });
+
+  it("yield-regression preempts trailing with breach counter untouched; TA preempts yield", () => {
+    const yielded = evaluateReplayPool({
+      ...base,
+      // Mark 800 vs peak 1000 = trailing breach too — yield must win and
+      // leave the counter untouched (?? chain).
+      position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+      trailingBreachCount: 1,
+    });
+    expect(yielded.decision.action).toBe("EXIT");
+    expect(yielded.decision.reasoning).toContain("[yield-regression]");
+    expect(yielded.trailingBreachCount).toBe(1);
+
+    const both = evaluateReplayPool({
+      ...base,
+      position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
+      openPositions: [],
+      metrics: yieldMetrics(1_000),
+      yieldEntryAprPct: 500,
+      yieldMature: true,
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy,
+    });
+    expect(both.decision.reasoning).toContain("[ta-exhaustion]");
+  });
+
   it("holds and resets when equity sits above the recorded peak", () => {
     const result = evaluateReplayPool({
       ...base,

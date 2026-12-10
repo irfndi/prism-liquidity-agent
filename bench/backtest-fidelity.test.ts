@@ -742,6 +742,73 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
+  describe("yield-regression EXIT (BR9 driver wiring)", () => {
+    // Enter during a 7,200-fee print (APR ≈2628%), then fees collapse to
+    // 100 (APR ≈37%): dead capital by the live rule. TA disabled to isolate.
+    const decayTicks = (
+      feeEnter = 7_200,
+      feeDecay = 100,
+      srcDecay: PoolSnapshot["statsSource"] = "datapi",
+    ) => {
+      const seg = (
+        from: number,
+        count: number,
+        fees24hUsd: number,
+        statsSource: PoolSnapshot["statsSource"] = "datapi",
+      ) =>
+        Array.from({ length: count }, (_, k) =>
+          makeSnapshot({
+            timestamp: from + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            fees24hUsd,
+            volume24hUsd: fees24hUsd * 100,
+            statsSource,
+            binArray: makeBinArray(5000),
+          }),
+        );
+      return snapshotsToTicks([
+        ...seg(1_800_000_000_000, 6, feeEnter),
+        ...seg(1_800_000_000_000 + 6 * 600_000, 6, feeDecay, srcDecay),
+      ]);
+    };
+    const decayConfig = (regressionPct: number | undefined): BacktestConfig => ({
+      ...BASE_CONFIG,
+      minHoldTicks: 1,
+      driftThreshold: 10,
+      ilProtectionEnabled: false,
+      taExhaustionEnabled: false,
+      minYieldExitAgeMs: 0, // maturity via break-even only (covered fees)
+      yieldRegressionPct: regressionPct,
+    });
+
+    it("records a yield-regression exit after APR collapse (none at pct=0)", () => {
+      const on = runBacktestFromTicks(decayTicks(), decayConfig(undefined));
+      expect(on.exitsByReason?.["yield-regression"] ?? 0).toBeGreaterThan(0);
+
+      const off = runBacktestFromTicks(decayTicks(), decayConfig(0));
+      expect(off.exitsByReason?.["yield-regression"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("modeled-source decay never fires; uncovered fees stay immature under the 12h fallback", () => {
+      // Decay prints on geckoterminal (modeled fees): live gate is datapi-only.
+      const modeled = runBacktestFromTicks(
+        decayTicks(7_200, 100, "geckoterminal"),
+        decayConfig(undefined),
+      );
+      expect(modeled.exitsByReason?.["yield-regression"] ?? 0).toBe(0);
+
+      // Tiny fees throughout: accrued never covers the round trip, so the
+      // 12h fallback governs and the 2h strip stays immature (default cfg,
+      // no minYieldExitAgeMs override).
+      const immature = runBacktestFromTicks(decayTicks(30, 3), {
+        ...decayConfig(undefined),
+        minYieldExitAgeMs: undefined,
+      });
+      expect(immature.exitsByReason?.["yield-regression"] ?? 0).toBe(0);
+    }, 15_000);
+  });
+
   describe("trailingMedianTickDeltaMs (no look-ahead)", () => {
     const ticksOf = (deltas: number[]) => {
       const ticks: Array<{ pool: { timestamp: number } }> = [{ pool: { timestamp: 0 } }];

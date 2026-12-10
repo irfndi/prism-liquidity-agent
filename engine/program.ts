@@ -263,7 +263,11 @@ import type {
 } from "./agent-transport.js";
 import { randomUUID } from "crypto";
 import { AgentLive, AgentNoOp } from "./agent-service.js";
-import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "./hold-policy.js";
+import {
+  resolveExitMaturityMs,
+  resolveTaMaturityFloorMs,
+  yieldRegressionFires,
+} from "./hold-policy.js";
 import { createLogger } from "./logger.js";
 import { snapshotAndResetWireBytes } from "./wire-meter.js";
 import {
@@ -12295,10 +12299,14 @@ export const program = Effect.gen(function* () {
             }
           }
           const regressionPct = config.yieldRegressionExitPct ?? 0.5;
+          const entryApr = entryAprPct;
           if (
-            entryAprPct !== null &&
-            entryAprPct > 0 &&
-            poolFeeAprPct < entryAprPct * regressionPct
+            entryApr !== null &&
+            yieldRegressionFires({
+              entryAprPct: entryApr,
+              currentAprPct: poolFeeAprPct,
+              regressionPct,
+            })
           ) {
             if (
               config.holdBiasEnabled === true &&
@@ -12317,7 +12325,7 @@ export const program = Effect.gen(function* () {
               poolAddress,
               positionId: pos.positionId,
               confidence: 1,
-              reasoning: `[yield-regression] APR ${poolFeeAprPct.toFixed(0)}% < ${(regressionPct * 100).toFixed(0)}% of entry ${entryAprPct.toFixed(0)}%`,
+              reasoning: `[yield-regression] APR ${poolFeeAprPct.toFixed(0)}% < ${(regressionPct * 100).toFixed(0)}% of entry ${entryApr.toFixed(0)}%`,
             } as const;
           }
           return null;
