@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { Effect } from "effect";
 import { program, buildLayer } from "./program.js";
-import { ConfigService, ConfigLive } from "./config-service.js";
+import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
 import { createLogger } from "./logger.js";
 import { installWireMeter, setWireMeterEnabled } from "./wire-meter.js";
 import { errorReporter } from "./error-reporter.js";
@@ -133,11 +133,23 @@ export function runEngine(): Promise<void> {
     );
   });
 
-  const config = Effect.runSync(
-    Effect.gen(function* () {
-      return yield* ConfigService;
-    }).pipe(Effect.provide(ConfigLive)),
-  );
+  let config: AppConfig;
+  try {
+    config = Effect.runSync(
+      Effect.gen(function* () {
+        return yield* ConfigService;
+      }).pipe(Effect.provide(ConfigLive)),
+    );
+  } catch (err) {
+    // Config defects (e.g. malformed WATCHLIST_POOLS) die here as raw
+    // Effect stacks; name the value, the file to fix, and the checker.
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(
+      `Configuration error: ${detail}\n` +
+        `Fix the offending value in ${getPrismEnvPath()} (or your environment), then run 'prism doctor'.`,
+    );
+    process.exit(1);
+  }
 
   return Effect.runPromise(
     program.pipe(

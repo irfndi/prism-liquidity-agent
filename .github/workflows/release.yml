@@ -327,6 +327,10 @@ jobs:
             [ -e "$f" ] || continue
             gpg --batch --yes --armor --detach-sign "$f"
           done
+          # Publish the public key so clients/users can verify and
+          # cross-check the fingerprint out-of-band (engine/release-pubkey.ts
+          # embeds the same key for fail-closed `prism update` verification).
+          gpg --armor --export > release-assets/release-pubkey.asc
 
       - name: Create or update GitHub Release
         env:

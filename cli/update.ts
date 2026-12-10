@@ -28,7 +28,9 @@ import {
   type ReleaseInfo,
   getVersionAgnosticInstallDir,
 } from "../engine/update-utils.js";
+import { spawnSync } from "child_process";
 import { Effect } from "effect";
+import { RELEASE_GPG_PUBKEY } from "../engine/release-pubkey.js";
 import { createLogger } from "../engine/logger.js";
 import { findRunningEngineProcess, isProcessAlive, readLockfile } from "./lockfile.js";
 
@@ -167,10 +169,78 @@ async function fetchAndValidateChecksum(url: string): Promise<string> {
   return expectedHash;
 }
 
+interface DownloadVerifyOptions {
+  readonly signatureUrl?: string | undefined;
+  /** Embedded release key override (tests); defaults to RELEASE_GPG_PUBKEY. */
+  readonly pubkey?: string;
+}
+
+/**
+ * Verify a detached GPG signature over the bundle with the embedded
+ * release key, in a throwaway homedir. Fail-closed: any spawn failure,
+ * import failure, non-zero exit, or missing VALIDSIG status refuses.
+ */
+async function verifyGpgSignature(
+  bundlePath: string,
+  signatureUrl: string,
+  pubkey: string,
+): Promise<void> {
+  const sigPath = `${bundlePath}.asc`;
+  await downloadFile(signatureUrl, sigPath);
+  const home = mkdtempSync(join(tmpdir(), "prism-gpg-"));
+  try {
+    const pubkeyPath = join(home, "pubkey.asc");
+    writeFileSync(pubkeyPath, pubkey, { mode: 0o600 });
+    const imported = spawnSync(
+      "gpg",
+      ["--batch", "--quiet", "--homedir", home, "--import", pubkeyPath],
+      { encoding: "utf8" },
+    );
+    if (imported.error) {
+      throw new UpdateAbort(
+        `gpg not available (${imported.error.message}) — install gnupg to verify release signatures`,
+      );
+    }
+    if (imported.status !== 0) {
+      throw new UpdateAbort(
+        `Failed to import embedded release key: ${(imported.stderr ?? "").slice(0, 200)}`,
+      );
+    }
+    const verified = spawnSync(
+      "gpg",
+      [
+        "--batch",
+        "--quiet",
+        "--homedir",
+        home,
+        "--status-fd",
+        "1",
+        "--verify",
+        sigPath,
+        bundlePath,
+      ],
+      { encoding: "utf8" },
+    );
+    if (verified.error) {
+      throw new UpdateAbort(
+        `gpg not available (${verified.error.message}) — install gnupg to verify release signatures`,
+      );
+    }
+    const valid = verified.status === 0 && (verified.stdout ?? "").includes("[GNUPG:] VALIDSIG");
+    if (!valid) {
+      throw new UpdateAbort("GPG release signature verification FAILED — refusing to install");
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(sigPath, { force: true });
+  }
+}
+
 async function downloadAndVerify(
   url: string,
   sha256Url: string | undefined,
   bundlePath: string,
+  opts?: DownloadVerifyOptions,
 ): Promise<void> {
   console.log("Downloading...");
   await downloadFile(url, bundlePath);
@@ -185,7 +255,27 @@ async function downloadAndVerify(
   console.log("Verifying SHA-256 checksum...");
   const expectedHash = await fetchAndValidateChecksum(sha256Url);
   verifyChecksum(bundlePath, expectedHash);
-  console.log("✓ SHA-256 checksum verified");
+
+  const pubkey = opts?.pubkey ?? RELEASE_GPG_PUBKEY;
+  const signatureUrl = opts?.signatureUrl ?? "";
+  if (pubkey.trim() === "") {
+    // Honest interim state: same-origin SHA-256 is integrity-only. Once a
+    // maintainer embeds a key (engine/release-pubkey.ts), this branch and
+    // the fail-closed branch below flip automatically.
+    console.log(
+      signatureUrl
+        ? "✓ SHA-256 checksum verified (release signature present but NOT checked — no release key embedded in this build)"
+        : "✓ SHA-256 checksum verified (integrity only — release signature not checked)",
+    );
+    return;
+  }
+  if (!signatureUrl) {
+    throw new UpdateAbort(
+      "Release signature missing but a release signing key is embedded — refusing unsigned install",
+    );
+  }
+  await verifyGpgSignature(bundlePath, signatureUrl, pubkey);
+  console.log("✓ SHA-256 checksum and GPG signature verified");
 }
 
 function extractTarball(tarballPath: string, destDir: string): void {
@@ -586,7 +676,9 @@ async function updateFromSource(
   const bundleName = `prism-v${release.version}.tar.gz`;
   const bundlePath = join(workDir, bundleName);
 
-  await downloadAndVerify(release.tarballUrl, release.sha256Url, bundlePath);
+  await downloadAndVerify(release.tarballUrl, release.sha256Url, bundlePath, {
+    signatureUrl: release.signatureUrl,
+  });
 
   console.log("Extracting source tarball...");
   const extractedDir = join(workDir, "extracted");
@@ -685,7 +777,11 @@ async function updateFromBundle(
   const bundleName = `prism-v${release.version}.tar.gz`;
   const bundlePath = join(workDir, bundleName);
 
-  await downloadAndVerify(release.bundleUrl, release.bundleSha256Url, bundlePath);
+  // Each platform bundle is signed individually (<bundle>.tar.gz.asc);
+  // the manifest-level signatureUrl may name another platform's asset.
+  await downloadAndVerify(release.bundleUrl, release.bundleSha256Url, bundlePath, {
+    signatureUrl: `${release.bundleUrl}.asc`,
+  });
 
   console.log("Extracting bundle...");
   const extractedDir = join(workDir, "extracted");

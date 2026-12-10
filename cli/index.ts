@@ -30,6 +30,7 @@ import { forensicsCommand } from "./forensics.js";
 import { backupCommand, restoreCommand } from "./backup.js";
 import { copyFeedCommand } from "./copy-feed.js";
 import { getCurrentVersion } from "../engine/version.js";
+import { registerCompletionCommand } from "./completion.js";
 
 const program = new Command();
 
@@ -84,5 +85,6 @@ program.addCommand(forensicsCommand);
 program.addCommand(backupCommand);
 program.addCommand(restoreCommand);
 program.addCommand(copyFeedCommand);
+registerCompletionCommand(program);
 
 await program.parseAsync();
