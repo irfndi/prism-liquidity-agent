@@ -105,9 +105,11 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // seed 42 / 3 days admits 5 entries under the conservative config at a
     // loss on this synthetic strip. (Pre-accounting-fix replay reported
     // $-40 here by never debiting non-IL exit losses; honest settling at
-    // exit value gives $-197.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-197");
-    expect(first.rows[0]?.Admits).toBe("5/5");
+    // exit value gives $-197. The ENTER-range re-centering fix — re-entries
+    // used to inherit the tick-0 range and bleed instant-OOR IL — improves
+    // this strip to $-127.)
+    expect(first.rows[0]?.["Net PnL"]).toBe("$-127");
+    expect(first.rows[0]?.Admits).toBe("2/2");
     expect(first.rows[0]?.Rebal).toBe(0);
 
     // The verifiable artifact: the exact summary the CLI reported.

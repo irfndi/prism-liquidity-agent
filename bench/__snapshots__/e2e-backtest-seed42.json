@@ -1,54 +1,54 @@
 [
   {
     "Config": "C1-conservative",
-    "Net PnL": "$-197",
-    "Fees": "$8",
-    "IL": "$115",
+    "Net PnL": "$-127",
+    "Fees": "$13",
+    "IL": "$83",
     "Rebal": 0,
     "Win %": "0%",
-    "Sharpe": "-11.54",
-    "Admits": "5/5",
+    "Sharpe": "-7.53",
+    "Admits": "2/2",
     "Rejects": "-",
-    "Exit WR": "trailing-stop:0% il-dominance:25%",
-    "Hold(h)": "trailing-stop:9.7 il-dominance:9.0"
+    "Exit WR": "trailing-stop:0% il-dominance:100%",
+    "Hold(h)": "trailing-stop:9.7 il-dominance:34.5"
   },
   {
     "Config": "C2-balanced",
-    "Net PnL": "$-208",
-    "Fees": "$7",
-    "IL": "$159",
+    "Net PnL": "$-82",
+    "Fees": "$13",
+    "IL": "$129",
     "Rebal": 0,
     "Win %": "0%",
-    "Sharpe": "-12.77",
-    "Admits": "6/6",
+    "Sharpe": "-5.07",
+    "Admits": "3/3",
     "Rejects": "-",
-    "Exit WR": "trailing-stop:0% il-dominance:20%",
-    "Hold(h)": "trailing-stop:9.5 il-dominance:6.7"
+    "Exit WR": "trailing-stop:0% il-dominance:100%",
+    "Hold(h)": "trailing-stop:9.5 il-dominance:25.0"
   },
   {
     "Config": "C3-aggressive",
-    "Net PnL": "$-334",
-    "Fees": "$5",
-    "IL": "$224",
+    "Net PnL": "$-112",
+    "Fees": "$12",
+    "IL": "$174",
     "Rebal": 0,
     "Win %": "0%",
-    "Sharpe": "-15.65",
-    "Admits": "14/14",
+    "Sharpe": "-6.74",
+    "Admits": "4/4",
     "Rejects": "-",
-    "Exit WR": "trailing-stop:0% il-dominance:8%",
-    "Hold(h)": "trailing-stop:9.5 il-dominance:2.7"
+    "Exit WR": "trailing-stop:0% il-dominance:100%",
+    "Hold(h)": "trailing-stop:9.5 il-dominance:23.5"
   },
   {
     "Config": "C4-wide-patient",
-    "Net PnL": "$-681",
-    "Fees": "$8",
-    "IL": "$145",
+    "Net PnL": "$-126",
+    "Fees": "$13",
+    "IL": "$92",
     "Rebal": 0,
     "Win %": "0%",
-    "Sharpe": "-39.10",
-    "Admits": "97/97",
+    "Sharpe": "-7.48",
+    "Admits": "2/2",
     "Rejects": "-",
-    "Exit WR": "trailing-stop:0% drift:1% il-dominance:0%",
-    "Hold(h)": "trailing-stop:9.7 drift:0.3 il-dominance:0.9"
+    "Exit WR": "trailing-stop:0% drift:100%",
+    "Hold(h)": "trailing-stop:9.7 drift:31.5"
   }
 ]

@@ -171,6 +171,17 @@ export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluati
     reasoning: describeReplayDecision(action, ilDominanceReason, drawdown),
     ...(action === "ENTER" && { positionSizeUsd: input.proposedSizeUsd }),
   };
+  // Live tail parity: HOLD executes nothing, so risk gates are SKIPPED for
+  // HOLD decisions (program.ts execution tail). Evaluating risk on HOLD let
+  // the stop-loss gate strand held positions on exactly the worst ticks.
+  if (action === "HOLD") {
+    return {
+      decision,
+      riskApproved: true,
+      riskReason: "HOLD executes nothing — risk gates skipped (live parity)",
+      adjustedSizeUsd: input.proposedSizeUsd,
+    };
+  }
   const openPositions = input.openPositions.map(toRiskPosition);
   const context: RiskContext = {
     openPositions,
