@@ -248,7 +248,15 @@ export const DLMMStrategy: StrategyApi = {
     if (binArray.reservesKnown === false) return 0;
 
     const total = binArray.bins.length;
-    if (total === 0) return 0;
+    if (total === 0) {
+      // Replay ticks from routine snapshots carry no bins but may carry the
+      // capture-time scalar (v30) — that value WAS measured live from full
+      // bins, so it is the honest utilization, not a fabrication.
+      const captured = binArray.binUtilizationOverride;
+      return captured != null && Number.isFinite(captured) && captured >= 0 && captured <= 1
+        ? captured
+        : 0;
+    }
 
     const active = binArray.bins.filter(
       (b) => b.reserveX > 0n || b.reserveY > 0n || b.liquiditySupply > 0n,

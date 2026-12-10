@@ -131,6 +131,15 @@ export interface BinArray {
    * for backward compatibility with stored snapshots and test fixtures.
    */
   reservesKnown?: boolean | undefined;
+  /**
+   * Replay-only captured bin-utilization scalar (schema v30): routine
+   * snapshots store `bins: []`, so tick metrics would derive utilization
+   * 0 (known-bad) instead of the value live computed from full bins at
+   * capture. `snapshotsToTicks` sets this from the persisted scalar;
+   * `computeBinUtilization` uses it only when `bins` is empty. Live fetches
+   * never set it (real bins always present).
+   */
+  binUtilizationOverride?: number | undefined;
 }
 
 export interface PoolState {
@@ -170,6 +179,20 @@ export interface PoolState {
    * Null/undefined when the pool has no farm or the APR is unknown.
    */
   farmAprPct?: number | null | undefined;
+  /**
+   * Per-pool base fee percent from the Data API (`base_fee_pct`), datapi
+   * only. The generic `0.0025 + binStep/1e4` model can overstate this by
+   * ~4x; consumers that need the real rate (authenticity fee band, launch
+   * base-fee gate on live pools) read it here instead of modeling.
+   */
+  baseFeePct?: number | null | undefined;
+  /**
+   * Fee/TVL ratio windows (percent per window) from the Data API stats:
+   * keys "30m" | "1h" | "2h" | "4h" | "12h" | "24h" when present. Feeds the
+   * stable-fee (min-across-windows) computations; absent entries are
+   * unassessable, never zero.
+   */
+  feeYieldWindows?: Readonly<Record<string, number>> | undefined;
 }
 
 /**
@@ -242,6 +265,29 @@ export interface PoolSnapshot {
    * was never recorded is treated as fabricated (`heuristic`), NOT datapi.
    */
   statsSource?: StatsSource | undefined;
+  /**
+   * Capture-time enrichments (schema v30) persisted so replay can reproduce
+   * live gates faithfully instead of approximating from 24h aggregates.
+   * All optional/null for legacy rows: mints blank, farm/windows unknown,
+   * binUtilization unknown (replay tolerates as before). Values are those
+   * observed live at capture: leg mints from PoolState, farm + fee windows
+   * + base fee from the Data API stats of that cycle, binUtilization
+   * computed from the freshly fetched bins (present even when the stored
+   * bin_array_json is the lightweight empty-bins form).
+   */
+  tokenXMint?: string | undefined;
+  tokenYMint?: string | undefined;
+  hasFarm?: boolean | null | undefined;
+  farmAprPct?: number | null | undefined;
+  feeTvlRatio30m?: number | null | undefined;
+  feeTvlRatio1h?: number | null | undefined;
+  feeTvlRatio2h?: number | null | undefined;
+  feeTvlRatio4h?: number | null | undefined;
+  feeTvlRatio12h?: number | null | undefined;
+  feeTvlRatio24h?: number | null | undefined;
+  baseFeePct?: number | null | undefined;
+  binUtilization?: number | null | undefined;
+  reservesKnown?: boolean | null | undefined;
 }
 
 export interface PoolMetrics {

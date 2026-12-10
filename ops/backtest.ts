@@ -1247,12 +1247,39 @@ export function runBacktestFromTicks(
   };
 }
 
+/** Fee-window map from a v30 snapshot; null when no window was captured
+ *  (consumers keep their unassessable fallback, never a fabricated zero).
+ *  ALL windows the Data API supplies (30m/1h/2h/4h/12h/24h) — stable-fee
+ *  assessment takes the min across every usable window, so persisting a
+ *  subset would change replay gate outcomes vs live. */
+function snapshotFeeYieldWindows(s: PoolSnapshot) {
+  const windows: Record<string, number> = {};
+  if (s.feeTvlRatio30m != null) windows["30m"] = s.feeTvlRatio30m;
+  if (s.feeTvlRatio1h != null) windows["1h"] = s.feeTvlRatio1h;
+  if (s.feeTvlRatio2h != null) windows["2h"] = s.feeTvlRatio2h;
+  if (s.feeTvlRatio4h != null) windows["4h"] = s.feeTvlRatio4h;
+  if (s.feeTvlRatio12h != null) windows["12h"] = s.feeTvlRatio12h;
+  if (s.feeTvlRatio24h != null) windows["24h"] = s.feeTvlRatio24h;
+  return Object.keys(windows).length > 0 ? windows : undefined;
+}
+
+/** Tick bin array with the v30 capture scalars restored (routine snapshots
+ *  store bins:[] — without this, replay utilization derives 0-known and
+ *  misclassifies pools live admitted). */
+function snapshotBinArray(s: PoolSnapshot): BinArray {
+  const binArray: BinArray = { ...s.binArray };
+  if (s.binUtilization != null) binArray.binUtilizationOverride = s.binUtilization;
+  if (s.reservesKnown != null) binArray.reservesKnown = s.reservesKnown;
+  return binArray;
+}
+
 export function snapshotsToTicks(snaps: ReadonlyArray<PoolSnapshot>): HistoryTick[] {
   return snaps.map((s) => {
+    const feeYieldWindows = snapshotFeeYieldWindows(s);
     const pool: PoolState = {
       address: s.poolAddress,
-      tokenX: "",
-      tokenY: "",
+      tokenX: s.tokenXMint ?? "",
+      tokenY: s.tokenYMint ?? "",
       tokenXSymbol: s.tokenXSymbol,
       tokenYSymbol: s.tokenYSymbol,
       tvlUsd: s.tvlUsd,
@@ -1267,8 +1294,12 @@ export function snapshotsToTicks(snaps: ReadonlyArray<PoolSnapshot>): HistoryTic
       // datapi snapshot replays gate-on, a source-less legacy row replays as the
       // conservative "heuristic" (gate off). Never leave the tick undefined.
       statsSource: s.statsSource ?? "heuristic",
+      hasFarm: s.hasFarm ?? null,
+      farmAprPct: s.farmAprPct ?? null,
+      baseFeePct: s.baseFeePct ?? null,
+      feeYieldWindows,
     };
-    return { pool, binArray: s.binArray };
+    return { pool, binArray: snapshotBinArray(s) };
   });
 }
 

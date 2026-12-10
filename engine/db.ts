@@ -1118,6 +1118,37 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Snapshot capture enrichments for replay parity: leg mints, farm flags,
+    // Data-API fee/TVL windows (1h/12h/24h), per-pool base fee %, and the
+    // bin-utilization/reserves scalars computed at capture. All nullable —
+    // legacy rows keep NULL (unknown), which replay treats conservatively.
+    version: 30,
+    name: "snapshot_capture_columns",
+    up(db) {
+      if (!hasTable(db, "pool_snapshots")) return;
+      const columns: ReadonlyArray<readonly [string, string]> = [
+        ["token_x_mint", "TEXT"],
+        ["token_y_mint", "TEXT"],
+        ["has_farm", "INTEGER"],
+        ["farm_apr_pct", "REAL"],
+        ["fee_tvl_ratio_30m", "REAL"],
+        ["fee_tvl_ratio_1h", "REAL"],
+        ["fee_tvl_ratio_2h", "REAL"],
+        ["fee_tvl_ratio_4h", "REAL"],
+        ["fee_tvl_ratio_12h", "REAL"],
+        ["fee_tvl_ratio_24h", "REAL"],
+        ["base_fee_pct", "REAL"],
+        ["bin_utilization", "REAL"],
+        ["reserves_known", "INTEGER"],
+      ];
+      for (const [name, type] of columns) {
+        if (!hasColumn(db, "pool_snapshots", name)) {
+          db.exec(`ALTER TABLE pool_snapshots ADD COLUMN ${name} ${type}`);
+        }
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {
@@ -1138,17 +1169,21 @@ function runMigrations(db: Database) {
   for (const migration of MIGRATIONS) {
     if (migration.version <= currentVersion) continue;
 
-    // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    const alreadyApplied = db
-      .query("SELECT 1 FROM _migrations WHERE version = ?")
-      .get(migration.version) as { "1": number } | null;
-    if (alreadyApplied) continue;
-
     db.transaction(() => {
+      // Recheck INSIDE the transaction: a concurrent process may have applied
+      // this version between the version read above and now. up() is
+      // idempotent (guarded ALTERs), but the version INSERT would hit the
+      // PRIMARY KEY and abort this process's startup — so recheck here and
+      // INSERT OR IGNORE as belt-and-suspenders.
+      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+      const alreadyApplied = db
+        .query("SELECT 1 FROM _migrations WHERE version = ?")
+        .get(migration.version) as { "1": number } | null;
+      if (alreadyApplied) return;
       migration.up(db);
       // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
       (db.run as (sql: string, ...params: unknown[]) => void)(
-        "INSERT INTO _migrations (version, name, applied_at) VALUES (?, ?, ?)",
+        "INSERT OR IGNORE INTO _migrations (version, name, applied_at) VALUES (?, ?, ?)",
         migration.version,
         migration.name,
         Date.now(),
