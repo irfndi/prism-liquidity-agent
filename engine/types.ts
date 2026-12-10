@@ -131,6 +131,15 @@ export interface BinArray {
    * for backward compatibility with stored snapshots and test fixtures.
    */
   reservesKnown?: boolean | undefined;
+  /**
+   * Replay-only captured bin-utilization scalar (schema v30): routine
+   * snapshots store `bins: []`, so tick metrics would derive utilization
+   * 0 (known-bad) instead of the value live computed from full bins at
+   * capture. `snapshotsToTicks` sets this from the persisted scalar;
+   * `computeBinUtilization` uses it only when `bins` is empty. Live fetches
+   * never set it (real bins always present).
+   */
+  binUtilizationOverride?: number | undefined;
 }
 
 export interface PoolState {
@@ -270,7 +279,10 @@ export interface PoolSnapshot {
   tokenYMint?: string | undefined;
   hasFarm?: boolean | null | undefined;
   farmAprPct?: number | null | undefined;
+  feeTvlRatio30m?: number | null | undefined;
   feeTvlRatio1h?: number | null | undefined;
+  feeTvlRatio2h?: number | null | undefined;
+  feeTvlRatio4h?: number | null | undefined;
   feeTvlRatio12h?: number | null | undefined;
   feeTvlRatio24h?: number | null | undefined;
   baseFeePct?: number | null | undefined;

@@ -327,7 +327,10 @@ describe("DbService — snapshot capture columns (v30)", () => {
           tokenYMint: "MintY222",
           hasFarm: true,
           farmAprPct: 42.5,
+          feeTvlRatio30m: 0.01,
           feeTvlRatio1h: 0.05,
+          feeTvlRatio2h: 0.09,
+          feeTvlRatio4h: 0.1,
           feeTvlRatio12h: 0.12,
           feeTvlRatio24h: 0.3,
           baseFeePct: 0.35,
@@ -345,7 +348,10 @@ describe("DbService — snapshot capture columns (v30)", () => {
     expect(snap.tokenYMint).toBe("MintY222");
     expect(snap.hasFarm).toBe(true);
     expect(snap.farmAprPct).toBeCloseTo(42.5, 9);
+    expect(snap.feeTvlRatio30m).toBeCloseTo(0.01, 12);
     expect(snap.feeTvlRatio1h).toBeCloseTo(0.05, 12);
+    expect(snap.feeTvlRatio2h).toBeCloseTo(0.09, 12);
+    expect(snap.feeTvlRatio4h).toBeCloseTo(0.1, 12);
     expect(snap.feeTvlRatio12h).toBeCloseTo(0.12, 12);
     expect(snap.feeTvlRatio24h).toBeCloseTo(0.3, 12);
     expect(snap.baseFeePct).toBeCloseTo(0.35, 12);
