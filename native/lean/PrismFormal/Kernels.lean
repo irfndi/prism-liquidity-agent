@@ -416,5 +416,73 @@ def volume_auth_fires (measured : Bool) (auth_milli threshold_milli : Nat) : Boo
 def lane_cap_allows (open_n cap_n : Nat) : Bool :=
   decide (cap_n < 1) || decide (open_n < cap_n)
 
+/-! ## AX-O: runner admission + risk halt/count/allocation gates
+
+Ported from `engine/market-runner.ts` (`isMarketRunnerPool` +
+`passesRunnerDriftFloor`) and `engine/risk-service.ts` gates 2a/3a plus
+`evaluatePerPoolAllocation`. Decision structure only: the host projects
+floats/strings to the Bool/Nat inputs below (money/APR in hundredths,
+counts as Nat, saturating subtraction = the TS `Math.max(…, 0)` floors). -/
+
+/-- Signed compare over (negative?, magnitude) pairs: a >= b. The (true, 0)
+encoding is -0 = 0, so it clears only a +0 floor. -/
+def signed_ge (a_neg : Bool) (a_mag : Nat) (b_neg : Bool) (b_mag : Nat) : Bool :=
+  match a_neg, b_neg with
+  | false, false => decide (b_mag ≤ a_mag)
+  | false, true => true
+  | true, false => decide (a_mag = 0) && decide (b_mag = 0)
+  | true, true => decide (a_mag ≤ b_mag)
+
+/-- Runner admission (`isMarketRunnerPool`): lane enabled AND pool in the
+market-scan universe AND fees measured (datapi only) AND apr > 0 AND
+apr >= floor AND (drift unknown OR signed drift >= signed drift floor).
+Unknown drift (null/undefined/non-finite at the TS call site) fails OPEN.
+apr/floor in hundredths of a percent; drift/floor as signed (neg, mag) pairs. -/
+def runner_admitted
+    (enabled in_universe datapi : Bool) (apr_c floor_c : Nat)
+    (drift_known drift_neg : Bool) (drift_mag : Nat) (floor_neg : Bool) (floor_mag : Nat) :
+    Bool :=
+  enabled && (in_universe && (datapi &&
+    (decide (0 < apr_c) && (decide (floor_c ≤ apr_c) &&
+      (!drift_known || signed_ge drift_neg drift_mag floor_neg floor_mag)))))
+
+/-- Rolling-PnL halt gate (risk gate 2a, `checkRollingPnlHaltGate`): blocks
+iff the action is ENTER (host projects `action == "ENTER"`) and the halt is
+armed. EXIT is already approved at gate 1 in TS, so it never reaches here;
+HOLD/REBALANCE project is_enter=false and always pass. -/
+def halt_blocks_enter (is_enter halted : Bool) : Bool := is_enter && halted
+
+/-- Per-pool position-count gate (risk gate 3a,
+`checkPerPoolPositionCapGate`): blocks iff ENTER on a present poolAddress
+(host projects non-empty) with open-in-pool count at/over the cap. There is
+NO cap<=0 disable in TS: max_per_pool = 0 blocks every ENTER (0 >= 0). -/
+def pool_count_blocks_enter
+    (is_enter pool_present : Bool) (open_in_pool max_per_pool : Nat) : Bool :=
+  is_enter && (pool_present && decide (max_per_pool ≤ open_in_pool))
+
+/-- Per-pool allocation headroom in cents: cap minus aggregate pool exposure,
+saturating at 0 (TS `Math.max(perPoolCapUsd - existingExposureUsd, 0)`). -/
+def alloc_headroom_c (cap_c exposure_c : Nat) : Nat := cap_c - exposure_c
+
+/-- `evaluatePerPoolAllocation` verdict, branches in TS order: per-pool count
+cap, portfolio-wide count cap, finite inputs (host-projected), then the
+adjusted deposit (min of proposed and headroom) must be > 0. -/
+def alloc_approved_c
+    (pool_count max_per_pool total_open max_open : Nat) (finite_ok : Bool)
+    (proposed_c cap_c exposure_c : Nat) : Bool :=
+  !decide (max_per_pool ≤ pool_count) &&
+    (!decide (max_open ≤ total_open) &&
+      (finite_ok && decide (0 < min proposed_c (alloc_headroom_c cap_c exposure_c))))
+
+/-- The approved deposit in cents: proposed capped to headroom, or 0 on any
+rejection branch (TS returns `adjustedDepositUsd: 0` for every reject). -/
+def alloc_adjusted_c
+    (pool_count max_per_pool total_open max_open : Nat) (finite_ok : Bool)
+    (proposed_c cap_c exposure_c : Nat) : Nat :=
+  match alloc_approved_c pool_count max_per_pool total_open max_open finite_ok
+      proposed_c cap_c exposure_c with
+  | true => min proposed_c (alloc_headroom_c cap_c exposure_c)
+  | false => 0
+
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300
