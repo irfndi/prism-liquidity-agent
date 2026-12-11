@@ -484,5 +484,53 @@ def alloc_adjusted_c
   | true => min proposed_c (alloc_headroom_c cap_c exposure_c)
   | false => 0
 
+/-! ## AX-P: risk gate 6 position-size check (`checkPositionSizeGate`)
+
+Branches in TS order for an applicable ENTER (host projects `applies` =
+action==ENTER AND a size is present; `finite_ok` = size, portfolio and
+aggregate pool exposure finite — pct excluded, as coded): size < floor
+rejects FIRST (before the finite check), then size ≤ headroom approves
+unchanged, then headroom == 0 rejects, then a headroom below the floor
+dust-rejects, else approves clamped to headroom. Headroom reuses
+`alloc_headroom_c`; the verdict does NOT delegate to
+`alloc_approved_c`/`alloc_adjusted_c` (those reject min(proposed,
+headroom) ≤ 0 with no floor/dust legs, and include pct in their finite
+check — gate 6 approves a 0 size at 0 headroom when the floor is 0, and
+dust-rejects a positive clamp below the floor). Not mirrored: the pct
+multiplication behind `cap_c` (host-computed cents, as in AX-O) and a
+non-finite pct/floor, whose TS comparisons fall through to an adjusted
+approval — Nat cents cannot represent that. -/
+
+/-- Gate-6 verdict: 0 approve unchanged, 1 approve adjusted to headroom,
+2 reject (floor / non-finite / filled cap / dust clamp, in TS order). -/
+def size_gate_c
+    (applies finite_ok : Bool) (size_c floor_c cap_c exposure_c : Nat) : Nat :=
+  match applies with
+  | false => 0
+  | true =>
+      match (decide (size_c < floor_c), finite_ok) with
+      | (true, _) => 2
+      | (false, false) => 2
+      | (false, true) =>
+          match decide (size_c ≤ alloc_headroom_c cap_c exposure_c) with
+          | true => 0
+          | false =>
+              match alloc_headroom_c cap_c exposure_c with
+              | 0 => 2
+              | h + 1 =>
+                  match decide (h + 1 < floor_c) with
+                  | true => 2
+                  | false => 1
+
+/-- Effective size in cents: the proposed size when unchanged, the
+headroom when adjusted, 0 on any rejection (TS carries no adjusted size
+on reject or unchanged outcomes). -/
+def size_gate_adjusted_c
+    (applies finite_ok : Bool) (size_c floor_c cap_c exposure_c : Nat) : Nat :=
+  match size_gate_c applies finite_ok size_c floor_c cap_c exposure_c with
+  | 0 => size_c
+  | 1 => alloc_headroom_c cap_c exposure_c
+  | _ => 0
+
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300

@@ -373,6 +373,23 @@ private def runKernel : String → List String → Option String
       let cap ← parseNat g
       let exp ← parseNat h
       return toString (alloc_adjusted_c pc mp to mo fin prop cap exp)
+  -- AX-P: risk gate 6 position-size verdict.
+  | "size_gate_c", [a, b, c, d, e, f] => do
+      let ap ← parseBool a
+      let fin ← parseBool b
+      let sz ← parseNat c
+      let fl ← parseNat d
+      let cap ← parseNat e
+      let exp ← parseNat f
+      return toString (size_gate_c ap fin sz fl cap exp)
+  | "size_gate_adjusted_c", [a, b, c, d, e, f] => do
+      let ap ← parseBool a
+      let fin ← parseBool b
+      let sz ← parseNat c
+      let fl ← parseNat d
+      let cap ← parseNat e
+      let exp ← parseNat f
+      return toString (size_gate_adjusted_c ap fin sz fl cap exp)
   -- Realized-PnL family (all-Nat).
   | "realized_gain_c", [a, b, c, d, e] => do
       let g ← parseNat a

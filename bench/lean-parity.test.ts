@@ -65,7 +65,8 @@ import {
   evaluatePerPoolAllocation,
   type RiskConfig,
 } from "../engine/risk-service.js";
-import type { RiskContext } from "../engine/services.js";
+import type { RiskContext, RiskResult } from "../engine/services.js";
+import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
 import { isLeanAvailable, runLeanNat, runLeanBool, toMilli, toNat } from "./lean-parity-harness.js";
 
 const LEAN = isLeanAvailable();
@@ -1637,6 +1638,393 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       expect(ts.adjustedDepositUsd).toBe(v.expectedAdjustedUsd);
       expect(leanApproved).toBe(ts.approved);
       expect(Number(leanAdjusted)).toBe(Math.round(ts.adjustedDepositUsd * 100));
+    }
+  });
+});
+
+// ── AX-P: risk gate 6 (checkPositionSizeGate) parity ─────────────────────────
+// Real TS source of truth: evaluateRisk gate 6 (engine/risk-service.ts
+// checkPositionSizeGate — not exported, so parity goes through the real
+// evaluateRisk; fixtures patterned on AX-O above + bench/risk.test.ts
+// "position size cap"). Earlier gates are kept passing (confidence 0.9,
+// no halt, ≤1 position on the pool, recentPnlUsd 0) so every ENTER outcome
+// below is gate 6's. Kernel codes: 0 approve unchanged (no adjustedSizeUsd),
+// 1 approve adjusted (adjustedSizeUsd = headroom), 2 reject; the TS reason
+// tag is asserted separately per vector, since all rejects share code 2.
+// Host projections: capC = max(portfolio × pct, 0) in cents (the pct
+// multiplication stays host-side, as in AX-O), finiteOk mirrors gate 6's
+// finite check exactly (size/portfolio/exposure — pct excluded, as coded),
+// and non-finite sizes map so the kernel's floor-first order matches the TS
+// comparisons (-Infinity -> 0c floors, NaN/+Infinity -> floorC passes the
+// floor leg into the finite reject; finite negatives clamp to 0c, the same
+// floor-reject branch for positive floors). Not mirrored: a non-finite
+// portfolio leg is unreachable through evaluateRisk (gate 4 rejects first),
+// and a non-finite pct/floor falls through TS comparisons to an adjusted
+// approval with a NaN size — Nat cents cannot represent either.
+describeIf("lean parity AX-P risk gate 6 (position size)", () => {
+  const axpBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const AXP_POOL = "AxpPool1111111111111111111111111111111111111";
+  const AXP_OTHER_POOL = "AxpOtherPool111111111111111111111111111111";
+
+  function axpPosition(id: string, poolAddress: string, currentValueUsd: number): Position {
+    return {
+      id,
+      poolAddress,
+      poolName: "AX-P parity",
+      lowerBinId: 4990,
+      upperBinId: 5010,
+      liquidityShares: 0n,
+      depositedUsd: currentValueUsd,
+      currentValueUsd,
+      unrealizedPnlUsd: 0,
+      feesEarnedUsd: 0,
+      openedAt: 0,
+    };
+  }
+
+  interface AxpVector {
+    readonly action: ActionType;
+    readonly sizeUsd?: number;
+    readonly floorUsd?: number;
+    readonly portfolioUsd: number;
+    readonly pct: number;
+    readonly positions: ReadonlyArray<readonly [string, number]>;
+    readonly expectedCode: 0 | 1 | 2;
+    readonly expectedApproved: boolean;
+    readonly expectedAdjustedUsd?: number;
+    readonly expectedAdjustedC: number;
+    readonly reasonTag: string;
+  }
+
+  const vectors: AxpVector[] = [
+    // Within cap: approved unchanged, no adjustedSizeUsd.
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 50_000,
+      reasonTag: "All risk checks passed",
+    },
+    // Size == cap boundary: size ≤ maxSize approves unchanged (no clamp).
+    {
+      action: "ENTER",
+      sizeUsd: 4000,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 400_000,
+      reasonTag: "All risk checks passed",
+    },
+    // Size == remaining headroom boundary: unchanged.
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [[AXP_POOL, 3500]],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 50_000,
+      reasonTag: "All risk checks passed",
+    },
+    // Size == floor boundary: strict < passes at the default $10 floor.
+    {
+      action: "ENTER",
+      sizeUsd: 10,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 1000,
+      reasonTag: "All risk checks passed",
+    },
+    // Size == configured micro floor ($5): approved unchanged.
+    {
+      action: "ENTER",
+      sizeUsd: 5,
+      floorUsd: 5,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 500,
+      reasonTag: "All risk checks passed",
+    },
+    // Just below the floor: floor reject (checked before finite/headroom).
+    {
+      action: "ENTER",
+      sizeUsd: 9.99,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "is below the",
+    },
+    // Zero size floors; negative size takes the same floor branch (0c host-side).
+    {
+      action: "ENTER",
+      sizeUsd: 0,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "is below the",
+    },
+    {
+      action: "ENTER",
+      sizeUsd: -50,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "is below the",
+    },
+    // Above cap with no exposure: adjusted to the full $4,000 cap.
+    {
+      action: "ENTER",
+      sizeUsd: 6000,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 1,
+      expectedApproved: true,
+      expectedAdjustedUsd: 4000,
+      expectedAdjustedC: 400_000,
+      reasonTag: "Size capped to",
+    },
+    // Above headroom: adjusted to $500; the other pool's $9,999 is not
+    // counted in this pool's exposure.
+    {
+      action: "ENTER",
+      sizeUsd: 1000,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [
+        [AXP_POOL, 3500],
+        [AXP_OTHER_POOL, 9999],
+      ],
+      expectedCode: 1,
+      expectedApproved: true,
+      expectedAdjustedUsd: 500,
+      expectedAdjustedC: 50_000,
+      reasonTag: "Size capped to",
+    },
+    // Adjusted == floor boundary: strict dust < approves the $10 clamp.
+    {
+      action: "ENTER",
+      sizeUsd: 1000,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [[AXP_POOL, 3990]],
+      expectedCode: 1,
+      expectedApproved: true,
+      expectedAdjustedUsd: 10,
+      expectedAdjustedC: 1000,
+      reasonTag: "Size capped to",
+    },
+    // Adjusted below floor: dust-clamp reject (headroom $5 < $10 floor).
+    {
+      action: "ENTER",
+      sizeUsd: 100,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [[AXP_POOL, 3995]],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "skipping dust entry",
+    },
+    // Cap exactly filled / over-filled: saturating headroom 0 rejects.
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [[AXP_POOL, 4000]],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "already fills",
+    },
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [[AXP_POOL, 4500]],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "already fills",
+    },
+    // Non-applicable shapes pass gate 6 untouched (below-floor sizes included).
+    {
+      action: "HOLD",
+      sizeUsd: 2,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 200,
+      reasonTag: "All risk checks passed",
+    },
+    {
+      action: "REBALANCE",
+      sizeUsd: 2,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 200,
+      reasonTag: "All risk checks passed",
+    },
+    {
+      action: "ENTER",
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 0,
+      expectedApproved: true,
+      expectedAdjustedC: 0,
+      reasonTag: "All risk checks passed",
+    },
+    // Non-finite size: NaN/+Infinity pass the floor leg (comparisons false)
+    // and reject at the finite check; -Infinity floors first.
+    {
+      action: "ENTER",
+      sizeUsd: Number.NaN,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "refusing entry",
+    },
+    {
+      action: "ENTER",
+      sizeUsd: Number.POSITIVE_INFINITY,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "refusing entry",
+    },
+    {
+      action: "ENTER",
+      sizeUsd: Number.NEGATIVE_INFINITY,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "is below the",
+    },
+    // Non-finite aggregate pool exposure (a NaN mark on the pool) rejects.
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [[AXP_POOL, Number.NaN]],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "refusing entry",
+    },
+  ];
+
+  function axpTsCode(result: RiskResult): number {
+    if (!result.approved) return 2;
+    return result.adjustedSizeUsd === undefined ? 0 : 1;
+  }
+
+  function axpSizeC(sizeUsd: number | undefined, floorUsd: number): number {
+    if (sizeUsd === undefined) return 0;
+    if (sizeUsd === Number.NEGATIVE_INFINITY) return 0;
+    if (!Number.isFinite(sizeUsd)) return Math.round(floorUsd * 100);
+    return Math.max(0, Math.round(sizeUsd * 100));
+  }
+
+  function axpCapC(portfolioUsd: number, pct: number): number {
+    return Number.isFinite(portfolioUsd * pct)
+      ? Math.round(Math.max(portfolioUsd * pct, 0) * 100)
+      : 0;
+  }
+
+  function axpCheckVector(v: AxpVector): void {
+    const floorUsd = v.floorUsd ?? ENTRY_SIZE_FLOOR_USD;
+    const riskConfig: RiskConfig = {
+      confidenceThreshold: 0.65,
+      maxRebalanceRangeBins: 50,
+      stopLossPct: 0.15,
+      maxPerPoolAllocationPct: v.pct,
+      maxPositionsPerPool: 2,
+      ...(v.floorUsd !== undefined && { entrySizeFloorUsd: v.floorUsd }),
+    };
+    const decision: AgentDecision = {
+      action: v.action,
+      poolAddress: AXP_POOL,
+      confidence: 0.9,
+      reasoning: "axp parity",
+      ...(v.sizeUsd !== undefined && { positionSizeUsd: v.sizeUsd }),
+    };
+    const openPositions = v.positions.map(([pool, value], i) =>
+      axpPosition(`pos-${i}`, pool, value),
+    );
+    const ctx: RiskContext = {
+      openPositions,
+      portfolioValueUsd: v.portfolioUsd,
+      recentPnlUsd: 0,
+      poolAddress: AXP_POOL,
+    };
+    const result = evaluateRisk(riskConfig, decision, ctx);
+    expect(result.approved).toBe(v.expectedApproved);
+    expect(result.adjustedSizeUsd).toBe(v.expectedAdjustedUsd);
+    expect(result.reason).toContain(v.reasonTag);
+    expect(axpTsCode(result)).toBe(v.expectedCode);
+
+    const exposureUsd = openPositions
+      .filter((p) => p.poolAddress === AXP_POOL)
+      .reduce((sum, p) => sum + p.currentValueUsd, 0);
+    const applies = v.action === "ENTER" && v.sizeUsd !== undefined;
+    const finiteOk =
+      Number.isFinite(v.sizeUsd) && Number.isFinite(v.portfolioUsd) && Number.isFinite(exposureUsd);
+    const exposureC = Number.isFinite(exposureUsd) ? Math.max(0, Math.round(exposureUsd * 100)) : 0;
+    const kernelArgs = [
+      axpBool(applies),
+      axpBool(finiteOk),
+      `${axpSizeC(v.sizeUsd, floorUsd)}n`,
+      `${Math.round(floorUsd * 100)}n`,
+      `${axpCapC(v.portfolioUsd, v.pct)}n`,
+      `${exposureC}n`,
+    ].join(", ");
+    expect(Number(runLeanNat(`K.size_gate_c(${kernelArgs})`))).toBe(v.expectedCode);
+    expect(Number(runLeanNat(`K.size_gate_adjusted_c(${kernelArgs})`))).toBe(v.expectedAdjustedC);
+  }
+
+  it("gate 6 verdicts match checkPositionSizeGate branch-for-branch", () => {
+    for (const v of vectors) {
+      axpCheckVector(v);
     }
   });
 });
