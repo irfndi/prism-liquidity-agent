@@ -11,6 +11,10 @@
  *   - `bun run <script>` commands exist in package.json
  *   - environment variables mentioned in backticks are read somewhere in the
  *     source tree (or are explicitly external: OS/CI/Cloudflare/Telegram)
+ *   - `prism <command>` / `prism <command> <subcommand>` tokens in code spans
+ *     and fenced blocks name commands that exist in cli/*.ts
+ *   - numeric values in `.env.example` match the `validatedNumber` defaults
+ *     in engine/config-service.ts for keys present in both
  *   - one source of truth for root instructions (CLAUDE.md -> AGENTS.md)
  *   - no two agent docs ship byte-identical content under different names
  *
@@ -251,7 +255,7 @@ function envViolations(doc: string, text: string, source: string): Violation[] {
   return violations;
 }
 
-function entryViolations(entry: DocEntry, source: string): Violation[] {
+function entryViolations(entry: DocEntry, source: string, tree: CommandTree): Violation[] {
   // History and dated plans are records, not instructions: a removed path in
   // a 2026-09 plan is expected, while a stale path in AGENTS.md is a defect.
   if (entry.kind === "history" || entry.kind === "design-plan") return [];
@@ -262,6 +266,7 @@ function entryViolations(entry: DocEntry, source: string): Violation[] {
     ...pathViolations(entry.path, text),
     ...scriptViolations(entry.path, text, scripts),
     ...envViolations(entry.path, text, source),
+    ...prismViolations(entry.path, text, tree),
   ];
 }
 
@@ -298,9 +303,10 @@ function duplicateViolations(entries: DocEntry[]): Violation[] {
 /**
  * `.env.example` is executable config shipped to users: every assignment
  * name must be read somewhere in source (or explicitly external), and no
- * name may be assigned twice. (Values are config-service defaults' job;
- * this gate catches stale/typo'd/duplicate keys — the drift class that
- * previously shipped six wrong defaults undetected.)
+ * name may be assigned twice. (Assignment VALUES are checked against the
+ * config-service defaults by `envExampleValueViolations`; this gate catches
+ * stale/typo'd/duplicate keys — the drift class that previously shipped six
+ * wrong defaults undetected.)
  */
 function envExampleViolations(source: string): Violation[] {
   if (!existsSync(".env.example")) return [];
@@ -325,13 +331,541 @@ function envExampleViolations(source: string): Violation[] {
   return violations;
 }
 
+/** Parse a value as a finite number, tolerating `_` separators and quotes. */
+function finiteNumber(raw: string): number | null {
+  const cleaned = raw
+    .trim()
+    .replace(/_/g, "")
+    .replace(/^["']+|["']+$/g, "");
+  if (cleaned.length === 0) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Numeric `validatedNumber` defaults from engine/config-service.ts, keyed by
+ * env var name. Whitespace is normalized first so multi-line calls parse;
+ * the captured argument list is `min, default[, max]`, so the default is the
+ * second argument. Non-numeric defaults (identifiers, arithmetic) do not
+ * parse as finite numbers and are skipped — only literal defaults gate.
+ */
+function validatedNumberDefaults(): Map<string, number> {
+  const defaults = new Map<string, number>();
+  if (!existsSync("engine/config-service.ts")) return defaults;
+  const normalized = readFileSync("engine/config-service.ts", "utf8").replace(/\s+/g, " ");
+  const call = /validatedNumber\(\s*"([A-Z][A-Z0-9_]*)"\s*,([^)]*)\)/g;
+  for (const match of normalized.matchAll(call)) {
+    const args = (match[2] ?? "").split(",");
+    const value = finiteNumber(args[1] ?? "");
+    if (value !== null) defaults.set(match[1] ?? "", value);
+  }
+  return defaults;
+}
+
+/**
+ * `.env.example` VALUES must agree with the code defaults for numeric keys
+ * present in both: an example that silently documents a different default
+ * than the engine actually uses misleads every operator who copies it.
+ * Commented-out assignments count too — they document the default inline.
+ */
+function envExampleValueViolations(): Violation[] {
+  if (!existsSync(".env.example")) return [];
+  const defaults = validatedNumberDefaults();
+  const violations: Violation[] = [];
+  for (const line of readFileSync(".env.example", "utf8").split("\n")) {
+    const assignment = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line.trim().replace(/^#\s*/, ""));
+    if (!assignment) continue;
+    const name = assignment[1] ?? "";
+    const raw = (assignment[2] ?? "").trim();
+    const exampleValue = finiteNumber(raw);
+    const codeDefault = defaults.get(name);
+    if (exampleValue === null || codeDefault === undefined) continue;
+    if (exampleValue !== codeDefault) {
+      violations.push({
+        doc: ".env.example",
+        claim: name,
+        reason: `example value ${raw} differs from config-service default ${String(codeDefault)}`,
+      });
+    }
+  }
+  return violations;
+}
+
+// ─── Prism command tree ───────────────────────────────────────────────────────
+
+interface CommandTree {
+  /** Top-level command name -> its subcommand names (empty set = leaf). */
+  readonly subsByTop: Map<string, Set<string>>;
+}
+
+interface CliFile {
+  readonly path: string;
+  readonly text: string;
+}
+
+interface CommandDeclaration {
+  readonly index: number;
+  readonly variable: string;
+  readonly name: string;
+}
+
+interface CommandAlias {
+  readonly target: string;
+  readonly alias: string;
+}
+
+function cliFiles(): CliFile[] {
+  const out = execFileSync("git", ["ls-files", "-z", "cli"], { encoding: "utf8" });
+  return out
+    .split("\0")
+    .filter((f) => f.length > 0 && f.endsWith(".ts") && existsSync(f))
+    .map((path) => ({ path, text: readFileSync(path, "utf8") }));
+}
+
+function commandDeclarations(text: string): CommandDeclaration[] {
+  const declarations: CommandDeclaration[] = [];
+  const decl = /(?:^|\n)\s*(?:export\s+)?(?:const|let)\s+(\w+)\s*=\s*new Command\(\s*"([^"]+)"/g;
+  for (const match of text.matchAll(decl)) {
+    declarations.push({ index: match.index ?? 0, variable: match[1] ?? "", name: match[2] ?? "" });
+  }
+  return declarations;
+}
+
+function declaredMap(declarations: readonly CommandDeclaration[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const declaration of declarations) map.set(declaration.variable, declaration.name);
+  return map;
+}
+
+function declaredNameBefore(
+  declarations: readonly CommandDeclaration[],
+  index: number,
+): string | null {
+  let name: string | null = null;
+  for (const declaration of declarations) {
+    if (declaration.index < index) name = declaration.name;
+  }
+  return name;
+}
+
+function subsOf(tree: CommandTree, top: string): Set<string> {
+  let subs = tree.subsByTop.get(top);
+  if (subs === undefined) {
+    subs = new Set<string>();
+    tree.subsByTop.set(top, subs);
+  }
+  return subs;
+}
+
+function addSubcommand(tree: CommandTree, parent: string, child: string): void {
+  if (parent.length > 0 && child.length > 0) subsOf(tree, parent).add(child);
+}
+
+function resolveCommandVar(
+  variable: string,
+  declared: ReadonlyMap<string, string>,
+  imported: ReadonlyMap<string, string>,
+  globalVars: ReadonlyMap<string, string>,
+): string | undefined {
+  return declared.get(variable) ?? imported.get(variable) ?? globalVars.get(variable);
+}
+
+function globalCommandVars(files: readonly CliFile[]): Map<string, string> {
+  const vars = new Map<string, string>();
+  for (const file of files) {
+    for (const declaration of commandDeclarations(file.text)) {
+      if (!vars.has(declaration.variable)) vars.set(declaration.variable, declaration.name);
+    }
+  }
+  return vars;
+}
+
+function collectImportedNames(
+  imported: Map<string, string>,
+  declared: ReadonlyMap<string, string>,
+  listText: string,
+): void {
+  for (const part of listText.split(",")) {
+    const names = part.trim().split(/\s+as\s+/);
+    const original = names[0] ?? "";
+    const local = names.at(-1) ?? "";
+    const name = declared.get(original.trim());
+    if (name !== undefined && local.trim().length > 0) imported.set(local.trim(), name);
+  }
+}
+
+function importedCommandVars(files: readonly CliFile[]): Map<string, string> {
+  const imported = new Map<string, string>();
+  const index = files.find((f) => f.path === "cli/index.ts");
+  if (index === undefined) return imported;
+  const declaredByPath = new Map(
+    files.map((f) => [f.path, declaredMap(commandDeclarations(f.text))]),
+  );
+  const imports = /import\s*\{([^}]+)\}\s*from\s*"\.\/([\w-]+)\.js"/g;
+  for (const match of index.text.matchAll(imports)) {
+    const declared = declaredByPath.get(`cli/${match[2] ?? ""}.ts`);
+    if (declared !== undefined) collectImportedNames(imported, declared, match[1] ?? "");
+  }
+  return imported;
+}
+
+type VarMaps = ReadonlyMap<string, string>;
+
+function linkCommand(
+  tree: CommandTree,
+  receiver: string,
+  child: string,
+  declared: VarMaps,
+  imported: VarMaps,
+  globalVars: VarMaps,
+): void {
+  if (child.length === 0) return;
+  if (receiver === "program") {
+    subsOf(tree, child);
+    return;
+  }
+  const parent = resolveCommandVar(receiver, declared, imported, globalVars);
+  if (parent !== undefined) addSubcommand(tree, parent, child);
+}
+
+function collectInlineAddCommands(
+  tree: CommandTree,
+  text: string,
+  declared: VarMaps,
+  imported: VarMaps,
+  globalVars: VarMaps,
+): void {
+  const pattern = /(\w+)\s*\.addCommand\(\s*new Command\(\s*"([^"]+)"/g;
+  for (const match of text.matchAll(pattern)) {
+    linkCommand(tree, match[1] ?? "", match[2] ?? "", declared, imported, globalVars);
+  }
+}
+
+function collectVarAddCommands(
+  tree: CommandTree,
+  text: string,
+  declared: VarMaps,
+  imported: VarMaps,
+  globalVars: VarMaps,
+): void {
+  const pattern = /(\w+)\s*\.addCommand\(\s*(\w+)\s*\)/g;
+  for (const match of text.matchAll(pattern)) {
+    const child = resolveCommandVar(match[2] ?? "", declared, imported, globalVars) ?? "";
+    linkCommand(tree, match[1] ?? "", child, declared, imported, globalVars);
+  }
+}
+
+function collectCommandCalls(
+  tree: CommandTree,
+  text: string,
+  declared: VarMaps,
+  imported: VarMaps,
+  globalVars: VarMaps,
+): void {
+  const pattern = /(\w+)\s*\.command\(\s*"([^"]+)"/g;
+  for (const match of text.matchAll(pattern)) {
+    linkCommand(tree, match[1] ?? "", match[2] ?? "", declared, imported, globalVars);
+  }
+}
+
+function hasExplicitReceiver(text: string, index: number): boolean {
+  return /(\w+)\s*$/.test(text.slice(0, index));
+}
+
+/**
+ * Chained `.addCommand(...)` calls with no receiver variable (the parent is
+ * the command declaration chain the call hangs off). The parent is the most
+ * recent named declaration before the call, which resolves both
+ * declaration-first files (wallet/subscription) and the config/telemetry
+ * shape where subcommand variables are declared before their parent.
+ */
+function collectChainedAddCommands(
+  tree: CommandTree,
+  text: string,
+  declared: VarMaps,
+  imported: VarMaps,
+  globalVars: VarMaps,
+): void {
+  const declarations = commandDeclarations(text);
+  const pattern = /\.addCommand\(\s*(?:new Command\(\s*"([^"]+)"\)|(\w+)\s*\))/g;
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    if (hasExplicitReceiver(text, index)) continue;
+    const parent = declaredNameBefore(declarations, index);
+    if (parent === null) continue;
+    const inline = match[1] ?? "";
+    const child =
+      inline.length > 0
+        ? inline
+        : (resolveCommandVar(match[2] ?? "", declared, imported, globalVars) ?? "");
+    addSubcommand(tree, parent, child);
+  }
+}
+
+function commandAliasesForFile(
+  text: string,
+  declared: VarMaps,
+  imported: VarMaps,
+  globalVars: VarMaps,
+): CommandAlias[] {
+  const aliases: CommandAlias[] = [];
+  const byVar = /(\w+)\s*\.alias\(\s*"([^"]+)"/g;
+  for (const match of text.matchAll(byVar)) {
+    const target = resolveCommandVar(match[1] ?? "", declared, imported, globalVars);
+    if (target !== undefined) aliases.push({ target, alias: match[2] ?? "" });
+  }
+  const declarations = commandDeclarations(text);
+  const chained = /\.alias\(\s*"([^"]+)"/g;
+  for (const match of text.matchAll(chained)) {
+    const index = match.index ?? 0;
+    if (hasExplicitReceiver(text, index)) continue;
+    const target = declaredNameBefore(declarations, index);
+    if (target !== null) aliases.push({ target, alias: match[1] ?? "" });
+  }
+  return aliases;
+}
+
+function parentOfSubcommand(tree: CommandTree, name: string): string | undefined {
+  for (const [top, subs] of tree.subsByTop) {
+    if (subs.has(name)) return top;
+  }
+  return undefined;
+}
+
+function applyCommandAliases(tree: CommandTree, aliases: readonly CommandAlias[]): void {
+  for (const { target, alias } of aliases) {
+    const direct = tree.subsByTop.get(target);
+    if (direct !== undefined) {
+      tree.subsByTop.set(alias, new Set(direct));
+      continue;
+    }
+    const parent = parentOfSubcommand(tree, target);
+    if (parent !== undefined) subsOf(tree, parent).add(alias);
+  }
+}
+
+/**
+ * The real `prism` command tree, collected statically from cli/*.ts:
+ * top-level names are what cli/index.ts adds to the root program (plus
+ * `register*Command(program)` helpers, whose `program` receiver is the
+ * root), and subcommands come from `addCommand` / `.command()` edges in
+ * each command file. Commander also provides a built-in `help` command.
+ */
+function buildCommandTree(files: readonly CliFile[]): CommandTree {
+  const tree: CommandTree = { subsByTop: new Map() };
+  const imported = importedCommandVars(files);
+  const globalVars = globalCommandVars(files);
+  const aliases: CommandAlias[] = [];
+  for (const file of files) {
+    const declared = declaredMap(commandDeclarations(file.text));
+    collectInlineAddCommands(tree, file.text, declared, imported, globalVars);
+    collectVarAddCommands(tree, file.text, declared, imported, globalVars);
+    collectCommandCalls(tree, file.text, declared, imported, globalVars);
+    collectChainedAddCommands(tree, file.text, declared, imported, globalVars);
+    aliases.push(...commandAliasesForFile(file.text, declared, imported, globalVars));
+  }
+  applyCommandAliases(tree, aliases);
+  // Commander's built-in `help` command takes a command path: model every
+  // top-level name (collected before `help` itself is added) as its argument.
+  const helpSubs = subsOf(tree, "help");
+  for (const top of tree.subsByTop.keys()) {
+    if (top !== "help") helpSubs.add(top);
+  }
+  return tree;
+}
+
+function prismCommandTree(): CommandTree {
+  return buildCommandTree(cliFiles());
+}
+
+// ─── Prism command claims in docs ─────────────────────────────────────────────
+
+interface PrismClaim {
+  readonly command: string;
+  readonly next: string | undefined;
+  readonly fenced: boolean;
+}
+
+function cleanClaimToken(token: string): string {
+  return token.replace(/[,;:.)]+$/, "");
+}
+
+function prismClaimFromMatch(match: RegExpMatchArray, fenced: boolean): PrismClaim | null {
+  const command = cleanClaimToken(match[1] ?? "");
+  if (command.length === 0) return null;
+  const next = match[2];
+  return {
+    command,
+    next: next === undefined ? undefined : cleanClaimToken(next),
+    fenced,
+  };
+}
+
+function prismClaimsIn(text: string, fenced: boolean): PrismClaim[] {
+  const claims: PrismClaim[] = [];
+  const occurrence = /(?:^|[\s$&|;(:])prism\s+(\S+)(?:\s+(\S+))?/g;
+  for (const match of text.matchAll(occurrence)) {
+    const claim = prismClaimFromMatch(match, fenced);
+    if (claim !== null) claims.push(claim);
+  }
+  return claims;
+}
+
+/**
+ * Fence lines are only claims at shell command position: the start of a
+ * line (optionally after a `$` prompt) or right after a shell separator.
+ * The word "prism" inside fence content that is not a command at all
+ * (a YAML `name: prism`, a sentence in a quoted string) is not a claim.
+ */
+function prismClaimsInFenceLine(line: string): PrismClaim[] {
+  const claims: PrismClaim[] = [];
+  for (const segment of line.split(/&&|\|\||[;|]/)) {
+    const trimmed = segment.trim().replace(/^\$\s+/, "");
+    const match = /^prism\s+(\S+)(?:\s+(\S+))?/.exec(trimmed);
+    if (match === null) continue;
+    const claim = prismClaimFromMatch(match, true);
+    if (claim !== null) claims.push(claim);
+  }
+  return claims;
+}
+
+function fencedBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  for (const match of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) blocks.push(match[1] ?? "");
+  return blocks;
+}
+
+/** Tokens that cannot be judged: placeholders and shell syntax, not words. */
+function isSkippedClaimToken(token: string): boolean {
+  return /[<>$/"'`\\]/.test(token);
+}
+
+function isCommandWord(token: string): boolean {
+  return /^[a-z][a-z0-9_-]*$/.test(token);
+}
+
+function isPlaceholderToken(token: string): boolean {
+  return (
+    token.startsWith("[") ||
+    token.startsWith("{") ||
+    token.includes("|") ||
+    /^[A-Z][A-Z0-9_]*$/.test(token) ||
+    /x{3,}/i.test(token)
+  );
+}
+
+function enumerationAlternatives(token: string): string[] | null {
+  if (token.startsWith("{") && token.endsWith("}")) return token.slice(1, -1).split(",");
+  if (token.includes("|")) return token.split("|");
+  return null;
+}
+
+function alternativesAreValid(alternatives: readonly string[], subs: ReadonlySet<string>): boolean {
+  for (const raw of alternatives) {
+    const alt = cleanClaimToken(raw.trim());
+    if (alt.length === 0 || alt.startsWith("-") || isPlaceholderToken(alt)) continue;
+    if (!subs.has(alt)) return false;
+  }
+  return true;
+}
+
+function parentNextIsValid(subs: ReadonlySet<string>, next: string): boolean {
+  if (next.startsWith("-")) return true;
+  const alternatives = enumerationAlternatives(next);
+  if (alternatives !== null) return alternativesAreValid(alternatives, subs);
+  if (isPlaceholderToken(next)) return true;
+  if (!isCommandWord(next)) return true;
+  return subs.has(next);
+}
+
+function isKnownCommandWord(tree: CommandTree, token: string): boolean {
+  if (tree.subsByTop.has(token)) return true;
+  for (const subs of tree.subsByTop.values()) {
+    if (subs.has(token)) return true;
+  }
+  return false;
+}
+
+/**
+ * A leaf command takes flags and positional values, so in a fenced shell
+ * block a bareword after a leaf is normally its argument (`prism completion
+ * bash`); only a bareword that is itself a known command word looks like a
+ * misplaced subcommand. In an inline code span the stricter reading holds:
+ * the token after a leaf must be a flag or a placeholder.
+ */
+function leafNextIsValid(tree: CommandTree, claim: PrismClaim, next: string): boolean {
+  if (next.startsWith("-") || isPlaceholderToken(next)) return true;
+  if (!isCommandWord(next)) return true;
+  if (claim.fenced) return !isKnownCommandWord(tree, next);
+  return false;
+}
+
+function prismClaimViolation(doc: string, claim: PrismClaim, tree: CommandTree): Violation | null {
+  const subs = tree.subsByTop.get(claim.command);
+  if (subs === undefined) {
+    return { doc, claim: `prism ${claim.command}`, reason: "unknown prism command" };
+  }
+  if (claim.next === undefined || isSkippedClaimToken(claim.next)) return null;
+  const next = claim.next;
+  if (subs.size > 0) {
+    if (parentNextIsValid(subs, next)) return null;
+    return {
+      doc,
+      claim: `prism ${claim.command} ${next}`,
+      reason: `unknown subcommand for prism ${claim.command}`,
+    };
+  }
+  if (leafNextIsValid(tree, claim, next)) return null;
+  return {
+    doc,
+    claim: `prism ${claim.command} ${next}`,
+    reason: `prism ${claim.command} takes no subcommand`,
+  };
+}
+
+function addPrismClaimViolation(
+  doc: string,
+  claim: PrismClaim,
+  tree: CommandTree,
+  violations: Violation[],
+  seen: Set<string>,
+): void {
+  if (!isCommandWord(claim.command) || isSkippedClaimToken(claim.command)) return;
+  const violation = prismClaimViolation(doc, claim, tree);
+  if (violation === null) return;
+  const key = `${violation.doc}|${violation.claim}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  violations.push(violation);
+}
+
+function prismViolations(doc: string, text: string, tree: CommandTree): Violation[] {
+  const violations: Violation[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(CODE_TOKEN)) {
+    for (const claim of prismClaimsIn((match[1] ?? "").trim(), false)) {
+      addPrismClaimViolation(doc, claim, tree, violations, seen);
+    }
+  }
+  for (const block of fencedBlocks(text)) {
+    for (const line of block.split("\n")) {
+      for (const claim of prismClaimsInFenceLine(line)) {
+        addPrismClaimViolation(doc, claim, tree, violations, seen);
+      }
+    }
+  }
+  return violations;
+}
+
 function checkDocs(entries: DocEntry[]): Violation[] {
   const source = repoText();
+  const tree = prismCommandTree();
   return [
-    ...entries.flatMap((entry) => entryViolations(entry, source)),
+    ...entries.flatMap((entry) => entryViolations(entry, source, tree)),
     ...symlinkViolations(),
     ...duplicateViolations(entries),
     ...envExampleViolations(source),
+    ...envExampleValueViolations(),
   ];
 }
 
