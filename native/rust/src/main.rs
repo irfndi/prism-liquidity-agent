@@ -3120,19 +3120,43 @@ fn open_exposure_per_pool(sqlite_path: &str) -> Vec<(String, f64)> {
     out
 }
 
+/// One closed position's contribution to the rolling halt window — mirror
+/// of TS `ClosedRealizedPnlEntry` (engine/pnl-halt.ts). `closed_at` is the
+/// `COALESCE(closed_at, paper_exited_at)` ms epoch (`None` = unknown
+/// timestamp, which TS cannot prove post-baseline).
+struct ClosedRealizedPnlEntry {
+    realized_pnl_usd: Option<f64>,
+    closed_at: Option<i64>,
+}
+
 /// Native half of the rolling-PnL halt (gate 2a): trailing realized PnL over
 /// the last `window` closed positions nets below `threshold` → halt new
-/// ENTERs (EXIT/REBALANCE stay free). Mirrors `engine/pnl-halt.ts`
-/// `rollingRealizedPnlHalted` (window = max(1, floor(window)); empty history
-/// → false, fail-open cold start). Pure on inputs — the tick feeds it rows
-/// from `read_closed_realized_pnl` below.
-fn rolling_realized_pnl_halted(values: &[Option<f64>], window: i64, threshold_usd: f64) -> bool {
+/// ENTERs (EXIT/REBALANCE stay free). Mirrors TS
+/// `rollingRealizedPnlHaltedFromCloses` ordering exactly: baseline filter
+/// (closes at/before `since_closed_at_ms` excluded; unknown `closed_at`
+/// excluded only while a baseline is active), then null/non-finite realized
+/// filter, then take the most-recent `window` KNOWN values — unknowns never
+/// consume window slots. Window = max(1, window); empty known window →
+/// false (fail-open cold start). `None` baseline = legacy whole-ledger
+/// window (an i64 baseline is always finite, matching TS `baselineSince`).
+/// Pure on inputs — the tick feeds it rows from `read_closed_realized_pnl`
+/// + the override baseline from `read_realized_pnl_halt_baseline` below.
+fn rolling_realized_pnl_halted(
+    closes: &[ClosedRealizedPnlEntry],
+    window: i64,
+    threshold_usd: f64,
+    since_closed_at_ms: Option<i64>,
+) -> bool {
     let w = window.max(1) as usize;
-    let known: Vec<f64> = values
+    let known: Vec<f64> = closes
         .iter()
-        .take(w)
-        .filter_map(|v| *v)
+        .filter(|c| match since_closed_at_ms {
+            None => true,
+            Some(baseline) => c.closed_at.is_some_and(|t| t > baseline),
+        })
+        .filter_map(|c| c.realized_pnl_usd)
         .filter(|v| v.is_finite())
+        .take(w)
         .collect();
     if known.is_empty() {
         return false;
@@ -3140,12 +3164,31 @@ fn rolling_realized_pnl_halted(values: &[Option<f64>], window: i64, threshold_us
     known.iter().sum::<f64>() < threshold_usd
 }
 
-/// Read-only closed realized PnL, newest-first (matches
+/// Parse the persisted override baseline (ms epoch text) — mirror of TS
+/// `parseRealizedPnlHaltOverrideBaseline`: absent/blank/non-numeric/
+/// non-positive/non-finite → `None` (no override; a corrupt metadata value
+/// must never silently widen/narrow the halt window). TS parses via
+/// `Number(...)`; the f64→i64 cast is exact for integer-ms timestamps.
+fn parse_realized_pnl_halt_override_baseline(raw: Option<&str>) -> Option<i64> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let v: f64 = trimmed.parse().ok()?;
+    if v.is_finite() && v > 0.0 {
+        Some(v as i64)
+    } else {
+        None
+    }
+}
+
+/// Read-only closed realized PnL + close time, newest-first (matches
 /// `getClosedPositions`: `closed_at/paper_exited_at IS NOT NULL` ordered by
-/// `COALESCE(closed_at, paper_exited_at) DESC`). Fail-open → empty (= no
+/// `COALESCE(closed_at, paper_exited_at) DESC`; TS feeds the halt
+/// `closedAt ?? paperExitedAt`, the same coalesce). Fail-open → empty (= no
 /// halt, cold start never freezes). NULL realized → None (filtered by the
 /// math like TS filters null/undefined/non-finite).
-fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<Option<f64>> {
+fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<ClosedRealizedPnlEntry> {
     let conn = match rusqlite::Connection::open_with_flags(
         Path::new(sqlite_path),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -3157,7 +3200,7 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<Option<f64>> {
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT realized_pnl_usd FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
+        "SELECT realized_pnl_usd, COALESCE(closed_at, paper_exited_at) FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -3165,7 +3208,12 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<Option<f64>> {
             return Vec::new();
         }
     };
-    let out: Vec<Option<f64>> = match stmt.query_map([], |r| r.get::<_, Option<f64>>(0)) {
+    let out: Vec<ClosedRealizedPnlEntry> = match stmt.query_map([], |r| {
+        Ok(ClosedRealizedPnlEntry {
+            realized_pnl_usd: r.get::<_, Option<f64>>(0)?,
+            closed_at: r.get::<_, Option<i64>>(1)?,
+        })
+    }) {
         Ok(rows) => rows.flatten().collect(),
         Err(e) => {
             eprintln!("[prismd] halt-pnl query failed: {e}; halt-pnl=[]");
@@ -3173,6 +3221,27 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<Option<f64>> {
         }
     };
     out
+}
+
+/// Read-only operator-override baseline (`metadata.
+/// realized_pnl_halt_override_at`, written by `prism resume --pnl-halt`) —
+/// mirror of the TS read in `evaluateCycleRealizedPnlHalt`. Fail-open →
+/// `None` (missing/unreadable/corrupt baseline = legacy whole-ledger
+/// window, never silently widened/narrowed).
+fn read_realized_pnl_halt_baseline(sqlite_path: &str) -> Option<i64> {
+    let conn = rusqlite::Connection::open_with_flags(
+        Path::new(sqlite_path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let raw: String = conn
+        .query_row(
+            "SELECT value FROM metadata WHERE key = 'realized_pnl_halt_override_at'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    parse_realized_pnl_halt_override_baseline(Some(&raw))
 }
 
 /// Live evolution state: current banded floors from `metadata` (TS
@@ -3686,16 +3755,18 @@ fn tick(cfg: &config::Config, n: u64) {
     // halted, TS pauses every new-capital ENTER (EXIT/REBALANCE stay free).
     // Fail-open: disabled flag → false; DB failure → empty → false (cold
     // start never freezes). Observational only — never blocks.
-    let halt_values = read_closed_realized_pnl(&cfg.sqlite_path);
+    let halt_closes = read_closed_realized_pnl(&cfg.sqlite_path);
+    let halt_baseline = read_realized_pnl_halt_baseline(&cfg.sqlite_path);
     let halted = cfg.realized_pnl_halt_enabled
         && rolling_realized_pnl_halted(
-            &halt_values,
+            &halt_closes,
             cfg.realized_pnl_halt_window,
             cfg.realized_pnl_halt_threshold_usd,
+            halt_baseline,
         );
     println!(
         "[prismd] halt enabled={} window={} threshold_usd={} closed={} halted={halted} (observational)",
-        cfg.realized_pnl_halt_enabled, cfg.realized_pnl_halt_window, cfg.realized_pnl_halt_threshold_usd, halt_values.len()
+        cfg.realized_pnl_halt_enabled, cfg.realized_pnl_halt_window, cfg.realized_pnl_halt_threshold_usd, halt_closes.len()
     );
     // Open-capacity shadow: would TS admit one more ENTER this tick? `open`
     // counts only active rows (the same rows the TS cap enforces
@@ -7567,30 +7638,229 @@ mod tests {
     fn rolling_realized_pnl_halted_edges() {
         // Mirrors engine/pnl-halt.ts: window = max(1, floor); empty → false
         // (cold start never freezes); non-finite/None filtered; sum <
-        // threshold halts (strict <, exact -20 holds).
-        assert!(!rolling_realized_pnl_halted(&[], 100, -20.0)); // empty
-        assert!(!rolling_realized_pnl_halted(&[None, None], 100, -20.0)); // all-null
-        assert!(rolling_realized_pnl_halted(
-            &[Some(-15.0), Some(-10.0)],
+        // threshold halts (strict <, exact -20 holds). No baseline here:
+        // unknown timestamps stay eligible (legacy whole-ledger window).
+        let v = |realized_pnl_usd: Option<f64>| ClosedRealizedPnlEntry {
+            realized_pnl_usd,
+            closed_at: None,
+        };
+        assert!(!rolling_realized_pnl_halted(&[], 100, -20.0, None)); // empty
+        assert!(!rolling_realized_pnl_halted(
+            &[v(None), v(None)],
             100,
-            -20.0
+            -20.0,
+            None
+        )); // all-null
+        assert!(rolling_realized_pnl_halted(
+            &[v(Some(-15.0)), v(Some(-10.0))],
+            100,
+            -20.0,
+            None
         )); // -25 halts
         assert!(!rolling_realized_pnl_halted(
-            &[Some(-15.0), Some(-5.0)],
+            &[v(Some(-15.0)), v(Some(-5.0))],
             100,
-            -20.0
+            -20.0,
+            None
         )); // exact -20 holds
         assert!(rolling_realized_pnl_halted(
-            &[Some(-100.0), Some(90.0)],
+            &[v(Some(-100.0)), v(Some(90.0))],
             1,
-            -20.0
+            -20.0,
+            None
         )); // window 1 takes newest (-100) only → halts
         assert!(!rolling_realized_pnl_halted(
-            &[Some(f64::NAN), Some(-5.0)],
+            &[v(Some(f64::NAN)), v(Some(-5.0))],
             100,
-            -20.0
+            -20.0,
+            None
         )); // NaN filtered
-        assert!(rolling_realized_pnl_halted(&[Some(-30.0)], 0, -20.0)); // window 0 → max(1,·), -30 halts
+        assert!(rolling_realized_pnl_halted(
+            &[v(Some(-30.0))],
+            0,
+            -20.0,
+            None
+        )); // window 0 → max(1,·), -30 halts
+    }
+
+    #[test]
+    fn rolling_realized_pnl_halted_filters_before_slice() {
+        // Mirrors bench/pnl-halt.test.ts: unknowns never consume window
+        // slots — filter (null/non-finite) BEFORE the window slice.
+        let v = |realized_pnl_usd: Option<f64>| ClosedRealizedPnlEntry {
+            realized_pnl_usd,
+            closed_at: None,
+        };
+        // Window 2 over [null, -10, null, -10]: filter-first sees both -10s
+        // (sum -20); slice-first (old semantics) would see only [null, -10].
+        let interleaved = [v(None), v(Some(-10.0)), v(None), v(Some(-10.0))];
+        // -20 is above -35 (no halt) and below -15 (halts).
+        assert!(!rolling_realized_pnl_halted(&interleaved, 2, -35.0, None));
+        assert!(rolling_realized_pnl_halted(&interleaved, 2, -15.0, None));
+        // Non-finite values are unknowns too and likewise take no slot.
+        assert!(rolling_realized_pnl_halted(
+            &[v(Some(f64::NAN)), v(Some(-10.0)), v(Some(-10.0))],
+            2,
+            -15.0,
+            None
+        ));
+    }
+
+    #[test]
+    fn rolling_realized_pnl_halted_override_baseline() {
+        // Mirrors bench/pnl-halt.test.ts `rollingRealizedPnlHaltedFromCloses`:
+        // ordering baseline → null filter → slice; closes at/before the
+        // baseline excluded; unknown timestamps excluded only when active.
+        let c = |realized_pnl_usd: Option<f64>, closed_at: i64| ClosedRealizedPnlEntry {
+            realized_pnl_usd,
+            closed_at: Some(closed_at),
+        };
+        let v = |realized_pnl_usd: Option<f64>| ClosedRealizedPnlEntry {
+            realized_pnl_usd,
+            closed_at: None,
+        };
+        // All closes pre-baseline → empty post-baseline window → not halted,
+        // even though the legacy window sum (-15) is below the -10 threshold.
+        let legacy = [
+            c(Some(-1.0), 5000),
+            c(Some(-2.0), 4000),
+            c(Some(-3.0), 3000),
+            c(Some(-4.0), 2000),
+            c(Some(-5.0), 1000),
+        ];
+        assert!(rolling_realized_pnl_halted(&legacy, 5, -10.0, None));
+        assert!(!rolling_realized_pnl_halted(&legacy, 5, -10.0, Some(6000)));
+        // A close exactly at the baseline is excluded (strictly-after).
+        let at_baseline = [c(Some(-100.0), 5000)];
+        assert!(!rolling_realized_pnl_halted(
+            &at_baseline,
+            5,
+            -10.0,
+            Some(5000)
+        ));
+        assert!(rolling_realized_pnl_halted(
+            &at_baseline,
+            5,
+            -10.0,
+            Some(4999)
+        ));
+        // Post-baseline closes alone decide: fresh win → no halt even with
+        // heavy pre-baseline losses; fresh losses re-arm the halt.
+        let recovered = [
+            c(Some(2.0), 9000),
+            c(Some(-50.0), 1000),
+            c(Some(-50.0), 900),
+        ];
+        assert!(!rolling_realized_pnl_halted(
+            &recovered,
+            5,
+            -10.0,
+            Some(5000)
+        ));
+        let bleeding = [
+            c(Some(-8.0), 9000),
+            c(Some(-8.0), 8000),
+            c(Some(50.0), 1000),
+        ];
+        assert!(rolling_realized_pnl_halted(&bleeding, 5, -10.0, Some(5000)));
+        // The window counts post-baseline closes only (filter before slice):
+        // 1 post-baseline -20 then 10 pre-baseline +10s — window 5 over the
+        // filtered set sees only -20 → halts; legacy unfiltered would not.
+        let mut windowed = vec![c(Some(-20.0), 9000)];
+        for i in 0..10 {
+            windowed.push(c(Some(10.0), 1000 - i));
+        }
+        assert!(rolling_realized_pnl_halted(&windowed, 5, -10.0, Some(5000)));
+        assert!(!rolling_realized_pnl_halted(&windowed, 5, -10.0, None));
+        // Unknown timestamps: ignored without a baseline; excluded with one
+        // (unknown time cannot prove a post-override close).
+        let unknown = [v(Some(-100.0)), v(Some(-100.0))];
+        assert!(rolling_realized_pnl_halted(&unknown, 5, -10.0, None));
+        assert!(!rolling_realized_pnl_halted(&unknown, 5, -10.0, Some(1000)));
+        // Ordering: post-baseline null, post-baseline -10, pre-baseline bait,
+        // post-baseline -10 — window 2 must see [-10, -10] (sum -20).
+        let ordered = [
+            c(None, 9000),
+            c(Some(-10.0), 8000),
+            c(Some(999.0), 1000),
+            c(Some(-10.0), 7000),
+        ];
+        assert!(!rolling_realized_pnl_halted(&ordered, 2, -35.0, Some(5000)));
+        assert!(rolling_realized_pnl_halted(&ordered, 2, -15.0, Some(5000)));
+    }
+
+    #[test]
+    fn parse_realized_pnl_halt_override_baseline_vectors() {
+        // Mirrors bench/pnl-halt.test.ts `parseRealizedPnlHaltOverrideBaseline`.
+        assert_eq!(
+            parse_realized_pnl_halt_override_baseline(Some("1750000000000")),
+            Some(1_750_000_000_000)
+        );
+        assert_eq!(parse_realized_pnl_halt_override_baseline(None), None);
+        for bad in ["", "  ", "not-a-number", "0", "-5", "Infinity"] {
+            assert_eq!(
+                parse_realized_pnl_halt_override_baseline(Some(bad)),
+                None,
+                "{bad:?} is no override"
+            );
+        }
+    }
+
+    #[test]
+    fn halt_shadow_reads_closes_and_override_baseline() {
+        // Scratch DB: newest-first closes incl. a paper_exited_at-only row
+        // (closed_at coalesce) and a NULL realized row, plus the override
+        // baseline metadata row. Mirrors TS feeding `closedAt ??
+        // paperExitedAt` + the parsed `sinceClosedAtMs` into the halt.
+        let path = std::env::temp_dir().join(format!("prismd-halt-test-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open scratch db");
+        conn.execute_batch(
+            "CREATE TABLE positions (realized_pnl_usd REAL, closed_at INTEGER, paper_exited_at INTEGER);
+             CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT);",
+        )
+        .expect("create scratch schema");
+        for (pnl, closed, paper) in [
+            (Some(-20.0), Some(9000), None),
+            (Some(-5.0), None, Some(8000)),
+            (None, Some(7000), None),
+            (Some(-100.0), Some(1000), None),
+        ] {
+            conn.execute(
+                "INSERT INTO positions (realized_pnl_usd, closed_at, paper_exited_at) VALUES (?1, ?2, ?3)",
+                (pnl, closed, paper),
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO metadata (key, value) VALUES ('realized_pnl_halt_override_at', '5000')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let path_str = path.to_str().unwrap().to_string();
+        let closes = read_closed_realized_pnl(&path_str);
+        assert_eq!(closes.len(), 4);
+        assert_eq!(closes[1].closed_at, Some(8000)); // paper_exited_at coalesce
+        assert_eq!(closes[2].realized_pnl_usd, None);
+        let baseline = read_realized_pnl_halt_baseline(&path_str);
+        assert_eq!(baseline, Some(5000));
+        // Post-baseline known window: -20 + -5 = -25 → above -100 (no halt),
+        // below -10 (halts). Without the baseline the pre-baseline -100
+        // joins the window (-125) and halts at -100.
+        assert!(!rolling_realized_pnl_halted(&closes, 5, -100.0, baseline));
+        assert!(rolling_realized_pnl_halted(&closes, 5, -10.0, baseline));
+        assert!(rolling_realized_pnl_halted(&closes, 5, -100.0, None));
+        // A corrupt baseline value fails open to "no override", like TS.
+        let conn = rusqlite::Connection::open(&path).expect("reopen scratch db");
+        conn.execute(
+            "UPDATE metadata SET value = 'garbage' WHERE key = 'realized_pnl_halt_override_at'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(read_realized_pnl_halt_baseline(&path_str), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
