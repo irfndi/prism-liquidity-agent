@@ -61,8 +61,8 @@ run_must_fail() {
   echo "ok: $label violates $invariant"
 }
 
-run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities)"
-run_must_fail Ledger.tla LedgerBuggy.cfg "buggy ledger" LedgerMatchesTruePnl
+run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities + rolling halt/override)"
+run_must_fail Ledger.tla LedgerBuggy.cfg "buggy ledger" HaltImpliesLoss
 
 run_must_pass Policy.tla PolicyFixed.cfg "PolicyFixed (safety precedence, no positive-carry exit, rotation gating)"
 run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositiveCarry
