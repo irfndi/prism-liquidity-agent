@@ -344,6 +344,35 @@ if [ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]; then
 fi
 log_done "SHA-256 integrity verified (same-origin checksum; release GPG signature is verified by 'prism update' when a signing key is embedded — see engine/release-pubkey.ts)"
 
+# Optional installer-side GPG verification: when the operator supplies a
+# trusted public key file (PRISM_RELEASE_PUBKEY_FILE, armored), the release
+# signature must verify or install aborts. Unset = SHA-256-only (above).
+if [ -n "${PRISM_RELEASE_PUBKEY_FILE:-}" ]; then
+  if ! command -v gpg >/dev/null 2>&1; then
+    log_error "PRISM_RELEASE_PUBKEY_FILE set but gpg is not installed — refusing unverified install"
+    exit 1
+  fi
+  log_step "Verifying GPG release signature..."
+  if ! curl -fsSL "${TARBALL_URL}.asc" -o "${TMP_DIR}/${TARBALL_NAME}.asc"; then
+    log_error "Release signature missing at ${TARBALL_URL}.asc — refusing unsigned install"
+    exit 1
+  fi
+  VERIFY_HOME="$(mktemp -d)"
+  chmod 700 "${VERIFY_HOME}"
+  if ! gpg --batch --quiet --homedir "${VERIFY_HOME}" --import "${PRISM_RELEASE_PUBKEY_FILE}" 2>/dev/null; then
+    log_error "Failed to import release public key from ${PRISM_RELEASE_PUBKEY_FILE}"
+    rm -rf "${VERIFY_HOME}"
+    exit 1
+  fi
+  if ! gpg --batch --quiet --homedir "${VERIFY_HOME}" --verify "${TMP_DIR}/${TARBALL_NAME}.asc" "${TMP_DIR}/${TARBALL_NAME}" 2>/dev/null; then
+    log_error "GPG release signature verification FAILED — refusing to install"
+    rm -rf "${VERIFY_HOME}"
+    exit 1
+  fi
+  rm -rf "${VERIFY_HOME}"
+  log_done "GPG release signature verified"
+fi
+
 log_step "Installing Prism to ${INSTALL_DIR}"
 mkdir -p "$BIN_DIR" "$INSTALL_DIR"
 PRESERVE_DIR="${TMP_DIR}/preserve"

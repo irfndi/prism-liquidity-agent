@@ -187,6 +187,19 @@ async function verifyGpgSignature(
 ): Promise<void> {
   const sigPath = `${bundlePath}.asc`;
   await downloadFile(signatureUrl, sigPath);
+  try {
+    await verifyGpgSignatureFiles(bundlePath, sigPath, pubkey);
+  } finally {
+    rmSync(sigPath, { force: true });
+  }
+}
+
+/** File-level core of verifyGpgSignature (exported for tests). */
+export async function verifyGpgSignatureFiles(
+  bundlePath: string,
+  sigPath: string,
+  pubkey: string,
+): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "prism-gpg-"));
   try {
     const pubkeyPath = join(home, "pubkey.asc");
