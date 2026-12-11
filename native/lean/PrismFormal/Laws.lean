@@ -93,6 +93,14 @@ theorem halt_quiet_at_threshold : (halt_armed (true) (350) (350)) = false := by 
 
 theorem halt_quiet_on_profit : ∀ (m : Nat), (halt_armed (false) (m) (350)) = false := by intro m; rfl
 
+theorem halt_pre_baseline_never_halts : ∀ (n : Bool) (m t : Nat), (halt_armed_since (false) (n) (m) (t)) = false := by intro n m t; rfl
+
+theorem halt_post_baseline_decides : ∀ (n : Bool) (m t : Nat), (halt_armed_since (true) (n) (m) (t)) = (halt_armed (n) (m) (t)) := by intro n m t; rfl
+
+theorem halt_pre_baseline_loss_is_quiet : (halt_armed_since (false) (true) (488) (350)) = false := by decide
+
+theorem halt_post_baseline_loss_arms : (halt_armed_since (true) (true) (488) (350)) = true := by decide
+
 theorem break_even_30bps_at_71pct : (break_even_days (30) (7100)) = 1 := by decide
 
 theorem break_even_60bps_at_71pct : (break_even_days (60) (7100)) = 3 := by decide

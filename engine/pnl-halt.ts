@@ -14,25 +14,140 @@
  * the DB, so it auto-lifts as soon as the strategy nets back above the
  * threshold. Fail-open: a missing/empty realized history never halts (cold
  * start does not freeze trading).
+ *
+ * Operator override: with 0 open positions the halt can deadlock — entries are
+ * paused, so no new closes can ever net the window back above the threshold.
+ * `prism resume --pnl-halt` records an override timestamp
+ * (`realized_pnl_halt_override_at` metadata); closes at/before that baseline
+ * are excluded from the window sum, so only post-override closes can re-arm
+ * the halt. See `rollingRealizedPnlHaltedFromCloses`.
  */
+
+/** Metadata key holding the operator-override baseline (ms epoch, as text). */
+export const REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY = "realized_pnl_halt_override_at";
+
+/** One closed position's contribution to the rolling halt window. */
+export interface ClosedRealizedPnlEntry {
+  readonly realizedPnlUsd: number | null | undefined;
+  /** Close time (ms epoch). Null/unknown cannot prove a post-baseline close. */
+  readonly closedAt: number | null | undefined;
+}
+
+export interface RollingRealizedPnlHaltOptions {
+  /**
+   * Baseline (ms epoch): closes at/before it are excluded from the window
+   * (post-override closes only). Undefined/null/non-finite = no baseline,
+   * i.e. the legacy whole-ledger window.
+   */
+  readonly sinceClosedAtMs?: number | null | undefined;
+}
+
+/**
+ * Parse the persisted override baseline (ms epoch text). Absent, blank,
+ * non-numeric, negative, or non-finite values mean "no override" — a corrupt
+ * metadata value must never silently widen/narrow the halt window.
+ */
+export function parseRealizedPnlHaltOverrideBaseline(
+  raw: string | null | undefined,
+): number | undefined {
+  if (raw === null || raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function baselineSince(options: RollingRealizedPnlHaltOptions | undefined): number | undefined {
+  const since = options?.sinceClosedAtMs;
+  return since !== null && since !== undefined && Number.isFinite(since) ? since : undefined;
+}
+
+/**
+ * Trailing realized-PnL sum in USD over the (baseline-filtered) window, or
+ * null when the window holds no known realized value. Used by
+ * `prism resume --pnl-halt` for its confirmation line.
+ */
+export function trailingRealizedPnlSumUsd(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  options?: RollingRealizedPnlHaltOptions,
+): number | null {
+  return trailingSumFromEntries(closes, window, baselineSince(options));
+}
+
+function trailingSumFromEntries(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  sinceClosedAtMs: number | undefined,
+): number | null {
+  const values = knownRealizedValues(closes, window, sinceClosedAtMs);
+  if (values.length === 0) return null;
+  return values.reduce((acc, value) => acc + value, 0);
+}
+
+/**
+ * Window ordering (explicit, and shared with `findPoolPnlKillSwitchTrips`):
+ *   1. baseline filter — closes at/before `sinceClosedAtMs` are excluded;
+ *   2. null filter — closes with unknown/non-finite realized PnL are excluded;
+ *   3. window slice — only then take the most-recent `window` KNOWN values.
+ * Unknowns therefore never consume window slots: a window of N means the last
+ * N closes with a measured realized PnL, not the last N ledger rows.
+ */
+function knownRealizedValues(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  sinceClosedAtMs: number | undefined,
+): number[] {
+  const w = Math.max(1, Math.floor(window));
+  const eligible =
+    sinceClosedAtMs === undefined
+      ? closes
+      : closes.filter(
+          (c) =>
+            c.closedAt !== null &&
+            c.closedAt !== undefined &&
+            Number.isFinite(c.closedAt) &&
+            c.closedAt > sinceClosedAtMs,
+        );
+  const values: number[] = [];
+  for (const entry of eligible) {
+    const v = entry.realizedPnlUsd;
+    if (v !== null && v !== undefined && Number.isFinite(v)) values.push(v);
+  }
+  return values.slice(0, w);
+}
+
+/**
+ * Entry-aware rolling halt. `closes` is newest-first (the
+ * `db.getClosedPositions` order). Ordering is baseline filter, then
+ * null/unknown-realized filter, then the `window` slice — unknowns never
+ * consume window slots (matching `findPoolPnlKillSwitchTrips`). With no
+ * baseline this is `rollingRealizedPnlHalted` over the known values; with
+ * `sinceClosedAtMs` set, only closes strictly after the baseline enter the
+ * window — pre-baseline closes can never halt, and a window empty of
+ * post-baseline closes never halts.
+ */
+export function rollingRealizedPnlHaltedFromCloses(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  thresholdUsd: number,
+  options?: RollingRealizedPnlHaltOptions,
+): boolean {
+  const sum = trailingSumFromEntries(closes, window, baselineSince(options));
+  if (sum === null) {
+    // No closed/realized history whatsoever → warm start; do not freeze
+    // trading on a cold ledger.
+    return false;
+  }
+  return sum < thresholdUsd;
+}
+
 export function rollingRealizedPnlHalted(
   realizedValues: ReadonlyArray<number | null | undefined>,
   window: number,
   thresholdUsd: number,
 ): boolean {
-  const w = Math.max(1, Math.floor(window));
-  const recent = realizedValues.slice(0, w);
-  const known = recent.filter(
-    // The array is typed `number | null | undefined`, so narrowing the
-    // nullable entries (and rejecting non-finite values) yields only real
-    // realized numbers — no `typeof` needed.
-    (v): v is number => v !== null && v !== undefined && Number.isFinite(v),
+  return rollingRealizedPnlHaltedFromCloses(
+    realizedValues.map((realizedPnlUsd) => ({ realizedPnlUsd, closedAt: null })),
+    window,
+    thresholdUsd,
   );
-  if (known.length === 0) {
-    // No closed/realized history whatsoever → warm start; do not freeze
-    // trading on a cold ledger.
-    return false;
-  }
-  const sum = known.reduce((acc, value) => acc + value, 0);
-  return sum < thresholdUsd;
 }

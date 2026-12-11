@@ -157,6 +157,17 @@ def halt_armed (rolling_neg : Bool) (rolling_mag threshold_mag : Nat) : Bool :=
   | true => decide (threshold_mag < rolling_mag)
   | false => false
 
+/-- Rolling halt with an operator-override baseline (`prism resume --pnl-halt`):
+the host computes `(rolling_neg, rolling_mag)` over POST-baseline closes only
+and sets `has_post` when the post-baseline window holds any known realized
+close. Pre-baseline closes therefore never halt (including the 0-open-position
+deadlock: an empty post-baseline window is quiet), and post-baseline evidence
+decides exactly as `halt_armed`. -/
+def halt_armed_since (has_post rolling_neg : Bool) (rolling_mag threshold_mag : Nat) : Bool :=
+  match has_post with
+  | false => false
+  | true => halt_armed rolling_neg rolling_mag threshold_mag
+
 /-- Break-even hold in whole DAYS: days = cost_bps * 365 / apr_bps (floored). -/
 def break_even_days (cost_bps apr_bps : Nat) : Nat := (cost_bps * 365) / apr_bps
 
