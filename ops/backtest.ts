@@ -31,7 +31,13 @@ import {
   type ClmmPositionValue,
 } from "../engine/pnl.js";
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
-import { trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
+import { resolveHotWindowSizeBand, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
+import {
+  evaluateHotWindowEnter,
+  hotWindowDayKey,
+  type HotWindowConfig,
+} from "../engine/hot-window.js";
+import { clampEvolvedThresholds, type EvolvableThresholds } from "../engine/strategy-service.js";
 import {
   liveCloseCostsUsd,
   paperCloseCostsUsd,
@@ -62,6 +68,8 @@ interface CliArgs {
   feeShareDilutionRefWidth?: number;
   trailingStopPct?: number;
   trailingStopConfirmCycles?: number;
+  /** AX-P: enable the hot-window lane in replay (default off — golden-safe). */
+  hotWindow?: boolean;
 }
 
 export const MAX_SYNTHETIC_SWEEP_SEEDS = 32;
@@ -237,6 +245,24 @@ const ARG_HANDLERS: ArgHandlerTable = {
     out.trailingStopConfirmCycles = value;
     return 1;
   },
+  // Bare boolean flag: `--hot-window` alone enables; `--hot-window=false`
+  // (equals/inline form) sets explicitly. A following value token is only
+  // consumed when it is exactly "true"/"false" (never a sibling flag).
+  "--hot-window": (out, next) => {
+    if (next === "false") {
+      out.hotWindow = false;
+      return 1;
+    }
+    if (next === "true") {
+      out.hotWindow = true;
+      return 1;
+    }
+    if (next !== undefined && !next.startsWith("--")) {
+      throw new Error(`Invalid --hot-window value: ${next}. Expected a boolean flag.`);
+    }
+    out.hotWindow = true;
+    return 0;
+  },
 };
 
 export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
@@ -411,6 +437,76 @@ async function loadSnapshots(
   }
 }
 
+/**
+ * Resolved hot-window lane config for replay (AX-P), mirroring live
+ * buildHotWindowConfig (program.ts) exactly minus the flash volume spike:
+ * size band via resolveHotWindowSizeBand, then the same operator defaults.
+ * Null when the lane is off (default) so every consumer stays on the
+ * pre-lane path — the synthetic golden cannot move.
+ */
+export function resolveReplayHotWindowConfig(cfg: BacktestConfig): HotWindowConfig | null {
+  if (cfg.hotWindowEnabled !== true) return null;
+  return {
+    enabled: true,
+    ...resolveHotWindowSizeBand(
+      cfg.hotWindowEntrySizeUsd,
+      cfg.hotWindowMaxPoolTvlUsd,
+      cfg.hotWindowMinPoolTvlUsd,
+      cfg.hotWindowPrintingRatio1h,
+    ),
+    minSharePct: cfg.hotWindowMinSharePct ?? 0.005,
+    maxSharePct: cfg.hotWindowMaxSharePct ?? 0.05,
+    holdMaxMs: cfg.hotWindowHoldMaxMs ?? 1_800_000,
+    maxTripsPerDay: cfg.hotWindowMaxTripsPerDay ?? 30,
+    dailyLossHaltUsd: cfg.hotWindowDailyLossHaltUsd ?? 3,
+    maxOpen: cfg.hotWindowMaxOpen ?? 2,
+  };
+}
+
+/**
+ * Fill unset cfg threshold fields from evolved values (AX-P): explicit cfg
+ * wins (the sweep/CLI passthrough pattern), evolved fills the rest, absent
+ * evolved leaves the static defaults to apply downstream. Pure.
+ */
+export function applyEvolvedThresholds(
+  cfg: BacktestConfig,
+  evolved: EvolvableThresholds | null,
+): BacktestConfig {
+  if (evolved === null) return cfg;
+  return {
+    ...cfg,
+    minFeeIlRatio: cfg.minFeeIlRatio ?? evolved.minFeeIlRatio,
+    volumeAuthThreshold: cfg.volumeAuthThreshold ?? evolved.volumeAuthThreshold,
+    minBinUtilization: cfg.minBinUtilization ?? evolved.minBinUtilization,
+  };
+}
+
+/**
+ * Load evolved thresholds from a replay DB's metadata (AX-P), clamped into
+ * the live evolution bands exactly like live loadEvolvedThresholds (a
+ * pre-band row — auth 1.01 / fee-IL 5.21 observed live — must not wedge
+ * replay gates either). Fail-open null on any read error (static defaults).
+ */
+export async function loadEvolvedReplayThresholds(
+  dbPath: string,
+): Promise<EvolvableThresholds | null> {
+  const layer = DbLive(dbPath);
+  const effect = Effect.gen(function* () {
+    const db = yield* DbService;
+    return yield* db.getEvolvedThresholds();
+  });
+  try {
+    const stored = await Effect.runPromise(Effect.provide(effect, layer));
+    return stored === null ? null : clampEvolvedThresholds(stored);
+  } catch (err) {
+    log.warn("Failed to load evolved thresholds — static defaults apply", {
+      dbPath,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
 // ─── Strategy params + run loop (shared by both sources) ─────────────────────
 
 export interface BacktestConfig {
@@ -456,8 +552,19 @@ export interface BacktestConfig {
   taConversionCostPct?: number;
   /** Yield-regression EXIT (BR9): decay threshold fraction (live default 0.5). */
   yieldRegressionPct?: number | undefined;
-  /** Volume-authenticity EXIT threshold (BR11; live static default 0.7, evolved live values not replayed). */
+  /**
+   * Volume-authenticity threshold (BR11 EXIT + AX-P pre-filter ENTER): absent
+   * = static default 0.7. The replay `--source replay` path fills this (and
+   * minFeeIlRatio/minBinUtilization) from DB evolved metadata when present.
+   */
   volumeAuthThreshold?: number | undefined;
+  /**
+   * Entry pre-filter bin-utilization floor (AX-P): absent = static default
+   * 0.3. Mirrors live gatePoolQuality's laneT.minBinUtilization. The measured
+   * candidate gate's hardcoded 0.4 (passesMeasuredCandidateGates, live-identical)
+   * is NOT affected by evolved values — documented divergence boundary.
+   */
+  minBinUtilization?: number | undefined;
   /** Expected-profit ENTER gate (BR10): holding override ms + min-net allowance. */
   expectedProfitHoldingMs?: number | undefined;
   expectedProfitMinNetUsd?: number | undefined;
@@ -514,8 +621,9 @@ export interface BacktestConfig {
    * ENTER-chain knobs mirroring live config defaults (all optional; absent =
    * live defaults — minFeeIlRatio 1.2, score threshold 1.8, confidence 0.65,
    * maxEntrySize $500, entry floor $10, drift floor −8, min TVL $50k,
-   * momentum ref 20 / boost 0.05). Evolved thresholds/weights are NOT
-   * replayed (static defaults + these overrides) — documented divergence.
+   * momentum ref 20 / boost 0.05). Evolved thresholds join via these same
+   * fields (AX-P: DB metadata on the replay-source path, clamped like live);
+   * evolved signal WEIGHTS are still not replayed — documented divergence.
    */
   minFeeIlRatio?: number | undefined;
   weightedEntryScoreThreshold?: number | undefined;
@@ -526,6 +634,36 @@ export interface BacktestConfig {
   minPoolTvlUsd?: number | undefined;
   momentumReferenceBins?: number | undefined;
   momentumConfBoost?: number | undefined;
+  /**
+   * Hot-window lane (AX-P). Default false (absent = off): normal-lane replay
+   * — and the synthetic golden — are byte-identical. When enabled, a flat
+   * pool meeting the live evaluateHotWindowEnter printing/depth conditions
+   * (measured datapi 1h fee/TVL ratio from the tick's captured fee windows,
+   * depth band) enters at the lane's fixed size with positionMode
+   * "hot-window", BYPASSING the normal TVL pre-filter/candidate gates (live
+   * lane ownership: gatePoolQuality keeps the pool alive for the lane even
+   * when the normal pre-filter fails). Held hot positions exit ONLY via the
+   * live lifecycle halt > oor > timebox (kernel). Absent fields = live
+   * config-service defaults (entry $30, TVL band $500–$25k, printing floor
+   * 1%/h, share 0.5%–5%, hold 30m, 30 trips/day, $3 daily-loss halt, max
+   * 2 open — the last trivially satisfied by the driver's single position).
+   * NOT mirrored: the flash volume-spike trigger B (needs the live flash
+   * config + DB snapshot baseline window; tick volumes alone can't
+   * reproduce its measured-source window semantics faithfully), the
+   * wallet/cooldown/wash/token-risk ENTER gates live still runs on hot
+   * entries, and per-lane evolved thresholds (replay has one lane input set).
+   */
+  hotWindowEnabled?: boolean;
+  hotWindowEntrySizeUsd?: number | undefined;
+  hotWindowMaxPoolTvlUsd?: number | undefined;
+  hotWindowMinPoolTvlUsd?: number | undefined;
+  hotWindowPrintingRatio1h?: number | undefined;
+  hotWindowMinSharePct?: number | undefined;
+  hotWindowMaxSharePct?: number | undefined;
+  hotWindowHoldMaxMs?: number | undefined;
+  hotWindowMaxTripsPerDay?: number | undefined;
+  hotWindowDailyLossHaltUsd?: number | undefined;
+  hotWindowMaxOpen?: number | undefined;
 }
 
 export interface NamedBacktestResult {
@@ -799,6 +937,31 @@ export function resolveReplayFeeShare(input: {
   });
 }
 
+/** Owner contract for the resolved pre-filter floors. */
+interface PreFilterThresholds {
+  readonly authThreshold: number;
+  readonly binUtilThreshold: number;
+}
+
+/** Pre-filter auth/bin-util floors (AX-P): cfg (evolved-filled) or statics. */
+function resolvePreFilterThresholds(cfg: BacktestConfig): PreFilterThresholds {
+  return {
+    authThreshold: cfg.volumeAuthThreshold ?? 0.7,
+    binUtilThreshold: cfg.minBinUtilization ?? 0.3,
+  };
+}
+
+/** Pre-filter rejection tag (branch order mirrors passesPreFilter's chain). */
+function tagPreFilterRejection(
+  tvlUsd: number,
+  authKnown: boolean,
+  authScore: number,
+  authThreshold: number,
+): string {
+  if (tvlUsd < 50_000) return "[tvl-gate]";
+  return authKnown && authScore < authThreshold ? "[auth-gate]" : "[bin-util-gate]";
+}
+
 export function runBacktestFromTicks(
   ticks: ReadonlyArray<HistoryTick>,
   cfg: BacktestConfig,
@@ -860,6 +1023,31 @@ export function runBacktestFromTicks(
   let positionEntryCostUsd = 0;
   // BR9: measured entry APR baseline (datapi prints only; 0 = unrecorded).
   let entryAprPct = 0;
+  // AX-P hot-window lane state: null config = lane off (default, golden-safe).
+  // Trips/day + realized-by-day mirror live's hot_trips:<day> metadata counter
+  // and its closed-hot realized sum (readHotWindowDayState), at tick granularity.
+  const hotCfg = resolveReplayHotWindowConfig(cfg);
+  let positionMode: "normal" | "hot-window" = "normal";
+  const hotTripsByDay = new Map<string, number>();
+  const hotRealizedByDay = new Map<string, number>();
+
+  /** Daily-loss halt verdict for a tick instant (live: today's hot realized < −halt). */
+  function isHotHalted(atMs: number): boolean {
+    if (hotCfg === null) return false;
+    return (hotRealizedByDay.get(hotWindowDayKey(atMs)) ?? 0) < -hotCfg.dailyLossHaltUsd;
+  }
+
+  /** Whether the currently open position is a hot-window hold. */
+  function isHotHeld(): boolean {
+    const mode: "normal" | "hot-window" = positionMode;
+    return mode === "hot-window";
+  }
+
+  /** Book a closed hot position's realized PnL into its close-day ledger. */
+  function bookHotRealized(atMs: number, realizedUsd: number): void {
+    const key = hotWindowDayKey(atMs);
+    hotRealizedByDay.set(key, (hotRealizedByDay.get(key) ?? 0) + realizedUsd);
+  }
   let [referencePrice, referenceBinId] = initialReferencePoint(ticks);
   let emptyBinBypassNoted = false;
 
@@ -906,6 +1094,7 @@ export function runBacktestFromTicks(
     positionFeesUsd = 0;
     positionRebalanceCostsUsd = 0;
     entryAprPct = 0;
+    positionMode = "normal";
   }
 
   /**
@@ -974,26 +1163,31 @@ export function runBacktestFromTicks(
         { pool: tick.pool.address, timestamp: tick.pool.timestamp },
       );
     }
+    // AX-P: auth/bin-util floors come from cfg (evolved DB values fill them
+    // on the replay-source path); absent = the static literals this replay
+    // always used, so default-config outcomes (incl. the golden) are
+    // unchanged. The TVL floor stays the static 50k literal — the evolved
+    // threshold set has no TVL member (candidate-gate TVL is cfg.minPoolTvlUsd).
+    const { authThreshold, binUtilThreshold } = resolvePreFilterThresholds(cfg);
     const preFilterPass = strategy.passesPreFilter(
       tick.pool,
       auth.score,
       metrics.binUtilization,
       50_000,
-      0.7,
-      0.3,
+      authThreshold,
+      binUtilThreshold,
       // Mirror the live call: unknown metrics skip their gate instead of
       // auto-failing on a fabricated 0 (hasMeasuredVolume(metrics)).
       hasMeasuredVolume(metrics),
       binUtilKnown,
     );
     if (preFilterPass) return null;
-    // Tag the rejection so the census can separate data-quality gates
-    // (branch order mirrors passesPreFilter's && chain).
-    return tick.pool.tvlUsd < 50_000
-      ? "[tvl-gate]"
-      : hasMeasuredVolume(metrics) && auth.score < 0.7
-        ? "[auth-gate]"
-        : "[bin-util-gate]";
+    return tagPreFilterRejection(
+      tick.pool.tvlUsd,
+      hasMeasuredVolume(metrics),
+      auth.score,
+      authThreshold,
+    );
   }
 
   // Helper: compute position's share of pool fees for this tick.
@@ -1114,6 +1308,7 @@ export function runBacktestFromTicks(
       outOfRange: !inRange,
       hodlValueUsd: val.hodlValueUsd,
       cumulativeFeesClaimedUsd: positionFeesUsd,
+      positionMode,
     };
   }
 
@@ -1210,6 +1405,72 @@ export function runBacktestFromTicks(
     return tick.pool.statsSource === "datapi" && tick.pool.tvlUsd > 0
       ? (tick.pool.fees24hUsd * 365 * 100) / tick.pool.tvlUsd
       : 0;
+  }
+
+  /**
+   * AX-P hot-window ENTER (driver-side, live lane ownership): when flat and
+   * the lane qualifies + budgets allow, open at the lane's fixed size and
+   * return the post-entry portfolio value; null = lane does not enter this
+   * tick (normal path proceeds). Budgets mirror live resolveHotEnter: halt
+   * and trip-budget block; already-holding / non-hot-held / open-cap are
+   * structurally satisfied while flat in the single-position driver
+   * (maxOpen ≥ 1 assumed — a 0 cap blocks). Trigger A only: measured datapi
+   * 1h ratio from the tick's captured windows (live datapiStats analogue);
+   * flash spike trigger B is NOT mirrored (see BacktestConfig docs).
+   */
+  /** Hot ENTER budgets (live resolveHotEnter): halt + trip budget + open cap. */
+  function hotEnterBudgetsAllow(tick: HistoryTick): boolean {
+    if (hotCfg === null || hotCfg.maxOpen <= 0) return false;
+    if (isHotHalted(tick.pool.timestamp)) return false;
+    const dayKey = hotWindowDayKey(tick.pool.timestamp);
+    return (hotTripsByDay.get(dayKey) ?? 0) < hotCfg.maxTripsPerDay;
+  }
+
+  function tryHotWindowEnter(tick: HistoryTick, portfolioValueUsd: number): number | null {
+    if (hotCfg === null || hasPosition || !hotEnterBudgetsAllow(tick)) return null;
+    const ratio =
+      tick.pool.statsSource === "datapi" ? (tick.pool.feeYieldWindows?.["1h"] ?? null) : null;
+    const verdict = evaluateHotWindowEnter({
+      config: hotCfg,
+      feeTvlRatio1h: ratio,
+      tvlUsd: tick.pool.tvlUsd,
+    });
+    if (!verdict.qualify) return null;
+    return openHotPosition(
+      tick,
+      verdict.sizeUsd,
+      hotWindowDayKey(tick.pool.timestamp),
+      portfolioValueUsd,
+    );
+  }
+
+  /** Open a hot-window position: ENTER settlement mirroring the kernel path. */
+  function openHotPosition(
+    tick: HistoryTick,
+    sizeUsd: number,
+    dayKey: string,
+    portfolioValueUsd: number,
+  ): number {
+    hasPosition = true;
+    positionMode = "hot-window";
+    positionSizeUsd = sizeUsd;
+    positionPeakUsd = sizeUsd;
+    trailingBreachCount = 0;
+    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+    const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
+    positionEntryCostUsd = entryCostUsd;
+    entryAprPct = captureEntryAprPct(tick);
+    admitted++;
+    enterAttempts++;
+    hotTripsByDay.set(dayKey, (hotTripsByDay.get(dayKey) ?? 0) + 1);
+    entryTimestamp = tick.pool.timestamp;
+    entryDepositedUsd = positionSizeUsd + entryCostUsd;
+    positionFeesUsd = 0;
+    positionRebalanceCostsUsd = 0;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    return portfolioValueUsd - entryCostUsd;
   }
 
   /** BR9: economic maturity (live economicExitMature composition). */
@@ -1332,6 +1593,8 @@ export function runBacktestFromTicks(
       taCloses: taInputs.taCloses,
       positionAgeMs: taInputs.positionAgeMs,
       taPolicy: taInputs.taPolicy,
+      hotWindow:
+        hotCfg === null ? undefined : { config: hotCfg, halted: isHotHalted(tick.pool.timestamp) },
       // Lifetime debits the projection must carry: paid entry charge +
       // prior rebalance debits (settlement-aligned projection, BR8 review).
       taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
@@ -1343,6 +1606,48 @@ export function runBacktestFromTicks(
       holdBiasEnabled: cfg.holdBiasEnabled,
       expectedProfit: buildExpectedProfitInputs(tick, tickIndex),
     });
+  }
+
+  /**
+   * Post-decision drift handling gate (AX-P): live Phase1/Phase2 skip hot
+   * positions — the driver's economic rebalance / drift-exit artifacts must
+   * not manage a hot hold either. (After a hot EXIT settles, recordExit reset
+   * the mode; the drift path then no-ops on hasPosition=false + exitedThisTick.)
+   */
+  function applyPostDecisionDrift(
+    tick: HistoryTick,
+    tickIndex: number,
+    feesThisTick: number,
+    portfolioValueUsd: number,
+  ): number {
+    return isHotHeld()
+      ? portfolioValueUsd
+      : applyRebalanceDriftOrReenter(tick, tickIndex, feesThisTick, portfolioValueUsd);
+  }
+
+  /**
+   * Tick preamble (AX-P + pre-filter): a flat qualifying hot entry is booked
+   * here and the normal path skipped this tick (live lane ownership — hot
+   * ENTER suppresses the normal slot; held hot keeps the quality record
+   * alive so pre-filter failure never suppresses hot exits). Returns true
+   * when the tick is fully handled/skipped.
+   */
+  function skipTickForHotEnterOrPrefilter(
+    tick: HistoryTick,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
+    auth: ReturnType<typeof strategy.checkVolumeAuthenticity>,
+  ): boolean {
+    const hotValue = tryHotWindowEnter(tick, portfolioValue);
+    if (hotValue !== null) {
+      portfolioValue = hotValue;
+      previousTvl = tick.pool.tvlUsd;
+      appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
+      prevPortfolioValue = portfolioValue;
+      return true;
+    }
+    const rejectionTag = evaluateTickPreFilter(tick, metrics, auth);
+    const effectiveRejection = hasPosition && isHotHeld() ? null : rejectionTag;
+    return handlePrefilterRejection(tick, effectiveRejection);
   }
 
   for (let i = 0; i < ticks.length; i++) {
@@ -1376,8 +1681,7 @@ export function runBacktestFromTicks(
     // with metrics.volumeAuthenticity: fees are measured only under the Data API.
     const auth = strategy.checkVolumeAuthenticity(tick.pool, tick.pool.statsSource === "datapi");
 
-    const rejectionTag = evaluateTickPreFilter(tick, metrics, auth);
-    if (handlePrefilterRejection(tick, rejectionTag)) continue;
+    if (skipTickForHotEnterOrPrefilter(tick, metrics, auth)) continue;
 
     const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
     // Live order (refreshPositionValue): ratchet the EQUITY peak on the
@@ -1401,7 +1705,7 @@ export function runBacktestFromTicks(
     }
     portfolioValue = applyReplayDecision(replay, replayPosition, tick, i, portfolioValue);
 
-    portfolioValue = applyRebalanceDriftOrReenter(tick, i, feesThisTick, portfolioValue);
+    portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, portfolioValue);
 
     previousTvl = tick.pool.tvlUsd;
     appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
@@ -1423,6 +1727,7 @@ export function runBacktestFromTicks(
     let value = portfolioValueUsd;
     if (replay.decision.action === "ENTER") {
       hasPosition = true;
+      positionMode = "normal";
       positionSizeUsd = replay.adjustedSizeUsd;
       positionPeakUsd = positionSizeUsd;
       trailingBreachCount = 0;
@@ -1468,6 +1773,13 @@ export function runBacktestFromTicks(
           ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
           : 0;
       totalIl += ilUsd;
+      // AX-P: feed the hot daily-loss halt ledger (live sums closed hot rows).
+      if (isHotHeld()) {
+        bookHotRealized(
+          tick.pool.timestamp,
+          exitNotionalUsd + positionFeesUsd - exitCostUsd - entryDepositedUsd,
+        );
+      }
       value += exitNotionalUsd - positionSizeUsd - exitCostUsd;
       recordExit(
         exitReasonTag(replay.decision.reasoning),
@@ -1602,6 +1914,7 @@ export function runBacktestFromTicks(
     }
     if (shouldReenterAfterDrift(hasPosition, binDrift) && !exitedThisTick) {
       hasPosition = true;
+      positionMode = "normal";
       // Census: a drift re-entry is a real entry (the old code opened it
       // uncounted, under-reporting Admits when it fired).
       admitted++;
@@ -1739,6 +2052,12 @@ function logReplayLimitations(): void {
   log.warn("    agent proposals, gas/recovery gates, and on-chain execution.");
   log.warn("  • Each pool runs independently with $10K. Total PnL is the");
   log.warn("    sum of 6 independent portfolios ($60K deployed, not $10K).");
+  log.warn("  • Rotation exits are NOT modeled (AX-P): live rotation compares");
+  log.warn("    NET APR across held positions portfolio-wide and frees a slot");
+  log.warn("    for another pool — no cross-pool state exists in this per-pool");
+  log.warn("    driver to compare or free. See docs/replay-calibration.md.");
+  log.warn("  • Hot-window lane and evolved thresholds are opt-in inputs");
+  log.warn("    (--hot-window; DB evolved metadata on the replay source).");
 }
 
 /** Synthetic-source half of the banner; silent for replay runs. */
@@ -2036,7 +2355,7 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
   // default true) so `bun run backtest` admits empty-bin snapshots exactly
   // like the agent's replay does.
   const tolerateEmptyBins = process.env.BACKTEST_TOLERATE_EMPTY_BINS !== "false";
-  const configs = buildBacktestConfigs(
+  let configs = buildBacktestConfigs(
     tolerateEmptyBins,
     args.entryCostBps,
     args.exitCostBps,
@@ -2045,6 +2364,34 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
     args.trailingStopPct,
     args.trailingStopConfirmCycles,
   );
+  if (args.hotWindow !== undefined) {
+    const hotWindowEnabled = args.hotWindow;
+    configs = configs.map(({ name, cfg }) => ({
+      name,
+      cfg: { ...cfg, hotWindowEnabled },
+    }));
+  }
+  // AX-P evolved thresholds: replay-source runs consume the DB's evolved
+  // metadata (clamped like live) as cfg inputs, falling back to statics.
+  if (args.source === "replay") {
+    const evolved = await loadEvolvedReplayThresholds(args.dbPath);
+    if (evolved !== null) {
+      log.info("Replay thresholds source: evolved DB metadata", {
+        dbPath: args.dbPath,
+        minFeeIlRatio: evolved.minFeeIlRatio,
+        volumeAuthThreshold: evolved.volumeAuthThreshold,
+        minBinUtilization: evolved.minBinUtilization,
+      });
+      configs = configs.map(({ name, cfg }) => ({
+        name,
+        cfg: applyEvolvedThresholds(cfg, evolved),
+      }));
+    } else {
+      log.info("Replay thresholds source: static defaults (no evolved thresholds in DB)", {
+        dbPath: args.dbPath,
+      });
+    }
+  }
 
   for (const pool of args.pools) {
     await processBacktestPool(
