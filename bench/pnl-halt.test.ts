@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { rollingRealizedPnlHalted } from "../engine/pnl-halt.js";
+import {
+  parseRealizedPnlHaltOverrideBaseline,
+  rollingRealizedPnlHalted,
+  rollingRealizedPnlHaltedFromCloses,
+  trailingRealizedPnlSumUsd,
+  type ClosedRealizedPnlEntry,
+} from "../engine/pnl-halt.js";
 import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 import type { RiskContext } from "../engine/services.js";
@@ -42,6 +48,127 @@ describe("rollingRealizedPnlHalted", () => {
   it("clamps a non-positive window to 1", () => {
     expect(rollingRealizedPnlHalted([-5], 0, -1)).toBe(true);
     expect(rollingRealizedPnlHalted([], 0, -1)).toBe(false);
+  });
+});
+
+// ─── Operator override baseline: rollingRealizedPnlHaltedFromCloses ────────
+
+const close = (realizedPnlUsd: number | null, closedAt: number): ClosedRealizedPnlEntry => ({
+  realizedPnlUsd,
+  closedAt,
+});
+
+describe("rollingRealizedPnlHaltedFromCloses (override baseline)", () => {
+  it("without a baseline, matches the legacy number[] math exactly", () => {
+    const closes = [
+      close(-1, 5000),
+      close(-2, 4000),
+      close(-3, 3000),
+      close(-4, 2000),
+      close(-5, 1000),
+    ];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10)).toBe(true);
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, {})).toBe(true);
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: null })).toBe(
+      true,
+    );
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: undefined })).toBe(
+      true,
+    );
+    expect(trailingRealizedPnlSumUsd(closes, 5)).toBe(-15);
+  });
+
+  it("excludes closes at/before the baseline: pre-baseline losses never halt", () => {
+    // All closes pre-date the override → empty post-baseline window → not halted,
+    // even though the legacy window sum (-15) is below the -10 threshold.
+    const closes = [
+      close(-1, 5000),
+      close(-2, 4000),
+      close(-3, 3000),
+      close(-4, 2000),
+      close(-5, 1000),
+    ];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: 6000 })).toBe(
+      false,
+    );
+    expect(trailingRealizedPnlSumUsd(closes, 5, { sinceClosedAtMs: 6000 })).toBeNull();
+  });
+
+  it("a close exactly at the baseline is excluded (strictly-after semantics)", () => {
+    const closes = [close(-100, 5000)];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: 5000 })).toBe(
+      false,
+    );
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: 4999 })).toBe(
+      true,
+    );
+  });
+
+  it("post-baseline closes alone decide: fresh losses re-arm, fresh wins do not", () => {
+    // Pre-baseline: heavy losses. Post-baseline: one small win → no halt.
+    const recovered = [close(2, 9000), close(-50, 1000), close(-50, 900)];
+    expect(rollingRealizedPnlHaltedFromCloses(recovered, 5, -10, { sinceClosedAtMs: 5000 })).toBe(
+      false,
+    );
+    expect(trailingRealizedPnlSumUsd(recovered, 5, { sinceClosedAtMs: 5000 })).toBe(2);
+    // Post-baseline losses below threshold → halt re-arms on fresh evidence only.
+    const bleeding = [close(-8, 9000), close(-8, 8000), close(50, 1000)];
+    expect(rollingRealizedPnlHaltedFromCloses(bleeding, 5, -10, { sinceClosedAtMs: 5000 })).toBe(
+      true,
+    );
+  });
+
+  it("the window counts post-baseline closes only (filter before slice)", () => {
+    // Newest-first: 1 post-baseline loss, then many pre-baseline wins. Window 5
+    // over the filtered set sees only -20 → halts; legacy unfiltered would not.
+    const closes = [
+      close(-20, 9000),
+      ...Array<number>(10)
+        .fill(0)
+        .map((_, i) => close(10, 1000 - i)),
+    ];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: 5000 })).toBe(
+      true,
+    );
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10)).toBe(false);
+  });
+
+  it("closes with unknown timestamps are excluded only when a baseline is active", () => {
+    const closes: ClosedRealizedPnlEntry[] = [
+      { realizedPnlUsd: -100, closedAt: null },
+      { realizedPnlUsd: -100, closedAt: undefined },
+    ];
+    // No baseline: legacy behavior — timestamps ignored, sum halts.
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10)).toBe(true);
+    // Baseline active: unknown time cannot prove a post-override close → excluded.
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: 1000 })).toBe(
+      false,
+    );
+  });
+
+  it("still skips null/non-finite realized values among post-baseline closes", () => {
+    const closes = [close(null, 9000), close(-6, 8000), close(-6, 7000)];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -10, { sinceClosedAtMs: 5000 })).toBe(
+      true,
+    );
+    expect(trailingRealizedPnlSumUsd(closes, 5, { sinceClosedAtMs: 5000 })).toBe(-12);
+  });
+});
+
+describe("parseRealizedPnlHaltOverrideBaseline", () => {
+  it("parses a valid ms-epoch override timestamp", () => {
+    expect(parseRealizedPnlHaltOverrideBaseline("1750000000000")).toBe(1_750_000_000_000);
+  });
+
+  it("treats absent/blank/corrupt/non-positive values as no override", () => {
+    expect(parseRealizedPnlHaltOverrideBaseline(null)).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline(undefined)).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline("")).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline("  ")).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline("not-a-number")).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline("0")).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline("-5")).toBeUndefined();
+    expect(parseRealizedPnlHaltOverrideBaseline("Infinity")).toBeUndefined();
   });
 });
 

@@ -138,7 +138,11 @@ import {
   computeRealizedPnlUsd,
   paperClmmMarkUsd,
 } from "./pnl.js";
-import { rollingRealizedPnlHalted as rollingRealizedPnlHaltSignal } from "./pnl-halt.js";
+import {
+  parseRealizedPnlHaltOverrideBaseline,
+  REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
+  rollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltSignal,
+} from "./pnl-halt.js";
 import { findPoolPnlKillSwitchTrips } from "./pool-pnl-kill-switch.js";
 import { buildRewardClaimMetadata, summarizeRewardClaim } from "./rewards.js";
 import { errorReporter } from "./error-reporter.js";
@@ -9218,23 +9222,37 @@ export const program = Effect.gen(function* () {
   // faster than fee capture. Recomputed next cycle → auto-lifts when the
   // strategy nets back above the threshold. Fail-open on a DB read failure
   // (leaves the flag false — no unexpected freeze) with a warning.
+  //
+  // Operator override (`prism resume --pnl-halt`): a persisted baseline
+  // timestamp excludes closes at/before it from the window, so a halt that
+  // deadlocked at 0 open positions (no new closes can net it back up) lifts
+  // immediately and only fresh post-override losses can re-arm it. A missing
+  // or unreadable baseline fails open to the legacy whole-ledger window.
   function evaluateCycleRealizedPnlHalt(
     closedPositionsForCycle: Effect.Success<ReturnType<typeof db.getClosedPositions>>,
-  ): boolean {
-    if (config.realizedPnLHaltEnabled ?? false) {
+  ): Effect.Effect<boolean, never> {
+    if (!(config.realizedPnLHaltEnabled ?? false)) return Effect.succeed(false);
+    return Effect.gen(function* () {
+      const rawOverride = yield* db
+        .getMetadata(REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const sinceClosedAtMs = parseRealizedPnlHaltOverrideBaseline(rawOverride);
       const halted = rollingRealizedPnlHaltSignal(
-        closedPositionsForCycle.map((p) => p.realizedPnlUsd),
+        closedPositionsForCycle.map((p) => ({
+          realizedPnlUsd: p.realizedPnlUsd,
+          closedAt: p.closedAt ?? p.paperExitedAt,
+        })),
         config.realizedPnLHaltWindow ?? 100,
         config.realizedPnLHaltThresholdUsd ?? -20,
+        { sinceClosedAtMs },
       );
       if (halted) {
         console.warn(
-          `[rolling-pnl-halt] trailing realized PnL across last ${config.realizedPnLHaltWindow ?? 100} closes < $${(config.realizedPnLHaltThresholdUsd ?? -20).toFixed(0)} — pausing new ENTERs; EXIT/REBALANCE remain free`,
+          `[rolling-pnl-halt] trailing realized PnL across last ${config.realizedPnLHaltWindow ?? 100} closes < $${(config.realizedPnLHaltThresholdUsd ?? -20).toFixed(0)} — pausing new ENTERs; EXIT/REBALANCE remain free${sinceClosedAtMs !== undefined ? ` (post-override window since ${new Date(sinceClosedAtMs).toISOString()})` : ""}`,
         );
       }
       return halted;
-    }
-    return false;
+    });
   }
 
   // Pool-local realized-PnL kill switch. This only arms a persisted
@@ -9845,7 +9863,7 @@ export const program = Effect.gen(function* () {
       }
       assessCycleHerding();
       const closedPositionsForCycle = yield* readClosedLedgerForCycle();
-      const cycleRealizedPnlHalted = evaluateCycleRealizedPnlHalt(closedPositionsForCycle);
+      const cycleRealizedPnlHalted = yield* evaluateCycleRealizedPnlHalt(closedPositionsForCycle);
       yield* runPoolPnlKillSwitch(closedPositionsForCycle);
 
       const cycle: AgentCycle = {

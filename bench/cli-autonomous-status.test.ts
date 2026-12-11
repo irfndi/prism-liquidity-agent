@@ -8,6 +8,7 @@ import { join } from "path";
 import { fileURLToPath } from "url";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
+import { REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY } from "../engine/pnl-halt.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
 
@@ -354,6 +355,48 @@ describe("autonomous CLI operator surface", () => {
       expect(resume.exitCode).toBe(0);
       const output = decodeJsonObject(status.stdout);
       expect(output["autonomous"]).toMatchObject({ safetyPause: { active: false } });
+    },
+  );
+
+  it(
+    "resume --pnl-halt records the override baseline; plain resume does not",
+    { timeout: 120_000 },
+    async () => {
+      // Given
+      testDirectory = mkdtempSync(join(tmpdir(), "prism-cli-autonomous-pnl-halt-"));
+      const dbPath = join(testDirectory, "prism.db");
+      const walletKeypair = Keypair.generate();
+      const wallet = walletKeypair.publicKey.toBase58();
+      const agentInstanceId = "operator-test";
+      await seedAutonomousState(dbPath, wallet, agentInstanceId);
+      const environment = {
+        SQLITE_DB_PATH: dbPath,
+        AGENT_INSTANCE_ID: agentInstanceId,
+        WALLET_PRIVATE_KEY: bs58.encode(walletKeypair.secretKey),
+      };
+      const readOverride = () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            return yield* db.getMetadata(REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY);
+          }).pipe(Effect.provide(DbLive(dbPath))),
+        );
+
+      // When: plain resume first (legacy behavior), then the flagged form.
+      const plain = runCli(["resume"], environment);
+      const overrideAfterPlain = await readOverride();
+      const before = Date.now();
+      const flagged = runCli(["resume", "--pnl-halt"], environment);
+      const overrideAfterFlag = await readOverride();
+
+      // Then
+      expect(plain.exitCode).toBe(0);
+      expect(overrideAfterPlain).toBeNull();
+      expect(flagged.exitCode).toBe(0);
+      const text = decode(flagged.stdout);
+      expect(text).toContain("Realized-PnL halt override recorded at");
+      expect(text).toContain("no known realized closes in the last 100");
+      expect(Number(overrideAfterFlag)).toBeGreaterThanOrEqual(before);
     },
   );
 });
