@@ -176,6 +176,16 @@ jobs:
           sha256sum ./prismd-linux-x64 > ./prismd-linux-x64.sha256
           cat ./prismd-linux-x64.sha256
 
+      - name: Build prism-kernels Lean probe binary (linux-x64 deploy target)
+        if: matrix.platform-key == 'linux-x64'
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+          export PATH="$HOME/.elan/bin:$PATH"
+          (cd native/lean && lake build)
+          cp native/lean/.lake/build/bin/prism-kernels ./prism-kernels-linux-x64
+          sha256sum ./prism-kernels-linux-x64 > ./prism-kernels-linux-x64.sha256
+          cat ./prism-kernels-linux-x64.sha256
+
       - name: Upload bundle artifact
         uses: actions/upload-artifact@v7
         with:
@@ -185,6 +195,8 @@ jobs:
             prism-v*.tar.gz.sha256
             prismd-linux-x64
             prismd-linux-x64.sha256
+            prism-kernels-linux-x64
+            prism-kernels-linux-x64.sha256
           if-no-files-found: error
 
   release:
@@ -299,6 +311,13 @@ jobs:
                 # copying.
                 (cd release-assets && sha256sum "prismd-${VERSION}-linux-x64" \
                   > "prismd-${VERSION}-linux-x64.sha256")
+              fi
+              # prism-kernels Lean probe binary (linux-x64 only): version +
+              # checksum alongside prismd, regenerated for the shipped name.
+              if [ -f "$dir/prism-kernels-linux-x64" ]; then
+                cp "$dir/prism-kernels-linux-x64" "release-assets/prism-kernels-${VERSION}-linux-x64"
+                (cd release-assets && sha256sum "prism-kernels-${VERSION}-linux-x64" \
+                  > "prism-kernels-${VERSION}-linux-x64.sha256")
               fi
             fi
           done
