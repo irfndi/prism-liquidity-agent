@@ -108,6 +108,15 @@ import {
   taExhaustionVote,
 } from "./ta-exhaustion.js";
 import {
+  assessTaSignal,
+  isTaEnterBlocked,
+  isTaProfitLock,
+  resolveTaEntryDip,
+  TA_SIGNAL_MIN_POINTS,
+  type TaEntryDip,
+  type TaSignal,
+} from "./ta-signals.js";
+import {
   gateAndRankLaunchPools,
   summarizeLaunchRejections,
   type LaunchGateConfig,
@@ -1447,6 +1456,10 @@ interface IdleRedeployCandidate {
   normalEntrySizeUsd: number;
   readonly volatilityStddev: number;
   readonly netDriftBins: number;
+  /** Bear-lane TA carry (captured at vetting time; redeploy re-derives shape/dip from these). */
+  readonly taAthProximity?: number | null | undefined;
+  readonly taAtSupport?: boolean | undefined;
+  readonly taDip?: TaEntryDip | null | undefined;
 }
 
 /**
@@ -8346,7 +8359,38 @@ export const program = Effect.gen(function* () {
   interface RedeployExecutionPlan {
     readonly entryStrategySpec: EntryStrategySpec;
     readonly entryDipOffsetBins: number;
+    readonly entrySingleSidedX: boolean;
     readonly effectiveEntryHalfWidth: number;
+  }
+
+  function resolveRedeployStrategySpec(candidate: IdleRedeployCandidate): EntryStrategySpec {
+    if (config.entryStrategyType !== "auto") return config.entryStrategyType;
+    return recommendStrategy({
+      volatilityStddev: candidate.volatilityStddev,
+      highVolThreshold: config.volatilityExitStddev,
+      netDriftBins: candidate.netDriftBins,
+      athProximity: candidate.taAthProximity ?? null,
+      athBidaskThreshold: config.taAthBidaskThreshold,
+      atSupport: candidate.taAtSupport ?? false,
+    });
+  }
+
+  function resolveRedeployDip(candidate: IdleRedeployCandidate, decision: AgentDecision) {
+    // Runner mode (Heart Attack): LAUNCH-lane entries anchor the range below
+    // the active bin. Bear-lane TA dip (support shift / limit proxy) otherwise.
+    const isRunnerLaunchEntry =
+      config.launchRunnerModeEnabled === true &&
+      decision.positionMode === "launch" &&
+      launchScanPools.has(candidate.pool.address);
+    if (!isRunnerLaunchEntry) {
+      return {
+        entryDipOffsetBins: candidate.taDip?.dipOffsetBins ?? 0,
+        entrySingleSidedX: candidate.taDip?.singleSidedX === true,
+        isRunnerLaunchEntry: false,
+      };
+    }
+    const dip = dipOffsetBinsForPct(candidate.pool.binStep, config.launchRunnerDipPct ?? 0.12);
+    return { entryDipOffsetBins: dip, entrySingleSidedX: dip !== 0, isRunnerLaunchEntry: true };
   }
 
   /** Pure execution-plan resolution for a redeploy ENTER (shape + range + dip offset). */
@@ -8356,14 +8400,7 @@ export const program = Effect.gen(function* () {
   ): RedeployExecutionPlan {
     const { candidate } = ctx;
     // Same entry-shape / range-width resolution the in-slot tail uses.
-    const entryStrategySpec: EntryStrategySpec =
-      config.entryStrategyType === "auto"
-        ? recommendStrategy({
-            volatilityStddev: candidate.volatilityStddev,
-            highVolThreshold: config.volatilityExitStddev,
-            netDriftBins: candidate.netDriftBins,
-          })
-        : config.entryStrategyType;
+    const entryStrategySpec = resolveRedeployStrategySpec(candidate);
     const entryRangeHalfWidth = resolveRangeHalfWidth({
       binStep: candidate.pool.binStep,
       configuredBaseHalfWidth: config.entryRangeHalfWidthBins,
@@ -8372,28 +8409,25 @@ export const program = Effect.gen(function* () {
       maxFullRangeBins: config.maxRebalanceRangeBins,
       minPriceCoveragePct: config.minRangeHalfWidthPct,
     });
-    // Runner mode (Heart Attack): LAUNCH-lane entries anchor the range below
-    // the active bin. Zero offset otherwise.
-    const isRunnerLaunchEntry =
-      config.launchRunnerModeEnabled === true &&
-      decision.positionMode === "launch" &&
-      launchScanPools.has(candidate.pool.address);
-    const entryDipOffsetBins = isRunnerLaunchEntry
-      ? dipOffsetBinsForPct(candidate.pool.binStep, config.launchRunnerDipPct ?? 0.12)
-      : 0;
+    const dipPlan = resolveRedeployDip(candidate, decision);
     // Runner width stays within the operator's risk cap AND wholly below the
     // active bin (width clamped to |dip offset| - 1).
-    const effectiveEntryHalfWidth = isRunnerLaunchEntry
+    const effectiveEntryHalfWidth = dipPlan.isRunnerLaunchEntry
       ? Math.max(
           1,
           Math.min(
             config.launchRunnerHalfWidthBins ?? 5,
-            Math.abs(entryDipOffsetBins) - 1,
+            Math.abs(dipPlan.entryDipOffsetBins) - 1,
             Math.floor((config.maxRebalanceRangeBins ?? 100) / 2),
           ),
         )
       : entryRangeHalfWidth;
-    return { entryStrategySpec, entryDipOffsetBins, effectiveEntryHalfWidth };
+    return {
+      entryStrategySpec,
+      entryDipOffsetBins: dipPlan.entryDipOffsetBins,
+      entrySingleSidedX: dipPlan.entrySingleSidedX,
+      effectiveEntryHalfWidth,
+    };
   }
 
   // Dispatch the redeploy ENTER down the paper / shadow / live paths (same
@@ -8554,7 +8588,7 @@ export const program = Effect.gen(function* () {
                 entryStrategySpec: plan.entryStrategySpec,
                 entryRangeHalfWidth: plan.effectiveEntryHalfWidth,
                 entryDipOffsetBins: plan.entryDipOffsetBins,
-                runnerSingleSidedX: plan.entryDipOffsetBins !== 0,
+                runnerSingleSidedX: plan.entrySingleSidedX,
                 reconcileRequestedPools,
                 memory,
                 unpricedExitWarnedPools,
@@ -11126,9 +11160,18 @@ export const program = Effect.gen(function* () {
     volatilityStddev: number,
     highVolThreshold: number,
     netDriftBins: number,
+    taSignal?: TaSignal | null,
+    athBidaskThreshold?: number,
   ): EntryStrategySpec {
     if (entryStrategyType !== "auto") return entryStrategyType;
-    return recommendStrategy({ volatilityStddev, highVolThreshold, netDriftBins });
+    return recommendStrategy({
+      volatilityStddev,
+      highVolThreshold,
+      netDriftBins,
+      athProximity: taSignal?.athProximity ?? null,
+      athBidaskThreshold,
+      atSupport: taSignal?.atSupport ?? false,
+    });
   }
 
   /** Tail target: the decision's position plus pool-level open state. */
@@ -12009,7 +12052,8 @@ export const program = Effect.gen(function* () {
       ): Effect.Effect<AgentDecision | null, Error> {
         function readTaCloses(): Effect.Effect<readonly number[], Error> {
           // A disabled gate needs no price-history read (TA_EXHAUSTION_ENABLED).
-          if ((config.taExhaustionEnabled ?? true) !== true) return Effect.succeed([]);
+          if ((config.taExhaustionEnabled ?? true) !== true && config.taGateEnabled === false)
+            return Effect.succeed([]);
           return Effect.gen(function* () {
             // TA closes feed: current_price history over a window sized for
             // TA_EXHAUSTION_MIN_POINTS closes with 2x slack for missed cycles;
@@ -12047,6 +12091,10 @@ export const program = Effect.gen(function* () {
           // the pre-#237 behavior. Fail-open null when cold/junk.
           const taExit = yield* checkTaExhaustionExit(taCloses, pos);
           if (taExit) return taExit;
+          // Bear-lane TA profit-lock: extended top (BB %B ≥ 1 + Supertrend
+          // down) closes only a position already in profit.
+          const taLockExit = maybeTaProfitLockExit(taCloses, pos);
+          if (taLockExit) return taLockExit;
           if (w15Signals.depeg || w15Signals.liquidityDrain) {
             return conf1PositionExit(
               pos,
@@ -12152,6 +12200,25 @@ export const program = Effect.gen(function* () {
                 ([x, y]) => x.transferFeeEnabled !== true && y.transferFeeEnabled !== true,
               ),
               Effect.catch(() => Effect.succeed(false)),
+            );
+          }
+          function maybeTaProfitLockExit(
+            closes: readonly number[],
+            position: PositionRecord,
+          ): AgentDecision | null {
+            if (config.taGateEnabled === false) return null;
+            const netPnlUsd =
+              position.currentValueUsd +
+              position.cumulativeFeesClaimedUsd +
+              position.cumulativeRewardsClaimedUsd -
+              position.depositedUsd;
+            if (!isTaProfitLock(assessTaSignal({ closes }), netPnlUsd)) return null;
+            return conf1PositionExit(
+              position,
+              taggedExitReason(
+                "ta-profit-lock",
+                `extended top (Bollinger %B>=1, Supertrend down) with net P&L $${netPnlUsd.toFixed(2)} — locking profit`,
+              ),
             );
           }
           function checkTaExhaustionExit(
@@ -12689,6 +12756,52 @@ export const program = Effect.gen(function* () {
         maxFullRangeBins: config.maxRebalanceRangeBins,
         minPriceCoveragePct: config.minRangeHalfWidthPct,
       });
+
+      // Bear-lane TA state for this pool-cycle: loaded lazily by the
+      // [ta-gate] ENTER check (Gecko daily bars primary, measured snapshot
+      // closes fallback) and consumed by the normal ENTER push + idle
+      // redeploy capture. Null = unknown (cold/junk/disabled) — fail-open.
+      let poolTaSignal: TaSignal | null = null;
+      let poolTaDip: TaEntryDip | null = null;
+      function loadTaSignal(): Effect.Effect<TaSignal | null, never> {
+        return Effect.gen(function* () {
+          if (config.taGateEnabled === false) return null;
+          const ohlcv = yield* Effect.promise(() =>
+            getGeckoPoolOhlcv(poolAddress).catch(() => null),
+          );
+          if (ohlcv !== null) {
+            // Gecko signals carry bars newest-first; assess in ascending time.
+            const bars = [...ohlcv.bars].sort((a, b) => a.timestampSec - b.timestampSec);
+            if (bars.length >= TA_SIGNAL_MIN_POINTS) {
+              const fromBars = assessTaSignal({
+                closes: bars.map((b) => b.close),
+                highs: bars.map((b) => b.high),
+                lows: bars.map((b) => b.low),
+                ath: ohlcv.atlHigh,
+                athKnown: ohlcv.atlHigh > 0,
+              });
+              if (fromBars !== null) return fromBars;
+            }
+          }
+          const taWindowMs = Math.max(
+            60 * 60_000,
+            TA_EXHAUSTION_MIN_POINTS * 2 * (config.scanIntervalMs ?? 600_000),
+          );
+          const taSnaps = yield* db
+            .getSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
+            .pipe(
+              Effect.catch(() =>
+                // SAFETY: The fallback literal satisfies the declared readonly array type.
+                Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
+              ),
+            );
+          return assessTaSignal({
+            closes: taSnaps
+              .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
+              .map((s) => s.currentPrice),
+          });
+        });
+      }
 
       // Value estimation per position (feeds the trailing stop and the
       // REBALANCE gas gate); OOR counters above are persisted by the same save.
@@ -13623,6 +13736,9 @@ export const program = Effect.gen(function* () {
               }),
               volatilityStddev,
               netDriftBins,
+              taAthProximity: poolTaSignal?.athProximity ?? null,
+              taAtSupport: poolTaSignal?.atSupport ?? false,
+              taDip: poolTaDip,
             };
           }
         }
@@ -14161,6 +14277,64 @@ export const program = Effect.gen(function* () {
           }
 
           if (yield* checkRegimeEnterGate()) return true;
+
+          // [ta-gate] bear-lane ENTER damper (ta-signals.ts): a known
+          // extended top (Bollinger %B>=1 + Supertrend down) or broken Fib
+          // support rejects the entry before capital commits. Normal lane
+          // only — runner/launch dip premises are exempt (their own drift
+          // floors bind). Fail-open on cold/junk history. On pass with
+          // support proximity, stash the dip plan (support-spot shift or
+          // low-volume limit proxy) for the ENTER push below.
+          function checkTaEnterGate(): Effect.Effect<boolean, never> {
+            return Effect.gen(function* () {
+              if (config.taGateEnabled === false) return false;
+              if (isMarketRunner(poolAddress) || launchScanPools.has(poolAddress)) {
+                return false;
+              }
+              poolTaSignal = yield* loadTaSignal();
+              if (isTaEnterBlocked(true, poolTaSignal)) {
+                const s = poolTaSignal!;
+                console.info(
+                  `[ta-gate] Rejecting ENTER ${poolAddress} — extendedTop=${s.extendedTop} brokenSupport=${s.brokenSupport}`,
+                );
+                yield* audit
+                  .recordDecision({
+                    timestamp: Date.now(),
+                    cycleId,
+                    poolAddress,
+                    action: "ENTER",
+                    confidence: 0,
+                    reasoning: `[ta-gate] ${s.extendedTop ? "extended top (Bollinger %B>=1, Supertrend down)" : "broken support (below deepest Fib level)"} — chasing the top / falling through support, no entry`,
+                    metrics,
+                    riskResult: {
+                      approved: false,
+                      reason: `[ta-gate] extendedTop=${s.extendedTop} brokenSupport=${s.brokenSupport}`,
+                    },
+                    executed: false,
+                    paperTrading: config.paperTrading,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+                return true;
+              }
+              if (poolTaSignal !== null) {
+                poolTaDip = resolveTaEntryDip({
+                  signal: poolTaSignal,
+                  currentPrice: pool.currentPrice,
+                  turnover: pool.tvlUsd > 0 ? pool.volume24hUsd / pool.tvlUsd : null,
+                  binStep: pool.binStep,
+                  halfWidthBins: rangeHalfWidth,
+                  config: {
+                    limitProxyEnabled: config.taLimitProxyEnabled !== false,
+                    limitDipPct: config.taLimitDipPct ?? 0.03,
+                    maxTurnover: config.taLimitProxyMaxTurnover ?? 0.1,
+                  },
+                });
+              }
+              return false;
+            });
+          }
+
+          if (yield* checkTaEnterGate()) return true;
 
           // [drift-gate] negative-drift ENTER rejection — a pool trending DOWN
           // hard (net active-bin drift below MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS
@@ -14740,29 +14914,33 @@ export const program = Effect.gen(function* () {
         // Idle-redeploy capture: a fully-vetted pool stays deployable for the
         // redeploy pass (second position or risk-tail rejection). Launch pools
         // are EXCLUDED — the redeploy pass emits STANDARD decisions.
+        function redeployLegsTokenRiskClean(): Effect.Effect<boolean, never> {
+          return Effect.gen(function* () {
+            if (config.jupiterTokenRiskEnabled === false) return true;
+            const redeployLegRisks = yield* Effect.promise(() =>
+              consultTokenRisks([pool.tokenX, pool.tokenY], config),
+            );
+            for (const legMint of [pool.tokenX, pool.tokenY]) {
+              const legSignal = redeployLegRisks.get(legMint);
+              if (
+                legSignal !== undefined &&
+                (legSignal.isSus ||
+                  legSignal.goPlusHardRisk != null ||
+                  legSignal.organicScoreLabel === "low")
+              ) {
+                return false;
+              }
+            }
+            return true;
+          });
+        }
+
         function captureIdleRedeployCandidate(
           normalEntrySizeUsd: number,
         ): Effect.Effect<void, never> {
           if (!config.idleRedeployEnabled) return Effect.void;
           return Effect.gen(function* () {
-            let redeployTokenRiskClean = true;
-            if (config.jupiterTokenRiskEnabled !== false) {
-              const redeployLegRisks = yield* Effect.promise(() =>
-                consultTokenRisks([pool.tokenX, pool.tokenY], config),
-              );
-              for (const legMint of [pool.tokenX, pool.tokenY]) {
-                const legSignal = redeployLegRisks.get(legMint);
-                if (
-                  legSignal !== undefined &&
-                  (legSignal.isSus ||
-                    legSignal.goPlusHardRisk != null ||
-                    legSignal.organicScoreLabel === "low")
-                ) {
-                  redeployTokenRiskClean = false;
-                  break;
-                }
-              }
-            }
+            const redeployTokenRiskClean = yield* redeployLegsTokenRiskClean();
             if (redeployTokenRiskClean && !isLaunchPool) {
               // Launch pools are EXCLUDED from the idle-redeploy queue:
               // the redeploy pass emits a STANDARD decision (no
@@ -14779,6 +14957,9 @@ export const program = Effect.gen(function* () {
                 normalEntrySizeUsd,
                 volatilityStddev,
                 netDriftBins,
+                taAthProximity: poolTaSignal?.athProximity ?? null,
+                taAtSupport: poolTaSignal?.atSupport ?? false,
+                taDip: poolTaDip,
               });
             }
           });
@@ -14786,6 +14967,52 @@ export const program = Effect.gen(function* () {
 
         function evaluateNormalEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
           if (enterGateRejected) return Effect.succeed(true);
+          // Final normal ENTER push (sized + vetted): builds the decision in
+          // statements so TA shape/dip fields attach only when present.
+          function pushNormalEnterDecision(args: {
+            readonly positionSizeUsd: number;
+            readonly halved: boolean;
+            readonly stress: number;
+            readonly tpLadder: ReturnType<typeof resolveNormalEnterTpLadder>;
+          }): void {
+            const taReasonSuffix = poolTaDip !== null ? ` [ta-${poolTaDip.kind}]` : "";
+            const baseReasoning = args.halved
+              ? `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)} [jev-stress-halve stress=${args.stress.toFixed(2)}]`
+              : `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)}`;
+            const decision: AgentDecision = {
+              action: "ENTER",
+              poolAddress,
+              // Momentum boost: positive drift earns up to
+              // ENTRY_MOMENTUM_CONF_BOOST on the static base confidence
+              // (negative → 0), still capped at 0.85. Runner/launch lanes
+              // keep the static formula — this is the normal lane only.
+              // momentumMetrics (netDriftBins stamped): computeMetrics never
+              // stamps drift, so raw metrics would silently zero the boost.
+              confidence: resolveNormalEntryConfidence(
+                momentumMetrics,
+                config.entryMomentumReferenceBins,
+                config.entryMomentumConfBoost,
+              ),
+              reasoning: baseReasoning + taReasonSuffix,
+              positionSizeUsd: args.positionSizeUsd,
+              ...resolveTpLadderSpread(args.tpLadder),
+            };
+            if (poolTaSignal !== null && config.entryStrategyType === "auto") {
+              decision.entryStrategySpec = resolveEntryStrategySpec(
+                config.entryStrategyType,
+                volatilityStddev,
+                config.volatilityExitStddev,
+                netDriftBins,
+                poolTaSignal,
+                config.taAthBidaskThreshold,
+              );
+            }
+            if (poolTaDip !== null) {
+              decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
+              decision.entrySingleSidedX = poolTaDip.singleSidedX;
+            }
+            rawDecisions.push(decision);
+          }
           return Effect.gen(function* () {
             // Normal-lane sub-cap (AX-I, Bend lane_cap_allows): reserves
             // global slots for launch/fallen-angel/hot lanes. 0 = unlimited.
@@ -15059,25 +15286,11 @@ export const program = Effect.gen(function* () {
                 config.takeProfitPct,
                 config.trailingStopPct,
               );
-              rawDecisions.push({
-                action: "ENTER",
-                poolAddress,
-                // Momentum boost: positive drift earns up to
-                // ENTRY_MOMENTUM_CONF_BOOST on the static base confidence
-                // (negative → 0), still capped at 0.85. Runner/launch lanes
-                // keep the static formula — this is the normal lane only.
-                // momentumMetrics (netDriftBins stamped): computeMetrics never
-                // stamps drift, so raw metrics would silently zero the boost.
-                confidence: resolveNormalEntryConfidence(
-                  momentumMetrics,
-                  config.entryMomentumReferenceBins,
-                  config.entryMomentumConfBoost,
-                ),
-                reasoning: enterSize.halved
-                  ? `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)} [jev-stress-halve stress=${enterSize.stress.toFixed(2)}]`
-                  : `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)}`,
+              pushNormalEnterDecision({
                 positionSizeUsd,
-                ...resolveTpLadderSpread(tpLadder),
+                halved: enterSize.halved,
+                stress: enterSize.stress,
+                tpLadder,
               });
               // Idle-redeploy capture: the pool passed every in-slot gate
               // (conditions, score, allocation, token-risk), so it is a
@@ -16233,6 +16446,7 @@ export const program = Effect.gen(function* () {
           const dispatchDerived = resolveDispatchDerived();
           const autonomousCandidateId = dispatchDerived.autonomousCandidateId;
           const entryDipOffsetBins = dispatchDerived.entryDipOffsetBins;
+          const entrySingleSidedX = dispatchDerived.entrySingleSidedX;
           const effectiveEntryHalfWidth = dispatchDerived.effectiveEntryHalfWidth;
 
           // Hybrid live EXIT for a paper-tracked position.
@@ -16253,7 +16467,7 @@ export const program = Effect.gen(function* () {
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
-                  runnerSingleSidedX: entryDipOffsetBins !== 0,
+                  runnerSingleSidedX: entrySingleSidedX,
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
@@ -16329,7 +16543,7 @@ export const program = Effect.gen(function* () {
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
-                  runnerSingleSidedX: entryDipOffsetBins !== 0,
+                  runnerSingleSidedX: entrySingleSidedX,
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
@@ -16377,7 +16591,10 @@ export const program = Effect.gen(function* () {
             );
             const entryDipOffsetBins = runnerLaunchEntry
               ? resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct)
-              : 0;
+              : (decision.entryDipOffsetBins ?? 0);
+            const entrySingleSidedX = runnerLaunchEntry
+              ? entryDipOffsetBins !== 0
+              : decision.entrySingleSidedX === true;
             const effectiveEntryHalfWidth = runnerLaunchEntry
               ? clampRunnerHalfWidth(
                   entryDipOffsetBins,
@@ -16388,6 +16605,7 @@ export const program = Effect.gen(function* () {
             return {
               autonomousCandidateId,
               entryDipOffsetBins,
+              entrySingleSidedX,
               effectiveEntryHalfWidth,
             };
           }

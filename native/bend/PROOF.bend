@@ -118,6 +118,53 @@ def L.ta_single_signal_quiet(b, m):
 def L.ta_cold_start_quiet():
   {==}
 
+def L.ta_gate_disabled_quiet(k, e, b):
+  match k e b:
+    case False{} False{} False{}:
+      {==}
+    case False{} False{} True{}:
+      {==}
+    case False{} True{} False{}:
+      {==}
+    case False{} True{} True{}:
+      {==}
+    case True{} False{} False{}:
+      {==}
+    case True{} False{} True{}:
+      {==}
+    case True{} True{} False{}:
+      {==}
+    case True{} True{} True{}:
+      {==}
+
+def L.ta_gate_unknown_quiet(e, b):
+  match e b:
+    case False{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case True{} True{}:
+      {==}
+
+def L.ta_gate_top_blocks(b):
+  match b:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def L.ta_gate_broken_blocks(e):
+  match e:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def L.ta_gate_calm_allows():
+  {==}
+
 # ── PnL accounting (kernels appended 2026-11-26) ──────────────────────────
 
 def L.flat_round_trip_no_gain():

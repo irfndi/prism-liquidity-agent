@@ -9,6 +9,7 @@ import type {
   SignalWeights,
 } from "./types.js";
 import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 
 /**
  * Upper bound for the fee/IL ratio. Also the value reported when observed
@@ -541,10 +542,13 @@ export function resolveRangeHalfWidth(args: {
  * when ENTRY_STRATEGY_TYPE=auto; any concrete configured shape bypasses this.
  *
  * Heuristic:
+ * - Price at/near ATH (`athProximity` ≥ threshold, TA lane) → `bidask`:
+ *   at the top, capture both the drop and the recovery (AMA ATH play).
  * - A dominant trend (|net drift| ≥ max(3 bins, 2σ) over the lookback window)
  *   → `bidask`, whose edge-weighted distribution leans into directional moves.
  * - High-volatility chop (σ ≥ highVolThreshold, no dominant trend) → `spot`,
  *   the uniform, most rebalance-tolerant distribution.
+ * - At Fib/Bollinger support in a calm regime → `spot` (support-zone range).
  * - Calm / mean-reverting (default, including no history yet) → `curve`,
  *   concentrated around the active bin for maximum fee capture.
  */
@@ -552,10 +556,22 @@ export function recommendStrategy(args: {
   readonly volatilityStddev: number;
   readonly highVolThreshold: number;
   readonly netDriftBins: number;
+  readonly athProximity?: number | null | undefined;
+  readonly athBidaskThreshold?: number | undefined;
+  readonly atSupport?: boolean | undefined;
 }): EntryStrategySpec {
+  const athThreshold = args.athBidaskThreshold ?? TA_ATH_BIDASK_PROXIMITY;
+  if (
+    args.athProximity != null &&
+    Number.isFinite(args.athProximity) &&
+    args.athProximity >= athThreshold
+  ) {
+    return "bidask";
+  }
   const trendDominates = Math.abs(args.netDriftBins) >= Math.max(3, 2 * args.volatilityStddev);
   if (trendDominates) return "bidask";
   if (isHighVolatility(args.volatilityStddev, args.highVolThreshold)) return "spot";
+  if (args.atSupport === true) return "spot";
   return "curve";
 }
 

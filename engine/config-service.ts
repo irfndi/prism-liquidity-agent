@@ -459,6 +459,20 @@ export interface AppConfig {
   readonly taExhaustionRequireNonnegativePnl?: boolean;
   /** Fee/IL floor for the P&L gate's alternative leg (#237). Default 1.2. */
   readonly taExhaustionMinFeeIlRatio?: number;
+  /** Bear-market TA lane master switch (engine/ta-signals.ts): extended-top /
+   *  broken-support ENTER damper + profitable-only TA profit-lock EXIT.
+   *  Default true, fail-open on cold/junk history. */
+  readonly taGateEnabled?: boolean;
+  /** Low-volume limit-proxy dip entries at support (below-market,
+   *  single-sided X; NOT a W14 limit order). Default true. */
+  readonly taLimitProxyEnabled?: boolean;
+  /** Turnover (volume24h/tvl) below which the limit proxy applies. Default 0.1. */
+  readonly taLimitProxyMaxTurnover?: number;
+  /** Limit-proxy dip below market (fraction). Default 0.03, bounded [0.005, 0.25]. */
+  readonly taLimitDipPct?: number;
+  /** ATH proximity at/above which ENTRY_STRATEGY_TYPE=auto flips to bidask.
+   *  Default 0.95, bounded [0.8, 1]. */
+  readonly taAthBidaskThreshold?: number;
   readonly backtestTolerateEmptyBins?: boolean;
   /** How many top-ranked market pools are actively scanned each cycle. */
   readonly marketScanTopK?: number;
@@ -467,6 +481,9 @@ export interface AppConfig {
   /** Minimum holders for a non-stable, non-SOL leg to pass the market gate
    *  (rug/IL-safety pre-filter; the per-pool token-risk overlay still runs). */
   readonly marketScanMinHolders?: number;
+  /** Established-coin floor: minimum KNOWN market cap (USD) for a
+   *  non-stable, non-SOL leg to pass the market gate. 0/absent disables. */
+  readonly marketScanMinTokenMarketCapUsd?: number;
   /** Hot-lane hard gate: reject a market candidate when a non-stable, non-SOL
    *  leg still has a live mint authority (not renounced) — dev can mint+dump.
    *  Advisory in the standalone token-risk overlay; here it is a hard reject
@@ -2463,6 +2480,19 @@ const loadConfig = Effect.gen(function* () {
     1.2,
     20,
   );
+  // Bear-market TA lane (AMA playbook): Bollinger/Supertrend/Fib ENTER damper
+  // + profit-lock EXIT + ATH bidask / support spot shape picks. Fail-open on
+  // cold history; the limit proxy is a dip-anchored single-sided entry, never
+  // a W14 limit order.
+  const taGateEnabled = yield* Config.Boolean("TA_GATE_ENABLED").pipe(
+    Effect.orElseSucceed(() => true),
+  );
+  const taLimitProxyEnabled = yield* Config.Boolean("TA_LIMIT_PROXY_ENABLED").pipe(
+    Effect.orElseSucceed(() => true),
+  );
+  const taLimitProxyMaxTurnover = yield* validatedNumber("TA_LIMIT_PROXY_MAX_TURNOVER", 0, 0.1, 50);
+  const taLimitDipPct = yield* validatedNumber("TA_LIMIT_DIP_PCT", 0.005, 0.03, 0.25);
+  const taAthBidaskThreshold = yield* validatedNumber("TA_ATH_BIDASK_THRESHOLD", 0.8, 0.95, 1);
   // D: backtest replay fidelity — empty-bin snapshots must not reject every
   // tick (paper DB stores bins:[] so the replay admitted nothing).
   const backtestTolerateEmptyBins = yield* Config.Boolean("BACKTEST_TOLERATE_EMPTY_BINS").pipe(
@@ -2471,6 +2501,12 @@ const loadConfig = Effect.gen(function* () {
   const marketScanTopK = yield* validatedNumber("MARKET_SCAN_TOP_K", 1, 30, 200);
   const marketScanMaxPools = yield* validatedNumber("MARKET_SCAN_MAX_POOLS", 1, 60, 500);
   const marketScanMinHolders = yield* validatedNumber("MARKET_SCAN_MIN_HOLDERS", 0, 1000);
+  const marketScanMinTokenMarketCapUsd = yield* validatedNumber(
+    "MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD",
+    0,
+    0,
+    1_000_000_000_000,
+  );
   const marketScanRequireRenouncedMint = yield* Config.Boolean(
     "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
   ).pipe(Effect.orElseSucceed(() => true));
@@ -2826,10 +2862,16 @@ const loadConfig = Effect.gen(function* () {
     taExhaustionMaturityFloor,
     taExhaustionRequireNonnegativePnl,
     taExhaustionMinFeeIlRatio,
+    taGateEnabled,
+    taLimitProxyEnabled,
+    taLimitProxyMaxTurnover,
+    taLimitDipPct,
+    taAthBidaskThreshold,
     backtestTolerateEmptyBins,
     marketScanTopK,
     marketScanMaxPools,
     marketScanMinHolders,
+    marketScanMinTokenMarketCapUsd,
     marketScanRequireRenouncedMint,
     marketScanVerifiedExemptMinTvlUsd,
     marketScanMinPoolAgeHours,

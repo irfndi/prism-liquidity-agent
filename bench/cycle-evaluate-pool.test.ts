@@ -98,6 +98,26 @@ describe("evaluateReplayPool", () => {
     expect(lowAuth.rejectTag).toBe("[candidate-gate]");
   });
 
+  it("rejects ENTER at the bear-lane [ta-gate] when the driver flags it", () => {
+    const taBlocked = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      taEnterBlocked: true,
+    });
+    expect(taBlocked.riskApproved).toBe(false);
+    expect(taBlocked.rejectTag).toBe("[ta-gate]");
+
+    const taClear = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      taEnterBlocked: false,
+      walletBalanceUsd: 400,
+    });
+    expect(taClear.decision.action).toBe("ENTER");
+  });
+
   it("sizes ENTER from cash via computeEntrySizeUsd when wallet is supplied", () => {
     const result = evaluateReplayPool({
       ...base,

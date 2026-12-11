@@ -436,6 +436,13 @@ export interface AgentDecision {
    *  via LAUNCH_ENTRY_STRATEGY_TYPE). Undefined uses the cycle-global
    *  resolution in the execution tail. Recorded on the ENTER event. */
   entryStrategySpec?: EntryStrategySpec | undefined;
+  /** Normal-lane TA entry anchoring (bear lane): whole-range dip offset in
+   *  bins (support shift or limit-proxy dip). Runner/launch dip derivation
+   *  in the execution tail takes precedence when it applies. */
+  entryDipOffsetBins?: number | undefined;
+  /** Force the below-market range single-sided in tokenX (limit proxy only;
+   *  a two-sided support shift leaves this unset/false). */
+  entrySingleSidedX?: boolean | undefined;
   /** Serialized TP-ladder JSON (see engine/tp-ladder.ts) for FA positions. */
   tpLadderJson?: string | undefined;
   /** Invalidation stop price for FA positions. */

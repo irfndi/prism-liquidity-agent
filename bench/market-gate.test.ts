@@ -373,6 +373,56 @@ describe("rug-prevention: hard holder floor (verification-blind)", () => {
   });
 });
 
+describe("bear lane: established-coin market-cap floor", () => {
+  const mcapConfig: MarketGateConfig = { ...config, minTokenMarketCapUsd: 10_000_000 };
+  const MEME = "SomeMemecoin11111111111111111111111111111111";
+  function memePool(overrides: Partial<DiscoveredPool>): DiscoveredPool {
+    return makePool({
+      address: "meme",
+      tokenX: MEME,
+      tokenXSymbol: "MEME",
+      tokenXVerified: true,
+      tokenXFreezeDisabled: true,
+      tokenXHolders: 5_000_000,
+      ...overrides,
+    });
+  }
+
+  it("rejects a known micro-cap leg below the floor (round-trip risk)", () => {
+    const result = gateAndRankMarketPools([memePool({ tokenXMarketCapUsd: 500_000 })], mcapConfig);
+    expect(result.ranked).toHaveLength(0);
+    expect(result.rejected[0]!.reason).toContain("market cap");
+  });
+
+  it("admits a known established-cap leg at/above the floor", () => {
+    const result = gateAndRankMarketPools(
+      [memePool({ tokenXMarketCapUsd: 50_000_000 })],
+      mcapConfig,
+    );
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
+  });
+
+  it("fails open on unknown mcap (absent field or zero)", () => {
+    const absent = gateAndRankMarketPools([memePool({})], mcapConfig);
+    expect(absent.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
+    const zero = gateAndRankMarketPools([memePool({ tokenXMarketCapUsd: 0 })], mcapConfig);
+    expect(zero.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
+  });
+
+  it("exempts stable/SOL legs — the floor binds only the traded leg", () => {
+    const result = gateAndRankMarketPools(
+      [makePool({ address: "majors", tokenXMarketCapUsd: 1, tokenYMarketCapUsd: 1 })],
+      mcapConfig,
+    );
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["majors"]);
+  });
+
+  it("stays disabled at floor 0 (legacy configs unchanged)", () => {
+    const result = gateAndRankMarketPools([memePool({ tokenXMarketCapUsd: 500_000 })], config);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
+  });
+});
+
 describe("rug-prevention: mint-authority-renounced gate", () => {
   const STABLES = new Set([USDC, USDT]);
   const MEME = "SomeMemecoin11111111111111111111111111111111";
