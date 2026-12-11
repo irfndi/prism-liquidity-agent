@@ -47,6 +47,7 @@ import {
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { trackPositionPeak } from "../ops/backtest.js";
 import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
+import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 import { isLeanAvailable, runLeanNat, runLeanBool, toMilli, toNat } from "./lean-parity-harness.js";
 
 const LEAN = isLeanAvailable();
@@ -870,6 +871,36 @@ describeIf("lean parity", () => {
     for (const v of laneVectors) {
       const ts = laneCapAllows(v.open, v.cap);
       const lean = runLeanBool(`K.lane_cap_allows(${v.open}n, ${v.cap}n)`);
+      expect(lean).toBe(ts);
+    }
+
+    // AX-N: bear-market TA ENTER damper frontier (kernel existed, parity orphaned).
+    const taBase: TaSignal = {
+      percentB: 0.5,
+      supertrendDirection: "up",
+      supportPrice: 90,
+      brokenSupport: false,
+      atSupport: false,
+      athProximity: null,
+      extendedTop: false,
+    };
+    const taVectors: ReadonlyArray<{
+      readonly enabled: boolean;
+      readonly signal: TaSignal | null;
+      readonly top: boolean;
+      readonly broken: boolean;
+    }> = [
+      { enabled: true, signal: { ...taBase, extendedTop: true }, top: true, broken: false },
+      { enabled: true, signal: { ...taBase, brokenSupport: true }, top: false, broken: true },
+      { enabled: true, signal: taBase, top: false, broken: false },
+      { enabled: false, signal: { ...taBase, extendedTop: true }, top: true, broken: false },
+      { enabled: true, signal: null, top: false, broken: false },
+    ];
+    for (const v of taVectors) {
+      const ts = isTaEnterBlocked(v.enabled, v.signal);
+      const lean = runLeanBool(
+        `K.ta_enter_blocked(${leanBool(v.enabled)}, ${leanBool(v.signal !== null)}, ${leanBool(v.top)}, ${leanBool(v.broken)})`,
+      );
       expect(lean).toBe(ts);
     }
   });
