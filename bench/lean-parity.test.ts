@@ -46,8 +46,26 @@ import {
 } from "../engine/hold-policy.js";
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { trackPositionPeak } from "../ops/backtest.js";
-import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
+import {
+  hasMeasuredFees,
+  hasMeasuredVolume,
+  type ActionType,
+  type AgentDecision,
+  type PoolMetrics,
+  type Position,
+} from "../engine/types.js";
 import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
+import {
+  isMarketRunnerPool,
+  DEFAULT_RUNNER_MIN_FEE_APR,
+  DEFAULT_RUNNER_MIN_DRIFT_BINS,
+} from "../engine/market-runner.js";
+import {
+  evaluateRisk,
+  evaluatePerPoolAllocation,
+  type RiskConfig,
+} from "../engine/risk-service.js";
+import type { RiskContext } from "../engine/services.js";
 import { isLeanAvailable, runLeanNat, runLeanBool, toMilli, toNat } from "./lean-parity-harness.js";
 
 const LEAN = isLeanAvailable();
@@ -1054,6 +1072,571 @@ describeIf("lean parity", () => {
           )})`,
         ),
       ).toBe(BigInt(Math.round(ts * 1000)));
+    }
+  });
+});
+
+// ── AX-O: runner admission + risk halt/count/allocation parity ──────────────
+// Real TS sources of truth: isMarketRunnerPool (engine/market-runner.ts),
+// evaluateRisk gates 2a/3a (engine/risk-service.ts checkRollingPnlHaltGate /
+// checkPerPoolPositionCapGate — not exported, so parity goes through the real
+// evaluateRisk with fixtures patterned on bench/pnl-halt.test.ts +
+// bench/multi-position.test.ts), and evaluatePerPoolAllocation (exported pure
+// fn). Host projections: hundreds of a percent for APR, cents for money,
+// signed (neg, mag) pairs for drift, datapi/in-universe/known booleans;
+// non-finite APR maps to 0c (the kernel's 0 < apr guard mirrors the TS
+// positive-finite check) and negative proposed deposits map to 0c (Nat cents
+// cannot carry a sign; the TS adjusted<=0 reject branch is equivalent).
+describeIf("lean parity AX-O runner + risk gates", () => {
+  const axoBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const AXO_POOL = "AxoPool1111111111111111111111111111111111111";
+
+  function axoPosition(
+    id: string,
+    poolAddress: string,
+    currentValueUsd: number,
+    depositedUsd: number = currentValueUsd,
+  ): Position {
+    return {
+      id,
+      poolAddress,
+      poolName: "AX-O parity",
+      lowerBinId: 4990,
+      upperBinId: 5010,
+      liquidityShares: 0n,
+      depositedUsd,
+      currentValueUsd,
+      unrealizedPnlUsd: currentValueUsd - depositedUsd,
+      feesEarnedUsd: 0,
+      openedAt: 0,
+    };
+  }
+
+  const axoRiskConfig: RiskConfig = {
+    confidenceThreshold: 0.65,
+    maxRebalanceRangeBins: 50,
+    stopLossPct: 0.15,
+    maxPerPoolAllocationPct: 0.4,
+    maxPositionsPerPool: 2,
+  };
+
+  function axoContext(overrides: Partial<RiskContext> = {}): RiskContext {
+    return {
+      openPositions: [],
+      portfolioValueUsd: 10_000,
+      recentPnlUsd: 0,
+      poolAddress: AXO_POOL,
+      ...overrides,
+    };
+  }
+
+  function axoDecision(action: ActionType, overrides: Partial<AgentDecision> = {}): AgentDecision {
+    return {
+      action,
+      poolAddress: AXO_POOL,
+      confidence: 0.9,
+      reasoning: "axo parity",
+      ...overrides,
+    };
+  }
+
+  interface AxoRunnerVector {
+    readonly enabled: boolean;
+    readonly inUniverse: boolean;
+    readonly datapi: boolean;
+    readonly aprPct: number;
+    readonly floorPct: number | undefined;
+    readonly drift: number | null | undefined;
+    readonly driftFloor: number | undefined;
+    readonly expected: boolean;
+  }
+
+  function axoRunnerTs(v: AxoRunnerVector): boolean {
+    const params: Parameters<typeof isMarketRunnerPool>[0] = {
+      enabled: v.enabled,
+      marketScanPools: new Set(v.inUniverse ? [AXO_POOL] : []),
+      poolAddress: AXO_POOL,
+      statsSource: v.datapi ? "datapi" : "geckoterminal",
+      feeAprPct: v.aprPct,
+      runnerMinFeeApr: v.floorPct,
+      runnerMinDriftBins: v.driftFloor,
+    };
+    // exactOptionalPropertyTypes: omit the key rather than passing undefined.
+    if (v.drift !== undefined) {
+      params.netDriftBins = v.drift;
+    }
+    return isMarketRunnerPool(params);
+  }
+
+  function axoRunnerLean(v: AxoRunnerVector): boolean {
+    const aprC = Number.isFinite(v.aprPct) && v.aprPct > 0 ? Math.round(v.aprPct * 100) : 0;
+    const floorC = Math.round((v.floorPct ?? DEFAULT_RUNNER_MIN_FEE_APR) * 100);
+    const driftKnown = Number.isFinite(v.drift);
+    const driftVal =
+      v.drift !== null && v.drift !== undefined && Number.isFinite(v.drift) ? v.drift : 0;
+    const driftFloorVal = v.driftFloor ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
+    return runLeanBool(
+      `K.runner_admitted(${axoBool(v.enabled)}, ${axoBool(v.inUniverse)}, ${axoBool(v.datapi)}, ${aprC}n, ${floorC}n, ${axoBool(driftKnown)}, ${axoBool(driftVal < 0)}, ${Math.abs(driftVal)}n, ${axoBool(driftFloorVal < 0)}, ${Math.abs(driftFloorVal)}n)`,
+    );
+  }
+
+  it("runner admission matches isMarketRunnerPool incl. signed drift floors", () => {
+    const vectors: AxoRunnerVector[] = [
+      // Happy path + drift-floor boundaries (-8 default floor shape).
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: -5,
+        driftFloor: -8,
+        expected: true,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: -8,
+        driftFloor: -8,
+        expected: true,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: -20,
+        driftFloor: -8,
+        expected: false,
+      },
+      // Zero drift floor: -1 rejects, 0 admits (prompt boundary).
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: -1,
+        driftFloor: 0,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: 0,
+        expected: true,
+      },
+      // Unknown drift fails open at the TS call site (null / undefined / NaN).
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: null,
+        driftFloor: -8,
+        expected: true,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: undefined,
+        driftFloor: -8,
+        expected: true,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: Number.NaN,
+        driftFloor: -8,
+        expected: true,
+      },
+      // Structural rejects.
+      {
+        enabled: false,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: -8,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: false,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: -8,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: false,
+        aprPct: 600,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: -8,
+        expected: false,
+      },
+      // APR floor boundaries + the positive-finite guard (apr 0 / NaN reject).
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 499,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: -8,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 500,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: -8,
+        expected: true,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 0,
+        floorPct: 0,
+        drift: null,
+        driftFloor: -8,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: Number.NaN,
+        floorPct: 500,
+        drift: 0,
+        driftFloor: -8,
+        expected: false,
+      },
+      // Signed-compare quadrants beyond the usual negative floor.
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: 5,
+        driftFloor: 8,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: -1,
+        driftFloor: 8,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: 3,
+        driftFloor: -8,
+        expected: true,
+      },
+      // Undefined floors fall back to the TS defaults (500% APR / -8 bins).
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: undefined,
+        drift: -9,
+        driftFloor: undefined,
+        expected: false,
+      },
+      {
+        enabled: true,
+        inUniverse: true,
+        datapi: true,
+        aprPct: 499,
+        floorPct: undefined,
+        drift: 0,
+        driftFloor: -8,
+        expected: false,
+      },
+    ];
+    for (const v of vectors) {
+      const ts = axoRunnerTs(v);
+      const lean = axoRunnerLean(v);
+      expect(ts).toBe(v.expected);
+      expect(lean).toBe(ts);
+    }
+  });
+
+  it("rolling-PnL halt blocks ENTER only (real evaluateRisk gate 2a)", () => {
+    const vectors: ReadonlyArray<{
+      readonly action: ActionType;
+      readonly halted: boolean;
+      readonly expected: boolean;
+    }> = [
+      { action: "ENTER", halted: true, expected: true },
+      { action: "ENTER", halted: false, expected: false },
+      { action: "HOLD", halted: true, expected: false },
+      { action: "REBALANCE", halted: true, expected: false },
+      { action: "EXIT", halted: true, expected: false },
+    ];
+    for (const v of vectors) {
+      const result = evaluateRisk(
+        axoRiskConfig,
+        axoDecision(v.action),
+        axoContext({ rollingRealizedPnlHalted: v.halted }),
+      );
+      const tsBlocked = result.reason.includes("[rolling-pnl-halt]");
+      const lean = runLeanBool(
+        `K.halt_blocks_enter(${axoBool(v.action === "ENTER")}, ${axoBool(v.halted)})`,
+      );
+      expect(tsBlocked).toBe(v.expected);
+      expect(lean).toBe(tsBlocked);
+    }
+    // Absent flag fails open in TS (legacy callers); host projects to false.
+    const absent = evaluateRisk(axoRiskConfig, axoDecision("ENTER"), axoContext());
+    expect(absent.reason.includes("[rolling-pnl-halt]")).toBe(false);
+    expect(runLeanBool("K.halt_blocks_enter(True{}, False{})")).toBe(false);
+  });
+
+  it("per-pool count cap matches gate 3a incl. the zero-cap nuance", () => {
+    interface CountVector {
+      readonly action: ActionType;
+      readonly poolPresent: boolean;
+      readonly openInPool: number;
+      readonly maxPerPool: number;
+      readonly expected: boolean;
+    }
+    const vectors: CountVector[] = [
+      { action: "ENTER", poolPresent: true, openInPool: 1, maxPerPool: 2, expected: false },
+      { action: "ENTER", poolPresent: true, openInPool: 2, maxPerPool: 2, expected: true },
+      { action: "ENTER", poolPresent: true, openInPool: 3, maxPerPool: 2, expected: true },
+      { action: "ENTER", poolPresent: true, openInPool: 0, maxPerPool: 1, expected: false },
+      // No cap<=0 disable in gate 3a: 0 >= 0 blocks every ENTER.
+      { action: "ENTER", poolPresent: true, openInPool: 0, maxPerPool: 0, expected: true },
+      // Non-ENTER actions and an empty poolAddress pass the gate untouched.
+      { action: "HOLD", poolPresent: true, openInPool: 2, maxPerPool: 2, expected: false },
+      { action: "REBALANCE", poolPresent: true, openInPool: 2, maxPerPool: 2, expected: false },
+      { action: "ENTER", poolPresent: false, openInPool: 2, maxPerPool: 2, expected: false },
+    ];
+    for (const v of vectors) {
+      const positions = Array.from({ length: v.openInPool }, (_, i) =>
+        axoPosition(`pos-${i}`, AXO_POOL, 100),
+      );
+      const result = evaluateRisk(
+        { ...axoRiskConfig, maxPositionsPerPool: v.maxPerPool },
+        axoDecision(v.action, v.poolPresent ? {} : { poolAddress: "" }),
+        axoContext({ openPositions: positions }),
+      );
+      const tsBlocked = result.reason.includes("Per-pool position cap reached");
+      const lean = runLeanBool(
+        `K.pool_count_blocks_enter(${axoBool(v.action === "ENTER")}, ${axoBool(v.poolPresent)}, ${v.openInPool}n, ${v.maxPerPool}n)`,
+      );
+      expect(tsBlocked).toBe(v.expected);
+      expect(lean).toBe(tsBlocked);
+    }
+  });
+
+  it("per-pool allocation matches evaluatePerPoolAllocation branch-for-branch", () => {
+    interface AllocVector {
+      readonly proposedUsd: number;
+      readonly portfolioUsd: number;
+      readonly pct: number;
+      readonly positions: ReadonlyArray<readonly [string, number]>;
+      readonly maxOpen: number;
+      readonly maxPerPool: number;
+      readonly expectedApproved: boolean;
+      readonly expectedAdjustedUsd: number;
+    }
+    const vectors: AllocVector[] = [
+      // Within headroom: approved unchanged.
+      {
+        proposedUsd: 500,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [[AXO_POOL, 1000]],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: true,
+        expectedAdjustedUsd: 500,
+      },
+      // Above headroom: capped to the remaining $500 of the $4,000 pool cap.
+      {
+        proposedUsd: 1000,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [[AXO_POOL, 3500]],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: true,
+        expectedAdjustedUsd: 500,
+      },
+      // Oversized with no existing exposure: capped to the full $4,000 cap.
+      {
+        proposedUsd: 6000,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: true,
+        expectedAdjustedUsd: 4000,
+      },
+      // Branch 1: per-pool count cap.
+      {
+        proposedUsd: 500,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [
+          [AXO_POOL, 1000],
+          [AXO_POOL, 800],
+        ],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      // Branch 2: portfolio-wide count cap.
+      {
+        proposedUsd: 100,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [
+          [AXO_POOL, 100],
+          ["OtherPool", 100],
+        ],
+        maxOpen: 2,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      // Branch 4: headroom exactly filled / over-filled (saturating floor).
+      {
+        proposedUsd: 500,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [[AXO_POOL, 4000]],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      {
+        proposedUsd: 500,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [[AXO_POOL, 4500]],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      // Branch 4: zero proposed rounds to zero; negative maps to 0c host-side.
+      {
+        proposedUsd: 0,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      {
+        proposedUsd: -50,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      // Zero portfolio: cap and headroom are both $0.
+      {
+        proposedUsd: 50,
+        portfolioUsd: 0,
+        pct: 0.4,
+        positions: [],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+      // Branch 3: non-finite proposed deposit refuses fail-closed.
+      {
+        proposedUsd: Number.NaN,
+        portfolioUsd: 10_000,
+        pct: 0.4,
+        positions: [],
+        maxOpen: 5,
+        maxPerPool: 2,
+        expectedApproved: false,
+        expectedAdjustedUsd: 0,
+      },
+    ];
+    for (const v of vectors) {
+      const openPositions = v.positions.map(([pool, value], i) =>
+        axoPosition(`pos-${i}`, pool, value),
+      );
+      const ts = evaluatePerPoolAllocation({
+        proposedDepositUsd: v.proposedUsd,
+        portfolioValueUsd: v.portfolioUsd,
+        openPositions,
+        maxPerPoolAllocationPct: v.pct,
+        maxOpenPositions: v.maxOpen,
+        maxPositionsPerPool: v.maxPerPool,
+        poolAddress: AXO_POOL,
+      });
+      const poolCount = openPositions.filter((p) => p.poolAddress === AXO_POOL).length;
+      const exposureUsd = openPositions
+        .filter((p) => p.poolAddress === AXO_POOL)
+        .reduce((sum, p) => sum + p.currentValueUsd, 0);
+      const finiteOk =
+        Number.isFinite(v.proposedUsd) &&
+        Number.isFinite(v.portfolioUsd) &&
+        Number.isFinite(v.pct) &&
+        Number.isFinite(exposureUsd);
+      const proposedC = finiteOk ? Math.max(0, Math.round(v.proposedUsd * 100)) : 0;
+      const capC = Math.round(Math.max(v.portfolioUsd * v.pct, 0) * 100);
+      const exposureC = Math.round(exposureUsd * 100);
+      const kernelArgs = `${poolCount}n, ${v.maxPerPool}n, ${openPositions.length}n, ${v.maxOpen}n, ${axoBool(finiteOk)}, ${proposedC}n, ${capC}n, ${exposureC}n`;
+      const leanApproved = runLeanBool(`K.alloc_approved_c(${kernelArgs})`);
+      const leanAdjusted = runLeanNat(`K.alloc_adjusted_c(${kernelArgs})`);
+      expect(ts.approved).toBe(v.expectedApproved);
+      expect(ts.adjustedDepositUsd).toBe(v.expectedAdjustedUsd);
+      expect(leanApproved).toBe(ts.approved);
+      expect(Number(leanAdjusted)).toBe(Math.round(ts.adjustedDepositUsd * 100));
     }
   });
 });

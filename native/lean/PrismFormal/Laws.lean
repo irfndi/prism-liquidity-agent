@@ -366,3 +366,75 @@ theorem lane_cap_zero_means_unlimited : (lane_cap_allows (99) (0)) = true := by 
 theorem lane_cap_below_allows : (lane_cap_allows (2) (3)) = true := by decide
 
 theorem lane_cap_at_cap_blocks : (lane_cap_allows (3) (3)) = false := by decide
+
+/-! ## AX-O: runner admission + risk halt/count/allocation gates -/
+
+theorem runner_disabled_never_admits : ∀ (u d dk dn : Bool) (fneg : Bool), (runner_admitted (false) (u) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+
+theorem runner_not_in_universe_never_admits : ∀ (e d dk dn : Bool) (fneg : Bool), (runner_admitted (e) (false) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+
+theorem runner_non_datapi_never_admits : ∀ (e u dk dn : Bool) (fneg : Bool), (runner_admitted (e) (u) (false) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+
+theorem runner_unknown_drift_admits : (runner_admitted (true) (true) (true) (60000) (50000) (false) (true) (999) (true) (8)) = true := by decide
+
+theorem runner_below_floor_drift_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (20) (true) (8)) = false := by decide
+
+theorem runner_at_drift_floor_admits : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (8) (true) (8)) = true := by decide
+
+theorem runner_apr_below_floor_rejects : (runner_admitted (true) (true) (true) (49999) (50000) (true) (false) (0) (true) (8)) = false := by decide
+
+theorem runner_apr_at_floor_admits : (runner_admitted (true) (true) (true) (50000) (50000) (true) (false) (0) (true) (8)) = true := by decide
+
+theorem runner_zero_apr_never_admits : (runner_admitted (true) (true) (true) (0) (0) (false) (false) (0) (false) (0)) = false := by decide
+
+theorem runner_minus_one_drift_rejects_at_zero_floor : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (1) (false) (0)) = false := by decide
+
+theorem runner_zero_drift_admits_at_zero_floor : (runner_admitted (true) (true) (true) (60000) (50000) (true) (false) (0) (false) (0)) = true := by decide
+
+theorem runner_positive_drift_below_positive_floor_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (false) (5) (false) (8)) = false := by decide
+
+theorem runner_negative_drift_vs_positive_floor_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (1) (false) (8)) = false := by decide
+
+theorem signed_ge_nonnegative_clears_negative_floor : (signed_ge (false) (0) (true) (8)) = true := by decide
+
+theorem halt_blocks_enter_only : ∀ (h : Bool), (halt_blocks_enter (true) (h)) = h := by decide
+
+theorem halt_never_blocks_non_enter : ∀ (h : Bool), (halt_blocks_enter (false) (h)) = false := by decide
+
+theorem halt_exit_never_blocked : (halt_blocks_enter (false) (true)) = false := by decide
+
+theorem halt_inactive_never_blocks : ∀ (e : Bool), (halt_blocks_enter (e) (false)) = false := by decide
+
+theorem pool_count_non_enter_never_blocks : ∀ (o m : Nat), (pool_count_blocks_enter (false) (true) (o) (m)) = false := by intro o m; rfl
+
+theorem pool_count_missing_pool_never_blocks : ∀ (o m : Nat), (pool_count_blocks_enter (true) (false) (o) (m)) = false := by intro o m; rfl
+
+theorem pool_count_at_cap_blocks : (pool_count_blocks_enter (true) (true) (2) (2)) = true := by decide
+
+theorem pool_count_below_cap_passes : (pool_count_blocks_enter (true) (true) (1) (2)) = false := by decide
+
+theorem pool_count_zero_cap_blocks_all : (pool_count_blocks_enter (true) (true) (0) (0)) = true := by decide
+
+theorem alloc_within_headroom_approves : (alloc_approved_c (1) (2) (1) (5) (true) (30000) (400000) (100000)) = true := by decide
+
+theorem alloc_within_headroom_unchanged : (alloc_adjusted_c (1) (2) (1) (5) (true) (30000) (400000) (100000)) = 30000 := by decide
+
+theorem alloc_above_headroom_caps_to_headroom : (alloc_adjusted_c (1) (2) (1) (5) (true) (100000) (400000) (350000)) = 50000 := by decide
+
+theorem alloc_above_headroom_still_approves : (alloc_approved_c (1) (2) (1) (5) (true) (100000) (400000) (350000)) = true := by decide
+
+theorem alloc_zero_headroom_rejects : (alloc_approved_c (1) (2) (1) (5) (true) (50000) (400000) (400000)) = false := by decide
+
+theorem alloc_zero_headroom_adjusts_zero : (alloc_adjusted_c (1) (2) (1) (5) (true) (50000) (400000) (400000)) = 0 := by decide
+
+theorem alloc_zero_proposed_rejects : (alloc_approved_c (0) (2) (0) (5) (true) (0) (400000) (0)) = false := by decide
+
+theorem alloc_exposure_above_cap_rejects : (alloc_approved_c (1) (2) (1) (5) (true) (50000) (400000) (450000)) = false := by decide
+
+theorem alloc_per_pool_count_cap_rejects : (alloc_approved_c (2) (2) (2) (5) (true) (50000) (400000) (100000)) = false := by decide
+
+theorem alloc_total_count_cap_rejects : (alloc_approved_c (1) (2) (5) (5) (true) (50000) (400000) (100000)) = false := by decide
+
+theorem alloc_nonfinite_rejects : (alloc_approved_c (0) (2) (0) (5) (false) (50000) (400000) (0)) = false := by decide
+
+theorem alloc_reject_adjusts_zero : (alloc_adjusted_c (2) (2) (2) (5) (true) (50000) (400000) (100000)) = 0 := by decide

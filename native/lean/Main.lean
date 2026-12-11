@@ -320,6 +320,59 @@ private def runKernel : String → List String → Option String
       let auth ← parseNat b
       let thr ← parseNat c
       return toString (volume_auth_fires meas auth thr)
+  -- AX-O: runner admission + risk halt/count/allocation gates.
+  | "signed_ge", [a, b, c, d] => do
+      let an ← parseBool a
+      let am ← parseNat b
+      let bn ← parseBool c
+      let bm ← parseNat d
+      return toString (signed_ge an am bn bm)
+  | "runner_admitted", [a, b, c, d, e, f, g, h, i, j] => do
+      let en ← parseBool a
+      let iu ← parseBool b
+      let dm ← parseBool c
+      let apr ← parseNat d
+      let fl ← parseNat e
+      let dk ← parseBool f
+      let dn ← parseBool g
+      let dmag ← parseNat h
+      let fn ← parseBool i
+      let fmag ← parseNat j
+      return toString (runner_admitted en iu dm apr fl dk dn dmag fn fmag)
+  | "halt_blocks_enter", [a, b] => do
+      let ie ← parseBool a
+      let ha ← parseBool b
+      return toString (halt_blocks_enter ie ha)
+  | "pool_count_blocks_enter", [a, b, c, d] => do
+      let ie ← parseBool a
+      let pp ← parseBool b
+      let oip ← parseNat c
+      let mx ← parseNat d
+      return toString (pool_count_blocks_enter ie pp oip mx)
+  | "alloc_headroom_c", [a, b] => do
+      let cap ← parseNat a
+      let exp ← parseNat b
+      return toString (alloc_headroom_c cap exp)
+  | "alloc_approved_c", [a, b, c, d, e, f, g, h] => do
+      let pc ← parseNat a
+      let mp ← parseNat b
+      let to ← parseNat c
+      let mo ← parseNat d
+      let fin ← parseBool e
+      let prop ← parseNat f
+      let cap ← parseNat g
+      let exp ← parseNat h
+      return toString (alloc_approved_c pc mp to mo fin prop cap exp)
+  | "alloc_adjusted_c", [a, b, c, d, e, f, g, h] => do
+      let pc ← parseNat a
+      let mp ← parseNat b
+      let to ← parseNat c
+      let mo ← parseNat d
+      let fin ← parseBool e
+      let prop ← parseNat f
+      let cap ← parseNat g
+      let exp ← parseNat h
+      return toString (alloc_adjusted_c pc mp to mo fin prop cap exp)
   -- Realized-PnL family (all-Nat).
   | "realized_gain_c", [a, b, c, d, e] => do
       let g ← parseNat a
