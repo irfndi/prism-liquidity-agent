@@ -83,6 +83,14 @@ function trailingSumFromEntries(
   return values.reduce((acc, value) => acc + value, 0);
 }
 
+/**
+ * Window ordering (explicit, and shared with `findPoolPnlKillSwitchTrips`):
+ *   1. baseline filter — closes at/before `sinceClosedAtMs` are excluded;
+ *   2. null filter — closes with unknown/non-finite realized PnL are excluded;
+ *   3. window slice — only then take the most-recent `window` KNOWN values.
+ * Unknowns therefore never consume window slots: a window of N means the last
+ * N closes with a measured realized PnL, not the last N ledger rows.
+ */
 function knownRealizedValues(
   closes: ReadonlyArray<ClosedRealizedPnlEntry>,
   window: number,
@@ -100,19 +108,22 @@ function knownRealizedValues(
             c.closedAt > sinceClosedAtMs,
         );
   const values: number[] = [];
-  for (const entry of eligible.slice(0, w)) {
+  for (const entry of eligible) {
     const v = entry.realizedPnlUsd;
     if (v !== null && v !== undefined && Number.isFinite(v)) values.push(v);
   }
-  return values;
+  return values.slice(0, w);
 }
 
 /**
  * Entry-aware rolling halt. `closes` is newest-first (the
- * `db.getClosedPositions` order). With no baseline this is exactly the legacy
- * `rollingRealizedPnlHalted` math; with `sinceClosedAtMs` set, only closes
- * strictly after the baseline enter the window — pre-baseline closes can
- * never halt, and a window empty of post-baseline closes never halts.
+ * `db.getClosedPositions` order). Ordering is baseline filter, then
+ * null/unknown-realized filter, then the `window` slice — unknowns never
+ * consume window slots (matching `findPoolPnlKillSwitchTrips`). With no
+ * baseline this is `rollingRealizedPnlHalted` over the known values; with
+ * `sinceClosedAtMs` set, only closes strictly after the baseline enter the
+ * window — pre-baseline closes can never halt, and a window empty of
+ * post-baseline closes never halts.
  */
 export function rollingRealizedPnlHaltedFromCloses(
   closes: ReadonlyArray<ClosedRealizedPnlEntry>,

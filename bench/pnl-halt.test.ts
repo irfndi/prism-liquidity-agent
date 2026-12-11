@@ -39,6 +39,18 @@ describe("rollingRealizedPnlHalted", () => {
     expect(rollingRealizedPnlHalted(withNull, 5, -5)).toBe(true);
   });
 
+  it("filters nulls BEFORE slicing: unknowns do not consume window slots", () => {
+    // Window 2 over [null, -10, null, -10]: filter-first sees both known -10s
+    // (sum -20); slice-first (old semantics) would see only [null, -10] (-10).
+    const interleaved: (number | null)[] = [null, -10, null, -10];
+    // -20 is above -35 → not halted under the correct (filter-first) sum.
+    expect(rollingRealizedPnlHalted(interleaved, 2, -35)).toBe(false);
+    // Distinguishing case: -20 < -15 halts filter-first; slice-first (-10) would not.
+    expect(rollingRealizedPnlHalted(interleaved, 2, -15)).toBe(true);
+    // Non-finite values are unknowns too and likewise take no slot.
+    expect(rollingRealizedPnlHalted([Number.NaN, -10, -10], 2, -15)).toBe(true);
+  });
+
   it("fails open (never halts) when there is no realized history", () => {
     expect(rollingRealizedPnlHalted([], 100, -1)).toBe(false);
     expect(rollingRealizedPnlHalted([null, null], 100, -1)).toBe(false);
@@ -152,6 +164,21 @@ describe("rollingRealizedPnlHaltedFromCloses (override baseline)", () => {
       true,
     );
     expect(trailingRealizedPnlSumUsd(closes, 5, { sinceClosedAtMs: 5000 })).toBe(-12);
+  });
+
+  it("ordering is baseline → null filter → slice (no slot consumed by unknowns)", () => {
+    // Newest-first: post-baseline null, post-baseline -10, PRE-baseline -10 win
+    // bait, post-baseline -10. Window 2 must see [-10, -10] (sum -20): the
+    // null takes no slot and the pre-baseline close is already excluded.
+    // Slice-first-after-baseline would see [null, -10] (sum -10, no halt at -15).
+    const closes = [close(null, 9000), close(-10, 8000), close(999, 1000), close(-10, 7000)];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 2, -35, { sinceClosedAtMs: 5000 })).toBe(
+      false,
+    );
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 2, -15, { sinceClosedAtMs: 5000 })).toBe(
+      true,
+    );
+    expect(trailingRealizedPnlSumUsd(closes, 2, { sinceClosedAtMs: 5000 })).toBe(-20);
   });
 });
 
