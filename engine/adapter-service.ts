@@ -1121,6 +1121,21 @@ function applyPoolBaseFee(result: MutableDiscoveredPool, baseFeePct: number): vo
   result.baseFeePct = baseFeePct;
 }
 
+function applyPoolMarketCaps(
+  result: MutableDiscoveredPool,
+  tokenXMarketCap: number,
+  tokenYMarketCap: number,
+): void {
+  // Data API reports 0 for unknown mints on some payloads — carry only a
+  // positive measured value so the market gate's floor fails open on 0.
+  if (Number.isFinite(tokenXMarketCap) && tokenXMarketCap > 0) {
+    result.tokenXMarketCapUsd = tokenXMarketCap;
+  }
+  if (Number.isFinite(tokenYMarketCap) && tokenYMarketCap > 0) {
+    result.tokenYMarketCapUsd = tokenYMarketCap;
+  }
+}
+
 function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   const { token_x: tokenX, token_y: tokenY } = p;
   // Rolling-window curves (30m/1h/2h/4h/12h/24h) for the radar's
@@ -1157,6 +1172,7 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   applyPoolHourlyRadar(result, p.volume?.["1h"], p.fees?.["1h"], p.fee_tvl_ratio?.["1h"]);
   applyPoolWindowCurves(result, feeYieldWindows, volumeWindows);
   applyPoolBaseFee(result, p.pool_config.base_fee_pct);
+  applyPoolMarketCaps(result, tokenX.market_cap, tokenY.market_cap);
   return result;
 }
 

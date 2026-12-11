@@ -98,6 +98,11 @@ export interface DiscoveredPool {
   readonly tokenYFreezeDisabled?: boolean;
   readonly tokenXHolders?: number;
   readonly tokenYHolders?: number;
+  /** Leg market caps (USD) from the Data API list payload. Optional so
+   *  legacy mappers/tests compile unchanged; the market gate's established-
+   *  coin floor (bear lane) reads them. Absent/zero fails open there. */
+  readonly tokenXMarketCapUsd?: number;
+  readonly tokenYMarketCapUsd?: number;
   /** True when the leg mint carries a Token-2022 transfer-fee extension with
    *  a non-zero fee (Robinhood rule 4 tax screen). Optional so legacy
    *  mappers/tests compile unchanged; absent fails open (no fee assumed) and

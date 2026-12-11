@@ -95,6 +95,13 @@ export interface ReplayEvaluationInput {
   readonly positionAgeMs?: number | undefined;
   readonly taPolicy?: TaExhaustionPolicy | undefined;
   /**
+   * Bear-lane TA ENTER damper verdict (live [ta-gate]): true only when the
+   * live signal was known AND (extended top OR broken support). Absent =
+   * no block (fail-open cold start, like live). Drivers that replay the
+   * bear lane compute it via assessTaSignal + isTaEnterBlocked.
+   */
+  readonly taEnterBlocked?: boolean | undefined;
+  /**
    * TA projection inputs (BR8 review): prior modeled rebalance costs the
    * settlement path debits (live paper parity) and close-cost overrides
    * mirroring live fee-capture config. Absent = 0 costs / internal defaults
@@ -280,6 +287,13 @@ function resolveMeasuredGateReject(
 ): EnterGateReject | null {
   const metrics = input.metrics;
   const netDriftBins = input.netDriftBins ?? 0;
+  // [ta-gate] first, mirroring live order (after runner/regime, before drift).
+  if (input.taEnterBlocked === true) {
+    return {
+      tag: "[ta-gate]",
+      reasoning: "[ta-gate] extended top or broken support — no momentum entry",
+    };
+  }
   if (driftGateRejected(netDriftBins, input.maxNegativeDriftBins ?? -8)) {
     return {
       tag: "[drift-gate]",

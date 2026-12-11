@@ -49,6 +49,10 @@ export interface MarketGateConfig {
   readonly minVolume24hUsd?: number | undefined;
   /** Minimum holders for a non-stable, non-SOL leg (rug/IL pre-filter). */
   readonly minHolders: number;
+  /** Established-coin floor (USD): a non-stable, non-SOL leg with a KNOWN
+   *  market cap below this is a micro-cap round-trip risk (AMA bear play).
+   *  0/absent disables; unknown mcap fails open like holders. */
+  readonly minTokenMarketCapUsd?: number | undefined;
   /**
    * Rug-factory age floor (hours): reject a pool younger than this.
    * 0 disables. Unknown age (`createdAtMs` absent) fails open — the per-pool
@@ -344,6 +348,10 @@ function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): 
   if (holderReason !== null) {
     return holderReason;
   }
+  const marketCapReason = marketThinMarketCapRejectReason(pool, config);
+  if (marketCapReason !== null) {
+    return marketCapReason;
+  }
   const feeReason = marketFeeRejectReason(pool, config);
   if (feeReason !== null) {
     return feeReason;
@@ -426,6 +434,36 @@ function marketThinHoldersRejectReason(
   return `leg ${thinLegs
     .map((l) => `${l.symbol ?? l.mint} (${l.holders} holders)`)
     .join(", ")} below ${config.minHolders} holders`;
+}
+
+/** Market-cap floor for the traded leg: a non-stable, non-SOL leg whose
+ *  KNOWN market cap sits below the floor is a micro-cap round-trip setup
+ *  even with real holders/volume. Fail-open on unknown/zero mcap (the
+ *  per-pool screen still adjudicates ENTER). */
+function marketThinMarketCapRejectReason(
+  pool: DiscoveredPool,
+  config: MarketGateConfig,
+): string | null {
+  const floor = config.minTokenMarketCapUsd ?? 0;
+  if (!(floor > 0)) return null;
+  const thinLegs = [pool.tokenX, pool.tokenY]
+    .map((mint) => ({
+      mint,
+      marketCapUsd: mint === pool.tokenX ? pool.tokenXMarketCapUsd : pool.tokenYMarketCapUsd,
+      symbol: mint === pool.tokenX ? pool.tokenXSymbol : pool.tokenYSymbol,
+    }))
+    .filter((leg) => !isStableOrSol(leg.mint, config.stablecoinMints))
+    .filter(
+      (leg) =>
+        leg.marketCapUsd != null &&
+        Number.isFinite(leg.marketCapUsd) &&
+        leg.marketCapUsd > 0 &&
+        leg.marketCapUsd < floor,
+    );
+  if (thinLegs.length === 0) return null;
+  return `leg ${thinLegs
+    .map((l) => `${l.symbol ?? l.mint} (mcap $${l.marketCapUsd})`)
+    .join(", ")} below $${floor} market cap (micro-cap round-trip risk)`;
 }
 
 /** Token-leg safety for BOTH legs in original order (X then Y): the
@@ -570,6 +608,7 @@ export interface MarketScanConfigSource {
   readonly marketScanMinFees24hUsd?: number | undefined;
   readonly marketScanMinVolume24hUsd?: number | undefined;
   readonly marketScanMinHolders?: number | undefined;
+  readonly marketScanMinTokenMarketCapUsd?: number | undefined;
   readonly marketScanMinPoolAgeHours?: number | undefined;
   readonly marketScanMinBinStep?: number | undefined;
   readonly marketScanMaxBinStep?: number | undefined;
@@ -606,6 +645,7 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     minVolume24hUsd: config.marketScanMinVolume24hUsd,
     ...resolveTurnoverBand(config),
     minHolders: config.marketScanMinHolders ?? 1000,
+    minTokenMarketCapUsd: config.marketScanMinTokenMarketCapUsd,
     minPoolAgeHours: config.marketScanMinPoolAgeHours ?? 24,
     minBinStep: config.marketScanMinBinStep ?? 2,
     maxBinStep: config.marketScanMaxBinStep ?? 200,

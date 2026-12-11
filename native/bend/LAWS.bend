@@ -95,6 +95,31 @@ law ta_single_signal_quiet:
 law ta_cold_start_quiet:
   {K.ta_exhausted(True{}, False{}, False{}) == False{} : Bool}
 
+# 5b. Bear-lane TA ENTER damper (ta-signals.ts isTaEnterBlocked twin; the
+# TS truth-table vectors live in bench/ta-signals.test.ts): disabled or
+# unknown never blocks; a known extended top or broken support blocks.
+law ta_gate_disabled_quiet:
+  for k: Bool
+  for e: Bool
+  for b: Bool
+  {K.ta_enter_blocked(False{}, k, e, b) == False{} : Bool}
+
+law ta_gate_unknown_quiet:
+  for e: Bool
+  for b: Bool
+  {K.ta_enter_blocked(True{}, False{}, e, b) == False{} : Bool}
+
+law ta_gate_top_blocks:
+  for b: Bool
+  {K.ta_enter_blocked(True{}, True{}, True{}, b) == True{} : Bool}
+
+law ta_gate_broken_blocks:
+  for e: Bool
+  {K.ta_enter_blocked(True{}, True{}, e, True{}) == True{} : Bool}
+
+law ta_gate_calm_allows:
+  {K.ta_enter_blocked(True{}, True{}, False{}, False{}) == False{} : Bool}
+
 # 5. PnL accounting: realized PnL must be a difference of LIKE-MEASURED cash.
 # The exit measures the whole wallet delta (deposit + rent refund + fees); the
 # entry must therefore subtract everything it spent beyond the deposit, or

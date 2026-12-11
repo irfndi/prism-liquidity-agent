@@ -224,6 +224,10 @@ Opt-in copy signals accept only configured wallet allowlists and fresh, validate
 
 W14 remains blocked and is not implemented. The current Meteora SDK path provides no trusted linkage between a placed limit order and the engine's position, no reliable fill or expiry reconciliation, no freshness-bearing quote that can safely drive the order lifecycle, and no safe post-withdraw sizing contract for redeposit. Until those lifecycle facts are available from a supported SDK/API path, Prism must not place or cancel limit orders or claim W14 acceptance.
 
+### Bear-market TA lane (AMA playbook)
+
+`engine/ta-signals.ts` (pure, fail-open) turns the Meteora AMA bear-market playbook into gates: Gecko daily OHLCV bars (ascending) feed Bollinger %B + Supertrend(10,3) + Fibonacci-retracement support + ATH proximity; measured snapshot closes are the fallback feed (ATH unknown). The `[ta-gate]` ENTER damper blocks normal-lane entries only on a known extended top (%B ≥ 1 with Supertrend down) or broken support (below the 0.786 Fib level) — runner/launch lanes keep their own drift floors. `ENTRY_STRATEGY_TYPE=auto` additionally flips to `bidask` near ATH and `spot` at support; at support the entry range shifts halfway toward the support level (two-sided), and at very low turnover (`TA_LIMIT_PROXY_MAX_TURNOVER`) it becomes a below-market single-sided-X dip entry — the sanctioned limit-order *proxy*, never a W14 limit order. `[ta-profit-lock]` closes only in-profit positions at an extended top, so TA alone never forces a loss close. The market gate gained an established-coin floor (`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, known mcap only, fail-open) beside the age/holder floors; `profiles/paper-bear.env` is the low-risk paper profile (all speculative lanes off, $250 cap). Replay parity: `taEnterBlocked` input in `engine/cycle/evaluate-pool.ts`; Bend twin `K.ta_enter_blocked`.
+
 ### Agent runtime overlay
 
 When `AGENTIC_MODE=true`, the engine can talk to a local agent harness (Hermes via ACP, OpenClaw via Gateway WebSocket). It exposes:

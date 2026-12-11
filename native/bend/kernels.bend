@@ -121,6 +121,14 @@ def accrual_allowed(paper: Bool, onchain: Bool, datapi: Bool) -> Bool:
 def ta_exhausted(rsi_overbought: Bool, above_bb_upper: Bool, macd_first_green: Bool) -> Bool:
   Bool.and(rsi_overbought, Bool.or(above_bb_upper, macd_first_green))
 
+# [ta-gate] bear-lane ENTER damper (engine/ta-signals.ts): blocks iff the
+# gate is enabled AND the signal is known AND (extended top OR broken
+# support). TS computes %B/Supertrend/Fib from daily bars and passes four
+# bools — F32 indicator math never enters Bend. Cold start (known=False)
+# and disabled never block; EXIT precedence is untouched (ENTER-only).
+def ta_enter_blocked(enabled: Bool, known: Bool, extended_top: Bool, broken_support: Bool) -> Bool:
+  Bool.and(enabled, Bool.and(known, Bool.or(extended_top, broken_support)))
+
 # Pure-bool exit-order gate (no soak touch, NOT wired into
 # `checkDeterministicExits`): TP-ladder hit wins over TA-exhaustion, which
 # wins over any loss-side signal. Takes the three branch verdicts

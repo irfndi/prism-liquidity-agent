@@ -315,6 +315,70 @@ describe("DLMMStrategy", () => {
       );
     });
 
+    it("picks bidask at ATH proximity even without a dominant trend (AMA ATH play)", () => {
+      expect(
+        recommendStrategy({
+          volatilityStddev: 1,
+          highVolThreshold: 5,
+          netDriftBins: 0,
+          athProximity: 0.97,
+        }),
+      ).toBe("bidask");
+    });
+
+    it("does not flip to bidask below the ATH threshold or on unknown ATH", () => {
+      expect(
+        recommendStrategy({
+          volatilityStddev: 1,
+          highVolThreshold: 5,
+          netDriftBins: 0,
+          athProximity: 0.8,
+        }),
+      ).toBe("curve");
+      expect(
+        recommendStrategy({
+          volatilityStddev: 1,
+          highVolThreshold: 5,
+          netDriftBins: 0,
+          athProximity: null,
+        }),
+      ).toBe("curve");
+    });
+
+    it("honors a custom ATH threshold", () => {
+      expect(
+        recommendStrategy({
+          volatilityStddev: 1,
+          highVolThreshold: 5,
+          netDriftBins: 0,
+          athProximity: 0.9,
+          athBidaskThreshold: 0.88,
+        }),
+      ).toBe("bidask");
+    });
+
+    it("picks spot at support in a calm regime (AMA support spot)", () => {
+      expect(
+        recommendStrategy({
+          volatilityStddev: 1,
+          highVolThreshold: 5,
+          netDriftBins: 0,
+          atSupport: true,
+        }),
+      ).toBe("spot");
+    });
+
+    it("keeps the legacy curve pick when atSupport is false/undefined", () => {
+      expect(
+        recommendStrategy({
+          volatilityStddev: 1,
+          highVolThreshold: 5,
+          netDriftBins: 0,
+          atSupport: false,
+        }),
+      ).toBe("curve");
+    });
+
     // Direction audit (2026-12 competitor-forensics segmentation review): the
     // trend rule is deliberately direction-agnostic — Math.abs(drift) — for
     // CENTRED entries, because BidAsk weights both range edges (a trending
