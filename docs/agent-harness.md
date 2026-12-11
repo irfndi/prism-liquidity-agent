@@ -397,7 +397,7 @@ bun run backtest --days 7
 
 ```bash
 # Renew subscription if needed
-prism subscription renew --tier pro
+prism subscription upgrade pro
 
 # Update to latest version
 prism update
