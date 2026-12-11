@@ -15014,7 +15014,7 @@ export const program = Effect.gen(function* () {
             rawDecisions.push(decision);
           }
           return Effect.gen(function* () {
-            // Normal-lane sub-cap (AX-I, Bend lane_cap_allows): reserves
+            // Normal-lane sub-cap (AX-I, Lean lane_cap_allows): reserves
             // global slots for launch/fallen-angel/hot lanes. 0 = unlimited.
             const normalLaneCap = config.normalLaneMaxOpenPositions ?? 0;
             if (normalLaneCap > 0) {

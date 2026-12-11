@@ -261,7 +261,7 @@ function resolveRsiThreshold(value: number): number {
 }
 
 /**
- * Pure confluence gate — Bend `K.ta_exhausted` twin and parity-test source
+ * Pure confluence gate — Lean `ta_exhausted` twin and parity-test source
  * of truth: RSI overbought AND (close above BB-upper OR first MACD green).
  */
 export function isTaExhausted(

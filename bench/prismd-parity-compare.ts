@@ -13,8 +13,8 @@
 // compared by gate name, keyed off `audit.reasoning` via the engine's own
 // exit taxonomy (`exitReasonTag`) — position_events EXIT metadata is
 // pnl-only, so reasoning is the only per-gate source.
-// When `bend` is absent from PATH, BEND_BIN=false is passed and the run says
-// so — Bend kernels are part of the shadow surface, so the output must
+// When `lean` is absent from PATH, LEAN_BIN=false is passed and the run says
+// so — Lean kernels are part of the shadow surface, so the output must
 // disclose that half was dark.
 
 import { execFileSync } from "node:child_process";
@@ -137,11 +137,14 @@ function resolveCandidate(candidate: string): string | undefined {
   return undefined;
 }
 
-/** Bend kernels are part of the shadow surface — probe PATH + the installer
- *  layouts (both the legacy `~/.bend/bin/bend` and the current
- *  `~/.bend/bend/bin/bend`, which the installer switched to in 2.0.21+). */
-function bendBin(): string | undefined {
-  const candidates = [process.env.BEND_BIN, "~/.bend/bin/bend", "~/.bend/bend/bin/bend", "bend"];
+/** Lean kernels are part of the shadow surface — probe , the Lake
+ *  build output, then PATH. */
+function leanBin(): string | undefined {
+  const candidates = [
+    process.env.LEAN_BIN,
+    repoFile("native/lean/.lake/build/bin/prism-kernels"),
+    "prism-kernels",
+  ];
   for (const c of candidates) {
     if (!c) continue;
     const found = resolveCandidate(c);
@@ -322,10 +325,10 @@ function main(): void {
     cpSync(dbPath, twin);
     if (existsSync(dbPath + "-wal")) cpSync(dbPath + "-wal", twin + "-wal");
 
-    const bend = bendBin();
+    const lean = leanBin();
     // Interval comes from env like the host. Default is the HOST's fail-closed
     // floor (10s), not the TS 600000 default: prismd ticks are slow on real
-    // books (bend probes per position per tick), and a multi-minute inter-tick
+    // books (lean probes per position per tick), and a multi-minute inter-tick
     // sleep would push multi-tick runs past the exec timeout for no gain —
     // in `--ticks` mode the interval only bounds the sleep between ticks.
     // Deliberately NOT `process.env.SCAN_INTERVAL_MS`: Bun auto-loads the repo
@@ -337,7 +340,7 @@ function main(): void {
     // `PRISMD_PARITY_INTERVAL_MS` instead, which is also stripped from the
     // child env so the host reads only what the harness passes.
     const interval = process.env.PRISMD_PARITY_INTERVAL_MS ?? "10000";
-    const run = runPrismd(bin, twin, ticks, interval, bend, dir);
+    const run = runPrismd(bin, twin, ticks, interval, lean, dir);
     if (!run.ok) {
       console.error(`prismd ${run.status}:`);
       if (run.stdout) console.error(run.stdout);
@@ -347,7 +350,7 @@ function main(): void {
     }
 
     const v = verdict(run.stdout, readTsSideOrFail(twin, ticks));
-    printVerdict(v, bin, bend, interval, ticks, dbPath);
+    printVerdict(v, bin, lean, interval, ticks, dbPath);
     process.exit(v.pass ? 0 : 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -384,7 +387,7 @@ type RunOutcome =
  *   `native/rust/src/main.rs` (config load + startup key checks).
  */
 const PRISMD_ENV_KEYS = [
-  "BEND_BIN",
+  "LEAN_BIN",
   "DUST_EXIT_USD",
   "EVOLUTION_INTERVAL",
   "EVOLUTION_MAX_CHANGE_PCT",
@@ -435,7 +438,7 @@ function runPrismd(
   twin: string,
   ticks: number,
   interval: string,
-  bend: string | undefined,
+  lean: string | undefined,
   cwd: string,
 ): RunOutcome {
   // Child env: built from an EXPLICIT allowlist, never `...process.env`.
@@ -448,7 +451,7 @@ function runPrismd(
   // this exact file present. The list below is prismd's whole documented
   // surface (`native/rust/README.md` Keys); an ambient var outside it cannot
   // reach the child. Harness-owned keys (SQLITE_DB_PATH, SCAN_INTERVAL_MS,
-  // BEND_BIN, PRISMD_HOST_LEDGER) are set after the allowlist so they win.
+  // LEAN_BIN, PRISMD_HOST_LEDGER) are set after the allowlist so they win.
   const { PRISMD_PARITY_INTERVAL_MS: _intervalOverride, ...inherited } = process.env;
   const child: Record<string, string> = {};
   for (const key of PRISMD_ENV_KEYS) {
@@ -463,7 +466,7 @@ function runPrismd(
         ...child,
         SQLITE_DB_PATH: twin,
         SCAN_INTERVAL_MS: interval,
-        BEND_BIN: bend ?? "false",
+        LEAN_BIN: lean ?? "false",
         // Compare-safety pins (deliberately win over any ambient value):
         // the run must stay paper + walletless. A live wallet read would
         // fire a REAL RPC during a parity compare (main.rs wallet-read
@@ -614,7 +617,7 @@ function verdict(stdout: string, ts: TsSide): Verdict {
 function printVerdict(
   v: Verdict,
   bin: string,
-  bend: string | undefined,
+  lean: string | undefined,
   interval: string,
   ticks: number,
   dbPath: string,
@@ -628,7 +631,7 @@ function printVerdict(
   const decision = v.decision ?? {};
   console.log(`# prismd parity compare — ticks=${ticks} db=${dbPath}`);
   console.log(
-    `# prismd=${bin} bend=${bend ? bend : "ABSENT (BEND_BIN=false, kernels not consulted)"} scan_interval_ms=${interval}`,
+    `# prismd=${bin} lean=${lean ? lean : "ABSENT (LEAN_BIN=false, kernels not consulted)"} scan_interval_ms=${interval}`,
   );
   console.log(`# prismd decision: ${fmt(v.decision)}`);
   // Scope qualifier, printed BEFORE any verdict so a green bar cannot be

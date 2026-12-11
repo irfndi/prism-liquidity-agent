@@ -6,8 +6,10 @@
 #                                    import layering holds (see
 #                                    scripts/check-import-boundaries.ts)
 #   1. typecheck + lint + format   — the code is well-formed
-#   2. unit/property tests         — the accounting identities hold
-#   3. Bend proofs                 — the PnL/strategy laws are proved, not sampled
+#   2. Lean kernels + proofs       — lake build proves every law; the
+#                                    prism-kernels exe is built first so the
+#                                    parity vectors below run against it
+#   3. unit/property tests         — the accounting identities hold
 #   4. TLA+ (fixed models)         — ledger, policy, TA-exhaustion and RPC-resilience
 #                                    invariants/liveness hold
 #   5. TLA+ (buggy models)         — MUST fail, proving each model detects its regression
@@ -17,7 +19,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BEND="${BEND_BIN:-$HOME/.bend/bin/bend}"
+LAKE="${LAKE_BIN:-$HOME/.elan/bin/lake}"
+command -v "$LAKE" >/dev/null 2>&1 || LAKE="lake"
 echo "== 0/5 toolchain matrix =="
 bun run check:toolchain
 bun run check:boundaries --quiet
@@ -31,15 +34,20 @@ bun run format:check
 echo "== 1/5 docs =="
 bun run docs:audit --quiet
 
-echo "== 2/5 tests =="
-bun run test
-
-echo "== 3/5 Bend proofs =="
-if [ ! -x "$BEND" ]; then
-  echo "FAIL: bend not found at $BEND (install: curl -fsSL https://bend-lang.com/install.sh | sh)"
+echo "== 2/5 Lean kernels + proofs =="
+if ! command -v "$LAKE" >/dev/null 2>&1; then
+  echo "FAIL: lake not found (install Lean via elan: https://lean-lang.org/install/)"
   exit 1
 fi
-(cd native/bend && "$BEND" PROOF.bend)
+(cd native/lean && "$LAKE" build)
+native/lean/.lake/build/bin/prism-kernels main | grep -qx 300
+if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
+  echo "FAIL: sorry found in Lean formal sources"
+  exit 1
+fi
+
+echo "== 3/5 tests =="
+bun run test
 
 echo "== 4-5/5 TLA+ models =="
 bash scripts/tla-verify.sh

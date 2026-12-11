@@ -356,7 +356,7 @@ Phase 0 code is implemented except the historical chain backfill. Phase 1's code
 | --- | --- |
 | `bench/pnl-entry-overhead.test.ts` (15 tests) | The rent gap is measured; a flat round trip realizes exactly 0 across a grid of deposits; legacy NULL subtracts nothing; the column round-trips through SQLite. |
 | `bench/pnl-audit.test.ts` (11 tests) | The 2026-11 shape is classified `rent-unaccounted`; pre-regression rows are not; drift is caught at ±$0.05; the backfill is idempotent. |
-| `native/bend/kernels.bend` + `LAWS.bend` + `PROOF.bend` (21 new laws) | **Proved**: `realized = net_withdrawn + fees + rewards − deposit`, `flat_round_trip = 0`, `rent_booked_as_profit_without_overhead = +rent` (the regression, pinned as a law), overhead is never a credit, break-even-hold arithmetic. `bend PROOF.bend` fails on any wrong constant (verified by deliberately breaking one). |
+| `native/lean/PrismFormal/Kernels.lean` + `LAWS.bend` + `PROOF.bend` (21 new laws) | **Proved**: `realized = net_withdrawn + fees + rewards − deposit`, `flat_round_trip = 0`, `rent_booked_as_profit_without_overhead = +rent` (the regression, pinned as a law), overhead is never a credit, break-even-hold arithmetic. `bend PROOF.bend` fails on any wrong constant (verified by deliberately breaking one). |
 | `native/tla/Ledger.tla` + `LedgerFixed.cfg` / `LedgerBuggy.cfg` | **Model-checked**: the fixed model holds `HaltImpliesLoss`, `NoPhantomProfit`, `LedgerMatchesTruePnl` and eventually arms the halt; the buggy model **violates** `LedgerMatchesTruePnl` (everystate exit 12) with the counterexample trace. |
 
 ### What this does NOT do

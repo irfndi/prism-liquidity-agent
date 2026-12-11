@@ -30,9 +30,9 @@ operations); Telegram remains optional.
 
 Design of record: `docs/plan/2026-09-18-rust-bend-hybrid.md` (+ follow-ups in `docs/plan/`).
 
-- **Rust host + Bend kernels + temporary TS engine** — TS (`engine/`, `cli/`, `bench/`) stays source of truth until parity is green. **No Cloudflare** compute; local-first product path.
+- **Rust host + Lean kernels + temporary TS engine** — TS (`engine/`, `cli/`, `bench/`) stays source of truth until parity is green. **No Cloudflare** compute; local-first product path.
 - **Local-first setup**: no register/cloud account required; Helius key (+ optional Jev key) in `.env`.
-- **Bend workflow**: `bend guide` for stdlib surface, encode invariants in `native/bend/LAWS.bend`, run `bend PROOF.bend` before commit, parallelize where safe.
+- **Lean workflow**: encode invariants as theorems in `native/lean/PrismFormal/Laws.lean` over kernels in `native/lean/PrismFormal/Kernels.lean`, run `lake build` (in `native/lean`) before commit; the compiled `prism-kernels` exe is the probe surface prismd + parity tests shell.
 - **Jev (TypeSafe) is soft-only**: calibrated probabilistic gates; deepen only on measured expectancy lift; never overrides hard EXITs/LAWS.
 - **Box ops**: one binary, many profiles (`~/.config/prism-*`); measure CPU/RSS after every deploy.
 - **Cloudflare data (D1/KV/R2/Vectorize) stays** until exported and verified — never destroy in this wave.
@@ -47,7 +47,7 @@ bun install
 bun run lint          # tsc --noEmit + oxlint
 bun run format        # oxfmt --write
 bun run test          # vitest (REQUIRES Bun)
-bun run verify        # full gate: toolchain, lint, format, tests, Bend, TLA+
+bun run verify        # full gate: toolchain, lint, format, Lean proofs, tests, TLA+
 ```
 
 `bun run dev` runs `engine/index.ts` directly and is guarded: use `prism dev`
@@ -226,7 +226,7 @@ W14 remains blocked and is not implemented. The current Meteora SDK path provide
 
 ### Bear-market TA lane (AMA playbook)
 
-`engine/ta-signals.ts` (pure, fail-open) turns the Meteora AMA bear-market playbook into gates: Gecko daily OHLCV bars (ascending) feed Bollinger %B + Supertrend(10,3) + Fibonacci-retracement support + ATH proximity; measured snapshot closes are the fallback feed (ATH unknown). The `[ta-gate]` ENTER damper blocks normal-lane entries only on a known extended top (%B ≥ 1 with Supertrend down) or broken support (below the 0.786 Fib level) — runner/launch lanes keep their own drift floors. `ENTRY_STRATEGY_TYPE=auto` additionally flips to `bidask` near ATH and `spot` at support; at support the entry range shifts halfway toward the support level (two-sided), and at very low turnover (`TA_LIMIT_PROXY_MAX_TURNOVER`) it becomes a below-market single-sided-X dip entry — the sanctioned limit-order *proxy*, never a W14 limit order. `[ta-profit-lock]` closes only in-profit positions at an extended top, so TA alone never forces a loss close. The market gate gained an established-coin floor (`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, known mcap only, fail-open) beside the age/holder floors; `profiles/paper-bear.env` is the low-risk paper profile (all speculative lanes off, $250 cap). Replay parity: `taEnterBlocked` input in `engine/cycle/evaluate-pool.ts`; Bend twin `K.ta_enter_blocked`.
+`engine/ta-signals.ts` (pure, fail-open) turns the Meteora AMA bear-market playbook into gates: Gecko daily OHLCV bars (ascending) feed Bollinger %B + Supertrend(10,3) + Fibonacci-retracement support + ATH proximity; measured snapshot closes are the fallback feed (ATH unknown). The `[ta-gate]` ENTER damper blocks normal-lane entries only on a known extended top (%B ≥ 1 with Supertrend down) or broken support (below the 0.786 Fib level) — runner/launch lanes keep their own drift floors. `ENTRY_STRATEGY_TYPE=auto` additionally flips to `bidask` near ATH and `spot` at support; at support the entry range shifts halfway toward the support level (two-sided), and at very low turnover (`TA_LIMIT_PROXY_MAX_TURNOVER`) it becomes a below-market single-sided-X dip entry — the sanctioned limit-order *proxy*, never a W14 limit order. `[ta-profit-lock]` closes only in-profit positions at an extended top, so TA alone never forces a loss close. The market gate gained an established-coin floor (`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, known mcap only, fail-open) beside the age/holder floors; `profiles/paper-bear.env` is the low-risk paper profile (all speculative lanes off, $250 cap). Replay parity: `taEnterBlocked` input in `engine/cycle/evaluate-pool.ts`; Lean twin `ta_enter_blocked` (`native/lean/PrismFormal/Kernels.lean`).
 
 ### Agent runtime overlay
 
@@ -268,7 +268,7 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
 - **The gate is `bun run verify`** (`scripts/verify.sh`): the toolchain matrix
   (`check:toolchain`) + import boundaries (`check:boundaries` — engine never
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
-  (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, the full vitest suite, `bend PROOF.bend`,
+  (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`), and everystate on every buggy
   config (`LedgerBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`, `ResilienceBuggy`) which **must
@@ -277,9 +277,10 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
   change. everystate is a lockfile-pinned devDependency with a native launcher, so the gate needs
   no JDK and downloads no mutable jar.
-- Formal assets: `native/bend/{kernels,LAWS,PROOF}.bend` (strategy + PnL + selection + hold +
-  TA-exhaustion policy + entry-momentum laws, proved by closed evaluation; a wrong constant makes
-  `bend` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt), `Policy.tla`
+- Formal assets: `native/lean/PrismFormal/Kernels.lean` + `native/lean/PrismFormal/Laws.lean`
+  (strategy + PnL + selection + hold + TA-exhaustion policy + entry-momentum laws, proved in
+  Lean 4 with no Mathlib dependency — `decide` for closed/Bool-quantified laws, definitional
+  reduction for Nat laws; a wrong constant makes `lake build` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt), `Policy.tla`
   (EXIT/HOLD/ROTATE decision table, 10,648 observations), `TaExhaustion.tla` (the TA gate's temporal
   contract: no unqualified loss close — a measured fee/IL above the floor is the only exception and
   the gate defaults off — plus the hold floor, honest-gate liveness, and a must-fail pre-#237
@@ -287,8 +288,9 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   classifiers: `isRpcNetworkError` strikes on rate limits, HTTP 4xx/5xx and transport failures,
   `isRetriableError` retries the rate-limited class only, a caller-side error does neither, and a
   refused call never opens the breaker). Each has a fixed config that must pass and a buggy config
-  that must fail — the buggy configs are the regression each model exists for. Bend's `Nat` is unary:
-  keep kernel arithmetic in small units (hours, not seconds) or the prover will not finish.
+  that must fail — the buggy configs are the regression each model exists for. Lean's binary
+  `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in
+  `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits).
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.

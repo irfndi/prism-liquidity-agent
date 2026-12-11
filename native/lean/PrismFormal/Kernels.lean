@@ -1,0 +1,409 @@
+/-!
+# Kernels: pure strategy/risk/gate math ported from `engine/strategy-service.ts`
+(clampThreshold, nudgeThreshold, evolveThresholds, computeFeeIlRatio) and
+`engine/program.ts` (feeIlHardFloorReason, driftHardFloorReason,
+passesMeasuredCandidateGates, fee/IL EXIT, paper accrual guard).
+
+Lean port of the former Bend kernels (`native/bend/kernels.bend`, retired in
+the Lean migration). Fixed-point Nat encoding carries over unchanged: every
+ratio/threshold is an integer in hundredths (1.00 = 100), division floors,
+subtraction saturates. Lean's `Nat` division by zero is 0 and subtraction
+saturates, matching the Bend semantics the laws were proved against — so the
+TS↔kernel parity vectors are unchanged; only the prover changed.
+-/
+
+/-- Absolute evolution bands (strategy-service.ts MIN/MAX_*_EVOLVED_*). -/
+def fee_il_lo : Nat := 30
+def fee_il_hi : Nat := 300
+def auth_lo : Nat := 10
+def auth_hi : Nat := 90
+def util_lo : Nat := 5
+def util_hi : Nat := 80
+def max_fee_il : Nat := 2000
+
+/-- clampThreshold (finite case; callers pass only measured values). -/
+def clamp_thr (x lo hi : Nat) : Nat := min (max x lo) hi
+
+/-- Nat.cmp equivalent (Lean core has no `Nat.cmp`). -/
+def natCmp (a b : Nat) : Ordering :=
+  if a < b then .lt else if b < a then .gt else .eq
+
+/-- nudgeThreshold branch on the computed order (helper matching on its parameter). -/
+def nudge_go (cur tgt cap : Nat) (ord : Ordering) : Nat :=
+  match ord with
+  | .lt => cur - min (cur - tgt) cap
+  | .gt => cur + min (tgt - cur) cap
+  | .eq => cur
+
+/-- nudgeThreshold(current, target, maxChangePct=num/den). -/
+def nudge_thr (cur tgt num den : Nat) : Nat :=
+  nudge_go cur tgt ((cur * num) / den) (natCmp tgt cur)
+
+/-- Evolution target: current * (1 plus/minus lift), lift = lnum/lden, saturating down. -/
+def evolve_tgt (cur : Nat) (up : Bool) (lnum lden : Nat) : Nat :=
+  match up with
+  | true => cur + (cur * lnum) / lden
+  | false => cur - (cur * lnum) / lden
+
+/-- evolveThresholds one leg: nudge toward the lift target, then pin to band. -/
+def evolve_thr (cur : Nat) (up : Bool) (lnum lden nnum nden lo hi : Nat) : Nat :=
+  clamp_thr (nudge_thr cur (evolve_tgt cur up lnum lden) nnum nden) lo hi
+
+/-- computeFeeIlRatio zero-IL branch: il<=0 -> fees>0 ? MAX : 0. -/
+def fee_ratio_zero (fees : Nat) : Nat :=
+  match fees with
+  | 0 => 0
+  | _ + 1 => 2000
+
+def fee_ratio_nz (fees il : Nat) : Nat := min (fees / il) 2000
+
+def fee_ratio (fees il : Nat) : Nat :=
+  match il with
+  | 0 => fee_ratio_zero fees
+  | p + 1 => fee_ratio_nz fees (p + 1)
+
+/-- feeIlRatioKnown: datapi-only (strategy-service.ts computeMetrics). -/
+def fee_known (datapi : Bool) : Bool := datapi
+
+/-- [fee-il-gate] ENTER floor: blocks iff protection on AND ratio known AND
+ratio < min. Unknown (modeled) ratios pass through — never vote. -/
+def enter_blocked (il_on known : Bool) (ratio floor : Nat) : Bool :=
+  il_on && (known && decide (ratio < floor))
+
+/-- [drift-gate] ENTER predicate: rejects a normal-lane pool whose net drift is
+strictly below the floor magnitude. Sign/magnitude split keeps Nat total:
+(true, m) means -m bins. Runner/launch lanes exempt at call site. -/
+def drift_rejects (neg : Bool) (mag floor_mag : Nat) : Bool :=
+  neg && decide (floor_mag < mag)
+
+/-- Fee/IL EXIT: fires iff ratio known AND position mature AND ratio < 0.5. -/
+def fee_exit_fires (known mature : Bool) (ratio : Nat) : Bool :=
+  known && (mature && decide (ratio < 50))
+
+/-- Paper accrual guard: paper mode AND no on-chain pubkey AND datapi source. -/
+def accrual_allowed (paper onchain datapi : Bool) : Bool :=
+  paper && (!onchain && datapi)
+
+/-- TA-exhaustion EXIT confluence (`engine/ta-exhaustion.ts`): fires iff
+RSI(2) is overbought AND (close above BB-upper OR first MACD-green histogram).
+The TS side computes RSI/BB/MACD and passes three bools — the kernel is the
+pure AND/OR gate. Fail-open cold start lives at the call site. -/
+def ta_exhausted (rsi_overbought above_bb_upper macd_first_green : Bool) : Bool :=
+  rsi_overbought && (above_bb_upper || macd_first_green)
+
+/-- [ta-gate] bear-lane ENTER damper (`engine/ta-signals.ts`): blocks iff the
+gate is enabled AND the signal is known AND (extended top OR broken support).
+Cold start (known=false) and disabled never block; EXIT precedence untouched. -/
+def ta_enter_blocked (enabled known extended_top broken_support : Bool) : Bool :=
+  enabled && (known && (extended_top || broken_support))
+
+/-- Pure-bool exit-order gate (NOT wired into `checkDeterministicExits`):
+TP-ladder hit wins over TA-exhaustion, which wins over any loss-side signal. -/
+def exit_order (tp_hit ta_hit loss_hit : Bool) : Nat :=
+  match tp_hit, ta_hit, loss_hit with
+  | true, _, _ => 1
+  | false, true, _ => 2
+  | false, false, true => 3
+  | false, false, false => 0
+
+/-- Capital-protection EXIT: fires on the danger signal alone — the confidence
+argument is accepted and dropped, so no confidence value can block it. -/
+def capital_exit (danger : Bool) (_conf : Nat) : Bool := danger
+
+/-- URANUS-class loss-magnitude floor: mark PnL ≤ -(deposit × pct). `pnl` is a
+(negative?, magnitude) pair — (true, m) means -$m. The floor magnitude is
+PRECOMPUTED by the host (deposited × min(pct,1)); the kernel owns the proven
+COMPARISON (at-or-below). -/
+def loss_magnitude_fires (pnl_neg : Bool) (pnl_mag floor_mag : Nat) : Bool :=
+  match pnl_neg with
+  | true => decide (floor_mag ≤ pnl_mag)
+  | false => false
+
+/-- Dust-cleanup EXIT arm: REAL mark STRICTLY below the dust threshold,
+threshold > 0 (`floor_on` projects `dustExitUsd > 0` at the call site). -/
+def dust_exit_fires (floor_on : Bool) (mark floor : Nat) : Bool :=
+  floor_on && decide (mark < floor)
+
+/-! ## PnL accounting (position lifecycle)
+
+Ported from `netWithdrawnUsd` / `computeEntryOverheadUsd` and
+`computeRealizedPnlUsd`. Units: whole US cents (Nat). Saturating subtraction
+IS the max(0, …) floor. -/
+
+/-- Deposit-only realized value for an exit: gross back minus entry overhead. -/
+def net_withdrawn (gross_c overhead_c : Nat) : Nat := gross_c - overhead_c
+
+/-- Realized gain: what is left after covering the cost basis. -/
+def realized_gain_c (gross_c overhead_c prior_fees_c rewards_c deposit_c : Nat) : Nat :=
+  (net_withdrawn gross_c overhead_c + prior_fees_c + rewards_c) - deposit_c
+
+/-- Realized loss magnitude: the shortfall. Exactly one of gain/loss is non-zero. -/
+def realized_loss_c (gross_c overhead_c prior_fees_c rewards_c deposit_c : Nat) : Nat :=
+  deposit_c - (net_withdrawn gross_c overhead_c + prior_fees_c + rewards_c)
+
+/-- Net realized gain with the CLOSE-cost leg, totals form (no intermediate
+saturation), matching the TS float identity exactly. -/
+def realized_net_gain_c
+    (gross_c overhead_c close_costs_c prior_fees_c rewards_c deposit_c : Nat) : Nat :=
+  (gross_c + prior_fees_c + rewards_c) - (overhead_c + close_costs_c + deposit_c)
+
+def realized_net_loss_c
+    (gross_c overhead_c close_costs_c prior_fees_c rewards_c deposit_c : Nat) : Nat :=
+  (overhead_c + close_costs_c + deposit_c) - (gross_c + prior_fees_c + rewards_c)
+
+/-- Rolling realized-PnL halt: arms strictly BELOW the threshold. -/
+def halt_armed (rolling_neg : Bool) (rolling_mag threshold_mag : Nat) : Bool :=
+  match rolling_neg with
+  | true => decide (threshold_mag < rolling_mag)
+  | false => false
+
+/-- Break-even hold in whole DAYS: days = cost_bps * 365 / apr_bps (floored). -/
+def break_even_days (cost_bps apr_bps : Nat) : Nat := (cost_bps * 365) / apr_bps
+
+/-- Entry cost basis gap: cash that left the wallet beyond the deposit. -/
+def entry_overhead_c (spent_c deposit_c : Nat) : Nat := spent_c - deposit_c
+
+/-! ## TA-exhaustion projected P&L + policy (#237)
+
+Ported from `taExhaustionNetPnlUsd`, `taExhaustionPnlGateSatisfied`,
+`taExhaustionVote` and the reasoning label. Units: whole US cents. The label
+is 0 = projected P&L unknown, 1 = losing position, 2 = profit-exhaustion. -/
+
+def ta_income_c (mark_c fees_c rewards_c pending_fees_c pending_rewards_c : Nat) : Nat :=
+  (mark_c + fees_c) + (rewards_c + (pending_fees_c + pending_rewards_c))
+
+def ta_outgo_c (deposit_c rebalance_c close_c : Nat) : Nat :=
+  deposit_c + (rebalance_c + close_c)
+
+def ta_gain_c
+    (mark_c fees_c rewards_c pending_fees_c pending_rewards_c deposit_c rebalance_c close_c :
+      Nat) : Nat :=
+  ta_income_c mark_c fees_c rewards_c pending_fees_c pending_rewards_c -
+    ta_outgo_c deposit_c rebalance_c close_c
+
+def ta_loss_c
+    (mark_c fees_c rewards_c pending_fees_c pending_rewards_c deposit_c rebalance_c close_c :
+      Nat) : Nat :=
+  ta_outgo_c deposit_c rebalance_c close_c -
+    ta_income_c mark_c fees_c rewards_c pending_fees_c pending_rewards_c
+
+/-- Provenance: any unknown leg makes the projection unknown. -/
+def ta_known (mark_known pending_known overhead_known net_known : Bool) : Bool :=
+  mark_known && (pending_known && (overhead_known && net_known))
+
+/-- 0 unknown / 1 losing / 2 profit-exhaustion (net >= 0). -/
+def ta_label (loss_c : Nat) (known : Bool) : Nat :=
+  match loss_c, known with
+  | 0, false => 0
+  | 0, true => 2
+  | _ + 1, false => 0
+  | _ + 1, true => 1
+
+/-- Non-negative projected P&L requires a KNOWN projection with zero loss. -/
+def ta_nonnegative (known : Bool) (loss_c : Nat) : Bool :=
+  match known, loss_c with
+  | false, _ => false
+  | true, 0 => true
+  | true, _ + 1 => false
+
+/-- TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL: off -> always true; on ->
+nonnegative OR a MEASURED fee/IL at/above the floor. -/
+def ta_pnl_gate (require nonnegative ratio_known : Bool) (ratio floor : Nat) : Bool :=
+  match require with
+  | false => true
+  | true => nonnegative || (ratio_known && decide (floor ≤ ratio))
+
+/-- TA_EXHAUSTION_MIN_HOLD_MS: at/above the floor passes; floor 0 always passes. -/
+def ta_hold_ok (age_ms min_hold_ms : Nat) : Bool := decide (min_hold_ms ≤ age_ms)
+
+/-- TA_EXHAUSTION_RSI_THRESHOLD: strict overbought (rsi > threshold). -/
+def ta_rsi_trips (rsi threshold : Nat) : Bool := decide (threshold < rsi)
+
+/-- Full TA vote: enabled AND mature AND confluence AND P&L policy. -/
+def ta_vote (enabled hold_ok confluent pnl_ok : Bool) : Bool :=
+  enabled && (hold_ok && (confluent && pnl_ok))
+
+/-! ## Selection + evolution -/
+
+/-- One admission floor (TVL, fees24h, volume24h, holders all reduce to this). -/
+def pool_admitted (value floor : Nat) : Bool := decide (floor ≤ value)
+
+/-- How many pools actually get scanned: ranked ∩ TOP_K ∩ MAX_POOLS. -/
+def active_count (ranked top_k max_pools : Nat) : Nat := min (min ranked top_k) max_pools
+
+/-! ## Dynamic hold (time in whole HOURS; money in whole cents) -/
+
+/-- Break-even hold: cost × age / fees (floored). -/
+def break_even_hold_h (cost_c age_h fees_c : Nat) : Nat := (cost_c * age_h) / fees_c
+
+/-- The measured hold when known (non-zero), else the configured fallback. -/
+def maturity_gate_s (measured_s fallback_s : Nat) (nonzero : Bool) : Nat :=
+  match nonzero with
+  | true => measured_s
+  | false => fallback_s
+
+/-- An OPTIONAL ceiling for callers that want one. -/
+def maturity_gate_capped_s (measured_s cap_s : Nat) : Nat := min measured_s cap_s
+
+/-! ## Entry momentum (normal / market lane)
+
+Ported from `entryMomentumBoost` and `normalEntryConfidence`. Fixed-point unit
+is THOUSANDTHS. Division ROUNDS to nearest (round_div), matching TS parity. -/
+
+/-- Round-to-nearest division: (num + den/2) / den, floored. -/
+def round_div (num den : Nat) : Nat := (num + den / 2) / den
+
+/-- Momentum credit: negative drift contributes ZERO; unknown reference (0)
+contributes zero rather than dividing. -/
+def momentum_scaled (neg : Bool) (drift ref weight_milli : Nat) : Nat :=
+  match neg, ref with
+  | true, _ => 0
+  | false, 0 => 0
+  | false, p + 1 => round_div (min drift (p + 1) * weight_milli) (p + 1)
+
+/-- Static-fee confidence term: min(0.500 + feeIl×0.05, 0.850) in milli. -/
+def conf_ceiling_fee_milli : Nat := 7000
+
+def conf_flat (fee_il_milli : Nat) : Nat :=
+  min (500 + round_div (min fee_il_milli conf_ceiling_fee_milli) 20) 850
+
+/-- normalEntryConfidence in milli, contributions combined BEFORE the single
+rounding (rounding separately broke parity: 0.566 vs 0.565). -/
+def normal_conf_milli (fee_il_milli : Nat) (neg : Bool) (drift ref weight_milli : Nat) : Nat :=
+  match neg, ref with
+  | true, _ => conf_flat fee_il_milli
+  | false, 0 => conf_flat fee_il_milli
+  | false, r + 1 =>
+      min
+        (500 +
+          round_div
+            (min fee_il_milli conf_ceiling_fee_milli * (r + 1) +
+              min drift (r + 1) * (weight_milli * 20))
+            (20 * (r + 1)))
+        850
+
+/-- Evolution may move a threshold, but a hard safety floor still bounds it. -/
+def with_hard_floor (evolved hard_floor : Nat) : Nat := max evolved hard_floor
+
+/-! ## Candidate gates + provenance-aware confidence (replay parity) -/
+
+def candidate_fee_leg (fees_known : Bool) (ratio_milli min_milli : Nat) : Bool :=
+  match fees_known with
+  | true => decide (min_milli * 3 < ratio_milli * 2)
+  | false => true
+
+def candidate_gates
+    (fees_known : Bool) (ratio_milli min_milli : Nat)
+    (vol_known : Bool) (auth_milli : Nat)
+    (bin_known : Bool) (bin_util_milli : Nat)
+    (tvl_usd min_tvl_usd : Nat) : Bool :=
+  candidate_fee_leg fees_known ratio_milli min_milli &&
+    ((vol_known && decide (800 < auth_milli)) &&
+      ((bin_known && decide (400 < bin_util_milli)) &&
+        decide (min_tvl_usd * 2 < tvl_usd)))
+
+def known_conf_vol_term (vol_known : Bool) (auth_milli : Nat) : Nat :=
+  match vol_known with
+  | true => 100 + round_div (auth_milli - 800) 4
+  | false => 0
+
+def known_conf_bin_term (bin_known : Bool) (bin_util_milli : Nat) : Nat :=
+  match bin_known with
+  | true => 50 + round_div bin_util_milli 10
+  | false => 0
+
+def confidence_from_known
+    (vol_known : Bool) (auth_milli : Nat)
+    (bin_known : Bool) (bin_util_milli : Nat)
+    (neg : Bool) (drift ref boost_milli : Nat) : Nat :=
+  min
+    ((500 + known_conf_vol_term vol_known auth_milli +
+        known_conf_bin_term bin_known bin_util_milli) +
+      momentum_scaled neg drift ref boost_milli)
+    850
+
+def lane_conf (measured : Bool) (ratio_milli base_milli slope_milli cap_milli : Nat) : Nat :=
+  match measured with
+  | true => min (base_milli + round_div (ratio_milli * slope_milli) 1000) cap_milli
+  | false => base_milli
+
+/-! ## Equity trailing stop (money in CENTS, fractions in MILLI) -/
+
+/-- equity = mark + max(0, fees+rewards - recompounded). -/
+def equity_cents (mark_c banked_c recomp_c : Nat) : Nat :=
+  mark_c + (banked_c - recomp_c)
+
+def equity_peak_c (highest_c equity_c : Nat) : Nat := max highest_c equity_c
+
+/-- Drawdown vs the peak in milli (rounded); equity above peak reads 0. -/
+def drawdown_below_peak (above_peak : Bool) (highest_c equity_c : Nat) : Nat :=
+  match above_peak with
+  | true => 0
+  | false => round_div ((highest_c - equity_c) * 1000) highest_c
+
+def drawdown_milli (highest_c equity_c : Nat) : Nat :=
+  match highest_c with
+  | 0 => 0
+  | _ + 1 => drawdown_below_peak (decide (highest_c < equity_c)) highest_c equity_c
+
+/-- Confirm-cycle counter: breach increments, recovery resets to zero. -/
+def next_breach_count (breached : Bool) (prev : Nat) : Nat :=
+  match breached with
+  | true => prev + 1
+  | false => 0
+
+/-- Fire condition: launch positions are EXEMPT; otherwise strict drawdown >
+threshold AND confirmed breach count reached the required cycles. -/
+def trailing_fires
+    (is_launch : Bool) (dd_milli threshold_milli breaches required : Nat) : Bool :=
+  !is_launch && (decide (threshold_milli < dd_milli) && decide (required ≤ breaches))
+
+/-! ## TA maturity floor (money in CENTS, time in HOURS) -/
+
+def ta_maturity_rt_h (accrued_c roundtrip_c age_h fallback_h : Nat) : Nat :=
+  match roundtrip_c with
+  | 0 => fallback_h
+  | _ + 1 => round_div (roundtrip_c * age_h) accrued_c
+
+def ta_maturity_dynamic_h (accrued_c roundtrip_c age_h fallback_h : Nat) : Nat :=
+  match age_h with
+  | 0 => fallback_h
+  | _ + 1 => ta_maturity_rt_h accrued_c roundtrip_c age_h fallback_h
+
+def ta_maturity_ge
+    (covered : Bool) (accrued_c roundtrip_c age_h fallback_h static_h : Nat) : Nat :=
+  match covered with
+  | false => max static_h fallback_h
+  | true => max static_h (ta_maturity_dynamic_h accrued_c roundtrip_c age_h fallback_h)
+
+def ta_maturity_h
+    (floor_on : Bool) (accrued_c roundtrip_c age_h fallback_h static_h : Nat) : Nat :=
+  match floor_on with
+  | false => static_h
+  | true =>
+      ta_maturity_ge (decide (roundtrip_c ≤ accrued_c)) accrued_c roundtrip_c age_h fallback_h
+        static_h
+
+/-! ## Yield-regression predicate (APRs in MILLI-percent) -/
+
+/-- Fires iff entry > 0 AND current > 0 AND current*1000 < entry*pct (strict). -/
+def yield_regression_fires (current_milli entry_milli pct_milli : Nat) : Bool :=
+  decide (0 < entry_milli) &&
+    (decide (0 < current_milli) && decide (current_milli * 1000 < entry_milli * pct_milli))
+
+/-! ## Expected-profit ENTER gate (money in whole CENTS) -/
+
+/-- Blocks iff measurable AND gross <= roundtrip cost + min-net allowance. -/
+def expected_profit_blocks (measurable : Bool) (gross_c cost_c min_net_c : Nat) : Bool :=
+  measurable && decide (gross_c ≤ cost_c + min_net_c)
+
+/-- Volume-authenticity EXIT: measured AND score strictly below threshold. -/
+def volume_auth_fires (measured : Bool) (auth_milli threshold_milli : Nat) : Bool :=
+  measured && decide (auth_milli < threshold_milli)
+
+/-- Normal-lane open-position cap: allows iff cap disabled (0) OR below cap. -/
+def lane_cap_allows (open_n cap_n : Nat) : Bool :=
+  decide (cap_n < 1) || decide (open_n < cap_n)
+
+/-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
+def main_pin : Nat := clamp_thr 1392 30 300

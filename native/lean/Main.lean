@@ -1,0 +1,400 @@
+import PrismFormal.Kernels
+
+/-!
+# prism-kernels probe CLI
+
+Replaces the former Bend subprocess probes (`bend probe.bend` importing
+kernels.bend). One native binary, argv in/out:
+
+  prism-kernels <kernel> <args...>
+
+Nat args are decimal strings, Bool args are `true`/`false`. Prints the result
+(`123` or `true`/`false`) on stdout, exit 0. Unknown kernel/arity/arg exits 2.
+Callers (prismd shadow, TS parity harness) treat any failure as "kernel
+unavailable" and fall back natively — same fail-open contract as Bend.
+-/
+
+private def parseNat (s : String) : Option Nat :=
+  if s.isEmpty || !(s.all fun c => c.isDigit) then none else s.toNat?
+
+private def parseBool (s : String) : Option Bool :=
+  match s with
+  | "true" => some true
+  | "false" => some false
+  | _ => none
+
+private def runN1 (f : Nat → Nat) : List String → Option String
+  | [a] => do
+      let x ← parseNat a
+      return toString (f x)
+  | _ => none
+
+private def runN2 (f : Nat → Nat → Nat) : List String → Option String
+  | [a, b] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      return toString (f x y)
+  | _ => none
+
+private def runN3 (f : Nat → Nat → Nat → Nat) : List String → Option String
+  | [a, b, c] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      let z ← parseNat c
+      return toString (f x y z)
+  | _ => none
+
+private def runB2N1 (f : Bool → Bool → Nat → Bool) : List String → Option String
+  | [a, b, c] => do
+      let x ← parseBool a
+      let y ← parseBool b
+      let z ← parseNat c
+      return toString (f x y z)
+  | _ => none
+
+private def runKernel : String → List String → Option String
+  -- Zero-arg band constants + the 300 pin.
+  | "fee_il_lo", [] => some (toString fee_il_lo)
+  | "fee_il_hi", [] => some (toString fee_il_hi)
+  | "auth_lo", [] => some (toString auth_lo)
+  | "auth_hi", [] => some (toString auth_hi)
+  | "util_lo", [] => some (toString util_lo)
+  | "util_hi", [] => some (toString util_hi)
+  | "max_fee_il", [] => some (toString max_fee_il)
+  | "conf_ceiling_fee_milli", [] => some (toString conf_ceiling_fee_milli)
+  | "main", [] => some (toString main_pin)
+  -- Pure-Nat kernels.
+  | "clamp_thr", args => runN3 clamp_thr args
+  | "nudge_thr", [a, b, c, d] => do
+      let cur ← parseNat a
+      let tgt ← parseNat b
+      let num ← parseNat c
+      let den ← parseNat d
+      return toString (nudge_thr cur tgt num den)
+  | "fee_ratio_zero", args => runN1 fee_ratio_zero args
+  | "fee_ratio_nz", args => runN2 fee_ratio_nz args
+  | "fee_ratio", args => runN2 fee_ratio args
+  | "net_withdrawn", args => runN2 net_withdrawn args
+  | "entry_overhead_c", args => runN2 entry_overhead_c args
+  | "break_even_days", args => runN2 break_even_days args
+  | "break_even_hold_h", args => runN3 break_even_hold_h args
+  | "maturity_gate_capped_s", args => runN2 maturity_gate_capped_s args
+  | "round_div", args => runN2 round_div args
+  | "conf_flat", args => runN1 conf_flat args
+  | "with_hard_floor", args => runN2 with_hard_floor args
+  | "equity_cents", args => runN3 equity_cents args
+  | "equity_peak_c", args => runN2 equity_peak_c args
+  | "drawdown_milli", args => runN2 drawdown_milli args
+  | "pool_admitted", [a, b] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      return toString (pool_admitted x y)
+  | "active_count", args => runN3 active_count args
+  | "ta_hold_ok", [a, b] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      return toString (ta_hold_ok x y)
+  | "ta_rsi_trips", [a, b] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      return toString (ta_rsi_trips x y)
+  | "ta_maturity_rt_h", [a, b, c, d] => do
+      let w ← parseNat a
+      let x ← parseNat b
+      let y ← parseNat c
+      let z ← parseNat d
+      return toString (ta_maturity_rt_h w x y z)
+  | "ta_maturity_dynamic_h", [a, b, c, d] => do
+      let w ← parseNat a
+      let x ← parseNat b
+      let y ← parseNat c
+      let z ← parseNat d
+      return toString (ta_maturity_dynamic_h w x y z)
+  | "yield_regression_fires", [a, b, c] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      let z ← parseNat c
+      return toString (yield_regression_fires x y z)
+  | "lane_cap_allows", [a, b] => do
+      let x ← parseNat a
+      let y ← parseNat b
+      return toString (lane_cap_allows x y)
+  -- Bool-led kernels.
+  | "fee_known", [a] => do
+      let x ← parseBool a
+      return toString (fee_known x)
+  | "enter_blocked", [a, b, c, d] => do
+      let il ← parseBool a
+      let k ← parseBool b
+      let r ← parseNat c
+      let f ← parseNat d
+      return toString (enter_blocked il k r f)
+  | "drift_rejects", [a, b, c] => do
+      let neg ← parseBool a
+      let mag ← parseNat b
+      let fl ← parseNat c
+      return toString (drift_rejects neg mag fl)
+  | "fee_exit_fires", args => runB2N1 fee_exit_fires args
+  | "accrual_allowed", [a, b, c] => do
+      let p ← parseBool a
+      let o ← parseBool b
+      let d ← parseBool c
+      return toString (accrual_allowed p o d)
+  | "ta_exhausted", [a, b, c] => do
+      let x ← parseBool a
+      let y ← parseBool b
+      let z ← parseBool c
+      return toString (ta_exhausted x y z)
+  | "ta_enter_blocked", [a, b, c, d] => do
+      let e ← parseBool a
+      let k ← parseBool b
+      let t ← parseBool c
+      let s ← parseBool d
+      return toString (ta_enter_blocked e k t s)
+  | "exit_order", [a, b, c] => do
+      let x ← parseBool a
+      let y ← parseBool b
+      let z ← parseBool c
+      return toString (exit_order x y z)
+  | "capital_exit", [a, b] => do
+      let d ← parseBool a
+      let c ← parseNat b
+      return toString (capital_exit d c)
+  | "loss_magnitude_fires", [a, b, c] => do
+      let neg ← parseBool a
+      let mag ← parseNat b
+      let fl ← parseNat c
+      return toString (loss_magnitude_fires neg mag fl)
+  | "dust_exit_fires", [a, b, c] => do
+      let on ← parseBool a
+      let m ← parseNat b
+      let f ← parseNat c
+      return toString (dust_exit_fires on m f)
+  | "halt_armed", [a, b, c] => do
+      let neg ← parseBool a
+      let mag ← parseNat b
+      let thr ← parseNat c
+      return toString (halt_armed neg mag thr)
+  | "ta_known", [a, b, c, d] => do
+      let w ← parseBool a
+      let x ← parseBool b
+      let y ← parseBool c
+      let z ← parseBool d
+      return toString (ta_known w x y z)
+  | "ta_label", [a, b] => do
+      let loss ← parseNat a
+      let k ← parseBool b
+      return toString (ta_label loss k)
+  | "ta_nonnegative", [a, b] => do
+      let k ← parseBool a
+      let loss ← parseNat b
+      return toString (ta_nonnegative k loss)
+  | "ta_pnl_gate", [a, b, c, d, e] => do
+      let req ← parseBool a
+      let nn ← parseBool b
+      let rk ← parseBool c
+      let r ← parseNat d
+      let f ← parseNat e
+      return toString (ta_pnl_gate req nn rk r f)
+  | "ta_vote", [a, b, c, d] => do
+      let w ← parseBool a
+      let x ← parseBool b
+      let y ← parseBool c
+      let z ← parseBool d
+      return toString (ta_vote w x y z)
+  | "evolve_tgt", [a, b, c, d] => do
+      let cur ← parseNat a
+      let up ← parseBool b
+      let ln ← parseNat c
+      let ld ← parseNat d
+      return toString (evolve_tgt cur up ln ld)
+  | "evolve_thr", [a, b, c, d, e, f, g, h] => do
+      let cur ← parseNat a
+      let up ← parseBool b
+      let ln ← parseNat c
+      let ld ← parseNat d
+      let nn ← parseNat e
+      let nd ← parseNat f
+      let lo ← parseNat g
+      let hi ← parseNat h
+      return toString (evolve_thr cur up ln ld nn nd lo hi)
+  | "maturity_gate_s", [a, b, c] => do
+      let m ← parseNat a
+      let fb ← parseNat b
+      let nz ← parseBool c
+      return toString (maturity_gate_s m fb nz)
+  | "momentum_scaled", [a, b, c, d] => do
+      let neg ← parseBool a
+      let dr ← parseNat b
+      let refN ← parseNat c
+      let w ← parseNat d
+      return toString (momentum_scaled neg dr refN w)
+  | "normal_conf_milli", [a, b, c, d, e] => do
+      let fee ← parseNat a
+      let neg ← parseBool b
+      let dr ← parseNat c
+      let refN ← parseNat d
+      let w ← parseNat e
+      return toString (normal_conf_milli fee neg dr refN w)
+  | "candidate_fee_leg", [a, b, c] => do
+      let k ← parseBool a
+      let r ← parseNat b
+      let m ← parseNat c
+      return toString (candidate_fee_leg k r m)
+  | "candidate_gates", [a, b, c, d, e, f, g, h, i] => do
+      let fk ← parseBool a
+      let rm ← parseNat b
+      let mm ← parseNat c
+      let vk ← parseBool d
+      let am ← parseNat e
+      let bk ← parseBool f
+      let bm ← parseNat g
+      let tvl ← parseNat h
+      let mtvl ← parseNat i
+      return toString (candidate_gates fk rm mm vk am bk bm tvl mtvl)
+  | "known_conf_vol_term", [a, b] => do
+      let k ← parseBool a
+      let m ← parseNat b
+      return toString (known_conf_vol_term k m)
+  | "known_conf_bin_term", [a, b] => do
+      let k ← parseBool a
+      let m ← parseNat b
+      return toString (known_conf_bin_term k m)
+  | "confidence_from_known", [a, b, c, d, e, f, g, h] => do
+      let vk ← parseBool a
+      let am ← parseNat b
+      let bk ← parseBool c
+      let bm ← parseNat d
+      let neg ← parseBool e
+      let dr ← parseNat f
+      let refN ← parseNat g
+      let bst ← parseNat h
+      return toString (confidence_from_known vk am bk bm neg dr refN bst)
+  | "lane_conf", [a, b, c, d, e] => do
+      let meas ← parseBool a
+      let r ← parseNat b
+      let base ← parseNat c
+      let slope ← parseNat d
+      let cap ← parseNat e
+      return toString (lane_conf meas r base slope cap)
+  | "drawdown_below_peak", [a, b, c] => do
+      let above ← parseBool a
+      let hi ← parseNat b
+      let eq ← parseNat c
+      return toString (drawdown_below_peak above hi eq)
+  | "next_breach_count", [a, b] => do
+      let br ← parseBool a
+      let prev ← parseNat b
+      return toString (next_breach_count br prev)
+  | "trailing_fires", [a, b, c, d, e] => do
+      let launch ← parseBool a
+      let dd ← parseNat b
+      let thr ← parseNat c
+      let br ← parseNat d
+      let req ← parseNat e
+      return toString (trailing_fires launch dd thr br req)
+  | "ta_maturity_ge", [a, b, c, d, e, f] => do
+      let cov ← parseBool a
+      let acc ← parseNat b
+      let rt ← parseNat c
+      let age ← parseNat d
+      let fb ← parseNat e
+      let st ← parseNat f
+      return toString (ta_maturity_ge cov acc rt age fb st)
+  | "ta_maturity_h", [a, b, c, d, e, f] => do
+      let on ← parseBool a
+      let acc ← parseNat b
+      let rt ← parseNat c
+      let age ← parseNat d
+      let fb ← parseNat e
+      let st ← parseNat f
+      return toString (ta_maturity_h on acc rt age fb st)
+  | "expected_profit_blocks", [a, b, c, d] => do
+      let meas ← parseBool a
+      let gross ← parseNat b
+      let cost ← parseNat c
+      let mn ← parseNat d
+      return toString (expected_profit_blocks meas gross cost mn)
+  | "volume_auth_fires", [a, b, c] => do
+      let meas ← parseBool a
+      let auth ← parseNat b
+      let thr ← parseNat c
+      return toString (volume_auth_fires meas auth thr)
+  -- Realized-PnL family (all-Nat).
+  | "realized_gain_c", [a, b, c, d, e] => do
+      let g ← parseNat a
+      let o ← parseNat b
+      let pf ← parseNat c
+      let rw ← parseNat d
+      let dep ← parseNat e
+      return toString (realized_gain_c g o pf rw dep)
+  | "realized_loss_c", [a, b, c, d, e] => do
+      let g ← parseNat a
+      let o ← parseNat b
+      let pf ← parseNat c
+      let rw ← parseNat d
+      let dep ← parseNat e
+      return toString (realized_loss_c g o pf rw dep)
+  | "realized_net_gain_c", [a, b, c, d, e, f] => do
+      let g ← parseNat a
+      let o ← parseNat b
+      let cc ← parseNat c
+      let pf ← parseNat d
+      let rw ← parseNat e
+      let dep ← parseNat f
+      return toString (realized_net_gain_c g o cc pf rw dep)
+  | "realized_net_loss_c", [a, b, c, d, e, f] => do
+      let g ← parseNat a
+      let o ← parseNat b
+      let cc ← parseNat c
+      let pf ← parseNat d
+      let rw ← parseNat e
+      let dep ← parseNat f
+      return toString (realized_net_loss_c g o cc pf rw dep)
+  | "ta_income_c", [a, b, c, d, e] => do
+      let m ← parseNat a
+      let fee ← parseNat b
+      let r ← parseNat c
+      let pf ← parseNat d
+      let pr ← parseNat e
+      return toString (ta_income_c m fee r pf pr)
+  | "ta_outgo_c", [a, b, c] => do
+      let d ← parseNat a
+      let r ← parseNat b
+      let c ← parseNat c
+      return toString (ta_outgo_c d r c)
+  | "ta_gain_c", [a, b, c, d, e, f, g, h] => do
+      let m ← parseNat a
+      let fee ← parseNat b
+      let r ← parseNat c
+      let pf ← parseNat d
+      let pr ← parseNat e
+      let dep ← parseNat f
+      let reb ← parseNat g
+      let cl ← parseNat h
+      return toString (ta_gain_c m fee r pf pr dep reb cl)
+  | "ta_loss_c", [a, b, c, d, e, f, g, h] => do
+      let m ← parseNat a
+      let fee ← parseNat b
+      let r ← parseNat c
+      let pf ← parseNat d
+      let pr ← parseNat e
+      let dep ← parseNat f
+      let reb ← parseNat g
+      let cl ← parseNat h
+      return toString (ta_loss_c m fee r pf pr dep reb cl)
+  | _, _ => none
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | kernel :: rest =>
+      match runKernel kernel rest with
+      | some out => do
+          IO.println out
+          return 0
+      | none =>
+          IO.eprintln s!"prism-kernels: bad kernel or args: {kernel} {rest}"
+          return 2
+  | [] =>
+      IO.eprintln "usage: prism-kernels <kernel> <args...>"
+      return 2

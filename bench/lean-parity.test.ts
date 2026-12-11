@@ -1,8 +1,8 @@
-// Bend-vs-TS parity: each vector asserts the Bend kernel in
-// native/bend/kernels.bend agrees with the TS source of truth.
-// TS floats map x100 via Math.round (see bend-parity-harness.ts header);
+// Lean-vs-TS parity: each vector asserts the Lean kernel in
+// native/lean/PrismFormal/Kernels.lean agrees with the TS source of truth.
+// TS floats map x100 via Math.round (see lean-parity-harness.ts header);
 // every vector here uses exact hundredths, so the mapping is exact.
-// Skips (does not fail) when the `bend` binary is absent.
+// Skips (does not fail) when the `prism-kernels` binary is absent.
 //
 // Traceability: clamp/nudge/evolve vectors mirror
 // bench/threshold-evolution.test.ts; constants come from
@@ -47,10 +47,10 @@ import {
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { trackPositionPeak } from "../ops/backtest.js";
 import { hasMeasuredFees, hasMeasuredVolume, type PoolMetrics } from "../engine/types.js";
-import { isBendAvailable, runBendNat, runBendBool, toMilli, toNat } from "./bend-parity-harness.js";
+import { isLeanAvailable, runLeanNat, runLeanBool, toMilli, toNat } from "./lean-parity-harness.js";
 
-const BEND = isBendAvailable();
-const describeIf = BEND ? describe : describe.skip;
+const LEAN = isLeanAvailable();
+const describeIf = LEAN ? describe : describe.skip;
 
 // TS mirror of private feeIlHardFloorReason (program.ts:4695): blocks iff
 // protection on AND ratio known AND ratio < floor.
@@ -179,11 +179,11 @@ function tsTaHoldVotes(ageMs: number, minHoldMs: number): boolean {
   );
 }
 
-describeIf("bend parity", () => {
+describeIf("lean parity", () => {
   it("clamp pins the 13.92 runaway to the 3.0 ceiling (threshold-evolution.test.ts:481)", () => {
     const ts = clampThreshold(13.92, MIN_FEE_IL_EVOLVED_MIN, MIN_FEE_IL_EVOLVED_MAX);
     expect(ts).toBe(MIN_FEE_IL_EVOLVED_MAX);
-    expect(runBendNat(`K.clamp_thr(${toNat(13.92)}, 30n, 300n)`)).toBe(
+    expect(runLeanNat(`K.clamp_thr(${toNat(13.92)}, 30n, 300n)`)).toBe(
       BigInt(Math.round(ts * 100)),
     );
   });
@@ -191,22 +191,22 @@ describeIf("bend parity", () => {
   it("clamp pins 0.01 to the 0.3 floor (threshold-evolution.test.ts:485)", () => {
     const ts = clampThreshold(0.01, MIN_FEE_IL_EVOLVED_MIN, MIN_FEE_IL_EVOLVED_MAX);
     expect(ts).toBe(MIN_FEE_IL_EVOLVED_MIN);
-    expect(runBendNat(`K.clamp_thr(${toNat(0.01)}, 30n, 300n)`)).toBe(BigInt(Math.round(ts * 100)));
+    expect(runLeanNat(`K.clamp_thr(${toNat(0.01)}, 30n, 300n)`)).toBe(BigInt(Math.round(ts * 100)));
   });
 
   it("single nudge 120->144 at 20% (threshold-evolution.test.ts:14)", () => {
     const ts = nudgeThreshold(1.2, 1.5, 0.2);
     expect(ts).toBeCloseTo(1.44, 10);
-    expect(runBendNat("K.nudge_thr(120n, 150n, 20n, 100n)")).toBe(BigInt(Math.round(ts * 100)));
+    expect(runLeanNat("K.nudge_thr(120n, 150n, 20n, 100n)")).toBe(BigInt(Math.round(ts * 100)));
   });
 
   it("nudge down-clamps at 20% and holds at target (threshold-evolution.test.ts:14)", () => {
     const down = nudgeThreshold(1.5, 1.0, 0.2);
     expect(down).toBeCloseTo(1.2, 10);
-    expect(runBendNat("K.nudge_thr(150n, 100n, 20n, 100n)")).toBe(BigInt(Math.round(down * 100)));
+    expect(runLeanNat("K.nudge_thr(150n, 100n, 20n, 100n)")).toBe(BigInt(Math.round(down * 100)));
     const hold = nudgeThreshold(1.2, 1.2, 0.2);
     expect(hold).toBeCloseTo(1.2, 10);
-    expect(runBendNat("K.nudge_thr(120n, 120n, 20n, 100n)")).toBe(BigInt(Math.round(hold * 100)));
+    expect(runLeanNat("K.nudge_thr(120n, 120n, 20n, 100n)")).toBe(BigInt(Math.round(hold * 100)));
   });
 
   it("evolution pins at the ceiling under runaway lift (strategy-service.ts:637)", () => {
@@ -216,7 +216,7 @@ describeIf("bend parity", () => {
       MIN_FEE_IL_EVOLVED_MAX,
     );
     expect(ts).toBe(MIN_FEE_IL_EVOLVED_MAX);
-    expect(runBendNat("K.evolve_thr(300n, True{}, 20n, 100n, 20n, 100n, 30n, 300n)")).toBe(
+    expect(runLeanNat("K.evolve_thr(300n, True{}, 20n, 100n, 20n, 100n, 30n, 300n)")).toBe(
       BigInt(Math.round(ts * 100)),
     );
   });
@@ -228,7 +228,7 @@ describeIf("bend parity", () => {
       MIN_FEE_IL_EVOLVED_MAX,
     );
     expect(ts).toBe(MIN_FEE_IL_EVOLVED_MIN);
-    expect(runBendNat("K.evolve_thr(30n, False{}, 20n, 100n, 20n, 100n, 30n, 300n)")).toBe(
+    expect(runLeanNat("K.evolve_thr(30n, False{}, 20n, 100n, 20n, 100n, 30n, 300n)")).toBe(
       BigInt(Math.round(ts * 100)),
     );
   });
@@ -236,40 +236,40 @@ describeIf("bend parity", () => {
   it("feeRatio caps at MAX_FEE_IL_RATIO=20 (strategy-service.ts:191)", () => {
     const ts = Math.min(30 / 0.01, MAX_FEE_IL_RATIO);
     expect(ts).toBe(20);
-    expect(runBendNat("K.fee_ratio(3000n, 1n)")).toBe(BigInt(Math.round(ts * 100)));
+    expect(runLeanNat("K.fee_ratio(3000n, 1n)")).toBe(BigInt(Math.round(ts * 100)));
   });
 
   it("feeRatio is 0 when both fees and IL are 0 (strategy-service.ts:191)", () => {
-    expect(runBendNat("K.fee_ratio(0n, 0n)")).toBe(0n);
+    expect(runLeanNat("K.fee_ratio(0n, 0n)")).toBe(0n);
   });
 
   it("ENTER blocked when known-below-floor, passes when unknown (program.ts:4695)", () => {
     expect(tsEnterBlocked(true, true, 0.2, 0.3)).toBe(true);
     expect(tsEnterBlocked(true, false, 0.2, 0.3)).toBe(false);
-    expect(runBendBool("K.enter_blocked(True{}, True{}, 20n, 30n)")).toBe(true);
-    expect(runBendBool("K.enter_blocked(True{}, False{}, 20n, 30n)")).toBe(false);
+    expect(runLeanBool("K.enter_blocked(True{}, True{}, 20n, 30n)")).toBe(true);
+    expect(runLeanBool("K.enter_blocked(True{}, False{}, 20n, 30n)")).toBe(false);
   });
 
   it("drift rejects strictly below the floor; at-floor enters (strategy-service.ts:885)", () => {
     expect(driftGateRejected(-9, -8)).toBe(true);
     expect(driftGateRejected(-8, -8)).toBe(false);
-    expect(runBendBool("K.drift_rejects(True{}, 9n, 8n)")).toBe(true);
-    expect(runBendBool("K.drift_rejects(True{}, 8n, 8n)")).toBe(false);
-    expect(runBendBool("K.drift_rejects(False{}, 25n, 8n)")).toBe(driftGateRejected(25, -8));
+    expect(runLeanBool("K.drift_rejects(True{}, 9n, 8n)")).toBe(true);
+    expect(runLeanBool("K.drift_rejects(True{}, 8n, 8n)")).toBe(false);
+    expect(runLeanBool("K.drift_rejects(False{}, 25n, 8n)")).toBe(driftGateRejected(25, -8));
   });
 
   it("fee/IL EXIT fires only when known, mature, and below 0.5 (program.ts:10792)", () => {
     expect(tsFeeExitFires(true, true, 0.4)).toBe(true);
     expect(tsFeeExitFires(false, true, 0.4)).toBe(false);
-    expect(runBendBool("K.fee_exit_fires(True{}, True{}, 40n)")).toBe(true);
-    expect(runBendBool("K.fee_exit_fires(False{}, True{}, 40n)")).toBe(false);
-    expect(runBendBool("K.fee_exit_fires(True{}, False{}, 40n)")).toBe(
+    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, 40n)")).toBe(true);
+    expect(runLeanBool("K.fee_exit_fires(False{}, True{}, 40n)")).toBe(false);
+    expect(runLeanBool("K.fee_exit_fires(True{}, False{}, 40n)")).toBe(
       tsFeeExitFires(true, false, 0.4),
     );
-    expect(runBendBool("K.fee_exit_fires(True{}, True{}, 50n)")).toBe(
+    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, 50n)")).toBe(
       tsFeeExitFires(true, true, 0.5),
     );
-    expect(runBendBool("K.fee_exit_fires(True{}, True{}, 49n)")).toBe(
+    expect(runLeanBool("K.fee_exit_fires(True{}, True{}, 49n)")).toBe(
       tsFeeExitFires(true, true, 0.49),
     );
   });
@@ -277,62 +277,62 @@ describeIf("bend parity", () => {
   it("paper accrual allowed only for datapi paper without on-chain key (program.ts:10187)", () => {
     expect(tsAccrualAllowed(true, false, true)).toBe(true);
     expect(tsAccrualAllowed(true, false, false)).toBe(false);
-    expect(runBendBool("K.accrual_allowed(True{}, False{}, True{})")).toBe(true);
-    expect(runBendBool("K.accrual_allowed(True{}, False{}, False{})")).toBe(false);
+    expect(runLeanBool("K.accrual_allowed(True{}, False{}, True{})")).toBe(true);
+    expect(runLeanBool("K.accrual_allowed(True{}, False{}, False{})")).toBe(false);
   });
 
   // feeKnown is a pure bool passthrough of the host's own datapi comparison
   // (strategy-service.ts:179 `statsSource === "datapi"`); the kernel call
   // proves the wiring, the value is the host's comparison — covered natively
-  // by the per-tick `bend_known` shadow + mismatch log, no parity assert adds
+  // by the per-tick `lean_known` shadow + mismatch log, no parity assert adds
   // signal beyond echo.
   it("feeKnown echoes the datapi-only measured flag (strategy-service.ts:179)", () => {
-    expect(runBendBool("K.fee_known(True{})")).toBe(true);
-    expect(runBendBool("K.fee_known(False{})")).toBe(false);
+    expect(runLeanBool("K.fee_known(True{})")).toBe(true);
+    expect(runLeanBool("K.fee_known(False{})")).toBe(false);
   });
 
   it("ENTER floor is il_on AND known AND ratio-below-floor (program.ts:4695)", () => {
-    expect(runBendBool("K.enter_blocked(True{}, True{}, 20n, 30n)")).toBe(
+    expect(runLeanBool("K.enter_blocked(True{}, True{}, 20n, 30n)")).toBe(
       tsEnterBlocked(true, true, 0.2, 0.3),
     );
-    expect(runBendBool("K.enter_blocked(False{}, True{}, 20n, 30n)")).toBe(
+    expect(runLeanBool("K.enter_blocked(False{}, True{}, 20n, 30n)")).toBe(
       tsEnterBlocked(false, true, 0.2, 0.3),
     );
-    expect(runBendBool("K.enter_blocked(True{}, True{}, 120n, 30n)")).toBe(
+    expect(runLeanBool("K.enter_blocked(True{}, True{}, 120n, 30n)")).toBe(
       tsEnterBlocked(true, true, 1.2, 0.3),
     );
-    expect(runBendBool("K.enter_blocked(True{}, True{}, 30n, 30n)")).toBe(
+    expect(runLeanBool("K.enter_blocked(True{}, True{}, 30n, 30n)")).toBe(
       tsEnterBlocked(true, true, 0.3, 0.3),
     );
   });
 
-  it("capital EXIT fires on danger alone, confidence-free (kernels.bend:capital_exit)", () => {
-    expect(runBendBool("K.capital_exit(True{}, 95n)")).toBe(tsCapitalExit(true));
-    expect(runBendBool("K.capital_exit(True{}, 5n)")).toBe(tsCapitalExit(true));
-    expect(runBendBool("K.capital_exit(False{}, 95n)")).toBe(tsCapitalExit(false));
+  it("capital EXIT fires on danger alone, confidence-free (Kernels.lean:capital_exit)", () => {
+    expect(runLeanBool("K.capital_exit(True{}, 95n)")).toBe(tsCapitalExit(true));
+    expect(runLeanBool("K.capital_exit(True{}, 5n)")).toBe(tsCapitalExit(true));
+    expect(runLeanBool("K.capital_exit(False{}, 95n)")).toBe(tsCapitalExit(false));
   });
 
   // Real-fn parity: engine/ta-exhaustion.ts isTaExhausted is the source of
   // truth — RSI(2) overbought AND (close above BB-upper OR first MACD-green
   // histogram). Mirrors native ta_exhausted_truth_table; LAWS triple proved
   // (ta_overbought_fires / ta_single_signal_quiet / ta_cold_start_quiet).
-  it("TA-exhaustion fires on RSI AND (BB OR MACD) (kernels.bend:ta_exhausted)", () => {
-    expect(runBendBool("K.ta_exhausted(True{}, True{}, True{})")).toBe(
+  it("TA-exhaustion fires on RSI AND (BB OR MACD) (Kernels.lean:ta_exhausted)", () => {
+    expect(runLeanBool("K.ta_exhausted(True{}, True{}, True{})")).toBe(
       isTaExhausted(true, true, true),
     );
-    expect(runBendBool("K.ta_exhausted(True{}, True{}, False{})")).toBe(
+    expect(runLeanBool("K.ta_exhausted(True{}, True{}, False{})")).toBe(
       isTaExhausted(true, true, false),
     );
-    expect(runBendBool("K.ta_exhausted(True{}, False{}, True{})")).toBe(
+    expect(runLeanBool("K.ta_exhausted(True{}, False{}, True{})")).toBe(
       isTaExhausted(true, false, true),
     );
-    expect(runBendBool("K.ta_exhausted(True{}, False{}, False{})")).toBe(
+    expect(runLeanBool("K.ta_exhausted(True{}, False{}, False{})")).toBe(
       isTaExhausted(true, false, false),
     );
-    expect(runBendBool("K.ta_exhausted(False{}, True{}, True{})")).toBe(
+    expect(runLeanBool("K.ta_exhausted(False{}, True{}, True{})")).toBe(
       isTaExhausted(false, true, true),
     );
-    expect(runBendBool("K.ta_exhausted(False{}, False{}, False{})")).toBe(
+    expect(runLeanBool("K.ta_exhausted(False{}, False{}, False{})")).toBe(
       isTaExhausted(false, false, false),
     );
   });
@@ -354,8 +354,8 @@ describeIf("bend parity", () => {
       const gain = BigInt(Math.max(0, net));
       const loss = BigInt(Math.max(0, -net));
       const args = taKernelArgs(vector);
-      expect(runBendNat(`K.ta_gain_c(${args})`)).toBe(gain);
-      expect(runBendNat(`K.ta_loss_c(${args})`)).toBe(loss);
+      expect(runLeanNat(`K.ta_gain_c(${args})`)).toBe(gain);
+      expect(runLeanNat(`K.ta_loss_c(${args})`)).toBe(loss);
     }
   });
 
@@ -396,12 +396,12 @@ describeIf("bend parity", () => {
         toNat(v.rewards),
         toNat(v.deposit),
       ].join(", ");
-      expect(runBendNat(`K.realized_net_gain_c(${args})`)).toBe(gain);
-      expect(runBendNat(`K.realized_net_loss_c(${args})`)).toBe(loss);
+      expect(runLeanNat(`K.realized_net_gain_c(${args})`)).toBe(gain);
+      expect(runLeanNat(`K.realized_net_loss_c(${args})`)).toBe(loss);
     }
   });
 
-  const bendBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const leanBool = (b: boolean): string => (b ? "True{}" : "False{}");
 
   it("candidate gates match passesMeasuredCandidateGates (incl. boundaries)", () => {
     const vectors = [
@@ -429,7 +429,7 @@ describeIf("bend parity", () => {
       },
       {
         // Exact 1.5x boundary excluded from parity vectors (TS float
-        // 1.2*1.5 < 1.8 in binary); the Bend law states intended strict->.
+        // 1.2*1.5 < 1.8 in binary); the Lean law states intended strict->.
         feesKnown: true,
         ratio: 1.79,
         min: 1.2,
@@ -497,10 +497,10 @@ describeIf("bend parity", () => {
         v.tvl,
         v.minTvl,
       );
-      const bend = runBendBool(
-        `K.candidate_gates(${bendBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${bendBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${bendBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
+      const lean = runLeanBool(
+        `K.candidate_gates(${leanBool(v.feesKnown)}, ${Math.round(v.ratio * 1000)}n, ${Math.round(v.min * 1000)}n, ${leanBool(v.volKnown)}, ${Math.round(v.auth * 1000)}n, ${leanBool(v.binKnown)}, ${Math.round(v.binUtil * 1000)}n, ${v.tvl}n, ${v.minTvl}n)`,
       );
-      expect(bend).toBe(ts);
+      expect(lean).toBe(ts);
     }
   });
 
@@ -542,10 +542,10 @@ describeIf("bend parity", () => {
         entryConfidenceForMetrics(m, { referenceBins: 20, confBoost: 0.05 }) * 1000,
       );
       const drift = m.netDriftBins ?? 0;
-      const bend = runBendNat(
-        `K.confidence_from_known(${bendBool(hasMeasuredVolume(m))}, ${Math.round(m.volumeAuthenticity * 1000)}n, ${bendBool(m.binUtilizationKnown)}, ${Math.round(m.binUtilization * 1000)}n, ${bendBool(drift < 0)}, ${Math.abs(drift)}n, 20n, 50n)`,
+      const lean = runLeanNat(
+        `K.confidence_from_known(${leanBool(hasMeasuredVolume(m))}, ${Math.round(m.volumeAuthenticity * 1000)}n, ${leanBool(m.binUtilizationKnown)}, ${Math.round(m.binUtilization * 1000)}n, ${leanBool(drift < 0)}, ${Math.abs(drift)}n, 20n, 50n)`,
       );
-      expect(bend).toBe(BigInt(tsMilli));
+      expect(lean).toBe(BigInt(tsMilli));
     }
   });
 
@@ -584,20 +584,20 @@ describeIf("bend parity", () => {
     for (const [provenance, ratio] of vectors) {
       const m = mk(provenance, ratio);
       const tsMilli = Math.round(laneConfidenceFromMetrics(m, 0.7, 0.1, 0.9) * 1000);
-      const bend = runBendNat(
-        `K.lane_conf(${bendBool(hasMeasuredFees(m))}, ${Math.round(ratio * 1000)}n, 700n, 100n, 900n)`,
+      const lean = runLeanNat(
+        `K.lane_conf(${leanBool(hasMeasuredFees(m))}, ${Math.round(ratio * 1000)}n, 700n, 100n, 900n)`,
       );
-      expect(bend).toBe(BigInt(tsMilli));
+      expect(lean).toBe(BigInt(tsMilli));
     }
   });
 
-  it("equity trailing stop matches Bend kernels (equity/peak/drawdown/fires)", () => {
+  it("equity trailing stop matches Lean kernels (equity/peak/drawdown/fires)", () => {
     // Money vectors in exact cents; TS helpers are the real functions the
     // replay kernel calls (trailingEquityUsd/computeTrailingDrawdown), and
     // trailingStopFires is the kernel's exported fire predicate.
     // TS derives recompounded = max(0, deposited − (legX+legY)) only when
     // BOTH legs are known; vectors carry explicit legs + the recompounded
-    // amount the Bend side should net.
+    // amount the Lean side should net.
     const equityVectors = [
       { mark: 10.0, fees: 0.5, rewards: 0, deposited: 10.0, legX: 4.9, legY: 4.9, recomp: 0.2 },
       { mark: 10.0, fees: 0.3, rewards: 0, deposited: 10.0, legX: 4.85, legY: 4.85, recomp: 0.3 },
@@ -619,10 +619,10 @@ describeIf("bend parity", () => {
         entryAmountXUsd: v.legX,
         entryAmountYUsd: v.legY,
       });
-      const bend = runBendNat(
+      const lean = runLeanNat(
         `K.equity_cents(${Math.round(v.mark * 100)}n, ${Math.round((v.fees + v.rewards) * 100)}n, ${Math.round(v.recomp * 100)}n)`,
       );
-      expect(Number(bend)).toBe(Math.round(ts * 100));
+      expect(Number(lean)).toBe(Math.round(ts * 100));
     }
 
     // Peak ratchet: TS side is the driver's real trackPositionPeak helper.
@@ -632,15 +632,15 @@ describeIf("bend parity", () => {
     ];
     for (const [highest, equity] of peakVectors) {
       const ts = trackPositionPeak(highest, equity);
-      const bend = runBendNat(
+      const lean = runLeanNat(
         `K.equity_peak_c(${Math.round(highest * 100)}n, ${Math.round(equity * 100)}n)`,
       );
-      expect(Number(bend)).toBe(Math.round(ts * 100));
+      expect(Number(lean)).toBe(Math.round(ts * 100));
     }
 
-    // Drawdown milli: TS float ratio vs Bend round_div — vectors chosen off
-    // exact .5-milli boundaries (documented IEEE caveat in kernels.bend) and
-    // at small cent scales (Bend Nat is unary; drawdown is scale-free, and
+    // Drawdown milli: TS float ratio vs Lean round_div — vectors chosen off
+    // exact .5-milli boundaries (documented IEEE caveat in Kernels.lean) and
+    // at small cent scales (Lean Nat is unary; drawdown is scale-free, and
     // (peak−equity)×1000 must stay computable).
     const ddVectors: ReadonlyArray<readonly [number, number]> = [
       [11.0, 9.9],
@@ -655,10 +655,10 @@ describeIf("bend parity", () => {
       // drives the drawdown whenever a peak is recorded.
       const { drawdown } = computeTrailingDrawdown(equity, highest, 123.45);
       const tsMilli = Math.max(0, Math.round(drawdown * 1000));
-      const bend = runBendNat(
+      const lean = runLeanNat(
         `K.drawdown_milli(${Math.round(highest * 100)}n, ${Math.round(equity * 100)}n)`,
       );
-      expect(Number(bend)).toBe(tsMilli);
+      expect(Number(lean)).toBe(tsMilli);
     }
 
     const fireVectors = [
@@ -676,13 +676,13 @@ describeIf("bend parity", () => {
         breaches: v.breaches,
         requiredCycles: v.required,
       });
-      const bend = runBendBool(
-        `K.trailing_fires(${bendBool(v.isLaunch)}, ${Math.round(v.dd * 1000)}n, ${Math.round(v.pct * 1000)}n, ${v.breaches}n, ${v.required}n)`,
+      const lean = runLeanBool(
+        `K.trailing_fires(${leanBool(v.isLaunch)}, ${Math.round(v.dd * 1000)}n, ${Math.round(v.pct * 1000)}n, ${v.breaches}n, ${v.required}n)`,
       );
-      expect(bend).toBe(ts);
+      expect(lean).toBe(ts);
     }
 
-    // Counter transition parity (Bend has no launch arg — launch pass-through
+    // Counter transition parity (Lean has no launch arg — launch pass-through
     // is pinned by the kernel unit tests, not by this kernel).
     const countVectors = [
       { breached: true, prev: 0 },
@@ -693,12 +693,12 @@ describeIf("bend parity", () => {
     ] as const;
     for (const v of countVectors) {
       const ts = nextTrailingBreachCount(false, v.breached, v.prev);
-      const bend = runBendNat(`K.next_breach_count(${bendBool(v.breached)}, ${v.prev}n)`);
-      expect(Number(bend)).toBe(ts);
+      const lean = runLeanNat(`K.next_breach_count(${leanBool(v.breached)}, ${v.prev}n)`);
+      expect(Number(lean)).toBe(ts);
     }
 
-    // DOCUMENTED DIVERGENCE (milli quantization band, kernels.bend): a 10.04%
-    // dip breaches the TS float compare at a 10% stop, but Bend milli rounds
+    // DOCUMENTED DIVERGENCE (milli quantization band, Kernels.lean): a 10.04%
+    // dip breaches the TS float compare at a 10% stop, but Lean milli rounds
     // to 100 and trailing_fires' strict > holds. Pinned explicitly so the
     // band can never silently widen. Peak 2500c/equity 2249c = 10.04%.
     const { drawdown: bandDrawdown } = computeTrailingDrawdown(22.49, 25.0, 25.0);
@@ -711,10 +711,10 @@ describeIf("bend parity", () => {
         requiredCycles: 1,
       }),
     ).toBe(true);
-    expect(runBendNat("K.drawdown_milli(2500n, 2249n)")).toBe(100n);
-    expect(runBendBool("K.trailing_fires(False{}, 100n, 100n, 1n, 1n)")).toBe(false);
+    expect(runLeanNat("K.drawdown_milli(2500n, 2249n)")).toBe(100n);
+    expect(runLeanBool("K.trailing_fires(False{}, 100n, 100n, 1n, 1n)")).toBe(false);
 
-    // TA maturity floor (BR8): TS ms vs Bend hours/cents on hour-exact
+    // TA maturity floor (BR8): TS ms vs Lean hours/cents on hour-exact
     // vectors (break-even identity divides evenly by construction).
     const H = 3_600_000;
     const maturityVectors = [
@@ -736,10 +736,10 @@ describeIf("bend parity", () => {
         fallbackMs: v.fallbackH * H,
         staticMinHoldMs: v.staticH * H,
       });
-      const bend = runBendNat(
-        `K.ta_maturity_h(${bendBool(v.floor)}, ${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n, ${v.staticH}n)`,
+      const lean = runLeanNat(
+        `K.ta_maturity_h(${leanBool(v.floor)}, ${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n, ${v.staticH}n)`,
       );
-      expect(Number(bend) * H).toBe(tsMs);
+      expect(Number(lean) * H).toBe(tsMs);
     }
   });
 
@@ -763,10 +763,10 @@ describeIf("bend parity", () => {
         currentAprPct: v.current / 1000,
         regressionPct: v.pctMilli / 1000,
       });
-      const bend = runBendBool(
+      const lean = runLeanBool(
         `K.yield_regression_fires(${v.current}n, ${v.entry}n, ${v.pctMilli}n)`,
       );
-      expect(bend).toBe(ts);
+      expect(lean).toBe(ts);
     }
 
     // Dynamic maturity core (resolveExitMaturityMs) vs ta_maturity_dynamic_h.
@@ -785,10 +785,10 @@ describeIf("bend parity", () => {
         roundTripCostUsd: v.rt,
         fallbackMs: v.fallbackH * H,
       });
-      const bend = runBendNat(
+      const lean = runLeanNat(
         `K.ta_maturity_dynamic_h(${Math.round(v.accrued * 100)}n, ${Math.round(v.rt * 100)}n, ${v.ageH}n, ${v.fallbackH}n)`,
       );
-      expect(Number(bend) * H).toBe(tsMs);
+      expect(Number(lean) * H).toBe(tsMs);
     }
 
     // BR10: expected-profit frontier (measurable ∧ gross ≤ cost + minNet).
@@ -803,10 +803,10 @@ describeIf("bend parity", () => {
     for (const v of profitVectors) {
       const expectedC = v.grossC - v.costC;
       const ts = v.measurable && expectedC <= v.minNetC;
-      const bend = runBendBool(
-        `K.expected_profit_blocks(${bendBool(v.measurable)}, ${v.grossC}n, ${v.costC}n, ${v.minNetC}n)`,
+      const lean = runLeanBool(
+        `K.expected_profit_blocks(${leanBool(v.measurable)}, ${v.grossC}n, ${v.costC}n, ${v.minNetC}n)`,
       );
-      expect(bend).toBe(ts);
+      expect(lean).toBe(ts);
     }
   });
 
@@ -838,10 +838,10 @@ describeIf("bend parity", () => {
       const expected = expectedEnterProfitUsd({ ...params, ...c });
       const tsBlocks = expected !== null && expected <= 0;
       const grossC = expected === null ? 0 : Math.round((expected + roundTripUsd) * 100);
-      const bend = runBendBool(
-        `K.expected_profit_blocks(${bendBool(expected !== null)}, ${grossC}n, ${Math.round(roundTripUsd * 100)}n, 0n)`,
+      const lean = runLeanBool(
+        `K.expected_profit_blocks(${leanBool(expected !== null)}, ${grossC}n, ${Math.round(roundTripUsd * 100)}n, 0n)`,
       );
-      expect(bend).toBe(tsBlocks);
+      expect(lean).toBe(tsBlocks);
     }
 
     // BR11: volume-authenticity frontier.
@@ -853,10 +853,10 @@ describeIf("bend parity", () => {
     ] as const;
     for (const v of authVectors) {
       const ts = v.measured && v.authMilli / 1000 < v.thresholdMilli / 1000;
-      const bend = runBendBool(
-        `K.volume_auth_fires(${bendBool(v.measured)}, ${v.authMilli}n, ${v.thresholdMilli}n)`,
+      const lean = runLeanBool(
+        `K.volume_auth_fires(${leanBool(v.measured)}, ${v.authMilli}n, ${v.thresholdMilli}n)`,
       );
-      expect(bend).toBe(ts);
+      expect(lean).toBe(ts);
     }
 
     // AX-I: normal-lane cap frontier (cap 0 = unlimited).
@@ -869,106 +869,106 @@ describeIf("bend parity", () => {
     ] as const;
     for (const v of laneVectors) {
       const ts = laneCapAllows(v.open, v.cap);
-      const bend = runBendBool(`K.lane_cap_allows(${v.open}n, ${v.cap}n)`);
-      expect(bend).toBe(ts);
+      const lean = runLeanBool(`K.lane_cap_allows(${v.open}n, ${v.cap}n)`);
+      expect(lean).toBe(ts);
     }
   });
 
-  it("TA P&L gate matches the Bend gate (off/on, unknown ratio, floor) (#237)", () => {
+  it("TA P&L gate matches the Lean gate (off/on, unknown ratio, floor) (#237)", () => {
     const cases = [
       {
         require: false,
         net: -1,
         ratio: null,
-        bend: "K.ta_pnl_gate(False{}, False{}, False{}, 2000n, 120n)",
+        lean: "K.ta_pnl_gate(False{}, False{}, False{}, 2000n, 120n)",
       },
       {
         require: true,
         net: 1,
         ratio: null,
-        bend: "K.ta_pnl_gate(True{}, True{}, False{}, 0n, 120n)",
+        lean: "K.ta_pnl_gate(True{}, True{}, False{}, 0n, 120n)",
       },
       {
         require: true,
         net: -1,
         ratio: null,
-        bend: "K.ta_pnl_gate(True{}, False{}, False{}, 2000n, 120n)",
+        lean: "K.ta_pnl_gate(True{}, False{}, False{}, 2000n, 120n)",
       },
       {
         require: true,
         net: Number.NaN,
         ratio: null,
-        bend: "K.ta_pnl_gate(True{}, False{}, False{}, 2000n, 120n)",
+        lean: "K.ta_pnl_gate(True{}, False{}, False{}, 2000n, 120n)",
       },
       {
         require: true,
         net: -1,
         ratio: 1.2,
-        bend: "K.ta_pnl_gate(True{}, False{}, True{}, 120n, 120n)",
+        lean: "K.ta_pnl_gate(True{}, False{}, True{}, 120n, 120n)",
       },
       {
         require: true,
         net: -1,
         ratio: 1.19,
-        bend: "K.ta_pnl_gate(True{}, False{}, True{}, 119n, 120n)",
+        lean: "K.ta_pnl_gate(True{}, False{}, True{}, 119n, 120n)",
       },
     ];
     for (const c of cases) {
-      expect(runBendBool(c.bend)).toBe(tsTaGate(c.require, c.net, c.ratio));
+      expect(runLeanBool(c.lean)).toBe(tsTaGate(c.require, c.net, c.ratio));
     }
   });
 
-  it("TA reasoning label matches the Bend label kernel (#237)", () => {
+  it("TA reasoning label matches the Lean label kernel (#237)", () => {
     const cases = [
-      { net: 1, bend: "K.ta_label(0n, True{})" },
-      { net: 0, bend: "K.ta_label(0n, True{})" },
-      { net: -1, bend: "K.ta_label(100n, True{})" },
-      { net: Number.NaN, bend: "K.ta_label(0n, False{})" },
+      { net: 1, lean: "K.ta_label(0n, True{})" },
+      { net: 0, lean: "K.ta_label(0n, True{})" },
+      { net: -1, lean: "K.ta_label(100n, True{})" },
+      { net: Number.NaN, lean: "K.ta_label(0n, False{})" },
     ];
     for (const c of cases) {
-      expect(runBendNat(c.bend)).toBe(BigInt(tsTaLabelCode(c.net)));
+      expect(runLeanNat(c.lean)).toBe(BigInt(tsTaLabelCode(c.net)));
     }
   });
 
-  it("TA hold floor matches the Bend hold kernel (#237)", () => {
+  it("TA hold floor matches the Lean hold kernel (#237)", () => {
     const cases = [
-      { age: 0, floor: 0, bend: "K.ta_hold_ok(0n, 0n)" },
-      { age: 0, floor: 1, bend: "K.ta_hold_ok(0n, 1n)" },
-      { age: 1, floor: 1, bend: "K.ta_hold_ok(1n, 1n)" },
-      { age: 2, floor: 1, bend: "K.ta_hold_ok(2n, 1n)" },
+      { age: 0, floor: 0, lean: "K.ta_hold_ok(0n, 0n)" },
+      { age: 0, floor: 1, lean: "K.ta_hold_ok(0n, 1n)" },
+      { age: 1, floor: 1, lean: "K.ta_hold_ok(1n, 1n)" },
+      { age: 2, floor: 1, lean: "K.ta_hold_ok(2n, 1n)" },
     ];
     for (const c of cases) {
-      expect(runBendBool(c.bend)).toBe(tsTaHoldVotes(c.age, c.floor));
+      expect(runLeanBool(c.lean)).toBe(tsTaHoldVotes(c.age, c.floor));
     }
   });
 
   it("TA RSI threshold matches the strict-overbought kernel (#237)", () => {
     const at90 = taExhaustionSignals(TA_TRIGGER_CLOSES, 90);
     const at100 = taExhaustionSignals(TA_TRIGGER_CLOSES, 100);
-    expect(runBendBool("K.ta_rsi_trips(100n, 90n)")).toBe(at90?.rsiOverbought);
-    expect(runBendBool("K.ta_rsi_trips(100n, 100n)")).toBe(at100?.rsiOverbought);
-    expect(runBendBool("K.ta_rsi_trips(90n, 90n)")).toBe(false);
-    expect(runBendBool("K.ta_rsi_trips(91n, 90n)")).toBe(true);
+    expect(runLeanBool("K.ta_rsi_trips(100n, 90n)")).toBe(at90?.rsiOverbought);
+    expect(runLeanBool("K.ta_rsi_trips(100n, 100n)")).toBe(at100?.rsiOverbought);
+    expect(runLeanBool("K.ta_rsi_trips(90n, 90n)")).toBe(false);
+    expect(runLeanBool("K.ta_rsi_trips(91n, 90n)")).toBe(true);
   });
 
   // Spec mirror of the decidePositionExit chain shape (program.ts:10959-10970
   // is 5-way with no 1n/2n/3n projection): TP-ladder hit wins over
   // TA-exhaustion, which wins over any loss-side signal; none ->
   // hold/scale-in (0n). Mirrors native exit_order_precedence.
-  it("exit order picks TP(1n) over TA(2n) over loss(3n) over none (kernels.bend:exit_order)", () => {
-    expect(runBendNat("K.exit_order(True{}, True{}, True{})")).toBe(
+  it("exit order picks TP(1n) over TA(2n) over loss(3n) over none (Kernels.lean:exit_order)", () => {
+    expect(runLeanNat("K.exit_order(True{}, True{}, True{})")).toBe(
       BigInt(tsExitOrder(true, true, true)),
     );
-    expect(runBendNat("K.exit_order(False{}, True{}, True{})")).toBe(
+    expect(runLeanNat("K.exit_order(False{}, True{}, True{})")).toBe(
       BigInt(tsExitOrder(false, true, true)),
     );
-    expect(runBendNat("K.exit_order(False{}, False{}, True{})")).toBe(
+    expect(runLeanNat("K.exit_order(False{}, False{}, True{})")).toBe(
       BigInt(tsExitOrder(false, false, true)),
     );
-    expect(runBendNat("K.exit_order(False{}, False{}, False{})")).toBe(
+    expect(runLeanNat("K.exit_order(False{}, False{}, False{})")).toBe(
       BigInt(tsExitOrder(false, false, false)),
     );
-    expect(runBendNat("K.exit_order(True{}, False{}, False{})")).toBe(
+    expect(runLeanNat("K.exit_order(True{}, False{}, False{})")).toBe(
       BigInt(tsExitOrder(true, false, false)),
     );
   });
@@ -977,7 +977,7 @@ describeIf("bend parity", () => {
   // entryMomentumBoost / normalEntryConfidence). Vectors span the thousandths
   // range, including sub-unit drift: 2 bins into a 20-bin reference at the
   // default 0.05 weight is 0.005, which a coarser fixed point truncated to zero.
-  it("momentum boost is bounded and never credits a falling pool (kernels.bend:momentum_scaled)", () => {
+  it("momentum boost is bounded and never credits a falling pool (Kernels.lean:momentum_scaled)", () => {
     for (const [drift, ref, weight] of [
       [-30, 20, 0.05],
       [0, 20, 0.05],
@@ -991,12 +991,12 @@ describeIf("bend parity", () => {
       const ts = entryMomentumBoost(drift, ref, weight);
       const sign = drift < 0 ? "True{}" : "False{}";
       expect(
-        runBendNat(`K.momentum_scaled(${sign}, ${Math.abs(drift)}n, ${ref}n, ${toMilli(weight)})`),
+        runLeanNat(`K.momentum_scaled(${sign}, ${Math.abs(drift)}n, ${ref}n, ${toMilli(weight)})`),
       ).toBe(BigInt(Math.round(ts * 1000)));
     }
   });
 
-  it("normal-ENTER confidence floors, lifts, and caps at 0.85 (kernels.bend:normal_conf_milli)", () => {
+  it("normal-ENTER confidence floors, lifts, and caps at 0.85 (Kernels.lean:normal_conf_milli)", () => {
     const opts = { referenceBins: 20, confBoost: 0.05 };
     for (const [feeIl, drift] of [
       [0, 0],
@@ -1007,7 +1007,7 @@ describeIf("bend parity", () => {
       [1.25, 0],
       [1.25, 1],
       [10, 0],
-      // Absurd fees for the ceiling pin. Keep the magnitude small: Bend's Nat is
+      // Absurd fees for the ceiling pin. Keep the magnitude small: Lean's Nat is
       // unary, and `toMilli(20_000)` is a 20-million-successor literal that times
       // the prover out without testing anything the 40x case does not.
       [40, 20],
@@ -1017,7 +1017,7 @@ describeIf("bend parity", () => {
       const ts = normalEntryConfidence(feeIl, drift, opts);
       const sign = drift < 0 ? "True{}" : "False{}";
       expect(
-        runBendNat(
+        runLeanNat(
           `K.normal_conf_milli(${toMilli(feeIl)}, ${sign}, ${Math.abs(drift)}n, 20n, ${toMilli(
             opts.confBoost,
           )})`,

@@ -1,0 +1,360 @@
+import PrismFormal.Kernels
+
+/-!
+# Laws: strategy invariants (the `lake build` proof gate).
+
+Ported law-for-law from the retired Bend `LAWS.bend` in the Lean migration
+(2026-12); theorem names match the Bend law names. Add new laws here
+alongside the kernel + TS parity vectors. Closed and Bool-quantified laws
+close by `decide`; Nat-quantified laws reduce definitionally after `intro`.
+-/
+
+theorem band_runaway : (clamp_thr (1392) (30) (300)) = 300 := by decide
+
+theorem band_cap_twenty : (clamp_thr (2000) (30) (300)) = 300 := by decide
+
+theorem band_floor : (clamp_thr (5) (30) (300)) = 30 := by decide
+
+theorem band_passthrough : (clamp_thr (120) (30) (300)) = 120 := by decide
+
+theorem evolve_single_nudge : (evolve_thr (120) (true) (1060) (100) (20) (100) (30) (300)) = 144 := by decide
+
+theorem evolve_ceiling_pins : (evolve_thr (280) (true) (1060) (100) (20) (100) (30) (300)) = 300 := by decide
+
+theorem evolve_floor_pins : (evolve_thr (30) (false) (50) (100) (20) (100) (30) (300)) = 30 := by decide
+
+theorem modeled_never_blocks_enter : ∀ (a : Bool) (k : Bool), (enter_blocked (a) (k) (10) (120)) = ((a) && (k)) := by decide
+
+theorem high_ratio_never_blocks : ∀ (a : Bool) (k : Bool), (enter_blocked (a) (k) (500) (120)) = false := by decide
+
+theorem modeled_never_forces_exit : ∀ (k : Bool) (m : Bool), (fee_exit_fires (k) (m) (10)) = ((k) && (m)) := by decide
+
+theorem capital_exit_free : ∀ (c : Nat), (capital_exit (true) (c)) = true := by intro c; rfl
+
+theorem capital_exit_quiet : ∀ (c : Nat), (capital_exit (false) (c)) = false := by intro c; rfl
+
+theorem accrual_datapi_only : ∀ (p : Bool) (o : Bool), (accrual_allowed (p) (o) (false)) = false := by decide
+
+theorem accrual_paper_no_pubkey : ∀ (p : Bool) (o : Bool), (accrual_allowed (p) (o) (true)) = ((p) && ((!(o)))) := by decide
+
+theorem drift_strict_floor : ∀ (m : Nat), (drift_rejects (true) (m) (8)) = (decide ((8) < (m))) := by intro m; rfl
+
+theorem drift_uphill_passes : ∀ (m : Nat), (drift_rejects (false) (m) (8)) = false := by intro m; rfl
+
+theorem ta_overbought_fires : ∀ (b : Bool) (m : Bool), (ta_exhausted (true) (b) (m)) = ((b) || (m)) := by decide
+
+theorem ta_single_signal_quiet : ∀ (b : Bool) (m : Bool), (ta_exhausted (false) (b) (m)) = false := by decide
+
+theorem ta_cold_start_quiet : (ta_exhausted (true) (false) (false)) = false := by decide
+
+theorem ta_gate_disabled_quiet : ∀ (k : Bool) (e : Bool) (b : Bool), (ta_enter_blocked (false) (k) (e) (b)) = false := by decide
+
+theorem ta_gate_unknown_quiet : ∀ (e : Bool) (b : Bool), (ta_enter_blocked (true) (false) (e) (b)) = false := by decide
+
+theorem ta_gate_top_blocks : ∀ (b : Bool), (ta_enter_blocked (true) (true) (true) (b)) = true := by decide
+
+theorem ta_gate_broken_blocks : ∀ (e : Bool), (ta_enter_blocked (true) (true) (e) (true)) = true := by decide
+
+theorem ta_gate_calm_allows : (ta_enter_blocked (true) (true) (false) (false)) = false := by decide
+
+theorem flat_round_trip_no_gain : (realized_gain_c (2288) (300) (0) (0) (1988)) = 0 := by decide
+
+theorem flat_round_trip_no_loss : (realized_loss_c (2288) (300) (0) (0) (1988)) = 0 := by decide
+
+theorem rent_booked_as_profit_without_overhead : (realized_gain_c (2288) (0) (0) (0) (1988)) = 300 := by decide
+
+theorem overhead_never_credits : (net_withdrawn (2288) (300)) = 1988 := by decide
+
+theorem overhead_above_withdrawal_floors : (net_withdrawn (200) (300)) = 0 := by decide
+
+theorem real_loss_still_loss : (realized_loss_c (1800) (300) (0) (0) (1988)) = 488 := by decide
+
+theorem real_loss_not_a_gain : (realized_gain_c (1800) (300) (0) (0) (1988)) = 0 := by decide
+
+theorem real_gain_survives : (realized_gain_c (2500) (300) (0) (0) (1988)) = 212 := by decide
+
+theorem prior_fees_credit : (realized_gain_c (2288) (300) (500) (0) (1988)) = 500 := by decide
+
+theorem close_costs_on_flat_trip_are_loss : (realized_net_loss_c (2288) (300) (25) (0) (0) (1988)) = 25 := by decide
+
+theorem close_costs_on_flat_trip_no_gain : (realized_net_gain_c (2288) (300) (25) (0) (0) (1988)) = 0 := by decide
+
+theorem close_costs_reduce_gain : (realized_net_gain_c (2500) (300) (25) (0) (0) (1988)) = 187 := by decide
+
+theorem fees_cover_close_costs : (realized_net_gain_c (2288) (300) (25) (500) (0) (1988)) = 475 := by decide
+
+theorem close_costs_saturate_at_zero : (realized_net_gain_c (200) (300) (50) (0) (0) (1988)) = 0 := by decide
+
+theorem close_costs_saturation_loss_counts_all_debits : (realized_net_loss_c (200) (300) (50) (0) (0) (1988)) = 2138 := by decide
+
+theorem halt_arms_on_real_loss : (halt_armed (true) (488) (350)) = true := by decide
+
+theorem halt_quiet_at_threshold : (halt_armed (true) (350) (350)) = false := by decide
+
+theorem halt_quiet_on_profit : ∀ (m : Nat), (halt_armed (false) (m) (350)) = false := by intro m; rfl
+
+theorem break_even_30bps_at_71pct : (break_even_days (30) (7100)) = 1 := by decide
+
+theorem break_even_60bps_at_71pct : (break_even_days (60) (7100)) = 3 := by decide
+
+theorem break_even_60bps_at_450pct : (break_even_days (60) (45000)) = 0 := by decide
+
+theorem break_even_hotter_pool_not_longer : (decide (((break_even_days (60) (45000))) ≤ ((break_even_days (60) (7100))))) = true := by decide
+
+theorem entry_overhead_is_the_gap : (entry_overhead_c (3171) (2749)) = 422 := by decide
+
+theorem entry_overhead_never_negative : (entry_overhead_c (2000) (2749)) = 0 := by decide
+
+theorem ta_rebalance_absent_is_gain : (ta_gain_c (1011) (0) (0) (0) (0) (1000) (0) (10)) = 1 := by decide
+
+theorem ta_rebalance_cost_flips_to_loss : (ta_loss_c (1011) (0) (0) (0) (0) (1000) (2) (10)) = 1 := by decide
+
+theorem ta_pending_fees_flip_to_gain : (ta_gain_c (980) (0) (0) (30) (0) (1000) (0) (5)) = 5 := by decide
+
+theorem ta_pending_rewards_flip_to_gain : (ta_gain_c (980) (0) (0) (0) (30) (1000) (0) (5)) = 5 := by decide
+
+theorem ta_without_pending_is_loss : (ta_loss_c (980) (0) (0) (0) (0) (1000) (0) (5)) = 25 := by decide
+
+theorem ta_claimed_fees_and_rewards_credit : (ta_gain_c (1000) (10) (2) (0) (0) (1000) (0) (0)) = 12 := by decide
+
+theorem ta_flat_net_is_no_loss : (ta_loss_c (1000) (0) (0) (0) (0) (1000) (0) (0)) = 0 := by decide
+
+theorem ta_loss_label_never_profit : ∀ (k : Bool), (decide (((ta_label (25) (k))) < (2))) = true := by decide
+
+theorem ta_label_loss_is_losing : (ta_label (25) (true)) = 1 := by decide
+
+theorem ta_label_zero_loss_is_profit : (ta_label (0) (true)) = 2 := by decide
+
+theorem ta_label_unknown_is_unknown : (ta_label (25) (false)) = 0 := by decide
+
+theorem ta_known_requires_mark : (ta_known (false) (true) (true) (true)) = false := by decide
+
+theorem ta_known_requires_pending : (ta_known (true) (false) (true) (true)) = false := by decide
+
+theorem ta_known_requires_overhead : (ta_known (true) (true) (false) (true)) = false := by decide
+
+theorem ta_known_requires_net_amounts : (ta_known (true) (true) (true) (false)) = false := by decide
+
+theorem ta_known_when_all_present : (ta_known (true) (true) (true) (true)) = true := by decide
+
+theorem ta_nonnegative_zero_loss : (ta_nonnegative (true) (0)) = true := by decide
+
+theorem ta_loss_is_never_nonnegative : ∀ (k : Bool), (ta_nonnegative (k) (25)) = false := by decide
+
+theorem ta_gate_off_never_blocks : ∀ (r : Bool), (ta_pnl_gate (false) (false) (r) (2000) (120)) = true := by decide
+
+theorem ta_gate_nonnegative_passes_without_ratio : (ta_pnl_gate (true) (true) (false) (0) (120)) = true := by decide
+
+theorem ta_gate_loss_ratio_at_floor_passes : (ta_pnl_gate (true) (false) (true) (120) (120)) = true := by decide
+
+theorem ta_gate_loss_ratio_below_floor_fails : (ta_pnl_gate (true) (false) (true) (119) (120)) = false := by decide
+
+theorem ta_gate_unknown_ratio_equals_nonnegative : ∀ (n : Bool), (ta_pnl_gate (true) (n) (false) (2000) (120)) = n := by decide
+
+theorem ta_hold_disabled_passes : (ta_hold_ok (0) (0)) = true := by decide
+
+theorem ta_hold_at_floor_passes : (ta_hold_ok (3500) (3500)) = true := by decide
+
+theorem ta_hold_below_floor_blocks : (ta_hold_ok (3499) (3500)) = false := by decide
+
+theorem ta_rsi_strictly_above_trips : (ta_rsi_trips (91) (90)) = true := by decide
+
+theorem ta_rsi_at_threshold_holds : (ta_rsi_trips (90) (90)) = false := by decide
+
+theorem ta_rsi_threshold_100_never_trips : (ta_rsi_trips (100) (100)) = false := by decide
+
+theorem ta_vote_all_gates_fire : (ta_vote (true) (true) (true) (true)) = true := by decide
+
+theorem ta_vote_disabled_quiet : (ta_vote (false) (true) (true) (true)) = false := by decide
+
+theorem ta_vote_hold_gate_quiet : (ta_vote (true) (false) (true) (true)) = false := by decide
+
+theorem ta_vote_confluence_quiet : (ta_vote (true) (true) (false) (true)) = false := by decide
+
+theorem ta_vote_pnl_gate_quiet : (ta_vote (true) (true) (true) (false)) = false := by decide
+
+theorem floor_inclusive_at_boundary : (pool_admitted (5000) (5000)) = true := by decide
+
+theorem floor_rejects_below : (pool_admitted (4999) (5000)) = false := by decide
+
+theorem relaxed_floor_keeps_admitted_pool : (pool_admitted (6000) (300)) = true := by decide
+
+theorem tightened_floor_drops_pool : (pool_admitted (6000) (7000)) = false := by decide
+
+theorem capacity_bounded_by_top_k : (active_count (500) (40) (80)) = 40 := by decide
+
+theorem capacity_bounded_by_max_pools : (active_count (500) (100) (80)) = 80 := by decide
+
+theorem capacity_never_exceeds_universe : (active_count (7) (40) (80)) = 7 := by decide
+
+theorem hold_break_even_exact : (break_even_hold_h (500) (4) (25)) = 80 := by decide
+
+theorem hold_zero_cost_is_immediate : (break_even_hold_h (0) (4) (25)) = 0 := by decide
+
+theorem hold_faster_fees_shorter : (decide (((break_even_hold_h (500) (4) (50))) ≤ ((break_even_hold_h (500) (4) (25))))) = true := by decide
+
+theorem hold_bigger_cost_longer : (decide (((break_even_hold_h (2500) (4) (100))) ≤ ((break_even_hold_h (500) (4) (100))))) = false := by decide
+
+theorem maturity_uses_measured_hold : (maturity_gate_s (1) (12) (true)) = 1 := by decide
+
+theorem maturity_uses_measured_hold_even_when_long : (maturity_gate_s (264) (12) (true)) = 264 := by decide
+
+theorem maturity_falls_back_when_unknown : (maturity_gate_s (0) (12) (false)) = 12 := by decide
+
+theorem maturity_explicit_cap_applies_only_when_asked : (maturity_gate_capped_s (264) (24)) = 24 := by decide
+
+theorem maturity_explicit_cap_is_a_floor_when_under : (maturity_gate_capped_s (1) (24)) = 1 := by decide
+
+theorem hard_floor_survives_low_evolution : (with_hard_floor (10) (120)) = 120 := by decide
+
+theorem hard_floor_survives_high_evolution : (with_hard_floor (500) (120)) = 500 := by decide
+
+theorem hard_floor_at_exact_boundary : (with_hard_floor (120) (120)) = 120 := by decide
+
+theorem momentum_negative_never_credits : ∀ (m : Nat), (momentum_scaled (true) (m) (20) (50)) = 0 := by intro m; rfl
+
+theorem momentum_zero_drift_quiet : (momentum_scaled (false) (0) (20) (50)) = 0 := by decide
+
+theorem momentum_unknown_reference_quiet : (momentum_scaled (false) (20) (0) (50)) = 0 := by decide
+
+theorem momentum_quarter_reference : (momentum_scaled (false) (5) (20) (200)) = 50 := by decide
+
+theorem momentum_sub_unit_kept : (momentum_scaled (false) (2) (20) (50)) = 5 := by decide
+
+theorem momentum_rounds_half_up : (momentum_scaled (false) (1) (20) (50)) = 3 := by decide
+
+theorem momentum_rounds_down_below_half : (momentum_scaled (false) (1) (20) (10)) = 1 := by decide
+
+theorem momentum_saturates_at_reference : (momentum_scaled (false) (20) (20) (50)) = 50 := by decide
+
+theorem momentum_past_reference_saturates : (momentum_scaled (false) (500) (20) (50)) = 50 := by decide
+
+theorem confidence_static_floor : (normal_conf_milli (0) (false) (0) (20) (50)) = 500 := by decide
+
+theorem confidence_momentum_reaches_floor : (normal_conf_milli (2000) (false) (20) (20) (50)) = 650 := by decide
+
+theorem confidence_sub_unit_momentum : (normal_conf_milli (1200) (false) (2) (20) (50)) = 565 := by decide
+
+theorem confidence_rounds_half_up : (normal_conf_milli (1200) (false) (1) (20) (50)) = 563 := by decide
+
+theorem confidence_combined_rounding : (normal_conf_milli (1250) (false) (1) (20) (50)) = 565 := by decide
+
+theorem confidence_falling_no_lift : (normal_conf_milli (1200) (true) (40) (20) (50)) = 560 := by decide
+
+theorem confidence_ceiling_pin : (normal_conf_milli (10000) (false) (0) (20) (50)) = 850 := by decide
+
+theorem confidence_ceiling_holds_with_momentum : (normal_conf_milli (20000) (false) (20) (20) (50)) = 850 := by decide
+
+theorem confidence_monotone_in_fee_il : (decide (((normal_conf_milli (1200) (false) (0) (20) (50))) ≤ ((normal_conf_milli (2400) (false) (0) (20) (50))))) = true := by decide
+
+theorem candidate_happy_path : (candidate_gates (true) (2500) (1200) (true) (900) (true) (600) (100000) (25000)) = true := by decide
+
+theorem candidate_heuristic_never : (candidate_gates (true) (2500) (1200) (false) (900) (true) (600) (100000) (25000)) = false := by decide
+
+theorem candidate_ratio_at_1p5_fails : (candidate_gates (true) (1800) (1200) (true) (900) (true) (600) (100000) (25000)) = false := by decide
+
+theorem candidate_auth_at_0p8_fails : (candidate_gates (true) (2500) (1200) (true) (800) (true) (600) (100000) (25000)) = false := by decide
+
+theorem candidate_unknown_fees_skip_ratio_leg : (candidate_gates (false) (0) (1200) (true) (900) (true) (600) (100000) (25000)) = true := by decide
+
+theorem known_conf_unknown_everything_is_base : (confidence_from_known (false) (0) (false) (0) (true) (0) (20) (50)) = 500 := by decide
+
+theorem known_conf_vol_only_below_auth_floor : (confidence_from_known (true) (700) (false) (0) (true) (0) (20) (50)) = 600 := by decide
+
+theorem known_conf_signals_sum : (confidence_from_known (true) (900) (true) (600) (false) (20) (20) (50)) = 785 := by decide
+
+theorem known_conf_ceiling : (confidence_from_known (true) (1000) (true) (1000) (false) (20) (20) (50)) = 850 := by decide
+
+theorem lane_conf_unmeasured_is_base : (lane_conf (false) (20000) (700) (100) (900)) = 700 := by decide
+
+theorem lane_conf_measured_formula : (lane_conf (true) (1000) (700) (100) (900)) = 800 := by decide
+
+theorem lane_conf_measured_cap : (lane_conf (true) (20000) (700) (100) (900)) = 900 := by decide
+
+theorem equity_adds_net_banked : (equity_cents (10000) (500) (200)) = 10300 := by decide
+
+theorem equity_fully_recompounded_is_mark : (equity_cents (10000) (300) (300)) = 10000 := by decide
+
+theorem equity_never_below_mark : (equity_cents (10000) (100) (900)) = 10000 := by decide
+
+theorem equity_peak_ratchets : (equity_peak_c (11000) (10300)) = 11000 := by decide
+
+theorem equity_peak_takes_new_high : (equity_peak_c (11000) (11500)) = 11500 := by decide
+
+theorem drawdown_ten_percent : (drawdown_milli (11000) (9900)) = 100 := by decide
+
+theorem drawdown_milli_quantizes_down_to_threshold : (drawdown_milli (10000) (8996)) = 100 := by decide
+
+theorem drawdown_at_peak_zero : (drawdown_milli (11000) (11000)) = 0 := by decide
+
+theorem drawdown_above_peak_zero : (drawdown_milli (11000) (12000)) = 0 := by decide
+
+theorem drawdown_zero_peak_zero : (drawdown_milli (0) (5000)) = 0 := by decide
+
+theorem breach_count_increments : (next_breach_count (true) (1)) = 2 := by decide
+
+theorem breach_count_resets_on_recovery : (next_breach_count (false) (3)) = 0 := by decide
+
+theorem trailing_fires_when_confirmed : (trailing_fires (false) (150) (100) (2) (2)) = true := by decide
+
+theorem trailing_single_breach_holds : (trailing_fires (false) (150) (100) (1) (2)) = false := by decide
+
+theorem trailing_at_threshold_holds : (trailing_fires (false) (100) (100) (5) (2)) = false := by decide
+
+theorem trailing_launch_exempt : (trailing_fires (true) (900) (100) (9) (2)) = false := by decide
+
+theorem ta_maturity_floor_off_is_static : (ta_maturity_h (false) (9999) (10) (100) (12) (2)) = 2 := by decide
+
+theorem ta_maturity_cliff_guard : (ta_maturity_h (true) (1) (500) (1) (12) (0)) = 12 := by decide
+
+theorem ta_maturity_breakeven_at_cover : (ta_maturity_h (true) (100) (100) (6) (12) (0)) = 6 := by decide
+
+theorem ta_maturity_breakeven_halves : (ta_maturity_h (true) (200) (100) (6) (12) (0)) = 3 := by decide
+
+theorem ta_maturity_zero_age_fallback : (ta_maturity_h (true) (100) (100) (0) (12) (0)) = 12 := by decide
+
+theorem ta_maturity_zero_roundtrip_fallback : (ta_maturity_h (true) (100) (0) (6) (12) (0)) = 12 := by decide
+
+theorem ta_maturity_static_dominates : (ta_maturity_h (true) (200) (100) (6) (12) (24)) = 24 := by decide
+
+theorem ta_maturity_uncovered_static_wins : (ta_maturity_h (true) (1) (500) (1) (12) (24)) = 24 := by decide
+
+theorem ta_maturity_subhour_rounds_to_zero : (ta_maturity_h (true) (300) (100) (1) (12) (0)) = 0 := by decide
+
+theorem ta_maturity_subcent_rounds_to_fallback : (ta_maturity_h (true) (0) (0) (6) (12) (0)) = 12 := by decide
+
+theorem yield_regression_fires_below_half : (yield_regression_fires (4000) (10000) (500)) = true := by decide
+
+theorem yield_regression_at_threshold_holds : (yield_regression_fires (5000) (10000) (500)) = false := by decide
+
+theorem yield_regression_zero_entry_holds : (yield_regression_fires (100) (0) (500)) = false := by decide
+
+theorem yield_regression_zero_current_holds : (yield_regression_fires (0) (10000) (500)) = false := by decide
+
+theorem yield_regression_slight_decay_holds : (yield_regression_fires (9000) (10000) (500)) = false := by decide
+
+theorem yield_regression_zero_pct_never_fires : (yield_regression_fires (100) (10000) (0)) = false := by decide
+
+theorem expected_profit_unmeasurable_passes : (expected_profit_blocks (false) (0) (9999) (0)) = false := by decide
+
+theorem expected_profit_zero_gross_blocks : (expected_profit_blocks (true) (0) (500) (0)) = true := by decide
+
+theorem expected_profit_profitable_passes : (expected_profit_blocks (true) (1000) (100) (0)) = false := by decide
+
+theorem expected_profit_frontier_blocks : (expected_profit_blocks (true) (600) (500) (100)) = true := by decide
+
+theorem expected_profit_past_frontier_passes : (expected_profit_blocks (true) (601) (500) (100)) = false := by decide
+
+theorem expected_profit_min_net_shifts_frontier : (expected_profit_blocks (true) (550) (500) (100)) = true := by decide
+
+theorem volume_auth_fires_below_threshold : (volume_auth_fires (true) (650) (700)) = true := by decide
+
+theorem volume_auth_at_threshold_holds : (volume_auth_fires (true) (700) (700)) = false := by decide
+
+theorem volume_auth_unmeasured_never_fires : (volume_auth_fires (false) (0) (700)) = false := by decide
+
+theorem lane_cap_zero_means_unlimited : (lane_cap_allows (99) (0)) = true := by decide
+
+theorem lane_cap_below_allows : (lane_cap_allows (2) (3)) = true := by decide
+
+theorem lane_cap_at_cap_blocks : (lane_cap_allows (3) (3)) = false := by decide
