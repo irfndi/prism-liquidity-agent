@@ -82,7 +82,7 @@ export function resolveExitMaturityMs(input: ExitMaturityInput): number {
  * `regressionPct` of the entry-time baseline marks dead capital. All three
  * conditions mirror live checkYieldRegressionExit: a positive entry
  * baseline (recorded at ENTER, measured prints only), a positive current
- * print, and a STRICT below-threshold decay. Bend twin: `yield_regression_fires`.
+ * print, and a STRICT below-threshold decay. Lean twin: `yield_regression_fires`.
  */
 export function yieldRegressionFires(input: {
   readonly entryAprPct: number | null;

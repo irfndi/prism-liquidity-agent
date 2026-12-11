@@ -1041,7 +1041,7 @@ export function normalEntryConfidence(
  * back door on the normal/launch lanes (a gecko pool's binStep-modeled
  * ratio could push confidence across the 0.65 risk line in EITHER
  * direction, while every other consumer excludes it). Measured fees use
- * the static formula unchanged (Bend-proved kernel); unmeasured pools
+ * the static formula unchanged (Lean-proved kernel); unmeasured pools
  * derive confidence from the signals that ARE known (measured volume
  * authenticity + on-chain bin utilization) plus the same momentum boost.
  */

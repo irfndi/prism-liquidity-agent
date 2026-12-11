@@ -1,7 +1,7 @@
 //! prismd — paper-first Rust host (Phase 3 stub).
 //!
 //! Owns process lifecycle, config, scan-loop ticks, SQLite reads, and the
-//! call points where Bend kernels + Jev soft consult plug in. TS engine
+//! call points where Lean kernels + Jev soft consult plug in. TS engine
 //! remains source of truth until parity is green; this binary only SHADOWS.
 
 use std::env;
@@ -16,7 +16,7 @@ pub const FEE_IL_MIN: f64 = 0.3;
 pub const FEE_IL_MAX: f64 = 3.0;
 
 /// Clamp an evolved `min_fee_il_ratio` into `[0.3, 3.0]`.
-/// Mirrors the TS clamp; Bend `LAWS.bend` will enforce the same band.
+/// Mirrors the TS clamp; Lean `PrismFormal/Laws.lean` enforces the same band.
 pub fn clamp_fee_il(v: f64) -> f64 {
     v.clamp(FEE_IL_MIN, FEE_IL_MAX)
 }
@@ -83,8 +83,8 @@ pub fn hodl_value_usd(
 /// SHADOW-only IL-dominance trigger: IL exceeds fees by factor and floor.
 /// Mirrors `engine/program.ts` `isIlDominant` (ilUsd > 0 && ilUsd >
 /// fees × factor && ilUsd > minUsd). Exact comparison, host-native floats
-/// (no Bend kernel — F32 compares are uninterpreted axioms per
-/// bend/README.md:15-17). `None` on missing/non-finite legs (never fires).
+/// (no Lean kernel — F32 compares are uninterpreted axioms per
+/// native/lean/README.md:15-17). `None` on missing/non-finite legs (never fires).
 /// DIVERGENCE (documented, shadow-only): TS also gates on protection-enabled,
 /// out-of-range, and known entry legs at the computeIlDominance call site —
 /// the caller applies those gates, this fn is the pure trigger.
@@ -1066,90 +1066,67 @@ pub fn jev_soft_gate(enabled: bool, fetched: Result<f64, &str>) -> Option<f64> {
     fetched.ok()
 }
 
-/// Bend subprocess bridge: shells the `bend` CLI against the kernels source
-/// embedded at compile time, so the binary needs no on-disk `kernels.bend`
-/// at runtime. Mirrors `bench/bend-parity-harness.ts`: write a tiny probe
-/// file importing the kernels, run `bend probe.bend`, parse stdout. Every
-/// entry point fails OPEN (`Err`/timeout collapses to `None` at the call
-/// site) — a missing or slow `bend` binary must never block a tick.
-mod bend {
-    use std::fs;
-    use std::path::PathBuf;
+/// Lean subprocess bridge: shells the `prism-kernels` CLI (compiled from
+/// `native/lean/Main.lean` against `PrismFormal/Kernels.lean`), so the
+/// binary needs no on-disk kernel sources at runtime. Mirrors
+/// `bench/lean-parity-harness.ts`: spawn with kernel name + argv args,
+/// parse stdout. Every entry point fails OPEN (`Err`/timeout collapses to
+/// `None` at the call site) — a missing or slow kernels binary must never
+/// block a tick.
+mod lean {
     use std::process::Command;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// Kernels source embedded at build time (native/bend/kernels.bend).
-    const KERNELS_SRC: &str = include_str!("../../bend/kernels.bend");
-    const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-    fn probe_dir() -> std::io::Result<PathBuf> {
-        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("prismd-bend-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
-    }
-
-    /// Run a probe expression against the embedded kernels, bounded by
+    /// Run one kernel probe against the `prism-kernels` binary, bounded by
     /// `PROBE_TIMEOUT`. On timeout the spawning thread is abandoned (the
     /// channel receiver stops waiting) rather than blocking the caller —
-    /// a hung `bend` process leaks a thread, never a stuck tick.
-    fn run_probe(bend_bin: &str, expr: &str, ret: &str) -> Result<String, String> {
-        let dir = probe_dir().map_err(|e| format!("tempdir: {e}"))?;
-        fs::write(dir.join("kernels.bend"), KERNELS_SRC)
-            .map_err(|e| format!("write kernels: {e}"))?;
-        fs::write(
-            dir.join("probe.bend"),
-            format!("import kernels.bend as K\ndef main() -> {ret}:\n  {expr}\n"),
-        )
-        .map_err(|e| format!("write probe: {e}"))?;
-
-        let spawned_bin = bend_bin.to_string();
-        let probe_path = dir.join("probe.bend");
+    /// a hung kernels process leaks a thread, never a stuck tick.
+    fn run_kernel(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<String, String> {
+        let spawned_bin = lean_bin.to_string();
+        let kernel = kernel.to_string();
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(Command::new(&spawned_bin).arg(&probe_path).output());
+            let _ = tx.send(Command::new(&spawned_bin).arg(&kernel).args(&args).output());
         });
-        let result = match rx.recv_timeout(PROBE_TIMEOUT) {
+        match rx.recv_timeout(PROBE_TIMEOUT) {
             Ok(Ok(out)) if out.status.success() => String::from_utf8(out.stdout)
                 .map(|s| s.trim().to_string())
-                .map_err(|e| format!("non-utf8 bend output: {e}")),
+                .map_err(|e| format!("non-utf8 kernels output: {e}")),
             Ok(Ok(out)) => Err(format!(
-                "bend exited {:?}: {}",
+                "prism-kernels exited {:?}: {}",
                 out.status.code(),
                 String::from_utf8_lossy(&out.stderr)
             )),
-            Ok(Err(e)) => Err(format!("spawn {bend_bin}: {e}")),
-            Err(_) => Err(format!("bend probe exceeded {PROBE_TIMEOUT:?}")),
-        };
-        let _ = fs::remove_dir_all(&dir);
-        result
-    }
-
-    /// Run a `Nat`-valued kernel expression, e.g. `K.clamp_thr(1392n, 30n, 300n)`.
-    fn run_nat(bend_bin: &str, expr: &str) -> Result<u64, String> {
-        let out = run_probe(bend_bin, expr, "Nat")?;
-        out.strip_suffix('n')
-            .and_then(|d| d.parse::<u64>().ok())
-            .ok_or_else(|| format!("unparseable Bend Nat output: {out:?}"))
-    }
-
-    /// Run a `Bool`-valued kernel expression, e.g. `K.fee_exit_fires(True{}, True{}, 40n)`.
-    fn run_bool(bend_bin: &str, expr: &str) -> Result<bool, String> {
-        match run_probe(bend_bin, expr, "Bool")?.as_str() {
-            "True{}" => Ok(true),
-            "False{}" => Ok(false),
-            other => Err(format!("unparseable Bend Bool output: {other:?}")),
+            Ok(Err(e)) => Err(format!("spawn {lean_bin}: {e}")),
+            Err(_) => Err(format!("kernels probe exceeded {PROBE_TIMEOUT:?}")),
         }
     }
 
-    fn bool_lit(b: bool) -> &'static str {
+    /// Run a Nat-valued kernel, e.g. `clamp_thr` with `["1392", "30", "300"]`.
+    fn run_nat(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<u64, String> {
+        let out = run_kernel(lean_bin, kernel, args)?;
+        out.parse::<u64>()
+            .map_err(|_| format!("unparseable kernels Nat output: {out:?}"))
+    }
+
+    /// Run a Bool-valued kernel, e.g. `fee_exit_fires` with `["true", "true", "40"]`.
+    fn run_bool(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<bool, String> {
+        match run_kernel(lean_bin, kernel, args)?.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!("unparseable kernels Bool output: {other:?}")),
+        }
+    }
+
+    fn bool_arg(b: bool) -> &'static str {
         if b {
-            "True{}"
+            "true"
         } else {
-            "False{}"
+            "false"
         }
     }
 
@@ -1160,7 +1137,7 @@ mod bend {
     /// runner/launch exempt at call site). Sign/magnitude split keeps Nat
     /// total: `neg=true, mag=m` means -m bins. `None` on any failure or
     /// non-finite/overflowing input; never acted on by this host.
-    pub fn drift_rejects(bend_bin: &str, net_drift_bins: f64, floor_bins: f64) -> Option<bool> {
+    pub fn drift_rejects(lean_bin: &str, net_drift_bins: f64, floor_bins: f64) -> Option<bool> {
         if !net_drift_bins.is_finite() || !floor_bins.is_finite() {
             return None;
         }
@@ -1171,32 +1148,41 @@ mod bend {
         let neg = drift < 0.0;
         let mag = drift.abs().clamp(0.0, u64::MAX as f64) as u64;
         let floor_mag = floor.abs().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!("K.drift_rejects({}, {mag}n, {floor_mag}n)", bool_lit(neg));
-        match run_bool(bend_bin, &expr) {
+        let mag_s = mag.to_string();
+        let floor_s = floor_mag.to_string();
+        match run_bool(
+            lean_bin,
+            "drift_rejects",
+            &[bool_arg(neg), &mag_s, &floor_s],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend drift_rejects unavailable: {e}");
+                eprintln!("[prismd] lean drift_rejects unavailable: {e}");
                 None
             }
         }
     }
 
     /// Clamp an evolved `min_fee_il_ratio` into `[0.3, 3.0]` via the proven
-    /// `K.clamp_thr` kernel (`native/bend/kernels.bend`; LAWS `band_runaway` /
+    /// `K.clamp_thr` kernel (`native/lean/PrismFormal/Kernels.lean`; LAWS `band_runaway` /
     /// `band_cap_twenty` / `band_floor` / `band_passthrough`). Fixed-point
-    /// x100 mapping matches `bench/bend-parity-harness.ts`. `None` on any
+    /// x100 mapping matches `bench/lean-parity-harness.ts`. `None` on any
     /// failure — callers fall back to the host's own `clamp_fee_il`.
-    pub fn clamp_fee_il(bend_bin: &str, ratio: f64) -> Option<f64> {
+    pub fn clamp_fee_il(lean_bin: &str, ratio: f64) -> Option<f64> {
         if !ratio.is_finite() {
             return None;
         }
         let nat = (ratio * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
         let lo = (super::FEE_IL_MIN * 100.0).round() as u64;
         let hi = (super::FEE_IL_MAX * 100.0).round() as u64;
-        match run_nat(bend_bin, &format!("K.clamp_thr({nat}n, {lo}n, {hi}n)")) {
+        match run_nat(
+            lean_bin,
+            "clamp_thr",
+            &[&nat.to_string(), &lo.to_string(), &hi.to_string()],
+        ) {
             Ok(n) => Some(n as f64 / 100.0),
             Err(e) => {
-                eprintln!("[prismd] bend clamp_fee_il unavailable, using native clamp: {e}");
+                eprintln!("[prismd] lean clamp_fee_il unavailable, using native clamp: {e}");
                 None
             }
         }
@@ -1209,7 +1195,7 @@ mod bend {
     /// non-finite input; never acted on by this host.
     #[allow(clippy::too_many_arguments)]
     pub fn evolve_thr(
-        bend_bin: &str,
+        lean_bin: &str,
         current: f64,
         up: bool,
         lift_num: f64,
@@ -1227,20 +1213,29 @@ mod bend {
             return None;
         }
         let nat = |v: f64| (v * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!(
-            "K.evolve_thr({}n, {}, {}n, {}n, {}n, 100n, {}n, {}n)",
-            nat(current),
-            bool_lit(up),
-            nat(lift_num),
-            nat(lift_den),
-            nat(max_change_pct),
-            nat(lo),
-            nat(hi)
-        );
-        match run_nat(bend_bin, &expr) {
+        let cur_s = nat(current).to_string();
+        let ln_s = nat(lift_num).to_string();
+        let ld_s = nat(lift_den).to_string();
+        let mc_s = nat(max_change_pct).to_string();
+        let lo_s = nat(lo).to_string();
+        let hi_s = nat(hi).to_string();
+        match run_nat(
+            lean_bin,
+            "evolve_thr",
+            &[
+                &cur_s,
+                bool_arg(up),
+                &ln_s,
+                &ld_s,
+                &mc_s,
+                "100",
+                &lo_s,
+                &hi_s,
+            ],
+        ) {
             Ok(n) => Some(n as f64 / 100.0),
             Err(e) => {
-                eprintln!("[prismd] bend evolve_thr unavailable: {e}");
+                eprintln!("[prismd] lean evolve_thr unavailable: {e}");
                 None
             }
         }
@@ -1249,13 +1244,12 @@ mod bend {
     /// SHADOW-only: `K.fee_known` — datapi-only measured flag. Mirrors
     /// `computeMetrics` `feeIlRatioKnown: pool.statsSource === "datapi"`.
     /// Pure bool passthrough; the kernel call proves the wiring, the value
-    /// is the host's own comparison. `None` only when Bend is unavailable.
-    pub fn fee_known(bend_bin: &str, datapi: bool) -> Option<bool> {
-        let expr = format!("K.fee_known({})", bool_lit(datapi));
-        match run_bool(bend_bin, &expr) {
+    /// is the host's own comparison. `None` only when prism-kernels is unavailable.
+    pub fn fee_known(lean_bin: &str, datapi: bool) -> Option<bool> {
+        match run_bool(lean_bin, "fee_known", &[bool_arg(datapi)]) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend fee_known unavailable: {e}");
+                eprintln!("[prismd] lean fee_known unavailable: {e}");
                 None
             }
         }
@@ -1267,20 +1261,19 @@ mod bend {
     /// 0.5, `feeIlRatioKnown`, position age >= `MIN_YIELD_EXIT_AGE_MS`) —
     /// NOT its hold-bias override, which stays TS-only. `None` on any
     /// failure or non-finite `ratio`; never acted on by this host.
-    pub fn fee_exit_fires(bend_bin: &str, known: bool, mature: bool, ratio: f64) -> Option<bool> {
+    pub fn fee_exit_fires(lean_bin: &str, known: bool, mature: bool, ratio: f64) -> Option<bool> {
         if !ratio.is_finite() {
             return None;
         }
         let nat = (ratio * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!(
-            "K.fee_exit_fires({}, {}, {nat}n)",
-            bool_lit(known),
-            bool_lit(mature)
-        );
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "fee_exit_fires",
+            &[bool_arg(known), bool_arg(mature), &nat.to_string()],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend fee_exit_fires unavailable: {e}");
+                eprintln!("[prismd] lean fee_exit_fires unavailable: {e}");
                 None
             }
         }
@@ -1293,7 +1286,7 @@ mod bend {
     /// ratio < evolved/banded floor. Observational only — this host does
     /// not admit candidates yet.
     pub fn enter_blocked(
-        bend_bin: &str,
+        lean_bin: &str,
         il_on: bool,
         known: bool,
         ratio: f64,
@@ -1304,15 +1297,19 @@ mod bend {
         }
         let r = (ratio * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
         let f = (floor * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!(
-            "K.enter_blocked({}, {}, {r}n, {f}n)",
-            bool_lit(il_on),
-            bool_lit(known)
-        );
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "enter_blocked",
+            &[
+                bool_arg(il_on),
+                bool_arg(known),
+                &r.to_string(),
+                &f.to_string(),
+            ],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend enter_blocked unavailable: {e}");
+                eprintln!("[prismd] lean enter_blocked unavailable: {e}");
                 None
             }
         }
@@ -1325,16 +1322,19 @@ mod bend {
     /// ledger (deposited/current/claimed, floorPct = min(maxLossPct,1)), the
     /// kernel proves confidence can never veto it (LAWS `capital_exit_free` /
     /// `capital_exit_quiet`). Observational only — never acted on.
-    pub fn capital_exit(bend_bin: &str, danger: bool, confidence: f64) -> Option<bool> {
+    pub fn capital_exit(lean_bin: &str, danger: bool, confidence: f64) -> Option<bool> {
         if !confidence.is_finite() {
             return None;
         }
         let conf = (confidence * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!("K.capital_exit({}, {conf}n)", bool_lit(danger));
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "capital_exit",
+            &[bool_arg(danger), &conf.to_string()],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend capital_exit unavailable: {e}");
+                eprintln!("[prismd] lean capital_exit unavailable: {e}");
                 None
             }
         }
@@ -1347,26 +1347,28 @@ mod bend {
     /// MACD-green histogram). The TS side computes the three bools from
     /// `pool_snapshots.current_price` history; this wrapper takes them
     /// precomputed, so no F32 indicator math enters the host either. `None`
-    /// only when Bend is unavailable; never acted on. Unwired until the TS
+    /// only when prism-kernels is unavailable; never acted on. Unwired until the TS
     /// side lands (kernel exercised via CLI probes, LAWS pending strategy
-    /// review); exercised by `ta_exhausted_truth_table` + bend-parity TA-exhaustion `it` until the tick shadow takes bools.
+    /// review); exercised by `ta_exhausted_truth_table` + lean-parity TA-exhaustion `it` until the tick shadow takes bools.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn ta_exhausted(
-        bend_bin: &str,
+        lean_bin: &str,
         rsi_overbought: bool,
         above_bb_upper: bool,
         macd_first_green: bool,
     ) -> Option<bool> {
-        let expr = format!(
-            "K.ta_exhausted({}, {}, {})",
-            bool_lit(rsi_overbought),
-            bool_lit(above_bb_upper),
-            bool_lit(macd_first_green)
-        );
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "ta_exhausted",
+            &[
+                bool_arg(rsi_overbought),
+                bool_arg(above_bb_upper),
+                bool_arg(macd_first_green),
+            ],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend ta_exhausted unavailable: {e}");
+                eprintln!("[prismd] lean ta_exhausted unavailable: {e}");
                 None
             }
         }
@@ -1379,21 +1381,19 @@ mod bend {
     /// === "datapi"`, program.ts:10197-10202). Observational only — this host
     /// does not accrue or write anything.
     pub fn accrual_allowed(
-        bend_bin: &str,
+        lean_bin: &str,
         paper: bool,
         onchain: bool,
         datapi: bool,
     ) -> Option<bool> {
-        let expr = format!(
-            "K.accrual_allowed({}, {}, {})",
-            bool_lit(paper),
-            bool_lit(onchain),
-            bool_lit(datapi)
-        );
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "accrual_allowed",
+            &[bool_arg(paper), bool_arg(onchain), bool_arg(datapi)],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend accrual_allowed unavailable: {e}");
+                eprintln!("[prismd] lean accrual_allowed unavailable: {e}");
                 None
             }
         }
@@ -1407,17 +1407,15 @@ mod bend {
     /// `checkDeterministicExits` (soak-untouched). DRY-RUN wired per-tick
     /// with tp/TA stubbed false + stored loss legs (see tick); full wiring
     /// waits on `ta-exhaustion.ts` for real TA verdicts.
-    pub fn exit_order(bend_bin: &str, tp_hit: bool, ta_hit: bool, loss_hit: bool) -> Option<u64> {
-        let expr = format!(
-            "K.exit_order({}, {}, {})",
-            bool_lit(tp_hit),
-            bool_lit(ta_hit),
-            bool_lit(loss_hit)
-        );
-        match run_nat(bend_bin, &expr) {
+    pub fn exit_order(lean_bin: &str, tp_hit: bool, ta_hit: bool, loss_hit: bool) -> Option<u64> {
+        match run_nat(
+            lean_bin,
+            "exit_order",
+            &[bool_arg(tp_hit), bool_arg(ta_hit), bool_arg(loss_hit)],
+        ) {
             Ok(n) => Some(n),
             Err(e) => {
-                eprintln!("[prismd] bend exit_order unavailable: {e}");
+                eprintln!("[prismd] lean exit_order unavailable: {e}");
                 None
             }
         }
@@ -1431,14 +1429,13 @@ mod bend {
     /// the proven COMPARISON (at-or-below direction) both the live cap and the
     /// tighter-cap probe consult, with the direction pinned by law instead of
     /// by two Rust call sites. The floor magnitude is computed HERE in native
-    /// f64 (deposited × min(pct,1)) because Bend's `Nat` is unary — a kernel
-    /// `Nat.mul(100000n, 35n)` costs 20-50s per probe (measured); the kernel
+    /// f64 (deposited × min(pct,1)) — the host keeps f64 dollars, the kernel
     /// owns the comparison, not the arithmetic. USD legs → Nat cents (×100,
     /// round); `pnl_neg` projects `pnl < 0` (magnitude = |pnl|). `None` on
     /// non-finite/negative-floor legs (caller fail-open: the native
     /// `loss_cap_danger` still votes). Observational only — never acted on.
     pub fn loss_magnitude_fires(
-        bend_bin: &str,
+        lean_bin: &str,
         pnl_usd: Option<f64>,
         deposited_usd: Option<f64>,
         max_loss_pct: f64,
@@ -1447,9 +1444,7 @@ mod bend {
         if !pnl.is_finite() || !dep.is_finite() || !max_loss_pct.is_finite() {
             return None;
         }
-        // Floor computed natively: Bend `Nat` is unary, so multiplying inside
-        // the kernel (`Nat.mul(100000n, 35n)`) builds 3.5M successor nodes and
-        // a probe takes 20-50s (measured). The kernel owns the proven
+        // Floor computed natively in host f64 dollars. The kernel owns the proven
         // COMPARISON (at-or-below); arithmetic stays native f64 like
         // `loss_cap_danger` (position-loss-cap.ts:22-40).
         let floor_usd = dep * max_loss_pct.min(1.0);
@@ -1459,14 +1454,14 @@ mod bend {
         let neg = pnl < 0.0;
         let mag = (pnl.abs() * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
         let floor_cents = (floor_usd * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!(
-            "K.loss_magnitude_fires({}, {mag}n, {floor_cents}n)",
-            bool_lit(neg)
-        );
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "loss_magnitude_fires",
+            &[bool_arg(neg), &mag.to_string(), &floor_cents.to_string()],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend loss_magnitude_fires unavailable: {e}");
+                eprintln!("[prismd] lean loss_magnitude_fires unavailable: {e}");
                 None
             }
         }
@@ -1479,7 +1474,7 @@ mod bend {
     /// can never fire even with a $0 mark. `None` on non-finite legs
     /// (caller fail-open: dust never blocks). Observational only.
     pub fn dust_exit_fires(
-        bend_bin: &str,
+        lean_bin: &str,
         floor_on: bool,
         mark_usd: Option<f64>,
         floor_usd: Option<f64>,
@@ -1490,14 +1485,18 @@ mod bend {
         }
         let mark_cents = (mark * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
         let floor_cents = (floor * 100.0).round().clamp(0.0, u64::MAX as f64) as u64;
-        let expr = format!(
-            "K.dust_exit_fires({}, {mark_cents}n, {floor_cents}n)",
-            bool_lit(floor_on)
-        );
-        match run_bool(bend_bin, &expr) {
+        match run_bool(
+            lean_bin,
+            "dust_exit_fires",
+            &[
+                bool_arg(floor_on),
+                &mark_cents.to_string(),
+                &floor_cents.to_string(),
+            ],
+        ) {
             Ok(b) => Some(b),
             Err(e) => {
-                eprintln!("[prismd] bend dust_exit_fires unavailable: {e}");
+                eprintln!("[prismd] lean dust_exit_fires unavailable: {e}");
                 None
             }
         }
@@ -1512,7 +1511,7 @@ mod bend {
 /// - `HELIUS_API_KEY`, `TYPESAFE_API_KEY` (`TYPESAFEAI_API` legacy alias),
 ///   `JEV_BASE_URL`, `JEV_MODEL`, `JEV_TIMEOUT_MS`: passthrough only — read
 ///   from env, never logged; startup reports set/unset at most.
-/// - `JEV_ENABLED`, `BEND_BIN` (default `bend`): as before.
+/// - `JEV_ENABLED`, `LEAN_BIN` (default `prism-kernels`): as before.
 ///
 /// Absent = documented default; present-but-garbage = `Err` (fail-closed:
 /// `main` exits non-zero rather than shadowing with a guessed value).
@@ -1699,7 +1698,7 @@ mod config {
         pub jev_base_url: String,
         pub jev_model: String,
         pub jev_timeout_ms: u64,
-        pub bend_bin: String,
+        pub lean_bin: String,
         pub min_yield_exit_age_ms: i64,
         pub paper_trading: bool,
         pub il_protection_enabled: bool,
@@ -2690,7 +2689,7 @@ mod config {
                 jev_base_url: parse_jev_base_url(env::var("JEV_BASE_URL").ok().as_deref()),
                 jev_model: parse_jev_model(env::var("JEV_MODEL").ok().as_deref()),
                 jev_timeout_ms: parse_jev_timeout_ms(env::var("JEV_TIMEOUT_MS").ok().as_deref())?,
-                bend_bin: env::var("BEND_BIN").unwrap_or_else(|_| "bend".into()),
+                lean_bin: env::var("LEAN_BIN").unwrap_or_else(|_| "prism-kernels".into()),
                 min_yield_exit_age_ms: parse_min_yield_exit_age_ms(
                     env::var("MIN_YIELD_EXIT_AGE_MS").ok().as_deref(),
                 )?,
@@ -3372,7 +3371,7 @@ fn write_shadow_observation(sqlite_path: &str, tick: u64, decision: &str) {
 /// Native half of the evolution shadow: mean-normalized winner-vs-loser lift
 /// for one signal. Mirrors `engine/strategy-service.ts` `computeSignalLift`
 /// (winners pnl>0 vs losers pnl≤0; 0 when either side empty; range-normalized
-/// by max(|winMean|,|loseMean|,1e-9)). `None` on empty/non-finite — the Bend
+/// by max(|winMean|,|loseMean|,1e-9)). `None` on empty/non-finite — the Lean
 /// `evolve_thr up` flag simply stays false and the leg holds.
 fn signal_lift(signals: &[(f64, f64)]) -> Option<f64> {
     let (mut sw, mut nw, mut sl, mut nl) = (0.0, 0i64, 0.0, 0i64);
@@ -4067,21 +4066,21 @@ fn tick(cfg: &config::Config, n: u64) {
     for s in &shadows {
         let fires = s
             .ratio
-            .and_then(|r| bend::fee_exit_fires(&cfg.bend_bin, s.known, s.mature, r));
-        let accrual = bend::accrual_allowed(&cfg.bend_bin, cfg.paper_trading, s.onchain, s.known);
+            .and_then(|r| lean::fee_exit_fires(&cfg.lean_bin, s.known, s.mature, r));
+        let accrual = lean::accrual_allowed(&cfg.lean_bin, cfg.paper_trading, s.onchain, s.known);
         // ENTER floor uses the banded floor: TS consults evolvedThresholds
         // (banded into [0.3,3.0]) here, not the raw config floor; the host
         // has no evolution state, so it shadows against its own native clamp
-        // of the same config value (host clamp = Bend clamp_thr, LAWS-proven).
+        // of the same config value (host clamp = Lean clamp_thr, law-proven).
         let floor = clamp_fee_il(cfg.min_fee_il_ratio);
         let blocked = s.ratio.and_then(|r| {
-            bend::enter_blocked(&cfg.bend_bin, cfg.il_protection_enabled, s.known, r, floor)
+            lean::enter_blocked(&cfg.lean_bin, cfg.il_protection_enabled, s.known, r, floor)
         });
         // Drift shadow: TS consults the in-memory binHistory ring (last -
         // first); the host reads the same values from persisted snapshots.
         // Cold start (None) -> 0.0, matching TS, never rejects.
         let drift = s.net_drift_bins.unwrap_or(0.0);
-        let drift_rejects = bend::drift_rejects(&cfg.bend_bin, drift, cfg.max_negative_drift_bins);
+        let drift_rejects = lean::drift_rejects(&cfg.lean_bin, drift, cfg.max_negative_drift_bins);
         // Loss-cap shadow: native danger from the ledger + proven kernel
         // proving confidence can never veto it (LAWS capital_exit_free /
         // capital_exit_quiet). Observational only — never exits.
@@ -4104,12 +4103,12 @@ fn tick(cfg: &config::Config, n: u64) {
         );
         // Confidence 1.0 matches TS conf1PositionExit (program.ts:10595-10603);
         // the kernel drops it either way (LAWS capital_exit_free/quiet).
-        let capital = danger.and_then(|d| bend::capital_exit(&cfg.bend_bin, d, 1.0));
+        let capital = danger.and_then(|d| lean::capital_exit(&cfg.lean_bin, d, 1.0));
         // Proven loss-magnitude floor (2026-09-20 URANUS-SOL wave): the kernel
         // twin of the SAME native predicate above (mark PnL ≤ -(deposited ×
         // min(pct,1))), so the at-or-below direction is pinned by law rather
         // than by two Rust call sites. Agreement check only — host `danger`
-        // stays the voter, exactly like `bend_known` below; a mismatch is
+        // stays the voter, exactly like `lean_known` below; a mismatch is
         // logged and the host wins (fail-open), never acted on.
         // PnL legs mirror positionMarkPnlUsd (position-loss-cap.ts:22-40);
         // missing/non-finite legs → None (no consult).
@@ -4132,8 +4131,8 @@ fn tick(cfg: &config::Config, n: u64) {
             }
             _ => None,
         };
-        let loss_magnitude_kernel = bend::loss_magnitude_fires(
-            &cfg.bend_bin,
+        let loss_magnitude_kernel = lean::loss_magnitude_fires(
+            &cfg.lean_bin,
             loss_mark_pnl,
             s.deposited_usd,
             cfg.max_position_loss_pct,
@@ -4141,7 +4140,7 @@ fn tick(cfg: &config::Config, n: u64) {
         if let (Some(native), Some(kernel)) = (danger, loss_magnitude_kernel) {
             if native != kernel {
                 eprintln!(
-                    "[prismd] bend loss_magnitude_fires DISAGREES with native danger: native={native} kernel={kernel} (host wins, fail-open)"
+                    "[prismd] lean loss_magnitude_fires DISAGREES with native danger: native={native} kernel={kernel} (host wins, fail-open)"
                 );
             }
         }
@@ -4149,10 +4148,10 @@ fn tick(cfg: &config::Config, n: u64) {
         // host's own datapi comparison — the kernel call proves the wiring,
         // never votes. A mismatch would mean host/kernel disagree on the
         // measured-vs-modeled split, so log it (fail-open: host wins, no panic).
-        let bend_known = bend::fee_known(&cfg.bend_bin, s.known);
-        if bend_known.is_some_and(|b| b != s.known) {
+        let lean_known = lean::fee_known(&cfg.lean_bin, s.known);
+        if lean_known.is_some_and(|b| b != s.known) {
             eprintln!(
-                "[prismd] fee_known mismatch: host={} bend={bend_known:?} (observational, host wins)",
+                "[prismd] fee_known mismatch: host={} lean={lean_known:?} (observational, host wins)",
                 s.known
             );
         }
@@ -4303,18 +4302,18 @@ fn tick(cfg: &config::Config, n: u64) {
             });
         let ta_vote: Option<bool> = match ta_bools {
             Some((rsi_ob, above_bb, first_green)) => {
-                bend::ta_exhausted(&cfg.bend_bin, rsi_ob, above_bb, first_green)
+                lean::ta_exhausted(&cfg.lean_bin, rsi_ob, above_bb, first_green)
             }
             None => None,
         };
         // Exit-order dry-run: tp stubbed + ta-live + stored loss legs.
         let loss_hit = danger == Some(true) || stop_loss == Some(true);
         let exit_order_pick =
-            bend::exit_order(&cfg.bend_bin, false, ta_vote.unwrap_or(false), loss_hit);
+            lean::exit_order(&cfg.lean_bin, false, ta_vote.unwrap_or(false), loss_hit);
         // IL-dominance shadow (program.ts:10264-10297): fires only when IL
         // protection is on AND the position is OOR (fees stopped → pure bleed)
         // AND entry legs price a HODL benchmark AND il > fees × factor + floor.
-        // Host-native floats (no Bend F32 kernel). Fail-open None on any
+        // Host-native floats (no Lean F32 kernel). Fail-open None on any
         // missing leg → never fires. Shadow-only: logs + counter, TS owns EXIT.
         // DIVERGENCE (documented): TS prices HODL off live pool.currentPrice
         // (program.ts:10279) + heuristic currentValueUsd mark; the host uses
@@ -4345,8 +4344,8 @@ fn tick(cfg: &config::Config, n: u64) {
         );
         // Dust-cleanup arm (program.ts:4384-4386): real mark strictly below
         // the threshold, threshold > 0. Host kernel twin; observational only.
-        let dust_fires = bend::dust_exit_fires(
-            &cfg.bend_bin,
+        let dust_fires = lean::dust_exit_fires(
+            &cfg.lean_bin,
             cfg.dust_exit_usd > 0.0,
             s.current_value_usd,
             Some(cfg.dust_exit_usd),
@@ -4359,7 +4358,7 @@ fn tick(cfg: &config::Config, n: u64) {
             s.position_id, s.pool_address, s.deposited_usd, cfg.max_position_loss_pct, s.current_value_usd, dust_fires
         );
         println!(
-            "[prismd] shadow fee_il_exit position={} pool={} known={} bend_known={bend_known:?} mature={} ratio={:?} bend_fires={fires:?} accrual_allowed={accrual:?} enter_blocked={blocked:?} floor={floor} drift={drift} drift_rejects={drift_rejects:?} drift_floor={} loss_danger={danger:?} danger_tighter={danger_tighter:?} capital_exit={capital:?} stop_loss_veto={stop_loss:?} band_width_invalid={width_bad:?} band_contains_active={contained:?} band_width={:?} gas_cost_usd={gas_cost_usd:.4} daily_fees_usd={daily_fees_usd:?} gas_justified={gas_ok:?} rec_prob={rec_prob:?} rec_hold={rec_hold:?} rec_force={rec_force:?} interval_cooled={cooled:?} oor_grace={grace} last_rebal_ms={:?} vol_stddev={vol_stddev:.2} vol_drift_pct={vol_drift_pct:?} vol_thr={} vol_fires={vol_fires:?} entry_shape={entry_shape} shape_drift={shape_drift} range_half_width={range_half_width} pool_bin_step={:?} pool_current_price={:?} loss_hit={loss_hit} exit_order={exit_order_pick:?} ta_depth={ta_depth} ta_rsi_ob={ta_bools:?} ta_vote={ta_vote:?} (observational)",
+            "[prismd] shadow fee_il_exit position={} pool={} known={} lean_known={lean_known:?} mature={} ratio={:?} lean_fires={fires:?} accrual_allowed={accrual:?} enter_blocked={blocked:?} floor={floor} drift={drift} drift_rejects={drift_rejects:?} drift_floor={} loss_danger={danger:?} danger_tighter={danger_tighter:?} capital_exit={capital:?} stop_loss_veto={stop_loss:?} band_width_invalid={width_bad:?} band_contains_active={contained:?} band_width={:?} gas_cost_usd={gas_cost_usd:.4} daily_fees_usd={daily_fees_usd:?} gas_justified={gas_ok:?} rec_prob={rec_prob:?} rec_hold={rec_hold:?} rec_force={rec_force:?} interval_cooled={cooled:?} oor_grace={grace} last_rebal_ms={:?} vol_stddev={vol_stddev:.2} vol_drift_pct={vol_drift_pct:?} vol_thr={} vol_fires={vol_fires:?} entry_shape={entry_shape} shape_drift={shape_drift} range_half_width={range_half_width} pool_bin_step={:?} pool_current_price={:?} loss_hit={loss_hit} exit_order={exit_order_pick:?} ta_depth={ta_depth} ta_rsi_ob={ta_bools:?} ta_vote={ta_vote:?} (observational)",
             s.position_id, s.pool_address, s.known, s.mature, s.ratio, cfg.max_negative_drift_bins, s.upper_bin_id.zip(s.lower_bin_id).map(|(hi, lo)| hi - lo), s.last_rebalance_at_ms, cfg.volatility_exit_stddev, s.pool_bin_step, s.pool_current_price
         );
         if fires == Some(true) {
@@ -4572,8 +4571,8 @@ fn evolve_shadow(cfg: &config::Config) {
         ("util", cur_util, util_lift, 0.05, 0.8),
     ];
     for (name, cur, lift, lo, hi) in legs {
-        let next = bend::evolve_thr(
-            &cfg.bend_bin,
+        let next = lean::evolve_thr(
+            &cfg.lean_bin,
             cur,
             lift > 0.0,
             lift.abs(),
@@ -4589,24 +4588,24 @@ fn evolve_shadow(cfg: &config::Config) {
     }
 }
 
-/// One-shot startup health probe: confirm the deployed `bend` binary agrees
+/// One-shot startup health probe: confirm the deployed `prism-kernels` binary agrees
 /// with the proven `band_runaway` law (1392n -> 300n, the 2026-09 evolution
 /// runaway) before trusting it on the scan path. Non-fatal either way — a
-/// missing/mismatched `bend` only means kernel consults stay fail-open to
+/// missing/mismatched `prism-kernels` only means kernel consults stay fail-open to
 /// the host's native `clamp_fee_il`, exactly as they already do.
-fn bend_health_check(bend_bin: &str) {
-    match bend::clamp_fee_il(bend_bin, 13.92) {
+fn lean_health_check(lean_bin: &str) {
+    match lean::clamp_fee_il(lean_bin, 13.92) {
         Some(v) if v == FEE_IL_MAX => {
-            println!("[prismd] bend={bend_bin} healthy: band_runaway clamp={v}");
+            println!("[prismd] lean-kernels={lean_bin} healthy: band_runaway clamp={v}");
         }
         Some(v) => {
             eprintln!(
-                "[prismd] bend={bend_bin} DISAGREES with native clamp: got={v} want={FEE_IL_MAX}"
+                "[prismd] lean-kernels={lean_bin} DISAGREES with native clamp: got={v} want={FEE_IL_MAX}"
             );
         }
         None => {
             println!(
-                "[prismd] bend={bend_bin} unavailable at startup; kernel consults will fail open"
+                "[prismd] lean-kernels={lean_bin} unavailable at startup; kernel consults will fail open"
             );
         }
     }
@@ -5084,14 +5083,14 @@ fn main() {
         "set"
     };
     println!(
-        "[prismd] paper shadow: sqlite={} interval_ms={} paper_usd={} jev={} bend={} helius={helius} jev_key={jev_key} jup_key={jup_key}",
+        "[prismd] paper shadow: sqlite={} interval_ms={} paper_usd={} jev={} lean_kernels={} helius={helius} jev_key={jev_key} jup_key={jup_key}",
         cfg.sqlite_path,
         cfg.scan_interval_ms,
         cfg.paper_portfolio_usd,
         cfg.jev_enabled,
-        cfg.bend_bin
+        cfg.lean_bin
     );
-    bend_health_check(&cfg.bend_bin);
+    lean_health_check(&cfg.lean_bin);
     if cfg.agent_http_port != 0 {
         let port = cfg.agent_http_port;
         std::thread::Builder::new()
@@ -6943,74 +6942,72 @@ mod tests {
         assert_eq!(jev_soft_gate(true, Ok(0.72)), Some(0.72)); // pass-through only
     }
 
-    /// Mirrors `bench/bend-parity-harness.ts`'s `isBendAvailable`: skip (do
-    /// not fail) subprocess-dependent tests when `bend` is absent, e.g. on a
-    /// dev machine or a CI job that does not install it.
-    /// Resolved `bend` binary path, or None. Installer moved the binary in
-    /// 2.0.21+: probe the current `~/.bend/bend/bin/bend` layout, the legacy
-    /// `~/.bend/bin/bend`, then PATH. Gated tests skip (never fail) when none
-    /// resolve. Returns the PATH so wrappers don't re-do PATH lookup (which
-    /// fails when the installer dir isn't on PATH).
-    fn bend_bin() -> Option<String> {
-        let home = std::env::var("HOME").unwrap_or_default();
+    /// Mirrors `bench/lean-parity-harness.ts`'s `isLeanAvailable`: skip (do
+    /// not fail) subprocess-dependent tests when `prism-kernels` is absent,
+    /// e.g. on a dev machine or a CI job that does not build it.
+    /// Resolved `prism-kernels` binary path, or None: `$LEAN_BIN`, then the
+    /// Lake build output relative to this crate (`../lean/.lake/build/bin`),
+    /// then PATH. The probe runs the `main` pin kernel (300) because the CLI
+    /// exits 2 on bare invocation. Gated tests skip (never fail) when none
+    /// resolve.
+    fn lean_bin() -> Option<String> {
         let candidates = [
-            std::env::var("BEND_BIN").ok(),
-            Some(format!("{home}/.bend/bend/bin/bend")),
-            Some(format!("{home}/.bend/bin/bend")),
-            Some("bend".to_string()),
+            std::env::var("LEAN_BIN").ok(),
+            Some("../lean/.lake/build/bin/prism-kernels".to_string()),
+            Some("prism-kernels".to_string()),
         ];
         candidates.into_iter().flatten().find(|c| {
             !c.is_empty()
                 && std::process::Command::new(c)
-                    .arg("--help")
+                    .arg("main")
                     .output()
                     .is_ok_and(|o| o.status.success())
         })
     }
 
     #[test]
-    fn bend_clamp_none_on_missing_binary() {
-        // Fail-open regardless of bend availability: a nonexistent binary
+    fn lean_clamp_none_on_missing_binary() {
+        // Fail-open regardless of prism-kernels availability: a nonexistent binary
         // path always collapses to None, never a panic or a hang.
         assert_eq!(
-            bend::clamp_fee_il("definitely-not-a-real-binary", 13.92),
+            lean::clamp_fee_il("definitely-not-a-real-binary", 13.92),
             None
         );
     }
 
     #[test]
-    fn bend_clamp_none_on_nonfinite() {
-        for enabled in ["bend", "definitely-not-a-real-binary"] {
-            assert_eq!(bend::clamp_fee_il(enabled, f64::NAN), None);
-            assert_eq!(bend::clamp_fee_il(enabled, f64::INFINITY), None);
+    fn lean_clamp_none_on_nonfinite() {
+        for enabled in ["prism-kernels", "definitely-not-a-real-binary"] {
+            assert_eq!(lean::clamp_fee_il(enabled, f64::NAN), None);
+            assert_eq!(lean::clamp_fee_il(enabled, f64::INFINITY), None);
         }
     }
 
     #[test]
-    fn bend_clamp_matches_native_for_runaway_law() {
-        let Some(bend_path) = bend_bin() else {
-            eprintln!("skip: bend binary not on PATH");
+    fn lean_clamp_matches_native_for_runaway_law() {
+        let Some(lean_path) = lean_bin() else {
+            eprintln!("skip: prism-kernels not on PATH");
             return;
         };
-        // Golden vector shared with native/bend/LAWS.bend `band_runaway` and
-        // bench/bend-parity.test.ts: the 2026-09 evolution runaway (1.2 lift
-        // to 13.92) pins to the 3.0 ceiling in both the Bend kernel and the
+        // Golden vector shared with native/lean/PrismFormal/Laws.lean `band_runaway` and
+        // bench/lean-parity.test.ts: the 2026-09 evolution runaway (1.2 lift
+        // to 13.92) pins to the 3.0 ceiling in both the Lean kernel and the
         // host's own clamp.
         let native = clamp_fee_il(13.92);
-        let bend_result = bend::clamp_fee_il(&bend_path, 13.92);
-        assert_eq!(bend_result, Some(native));
-        assert_eq!(bend_result, Some(FEE_IL_MAX));
+        let lean_result = lean::clamp_fee_il(&lean_path, 13.92);
+        assert_eq!(lean_result, Some(native));
+        assert_eq!(lean_result, Some(FEE_IL_MAX));
     }
 
     #[test]
-    fn bend_clamp_matches_native_for_floor_and_passthrough() {
-        let Some(bend_path) = bend_bin() else {
-            eprintln!("skip: bend binary not on PATH");
+    fn lean_clamp_matches_native_for_floor_and_passthrough() {
+        let Some(lean_path) = lean_bin() else {
+            eprintln!("skip: prism-kernels not on PATH");
             return;
         };
         for v in [0.0, 0.01, 0.3, 1.5, 3.0, 3.01] {
             assert_eq!(
-                bend::clamp_fee_il(&bend_path, v),
+                lean::clamp_fee_il(&lean_path, v),
                 Some(clamp_fee_il(v)),
                 "v={v}"
             );
@@ -7657,9 +7654,9 @@ mod tests {
             "winners-higher signal must lift positive, got {lift}"
         );
         // One full leg through the real kernel stays banded (LAWS-proven).
-        if let Some(bend_path) = bend_bin() {
-            let next = bend::evolve_thr(&bend_path, 1.5, true, lift.abs(), 1.0, 0.2, 0.3, 3.0);
-            let n = next.expect("bend kernel must answer");
+        if let Some(lean_path) = lean_bin() {
+            let next = lean::evolve_thr(&lean_path, 1.5, true, lift.abs(), 1.0, 0.2, 0.3, 3.0);
+            let n = next.expect("lean kernel must answer");
             assert!(
                 (0.3..=3.0).contains(&n),
                 "evolved leg must stay banded, got {n}"
@@ -7753,38 +7750,38 @@ mod tests {
 
     #[test]
     fn ta_exhausted_truth_table() {
-        // Fail-open without bend: bogus binary always yields None (meaningful
-        // on machines without `bend`); truth table below runs when present.
+        // Fail-open without prism-kernels: bogus binary always yields None (meaningful
+        // on machines without `prism-kernels`); truth table below runs when present.
         assert_eq!(
-            bend::ta_exhausted("definitely-not-a-real-binary", true, true, false),
+            lean::ta_exhausted("definitely-not-a-real-binary", true, true, false),
             None
         );
         assert_eq!(
-            bend::ta_exhausted("definitely-not-a-real-binary", false, false, false),
+            lean::ta_exhausted("definitely-not-a-real-binary", false, false, false),
             None
         );
         // Pure-bool confluence: RSI AND (BB OR MACD). Kernel probes only run
-        // when `bend` is present (bend_available skip like the evolve test).
-        if let Some(bend_path) = bend_bin() {
-            assert_eq!(bend::ta_exhausted(&bend_path, true, true, true), Some(true));
+        // when `prism-kernels` is present (lean_available skip like the evolve test).
+        if let Some(lean_path) = lean_bin() {
+            assert_eq!(lean::ta_exhausted(&lean_path, true, true, true), Some(true));
             assert_eq!(
-                bend::ta_exhausted(&bend_path, true, true, false),
+                lean::ta_exhausted(&lean_path, true, true, false),
                 Some(true)
             );
             assert_eq!(
-                bend::ta_exhausted(&bend_path, true, false, true),
+                lean::ta_exhausted(&lean_path, true, false, true),
                 Some(true)
             );
             assert_eq!(
-                bend::ta_exhausted(&bend_path, true, false, false),
+                lean::ta_exhausted(&lean_path, true, false, false),
                 Some(false)
             );
             assert_eq!(
-                bend::ta_exhausted(&bend_path, false, true, true),
+                lean::ta_exhausted(&lean_path, false, true, true),
                 Some(false)
             );
             assert_eq!(
-                bend::ta_exhausted(&bend_path, false, false, false),
+                lean::ta_exhausted(&lean_path, false, false, false),
                 Some(false)
             );
         }
@@ -7792,28 +7789,28 @@ mod tests {
 
     #[test]
     fn exit_order_precedence() {
-        // Fail-open without bend: bogus binary always yields None.
+        // Fail-open without prism-kernels: bogus binary always yields None.
         assert_eq!(
-            bend::exit_order("definitely-not-a-real-binary", false, true, true),
+            lean::exit_order("definitely-not-a-real-binary", false, true, true),
             None
         );
         assert_eq!(
-            bend::exit_order("definitely-not-a-real-binary", false, false, false),
+            lean::exit_order("definitely-not-a-real-binary", false, false, false),
             None
         );
         // TP(1n) > TA(2n) > loss(3n) > none(0n). Kernel-only probes, skipped
-        // without `bend` — no tick wiring until ta-exhaustion.ts lands.
-        if let Some(bend_path) = bend_bin() {
-            assert_eq!(bend::exit_order(&bend_path, true, true, true), Some(1));
-            assert_eq!(bend::exit_order(&bend_path, false, true, true), Some(2));
-            assert_eq!(bend::exit_order(&bend_path, false, false, true), Some(3));
-            assert_eq!(bend::exit_order(&bend_path, false, false, false), Some(0));
-            assert_eq!(bend::exit_order(&bend_path, true, false, false), Some(1));
+        // without `prism-kernels` — no tick wiring until ta-exhaustion.ts lands.
+        if let Some(lean_path) = lean_bin() {
+            assert_eq!(lean::exit_order(&lean_path, true, true, true), Some(1));
+            assert_eq!(lean::exit_order(&lean_path, false, true, true), Some(2));
+            assert_eq!(lean::exit_order(&lean_path, false, false, true), Some(3));
+            assert_eq!(lean::exit_order(&lean_path, false, false, false), Some(0));
+            assert_eq!(lean::exit_order(&lean_path, true, false, false), Some(1));
         }
     }
 
     #[test]
-    fn bend_wrappers_fail_closed_on_nonfinite() {
+    fn lean_wrappers_fail_closed_on_nonfinite() {
         // Every float-taking wrapper collapses to None on non-finite input
         // without spawning a probe: fee_exit (ratio), enter_blocked
         // (ratio/floor), capital_exit (confidence). Mirrors the TS guards
@@ -7821,88 +7818,94 @@ mod tests {
         // if the guard regressed, the probe would spawn and this would fail
         // on the missing binary instead of returning None.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(bend::fee_exit_fires("bend", true, true, bad), None);
-            assert_eq!(bend::enter_blocked("bend", true, true, bad, 1.2), None);
-            assert_eq!(bend::enter_blocked("bend", true, true, 0.4, bad), None);
-            assert_eq!(bend::capital_exit("bend", true, bad), None);
+            assert_eq!(lean::fee_exit_fires("prism-kernels", true, true, bad), None);
+            assert_eq!(
+                lean::enter_blocked("prism-kernels", true, true, bad, 1.2),
+                None
+            );
+            assert_eq!(
+                lean::enter_blocked("prism-kernels", true, true, 0.4, bad),
+                None
+            );
+            assert_eq!(lean::capital_exit("prism-kernels", true, bad), None);
         }
     }
 
     #[test]
-    fn bend_tick_wrappers_match_kernels_when_present() {
-        // Per-tick shadow surface vs kernels when `bend` exists: drift
+    fn lean_tick_wrappers_match_kernels_when_present() {
+        // Per-tick shadow surface vs kernels when `prism-kernels` exists: drift
         // strict-below-floor rejects / at-floor passes; fee_exit fires only
         // known+mature+below-0.5; enter_blocked needs il_on+known+below-floor;
         // capital_exit fires on danger alone; fee_known echoes host bool;
         // accrual_allowed needs paper+datapi without on-chain key.
-        // Skipped (not failed) without `bend`; fail-open asserts above cover
+        // Skipped (not failed) without `prism-kernels`; fail-open asserts above cover
         // the absent-binary path unconditionally.
-        if let Some(bend_path) = bend_bin() {
-            assert_eq!(bend::drift_rejects(&bend_path, -9.0, -8.0), Some(true));
-            assert_eq!(bend::drift_rejects(&bend_path, -8.0, -8.0), Some(false));
-            assert_eq!(bend::drift_rejects(&bend_path, 5.0, -8.0), Some(false));
+        if let Some(lean_path) = lean_bin() {
+            assert_eq!(lean::drift_rejects(&lean_path, -9.0, -8.0), Some(true));
+            assert_eq!(lean::drift_rejects(&lean_path, -8.0, -8.0), Some(false));
+            assert_eq!(lean::drift_rejects(&lean_path, 5.0, -8.0), Some(false));
             assert_eq!(
-                bend::fee_exit_fires(&bend_path, true, true, 0.4),
+                lean::fee_exit_fires(&lean_path, true, true, 0.4),
                 Some(true)
             );
             assert_eq!(
-                bend::fee_exit_fires(&bend_path, true, true, 0.6),
+                lean::fee_exit_fires(&lean_path, true, true, 0.6),
                 Some(false)
             );
             assert_eq!(
-                bend::fee_exit_fires(&bend_path, true, true, 0.5),
+                lean::fee_exit_fires(&lean_path, true, true, 0.5),
                 Some(false)
             );
             assert_eq!(
-                bend::fee_exit_fires(&bend_path, true, true, 0.49),
+                lean::fee_exit_fires(&lean_path, true, true, 0.49),
                 Some(true)
             );
             assert_eq!(
-                bend::fee_exit_fires(&bend_path, false, true, 0.4),
+                lean::fee_exit_fires(&lean_path, false, true, 0.4),
                 Some(false)
             );
             assert_eq!(
-                bend::fee_exit_fires(&bend_path, true, false, 0.4),
+                lean::fee_exit_fires(&lean_path, true, false, 0.4),
                 Some(false)
             );
             assert_eq!(
-                bend::enter_blocked(&bend_path, true, true, 0.2, 1.2),
+                lean::enter_blocked(&lean_path, true, true, 0.2, 1.2),
                 Some(true)
             );
             assert_eq!(
-                bend::enter_blocked(&bend_path, false, true, 0.2, 1.2),
+                lean::enter_blocked(&lean_path, false, true, 0.2, 1.2),
                 Some(false)
             );
             assert_eq!(
-                bend::enter_blocked(&bend_path, true, false, 0.2, 1.2),
+                lean::enter_blocked(&lean_path, true, false, 0.2, 1.2),
                 Some(false)
             );
             assert_eq!(
-                bend::enter_blocked(&bend_path, true, true, 2.0, 1.2),
+                lean::enter_blocked(&lean_path, true, true, 2.0, 1.2),
                 Some(false)
             );
             assert_eq!(
-                bend::enter_blocked(&bend_path, true, true, 1.2, 1.2),
+                lean::enter_blocked(&lean_path, true, true, 1.2, 1.2),
                 Some(false)
             );
-            assert_eq!(bend::capital_exit(&bend_path, true, 1.0), Some(true));
-            assert_eq!(bend::capital_exit(&bend_path, false, 0.85), Some(false));
-            assert_eq!(bend::fee_known(&bend_path, true), Some(true));
-            assert_eq!(bend::fee_known(&bend_path, false), Some(false));
+            assert_eq!(lean::capital_exit(&lean_path, true, 1.0), Some(true));
+            assert_eq!(lean::capital_exit(&lean_path, false, 0.85), Some(false));
+            assert_eq!(lean::fee_known(&lean_path, true), Some(true));
+            assert_eq!(lean::fee_known(&lean_path, false), Some(false));
             assert_eq!(
-                bend::accrual_allowed(&bend_path, true, false, true),
+                lean::accrual_allowed(&lean_path, true, false, true),
                 Some(true)
             );
             assert_eq!(
-                bend::accrual_allowed(&bend_path, true, false, false),
+                lean::accrual_allowed(&lean_path, true, false, false),
                 Some(false)
             );
             assert_eq!(
-                bend::accrual_allowed(&bend_path, true, true, true),
+                lean::accrual_allowed(&lean_path, true, true, true),
                 Some(false)
             );
             assert_eq!(
-                bend::accrual_allowed(&bend_path, false, false, true),
+                lean::accrual_allowed(&lean_path, false, false, true),
                 Some(false)
             );
             // Loss-magnitude floor (2026-09-20 URANUS wave): kernel must
@@ -7910,47 +7913,47 @@ mod tests {
             // at-or-below fires (35.00 loss vs 1000×0.35 floor), one cent
             // above holds, a profit never fires.
             assert_eq!(
-                bend::loss_magnitude_fires(&bend_path, Some(-350.0), Some(1000.0), 0.35),
+                lean::loss_magnitude_fires(&lean_path, Some(-350.0), Some(1000.0), 0.35),
                 Some(true)
             );
             assert_eq!(
-                bend::loss_magnitude_fires(&bend_path, Some(-349.99), Some(1000.0), 0.35),
+                lean::loss_magnitude_fires(&lean_path, Some(-349.99), Some(1000.0), 0.35),
                 Some(false)
             );
             assert_eq!(
-                bend::loss_magnitude_fires(&bend_path, Some(50.0), Some(1000.0), 0.35),
+                lean::loss_magnitude_fires(&lean_path, Some(50.0), Some(1000.0), 0.35),
                 Some(false)
             );
             // URANUS-SOL legs: $30 deposit, -27.17% mark = -$8.15 → BELOW the
             // 35% floor → the loss-cap class must NOT fire (trailing stop owns
             // it). Guards against a kernel that fires the wrong direction.
             assert_eq!(
-                bend::loss_magnitude_fires(&bend_path, Some(-8.15), Some(30.0), 0.35),
+                lean::loss_magnitude_fires(&lean_path, Some(-8.15), Some(30.0), 0.35),
                 Some(false)
             );
             // pct > 1 clamps like TS `min(pct, 1)`: a 2.0 pct behaves as 1.0,
             // so a -$2000 loss on a $1000 deposit fires (full-wipe floor).
             assert_eq!(
-                bend::loss_magnitude_fires(&bend_path, Some(-2000.0), Some(1000.0), 2.0),
+                lean::loss_magnitude_fires(&lean_path, Some(-2000.0), Some(1000.0), 2.0),
                 Some(true)
             );
             // A profit never fires even with a huge pct (sign projection).
             assert_eq!(
-                bend::loss_magnitude_fires(&bend_path, Some(500.0), Some(1000.0), 1.0),
+                lean::loss_magnitude_fires(&lean_path, Some(500.0), Some(1000.0), 1.0),
                 Some(false)
             );
             // Dust arm: strictly-below fires, at-floor holds, disabled floor
             // never fires even at a $0 mark.
             assert_eq!(
-                bend::dust_exit_fires(&bend_path, true, Some(4.99), Some(5.0)),
+                lean::dust_exit_fires(&lean_path, true, Some(4.99), Some(5.0)),
                 Some(true)
             );
             assert_eq!(
-                bend::dust_exit_fires(&bend_path, true, Some(5.0), Some(5.0)),
+                lean::dust_exit_fires(&lean_path, true, Some(5.0), Some(5.0)),
                 Some(false)
             );
             assert_eq!(
-                bend::dust_exit_fires(&bend_path, false, Some(0.0), Some(5.0)),
+                lean::dust_exit_fires(&lean_path, false, Some(0.0), Some(5.0)),
                 Some(false)
             );
         }
@@ -7990,47 +7993,47 @@ mod tests {
     }
 
     #[test]
-    fn bend_wrappers_none_on_missing_binary() {
+    fn lean_wrappers_none_on_missing_binary() {
         // Fail-open contract for every wrapper: a bogus binary path yields
         // None for fee_known/fee_exit/enter_blocked/capital_exit/ta/exit_order
-        // /loss_magnitude/dust (extends bend_clamp_none_on_missing_binary to
-        // the full surface). Unconditional (no bend required): the bogus path
+        // /loss_magnitude/dust (extends lean_clamp_none_on_missing_binary to
+        // the full surface). Unconditional (no prism-kernels required): the bogus path
         // proves the fail-open contract without a real probe.
         let bogus = "definitely-not-a-real-binary";
-        assert_eq!(bend::fee_known(bogus, true), None);
-        assert_eq!(bend::fee_exit_fires(bogus, true, true, 0.4), None);
-        assert_eq!(bend::enter_blocked(bogus, true, true, 0.4, 1.2), None);
-        assert_eq!(bend::capital_exit(bogus, true, 1.0), None);
-        assert_eq!(bend::ta_exhausted(bogus, true, true, false), None);
-        assert_eq!(bend::exit_order(bogus, false, true, true), None);
+        assert_eq!(lean::fee_known(bogus, true), None);
+        assert_eq!(lean::fee_exit_fires(bogus, true, true, 0.4), None);
+        assert_eq!(lean::enter_blocked(bogus, true, true, 0.4, 1.2), None);
+        assert_eq!(lean::capital_exit(bogus, true, 1.0), None);
+        assert_eq!(lean::ta_exhausted(bogus, true, true, false), None);
+        assert_eq!(lean::exit_order(bogus, false, true, true), None);
         assert_eq!(
-            bend::loss_magnitude_fires(bogus, Some(-350.0), Some(1000.0), 0.35),
+            lean::loss_magnitude_fires(bogus, Some(-350.0), Some(1000.0), 0.35),
             None
         );
         assert_eq!(
-            bend::dust_exit_fires(bogus, true, Some(4.99), Some(5.0)),
+            lean::dust_exit_fires(bogus, true, Some(4.99), Some(5.0)),
             None
         );
         // Non-finite/missing legs never spawn a probe either.
         assert_eq!(
-            bend::loss_magnitude_fires(bogus, Some(f64::NAN), Some(1000.0), 0.35),
+            lean::loss_magnitude_fires(bogus, Some(f64::NAN), Some(1000.0), 0.35),
             None
         );
         assert_eq!(
-            bend::loss_magnitude_fires(bogus, None, Some(1000.0), 0.35),
+            lean::loss_magnitude_fires(bogus, None, Some(1000.0), 0.35),
             None
         );
         assert_eq!(
-            bend::loss_magnitude_fires(bogus, Some(-1.0), None, 0.35),
+            lean::loss_magnitude_fires(bogus, Some(-1.0), None, 0.35),
             None
         );
-        assert_eq!(bend::dust_exit_fires(bogus, true, None, Some(5.0)), None);
+        assert_eq!(lean::dust_exit_fires(bogus, true, None, Some(5.0)), None);
         assert_eq!(
-            bend::dust_exit_fires(bogus, true, Some(f64::NAN), Some(5.0)),
+            lean::dust_exit_fires(bogus, true, Some(f64::NAN), Some(5.0)),
             None
         );
         // NOTE: the pct>1 clamp leg (`loss_magnitude_fires(..., 2.0)`) lives in
-        // the Bend-gated tick test, not here: with a real `bend` on PATH it
+        // the Lean-gated tick test, not here: with a real `prism-kernels` on PATH it
         // consults and returns Some(true) (2000 loss > 1000 clamped floor),
         // so asserting None here would be environment-dependent — exactly the
         // flake the fail-open contract forbids.
@@ -8160,7 +8163,7 @@ mod tests {
     #[test]
     fn evolve_shadow_skips_below_interval() {
         // TS early-return (program.ts:6032-6042): fewer recorded outcomes
-        // than EVOLUTION_INTERVAL -> evolve_shadow must not consult Bend at
+        // than EVOLUTION_INTERVAL -> evolve_shadow must not consult Lean at
         // all. Proved by a bogus binary: with 0 outcomes the shadow skips
         // before any probe, so no "unavailable" path is hit and outcome
         // count stays below interval.
@@ -8180,7 +8183,7 @@ mod tests {
             "0 outcomes must skip a 5-interval shadow"
         );
         // Exercise the real skip path: 0 outcomes < interval must return
-        // quietly even with a bogus bend bin (early return before any probe;
+        // quietly even with a bogus lean bin (early return before any probe;
         // would spawn a failing probe if the guard regressed).
         let cfg = config::Config {
             sqlite_path: path_str.clone(),
@@ -8191,7 +8194,7 @@ mod tests {
             jev_base_url: "https://api.typesafe.ai/v1/systemone".into(),
             jev_model: "jev-latest".into(),
             jev_timeout_ms: 10_000,
-            bend_bin: "definitely-not-a-real-binary".to_string(),
+            lean_bin: "definitely-not-a-real-binary".to_string(),
             min_yield_exit_age_ms: 43_200_000,
             paper_trading: true,
             il_protection_enabled: true,
@@ -9147,7 +9150,7 @@ mod tests {
     fn loss_cap_tighter_is_monotone_superset() {
         // Halving the cap can only add danger flags, never remove: tighter
         // is a monotone superset of live on every ledger point. Pure fn,
-        // no Bend, no DB.
+        // no Lean kernels, no DB.
         let legs = [
             (Some(1000.0), Some(650.0), Some(0.0), Some(0.0)),
             (Some(1000.0), Some(700.0), Some(0.0), Some(0.0)),

@@ -271,7 +271,7 @@ jobs:
     # are separate jobs now, and the formal gates are too: all of them are
     # explicit prerequisites so a red suite or a broken proof blocks the
     # publish instead of riding along.
-    needs: [lint, test, build, bend-proof, tla-proof]
+    needs: [lint, test, build, lean-proof, tla-proof]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Role-scoped group: prepare and publish must not share a group, or an
@@ -571,14 +571,12 @@ jobs:
   # Host-side Rust tests for native/rust (rusqlite-backed store) on the
   # stable toolchain. Standalone (no `needs:`) so a Rust regression fails CI
   # even when the TS engine is green. Inherits the top-level `on:` like the
-  # engine jobs. Installs Bend too: the bend::clamp_fee_il subprocess-parity
-  # tests in src/main.rs skip (not fail) without it, so installing here is
-  # what turns them from a no-op into a real gate.
+  # engine jobs. Builds the Lean prism-kernels exe too: the
+  # lean::clamp_fee_il subprocess-parity tests in src/main.rs skip (not
+  # fail) without it, so building here turns them from a no-op into a gate.
   rust-host:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      BEND_NO_TELEMETRY: 1
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -588,19 +586,24 @@ jobs:
       - name: Install stable toolchain
         run: rustup toolchain install stable --profile minimal
 
-      # The cached ~/.bend freezes the prover version; bump the key to take a
-      # new Bend release so a drift in prover behaviour is a deliberate change.
-      - name: Cache Bend
+      # The cached ~/.elan freezes the prover toolchain; the key tracks
+      # native/lean/lean-toolchain so a toolchain bump is a deliberate change.
+      - name: Cache Lean (elan)
         uses: actions/cache@v6
         with:
-          path: ~/.bend
-          key: ${{ runner.os }}-bend-2.0
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
 
-      - name: Install Bend
+      - name: Install Lean (elan)
         run: |
-          if [ ! -x "$HOME/.bend/bin/bend" ]; then
-            curl -fsSL https://bend-lang.com/install.sh | sh
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
           fi
+
+      - name: Build prism-kernels (Lean probe surface)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          (cd native/lean && lake build)
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -612,8 +615,9 @@ jobs:
 
       - name: Run Rust tests
         run: |
-          export PATH="$HOME/.bend/bin:$PATH"
-          command -v bend
+          export PATH="$HOME/.elan/bin:$PATH"
+          export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
+          command -v lake
           cargo +stable test --manifest-path native/rust/Cargo.toml
 
   # prismd release binary: `cargo build --release` on linux-x64, uploaded as
@@ -645,7 +649,7 @@ jobs:
 
       - name: Smoke test prismd (shadow tick, no keys)
         run: |
-          SQLITE_DB_PATH=/tmp/prismd-ci-smoke.db SCAN_INTERVAL_MS=10000 BEND_BIN=false ./native/rust/target/release/prismd --ticks 1 2>&1 | tee /tmp/prismd-smoke.out
+          SQLITE_DB_PATH=/tmp/prismd-ci-smoke.db SCAN_INTERVAL_MS=10000 LEAN_BIN=false ./native/rust/target/release/prismd --ticks 1 2>&1 | tee /tmp/prismd-smoke.out
           grep -q "tick=1.*exit_free=true" /tmp/prismd-smoke.out
 
       - name: Upload prismd binary
@@ -655,45 +659,53 @@ jobs:
           path: native/rust/target/release/prismd
           if-no-files-found: error
 
-  # Bend proof gate: `bend native/bend/PROOF.bend` fails while any law is open
-  # or false. Runs from the repo root (imports resolve relative to it) and
-  # asserts the 300n ceiling pin. BEND_NO_TELEMETRY=1 keeps the launcher
-  # quiet and offline-stable.
-  bend-proof:
+  # Lean proof gate: `lake build` in native/lean proves every law in
+  # PrismFormal/Laws.lean (Lean 4 core only, no Mathlib) and builds the
+  # prism-kernels probe exe. Asserts the 300 ceiling pin via the exe, then
+  # runs the TS parity vectors against it (the sharded suite skips them
+  # when the exe is absent). The ~/.elan cache key tracks
+  # native/lean/lean-toolchain so a toolchain bump is deliberate.
+  lean-proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      BEND_NO_TELEMETRY: 1
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Cache Lean (elan)
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
+
+      - name: Install Lean (elan)
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+          fi
+
+      - name: Build kernels + prove laws (expect pin 300)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          (cd native/lean && lake build)
+          native/lean/.lake/build/bin/prism-kernels main | grep -qx 300
+          if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
+            echo "::error::sorry found in Lean formal sources"
+            exit 1
+          fi
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      # Same freeze as rust-host: bump the key to adopt a new Bend release.
-      - name: Cache Bend
-        uses: actions/cache@v6
-        with:
-          path: ~/.bend
-          key: ${{ runner.os }}-bend-2.0
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
-      - name: Install Bend
-        run: |
-          if [ ! -x "$HOME/.bend/bin/bend" ]; then
-            curl -fsSL https://bend-lang.com/install.sh | sh
-          fi
-
-      - name: Run proof (expect 300n)
-        run: |
-          export PATH="$HOME/.bend/bin:$PATH"
-          command -v bend
-          bend native/bend/PROOF.bend | tee /tmp/bend-proof.out
-          grep -q 300n /tmp/bend-proof.out
+      - name: Run Lean parity vectors against the built exe
+        run: LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels" bun run test -- bench/lean-parity.test.ts
 
   # TLA+ gate: every fixed model must hold and every buggy model must FAIL —
   # the negative controls are the point. everystate is a lockfile-pinned

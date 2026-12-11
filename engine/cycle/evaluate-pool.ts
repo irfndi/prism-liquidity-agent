@@ -411,7 +411,7 @@ function prepareReplayEnter(
     proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
   }
   // Expected-profit on the allocation-capped size (live order: after
-  // allocation, before Jev halve). Bend frontier: expected_profit_blocks.
+  // allocation, before Jev halve). Lean frontier: expected_profit_blocks.
   const profitReject = resolveExpectedProfitReject(input, proposedSizeUsd);
   if (profitReject !== null) {
     return { confidence, proposedSizeUsd, reject: profitReject };
@@ -457,7 +457,7 @@ function resolveExpectedProfitReject(
  * Trailing-stop fire predicate (live checkTrailingStopExit): launch positions
  * are exempt, the drawdown must STRICTLY exceed the threshold, and the
  * confirmed breach count (including the current cycle) must have reached the
- * required consecutive cycles. Bend kernel: `trailing_fires`.
+ * required consecutive cycles. Lean kernel: `trailing_fires`.
  */
 export function trailingStopFires(args: {
   readonly isLaunch: boolean;
@@ -590,7 +590,7 @@ function yieldCurrentAprPct(position: ReplayPosition, input: ReplayEvaluationInp
  * Volume-authenticity EXIT (BR11, live parity): measured volume whose
  * authenticity fell below threshold (no maturity gate). Hold-bias
  * suppresses in-range positions (fee-trend signal). Confidence 0.8 (live).
- * Bend kernel: `volume_auth_fires`.
+ * Lean kernel: `volume_auth_fires`.
  */
 function resolveVolumeAuthReason(
   position: ReplayPosition,
@@ -609,7 +609,7 @@ function resolveVolumeAuthReason(
 /**
  * Fee/IL EXIT (BR11, live parity): mature + measured fees + known bin
  * utilization + ratio < 0.5. Hold-bias suppresses in-range positions not
- * materially underwater. Confidence 0.75 (live). Bend: `fee_exit_fires`.
+ * materially underwater. Confidence 0.75 (live). Lean: `fee_exit_fires`.
  */
 function resolveFeeIlReason(position: ReplayPosition, input: ReplayEvaluationInput): string | null {
   if (input.yieldMature !== true) return null;

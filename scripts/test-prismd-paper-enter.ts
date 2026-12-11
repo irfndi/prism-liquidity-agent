@@ -53,7 +53,7 @@ try {
       GECKO_TERMINAL_ENABLED: "false",
       PRISMD_HOST_LEDGER: "1",
       WALLET_PUBKEY: "",
-      BEND_BIN: "false",
+      LEAN_BIN: "false",
       JEV_ENABLED: "true",
       TYPESAFE_API_KEY: "e2e-secret",
       JEV_BASE_URL: `${baseUrl}/jev`,

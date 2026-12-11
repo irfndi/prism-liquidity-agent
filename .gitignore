@@ -86,3 +86,6 @@ mcp-server/package-lock.json
 
 # Formal verification artifacts (fetched / regenerated)
 native/tla/*_TTrace_*
+
+# Lean build output (native/lean)
+.lake/

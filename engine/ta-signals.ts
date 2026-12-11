@@ -231,7 +231,7 @@ export function assessTaSignal(input: TaSignalInput): TaSignal | null {
 }
 
 /**
- * ENTER damper — Bend `K.ta_enter_blocked` twin. Blocks only a known
+ * ENTER damper — Lean `ta_enter_blocked` twin. Blocks only a known
  * extended top or broken support; disabled/unknown/calm pass (fail-open).
  */
 export function isTaEnterBlocked(enabled: boolean, signal: TaSignal | null): boolean {

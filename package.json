@@ -43,7 +43,7 @@
     "coverage": "bun --bun vitest run --coverage",
     "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) — type-aware effect lint disabled\"",
     "verify": "bash scripts/verify.sh",
-    "verify:bend": "cd native/bend && ${BEND_BIN:-$HOME/.bend/bin/bend} PROOF.bend",
+    "verify:lean": "(cd native/lean && lake build)",
     "verify:tla": "bash scripts/tla-verify.sh",
     "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts",
     "test:mutation": "bun run scripts/mutation-smoke.ts"

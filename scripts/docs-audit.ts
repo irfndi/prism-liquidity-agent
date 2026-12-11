@@ -112,7 +112,7 @@ const EXTERNAL_ENV = new Set([
   "TELEGRAM_WEBHOOK_SECRET",
   "BOT_API_SECRET",
   "ANTHROPIC_API_KEY",
-  "BEND_BIN",
+  "LEAN_BIN",
   "BEND_NO_TELEMETRY",
 ]);
 
@@ -158,7 +158,7 @@ function repoText(): string {
           f.endsWith(".mjs") ||
           f.endsWith(".sh") ||
           f.endsWith(".rs") ||
-          f.endsWith(".bend") ||
+          f.endsWith(".lean") ||
           f.endsWith(".tla")),
     );
   return files.map((f) => readFileSync(f, "utf8")).join("\n");
@@ -187,7 +187,7 @@ function pathClaims(text: string): string[] {
   for (const match of text.matchAll(CODE_TOKEN)) {
     const token = (match[1] ?? "").trim();
     if (
-      !/^(engine|cli|ops|bench|scripts|cloudflare|native|docs|skills|marketplaces|packages|mcp-server|types|\.github|\.agents|\.opencode)\/[\w./-]+\.(ts|tsx|js|mjs|md|json|sh|toml|yml|yaml|sql|bend|tla|rs)$/.test(
+      !/^(engine|cli|ops|bench|scripts|cloudflare|native|docs|skills|marketplaces|packages|mcp-server|types|\.github|\.agents|\.opencode)\/[\w./-]+\.(ts|tsx|js|mjs|md|json|sh|toml|yml|yaml|sql|lean|tla|rs)$/.test(
         token,
       )
     )
