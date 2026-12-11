@@ -1653,14 +1653,13 @@ describeIf("lean parity AX-O runner + risk gates", () => {
 // tag is asserted separately per vector, since all rejects share code 2.
 // Host projections: capC = max(portfolio × pct, 0) in cents (the pct
 // multiplication stays host-side, as in AX-O), finiteOk mirrors gate 6's
-// finite check exactly (size/portfolio/exposure — pct excluded, as coded),
+// finite check exactly (size/portfolio/exposure/pct/floor — AX-Q added
+// pct+floor after finding NaN comparisons fell through to a NaN approval),
 // and non-finite sizes map so the kernel's floor-first order matches the TS
 // comparisons (-Infinity -> 0c floors, NaN/+Infinity -> floorC passes the
 // floor leg into the finite reject; finite negatives clamp to 0c, the same
 // floor-reject branch for positive floors). Not mirrored: a non-finite
-// portfolio leg is unreachable through evaluateRisk (gate 4 rejects first),
-// and a non-finite pct/floor falls through TS comparisons to an adjusted
-// approval with a NaN size — Nat cents cannot represent either.
+// portfolio leg is unreachable through evaluateRisk (gate 4 rejects first).
 describeIf("lean parity AX-P risk gate 6 (position size)", () => {
   const axpBool = (b: boolean): string => (b ? "True{}" : "False{}");
   const AXP_POOL = "AxpPool1111111111111111111111111111111111111";
@@ -1951,6 +1950,32 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
       expectedAdjustedC: 0,
       reasonTag: "refusing entry",
     },
+    // AX-Q: non-finite allocation pct rejects (was: NaN comparisons fell
+    // through every branch to an adjusted approval carrying NaN size).
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      portfolioUsd: 10_000,
+      pct: Number.NaN,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "refusing entry",
+    },
+    // AX-Q: non-finite entry floor rejects the same way.
+    {
+      action: "ENTER",
+      sizeUsd: 500,
+      floorUsd: Number.NaN,
+      portfolioUsd: 10_000,
+      pct: 0.4,
+      positions: [],
+      expectedCode: 2,
+      expectedApproved: false,
+      expectedAdjustedC: 0,
+      reasonTag: "refusing entry",
+    },
   ];
 
   function axpTsCode(result: RiskResult): number {
@@ -1969,6 +1994,16 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
     return Number.isFinite(portfolioUsd * pct)
       ? Math.round(Math.max(portfolioUsd * pct, 0) * 100)
       : 0;
+  }
+
+  function axpFiniteOk(v: AxpVector, exposureUsd: number, floorUsd: number): boolean {
+    return (
+      Number.isFinite(v.sizeUsd) &&
+      Number.isFinite(v.portfolioUsd) &&
+      Number.isFinite(exposureUsd) &&
+      Number.isFinite(v.pct) &&
+      Number.isFinite(floorUsd)
+    );
   }
 
   function axpCheckVector(v: AxpVector): void {
@@ -2007,14 +2042,18 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
       .filter((p) => p.poolAddress === AXP_POOL)
       .reduce((sum, p) => sum + p.currentValueUsd, 0);
     const applies = v.action === "ENTER" && v.sizeUsd !== undefined;
-    const finiteOk =
-      Number.isFinite(v.sizeUsd) && Number.isFinite(v.portfolioUsd) && Number.isFinite(exposureUsd);
+    const finiteOk = axpFiniteOk(v, exposureUsd, floorUsd);
     const exposureC = Number.isFinite(exposureUsd) ? Math.max(0, Math.round(exposureUsd * 100)) : 0;
+    // Non-finite floor has no Nat cents; project floorC = sizeC so the
+    // kernel's floor leg passes and the finite reject decides (AX-Q).
+    const floorC = Number.isFinite(floorUsd)
+      ? Math.round(floorUsd * 100)
+      : axpSizeC(v.sizeUsd, floorUsd);
     const kernelArgs = [
       axpBool(applies),
       axpBool(finiteOk),
       `${axpSizeC(v.sizeUsd, floorUsd)}n`,
-      `${Math.round(floorUsd * 100)}n`,
+      `${floorC}n`,
       `${axpCapC(v.portfolioUsd, v.pct)}n`,
       `${exposureC}n`,
     ].join(", ");

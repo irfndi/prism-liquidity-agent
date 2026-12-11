@@ -11,6 +11,23 @@ import type {
 import { shouldHoldForRecovery } from "./strategy-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 
+/** Finite guard for gate 6 inputs (size/portfolio/exposure/cap/floor). */
+function positionSizeDataFinite(
+  sizeUsd: number,
+  portfolioValueUsd: number,
+  existingPoolExposureUsd: number,
+  capPct: number,
+  entryFloorUsd: number,
+): boolean {
+  return (
+    Number.isFinite(sizeUsd) &&
+    Number.isFinite(portfolioValueUsd) &&
+    Number.isFinite(existingPoolExposureUsd) &&
+    Number.isFinite(capPct) &&
+    Number.isFinite(entryFloorUsd)
+  );
+}
+
 /** Effective entry-size dust floor for a risk config (micro profiles may lower it). */
 function entryFloorFor(riskConfig: RiskConfig): number {
   return riskConfig.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
@@ -217,10 +234,17 @@ function checkPositionSizeGate(
   const existingPoolExposureUsd = ctx.openPositions
     .filter((p) => p.poolAddress === decision.poolAddress)
     .reduce((sum, p) => sum + p.currentValueUsd, 0);
+  // capPct/entryFloorUsd included: NaN comparisons are all false, so a
+  // NaN cap would otherwise fall through every branch and approve with a
+  // NaN adjusted size (AX-Q gate-6 parity fix — fail closed instead).
   if (
-    !Number.isFinite(decision.positionSizeUsd) ||
-    !Number.isFinite(ctx.portfolioValueUsd) ||
-    !Number.isFinite(existingPoolExposureUsd)
+    !positionSizeDataFinite(
+      decision.positionSizeUsd,
+      ctx.portfolioValueUsd,
+      existingPoolExposureUsd,
+      capPct,
+      entryFloorUsd,
+    )
   ) {
     return {
       approved: false,
