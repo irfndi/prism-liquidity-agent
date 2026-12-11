@@ -77,3 +77,48 @@ no longer zero and tracks live directionally; quantitative parity
 needs evolved-threshold replay inputs and hot-window/rotation lanes.
 Re-run the literal strict post-deploy window after ≥24h of closes
 accumulate.
+
+## Addendum 2026-12-11 (AX-P: hot-window lane + evolved inputs; rotation unmodeled)
+
+- **Hot-window lane (opt-in, default off).** `BacktestConfig.hotWindowEnabled`
+  (CLI `--hot-window`) admits a flat pool meeting the live
+  `evaluateHotWindowEnter` printing/depth conditions — measured datapi 1h
+  fee/TVL ratio from the tick's captured fee windows at/above the printing
+  floor, TVL inside the share-economic depth band — at the lane's fixed
+  entry size as `positionMode: "hot-window"`, bypassing the normal TVL
+  pre-filter/candidate gates (live lane ownership: `gatePoolQuality` keeps
+  the pool alive for the lane even when the normal pre-filter fails). Held
+  hot positions exit ONLY via the live lifecycle in `evaluateHotWindowExit`
+  order — **halt > oor > timebox** (the daily-loss halt is the driver's
+  per-day hot realized ledger, trips the per-day counter; both mirror
+  `readHotWindowDayState`) — and the generic TA/IL/fee/yield/trailing chain
+  plus the driver's rebalance/drift artifacts are skipped for hot holds,
+  mirroring live Phase1/Phase2 skipping hot positions. NOT mirrored: the
+  flash volume-spike trigger B (needs the live flash config + DB snapshot
+  baseline window), the wallet/cooldown/wash/token-risk ENTER gates live
+  still runs on hot entries, and per-lane evolved thresholds. Default off
+  keeps the synthetic golden byte-identical.
+- **Evolved thresholds (replay source).** `--source replay --db <path>` now
+  reads `evolved_min_fee_il_ratio` / `evolved_volume_auth_threshold` /
+  `evolved_min_bin_utilization` via `db.getEvolvedThresholds`, clamped into
+  the live evolution bands on read (pre-band rows repaired, like live), and
+  fills the corresponding `BacktestConfig` fields (explicit cfg wins; the
+  run logs which source was used). They feed the fee/IL hard floor +
+  candidate multiple, the volume-auth EXIT, and the entry pre-filter
+  auth/bin-util floors. Still static in replay: the candidate gate's
+  hardcoded auth >0.8 / bin-util >0.4 / TVL >2×min (identical in live),
+  the pre-filter TVL literal, and evolved signal weights.
+- **Rotation stays unmodeled — deliberately.** Live rotation compares NET
+  APR across held positions portfolio-wide, exits the lowest, and frees the
+  slot for a different pool next cycle. The replay driver is a per-pool
+  state machine (one position, independent $10k portfolio per pool,
+  `processBacktestPool` runs pools sequentially and sums results), so no
+  cross-pool state exists to compare against or to free; a within-pool
+  exit/re-enter analogue would not be rotation (live forbids same-cycle
+  exit+re-enter on one pool, and the rotation target is another pool's
+  position). Faithful rotation needs a portfolio-level driver: pools on a
+  shared tick timeline under one wallet/`MAX_OPEN_POSITIONS` budget with
+  shared rotation-arm and fee-capture state. Until that restructure exists,
+  replay rotation absence remains a documented divergence — expected-profit
+  and candidate-gate reject counts on rotation-heavy cohorts are not
+  comparable to live.

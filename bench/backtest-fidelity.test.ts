@@ -3,18 +3,27 @@
  * rejected every tick), rejections carry live-vocabulary tags, and the result
  * reports the admit/reject census + winrate by exit reason. */
 import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import {
   aggregateBacktestResults,
+  applyEvolvedThresholds,
   createSeededRandom,
   generateMockHistory,
+  loadEvolvedReplayThresholds,
   parseArgs,
   parseSeedList,
   rankBacktestResults,
+  resolveReplayHotWindowConfig,
   runBacktestFromTicks,
   snapshotsToTicks,
   trailingMedianTickDeltaMs,
   type BacktestConfig,
 } from "../ops/backtest.js";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
 import type { BacktestResult } from "../engine/types.js";
 import { makeBinArray } from "./helpers.js";
 import { activeShareEstimate, paperCloseCostsUsd } from "../engine/fee-capture.js";
@@ -954,6 +963,177 @@ describe("backtest replay fidelity", () => {
       });
       expect(result.exitsByReason?.["volume-authenticity"] ?? 0).toBeGreaterThan(0);
     }, 15_000);
+  });
+
+  describe("hot-window lane (AX-P replay parity)", () => {
+    // Below every normal gate: TVL $2k (pre-filter floor $50k, candidate
+    // >2×minTvl) inside the lane depth band (entry $30 → share band
+    // $600–$6k), printing at 2%/h vs the 1%/h floor (datapi 1h window).
+    const hotTicks = (priceAt: (k: number) => { price: number; binId: number }) =>
+      snapshotsToTicks(
+        Array.from({ length: 8 }, (_v, k) => {
+          const { price, binId } = priceAt(k);
+          const snap = makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            currentPrice: price,
+            activeBinId: binId,
+            tvlUsd: 2_000,
+            fees24hUsd: 40,
+            volume24hUsd: 4_000,
+            binArray: makeBinArray(binId),
+          });
+          snap.feeTvlRatio1h = 2.0;
+          return snap;
+        }),
+      );
+    const flatHot = () => hotTicks(() => ({ price: 150, binId: 5000 }));
+    const hotConfig: BacktestConfig = {
+      ...BASE_CONFIG,
+      minHoldTicks: 1,
+      hotWindowEnabled: true,
+      hotWindowHoldMaxMs: 1_800_000, // 30m timebox = 3 ticks at 10m cadence
+    };
+
+    it("resolves live defaults only when enabled (null = lane off)", () => {
+      expect(resolveReplayHotWindowConfig({ ...BASE_CONFIG })).toBeNull();
+      expect(resolveReplayHotWindowConfig(hotConfig)).toMatchObject({
+        enabled: true,
+        entrySizeUsd: 30,
+        maxPoolTvlUsd: 25_000,
+        minPoolTvlUsd: 500,
+        printingRatio1h: 1,
+        minSharePct: 0.005,
+        maxSharePct: 0.05,
+        holdMaxMs: 1_800_000,
+        maxTripsPerDay: 30,
+        dailyLossHaltUsd: 3,
+        maxOpen: 2,
+      });
+    });
+
+    it("admits a hot pool below the normal TVL gate and timebox-exits it", () => {
+      const result = runBacktestFromTicks(flatHot(), hotConfig);
+      expect(result.admitted ?? 0).toBeGreaterThan(0);
+      expect(result.exitsByReason?.["hot-window:timebox"] ?? 0).toBeGreaterThan(0);
+      expect(result.rejectionsByReason?.["[tvl-gate]"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("exits oor before the timebox when price leaves the range", () => {
+      // Flat through tick 1 (enter + hold), then +10% at tick 2: age 20m is
+      // under the 30m timebox, so the live halt>oor>timebox order gives oor.
+      const ticks = hotTicks((k) =>
+        k < 2 ? { price: 150, binId: 5000 } : { price: 165, binId: 5100 },
+      );
+      const result = runBacktestFromTicks(ticks, hotConfig);
+      expect(result.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("default (disabled) is unchanged: [tvl-gate] rejects, no hot exits, explicit false identical", () => {
+      const ticks = flatHot();
+      const defaulted = runBacktestFromTicks(ticks, { ...BASE_CONFIG, minHoldTicks: 1 });
+      expect(defaulted.admitted ?? 0).toBe(0);
+      expect(defaulted.rejectionsByReason?.["[tvl-gate]"] ?? 0).toBeGreaterThan(0);
+      expect(
+        Object.keys(defaulted.exitsByReason ?? {}).filter((r) => r.startsWith("hot-window")),
+      ).toEqual([]);
+      const explicitOff = runBacktestFromTicks(ticks, {
+        ...BASE_CONFIG,
+        minHoldTicks: 1,
+        hotWindowEnabled: false,
+      });
+      expect(explicitOff).toEqual(defaulted);
+    }, 15_000);
+  });
+
+  describe("evolved-threshold inputs (AX-P replay parity)", () => {
+    // Flat 6-tick strip (span <1h keeps the binStep-proxy IL): fees $4/day
+    // at TVL $100k → feeIl ≈1.6 — above the evolved candidate floor
+    // (0.9×1.5=1.35), below the static one (1.2×1.5=1.8). Confidence floor
+    // lowered to isolate the fee/IL boundary (ratio 1.6 → conf ≈0.58).
+    const boundaryTicks = () =>
+      snapshotsToTicks(
+        Array.from({ length: 6 }, (_v, k) =>
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            fees24hUsd: 4,
+            volume24hUsd: 400,
+            binArray: makeBinArray(5000),
+          }),
+        ),
+      );
+    const boundaryConfig: BacktestConfig = {
+      ...BASE_CONFIG,
+      minHoldTicks: 100,
+      driftThreshold: 10,
+      expectedProfitHoldingMs: 365 * 86_400_000,
+      confidenceThreshold: 0.5,
+    };
+
+    it("evolved minFeeIlRatio override changes admission on the boundary fixture", () => {
+      const ticks = boundaryTicks();
+      const staticRun = runBacktestFromTicks(ticks, boundaryConfig);
+      expect(staticRun.admitted ?? 0).toBe(0);
+      expect(staticRun.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBeGreaterThan(0);
+
+      const evolvedRun = runBacktestFromTicks(
+        ticks,
+        applyEvolvedThresholds(boundaryConfig, {
+          minFeeIlRatio: 0.9,
+          volumeAuthThreshold: 0.7,
+          minBinUtilization: 0.3,
+        }),
+      );
+      expect(evolvedRun.admitted ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("applyEvolvedThresholds: explicit cfg wins, null is a no-op", () => {
+      const evolved = { minFeeIlRatio: 0.9, volumeAuthThreshold: 0.5, minBinUtilization: 0.1 };
+      expect(applyEvolvedThresholds(boundaryConfig, null)).toBe(boundaryConfig);
+      const filled = applyEvolvedThresholds({ ...boundaryConfig, minFeeIlRatio: 2 }, evolved);
+      expect(filled.minFeeIlRatio).toBe(2);
+      expect(filled.volumeAuthThreshold).toBe(0.5);
+      expect(filled.minBinUtilization).toBe(0.1);
+    });
+
+    it("loads evolved thresholds from DB metadata, clamped like live (pre-band row repaired)", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-axp-evolved-"));
+      const dbPath = path.join(dir, "prism.db");
+      try {
+        const layer = DbLive(dbPath);
+        await Effect.runPromise(
+          Effect.provide(
+            Effect.gen(function* () {
+              const db = yield* DbService;
+              // The pre-band live row shape (auth 1.01 / feeIl 5.21 observed).
+              yield* db.saveEvolvedThresholds({
+                minFeeIlRatio: 5.2078,
+                volumeAuthThreshold: 1.01,
+                minBinUtilization: 0.9,
+              });
+            }),
+            layer,
+          ),
+        );
+        await expect(loadEvolvedReplayThresholds(dbPath)).resolves.toEqual({
+          minFeeIlRatio: 3.0,
+          volumeAuthThreshold: 0.9,
+          minBinUtilization: 0.8,
+        });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }, 15_000);
+
+    it("parses the --hot-window CLI flag (bare, =false, and non-consuming)", () => {
+      expect(parseArgs([]).hotWindow).toBeUndefined();
+      expect(parseArgs(["--hot-window"]).hotWindow).toBe(true);
+      expect(parseArgs(["--hot-window=false"]).hotWindow).toBe(false);
+      expect(parseArgs(["--hot-window", "--seed", "42"])).toMatchObject({
+        hotWindow: true,
+        seed: 42,
+      });
+      expect(() => parseArgs(["--hot-window", "yes"])).toThrow(/boolean flag/);
+    });
   });
 
   describe("trailingMedianTickDeltaMs (no look-ahead)", () => {

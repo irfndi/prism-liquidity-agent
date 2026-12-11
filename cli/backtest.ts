@@ -34,6 +34,7 @@ export const backtestCommand = new Command("backtest")
     "--trailing-stop-confirm-cycles <n>",
     "Consecutive breach cycles before the trailing stop fires (1-10); default replay 2 (live default)",
   )
+  .option("--hot-window", "Enable the hot-window lane in replay (default off)")
   .action(async () => {
     logger.info("Starting backtest...");
     // Filter out the subcommand name so the underlying backtest parser sees only
