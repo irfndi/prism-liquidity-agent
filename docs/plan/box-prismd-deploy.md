@@ -46,15 +46,18 @@ env dir + systemd unit differ. Never merge the two profiles into one process
 
 Profile sources of truth (local repo):
 
-- `profiles/paper-runner.env` — runner lane only (`MARKET_SCAN_RUNNER_ENABLED=true`,
+- `profiles/paper-runner.yaml` — runner lane only (`MARKET_SCAN_RUNNER_ENABLED=true`,
   rotation OFF, `REALIZED_PNL_HALT` + pool-PnL kill switch + fee-density on).
-- `profiles/paper-aggressive.env` — low-risk baseline, all scan lanes OFF.
+- `profiles/paper-aggressive.yaml` — low-risk baseline, all scan lanes OFF.
+- `profiles/paper-bear.yaml` — bear-market TA lane (all speculative lanes OFF).
 
-Sync a profile env to the box (run ON the box, after copying the file over):
+Profiles are YAML strategy config (secrets stay in each profile's `.env`).
+Install one on the box via the CLI (no manual file editing):
 
 ```sh
-cp paper-runner.env ~/.config/prism-paper-bin20/.env
-cp paper-aggressive.env ~/.config/prism-paper-growth/.env
+PRISM_CONFIG_DIR=~/.config/prism-paper-bin20 prism config profile profiles/paper-runner.yaml
+PRISM_CONFIG_DIR=~/.config/prism-paper-growth prism config profile profiles/paper-aggressive.yaml
+prism config show   # verify effective layers (redacted) before restarting
 ```
 
 Release source note (`engine/update-utils.ts`, `scripts/build-bundle.ts`): `prism update` reads GitHub Releases for stable, beta, dev, and the rolling canary prerelease. R2 is deprecated for distribution and retained only as a cold backup until the explicit data-delete follow-up. `scripts/build-bundle.ts` names the tarball `prism-v<version>-<platform>-<arch>.tar.gz` + `.sha256`. For box drops below (§3), use the GitHub asset hash.

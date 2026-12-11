@@ -1,8 +1,25 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Command } from "commander";
 import { Effect, Layer } from "effect";
+import {
+  configYamlPath,
+  isSecretConfigKey,
+  loadConfigYamlValues,
+  parseConfigYamlText,
+  parseDotEnvText,
+  PROCESS_ENV_AT_STARTUP,
+  redactConfigValue,
+  resolveConfigKeySource,
+  type ConfigLayerMaps,
+} from "../engine/config-yaml.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
-import { getPrismDbPath } from "../engine/paths.js";
+import {
+  ensurePrismConfigDir,
+  getPrismConfigDir,
+  getPrismDbPath,
+  getPrismEnvPath,
+} from "../engine/paths.js";
 import {
   DB_CONFIG_KEYS,
   dbConfigKey,
@@ -32,33 +49,181 @@ function unknownKey(envKey: string): void {
   process.exitCode = 1;
 }
 
+function loadFileLayerMaps() {
+  const envPath = getPrismEnvPath();
+  const dotEnv = existsSync(envPath)
+    ? parseDotEnvText(readFileSync(envPath, "utf8"))
+    : new Map<string, string>();
+  const yamlLayer = loadConfigYamlValues(getPrismConfigDir());
+  return { dotEnv, yaml: yamlLayer.values, yamlWarnings: [...yamlLayer.warnings] };
+}
+
+function buildLayerMaps() {
+  return Effect.gen(function* () {
+    const db = yield* DbService;
+    const { dotEnv, yaml, yamlWarnings } = loadFileLayerMaps();
+    const dbMap = new Map<string, string>();
+    for (const spec of DB_CONFIG_KEYS) {
+      const value = yield* db
+        .getMetadata(dbConfigKey(spec.envKey))
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (value !== null) dbMap.set(spec.envKey, value);
+    }
+    return { dotEnv, yaml, db: dbMap, yamlWarnings };
+  });
+}
+
+function layerMapsOf(built: {
+  dotEnv: ReadonlyMap<string, string>;
+  yaml: ReadonlyMap<string, string>;
+  db: ReadonlyMap<string, string>;
+}): ConfigLayerMaps {
+  return { rawEnv: PROCESS_ENV_AT_STARTUP, dotEnv: built.dotEnv, yaml: built.yaml, db: built.db };
+}
+
+function buildShowRows(
+  built: {
+    dotEnv: ReadonlyMap<string, string>;
+    yaml: ReadonlyMap<string, string>;
+    db: ReadonlyMap<string, string>;
+  },
+  onlyKey?: string,
+) {
+  const layers = layerMapsOf(built);
+  if (onlyKey) {
+    const resolved = resolveConfigKeySource(onlyKey, layers);
+    return [
+      {
+        key: onlyKey,
+        source: resolved.source,
+        shadowed: resolved.shadowed,
+        display: resolved.value === null ? null : redactConfigValue(onlyKey, resolved.value),
+      },
+    ];
+  }
+  const universe = new Set<string>([
+    ...built.dotEnv.keys(),
+    ...built.yaml.keys(),
+    ...built.db.keys(),
+  ]);
+  for (const spec of DB_CONFIG_KEYS) {
+    if (PROCESS_ENV_AT_STARTUP[spec.envKey] !== undefined) universe.add(spec.envKey);
+  }
+  return [...universe].sort().map((key) => {
+    const resolved = resolveConfigKeySource(key, layers);
+    return {
+      key,
+      source: resolved.source,
+      shadowed: resolved.shadowed,
+      display: resolved.value === null ? null : redactConfigValue(key, resolved.value),
+    };
+  });
+}
+
+const showCommand = new Command("show")
+  .description("Show effective config across env/.env/config.yaml/DB layers (secrets redacted)")
+  .option("--json", "JSON output")
+  .option("--key <KEY>", "only this key")
+  .action((opts: { json?: boolean; key?: string }) => {
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const built = yield* buildLayerMaps();
+        for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
+        const rows = buildShowRows(built, opts.key);
+        if (opts.json) {
+          console.log(
+            JSON.stringify(
+              Object.fromEntries(
+                rows.map((r) => [
+                  r.key,
+                  { value: r.display, source: r.source, shadowed: r.shadowed },
+                ]),
+              ),
+              null,
+              2,
+            ),
+          );
+          return;
+        }
+        if (rows.length === 0) {
+          console.log("No config keys set in any layer (env/.env/config.yaml/DB all empty).");
+          return;
+        }
+        for (const r of rows) {
+          const shadow = r.shadowed.length > 0 ? ` [shadows: ${r.shadowed.join(", ")}]` : "";
+          console.log(
+            `${r.key} = ${r.display ?? "<default>"}  (from ${r.source ?? "default"})${shadow}`,
+          );
+        }
+      }).pipe(Effect.provide(buildLayer())),
+    ).catch((err) => {
+      console.error(`Failed to show config: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    });
+  });
+
+const profileCommand = new Command("profile")
+  .description(
+    "Install a YAML profile as <config-dir>/config.yaml (non-secret strategy config; secrets stay in .env)",
+  )
+  .argument("<path>", "path to a YAML profile file")
+  .action((path: string) => {
+    if (!existsSync(path)) {
+      console.error(`Profile not found: ${path}`);
+      process.exitCode = 1;
+      return;
+    }
+    const text = readFileSync(path, "utf8");
+    const parsed = parseConfigYamlText(text);
+    for (const w of parsed.warnings) console.error(`[config-yaml] ${w}`);
+    const secretKeys = [...parsed.values.keys()].filter(isSecretConfigKey);
+    if (secretKeys.length > 0) {
+      console.error(
+        `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    if (parsed.values.size === 0) {
+      console.error("Profile contributed no config keys.");
+      process.exitCode = 1;
+      return;
+    }
+    ensurePrismConfigDir();
+    const dest = configYamlPath(getPrismConfigDir());
+    writeFileSync(dest, text, { mode: 0o600 });
+    console.log(`Installed profile ${path} -> ${dest} (${parsed.values.size} keys).`);
+    console.log("Restart the engine to apply (config loads at startup). Secrets stay in .env.");
+  });
+
 const listCommand = new Command("list")
   .description("List DB-backed config overrides and which env vars shadow them")
   .action(() => {
     Effect.runPromise(
       Effect.gen(function* () {
-        const db = yield* DbService;
-        const rows: Array<{ key: string; value: string }> = [];
-        for (const spec of DB_CONFIG_KEYS) {
-          const value = yield* db
-            .getMetadata(dbConfigKey(spec.envKey))
-            .pipe(Effect.catch(() => Effect.succeed(null)));
-          if (value !== null) rows.push({ key: spec.envKey, value });
-        }
+        const built = yield* buildLayerMaps();
+        for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
+        const layers = layerMapsOf(built);
+        const rows = [...built.db.entries()].map(([key, value]) => ({ key, value }));
         if (rows.length === 0) {
           console.log("No DB-backed config overrides set.");
-          console.log("Known keys (env var wins when set):");
+          console.log("Known keys (higher layers win when set):");
           for (const spec of DB_CONFIG_KEYS) {
+            const resolved = resolveConfigKeySource(spec.envKey, layers);
             console.log(
-              `  ${spec.envKey}${process.env[spec.envKey] !== undefined ? "  (env SHADOWS this key)" : ""}`,
+              `  ${spec.envKey}${resolved.source !== null && resolved.source !== "db" ? `  (shadowed by ${resolved.source})` : ""}`,
             );
           }
           return;
         }
-        console.log("DB-backed config overrides (precedence: env > DB > defaults):");
+        console.log(
+          "DB-backed config overrides (precedence: env > .env > config.yaml > DB > defaults):",
+        );
         for (const { key, value } of rows) {
-          const shadowed = process.env[key] !== undefined;
-          console.log(`  ${key} = ${value}${shadowed ? "  (SHADOWED by env)" : ""}`);
+          const resolved = resolveConfigKeySource(key, layers);
+          console.log(
+            `  ${key} = ${value}${resolved.source !== null && resolved.source !== "db" ? `  (SHADOWED by ${resolved.source})` : ""}`,
+          );
         }
       }).pipe(Effect.provide(buildLayer())),
     ).catch((err) => {
@@ -68,27 +233,27 @@ const listCommand = new Command("list")
   });
 
 const getCommand = new Command("get")
-  .description("Show the effective value for a config key (env wins over DB)")
+  .description(
+    "Show the effective value for any config key across env/.env/config.yaml/DB layers (read-only; set stays allowlisted)",
+  )
   .argument("<KEY>", "env-style key, e.g. MIN_POOL_TVL_USD")
   .action((key: string) => {
-    const spec = findDbConfigSpec(key);
-    if (!spec) {
-      unknownKey(key);
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) {
+      console.error(`Invalid config key (ENV-style expected): ${key}`);
+      process.exitCode = 1;
       return;
     }
     Effect.runPromise(
       Effect.gen(function* () {
-        const db = yield* DbService;
-        const dbValue = yield* db
-          .getMetadata(dbConfigKey(key))
-          .pipe(Effect.catch(() => Effect.succeed(null)));
-        const envValue = process.env[key];
-        if (envValue !== undefined) {
-          console.log(`${key}=${envValue}  (from env)`);
-        } else if (dbValue !== null) {
-          console.log(`${key}=${dbValue}  (from DB)`);
-        } else {
+        const built = yield* buildLayerMaps();
+        for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
+        const resolved = resolveConfigKeySource(key, layerMapsOf(built));
+        if (resolved.source === null) {
           console.log(`${key}=<default>  (not set)`);
+        } else {
+          console.log(
+            `${key}=${redactConfigValue(key, resolved.value ?? "")}  (from ${resolved.source})`,
+          );
         }
       }).pipe(Effect.provide(buildLayer())),
     ).catch((err) => {
@@ -158,7 +323,11 @@ const unsetCommand = new Command("unset")
   });
 
 export const configCommand = new Command("config")
-  .description("Inspect or edit DB-backed config (precedence: env > DB > defaults)")
+  .description(
+    "Inspect or edit config (precedence: env > .env > config.yaml > DB > defaults; secrets stay in .env)",
+  )
+  .addCommand(showCommand)
+  .addCommand(profileCommand)
   .addCommand(listCommand)
   .addCommand(getCommand)
   .addCommand(setCommand)

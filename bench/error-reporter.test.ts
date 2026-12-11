@@ -194,6 +194,24 @@ describe("classification", () => {
     expect(r.getPending()[0]?.category).toBe("Unknown");
     void r.dispose();
   });
+
+  it("does not let 'config' in stack paths poison classification", () => {
+    const r = makeReporter();
+    const err = new Error("Failed to download tarball: connection reset");
+    err.stack =
+      "Error: Failed to download tarball: connection reset\n    at loadConfig (/root/.config/prism/app.ts:1:1)";
+    r.report(err);
+    expect(r.getPending()[0]?.category).toBe("UpdateFailure");
+    void r.dispose();
+
+    const r2 = makeReporter();
+    const err2 = new Error("Something completely unexpected happened");
+    err2.stack =
+      "Error: Something completely unexpected happened\n    at fn (/root/.config/prism/app.ts:1:1)";
+    r2.report(err2);
+    expect(r2.getPending()[0]?.category).toBe("Unknown");
+    void r2.dispose();
+  });
 });
 
 // ─── Buffering ───────────────────────────────────────────────────────────────

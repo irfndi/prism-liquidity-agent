@@ -4,6 +4,16 @@
 
 `.env.example` is a partial reference. `engine/config-service.ts` is the canonical source of defaults and validation.
 
+## Configuration layers & where things live
+
+Precedence (highest wins): **process env / systemd `Environment=` > `.env` file > `config.yaml` > DB sidecar (`prism config set`) > code defaults.**
+
+- **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `SQLITE_DB_PATH`) its book.
+- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.yaml` or the DB sidecar (`prism config profile` refuses secret-looking keys).
+- **Strategy/profile config in `config.yaml`** (same dir): nested sections are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.yaml>` (templates: `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`, `profiles/paper-aggressive.yaml`), restart to apply.
+- **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
+- **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
+
 | Variable                      | Default                                                            | Meaning                                                                                                            |
 | ----------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | `HELIUS_API_KEY`              | —                                                                  | Required for Solana RPC. In test mode defaults to a dummy value.                                                   |

@@ -174,16 +174,26 @@ function matchCombinedRule(combined: string): ErrorCategory | null {
   for (const rule of COMBINED_ALL_RULES) {
     if (rule[0].every((part) => combined.includes(part))) return rule[1];
   }
+  return null;
+}
+
+function matchAnyMessageRule(message: string): ErrorCategory | null {
   for (const rule of COMBINED_ANY_RULES) {
-    if (combined.includes(rule[0])) return rule[1];
+    if (message.includes(rule[0])) return rule[1];
   }
   return null;
 }
 
 function classifyError(error: Error): ErrorCategory {
-  const combined = `${error.message ?? ""} ${error.stack ?? ""}`.toLowerCase();
+  const message = (error.message ?? "").toLowerCase();
+  const combined = `${message} ${(error.stack ?? "").toLowerCase()}`;
   const matched = matchCombinedRule(combined);
   if (matched !== null) return matched;
+  // ANY rules match the message only: stack paths routinely contain rule
+  // substrings (e.g. "config" in ~/.config/... or a feat-config-* checkout),
+  // which would misclassify every error as Config_Error.
+  const anyMatched = matchAnyMessageRule(message);
+  if (anyMatched !== null) return anyMatched;
   // Only inspect the error message for update-related keywords; stack traces
   // from test frameworks or Vitest internals (e.g. "updateSnapshot") must not
   // cause unrelated errors to be classified as UpdateFailure.
