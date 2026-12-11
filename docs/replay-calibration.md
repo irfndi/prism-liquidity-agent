@@ -122,3 +122,184 @@ accumulate.
   replay rotation absence remains a documented divergence — expected-profit
   and candidate-gate reject counts on rotation-heavy cohorts are not
   comparable to live.
+
+## Addendum 2026-12-11 (AX-Q: rotation lockstep assessment — blocked, no behavior change)
+
+**Verdict: not implemented.** A faithful lockstep rotation mode needs a
+driver restructure well beyond ~400 lines plus snapshot state ticks do not
+carry today (below). A smaller approximation would silently diverge from
+live semantics, so AX-Q ships this analysis only; `BacktestConfig` and the
+replay driver are unchanged and the synthetic golden is untouched.
+
+### Live rotation semantics a faithful replay must reproduce
+
+Source: `maybeRotateForRunnerLaunch` + `checkLaunchGates` in
+`engine/program.ts`, pure helpers in `engine/market-runner.ts` /
+`engine/fee-capture.ts`, arm check in `engine/program.ts`
+(`checkRotationArm` / `isExitRotationBlocked`).
+
+1. **Trigger path.** Rotation is evaluated only inside the launch gates,
+   only when the candidate already passed `enterCandidate.qualified`
+   (measured candidate conditions + weighted score), only for a
+   market-runner candidate, and only when the *portfolio* is full
+   (`trackedPositions.size >= MAX_OPEN_POSITIONS`). A full launch cap alone
+   never rotates. Firing consumes the challenger's ENTER for that cycle
+   (`[launch-cap]` audit) — the freed slot can admit it next cycle at the
+   earliest (no same-cycle exit-and-re-enter).
+2. **Runner classification.** `isMarketRunnerPool` requires: runner lane
+   enabled, pool ∈ `marketScanPools` (the top-K of the last universe gate
+   refresh, `MARKET_SCAN_*` ranking over *all* DLMM pools), datapi-measured
+   fees, fee APR ≥ `MARKET_SCAN_RUNNER_MIN_FEE_APR` (default 500), net drift
+   ≥ the runner floor (default −8, unknown drift fails open), not a
+   self-outlier APR print, and persistence (next item).
+3. **Persistence ring.** `aprob:<pool>` metadata, newest-first, max 4,
+   measured (datapi) observations only, appended once per pool per scan in
+   `trackRunnerApr`. Gap tolerance is 3× scan interval for detail prints or
+   3× universe-refresh interval for reused universe prints, tracked via a
+   print timestamp (`observedAtMs`); any already-seen-or-older print is
+   deduped. Admission and rotation superiority both require
+   `MARKET_SCAN_RUNNER_CONFIRM_CYCLES` (default 2) consecutive above-floor
+   observations (`consecutiveAboveFloorObservations`, exported pure).
+4. **Net-APR comparison.** Both sides use `runnerNetAprPct` with a
+   *proportional* capture share `min(size/tvl, 1)` — not the
+   concentration-aware `activeShareEstimate` paper accrual uses. Runner
+   size is `launchPositionMaxSizeUsd ?? 100` regardless of the size the
+   entry would actually take; incumbent size is
+   `currentValueUsd ?? depositedUsd ?? 100`, from the as-of APR map (item
+   6), measured entries only. Harvest ($0.01) and conversion (5%) haircuts
+   apply to both sides, `timeInRangePct = 1`. The incumbent is the lowest
+   net APR via `lowestAprHeldPosition` with the net scores as selection
+   scores, excluding the candidate pool, excluding positions younger than
+   `MIN_YIELD_EXIT_AGE_MS` (default 12h), and excluding unmeasured/zero
+   gross APRs. `shouldRotate` requires runner net > 0,
+   `runnerNet >= worstNet × mult` (`MARKET_SCAN_ROTATION_APR_MULT`, default
+   5). The outlier-doubled multiplier in `resolveRotationAprMult` is
+   unreachable as wired: `isMarketRunner` is already false for outliers.
+   `incumbentNetAprByPositionId` / `resolveRotationCosts` /
+   `resolveRotationAprMult` are program-internal (not exported), though
+   they are pure and movable. The rotation EXIT fires even if the runner
+   then fails entry next cycle — it is not contingent on entry success.
+5. **Rotation arm.** At decision time the engine writes
+   `rotarm:<incumbentPool>` = `{runner, at, apr}` (keyed by pool, not
+   position). The EXIT executes in the candidate pool's own decision tail
+   the same cycle; `executePaperExit` / live close first run
+   `checkRotationArm`, which clears the arm and executes only while it is
+   fresh (`MARKET_SCAN_ROTATION_ARM_MS`, default 1.8M ms) *and* the runner's
+   as-of APR entry is measured and ≥ the runner floor. Otherwise
+   `[rotation-canceled]`: incumbent preserved. In replay's sequential tick
+   processing the arm would normally validate trivially; its live bite
+   comes from decision→execution delay (agent overlay / supervised queue),
+   which replay does not model anywhere.
+6. **As-of APR map.** `poolFeeAprByAddress` is updated per pool as pools
+   are scanned, in `rebuildPoolsToScan` order. When a candidate is
+   evaluated mid-cycle, incumbents scanned later still carry *last* cycle's
+   entry; entries are pruned only when older than the previous scan
+   ordinal. There is no synchronized cross-pool snapshot at rotation time.
+7. **Settlement.** The rotation EXIT settles like any paper EXIT (range-aware
+   mark at the incumbent's current tick + accrued fees − modeled close
+   costs, `Rotation:` reasoning → `rotation` census tag). The challenger's
+   eventual ENTER is a *launch* entry: launch sizing
+   (`launchEntrySizeUsd`), dip anchor, `positionMode: "launch"` +
+   `launchRunner`, governed by the launch lifecycle (timebox / volume
+   decay / drawdown / fee-IL, scale-in) — not the normal lane.
+
+### Replay today, and why each piece blocks
+
+`runBacktestFromTicks` in `ops/backtest.ts` is a single-pool state machine:
+all ticks are one pool (`ticks[0].pool.address`), one $10k portfolio per
+invocation, at most one position, and ~30 closure scalars (position
+size/peak/fees/entry stamps, range bounds, valuation anchor, trailing
+breach count, rebalance tick, hot ledgers) mutated by ~30 nested helpers
+across the function's ~980 lines. Its window math is index-based over that
+one array: fee elapsed time (`ticks[i-1]`), 26h drift anchor, TA closes
+backward scan, trailing median cadence, ≤12-tick drift/bin-volatility
+rings. Interleaving pools by timestamp silently breaks every one of those
+(the neighboring tick belongs to another pool). `processBacktestPool` runs
+pools and configs to completion sequentially; `BacktestResult` is
+per-pool; there is no cross-pool invocation boundary to hook.
+
+1. **Steppable per-pool simulator (the restructure).** Lockstep requires
+   inverting control: extract the closure state into a per-pool state
+   object, turn the whole-history loop into `step(state, tick, shared)`,
+   give each pool its own tick subarray + cursor + windows, and add a
+   timestamp-merge scheduler — before any rotation logic exists. That is
+   mechanical churn over most of the driver (conservatively 600–900 lines
+   touched in `ops/backtest.ts` alone), and the default path must stay
+   float-identical for the golden snapshot. Calibration point: AX-P's
+   hot-window lane + evolved thresholds — a *single-pool* lane with no
+   state extraction — was 656 insertions across 5 files (commit c53e4c0).
+2. **Shared portfolio ledger semantics.** The driver credits fees to
+   `portfolioValue` but never marks an open position to market until exit,
+   so a shared `walletBalanceUsd` / allocation basis
+   (`wallet + Σ open marks`) has no established replay definition: marks
+   for pools not ticking at this instant are stale by up to a tick, and
+   the per-pool Sharpe series has no portfolio counterpart. The kernel
+   (`engine/cycle/evaluate-pool.ts`) accepts an `openPositions` array but
+   enforces no global cap — `RiskConfig` has no `maxOpenPositions` field
+   (live enforces it upstream in `evaluatePerPoolAllocation`, which replay
+   only partially mirrors per-pool) — and `BacktestConfig` has no
+   `MAX_OPEN_POSITIONS` input at all.
+3. **The launch/runner lane is itself unmodeled in replay (prerequisite).**
+   The kernel mints only normal entries (plus AX-P hot entries); the
+   driver never sets `positionMode: "launch"`, and the launch lifecycle
+   exits, launch sizing, launch cap, and dip/scale-in entry do not exist
+   in replay. Rotation without it would free a slot and then enter the
+   challenger through the wrong lane with wrong sizing and wrong exits —
+   corrupting exactly the positions rotation creates. This is a separate
+   lane item on AX-P's scale, before rotation logic (~150 lines) on top.
+4. **Live-only state ticks do not carry.** `PoolSnapshot` (v30) persists
+   price/TVL/fees/windows/bin scalars, but not: scan-cycle id or ordinal
+   (so the as-of APR-map mix and its prune rule cannot be reconstructed —
+   tick timestamps are capture times inside a cycle, and scan order is
+   `rebuildPoolsToScan` order, not timestamp order), `marketScanPools`
+   membership/rank at capture time (item 2 above; assuming every replayed
+   pool is a member changes the classification set), launch-scan
+   membership, or the print provenance (`observedAtMs`, detail vs universe)
+   the persistence dedupe and gap tolerance key on. Faithful reconstruction
+   needs capture-side additions (a snapshot schema bump recording cycle
+   ordinal + market membership at capture), not driver code.
+5. **Result/CLI shape.** Sweep configs run per pool today
+   (`processBacktestPool` maps configs × one pool's ticks). Lockstep runs
+   one shared portfolio per config over all pools, so attribution
+   (rotation exit counted on the incumbent pool's census against shared
+   cash), the per-pool result table, and the seeded-sweep path all change
+   shape — new `BacktestResult` semantics, not a flag flip.
+
+Explicit non-blockers, so they are not re-litigated: the arm's DB
+persistence across restarts is irrelevant in replay (an in-memory arm map
+is equivalent for a single run); the live SOL wallet-reserve budget does
+not gate paper rotation and replay is paper-only by construction (live
+autonomous interleaving is already globally unmodeled); the persistence
+ring is reconstructable from datapi ticks modulo the provenance/dedupe
+caveat in (4); the net-APR comparison reuses exported pure helpers except
+the three program-internal functions noted above, which are movable.
+
+### Smallest faithful shape (for the follow-up, not AX-Q)
+
+Sequenced: (1) capture cycle ordinal + market-scan membership in
+snapshots; (2) model the runner/launch lane in kernel + driver
+(single-pool, AX-P pattern); (3) extract the steppable per-pool simulator
+behind the unchanged default path, with a shared portfolio
+(`cash + Σ open marks`, global `MAX_OPEN_POSITIONS`, per-pool as-of APR
+map with cycle ordinals, in-memory rings/arms); (4) rotation hook at the
+kernel's would-enter point: confirmed runner + full portfolio → net-APR
+comparison via the live helpers → arm → settle incumbent EXIT through the
+existing close path → consume challenger ENTER this tick. Gate:
+`rotationEnabled` default false. Tests when built: full portfolio +
+persistence-confirmed runner ⇒ lowest-net incumbent rotation exit
+recorded and challenger admitted on its pool's next tick; arm-lapse
+cancel preserves the incumbent; default-off outcome deep-equal to the
+pre-refactor golden. Estimated total: >1,000 lines churn plus the capture
+schema change — a deliberate multi-step item, not an AX-Q-sized patch.
+
+Rejected simplifications (each silently diverges from live): assuming all
+replayed pools ∈ `marketScanPools`; treating a normal-lane ENTER as the
+rotation challenger; executing the exit immediately with no arm re-check
+or deferring it to the incumbent's next tick (live executes in the
+candidate's tail, same cycle); comparing gross/entry APRs or using the
+concentration-aware accrual share instead of the proportional net APR;
+re-entering the challenger the same tick; post-hoc rotation attribution
+on per-pool $10k runs. Until the sequenced work above exists, replay
+rotation absence remains the documented divergence: expected-profit and
+candidate-gate reject counts on rotation-heavy cohorts are not comparable
+to live.
