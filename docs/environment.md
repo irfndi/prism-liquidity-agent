@@ -130,7 +130,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `GECKO_TERMINAL_ENABLED`      | `true`                                                             | Master switch for the GeckoTerminal secondary pool-stats source (tried when the Data API is down). Set `false` to skip gecko and fall straight to the heuristic. Pinned `false` in the test fixture so program tests never touch the network. |
 | `GECKO_TERMINAL_API_URL`      | `https://api.geckoterminal.com/api/v2`                            | Base URL for the GeckoTerminal public API (keyless, 30 req/min); the `/networks/solana/pools/{address}` path is appended in code. Real volume/TVL; fees = real volume × the pool's binStep-derived base fee (`pool_fee_percentage` is null for CL pools). Requests are paced ≥2.1s apart (28/min, under the 30/min limit); 429s still fail through to heuristic. |
 | `DLMM_CACHE_TTL_MS`           | `300000` (5 min)                                                   | Per-pool DLMM client cache TTL (ms, 60s–1h). Longer skips `DLMM.create` re-reads (1–2 Solana RPC per pool); lbPair immutable fields make extension low-risk. Paper-first via env. |
-| `PYTH_ENABLED`                | `true`                                                             | Master switch for the Pyth Hermes price-feed poller (parallel low-latency USD oracle). **SERVICE-ONLY**: the `PythPriceService` layer is available in `buildLayer` but NO decision/risk code consumes it yet — consumer wiring (trailing-stop marks, HODL benchmark, hedge marks) is a deliberate follow-up. |
+| `PYTH_ENABLED`                | `false`                                                            | Master switch for the Pyth Hermes price-feed poller (parallel low-latency USD oracle). **SERVICE-ONLY**: the `PythPriceService` layer is available in `buildLayer` but NO decision/risk code consumes it yet — consumer wiring (trailing-stop marks, HODL benchmark, hedge marks) is a deliberate follow-up. Keyless poller stopped at the provider cutoff; set `PYTH_ENABLED=true` with `PYTH_API_KEY` to use it. |
 | `PYTH_API_KEY`                | `""`                                                               | Optional Hermes API key, sent as an `Authorization: Bearer <key>` header (never a query param — verified against docs.pyth.network). Empty = public keyless access, which Pyth **ends right after 2026-07-31** (docs.pyth.network also cites 2026-08-18); a key is required after that. Get one from the Pyth Terminal (docs.pyth.network → price feeds → Hermes API keys). |
 | `PYTH_MAX_STALENESS_MS`       | `60000`                                                            | Max age of a Hermes `publish_time` before the price is treated as unknown (→ null, min 5000). |
 | `PYTH_BASE_URL`               | `https://hermes.pyth.network`                                     | Hermes base URL; `/v2/updates/price/latest?ids[]=<feedId>&parsed=true` is appended in code. SOL/USDC/USDT feed IDs are built in (verified against the official feed list) and arbitrary feed IDs are accepted. |
@@ -172,6 +172,56 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `ALERTS_ENABLED`              | `true`                                                             | Master switch for proactive Telegram alerts (engine-side). Delivery still requires registration + Telegram link.   |
 | `ALERT_COOLDOWN_MINUTES`      | `120`                                                              | Per-rule (alert type + pool) cooldown between pushed alerts. Persisted in SQLite metadata.                         |
 | `ALERT_FEE_MILESTONE_USD`     | `10`                                                               | USD step between cumulative-fee milestone alerts.                                                                  |
+
+| `FALLEN_ANGEL_ENABLED` | `false` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_INVALIDATION_STOP_PCT` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_DRAWDOWN_PCT` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_POSITIONS` | `2` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_RUGCHECK_SCORE` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MIN_DRAWDOWN_PCT` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MIN_HOLDERS` | `300` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MIN_TVL_USD` | `50000` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_TP_FRACTIONS` | `"0.4,0.3,0.3"` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_TP_RUNGS` | `"0.15,0.30,0.50"` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_VOL_BASELINE_MAX` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_VOL_BASELINE_MIN` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_DAILY_LOSS_HALT_USD` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_ENABLED` | `false` | See `engine/config-service.ts` |
+| `HOT_WINDOW_ENTRY_SIZE_USD` | `30` | See `engine/config-service.ts` |
+| `HOT_WINDOW_HOLD_MAX_MS` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MAX_OPEN` | `2` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MAX_POOL_TVL_USD` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MAX_SHARE_PCT` | `0.05` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MAX_TRIPS_PER_DAY` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MIN_POOL_TVL_USD` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MIN_SHARE_PCT` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_PRINTING_RATIO_1H` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_EXECUTION_ENABLED` | `false` | See `engine/config-service.ts` |
+| `LAUNCH_EXIT_DRAWDOWN_PCT` | `0.25` | See `engine/config-service.ts` |
+| `LAUNCH_MAX_OPEN_POSITIONS` | `3` | See `engine/config-service.ts` |
+| `LAUNCH_POSITION_MAX_SIZE_USD` | `100` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_DIP_PCT` | `0.12` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_DRAWDOWN_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_HALF_WIDTH_BINS` | `5` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_MODE_ENABLED` | `false` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_SCALE_IN_ENABLED` | `true` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_SCALE_IN_MAX_STEPS` | `3` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_SCALE_IN_SIZE_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_SCALE_IN_STEP_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_ENABLED` | `false` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MAX_AGE_HOURS` | `24` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MAX_BIN_STEP` | `200` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MAX_TVL_USD` | `1000000` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MIN_BASE_FEE_PCT` | `1` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MIN_BIN_STEP` | `50` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MIN_TVL_USD` | `5000` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MIN_VOLUME_1H_USD` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_REFRESH_INTERVAL_MS` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_TOP_K` | `30` | See `engine/config-service.ts` |
+| `LAUNCH_TIMEBOX_HOURS` | `6` | See `engine/config-service.ts` |
+| `LAUNCH_VOLUME_DECAY_EXIT_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_WASH_FORENSICS_ENABLED` | `false` | See `engine/config-service.ts` |
 
 In test mode (`NODE_ENV=test` or `VITEST=true`), missing `HELIUS_API_KEY` defaults to `test-helius-key` and `SOLANA_RPC_URL` defaults to `https://example.com`.
 

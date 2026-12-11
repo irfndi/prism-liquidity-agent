@@ -604,6 +604,29 @@ export function laneCapAllows(openInLane: number, cap: number): boolean {
   return cap <= 0 || openInLane < cap;
 }
 
+export type LaneId = "normal" | "launch" | "fallen-angel" | "hot-window";
+
+/** Lane of a held position from its recorded positionMode (null = normal). */
+export function laneIdOfMode(mode: string | null | undefined): LaneId {
+  return mode === "launch" || mode === "fallen-angel" || mode === "hot-window" ? mode : "normal";
+}
+
+/**
+ * Prospective lane for a NEW entry, in branch-dispatch precedence
+ * (hot-window owns the pool > fallen-angel > launch/runner > normal).
+ * Pure classifier over facts the caller already computed.
+ */
+export function prospectiveLaneId(input: {
+  readonly hotLaneOwnsPool: boolean;
+  readonly isFallenAngel: boolean;
+  readonly isLaunch: boolean;
+}): LaneId {
+  if (input.hotLaneOwnsPool) return "hot-window";
+  if (input.isFallenAngel) return "fallen-angel";
+  if (input.isLaunch) return "launch";
+  return "normal";
+}
+
 /** Owner contract for `checkVolumeAuthenticity`, a score plus evidence flags. */
 export interface VolumeAuthResult {
   readonly score: number;

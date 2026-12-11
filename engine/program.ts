@@ -29,6 +29,8 @@ import {
   shouldHoldForRecovery,
   evolveThresholds,
   laneCapAllows,
+  laneIdOfMode,
+  prospectiveLaneId,
   computeSignalWeights,
   weightedEntryScore,
   driftGateRejected,
@@ -42,7 +44,7 @@ import {
   DEFAULT_MOMENTUM_CONF_BOOST,
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
 } from "./strategy-service.js";
-import type { EvolvableThresholds, LaneOutcomeRecord } from "./strategy-service.js";
+import type { EvolvableThresholds, LaneId, LaneOutcomeRecord } from "./strategy-service.js";
 import { BlacklistLive } from "./blacklist-service.js";
 import { AuditLive } from "./audit-service.js";
 import { ScreenerLive, type ScreenerConfig } from "./screener-service.js";
@@ -6753,17 +6755,27 @@ export const program = Effect.gen(function* () {
 
   yield* loadEvolvedThresholds;
 
-  // ─── Per-lane evolved thresholds (AX-I) ─────────────────────────────────
+  // ─── Per-lane evolved thresholds + signal weights (AX-I, AX-L) ─────────
   // Outcomes carry the producing lane (signal_snapshots.position_mode);
-  // each lane evolves its own thresholds so launch-runner outcomes cannot
-  // tighten the normal lane's exits (and vice versa). Consumed only where
-  // the lane is already known (position-known EXIT/HOLD sites); ENTER and
-  // pre-filter gates keep the global evolved thresholds (the lane is not
-  // known until branch dispatch). Signal weights stay global.
-  type LaneId = "normal" | "launch" | "fallen-angel" | "hot-window";
+  // each lane evolves its own thresholds/weights so launch-runner outcomes
+  // cannot tighten the normal lane's gates (and vice versa). Consumed at
+  // position-known sites (thresholdsFor) and at ENTER/pre-filter sites via
+  // the prospective lane (branch precedence classifier). The hard fee/IL
+  // ENTER floor stays on the static config minimum by design.
   const LANE_IDS: ReadonlyArray<LaneId> = ["normal", "launch", "fallen-angel", "hot-window"];
   function laneIdOf(mode: string | null | undefined): LaneId {
-    return mode === "launch" || mode === "fallen-angel" || mode === "hot-window" ? mode : "normal";
+    return laneIdOfMode(mode);
+  }
+  function prospectiveLaneFor(
+    poolAddress: string,
+    hotLaneOwnsPool: boolean,
+    isLaunchPool: boolean,
+  ): LaneId {
+    return prospectiveLaneId({
+      hotLaneOwnsPool,
+      isFallenAngel: fallenAngelCandidatePools.has(poolAddress),
+      isLaunch: isLaunchPool || launchScanPools.has(poolAddress),
+    });
   }
   const laneThresholds: Record<LaneId, EvolvableThresholds> = {
     normal: evolvedThresholds,
@@ -6886,6 +6898,7 @@ export const program = Effect.gen(function* () {
       }
     }
     yield* evolveLaneThresholds(outcomes);
+    yield* evolveLaneSignalWeights(outcomes);
     yield* db.setMetadata(EVOLUTION_COUNT_KEY, "0").pipe(Effect.catch(() => Effect.void));
   });
 
@@ -6918,6 +6931,82 @@ export const program = Effect.gen(function* () {
   });
 
   yield* loadSignalWeights;
+
+  // Per-lane signal weights (AX-L): seeded from the global row, evolved per
+  // lane from lane outcomes, persisted as signal_weights:<lane>. Global
+  // weights remain the fallback/seed and keep evolving as before.
+  const laneSignalWeights: Record<LaneId, SignalWeights> = {
+    normal: signalWeights,
+    launch: signalWeights,
+    "fallen-angel": signalWeights,
+    "hot-window": signalWeights,
+  };
+  interface SignalWeightsRecord {
+    readonly feeIlRatio?: unknown;
+    readonly volumeAuthenticity?: unknown;
+    readonly binUtilization?: unknown;
+    readonly tvlUsd?: unknown;
+    readonly tvlVelocity?: unknown;
+    readonly updatedAt?: unknown;
+  }
+  function parseSignalWeightsJson(raw: string): SignalWeights | null {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+      // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
+      const rec = parsed as SignalWeightsRecord;
+      const feeIlRatio = readFiniteLaneNumber(rec.feeIlRatio);
+      const volumeAuthenticity = readFiniteLaneNumber(rec.volumeAuthenticity);
+      const binUtilization = readFiniteLaneNumber(rec.binUtilization);
+      const tvlUsd = readFiniteLaneNumber(rec.tvlUsd);
+      const tvlVelocity = readFiniteLaneNumber(rec.tvlVelocity);
+      const updatedAt = readFiniteLaneNumber(rec.updatedAt);
+      if (
+        feeIlRatio === null ||
+        volumeAuthenticity === null ||
+        binUtilization === null ||
+        tvlUsd === null ||
+        tvlVelocity === null ||
+        updatedAt === null
+      ) {
+        return null;
+      }
+      return { feeIlRatio, volumeAuthenticity, binUtilization, tvlUsd, tvlVelocity, updatedAt };
+    } catch {
+      return null;
+    }
+  }
+  const loadLaneSignalWeights = Effect.gen(function* () {
+    for (const lane of LANE_IDS) {
+      const raw = yield* db
+        .getMetadata(`signal_weights:${lane}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (raw === null) continue;
+      const parsed = parseSignalWeightsJson(raw);
+      if (parsed !== null) laneSignalWeights[lane] = parsed;
+    }
+  });
+  yield* loadLaneSignalWeights;
+
+  const evolveLaneSignalWeights = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
+    Effect.gen(function* () {
+      for (const lane of LANE_IDS) {
+        const laneOutcomes = outcomes.filter((o) => laneIdOf(o.positionMode) === lane);
+        const laneWeights = computeSignalWeights(laneOutcomes, laneSignalWeights[lane], {
+          windowDays: config.signalWeightWindowDays,
+          minOutcomes: config.signalWeightMinOutcomes,
+          boostFactor: config.signalWeightBoostFactor,
+          decayFactor: config.signalWeightDecayFactor,
+          weightFloor: config.signalWeightFloor,
+          weightCeiling: config.signalWeightCeiling,
+        });
+        if (laneWeights.updatedAt === laneSignalWeights[lane].updatedAt) continue;
+        laneSignalWeights[lane] = laneWeights;
+        yield* db
+          .setMetadata(`signal_weights:${lane}`, JSON.stringify(laneWeights))
+          .pipe(Effect.catch(() => Effect.void));
+      }
+    });
 
   yield* cleanupLegacyPaperPositions(config, db, trackedPositions);
 
@@ -10768,15 +10857,17 @@ export const program = Effect.gen(function* () {
     pool: PoolState,
     metrics: PoolMetrics,
     hotLaneOwnsPool: boolean,
+    prospectiveLane: LaneId,
   ) {
     return Effect.gen(function* () {
+      const laneT = laneThresholds[prospectiveLane];
       const entryEligible = strategy.passesPreFilter(
         pool,
         metrics.volumeAuthenticity,
         metrics.binUtilization,
         config.minPoolTvlUsd,
-        evolvedThresholds.volumeAuthThreshold,
-        evolvedThresholds.minBinUtilization,
+        laneT.volumeAuthThreshold,
+        laneT.minBinUtilization,
         hasMeasuredVolume(metrics),
         metrics.binUtilizationKnown,
       );
@@ -10788,8 +10879,8 @@ export const program = Effect.gen(function* () {
             authScore: metrics.volumeAuthenticity,
             binUtilization: metrics.binUtilization,
             minTvlUsd: config.minPoolTvlUsd,
-            minAuthScore: evolvedThresholds.volumeAuthThreshold,
-            minBinUtilization: evolvedThresholds.minBinUtilization,
+            minAuthScore: laneT.volumeAuthThreshold,
+            minBinUtilization: laneT.minBinUtilization,
             authKnown: hasMeasuredVolume(metrics),
             binUtilizationKnown: metrics.binUtilizationKnown,
           }),
@@ -13691,6 +13782,13 @@ export const program = Effect.gen(function* () {
       // netDriftBins, which is only known after metrics construction, so it
       // rides on a derived copy (audit rows keep the original metrics).
       const momentumMetrics = { ...metrics, netDriftBins };
+      // Prospective lane for ENTER-side gates (AX-L): branch precedence
+      // classifier over facts already computed for this pool-cycle.
+      const prospectiveLane = prospectiveLaneFor(
+        poolAddress,
+        hotLane !== null,
+        isMarketRunner(poolAddress),
+      );
 
       // Idle-redeploy capture helper (opt-in): the candidate conditions +
       // weighted-score gate, evaluated for a pool whose ENTER slot was skipped
@@ -13704,7 +13802,7 @@ export const program = Effect.gen(function* () {
           passesMeasuredCandidateGates(
             hasMeasuredFees(metrics),
             feeIlRatio,
-            evolvedThresholds.minFeeIlRatio,
+            laneThresholds[prospectiveLane].minFeeIlRatio,
             hasMeasuredVolume(metrics),
             volumeAuth,
             metrics.binUtilizationKnown,
@@ -13715,7 +13813,7 @@ export const program = Effect.gen(function* () {
         ) {
           const entryScore = weightedEntryScore(
             momentumMetrics,
-            signalWeights,
+            laneSignalWeights[prospectiveLane],
             resolveMomentumScoreArgs(
               config.entryMomentumReferenceBins,
               config.entryMomentumScoreWeight,
@@ -14479,7 +14577,7 @@ export const program = Effect.gen(function* () {
             passesMeasuredCandidateGates(
               hasMeasuredFees(metrics),
               feeIlRatio,
-              evolvedThresholds.minFeeIlRatio,
+              laneThresholds[prospectiveLane].minFeeIlRatio,
               hasMeasuredVolume(metrics),
               volumeAuth,
               metrics.binUtilizationKnown,
@@ -14490,7 +14588,7 @@ export const program = Effect.gen(function* () {
           ) {
             const entryScore = weightedEntryScore(
               momentumMetrics,
-              signalWeights,
+              laneSignalWeights[prospectiveLane],
               resolveMomentumScoreArgs(
                 config.entryMomentumReferenceBins,
                 config.entryMomentumScoreWeight,
@@ -17175,6 +17273,24 @@ export const program = Effect.gen(function* () {
             pool,
             metrics,
             config.hotWindowEnabled === true && !safetyRejected,
+            prospectiveLaneFor(
+              poolAddress,
+              config.hotWindowEnabled === true && !safetyRejected,
+              // Prospective only (threshold selection): the full runner
+              // classification incl. drift/confirm runs at branch dispatch.
+              // isMarketRunner cannot be invoked here — it captures
+              // netDriftBins, initialized later in evaluatePool (TDZ).
+              isMarketRunnerPool({
+                enabled: config.marketScanRunnerEnabled === true,
+                marketScanPools,
+                poolAddress,
+                statsSource: pool.statsSource,
+                feeAprPct: poolFeeAprPct,
+                runnerMinFeeApr: config.marketScanRunnerMinFeeApr,
+                netDriftBins: 0,
+                runnerMinDriftBins: config.marketScanRunnerMinDriftBins,
+              }),
+            ),
           );
           if (!quality) {
             const halt: AgentDecision[] = [];

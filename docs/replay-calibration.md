@@ -57,3 +57,23 @@ ENTER parity was broken for captured ticks, not just noisy.
 - Sweep rankings remain untrustworthy until that re-run shows nonzero
   admissions tracking the actuals. Live-profitability conclusions are
   unaffected (verify actuals are the ground truth; replay is a model).
+
+## Addendum 2026-12-11 (0.3.3 re-run, last-24h matched cohort)
+
+Scalar captures are now the norm (100% of rows since the 0.3.3 deploy;
+93–99% last-24h on cohort pools). Replay admits on all three cohort
+pools: config admissions C1=3, C2=4, C3=6, C4=3 vs 10 live ENTERs /
+12 live closes (TA ×10, rotation ×2; −$0.62). `[candidate-gate]`
+collapsed from 2,492/2,255/1,449 (per pool, 7d) to 3–4 per config —
+exactly the residual null-scalar ticks. Remaining divergences, in
+order: (1) `[expected-profit]` is now the binding gate (e.g. 209–260
+rejects on C1) — live admits more because evolved thresholds are
+looser (auth ≈0.48–0.56, fee-IL ≈0.93–1.01 vs replay statics);
+(2) hot-window lane has no replay counterpart (live hot-window exits
+were 15/38 all-pool; a hot-window-only pool replayed 0/18 on
+`[tvl-gate]`); (3) rotation exits absent (per-pool independent
+portfolios); (4) replay exit mix is TA-only. Verdict: ENTER parity is
+no longer zero and tracks live directionally; quantitative parity
+needs evolved-threshold replay inputs and hot-window/rotation lanes.
+Re-run the literal strict post-deploy window after ≥24h of closes
+accumulate.

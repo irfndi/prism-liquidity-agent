@@ -106,7 +106,7 @@ describe("resolveExitMaturityMs", () => {
 });
 
 // BR8: the TA maturity composition (cliff guard + static max + floor toggle),
-// tested unconditionally (not only behind the Bend-availability gate).
+// tested unconditionally (not only behind the Lean-availability gate).
 describe("resolveTaMaturityFloorMs (BR8 composition)", () => {
   const base = {
     enabled: true,
@@ -163,7 +163,7 @@ describe("resolveTaMaturityFloorMs (BR8 composition)", () => {
   });
 });
 
-// BR9: yield-regression predicate — unconditional units (not Bend-gated).
+// BR9: yield-regression predicate — unconditional units (not Lean-gated).
 describe("yieldRegressionFires", () => {
   it("fires strictly below pct × entry; holds at/above it", () => {
     expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: 249, regressionPct: 0.5 })).toBe(
