@@ -1634,6 +1634,17 @@ mod config {
     pub const REALIZED_PNL_HALT_WINDOW_DEFAULT: i64 = 100;
     pub const REALIZED_PNL_HALT_WINDOW_MIN: i64 = 1;
     pub const REALIZED_PNL_HALT_THRESHOLD_DEFAULT_USD: f64 = -20.0;
+    /// Mirrors engine/config-service.ts POOL_PNL_KILL_SWITCH_* — the
+    /// pool-local breaker: trailing realized PnL over the newest
+    /// `min_closed` known closes on ONE pool below `threshold_usd` arms
+    /// a per-pool ENTER cooldown (default 48h). Enabled flag defaults
+    /// false (fail-open: never trips unless explicitly armed).
+    pub const POOL_PNL_KILL_SWITCH_MIN_CLOSED_DEFAULT: i64 = 10;
+    pub const POOL_PNL_KILL_SWITCH_MIN_CLOSED_MIN: i64 = 1;
+    pub const POOL_PNL_KILL_SWITCH_THRESHOLD_DEFAULT_USD: f64 = -15.0;
+    pub const POOL_PNL_KILL_SWITCH_COOLDOWN_DEFAULT_MS: i64 = 172_800_000;
+    pub const POOL_PNL_KILL_SWITCH_COOLDOWN_MIN_MS: i64 = 1;
+    pub const POOL_PNL_KILL_SWITCH_COOLDOWN_MAX_MS: i64 = 2_592_000_000;
     /// Mirrors engine/config-service.ts validatedNumber("MAX_PER_POOL_ALLOCATION_PCT", 0, 0.4, 1.0).
     /// Per-pool portfolio-share cap: aggregate currentValueUsd on one pool
     /// may not exceed this fraction of the portfolio (TS default 0.4).
@@ -1724,6 +1735,10 @@ mod config {
         pub realized_pnl_halt_enabled: bool,
         pub realized_pnl_halt_window: i64,
         pub realized_pnl_halt_threshold_usd: f64,
+        pub pool_pnl_kill_switch_enabled: bool,
+        pub pool_pnl_kill_switch_min_closed_positions: i64,
+        pub pool_pnl_kill_switch_threshold_usd: f64,
+        pub pool_pnl_kill_switch_cooldown_ms: i64,
         pub max_rebalance_range_bins: i64,
         pub rebalance_gas_cost_sol: f64,
         pub sol_price_usd: f64,
@@ -2444,6 +2459,66 @@ mod config {
             ))
         }
     }
+    /// Parse-or-default for `POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS`.
+    /// Absent -> 10 (TS fallback); garbage/below-1 -> `Err` (host
+    /// fail-closed shape; TS clamps to 1 via validatedNumber, and
+    /// `find_pool_pnl_kill_switch_trips` re-floors at 1 regardless).
+    pub fn parse_pool_pnl_kill_switch_min_closed_positions(
+        raw: Option<&str>,
+    ) -> Result<i64, String> {
+        let Some(s) = raw else {
+            return Ok(POOL_PNL_KILL_SWITCH_MIN_CLOSED_DEFAULT);
+        };
+        let v: i64 = s.parse().map_err(|_| {
+            format!("POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS={s:?} is not a number")
+        })?;
+        if v >= POOL_PNL_KILL_SWITCH_MIN_CLOSED_MIN {
+            Ok(v)
+        } else {
+            Err(format!(
+                "POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS={v} below min {}",
+                POOL_PNL_KILL_SWITCH_MIN_CLOSED_MIN
+            ))
+        }
+    }
+    /// Parse-or-default for `POOL_PNL_KILL_SWITCH_THRESHOLD_USD`. Absent
+    /// -> -15 (TS fallback); garbage/non-finite -> `Err`. Positive
+    /// values clamp to 0, mirroring TS `validatedNumber(..., -15, 0)`
+    /// max clamp (bench pins "5" -> 0).
+    pub fn parse_pool_pnl_kill_switch_threshold_usd(raw: Option<&str>) -> Result<f64, String> {
+        let Some(s) = raw else {
+            return Ok(POOL_PNL_KILL_SWITCH_THRESHOLD_DEFAULT_USD);
+        };
+        let v: f64 = s
+            .parse()
+            .map_err(|_| format!("POOL_PNL_KILL_SWITCH_THRESHOLD_USD={s:?} is not a number"))?;
+        if v.is_finite() {
+            Ok(v.min(0.0))
+        } else {
+            Err(format!(
+                "POOL_PNL_KILL_SWITCH_THRESHOLD_USD={s:?} is not finite"
+            ))
+        }
+    }
+    /// Parse-or-default for `POOL_PNL_KILL_SWITCH_COOLDOWN_MS`. Absent
+    /// -> 48h (TS fallback); garbage/below-1 -> `Err`; above the TS 30d
+    /// max it clamps (bench pins 999999999999 -> 2592000000).
+    pub fn parse_pool_pnl_kill_switch_cooldown_ms(raw: Option<&str>) -> Result<i64, String> {
+        let Some(s) = raw else {
+            return Ok(POOL_PNL_KILL_SWITCH_COOLDOWN_DEFAULT_MS);
+        };
+        let v: i64 = s
+            .parse()
+            .map_err(|_| format!("POOL_PNL_KILL_SWITCH_COOLDOWN_MS={s:?} is not a number"))?;
+        if v >= POOL_PNL_KILL_SWITCH_COOLDOWN_MIN_MS {
+            Ok(v.min(POOL_PNL_KILL_SWITCH_COOLDOWN_MAX_MS))
+        } else {
+            Err(format!(
+                "POOL_PNL_KILL_SWITCH_COOLDOWN_MS={v} below min {}",
+                POOL_PNL_KILL_SWITCH_COOLDOWN_MIN_MS
+            ))
+        }
+    }
     /// Parse-or-default for `STOP_LOSS_PCT`. Absent -> 0.15 (TS fallback);
     /// garbage/non-finite/below-0 -> `Err` (same fail-closed shape as the
     /// other pct parsers; exact TS comparison has no disabled arm — pct 0
@@ -2761,6 +2836,21 @@ mod config {
                 )?,
                 realized_pnl_halt_threshold_usd: parse_realized_pnl_halt_threshold_usd(
                     env::var("REALIZED_PNL_HALT_THRESHOLD_USD").ok().as_deref(),
+                )?,
+                pool_pnl_kill_switch_enabled: flag("POOL_PNL_KILL_SWITCH_ENABLED"),
+                pool_pnl_kill_switch_min_closed_positions:
+                    parse_pool_pnl_kill_switch_min_closed_positions(
+                        env::var("POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS")
+                            .ok()
+                            .as_deref(),
+                    )?,
+                pool_pnl_kill_switch_threshold_usd: parse_pool_pnl_kill_switch_threshold_usd(
+                    env::var("POOL_PNL_KILL_SWITCH_THRESHOLD_USD")
+                        .ok()
+                        .as_deref(),
+                )?,
+                pool_pnl_kill_switch_cooldown_ms: parse_pool_pnl_kill_switch_cooldown_ms(
+                    env::var("POOL_PNL_KILL_SWITCH_COOLDOWN_MS").ok().as_deref(),
                 )?,
                 max_rebalance_range_bins: parse_max_rebalance_range_bins(
                     env::var("MAX_REBALANCE_RANGE_BINS").ok().as_deref(),
@@ -3242,6 +3332,164 @@ fn read_realized_pnl_halt_baseline(sqlite_path: &str) -> Option<i64> {
         )
         .ok()?;
     parse_realized_pnl_halt_override_baseline(Some(&raw))
+}
+
+/// One closed position feeding the pool kill switch — mirror of TS
+/// `PoolPnlObservation` (engine/pool-pnl-kill-switch.ts). Rows arrive
+/// newest-first from `read_closed_pool_pnl_observations` (TS
+/// `getClosedPositions` ordering).
+struct PoolPnlObservation {
+    position_id: String,
+    pool_address: String,
+    realized_pnl_usd: Option<f64>,
+}
+
+/// A tripped pool — mirror of TS `PoolPnlKillSwitchTrip`.
+struct PoolPnlKillSwitchTrip {
+    pool_address: String,
+    position_ids: Vec<String>,
+    realized_pnl_usd: f64,
+}
+
+/// Mirror of TS `findPoolPnlKillSwitchTrips`: group by pool (first-seen
+/// order, like the TS Map), drop null/non-finite realized values BEFORE
+/// taking the newest `max(1, min_closed_positions)` known closes
+/// (unknowns never consume window slots — the AX-M filter-first rule),
+/// trip when their sum is strictly below `threshold_usd`. Fails open on
+/// incomplete ledger data: fewer than N known closes never trips.
+fn find_pool_pnl_kill_switch_trips(
+    observations: &[PoolPnlObservation],
+    min_closed_positions: i64,
+    threshold_usd: f64,
+) -> Vec<PoolPnlKillSwitchTrip> {
+    let n = min_closed_positions.max(1) as usize;
+    let mut by_pool: Vec<(String, Vec<&PoolPnlObservation>)> = Vec::new();
+    for observation in observations {
+        match by_pool
+            .iter_mut()
+            .find(|(pool, _)| pool == &observation.pool_address)
+        {
+            Some((_, list)) => list.push(observation),
+            None => by_pool.push((observation.pool_address.clone(), vec![observation])),
+        }
+    }
+    let mut trips = Vec::new();
+    for (pool_address, pool_observations) in by_pool {
+        let known: Vec<&PoolPnlObservation> = pool_observations
+            .into_iter()
+            .filter(|o| o.realized_pnl_usd.is_some_and(|v| v.is_finite()))
+            .collect();
+        if known.len() < n {
+            continue;
+        }
+        let trailing = &known[..n];
+        let realized_pnl_usd: f64 = trailing.iter().filter_map(|o| o.realized_pnl_usd).sum();
+        if realized_pnl_usd < threshold_usd {
+            trips.push(PoolPnlKillSwitchTrip {
+                pool_address,
+                position_ids: trailing
+                    .iter()
+                    .map(|observation| observation.position_id.clone())
+                    .collect(),
+                realized_pnl_usd,
+            });
+        }
+    }
+    trips
+}
+
+/// Mirror of TS `shouldSkipKillSwitchRearm` (engine/program.ts): skip
+/// when the persisted cooldown already carries this exact observation
+/// marker (same trailing window — an expired cooldown must not re-arm
+/// forever from the unchanged stale ledger), or already runs at least
+/// to `desired_until`. `existing` is (reason, cooldown_until).
+fn should_skip_kill_switch_rearm(
+    existing: Option<(&str, i64)>,
+    observation_marker: &str,
+    desired_until: i64,
+) -> bool {
+    let Some((reason, until)) = existing else {
+        return false;
+    };
+    if reason.starts_with(observation_marker) {
+        return true;
+    }
+    until >= desired_until
+}
+
+/// Built cooldown row — mirror of TS `buildKillSwitchCooldown` return.
+struct KillSwitchCooldown {
+    pool_address: String,
+    cooldown_until: i64,
+    reason: String,
+    consecutive_oor_exits: i64,
+}
+
+/// Mirror of TS `buildKillSwitchCooldown` (engine/program.ts): until is
+/// max(existing, desired); the reason pins the observation marker plus
+/// the trailing window; the OOR counter carries through unchanged.
+/// `existing` is (cooldown_until, consecutive_oor_exits). TS's
+/// `thresholdUsd ?? -15` tail is unreachable here: the host config
+/// always resolves a concrete threshold (default -15).
+fn build_kill_switch_cooldown(
+    pool_address: &str,
+    trip_position_ids_len: usize,
+    trip_realized_pnl_usd: f64,
+    existing: Option<(i64, i64)>,
+    desired_until: i64,
+    threshold_usd: f64,
+    observation_marker: &str,
+) -> KillSwitchCooldown {
+    let (existing_until, consecutive_oor_exits) = existing.unwrap_or((0, 0));
+    KillSwitchCooldown {
+        pool_address: pool_address.to_string(),
+        cooldown_until: existing_until.max(desired_until),
+        reason: format!(
+            "{observation_marker} trailing {trip_position_ids_len} known closes \
+             net ${trip_realized_pnl_usd:.2} below ${threshold_usd:.2}"
+        ),
+        consecutive_oor_exits,
+    }
+}
+
+/// Read-only closed-position observations for the kill switch,
+/// newest-first (same source + ordering as `read_closed_realized_pnl` /
+/// TS `getClosedPositions`). Fail-open → empty (no trips), matching the
+/// TS per-cycle read's `Effect.catch(() => [])`.
+fn read_closed_pool_pnl_observations(sqlite_path: &str) -> Vec<PoolPnlObservation> {
+    let conn = match rusqlite::Connection::open_with_flags(
+        Path::new(sqlite_path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; pool-pnl=[]");
+            return Vec::new();
+        }
+    };
+    let mut stmt = match conn.prepare(
+        "SELECT position_id, pool_address, realized_pnl_usd FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[prismd] pool-pnl query prep failed: {e}; pool-pnl=[]");
+            return Vec::new();
+        }
+    };
+    let out: Vec<PoolPnlObservation> = match stmt.query_map([], |r| {
+        Ok(PoolPnlObservation {
+            position_id: r.get::<_, String>(0)?,
+            pool_address: r.get::<_, String>(1)?,
+            realized_pnl_usd: r.get::<_, Option<f64>>(2)?,
+        })
+    }) {
+        Ok(rows) => rows.flatten().collect(),
+        Err(e) => {
+            eprintln!("[prismd] pool-pnl query failed: {e}; pool-pnl=[]");
+            Vec::new()
+        }
+    };
+    out
 }
 
 /// Live evolution state: current banded floors from `metadata` (TS
@@ -3840,6 +4088,85 @@ fn tick(cfg: &config::Config, n: u64) {
             cooldown_hold_shadow += 1;
         }
     }
+    // Pool PnL kill-switch shadow (AX-Q): mirror of TS
+    // `runPoolPnlKillSwitch` — per-pool trailing realized PnL over the
+    // newest `min_closed` KNOWN closes below threshold arms a pool
+    // cooldown (default 48h) that the ENTER gate then consumes. TS runs
+    // it right after the rolling-halt eval and persists via
+    // `db.setPoolCooldown`; the shadow computes + logs here (same tick,
+    // before the paper-enter verdict below consumes it) but does NOT
+    // write `pool_cooldowns`: every shadow handle on TS-owned tables is
+    // read-only by design (host writes stay on `prismd_*` behind
+    // PRISMD_HOST_LEDGER), so a plain shadow tick never mutates the live
+    // book and never double-arms beside the TS engine. Wiring gap: in
+    // shadow-standalone runs the armed cooldown is re-derived each tick
+    // (`now + cooldown_ms`, rolling) instead of expiring from the
+    // persisted row; co-running with TS, TS writes the row, the
+    // rearm-skip below reads it back, and expiry matches. Fail-open:
+    // disabled or unreadable ledger → no trips, same as TS.
+    let killswitch_trips = if cfg.pool_pnl_kill_switch_enabled {
+        let observations = read_closed_pool_pnl_observations(&cfg.sqlite_path);
+        find_pool_pnl_kill_switch_trips(
+            &observations,
+            cfg.pool_pnl_kill_switch_min_closed_positions,
+            cfg.pool_pnl_kill_switch_threshold_usd,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut killswitch_cooldowns: Vec<(String, i64)> = Vec::new();
+    for trip in &killswitch_trips {
+        let existing = cooldowns
+            .iter()
+            .find(|(pool, _, _)| pool == &trip.pool_address)
+            .map(|(_, until, reason)| (*until, reason.as_str()));
+        let marker = format!(
+            "[pool-pnl-kill-switch] {}",
+            trip.position_ids
+                .first()
+                .map(String::as_str)
+                .unwrap_or("unknown")
+        );
+        let desired_until = tick_now_cool_ms.saturating_add(cfg.pool_pnl_kill_switch_cooldown_ms);
+        if should_skip_kill_switch_rearm(
+            existing.map(|(until, reason)| (reason, until)),
+            &marker,
+            desired_until,
+        ) {
+            continue;
+        }
+        // `consecutive_oor_exits` is not selected by `read_pool_cooldowns`
+        // and the shadow never persists the built row, so 0 is
+        // observational here; TS preserves the persisted count on write.
+        let cooldown = build_kill_switch_cooldown(
+            &trip.pool_address,
+            trip.position_ids.len(),
+            trip.realized_pnl_usd,
+            existing.map(|(until, _)| (until, 0)),
+            desired_until,
+            cfg.pool_pnl_kill_switch_threshold_usd,
+            &marker,
+        );
+        println!(
+            "[prismd] pool-kill-switch pool={} until={} trailing_usd={:.2} closes={} oor={} reason={} (observational)",
+            cooldown.pool_address,
+            cooldown.cooldown_until,
+            trip.realized_pnl_usd,
+            trip.position_ids.len(),
+            cooldown.consecutive_oor_exits,
+            cooldown.reason
+        );
+        killswitch_cooldowns.push((cooldown.pool_address, cooldown.cooldown_until));
+    }
+    println!(
+        "[prismd] pool-kill-switch enabled={} min_closed={} threshold_usd={} cooldown_ms={} trips={} armed={} (observational)",
+        cfg.pool_pnl_kill_switch_enabled,
+        cfg.pool_pnl_kill_switch_min_closed_positions,
+        cfg.pool_pnl_kill_switch_threshold_usd,
+        cfg.pool_pnl_kill_switch_cooldown_ms,
+        killswitch_trips.len(),
+        killswitch_cooldowns.len()
+    );
     // Discovery/screener (wave 101): the host builds its OWN candidate
     // universe per tick — TS `loadDiscoveryPools` runs once per cycle before
     // the per-pool loop (program.ts:6140), same relative position here.
@@ -4525,10 +4852,24 @@ fn tick(cfg: &config::Config, n: u64) {
         max_allocation_pct: cfg.max_per_pool_allocation_pct,
         max_entry_usd: cfg.max_entry_size_usd,
         cooldown_until: paper_candidate.and_then(|candidate| {
-            cooldowns
+            let persisted = cooldowns
                 .iter()
                 .find(|(pool, _, _)| pool == &candidate.address)
-                .map(|(_, until, _)| *until)
+                .map(|(_, until, _)| *until);
+            // Kill-switch arm (AX-Q): TS persists the trip as a pool
+            // cooldown and this same gate reads it back; the shadow
+            // folds its just-armed (unpersisted) cooldown in here, so a
+            // tripped candidate blocks with reason "cooldown" exactly
+            // like a persisted active cooldown.
+            let armed = killswitch_cooldowns
+                .iter()
+                .find(|(pool, _)| pool == &candidate.address)
+                .map(|(_, until)| *until);
+            match (persisted, armed) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, None) => a,
+                (None, b) => b,
+            }
         }),
         now_ms: tick_now_cool_ms,
         halted,
@@ -7119,6 +7460,17 @@ mod tests {
         // REALIZED_PNL_HALT_*: boolean defaults false; window 100, threshold -20.
         assert_eq!(parse_realized_pnl_halt_window(None), Ok(100));
         assert_eq!(parse_realized_pnl_halt_threshold_usd(None), Ok(-20.0));
+        // POOL_PNL_KILL_SWITCH_*: mirrors bench/config-service.test.ts
+        // defaults (false / 10 / -15 / 48h).
+        assert_eq!(
+            parse_pool_pnl_kill_switch_min_closed_positions(None),
+            Ok(10)
+        );
+        assert_eq!(parse_pool_pnl_kill_switch_threshold_usd(None), Ok(-15.0));
+        assert_eq!(
+            parse_pool_pnl_kill_switch_cooldown_ms(None),
+            Ok(172_800_000)
+        );
         // Mirrors validatedNumber("IL_DOMINANCE_EXIT_FACTOR", 1, 2) + ("IL_DOMINANCE_MIN_USD", 0, 5).
         assert_eq!(parse_il_dominance_factor(None), Ok(2.0));
         assert_eq!(parse_il_dominance_min(None), Ok(5.0));
@@ -7322,6 +7674,41 @@ mod tests {
             parse_realized_pnl_halt_threshold_usd(Some("-20")),
             Ok(-20.0)
         ); // default edge
+           // POOL_PNL_KILL_SWITCH_* fail-closed parses + TS clamp pins
+           // (bench/config-service.test.ts: "12" -> 12, "5" -> 0 max clamp,
+           // 999999999999 -> 2592000000 max clamp).
+        for bad in ["", "abc", "0", "-1"] {
+            assert!(
+                parse_pool_pnl_kill_switch_min_closed_positions(Some(bad)).is_err(),
+                "kill-switch min-closed {bad:?} fails closed"
+            );
+        }
+        assert_eq!(
+            parse_pool_pnl_kill_switch_min_closed_positions(Some("12")),
+            Ok(12)
+        );
+        for bad in ["", "abc", "NaN", "inf", "-inf"] {
+            assert!(
+                parse_pool_pnl_kill_switch_threshold_usd(Some(bad)).is_err(),
+                "kill-switch threshold {bad:?} fails closed"
+            );
+        }
+        assert_eq!(parse_pool_pnl_kill_switch_threshold_usd(Some("5")), Ok(0.0)); // max clamp
+        assert_eq!(
+            parse_pool_pnl_kill_switch_threshold_usd(Some("-15")),
+            Ok(-15.0)
+        );
+        for bad in ["", "abc", "0", "-1"] {
+            assert!(
+                parse_pool_pnl_kill_switch_cooldown_ms(Some(bad)).is_err(),
+                "kill-switch cooldown {bad:?} fails closed"
+            );
+        }
+        assert_eq!(
+            parse_pool_pnl_kill_switch_cooldown_ms(Some("999999999999")),
+            Ok(2_592_000_000)
+        ); // max clamp
+        assert_eq!(parse_pool_pnl_kill_switch_cooldown_ms(Some("1")), Ok(1)); // min edge
     }
 
     /// Minimal schema of `positions`/`pool_snapshots`/`signal_snapshots`
@@ -7860,6 +8247,198 @@ mod tests {
         .unwrap();
         drop(conn);
         assert_eq!(read_realized_pnl_halt_baseline(&path_str), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pool_pnl_kill_switch_trips_mirror_bench() {
+        // Mirrors bench/pool-pnl-kill-switch.test.ts verbatim
+        // (config { minClosedPositions: 3, thresholdUsd: -15 }).
+        let obs = |position_id: &str, pool_address: &str, pnl: Option<f64>| PoolPnlObservation {
+            position_id: position_id.to_string(),
+            pool_address: pool_address.to_string(),
+            realized_pnl_usd: pnl,
+        };
+        let trips = find_pool_pnl_kill_switch_trips(
+            &[
+                obs("a3", "A", Some(-8.0)),
+                obs("a2", "A", Some(-5.0)),
+                obs("a1", "A", Some(-3.0)),
+                obs("old", "A", Some(-100.0)),
+                obs("b3", "B", Some(10.0)),
+                obs("b2", "B", Some(-10.0)),
+                obs("b1", "B", Some(-10.0)),
+            ],
+            3,
+            -15.0,
+        );
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].pool_address, "A");
+        assert_eq!(trips[0].position_ids, ["a3", "a2", "a1"]);
+        assert_eq!(trips[0].realized_pnl_usd, -16.0);
+        // Bench: requires N KNOWN closes — one null leaves only 2 known.
+        assert!(find_pool_pnl_kill_switch_trips(
+            &[
+                obs("a3", "A", Some(-8.0)),
+                obs("a2", "A", None),
+                obs("a1", "A", Some(-8.0)),
+            ],
+            3,
+            -15.0,
+        )
+        .is_empty());
+        // Bench: only the trailing window counts, not older losses.
+        assert!(find_pool_pnl_kill_switch_trips(
+            &[
+                obs("a3", "A", Some(5.0)),
+                obs("a2", "A", Some(5.0)),
+                obs("a1", "A", Some(5.0)),
+                obs("old", "A", Some(-100.0)),
+            ],
+            3,
+            -15.0,
+        )
+        .is_empty());
+        // Strict <: a trailing sum exactly at the threshold never trips.
+        assert!(find_pool_pnl_kill_switch_trips(
+            &[obs("a2", "A", Some(-10.0)), obs("a1", "A", Some(-5.0))],
+            2,
+            -15.0,
+        )
+        .is_empty());
+        // min_closed floors at 1 (TS Math.max(1, Math.floor(...))).
+        let floored = find_pool_pnl_kill_switch_trips(&[obs("a1", "A", Some(-20.0))], 0, -15.0);
+        assert_eq!(floored.len(), 1);
+        assert_eq!(floored[0].realized_pnl_usd, -20.0);
+    }
+
+    #[test]
+    fn pool_pnl_kill_switch_filters_before_slice() {
+        // Filter-first distinguishing case: unknowns interspersed among
+        // the newest closes must not consume window slots. N=2 over
+        // [null, -10, null, -10] sees both -10s (sum -20 trips at -15);
+        // slicing first would see [null, -10] and never trip.
+        let obs = |position_id: &str, pnl: Option<f64>| PoolPnlObservation {
+            position_id: position_id.to_string(),
+            pool_address: "A".to_string(),
+            realized_pnl_usd: pnl,
+        };
+        let interleaved = [
+            obs("a4", None),
+            obs("a3", Some(-10.0)),
+            obs("a2", None),
+            obs("a1", Some(-10.0)),
+        ];
+        assert!(find_pool_pnl_kill_switch_trips(&interleaved, 2, -35.0).is_empty());
+        let trips = find_pool_pnl_kill_switch_trips(&interleaved, 2, -15.0);
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].position_ids, ["a3", "a1"]);
+        assert_eq!(trips[0].realized_pnl_usd, -20.0);
+        // Non-finite values are unknowns too and likewise take no slot.
+        let non_finite = [
+            obs("a3", Some(f64::NAN)),
+            obs("a2", Some(f64::INFINITY)),
+            obs("a1", Some(-10.0)),
+            obs("a0", Some(-10.0)),
+        ];
+        let trips = find_pool_pnl_kill_switch_trips(&non_finite, 2, -15.0);
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].position_ids, ["a1", "a0"]);
+    }
+
+    #[test]
+    fn kill_switch_rearm_skip_and_build() {
+        // Mirrors TS shouldSkipKillSwitchRearm + buildKillSwitchCooldown
+        // (engine/program.ts, exercised via bench cooldown vectors).
+        let marker = "[pool-pnl-kill-switch] a3";
+        // No existing row → never skip.
+        assert!(!should_skip_kill_switch_rearm(None, marker, 9_000));
+        // Same observation marker → skip even though the existing row
+        // expires before the desired until (never re-arm the stale
+        // ledger from an unchanged trailing window).
+        assert!(should_skip_kill_switch_rearm(
+            Some((
+                "[pool-pnl-kill-switch] a3 trailing 3 known closes net $-16.00 below $-15.00",
+                1_000
+            )),
+            marker,
+            9_000,
+        ));
+        // Marker changed (newer close) but the existing cooldown already
+        // runs at least to desired → skip.
+        assert!(should_skip_kill_switch_rearm(
+            Some(("[pool-pnl-kill-switch] a2 trailing 3 known closes", 9_000)),
+            marker,
+            5_000,
+        ));
+        // Marker changed and existing expires sooner → re-arm.
+        assert!(!should_skip_kill_switch_rearm(
+            Some(("[pool-pnl-kill-switch] a2 trailing 3 known closes", 1_000)),
+            marker,
+            9_000,
+        ));
+        // Build against an existing row: until = max, OOR count preserved,
+        // reason carries the marker + window verbatim.
+        let built =
+            build_kill_switch_cooldown("A", 3, -16.0, Some((5_000, 2)), 9_000, -15.0, marker);
+        assert_eq!(built.pool_address, "A");
+        assert_eq!(built.cooldown_until, 9_000);
+        assert_eq!(built.consecutive_oor_exits, 2);
+        assert_eq!(
+            built.reason,
+            "[pool-pnl-kill-switch] a3 trailing 3 known closes net $-16.00 below $-15.00"
+        );
+        // Build with no existing row / longer existing cooldown.
+        let fresh = build_kill_switch_cooldown("A", 10, -40.5, None, 9_000, -15.0, marker);
+        assert_eq!(fresh.cooldown_until, 9_000);
+        assert_eq!(fresh.consecutive_oor_exits, 0);
+        let kept =
+            build_kill_switch_cooldown("A", 3, -16.0, Some((12_000, 0)), 9_000, -15.0, marker);
+        assert_eq!(kept.cooldown_until, 12_000);
+    }
+
+    #[test]
+    fn pool_pnl_kill_switch_reads_closed_observations() {
+        // Scratch DB: newest-first closes incl. a paper_exited_at-only
+        // row and a NULL realized row. Pins the reader's column mapping
+        // + ordering, then the trip math over the read rows.
+        let path =
+            std::env::temp_dir().join(format!("prismd-killswitch-test-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open scratch db");
+        conn.execute_batch(
+            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, realized_pnl_usd REAL, closed_at INTEGER, paper_exited_at INTEGER);",
+        )
+        .expect("create scratch schema");
+        for (id, pool, pnl, closed, paper) in [
+            ("a3", "A", Some(-8.0), Some(9000), None),
+            ("a2", "A", None, Some(8000), None),
+            ("a1", "A", Some(-8.0), None, Some(7000)),
+            ("a0", "A", Some(-8.0), Some(6000), None),
+            ("open", "B", Some(-99.0), None, None),
+        ] {
+            conn.execute(
+                "INSERT INTO positions (position_id, pool_address, realized_pnl_usd, closed_at, paper_exited_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                (id, pool, pnl, closed, paper),
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let path_str = path.to_str().unwrap().to_string();
+        let observations = read_closed_pool_pnl_observations(&path_str);
+        // Open row excluded; newest-first by COALESCE(closed_at, paper).
+        let ids: Vec<&str> = observations
+            .iter()
+            .map(|o| o.position_id.as_str())
+            .collect();
+        assert_eq!(ids, ["a3", "a2", "a1", "a0"]);
+        assert_eq!(observations[1].realized_pnl_usd, None);
+        assert_eq!(observations[0].pool_address, "A");
+        // Filter-first: known [-8, -8, -8] (a2 null skipped) trips N=3.
+        let trips = find_pool_pnl_kill_switch_trips(&observations, 3, -15.0);
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].position_ids, ["a3", "a1", "a0"]);
+        assert_eq!(trips[0].realized_pnl_usd, -24.0);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -8490,6 +9069,10 @@ mod tests {
             realized_pnl_halt_enabled: false,
             realized_pnl_halt_window: 100,
             realized_pnl_halt_threshold_usd: -20.0,
+            pool_pnl_kill_switch_enabled: false,
+            pool_pnl_kill_switch_min_closed_positions: 10,
+            pool_pnl_kill_switch_threshold_usd: -15.0,
+            pool_pnl_kill_switch_cooldown_ms: 172_800_000,
             max_rebalance_range_bins: 200,
             rebalance_gas_cost_sol: 0.01,
             sol_price_usd: 150.0,
