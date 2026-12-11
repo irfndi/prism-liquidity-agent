@@ -137,7 +137,7 @@ describe("assessTaSignal", () => {
   });
 });
 
-describe("isTaEnterBlocked (Bend ta_enter_blocked twin)", () => {
+describe("isTaEnterBlocked (Lean ta_enter_blocked twin)", () => {
   const base = {
     percentB: 0.5,
     supertrendDirection: "up" as const,

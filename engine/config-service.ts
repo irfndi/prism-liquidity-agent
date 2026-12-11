@@ -702,9 +702,9 @@ export interface AppConfig {
   // Optional so standalone test fixtures that omit new fields keep compiling;
   // loadConfig always sets all four. SERVICE-ONLY: the poller layer is
   // available but NO decision code consumes it yet (consumer wiring is a
-  // deliberate follow-up). Guard contract: `pythEnabled !== false` (production
-  // default true; absent = active).
-  /** Master switch for the Pyth Hermes price poller. Default true. */
+  // deliberate follow-up). Guard contract: `pythEnabled !== false` (absent
+  // field = active for hand-built fixtures; loadConfig defaults false).
+  /** Master switch for the Pyth Hermes price poller. Default false (loadConfig). */
   readonly pythEnabled?: boolean;
   /** Optional Hermes API key (Authorization: Bearer). Empty = public access,
    *  which Pyth ends shortly after 2026-07-31; a key is required after that. */
