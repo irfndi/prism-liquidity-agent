@@ -31,7 +31,7 @@ export const registerCommand = new Command("register")
 
     console.log("✓ Registration successful");
     console.log(`  User ID: ${userId}`);
-    console.log(`  API Key: ${apiKey.slice(0, 12)}...`);
+    console.log("  API key: saved");
     console.log(`  Saved to: ${CREDENTIALS_FILE}`);
     console.log("");
     console.log("Next: run 'prism setup' to configure your trading agent");

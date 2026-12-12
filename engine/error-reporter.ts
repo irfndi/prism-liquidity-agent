@@ -126,12 +126,18 @@ const RAW_HEX_PATTERN = /\b[0-9a-fA-F]{64,}\b/g;
 const SECRET_PATTERN =
   /(?:private[-_]?key|secret[-_]?key|mnemonic|seed[-_]?phrase|secret[-_]?recovery)\s*[:=]\s*[^\s,;"]+/gi;
 const PASSWORD_PATTERN = /password\s*[:=]\s*[^\s,;"]+/gi;
+const BEARER_TOKEN_PATTERN = /(\bBearer\s+)[^\s&"'`,;<>]+/gi;
+const URL_SECRET_QUERY_PATTERN = /([?&](?:key|token|api[-_]?key)=)[^&#\s"'`,;<>]+/gi;
+const LABELED_TOKEN_PATTERN = /(\b(?:api[-_]?key|token)\s*[:=]\s*)[^\s&"'`,;<>#]+/gi;
 
 function sanitizeMessage(msg: string): string {
   let sanitized = msg;
   sanitized = sanitized.replace(BASE58_LONG_PATTERN, "[REDACTED]");
   sanitized = sanitized.replace(HEX_KEY_PATTERN, "[REDACTED]");
   sanitized = sanitized.replace(RAW_HEX_PATTERN, "[REDACTED]");
+  sanitized = sanitized.replace(BEARER_TOKEN_PATTERN, "$1[REDACTED]");
+  sanitized = sanitized.replace(URL_SECRET_QUERY_PATTERN, "$1[REDACTED]");
+  sanitized = sanitized.replace(LABELED_TOKEN_PATTERN, "$1[REDACTED]");
   sanitized = sanitized.replace(SECRET_PATTERN, (match) => {
     const keyPart = match.split(/[:=]/)[0] ?? match;
     return `${keyPart}=[REDACTED]`;

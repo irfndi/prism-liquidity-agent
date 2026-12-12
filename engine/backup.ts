@@ -25,6 +25,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -260,6 +261,11 @@ async function backupOne(
     const schemaVersion = readSchemaVersion(db);
     const counts = readTableCounts(db, tableNames(db));
     db.run("VACUUM INTO ?", [destination]);
+    try {
+      chmodSync(destination, 0o600);
+    } catch {
+      // Best-effort privacy hardening, matching the live database setup.
+    }
     return {
       sourcePath,
       profileDir: source.profileDir === undefined ? null : resolve(source.profileDir),
@@ -502,6 +508,11 @@ function installArtifact(
   const staging = `${targetPath}.restoring-${now}`;
   rmSync(staging, { force: true });
   copyFileSync(artifactPath, staging);
+  try {
+    chmodSync(staging, 0o600);
+  } catch {
+    // Best-effort privacy hardening, matching the live database setup.
+  }
 
   const inspected = inspectDatabase(staging);
   const regressions = countRegressions(database.tableCounts, inspected.tableCounts);

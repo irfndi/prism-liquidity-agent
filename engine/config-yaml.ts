@@ -218,7 +218,7 @@ export function parseDotEnvText(text: string): Map<string, string> {
   return out;
 }
 
-const SECRET_KEY_RE = /(KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/;
+const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
 
 export function isSecretConfigKey(key: string): boolean {
   return SECRET_KEY_RE.test(key);
@@ -227,5 +227,8 @@ export function isSecretConfigKey(key: string): boolean {
 /** Redact a config value for display: whole-value for secret keys, scrub keyed URLs. */
 export function redactConfigValue(key: string, value: string): string {
   if (isSecretConfigKey(key)) return "***";
-  return value.replace(/(api[-_]key=)[^&\s"']+/gi, "$1***");
+  return value.replace(
+    /(api[-_]?key\s*=)[^&#\s"'<>]+|(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi,
+    "$1$2***",
+  );
 }

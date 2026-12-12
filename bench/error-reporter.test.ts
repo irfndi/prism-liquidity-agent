@@ -114,6 +114,30 @@ describe("sanitization", () => {
     void r.dispose();
   });
 
+  it("redacts short credentials when their labels identify them", () => {
+    const heliusUuid = "123e4567-e89b-12d3-a456-426614174000";
+    const boxToken = `box_${"b".repeat(44)}`;
+    const messages = [
+      `apiKey=${heliusUuid}`,
+      `api-key=${boxToken}`,
+      `apikey=${boxToken}`,
+      `token=${boxToken}`,
+      `Authorization: Bearer ${heliusUuid}`,
+      `Request failed: https://rpc.example/v1?key=${heliusUuid}&cluster=mainnet`,
+      `Request failed: https://rpc.example/v1?api_key=${boxToken}`,
+    ];
+
+    for (const message of messages) {
+      const r = makeReporter();
+      r.report(new Error(message));
+      const sanitized = r.getPending()[0]?.message ?? "";
+      expect(sanitized).not.toContain(heliusUuid);
+      expect(sanitized).not.toContain(boxToken);
+      expect(sanitized).toContain("[REDACTED]");
+      void r.dispose();
+    }
+  });
+
   it("does NOT redact short base58 strings (e.g. pool addresses, 32-44 chars)", () => {
     const r = makeReporter();
     // Solana pool addresses are typically 32-44 base58 chars
