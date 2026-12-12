@@ -498,6 +498,19 @@ export interface AppConfig {
    *  equities and bridged majors retain mint authority by design). 0 disables
    *  (strict binary). Default 100000. */
   readonly marketScanVerifiedExemptMinTvlUsd?: number;
+  /** AX-R size-capped runner exemption for the renounce gate: when on, a
+   *  market-scan RUNNER pool (datapi-measured fee APR at/above the runner
+   *  floor, persistence-confirmed) whose live-mint-authority leg has freeze
+   *  authority disabled and a real holder base is exempted from the renounce
+   *  reject — brand-new memecoin pools carry a live mint authority until the
+   *  dev renounces, which is exactly the hottest runner cohort. The exempt
+   *  entry is size-capped (next field); blacklist/freeze/token-risk gates
+   *  still apply downstream unchanged. Default false (fail-closed). */
+  readonly marketScanAllowMintAuthorityRunner?: boolean;
+  /** AX-R cap (USD) on a mint-authority-exempt runner entry: the launch
+   *  entry size is clamped to this when the pool entered via the runner
+   *  exemption. 0 disables the exemption entirely. Default 25. */
+  readonly marketScanMintAuthorityRunnerMaxSizeUsd?: number;
   /** Hot-lane hard gate: reject a market candidate younger than this many
    *  hours (rug-factory filter — brand-new pools are the ruin tail; the runner
    *  lane should trade proven-age pools only). 0 disables. Default 24. */
@@ -2547,6 +2560,17 @@ const loadConfig = Effect.gen(function* () {
     0,
     100_000,
   );
+  // AX-R: size-capped mint-authority runner exemption (default OFF). The cap
+  // is validated like its neighbors; 0 disables the exemption end-to-end
+  // (screen never exempts, and sizing rejects rather than clamps).
+  const marketScanAllowMintAuthorityRunner = yield* Config.Boolean(
+    "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
+  ).pipe(Effect.orElseSucceed(() => false));
+  const marketScanMintAuthorityRunnerMaxSizeUsd = yield* validatedNumber(
+    "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
+    0,
+    25,
+  );
   const marketScanMinPoolAgeHours = yield* validatedNumber(
     "MARKET_SCAN_MIN_POOL_AGE_HOURS",
     0,
@@ -2907,6 +2931,8 @@ const loadConfig = Effect.gen(function* () {
     marketScanMinTokenMarketCapUsd,
     marketScanRequireRenouncedMint,
     marketScanVerifiedExemptMinTvlUsd,
+    marketScanAllowMintAuthorityRunner,
+    marketScanMintAuthorityRunnerMaxSizeUsd,
     marketScanMinPoolAgeHours,
     marketScanMinBinStep,
     marketScanMaxBinStep,

@@ -3,6 +3,7 @@
  * entry-sizing caps. */
 import { describe, it, expect } from "vitest";
 import {
+  applyMintAuthorityRunnerCap,
   launchPositionExit,
   launchEntrySizeUsd,
   scaleInTopUpUsd,
@@ -214,6 +215,46 @@ describe("launchEntrySizeUsd", () => {
 
   it("floors at 0 for a negative TVL", () => {
     expect(launchEntrySizeUsd({ walletUsd: 1_000, poolTvlUsd: -1, maxSizeUsd: 100 })).toBe(0);
+  });
+});
+
+describe("applyMintAuthorityRunnerCap (AX-R)", () => {
+  it("clamps an exempt entry to the cap", () => {
+    expect(applyMintAuthorityRunnerCap(100, true, 25)).toEqual({
+      sizeUsd: 25,
+      clamped: true,
+      rejected: false,
+    });
+  });
+
+  it("leaves an exempt entry below the cap untouched", () => {
+    expect(applyMintAuthorityRunnerCap(10, true, 25)).toEqual({
+      sizeUsd: 10,
+      clamped: false,
+      rejected: false,
+    });
+  });
+
+  it("rejects (never clamps to zero) an exempt entry when the cap is 0 or non-finite", () => {
+    expect(applyMintAuthorityRunnerCap(100, true, 0)).toEqual({
+      sizeUsd: 0,
+      clamped: false,
+      rejected: true,
+    });
+    expect(applyMintAuthorityRunnerCap(100, true, Number.NaN).rejected).toBe(true);
+  });
+
+  it("never touches a non-exempt pool at the same size (normal pool unaffected)", () => {
+    expect(applyMintAuthorityRunnerCap(100, false, 25)).toEqual({
+      sizeUsd: 100,
+      clamped: false,
+      rejected: false,
+    });
+    expect(applyMintAuthorityRunnerCap(100, false, 0)).toEqual({
+      sizeUsd: 100,
+      clamped: false,
+      rejected: false,
+    });
   });
 });
 

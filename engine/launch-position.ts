@@ -109,6 +109,37 @@ export function launchEntrySizeUsd(input: LaunchEntrySizeInput): number {
   return Math.max(0, Math.min(input.maxSizeUsd, 0.005 * input.poolTvlUsd, 0.5 * input.walletUsd));
 }
 
+export interface MintAuthorityRunnerCapResult {
+  /** Final entry size: the cap when exempt, else the input size (floored). */
+  readonly sizeUsd: number;
+  /** True when the cap actually reduced the size. */
+  readonly clamped: boolean;
+  /** True when an exempt entry must be REJECTED instead of clamped
+   *  (cap <= 0 or non-finite disables the exemption end-to-end). */
+  readonly rejected: boolean;
+}
+
+/**
+ * AX-R size cap for mint-authority-exempt runner entries. Non-exempt pools
+ * are untouched (a normal pool at the same APR sizes exactly as before).
+ * An exempt entry clamps to `capUsd`; a non-positive/non-finite cap rejects
+ * rather than clamping to zero — zero-size entries must never reach the
+ * executor disguised as a successful clamp.
+ */
+export function applyMintAuthorityRunnerCap(
+  sizeUsd: number,
+  mintAuthorityExempt: boolean,
+  capUsd: number,
+): MintAuthorityRunnerCapResult {
+  const base = Math.max(0, sizeUsd);
+  if (!mintAuthorityExempt) return { sizeUsd: base, clamped: false, rejected: false };
+  if (!Number.isFinite(capUsd) || capUsd <= 0) {
+    return { sizeUsd: 0, clamped: false, rejected: true };
+  }
+  const capped = Math.min(base, capUsd);
+  return { sizeUsd: capped, clamped: capped < base, rejected: false };
+}
+
 export interface ScaleInDecisionInput {
   /** The price the runner band was last anchored at (entry price, then each
    *  scale-in's re-anchor). */
