@@ -36,7 +36,11 @@ Prism ships two kinds of skill files:
 | OpenCode | `~/.config/opencode/skills/prism-install/SKILL.md` | [`marketplaces/opencode/SKILL.md`](../marketplaces/opencode/SKILL.md) |
 | OpenClaw | `~/.openclaw/skills/prism-install/SKILL.md` | [`marketplaces/openclaw/SKILL.md`](../marketplaces/openclaw/SKILL.md) |
 | Hermes | `~/.hermes/skills/software-development/prism-install/SKILL.md` | [`marketplaces/hermes/SKILL.md`](../marketplaces/hermes/SKILL.md) |
-| acpx / custom | `~/.agents/skills/prism-install.md` | [`.agents/skills/prism-install.md`](../.agents/skills/prism-install.md) |
+| acpx / custom | `~/.agents/skills/prism-install.md` | [`.agents/skills/prism-install.md`](../.agents/skills/prism-install.md) — independent source; edit directly |
+
+The acpx install guide is maintained independently at
+`.agents/skills/prism-install.md`; it is not generated from a marketplace
+skill. Update that file directly when changing acpx installation guidance.
 
 ### Runtime skills
 

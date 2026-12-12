@@ -105,7 +105,7 @@ This spawns the engine. Decisions are logged to `logs/audit-trail.jsonl`. To sto
 | `prism: command not found` | `~/.local/bin` not on PATH | `export PATH="$HOME/.local/bin:$PATH"` |
 | `Bun not found` during install | Bun not installed | Installer auto-installs Bun; check `$HOME/.bun/bin` |
 | `sqlite-vec` fails on Linux | Bundled SQLite lacks extensions | Engine falls back to system `libsqlite3.so` automatically (see `engine/db.ts`) |
-| `BigInt` serialization error from embeddings | ONNX runtime issue in Node.js | Set `EMBEDDINGS_BACKEND=fallback` in `.env` (default) |
+| Memory recall misses similar wording | Hash embeddings are stable but not semantic | Use exact or repeated wording; no semantic embedding backend is shipped |
 | Helius 401/403 | Invalid API key | Re-run `prism setup` with a valid key or custom RPC URL |
 | Engine starts but makes no decisions | Empty watchlist and `ENABLE_POOL_DISCOVERY=false` | Set `ENABLE_POOL_DISCOVERY=true` in `.env` |
 

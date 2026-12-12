@@ -127,6 +127,7 @@ import {
 } from "./ta-signals.js";
 import {
   gateAndRankLaunchPools,
+  resolveLaunchUniverseFetchSize,
   summarizeLaunchRejections,
   type LaunchGateConfig,
   type LaunchPoolRank,
@@ -311,7 +312,7 @@ import {
   yieldRegressionFires,
 } from "./hold-policy.js";
 import { createLogger } from "./logger.js";
-import { snapshotAndResetWireBytes } from "./wire-meter.js";
+import { settleWireMeterResponses, snapshotAndResetWireBytes } from "./wire-meter.js";
 import {
   isInsufficientTokenBalanceError,
   nextEntryFailureBackoff,
@@ -9421,7 +9422,9 @@ export const program = Effect.gen(function* () {
       const intervalMs = Math.max(config.launchScanRefreshIntervalMs ?? 120_000, 10_000);
       if (now - lastLaunchScanAt < intervalMs) return;
       lastLaunchScanAt = now;
-      const discovered = yield* adapter.discoverHotPools(config.launchScanUniverseSize ?? 100);
+      const discovered = yield* adapter.discoverHotPools(
+        resolveLaunchUniverseFetchSize(config.launchScanUniverseSize, config.launchScanTopK),
+      );
       function handleEmptyLaunchUniverse(): void {
         logger.warn("Launch radar: hot-pool fetch returned nothing");
         // Fail closed for new launch entries (issue #201 review P2): the
@@ -10144,28 +10147,7 @@ export const program = Effect.gen(function* () {
         }
       }
       cycle.completedAt = Date.now();
-      const durationMs = cycle.completedAt - cycle.startedAt;
       yield* auditCycleCloses();
-      // Wire-byte meter (BR0): drain counters into the cycle log + audit trail.
-      const wireSnapshot = snapshotAndResetWireBytes();
-      createLogger("wire-bytes").info("cycle", { cycleId: cycle.cycleId, ...wireSnapshot });
-      console.info("Scan cycle complete", {
-        cycleId: cycle.cycleId,
-        scanned: cycle.poolsScanned,
-        decided: cycle.poolsDecided,
-        executed: cycle.poolsExecuted,
-        failed: cycle.poolsFailed,
-        durationSec: (durationMs / 1000).toFixed(1),
-        rotation: {
-          entriesExecuted: sessionEntriesExecuted,
-          exitsExecuted: sessionExitsExecuted,
-          avgPositionAgeMin: Number(
-            avgTrackedPositionAgeMin(trackedPositions, Date.now()).toFixed(1),
-          ),
-        },
-        wireBytes: wireSnapshot.totals.totalBytes,
-        wireRequests: wireSnapshot.totals.count,
-      });
       // Prune expired memories after each cycle
       yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
       // Prune pool_snapshots past the retention window (they grow every
@@ -10220,6 +10202,7 @@ export const program = Effect.gen(function* () {
               ),
               Effect.asVoid,
             ),
+            { startImmediately: true },
           );
         }
       }
@@ -10229,8 +10212,10 @@ export const program = Effect.gen(function* () {
     });
   }
 
-  const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> =>
-    Effect.gen(function* () {
+  const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
+    const cycleId = randomUUID();
+    let completedCycle: AgentCycle | null = null;
+    return Effect.gen(function* () {
       coreDataFailuresThisCycle = 0;
       // Prune APR observations older than the previous cycle: rotation
       // consumers read incumbents scanned later in the cycle (held pools
@@ -10246,7 +10231,7 @@ export const program = Effect.gen(function* () {
       yield* runPoolPnlKillSwitch(closedPositionsForCycle);
 
       const cycle: AgentCycle = {
-        cycleId: randomUUID(),
+        cycleId,
         startedAt: Date.now(),
         poolsScanned: 0,
         poolsDecided: 0,
@@ -10257,6 +10242,7 @@ export const program = Effect.gen(function* () {
         paperTrading: config.paperTrading,
         rollingRealizedPnlHalted: cycleRealizedPnlHalted,
       };
+      completedCycle = cycle;
       // Capture the opening PnL-audit boundary on the first cycle, before any
       // early return can skip past it (see firstPnlAuditBoundary).
       if (firstPnlAuditBoundary === 0) firstPnlAuditBoundary = cycle.startedAt;
@@ -10323,7 +10309,36 @@ export const program = Effect.gen(function* () {
         executedExitPools,
         oldestSettlementAgeMs,
       );
-    });
+    }).pipe(
+      Effect.ensuring(
+        Effect.promise(async () => {
+          await settleWireMeterResponses();
+          const wireSnapshot = snapshotAndResetWireBytes();
+          createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
+          if (completedCycle === null) return;
+          const cycle = completedCycle;
+          const completedAt = cycle.completedAt ?? Date.now();
+          console.info("Scan cycle complete", {
+            cycleId: cycle.cycleId,
+            scanned: cycle.poolsScanned,
+            decided: cycle.poolsDecided,
+            executed: cycle.poolsExecuted,
+            failed: cycle.poolsFailed,
+            durationSec: ((completedAt - cycle.startedAt) / 1000).toFixed(1),
+            rotation: {
+              entriesExecuted: sessionEntriesExecuted,
+              exitsExecuted: sessionExitsExecuted,
+              avgPositionAgeMin: Number(
+                avgTrackedPositionAgeMin(trackedPositions, Date.now()).toFixed(1),
+              ),
+            },
+            wireBytes: wireSnapshot.totals.totalBytes,
+            wireRequests: wireSnapshot.totals.count,
+          });
+        }),
+      ),
+    );
+  };
 
   // ─── Agent check-ins ────────────────────────────────────────────────────────
 

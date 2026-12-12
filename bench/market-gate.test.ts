@@ -283,6 +283,12 @@ describe("gateAndRankMarketPools", () => {
   });
 });
 
+describe("resolveUniversePageSize", () => {
+  it("keeps positive fractional overrides from flooring to the adapter default", () => {
+    expect(resolveUniversePageSize(30, 0.5)).toBe(1);
+  });
+});
+
 describe("volume+fees absolute floors", () => {
   it("rejects a pool below the absolute fee floor despite high APR", () => {
     // fees24h $400 on $1M TVL = 14.6% APR... too low for the APR gate; use

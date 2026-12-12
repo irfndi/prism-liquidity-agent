@@ -241,20 +241,14 @@ not set through `.env`.
 - `CONFIDENCE_THRESHOLD=0.65` — minimum confidence to act
 - `TRAILING_STOP_PCT=0.10` — 10% drawdown triggers exit
 - `SQLITE_DB_PATH=./prism.db` — agent's local DB
-- `EMBEDDINGS_BACKEND=fallback` — pure-JS embeddings (no ONNX download)
+- Memory recall uses deterministic hash embeddings; no model files or ONNX download are needed.
 - All other strategy parameters
 
-### About `EMBEDDINGS_BACKEND`
+### Embeddings and memory recall
 
-Default is `fallback` — a deterministic 384-dim hash-based embedding that
-ships zero additional dependencies. Memory similarity clusters identical
-inputs (so the agent can still recall what it just wrote) but is **not
-semantically meaningful** (so cross-input recall is degraded).
-
-To opt into the real model (downloads ~80MB ONNX weights on first use),
-set `EMBEDDINGS_BACKEND=onnx` in your `.env`. Note: the ONNX runtime
-can crash in Node.js with `BigInt` serialization errors; if that
-happens the agent falls back to hash embeddings and logs a warning.
+Memory uses deterministic 384-dimensional hash vectors. They are stable and
+local, but similarity is not semantically meaningful. `EMBEDDINGS_BACKEND=onnx`
+is a retired setting: it logs a warning and still uses hash vectors.
 
 ## Next Steps
 

@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 /**
  * Wire-byte meter (BR0): counts request/response bytes per host+method so
  * wire reductions are provable instead of asserted. Two choke points are
@@ -7,11 +9,9 @@
  * fetches are counted too).
  *
  * Accounting rules (deterministic, CI-gateable):
- * - Response bytes = decompressed body byte length (fetch transparently
- *   decompresses gzip/br; compressed sizes are not observable through the
- *   fetch API). Relative reductions are preserved under this accounting.
- * - Bodies with `content-length` > 1 MB are counted from the header and
- *   never cloned/buffered (tarball downloads).
+ * - Response bytes = body byte length exposed by fetch (decompressed for
+ *   compressed responses). A clone is drained as a stream, without buffering
+ *   the response or delaying the caller; HEAD and bodyless responses count 0.
  * - Request bytes = body bytes + serialized headers + URL/method estimate.
  *   Stream bodies are not measurable without consuming them and count 0
  *   (documented blind spot; the engine sends only string/bytes bodies).
@@ -24,7 +24,7 @@
  *   per-origin request counts are the handshake-exposure proxy.
  *
  * The meter never breaks a fetch: counting failures fall through to the
- * uncounted response. Disable with PRISM_WIRE_METER=0 (engine entry).
+ * uncounted response. Disable with PRISM_WIRE_METER=0 (engine config).
  */
 
 export type WireHostStats = {
@@ -51,12 +51,13 @@ let installed = false;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const LARGE_BODY_CONTENT_LENGTH = 1_000_000;
 const MAX_RPC_PARSE_BYTES = 65_536;
+const pendingResponseMeasurements = new Set<Promise<void>>();
 
 function isLoopbackHost(hostname: string): boolean {
   return (
     hostname === "127.0.0.1" ||
+    (isIP(hostname) === 4 && hostname.split(".", 1)[0] === "127") ||
     hostname === "localhost" ||
     hostname === "::1" ||
     hostname === "[::1]"
@@ -98,9 +99,10 @@ async function measureBody(body: BodyInit | null | undefined): Promise<{
   try {
     const probe = new Request("http://wire-meter.invalid/", { method: "POST", body });
     const buffer = await probe.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
     return {
       bytes: buffer.byteLength,
-      text: buffer.byteLength <= MAX_RPC_PARSE_BYTES ? decoder.decode(buffer) : null,
+      text: decoder.decode(bytes.subarray(0, MAX_RPC_PARSE_BYTES)),
     };
   } catch {
     return { bytes: 0, text: null };
@@ -121,23 +123,19 @@ function rpcMethodOf(bodyText: string | null): string | null {
   try {
     const parsed: { readonly method?: unknown } = JSON.parse(bodyText);
     const method: unknown = parsed.method;
-    // Object.prototype.toString distinguishes primitive strings without a
-    // runtime typeof narrowing (repo lint forbids bare typeof guards).
+    if (Object.prototype.toString.call(method) === "[object String]") return String(method);
+  } catch {
+    // Large JSON-RPC requests retain only a bounded prefix; extract the
+    // method string from that prefix without parsing the incomplete object.
+  }
+  const encodedMethod = /"method"\s*:\s*("(?:\\.|[^"\\])*")/.exec(bodyText)?.[1];
+  if (encodedMethod === undefined) return null;
+  try {
+    const method: unknown = JSON.parse(encodedMethod);
     return Object.prototype.toString.call(method) === "[object String]" ? String(method) : null;
   } catch {
     return null;
   }
-}
-
-function record(key: string, reqBytes: number, respBytes: number): void {
-  const existing = counters.get(key);
-  if (existing === undefined) {
-    counters.set(key, { count: 1, reqBytes, respBytes });
-    return;
-  }
-  existing.count += 1;
-  existing.reqBytes += reqBytes;
-  existing.respBytes += respBytes;
 }
 
 function underlyingFetch(): typeof fetch {
@@ -188,33 +186,73 @@ async function resolveRequestMeta(
     return metaForInitCall(input.href, init);
   }
   if (input instanceof Request) {
-    const method = input.method || "GET";
+    const method = init?.method ?? input.method ?? "GET";
+    const headers = init?.headers ?? input.headers;
+    const measured =
+      init?.body !== undefined ? await measureBody(init.body) : { bytes: 0, text: null };
     return {
       urlText: input.url,
       method,
-      reqBytes: reqBytesFor(input.url, method, input.headers, 0),
-      bodyText: null,
+      reqBytes: reqBytesFor(input.url, method, headers, measured.bytes),
+      bodyText: measured.text,
     };
   }
   return metaForInitCall(input, init);
 }
 
-async function recordResponse(meta: RequestMeta, response: Response): Promise<void> {
+function wireKey(meta: RequestMeta): string {
   const url = new URL(meta.urlText);
   const rpcMethod = rpcMethodOf(meta.bodyText);
   const template = rpcMethod !== null ? `rpc:${rpcMethod}` : templatePath(url.pathname);
   const host = isLoopbackHost(url.hostname) ? "local" : url.hostname;
-  const key = `${host}|${meta.method.toUpperCase()}|${template}`;
+  return `${host}|${meta.method.toUpperCase()}|${template}`;
+}
 
-  let respBytes = 0;
-  const contentLength = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(contentLength) && contentLength > LARGE_BODY_CONTENT_LENGTH) {
-    respBytes = contentLength;
+function recordRequest(key: string, reqBytes: number): void {
+  const existing = counters.get(key);
+  if (existing === undefined) {
+    counters.set(key, { count: 1, reqBytes, respBytes: 0 });
   } else {
-    const buffer = await response.clone().arrayBuffer();
-    respBytes = buffer.byteLength;
+    existing.count += 1;
+    existing.reqBytes += reqBytes;
   }
-  record(key, meta.reqBytes, respBytes);
+}
+
+function recordResponseBytes(key: string, respBytes: number): void {
+  const existing = counters.get(key);
+  if (existing === undefined) {
+    counters.set(key, { count: 0, reqBytes: 0, respBytes });
+  } else {
+    existing.respBytes += respBytes;
+  }
+}
+
+async function countResponseStream(key: string, response: Response, method: string): Promise<void> {
+  if (
+    method.toUpperCase() === "HEAD" ||
+    response.status === 204 ||
+    response.status === 304 ||
+    response.body === null
+  ) {
+    return;
+  }
+  const reader = response.clone().body?.getReader();
+  if (reader === undefined) return;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) return;
+      recordResponseBytes(key, next.value.byteLength);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function trackResponseBody(key: string, response: Response, method: string): void {
+  const measurement = countResponseStream(key, response, method).catch(() => undefined);
+  pendingResponseMeasurements.add(measurement);
+  void measurement.then(() => pendingResponseMeasurements.delete(measurement));
 }
 
 async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -228,12 +266,15 @@ async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): P
   } catch {
     return fetchImpl(input, init);
   }
-  const response = await fetchImpl(input, init);
+  let key: string;
   try {
-    await recordResponse(meta, response);
+    key = wireKey(meta);
   } catch {
-    // Best-effort: an uncounted response beats a broken fetch.
+    return fetchImpl(input, init);
   }
+  recordRequest(key, meta.reqBytes);
+  const response = await fetchImpl(input, init);
+  trackResponseBody(key, response, meta.method);
   return response;
 }
 
@@ -251,6 +292,20 @@ export const meteredFetch: typeof fetch = Object.assign(meteredFetchImpl, {
 /** Enable/disable counting (adapter injection checks this via meteredFetch). */
 export function setWireMeterEnabled(enabled: boolean): void {
   meterEnabled = enabled;
+}
+
+/** Wait briefly for streamed response counts before a cycle snapshot. */
+export async function settleWireMeterResponses(maxWaitMs = 500): Promise<void> {
+  const pending = [...pendingResponseMeasurements];
+  if (pending.length === 0) return;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled(pending).then(() => undefined),
+    new Promise<void>((resolve) => {
+      timeout = setTimeout(resolve, maxWaitMs);
+    }),
+  ]);
+  if (timeout !== undefined) clearTimeout(timeout);
 }
 
 /**

@@ -96,15 +96,6 @@ function redirectStdoutStderrToFile(): void {
 
 redirectStdoutStderrToFile();
 
-// Wire-byte meter (BR0): wrap global fetch so every HTTP API byte is counted
-// per cycle (RPC goes through the metered Connection fetch in the adapter).
-// PRISM_WIRE_METER=0 disables counting entirely (adapter fetch passes through).
-if (process.env.PRISM_WIRE_METER !== "0") {
-  installWireMeter();
-} else {
-  setWireMeterEnabled(false);
-}
-
 function ensureError(cause: unknown): Error {
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   if ((cause as object) instanceof Error) {
@@ -150,6 +141,11 @@ export function runEngine(): Promise<void> {
     );
     process.exit(1);
   }
+
+  // Wire-byte meter (BR0): config controls the global fetch wrapper and the
+  // adapter's injected RPC fetch through the same enable flag.
+  setWireMeterEnabled(config.wireMeterEnabled ?? true);
+  if (config.wireMeterEnabled !== false) installWireMeter();
 
   return Effect.runPromise(
     program.pipe(

@@ -236,6 +236,8 @@ export interface AppConfig {
   /** DLMM client cache TTL per pool (ms). Defaults to 300000 (5 min). */
   readonly dlmmCacheTtlMs?: number;
   readonly paperTrading: boolean;
+  /** Count HTTP/RPC wire bytes in cycle logs. Default true; `0` disables. */
+  readonly wireMeterEnabled?: boolean;
   readonly autonomousTokenMode: AutonomousTokenMode;
   readonly settlementAsset: SettlementAsset;
   readonly candidateMinHealthyScans: number;
@@ -296,8 +298,9 @@ export interface AppConfig {
   readonly marketScanUniversePages?: number;
   /** Rows per universe page (BR1 wire reduction). 0/unset = derived from the
    *  active-set size: clamp(activeCount × 3, 150, 1000). A positive value is
-   *  an explicit override in [1, 1000]. The old fixed 1000 fetched ~6,000
-   *  records/refresh to keep 30 pools (≈456 MB/day decompressed). */
+   *  an integer override in [1, 1000]. With 3 pages on both sort axes, the
+   *  default topK 30 fetches 3 × 2 × 150 = 900 records/refresh; the old
+   *  fixed 1000 fetched 6,000 (≈456 MB/day decompressed). */
   readonly marketScanUniversePageSize?: number;
   /** Universe sort for the market scan: `tvl` (TVL desc, default, large pools
    *  first) or `fee` (24h fee/TVL ratio desc — surfaces the hot yield pools
@@ -530,10 +533,11 @@ export interface AppConfig {
   readonly launchScanRefreshIntervalMs?: number;
   /** Top-N launch pools logged per refresh. Default 30 (1..200). */
   readonly launchScanTopK?: number;
-  /** Candidate universe fetched per refresh BEFORE gating (the gate rejects
-   *  most candidates, so fetch wide then slice top-K). Default 100 (1..1000)
-   *  — BR2: 500 cost ~0.79 MB raw per 120 s radar fetch (≈569 MB/day) for
-   *  pools ranked 100-500 by fee/TVL that the topK slice never kept. */
+  /** Candidate universe fetched per refresh BEFORE gating. Effective fetch
+   *  width is max(this value, LAUNCH_SCAN_TOP_K), so candidates beyond the
+   *  default 100 can fill requested top-K slots when fewer than top-K pass.
+   *  Default 100 (1..1000) — BR2: 500 cost ~0.79 MB raw per 120 s radar
+   *  fetch (≈569 MB/day) for candidates that often do not pass the gate. */
   readonly launchScanUniverseSize?: number;
   /** Minimum TVL for a launch pool. Default $5K. */
   readonly launchScanMinTvlUsd?: number;
@@ -1212,6 +1216,10 @@ function dieIfNotIntegerEnv(name: string, raw: string): Effect.Effect<void> {
   );
 }
 
+function normalizeMarketScanPageSize(raw: number): number {
+  return raw > 0 ? Math.max(1, Math.floor(raw)) : 0;
+}
+
 /** Parse a comma-separated env list of Solana public keys; defect with a
  *  per-entry issue when any entry fails PublicKey validation. */
 function parsePublicKeyList(raw: string, envName: string): Effect.Effect<Array<string>> {
@@ -1474,6 +1482,10 @@ const loadConfig = Effect.gen(function* () {
   const paperTrading = yield* Config.Boolean("PAPER_TRADING").pipe(
     Effect.orElseSucceed(() => true),
   );
+  const wireMeterRaw = yield* Config.String("PRISM_WIRE_METER").pipe(
+    Effect.orElseSucceed(() => "1"),
+  );
+  const wireMeterEnabled = wireMeterRaw !== "0";
   const autonomousTokenModeRaw = yield* Config.String("AUTONOMOUS_TOKEN_MODE").pipe(
     Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode),
   );
@@ -2268,12 +2280,13 @@ const loadConfig = Effect.gen(function* () {
     30 * 60_000,
   );
   const marketScanUniversePages = yield* validatedNumber("MARKET_SCAN_UNIVERSE_PAGES", 1, 3, 10);
-  const marketScanUniversePageSize = yield* validatedNumber(
+  const marketScanUniversePageSizeRaw = yield* validatedNumber(
     "MARKET_SCAN_UNIVERSE_PAGE_SIZE",
     0,
     0,
     1000,
   );
+  const marketScanUniversePageSize = normalizeMarketScanPageSize(marketScanUniversePageSizeRaw);
   // Unset/garbage sort fetches BOTH axes (TVL-desc + fee/TVL-desc, deduped)
   // in the adapter, so hot small-TVL pools enter the fetched universe
   // automatically; MARKET_SCAN_UNIVERSE_SORT=fee keeps the single-axis
@@ -2852,6 +2865,7 @@ const loadConfig = Effect.gen(function* () {
     rpcMinIntervalMs,
     dlmmCacheTtlMs,
     paperTrading,
+    wireMeterEnabled,
     autonomousTokenMode,
     settlementAsset,
     candidateMinHealthyScans,
