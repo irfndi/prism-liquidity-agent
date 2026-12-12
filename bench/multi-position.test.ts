@@ -2145,9 +2145,7 @@ describe("AX-R: size-capped mint-authority runner exemption (e2e)", () => {
   // launch/runner dispatch clamped to the AX-R cap.
   const MEME_MINT = "FakeToken1111111111111111111111111111111111";
 
-  async function runMintRunnerCycle(
-    allowMintAuthorityRunner: boolean,
-  ): Promise<
+  async function runMintRunnerCycle(allowMintAuthorityRunner: boolean): Promise<
     ReadonlyArray<{
       action: string;
       executed: boolean;
