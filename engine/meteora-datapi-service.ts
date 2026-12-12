@@ -9,6 +9,7 @@ import {
 import type { PoolState } from "./types.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
+import { isMintPrefixSymbol } from "./token-metadata-cache.js";
 
 const logger = createLogger("meteora-datapi");
 
@@ -29,6 +30,7 @@ interface RawWindowMap {
 interface RawDatapiToken {
   readonly freeze_authority_disabled: unknown;
   readonly is_verified: unknown;
+  readonly symbol: unknown;
 }
 
 interface RawDatapiPoolConfig {
@@ -128,6 +130,11 @@ function readDatapiBaseFeePct(report: RawDatapiPool): number | null {
   return readNumber((config as RawDatapiPoolConfig).base_fee_pct);
 }
 
+/** Read a token symbol, or null when the token/symbol is absent or empty. */
+function readTokenSymbol(token: RawDatapiToken | null): string | null {
+  return token === null ? null : readString(token.symbol) || null;
+}
+
 /** Read one boolean token flag, or null when the token (or flag) is absent. */
 function readTokenFlag(
   token: RawDatapiToken | null,
@@ -177,6 +184,8 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     tokenYFreezeAuthorityDisabled: readTokenFlag(tokenY, "freeze_authority_disabled"),
     tokenXVerified: readTokenFlag(tokenX, "is_verified"),
     tokenYVerified: readTokenFlag(tokenY, "is_verified"),
+    tokenXSymbol: readTokenSymbol(tokenX),
+    tokenYSymbol: readTokenSymbol(tokenY),
   };
 }
 
@@ -195,6 +204,7 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
 export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats {
   const window = (label: "30m" | "1h" | "2h" | "4h" | "12h" | "24h"): number | null =>
     row.feeYieldWindows?.[label] ?? null;
+  const symbols = discoveredSymbols(row);
   return {
     address: row.address,
     name: "",
@@ -220,16 +230,38 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     tokenYFreezeAuthorityDisabled: row.tokenYFreezeDisabled ?? null,
     tokenXVerified: row.tokenXVerified ?? null,
     tokenYVerified: row.tokenYVerified ?? null,
+    tokenXSymbol: symbols.tokenXSymbol,
+    tokenYSymbol: symbols.tokenYSymbol,
+  };
+}
+
+function discoveredSymbols(row: DiscoveredPool) {
+  return {
+    tokenXSymbol: row.tokenXSymbol ?? null,
+    tokenYSymbol: row.tokenYSymbol ?? null,
   };
 }
 
 // ─── Pool enrichment ─────────────────────────────────────────────────────────
 
+/** Prefer the Data API symbol when the adapter's is still the mint-prefix fallback. */
+function upgradePrefixSymbol(
+  current: string,
+  mint: string,
+  datapiSymbol: string | null | undefined,
+): string {
+  return datapiSymbol && isMintPrefixSymbol(current, mint) ? datapiSymbol : current;
+}
+
 /**
  * Replace heuristic tvl/volume/fees with real Data API values. On-chain
- * identity fields (mints, symbols, active bin, price, bin step) always come
- * from the adapter and are preserved. APR is recomputed into the engine's
- * annualized-percent convention (the API's `apr` is a daily fee/TVL rate).
+ * identity fields (mints, active bin, price, bin step) always come from the
+ * adapter and are preserved; symbols are upgraded from the Data API payload
+ * only when the adapter's symbol is still the mint-prefix fallback (brand-new
+ * tokens whose metadata had not resolved at adapter read time — the FAUCAT
+ * class: stored as "AUNQ" forever otherwise). APR is recomputed into the
+ * engine's annualized-percent convention (the API's `apr` is a daily
+ * fee/TVL rate).
  */
 export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): PoolState {
   const aprAnnualizedPct =
@@ -238,6 +270,8 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
       : pool.apr;
   return {
     ...pool,
+    tokenXSymbol: upgradePrefixSymbol(pool.tokenXSymbol, pool.tokenX, stats.tokenXSymbol),
+    tokenYSymbol: upgradePrefixSymbol(pool.tokenYSymbol, pool.tokenY, stats.tokenYSymbol),
     tvlUsd: stats.tvlUsd > 0 ? stats.tvlUsd : pool.tvlUsd,
     volume24hUsd: stats.volume24hUsd,
     fees24hUsd: stats.fees24hUsd,
