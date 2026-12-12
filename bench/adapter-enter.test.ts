@@ -549,4 +549,37 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       restore();
     }
   });
+
+  it("fails closed at the entry-leg site when the SOL price is unresolved (no $165 fallback)", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    // Every price provider down (simulated live SOL would be ~$58): the SOL
+    // leg must NOT be sized at a hardcoded fallback — fetchEntryPrices
+    // fails before any deposit is built.
+    const restore = mockFetch(async () => new Response("down", { status: 500 }));
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+
+    try {
+      const err = await Effect.runPromise(
+        asOwner<Effect.Effect<{ message: string }, Error, never>>(
+          Effect.provide(
+            Effect.gen(function* () {
+              const adapter = yield* AdapterService;
+              return yield* adapter
+                .enterPosition(POOL_ADDRESS, LOWER_BIN_ID, UPPER_BIN_ID, POSITION_SIZE_USD)
+                .pipe(Effect.flip);
+            }),
+            makeAdapterLayer(),
+          ),
+        ),
+      );
+
+      expect(err.message).toContain("Failed to enter position");
+      expect(err.message).toContain("Could not fetch token prices");
+      expect(dlmmState.current!.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
 });

@@ -1542,7 +1542,7 @@ function parseJupiterMintPrice(json: JupiterPricePayload, mint: string): number 
  * token-contract endpoint. Used when Jupiter is rate-limited and the mint-based
  * CoinGecko/Helius crawl also misses — without this, a Jupiter 429 + 10-minute
  * negative cache zeroes the whole wallet (native SOL unpriced → equity $0 →
- * no ENTERs). Still a LIVE quote, never the hardcoded $165 fallback.
+ * no ENTERs). Still a LIVE quote, never a hardcoded fallback.
  * Open contract: any mint may index it (absent → undefined at the use site).
  */
 export const MAJOR_SPOT_COINGECKO_IDS = {
@@ -3094,13 +3094,14 @@ export const makeAdapterLive = (
 
       // ─── Price fetching ────────────────────────────────────────────────────
 
+      // Stablecoins only (USDC/USDT/USDS pegged at $1). Volatile mints
+      // (SOL, JitoSOL, JUP) must never resolve to a hardcoded price: an
+      // unresolved volatile price stays 0 so money-critical callers fail
+      // closed instead of sizing legs at a stale fiction.
       const fallbackPrices: FallbackPriceMap = new Map([
-        [SOL_MINT, 165],
         [USDC_MINT, 1.0],
         ["Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", 1.0],
         ["7i5KKsX2weiTkry7jA4ZwSu2SmtUa4rCCi4t8U9b3bR2", 1.0],
-        ["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYk6U5Yf9sW", 1.0],
-        ["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", 1.0],
       ]);
 
       const PRICE_CACHE_TTL_MS = 60_000;
@@ -4869,7 +4870,7 @@ export const makeAdapterLive = (
             tokenYMint,
             ...rewardSlots.map((s) => s.mint).filter((m): m is string => m != null),
           ];
-          // useFallback: false — the static $165/$1 fallback map must NOT pass
+          // useFallback: false — the static stable-only fallback map must NOT pass
           // the all-or-nothing gate here, or a FABRICATED realized would be
           // booked instead of NULL. This batch prices the withdraw legs, the
           // pending-fee legs AND the swept-reward mints, so the opt-out covers
@@ -5043,7 +5044,7 @@ export const makeAdapterLive = (
           const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
           // useFallback: false — netFeesUsd books into cumulativeFeesClaimedUsd
           // (the compound gate input), so it carries the same ledger-booking
-          // responsibility as the exit path: a $165/$1 fallback fabrication
+          // responsibility as the exit path: a static-fallback fabrication
           // here would compound on phantom value. Unresolvable → null → caller
           // `?? 0` → the compound gate fails closed instead of booking fiction.
           const prices = yield* fetchTokenPrices([tokenXMint, tokenYMint], {
@@ -5090,7 +5091,7 @@ export const makeAdapterLive = (
             Effect.map((meta) => meta.decimals),
           );
           const price = prices[targetMint];
-          if (price === undefined) return null;
+          if (price === undefined || price <= 0) return null;
           return (Number(outputAtomic) / 10 ** decimals) * price;
         });
       }
@@ -5659,7 +5660,12 @@ export const makeAdapterLive = (
             // binArrayCost / bitmapExtensionCost are quoted in SOL (SDK rent
             // constants) — the real, on-chain cost of the rebalance.
             const rentCostSol = simulation.binArrayCost + simulation.bitmapExtensionCost;
-            const estimatedCostUsd = rentCostSol * config.solPriceUsd;
+            // Live SOL price when the leg fetch above resolved it; the
+            // config price is only the fallback for non-SOL pools.
+            const liveSolPrice = prices[SOL_MINT];
+            const estimatedCostUsd =
+              rentCostSol *
+              (liveSolPrice != null && liveSolPrice > 0 ? liveSolPrice : config.solPriceUsd);
             const netBenefitUsd = estimatedFeesUsd - estimatedCostUsd;
 
             logger.info("rebalance simulation", {

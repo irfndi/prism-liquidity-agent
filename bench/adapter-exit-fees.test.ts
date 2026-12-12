@@ -131,7 +131,7 @@ function makeFakeDlmm(opts: { positionData: FakePositionData }) {
   } satisfies MeteoraDlmmClient;
 }
 
-// A pool whose legs ARE in the adapter's fallbackPrices map (SOL $165 / USDC $1),
+// A pool whose legs were in the adapter's old fallbackPrices map (SOL $165 / USDC $1),
 // so an empty price-provider mock exercises the useFallback:false opt-out: the
 // pre-fix default would fabricate a nonzero USD, the fix must return null.
 function makeSolUsdcFakeDlmm(opts: { positionData: FakePositionData }) {
@@ -445,7 +445,7 @@ describe("AdapterService.exitPosition accounting", () => {
   });
 
   it("does NOT fabricate a realized from the $165/$1 fallback map when legs resolve only via fallback", async () => {
-    // SOL/USDC legs ARE in the adapter's fallbackPrices map (SOL=165, USDC=1).
+    // SOL/USDC legs were in the old fallbackPrices map (SOL=165, USDC=1).
     // With an empty price-provider mock, the pre-fix default (useFallback:true)
     // would fabricate withdrawnUsd = 2 SOL × 165 + 300 USDC × 1 = 630 and pass
     // the all-or-nothing gate. The fix opts out (useFallback:false) → resolves
@@ -526,7 +526,8 @@ describe("AdapterService.claimFees netFeesUsd", () => {
 
   it("does NOT fabricate netFeesUsd from the SOL fallback when the leg resolves only via fallback", async () => {
     // A 1 SOL fee on a SOL/USDC pool. Empty price providers → pre-fix default
-    // would forge netFeesUsd = 1 SOL × $165; the useFallback:false opt-out must
+    // would forge netFeesUsd = 1 SOL × $165 (now removed from the fallback map);
+    // the useFallback:false opt-out must
     // resolve to 0 → null so the compound gate fails closed, not on $165 fiction.
     dlmmState.current = makeSolUsdcFakeDlmm({
       positionData: makePositionData({ feeX: new BN(1_000_000_000) }), // 1 SOL (9 dec)

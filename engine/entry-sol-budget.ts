@@ -17,6 +17,16 @@ export function hasNativeSolLeg(pool: {
   return pool.tokenX === SOL_MINT || pool.tokenY === SOL_MINT;
 }
 
+/**
+ * Effective SOL price for this cycle's USD↔lamport money paths: the cycle
+ * entry price (`entrySolPriceUsd`, already `min(config, live)`) when the
+ * budget gate resolved one, else the config price. Callers pass the cycle
+ * value they already computed — no extra price fetch.
+ */
+export function effectiveSolPriceUsd(cycleSolPriceUsd: number, configSolPriceUsd: number): number {
+  return cycleSolPriceUsd > 0 ? cycleSolPriceUsd : configSolPriceUsd;
+}
+
 /** Converts a USD amount to lamports at the given SOL price, rounding up. */
 export function usdToLamports(usd: number, solPriceUsd: number): bigint {
   if (!Number.isFinite(usd) || usd <= 0) return 0n;
