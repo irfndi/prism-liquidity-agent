@@ -167,6 +167,10 @@ export function mintAuthorityRejectReason(
   requireRenounced: boolean | undefined,
   exemptMinTvlUsd: number | undefined,
   poolTvlUsd: number | undefined,
+  /** AX-R: mints exempted by the size-capped runner exemption (see
+   *  `isMintAuthorityRunnerExemptLeg`). Absent/empty restores the strict
+   *  behavior exactly. */
+  runnerExemptMints?: ReadonlySet<string>,
 ): string | null {
   if (requireRenounced === false) return null;
   const mintedLegs = legs.filter(
@@ -178,11 +182,99 @@ export function mintAuthorityRejectReason(
     exemptMinTvlUsd > 0 &&
     poolTvlUsd !== undefined &&
     poolTvlUsd >= exemptMinTvlUsd;
-  const untrusted = scaleOk ? mintedLegs.filter((leg) => leg.verified !== true) : mintedLegs;
+  const scaled = scaleOk ? mintedLegs.filter((leg) => leg.verified !== true) : mintedLegs;
+  const untrusted =
+    runnerExemptMints !== undefined && runnerExemptMints.size > 0
+      ? scaled.filter((leg) => !runnerExemptMints.has(leg.mint))
+      : scaled;
   if (untrusted.length === 0) return null;
   return `leg(s) ${untrusted
     .map((leg) => leg.symbol)
     .join(", ")} have a live mint authority (not renounced) — dev can mint+dump`;
+}
+
+/** Pool-level half of the AX-R runner exemption: the operator opt-in, the
+ *  runner lane itself, MEASURED (datapi) fee APR at/above the runner floor,
+ *  persistence across consecutive above-floor observations, no self-outlier,
+ *  and a positive size cap. Drift is deliberately NOT screened here — bin
+ *  history is unavailable pre-screen (bins are fetched after the safety
+ *  screen); a decliner exempted here is still rejected at dispatch by the
+ *  runner drift floor / normal-lane drift gate. */
+function mintAuthorityRunnerPoolConditions(params: {
+  readonly allowMintAuthorityRunner: boolean | undefined;
+  readonly runnerEnabled: boolean | undefined;
+  readonly statsSource: string | undefined;
+  readonly feeAprPct: number;
+  readonly runnerMinFeeApr: number | undefined;
+  readonly consecutiveAboveFloor: number;
+  readonly confirmCycles: number | undefined;
+  readonly aprOutlier: boolean;
+  readonly maxSizeUsd: number | undefined;
+}): boolean {
+  if (params.allowMintAuthorityRunner !== true) return false;
+  if (params.runnerEnabled !== true) return false;
+  if (!runnerExemptFeeConditions(params.statsSource, params.feeAprPct, params.runnerMinFeeApr)) {
+    return false;
+  }
+  if (
+    !runnerExemptPersistenceConditions(
+      params.consecutiveAboveFloor,
+      params.confirmCycles,
+      params.aprOutlier,
+    )
+  ) {
+    return false;
+  }
+  return params.maxSizeUsd !== undefined && params.maxSizeUsd > 0;
+}
+
+function runnerExemptFeeConditions(
+  statsSource: string | undefined,
+  feeAprPct: number,
+  runnerMinFeeApr: number | undefined,
+): boolean {
+  if (statsSource !== "datapi") return false;
+  if (!Number.isFinite(feeAprPct) || feeAprPct <= 0) return false;
+  return feeAprPct >= (runnerMinFeeApr ?? 500);
+}
+
+function runnerExemptPersistenceConditions(
+  consecutiveAboveFloor: number,
+  confirmCycles: number | undefined,
+  aprOutlier: boolean,
+): boolean {
+  if (aprOutlier) return false;
+  return consecutiveAboveFloor >= (confirmCycles ?? 2);
+}
+
+/**
+ * AX-R: is ONE live-mint-authority leg exempt under the size-capped runner
+ * exemption? ALL must hold: opt-in on, runner lane on, datapi-measured,
+ * fee APR at/above the runner floor, persistence-confirmed, not an APR
+ * self-outlier, positive cap, freeze authority DISABLED on this leg
+ * (on-chain — the downstream freeze/token-risk gates are unchanged), and a
+ * KNOWN holder count at/above the market holder floor. Unknown holders fail
+ * CLOSED: an exemption that trades mint risk for unknown distribution is no
+ * bargain. The caller only consults this for pools already in the market
+ * scan set, mirroring the dispatch-time runner classification inputs.
+ */
+export function isMintAuthorityRunnerExemptLeg(params: {
+  readonly allowMintAuthorityRunner: boolean | undefined;
+  readonly runnerEnabled: boolean | undefined;
+  readonly statsSource: string | undefined;
+  readonly feeAprPct: number;
+  readonly runnerMinFeeApr: number | undefined;
+  readonly consecutiveAboveFloor: number;
+  readonly confirmCycles: number | undefined;
+  readonly aprOutlier: boolean;
+  readonly maxSizeUsd: number | undefined;
+  readonly freezeDisabled: boolean;
+  readonly holders: number | undefined;
+  readonly minHolders: number;
+}): boolean {
+  if (!mintAuthorityRunnerPoolConditions(params)) return false;
+  if (!params.freezeDisabled) return false;
+  return params.holders !== undefined && params.holders >= params.minHolders;
 }
 
 /**

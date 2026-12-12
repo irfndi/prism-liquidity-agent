@@ -410,6 +410,17 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "LAUNCH_RUNNER_MODE_ENABLED", kind: "boolean", field: "launchRunnerModeEnabled" },
   { envKey: "HOT_WINDOW_ENABLED", kind: "boolean", field: "hotWindowEnabled" },
   { envKey: "MARKET_SCAN_RUNNER_ENABLED", kind: "boolean", field: "marketScanRunnerEnabled" },
+  {
+    envKey: "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
+    kind: "boolean",
+    field: "marketScanAllowMintAuthorityRunner",
+  },
+  {
+    envKey: "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
+    kind: "number",
+    field: "marketScanMintAuthorityRunnerMaxSizeUsd",
+    min: 0,
+  },
   { envKey: "MARKET_SCAN_ROTATION_ENABLED", kind: "boolean", field: "marketScanRotationEnabled" },
   {
     envKey: "MARKET_SCAN_RUNNER_MIN_FEE_APR",

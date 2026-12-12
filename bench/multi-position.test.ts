@@ -2137,6 +2137,162 @@ describe("program — multiple positions per pool", () => {
   }, 15_000);
 });
 
+describe("AX-R: size-capped mint-authority runner exemption (e2e)", () => {
+  // A brand-new memecoin runner: datapi-measured fee APR far above the runner
+  // floor, freeze disabled everywhere, real holder base — but the meme leg's
+  // mint authority is still LIVE (un-renounced). Flag off → the renounce
+  // gate rejects it in the safety screen. Flag on → it enters through the
+  // launch/runner dispatch clamped to the AX-R cap.
+  const MEME_MINT = "FakeToken1111111111111111111111111111111111";
+
+  async function runMintRunnerCycle(
+    allowMintAuthorityRunner: boolean,
+  ): Promise<
+    ReadonlyArray<{
+      action: string;
+      executed: boolean;
+      poolAddress: string;
+      reasoning: string | null;
+    }>
+  > {
+    const runnerPool = makePool({
+      address: POOL,
+      tokenY: MEME_MINT,
+      tokenYSymbol: "MEME",
+      tvlUsd: 100_000,
+      fees24hUsd: 5_000,
+      // 1% fee/volume at 5x turnover — inside the authenticity bands (a hot
+      // fee print on thin volume, or wash-level turnover, fails volume
+      // authenticity before dispatch).
+      volume24hUsd: 500_000,
+    });
+    const adapter = {
+      ...makeProgramAdapter(
+        { [POOL]: runnerPool },
+        {
+          getMintAuthorities: (mint: string) =>
+            Effect.succeed(
+              mint === MEME_MINT
+                ? {
+                    mintAuthority: "DevPubkey111111111111111111111111111111111",
+                    freezeAuthority: null,
+                    transferFeeEnabled: false,
+                  }
+                : { mintAuthority: null, freezeAuthority: null, transferFeeEnabled: false },
+            ),
+        },
+      ),
+      discoverPoolsTopPages: () =>
+        Effect.succeed([
+          {
+            address: POOL,
+            tvlUsd: 100_000,
+            volume24hUsd: 500_000,
+            fees24hUsd: 5_000,
+            apr: runnerPool.apr,
+            binStep: runnerPool.binStep,
+            tokenX: runnerPool.tokenX,
+            tokenY: MEME_MINT,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "MEME",
+            tokenXVerified: true,
+            tokenYVerified: false,
+            tokenXFreezeDisabled: true,
+            tokenYFreezeDisabled: true,
+            tokenXHolders: 3_000_000,
+            tokenYHolders: 5_000,
+          },
+        ]),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: (addr: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: addr,
+              tvlUsd: 100_000,
+              fees24hUsd: 5_000,
+              volume24hUsd: 500_000,
+              tokenXFreezeAuthorityDisabled: true,
+              tokenYFreezeAuthorityDisabled: true,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 1_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 50,
+        marketScanRunnerEnabled: true,
+        marketScanRunnerMinFeeApr: 500,
+        marketScanRunnerConfirmCycles: 1,
+        marketScanAllowMintAuthorityRunner: allowMintAuthorityRunner,
+        marketScanMintAuthorityRunnerMaxSizeUsd: 25,
+        // Candidate gate needs TVL > 2x this floor; fixture default 50k
+        // would fail the 100k pool on the boundary.
+        minPoolTvlUsd: 10_000,
+        maxOpenPositions: 5,
+      },
+    });
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(3_500));
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(300);
+    });
+    return Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string | null;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+  }
+
+  it("flag off: safety screen rejects the live-mint-authority runner pool", async () => {
+    const decisions = await runMintRunnerCycle(false);
+    const executedEnters = decisions.filter(
+      (d) => d.action === "ENTER" && d.executed && d.poolAddress === POOL,
+    );
+    expect(executedEnters, "no ENTER may execute while the exemption is off").toHaveLength(0);
+    const mintRejections = decisions.filter(
+      (d) =>
+        d.poolAddress === POOL &&
+        (d.reasoning ?? "").includes("live mint authority (not renounced)"),
+    );
+    expect(
+      mintRejections,
+      `expected a safety rejection, got: ${JSON.stringify(decisions.map((d) => `${d.action}:${d.executed}:${(d.reasoning ?? "").slice(0, 60)}`))}`,
+    ).not.toHaveLength(0);
+  }, 20_000);
+
+  it("flag on: exempt runner ENTERs clamped to the AX-R cap", async () => {
+    const decisions = await runMintRunnerCycle(true);
+    const cappedEnters = decisions.filter(
+      (d) =>
+        d.action === "ENTER" &&
+        d.executed &&
+        d.poolAddress === POOL &&
+        (d.reasoning ?? "").includes("[mint-authority-cap]"),
+    );
+    expect(
+      cappedEnters,
+      `expected a capped executed ENTER, got: ${JSON.stringify(decisions.map((d) => `${d.action}:${d.executed}:${(d.reasoning ?? "").slice(0, 80)}`))}`,
+    ).not.toHaveLength(0);
+    expect(cappedEnters[0]?.reasoning).toContain("$25");
+  }, 20_000);
+});
+
 describe("A4 paper fee accrual requires datapi-MEASURED fees", () => {
   // When both real sources are down, getPoolState ships a POSITIVE modeled
   // fees24hUsd under statsSource "heuristic" — every A4 numeric guard (null /

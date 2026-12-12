@@ -6,6 +6,7 @@ import {
   isMajorPair,
   marketLegPasses,
   mintAuthorityRejectReason,
+  isMintAuthorityRunnerExemptLeg,
   resolveMarketScanConfig,
   resolveUniversePageSize,
   type MarketGateConfig,
@@ -533,6 +534,75 @@ describe("rug-prevention: mint-authority-renounced gate", () => {
     expect(mintAuthorityRejectReason(leg, STABLES, true, undefined, undefined)).not.toBeNull();
     expect(mintAuthorityRejectReason(leg, STABLES, true, 0, 4_069_238)).not.toBeNull();
     expect(mintAuthorityRejectReason(leg, STABLES, true, 100_000, undefined)).not.toBeNull();
+  });
+
+  it("exempts a leg in the AX-R runner-exempt set, rejects when absent from it", () => {
+    const leg = [{ symbol: "MEME", mint: MEME, mintAuthority: "dev" }];
+    expect(
+      mintAuthorityRejectReason(leg, STABLES, true, undefined, undefined, new Set([MEME])),
+    ).toBeNull();
+    expect(
+      mintAuthorityRejectReason(leg, STABLES, true, undefined, undefined, new Set<string>()),
+    ).not.toBeNull();
+    expect(
+      mintAuthorityRejectReason(leg, STABLES, true, undefined, undefined, undefined),
+    ).not.toBeNull();
+  });
+});
+
+describe("AX-R: mint-authority runner exemption predicate", () => {
+  const base = {
+    allowMintAuthorityRunner: true,
+    runnerEnabled: true,
+    statsSource: "datapi",
+    feeAprPct: 1_500,
+    runnerMinFeeApr: 500,
+    consecutiveAboveFloor: 2,
+    confirmCycles: 2,
+    aprOutlier: false,
+    maxSizeUsd: 25,
+    freezeDisabled: true,
+    holders: 5_000,
+    minHolders: 1_000,
+  } as const;
+
+  it("exempts only when every condition holds", () => {
+    expect(isMintAuthorityRunnerExemptLeg(base)).toBe(true);
+  });
+
+  it("fails closed on each single-condition violation", () => {
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, allowMintAuthorityRunner: false })).toBe(
+      false,
+    );
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, allowMintAuthorityRunner: undefined })).toBe(
+      false,
+    );
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, runnerEnabled: false })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, statsSource: "geckoterminal" })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, statsSource: "heuristic" })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, feeAprPct: 499 })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, feeAprPct: 500 })).toBe(true);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, consecutiveAboveFloor: 1 })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, aprOutlier: true })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, maxSizeUsd: 0 })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, maxSizeUsd: undefined })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, freezeDisabled: false })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, holders: 999 })).toBe(false);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, holders: 1_000 })).toBe(true);
+    expect(isMintAuthorityRunnerExemptLeg({ ...base, holders: undefined })).toBe(false);
+  });
+
+  it("uses the documented defaults for runner floor and confirm cycles", () => {
+    expect(
+      isMintAuthorityRunnerExemptLeg({ ...base, runnerMinFeeApr: undefined, feeAprPct: 400 }),
+    ).toBe(false);
+    expect(
+      isMintAuthorityRunnerExemptLeg({
+        ...base,
+        confirmCycles: undefined,
+        consecutiveAboveFloor: 1,
+      }),
+    ).toBe(false);
   });
 });
 

@@ -92,6 +92,8 @@ import {
   resolveUniversePageSize,
   summarizeRejections,
   mintAuthorityRejectReason,
+  isMintAuthorityRunnerExemptLeg,
+  isStableOrSol,
   type MarketPoolRank,
 } from "./market-gate.js";
 import { isPositionLossCapBreached, positionLossCapReasoning } from "./position-loss-cap.js";
@@ -234,6 +236,7 @@ import {
 } from "./hot-window.js";
 import { evaluateChurnGuard, type ChurnEntry } from "./churn-guard.js";
 import {
+  applyMintAuthorityRunnerCap,
   launchEntrySizeUsd,
   launchPositionExit,
   scaleInTopUpUsd,
@@ -10727,7 +10730,13 @@ export const program = Effect.gen(function* () {
     cycleId: string,
     pool: PoolState,
     datapiStats: MeteoraPoolStats | null,
-  ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
+    poolFeeAprPct: number,
+    runnerConsecutiveCount: number,
+    runnerAprOutlier: boolean,
+  ): Effect.Effect<
+    { rejections: ReadonlyArray<AgentDecision> | null; mintAuthorityRunnerExempt: boolean },
+    never
+  > {
     const recordSafetyWarning = (content: string) =>
       memory
         .upsert({ category: "warning", content, poolAddress })
@@ -10758,7 +10767,10 @@ export const program = Effect.gen(function* () {
         // blacklist that is never exempted by any config flag, so there is no
         // operator action that could legitimately rehabilitate it.
         yield* rejectCandidatesForPool(poolAddress, "Meteora Data API flags pool as blacklisted");
-        return yield* rejectForSafety("Meteora Data API flags pool as blacklisted");
+        return {
+          rejections: yield* rejectForSafety("Meteora Data API flags pool as blacklisted"),
+          mintAuthorityRunnerExempt: false,
+        };
       }
       // 2. On-chain mint accounts: mint authority doubles as the documented
       //    deployer fallback for the deployer blacklist.
@@ -10798,39 +10810,107 @@ export const program = Effect.gen(function* () {
         // NOT a candidate quarantine: whether a transfer-fee leg is allowed is
         // config-dependent (ALLOW_TRANSFER_FEE_TOKENS), so the verdict must stay
         // re-evaluable. `rejected` has no outgoing edge.
-        return yield* rejectForSafety(feeReject);
+        return { rejections: yield* rejectForSafety(feeReject), mintAuthorityRunnerExempt: false };
       }
       // ─── Hot-lane rug precondition — mint authority (market-scan/runner) ──
       // A non-trusted leg with a live mint authority (not renounced) lets the
       // dev mint+dump. Trusted legs (stables + SOL) are exempt.
-      function checkMintAuthorityGate(): Effect.Effect<string | null, never> {
-        if (!marketScanPools.has(poolAddress)) return Effect.succeed(null);
-        return Effect.succeed(
-          mintAuthorityRejectReason(
-            [
-              {
-                symbol: pool.tokenXSymbol,
-                mint: pool.tokenX,
-                mintAuthority: authX?.mintAuthority,
-                verified: datapiStats?.tokenXVerified ?? undefined,
-              },
-              {
-                symbol: pool.tokenYSymbol,
-                mint: pool.tokenY,
-                mintAuthority: authY?.mintAuthority,
-                verified: datapiStats?.tokenYVerified ?? undefined,
-              },
-            ],
-            config.stablecoinMints ?? new Set<string>(),
-            config.marketScanRequireRenouncedMint,
-            config.marketScanVerifiedExemptMinTvlUsd,
-            pool.tvlUsd,
-          ),
+      // AX-R: a runner-classified pool (datapi APR at/above the runner floor,
+      // persistence-confirmed) whose minted leg has freeze disabled and a real
+      // holder base is exempted by `isMintAuthorityRunnerExemptLeg`; the entry
+      // is then size-capped at launch sizing via the threaded flag. Holders
+      // come from the ranked universe row (PoolState/datapiStats carry none);
+      // unknown holders fail closed inside the predicate.
+      function runnerExemptMintSet(): ReadonlySet<string> {
+        const discovered = marketRankedPools.find((r) => r.pool.address === poolAddress)?.pool;
+        const holdersFor = (mint: string): number | undefined =>
+          discovered === undefined
+            ? undefined
+            : mint === discovered.tokenX
+              ? discovered.tokenXHolders
+              : mint === discovered.tokenY
+                ? discovered.tokenYHolders
+                : undefined;
+        const legParams = (
+          mint: string,
+          auth: { mintAuthority: string | null; freezeAuthority: string | null } | null,
+        ) => ({
+          allowMintAuthorityRunner: config.marketScanAllowMintAuthorityRunner,
+          runnerEnabled: config.marketScanRunnerEnabled,
+          statsSource: pool.statsSource,
+          feeAprPct: poolFeeAprPct,
+          runnerMinFeeApr: config.marketScanRunnerMinFeeApr,
+          consecutiveAboveFloor: runnerConsecutiveCount,
+          confirmCycles: config.marketScanRunnerConfirmCycles,
+          aprOutlier: runnerAprOutlier,
+          maxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+          freezeDisabled: auth !== null && auth.freezeAuthority === null,
+          holders: holdersFor(mint),
+          minHolders: config.marketScanMinHolders ?? 1000,
+        });
+        const stablecoinMints = config.stablecoinMints ?? new Set<string>();
+        const legExempt = (
+          mint: string,
+          auth: { mintAuthority: string | null; freezeAuthority: string | null } | null,
+        ): boolean => {
+          if (auth?.mintAuthority == null) return false;
+          if (isStableOrSol(mint, stablecoinMints)) return false;
+          return isMintAuthorityRunnerExemptLeg(legParams(mint, auth));
+        };
+        const exempt = new Set<string>();
+        if (legExempt(pool.tokenX, authX)) exempt.add(pool.tokenX);
+        if (legExempt(pool.tokenY, authY)) exempt.add(pool.tokenY);
+        return exempt;
+      }
+      function checkMintAuthorityGate(): Effect.Effect<
+        { reject: string | null; runnerExempt: boolean },
+        never
+      > {
+        if (!marketScanPools.has(poolAddress)) {
+          return Effect.succeed({ reject: null, runnerExempt: false });
+        }
+        const exemptMints = runnerExemptMintSet();
+        const reject = mintAuthorityRejectReason(
+          [
+            {
+              symbol: pool.tokenXSymbol,
+              mint: pool.tokenX,
+              mintAuthority: authX?.mintAuthority,
+              verified: datapiStats?.tokenXVerified ?? undefined,
+            },
+            {
+              symbol: pool.tokenYSymbol,
+              mint: pool.tokenY,
+              mintAuthority: authY?.mintAuthority,
+              verified: datapiStats?.tokenYVerified ?? undefined,
+            },
+          ],
+          config.stablecoinMints ?? new Set<string>(),
+          config.marketScanRequireRenouncedMint,
+          config.marketScanVerifiedExemptMinTvlUsd,
+          pool.tvlUsd,
+          exemptMints,
         );
+        return Effect.succeed({
+          reject,
+          runnerExempt: reject === null && exemptMints.size > 0,
+        });
       }
 
-      const mintReject = yield* checkMintAuthorityGate();
-      if (mintReject) return yield* rejectForSafety(mintReject);
+      const mintGate = yield* checkMintAuthorityGate();
+      if (mintGate.reject) {
+        return {
+          rejections: yield* rejectForSafety(mintGate.reject),
+          mintAuthorityRunnerExempt: false,
+        };
+      }
+      const mintAuthorityRunnerExempt = mintGate.runnerExempt;
+      if (mintAuthorityRunnerExempt) {
+        logger.info(
+          "[mint-authority-runner] Live mint authority exempted for runner pool — entry will be size-capped",
+          { pool: poolAddress },
+        );
+      }
       // Deterministic local rejection precedes any network lookup: a pool
       // whose token or deployer is already in the loaded blacklist rejects
       // here, without consuming the token-risk overlay's fetch budget/timeout.
@@ -10861,12 +10941,25 @@ export const program = Effect.gen(function* () {
         // NOT a candidate quarantine: the token/deployer blacklist is
         // operator-maintained, so a later correction must be able to recover
         // the candidate. `rejected` has no outgoing edge.
-        return yield* rejectForSafety(blacklistRejection);
+        return {
+          rejections: yield* rejectForSafety(blacklistRejection),
+          mintAuthorityRunnerExempt: false,
+        };
       }
 
       // 4. Freeze authority screening: a freeze-enabled untrusted leg is
       //    adjudicated by the lazy Jupiter/Data-API token-risk overlay.
-      return yield* screenFreezeAuthority(poolAddress, cycleId, pool, datapiStats, authX, authY);
+      return {
+        rejections: yield* screenFreezeAuthority(
+          poolAddress,
+          cycleId,
+          pool,
+          datapiStats,
+          authX,
+          authY,
+        ),
+        mintAuthorityRunnerExempt,
+      };
     });
   }
 
@@ -11678,6 +11771,7 @@ export const program = Effect.gen(function* () {
       const runnerAprOutlier = entryGates.runnerAprOutlier;
       const isMarketRunner = entryGates.isMarketRunner;
       const w15Signals = entryGates.w15Signals;
+      const mintAuthorityRunnerExempt = entryGates.mintAuthorityRunnerExempt;
 
       // Decision rules
       const feeIlRatio = metrics.feeIlRatio;
@@ -15063,11 +15157,66 @@ export const program = Effect.gen(function* () {
         // Launch dispatch: sizing + allocation + net-gate + token-risk + ENTER push.
         function dispatchLaunchEnter(): Effect.Effect<boolean, never> {
           return Effect.gen(function* () {
-            const launchSizeUsd = launchEntrySizeUsd({
+            const rawLaunchSizeUsd = launchEntrySizeUsd({
               walletUsd: walletBalanceUsd,
               poolTvlUsd: pool.tvlUsd,
               maxSizeUsd: config.launchPositionMaxSizeUsd ?? 100,
             });
+            // [mint-authority-cap] AX-R: a runner entry exempted past the
+            // renounce gate (live mint authority on a non-trusted leg) is
+            // size-capped; a zero cap rejects rather than clamping to a
+            // zero-size entry. Non-exempt pools are untouched. Null = the
+            // rejection was audited and the slot is consumed.
+            function checkMintAuthorityCap(
+              rawSizeUsd: number,
+            ): Effect.Effect<{ sizeUsd: number; tag: string } | null, never> {
+              return Effect.gen(function* () {
+                const capUsd = config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25;
+                const mintCap = applyMintAuthorityRunnerCap(
+                  rawSizeUsd,
+                  mintAuthorityRunnerExempt,
+                  capUsd,
+                );
+                if (mintCap.rejected) {
+                  console.info(
+                    `[mint-authority-cap] Rejecting mint-authority-exempt runner ENTER ${poolAddress} — cap is ${capUsd} (0 disables the exemption)`,
+                  );
+                  yield* audit
+                    .recordDecision({
+                      timestamp: Date.now(),
+                      cycleId,
+                      poolAddress,
+                      action: "ENTER",
+                      confidence: 0,
+                      reasoning:
+                        "[mint-authority-cap] Mint-authority-exempt runner entry rejected — MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD is 0",
+                      metrics,
+                      riskResult: {
+                        approved: false,
+                        reason:
+                          "[mint-authority-cap] cap 0 disables the mint-authority runner exemption",
+                      },
+                      executed: false,
+                      paperTrading: config.paperTrading,
+                    })
+                    .pipe(Effect.catch(() => Effect.void));
+                  return null;
+                }
+                if (mintCap.clamped) {
+                  console.info(
+                    `[mint-authority-cap] Clamping mint-authority-exempt runner entry ${poolAddress} $${rawSizeUsd.toFixed(0)} -> $${mintCap.sizeUsd.toFixed(0)}`,
+                  );
+                }
+                return {
+                  sizeUsd: mintCap.sizeUsd,
+                  tag: mintCap.clamped ? " [mint-authority-cap]" : "",
+                };
+              });
+            }
+
+            const mintCapResult = yield* checkMintAuthorityCap(rawLaunchSizeUsd);
+            if (mintCapResult === null) return true;
+            const launchSizeUsd = mintCapResult.sizeUsd;
             if (launchSizeUsd <= 0) {
               // Degenerate sizing (zero TVL or wallet) — no entry.
               // Consume the slot so the normal lane cannot substitute
@@ -15223,7 +15372,7 @@ export const program = Effect.gen(function* () {
                   // vote), but provenance-aware: launch pools are datapi in
                   // practice, yet a modeled ratio must never vote here.
                   confidence: entryConfidenceForMetrics(metrics, { confBoost: 0 }),
-                  reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}`,
+                  reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}${mintCapResult.tag}`,
                   positionSizeUsd: launchAllocation.adjustedDepositUsd,
                   positionMode: "launch",
                   // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
@@ -17461,8 +17610,17 @@ export const program = Effect.gen(function* () {
           // positions needs no bins, snapshot, or metrics (saves 1-2 Solana
           // RPC per rejected pool). Screen inputs (mints, datapi flags,
           // cached authorities) cost ~0 RPC steady-state.
-          const safetyRejection = yield* screenPoolSafety(poolAddress, cycleId, pool, datapiStats);
-          const safetyRejected = safetyRejection !== null;
+          const safetyScreen = yield* screenPoolSafety(
+            poolAddress,
+            cycleId,
+            pool,
+            datapiStats,
+            poolFeeAprPct,
+            runnerConsecutiveCount,
+            runnerAprOutlier,
+          );
+          const safetyRejected = safetyScreen.rejections !== null;
+          const mintAuthorityRunnerExempt = safetyScreen.mintAuthorityRunnerExempt;
           if (isSafetyBinsSkippable(trackedPositions, poolAddress, safetyRejected)) {
             const halt: AgentDecision[] = [];
             return { halt, safetyRejected };
@@ -17548,6 +17706,7 @@ export const program = Effect.gen(function* () {
             runnerAprOutlier,
             isMarketRunner,
             w15Signals,
+            mintAuthorityRunnerExempt,
           };
         });
       }
