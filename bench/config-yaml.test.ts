@@ -153,13 +153,16 @@ describe("parseDotEnvText", () => {
 describe("redaction", () => {
   it("redacts secret keys whole-value", () => {
     expect(isSecretConfigKey("HELIUS_API_KEY")).toBe(true);
+    expect(isSecretConfigKey("TYPESAFEAI_API")).toBe(true);
     expect(isSecretConfigKey("WALLET_PRIVATE_KEY")).toBe(true);
     expect(isSecretConfigKey("BOT_API_SECRET")).toBe(true);
     expect(isSecretConfigKey("SCAN_INTERVAL_MS")).toBe(false);
+    expect(isSecretConfigKey("MONKEY")).toBe(false);
     // Not secrets despite the substring: TOKEN as in token market-cap.
     expect(isSecretConfigKey("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD")).toBe(false);
     expect(isSecretConfigKey("COPY_SIGNALS_TOKEN")).toBe(true);
     expect(redactConfigValue("HELIUS_API_KEY", "abc123")).toBe("***");
+    expect(redactConfigValue("TYPESAFEAI_API", "short-api-token")).toBe("***");
   });
 
   it("scrubs keyed RPC URLs without hiding the endpoint", () => {
@@ -167,6 +170,13 @@ describe("redaction", () => {
     const redacted = redactConfigValue("SOLANA_RPC_URL", url);
     expect(redacted).not.toContain("supersecret");
     expect(redacted).toContain("helius-rpc.com");
+    const pathKeyUrl = "https://rpc.example/api-key/path-secret/v1";
+    const pathRedacted = redactConfigValue("SOLANA_RPC_URL", pathKeyUrl);
+    expect(pathRedacted).not.toContain("path-secret");
+    expect(pathRedacted).toContain("/api-key/***/v1");
+    const slashQueryUrl = "https://rpc.example/?api-key=first/second&cluster=mainnet";
+    const slashQueryRedacted = redactConfigValue("SOLANA_RPC_URL", slashQueryUrl);
+    expect(slashQueryRedacted).not.toContain("first/second");
     expect(redactConfigValue("PAPER_TRADING", "true")).toBe("true");
   });
 });

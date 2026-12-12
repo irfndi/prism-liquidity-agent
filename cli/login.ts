@@ -29,5 +29,5 @@ export const loginCommand = new Command("login")
 
     console.log("✓ Login successful");
     console.log(`  User ID: ${userId}`);
-    console.log(`  Key: ${key.slice(0, 12)}...`);
+    console.log("  API key: saved");
   });

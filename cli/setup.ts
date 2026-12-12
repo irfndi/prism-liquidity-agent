@@ -293,11 +293,11 @@ function validateSetupAnswers(answers: SetupAnswers): void {
       try {
         parsed = new URL(url);
       } catch {
-        console.error(`Error: ${label} entry is not a valid URL: ${url}`);
+        console.error(`Error: ${label} entry is not a valid URL.`);
         process.exit(1);
       }
       if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        console.error(`Error: ${label} entry must use http(s): ${url}`);
+        console.error(`Error: ${label} entry must use http(s): ${parsed.host}`);
         process.exit(1);
       }
     }

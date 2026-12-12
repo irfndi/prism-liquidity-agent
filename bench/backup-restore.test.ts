@@ -17,7 +17,7 @@
  *   7. emit a JSON artifact both a human and CI can read back.
  */
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -177,7 +177,9 @@ describe("backup/restore drill (issue #250)", () => {
 
     // Every artifact hash matches the file on disk.
     for (const entry of diskManifest.databases) {
-      expect(await sha256File(join(archive.dir, entry.artifact))).toBe(entry.sha256);
+      const artifactPath = join(archive.dir, entry.artifact);
+      expect(await sha256File(artifactPath)).toBe(entry.sha256);
+      expect(statSync(artifactPath).mode & 0o777).toBe(0o600);
     }
 
     // ── 3. pre-cutover drill: verify-only touches nothing ───────────────────
@@ -210,6 +212,7 @@ describe("backup/restore drill (issue #250)", () => {
     for (const entry of diskManifest.databases) {
       const restoredPath = join(newHost, entry.artifact);
       expect(existsSync(restoredPath)).toBe(true);
+      expect(statSync(restoredPath).mode & 0o777).toBe(0o600);
       const db = new Database(restoredPath, { readonly: true });
       attachVecExtension(db);
       try {
