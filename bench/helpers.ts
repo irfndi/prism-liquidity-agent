@@ -169,11 +169,13 @@ function positionExitDefaults(overrides: Partial<PositionRecord>) {
     launchRunner: overrides.launchRunner ?? null,
     launchRunnerSteps: overrides.launchRunnerSteps ?? null,
     launchRunnerAnchorPrice: overrides.launchRunnerAnchorPrice ?? null,
-    // Synthetic positions model a MEASURED entry with no overhead beyond the
-    // deposit. Leaving this undefined would mean "unmeasured", and the ledger
-    // now (correctly) records such a close as n/a — pass null explicitly to
-    // exercise that path.
-    entryOverheadUsd: overrides.entryOverheadUsd === undefined ? 0 : overrides.entryOverheadUsd,
+    // Synthetic positions model a MEASURED entry overhead (a funded live
+    // entry always pays rent + tx fee, so a positive value is the honest
+    // fixture; a stored 0 now reads as legacy-unmeasured — see
+    // hasMeasuredEntryOverhead). Leaving this undefined would mean
+    // "unmeasured", and the ledger records such a close as n/a — pass null
+    // explicitly to exercise that path.
+    entryOverheadUsd: overrides.entryOverheadUsd === undefined ? 2.96 : overrides.entryOverheadUsd,
   };
 }
 
@@ -502,9 +504,10 @@ export function makeAdapter(
         depositMode: "two-sided" as const,
         amountXUsd: positionSizeUsd / 2,
         amountYUsd: positionSizeUsd / 2,
-        // A MEASURED entry with no overhead beyond the deposit. `null` would
-        // mean "unmeasured" and the ledger now records such a close as n/a.
-        entryOverheadUsd: 0,
+        // A MEASURED entry overhead (rent + fee). `null` would mean
+        // "unmeasured" and the ledger now records such a close as n/a; a
+        // stored 0 reads legacy-unmeasured under hasMeasuredEntryOverhead.
+        entryOverheadUsd: 2.96,
       }),
     exitPosition: () => Effect.succeed({ txSignature: "mock-tx" }),
     rebalancePosition: () =>

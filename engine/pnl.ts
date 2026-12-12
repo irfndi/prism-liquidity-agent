@@ -206,6 +206,20 @@ export function computeRealizedPnlSol(input: RealizedPnlSolInput): number | null
   return input.proceedsUsd / exitSolPriceUsd - input.basisUsd / entrySolPriceUsd;
 }
 
+/**
+ * True when a stored entry overhead counts as MEASURED. A funded live entry
+ * always pays rent + tx fee, so exactly 0 on a live row is an unmeasured
+ * overhead wearing a measured value's clothes: `computeEntryOverheadUsd`
+ * returns null (never 0) for a positive deposit whose snapshot gap failed to
+ * measure, but rows written before that fix stored 0 — and every close path
+ * that read `=== null` booked the rent refund inside the gross withdrawal as
+ * profit on those rows (field-verified 2026-12-12: ~$2.95 of phantom gain per
+ * close). Null, undefined, non-finite, negative and zero are all unknown.
+ */
+export function hasMeasuredEntryOverhead(value: number | null | undefined): boolean {
+  return value != null && Number.isFinite(value) && value > 0;
+}
+
 /** Computes realized PnL after settlement and execution costs are deducted. */
 export function computeNetRealizedPnlUsd(input: NetRealizedPnlInput): number {
   return (

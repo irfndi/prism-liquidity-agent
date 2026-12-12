@@ -139,6 +139,7 @@ import {
   computeHodlValueUsd,
   computeRealizedPnlSol,
   computeRealizedPnlUsd,
+  hasMeasuredEntryOverhead,
   paperClmmMarkUsd,
   solPriceOrNull,
 } from "./pnl.js";
@@ -4419,7 +4420,9 @@ function ledgerRealizedUsd(input: {
 function exitOverheadUnknown(pos: PositionRecord, isEmptyReap: boolean): boolean {
   if (isEmptyReap) return false;
   if (pos.positionPubKey === null) return false;
-  return (pos.entryOverheadUsd ?? null) === null;
+  // A stored 0 is a legacy unmeasured overhead, not a measured free entry
+  // (see hasMeasuredEntryOverhead) — `=== null` alone booked rent as profit.
+  return !hasMeasuredEntryOverhead(pos.entryOverheadUsd);
 }
 
 /**
@@ -4431,6 +4434,34 @@ function exitOverheadUnknown(pos: PositionRecord, isEmptyReap: boolean): boolean
  */
 function hasUnpricedReward(exitResultData: LiveExitResultData | null): boolean {
   return (exitResultData?.sweptRewards ?? []).some((reward) => reward.amountUsd == null);
+}
+
+/** Any unresolved pricing input (value, overhead, reward, or net-negativity) → NULL realized. */
+function ledgerPricingUnresolved(
+  withdrawnUsd: number | null,
+  overheadUnknown: boolean,
+  exitResultData: LiveExitResultData | null,
+): boolean {
+  if (withdrawnUsd === null || !Number.isFinite(withdrawnUsd)) return true;
+  if (overheadUnknown) return true;
+  if (hasUnpricedReward(exitResultData)) return true;
+  return withdrawnBelowOverhead(exitResultData);
+}
+
+/**
+ * True when the adapter's priced GROSS withdrawal is below the entry overhead
+ * it subtracts: `netWithdrawnUsd` floors that difference at 0, and booking the
+ * 0 realizes a full-deposit loss from a measurement inconsistency (field:
+ * DB −100% of deposit on flat round trips). A negative net withdrawal is
+ * unpriceable — both-legs-or-NULL — never a $0 leg. Only fires when the exit
+ * result actually carries both figures (the real adapter always does).
+ */
+function withdrawnBelowOverhead(exitResultData: LiveExitResultData | null): boolean {
+  const gross = exitResultData?.grossWithdrawnUsd;
+  const overhead = exitResultData?.entryOverheadUsd;
+  if (gross == null || overhead == null) return false;
+  if (!Number.isFinite(gross) || !Number.isFinite(overhead)) return false;
+  return gross < overhead;
 }
 
 /**
@@ -4491,8 +4522,7 @@ export function computeLedgerExitRealized(
   // convention as an unpriced exit. An empty reap has no basis at all and is
   // handled separately below.
   const overheadUnknown = exitOverheadUnknown(pos, isEmptyReap);
-  const pricingUnresolved =
-    withdrawnUsd === null || overheadUnknown || hasUnpricedReward(exitResultData);
+  const pricingUnresolved = ledgerPricingUnresolved(withdrawnUsd, overheadUnknown, exitResultData);
   // 2. Compute on the PRIOR cumulatives only — the exit sweep is credited
   //    AFTER this (step 4) so it is never double-counted. Live close costs
   //    (exit swap, entry/exit gas, claim txs) debit the gross figure: they
@@ -12697,7 +12727,7 @@ export const program = Effect.gen(function* () {
                   // NULL (exitOverheadUnknown); its projection is unknown too.
                   entryOverheadKnown:
                     !(liveAccounting && position.positionPubKey !== null) ||
-                    position.entryOverheadUsd != null,
+                    hasMeasuredEntryOverhead(position.entryOverheadUsd),
                   transferFeeKnown: netAmountsKnown,
                   ageMs,
                   paperTrading: !liveAccounting,

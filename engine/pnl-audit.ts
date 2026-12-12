@@ -17,10 +17,18 @@
  *    is gross of rent and cannot be trusted; it is reported (and, with
  *    `--apply-rent-backfill`, set to NULL with a `pricing` marker, following
  *    the same convention as an unpriced exit: unknown, never a fabricated 0).
+ *    A stored 0 counts as missing (`hasMeasuredEntryOverhead`): funded live
+ *    entries always pay rent, so matches the pre-fix measurement that stored
+ *    0 for a failed snapshot.
+ * 3. **Full-loss signature** — net withdrawn ≈ $0 while the EXIT event's
+ *    cost-basis provenance records a material gross withdrawal. The identity
+ *    in (1) balances on those rows (0 − deposit = realized), so only the
+ *    gross figure exposes the $0 leg; flagged as drift.
  *
  * Pure planning, explicit apply. A re-run after applying plans nothing.
  */
 import type { Database } from "bun:sqlite";
+import { hasMeasuredEntryOverhead } from "./pnl.js";
 
 /**
  * Closes on/after this instant must carry measured rent provenance.
@@ -45,6 +53,12 @@ export interface AuditRow {
   readonly entryOverheadUsd: number | null;
   /** USD value the EXIT event recorded (the withdrawal, gross of overhead). */
   readonly withdrawnUsd: number | null;
+  /**
+   * Gross withdrawal (before entry-overhead subtraction) from the EXIT event
+   * cost-basis provenance. Present on priced closes; its absence (legacy
+   * rows) disables the full-loss signature check below.
+   */
+  readonly grossWithdrawnUsd?: number | null | undefined;
   readonly modeledCostsUsd: number | null;
   /** Lifetime fees claimed, INCLUDING the exit sweep credited after realized. */
   readonly feesUsd: number;
@@ -90,11 +104,39 @@ export function deriveRealizedUsd(row: AuditRow): number | null {
 }
 
 /**
+ * Full-loss signature (field-verified 2026-12-12): net withdrawn ≈ $0 while
+ * the EXIT event's cost-basis provenance records a material gross withdrawal.
+ * The identity still balances (0 + fees − deposit − costs = realized), which
+ * is exactly why the plain identity check passed these rows for months. A
+ * priced gross cannot net to zero against a measured rent overhead of a few
+ * dollars on a funded position; gross < overhead is a measurement
+ * inconsistency that must book NULL. Caller guarantees realized/withdrawn set.
+ */
+function isFullLossSignature(row: AuditRow): boolean {
+  const grossWithdrawnUsd = row.grossWithdrawnUsd ?? null;
+  if (row.withdrawnUsd === null || row.realizedPnlUsd === null) return false;
+  if (Math.abs(row.withdrawnUsd) > IDENTITY_EPSILON_USD) return false;
+  if (grossWithdrawnUsd === null || grossWithdrawnUsd <= IDENTITY_EPSILON_USD) return false;
+  if (row.depositedUsd === null) return false;
+  const tolerance =
+    IDENTITY_EPSILON_USD + Math.abs(row.modeledCostsUsd ?? 0) + Math.abs(row.feesUsd);
+  return Math.abs(row.realizedPnlUsd + row.depositedUsd) <= tolerance;
+}
+
+/** Live close after the rent fix without measured overhead (stored 0 = missing). */
+function isRentUnaccounted(row: AuditRow): boolean {
+  if (row.positionPubKey === null || row.closedAt === null) return false;
+  if (row.closedAt < RENT_BASIS_EPOCH_MS) return false;
+  return !hasMeasuredEntryOverhead(row.entryOverheadUsd);
+}
+
+/**
  * Classify one closed position.
  *
  * Order matters: unresolved pricing wins over provenance (nothing to compare),
- * and provenance wins over identity (an unprovenanced row's identity can still
- * balance while being wrong about rent).
+ * the full-loss signature wins over provenance, and provenance wins over
+ * identity (an unprovenanced row's identity can still balance while being
+ * wrong about rent).
  */
 export function auditRow(row: AuditRow): AuditFinding {
   if (row.realizedPnlUsd === null || row.withdrawnUsd === null) {
@@ -105,12 +147,16 @@ export function auditRow(row: AuditRow): AuditFinding {
       reason: "no trusted withdrawal value (realized recorded as n/a)",
     };
   }
-  if (
-    row.positionPubKey !== null &&
-    row.closedAt !== null &&
-    row.closedAt >= RENT_BASIS_EPOCH_MS &&
-    row.entryOverheadUsd === null
-  ) {
+  if (isFullLossSignature(row)) {
+    const grossWithdrawnUsd = row.grossWithdrawnUsd ?? 0;
+    return {
+      positionId: row.positionId,
+      status: "drift",
+      driftUsd: row.realizedPnlUsd + (row.depositedUsd ?? 0),
+      reason: `full-loss signature: net withdrawn ~$0 despite gross withdrawal $${grossWithdrawnUsd.toFixed(4)} recorded in EXIT metadata`,
+    };
+  }
+  if (isRentUnaccounted(row)) {
     return {
       positionId: row.positionId,
       status: "rent-unaccounted",
@@ -192,6 +238,7 @@ interface PositionDbRow {
   readonly cumulative_fees_claimed_usd: number | null;
   readonly cumulative_rewards_claimed_usd: number | null;
   readonly withdrawn_usd: number | null;
+  readonly gross_withdrawn_usd: number | null;
   readonly modeled_costs_usd: number | null;
   readonly sweep_fee_usd: number | null;
 }
@@ -226,6 +273,9 @@ function queryClosedPositions(
               (SELECT e.value_usd FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at LIMIT 1) AS withdrawn_usd,
+              (SELECT json_extract(e.metadata, '$.grossWithdrawnUsd') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at LIMIT 1) AS gross_withdrawn_usd,
               (SELECT json_extract(e.metadata, '$.modeledCostsUsd') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at LIMIT 1) AS modeled_costs_usd,
@@ -244,6 +294,7 @@ function queryClosedPositions(
     realizedPnlUsd: r.realized_pnl_usd,
     entryOverheadUsd: r.entry_overhead_usd,
     withdrawnUsd: r.withdrawn_usd,
+    grossWithdrawnUsd: r.gross_withdrawn_usd,
     modeledCostsUsd: r.modeled_costs_usd,
     feesUsd: r.cumulative_fees_claimed_usd ?? 0,
     rewardsUsd: r.cumulative_rewards_claimed_usd ?? 0,

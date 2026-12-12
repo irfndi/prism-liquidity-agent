@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
-import { computeEntryOverheadUsd, netWithdrawnUsd } from "../engine/adapter-service.js";
-import { computeRealizedPnlUsd } from "../engine/pnl.js";
+import {
+  computeEntryOverheadUsd,
+  netWithdrawnUsd,
+  requirePositiveDepositAmounts,
+} from "../engine/adapter-service.js";
+import { computeRealizedPnlUsd, hasMeasuredEntryOverhead } from "../engine/pnl.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -174,6 +178,41 @@ describe("netWithdrawnUsd", () => {
         const net = netWithdrawnUsd(d + o, o) ?? Number.NaN;
         expect(computeRealizedPnlUsd(net, 0, d, 0)).toBeCloseTo(0, 9);
       }
+    }
+  });
+});
+
+describe("hasMeasuredEntryOverhead", () => {
+  it("treats a stored 0 as unmeasured (legacy rows booked rent as profit)", () => {
+    expect(hasMeasuredEntryOverhead(0)).toBe(false);
+    expect(hasMeasuredEntryOverhead(null)).toBe(false);
+    expect(hasMeasuredEntryOverhead(undefined)).toBe(false);
+    expect(hasMeasuredEntryOverhead(Number.NaN)).toBe(false);
+    expect(hasMeasuredEntryOverhead(-1)).toBe(false);
+  });
+
+  it("accepts a positive measured overhead", () => {
+    expect(hasMeasuredEntryOverhead(2.96)).toBe(true);
+    expect(hasMeasuredEntryOverhead(0.01)).toBe(true);
+  });
+});
+
+describe("requirePositiveDepositAmounts (zero-liquidity guard)", () => {
+  it("fails closed when both resolved deposit legs are zero", async () => {
+    await expect(
+      Effect.runPromise(requirePositiveDepositAmounts(0n, 0n, "pool-1")),
+    ).rejects.toThrow("zero-liquidity entry");
+  });
+
+  it("passes a two-sided deposit and either single-sided shape", async () => {
+    for (const [x, y] of [
+      [5n, 7n],
+      [5n, 0n],
+      [0n, 7n],
+    ] as const) {
+      await expect(
+        Effect.runPromise(requirePositiveDepositAmounts(x, y, "pool-1")),
+      ).resolves.toBeUndefined();
     }
   });
 });

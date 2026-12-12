@@ -9,6 +9,7 @@ import {
 } from "./helius-transactions.js";
 import type { HistoricalPrice } from "./pyth-historical-price.js";
 import { auditRows, type AuditRow, type AuditStatus, type PnlAudit } from "./pnl-audit.js";
+import { hasMeasuredEntryOverhead } from "./pnl.js";
 
 const SIGNATURES_JSON = Schema.fromJsonString(Schema.Array(Schema.String));
 const DEFAULT_TOLERANCE_PCT = 0.02;
@@ -113,6 +114,7 @@ interface PositionDbRow {
   readonly cumulative_fees_claimed_usd: number | null;
   readonly cumulative_rewards_claimed_usd: number | null;
   readonly withdrawn_usd: number | null;
+  readonly gross_withdrawn_usd: number | null;
   readonly modeled_costs_usd: number | null;
   readonly sweep_fee_usd: number | null;
   readonly entry_tx_signature: string | null;
@@ -157,6 +159,7 @@ function toAuditRow(row: PositionDbRow): AuditRow {
     realizedPnlUsd: row.realized_pnl_usd,
     entryOverheadUsd: row.entry_overhead_usd,
     withdrawnUsd: row.withdrawn_usd,
+    grossWithdrawnUsd: row.gross_withdrawn_usd,
     modeledCostsUsd: row.modeled_costs_usd,
     feesUsd: row.cumulative_fees_claimed_usd ?? 0,
     rewardsUsd: row.cumulative_rewards_claimed_usd ?? 0,
@@ -201,6 +204,9 @@ export function readReconciliationPositions(
               (SELECT e.value_usd FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at, e.id LIMIT 1) AS withdrawn_usd,
+              (SELECT json_extract(e.metadata, '$.grossWithdrawnUsd') FROM position_events e
+                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+                 ORDER BY e.created_at, e.id LIMIT 1) AS gross_withdrawn_usd,
               (SELECT json_extract(e.metadata, '$.modeledCostsUsd') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at, e.id LIMIT 1) AS modeled_costs_usd,
@@ -479,7 +485,9 @@ function comparisonFor(
   const incomplete = applicable.filter((position) => position.status === "incomplete");
   if (incomplete.length > 0) reasons.push(`${incomplete.length} live position(s) are incomplete`);
   const untrusted = rows.filter(
-    (row) => !row.paper && (row.realizedPnlUsd === null || row.entryOverheadUsd === null),
+    (row) =>
+      !row.paper &&
+      (row.realizedPnlUsd === null || !hasMeasuredEntryOverhead(row.entryOverheadUsd)),
   );
   if (untrusted.length > 0)
     reasons.push(`${untrusted.length} live position(s) have untrusted DB PnL`);

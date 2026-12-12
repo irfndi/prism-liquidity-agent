@@ -1300,7 +1300,9 @@ function makeLiveAdapter(overrides: Partial<AdapterApi> = {}): AdapterApi {
         depositMode: "two-sided" as const,
         amountXUsd: positionSizeUsd / 2,
         amountYUsd: positionSizeUsd / 2,
-        entryOverheadUsd: 0,
+        // Measured entry overhead (rent + fee): a stored 0 reads as
+        // legacy-unmeasured and the ledger books such closes as n/a.
+        entryOverheadUsd: 3,
       }),
     exitPosition: () => Effect.succeed({ txSignature: "tx-exit" }),
     // Atomic rebalance (Wave 6): the SDK rebalancePosition instruction
