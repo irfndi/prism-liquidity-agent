@@ -135,13 +135,16 @@ import type { PositionRecord } from "./db-service.js";
 import {
   applyCompoundToCostBasis,
   computeHodlValueUsd,
+  computeRealizedPnlSol,
   computeRealizedPnlUsd,
   paperClmmMarkUsd,
+  solPriceOrNull,
 } from "./pnl.js";
 import {
   parseRealizedPnlHaltOverrideBaseline,
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
   rollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltSignal,
+  rollingRealizedPnlHaltedSolFromCloses as rollingRealizedPnlHaltSignalSol,
 } from "./pnl-halt.js";
 import { findPoolPnlKillSwitchTrips } from "./pool-pnl-kill-switch.js";
 import { buildRewardClaimMetadata, summarizeRewardClaim } from "./rewards.js";
@@ -1780,6 +1783,10 @@ function discoverExternalPosition(
       cumulativeRewardsClaimedUsd: 0,
       closedAt: null,
       realizedPnlUsd: null,
+      // Discovered external position: no ENTER was ours, so the entry SOL
+      // price is unknown (NULL) and realizedPnlSol will stay null at close.
+      entrySolPriceUsd: null,
+      realizedPnlSol: null,
     };
     trackedPositions.set(onChainPos.positionPubKey, pos);
     yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
@@ -2101,6 +2108,8 @@ interface PaperPositionInput {
   readonly signalTimestamp?: number | undefined;
   readonly signalSnapshotId?: number | undefined;
   readonly paperExitedAt?: number | null | undefined;
+  /** SOL price at entry for SOL-denominated realized PnL (config price in paper). */
+  readonly entrySolPriceUsd?: number | null | undefined;
 }
 
 /** Nullable-field normalizer: six lockstep `?? null` call sites below. */
@@ -2163,6 +2172,8 @@ function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
     cumulativeRewardsClaimedUsd: 0,
     closedAt: null,
     realizedPnlUsd: null,
+    entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),
+    realizedPnlSol: null,
     positionMode: orNull(decision.positionMode),
     tpLadderJson: orNull(decision.tpLadderJson),
     invalidationStopPrice: orNull(decision.invalidationStopPrice),
@@ -2262,6 +2273,7 @@ function savePaperLadderLeg(
       entryDipOffsetBins: deps.entryDipOffsetBins,
       signalTimestamp,
       signalSnapshotId,
+      entrySolPriceUsd: deps.solPriceUsd ?? null,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -2306,6 +2318,55 @@ interface DecisionExecutionResult {
   positionIds?: readonly string[] | undefined;
 }
 
+/** Paper ladder ENTER: tight+wide pair under one shared pair id. */
+function executePaperLadderEnter(
+  deps: PaperExecDeps,
+  decision: AgentDecision,
+  pool: PaperExecPool,
+  entryStrategySpec: EntryStrategySpec,
+  signalTimestamp: number | undefined,
+  signalSnapshotId: number | undefined,
+  ladderPlan: PaperLadderPlan,
+): Effect.Effect<DecisionExecutionResult, never> {
+  return Effect.gen(function* () {
+    const { halfSize } = ladderPlan;
+    // Shared pair id: the tight+wide legs are ONE split unit for the
+    // equal-capital cohort comparison (a $10+$10 pair vs a $20 single).
+    const pairId = `paper-${decision.poolAddress}-${randomUUID()}`;
+    const tightRange = deps.strategy.recommendBinRange(
+      pool.activeBinId,
+      pool.binStep,
+      ladderPlan.tightHalf,
+      deps.entryDipOffsetBins,
+    );
+    const wideRange = deps.strategy.recommendBinRange(
+      pool.activeBinId,
+      pool.binStep,
+      ladderPlan.wideHalf,
+      deps.entryDipOffsetBins,
+    );
+    const positionIds: string[] = [];
+    for (const [range, label] of [[tightRange, "tight"] as const, [wideRange, "wide"] as const]) {
+      positionIds.push(
+        yield* savePaperLadderLeg(
+          deps,
+          decision,
+          pool,
+          entryStrategySpec,
+          signalTimestamp,
+          signalSnapshotId,
+          range.lowerBinId,
+          range.upperBinId,
+          halfSize,
+          label,
+          pairId,
+        ),
+      );
+    }
+    return { executed: true, error: undefined, positionIds };
+  });
+}
+
 /** Paper ENTER: laddered tight+wide pair or a single position (paper/live parity range). */
 function executePaperEnter(
   deps: PaperExecDeps,
@@ -2326,41 +2387,15 @@ function executePaperEnter(
     // Fail-closed: single position when capacity, size, or live-identity would break the invariant.
     const ladderPlan = paperLadderPlan(deps, decision, liveExited);
     if (ladderPlan) {
-      const { halfSize } = ladderPlan;
-      // Shared pair id: the tight+wide legs are ONE split unit for the
-      // equal-capital cohort comparison (a $10+$10 pair vs a $20 single).
-      const pairId = `paper-${decision.poolAddress}-${randomUUID()}`;
-      const tightRange = deps.strategy.recommendBinRange(
-        pool.activeBinId,
-        pool.binStep,
-        ladderPlan.tightHalf,
-        deps.entryDipOffsetBins,
+      return yield* executePaperLadderEnter(
+        deps,
+        decision,
+        pool,
+        entryStrategySpec,
+        signalTimestamp,
+        signalSnapshotId,
+        ladderPlan,
       );
-      const wideRange = deps.strategy.recommendBinRange(
-        pool.activeBinId,
-        pool.binStep,
-        ladderPlan.wideHalf,
-        deps.entryDipOffsetBins,
-      );
-      const positionIds: string[] = [];
-      for (const [range, label] of [[tightRange, "tight"] as const, [wideRange, "wide"] as const]) {
-        positionIds.push(
-          yield* savePaperLadderLeg(
-            deps,
-            decision,
-            pool,
-            entryStrategySpec,
-            signalTimestamp,
-            signalSnapshotId,
-            range.lowerBinId,
-            range.upperBinId,
-            halfSize,
-            label,
-            pairId,
-          ),
-        );
-      }
-      return { executed: true, error: undefined, positionIds };
     }
     // Paper/live parity: the simulated range comes from the same
     // recommendBinRange live entries use, so paper validates real behavior.
@@ -2388,6 +2423,7 @@ function executePaperEnter(
       signalTimestamp,
       signalSnapshotId,
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
+      entrySolPriceUsd: deps.solPriceUsd ?? null,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -2482,6 +2518,8 @@ function checkRotationArm(
  */
 interface PaperExitSettlement {
   realizedPnlUsd: number;
+  /** SOL-denominated realized PnL; null when either SOL price is unknown. */
+  realizedPnlSol: number | null;
   /** All modeled costs included in realized PnL. */
   modeledCostsUsd: number;
   /** Close-only costs still due from paper cash at EXIT. */
@@ -2577,6 +2615,7 @@ function resolvePaperExitSettlement(
     | "feeCaptureHarvestCostUsd"
     | "feeCaptureConversionCostPct"
     | "harvestTxCostUsdEst"
+    | "solPriceUsd"
   >,
   rebalanceCostsUsd = 0,
 ): PaperExitSettlement {
@@ -2596,8 +2635,21 @@ function resolvePaperExitSettlement(
     txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
   });
   const modeledCostsUsd = closeCostsUsd + Math.max(rebalanceCostsUsd, 0);
+  const realizedPnlUsd = grossRealizedPnlUsd - modeledCostsUsd;
+  // SOL twin of the paper identity above: proceeds = currentValue + fees +
+  // rewards − modeled costs (the exact USD numerator), basis = depositedUsd
+  // (paper rows carry no entry overhead). Exit SOL price = the same config
+  // SOL price paper entries stamp, so paper SOL PnL is USD PnL rescaled —
+  // it documents the denomination without inventing a live SOL move.
+  const realizedPnlSol = computeRealizedPnlSol({
+    proceedsUsd: realizedPnlUsd + pos.depositedUsd,
+    basisUsd: pos.depositedUsd,
+    entrySolPriceUsd: pos.entrySolPriceUsd,
+    exitSolPriceUsd: deps.solPriceUsd ?? null,
+  });
   return {
-    realizedPnlUsd: grossRealizedPnlUsd - modeledCostsUsd,
+    realizedPnlUsd,
+    realizedPnlSol,
     modeledCostsUsd,
     closeCostsUsd,
   };
@@ -2643,7 +2695,7 @@ function executePaperExit(
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
     const settlement = resolvePaperExitSettlement(pos, deps, rebalanceCostsUsd);
-    const { realizedPnlUsd, modeledCostsUsd } = settlement;
+    const { realizedPnlUsd, realizedPnlSol, modeledCostsUsd } = settlement;
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
@@ -2657,13 +2709,18 @@ function executePaperExit(
         valueUsd: pos.currentValueUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
         price: pool.currentPrice,
-        metadata: { realizedPnlUsd, modeledCostsUsd, exitReason: decision.reasoning },
+        metadata: {
+          realizedPnlUsd,
+          realizedPnlSol,
+          modeledCostsUsd,
+          exitReason: decision.reasoning,
+        },
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
     yield* persist(
       `closePosition ${pos.positionId}`,
-      deps.db.closePosition(pos.positionId, realizedPnlUsd),
+      deps.db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol),
     );
     // Rug detection: a paper position closed at a catastrophic loss arms
     // `token_rug_block` for its non-stable legs so the engine never
@@ -2849,6 +2906,9 @@ export function executePaper(
     strategy: StrategyApi;
     entryStrategySpec: EntryStrategySpec;
     entryRangeHalfWidth?: number;
+    /** SOL price (USD/SOL) stamped at ENTER and used at paper close for
+     *  SOL-denominated realized PnL. Absent/0 → entry stamp null, SOL close null. */
+    solPriceUsd?: number;
     /** Laddering: tight+wide split (OFF by default, paper-first). */
     ladderEnabled?: boolean;
     ladderTightMult?: number;
@@ -3438,6 +3498,8 @@ interface LivePositionInput {
   readonly signalSnapshotId?: number | undefined;
   /** Measured cash spent beyond the deposit (rent + fee + wrap). */
   readonly entryOverheadUsd?: number | null | undefined;
+  /** SOL price at entry for SOL-denominated realized PnL. */
+  readonly entrySolPriceUsd?: number | null | undefined;
 }
 
 /** Build the live ENTER PositionRecord from the adapter's executed deposit. */
@@ -3472,6 +3534,8 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     cumulativeRewardsClaimedUsd: 0,
     closedAt: null,
     realizedPnlUsd: null,
+    entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),
+    realizedPnlSol: null,
     positionMode: decision.positionMode ?? null,
     tpLadderJson: decision.tpLadderJson ?? null,
     invalidationStopPrice: decision.invalidationStopPrice ?? null,
@@ -3648,6 +3712,7 @@ function executeLiveEnterPosition(
       signalTimestamp,
       signalSnapshotId,
       entryOverheadUsd,
+      entrySolPriceUsd: liveCycleSolPriceUsd(deps),
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -4198,7 +4263,12 @@ function settleLiveExitAttribution(
     // basis never contained the rent refund the entry overhead represents,
     // so it drifted ~entry-overhead per close against the audit identity
     // (live-verified 2026-12-09: 55/70 closes drifted ≈ +$2.96 each).
-    const computed = computeLedgerExitRealized(pos, exitResultData, liveCloseCostInput(deps, pos));
+    const computed = computeLedgerExitRealized(
+      pos,
+      exitResultData,
+      liveCloseCostInput(deps, pos),
+      liveExitSolPrices(deps, pos),
+    );
     const realizedPnlUsd = computed.realizedPnlUsd;
     // Credit the sweep after the compute (see the helper): it is the only
     // writer of the fee/reward cumulatives on this path.
@@ -4206,7 +4276,7 @@ function settleLiveExitAttribution(
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     yield* persist(
       `closePosition ${pos.positionId}`,
-      deps.db.closePosition(pos.positionId, realizedPnlUsd),
+      deps.db.closePosition(pos.positionId, realizedPnlUsd, computed.realizedPnlSol),
     );
     yield* tombstoneReapedEmpty(deps.db, pos.positionPubKey, exitResultData.isEmptyReap);
     yield* armLiveRugBlocks({
@@ -4267,6 +4337,8 @@ interface CloseCostProvenance {
 /** Realized-PnL inputs computed for the non-attributed EXIT ledger path. */
 interface LedgerExitRealized extends CloseCostProvenance {
   readonly realizedPnlUsd: number | null;
+  /** SOL-denominated twin; null under exactly the conditions that null the USD figure, plus unknown SOL prices. */
+  readonly realizedPnlSol: number | null;
   readonly pricedSweptRewardUsd: number;
   readonly withdrawnUsd: number | null;
   readonly pricingUnresolved: boolean;
@@ -4275,6 +4347,21 @@ interface LedgerExitRealized extends CloseCostProvenance {
   readonly isEmptyReap: boolean;
   /** Live close costs debited from realized PnL (0 on an empty reap). */
   readonly modeledCostsUsd: number;
+}
+
+/** SOL price for this cycle's live ENTER stamp / EXIT conversion: the cycle
+ *  live price when the caller supplied one, else the config price. */
+function liveCycleSolPriceUsd(deps: LiveExecDeps): number {
+  return deps.cycleSolPriceUsd ?? deps.solPriceUsd;
+}
+
+/** Entry/exit SOL prices for a live close: entry from the position's ENTER
+ *  stamp, exit from this cycle's SOL price resolution. */
+function liveExitSolPrices(deps: LiveExecDeps, pos: PositionRecord) {
+  return {
+    entrySolPriceUsd: pos.entrySolPriceUsd,
+    exitSolPriceUsd: liveCycleSolPriceUsd(deps),
+  };
 }
 
 /** Live close-cost inputs from the execution knobs. Absent knobs debit 0 — the
@@ -4343,10 +4430,48 @@ function hasUnpricedReward(exitResultData: LiveExitResultData | null): boolean {
   return (exitResultData?.sweptRewards ?? []).some((reward) => reward.amountUsd == null);
 }
 
+/**
+ * SOL twin of the ledger realized identity. `withdrawnUsd` is the adapter's
+ * NET figure (already minus entry overhead via netWithdrawnUsd), so the SOL
+ * basis is `depositedUsd` ONLY — subtracting overhead again would
+ * double-count it. Null whenever the USD figure is null (unpriced /
+ * overhead-unknown / empty reap) or either SOL price is unknown.
+ */
+function ledgerRealizedPnlSol(input: {
+  readonly pos: PositionRecord;
+  readonly withdrawnUsd: number | null;
+  readonly pricedSweptRewardUsd: number;
+  readonly modeledCostsUsd: number;
+  readonly realizedPnlUsd: number | null;
+  readonly solPrices?:
+    | {
+        readonly entrySolPriceUsd: number | null | undefined;
+        readonly exitSolPriceUsd: number | null | undefined;
+      }
+    | undefined;
+}): number | null {
+  if (input.realizedPnlUsd === null || input.withdrawnUsd === null) return null;
+  return computeRealizedPnlSol({
+    proceedsUsd:
+      input.withdrawnUsd +
+      input.pos.cumulativeFeesClaimedUsd +
+      input.pos.cumulativeRewardsClaimedUsd +
+      input.pricedSweptRewardUsd -
+      input.modeledCostsUsd,
+    basisUsd: input.pos.depositedUsd,
+    entrySolPriceUsd: input.solPrices?.entrySolPriceUsd ?? input.pos.entrySolPriceUsd,
+    exitSolPriceUsd: input.solPrices?.exitSolPriceUsd,
+  });
+}
+
 export function computeLedgerExitRealized(
   pos: PositionRecord,
   exitResultData: LiveExitResultData | null,
   costs: LiveCloseCostsParams,
+  solPrices?: {
+    readonly entrySolPriceUsd: number | null | undefined;
+    readonly exitSolPriceUsd: number | null | undefined;
+  },
 ): LedgerExitRealized {
   // ── Locked realized-PnL ordering (Oracle-locked) ──────────────────
   // 1. finalValue = the adapter's mint-priced withdrawn USD (incl. the
@@ -4380,6 +4505,14 @@ export function computeLedgerExitRealized(
     depositedUsd: pos.depositedUsd,
     modeledCostsUsd,
   });
+  const realizedPnlSol = ledgerRealizedPnlSol({
+    pos,
+    withdrawnUsd,
+    pricedSweptRewardUsd,
+    modeledCostsUsd,
+    realizedPnlUsd,
+    solPrices,
+  });
   // Close-cost provenance: the non-autonomous live close withdraws tokens
   // WITHOUT swapping them back, so no exit-swap receipt exists at booking
   // time and the modeled leg prices it (the autonomous settlement path
@@ -4393,6 +4526,7 @@ export function computeLedgerExitRealized(
   }).swapCostUsd;
   return {
     realizedPnlUsd,
+    realizedPnlSol,
     pricedSweptRewardUsd,
     withdrawnUsd,
     pricingUnresolved,
@@ -4690,6 +4824,7 @@ function finalizeLiveExitLedger(
   pricingUnresolved: boolean,
   modeledCostsUsd: number,
   costProvenance?: CloseCostProvenance,
+  realizedPnlSol?: number | null,
 ): Effect.Effect<void, never> {
   // Provenance for the EXIT event: a live close with no measured entry
   // overhead reports `rentUnresolved`, so the audit can tell "we could not
@@ -4703,7 +4838,7 @@ function finalizeLiveExitLedger(
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     yield* persist(
       `closePosition ${pos.positionId}`,
-      deps.db.closePosition(pos.positionId, realizedPnlUsd),
+      deps.db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol ?? null),
     );
     yield* tombstoneReapedEmpty(deps.db, pos.positionPubKey, exitResultData?.isEmptyReap);
     yield* armLiveRugBlocks({
@@ -5974,7 +6109,12 @@ function executeLiveExit(
       }
       return { executed: true, error: undefined };
     }
-    const computed = computeLedgerExitRealized(pos, exitResultData, liveCloseCostInput(deps, pos));
+    const computed = computeLedgerExitRealized(
+      pos,
+      exitResultData,
+      liveCloseCostInput(deps, pos),
+      liveExitSolPrices(deps, pos),
+    );
     yield* creditExitSweep(deps, decision, pool, pos, exitResultData);
     yield* finalizeLiveExitLedger(
       deps,
@@ -5986,6 +6126,7 @@ function executeLiveExit(
       computed.pricingUnresolved,
       computed.modeledCostsUsd,
       computed,
+      computed.realizedPnlSol,
     );
     return { executed: true, error: undefined };
   });
@@ -6045,6 +6186,13 @@ export function executeLive(
     trackedPositions: Map<string, PositionRecord>;
     entryPrep: EntryPrepApi;
     solPriceUsd: number;
+    /**
+     * Cycle SOL price (USD/SOL) for SOL-denominated realized PnL: stamped as
+     * `entrySolPriceUsd` at ENTER and used as the exit SOL price at close.
+     * Callers pass the per-cycle live price (`entrySolPriceUsd`, floored at
+     * config) when available; absent → falls back to `solPriceUsd` (config).
+     */
+    cycleSolPriceUsd?: number;
     entryStrategySpec: EntryStrategySpec;
     entryRangeHalfWidth?: number;
     entryDipOffsetBins?: number;
@@ -7229,6 +7377,9 @@ export const program = Effect.gen(function* () {
     ...(config.feeCaptureHarvestCostUsd !== undefined
       ? { feeCaptureHarvestCostUsd: config.feeCaptureHarvestCostUsd }
       : undefined),
+    // AX-R: cycle SOL price for the ENTER stamp / EXIT conversion (absent →
+    // executors fall back to config.solPriceUsd).
+    ...(entrySolPriceUsd > 0 ? { cycleSolPriceUsd: entrySolPriceUsd } : undefined),
   });
   const rugDispatchDeps = () => ({
     ...(config.rugExitLossPct !== undefined
@@ -7250,6 +7401,8 @@ export const program = Effect.gen(function* () {
   // Paper close-time cost wiring (paperCloseCostsUsd): the same cost knobs the
   // expected-profit ENTER gate assumes, so the ledger and the gate agree.
   const paperCostDispatchDeps = () => ({
+    // AX-R: config SOL price stamped at paper ENTER and used at paper close.
+    solPriceUsd: config.solPriceUsd,
     ...(config.runnerSwapCostPct !== undefined
       ? { runnerSwapCostPct: config.runnerSwapCostPct }
       : undefined),
@@ -9289,18 +9442,33 @@ export const program = Effect.gen(function* () {
         .getMetadata(REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       const sinceClosedAtMs = parseRealizedPnlHaltOverrideBaseline(rawOverride);
-      const halted = rollingRealizedPnlHaltSignal(
-        closedPositionsForCycle.map((p) => ({
-          realizedPnlUsd: p.realizedPnlUsd,
-          closedAt: p.closedAt ?? p.paperExitedAt,
-        })),
-        config.realizedPnLHaltWindow ?? 100,
-        config.realizedPnLHaltThresholdUsd ?? -20,
-        { sinceClosedAtMs },
-      );
+      const closesForHalt = closedPositionsForCycle.map((p) => ({
+        realizedPnlUsd: p.realizedPnlUsd,
+        realizedPnlSol: p.realizedPnlSol,
+        closedAt: p.closedAt ?? p.paperExitedAt,
+      }));
+      // AX-R denomination switch: a negative SOL threshold sums SOL-denominated
+      // closes instead of USD (SOL beta never trips/clears the halt); 0 keeps
+      // the USD path byte-identical.
+      const solThreshold = config.realizedPnLHaltThresholdSol ?? 0;
+      const useSol = solThreshold < 0;
+      const haltWindow = config.realizedPnLHaltWindow ?? 100;
+      const halted = useSol
+        ? rollingRealizedPnlHaltSignalSol(closesForHalt, haltWindow, solThreshold, {
+            sinceClosedAtMs,
+          })
+        : rollingRealizedPnlHaltSignal(
+            closesForHalt,
+            haltWindow,
+            config.realizedPnLHaltThresholdUsd ?? -20,
+            { sinceClosedAtMs },
+          );
       if (halted) {
+        const thresholdText = useSol
+          ? `${solThreshold.toFixed(4)} SOL`
+          : `$${(config.realizedPnLHaltThresholdUsd ?? -20).toFixed(0)}`;
         console.warn(
-          `[rolling-pnl-halt] trailing realized PnL across last ${config.realizedPnLHaltWindow ?? 100} closes < $${(config.realizedPnLHaltThresholdUsd ?? -20).toFixed(0)} — pausing new ENTERs; EXIT/REBALANCE remain free${sinceClosedAtMs !== undefined ? ` (post-override window since ${new Date(sinceClosedAtMs).toISOString()})` : ""}`,
+          `[rolling-pnl-halt] trailing realized PnL across last ${haltWindow} closes < ${thresholdText} — pausing new ENTERs; EXIT/REBALANCE remain free${sinceClosedAtMs !== undefined ? ` (post-override window since ${new Date(sinceClosedAtMs).toISOString()})` : ""}`,
         );
       }
       return halted;
@@ -9398,6 +9566,8 @@ export const program = Effect.gen(function* () {
         now: settlementNow,
         maxSwapSlippageBps: config.maxSwapSlippageBps,
         settlementDustUsd: autonomousExecution.settlementDustUsd,
+        // AX-R: exit SOL price for the settlement-fill realized twin.
+        solPriceUsd: entrySolPriceUsd > 0 ? entrySolPriceUsd : config.solPriceUsd,
         ...settlementCloseCosts,
       });
       // Issue #196 (clock skew): evaluate the overdue age against the SAME

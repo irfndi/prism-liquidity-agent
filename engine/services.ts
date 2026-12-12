@@ -1017,6 +1017,10 @@ export interface DbApi {
     cumulativeRewardsClaimedUsd: number;
     closedAt: number | null;
     realizedPnlUsd: number | null;
+    /** SOL price captured at ENTER; null/legacy = unknown. */
+    entrySolPriceUsd?: number | null;
+    /** Realized PnL denominated in SOL; null when unpriced or SOL price unknown. */
+    realizedPnlSol?: number | null;
     /** Fallen-angel lifecycle state (Wave 19); optional so legacy callers compile. */
     positionMode?: string | null;
     tpLadderJson?: string | null;
@@ -1061,6 +1065,8 @@ export interface DbApi {
       cumulativeRewardsClaimedUsd: number;
       closedAt: number | null;
       realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
       invalidationStopPrice?: number | null;
@@ -1104,6 +1110,8 @@ export interface DbApi {
       cumulativeRewardsClaimedUsd: number;
       closedAt: number | null;
       realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
       invalidationStopPrice?: number | null;
@@ -1147,6 +1155,8 @@ export interface DbApi {
       cumulativeRewardsClaimedUsd: number;
       closedAt: number | null;
       realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
       invalidationStopPrice?: number | null;
@@ -1166,6 +1176,7 @@ export interface DbApi {
   readonly closePosition: (
     positionId: string,
     realizedPnlUsd: number | null,
+    realizedPnlSol?: number | null,
   ) => Effect.Effect<void, Error>;
   readonly markClosePendingVerification: (
     positionId: string,
@@ -1176,6 +1187,7 @@ export interface DbApi {
   readonly finalizeSettlementGroup: (input: {
     readonly positionId: string;
     readonly realizedPnlUsd: number | null;
+    readonly realizedPnlSol?: number | null;
     readonly jobIds: ReadonlyArray<string>;
     readonly finalizedAt: number;
     readonly signalSnapshotId: number | null;
@@ -1209,6 +1221,8 @@ export interface DbApi {
       cumulativeRewardsClaimedUsd: number;
       closedAt: number | null;
       realizedPnlUsd: number | null;
+      entrySolPriceUsd?: number | null;
+      realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
       invalidationStopPrice?: number | null;

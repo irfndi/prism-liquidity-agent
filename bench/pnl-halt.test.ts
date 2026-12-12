@@ -3,6 +3,8 @@ import {
   parseRealizedPnlHaltOverrideBaseline,
   rollingRealizedPnlHalted,
   rollingRealizedPnlHaltedFromCloses,
+  rollingRealizedPnlHaltedSolFromCloses,
+  trailingRealizedPnlSumSol,
   trailingRealizedPnlSumUsd,
   type ClosedRealizedPnlEntry,
 } from "../engine/pnl-halt.js";
@@ -179,6 +181,52 @@ describe("rollingRealizedPnlHaltedFromCloses (override baseline)", () => {
       true,
     );
     expect(trailingRealizedPnlSumUsd(closes, 2, { sinceClosedAtMs: 5000 })).toBe(-20);
+  });
+});
+
+// ─── SOL denomination (AX-R): rollingRealizedPnlHaltedSolFromCloses ─────────
+
+describe("rollingRealizedPnlHaltedSolFromCloses (SOL denomination)", () => {
+  const solClose = (
+    realizedPnlUsd: number | null,
+    realizedPnlSol: number | null,
+    closedAt: number,
+  ): ClosedRealizedPnlEntry => ({ realizedPnlUsd, realizedPnlSol, closedAt });
+
+  it("halts on the SOL sum even when USD PnL is positive (SOL beta masked a real loss)", () => {
+    // USD +$30 (SOL appreciated) but −0.6 SOL across the window: SOL halt trips.
+    const closes = [solClose(15, -0.3, 3000), solClose(15, -0.3, 2000)];
+    expect(rollingRealizedPnlHaltedFromCloses(closes, 5, -20)).toBe(false);
+    expect(rollingRealizedPnlHaltedSolFromCloses(closes, 5, -0.5)).toBe(true);
+    expect(trailingRealizedPnlSumSol(closes, 5)).toBeCloseTo(-0.6, 10);
+  });
+
+  it("never halts on an empty SOL-known history (legacy rows filtered, not zeroed)", () => {
+    const legacy = [solClose(-50, null, 3000), solClose(-50, null, 2000)];
+    expect(rollingRealizedPnlHaltedSolFromCloses(legacy, 5, -0.5)).toBe(false);
+    expect(trailingRealizedPnlSumSol(legacy, 5)).toBeNull();
+    expect(rollingRealizedPnlHaltedSolFromCloses([], 5, -0.5)).toBe(false);
+  });
+
+  it("skips null SOL values before slicing, mirroring the USD ordering", () => {
+    const closes = [
+      solClose(0, null, 5000),
+      solClose(0, -0.4, 4000),
+      solClose(0, null, 3000),
+      solClose(0, -0.4, 2000),
+    ];
+    // window 2 over known SOL [-0.4, -0.4] = -0.8 < -0.5 → halted.
+    expect(rollingRealizedPnlHaltedSolFromCloses(closes, 2, -0.5)).toBe(true);
+    // at the boundary (-0.8 not < -0.8) → not halted.
+    expect(rollingRealizedPnlHaltedSolFromCloses(closes, 2, -0.8)).toBe(false);
+  });
+
+  it("honours the override baseline exactly like the USD path", () => {
+    const closes = [solClose(0, -0.4, 6000), solClose(0, -0.4, 4000)];
+    expect(rollingRealizedPnlHaltedSolFromCloses(closes, 5, -0.5, { sinceClosedAtMs: 5000 })).toBe(
+      false,
+    );
+    expect(trailingRealizedPnlSumSol(closes, 5, { sinceClosedAtMs: 5000 })).toBeCloseTo(-0.4, 10);
   });
 });
 

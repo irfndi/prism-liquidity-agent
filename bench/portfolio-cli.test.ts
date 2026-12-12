@@ -746,9 +746,41 @@ describe("closed-trade evidence", () => {
     expect(stats.count).toBe(0);
     expect(stats.winRatePct).toBeNull();
     expect(stats.netPnlUsd).toBeNull();
+    expect(stats.netPnlSol).toBeNull();
     expect(stats.expectancyUsd).toBeNull();
     expect(stats.profitFactor).toBeNull();
     expect(stats.maxDrawdownUsd).toBeNull();
+  });
+
+  it("(AX-R) sums SOL realized independently and surfaces it per position + in JSON", () => {
+    const withSol = {
+      ...makePosition({
+        poolAddress: "pool1",
+        depositedUsd: 100,
+        currentValueUsd: 100,
+        realizedPnlUsd: 5,
+        closedAt: 2,
+      }),
+      realizedPnlSol: 0,
+    };
+    const legacy = {
+      ...makePosition({
+        poolAddress: "pool1",
+        depositedUsd: 100,
+        currentValueUsd: 100,
+        realizedPnlUsd: -3,
+        closedAt: 1,
+      }),
+      realizedPnlSol: null,
+    };
+    const stats = computeClosedTradeStats([withSol, legacy]);
+    // SOL-known rows only: the legacy (null-SOL) leg is filtered, never 0.
+    expect(stats.netPnlUsd).toBe(2);
+    expect(stats.netPnlSol).toBe(0);
+    const json = toHistoryJsonOutput([withSol, legacy]);
+    expect(json.positions[0]!.realizedPnlSol).toBe(0);
+    expect(json.positions[1]!.realizedPnlSol).toBeNull();
+    expect(json.summary.totalRealizedPnlSol).toBe(0);
   });
 
   it("tags exit reasons and entry cohorts from event metadata", () => {

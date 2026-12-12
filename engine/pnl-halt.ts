@@ -29,6 +29,12 @@ export const REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY = "realized_pnl_halt_overri
 /** One closed position's contribution to the rolling halt window. */
 export interface ClosedRealizedPnlEntry {
   readonly realizedPnlUsd: number | null | undefined;
+  /**
+   * SOL-denominated realized PnL (denomination switch, AX-R). Null/unknown
+   * on legacy rows; the SOL halt filters on this field independently, so a
+   * USD-priced-but-SOL-unknown close never consumes a SOL window slot.
+   */
+  readonly realizedPnlSol?: number | null | undefined;
   /** Close time (ms epoch). Null/unknown cannot prove a post-baseline close. */
   readonly closedAt: number | null | undefined;
 }
@@ -73,12 +79,26 @@ export function trailingRealizedPnlSumUsd(
   return trailingSumFromEntries(closes, window, baselineSince(options));
 }
 
+/**
+ * Trailing realized-PnL sum in SOL over the (baseline-filtered) window, or
+ * null when the window holds no known SOL-denominated value (`n/a` legs are
+ * filtered exactly like USD unknowns — never booked as 0).
+ */
+export function trailingRealizedPnlSumSol(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  options?: RollingRealizedPnlHaltOptions,
+): number | null {
+  return trailingSumFromEntries(closes, window, baselineSince(options), (e) => e.realizedPnlSol);
+}
+
 function trailingSumFromEntries(
   closes: ReadonlyArray<ClosedRealizedPnlEntry>,
   window: number,
   sinceClosedAtMs: number | undefined,
+  select: (entry: ClosedRealizedPnlEntry) => number | null | undefined = (e) => e.realizedPnlUsd,
 ): number | null {
-  const values = knownRealizedValues(closes, window, sinceClosedAtMs);
+  const values = knownRealizedValues(closes, window, sinceClosedAtMs, select);
   if (values.length === 0) return null;
   return values.reduce((acc, value) => acc + value, 0);
 }
@@ -95,6 +115,7 @@ function knownRealizedValues(
   closes: ReadonlyArray<ClosedRealizedPnlEntry>,
   window: number,
   sinceClosedAtMs: number | undefined,
+  select: (entry: ClosedRealizedPnlEntry) => number | null | undefined,
 ): number[] {
   const w = Math.max(1, Math.floor(window));
   const eligible =
@@ -109,7 +130,7 @@ function knownRealizedValues(
         );
   const values: number[] = [];
   for (const entry of eligible) {
-    const v = entry.realizedPnlUsd;
+    const v = select(entry);
     if (v !== null && v !== undefined && Number.isFinite(v)) values.push(v);
   }
   return values.slice(0, w);
@@ -138,6 +159,23 @@ export function rollingRealizedPnlHaltedFromCloses(
     return false;
   }
   return sum < thresholdUsd;
+}
+
+/**
+ * SOL-denominated twin of `rollingRealizedPnlHaltedFromCloses`: identical
+ * baseline → null-filter → window ordering, summed over `realizedPnlSol`
+ * and compared against a SOL threshold. An empty SOL-known window never
+ * halts (legacy closes without SOL figures cannot trip a SOL halt).
+ */
+export function rollingRealizedPnlHaltedSolFromCloses(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  thresholdSol: number,
+  options?: RollingRealizedPnlHaltOptions,
+): boolean {
+  const sum = trailingRealizedPnlSumSol(closes, window, options);
+  if (sum === null) return false;
+  return sum < thresholdSol;
 }
 
 export function rollingRealizedPnlHalted(

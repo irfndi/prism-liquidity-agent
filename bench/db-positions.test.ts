@@ -151,6 +151,48 @@ describe("DbService — positions", () => {
       layer,
     );
   });
+  it("round-trips SOL-denominated fields (AX-R): entry price, close SOL, COALESCE guard", () => {
+    const layer = makeLayer();
+    const pos = makePosition({ positionId: "paper-SOL1", poolAddress: "pool-sol" });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition({ ...pos, entrySolPriceUsd: 66.5 });
+        // A later periodic save without the SOL stamp must not wipe it
+        // (COALESCE upsert, same as entry_price_usd).
+        yield* db.savePosition(pos);
+        const open = yield* db.getPosition(pos.positionId);
+        expect(open!.entrySolPriceUsd).toBe(66.5);
+        expect(open!.realizedPnlSol).toBeNull();
+        // Close with the SOL twin; both denominations persist on the row.
+        yield* db.closePosition(pos.positionId, 1.0488, 0);
+        const closed = yield* db.getClosedPositions();
+        expect(closed).toHaveLength(1);
+        expect(closed[0]!.realizedPnlUsd).toBeCloseTo(1.0488, 6);
+        expect(closed[0]!.realizedPnlSol).toBe(0);
+        expect(closed[0]!.entrySolPriceUsd).toBe(66.5);
+      }),
+      layer,
+    );
+  });
+
+  it("defaults SOL-denominated fields to null for legacy rows", () => {
+    const layer = makeLayer();
+    const pos = makePosition();
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        const retrieved = yield* db.getPosition(pos.positionId);
+        expect(retrieved!.entrySolPriceUsd).toBeNull();
+        expect(retrieved!.realizedPnlSol).toBeNull();
+      }),
+      layer,
+    );
+  });
+
   it("upserts on duplicate position id", () => {
     const layer = makeLayer();
     const pos1 = makePosition({ depositedUsd: 1000 });
