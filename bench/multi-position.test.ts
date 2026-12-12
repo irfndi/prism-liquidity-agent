@@ -2223,6 +2223,92 @@ describe("Data API blacklist cache refresh", () => {
       ),
     ).toBe(false);
   }, 15_000);
+
+  it("stays entry-blocked when the blacklist refresh detail fetch fails (AX-V CR)", async () => {
+    const pool = makePool({
+      address: POOL,
+      tvlUsd: 200_000,
+      volume24hUsd: 40_000,
+      fees24hUsd: 400,
+    });
+    let detailCalls = 0;
+    const adapter = {
+      ...makeProgramAdapter({ [POOL]: pool }),
+      discoverPoolsTopPages: () =>
+        Effect.succeed([
+          {
+            address: POOL,
+            tvlUsd: 200_000,
+            volume24hUsd: 40_000,
+            fees24hUsd: 400,
+            apr: pool.apr,
+            binStep: pool.binStep,
+            tokenX: pool.tokenX,
+            tokenY: pool.tokenY,
+            feeYieldWindows: { "24h": 0.2 },
+            isBlacklisted: true,
+            tokenXVerified: true,
+            tokenYVerified: true,
+            tokenXFreezeDisabled: true,
+            tokenYFreezeDisabled: true,
+            tokenXHolders: 3_000_000,
+            tokenYHolders: 2_000_000,
+          },
+        ]),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: () => {
+          detailCalls += 1;
+          return Effect.succeed(null);
+        },
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 60_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(100);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{
+            action: string;
+            executed: boolean;
+            poolAddress: string;
+            reasoning: string | null;
+          }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(detailCalls).toBeGreaterThan(0);
+    // The cached true verdict stays entry-blocking after the failed refresh:
+    // a safety HOLD (not a terminal candidate rejection) and zero executions.
+    expect(
+      decisions.some(
+        (decision) =>
+          decision.poolAddress === POOL &&
+          decision.reasoning?.includes("Meteora Data API flags pool as blacklisted"),
+      ),
+    ).toBe(true);
+    expect(
+      decisions.filter((d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed),
+    ).toHaveLength(0);
+  }, 15_000);
 });
 
 describe("AX-R: size-capped mint-authority runner exemption (e2e)", () => {

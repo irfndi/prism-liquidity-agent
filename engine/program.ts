@@ -10558,6 +10558,8 @@ export const program = Effect.gen(function* () {
   interface PoolStatsOutcome {
     readonly pool: PoolState;
     readonly datapiStats: MeteoraPoolStats | null;
+    /** Universe print time when stats came from cache; null = fresh detail just fetched. */
+    readonly datapiStatsObservedAtMs: number | null;
     readonly poolFeeAprPct: number;
     readonly runnerAprOutlier: boolean;
     readonly runnerConsecutiveCount: number;
@@ -10711,6 +10713,16 @@ export const program = Effect.gen(function* () {
    * non-universe pools fetch fresh detail. Returns the stats print time for
    * runner-ring dedupe (null = fetched just now).
    */
+  function shouldPreserveCachedBlacklist(
+    entry: { stats: MeteoraPoolStats; fetchedAtMs: number } | undefined,
+  ): boolean {
+    return (
+      entry !== undefined &&
+      entry.stats.isBlacklisted !== false &&
+      Date.now() - entry.fetchedAtMs < (config.marketScanRefreshIntervalMs ?? 1_800_000)
+    );
+  }
+
   function resolveDatapiStats(
     poolAddress: string,
   ): Effect.Effect<
@@ -10736,6 +10748,14 @@ export const program = Effect.gen(function* () {
         return { stats: universeEntry.stats, observedAtMs: universeEntry.fetchedAtMs };
       }
       const stats = yield* meteoraDatapi.getPoolData(poolAddress);
+      // Failed refresh of a suspicious cached row (blacklist flag true or
+      // unknown): preserve the cached verdict entry-blocking instead of
+      // failing open to secondary stats. The caller treats cached verdicts
+      // as non-terminal (no candidate quarantine) — a later successful
+      // detail response with explicit false clears the restriction.
+      if (stats === null && shouldPreserveCachedBlacklist(universeEntry)) {
+        return { stats: universeEntry!.stats, observedAtMs: universeEntry!.fetchedAtMs };
+      }
       return { stats, observedAtMs: null };
     });
   }
@@ -10814,6 +10834,7 @@ export const program = Effect.gen(function* () {
       return {
         pool,
         datapiStats,
+        datapiStatsObservedAtMs: statsObservedAtMs,
         poolFeeAprPct,
         runnerAprOutlier,
         runnerConsecutiveCount,
@@ -10956,6 +10977,7 @@ export const program = Effect.gen(function* () {
     poolFeeAprPct: number,
     runnerConsecutiveCount: number,
     runnerAprOutlier: boolean,
+    blacklistVerdictFromCache: boolean,
   ): Effect.Effect<
     { rejections: ReadonlyArray<AgentDecision> | null; mintAuthorityRunnerExempt: boolean },
     never
@@ -10992,8 +11014,13 @@ export const program = Effect.gen(function* () {
           : "Meteora Data API blacklist flag is missing or invalid";
         // The only verdict quarantined on the candidate: a third-party
         // blacklist that is never exempted by any config flag, so there is no
-        // operator action that could legitimately rehabilitate it.
-        if (isBlacklisted) yield* rejectCandidatesForPool(poolAddress, blacklistReason);
+        // operator action that could legitimately rehabilitate it. A verdict
+        // preserved from an unexpired universe row after a FAILED detail
+        // refresh blocks entry but is NOT terminal — a later successful
+        // detail response with explicit false clears it.
+        if (isBlacklisted && !blacklistVerdictFromCache) {
+          yield* rejectCandidatesForPool(poolAddress, blacklistReason);
+        }
         return {
           rejections: yield* rejectForSafety(blacklistReason),
           mintAuthorityRunnerExempt: false,
@@ -11684,6 +11711,7 @@ export const program = Effect.gen(function* () {
     poolAddress: string,
     pool: PoolState,
     datapiStats: MeteoraPoolStats | null,
+    suppressEnter: boolean,
   ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
     if (config.hotWindowEnabled !== true) return Effect.succeed(null);
     return Effect.gen(function* () {
@@ -11741,13 +11769,11 @@ export const program = Effect.gen(function* () {
         });
       }
 
-      const hotEnterState = yield* resolveHotEnter(
-        hotPositions,
-        nonHotHeld,
-        dayState,
-        hotCfg,
-        nowMs,
-      );
+      // Entry safety rejection blocks NEW entries only — held-position exit
+      // evaluation (timebox/OOR/daily-loss above) always runs.
+      const hotEnterState = suppressEnter
+        ? { hotEnter: null, hotSkipReason: "safety-rejected" }
+        : yield* resolveHotEnter(hotPositions, nonHotHeld, dayState, hotCfg, nowMs);
       const hotEnter = hotEnterState.hotEnter;
       const hotSkipReason = hotEnterState.hotSkipReason;
       // Funnel audit: every pool the lane does not enter gets one
@@ -13482,9 +13508,7 @@ export const program = Effect.gen(function* () {
       // Hot-window exits must see the range/value state refreshed above. The
       // earlier gate pass only admits the lane; evaluating it before refresh
       // let a newly out-of-range position wait one extra cycle.
-      const hotLane = safetyRejected
-        ? null
-        : yield* runHotWindowLane(poolAddress, pool, datapiStats);
+      const hotLane = yield* runHotWindowLane(poolAddress, pool, datapiStats, safetyRejected);
 
       // ── Phase 1: EXIT evaluation per position ───────────────────────────
       // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
@@ -17919,8 +17943,14 @@ export const program = Effect.gen(function* () {
       function runPoolEntryGates() {
         return Effect.gen(function* () {
           const stats = yield* resolvePoolStats(poolAddress);
-          const { pool, datapiStats, poolFeeAprPct, runnerAprOutlier, runnerConsecutiveCount } =
-            stats;
+          const {
+            pool,
+            datapiStats,
+            datapiStatsObservedAtMs,
+            poolFeeAprPct,
+            runnerAprOutlier,
+            runnerConsecutiveCount,
+          } = stats;
           // Safety screening records a rejected ENTER gate but does not stop
           // management of an already-held position. A positive blacklist,
           // freeze, transfer-tax or mint-authority signal must block new
@@ -17937,6 +17967,7 @@ export const program = Effect.gen(function* () {
             poolFeeAprPct,
             runnerConsecutiveCount,
             runnerAprOutlier,
+            datapiStatsObservedAtMs !== null,
           );
           const safetyRejected = safetyScreen.rejections !== null;
           const mintAuthorityRunnerExempt = safetyScreen.mintAuthorityRunnerExempt;

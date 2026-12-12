@@ -6,7 +6,7 @@ import type { PoolMetrics, Position } from "../engine/types.js";
 
 const metrics: PoolMetrics = {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-  pool: { tvlUsd: 200_000 } as PoolMetrics["pool"],
+  pool: { tvlUsd: 200_000, binStep: 10 } as PoolMetrics["pool"],
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   binArray: {} as PoolMetrics["binArray"],
   tvlVelocity: 0,
