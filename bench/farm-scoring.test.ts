@@ -208,6 +208,7 @@ describe("datapiStatsFromDiscovered (BR7)", () => {
       tokenXFreezeDisabled: true,
       tokenYFreezeDisabled: false,
       tokenXVerified: true,
+      isBlacklisted: false,
     });
     expect(stats.address).toBe("PoolBR7");
     expect(stats.tvlUsd).toBe(250_000);
