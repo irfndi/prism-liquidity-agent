@@ -159,7 +159,7 @@ function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     hasFarm: null,
     farmApr: null,
     farmApy: null,
-    isBlacklisted: null,
+    isBlacklisted: false,
     tokenXFreezeAuthorityDisabled: null,
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
@@ -378,6 +378,44 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
     expect(forPool[0]!.riskResult.approved).toBe(false);
     expect(forPool[0]!.reasoning.toLowerCase()).toContain("blacklist");
   }, 15_000);
+
+  it("fails closed when the Data API blacklist flag is missing or malformed", async () => {
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      blacklist: {
+        isDeployerBlacklisted: () => false,
+        isTokenBlacklisted: () => false,
+        checkPool: () => Effect.void,
+      },
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ isBlacklisted: null })) },
+    });
+
+    const decisions = await runOneCycle(layer);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool).toHaveLength(1);
+    expect(forPool[0]!.riskResult.approved).toBe(false);
+    expect(forPool[0]!.reasoning).toContain("Data API blacklist flag");
+  }, 15_000);
+
+  it("accepts an explicit false Data API blacklist flag", async () => {
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      blacklist: {
+        isDeployerBlacklisted: () => false,
+        isTokenBlacklisted: () => false,
+        checkPool: () => Effect.void,
+      },
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ isBlacklisted: false })) },
+    });
+
+    const decisions = await runOneCycle(layer);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.length).toBeGreaterThan(0);
+    expect(forPool.some((decision) => decision.reasoning.includes("Data API blacklist"))).toBe(
+      false,
+    );
+  }, 15_000);
+
   it("keeps protective exits running for held positions after safety rejection", async () => {
     writeBlacklistFiles([], [TOKEN_Y]);
     const layer = makeTestLayer({

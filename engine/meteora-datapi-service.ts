@@ -185,8 +185,9 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
  * payload and the detail payload are the same Data API pool object, so the
  * mapped fields are identical; `isBlacklisted` carries the row's actual
  * flag (custom METEORA_POOLS_URL may omit the server-side filter) — the
- * caller MUST still bound reuse by the universe refresh age (blacklist
- * state can flip between refreshes).
+ * caller MUST still bound reuse by the universe refresh age and must refresh
+ * true/unknown flags before a terminal safety verdict (blacklist state can
+ * flip between refreshes). A missing flag remains unknown, never clean.
  * `apy`/`currentPrice` are not carried on DiscoveredPool and are unread by
  * enrichPoolWithDatapi, so they stay 0. Absent optional row fields map to
  * null (unknown), exactly like a detail payload that omits them.
@@ -214,7 +215,7 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     hasFarm: row.hasFarm ?? null,
     farmApr: row.farmAprPct ?? null,
     farmApy: null,
-    isBlacklisted: row.isBlacklisted ?? false,
+    isBlacklisted: row.isBlacklisted ?? null,
     tokenXFreezeAuthorityDisabled: row.tokenXFreezeDisabled ?? null,
     tokenYFreezeAuthorityDisabled: row.tokenYFreezeDisabled ?? null,
     tokenXVerified: row.tokenXVerified ?? null,

@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
-import { MeteoraDatapiLive, enrichPoolWithDatapi } from "../engine/meteora-datapi-service.js";
+import {
+  MeteoraDatapiLive,
+  enrichPoolWithDatapi,
+  parseMeteoraPoolStats,
+} from "../engine/meteora-datapi-service.js";
 import { MeteoraDatapiService } from "../engine/services.js";
 import { ConfigService } from "../engine/config-service.js";
 import { defaultAppConfig, makePool, mockFetch } from "./helpers.js";
@@ -83,6 +87,24 @@ describe("MeteoraDatapiService", () => {
     } finally {
       restore();
     }
+  });
+
+  it.each([
+    { name: "string value", value: "true" },
+    { name: "missing value", value: undefined },
+  ])("preserves an unknown blacklist flag for fail-closed screening ($name)", ({ value }) => {
+    const raw = {
+      ...SAMPLE_POOL_RESPONSE,
+      is_blacklisted: value,
+    };
+    const stats = parseMeteoraPoolStats(raw);
+    expect(stats).not.toBeNull();
+    expect(stats?.isBlacklisted).toBeNull();
+  });
+
+  it("preserves an explicit true blacklist flag", () => {
+    const stats = parseMeteoraPoolStats({ ...SAMPLE_POOL_RESPONSE, is_blacklisted: true });
+    expect(stats?.isBlacklisted).toBe(true);
   });
 
   it("(v) fetch failure → null (fallback), warning logged, no throw", async () => {

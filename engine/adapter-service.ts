@@ -785,6 +785,7 @@ type RequestHeaders = {
 const OBJECT_TAG = "[object Object]";
 const NUMBER_TAG = "[object Number]";
 const STRING_TAG = "[object String]";
+const BOOLEAN_TAG = "[object Boolean]";
 
 function isObject<T>(v: T): v is T & JsonObject {
   return v !== null && Object.prototype.toString.call(v) === OBJECT_TAG;
@@ -798,6 +799,10 @@ function isNumberValue(v: JsonValue | undefined): v is number {
 /** True when the value is a runtime string (JSON-decoded primitives only). */
 function isStringValue(v: JsonValue | undefined): v is string {
   return v !== undefined && Object.prototype.toString.call(v) === STRING_TAG;
+}
+
+function isBooleanValue(v: JsonValue | undefined): v is boolean {
+  return v !== undefined && Object.prototype.toString.call(v) === BOOLEAN_TAG;
 }
 function readApiKey(): string {
   try {
@@ -1079,6 +1084,10 @@ function hasPoolWindowFees(v: JsonObject): boolean {
   return isNumberValue(fees["24h"]);
 }
 
+function hasPoolBlacklistFlag(v: JsonObject): boolean {
+  return isBooleanValue(v["is_blacklisted"]);
+}
+
 function isValidPoolState(v: MeteoraPool): v is MeteoraPool & JsonObject {
   if (!isObject(v)) return false;
   if (!hasPoolScalars(v)) return false;
@@ -1086,6 +1095,7 @@ function isValidPoolState(v: MeteoraPool): v is MeteoraPool & JsonObject {
   if (!hasPoolConfig(v)) return false;
   if (!hasPoolWindowVolume(v)) return false;
   if (!hasPoolWindowFees(v)) return false;
+  if (!hasPoolBlacklistFlag(v)) return false;
   return true;
 }
 
@@ -2462,6 +2472,16 @@ export const makeAdapterLive = (
         return Buffer.isBuffer(data) ? data : Buffer.from(data[0], "base64");
       }
 
+      interface PositionHeadRow {
+        readonly pubkey: PublicKey;
+        readonly poolAddress: string;
+      }
+
+      interface PositionHeadRead {
+        readonly slot: number;
+        readonly rows: ReadonlyArray<PositionHeadRow>;
+      }
+
       interface PositionSliceRow {
         readonly pubkey: string;
         readonly poolAddress: string;
@@ -2470,60 +2490,84 @@ export const makeAdapterLive = (
       }
 
       /**
-       * Wallet positions via two sliced reads instead of the SDK crawl:
-       * getProgramAccounts with a 40 B head slice (discriminator + lb_pair,
-       * server-side memcmp filters for version/owner[/pool]) and batched
-       * getMultipleAccountsInfo with an 8 B tail slice (lower/upper bin ids
-       * at offset 7912). Wire ≈ 0.35 KB/position vs ~12-40 KB previously.
-       * Rows whose head fails to decode are skipped (filter scope makes
-       * this defense-in-depth only); tail failures degrade range to null.
+       * Identity-only reconcile reads use the head slice alone. Range reads
+       * pair that contextual head with a tail read pinned to its slot; an
+       * unavailable or older tail preserves the identity with an unknown
+       * range so it cannot be mistaken for an absent position or range 0-0.
        */
-      function fetchPositionSlices(
+      function fetchPositionHeads(
         walletAddress: string,
         lbPairAddress?: string,
-      ): Effect.Effect<ReadonlyArray<PositionSliceRow>, Error> {
+      ): Effect.Effect<PositionHeadRead, Error> {
         return Effect.gen(function* () {
           const wallet = new PublicKey(walletAddress);
           const filters = [positionV2Filter(), positionOwnerFilter(wallet)];
           if (lbPairAddress !== undefined) {
             filters.push(positionLbPairFilter(new PublicKey(lbPairAddress)));
           }
-          const heads = yield* rpcCall((conn) =>
+          const response = yield* rpcCall((conn) =>
             conn.getProgramAccounts(DLMM_PROGRAM_ID, {
               encoding: "base64",
               filters,
               dataSlice: { ...POSITION_HEAD_SLICE },
+              withContext: true,
             }),
           );
-          interface HeadRow {
-            readonly pubkey: PublicKey;
-            readonly poolAddress: string;
-          }
-          const headRows: HeadRow[] = [];
-          for (const head of heads) {
+          const rows: PositionHeadRow[] = [];
+          for (const head of response.value) {
             // SAFETY: encoding:"base64" returns Buffer data at runtime
             // (verified live); slicedBytes also handles the [b64,enc] tuple.
             const bytes = slicedBytes(head.account.data as Buffer);
             const pool = decodePositionHead(bytes);
             if (pool !== null) {
-              headRows.push({ pubkey: head.pubkey, poolAddress: pool.toBase58() });
+              rows.push({ pubkey: head.pubkey, poolAddress: pool.toBase58() });
             }
           }
+          return { slot: response.context.slot, rows };
+        });
+      }
+
+      function fetchPositionSlices(
+        walletAddress: string,
+        lbPairAddress?: string,
+      ): Effect.Effect<ReadonlyArray<PositionSliceRow>, Error> {
+        return Effect.gen(function* () {
+          const { slot, rows: headRows } = yield* fetchPositionHeads(walletAddress, lbPairAddress);
           const tails = new Map<string, { lowerBinId: number; upperBinId: number }>();
           for (let i = 0; i < headRows.length; i += 100) {
             const chunk = headRows.slice(i, i + 100);
-            const infos = yield* rpcCall((conn) =>
-              // GMAI always returns base64 Buffers (no encoding option).
-              conn.getMultipleAccountsInfo(
+            const response = yield* rpcCall((conn) =>
+              conn.getMultipleAccountsInfoAndContext(
                 chunk.map((row) => row.pubkey),
                 {
                   dataSlice: { ...POSITION_TAIL_SLICE },
+                  minContextSlot: slot,
                 },
               ),
+            ).pipe(
+              Effect.catch((err) => {
+                logger.warn("Position range tail unavailable; preserving identity without range", {
+                  headSlot: slot,
+                  err: String(err),
+                });
+                return Effect.succeed(null);
+              }),
             );
-            infos.forEach((info, idx) => {
+            if (response === null || response.context.slot < slot) {
+              if (response !== null) {
+                logger.warn(
+                  "Position range tail is older than its head; preserving unknown range",
+                  {
+                    headSlot: slot,
+                    tailSlot: response.context.slot,
+                  },
+                );
+              }
+              continue;
+            }
+            response.value.forEach((info, idx) => {
               const row = chunk[idx];
-              if (info === null || row === undefined) return;
+              if (info === null || row === undefined || !info.owner.equals(DLMM_PROGRAM_ID)) return;
               // SAFETY: same base64+slice runtime shape as heads above.
               const decoded = decodePositionTail(slicedBytes(info.data as Buffer));
               if (decoded !== null) tails.set(row.pubkey.toBase58(), decoded);
@@ -5514,23 +5558,12 @@ export const makeAdapterLive = (
         // existence + range only; value-ish fields the slice cannot carry
         // (liquidityShares/fees/openedAt) report 0 — they were already
         // placeholders (depositedUsd/currentValueUsd were 0) and no other
-        // caller reads them (grep-verified).
+        // caller reads them (grep-verified). Reconcile needs only identity,
+        // so this path deliberately avoids the tail RPC entirely.
         getPositions: (poolAddress, walletAddress) =>
           Effect.gen(function* () {
-            const rows = yield* fetchPositionSlices(walletAddress, poolAddress);
-            return rows.map((row) => ({
-              id: row.pubkey,
-              poolAddress,
-              poolName: `${poolAddress.slice(0, 6)}...`,
-              lowerBinId: row.lowerBinId ?? 0,
-              upperBinId: row.upperBinId ?? 0,
-              liquidityShares: 0n,
-              depositedUsd: 0,
-              currentValueUsd: 0,
-              unrealizedPnlUsd: 0,
-              feesEarnedUsd: 0,
-              openedAt: 0,
-            }));
+            const { rows } = yield* fetchPositionHeads(walletAddress, poolAddress);
+            return rows.map((row) => ({ id: row.pubkey.toBase58() }));
           }),
 
         // Real on-chain position mark (trailing-stop / PnL source of truth).
@@ -5617,15 +5650,15 @@ export const makeAdapterLive = (
             const result: Array<{
               poolAddress: string;
               positionPubKey: string;
-              lowerBinId: number;
-              upperBinId: number;
+              lowerBinId: number | null;
+              upperBinId: number | null;
             }> = [];
             for (const row of rows) {
               result.push({
                 poolAddress: row.poolAddress,
                 positionPubKey: row.pubkey,
-                lowerBinId: row.lowerBinId ?? 0,
-                upperBinId: row.upperBinId ?? 0,
+                lowerBinId: row.lowerBinId,
+                upperBinId: row.upperBinId,
               });
             }
             return result;

@@ -12,6 +12,7 @@ import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
 import { applyDbConfigOverrides, readDbConfigOverrides } from "./db-config.js";
 import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
+import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
 
 const logger = createLogger("ConfigService");
 
@@ -2346,6 +2347,7 @@ const loadConfig = Effect.gen(function* () {
     "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
     1,
     2,
+    MAX_RUNNER_CONFIRM_CYCLES,
   );
   // TTL for the rotation arm: the incumbent EXIT executes only while the
   // runner's admission is still fresh (cancel-and-preserve semantics).

@@ -218,13 +218,13 @@ export interface AdapterApi {
   readonly getPositions: (
     poolAddress: string,
     walletAddress: string,
-  ) => Effect.Effect<ReadonlyArray<Position>, Error>;
+  ) => Effect.Effect<ReadonlyArray<{ readonly id: string }>, Error>;
   readonly getAllWalletPositions: (walletAddress: string) => Effect.Effect<
     ReadonlyArray<{
       poolAddress: string;
       positionPubKey: string;
-      lowerBinId: number;
-      upperBinId: number;
+      lowerBinId: number | null;
+      upperBinId: number | null;
     }>,
     Error
   >;

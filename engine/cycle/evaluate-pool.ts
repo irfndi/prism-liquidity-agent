@@ -409,30 +409,31 @@ function prepareReplayEnter(
         },
       };
     }
-    // Allocation basis (live evaluatePerPoolAllocation): expected-profit
-    // prices the CAPPED deposit, not the pre-allocation proposal. Count
-    // caps stay in evaluateRisk (gate 2) — only the size cap applies here.
-    const poolExposureUsd = input.openPositions
-      .filter((p) => p.poolAddress === input.poolAddress)
-      .reduce((sum, p) => sum + p.currentValueUsd, 0);
-    const headroomUsd = Math.max(
-      input.portfolioValueUsd * input.risk.maxPerPoolAllocationPct - poolExposureUsd,
-      0,
-    );
-    proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
-    // AX-X min ticket on the allocation-capped (finalized) size — live order
-    // is the shared-tail gate after every cap; replay has no Jev halve, so
-    // the allocation-capped size is the final one.
-    if (isBelowMinTicket(proposedSizeUsd, input.minEntrySizeUsd)) {
-      return {
-        confidence,
-        proposedSizeUsd,
-        reject: {
-          tag: "[min-ticket]",
-          reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < MIN_ENTRY_SIZE_USD $${input.minEntrySizeUsd} — skipped, not raised`,
-        },
-      };
-    }
+  }
+  // Allocation basis (live evaluatePerPoolAllocation): expected-profit
+  // prices the CAPPED deposit, not the pre-allocation proposal. Apply the
+  // known portfolio headroom to cash-sized and explicit replay proposals.
+  // Count caps stay in evaluateRisk (gate 2); only the size cap applies here.
+  const poolExposureUsd = input.openPositions
+    .filter((p) => p.poolAddress === input.poolAddress)
+    .reduce((sum, p) => sum + p.currentValueUsd, 0);
+  const headroomUsd = Math.max(
+    input.portfolioValueUsd * input.risk.maxPerPoolAllocationPct - poolExposureUsd,
+    0,
+  );
+  proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
+  // AX-X min ticket on the allocation-capped (finalized) size — live order
+  // is the shared-tail gate after every cap; replay has no Jev halve, so
+  // the allocation-capped size is the final one.
+  if (isBelowMinTicket(proposedSizeUsd, input.minEntrySizeUsd)) {
+    return {
+      confidence,
+      proposedSizeUsd,
+      reject: {
+        tag: "[min-ticket]",
+        reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < MIN_ENTRY_SIZE_USD $${input.minEntrySizeUsd} — skipped, not raised`,
+      },
+    };
   }
   // Expected-profit on the allocation-capped size (live order: after
   // allocation, before Jev halve). Lean frontier: expected_profit_blocks.

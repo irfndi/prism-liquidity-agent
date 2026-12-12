@@ -1395,7 +1395,7 @@ function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     hasFarm: null,
     farmApr: null,
     farmApy: null,
-    isBlacklisted: null,
+    isBlacklisted: false,
     tokenXFreezeAuthorityDisabled: null,
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
@@ -2134,6 +2134,94 @@ describe("program — multiple positions per pool", () => {
       (d) => d.poolAddress === badPool.address && (d.action === "ENTER" || d.action === "EXIT"),
     );
     expect(badTrades, "gated-out pool must never be traded").toHaveLength(0);
+  }, 15_000);
+});
+
+describe("Data API blacklist cache refresh", () => {
+  it("refreshes a cached blacklist=true row before applying the terminal verdict", async () => {
+    const pool = makePool({
+      address: POOL,
+      tvlUsd: 200_000,
+      volume24hUsd: 40_000,
+      fees24hUsd: 400,
+    });
+    let detailCalls = 0;
+    const adapter = {
+      ...makeProgramAdapter({ [POOL]: pool }),
+      discoverPoolsTopPages: () =>
+        Effect.succeed([
+          {
+            address: POOL,
+            tvlUsd: 200_000,
+            volume24hUsd: 40_000,
+            fees24hUsd: 400,
+            apr: pool.apr,
+            binStep: pool.binStep,
+            tokenX: pool.tokenX,
+            tokenY: pool.tokenY,
+            feeYieldWindows: { "24h": 0.2 },
+            isBlacklisted: true,
+            tokenXVerified: true,
+            tokenYVerified: true,
+            tokenXFreezeDisabled: true,
+            tokenYFreezeDisabled: true,
+            tokenXHolders: 3_000_000,
+            tokenYHolders: 2_000_000,
+          },
+        ]),
+    };
+    const layer = makeProgramLayer({
+      adapter,
+      datapi: {
+        getPoolData: (address: string) => {
+          detailCalls += 1;
+          return Effect.succeed(
+            makeDatapiStats({
+              address,
+              isBlacklisted: false,
+              feeTvlRatio24h: 0.2,
+              tokenXFreezeAuthorityDisabled: true,
+              tokenYFreezeAuthorityDisabled: true,
+              tokenXVerified: true,
+              tokenYVerified: true,
+            }),
+          );
+        },
+      },
+      configOverrides: {
+        watchlistPools: [],
+        marketScanEnabled: true,
+        marketScanRefreshIntervalMs: 60_000,
+        marketScanTopK: 10,
+        marketScanMaxPools: 10,
+        marketScanMinTvlUsd: 0,
+        marketScanMinFeeApr: 0,
+        minPoolTvlUsd: 10_000,
+      },
+    });
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(100);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{ poolAddress: string; reasoning: string | null }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(detailCalls).toBeGreaterThan(0);
+    expect(
+      decisions.some(
+        (decision) =>
+          decision.poolAddress === POOL &&
+          decision.reasoning?.includes("Meteora Data API flags pool as blacklisted"),
+      ),
+    ).toBe(false);
   }, 15_000);
 });
 

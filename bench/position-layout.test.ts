@@ -72,5 +72,10 @@ describe("PositionV2 layout (BR3)", () => {
     tail.writeInt32LE(-6992, 4);
     expect(decodePositionTail(tail)).toEqual({ lowerBinId: -7162, upperBinId: -6992 });
     expect(decodePositionTail(tail.subarray(0, 4))).toBeNull();
+
+    const reversed = Buffer.alloc(8);
+    reversed.writeInt32LE(20, 0);
+    reversed.writeInt32LE(10, 4);
+    expect(decodePositionTail(reversed)).toBeNull();
   });
 });

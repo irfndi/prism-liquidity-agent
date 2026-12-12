@@ -5,6 +5,10 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  consecutiveAboveFloorObservations,
+  runnerObservationMaxGapMs,
+} from "../engine/market-runner.js";
+import {
   buildHotEnterReasoning,
   buildHotWindowVolumeSpike,
   computeTrailingDrawdown,
@@ -252,5 +256,22 @@ describe("scale-in and launch resolvers", () => {
     expect(describeLaunchVolumeDecayExit(1, undefined, 100)).toContain("< 10%");
     expect(describeLaunchVolumeDecayExit(null, 0.2, null)).toContain("$0.00");
     expect(describeLaunchDrawdownExit(80, 0.25, 100)).toContain("<= 75%");
+  });
+});
+
+describe("runner APR persistence cadence", () => {
+  it("confirms four observations across production refresh cadence plus scan jitter", () => {
+    const refreshMs = 30 * 60 * 1_000;
+    const scanJitterMs = 10 * 60 * 1_000;
+    const observationStepMs = refreshMs + scanJitterMs;
+    const now = 3 * observationStepMs;
+    const observations = [3, 2, 1, 0].map((age) => ({
+      at: now - age * observationStepMs,
+      apr: 500,
+    }));
+    const maxGapMs = runnerObservationMaxGapMs(refreshMs, scanJitterMs, 4);
+
+    expect(maxGapMs).toBe(3 * observationStepMs);
+    expect(consecutiveAboveFloorObservations(observations, 500, now, maxGapMs)).toBe(4);
   });
 });
