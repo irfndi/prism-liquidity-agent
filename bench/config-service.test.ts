@@ -227,6 +227,19 @@ describe("ConfigService upper-bound clamping", () => {
     expect(cfg.maxPerPoolAllocationPct).toBe(0.5);
   });
 
+  // AX-V follow-up (PR #329 CodeRabbit threads): the runner drift floor is
+  // clamped to [-100, 0] — there is no numeric disable below -100.
+  it("clamps MARKET_SCAN_RUNNER_MIN_DRIFT_BINS to [-100, 0] with default -8", async () => {
+    const def = await loadConfig();
+    expect(def.marketScanRunnerMinDriftBins).toBe(-8);
+    vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", "-1000");
+    const clampedLow = await loadConfig();
+    expect(clampedLow.marketScanRunnerMinDriftBins).toBe(-100);
+    vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", "5");
+    const clampedHigh = await loadConfig();
+    expect(clampedHigh.marketScanRunnerMinDriftBins).toBe(0);
+  });
+
   it("clamps values below the minimum instead of accepting an unsafe range", async () => {
     vi.stubEnv("PAPER_PORTFOLIO_USD", "-1");
     const cfg = await loadConfig();
