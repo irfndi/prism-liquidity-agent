@@ -70,6 +70,17 @@ export function decodePositionHead(data: Uint8Array): PublicKey | null {
   return new PublicKey(data.subarray(POSITION_LB_PAIR_OFFSET, POSITION_LB_PAIR_OFFSET + 32));
 }
 
+/**
+ * Decode the owner pubkey (offset 40, 32 B) from a ≥72 B head slice.
+ * Null on short/wrong-account data. Only the ownerless pool crawl reads
+ * wide enough to carry it; owned-wallet crawls server-filter on owner.
+ */
+export function decodePositionOwner(data: Uint8Array): PublicKey | null {
+  if (data.length < POSITION_OWNER_OFFSET + 32) return null;
+  if (!POSITION_V2_DISCRIMINATOR.every((byte, i) => data[i] === byte)) return null;
+  return new PublicKey(data.subarray(POSITION_OWNER_OFFSET, POSITION_OWNER_OFFSET + 32));
+}
+
 /** Decode lower/upper bin ids from a tail slice. Null on short reads. */
 export function decodePositionTail(
   data: Uint8Array,

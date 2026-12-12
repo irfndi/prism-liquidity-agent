@@ -35,6 +35,7 @@ import type { DiscoverPoolsError, EntryPrepError } from "./errors.js";
 import type { CopySignalApi } from "./copy-trading-signals.js";
 import type { WashEvidence } from "./wash-forensics.js";
 import type { PnlAudit } from "./pnl-audit.js";
+import type { ExplorerPositionDetail, PoolPositionSlice } from "./explorer-service.js";
 
 /**
  * A JSON-serializable value graph. Used where external/opaque JSON payloads
@@ -228,6 +229,30 @@ export interface AdapterApi {
     }>,
     Error
   >;
+  /**
+   * Explorer read: every open DLMM position in a pool, any owner (ownerless
+   * sliced crawl — the lb_pair memcmp only). `discovered` is the full count
+   * found on-chain at `fetchedSlot`; callers cap detail reads and must label
+   * truncation. Optional so loop test mocks compile unchanged.
+   */
+  readonly listPoolPositions?: (poolAddress: string) => Effect.Effect<
+    {
+      readonly fetchedSlot: number;
+      readonly discovered: number;
+      readonly positions: ReadonlyArray<PoolPositionSlice>;
+    },
+    Error
+  >;
+  /**
+   * Explorer read: full detail for one position (owner, feeOwner, lifetime
+   * claimed-fee counters, per-bin amounts) via the SDK's position read.
+   * Never fails the caller: null on any read problem. Optional so loop test
+   * mocks compile unchanged.
+   */
+  readonly getPositionDetail?: (
+    poolAddress: string,
+    positionPubKey: string,
+  ) => Effect.Effect<ExplorerPositionDetail | null, never>;
   /**
    * Keyless fallback for `getAllWalletPositions` via the Meteora Data API
    * (`/portfolio/open`). Crawled, not chained — gives the reconcile path a
