@@ -7,6 +7,8 @@ const logger = createLogger("datapi-position");
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RETRIES = 2;
 const DEFAULT_PAGE_SIZE = 100;
+/** Hard page cap for the open-portfolio crawl (100/page → ≤1000 positions). */
+export const MAX_PORTFOLIO_PAGES = 10;
 
 export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -97,6 +99,15 @@ interface RawPosition {
 
 interface RawPortfolio {
   readonly pools: unknown;
+  readonly hasNext?: unknown;
+  readonly totalCount?: unknown;
+}
+
+/** One parsed crawl page: positions plus the envelope's continuation flags. */
+export interface OpenPortfolioPage {
+  readonly positions: OpenPosition[];
+  readonly hasNext: boolean;
+  readonly totalCount: number | null;
 }
 
 function isNonNullObject<T>(value: T): boolean {
@@ -291,18 +302,24 @@ function readMint(record: RawPosition, key: keyof RawPosition): string | undefin
  * is treated as an empty portfolio, never an error. Any malformed payload
  * degrades to `[]` rather than throwing.
  */
-export function parseOpenPortfolio<T>(raw: T): OpenPosition[] {
-  if (!isNonNullObject(raw)) return [];
+export function parseOpenPortfolioPage<T>(raw: T): OpenPortfolioPage {
+  const empty: OpenPortfolioPage = { positions: [], hasNext: false, totalCount: null };
+  if (!isNonNullObject(raw)) return empty;
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   const record = raw as RawPortfolio;
+  const totalCount = readNumber(record.totalCount);
   const pools = record.pools;
-  if (!Array.isArray(pools)) return [];
+  if (!Array.isArray(pools)) return { ...empty, totalCount: totalCount ?? null };
   const positions: OpenPosition[] = [];
   for (const entry of pools) {
     const parsed = parseOpenPosition(entry);
     if (parsed !== null) positions.push(parsed);
   }
-  return positions;
+  return { positions, hasNext: record.hasNext === true, totalCount: totalCount ?? null };
+}
+
+export function parseOpenPortfolio<T>(raw: T): OpenPosition[] {
+  return parseOpenPortfolioPage(raw).positions;
 }
 
 // ─── Cache ───────────────────────────────────────────────────────────────────
@@ -356,13 +373,13 @@ export class PositionCrawlCache {
  * real empty portfolio from a transient failure. `fetchImpl` is injectable
  * for tests (defaults to the global `fetch`).
  */
-export function crawlOpenPortfolio(
+function fetchPortfolioPage(
   baseUrl: string,
   wallet: string,
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  fetchImpl: FetchImpl = globalThis.fetch.bind(globalThis) as FetchImpl,
-): Effect.Effect<OpenPosition[], Error> {
-  const url = `${baseUrl.replace(/\/+$/, "")}/portfolio/open?user=${encodeURIComponent(wallet)}&page=1&page_size=${DEFAULT_PAGE_SIZE}`;
+  page: number,
+  fetchImpl: FetchImpl,
+): Effect.Effect<OpenPortfolioPage, Error> {
+  const url = `${baseUrl.replace(/\/+$/, "")}/portfolio/open?user=${encodeURIComponent(wallet)}&page=${page}&page_size=${DEFAULT_PAGE_SIZE}`;
   const fetchJson = retryEffectWithBackoff(
     Effect.tryPromise({
       try: () => fetchImpl(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
@@ -380,38 +397,63 @@ export function crawlOpenPortfolio(
     ),
     { maxRetries: MAX_RETRIES },
   );
+  return fetchJson.pipe(Effect.map(parseOpenPortfolioPage));
+}
 
-  return fetchJson.pipe(Effect.map(parseOpenPortfolio));
+/** Whether a crawl page is the last one (no next page, count reached, or empty). */
+function isLastPortfolioPage(page: OpenPortfolioPage, mergedCount: number): boolean {
+  if (!page.hasNext) return true;
+  if (page.positions.length === 0) return true;
+  return page.totalCount !== null && mergedCount >= page.totalCount;
+}
+
+export function crawlOpenPortfolio(
+  baseUrl: string,
+  wallet: string,
+  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+  fetchImpl: FetchImpl = globalThis.fetch.bind(globalThis) as FetchImpl,
+): Effect.Effect<OpenPosition[], Error> {
+  return Effect.gen(function* () {
+    const merged: OpenPosition[] = [];
+    for (let pageNumber = 1; pageNumber <= MAX_PORTFOLIO_PAGES; pageNumber += 1) {
+      const page = yield* fetchPortfolioPage(baseUrl, wallet, pageNumber, fetchImpl);
+      merged.push(...page.positions);
+      if (isLastPortfolioPage(page, merged.length)) return merged;
+    }
+    logger.warn("Meteora Data API portfolio crawl hit the page cap — positions may be truncated", {
+      wallet,
+      pages: MAX_PORTFOLIO_PAGES,
+      merged: merged.length,
+    });
+    return merged;
+  });
 }
 
 /**
- * Cached, fail-open read of a wallet's open positions. Returns the cached
- * value within the TTL without re-fetching; otherwise fetches and stores the
- * result. Only a genuine success (including a real empty portfolio) is
- * cached — a failed fetch is not, so the next read retries.
+ * Cached read of a wallet's open positions. Returns the cached value within
+ * the TTL without re-fetching; otherwise fetches and stores the result. Only
+ * a genuine success (including a real empty portfolio) is cached — a failed
+ * fetch FAILS (never a fake-success empty portfolio, which would mask a
+ * chain+DataAPI outage as "wallet holds nothing") so the next read retries
+ * and callers can take their failure path.
  */
 export function effectGetOpenPositions(
   baseUrl: string,
   wallet: string,
   cache: PositionCrawlCache,
   fetchImpl?: FetchImpl,
-): Effect.Effect<OpenPosition[], never> {
+): Effect.Effect<OpenPosition[], Error> {
   return Effect.suspend(() => {
     const cached = cache.get(wallet);
     if (cached !== undefined) return Effect.succeed(cached);
     return crawlOpenPortfolio(baseUrl, wallet, fetchImpl).pipe(
-      Effect.map((positions) => {
-        cache.set(wallet, positions);
-        return positions;
-      }),
-      Effect.catch((err) =>
+      Effect.tap((positions) => Effect.sync(() => cache.set(wallet, positions))),
+      Effect.tapError((err) =>
         Effect.sync(() => {
-          logger.warn("Meteora Data API portfolio crawl failed — returning empty portfolio", {
+          logger.warn("Meteora Data API portfolio crawl failed", {
             wallet,
             error: String(err),
           });
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          return [] as OpenPosition[];
         }),
       ),
     );

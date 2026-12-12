@@ -1076,6 +1076,19 @@ export interface AppConfig {
    *  fixtures that omit it keep compiling; absent = adopt. */
   readonly reconcileAdoptExternalPositions?: boolean;
 
+  /** TX-history backfill master switch (default false). When on (live only),
+   *  a periodic sweep replays wallet signatures to recover DLMM positions that
+   *  opened AND closed between reconciles (or during downtime) as closed rows
+   *  with NULL realized PnL. Optional so standalone fixtures keep compiling. */
+  readonly txHistoryReconcileEnabled?: boolean;
+  /** Backfill lookback window in days (default 30). */
+  readonly txHistoryLookbackDays?: number;
+  /** Minimum interval between backfill sweeps in ms (default 3600000). */
+  readonly txHistoryIntervalMs?: number;
+  /** Signature cap per sweep (default 5000); a capped sweep never advances
+   *  the watermark. */
+  readonly txHistoryMaxSigsPerSweep?: number;
+
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
   /** Master switch for proactive Telegram alerts. Default true; delivery only
    *  happens when the user registered and linked Telegram (server-side). */
@@ -2173,6 +2186,22 @@ const loadConfig = Effect.gen(function* () {
   const reconcileAdoptExternalPositions = yield* Config.Boolean(
     "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
   ).pipe(Effect.orElseSucceed(() => true));
+  const txHistoryReconcileEnabled = yield* Config.Boolean("TX_HISTORY_RECONCILE_ENABLED").pipe(
+    Effect.orElseSucceed(() => false),
+  );
+  const txHistoryLookbackDays = yield* validatedNumber("TX_HISTORY_LOOKBACK_DAYS", 1, 30, 365);
+  const txHistoryIntervalMs = yield* validatedNumber(
+    "TX_HISTORY_INTERVAL_MS",
+    60_000,
+    3_600_000,
+    86_400_000,
+  );
+  const txHistoryMaxSigsPerSweep = yield* validatedNumber(
+    "TX_HISTORY_MAX_SIGS_PER_SWEEP",
+    100,
+    5000,
+    50_000,
+  );
   const copySignalsEnabled = yield* Config.Boolean("COPY_SIGNALS_ENABLED").pipe(
     Effect.orElseSucceed(() => false),
   );
@@ -3195,6 +3224,10 @@ const loadConfig = Effect.gen(function* () {
     poolPnlKillSwitchConsecCooldownMs,
     farmRewardsEnabled,
     reconcileAdoptExternalPositions,
+    txHistoryReconcileEnabled,
+    txHistoryLookbackDays,
+    txHistoryIntervalMs,
+    txHistoryMaxSigsPerSweep,
     alertsEnabled,
     alertCooldownMinutes,
     alertFeeMilestoneUsd,

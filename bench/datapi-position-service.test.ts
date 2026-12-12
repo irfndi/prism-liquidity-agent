@@ -5,6 +5,7 @@ import {
   PositionCrawlCache,
   parseOpenPortfolio,
   parseOpenPosition,
+  type FetchImpl,
 } from "../engine/datapi-position-service.js";
 
 // A real-ish /portfolio/open payload. The `pools` array holds the position
@@ -140,32 +141,41 @@ describe("PositionCrawlCache", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it("does not cache a failed fetch", async () => {
+  it("fails (never fake-empty) on HTTP/network error and does not cache the failure", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const fetchImpl = vi.fn(() => Promise.reject(new TypeError("fetch failed")));
     const cache = new PositionCrawlCache(60_000);
+    const read = () =>
+      Effect.runPromiseExit(
+        effectGetOpenPositions("https://dlmm.datapi.meteora.ag", "walletABC", cache, fetchImpl),
+      );
 
-    const first = await Effect.runPromise(
-      effectGetOpenPositions(
-        "https://dlmm.datapi.meteora.ag",
-        "walletABC",
-        cache,
-        // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        fetchImpl as never,
-      ),
-    );
-    const second = await Effect.runPromise(
-      effectGetOpenPositions(
-        "https://dlmm.datapi.meteora.ag",
-        "walletABC",
-        cache,
-        // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-        fetchImpl as never,
-      ),
-    );
-    expect(first).toEqual([]);
-    expect(second).toEqual([]);
-    expect(fetchImpl).toHaveBeenCalledTimes(2); // every read retries
+    const first = await read();
+    const second = await read();
+    expect(first._tag).toBe("Failure");
+    expect(second._tag).toBe("Failure");
+    expect(fetchImpl).toHaveBeenCalledTimes(2); // every read retries (no retries inside one crawl)
     expect(cache.get("walletABC")).toBeUndefined();
+  });
+
+  it("pages past page 1 while hasNext, merging pools until totalCount is reached", async () => {
+    const page = (n: number, ids: string[], hasNext: boolean) => ({
+      page: n,
+      pageSize: 100,
+      hasNext,
+      totalCount: 3,
+      pools: ids.map((positionId) => ({ position_id: positionId, pool: "pool1" })),
+    });
+    const fetchImpl: FetchImpl = vi.fn((url: string) => {
+      const pageNumber = Number(new URL(url).searchParams.get("page") ?? "1");
+      const body = pageNumber === 1 ? page(1, ["pos1", "pos2"], true) : page(2, ["pos3"], false);
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+    const cache = new PositionCrawlCache(60_000);
+    const positions = await Effect.runPromise(
+      effectGetOpenPositions("https://dlmm.datapi.meteora.ag", "walletABC", cache, fetchImpl),
+    );
+    expect(positions.map((p) => p.positionId)).toEqual(["pos1", "pos2", "pos3"]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });

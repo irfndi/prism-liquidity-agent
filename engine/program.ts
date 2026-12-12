@@ -354,6 +354,14 @@ import {
   freeEntrySolLamports,
   hasNativeSolLeg,
 } from "./entry-sol-budget.js";
+import { isMintPrefixSymbol } from "./token-metadata-cache.js";
+import {
+  createHttpTxHistoryChain,
+  runTxHistorySweep,
+  shouldRunTxHistorySweep,
+  type TxHistoryDb,
+} from "./tx-history-reconcile.js";
+import { resolveHeliusEnhancedHost } from "./helius-host.js";
 
 const logger = createLogger("program");
 const idleRedeployLogger = createLogger("idle-redeploy");
@@ -1703,17 +1711,81 @@ function syncDriftedPositionRange(
   });
 }
 
+/** Stored symbol rewritten only when it is a mint-prefix fallback and the
+ *  resolved symbol is a real one (mirrors the CLI enrichment rule). */
+function resolvedSymbolOrStored(stored: string, resolved: string, mint: string): string {
+  if (!isMintPrefixSymbol(stored, mint)) return stored;
+  return isMintPrefixSymbol(resolved, mint) ? stored : resolved;
+}
+
+/** A mint-prefix fallback is exactly 4 chars (`mint.slice(0, 4)`). */
+function hasPotentialPrefixSymbol(pos: PositionRecord): boolean {
+  return pos.tokenXSymbol.length === 4 || pos.tokenYSymbol.length === 4;
+}
+
+/**
+ * Symbol rewrite for one tracked position: a symbol snapshotted at adoption
+ * time as a mint prefix (`6GmA…`) is never rewritten by range sync, so the
+ * row stays prefix-invisible forever. When either stored symbol could be a
+ * prefix, fetch the pool once (deduped per reconcile via `poolCache`), verify
+ * against the pool's mints, and persist the resolved symbols onto the current
+ * tracked record (preserving any range sync applied just before).
+ */
+function syncPrefixSymbols(
+  adapter: AdapterApi,
+  db: DbApi,
+  trackedPositions: Map<string, PositionRecord>,
+  tracked: PositionRecord,
+  poolCache: Map<string, PoolState | null>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    if (!hasPotentialPrefixSymbol(tracked)) return;
+    let pool = poolCache.get(tracked.poolAddress);
+    if (pool === undefined) {
+      pool = yield* adapter
+        .getPoolState(tracked.poolAddress)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      poolCache.set(tracked.poolAddress, pool);
+    }
+    if (pool === null) return;
+    const key = trackedPositions.has(tracked.positionId)
+      ? tracked.positionId
+      : (tracked.positionPubKey ?? tracked.positionId);
+    const current = trackedPositions.get(key) ?? tracked;
+    const tokenXSymbol = resolvedSymbolOrStored(
+      current.tokenXSymbol,
+      pool.tokenXSymbol,
+      pool.tokenX,
+    );
+    const tokenYSymbol = resolvedSymbolOrStored(
+      current.tokenYSymbol,
+      pool.tokenYSymbol,
+      pool.tokenY,
+    );
+    if (tokenXSymbol === current.tokenXSymbol && tokenYSymbol === current.tokenYSymbol) return;
+    console.warn(
+      `Reconciling: position ${current.positionId} on ${current.poolAddress} token symbols rewritten from mint-prefix (${current.tokenXSymbol}/${current.tokenYSymbol} → ${tokenXSymbol}/${tokenYSymbol})`,
+    );
+    const updated: PositionRecord = { ...current, tokenXSymbol, tokenYSymbol };
+    trackedPositions.set(key, updated);
+    yield* persist(`savePosition ${updated.positionId}`, db.savePosition(updated));
+  });
+}
+
 /** Pubkeys already warned about as unadopted external positions this process,
  *  so the adoption-disabled skip does not warn + memory-spam every cycle. */
 const unadoptedExternalWarnedPubkeys = new Set<string>();
 
 /** External-position adoption decision: any-pool adoption
- *  (`RECONCILE_ADOPT_EXTERNAL_POSITIONS`, default on) or a scan-set pool. */
+ *  (`RECONCILE_ADOPT_EXTERNAL_POSITIONS`, default on) or a scan-set pool —
+ *  but NEVER in paper mode, where a wallet key must not leak live chain
+ *  positions into the paper book even on scan-set pools. */
 function shouldAdoptExternalPosition(
   adoptExternalPositions: boolean,
   poolInScanSet: boolean,
+  paperMode = false,
 ): boolean {
-  return adoptExternalPositions || poolInScanSet;
+  return !paperMode && (adoptExternalPositions || poolInScanSet);
 }
 
 /** One-time-per-pubkey warning (+ memory entry) for an external position
@@ -1837,6 +1909,7 @@ function reconcileUntrackedPosition(
   watchedPoolSet: ReadonlySet<string>,
   adoptExternalPositions: boolean,
   onChainPos: ReconcilablePosition,
+  paperMode = false,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const lowerBinId = onChainPos.lowerBinId;
@@ -1854,7 +1927,7 @@ function reconcileUntrackedPosition(
       upperBinId,
     };
     const poolInScanSet = watchedPoolSet.has(onChainPos.poolAddress);
-    if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet)) {
+    if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet, paperMode)) {
       yield* discoverExternalPosition(
         adapter,
         db,
@@ -1877,6 +1950,7 @@ export function reconcilePositions(
   trackedPositions: Map<string, PositionRecord>,
   poolsToScan: ReadonlyArray<string>,
   adoptExternalPositions = true,
+  paperMode = false,
 ): Effect.Effect<PositionReconcileResult> {
   return Effect.gen(function* () {
     const walletAddress = resolveReconcileWallet(adapter);
@@ -1935,6 +2009,7 @@ export function reconcilePositions(
       yield* pruneExternallyClosedPositions(db, memory, trackedPositions, onChainByPubkey);
     }
 
+    const symbolPoolCache = new Map<string, PoolState | null>();
     for (const onChainPos of reconcilablePositions) {
       const tracked = trackedPositions.get(onChainPos.positionPubKey);
       if (tracked) {
@@ -1946,6 +2021,10 @@ export function reconcilePositions(
         // mutate a tracked position's range from a possibly-stale third-party
         // view — the chain read is the only authority that adjusts it.
         yield* syncDriftedPositionRange(db, memory, trackedPositions, tracked, onChainPos, source);
+        // Mint-prefix symbols snapshotted at adoption are rewritten from the
+        // pool's current mints/symbols (pool state is adapter-fetched, so this
+        // is safe on either reconcile source).
+        yield* syncPrefixSymbols(adapter, db, trackedPositions, tracked, symbolPoolCache);
         continue;
       }
       yield* reconcileUntrackedPosition(
@@ -1957,6 +2036,7 @@ export function reconcilePositions(
         watchedPoolSet,
         adoptExternalPositions,
         onChainPos,
+        paperMode,
       );
     }
 
@@ -8024,10 +8104,11 @@ export const program = Effect.gen(function* () {
     memory,
     trackedPositions,
     [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
-    // Paper books never adopt chain positions: a paper profile that happens
-    // to carry a wallet key would otherwise book the live wallet's positions
-    // as $0-basis shadow rows (observed in field DBs, 2026-12-12).
-    config.paperTrading !== true && config.reconcileAdoptExternalPositions !== false,
+    config.reconcileAdoptExternalPositions !== false,
+    // Paper books never adopt chain positions (even scan-set pools): a paper
+    // profile that happens to carry a wallet key would otherwise book the
+    // live wallet's positions as $0-basis shadow rows (2026-12-12).
+    config.paperTrading === true,
   );
   refreshPoolsToScan(initialReconcileResult);
 
@@ -18749,6 +18830,84 @@ export const program = Effect.gen(function* () {
   yield* runScanCycle();
 
   let shuttingDown = false;
+
+  // ─── TX-history backfill (AX-X, opt-in) ────────────────────────────────────
+  // Fire-and-forget beside reconcile: a due sweep is forked as a child fiber
+  // and never blocks the scan cycle; failures are logged fail-open with the
+  // watermark retained (the sweep itself reports failed/partial, never throws
+  // on the happy path — the catch-all is belt-and-braces).
+  let lastTxHistorySweepAtMs = 0;
+  const txHistoryDb: TxHistoryDb = {
+    getPosition: (id) => Effect.runPromise(db.getPosition(id)),
+    getMetadata: (key) => Effect.runPromise(db.getMetadata(key)),
+    setMetadata: (key, value) => Effect.runPromise(db.setMetadata(key, value)),
+    savePosition: (pos) => Effect.runPromise(db.savePosition(pos)),
+    savePositionEvent: (event) => Effect.runPromise(db.savePositionEvent(event)),
+  };
+  const maybeScheduleTxHistoryBackfill = (scanSetPools: ReadonlySet<string>) =>
+    Effect.gen(function* () {
+      const sweepConfig = {
+        enabled: config.txHistoryReconcileEnabled === true,
+        lookbackDays: config.txHistoryLookbackDays ?? 30,
+        intervalMs: config.txHistoryIntervalMs ?? 3_600_000,
+        maxSigsPerSweep: config.txHistoryMaxSigsPerSweep ?? 5000,
+      };
+      const nowMs = Date.now();
+      if (
+        !shouldRunTxHistorySweep(
+          sweepConfig,
+          config.paperTrading === true,
+          lastTxHistorySweepAtMs,
+          nowMs,
+        )
+      ) {
+        return;
+      }
+      lastTxHistorySweepAtMs = nowMs;
+      const chain = createHttpTxHistoryChain({
+        rpcUrl: config.solanaRpcUrl,
+        enhancedHost: resolveHeliusEnhancedHost(config.solanaRpcUrl),
+        heliusApiKey: config.heliusApiKey,
+        resolvePool: async (poolAddress) => {
+          const pool = await Effect.runPromise(
+            adapter.getPoolState(poolAddress).pipe(Effect.catch(() => Effect.succeed(null))),
+          );
+          return pool === null
+            ? null
+            : {
+                tokenX: pool.tokenX,
+                tokenY: pool.tokenY,
+                tokenXSymbol: pool.tokenXSymbol,
+                tokenYSymbol: pool.tokenYSymbol,
+                activeBinId: pool.activeBinId,
+              };
+        },
+      });
+      const sweep = Effect.tryPromise(() =>
+        runTxHistorySweep({
+          config: sweepConfig,
+          walletAddress: adapter.getWalletAddress(),
+          paperTrading: config.paperTrading === true,
+          adoptExternalPositions: config.reconcileAdoptExternalPositions !== false,
+          scanSetPools,
+          db: txHistoryDb,
+          chain,
+        }),
+      ).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            logger.info("Tx-history backfill sweep finished", { ...result });
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            logger.warn("Tx-history backfill sweep failed (fail-open)", { error: String(cause) });
+          }),
+        ),
+      );
+      yield* Effect.forkChild(sweep);
+    });
+
   const runScheduledCycle = Effect.gen(function* () {
     if (shuttingDown) return;
     if (reconcileRequestedPools.size > 0) {
@@ -18756,24 +18915,27 @@ export const program = Effect.gen(function* () {
         pools: [...reconcileRequestedPools],
       });
     }
+    const reconcilePools = [
+      ...new Set([
+        ...approvedPoolAddresses,
+        ...marketScanPools,
+        ...autonomousCandidatePoolAddresses,
+        ...reconcileRequestedPools,
+      ]),
+    ];
     const reconcileResult = yield* reconcilePositions(
       adapter,
       db,
       memory,
       trackedPositions,
-      [
-        ...new Set([
-          ...approvedPoolAddresses,
-          ...marketScanPools,
-          ...autonomousCandidatePoolAddresses,
-          ...reconcileRequestedPools,
-        ]),
-      ],
+      reconcilePools,
+      config.reconcileAdoptExternalPositions !== false,
       // Paper books never adopt chain positions (see initial reconcile).
-      config.paperTrading !== true && config.reconcileAdoptExternalPositions !== false,
+      config.paperTrading === true,
     );
     reconcileRequestedPools.clear();
     refreshPoolsToScan(reconcileResult);
+    yield* maybeScheduleTxHistoryBackfill(new Set(reconcilePools));
     yield* claimAllFees();
     yield* checkForAutoUpdate(config, db);
     yield* runScanCycle();
