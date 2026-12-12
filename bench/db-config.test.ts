@@ -92,6 +92,7 @@ describe("db-config registry", () => {
       "MARKET_SCAN_MIN_FEE_APR",
       "MARKET_SCAN_TOP_K",
       "MARKET_SCAN_MAX_POOLS",
+      "MARKET_SCAN_MAX_POOLS_PER_PAIR",
       "MARKET_SCAN_MIN_HOLDERS",
       "MARKET_SCAN_MIN_BIN_STEP",
       "MARKET_SCAN_MAX_BIN_STEP",
@@ -123,6 +124,10 @@ describe("db-config registry", () => {
 
   it("clamps market-scan values to their bounds", () => {
     expect(parseDbConfigValue(findDbConfigSpec("MARKET_SCAN_TOP_K")!, "999")).toBe(200);
+    expect(parseDbConfigValue(findDbConfigSpec("MARKET_SCAN_MAX_POOLS_PER_PAIR")!, "999")).toBe(
+      200,
+    );
+    expect(parseDbConfigValue(findDbConfigSpec("MARKET_SCAN_MAX_POOLS_PER_PAIR")!, "-1")).toBe(0);
     expect(parseDbConfigValue(findDbConfigSpec("MARKET_SCAN_REFRESH_INTERVAL_MS")!, "1000")).toBe(
       60_000,
     );

@@ -385,6 +385,7 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.marketScanMinFeeApr).toBe(100);
     expect(cfg.marketScanTopK).toBe(30);
     expect(cfg.marketScanMaxPools).toBe(60);
+    expect(cfg.marketScanMaxPoolsPerPair).toBe(2);
     expect(cfg.marketScanMinHolders).toBe(1000);
     expect(cfg.marketScanMinBinStep).toBe(2);
     expect(cfg.marketScanMaxBinStep).toBe(200);
@@ -411,6 +412,7 @@ describe("ConfigService freeze screening + IL protection flags", () => {
 
     vi.stubEnv("MARKET_SCAN_ENABLED", "true");
     vi.stubEnv("MARKET_SCAN_TOP_K", "5");
+    vi.stubEnv("MARKET_SCAN_MAX_POOLS_PER_PAIR", "0"); // 0 = unlimited sentinel passes through
     vi.stubEnv("MARKET_SCAN_MIN_BIN_STEP", "10");
     vi.stubEnv("MARKET_SCAN_REFRESH_INTERVAL_MS", "30000"); // below min 60s -> clamp
     vi.stubEnv("MARKET_SCAN_RUNNER_ENABLED", "true");
@@ -420,6 +422,7 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     const overridden = await loadConfig();
     expect(overridden.marketScanEnabled).toBe(true);
     expect(overridden.marketScanTopK).toBe(5);
+    expect(overridden.marketScanMaxPoolsPerPair).toBe(0);
     expect(overridden.marketScanMinBinStep).toBe(10);
     expect(overridden.marketScanRefreshIntervalMs).toBe(60_000);
     expect(overridden.marketScanRunnerEnabled).toBe(true);
