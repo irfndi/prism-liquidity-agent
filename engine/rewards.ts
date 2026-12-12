@@ -31,8 +31,13 @@ export function summarizeRewardClaim(rewards: ReadonlyArray<ClaimedReward>): Rew
   let totalUsd = 0;
   let unpricedCount = 0;
   for (const reward of rewards) {
-    if (reward.amountUsd != null) {
-      totalUsd += reward.amountUsd;
+    if (reward.amountUsd != null && Number.isFinite(reward.amountUsd)) {
+      const nextTotal = totalUsd + reward.amountUsd;
+      if (Number.isFinite(nextTotal)) {
+        totalUsd = nextTotal;
+      } else {
+        unpricedCount += 1;
+      }
     } else {
       unpricedCount += 1;
     }

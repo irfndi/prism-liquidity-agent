@@ -130,6 +130,24 @@ function isRentUnaccounted(row: AuditRow): boolean {
   return !hasMeasuredEntryOverhead(row.entryOverheadUsd);
 }
 
+function nonFiniteUsdField(row: AuditRow): string | null {
+  const fields: ReadonlyArray<readonly [string, number | null | undefined]> = [
+    ["depositedUsd", row.depositedUsd],
+    ["realizedPnlUsd", row.realizedPnlUsd],
+    ["entryOverheadUsd", row.entryOverheadUsd],
+    ["withdrawnUsd", row.withdrawnUsd],
+    ["grossWithdrawnUsd", row.grossWithdrawnUsd],
+    ["modeledCostsUsd", row.modeledCostsUsd],
+    ["feesUsd", row.feesUsd],
+    ["rewardsUsd", row.rewardsUsd],
+    ["sweepFeeUsd", row.sweepFeeUsd],
+  ];
+  for (const [name, value] of fields) {
+    if (value != null && !Number.isFinite(value)) return name;
+  }
+  return null;
+}
+
 /**
  * Classify one closed position.
  *
@@ -139,6 +157,15 @@ function isRentUnaccounted(row: AuditRow): boolean {
  * wrong about rent).
  */
 export function auditRow(row: AuditRow): AuditFinding {
+  const invalidUsdField = nonFiniteUsdField(row);
+  if (invalidUsdField !== null) {
+    return {
+      positionId: row.positionId,
+      status: "drift",
+      driftUsd: null,
+      reason: `non-finite ${invalidUsdField} value cannot be audited`,
+    };
+  }
   if (row.realizedPnlUsd === null || row.withdrawnUsd === null) {
     return {
       positionId: row.positionId,
@@ -214,7 +241,7 @@ export function auditRows(rows: readonly AuditRow[]): PnlAudit {
   let reported = 0;
   let trusted = 0;
   for (const row of rows) {
-    if (row.realizedPnlUsd === null) continue;
+    if (row.realizedPnlUsd === null || !Number.isFinite(row.realizedPnlUsd)) continue;
     reported += row.realizedPnlUsd;
     if (okById.has(row.positionId)) trusted += row.realizedPnlUsd;
   }

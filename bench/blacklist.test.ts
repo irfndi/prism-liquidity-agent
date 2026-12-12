@@ -135,5 +135,19 @@ describe("BlacklistService", () => {
       );
       expect(result._tag).toBe("Failure");
     });
+
+    it("observes blacklist file edits after the service is constructed", () => {
+      const api = Effect.runSync(
+        Effect.provide(
+          Effect.gen(function* () {
+            return yield* BlacklistService;
+          }),
+          getLayer(),
+        ),
+      );
+      fs.writeFileSync(tokenPath, JSON.stringify(["newly_blacklisted_token"]));
+
+      expect(api.isTokenBlacklisted("newly_blacklisted_token")).toBe(true);
+    });
   });
 });

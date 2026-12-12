@@ -243,7 +243,7 @@ import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
 import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } from "./tp-ladder.js";
 import { getGeckoPoolOhlcv, type GeckoOhlcvSignals } from "./gecko-ohlcv-service.js";
-import { getRugCheckReport, type RugCheckReport } from "./rugcheck-service.js";
+import { getCachedRugCheckReport, type RugCheckReport } from "./rugcheck-service.js";
 import {
   detectVolumeSpike,
   evaluateHotWindowEnter,
@@ -4261,6 +4261,7 @@ function recordExitSweepEvents(
       });
     }
     if ((exitResultData.sweptRewards ?? []).length > 0) {
+      const rewardUsd = sumPricedRewards(exitResultData.sweptRewards);
       yield* deps.db
         .savePositionEvent({
           id: randomUUID(),
@@ -4268,11 +4269,7 @@ function recordExitSweepEvents(
           positionPubKey: pos.positionPubKey,
           positionId: pos.positionId,
           event: "CLAIM",
-          valueUsd:
-            (exitResultData.sweptRewards ?? []).reduce(
-              (sum, reward) => sum + (reward.amountUsd ?? 0),
-              0,
-            ) || null,
+          valueUsd: rewardUsd !== null && rewardUsd > 0 ? rewardUsd : null,
           feesUsd: null,
           price: pool.currentPrice,
           metadata: { kind: "exit_sweep_reward" },
@@ -4440,13 +4437,16 @@ function liveCloseCostInput(deps: LiveExecDeps, pos: PositionRecord): LiveCloseC
   };
 }
 
-/** Priced LM rewards swept by the close batch (unpriced slots contribute 0). */
+/** Sum swept rewards only when every reported amount and the total are finite. */
 function sumPricedRewards(
   swept: ReadonlyArray<{ readonly amountUsd: number | null }> | null | undefined,
-): number {
+): number | null {
   let total = 0;
   for (const reward of swept ?? []) {
-    if (reward.amountUsd != null) total += reward.amountUsd;
+    if (reward.amountUsd == null || !Number.isFinite(reward.amountUsd)) return null;
+    const nextTotal = total + reward.amountUsd;
+    if (!Number.isFinite(nextTotal)) return null;
+    total = nextTotal;
   }
   return total;
 }
@@ -4493,7 +4493,7 @@ function exitOverheadUnknown(pos: PositionRecord, isEmptyReap: boolean): boolean
  * path still records the reward event with null USD.
  */
 function hasUnpricedReward(exitResultData: LiveExitResultData | null): boolean {
-  return (exitResultData?.sweptRewards ?? []).some((reward) => reward.amountUsd == null);
+  return sumPricedRewards(exitResultData?.sweptRewards) === null;
 }
 
 /** Any unresolved pricing input (value, overhead, reward, or net-negativity) → NULL realized. */
@@ -4573,7 +4573,7 @@ export function computeLedgerExitRealized(
   //    (null / amounts absent) there is NO trusted value → NULL path:
   //    realized recorded n/a, never the mark, never 0.
   const withdrawnUsd = exitResultData?.withdrawnUsd ?? null;
-  const pricedSweptRewardUsd = sumPricedRewards(exitResultData?.sweptRewards);
+  const pricedSweptRewardUsd = sumPricedRewards(exitResultData?.sweptRewards) ?? 0;
   const isEmptyReap = exitResultData?.isEmptyReap ?? false;
   // A live position whose ENTRY overhead was never measured (legacy row, failed
   // snapshot, pre-v26 close) has a gross withdrawal: refunded rent is inside
@@ -4651,12 +4651,18 @@ function creditSweptRewards(
   let sweptRewardUsd = 0;
   let unpricedReward = false;
   for (const reward of sweptRewards ?? []) {
-    if (reward.amountUsd != null) {
-      pos.cumulativeRewardsClaimedUsd += reward.amountUsd;
-      sweptRewardUsd += reward.amountUsd;
-    } else {
+    if (reward.amountUsd == null || !Number.isFinite(reward.amountUsd)) {
       unpricedReward = true;
+      continue;
     }
+    const nextPositionTotal = pos.cumulativeRewardsClaimedUsd + reward.amountUsd;
+    const nextSweepTotal = sweptRewardUsd + reward.amountUsd;
+    if (!Number.isFinite(nextPositionTotal) || !Number.isFinite(nextSweepTotal)) {
+      unpricedReward = true;
+      continue;
+    }
+    pos.cumulativeRewardsClaimedUsd = nextPositionTotal;
+    sweptRewardUsd = nextSweepTotal;
   }
   return { sweptRewardUsd, unpricedReward };
 }
@@ -4762,8 +4768,9 @@ interface ExitSweepFees {
   readonly feeY: number;
 }
 function readExitSweepFees(exitResultData: LiveExitResultData | null): ExitSweepFees {
+  const feeUsd = exitResultData?.pendingFeeUsd;
   return {
-    feeUsd: exitResultData?.pendingFeeUsd ?? null,
+    feeUsd: feeUsd != null && Number.isFinite(feeUsd) ? feeUsd : null,
     feeX: Number(exitResultData?.pendingFeeXAtomic ?? "0"),
     feeY: Number(exitResultData?.pendingFeeYAtomic ?? "0"),
   };
@@ -4779,8 +4786,9 @@ function creditExitSweep(
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const sweep = readExitSweepFees(exitResultData);
-    if (sweep.feeUsd != null) {
-      pos.cumulativeFeesClaimedUsd += sweep.feeUsd;
+    if (sweep.feeUsd != null && Number.isFinite(sweep.feeUsd)) {
+      const nextFees = pos.cumulativeFeesClaimedUsd + sweep.feeUsd;
+      if (Number.isFinite(nextFees)) pos.cumulativeFeesClaimedUsd = nextFees;
       yield* recordExitSweepFeeClaim(
         deps,
         decision,
@@ -5866,6 +5874,10 @@ function hasClaimableFees(
   return result !== null && (result.feeX !== 0 || result.feeY !== 0);
 }
 
+function finiteClaimFeesUsd(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
 /** True when a fee claim carries a platform/operator split worth reporting. */
 function hasReportablePlatformFees(
   claimResult: Effect.Success<ReturnType<AdapterApi["claimFees"]>>,
@@ -5894,10 +5906,10 @@ function bookPreRebalanceClaim(
       .saveFeeClaim(buildFeeClaimRow(decision.poolAddress, positionPubKey, claimResult))
       .pipe(Effect.catch(() => Effect.void));
     // Mint-based net-fee USD priced inside the adapter (mirrors
-    // simulateRebalance). Null → 0 fails closed so an unpriceable claim
-    // never inflates cumulative fees or the compound gate.
-    const claimedFeesUsd = claimResult.netFeesUsd ?? 0;
-    pos.cumulativeFeesClaimedUsd += claimedFeesUsd;
+    // simulateRebalance). Unknown USD stays NULL in the ledger and does not
+    // inflate position cumulatives.
+    const claimedFeesUsd = finiteClaimFeesUsd(claimResult.netFeesUsd);
+    pos.cumulativeFeesClaimedUsd += claimedFeesUsd ?? 0;
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -7475,10 +7487,14 @@ export const program = Effect.gen(function* () {
   // Pools already warned about an unpriced EXIT this session, so the warning
   // + memory entry fire once per pool instead of every cycle.
   const unpricedExitWarnedPools = new Set<string>();
-  // Paper notional-fee accrual clock: positionId → last accrual timestamp.
-  // Session-local (no schema change) so a restart re-establishes the first
-  // cycle as the baseline; downtime catch-up is capped at 2× scan interval.
+  // Paper notional-fee accrual clock keyed by stable ledger identity so range
+  // updates and rebalances keep the same elapsed-time baseline.
   const paperFeeAccrualAt = new Map<string, number>();
+  function pruneClosedPaperFeeAccruals(): void {
+    for (const positionId of paperFeeAccrualAt.keys()) {
+      if (!trackedPositions.has(positionId)) paperFeeAccrualAt.delete(positionId);
+    }
+  }
   // Trailing-stop phantom-EXIT guard (#153): consecutive cycles the drawdown
   // has breached the stop. EXIT fires only after the breach persists for
   // TRAILING_STOP_CONFIRM_CYCLES cycles, so a single noisy snapshot read
@@ -7507,10 +7523,6 @@ export const program = Effect.gen(function* () {
   let lastUniverseFetchCount = 0;
   let truncatedUniverseFetches = 0;
   const marketScanPools = new Set<string>();
-  // RugCheck reports cached for the process lifetime (security facts change
-  // slowly; mints recur across discovery pages). Previously constructed per
-  // fallen-angel refresh invocation, refetching identical mints every cycle.
-  const rugcheckCache = new Map<string, RugCheckReport | null>();
   // Per-cycle fee APR observations keyed by pool. Rotation uses the current
   // cycle's values; `measured` keeps modeled gecko/heuristic fees out.
   const poolFeeAprByAddress = new Map<
@@ -7883,9 +7895,8 @@ export const program = Effect.gen(function* () {
   // Fallen-angel discovery refresh (Wave 19). Opt-in via FALLEN_ANGEL_ENABLED.
   // Re-runs the gate each cycle over a fresh discovery page (any TVL above
   // fallenAngelMinTvlUsd) and feeds qualified pools into poolsToScan. RugCheck
-  // reports are cached per mint for the process lifetime so repeat pages do
-  // not re-fetch; the gecko OHLCV fetch is shared with the main stats path and
-  // bounded by the discovery page size.
+  // reports use a bounded TTL cache; the gecko OHLCV fetch is shared with the
+  // main stats path and bounded by the discovery page size.
   const refreshFallenAngelCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.fallenAngelEnabled !== true || !shouldDiscoverPools(config)) return;
@@ -7915,10 +7926,7 @@ export const program = Effect.gen(function* () {
         const ohlcv: GeckoOhlcvSignals | null = await getGeckoPoolOhlcv(pool.address);
         let rugcheck: RugCheckReport | null = null;
         if (assetMint) {
-          if (!rugcheckCache.has(assetMint)) {
-            rugcheckCache.set(assetMint, await getRugCheckReport(assetMint));
-          }
-          rugcheck = rugcheckCache.get(assetMint) ?? null;
+          rugcheck = await getCachedRugCheckReport(assetMint);
         }
         return { ohlcv, rugcheck };
       };
@@ -10418,6 +10426,7 @@ export const program = Effect.gen(function* () {
           await settleWireMeterResponses();
           const wireSnapshot = snapshotAndResetWireBytes();
           createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
+          pruneClosedPaperFeeAccruals();
           if (completedCycle === null) return;
           const cycle = completedCycle;
           const completedAt = cycle.completedAt ?? Date.now();
@@ -18639,14 +18648,15 @@ export const program = Effect.gen(function* () {
               return;
             }
             claimPollNextAtMs.delete(pos.positionId);
-            // Mint-based net-fee USD from the adapter; null → 0 fails the
-            // compound gate closed (see convertClaimFeesToUsd deprecation).
-            const netFeesUsd = result.netFeesUsd ?? 0;
+            // Unknown or non-finite USD stays NULL in the fee ledger and is
+            // treated as zero only for gates that require a numeric input.
+            const netFeesUsd = finiteClaimFeesUsd(result.netFeesUsd);
+            const netFeesUsdForGates = netFeesUsd ?? 0;
             yield* db
               .saveFeeClaim(buildFeeClaimRow(poolAddress, pos.positionPubKey, result))
               .pipe(Effect.catch(() => Effect.void));
             pos.lastFeeClaimAt = Date.now();
-            pos.cumulativeFeesClaimedUsd += netFeesUsd;
+            pos.cumulativeFeesClaimedUsd += netFeesUsdForGates;
             yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
 
             yield* db
@@ -18668,13 +18678,18 @@ export const program = Effect.gen(function* () {
               .pipe(Effect.catch(() => Effect.void));
 
             yield* reportCollectedFees(poolAddress, result);
-            yield* alertSvc.recordFeeClaim(poolAddress, netFeesUsd);
+            yield* alertSvc.recordFeeClaim(poolAddress, netFeesUsdForGates);
             const feeDestination = config.feeDestination ?? "compound";
             if (feeDestination !== "compound") {
-              yield* convertClaimedFees(poolAddress, result, feeDestination, netFeesUsd);
+              yield* convertClaimedFees(poolAddress, result, feeDestination, netFeesUsdForGates);
               return;
             }
-            yield* compoundPositionFees(poolAddress, netFeesUsd, result.netFeeX, result.netFeeY);
+            yield* compoundPositionFees(
+              poolAddress,
+              netFeesUsdForGates,
+              result.netFeeX,
+              result.netFeeY,
+            );
           }
         });
       }

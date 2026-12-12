@@ -34,6 +34,44 @@ import {
 import type { PositionRecord } from "../engine/db-service.js";
 import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
+import { buildAtomicRebalancePlan } from "../engine/adapter-service.js";
+
+describe("buildAtomicRebalancePlan amount validation", () => {
+  const base = {
+    activeBinId: 5000,
+    binStep: 10,
+    positionData: {
+      totalXAmount: "0",
+      totalYAmount: "0",
+      lowerBinId: 4960,
+      upperBinId: 5040,
+    },
+    newLowerBinId: 4990,
+    newUpperBinId: 5010,
+  };
+
+  it("rejects an empty plan before simulation can be built", () => {
+    expect(buildAtomicRebalancePlan(base)).toBeNull();
+  });
+
+  it("allows a positive one-sided deposit", () => {
+    const plan = buildAtomicRebalancePlan({
+      ...base,
+      positionData: { ...base.positionData, totalXAmount: "1000" },
+    });
+    expect(plan).not.toBeNull();
+    expect(plan?.deposits).toHaveLength(1);
+  });
+
+  it("rejects a negative final amount even when the other leg is positive", () => {
+    expect(
+      buildAtomicRebalancePlan({
+        ...base,
+        positionData: { ...base.positionData, totalXAmount: "-1", totalYAmount: "1000" },
+      }),
+    ).toBeNull();
+  });
+});
 
 // ─── Paper heuristic (decision-layer estimate for simulated mode) ────────────
 

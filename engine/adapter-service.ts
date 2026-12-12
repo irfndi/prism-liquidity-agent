@@ -317,7 +317,7 @@ export function buildAtomicRebalancePlan(args: {
   newLowerBinId: number;
   newUpperBinId: number;
   topUp?: { amountXAtomic: bigint; amountYAtomic: bigint };
-}): AtomicRebalancePlan {
+}): AtomicRebalancePlan | null {
   const activeId = new BN(args.activeBinId);
   const minDeltaId = new BN(args.newLowerBinId - args.activeBinId);
   const maxDeltaId = new BN(args.newUpperBinId - args.activeBinId);
@@ -327,6 +327,9 @@ export function buildAtomicRebalancePlan(args: {
   const depositY = new BN(args.positionData.totalYAmount).add(
     new BN((args.topUp?.amountYAtomic ?? 0n).toString()),
   );
+  if (depositX.isNeg() || depositY.isNeg() || (depositX.isZero() && depositY.isZero())) {
+    return null;
+  }
   const strategyParameters = buildLiquidityStrategyParameters(
     depositX,
     depositY,
@@ -646,16 +649,22 @@ export function excludeSameMintRewards(
 }
 const logger = createLogger("adapter-service");
 
-// Mints we have already warned about for being unpriceable during wallet
-// reconciliation. A perpetually-unpriceable token (e.g. a dust ATA with no
-// price feed) warns once per process instead of every scan cycle.
+// Mints already warned about while they remain unpriceable across wallet
+// snapshots. A resolved or absent mint is removed so a later unpriced period
+// can be surfaced again.
 const warnedUnpricedWalletMints = new Set<string>();
 let warnedSplEnumerationFailure = false;
-// Count of distinct unpriced mints currently excluded from wallet balance (for
+// Count of unpriced mints in the most recently completed wallet snapshot (for
 // the throughput-throttle alert in program.ts).
 let unpricedWalletMintCount = 0;
 export function getUnpricedWalletMintCount(): number {
   return unpricedWalletMintCount;
+}
+function recordUnpricedWalletSnapshot(mints: ReadonlySet<string>): void {
+  unpricedWalletMintCount = mints.size;
+  for (const warnedMint of warnedUnpricedWalletMints) {
+    if (!mints.has(warnedMint)) warnedUnpricedWalletMints.delete(warnedMint);
+  }
 }
 function warnUnpricedWalletMintOnce(
   mint: string,
@@ -667,13 +676,12 @@ function warnUnpricedWalletMintOnce(
 ): void {
   if (warnedUnpricedWalletMints.has(mint)) return;
   warnedUnpricedWalletMints.add(mint);
-  unpricedWalletMintCount += 1;
   const amountHuman =
     opts?.amountAtomic !== undefined && opts?.decimals !== undefined
       ? formatTokenAmount(opts.amountAtomic, opts.decimals)
       : "unknown";
   logger.warn(
-    "Wallet token has no resolvable USD price — excluded from wallet balance (fail-closed)",
+    "Wallet token has no finite USD valuation — excluded from wallet balance (fail-closed)",
     {
       mint,
       amount: amountHuman,
@@ -681,6 +689,84 @@ function warnUnpricedWalletMintOnce(
       amountUsd: "$0.00 (excluded)",
     },
   );
+}
+
+interface WalletHolding {
+  readonly amountAtomic: bigint;
+  readonly decimals: number;
+}
+
+function markWalletMintUnpriced(
+  mint: string,
+  amountAtomic: bigint,
+  decimals: number,
+  attemptedSources: string | undefined,
+  unpricedMints: Set<string>,
+): void {
+  unpricedMints.add(mint);
+  warnUnpricedWalletMintOnce(mint, { amountAtomic, decimals, attemptedSources });
+}
+
+function priceWalletSol(
+  lamports: number,
+  price: number | undefined,
+  attemptedSources: string | undefined,
+  unpricedMints: Set<string>,
+): number | null {
+  if (lamports <= 0) return null;
+  if (price === undefined || !Number.isFinite(price) || price <= 0) {
+    markWalletMintUnpriced(SOL_MINT, BigInt(lamports), 9, attemptedSources, unpricedMints);
+    return null;
+  }
+  const amountUsd = (lamports / 1e9) * price;
+  if (Number.isFinite(amountUsd)) return amountUsd;
+  markWalletMintUnpriced(SOL_MINT, BigInt(lamports), 9, attemptedSources, unpricedMints);
+  return null;
+}
+
+function priceWalletHolding(
+  mint: string,
+  holding: WalletHolding,
+  price: number | undefined,
+  attemptedSources: string | undefined,
+  unpricedMints: Set<string>,
+): number | null {
+  if (price === undefined || !Number.isFinite(price) || price <= 0) {
+    markWalletMintUnpriced(
+      mint,
+      holding.amountAtomic,
+      holding.decimals,
+      attemptedSources,
+      unpricedMints,
+    );
+    return null;
+  }
+  const amountUsd = atomicToUnits(holding.amountAtomic, holding.decimals) * price;
+  if (Number.isFinite(amountUsd)) return amountUsd;
+  markWalletMintUnpriced(
+    mint,
+    holding.amountAtomic,
+    holding.decimals,
+    attemptedSources,
+    unpricedMints,
+  );
+  return null;
+}
+
+function addWalletUsd(
+  totalUsd: number,
+  amountUsd: number | null,
+  mint: string,
+  amountAtomic: bigint,
+  decimals: number,
+  attemptedSources: string | undefined,
+  unpricedMints: Set<string>,
+): number {
+  if (amountUsd === null) return totalUsd;
+  const nextTotalUsd = totalUsd + amountUsd;
+  if (Number.isFinite(nextTotalUsd)) return nextTotalUsd;
+  markWalletMintUnpriced(mint, amountAtomic, decimals, attemptedSources, unpricedMints);
+  return totalUsd;
 }
 
 // ─── Meteora DLMM Data API response shape ────────────────────────────────────
@@ -800,6 +886,14 @@ function isObject<T>(v: T): v is T & JsonObject {
   return v !== null && Object.prototype.toString.call(v) === OBJECT_TAG;
 }
 
+function trimOldestCacheEntries<Key, Value>(cache: Map<Key, Value>, maxEntries: number): void {
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) return;
+    cache.delete(oldest);
+  }
+}
+
 /** True when the value is a runtime number (JSON-decoded primitives only). */
 function isNumberValue(v: JsonValue | undefined): v is number {
   return v !== undefined && Object.prototype.toString.call(v) === NUMBER_TAG;
@@ -837,10 +931,6 @@ function asNumber(v: JsonValue | undefined): number | undefined {
 }
 
 /** Return the value when it is a runtime string, else null. */
-function asStringOrNull(v: string | undefined): string | null {
-  return v !== undefined && Object.prototype.toString.call(v) === STRING_TAG ? v : null;
-}
-
 /** Transfer-fee rate fields on a Token-2022 extension (number or string form). */
 interface TransferFeeRate {
   readonly transferFeeBasisPoints?: number | string;
@@ -861,9 +951,29 @@ interface MintExtension {
  * The genuine contract for the RPC payload decoded at the caller's boundary.
  */
 export interface ParsedMintInfo {
-  readonly mintAuthority?: string;
-  readonly freezeAuthority?: string;
+  readonly mintAuthority?: string | null;
+  readonly freezeAuthority?: string | null;
   readonly extensions?: ReadonlyArray<MintExtension>;
+}
+
+/** True only when an RPC parser supplied both authority fields explicitly. */
+export function hasParsedMintAuthorities(
+  parsedInfo: unknown,
+): parsedInfo is ParsedMintInfo &
+  Required<Pick<ParsedMintInfo, "mintAuthority" | "freezeAuthority">> {
+  if (!isObject(parsedInfo)) return false;
+  const mintAuthority = parsedInfo["mintAuthority"];
+  const freezeAuthority = parsedInfo["freezeAuthority"];
+  return (
+    Object.hasOwn(parsedInfo, "mintAuthority") &&
+    Object.hasOwn(parsedInfo, "freezeAuthority") &&
+    (mintAuthority === null || isStringValue(mintAuthority)) &&
+    (freezeAuthority === null || isStringValue(freezeAuthority))
+  );
+}
+
+function finiteUsdOrNull(value: number): number | null {
+  return Number.isFinite(value) ? value : null;
 }
 
 /** True when a basis-point rate is a positive runtime number. */
@@ -2174,13 +2284,18 @@ function priceExitLegs(
   ) {
     return { withdrawnUsd: null, pendingFeeUsd: null };
   }
+  const withdrawnUsd =
+    atomicToUnits(BigInt(withdrawnXAtomic), decimalsX) * priceX +
+    atomicToUnits(BigInt(withdrawnYAtomic), decimalsY) * priceY;
+  const pendingFeeUsd =
+    atomicToUnits(BigInt(pendingFeeXAtomic), decimalsX) * priceX +
+    atomicToUnits(BigInt(pendingFeeYAtomic), decimalsY) * priceY;
+  if (!Number.isFinite(withdrawnUsd) || !Number.isFinite(pendingFeeUsd)) {
+    return { withdrawnUsd: null, pendingFeeUsd: null };
+  }
   return {
-    withdrawnUsd:
-      atomicToUnits(BigInt(withdrawnXAtomic), decimalsX) * priceX +
-      atomicToUnits(BigInt(withdrawnYAtomic), decimalsY) * priceY,
-    pendingFeeUsd:
-      atomicToUnits(BigInt(pendingFeeXAtomic), decimalsX) * priceX +
-      atomicToUnits(BigInt(pendingFeeYAtomic), decimalsY) * priceY,
+    withdrawnUsd,
+    pendingFeeUsd,
   };
 }
 
@@ -2639,6 +2754,7 @@ export const makeAdapterLive = (
       // is safe and keeps the per-cycle safety screening to one RPC call per
       // mint per hour.
       const MINT_AUTHORITIES_CACHE_TTL_MS = 60 * 60 * 1000;
+      const MAX_MINT_AUTHORITIES_CACHE_ENTRIES = 5000;
       interface MintAuthoritiesEntry {
         readonly mintAuthority: string | null;
         readonly freezeAuthority: string | null;
@@ -2976,9 +3092,14 @@ export const makeAdapterLive = (
           const mintPubkey = new PublicKey(mintAddress);
           const info = yield* rpcCall((conn) => conn.getParsedAccountInfo(mintPubkey));
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          const parsed = (info.value?.data as { parsed?: { info?: ParsedMintInfo } })?.parsed?.info;
-          const mintAuthority = asStringOrNull(parsed?.mintAuthority);
-          const freezeAuthority = asStringOrNull(parsed?.freezeAuthority);
+          const parsed = (info.value?.data as { parsed?: { info?: unknown } })?.parsed?.info;
+          if (!hasParsedMintAuthorities(parsed)) {
+            return yield* Effect.fail(
+              new Error(`Mint account ${mintAddress} returned incomplete parsed authority data`),
+            );
+          }
+          const mintAuthority = parsed.mintAuthority;
+          const freezeAuthority = parsed.freezeAuthority;
           // Token-2022 transfer-fee extension (Robinhood rule 4): a non-zero
           // transfer tax is surfaced so the market gate / launch branch can
           // reject the leg unless allowTransferFeeTokens opts in.
@@ -2989,6 +3110,7 @@ export const makeAdapterLive = (
             transferFeeEnabled,
             fetchedAt: Date.now(),
           });
+          trimOldestCacheEntries(mintAuthoritiesCache, MAX_MINT_AUTHORITIES_CACHE_ENTRIES);
           return { mintAuthority, freezeAuthority, transferFeeEnabled };
         });
       }
@@ -3236,6 +3358,7 @@ export const makeAdapterLive = (
 
       const PRICE_CACHE_TTL_MS = 60_000;
       const PRICE_MISS_CACHE_TTL_MS = 10 * 60_000;
+      const MAX_PRICE_CACHE_ENTRIES = 5000;
       const COINGECKO_BATCH_SIZE = 25;
       const COINGECKO_DELAY_MS = 1_200;
 
@@ -3259,6 +3382,7 @@ export const makeAdapterLive = (
 
       function setCachedPrice(mint: string, price: number): void {
         priceCache.set(mint, { price, fetchedAt: Date.now() });
+        trimOldestCacheEntries(priceCache, MAX_PRICE_CACHE_ENTRIES);
         negativePriceCache.delete(mint);
       }
 
@@ -3512,6 +3636,7 @@ export const makeAdapterLive = (
       ): void {
         for (const mint of mints) {
           negativePriceCache.set(mint, Date.now());
+          trimOldestCacheEntries(negativePriceCache, MAX_PRICE_CACHE_ENTRIES);
           prices[mint] = useFallback ? (fallbackPrices.get(mint) ?? 0) : 0;
           if (provenanceOut && !useFallback) {
             provenanceOut.set(mint, sourcesAttempted.join(","));
@@ -3811,6 +3936,7 @@ export const makeAdapterLive = (
       > {
         return Effect.gen(function* () {
           if (!wallet) {
+            recordUnpricedWalletSnapshot(new Set());
             return {
               totalUsd: 0,
               held: new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
@@ -3860,38 +3986,49 @@ export const makeAdapterLive = (
 
           // FAIL-CLOSED valuation: there is deliberately NO fallback price here.
           // The old path valued unresolved SOL at a hardcoded $165, which is how
-          // a SOL-heavy wallet over-reported by ~$27. A token with no resolvable
-          // USD price is SKIPPED with a one-time warn: shrinking the measured
-          // portfolio only pauses new entries — EXITs stay free, so capital is
-          // protected, and sizing keeps its own min floor.
+          // a SOL-heavy wallet over-reported by ~$27. A token with no finite
+          // USD valuation is skipped: shrinking the measured portfolio only
+          // pauses new entries — EXITs stay free, so capital is protected, and
+          // sizing keeps its own min floor.
           let totalUsd = 0;
-
-          const solPrice = prices[SOL_MINT];
-          if (lamports > 0) {
-            if (isNumberValue(solPrice) && solPrice > 0) {
-              totalUsd += (lamports / 1e9) * solPrice;
-            } else {
-              warnUnpricedWalletMintOnce(SOL_MINT, {
-                amountAtomic: BigInt(lamports),
-                decimals: 9,
-                attemptedSources: priceProvenance.get(SOL_MINT),
-              });
-            }
-          }
+          const unpricedWalletMints = new Set<string>();
+          const solAmountAtomic = BigInt(lamports);
+          const solUsd = priceWalletSol(
+            lamports,
+            prices[SOL_MINT],
+            priceProvenance.get(SOL_MINT),
+            unpricedWalletMints,
+          );
+          totalUsd = addWalletUsd(
+            totalUsd,
+            solUsd,
+            SOL_MINT,
+            solAmountAtomic,
+            9,
+            priceProvenance.get(SOL_MINT),
+            unpricedWalletMints,
+          );
 
           for (const [mint, balance] of held) {
-            const price = prices[mint];
-            if (!isNumberValue(price) || price <= 0) {
-              warnUnpricedWalletMintOnce(mint, {
-                amountAtomic: balance.amountAtomic,
-                decimals: balance.decimals,
-                attemptedSources: priceProvenance.get(mint),
-              });
-              continue;
-            }
-            totalUsd += atomicToUnits(balance.amountAtomic, balance.decimals) * price;
+            const amountUsd = priceWalletHolding(
+              mint,
+              balance,
+              prices[mint],
+              priceProvenance.get(mint),
+              unpricedWalletMints,
+            );
+            totalUsd = addWalletUsd(
+              totalUsd,
+              amountUsd,
+              mint,
+              balance.amountAtomic,
+              balance.decimals,
+              priceProvenance.get(mint),
+              unpricedWalletMints,
+            );
           }
 
+          recordUnpricedWalletSnapshot(unpricedWalletMints);
           return { totalUsd, held };
         });
       }
@@ -4952,7 +5089,7 @@ export const makeAdapterLive = (
           const amountAtomic = Number(slot.amountAtomic.toString());
           if (slot.mint === null) return { mint: "unknown", amountAtomic, amountUsd: null };
           const price = prices[slot.mint];
-          if (price === undefined || price <= 0) {
+          if (price === undefined || !Number.isFinite(price) || price <= 0) {
             return { mint: slot.mint, amountAtomic, amountUsd: null };
           }
           const decimals = yield* getTokenMeta(slot.mint).pipe(
@@ -4960,10 +5097,11 @@ export const makeAdapterLive = (
             Effect.catch(() => Effect.succeed(null)),
           );
           if (decimals === null) return { mint: slot.mint, amountAtomic, amountUsd: null };
+          const amountUsd = atomicToUnits(BigInt(slot.amountAtomic), decimals) * price;
           return {
             mint: slot.mint,
             amountAtomic,
-            amountUsd: atomicToUnits(BigInt(slot.amountAtomic), decimals) * price,
+            amountUsd: finiteUsdOrNull(amountUsd),
           };
         });
       }
@@ -5182,11 +5320,20 @@ export const makeAdapterLive = (
           }).pipe(Effect.catch(() => Effect.succeed(EMPTY_TOKEN_PRICES)));
           const priceX = prices[tokenXMint];
           const priceY = prices[tokenYMint];
-          if (priceX == null || priceX <= 0 || priceY == null || priceY <= 0) return null;
-          return (
+          if (
+            priceX == null ||
+            !Number.isFinite(priceX) ||
+            priceX <= 0 ||
+            priceY == null ||
+            !Number.isFinite(priceY) ||
+            priceY <= 0
+          ) {
+            return null;
+          }
+          const netFeesUsd =
             (netFeeX / 10 ** dlmm.tokenX.mint.decimals) * priceX +
-            (netFeeY / 10 ** dlmm.tokenY.mint.decimals) * priceY
-          );
+            (netFeeY / 10 ** dlmm.tokenY.mint.decimals) * priceY;
+          return finiteUsdOrNull(netFeesUsd);
         }).pipe(
           // SAFETY: Pricing is best-effort after a confirmed claim — any pricing failure resolves to null (never 0, never the mark) so callers book NULL realized PnL.
           Effect.catch(() => Effect.succeed(null as number | null)),
@@ -5221,8 +5368,8 @@ export const makeAdapterLive = (
             Effect.map((meta) => meta.decimals),
           );
           const price = prices[targetMint];
-          if (price === undefined || price <= 0) return null;
-          return (Number(outputAtomic) / 10 ** decimals) * price;
+          if (price === undefined || !Number.isFinite(price) || price <= 0) return null;
+          return finiteUsdOrNull((Number(outputAtomic) / 10 ** decimals) * price);
         });
       }
       function broadcastRewardClaimTxs(claimTxs: ReadonlyArray<Transaction>) {
@@ -5265,7 +5412,7 @@ export const makeAdapterLive = (
         return Effect.gen(function* () {
           const mint = rewardMintOrUnknown(slot.mint);
           const price = mint === "unknown" ? undefined : prices[mint];
-          if (price === undefined || price <= 0) {
+          if (price === undefined || !Number.isFinite(price) || price <= 0) {
             if (mint !== "unknown") {
               logger.warn("Reward mint price unavailable — recording raw amount only", {
                 pool: poolAddress,
@@ -5285,10 +5432,11 @@ export const makeAdapterLive = (
             });
             return { mint, amountAtomic: slot.amountAtomic, amountUsd: null };
           }
+          const amountUsd = (slot.amountAtomic / Math.pow(10, decimals)) * price;
           return {
             mint,
             amountAtomic: slot.amountAtomic,
-            amountUsd: (slot.amountAtomic / Math.pow(10, decimals)) * price,
+            amountUsd: finiteUsdOrNull(amountUsd),
           };
         });
       }
@@ -5765,6 +5913,14 @@ export const makeAdapterLive = (
               newLowerBinId,
               newUpperBinId,
             });
+            if (plan === null) {
+              return yield* Effect.fail(
+                new AdapterError({
+                  message: "Cannot simulate a rebalance with negative or empty token amounts",
+                  poolAddress,
+                }),
+              );
+            }
             const simulation = yield* Effect.tryPromise(() =>
               dlmm.simulateRebalancePosition(
                 positionPubkey,
@@ -6259,6 +6415,14 @@ export const makeAdapterLive = (
               newUpperBinId,
               ...(topUp ? { topUp } : undefined),
             });
+            if (plan === null) {
+              return yield* Effect.fail(
+                new AdapterError({
+                  message: "Cannot execute a rebalance with negative or empty token amounts",
+                  poolAddress,
+                }),
+              );
+            }
             // Simulation first: the response carries the quoted amounts and the
             // bin-array/bitmap coverage the instruction builder needs.
             const simulation = yield* Effect.tryPromise(() =>

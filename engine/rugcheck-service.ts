@@ -291,3 +291,46 @@ export async function getRugCheckReport(
     return null;
   }
 }
+
+const RUGCHECK_REPORT_TTL_MS = 60 * 60_000;
+const RUGCHECK_FAILURE_RETRY_MS = 60_000;
+const MAX_RUGCHECK_CACHE_ENTRIES = 1000;
+
+interface RugCheckCacheEntry {
+  readonly report: RugCheckReport | null;
+  readonly expiresAt: number;
+}
+
+const rugcheckReportCache = new Map<string, RugCheckCacheEntry>();
+
+/** Test and maintenance hook; production callers rely on TTL expiry. */
+export function clearRugCheckReportCache(): void {
+  rugcheckReportCache.clear();
+}
+
+/** Cache reports for an hour and failures briefly so outages can recover. */
+export async function getCachedRugCheckReport(
+  mint: string,
+  options: {
+    readonly baseUrl?: string;
+    readonly timeoutMs?: number;
+    readonly fetchImpl?: FetchLike;
+  } = {},
+): Promise<RugCheckReport | null> {
+  const now = Date.now();
+  const cached = rugcheckReportCache.get(mint);
+  if (cached !== undefined && now < cached.expiresAt) return cached.report;
+  if (cached !== undefined) rugcheckReportCache.delete(mint);
+
+  const report = await getRugCheckReport(mint, options);
+  rugcheckReportCache.set(mint, {
+    report,
+    expiresAt: Date.now() + (report === null ? RUGCHECK_FAILURE_RETRY_MS : RUGCHECK_REPORT_TTL_MS),
+  });
+  while (rugcheckReportCache.size > MAX_RUGCHECK_CACHE_ENTRIES) {
+    const oldest = rugcheckReportCache.keys().next().value;
+    if (oldest === undefined) break;
+    rugcheckReportCache.delete(oldest);
+  }
+  return report;
+}

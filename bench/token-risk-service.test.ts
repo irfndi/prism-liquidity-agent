@@ -280,6 +280,23 @@ describe("token-risk-service", () => {
     }
   });
 
+  it("downgrades expired verification after refresh failure but retains stale hard-risk flags", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const t0 = Date.now();
+      await consultTokenRisks([USDC_MINT], ENABLED, {
+        fetchImpl: okFetch([{ address: USDC_MINT, isVerified: true, audit: { isSus: true } }]),
+      });
+      vi.setSystemTime(t0 + 31 * 60_000);
+
+      const stale = await consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: failFetch() });
+      expect(stale.get(USDC_MINT)?.isVerified).toBeNull();
+      expect(stale.get(USDC_MINT)?.isSus).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("(12) a GoPlus hard-risk merges into the result even when Jupiter omits the mint", async () => {
     const jupiterFetch: FetchLike = async () => new Response("[]", { status: 200 });
     const goPlusFetch: FetchLike = async (input) => {

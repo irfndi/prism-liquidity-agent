@@ -9,6 +9,7 @@ import {
   parseMajorSpotPrices,
   priceMissTtlForMint,
   MAJOR_PRICE_MISS_CACHE_TTL_MS,
+  getUnpricedWalletMintCount,
 } from "../engine/adapter-service.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
@@ -148,6 +149,58 @@ describe("AdapterService wallet balance reconciliation", () => {
     } finally {
       restore();
     }
+  });
+
+  it("reports the current snapshot's unpriced mint count", async () => {
+    const restore = mockJupiterPrices({});
+    vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(0);
+    mockTokenAccountsByProgram([
+      { mint: "UnknownMintOne111111111111111111111111111", amount: "1000000", decimals: 6 },
+      { mint: "UnknownMintTwo111111111111111111111111111", amount: "2000000", decimals: 6 },
+    ]);
+    try {
+      await readWalletBalance();
+      expect(getUnpricedWalletMintCount()).toBe(2);
+
+      mockTokenAccountsByProgram([]);
+      await readWalletBalance();
+      expect(getUnpricedWalletMintCount()).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps null and unparsed mint RPC responses unknown and uncached", async () => {
+    let calls = 0;
+    const mint = Keypair.generate().publicKey.toBase58();
+    vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(async () => {
+      calls += 1;
+      const value =
+        calls === 1
+          ? null
+          : {
+              executable: false,
+              lamports: 1,
+              owner: Keypair.generate().publicKey,
+              rentEpoch: 0,
+              data: Buffer.alloc(0),
+            };
+      // SAFETY: The fixture deliberately supplies a null/unparsed RPC value to exercise validation.
+      return { context: { slot: calls }, value } as never;
+    });
+
+    const layer = buildAdapterLayerWithWallet();
+    const program = Effect.gen(function* () {
+      const adapter = yield* AdapterService;
+      const first = yield* Effect.result(adapter.getMintAuthorities(mint));
+      const second = yield* Effect.result(adapter.getMintAuthorities(mint));
+      return { first, second };
+    }).pipe(Effect.provide(layer));
+
+    const { first, second } = await Effect.runPromise(program);
+    expect(first._tag).toBe("Failure");
+    expect(second._tag).toBe("Failure");
+    expect(calls).toBe(2);
   });
 
   it("resolves live prices for every token instead of any hardcoded fallback", async () => {

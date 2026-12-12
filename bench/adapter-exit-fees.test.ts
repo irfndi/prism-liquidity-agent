@@ -505,6 +505,28 @@ describe("AdapterService.claimFees netFeesUsd", () => {
     }
   });
 
+  it("records an overflowing net claim USD value as unknown", async () => {
+    dlmmState.current = makeFakeDlmm({
+      positionData: makePositionData({ feeY: new BN(25_000_000) }),
+    });
+    mockRpcSendPipeline();
+    const restore = mockPrices({
+      [TOKEN_X.toBase58()]: 150,
+      [TOKEN_Y.toBase58()]: 1e308,
+    });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.claimFees(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      expect(result.netFeesUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
   it("returns null netFeesUsd when either leg is unpriceable", async () => {
     dlmmState.current = makeFakeDlmm({
       positionData: makePositionData({ feeY: new BN(25_000_000) }),
