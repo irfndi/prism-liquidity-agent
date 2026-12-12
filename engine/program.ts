@@ -7625,7 +7625,10 @@ export const program = Effect.gen(function* () {
     memory,
     trackedPositions,
     [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
-    config.reconcileAdoptExternalPositions !== false,
+    // Paper books never adopt chain positions: a paper profile that happens
+    // to carry a wallet key would otherwise book the live wallet's positions
+    // as $0-basis shadow rows (observed in field DBs, 2026-12-12).
+    config.paperTrading !== true && config.reconcileAdoptExternalPositions !== false,
   );
   refreshPoolsToScan(initialReconcileResult);
 
@@ -17928,7 +17931,8 @@ export const program = Effect.gen(function* () {
           ...reconcileRequestedPools,
         ]),
       ],
-      config.reconcileAdoptExternalPositions !== false,
+      // Paper books never adopt chain positions (see initial reconcile).
+      config.paperTrading !== true && config.reconcileAdoptExternalPositions !== false,
     );
     reconcileRequestedPools.clear();
     refreshPoolsToScan(reconcileResult);

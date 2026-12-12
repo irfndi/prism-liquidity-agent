@@ -10,6 +10,8 @@ import {
   loadPersistedCache,
   savePersistedCache,
   metaCacheKey,
+  isMintPrefixSymbol,
+  TOKEN_META_CACHE_NAMESPACE,
   type CacheEntry,
   type TokenMeta,
   type TokenMetadataDb,
@@ -158,5 +160,26 @@ describe("persistence helpers", () => {
     const { db, store } = makeFakeDb();
     store.set(metaCacheKey("ns"), "{{{ not json");
     expect(runSync(loadPersistedCache(db, "ns"))).toEqual(new Map());
+  });
+});
+
+describe("isMintPrefixSymbol / namespace", () => {
+  const STONK_MINT = "6GmAFSYs4gk3FDao5FzzySQpPZaWsa4rUJHacpMpUNgx";
+
+  it("flags the mint-prefix fallback for the field mint", () => {
+    expect(isMintPrefixSymbol("6GmA", STONK_MINT)).toBe(true);
+    expect(isMintPrefixSymbol(STONK_MINT.slice(0, 4), STONK_MINT)).toBe(true);
+  });
+
+  it("does not flag real symbols or empty strings", () => {
+    expect(isMintPrefixSymbol("STONK", STONK_MINT)).toBe(false);
+    expect(isMintPrefixSymbol("SOL", STONK_MINT)).toBe(false);
+    expect(isMintPrefixSymbol("", STONK_MINT)).toBe(false);
+    expect(isMintPrefixSymbol("6GmB", STONK_MINT)).toBe(false);
+  });
+
+  it("pins the shared adapter cache namespace", () => {
+    expect(TOKEN_META_CACHE_NAMESPACE).toBe("adapter");
+    expect(metaCacheKey(TOKEN_META_CACHE_NAMESPACE)).toBe("token_meta_cache:adapter");
   });
 });

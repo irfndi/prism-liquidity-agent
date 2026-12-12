@@ -40,7 +40,14 @@ import {
 } from "./services.js";
 import { ConfigService, parseRpcPoolUrls } from "./config-service.js";
 import { DbService } from "./services.js";
-import { loadPersistedCache, savePersistedCache, type CacheEntry } from "./token-metadata-cache.js";
+import {
+  loadPersistedCache,
+  savePersistedCache,
+  isMintPrefixSymbol,
+  shouldRefresh,
+  TOKEN_META_CACHE_NAMESPACE,
+  type CacheEntry,
+} from "./token-metadata-cache.js";
 import {
   effectGetOpenPositions,
   PositionCrawlCache,
@@ -1373,6 +1380,44 @@ function parseHeliusTokenMeta(mint: string, json: HeliusAssetResponse | null): T
   return meta;
 }
 
+/** First candidate carrying a real (non-mint-prefix) symbol, in order. */
+export function firstRealSymbolMeta(
+  mint: string,
+  candidates: ReadonlyArray<TokenMeta | null>,
+): TokenMeta | null {
+  for (const candidate of candidates) {
+    if (candidate !== null && !isMintPrefixSymbol(candidate.symbol, mint)) return candidate;
+  }
+  return null;
+}
+
+/** First non-null candidate's decimals, else the cached fallback. */
+export function firstDefinedDecimals(
+  candidates: ReadonlyArray<TokenMeta | null>,
+  fallback: number | undefined,
+): number | undefined {
+  for (const candidate of candidates) {
+    if (candidate !== null) return candidate.decimals;
+  }
+  return fallback;
+}
+
+/** Mint-prefix fallback meta carrying the first defined candidate price. */
+export function fallbackTokenMeta(
+  mint: string,
+  decimals: number,
+  prices: ReadonlyArray<number | undefined>,
+): TokenMeta {
+  const meta: MutableTokenMeta = { symbol: mint.slice(0, 4), decimals };
+  for (const price of prices) {
+    if (price !== undefined) {
+      attachTokenPrice(meta, price);
+      break;
+    }
+  }
+  return meta;
+}
+
 /** True when the cached bins-around entry covers this half-range and is fresh. */
 function isBinsAroundMemoFresh(
   memo: ActiveBinMemo | undefined,
@@ -2431,7 +2476,7 @@ export const makeAdapterLive = (
       // restarts) and written back on startup.
       const tokenMetaCache = new Map<string, CacheEntry>();
       const HELIUS_ASSET_CACHE_TTL_MS = 5 * 60 * 1000;
-      const TOKEN_META_NAMESPACE = "adapter";
+      const TOKEN_META_NAMESPACE = TOKEN_META_CACHE_NAMESPACE;
 
       // Seed the in-memory token-metadata cache from the persisted SQLite copy
       // so a restart does not re-burn keyed Helius lookups for already-known
@@ -2921,16 +2966,18 @@ export const makeAdapterLive = (
             decimals: coin.decimals,
           };
           attachTokenPrice(meta, coin.priceUsd ?? undefined);
-          yield* persistTokenMeta(mint, meta);
           return meta;
         });
       }
 
       // Standard Solana RPC probe (keyless): parsed account info exposes
       // decimals for any SPL mint via the Token Program (works on mainnet-beta
-      // and every other standard RPC). Preferred over Helius DAS getAsset so
-      // the shared Helius key is NOT burned on the hot decimals path — the
-      // public RPC serves this for free. Does NOT call Helius DAS getAsset.
+      // and every other standard RPC). Decimals only — it never carries a
+      // symbol, so resolution consults it only after the symbol-bearing
+      // sources (DefiLlama, Helius DAS) missed and no decimals are known
+      // yet. Does NOT call Helius DAS getAsset; does not persist (the
+      // resolver owns persistence so a prefix symbol is never cached as a
+      // definitive result).
       function probeRpcTokenMeta(mint: string): Effect.Effect<TokenMeta | null, never> {
         return Effect.gen(function* () {
           const mintPubkey = new PublicKey(mint);
@@ -2940,7 +2987,6 @@ export const makeAdapterLive = (
           const decimals = extractRpcMintDecimals(info);
           if (decimals === null) return null;
           const meta = { symbol: mint.slice(0, 4), decimals };
-          yield* persistTokenMeta(mint, meta);
           return meta;
         });
       }
@@ -2954,6 +3000,61 @@ export const makeAdapterLive = (
           const json = yield* fetchHeliusAsset(mint).pipe(Effect.catch(() => Effect.succeed(null)));
           const meta = parseHeliusTokenMeta(mint, json);
           if (meta === null) return null;
+          return meta;
+        });
+      }
+
+      // Resolve metadata with no usable cache entry. Symbol-bearing sources
+      // (DefiLlama, then Helius DAS) are consulted BEFORE the mint-prefix
+      // fallback: the standard-RPC probe exposes only decimals, so returning
+      // its prefix symbol early (the old order) cached `mint.slice(0, 4)`
+      // forever and the real symbol was never fetched — field bug: STONK
+      // positions stored as "6GmA". A prefix result is persisted ONLY as a
+      // negative result; its fresh fetchedAt suppresses re-probes for the
+      // soft-refresh window (see getTokenMeta), after which a symbol that
+      // became available later can still upgrade the entry. Helius stays
+      // behind its existing pacing/cache (fetchHeliusAssetCached) and is
+      // never called when no key is configured or DAS is disabled.
+      function resolveUncachedTokenMeta(
+        mint: string,
+        cachedDecimals: number | undefined,
+      ): Effect.Effect<TokenMeta, Error> {
+        return Effect.gen(function* () {
+          // Fast path: known mints (SOL, USDC, USDT, etc.) — no network.
+          const known = KNOWN_MINT_DECIMALS.get(mint);
+          if (known) {
+            yield* persistTokenMeta(mint, known);
+            return known;
+          }
+          const defillamaMeta = yield* probeDefillamaTokenMeta(mint);
+          const defillamaReal = firstRealSymbolMeta(mint, [defillamaMeta]);
+          if (defillamaReal !== null) {
+            yield* persistTokenMeta(mint, defillamaReal);
+            return defillamaReal;
+          }
+          // fetchHeliusAsset itself short-circuits to null when no key is
+          // configured or DAS is disabled, so no gate is needed here. Only
+          // reached when DefiLlama carried no real symbol — keyless-first.
+          const heliusMeta = yield* probeHeliusTokenMeta(mint);
+          const heliusReal = firstRealSymbolMeta(mint, [heliusMeta]);
+          if (heliusReal !== null) {
+            yield* persistTokenMeta(mint, heliusReal);
+            return heliusReal;
+          }
+          let decimals = firstDefinedDecimals([defillamaMeta, heliusMeta], cachedDecimals);
+          if (decimals === undefined) {
+            const rpcMeta = yield* probeRpcTokenMeta(mint);
+            decimals = rpcMeta?.decimals;
+          }
+          if (decimals === undefined) {
+            return yield* Effect.fail(
+              new Error(`Cannot resolve decimals for mint ${mint} via standard RPC or Helius`),
+            );
+          }
+          const meta = fallbackTokenMeta(mint, decimals, [
+            defillamaMeta?.priceUsd,
+            heliusMeta?.priceUsd,
+          ]);
           yield* persistTokenMeta(mint, meta);
           return meta;
         });
@@ -2962,29 +3063,17 @@ export const makeAdapterLive = (
       function getTokenMeta(mint: string): Effect.Effect<TokenMeta, Error> {
         return Effect.gen(function* () {
           const cachedEntry = tokenMetaCache.get(mint);
-          if (cachedEntry) return cachedEntry.meta;
-
-          // Fast path: known mints (SOL, USDC, USDT, etc.) — no network.
-          const known = KNOWN_MINT_DECIMALS.get(mint);
-          if (known) {
-            yield* persistTokenMeta(mint, known);
-            return known;
+          if (cachedEntry && !isMintPrefixSymbol(cachedEntry.meta.symbol, mint)) {
+            return cachedEntry.meta;
           }
-
-          const defillamaMeta = yield* probeDefillamaTokenMeta(mint);
-          if (defillamaMeta !== null) return defillamaMeta;
-
-          const rpcMeta = yield* probeRpcTokenMeta(mint);
-          if (rpcMeta !== null) return rpcMeta;
-
-          if (config.heliusApiKey) {
-            const heliusMeta = yield* probeHeliusTokenMeta(mint);
-            if (heliusMeta !== null) return heliusMeta;
+          // Prefix-fallback entries are negative results: serve them only
+          // inside the soft-refresh window, then re-probe so metadata that
+          // became available later upgrades the symbol instead of leaving
+          // the mint prefix cached (and persisted) forever.
+          if (cachedEntry && !shouldRefresh(cachedEntry.fetchedAt, Date.now())) {
+            return cachedEntry.meta;
           }
-
-          return yield* Effect.fail(
-            new Error(`Cannot resolve decimals for mint ${mint} via standard RPC or Helius`),
-          );
+          return yield* resolveUncachedTokenMeta(mint, cachedEntry?.meta.decimals);
         });
       }
 

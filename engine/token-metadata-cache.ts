@@ -55,6 +55,23 @@ export function isStale(fetchedAt: number, now: number): boolean {
   return now - fetchedAt > TOKEN_META_HARD_TTL_MS;
 }
 
+/**
+ * Cache namespace the adapter persists resolved token metadata under.
+ * Single source of truth so read-side consumers (CLI enrichment) load the
+ * same persisted copy the engine writes.
+ */
+export const TOKEN_META_CACHE_NAMESPACE = "adapter";
+
+/**
+ * True when `symbol` is the mint-prefix fallback (`mint.slice(0, 4)`) rather
+ * than a real token symbol. A real symbol that coincidentally equals the
+ * mint prefix is indistinguishable from the fallback — treating it as a
+ * fallback only costs a periodic re-probe, never a wrong display.
+ */
+export function isMintPrefixSymbol(symbol: string, mint: string): boolean {
+  return symbol.length > 0 && symbol === mint.slice(0, 4);
+}
+
 /** Persistent SQLite metadata key for a cache namespace. */
 export function metaCacheKey(namespace: string): string {
   return `token_meta_cache:${namespace}`;

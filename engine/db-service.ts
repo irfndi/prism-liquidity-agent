@@ -594,6 +594,18 @@ export const DbLive = (dbPath?: string) =>
             return row ? Number(row.current_price) : null;
           }),
 
+        getLatestSnapshot: (poolAddress) =>
+          Effect.sync(() => {
+            const row = queryOne<DbRow>(
+              db,
+              `SELECT * FROM pool_snapshots
+               WHERE pool_address = ?
+               ORDER BY timestamp DESC LIMIT 1`,
+              poolAddress,
+            );
+            return row ? rowToSnapshot(row) : null;
+          }),
+
         updatePositionValue: (positionId, currentValueUsd, highestValueUsd) =>
           Effect.sync(() => {
             if (highestValueUsd !== undefined) {

@@ -12,6 +12,8 @@ async function runAsync<T, E>(
 import {
   computeClosedTradeStats,
   computeSummary,
+  displaySymbolFor,
+  enrichPositionSymbols,
   enterEvidenceFromMetadata,
   exitReasonFromMetadata,
   exitReasonTag,
@@ -22,6 +24,11 @@ import {
   toJsonOutput,
   toHistoryJsonOutput,
 } from "../cli/portfolio.js";
+import {
+  serializeCache,
+  metaCacheKey,
+  TOKEN_META_CACHE_NAMESPACE,
+} from "../engine/token-metadata-cache.js";
 import type { PositionRecord } from "../engine/db-service.js";
 // Per-field defaulting split out of makePosition to stay under the complexity cap;
 // each helper returns a partial of the same defaulted values makePosition always produced.
@@ -519,6 +526,128 @@ describe("portfolio — DB integration", () => {
     expect(summary.totalCurrentValueUsd).toBe(3000);
     expect(summary.totalUnrealizedPnlUsd).toBe(0);
     expect(summary.positionCount).toBe(2);
+  });
+});
+
+describe("legacy mint-prefix symbol enrichment", () => {
+  const STONK_MINT = "6GmAFSYs4gk3FDao5FzzySQpPZaWsa4rUJHacpMpUNgx";
+  const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+  function enrichmentSnapshot(poolAddress: string, tokenXSymbol: string) {
+    return {
+      poolAddress,
+      timestamp: 1_800_000_000_000,
+      activeBinId: 5000,
+      tvlUsd: 100_000,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 60,
+      currentPrice: 150,
+      binStep: 10,
+      tokenXSymbol,
+      tokenYSymbol: "USDC",
+      binArray: {
+        lowerBinId: 4980,
+        upperBinId: 5020,
+        bins: [],
+        activeBinId: 5000,
+        binStep: 10,
+        reservesKnown: true,
+      },
+      tokenXMint: STONK_MINT,
+      tokenYMint: USDC_MINT,
+    };
+  }
+
+  it("displaySymbolFor only replaces a stored mint-prefix symbol", () => {
+    expect(displaySymbolFor("6GmA", STONK_MINT, "STONK")).toBe("STONK");
+    expect(displaySymbolFor("STONK", STONK_MINT, "OTHER")).toBe("STONK");
+    expect(displaySymbolFor("6GmA", STONK_MINT, "6GmA")).toBe("6GmA");
+    expect(displaySymbolFor("6GmA", undefined, "STONK")).toBe("6GmA");
+    expect(displaySymbolFor("6GmA", STONK_MINT, undefined)).toBe("6GmA");
+  });
+
+  it("enrichPositionSymbols resolves per-pool leg mints without mutating inputs", () => {
+    const pos = makePosition({
+      poolAddress: "pool-stonk",
+      tokenXSymbol: "6GmA",
+      tokenYSymbol: "USDC",
+    });
+    const enriched = enrichPositionSymbols(
+      [pos],
+      new Map([["pool-stonk", { tokenXMint: STONK_MINT, tokenYMint: USDC_MINT }]]),
+      new Map([[STONK_MINT, "STONK"]]),
+    );
+    expect(enriched[0]?.tokenXSymbol).toBe("STONK");
+    expect(enriched[0]?.tokenYSymbol).toBe("USDC");
+    expect(pos.tokenXSymbol).toBe("6GmA");
+  });
+
+  it("readPositionsWithPending enriches from the latest snapshot symbol", async () => {
+    const positions = await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "pool-stonk",
+            tokenXSymbol: "6GmA",
+            tokenYSymbol: "USDC",
+          }),
+        );
+        yield* db.saveSnapshot(enrichmentSnapshot("pool-stonk", "STONK"));
+        return yield* readPositionsWithPending(db);
+      }),
+      DbLive(":memory:"),
+    );
+    expect(positions[0]?.tokenXSymbol).toBe("STONK");
+    expect(positions[0]?.tokenYSymbol).toBe("USDC");
+  });
+
+  it("readPositionsWithPending enriches from the persisted metadata cache", async () => {
+    const positions = await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "pool-stonk",
+            tokenXSymbol: "6GmA",
+            tokenYSymbol: "USDC",
+          }),
+        );
+        // Snapshot itself was written during the bug window (prefix symbol),
+        // but the persisted adapter cache now carries the real symbol.
+        yield* db.saveSnapshot(enrichmentSnapshot("pool-stonk", "6GmA"));
+        yield* db.setMetadata(
+          metaCacheKey(TOKEN_META_CACHE_NAMESPACE),
+          serializeCache(
+            new Map([
+              [STONK_MINT, { meta: { symbol: "STONK", decimals: 6 }, fetchedAt: Date.now() }],
+            ]),
+          ),
+        );
+        return yield* readPositionsWithPending(db);
+      }),
+      DbLive(":memory:"),
+    );
+    expect(positions[0]?.tokenXSymbol).toBe("STONK");
+  });
+
+  it("leaves the stored symbol unchanged when no real symbol is known", async () => {
+    const positions = await runAsync(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "pool-stonk",
+            tokenXSymbol: "6GmA",
+            tokenYSymbol: "USDC",
+          }),
+        );
+        return yield* readPositionsWithPending(db);
+      }),
+      DbLive(":memory:"),
+    );
+    expect(positions[0]?.tokenXSymbol).toBe("6GmA");
   });
 });
 
