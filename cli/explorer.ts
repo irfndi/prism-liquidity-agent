@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { Command } from "commander";
 import { Effect, Layer } from "effect";
 import { PublicKey } from "@solana/web3.js";
@@ -45,6 +45,13 @@ function parseLimit(raw: string | undefined, fallback: number): number {
   const parsed = Math.trunc(Number(raw ?? fallback));
   if (!Number.isFinite(parsed) || parsed < 1) return fallback;
   return Math.min(parsed, 200);
+}
+
+/** Share-window days: its own 366-day bound (the 200 detail cap must not shrink it). */
+function parseDays(raw: string | undefined): number {
+  const parsed = Math.trunc(Number(raw ?? 90));
+  if (!Number.isFinite(parsed) || parsed < 1) return 90;
+  return Math.min(parsed, 366);
 }
 
 function shortAddress(address: string): string {
@@ -168,6 +175,13 @@ function formatPoolBins(view: PoolView, decimals: PoolDecimals): string[] {
     "",
     `Bins ${view.bins.lowerBinId}..${view.bins.upperBinId} around active (stocked ${stocked.length}/${view.bins.bins.length})`,
   ];
+  // No detailed position => no decimals source: reserves stay in atomic
+  // units and must be labeled as such, never dressed as token amounts.
+  if (decimals.x === undefined || decimals.y === undefined) {
+    lines.push(
+      "  (reserve amounts in atomic units — token decimals unavailable: no position detail read succeeded)",
+    );
+  }
   for (const bin of stocked) {
     lines.push(
       `  bin ${bin.binId}  price ${bin.price}  X ${humanAmount(bin.reserveX.toString(), decimals.x)}  Y ${humanAmount(bin.reserveY.toString(), decimals.y)}`,
@@ -217,7 +231,7 @@ function formatBinOwnerLines(view: PoolView): string[] {
   return lines;
 }
 
-function formatPoolText(view: PoolView): string {
+export function formatPoolText(view: PoolView): string {
   const { pool } = view;
   const decimals = poolDecimals(view);
   const lines: string[] = [
@@ -268,7 +282,7 @@ interface PoolJson {
   readonly binOwners: ReadonlyArray<BinOwners>;
 }
 
-function poolToJson(view: PoolView): PoolJson {
+export function poolToJson(view: PoolView): PoolJson {
   return {
     pool: view.pool,
     fetchedSlot: view.fetchedSlot,
@@ -276,7 +290,7 @@ function poolToJson(view: PoolView): PoolJson {
     detailed: view.detailed,
     truncated: view.truncated,
     bins:
-      view.bins === null
+      view.bins === null || view.bins.reservesKnown === false
         ? null
         : view.bins.bins.map((b) => ({
             binId: b.binId,
@@ -309,6 +323,8 @@ interface WalletRow {
 interface WalletView {
   readonly rows: ReadonlyArray<WalletRow>;
   readonly discovered: number;
+  /** Rows whose full position detail read succeeded (subset of rows). */
+  readonly detailed: number;
   readonly truncated: boolean;
 }
 
@@ -379,7 +395,13 @@ async function loadWalletView(
       const pairByPool = yield* resolvePairs(adapter, selected);
       const rows: WalletRow[] = [];
       for (const row of selected) rows.push(yield* walletRowFor(adapter, row, pairByPool));
-      return { rows, discovered: filtered.length, truncated: filtered.length > rows.length };
+      const detailed = rows.filter((r) => r.detail !== null).length;
+      return {
+        rows,
+        discovered: filtered.length,
+        detailed,
+        truncated: filtered.length > rows.length || detailed < rows.length,
+      };
     }),
   );
 }
@@ -393,11 +415,11 @@ function walletFeesText(row: WalletRow): string {
   return `${pending} · claimed ${humanAmount(row.detail.claimedFeeXAtomic, row.detail.decimalsX)} X / ${humanAmount(row.detail.claimedFeeYAtomic, row.detail.decimalsY)} Y`;
 }
 
-function formatWalletText(walletAddress: string, view: WalletView): string {
+export function formatWalletText(walletAddress: string, view: WalletView): string {
   const lines = [
     `Wallet ${walletAddress}`,
-    `Open DLMM positions: ${view.rows.length} shown of ${view.discovered} discovered` +
-      (view.truncated ? " (capped by --limit)" : ""),
+    `Open DLMM positions: ${view.rows.length} shown (${view.detailed} detailed) of ${view.discovered} discovered` +
+      (view.truncated ? " (capped by --limit or partial detail reads)" : ""),
     "Closed positions are not reconstructed here — this view is open positions only.",
   ];
   const byPool = new Map<string, WalletRow[]>();
@@ -420,12 +442,18 @@ function formatWalletText(walletAddress: string, view: WalletView): string {
 
 interface WalletJson {
   readonly discovered: number;
+  readonly detailed: number;
   readonly truncated: boolean;
   readonly positions: ReadonlyArray<WalletRow>;
 }
 
-function walletToJson(view: WalletView): WalletJson {
-  return { discovered: view.discovered, truncated: view.truncated, positions: view.rows };
+export function walletToJson(view: WalletView): WalletJson {
+  return {
+    discovered: view.discovered,
+    detailed: view.detailed,
+    truncated: view.truncated,
+    positions: view.rows,
+  };
 }
 
 // ─── share (own ledger) ──────────────────────────────────────────────────────
@@ -522,11 +550,14 @@ export function registerExplorerCommands(program: Command): void {
     .option("--out <path>", "Also write the sealed JSON artifact to a file")
     .action(async (options: { json?: boolean; days?: string; out?: string }) => {
       try {
-        const days = Math.min(parseLimit(options.days, 90), 366);
-        const card = await loadShareCard(days);
+        const days = parseDays(options.days);
+        const loadCard = () => loadShareCard(days);
+        const card = options.json === true ? await withConsoleOnStderr(loadCard) : await loadCard();
         const artifact = { payload: card.payload, seal: card.seal };
         if (options.out !== undefined) {
           writeFileSync(options.out, `${JSON.stringify(artifact, null, 2)}\n`, { mode: 0o600 });
+          // Creation mode does not tighten a pre-existing file's permissions.
+          chmodSync(options.out, 0o600);
         }
         console.log(options.json === true ? JSON.stringify(artifact, null, 2) : card.text);
       } catch (err) {

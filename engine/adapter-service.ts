@@ -5920,7 +5920,15 @@ export const makeAdapterLive = (
                 binLiquidity: bin.binLiquidity,
               })),
             };
-          }).pipe(Effect.catch(() => Effect.succeed(null))),
+          }).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+            // Deadline like getPositionTokenAmounts: a stalled SDK read must
+            // not hang a whole explorer view — fail-open to null per position.
+            Effect.timeoutOrElse({
+              duration: RPC_REQUEST_TIMEOUT_MS,
+              orElse: () => Effect.succeed(null),
+            }),
+          ),
 
         getWalletPositionsFromDatapi: (walletAddress) =>
           Effect.gen(function* () {

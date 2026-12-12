@@ -450,8 +450,14 @@ export const SHARE_METHODOLOGY =
  */
 export function buildShareCard(input: ShareCardInput): ShareCard {
   const daily = dailyRealizedPnl(input.closes, input.days, input.nowMs);
-  const windowStart = input.nowMs - daily.days * DAY_MS;
-  const inWindow = input.closes.filter((c) => c.closedAtMs !== null && c.closedAtMs >= windowStart);
+  // Same UTC day bounds the daily calendar buckets into — a rolling
+  // now-minus-days window would count closes the calendar excludes.
+  const todayStart = Math.floor(input.nowMs / DAY_MS) * DAY_MS;
+  const windowStart = todayStart - (daily.days - 1) * DAY_MS;
+  const windowEnd = todayStart + DAY_MS;
+  const inWindow = input.closes.filter(
+    (c) => c.closedAtMs !== null && c.closedAtMs >= windowStart && c.closedAtMs < windowEnd,
+  );
   const priced = inWindow.filter(
     (c) => c.realizedPnlUsd !== null && Number.isFinite(c.realizedPnlUsd),
   );

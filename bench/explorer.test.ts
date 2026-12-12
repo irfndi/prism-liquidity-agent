@@ -11,7 +11,7 @@
  * - invalid addresses reaching RPC instead of failing closed
  */
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { fileURLToPath } from "url";
@@ -25,11 +25,15 @@ import {
   buildLpSummaries,
   buildShareCard,
   dailyRealizedPnl,
+  type BinOwners,
   type ExplorerPositionDetail,
   type DailyClose,
+  type LpSummary,
 } from "../engine/explorer-service.js";
 import { POSITION_V2_DISCRIMINATOR, decodePositionOwner } from "../engine/position-layout.js";
 import { formatDailyCalendar, toHistoryJsonOutput } from "../cli/portfolio.js";
+import { formatPoolText, formatWalletText, poolToJson, walletToJson } from "../cli/explorer.js";
+import type { BinArray, PoolState } from "../engine/types.js";
 
 const NOW = Date.UTC(2026, 11, 12, 15, 0, 0); // 2026-12-12 15:00 UTC
 const DAY = 24 * 60 * 60 * 1000;
@@ -320,6 +324,105 @@ describe("portfolio history daily surface", () => {
   });
 });
 
+describe("share/pool/wallet review regressions", () => {
+  it("share statistics use the daily calendar's UTC bounds (--days 1 excludes yesterday)", () => {
+    const card = buildShareCard({
+      closes: [
+        {
+          closedAtMs: Date.UTC(2026, 11, 11, 18, 0, 0),
+          realizedPnlUsd: 100,
+          realizedPnlSol: 0.5,
+          feesClaimedUsd: 7,
+        },
+      ],
+      openPositions: 0,
+      days: 1,
+      nowMs: NOW,
+    });
+    expect(card.payload.closedPositions).toBe(0);
+    expect(card.payload.netRealizedUsd).toBeNull();
+    expect(card.payload.winRatePct).toBeNull();
+    expect(card.payload.feesClaimedUsd).toBe(0);
+  });
+
+  const poolState: PoolState = {
+    address: "pool-1",
+    tokenX: "mint-x",
+    tokenY: "mint-y",
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    tvlUsd: 1000,
+    volume24hUsd: 100,
+    fees24hUsd: 10,
+    apr: 365,
+    activeBinId: 5000,
+    binStep: 4,
+    currentPrice: 100,
+    timestamp: NOW,
+    statsSource: "datapi",
+  };
+  const binArray: BinArray = {
+    lowerBinId: 4990,
+    upperBinId: 5010,
+    activeBinId: 5000,
+    bins: [{ binId: 5000, price: 100, reserveX: 1_000_000n, reserveY: 0n, liquiditySupply: 10n }],
+    reservesKnown: true,
+  };
+  const noPositions: ReadonlyArray<ExplorerPositionDetail> = [];
+  const noSummaries: ReadonlyArray<LpSummary> = [];
+  const noBinOwners: ReadonlyArray<BinOwners> = [];
+  const basePoolView = {
+    pool: poolState,
+    fetchedSlot: 123,
+    discovered: 0,
+    detailed: 0,
+    truncated: false,
+    positions: noPositions,
+    lpSummaries: noSummaries,
+    binOwners: noBinOwners,
+    valueByPosition: new Map<string, number | null>(),
+  };
+
+  it("pool JSON preserves unavailable reserves as null, and text labels atomic units without decimals", () => {
+    const unknown = poolToJson({ ...basePoolView, bins: { ...binArray, reservesKnown: false } });
+    expect(unknown.bins).toBeNull();
+    const text = formatPoolText({ ...basePoolView, bins: binArray });
+    // No detailed position => no decimals source: raw atomics must be labeled.
+    expect(text).toContain("atomic units");
+    expect(text).toContain("X 1000000");
+  });
+
+  it("wallet views report successful detail reads separately from shown rows", () => {
+    const view = {
+      rows: [
+        {
+          poolAddress: "pool-1",
+          pair: "SOL/USDC",
+          positionPubKey: "p1",
+          lowerBinId: 4990,
+          upperBinId: 5010,
+          detail: null,
+          valueUsd: null,
+        },
+        {
+          poolAddress: "pool-1",
+          pair: "SOL/USDC",
+          positionPubKey: "p2",
+          lowerBinId: 4990,
+          upperBinId: 5010,
+          detail: makeDetail({ positionPubKey: "p2" }),
+          valueUsd: 12,
+        },
+      ],
+      discovered: 2,
+      detailed: 1,
+      truncated: true,
+    };
+    expect(walletToJson(view).detailed).toBe(1);
+    expect(formatWalletText(OWNER_A, view)).toContain("2 shown (1 detailed) of 2 discovered");
+  });
+});
+
 // ─── E2E: real CLI against a seeded DB file ──────────────────────────────────
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
@@ -350,6 +453,7 @@ interface ShareArtifactJson {
     readonly netRealizedUsd: number | null;
     readonly unknownCloses: number;
     readonly pricedCloses: number;
+    readonly windowDays: number;
   };
   readonly seal: { readonly digest: string };
 }
@@ -422,6 +526,22 @@ describe("explorer CLI (E2E)", () => {
     expect(artifact.payload.unknownCloses).toBe(1);
     const recomputed = createHash("sha256").update(JSON.stringify(artifact.payload)).digest("hex");
     expect(artifact.seal.digest).toBe(recomputed);
+  });
+
+  it("share --days 365 is not shrunk by the position-detail cap, and --out tightens existing file perms", async () => {
+    testDirectory = mkdtempSync(join(tmpdir(), "prism-explorer-days-"));
+    const dbPath = join(testDirectory, "prism.db");
+    await seedDb(dbPath);
+
+    const wide = runCli(["share", "--json", "--days", "365"], { SQLITE_DB_PATH: dbPath });
+    expect(wide.exitCode).toBe(0);
+    expect(decodeShareArtifact(wide.stdout).payload.windowDays).toBe(365);
+
+    const outPath = join(testDirectory, "card.json");
+    writeFileSync(outPath, "stale", { mode: 0o644 });
+    const wrote = runCli(["share", "--out", outPath], { SQLITE_DB_PATH: dbPath });
+    expect(wrote.exitCode).toBe(0);
+    expect(statSync(outPath).mode & 0o777).toBe(0o600);
   });
 
   it("portfolio history --json carries the daily series from the seeded ledger", async () => {
