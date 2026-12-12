@@ -1,0 +1,55 @@
+# paper-recovery — DRAFT approximation of the "selling exhaustion + buyer
+# return, wide asymmetric range" strat. NOT installed: pending the offline
+# ex-ante test (GeckoTerminal OHLCV reconstruction) verdict.
+# Apply via: prism config profile profiles/paper-recovery.yaml  (secrets stay in .env)
+#
+# Approximation limits vs the literal strat (documented, not hidden):
+# - Prism ranges are symmetric half-widths around the active bin; the
+#   literal -30/+50 asymmetry needs an asymmetric-range code change.
+#   ENTRY_RANGE_HALF_WIDTH_BINS=40 (static, adaptive off) approximates it.
+# - "Selling volume weakening + buyers step in" has no engine signal yet;
+#   this draft admits decliners via the -100 drift floor and relies on the
+#   existing TA/support + volume-auth gates. A literal trigger needs a new
+#   pure signal + replay parity (Lean kernel) if the offline test passes.
+# - 12h/1d timeframe maps to EXPECTED_PROFIT_HOLDING_MS=12h pricing.
+SCAN_INTERVAL_MS: 120000
+PAPER_PORTFOLIO_USD: 300
+MARKET_SCAN_ENABLED: true
+MARKET_SCAN_REFRESH_INTERVAL_MS: 1800000
+MARKET_SCAN_UNIVERSE_PAGES: 6
+MARKET_SCAN_MIN_TVL_USD: 50000
+MARKET_SCAN_MIN_FEE_APR: 25
+MARKET_SCAN_MIN_FEES_24H_USD: 0
+MARKET_SCAN_MIN_VOLUME_24H_USD: 50000
+MARKET_SCAN_MIN_HOLDERS: 500
+MARKET_SCAN_MIN_POOL_AGE_HOURS: 72
+MARKET_SCAN_MIN_BIN_STEP: 2
+MARKET_SCAN_MAX_BIN_STEP: 200
+MARKET_SCAN_TOP_K: 40
+MARKET_SCAN_MAX_POOLS: 60
+MARKET_SCAN_MAX_POOLS_PER_PAIR: 1
+MARKET_SCAN_RUNNER_ENABLED: false
+LAUNCH_SCAN_ENABLED: false
+HOT_WINDOW_ENABLED: false
+FALLEN_ANGEL_ENABLED: false
+# Admit post-decline pools (recovery entries are decliners by construction);
+# -100 is the clamp floor, the effective disable for the drift gate.
+MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS: -100
+MAX_OPEN_POSITIONS: 6
+MAX_POSITIONS_PER_POOL: 1
+MAX_ENTRY_SIZE_USD: 50
+ENTRY_SIZE_FLOOR_USD: 5
+ENTRY_RANGE_HALF_WIDTH_BINS: 40
+VOLATILITY_ADAPTIVE_RANGES: false
+MAX_REBALANCE_RANGE_BINS: 200
+EXPECTED_PROFIT_HOLDING_MS: 43200000
+EXPECTED_PROFIT_MIN_NET_USD: -0.30
+MIN_YIELD_EXIT_AGE_MS: 43200000
+MIN_REBALANCE_INTERVAL_MS: 14400000
+MIN_REENTRY_COOLDOWN_MS: 7200000
+TRAILING_STOP_PCT: 0.20
+VOLUME_AUTH_THRESHOLD: 0.55
+MIN_FEE_IL_RATIO: 1.2
+REALIZED_PNL_HALT_THRESHOLD_USD: -60
+ENABLE_SNAPSHOT_CAPTURE: true
+RPC_MIN_INTERVAL_MS: 100
