@@ -118,6 +118,38 @@ describe("measureWithdrawalDelta", () => {
     });
     expect(result).toEqual({ amountAtomic: "100000000", measured: false });
   });
+
+  it("falls back when the native SOL delta is exactly zero against a material snapshot (stale-cache signature)", () => {
+    // Field case 2026-12-12 (FAUCAT/SOL): the post-close native read served the
+    // value cached by the pre-close forced read, so the SOL leg measured an
+    // exact-zero delta against a 0.540 SOL snapshot and booked $0 for it —
+    // a phantom −95% loss. A DLMM close unwraps wSOL to native SOL and refunds
+    // position rent, so a material SOL snapshot can never pair with a genuine
+    // zero native delta; exact equality means the reads were not independent.
+    const result = measureWithdrawalDelta({
+      beforeHeld: held([]),
+      afterHeld: held([]),
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 1_000_000_000n,
+      mint: SOL_MINT,
+      snapshotAmount: "540000000",
+    });
+    expect(result).toEqual({ amountAtomic: "540000000", measured: false });
+  });
+
+  it("measures a genuine zero SOL leg as zero when the snapshot is also zero", () => {
+    // Single-sided exit that never held the SOL leg: snapshot 0 + observed
+    // zero delta is a correctly measured empty leg, not a fallback.
+    const result = measureWithdrawalDelta({
+      beforeHeld: held([]),
+      afterHeld: held([]),
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 1_000_000_000n,
+      mint: SOL_MINT,
+      snapshotAmount: "0",
+    });
+    expect(result).toEqual({ amountAtomic: "0", measured: true });
+  });
 });
 
 describe("excludeSameMintRewards", () => {
