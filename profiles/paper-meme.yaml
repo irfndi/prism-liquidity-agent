@@ -41,6 +41,10 @@ LAUNCH_SCAN_ENABLED: true
 LAUNCH_SCAN_UNIVERSE_SIZE: 100
 LAUNCH_SCAN_MAX_AGE_HOURS: 24
 HOT_WINDOW_ENABLED: true
+# Hot ticket must meet MIN_ENTRY_SIZE_USD ($50 below): the $30 engine default
+# would min-ticket-skip every hot ENTER while the hot decision still blocks
+# normal/launch selection for that pool that cycle (AX-V sweep F, PR #365 CR).
+HOT_WINDOW_ENTRY_SIZE_USD: 100
 FALLEN_ANGEL_ENABLED: false
 # Sizing under test: concentrated $100 ticket x 3 slots on $300 paper
 # capital (don't diversify thin across 80 pools; size the runners you hold).
