@@ -7,9 +7,10 @@
 # total fees earned; papers show pools <1h old are the only consistently
 # profitable entry bucket (+65% win) while >24h-old entries lose heavily.
 # This profile exists to measure the lane honestly at a realistic scale:
-# PAPER_PORTFOLIO_USD=300 with $50 tickets x 6 slots, so wallet/allocation
-# gates bind the way they would on a $300 live account (the $10k paper
-# default makes every size gate non-binding and the curve meaningless).
+# PAPER_PORTFOLIO_USD=300 with $100 tickets x 3 slots (concentrated style
+# retune 2026-12-12), so wallet/allocation gates bind the way they would on
+# a $300 live account (the $10k paper default makes every size gate
+# non-binding and the curve meaningless).
 # Snapshot capture stays on so the lane replays offline later.
 SCAN_INTERVAL_MS: 120000
 PAPER_PORTFOLIO_USD: 300
@@ -30,19 +31,31 @@ MARKET_SCAN_MAX_POOLS_PER_PAIR: 2
 # Early-meme admission: mint authority tolerated ONLY for measured runners,
 # hard-capped at the experiment ticket size.
 MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER: true
-MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD: 50
+MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD: 100
+# Concentrated-winner style (field screenshot Dec 1-12: 8 pairs, sized up):
+# only tokens with KNOWN market cap >= $1M (unknown fails open, gate default).
+MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD: 1000000
 MARKET_SCAN_RUNNER_ENABLED: true
 MARKET_SCAN_RUNNER_CONFIRM_CYCLES: 1
 LAUNCH_SCAN_ENABLED: true
 LAUNCH_SCAN_UNIVERSE_SIZE: 100
 LAUNCH_SCAN_MAX_AGE_HOURS: 24
 HOT_WINDOW_ENABLED: true
+# Hot ticket must meet MIN_ENTRY_SIZE_USD ($50 below): the $30 engine default
+# would min-ticket-skip every hot ENTER while the hot decision still blocks
+# normal/launch selection for that pool that cycle (AX-V sweep F, PR #365 CR).
+HOT_WINDOW_ENTRY_SIZE_USD: 100
 FALLEN_ANGEL_ENABLED: false
-# Sizing under test: $50 ticket, 6 slots, $300 paper capital.
-MAX_OPEN_POSITIONS: 6
+# Sizing under test: concentrated $100 ticket x 3 slots on $300 paper
+# capital (don't diversify thin across 80 pools; size the runners you hold).
+MAX_OPEN_POSITIONS: 3
 MAX_POSITIONS_PER_POOL: 1
-MAX_ENTRY_SIZE_USD: 50
+MAX_ENTRY_SIZE_USD: 100
 ENTRY_SIZE_FLOOR_USD: 5
+MIN_ENTRY_SIZE_USD: 50
+# Cut early: -5% equity loss cap exit (vs 35% default) — larp/PvP/KOL dumps
+# get cut at 2-5% instead of held through the lower range.
+MAX_POSITION_LOSS_PCT: 0.05
 # Price the expected-profit gate over a measured ~1h hold, not the legacy
 # ~1d proxy that admits pools which cannot break even before age-free exits.
 EXPECTED_PROFIT_HOLDING_MS: 3600000
