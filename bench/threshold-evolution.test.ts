@@ -237,6 +237,58 @@ describe("computeSignalLift", () => {
     expect(lift).toBeGreaterThan(0);
   });
 
+  it("excludes rows with unknown provenance for that signal only (per-signal gate)", () => {
+    const outcomes: OutcomeRecord[] = [
+      // Measured everywhere.
+      {
+        feeIlRatio: 2.0,
+        volumeAuthenticity: 0.9,
+        binUtilization: 0.5,
+        pnlUsd: 50,
+        outcomeRecordedAt: Date.now(),
+        feeIlKnown: true,
+        volumeAuthKnown: true,
+        binUtilKnown: true,
+      },
+      {
+        feeIlRatio: 1.0,
+        volumeAuthenticity: 0.3,
+        binUtilization: 0.5,
+        pnlUsd: -20,
+        outcomeRecordedAt: Date.now(),
+        feeIlKnown: true,
+        volumeAuthKnown: true,
+        binUtilKnown: true,
+      },
+      // Modeled fee (gecko-style) but REAL volume: the extreme fee values
+      // must not train the fee lift, while the volume values still train it.
+      {
+        feeIlRatio: 0.1,
+        volumeAuthenticity: 0.9,
+        binUtilization: 0.5,
+        pnlUsd: 50,
+        outcomeRecordedAt: Date.now(),
+        feeIlKnown: false,
+        volumeAuthKnown: true,
+        binUtilKnown: true,
+      },
+      {
+        feeIlRatio: 5.0,
+        volumeAuthenticity: 0.3,
+        binUtilization: 0.5,
+        pnlUsd: -20,
+        outcomeRecordedAt: Date.now(),
+        feeIlKnown: false,
+        volumeAuthKnown: true,
+        binUtilKnown: true,
+      },
+    ];
+    // Fee lift from measured rows only: (2.0 − 1.0) / 2.0.
+    expect(computeSignalLift(outcomes, "feeIlRatio")).toBeCloseTo(0.5, 10);
+    // Volume lift includes the gecko rows (volume measured): (0.9 − 0.3) / 0.9.
+    expect(computeSignalLift(outcomes, "volumeAuthenticity")).toBeCloseTo(0.6 / 0.9, 10);
+  });
+
   it("works with binUtilization signal key", () => {
     const outcomes: OutcomeRecord[] = [
       {
@@ -304,6 +356,32 @@ describe("evolveThresholds", () => {
     }));
     const result = evolveThresholds(outcomes, current);
     expect(result.changed).toBe(false);
+  });
+
+  it("leaves a leg unchanged when its measured sample is below minOutcomes (provenance gate)", () => {
+    const current = makeCurrent();
+    // Six outcomes total (≥ default minOutcomes 5) but EVERY fee value is
+    // modeled (feeIlKnown=false) with an extreme fake pattern that would
+    // drag the fee threshold if trained on. Volume/bin are measured.
+    const outcomes: OutcomeRecord[] = Array.from({ length: 6 }, (_, i) => {
+      const winner = i < 3;
+      return {
+        feeIlRatio: winner ? 0.1 : 5.0,
+        volumeAuthenticity: winner ? 0.95 : 0.35,
+        binUtilization: winner ? 0.75 : 0.25,
+        pnlUsd: winner ? 100 : -50,
+        outcomeRecordedAt: Date.now(),
+        feeIlKnown: false,
+        volumeAuthKnown: true,
+        binUtilKnown: true,
+      };
+    });
+    const result = evolveThresholds(outcomes, current);
+    // Fee leg: zero measured rows → unchanged, despite 6 total outcomes.
+    expect(result.thresholds.minFeeIlRatio).toBe(current.minFeeIlRatio);
+    // Measured legs still evolve: auth nudged +20% toward its lift target.
+    expect(result.thresholds.volumeAuthThreshold).toBeCloseTo(0.84, 10);
+    expect(result.thresholds.minBinUtilization).toBeGreaterThan(current.minBinUtilization);
   });
 
   it("raises thresholds when higher signals correlate with wins", () => {

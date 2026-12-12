@@ -589,6 +589,43 @@ export interface OutcomeRecord {
   readonly binUtilization: number;
   readonly pnlUsd: number;
   readonly outcomeRecordedAt: number;
+  /**
+   * Provenance known-flags (schema v34): whether the matching signal was
+   * MEASURED at entry. Evolution consumers exclude the row from THAT signal's
+   * lift/quartile when its flag is `false` (modeled/heuristic/unknown values
+   * never train). Absent = direct in-memory construction (tests/pure
+   * callers asserting known values) — DB-sourced rows always carry explicit
+   * booleans, with legacy rows persisted as `false`.
+   */
+  readonly feeIlKnown?: boolean | undefined;
+  readonly volumeAuthKnown?: boolean | undefined;
+  readonly binUtilKnown?: boolean | undefined;
+}
+
+/** Signal legs an outcome can train (excludes pnl/timestamp/known-flags). */
+export type OutcomeSignalKey = keyof Omit<
+  OutcomeRecord,
+  "pnlUsd" | "outcomeRecordedAt" | "feeIlKnown" | "volumeAuthKnown" | "binUtilKnown"
+>;
+
+/** Whether `outcome`'s value for `signalKey` was measured (see OutcomeRecord). */
+function outcomeKnownForSignal(outcome: OutcomeRecord, signalKey: OutcomeSignalKey): boolean {
+  switch (signalKey) {
+    case "feeIlRatio":
+      return outcome.feeIlKnown !== false;
+    case "volumeAuthenticity":
+      return outcome.volumeAuthKnown !== false;
+    case "binUtilization":
+      return outcome.binUtilKnown !== false;
+  }
+}
+
+/** Outcomes whose `signalKey` value is measured — the per-signal training set. */
+function knownOutcomesForSignal(
+  outcomes: ReadonlyArray<OutcomeRecord>,
+  signalKey: OutcomeSignalKey,
+): Array<OutcomeRecord> {
+  return outcomes.filter((o) => outcomeKnownForSignal(o, signalKey));
 }
 
 /** Outcome with its producing lane (AX-I; null/absent = normal lane). */
@@ -726,11 +763,14 @@ export function nudgeThreshold(current: number, target: number, maxChangePct: nu
  */
 export function computeSignalLift(
   outcomes: ReadonlyArray<OutcomeRecord>,
-  signalKey: keyof Omit<OutcomeRecord, "pnlUsd" | "outcomeRecordedAt">,
+  signalKey: OutcomeSignalKey,
 ): number {
+  // Provenance gate (per-signal): a row whose value for THIS signal was
+  // modeled/heuristic/unknown never trains this lift — the same exclusion
+  // every live gate applies to the modeled ratio.
   const winners: number[] = [];
   const losers: number[] = [];
-  for (const o of outcomes) {
+  for (const o of knownOutcomesForSignal(outcomes, signalKey)) {
     const val = o[signalKey];
     if (o.pnlUsd > 0) {
       winners.push(val);
@@ -775,9 +815,17 @@ export function evolveThresholds(
 
   const maxChangePct = options?.maxChangePct ?? 0.2;
 
-  const feeLift = computeSignalLift(outcomes, "feeIlRatio");
-  const authLift = computeSignalLift(outcomes, "volumeAuthenticity");
-  const utilLift = computeSignalLift(outcomes, "binUtilization");
+  // Per-signal provenance + sample gates: a leg only moves when at least
+  // `minOutcomes` rows carry a MEASURED value for that signal — unknown rows
+  // neither train the lift nor count toward the sample. Lift 0 below the
+  // gate leaves that threshold unchanged (target = current).
+  const liftForSignal = (signalKey: OutcomeSignalKey): number =>
+    knownOutcomesForSignal(outcomes, signalKey).length >= minOutcomes
+      ? computeSignalLift(outcomes, signalKey)
+      : 0;
+  const feeLift = liftForSignal("feeIlRatio");
+  const authLift = liftForSignal("volumeAuthenticity");
+  const utilLift = liftForSignal("binUtilization");
 
   // Positive lift means higher signal values correlate with wins → raise the
   // threshold to prefer stronger signals. Negative lift means the opposite.
@@ -918,7 +966,7 @@ function signalWeightNudge(
   return 1 + lift * 0.05;
 }
 
-const WEIGHTED_SIGNALS: ReadonlyArray<keyof Omit<OutcomeRecord, "pnlUsd" | "outcomeRecordedAt">> = [
+const WEIGHTED_SIGNALS: ReadonlyArray<OutcomeSignalKey> = [
   "feeIlRatio",
   "volumeAuthenticity",
   "binUtilization",
@@ -931,9 +979,13 @@ function applySignalWeightNudges(
   decayFactor: number,
   weightFloor: number,
   weightCeiling: number,
+  minOutcomes: number,
 ): SignalWeights {
   let updated = { ...current, updatedAt: Date.now() };
   for (const signal of WEIGHTED_SIGNALS) {
+    // Per-signal provenance + sample gate: below `minOutcomes` measured rows
+    // for this signal its weight stays put (other legs still evolve).
+    if (knownOutcomesForSignal(recent, signal).length < minOutcomes) continue;
     const lift = computeSignalLift(recent, signal);
     const quartile = computeQuartile(recent, signal);
     const nudge = signalWeightNudge(quartile, lift, boostFactor, decayFactor);
@@ -968,18 +1020,24 @@ export function computeSignalWeights(
     resolved.decayFactor,
     resolved.weightFloor,
     resolved.weightCeiling,
+    resolved.minOutcomes,
   );
 }
 
 function computeQuartile(
   outcomes: ReadonlyArray<OutcomeRecord>,
-  signalKey: keyof Omit<OutcomeRecord, "pnlUsd" | "outcomeRecordedAt">,
+  signalKey: OutcomeSignalKey,
 ): number {
-  const sorted = [...outcomes].map((o) => o[signalKey]).sort((a, b) => a - b);
+  // Same per-signal provenance gate as the lift: modeled/heuristic values
+  // must not rank the quartile either. Empty training set → neutral middle
+  // quartile (nudge 1 + lift·0.05 with lift 0 = weight unchanged).
+  const known = knownOutcomesForSignal(outcomes, signalKey);
+  if (known.length === 0) return 1;
+  const sorted = [...known].map((o) => o[signalKey]).sort((a, b) => a - b);
   const lastValue = sorted[sorted.length - 1] ?? 0;
   const q3Threshold = sorted[Math.floor(sorted.length * 0.75)] ?? lastValue;
   const q0Threshold = sorted[Math.floor(sorted.length * 0.25)] ?? 0;
-  const latest = outcomes[0]?.[signalKey] ?? 0;
+  const latest = known[0]?.[signalKey] ?? 0;
 
   if (latest >= q3Threshold) return 3;
   if (latest <= q0Threshold) return 0;

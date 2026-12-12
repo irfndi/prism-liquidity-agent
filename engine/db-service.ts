@@ -543,9 +543,12 @@ export const DbLive = (dbPath?: string) =>
                   input.positionId,
                 );
                 if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
+                  // First-writer wins (see recordSignalOutcome): settlement
+                  // finalization may re-book a snapshot an attributed close
+                  // already labelled — same value, never an overwrite.
                   runOne(
                     db,
-                    "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ?",
+                    "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd IS NULL",
                     input.realizedPnlUsd,
                     input.finalizedAt,
                     input.signalSnapshotId,
@@ -1220,7 +1223,7 @@ export const DbLive = (dbPath?: string) =>
                   ...params: unknown[]
                 ) => { lastInsertRowid: number | bigint }
               )(
-                `INSERT INTO signal_snapshots (pool_address, timestamp, fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd, tvl_velocity, volatility_stddev, bin_step, action, confidence, position_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO signal_snapshots (pool_address, timestamp, fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd, tvl_velocity, volatility_stddev, bin_step, action, confidence, position_mode, fee_il_known, volume_auth_known, bin_util_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 snapshot.poolAddress,
                 snapshot.timestamp,
                 snapshot.feeIlRatio,
@@ -1233,6 +1236,11 @@ export const DbLive = (dbPath?: string) =>
                 snapshot.action,
                 snapshot.confidence,
                 snapshot.positionMode ?? null,
+                // SAFETY: only an explicit true is measured — absent flags are
+                // unknown provenance (stored 0), excluded from evolution.
+                snapshot.feeIlKnown === true ? 1 : 0,
+                snapshot.volumeAuthKnown === true ? 1 : 0,
+                snapshot.binUtilKnown === true ? 1 : 0,
               );
             return Number(result.lastInsertRowid);
           }),
@@ -1246,7 +1254,9 @@ export const DbLive = (dbPath?: string) =>
                 tvl_usd as tvlUsd, tvl_velocity as tvlVelocity,
                 volatility_stddev as volatilityStddev, bin_step as binStep,
                 action, confidence, outcome_pnl_usd as outcomePnlUsd,
-                outcome_recorded_at as outcomeRecordedAt
+                outcome_recorded_at as outcomeRecordedAt,
+                fee_il_known as feeIlKnown, volume_auth_known as volumeAuthKnown,
+                bin_util_known as binUtilKnown
               FROM signal_snapshots
               WHERE pool_address = ? AND timestamp BETWEEN ? AND ?
               ORDER BY timestamp ASC`,
@@ -1269,14 +1279,23 @@ export const DbLive = (dbPath?: string) =>
               confidence: Number(r.confidence),
               outcomePnlUsd: r.outcomePnlUsd != null ? Number(r.outcomePnlUsd) : null,
               outcomeRecordedAt: r.outcomeRecordedAt != null ? Number(r.outcomeRecordedAt) : null,
+              // SAFETY: SQLite integers round-trip as numbers; only 1 is known.
+              feeIlKnown: Number(r.feeIlKnown) === 1,
+              volumeAuthKnown: Number(r.volumeAuthKnown) === 1,
+              binUtilKnown: Number(r.binUtilKnown) === 1,
             }));
           }),
 
         recordSignalOutcome: (snapshotId, pnlUsd) =>
           Effect.sync(() => {
+            // First-writer wins: paper ladder legs share ONE signal snapshot
+            // (one split unit, one entry decision), so their closes must not
+            // overwrite each other's outcome label — the first closed leg
+            // labels the shared snapshot and later legs no-op. Same guard
+            // stops a settlement finalization re-booking the same snapshot.
             runOne(
               db,
-              `UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ?`,
+              `UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd IS NULL`,
               pnlUsd,
               Date.now(),
               snapshotId,
@@ -1374,7 +1393,9 @@ export const DbLive = (dbPath?: string) =>
                 bin_utilization as binUtilization,
                 outcome_pnl_usd as pnlUsd,
                 outcome_recorded_at as outcomeRecordedAt,
-                position_mode as positionMode
+                position_mode as positionMode,
+                fee_il_known as feeIlKnown, volume_auth_known as volumeAuthKnown,
+                bin_util_known as binUtilKnown
               FROM signal_snapshots
               WHERE outcome_recorded_at IS NOT NULL
                 AND outcome_pnl_usd IS NOT NULL
@@ -1383,6 +1404,10 @@ export const DbLive = (dbPath?: string) =>
               LIMIT ?`,
               limit,
             );
+            // Known-flags ride along explicitly (v34; legacy rows are 0): the
+            // pure evolution consumers filter PER-SIGNAL on them, so a gecko
+            // row (fee modeled, volume real) still trains the volume/bin legs
+            // but never the fee leg.
             return rows.map((r) => ({
               feeIlRatio: Number(r.feeIlRatio),
               volumeAuthenticity: Number(r.volumeAuthenticity),
@@ -1390,6 +1415,10 @@ export const DbLive = (dbPath?: string) =>
               pnlUsd: Number(r.pnlUsd),
               outcomeRecordedAt: Number(r.outcomeRecordedAt),
               positionMode: r.positionMode != null ? String(r.positionMode) : null,
+              // SAFETY: SQLite integers round-trip as numbers; only 1 is known.
+              feeIlKnown: Number(r.feeIlKnown) === 1,
+              volumeAuthKnown: Number(r.volumeAuthKnown) === 1,
+              binUtilKnown: Number(r.binUtilKnown) === 1,
             }));
           }),
 

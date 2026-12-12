@@ -26,7 +26,7 @@ describe("pending close verification state", () => {
       const columns = db.query("PRAGMA table_info(positions)").all() as Array<{ name: string }>;
       expect(columns.map((column) => column.name)).toContain("close_pending_verification_at");
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 33,
+        version: 34,
       });
       db.close();
     } finally {

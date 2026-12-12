@@ -1,7 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { Effect, Layer } from "effect";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
+import { computeSignalLift } from "../engine/strategy-service.js";
 import type { SignalSnapshot } from "../engine/types.js";
 
 function makeLayer() {
@@ -293,6 +299,182 @@ describe("Signal staging", () => {
       }),
       layer,
     );
+  });
+
+  // ─── provenance-gated evolution training (v34 known-flags) ───────────────
+
+  it("excludes unknown-provenance rows from signal lift per-signal, flagged rows included", () => {
+    const layer = makeLayer();
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const flagged = { feeIlKnown: true, volumeAuthKnown: true, binUtilKnown: true };
+        const unknown = { feeIlKnown: false, volumeAuthKnown: false, binUtilKnown: false };
+        // Flagged (measured) rows: winners high, losers low on every signal.
+        const measured: Array<Partial<SignalSnapshot> & { pnl: number }> = [
+          { feeIlRatio: 3.0, volumeAuthenticity: 0.9, binUtilization: 0.7, pnl: 10 },
+          { feeIlRatio: 2.0, volumeAuthenticity: 0.8, binUtilization: 0.6, pnl: 10 },
+          { feeIlRatio: 1.0, volumeAuthenticity: 0.3, binUtilization: 0.2, pnl: -10 },
+          { feeIlRatio: 0.5, volumeAuthenticity: 0.4, binUtilization: 0.3, pnl: -10 },
+        ];
+        // Heuristic-provenance rows with the OPPOSITE pattern: including them
+        // would flip the fee lift negative. The first also OMITS the flags
+        // entirely — absent provenance must store as unknown (0).
+        const heuristic: Array<{ snap: Partial<SignalSnapshot> & { pnl: number } }> = [
+          { snap: { feeIlRatio: 0.1, volumeAuthenticity: 0.1, binUtilization: 0.1, pnl: 10 } },
+          {
+            snap: {
+              ...unknown,
+              feeIlRatio: 0.2,
+              volumeAuthenticity: 0.15,
+              binUtilization: 0.15,
+              pnl: 10,
+            },
+          },
+          {
+            snap: {
+              ...unknown,
+              feeIlRatio: 5.0,
+              volumeAuthenticity: 0.95,
+              binUtilization: 0.9,
+              pnl: -10,
+            },
+          },
+          {
+            snap: {
+              ...unknown,
+              feeIlRatio: 4.0,
+              volumeAuthenticity: 0.9,
+              binUtilization: 0.85,
+              pnl: -10,
+            },
+          },
+        ];
+
+        let ts = 1_000_000;
+        for (const { pnl, ...row } of measured) {
+          const id = yield* db.saveSignalSnapshot(
+            makeSnapshot({ ...flagged, ...row, timestamp: ts++, action: "ENTER" }),
+          );
+          yield* db.recordSignalOutcome(id, pnl);
+        }
+        for (const { snap } of heuristic) {
+          const { pnl, ...rest } = snap;
+          const id = yield* db.saveSignalSnapshot(
+            makeSnapshot({ ...rest, timestamp: ts++, action: "ENTER" }),
+          );
+          yield* db.recordSignalOutcome(id, pnl);
+        }
+
+        const outcomes = yield* db.getClosedPositionOutcomes(100);
+        // Flags ride along explicitly; filtering is the consumer's per-signal job.
+        expect(outcomes).toHaveLength(8);
+        expect(outcomes.filter((o) => o.feeIlKnown === true)).toHaveLength(4);
+        expect(outcomes.filter((o) => o.feeIlKnown === false)).toHaveLength(4);
+
+        // Fee lift from measured rows only: winMean 2.5, loseMean 0.75 → 0.7.
+        // (Including the heuristic rows would make it negative.)
+        expect(computeSignalLift(outcomes, "feeIlRatio")).toBeCloseTo(0.7, 10);
+        // Volume lift likewise measured-only: (0.85 − 0.35) / 0.85.
+        expect(computeSignalLift(outcomes, "volumeAuthenticity")).toBeCloseTo(0.5 / 0.85, 10);
+
+        // Gecko-style row: MODELED fee (unknown) but REAL volume/bin. It must
+        // not move the fee lift, and must move the volume lift (winner with
+        // low volume authenticity: winMean (0.9+0.8+0.05)/3 → lift 0.4).
+        const geckoId = yield* db.saveSignalSnapshot(
+          makeSnapshot({
+            feeIlKnown: false,
+            volumeAuthKnown: true,
+            binUtilKnown: true,
+            feeIlRatio: 20,
+            volumeAuthenticity: 0.05,
+            binUtilization: 0.9,
+            timestamp: ts++,
+            action: "ENTER",
+          }),
+        );
+        yield* db.recordSignalOutcome(geckoId, 10);
+        const withGecko = yield* db.getClosedPositionOutcomes(100);
+        expect(computeSignalLift(withGecko, "feeIlRatio")).toBeCloseTo(0.7, 10);
+        expect(computeSignalLift(withGecko, "volumeAuthenticity")).toBeCloseTo(0.4, 10);
+      }),
+      layer,
+    );
+  });
+
+  it("first outcome write wins — shared-snapshot ladder legs cannot overwrite", () => {
+    const layer = makeLayer();
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const id = yield* db.saveSignalSnapshot(makeSnapshot({ timestamp: 1_000_000 }));
+        yield* db.recordSignalOutcome(id, 10);
+        // Second leg of a paper ladder closing on the SAME snapshot id.
+        yield* db.recordSignalOutcome(id, -99);
+        const snapshots = yield* db.getSignalSnapshots(
+          "Pool111111111111111111111111111111111111111",
+          0,
+          2_000_000,
+        );
+        expect(snapshots[0]!.outcomePnlUsd).toBe(10);
+        const outcomes = yield* db.getClosedPositionOutcomes(10);
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes[0]!.pnlUsd).toBe(10);
+      }),
+      layer,
+    );
+  });
+
+  it("migration v34 defaults legacy snapshot known-flags to 0 and is idempotent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-signal-v34-"));
+    const dbPath = join(dir, "prism.db");
+    try {
+      const old = new Database(dbPath);
+      old.exec(`
+        CREATE TABLE _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        INSERT INTO _migrations VALUES (33, 'sol_denominated_realized_pnl', 1);
+        CREATE TABLE signal_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, pool_address TEXT NOT NULL, timestamp INTEGER NOT NULL,
+          fee_il_ratio REAL NOT NULL, volume_authenticity REAL NOT NULL, bin_utilization REAL NOT NULL,
+          tvl_usd REAL NOT NULL, tvl_velocity REAL NOT NULL, volatility_stddev REAL NOT NULL,
+          bin_step INTEGER NOT NULL, action TEXT NOT NULL, confidence REAL NOT NULL,
+          outcome_pnl_usd REAL, outcome_recorded_at INTEGER, position_mode TEXT
+        );
+        INSERT INTO signal_snapshots (pool_address, timestamp, fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd, tvl_velocity, volatility_stddev, bin_step, action, confidence)
+        VALUES ('pool1', 1, 2.0, 0.8, 0.6, 100000, 0, 2, 10, 'ENTER', 0.7);
+      `);
+      old.close();
+
+      const db = createDatabase(dbPath);
+      // SAFETY: PRAGMA table_info returns one row per column with a name field.
+      const columns = db.query("PRAGMA table_info(signal_snapshots)").all() as Array<{
+        name: string;
+      }>;
+      expect(columns.map((c) => c.name)).toEqual(
+        expect.arrayContaining(["fee_il_known", "volume_auth_known", "bin_util_known"]),
+      );
+      // SAFETY: fixed SELECT over the seeded single row returns its flag columns.
+      const legacy = db
+        .query(
+          "SELECT fee_il_known, volume_auth_known, bin_util_known FROM signal_snapshots WHERE pool_address = 'pool1'",
+        )
+        .get() as { fee_il_known: number; volume_auth_known: number; bin_util_known: number };
+      expect(legacy).toEqual({ fee_il_known: 0, volume_auth_known: 0, bin_util_known: 0 });
+      expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
+        version: 34,
+      });
+      db.close();
+
+      const reopened = createDatabase(dbPath);
+      expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
+        version: 34,
+      });
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // ─── signal weights DB round-trip ────────────────────────────────────────
