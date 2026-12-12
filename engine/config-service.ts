@@ -308,6 +308,10 @@ export interface AppConfig {
    *  in the first pages, aligning the fetch with the market gate's fee-APR
    *  ranking and reducing the pages needed to reach the runnable set). */
   readonly marketScanUniverseSort?: "tvl" | "fee";
+  /** Creation-axis universe fetch (AX-X): also fetch the newest-first page
+   *  (`pool_created_at:desc`) each refresh so <1h-old pools enter the fetched
+   *  universe. Default true; false restores tvl/fee axes only. */
+  readonly marketScanUniverseCreatedAxis?: boolean;
   /** Minimum TVL for a pool to pass the market gate. Default $250K. */
   readonly marketScanMinTvlUsd?: number;
   /** Maximum TVL for market-gate admission; 0 (default) disables. Deep pools
@@ -2303,6 +2307,9 @@ const loadConfig = Effect.gen(function* () {
     ["tvl", "fee"] as const,
     "tvl",
   );
+  const marketScanUniverseCreatedAxis = yield* Config.Boolean(
+    "MARKET_SCAN_UNIVERSE_CREATED_AXIS",
+  ).pipe(Effect.orElseSucceed(() => true));
   const marketScanMinTvlUsd = yield* validatedNumber("MARKET_SCAN_MIN_TVL_USD", 0, 50_000);
   const marketScanMaxTvlUsd = yield* validatedNumber("MARKET_SCAN_MAX_TVL_USD", 0, 0, 100_000_000);
   const marketScanMinTurnover = yield* validatedNumber("MARKET_SCAN_MIN_TURNOVER", 0, 0.02);
@@ -2914,6 +2921,7 @@ const loadConfig = Effect.gen(function* () {
     marketScanUniversePages,
     marketScanUniversePageSize,
     marketScanUniverseSort,
+    marketScanUniverseCreatedAxis,
     marketScanMinTvlUsd,
     marketScanMaxTvlUsd,
     marketScanMinTurnover,

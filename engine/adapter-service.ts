@@ -117,14 +117,21 @@ function safeMeteoraPageSize(baseUrl: string): number | null {
 function buildMarketScanPageUrl(
   baseUrl: string,
   page: number,
-  sort: "tvl" | "fee",
+  sort: "tvl" | "fee" | "created",
   pageSize: number,
 ): string | null {
   try {
     const url = new URL(baseUrl);
     url.searchParams.set("page", String(page));
     url.searchParams.set("page_size", String(Math.min(1000, Math.max(1, Math.floor(pageSize)))));
-    url.searchParams.set("sort_by", sort === "fee" ? "fee_tvl_ratio_24h:desc" : "tvl:desc");
+    url.searchParams.set(
+      "sort_by",
+      sort === "fee"
+        ? "fee_tvl_ratio_24h:desc"
+        : sort === "created"
+          ? "pool_created_at:desc"
+          : "tvl:desc",
+    );
     return url.toString();
   } catch {
     return null;
@@ -6749,11 +6756,15 @@ export const makeAdapterLive = (
             // micro-TVL pools the gate then rejects. The default `tvl`
             // sort now fetches BOTH axes (deduped by address below); an
             // explicit `fee` sort keeps the operator's single-axis choice.
-            const sorts: ReadonlyArray<"tvl" | "fee"> =
-              config.marketScanUniverseSort === "fee" ? ["fee"] : ["tvl", "fee"];
+            const sorts: ReadonlyArray<"tvl" | "fee" | "created"> =
+              config.marketScanUniverseSort === "fee"
+                ? ["fee"]
+                : config.marketScanUniverseCreatedAxis === false
+                  ? ["tvl", "fee"]
+                  : ["tvl", "fee", "created"];
             const fetchPage = (
               page: number,
-              sort: "tvl" | "fee",
+              sort: "tvl" | "fee" | "created",
             ): Effect.Effect<ReadonlyArray<DiscoveredPool>, Error> =>
               Effect.gen(function* () {
                 const url = buildMarketScanPageUrl(baseUrl, page, sort, effectivePageSize);
@@ -6795,8 +6806,19 @@ export const makeAdapterLive = (
                   return Effect.succeed([] as ReadonlyArray<DiscoveredPool>);
                 }),
               );
-            const pageRequests = sorts.flatMap((sort) =>
-              Array.from({ length: pageCount }, (_, i) => ({ page: i + 1, sort })),
+            // Creation axis (AX-X): ONE newest-first page per refresh — the
+            // tvl/fee axes only surface pools after they rank, hours after
+            // creation; the created axis is how <1h-old pools enter the
+            // fetched universe at all. Single page: page 1 at the derived
+            // page size covers the newest creations since the last refresh.
+            const pageRequests: ReadonlyArray<{
+              page: number;
+              sort: "tvl" | "fee" | "created";
+            }> = sorts.flatMap(
+              (sort): ReadonlyArray<{ page: number; sort: "tvl" | "fee" | "created" }> =>
+                sort === "created"
+                  ? [{ page: 1, sort }]
+                  : Array.from({ length: pageCount }, (_, i) => ({ page: i + 1, sort })),
             );
             const pagesResult = yield* Effect.all(
               pageRequests.map(({ page, sort }) => fetchPage(page, sort)),
