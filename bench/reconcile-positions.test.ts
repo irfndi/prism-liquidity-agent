@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Effect, Layer } from "effect";
 import { DbService } from "../engine/services.js";
 import { DbLive } from "../engine/db-service.js";
@@ -475,7 +475,9 @@ describe("reconcilePositions — integration", () => {
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>();
 
-        yield* reconcilePositions(adapter, db, memory, trackedPositions, ["external-pool"]);
+        // Watched-pool adoption is independent of the external-adoption flag:
+        // passing false must not block a scan-set pool.
+        yield* reconcilePositions(adapter, db, memory, trackedPositions, ["external-pool"], false);
 
         expect(trackedPositions.has("external-pubkey")).toBe(true);
 
@@ -490,6 +492,65 @@ describe("reconcilePositions — integration", () => {
       }),
       dbLayer,
     );
+  });
+
+  it("adopts an external position on an unwatched pool by default", () => {
+    const dbLayer = DbLive(":memory:");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      run(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const adapter = makeMockAdapter({
+            getAllWalletPositions: () =>
+              Effect.succeed([
+                {
+                  poolAddress: "unwatched-pool",
+                  positionPubKey: "adopted-external-pubkey",
+                  lowerBinId: 4980,
+                  upperBinId: 5020,
+                },
+              ]),
+            getPoolState: () =>
+              Effect.succeed({
+                address: "unwatched-pool",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+                tvlUsd: 100_000,
+                volume24hUsd: 30_000,
+                fees24hUsd: 300,
+                apr: 60,
+                activeBinId: 5000,
+                binStep: 10,
+                currentPrice: 150,
+                timestamp: Date.now(),
+              }),
+          });
+          const memory = makeMockMemory();
+          const trackedPositions = new Map<string, PositionRecord>();
+
+          // No adoption argument: the default (true) adopts any-pool externals.
+          yield* reconcilePositions(adapter, db, memory, trackedPositions, ["watched-pool"]);
+
+          expect(trackedPositions.has("adopted-external-pubkey")).toBe(true);
+          const all = yield* db.getAllPositions();
+          expect(all).toHaveLength(1);
+          expect(all[0]?.poolAddress).toBe("unwatched-pool");
+          expect(all[0]?.positionPubKey).toBe("adopted-external-pubkey");
+        }),
+        dbLayer,
+      );
+      const adoptionWarns = warnSpy.mock.calls.filter(([message]) =>
+        String(message ?? "").includes("adopted external position"),
+      );
+      expect(adoptionWarns).toHaveLength(1);
+      expect(String(adoptionWarns[0]?.[0] ?? "")).toContain("pool not in scan set");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("does not re-admit a reaped-empty position while its tombstone is active", () => {
@@ -576,35 +637,57 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("skips discovery for pools not in watchlist", () => {
+  it("skips discovery for pools not in watchlist when external adoption is disabled, warning once", () => {
     const dbLayer = DbLive(":memory:");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    run(
-      Effect.gen(function* () {
-        const db = yield* DbService;
-        const adapter = makeMockAdapter({
-          getAllWalletPositions: () =>
-            Effect.succeed([
-              {
-                poolAddress: "unwatched-pool",
-                positionPubKey: "external-pubkey",
-                lowerBinId: 4980,
-                upperBinId: 5020,
-              },
-            ]),
-        });
-        const memory = makeMockMemory();
-        const trackedPositions = new Map<string, PositionRecord>();
+    try {
+      run(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const adapter = makeMockAdapter({
+            getAllWalletPositions: () =>
+              Effect.succeed([
+                {
+                  poolAddress: "unwatched-pool",
+                  positionPubKey: "unadopted-external-pubkey",
+                  lowerBinId: 4980,
+                  upperBinId: 5020,
+                },
+              ]),
+          });
+          const upserted: string[] = [];
+          const memory: MemoryApi = {
+            ...makeMockMemory(),
+            upsert: (entry) => {
+              upserted.push(entry.content);
+              return Effect.void;
+            },
+          };
+          const trackedPositions = new Map<string, PositionRecord>();
 
-        yield* reconcilePositions(adapter, db, memory, trackedPositions, ["watched-pool"]);
+          yield* reconcilePositions(adapter, db, memory, trackedPositions, ["watched-pool"], false);
+          // Second cycle: the skip warning must not re-fire for the same pubkey.
+          yield* reconcilePositions(adapter, db, memory, trackedPositions, ["watched-pool"], false);
 
-        expect(trackedPositions.has("external-pubkey")).toBe(false);
+          expect(trackedPositions.has("unadopted-external-pubkey")).toBe(false);
 
-        const all = yield* db.getAllPositions();
-        expect(all).toHaveLength(0);
-      }),
-      dbLayer,
-    );
+          const all = yield* db.getAllPositions();
+          expect(all).toHaveLength(0);
+          expect(
+            upserted.filter((content) => content.includes("unadopted-external-pubkey")),
+          ).toHaveLength(1);
+        }),
+        dbLayer,
+      );
+      const skipWarns = warnSpy.mock.calls.filter(([message]) =>
+        String(message ?? "").includes("unadopted-external-pubkey"),
+      );
+      expect(skipWarns).toHaveLength(1);
+      expect(String(skipWarns[0]?.[0] ?? "")).toContain("RECONCILE_ADOPT_EXTERNAL_POSITIONS=false");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("marks approved external positions unresolved when pool state cannot be fetched", () => {

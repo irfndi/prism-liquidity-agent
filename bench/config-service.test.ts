@@ -329,6 +329,17 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.ilProtectionEnabled).toBe(false);
   });
 
+  it("defaults RECONCILE_ADOPT_EXTERNAL_POSITIONS to true", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.reconcileAdoptExternalPositions).toBe(true);
+  });
+
+  it("honours RECONCILE_ADOPT_EXTERNAL_POSITIONS=false", async () => {
+    vi.stubEnv("RECONCILE_ADOPT_EXTERNAL_POSITIONS", "false");
+    const cfg = await loadConfig();
+    expect(cfg.reconcileAdoptExternalPositions).toBe(false);
+  });
+
   it("defaults IL_DOMINANCE_EXIT_FACTOR to 2 and clamps below the minimum of 1", async () => {
     const cfg = await loadConfig();
     expect(cfg.ilDominanceExitFactor).toBe(2);

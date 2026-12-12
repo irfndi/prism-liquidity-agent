@@ -1016,6 +1016,13 @@ export interface AppConfig {
    *  scoring stays farm-aware regardless — this only gates on-chain claims. */
   readonly farmRewardsEnabled: boolean;
 
+  /** Adopt wallet positions opened outside Prism (manual UI trades) into
+   *  tracking on ANY pool during reconcile, not only scan-set pools.
+   *  Default true; false restores scan-only adoption (unwatched external
+   *  positions are skipped with a one-time warning). Optional so standalone
+   *  fixtures that omit it keep compiling; absent = adopt. */
+  readonly reconcileAdoptExternalPositions?: boolean;
+
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
   /** Master switch for proactive Telegram alerts. Default true; delivery only
    *  happens when the user registered and linked Telegram (server-side). */
@@ -2077,6 +2084,9 @@ const loadConfig = Effect.gen(function* () {
   const farmRewardsEnabled = yield* Config.Boolean("FARM_REWARDS_ENABLED").pipe(
     Effect.orElseSucceed(() => true),
   );
+  const reconcileAdoptExternalPositions = yield* Config.Boolean(
+    "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
+  ).pipe(Effect.orElseSucceed(() => true));
   const copySignalsEnabled = yield* Config.Boolean("COPY_SIGNALS_ENABLED").pipe(
     Effect.orElseSucceed(() => false),
   );
@@ -3060,6 +3070,7 @@ const loadConfig = Effect.gen(function* () {
     poolPnlKillSwitchThresholdUsd,
     poolPnlKillSwitchCooldownMs,
     farmRewardsEnabled,
+    reconcileAdoptExternalPositions,
     alertsEnabled,
     alertCooldownMinutes,
     alertFeeMilestoneUsd,
