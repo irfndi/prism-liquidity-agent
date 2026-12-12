@@ -176,6 +176,18 @@ function positionExitDefaults(overrides: Partial<PositionRecord>) {
     // "unmeasured", and the ledger records such a close as n/a — pass null
     // explicitly to exercise that path.
     entryOverheadUsd: overrides.entryOverheadUsd === undefined ? 2.96 : overrides.entryOverheadUsd,
+    ...positionSettlementDefaults(overrides),
+  };
+}
+
+function positionSettlementDefaults(overrides: Partial<PositionRecord>) {
+  return {
+    settlementCloseSolProceedsUsd:
+      overrides.settlementCloseSolProceedsUsd === undefined
+        ? 0
+        : overrides.settlementCloseSolProceedsUsd,
+    entrySolPriceUsd: overrides.entrySolPriceUsd ?? null,
+    realizedPnlSol: overrides.realizedPnlSol ?? null,
   };
 }
 

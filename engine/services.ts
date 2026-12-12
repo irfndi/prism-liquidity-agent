@@ -1035,6 +1035,7 @@ export interface DbApi {
     valuationAnchorValueUsd?: number | null;
     /** Cash spent beyond the deposit (rent + entry fee + wrap). */
     entryOverheadUsd?: number | null | undefined;
+    settlementCloseSolProceedsUsd?: number | null | undefined;
   }) => Effect.Effect<void, Error>;
   readonly getPosition: (positionId: string) => Effect.Effect<
     {
@@ -1077,6 +1078,7 @@ export interface DbApi {
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     } | null,
     Error

@@ -1,6 +1,6 @@
 import { Effect, Fiber, Layer } from "effect";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
-import { AdapterLive, getUnpricedWalletMintCount } from "./adapter-service.js";
+import { AdapterLive, atomicToUnits, getUnpricedWalletMintCount } from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
 import {
   buildActiveScanSet,
@@ -4121,9 +4121,12 @@ function warnUnpricedExit(
 
 /** Positive exit attributions: withdrawn legs + known-mint rewards above zero. */
 function positiveAttributions(exitResultData: LiveExitResultData, tokenX: string, tokenY: string) {
-  return [
+  const withdrawnLegs = [
     { mint: tokenX, amountAtomic: exitResultData.withdrawnXAtomic ?? "0" },
     { mint: tokenY, amountAtomic: exitResultData.withdrawnYAtomic ?? "0" },
+  ].filter(({ mint }) => mint !== SOL_MINT);
+  return [
+    ...withdrawnLegs,
     ...(exitResultData.sweptRewards ?? [])
       .filter((reward) => reward.mint !== "unknown")
       .map((reward) => ({ mint: reward.mint, amountAtomic: String(reward.amountAtomic) })),
@@ -4134,6 +4137,38 @@ function positiveAttributions(exitResultData: LiveExitResultData, tokenX: string
       return false;
     }
   });
+}
+
+/** Withdrawn atomic of the SOL pool leg, or "0" when neither leg is SOL. */
+function withdrawnSolLegAtomic(
+  exitResultData: LiveExitResultData,
+  tokenX: string,
+  tokenY: string,
+): string | undefined {
+  if (tokenX === SOL_MINT) return exitResultData.withdrawnXAtomic;
+  if (tokenY === SOL_MINT) return exitResultData.withdrawnYAtomic;
+  return "0";
+}
+
+/** Direct SOL withdrawn by the close, valued at the EXIT cycle price. */
+function settlementCloseSolProceedsUsd(
+  exitResultData: LiveExitResultData,
+  tokenX: string,
+  tokenY: string,
+  exitSolPriceUsd: number,
+): number | null {
+  const amountAtomic = withdrawnSolLegAtomic(exitResultData, tokenX, tokenY);
+  if (amountAtomic === undefined) return null;
+  let amount: bigint;
+  try {
+    amount = BigInt(amountAtomic);
+  } catch {
+    return null;
+  }
+  if (amount === 0n) return 0;
+  if (amount < 0n || !(exitSolPriceUsd > 0)) return null;
+  const proceedsUsd = atomicToUnits(amount, 9) * exitSolPriceUsd;
+  return Number.isFinite(proceedsUsd) ? proceedsUsd : null;
 }
 
 /** Persist one exit settlement job (true when stored). */
@@ -4292,6 +4327,12 @@ function settleLiveExitAttribution(
 ): Effect.Effect<{ readonly fatal: string | null }, never> {
   return Effect.gen(function* () {
     const now = Date.now();
+    pos.settlementCloseSolProceedsUsd = settlementCloseSolProceedsUsd(
+      exitResultData,
+      tokenX,
+      tokenY,
+      liveCycleSolPriceUsd(deps),
+    );
     const attributable = positiveAttributions(exitResultData, tokenX, tokenY);
     let settlementPersisted = true;
     for (const item of attributable) {

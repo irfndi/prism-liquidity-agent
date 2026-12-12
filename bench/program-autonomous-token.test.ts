@@ -874,6 +874,7 @@ describe("settlement job processing", () => {
       cumulativeRewardsClaimedUsd: 0,
       depositedUsd: 100,
       entrySignalSnapshotId: 42,
+      entryOverheadUsd: 2.96,
     };
     let closedPnl: number | null = null;
     let outcome: { snapshotId: number; pnl: number } | null = null;
@@ -905,9 +906,9 @@ describe("settlement job processing", () => {
       }),
     );
 
-    // Then
-    expect(closedPnl).toBe(10);
-    expect(outcome).toEqual({ snapshotId: 42, pnl: 10 });
+    // Then: 100 output + 10 fees − 100 deposit − 2.96 measured entry overhead.
+    expect(closedPnl).toBe(7.04);
+    expect(outcome).toEqual({ snapshotId: 42, pnl: 7.04 });
   });
 
   it("does not clobber a resolved exit realized PnL with a settlement-derived figure (issue #205)", async () => {
@@ -970,6 +971,7 @@ describe("settlement job processing", () => {
       depositedUsd: 41.63,
       realizedPnlUsd: null,
       entrySignalSnapshotId: null,
+      entryOverheadUsd: 2.96,
     };
     let finalizedPnl: number | null = null;
     const db = makeDb({
@@ -994,8 +996,146 @@ describe("settlement job processing", () => {
       }),
     );
 
-    // Then the settlement-derived figure fills the gap: 41.91 + 0.51 - 41.63.
-    expect(finalizedPnl).toBeCloseTo(0.79, 2);
+    // Then the settlement-derived figure fills the gap:
+    // 41.91 + 0.51 − 41.63 − 2.96 measured entry overhead.
+    expect(finalizedPnl).toBeCloseTo(-2.17, 2);
+  });
+
+  it("composes the direct close SOL leg with post-swap proceeds in USD and SOL", async () => {
+    // Given the close returned $19.34 SOL directly and the token-leg settlement
+    // produced $2.49. The close SOL leg is not a settlement swap output.
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 2.49,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    const position = {
+      cumulativeFeesClaimedUsd: 0.51,
+      cumulativeRewardsClaimedUsd: 0,
+      depositedUsd: 21.62,
+      realizedPnlUsd: null,
+      realizedPnlSol: null,
+      settlementCloseSolProceedsUsd: 19.34,
+      entryOverheadUsd: 1.38,
+      entrySolPriceUsd: 100,
+      positionPubKey: "LivePubkey999",
+      entrySignalSnapshotId: null,
+    };
+    let finalizedPnl: number | null = null;
+    let finalizedPnlSol: number | null | undefined;
+    const db = makeDb({
+      saveSettlementJob: () => Effect.void,
+      getPosition: () => Effect.succeed(makePosition(position)),
+      finalizeSettlementGroup: (input: {
+        readonly realizedPnlUsd: number | null;
+        readonly realizedPnlSol?: number | null;
+      }) =>
+        Effect.sync(() => {
+          finalizedPnl = input.realizedPnlUsd;
+          finalizedPnlSol = input.realizedPnlSol;
+        }),
+    });
+
+    // When
+    await Effect.runPromise(
+      processSettlementJobs({
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        adapter: {} as AdapterApi,
+        db,
+        jobs: [job],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+        liveCloseTxCostUsd: 0.255,
+        solPriceUsd: 110,
+      }),
+    );
+
+    // X + Y + prior fees − overhead − close costs − deposit = −$1.17.
+    expect(finalizedPnl).toBeCloseTo(-1.17, 2);
+    expect(finalizedPnlSol).toBeCloseTo(20.45 / 110 - 21.62 / 100, 8);
+  });
+
+  it("does not fill realized when the direct close SOL leg is unpriced", async () => {
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 8.34,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    let finalizedPnl: number | null | undefined;
+    const db = makeDb({
+      saveSettlementJob: () => Effect.void,
+      getPosition: () =>
+        Effect.succeed(
+          makePosition({
+            depositedUsd: 12,
+            realizedPnlUsd: null,
+            positionPubKey: "LivePubkey999",
+            settlementCloseSolProceedsUsd: null,
+          }),
+        ),
+      finalizeSettlementGroup: (input: { readonly realizedPnlUsd: number | null }) =>
+        Effect.sync(() => {
+          finalizedPnl = input.realizedPnlUsd;
+        }),
+    });
+
+    await Effect.runPromise(
+      processSettlementJobs({
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        adapter: {} as AdapterApi,
+        db,
+        jobs: [job],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+      }),
+    );
+
+    expect(finalizedPnl).toBeNull();
+  });
+
+  it("does not fill a priced settlement below measured entry overhead", async () => {
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 0.5,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    let finalizedPnl: number | null | undefined;
+    const db = makeDb({
+      saveSettlementJob: () => Effect.void,
+      getPosition: () =>
+        Effect.succeed(
+          makePosition({
+            depositedUsd: 12,
+            realizedPnlUsd: null,
+            positionPubKey: "LivePubkey999",
+            entryOverheadUsd: 1.5,
+            settlementCloseSolProceedsUsd: 0.5,
+          }),
+        ),
+      finalizeSettlementGroup: (input: { readonly realizedPnlUsd: number | null }) =>
+        Effect.sync(() => {
+          finalizedPnl = input.realizedPnlUsd;
+        }),
+    });
+
+    await Effect.runPromise(
+      processSettlementJobs({
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        adapter: {} as AdapterApi,
+        db,
+        jobs: [job],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+      }),
+    );
+
+    expect(finalizedPnl).toBeNull();
   });
 
   it("never fills realized from settlement output when entry overhead is unknown", async () => {
@@ -1147,6 +1287,7 @@ describe("settlement job processing", () => {
       depositedUsd: 41.63,
       realizedPnlUsd: null,
       entrySignalSnapshotId: null,
+      entryOverheadUsd: 2.96,
     };
     let finalizedPnl: number | null = null;
     const db = makeDb({
@@ -1173,8 +1314,9 @@ describe("settlement job processing", () => {
       }),
     );
 
-    // Then 0.79 gross − 2 × 0.01 gas (age clamps to 0 → no claim accrual).
-    expect(finalizedPnl).toBeCloseTo(0.77, 2);
+    // Then 0.79 gross − 2.96 measured entry overhead − 2 × 0.01 gas
+    // (age clamps to 0 → no claim accrual).
+    expect(finalizedPnl).toBeCloseTo(-2.19, 2);
   });
 
   it("reconciles confirmed swap output from transaction evidence when fields are missing", async () => {
@@ -1375,6 +1517,7 @@ describe("settlement job processing", () => {
       cumulativeRewardsClaimedUsd: 0,
       depositedUsd: 100,
       entrySignalSnapshotId: null,
+      entryOverheadUsd: 2.96,
     };
     const db = makeDb({
       saveSettlementJob: () => Effect.void,
@@ -1406,7 +1549,7 @@ describe("settlement job processing", () => {
       {
         positionId: "position-1",
         jobIds: ["unfinalized", "finalized"],
-        realizedPnlUsd: 50,
+        realizedPnlUsd: 47.04,
         realizedPnlSol: null,
         finalizedAt: 10_000,
         signalSnapshotId: null,
