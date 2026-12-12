@@ -4497,7 +4497,7 @@ function hasUnpricedReward(exitResultData: LiveExitResultData | null): boolean {
 }
 
 /** Any unresolved pricing input (value, overhead, reward, or net-negativity) → NULL realized. */
-function ledgerPricingUnresolved(
+export function ledgerPricingUnresolved(
   withdrawnUsd: number | null,
   overheadUnknown: boolean,
   exitResultData: LiveExitResultData | null,

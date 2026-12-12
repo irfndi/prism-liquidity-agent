@@ -48,6 +48,7 @@ import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { activeShareEstimate } from "../engine/fee-capture.js";
 import { exitReasonTag } from "../engine/exit-reason.js";
+import { isBelowMinTicket } from "../engine/entry-sizing.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -1428,7 +1429,14 @@ export function runBacktestFromTicks(
     return (hotTripsByDay.get(dayKey) ?? 0) < hotCfg.maxTripsPerDay;
   }
 
-  function tryHotWindowEnter(tick: HistoryTick, portfolioValueUsd: number): number | null {
+  type HotWindowEnterResult =
+    | { readonly kind: "entered"; readonly portfolioValueUsd: number }
+    | { readonly kind: "min-ticket" };
+
+  function tryHotWindowEnter(
+    tick: HistoryTick,
+    portfolioValueUsd: number,
+  ): HotWindowEnterResult | null {
     if (hotCfg === null || hasPosition || !hotEnterBudgetsAllow(tick)) return null;
     const ratio =
       tick.pool.statsSource === "datapi" ? (tick.pool.feeYieldWindows?.["1h"] ?? null) : null;
@@ -1438,12 +1446,17 @@ export function runBacktestFromTicks(
       tvlUsd: tick.pool.tvlUsd,
     });
     if (!verdict.qualify) return null;
-    return openHotPosition(
+    const openedValue = openHotPosition(
       tick,
       verdict.sizeUsd,
       hotWindowDayKey(tick.pool.timestamp),
       portfolioValueUsd,
     );
+    if (openedValue === null) {
+      recordRejection("[min-ticket]");
+      return { kind: "min-ticket" };
+    }
+    return { kind: "entered", portfolioValueUsd: openedValue };
   }
 
   /** Open a hot-window position: ENTER settlement mirroring the kernel path. */
@@ -1452,7 +1465,8 @@ export function runBacktestFromTicks(
     sizeUsd: number,
     dayKey: string,
     portfolioValueUsd: number,
-  ): number {
+  ): number | null {
+    if (isBelowMinTicket(sizeUsd, cfg.minEntrySizeUsd)) return null;
     hasPosition = true;
     positionMode = "hot-window";
     positionSizeUsd = sizeUsd;
@@ -1640,12 +1654,16 @@ export function runBacktestFromTicks(
     metrics: ReturnType<typeof strategy.computeMetrics>,
     auth: ReturnType<typeof strategy.checkVolumeAuthenticity>,
   ): boolean {
-    const hotValue = tryHotWindowEnter(tick, portfolioValue);
-    if (hotValue !== null) {
-      portfolioValue = hotValue;
-      previousTvl = tick.pool.tvlUsd;
-      appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
-      prevPortfolioValue = portfolioValue;
+    const hotResult = tryHotWindowEnter(tick, portfolioValue);
+    if (hotResult !== null) {
+      if (hotResult.kind === "entered") {
+        portfolioValue = hotResult.portfolioValueUsd;
+        previousTvl = tick.pool.tvlUsd;
+        appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
+        prevPortfolioValue = portfolioValue;
+      } else {
+        skipTick(tick);
+      }
       return true;
     }
     const rejectionTag = evaluateTickPreFilter(tick, metrics, auth);

@@ -76,6 +76,15 @@ private def runKernel : String → List String → Option String
   | "fee_ratio", args => runN2 fee_ratio args
   | "net_withdrawn", args => runN2 net_withdrawn args
   | "entry_overhead_c", args => runN2 entry_overhead_c args
+  | "min_ticket_blocks", [a, b] => do
+      let size ← parseNat a
+      let minimum ← parseNat b
+      return toString (min_ticket_blocks size minimum)
+  | "budget_skips", [a, b, c] => do
+      let budget ← parseNat a
+      let elapsed ← parseNat b
+      let held ← parseBool c
+      return toString (budget_skips budget elapsed held)
   | "break_even_days", args => runN2 break_even_days args
   | "break_even_hold_h", args => runN3 break_even_hold_h args
   | "maturity_gate_capped_s", args => runN2 maturity_gate_capped_s args
@@ -327,7 +336,16 @@ private def runKernel : String → List String → Option String
       let bn ← parseBool c
       let bm ← parseNat d
       return toString (signed_ge an am bn bm)
-  | "runner_admitted", [a, b, c, d, e, f, g, h, i, j] => do
+  | "falling_knife_blocks", [a, b, c, d, e, f] => do
+      let driftKnown ← parseBool a
+      let hasNonMajor ← parseBool b
+      let changeKnown ← parseBool c
+      let changeNeg ← parseBool d
+      let changeMag ← parseNat e
+      let floorMag ← parseNat f
+      return toString
+        (falling_knife_blocks driftKnown hasNonMajor changeKnown changeNeg changeMag floorMag)
+  | "runner_admitted", [a, b, c, d, e, f, g, h, i, j, k] => do
       let en ← parseBool a
       let adm ← parseBool b
       let dm ← parseBool c
@@ -338,7 +356,8 @@ private def runKernel : String → List String → Option String
       let dmag ← parseNat h
       let fn ← parseBool i
       let fmag ← parseNat j
-      return toString (runner_admitted en adm dm apr fl dk dn dmag fn fmag)
+      let knife ← parseBool k
+      return toString (runner_admitted en adm dm apr fl dk dn dmag fn fmag knife)
   | "halt_blocks_enter", [a, b] => do
       let ie ← parseBool a
       let ha ← parseBool b
@@ -421,6 +440,14 @@ private def runKernel : String → List String → Option String
       let rw ← parseNat e
       let dep ← parseNat f
       return toString (realized_net_loss_c g o cc pf rw dep)
+  | "booked_realized", [a, b, c, d, e] => do
+      let overheadKnown ← parseBool a
+      let grossGeOverhead ← parseBool b
+      let legsPriced ← parseBool c
+      let gain ← parseNat d
+      let loss ← parseNat e
+      let result := booked_realized overheadKnown grossGeOverhead legsPriced gain loss
+      return toString result.1 ++ ":" ++ toString result.2
   | "ta_income_c", [a, b, c, d, e] => do
       let m ← parseNat a
       let fee ← parseNat b

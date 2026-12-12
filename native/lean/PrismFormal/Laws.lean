@@ -87,6 +87,26 @@ theorem close_costs_saturate_at_zero : (realized_net_gain_c (200) (300) (50) (0)
 
 theorem close_costs_saturation_loss_counts_all_debits : (realized_net_loss_c (200) (300) (50) (0) (0) (1988)) = 2138 := by decide
 
+theorem realized_unknown_overhead_unbooked : ∀ (ge legs : Bool) (g l : Nat), (booked_realized (false) (ge) (legs) (g) (l)) = (false, 0) := by intro ge legs g l; rfl
+
+theorem realized_below_overhead_unbooked : ∀ (known legs : Bool) (g l : Nat), (booked_realized (known) (false) (legs) (g) (l)) = (false, 0) := by intro known legs g l; simp [booked_realized]
+
+theorem realized_unpriced_legs_unbooked : ∀ (known ge : Bool) (g l : Nat), (booked_realized (known) (ge) (false) (g) (l)) = (false, 0) := by intro known ge g l; simp [booked_realized]
+
+theorem realized_fully_priced_preserves_cents : ∀ (g l : Nat), (booked_realized (true) (true) (true) (g) (l)) = (true, g + l) := by intro g l; rfl
+
+theorem min_ticket_zero_minimum_off : ∀ (size : Nat), (min_ticket_blocks (size) (0)) = false := by intro size; simp [min_ticket_blocks]
+
+theorem min_ticket_zero_size_passes : ∀ (minimum : Nat), (min_ticket_blocks (0) (minimum)) = false := by intro minimum; simp [min_ticket_blocks]
+
+theorem min_ticket_only_blocks_below_positive_minimum : ∀ (size minimum : Nat), (min_ticket_blocks (size) (minimum)) = (decide (0 < size) && decide (0 < minimum) && decide (size < minimum)) := by intro size minimum; rfl
+
+theorem budget_held_never_skips : ∀ (budget elapsed : Nat), (budget_skips (budget) (elapsed) (true)) = false := by intro budget elapsed; rfl
+
+theorem budget_zero_is_off : ∀ (elapsed : Nat) (held : Bool), (budget_skips (0) (elapsed) (held)) = false := by intro elapsed held; simp [budget_skips]
+
+theorem budget_elapsed_at_or_after_skips_new_pool : ∀ (budget elapsed : Nat), (budget_skips (budget) (elapsed) (false)) = (decide (0 < budget) && decide (budget ≤ elapsed)) := by intro budget elapsed; rfl
+
 theorem halt_arms_on_real_loss : (halt_armed (true) (488) (350)) = true := by decide
 
 theorem halt_quiet_at_threshold : (halt_armed (true) (350) (350)) = false := by decide
@@ -369,31 +389,37 @@ theorem lane_cap_at_cap_blocks : (lane_cap_allows (3) (3)) = false := by decide
 
 /-! ## AX-O: runner admission + risk halt/count/allocation gates -/
 
-theorem runner_disabled_never_admits : ∀ (u d dk dn : Bool) (fneg : Bool), (runner_admitted (false) (u) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+theorem runner_disabled_never_admits : ∀ (u d dk dn knife : Bool) (fneg : Bool), (runner_admitted (false) (u) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8) (knife)) = false := by decide
 
-theorem runner_not_admitted_never_admits : ∀ (e d dk dn : Bool) (fneg : Bool), (runner_admitted (e) (false) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+theorem runner_not_admitted_never_admits : ∀ (e d dk dn knife : Bool) (fneg : Bool), (runner_admitted (e) (false) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8) (knife)) = false := by decide
 
-theorem runner_non_datapi_never_admits : ∀ (e u dk dn : Bool) (fneg : Bool), (runner_admitted (e) (u) (false) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+theorem runner_non_datapi_never_admits : ∀ (e u dk dn knife : Bool) (fneg : Bool), (runner_admitted (e) (u) (false) (60000) (50000) (dk) (dn) (20) (fneg) (8) (knife)) = false := by decide
 
-theorem runner_unknown_drift_admits : (runner_admitted (true) (true) (true) (60000) (50000) (false) (true) (999) (true) (8)) = true := by decide
+theorem runner_unknown_drift_admits : (runner_admitted (true) (true) (true) (60000) (50000) (false) (true) (999) (true) (8) (false)) = true := by decide
 
-theorem runner_below_floor_drift_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (20) (true) (8)) = false := by decide
+theorem runner_unknown_drift_falling_knife_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (false) (true) (999) (true) (8) (true)) = false := by decide
 
-theorem runner_at_drift_floor_admits : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (8) (true) (8)) = true := by decide
+theorem falling_knife_requires_unknown_drift : ∀ (nm ck cn : Bool) (cm floor : Nat), (falling_knife_blocks (true) (nm) (ck) (cn) (cm) (floor)) = false := by intro nm ck cn cm floor; rfl
 
-theorem runner_apr_below_floor_rejects : (runner_admitted (true) (true) (true) (49999) (50000) (true) (false) (0) (true) (8)) = false := by decide
+theorem falling_knife_drop_must_exceed_floor : ∀ (dk nm ck cn : Bool) (cm floor : Nat), (falling_knife_blocks (dk) (nm) (ck) (cn) (cm) (floor)) = ((!dk) && nm && ck && cn && decide (floor < cm)) := by intro dk nm ck cn cm floor; rfl
 
-theorem runner_apr_at_floor_admits : (runner_admitted (true) (true) (true) (50000) (50000) (true) (false) (0) (true) (8)) = true := by decide
+theorem runner_below_floor_drift_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (20) (true) (8) (false)) = false := by decide
 
-theorem runner_zero_apr_never_admits : (runner_admitted (true) (true) (true) (0) (0) (false) (false) (0) (false) (0)) = false := by decide
+theorem runner_at_drift_floor_admits : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (8) (true) (8) (false)) = true := by decide
 
-theorem runner_minus_one_drift_rejects_at_zero_floor : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (1) (false) (0)) = false := by decide
+theorem runner_apr_below_floor_rejects : (runner_admitted (true) (true) (true) (49999) (50000) (true) (false) (0) (true) (8) (false)) = false := by decide
 
-theorem runner_zero_drift_admits_at_zero_floor : (runner_admitted (true) (true) (true) (60000) (50000) (true) (false) (0) (false) (0)) = true := by decide
+theorem runner_apr_at_floor_admits : (runner_admitted (true) (true) (true) (50000) (50000) (true) (false) (0) (true) (8) (false)) = true := by decide
 
-theorem runner_positive_drift_below_positive_floor_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (false) (5) (false) (8)) = false := by decide
+theorem runner_zero_apr_never_admits : (runner_admitted (true) (true) (true) (0) (0) (false) (false) (0) (false) (0) (false)) = false := by decide
 
-theorem runner_negative_drift_vs_positive_floor_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (1) (false) (8)) = false := by decide
+theorem runner_minus_one_drift_rejects_at_zero_floor : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (1) (false) (0) (false)) = false := by decide
+
+theorem runner_zero_drift_admits_at_zero_floor : (runner_admitted (true) (true) (true) (60000) (50000) (true) (false) (0) (false) (0) (false)) = true := by decide
+
+theorem runner_positive_drift_below_positive_floor_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (false) (5) (false) (8) (false)) = false := by decide
+
+theorem runner_negative_drift_vs_positive_floor_rejects : (runner_admitted (true) (true) (true) (60000) (50000) (true) (true) (1) (false) (8) (false)) = false := by decide
 
 theorem signed_ge_nonnegative_clears_negative_floor : (signed_ge (false) (0) (true) (8)) = true := by decide
 

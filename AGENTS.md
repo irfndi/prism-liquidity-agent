@@ -276,14 +276,16 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`), and everystate on every buggy
-  config (`LedgerBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`, `ResilienceBuggy`) which **must
+  config (`LedgerBuggy`, `LedgerOverheadBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
+  `ResilienceBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
   change. everystate is a lockfile-pinned devDependency with a native launcher, so the gate needs
   no JDK and downloads no mutable jar.
 - Formal assets: `native/lean/PrismFormal/Kernels.lean` + `native/lean/PrismFormal/Laws.lean`
-  (strategy + PnL + selection + hold + TA-exhaustion policy + entry-momentum laws, proved in
+  (strategy + PnL + selection + hold + TA-exhaustion policy + entry-momentum + both-legs-or-NULL
+  booking + min-ticket + falling-knife + cycle-budget laws, proved in
   Lean 4 with no Mathlib dependency — `decide` for closed/Bool-quantified laws, definitional
   reduction for Nat laws; a wrong constant makes `lake build` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt), `Policy.tla`
   (EXIT/HOLD/ROTATE decision table, 10,648 observations), `TaExhaustion.tla` (the TA gate's temporal
@@ -293,7 +295,8 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   classifiers: `isRpcNetworkError` strikes on rate limits, HTTP 4xx/5xx and transport failures,
   `isRetriableError` retries the rate-limited class only, a caller-side error does neither, and a
   refused call never opens the breaker). Each has a fixed config that must pass and a buggy config
-  that must fail — the buggy configs are the regression each model exists for. Lean's binary
+  that must fail — the buggy configs are the regression each model exists for. The ledger also
+  includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`. Lean's binary
   `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in
   `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits).
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what

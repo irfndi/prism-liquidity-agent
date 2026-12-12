@@ -36,7 +36,8 @@ import {
   type TaExhaustionPolicy,
 } from "../engine/ta-exhaustion.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
-import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
+import { computeNetRealizedPnlUsd, hasMeasuredEntryOverhead } from "../engine/pnl.js";
+import { ledgerPricingUnresolved } from "../engine/program.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
 import {
@@ -67,7 +68,20 @@ import {
 } from "../engine/risk-service.js";
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
-import { isLeanAvailable, runLeanNat, runLeanBool, toMilli, toNat } from "./lean-parity-harness.js";
+import { isBelowMinTicket } from "../engine/entry-sizing.js";
+import {
+  FALLING_KNIFE_DROP_PCT,
+  isKnownFallingKnife,
+  shouldSkipNewPoolForCycleBudget,
+} from "../engine/scan-set.js";
+import {
+  isLeanAvailable,
+  runLeanNat,
+  runLeanBool,
+  runLeanText,
+  toMilli,
+  toNat,
+} from "./lean-parity-harness.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -200,6 +214,48 @@ function tsTaHoldVotes(ageMs: number, minHoldMs: number): boolean {
 }
 
 describeIf("lean parity", () => {
+  const leanBool = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  interface BookingVector {
+    readonly overhead: number | null;
+    readonly gross: number | null;
+    readonly withdrawn: number | null;
+    readonly rewardUsd: ReadonlyArray<number | null>;
+    readonly deposit: number;
+    readonly closeCosts: number;
+    readonly priorFees?: number;
+    readonly priorRewards?: number;
+  }
+
+  function tsBookingInputs(v: BookingVector) {
+    const overheadKnown = hasMeasuredEntryOverhead(v.overhead);
+    const grossGeOverhead = v.gross !== null && v.overhead !== null && v.gross >= v.overhead;
+    const legsPriced =
+      v.withdrawn !== null &&
+      Number.isFinite(v.withdrawn) &&
+      v.rewardUsd.every((amountUsd) => amountUsd !== null);
+    const sweptRewards = v.rewardUsd.map((amountUsd) => ({
+      mint: "RewardMint111111111111111111111111111111111",
+      amountAtomic: 1,
+      amountUsd,
+    }));
+    const exitData =
+      v.gross === null
+        ? null
+        : {
+            txSignature: "test-close",
+            grossWithdrawnUsd: v.gross,
+            entryOverheadUsd: v.overhead ?? undefined,
+            sweptRewards,
+          };
+    return {
+      overheadKnown,
+      grossGeOverhead,
+      legsPriced,
+      unresolved: ledgerPricingUnresolved(v.withdrawn, !overheadKnown, exitData),
+    };
+  }
+
   it("clamp pins the 13.92 runaway to the 3.0 ceiling (threshold-evolution.test.ts:481)", () => {
     const ts = clampThreshold(13.92, MIN_FEE_IL_EVOLVED_MIN, MIN_FEE_IL_EVOLVED_MAX);
     expect(ts).toBe(MIN_FEE_IL_EVOLVED_MAX);
@@ -421,7 +477,138 @@ describeIf("lean parity", () => {
     }
   });
 
-  const leanBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  it("books realized cents only when overhead and every priced leg resolve", () => {
+    const vectors: ReadonlyArray<BookingVector> = [
+      {
+        overhead: null,
+        gross: 22.88,
+        withdrawn: 19.88,
+        rewardUsd: [],
+        deposit: 19.88,
+        closeCosts: 0,
+      },
+      {
+        overhead: 0,
+        gross: 22.88,
+        withdrawn: 22.88,
+        rewardUsd: [],
+        deposit: 19.88,
+        closeCosts: 0,
+      },
+      {
+        overhead: Number.NaN,
+        gross: 22.88,
+        withdrawn: 22.88,
+        rewardUsd: [],
+        deposit: 19.88,
+        closeCosts: 0,
+      },
+      {
+        overhead: 3,
+        gross: 2,
+        withdrawn: 0,
+        rewardUsd: [],
+        deposit: 19.88,
+        closeCosts: 0,
+      },
+      {
+        overhead: 3,
+        gross: null,
+        withdrawn: null,
+        rewardUsd: [],
+        deposit: 19.88,
+        closeCosts: 0,
+      },
+      {
+        overhead: 3,
+        gross: 23,
+        withdrawn: 20,
+        rewardUsd: [null],
+        deposit: 19.88,
+        closeCosts: 0,
+      },
+      {
+        overhead: 3,
+        gross: 25,
+        withdrawn: 22,
+        rewardUsd: [],
+        deposit: 19.88,
+        closeCosts: 0.25,
+      },
+      {
+        overhead: 3,
+        gross: 18,
+        withdrawn: 15,
+        rewardUsd: [1.25],
+        deposit: 19.88,
+        closeCosts: 0.1,
+        priorFees: 2.5,
+        priorRewards: 1.25,
+      },
+    ];
+
+    for (const v of vectors) {
+      const projection = tsBookingInputs(v);
+      const sweptRewardUsd = v.rewardUsd.reduce<number>(
+        (sum, amountUsd) => sum + (amountUsd ?? 0),
+        0,
+      );
+      const net = computeNetRealizedPnlUsd({
+        finalValueUsd: v.withdrawn ?? 0,
+        cumulativeFeesClaimedUsd: v.priorFees ?? 0,
+        cumulativeRewardsClaimedUsd: (v.priorRewards ?? 0) + sweptRewardUsd,
+        costBasisUsd: v.deposit,
+        settlementCostUsd: v.closeCosts,
+        executionCostUsd: 0,
+      });
+      const gainC = BigInt(Math.max(0, Math.round(net * 100)));
+      const lossC = BigInt(Math.max(0, -Math.round(net * 100)));
+      const booked = !projection.unresolved;
+      const magnitudeC = booked ? gainC + lossC : 0n;
+      const args = [
+        leanBool(projection.overheadKnown),
+        leanBool(projection.grossGeOverhead),
+        leanBool(projection.legsPriced),
+        gainC.toString(),
+        lossC.toString(),
+      ].join(", ");
+      expect(runLeanText(`K.booked_realized(${args})`)).toBe(
+        `${String(booked)}:${magnitudeC.toString()}`,
+      );
+    }
+  });
+
+  it("min-ticket and cycle-budget kernels match their TS predicates", () => {
+    for (const [size, minimum] of [
+      [5, 25],
+      [24.99, 25],
+      [25, 25],
+      [50, 25],
+      [0, 25],
+      [5, 0],
+    ] as const) {
+      expect(runLeanBool(`K.min_ticket_blocks(${toNat(size)}, ${toNat(minimum)})`)).toBe(
+        isBelowMinTicket(size, minimum),
+      );
+    }
+
+    for (const [budgetMs, elapsedMs, isHeldPool] of [
+      [0, 60_000, false],
+      [60_000, 59_999, false],
+      [60_000, 60_000, false],
+      [60_000, 120_000, true],
+    ] as const) {
+      const ts = shouldSkipNewPoolForCycleBudget({
+        budgetMs,
+        cycleStartedAtMs: 0,
+        nowMs: elapsedMs,
+        isHeldPool,
+      });
+      expect(
+        runLeanBool(`K.budget_skips(${budgetMs}n, ${elapsedMs}n, ${leanBool(isHeldPool)})`),
+      ).toBe(ts);
+    }
+  });
 
   it("candidate gates match passesMeasuredCandidateGates (incl. boundaries)", () => {
     const vectors = [
@@ -1151,6 +1338,9 @@ describeIf("lean parity AX-O runner + risk gates", () => {
     readonly floorPct: number | undefined;
     readonly drift: number | null | undefined;
     readonly driftFloor: number | undefined;
+    readonly changePct?: number | null;
+    readonly hasNonMajorLeg?: boolean;
+    readonly dropFloorPct?: number | undefined;
     readonly expected: boolean;
   }
 
@@ -1168,7 +1358,14 @@ describeIf("lean parity AX-O runner + risk gates", () => {
     if (v.drift !== undefined) {
       params.netDriftBins = v.drift;
     }
-    return isMarketRunnerPool(params);
+    const driftKnown = Number.isFinite(v.drift);
+    const knifeBlocked = isKnownFallingKnife({
+      driftKnown,
+      changePct: v.changePct ?? null,
+      hasNonMajorLeg: v.hasNonMajorLeg ?? false,
+      dropFloorPct: v.dropFloorPct,
+    });
+    return isMarketRunnerPool(params) && !knifeBlocked;
   }
 
   function axoRunnerLean(v: AxoRunnerVector): boolean {
@@ -1178,10 +1375,45 @@ describeIf("lean parity AX-O runner + risk gates", () => {
     const driftVal =
       v.drift !== null && v.drift !== undefined && Number.isFinite(v.drift) ? v.drift : 0;
     const driftFloorVal = v.driftFloor ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
+    const changePct = v.changePct ?? null;
+    const knifeBlocked = isKnownFallingKnife({
+      driftKnown,
+      changePct,
+      hasNonMajorLeg: v.hasNonMajorLeg ?? false,
+      dropFloorPct: v.dropFloorPct,
+    });
     return runLeanBool(
-      `K.runner_admitted(${axoBool(v.enabled)}, ${axoBool(v.admitted)}, ${axoBool(v.datapi)}, ${aprC}n, ${floorC}n, ${axoBool(driftKnown)}, ${axoBool(driftVal < 0)}, ${Math.abs(driftVal)}n, ${axoBool(driftFloorVal < 0)}, ${Math.abs(driftFloorVal)}n)`,
+      `K.runner_admitted(${axoBool(v.enabled)}, ${axoBool(v.admitted)}, ${axoBool(v.datapi)}, ${aprC}n, ${floorC}n, ${axoBool(driftKnown)}, ${axoBool(driftVal < 0)}, ${Math.abs(driftVal)}n, ${axoBool(driftFloorVal < 0)}, ${Math.abs(driftFloorVal)}n, ${axoBool(knifeBlocked)})`,
     );
   }
+
+  it("falling-knife kernel matches isKnownFallingKnife boundaries", () => {
+    for (const v of [
+      { drift: null, changePct: -0.3, hasNonMajorLeg: true },
+      { drift: null, changePct: -FALLING_KNIFE_DROP_PCT, hasNonMajorLeg: true },
+      { drift: null, changePct: -0.5, hasNonMajorLeg: false },
+      { drift: -2, changePct: -0.5, hasNonMajorLeg: true },
+      { drift: null, changePct: null, hasNonMajorLeg: true },
+    ] as const) {
+      const driftKnown = Number.isFinite(v.drift);
+      const changePct = v.changePct;
+      const changeKnown = changePct !== null && Number.isFinite(changePct);
+      const changeNeg = changeKnown && changePct < 0;
+      const changeMag = changeKnown ? Math.round(Math.abs(changePct) * 10_000) : 0;
+      const floorMag = Math.round(FALLING_KNIFE_DROP_PCT * 10_000);
+      expect(
+        runLeanBool(
+          `K.falling_knife_blocks(${axoBool(driftKnown)}, ${axoBool(v.hasNonMajorLeg)}, ${axoBool(changeKnown)}, ${axoBool(changeNeg)}, ${changeMag}n, ${floorMag}n)`,
+        ),
+      ).toBe(
+        isKnownFallingKnife({
+          driftKnown,
+          changePct,
+          hasNonMajorLeg: v.hasNonMajorLeg,
+        }),
+      );
+    }
+  });
 
   it("runner admission matches isMarketRunnerPool incl. signed drift floors", () => {
     const vectors: AxoRunnerVector[] = [
@@ -1267,6 +1499,18 @@ describeIf("lean parity AX-O runner + risk gates", () => {
         drift: Number.NaN,
         driftFloor: -8,
         expected: true,
+      },
+      {
+        enabled: true,
+        admitted: true,
+        datapi: true,
+        aprPct: 600,
+        floorPct: 500,
+        drift: null,
+        driftFloor: -8,
+        changePct: -0.3,
+        hasNonMajorLeg: true,
+        expected: false,
       },
       // Structural rejects.
       {

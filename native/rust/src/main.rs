@@ -1647,9 +1647,8 @@ mod config {
     pub const POOL_PNL_KILL_SWITCH_COOLDOWN_MAX_MS: i64 = 2_592_000_000;
     /// AX-X consecutive-loss breaker (TS validatedNumber max 100, default 0 =
     /// off): after N consecutive priced losing closes on one pool, the same
-    /// persisted cooldown arms. Its cooldown defaults to the trailing-sum
-    /// cooldown in TS; the shadow resolves absent -> the 48h const (TS
-    /// resolves from the CONFIGURED trailing value — observational gap).
+    /// persisted cooldown arms. Its cooldown defaults to the resolved
+    /// trailing-sum cooldown in both TS and the shadow.
     pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_DEFAULT: i64 = 0;
     pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_MAX: i64 = 100;
     /// Mirrors engine/config-service.ts validatedNumber("MAX_PER_POOL_ALLOCATION_PCT", 0, 0.4, 1.0).
@@ -2548,8 +2547,8 @@ mod config {
         }
     }
     /// Parse-or-default for `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS`.
-    /// Absent -> `fallback` (the caller passes the 48h const; TS resolves
-    /// from the configured trailing cooldown — see consts note). Garbage /
+    /// Absent -> `fallback` (the caller passes the resolved trailing cooldown,
+    /// matching TS). Garbage /
     /// below-1 -> `Err`; above the TS 30d max it clamps.
     pub fn parse_pool_pnl_kill_switch_consec_cooldown_ms(
         raw: Option<&str>,
@@ -2796,6 +2795,16 @@ mod config {
 
     impl Config {
         pub fn from_env() -> Result<Self, String> {
+            let pool_pnl_kill_switch_cooldown_ms = parse_pool_pnl_kill_switch_cooldown_ms(
+                env::var("POOL_PNL_KILL_SWITCH_COOLDOWN_MS").ok().as_deref(),
+            )?;
+            let pool_pnl_kill_switch_consec_cooldown_ms =
+                parse_pool_pnl_kill_switch_consec_cooldown_ms(
+                    env::var("POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS")
+                        .ok()
+                        .as_deref(),
+                    pool_pnl_kill_switch_cooldown_ms,
+                )?;
             Ok(Config {
                 sqlite_path: resolve_sqlite_path(
                     env::var("SQLITE_DB_PATH").ok().as_deref(),
@@ -2900,22 +2909,14 @@ mod config {
                         .ok()
                         .as_deref(),
                 )?,
-                pool_pnl_kill_switch_cooldown_ms: parse_pool_pnl_kill_switch_cooldown_ms(
-                    env::var("POOL_PNL_KILL_SWITCH_COOLDOWN_MS").ok().as_deref(),
-                )?,
+                pool_pnl_kill_switch_cooldown_ms,
                 pool_pnl_kill_switch_max_consec_losses:
                     parse_pool_pnl_kill_switch_max_consec_losses(
                         env::var("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES")
                             .ok()
                             .as_deref(),
                     )?,
-                pool_pnl_kill_switch_consec_cooldown_ms:
-                    parse_pool_pnl_kill_switch_consec_cooldown_ms(
-                        env::var("POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS")
-                            .ok()
-                            .as_deref(),
-                        POOL_PNL_KILL_SWITCH_COOLDOWN_DEFAULT_MS,
-                    )?,
+                pool_pnl_kill_switch_consec_cooldown_ms,
                 max_rebalance_range_bins: parse_max_rebalance_range_bins(
                     env::var("MAX_REBALANCE_RANGE_BINS").ok().as_deref(),
                 )?,
@@ -3354,7 +3355,7 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<ClosedRealizedPnlEntry> {
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT realized_pnl_usd, COALESCE(closed_at, paper_exited_at) FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
+        "SELECT realized_pnl_usd, COALESCE(closed_at, paper_exited_at) FROM positions WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL) AND entry_overhead_usd > 0 ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -3584,7 +3585,7 @@ fn read_closed_pool_pnl_observations(sqlite_path: &str) -> Vec<PoolPnlObservatio
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT position_id, pool_address, realized_pnl_usd FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
+        "SELECT position_id, pool_address, realized_pnl_usd FROM positions WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL) AND entry_overhead_usd > 0 ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -8371,19 +8372,20 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let conn = rusqlite::Connection::open(&path).expect("open scratch db");
         conn.execute_batch(
-            "CREATE TABLE positions (realized_pnl_usd REAL, closed_at INTEGER, paper_exited_at INTEGER);
+            "CREATE TABLE positions (realized_pnl_usd REAL, closed_at INTEGER, paper_exited_at INTEGER, entry_overhead_usd REAL);
              CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT);",
         )
         .expect("create scratch schema");
-        for (pnl, closed, paper) in [
-            (Some(-20.0), Some(9000), None),
-            (Some(-5.0), None, Some(8000)),
-            (None, Some(7000), None),
-            (Some(-100.0), Some(1000), None),
+        for (pnl, closed, paper, overhead) in [
+            (Some(-20.0), Some(9000), None, Some(0.05)),
+            (Some(-5.0), None, Some(8000), Some(0.05)),
+            (None, Some(7000), None, Some(0.05)),
+            (Some(-100.0), Some(1000), None, Some(0.05)),
+            (Some(-500.0), Some(9500), None, None),
         ] {
             conn.execute(
-                "INSERT INTO positions (realized_pnl_usd, closed_at, paper_exited_at) VALUES (?1, ?2, ?3)",
-                (pnl, closed, paper),
+                "INSERT INTO positions (realized_pnl_usd, closed_at, paper_exited_at, entry_overhead_usd) VALUES (?1, ?2, ?3, ?4)",
+                (pnl, closed, paper, overhead),
             )
             .unwrap();
         }
@@ -8538,8 +8540,8 @@ mod tests {
         );
         assert!(config::parse_pool_pnl_kill_switch_max_consec_losses(Some("-1")).is_err());
         assert_eq!(
-            config::parse_pool_pnl_kill_switch_consec_cooldown_ms(None, 172_800_000),
-            Ok(172_800_000)
+            config::parse_pool_pnl_kill_switch_consec_cooldown_ms(None, 123_456),
+            Ok(123_456)
         );
     }
 
@@ -8638,19 +8640,20 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let conn = rusqlite::Connection::open(&path).expect("open scratch db");
         conn.execute_batch(
-            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, realized_pnl_usd REAL, closed_at INTEGER, paper_exited_at INTEGER);",
+            "CREATE TABLE positions (position_id TEXT, pool_address TEXT, realized_pnl_usd REAL, closed_at INTEGER, paper_exited_at INTEGER, entry_overhead_usd REAL);",
         )
         .expect("create scratch schema");
-        for (id, pool, pnl, closed, paper) in [
-            ("a3", "A", Some(-8.0), Some(9000), None),
-            ("a2", "A", None, Some(8000), None),
-            ("a1", "A", Some(-8.0), None, Some(7000)),
-            ("a0", "A", Some(-8.0), Some(6000), None),
-            ("open", "B", Some(-99.0), None, None),
+        for (id, pool, pnl, closed, paper, overhead) in [
+            ("a3", "A", Some(-8.0), Some(9000), None, Some(0.05)),
+            ("a2", "A", None, Some(8000), None, Some(0.05)),
+            ("a1", "A", Some(-8.0), None, Some(7000), Some(0.05)),
+            ("a0", "A", Some(-8.0), Some(6000), None, Some(0.05)),
+            ("unmeasured", "A", Some(-99.0), Some(9500), None, None),
+            ("open", "B", Some(-99.0), None, None, Some(0.05)),
         ] {
             conn.execute(
-                "INSERT INTO positions (position_id, pool_address, realized_pnl_usd, closed_at, paper_exited_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                (id, pool, pnl, closed, paper),
+                "INSERT INTO positions (position_id, pool_address, realized_pnl_usd, closed_at, paper_exited_at, entry_overhead_usd) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                (id, pool, pnl, closed, paper, overhead),
             )
             .unwrap();
         }

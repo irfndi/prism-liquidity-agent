@@ -1018,6 +1018,15 @@ describe("backtest replay fidelity", () => {
       expect(result.rejectionsByReason?.["[tvl-gate]"] ?? 0).toBe(0);
     }, 15_000);
 
+    it("blocks a replay hot-window entry below MIN_ENTRY_SIZE_USD", () => {
+      const result = runBacktestFromTicks(flatHot(), {
+        ...hotConfig,
+        minEntrySizeUsd: 50,
+      });
+      expect(result.admitted ?? 0).toBe(0);
+      expect(result.rejectionsByReason?.["[min-ticket]"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
     it("exits oor before the timebox when price leaves the range", () => {
       // Flat through tick 1 (enter + hold), then +10% at tick 2: age 20m is
       // under the 30m timebox, so the live halt>oor>timebox order gives oor.
