@@ -666,14 +666,15 @@ describe("Meteora discovery pagination", () => {
         ),
       );
 
-      // Then: 2 pages × 2 axes (dual-axis default), each page_size=150.
-      expect(requestedUrls).toHaveLength(4);
+      // Then: 2 pages × 2 axes + 1 creation-axis page (AX-X), each page_size=150.
+      expect(requestedUrls).toHaveLength(5);
       for (const url of requestedUrls) {
         expect(new URL(url).searchParams.get("page_size")).toBe("150");
       }
       const sorts = requestedUrls.map((u) => new URL(u).searchParams.get("sort_by"));
       expect(sorts.filter((s) => s === "tvl:desc")).toHaveLength(2);
       expect(sorts.filter((s) => s === "fee_tvl_ratio_24h:desc")).toHaveLength(2);
+      expect(sorts.filter((s) => s === "pool_created_at:desc")).toHaveLength(1);
     } finally {
       restore();
     }
@@ -695,7 +696,7 @@ describe("Meteora discovery pagination", () => {
         return yield* adapter.discoverPoolsTopPages!(1, 250);
       });
       await Effect.runPromise(Effect.provide(program, buildAdapterLayer()));
-      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls).toHaveLength(3);
       for (const url of requestedUrls) {
         expect(new URL(url).searchParams.get("page_size")).toBe("250");
       }
@@ -720,7 +721,7 @@ describe("Meteora discovery pagination", () => {
         return yield* adapter.discoverPoolsTopPages!(1, 0.5);
       });
       await Effect.runPromise(Effect.provide(program, buildAdapterLayer()));
-      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls).toHaveLength(3);
       for (const url of requestedUrls) {
         expect(new URL(url).searchParams.get("page_size")).toBe("1");
       }
