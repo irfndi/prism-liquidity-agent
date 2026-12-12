@@ -13,6 +13,7 @@ import {
   type SwapSimulation,
 } from "./services.js";
 import { ConfigService } from "./config-service.js";
+import { isStableOrSol } from "./market-gate.js";
 import { EntryPrepError } from "./errors.js";
 import { createLogger } from "./logger.js";
 import {
@@ -223,6 +224,8 @@ interface PrepSingleSidedInput {
   readonly availableX: bigint;
   readonly availableY: bigint;
   readonly xOnly: boolean;
+  /** Configured stablecoin allowlist (major = SOL or in this set). */
+  readonly stablecoinMints: ReadonlySet<string>;
 }
 
 /** Owner contract for deficit collection. */
@@ -467,15 +470,38 @@ function resolvePrepRequirements(
  * slippage, works even when the missing leg is USDC itself). Returns true
  * when the entry is already fundable and preparation must stop.
  */
+/**
+ * Precedence-skip predicate: xOnly (the adapter's forceSingleSidedX owns the
+ * balance check — skipping would swallow an X shortfall), symmetric leg
+ * shortfalls, and the AX-X meme guard. Depositing the FULL size into a
+ * non-major leg (neither SOL nor an allowlisted stablecoin) concentrates the
+ * whole position in the volatile token with no quote leg — on-chain
+ * taxonomy: single-sided into a meme token −$4.36/151 closes vs majors
+ * +$1.30. Falling through tops up the missing leg via the swap path; when
+ * no swap can fund it, prep fails closed there.
+ */
+function shouldFallThroughToSwap(
+  input: PrepSingleSidedInput,
+  heldMint: string,
+  legsSymmetricShort: boolean,
+): boolean {
+  if (input.xOnly || legsSymmetricShort) return true;
+  if (isStableOrSol(heldMint, input.stablecoinMints)) return false;
+  logger.info(
+    "Single-sided native deposit blocked for non-major held leg — falling through to auto-swap funding",
+    { poolAddress: input.poolAddress, heldMint },
+  );
+  return true;
+}
+
 function singleSidedNativeDeposit(input: PrepSingleSidedInput): Effect.Effect<boolean, never> {
   const xLegShort = input.requiredX > input.availableX;
   const yLegShort = input.requiredY > input.availableY;
-  // Under xOnly the adapter's forceSingleSidedX owns the balance
-  // check — the precedence skip would otherwise swallow an X
-  // shortfall and return unprepared.
-  if (input.xOnly || xLegShort === yLegShort) return Effect.succeed(false);
   const heldIsX = yLegShort;
   const heldMint = heldIsX ? input.tokenX : input.tokenY;
+  if (shouldFallThroughToSwap(input, heldMint, xLegShort === yLegShort)) {
+    return Effect.succeed(false);
+  }
   const heldDecimals = heldIsX ? input.tokenXDecimals : input.tokenYDecimals;
   const heldPrice = heldIsX ? input.priceX : input.priceY;
   const heldAvailable = heldIsX ? input.availableX : input.availableY;
@@ -759,6 +785,14 @@ export const EntryPrepLive = Layer.effect(
           const { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice } =
             yield* loadPrepMarketData(poolAddress, xOnly);
 
+          // NOTE (AX-X): the forced-X (xOnly) shape is deliberately NOT
+          // meme-guarded here — funding tokenX via SOL swaps IS the runner/
+          // launch dip-entry design (tokenX is routinely the memecoin leg;
+          // see the xOnly fixtures). The single-sided meme guard covers the
+          // balance-driven held-leg shape only (singleSidedNativeDeposit
+          // fallthrough + adapter backstop); falling-knife runner entries
+          // are addressed at the lane gates instead.
+
           const { requiredX, requiredY } = yield* resolvePrepRequirements({
             poolAddress,
             positionSizeUsd,
@@ -853,6 +887,7 @@ export const EntryPrepLive = Layer.effect(
             availableX,
             availableY,
             xOnly,
+            stablecoinMints: config.stablecoinMints ?? new Set<string>(),
           });
           if (singleSidedReady) return;
           const deficits = yield* collectPrepDeficits({

@@ -57,6 +57,7 @@ import { AdapterError, PositionCloseError, underlyingErrorMessage } from "./erro
 import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
+import { isStableOrSol } from "./market-gate.js";
 import { meteredFetch } from "./wire-meter.js";
 import {
   DLMM_PROGRAM_ID,
@@ -379,6 +380,8 @@ interface EntryDepositInput {
   readonly shortageX: string;
   readonly shortageY: string;
   readonly forceSingleSidedX: boolean;
+  /** Configured stablecoin allowlist (major = SOL or in this set). */
+  readonly stablecoinMints: ReadonlySet<string>;
 }
 
 function failSingleSidedImpossible(
@@ -393,6 +396,28 @@ function failSingleSidedImpossible(
   return Effect.fail(
     new AdapterError({
       message: `Single-sided entry impossible for ${heldMint}: available ${formatTokenAmount(heldAvailable, heldDecimals)} is below the full-size requirement ${formatTokenAmount(fullSizeAtomic, heldDecimals)} for a $${positionSizeUsd} single-sided deposit (${missingShortage}). Fund the held token up to the full position size or enable AUTO_SWAP_ENTRY.`,
+      poolAddress,
+    }),
+  );
+}
+
+/**
+ * AX-X single-sided meme guard (adapter backstop): a BALANCE-DRIVEN
+ * single-sided deposit whose held leg is non-major (neither SOL nor an
+ * allowlisted stablecoin) concentrates the full position in the volatile
+ * token with no quote leg. Entry-prep falls through to auto-swap funding
+ * first when it runs; this fail-closed backstop covers prep-skipped
+ * entries. The FORCED single-sided-X shape is intentionally exempt:
+ * funding tokenX (routinely the memecoin leg) is the runner/launch
+ * dip-entry design, gated at the lane level instead.
+ */
+function failSingleSidedMeme(
+  poolAddress: string,
+  heldMint: string,
+): Effect.Effect<never, AdapterError> {
+  return Effect.fail(
+    new AdapterError({
+      message: `[single-sided-meme] single-sided deposit into non-major token ${heldMint} blocked — fund a two-sided entry (enable AUTO_SWAP_ENTRY) or deposit into the SOL/stable leg`,
       poolAddress,
     }),
   );
@@ -429,6 +454,9 @@ function resolveHeldLegSingleSided(
   heldIsX: boolean,
 ): Effect.Effect<EntryDepositPlan, AdapterError> {
   const heldMint = heldIsX ? input.tokenX : input.tokenY;
+  if (!isStableOrSol(heldMint, input.stablecoinMints)) {
+    return failSingleSidedMeme(input.poolAddress, heldMint);
+  }
   const heldDecimals = heldIsX ? input.tokenXDecimals : input.tokenYDecimals;
   const heldPrice = heldIsX ? input.priceX : input.priceY;
   const heldAvailable = heldIsX ? input.maxX : input.maxY;
@@ -5817,6 +5845,7 @@ export const makeAdapterLive = (
               shortageX,
               shortageY,
               forceSingleSidedX,
+              stablecoinMints: config.stablecoinMints ?? new Set<string>(),
             });
             const {
               depositXAtomic,

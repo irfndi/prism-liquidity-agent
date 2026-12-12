@@ -5,8 +5,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildActiveScanSet,
+  isKnownFallingKnife,
   mergePoolSet,
   snapshotPriceDrift,
+  windowPriceChangePct,
+  KNOWN_24H_MIN_SPAN_MS,
   MIN_FEE_WINDOW_SPAN_MS,
 } from "../engine/scan-set.js";
 
@@ -74,5 +77,62 @@ describe("snapshotPriceDrift fee-window anchor", () => {
   it("returns undefined when the window is younger than the span floor (jitter guard)", () => {
     const drift = snapshotPriceDrift([anchor(100, 1_000)], anchor(101, 2_000));
     expect(drift).toBeUndefined();
+  });
+});
+
+describe("windowPriceChangePct (AX-X falling-knife input)", () => {
+  const anchor = (price: number, timestamp: number) => ({ currentPrice: price, timestamp });
+  const T0 = 1_700_000_000_000;
+
+  it("measures anchor-to-current change over a ≥20h span", () => {
+    const change = windowPriceChangePct(
+      [anchor(100, T0), anchor(90, T0 + 3_600_000)],
+      anchor(90, T0 + 3_600_000),
+      70,
+      T0 + KNOWN_24H_MIN_SPAN_MS,
+    );
+    expect(change).toBeCloseTo(-0.3);
+  });
+
+  it("is null on cold start, short span, and unusable prices (fail-open)", () => {
+    expect(windowPriceChangePct([], undefined, 70, T0 + KNOWN_24H_MIN_SPAN_MS)).toBeNull();
+    expect(windowPriceChangePct([anchor(100, T0)], anchor(100, T0), 70, T0 + 3_600_000)).toBeNull();
+    expect(
+      windowPriceChangePct([anchor(0, T0)], anchor(1, T0), 70, T0 + KNOWN_24H_MIN_SPAN_MS),
+    ).toBeNull();
+    expect(
+      windowPriceChangePct(
+        [anchor(100, T0)],
+        anchor(1, T0),
+        Number.NaN,
+        T0 + KNOWN_24H_MIN_SPAN_MS,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("isKnownFallingKnife (AX-X)", () => {
+  it("fires only for unknown drift + non-major leg + known drop beyond the floor", () => {
+    expect(isKnownFallingKnife({ driftKnown: false, changePct: -0.3, hasNonMajorLeg: true })).toBe(
+      true,
+    );
+    expect(isKnownFallingKnife({ driftKnown: true, changePct: -0.9, hasNonMajorLeg: true })).toBe(
+      false,
+    );
+    expect(isKnownFallingKnife({ driftKnown: false, changePct: -0.9, hasNonMajorLeg: false })).toBe(
+      false,
+    );
+    expect(isKnownFallingKnife({ driftKnown: false, changePct: null, hasNonMajorLeg: true })).toBe(
+      false,
+    );
+    expect(isKnownFallingKnife({ driftKnown: false, changePct: -0.25, hasNonMajorLeg: true })).toBe(
+      false,
+    );
+    expect(isKnownFallingKnife({ driftKnown: false, changePct: -0.05, hasNonMajorLeg: true })).toBe(
+      false,
+    );
+    expect(isKnownFallingKnife({ driftKnown: false, changePct: 0.4, hasNonMajorLeg: true })).toBe(
+      false,
+    );
   });
 });

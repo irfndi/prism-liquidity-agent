@@ -422,7 +422,10 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 300_000_000n]]); // 300 USDC
 
     try {
-      const result = await runEnter();
+      // USDC allowlisted as major (the fixture default set is empty).
+      const result = await runEnter(undefined, {
+        stablecoinMints: new Set([TOKEN_Y.toBase58()]),
+      });
 
       expect(result.depositMode).toBe("single-sided-y");
       expect(result.amountXUsd).toBe(0);
@@ -432,6 +435,25 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(params.strategy.singleSidedX).toBe(false);
       expect(params.totalXAmount.toString()).toBe("0");
       expect(params.totalYAmount.toString()).toBe(FULL_Y_ATOMIC);
+    } finally {
+      restore();
+    }
+  });
+
+  it("blocks a balance-driven single-sided deposit into a non-major held leg (AX-X)", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    // Same shape as the single-sided-Y test above, but USDC is NOT in the
+    // stablecoin allowlist (fixture default = empty set): the held leg is
+    // non-major, so the deposit must fail closed before any SDK call.
+    dlmmState.nativeLamports = 100_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 300_000_000n]]); // 300 USDC
+
+    try {
+      await expect(runEnter()).rejects.toThrow(/\[single-sided-meme\]/);
+      const fake = dlmmState.current!;
+      expect(fake.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
     } finally {
       restore();
     }

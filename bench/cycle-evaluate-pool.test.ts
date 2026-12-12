@@ -130,6 +130,38 @@ describe("evaluateReplayPool", () => {
     expect(result.adjustedSizeUsd).toBe(200);
   });
 
+  it("rejects a below-minimum finalized size at the [min-ticket] gate (AX-X)", () => {
+    // wallet $100 → conservative size $50 (above the $10 dust floor).
+    const skipped = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      walletBalanceUsd: 100,
+      minEntrySizeUsd: 100,
+    });
+    expect(skipped.riskApproved).toBe(false);
+    expect(skipped.rejectTag).toBe("[min-ticket]");
+
+    const admitted = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      walletBalanceUsd: 100,
+      minEntrySizeUsd: 25,
+    });
+    expect(admitted.decision.action).toBe("ENTER");
+    expect(admitted.adjustedSizeUsd).toBe(50);
+
+    const disabled = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      walletBalanceUsd: 100,
+      minEntrySizeUsd: 0,
+    });
+    expect(disabled.decision.action).toBe("ENTER");
+  });
+
   it("matches the engine decision for a recorded trailing-stop snapshot", () => {
     const position = {
       poolAddress: "pool-a",

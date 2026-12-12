@@ -8,7 +8,7 @@ import {
   passesMeasuredCandidateGates,
   weightedEntryScore,
 } from "../strategy-service.js";
-import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
+import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD, isBelowMinTicket } from "../entry-sizing.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -180,6 +180,9 @@ export interface ReplayEvaluationInput {
   readonly walletBalanceUsd?: number | undefined;
   readonly maxEntrySizeUsd?: number | undefined;
   readonly entrySizeFloorUsd?: number | undefined;
+  /** AX-X min ticket (live default 0 = off): a positive finalized size below
+   *  this is rejected, never raised. Mirrors the live tail gate. */
+  readonly minEntrySizeUsd?: number | undefined;
   readonly risk: RiskConfig;
   readonly proposedSizeUsd: number;
   /**
@@ -417,6 +420,19 @@ function prepareReplayEnter(
       0,
     );
     proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
+    // AX-X min ticket on the allocation-capped (finalized) size — live order
+    // is the shared-tail gate after every cap; replay has no Jev halve, so
+    // the allocation-capped size is the final one.
+    if (isBelowMinTicket(proposedSizeUsd, input.minEntrySizeUsd)) {
+      return {
+        confidence,
+        proposedSizeUsd,
+        reject: {
+          tag: "[min-ticket]",
+          reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < MIN_ENTRY_SIZE_USD $${input.minEntrySizeUsd} — skipped, not raised`,
+        },
+      };
+    }
   }
   // Expected-profit on the allocation-capped size (live order: after
   // allocation, before Jev halve). Lean frontier: expected_profit_blocks.

@@ -1209,3 +1209,50 @@ describe("program — idle-redeploy follow-up fidelity (post-merge review)", () 
     );
   }, 15_000);
 });
+
+// ─── AX-X min ticket (MIN_ENTRY_SIZE_USD): finalized sizes below the floor
+// are skipped with an audited [min-ticket] decision, never raised. The
+// $500 normal size below is proven by the inert-when-disabled test above.
+describe("program — AX-X min ticket", () => {
+  it("skips the normal ENTER when the finalized $500 size is below MIN_ENTRY_SIZE_USD", async () => {
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
+      configOverrides: {
+        watchlistPools: [POOL],
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 5,
+        minEntrySizeUsd: 600,
+      },
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(0);
+    expect(decisions.some((d) => d.reasoning.includes("[min-ticket]") && !d.executed)).toBe(true);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+  }, 15_000);
+
+  it("skips the idle-redeploy ENTER when its finalized widened size is below the minimum", async () => {
+    const layer = makeProgramLayer({
+      adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
+      configOverrides: {
+        watchlistPools: [POOL],
+        idleRedeployEnabled: true,
+        idleRedeployThresholdUsd: 500,
+        idleRedeployMaxSizeUsd: 2000,
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 5,
+        // Normal $500 and widened $2,000 both sit below the $2,500 minimum.
+        minEntrySizeUsd: 2500,
+      },
+    });
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const { positions, decisions } = await runOneCycle(layer as never);
+
+    expect(positions).toHaveLength(0);
+    expect(decisions.some((d) => d.reasoning.includes("[min-ticket] [idle-redeploy]"))).toBe(true);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+  }, 15_000);
+});

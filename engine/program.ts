@@ -2,7 +2,12 @@ import { Effect, Fiber, Layer } from "effect";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
 import { AdapterLive, getUnpricedWalletMintCount } from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
-import { buildActiveScanSet, snapshotPriceDrift } from "./scan-set.js";
+import {
+  buildActiveScanSet,
+  isKnownFallingKnife,
+  snapshotPriceDrift,
+  windowPriceChangePct,
+} from "./scan-set.js";
 // Re-exported so existing importers (bench/metrics-data-path.test.ts) keep
 // importing from program.js while the implementation lives in scan-set.js.
 export { snapshotPriceDrift } from "./scan-set.js";
@@ -149,7 +154,11 @@ import {
   rollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltSignal,
   rollingRealizedPnlHaltedSolFromCloses as rollingRealizedPnlHaltSignalSol,
 } from "./pnl-halt.js";
-import { findPoolPnlKillSwitchTrips } from "./pool-pnl-kill-switch.js";
+import {
+  findConsecutiveLossTrips,
+  findPoolPnlKillSwitchTrips,
+  type PoolPnlObservation,
+} from "./pool-pnl-kill-switch.js";
 import { buildRewardClaimMetadata, summarizeRewardClaim } from "./rewards.js";
 import { errorReporter } from "./error-reporter.js";
 import {
@@ -170,7 +179,9 @@ import {
 import {
   computeEntrySizeUsd,
   computeIdleRedeploySizeUsd,
+  effectiveMinEntrySizeUsd,
   ENTRY_SIZE_FLOOR_USD,
+  isBelowMinTicket,
 } from "./entry-sizing.js";
 import {
   AdapterService,
@@ -5092,6 +5103,84 @@ function buildKillSwitchCooldown(
   };
 }
 
+/** Trailing-sum kill-switch arm: persist a cooldown per tripped pool. */
+function armTrailingPnlCooldowns(args: {
+  db: DbApi;
+  closedPositions: ReadonlyArray<PoolPnlObservation>;
+  minClosedPositions: number;
+  thresholdUsd: number;
+  cooldownMs: number;
+}): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const trips = findPoolPnlKillSwitchTrips(args.closedPositions, {
+      minClosedPositions: args.minClosedPositions,
+      thresholdUsd: args.thresholdUsd,
+    });
+    for (const trip of trips) {
+      const existing = yield* args.db
+        .getPoolCooldown(trip.poolAddress)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const latestPositionId = trip.positionIds[0] ?? "unknown";
+      const observationMarker = `[pool-pnl-kill-switch] ${latestPositionId}`;
+      const desiredUntil = Date.now() + args.cooldownMs;
+      if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) continue;
+      const cooldown = buildKillSwitchCooldown(
+        trip.poolAddress,
+        trip.positionIds.length,
+        trip.realizedPnlUsd,
+        existing,
+        desiredUntil,
+        args.thresholdUsd,
+        observationMarker,
+      );
+      yield* args.db.setPoolCooldown(cooldown).pipe(Effect.catch(() => Effect.void));
+      console.warn(
+        `[pool-pnl-kill-switch] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — trailing realized PnL $${trip.realizedPnlUsd.toFixed(2)} across ${trip.positionIds.length} closes`,
+      );
+    }
+  });
+}
+
+/**
+ * AX-X consecutive-loss arm: a separate priced-loss streak counter arming
+ * the SAME persisted pool cooldown. Distinct observation marker so the
+ * trailing trip's re-arm skip never suppresses it (and vice versa); the
+ * longer desired horizon wins via shouldSkipKillSwitchRearm + max().
+ */
+function armConsecutiveLossCooldowns(args: {
+  db: DbApi;
+  closedPositions: ReadonlyArray<PoolPnlObservation>;
+  maxConsecLosses: number;
+  cooldownMs: number;
+}): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const trips = findConsecutiveLossTrips(args.closedPositions, {
+      maxConsecLosses: args.maxConsecLosses,
+    });
+    for (const trip of trips) {
+      const existing = yield* args.db
+        .getPoolCooldown(trip.poolAddress)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const latestPositionId = trip.positionIds[0] ?? "unknown";
+      const observationMarker = `[pool-pnl-kill-switch-consec] ${latestPositionId}`;
+      const desiredUntil = Date.now() + args.cooldownMs;
+      if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) continue;
+      const cooldown = {
+        poolAddress: trip.poolAddress,
+        cooldownUntil: Math.max(existing?.cooldownUntil ?? 0, desiredUntil),
+        reason:
+          `${observationMarker} ${trip.streakLength} consecutive priced losses ` +
+          `net $${trip.realizedPnlUsd.toFixed(2)} (max ${args.maxConsecLosses})`,
+        consecutiveOorExits: existing?.consecutiveOorExits ?? 0,
+      };
+      yield* args.db.setPoolCooldown(cooldown).pipe(Effect.catch(() => Effect.void));
+      console.warn(
+        `[pool-pnl-kill-switch-consec] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — ${trip.streakLength} consecutive priced losses net $${trip.realizedPnlUsd.toFixed(2)}`,
+      );
+    }
+  });
+}
+
 /** Market-scan gate config with operator defaults. */
 
 /** Active market-scan set size (top-K bounded by the max pool cap). */
@@ -6696,6 +6785,12 @@ export const program = Effect.gen(function* () {
   const solGasReserveLamports = microSol.gasReserveLamports;
   const solWrapBufferLamports = microSol.wrapBufferLamports;
   const entrySizeFloorUsd = microSol.entrySizeFloorUsd;
+  // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
+  // never raised. Effective floor also bounds SOL-budget resizes below.
+  const effectiveEntryMinSizeUsd = effectiveMinEntrySizeUsd(
+    entrySizeFloorUsd,
+    config.minEntrySizeUsd,
+  );
   const adapter = yield* AdapterService;
   const executionWalletAddress = adapter.getWalletAddress();
   const autonomousExecution: AutonomousExecutionContext | null = resolveAutonomousExecution(
@@ -8626,6 +8721,19 @@ export const program = Effect.gen(function* () {
       // redeploy would actually deploy, not the raw proposed figure. A
       // modeled/unknown size (undefined) fails closed to 0 → skip.
       const finalRedeploySizeUsd = decision.positionSizeUsd ?? 0;
+      // AX-X min ticket on the post-risk finalized size (same policy skip as
+      // the in-slot tail; the redeploy's SOL-resize floor is also raised to
+      // the effective minimum so a later shrink cannot re-break it).
+      const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
+      if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
+        yield* recordRedeploySkip(
+          candidate,
+          ctx.cycleId,
+          `[min-ticket] [idle-redeploy] finalized size $${finalRedeploySizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — skipped (size not raised)`,
+          `[min-ticket] $${finalRedeploySizeUsd.toFixed(2)} < $${minEntrySizeUsd}`,
+        );
+        return { verdict: "next" } as const;
+      }
       if (finalRedeploySizeUsd <= candidate.normalEntrySizeUsd) {
         idleRedeployLogger.info("Idle redeploy widened size does not exceed normal entry", {
           pool: candidate.poolAddress,
@@ -8883,7 +8991,7 @@ export const program = Effect.gen(function* () {
                 freeSolLamports: entrySolBudgetLamports,
                 solPriceUsd: entrySolPriceUsd,
                 poolHasSolLeg: hasNativeSolLeg(candidate.pool),
-                minSizeUsd: entrySizeFloorUsd,
+                minSizeUsd: effectiveEntryMinSizeUsd,
                 minEntryLamports: solMinEntryLamports,
                 wrapBufferLamports: solWrapBufferLamports,
               });
@@ -9414,7 +9522,9 @@ export const program = Effect.gen(function* () {
     // open here; it must not prevent existing positions from reaching EXIT
     // evaluation.
     const needsClosedLedger =
-      (config.realizedPnLHaltEnabled ?? false) || (config.poolPnlKillSwitchEnabled ?? false);
+      (config.realizedPnLHaltEnabled ?? false) ||
+      (config.poolPnlKillSwitchEnabled ?? false) ||
+      (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
     if (!needsClosedLedger) return Effect.succeed([]);
     return db.getClosedPositions().pipe(Effect.catch(() => Effect.succeed([])));
   }
@@ -9527,37 +9637,27 @@ export const program = Effect.gen(function* () {
   function runPoolPnlKillSwitch(
     closedPositionsForCycle: Effect.Success<ReturnType<typeof db.getClosedPositions>>,
   ): Effect.Effect<void, never> {
-    if (!(config.poolPnlKillSwitchEnabled ?? false)) return Effect.void;
     return Effect.gen(function* () {
-      const trips = findPoolPnlKillSwitchTrips(closedPositionsForCycle, {
-        minClosedPositions: config.poolPnlKillSwitchMinClosedPositions ?? 10,
-        thresholdUsd: config.poolPnlKillSwitchThresholdUsd ?? -15,
-      });
-      for (const trip of trips) {
-        const now = Date.now();
-        const existing = yield* db
-          .getPoolCooldown(trip.poolAddress)
-          .pipe(Effect.catch(() => Effect.succeed(null)));
-        const latestPositionId = trip.positionIds[0] ?? "unknown";
-        const observationMarker = `[pool-pnl-kill-switch] ${latestPositionId}`;
-        // Do not re-arm forever from an unchanged trailing window after the
-        // cooldown expires. A newer close changes the marker and can trip it
-        // again with fresh evidence.
-        const desiredUntil = now + (config.poolPnlKillSwitchCooldownMs ?? 48 * 60 * 60 * 1000);
-        if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) continue;
-        const cooldown = buildKillSwitchCooldown(
-          trip.poolAddress,
-          trip.positionIds.length,
-          trip.realizedPnlUsd,
-          existing,
-          desiredUntil,
-          config.poolPnlKillSwitchThresholdUsd,
-          observationMarker,
-        );
-        yield* db.setPoolCooldown(cooldown).pipe(Effect.catch(() => Effect.void));
-        console.warn(
-          `[pool-pnl-kill-switch] Pool ${trip.poolAddress} cooled down until ${new Date(cooldown.cooldownUntil).toISOString()} — trailing realized PnL $${trip.realizedPnlUsd.toFixed(2)} across ${trip.positionIds.length} closes`,
-        );
+      if (config.poolPnlKillSwitchEnabled ?? false) {
+        yield* armTrailingPnlCooldowns({
+          db,
+          closedPositions: closedPositionsForCycle,
+          minClosedPositions: config.poolPnlKillSwitchMinClosedPositions ?? 10,
+          thresholdUsd: config.poolPnlKillSwitchThresholdUsd ?? -15,
+          cooldownMs: config.poolPnlKillSwitchCooldownMs ?? 48 * 60 * 60 * 1000,
+        });
+      }
+      const maxConsecLosses = config.poolPnlKillSwitchMaxConsecLosses ?? 0;
+      if (maxConsecLosses > 0) {
+        yield* armConsecutiveLossCooldowns({
+          db,
+          closedPositions: closedPositionsForCycle,
+          maxConsecLosses,
+          cooldownMs:
+            config.poolPnlKillSwitchConsecCooldownMs ??
+            config.poolPnlKillSwitchCooldownMs ??
+            48 * 60 * 60 * 1000,
+        });
       }
     });
   }
@@ -11819,6 +11919,7 @@ export const program = Effect.gen(function* () {
       const metrics = entryGates.metrics;
       const { warnings, hasRecentWarning, entryEligible } = entryGates.quality;
       const safetyRejected = entryGates.safetyRejected;
+      const known24hPriceChangePct = entryGates.known24hPriceChangePct;
       const pool = entryGates.pool;
       const datapiStats = entryGates.datapiStats;
       const poolFeeAprPct = entryGates.poolFeeAprPct;
@@ -13242,6 +13343,13 @@ export const program = Effect.gen(function* () {
       // redeploy capture. Null = unknown (cold/junk/disabled) — fail-open.
       let poolTaSignal: TaSignal | null = null;
       let poolTaDip: TaEntryDip | null = null;
+      // AX-X falling-knife input: whether either leg is non-major (the
+      // known ~24h change arrives via entryGates). Consumed only by the
+      // runner/launch drift gates when bin drift is unknown.
+      const poolHasNonMajorLeg = !(
+        isStableOrSol(pool.tokenX, config.stablecoinMints ?? new Set<string>()) &&
+        isStableOrSol(pool.tokenY, config.stablecoinMints ?? new Set<string>())
+      );
       function loadTaSignal(): Effect.Effect<TaSignal | null, never> {
         return Effect.gen(function* () {
           if (config.taGateEnabled === false) return null;
@@ -14696,15 +14804,27 @@ export const program = Effect.gen(function* () {
           // through to the generic gate.
           function checkRunnerDriftGate(): Effect.Effect<boolean, never> {
             return Effect.gen(function* () {
-              if (!(
-                isMarketRunner(poolAddress) &&
+              // AX-X falling knife: drift UNKNOWN (cold bin ring) but the
+              // known ~24h snapshot change is a hard drop on a non-major
+              // pool — the fail-open cold-start path must not admit a pool
+              // already proven to be bleeding over the last day.
+              const knownKnife = isKnownFallingKnife({
+                driftKnown: recentBins.length >= 2,
+                changePct: known24hPriceChangePct,
+                hasNonMajorLeg: poolHasNonMajorLeg,
+              });
+              const driftBreached =
                 netDriftBins <
-                  (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS)
-              )) {
+                (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
+              if (!(isMarketRunner(poolAddress) && (driftBreached || knownKnife))) {
                 return false;
               }
+              const knifeReason =
+                known24hPriceChangePct !== null
+                  ? `known 24h change ${(known24hPriceChangePct * 100).toFixed(1)}%`
+                  : "unknown";
               console.info(
-                `[runner-drift-gate] Rejecting runner ENTER ${poolAddress} — net drift ${netDriftBins} bins < ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}`,
+                `[runner-drift-gate] Rejecting runner ENTER ${poolAddress} — net drift ${netDriftBins} bins (floor ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
               );
               yield* audit
                 .recordDecision({
@@ -14713,7 +14833,7 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                   action: "ENTER",
                   confidence: 0,
-                  reasoning: `[runner-drift-gate] runner net drift ${netDriftBins} bins below ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip`,
+                  reasoning: `[runner-drift-gate] runner net drift ${netDriftBins} bins below ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip${knownKnife ? `; drift unknown but ${knifeReason} on a non-major pool (falling knife)` : ""}`,
                   metrics,
                   riskResult: {
                     approved: false,
@@ -15130,18 +15250,31 @@ export const program = Effect.gen(function* () {
             // 24h-old pool at −20 bins tripped the daily drawdown pause),
             // and the launch timebox is not a momentum filter. Unknown
             // drift (cold start, <2 bin snapshots) fails OPEN — a young
-            // pool with no history cannot prove a decline.
+            // pool with no history cannot prove a decline — EXCEPT the AX-X
+            // falling-knife case: unknown drift but a known ~24h snapshot
+            // drop beyond the floor on a non-major pool still rejects.
             function checkLaunchDriftGate(): Effect.Effect<boolean, never> {
               return Effect.gen(function* () {
-                if (!(
-                  config.launchScanEnabled === true &&
+                // AX-X falling knife (same narrow rule as the runner gate):
+                // unknown bin drift + known ~24h drop beyond the floor on a
+                // non-major pool rejects even though drift alone fails open.
+                const knownKnife = isKnownFallingKnife({
+                  driftKnown: recentBins.length >= 2,
+                  changePct: known24hPriceChangePct,
+                  hasNonMajorLeg: poolHasNonMajorLeg,
+                });
+                const driftBreached =
                   netDriftBins <
-                    (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS)
-                )) {
+                  (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
+                if (!(config.launchScanEnabled === true && (driftBreached || knownKnife))) {
                   return false;
                 }
+                const knifeReason =
+                  known24hPriceChangePct !== null
+                    ? `known 24h change ${(known24hPriceChangePct * 100).toFixed(1)}%`
+                    : "unknown";
                 console.info(
-                  `[launch-drift-gate] Rejecting launch ENTER ${poolAddress} — net drift ${netDriftBins} bins < ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}`,
+                  `[launch-drift-gate] Rejecting launch ENTER ${poolAddress} — net drift ${netDriftBins} bins (floor ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
                 );
                 yield* audit
                   .recordDecision({
@@ -15150,7 +15283,7 @@ export const program = Effect.gen(function* () {
                     poolAddress,
                     action: "ENTER",
                     confidence: 0,
-                    reasoning: `[launch-drift-gate] launch net drift ${netDriftBins} bins below ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip`,
+                    reasoning: `[launch-drift-gate] launch net drift ${netDriftBins} bins below ${config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip${knownKnife ? `; drift unknown but ${knifeReason} on a non-major pool (falling knife)` : ""}`,
                     metrics,
                     riskResult: {
                       approved: false,
@@ -16731,6 +16864,56 @@ export const program = Effect.gen(function* () {
             });
           }
 
+          // AX-X min-ticket expectancy guard: the FINAL size (post risk-cap,
+          // post allocation — this tail is the shared choke point for the
+          // normal, launch, hot-window, and fallen-angel ENTER lanes) is
+          // skipped when positive-but-below MIN_ENTRY_SIZE_USD. Never raised
+          // to meet the floor (that could breach the caps that sized it).
+          // Capacity/policy skip, not a failure: audited + warning memory,
+          // no entry-failure backoff; an applied queued proposal follows the
+          // wallet-reserve contract (retained for retry next cycle).
+          function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
+            return Effect.gen(function* () {
+              if (decision.action !== "ENTER") return null;
+              const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
+              if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
+              const sizeUsd = decision.positionSizeUsd ?? 0;
+              const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)`;
+              yield* audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId,
+                  poolAddress,
+                  action: "ENTER",
+                  confidence: decision.confidence,
+                  reasoning: reason,
+                  metrics,
+                  riskResult: { approved: false, reason },
+                  executed: false,
+                  paperTrading: config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* memory
+                .upsert({
+                  category: "warning",
+                  content: `Entry skipped for ${poolAddress}: ${reason}`,
+                  poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* finalizeAppliedProposal(
+                agentState,
+                appliedQueuedProposalId,
+                false,
+                decision.action,
+              );
+              finalDecisions.push(decision);
+              return { done: true };
+            });
+          }
+
+          const minTicketGate = yield* checkMinTicketEnter();
+          if (minTicketGate) return minTicketGate;
+
           const paperGate = yield* checkPaperValidationEnter();
           function checkPaperCashReserve(): Effect.Effect<{ done: boolean } | null, never> {
             return Effect.gen(function* () {
@@ -16848,7 +17031,7 @@ export const program = Effect.gen(function* () {
                     freeSolLamports: entrySolBudgetLamports,
                     solPriceUsd: entrySolPriceUsd,
                     poolHasSolLeg: hasNativeSolLeg(pool),
-                    minSizeUsd: entrySizeFloorUsd,
+                    minSizeUsd: effectiveEntryMinSizeUsd,
                     minEntryLamports: solMinEntryLamports,
                     wrapBufferLamports: solWrapBufferLamports,
                   })
@@ -17705,6 +17888,12 @@ export const program = Effect.gen(function* () {
 
           const snap = yield* capturePoolSnapshot(poolAddress, pool, binArray);
           const { previousSnapshot, previousSnapshots, w15Signals } = snap;
+          const known24hPriceChangePct = windowPriceChangePct(
+            previousSnapshots,
+            previousSnapshot,
+            pool.currentPrice,
+            pool.timestamp,
+          );
           const metrics = strategy.computeMetrics(
             pool,
             binArray,
@@ -17770,6 +17959,7 @@ export const program = Effect.gen(function* () {
             isMarketRunner,
             w15Signals,
             mintAuthorityRunnerExempt,
+            known24hPriceChangePct,
           };
         });
       }

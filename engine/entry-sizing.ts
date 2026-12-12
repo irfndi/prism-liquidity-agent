@@ -13,6 +13,43 @@ export const ENTRY_SIZE_CAP_USD = 500;
 /** Minimum entry size worth submitting, normal and redeploy paths alike. */
 export const ENTRY_SIZE_FLOOR_USD = 10;
 
+/**
+ * AX-X min-ticket expectancy guard (`MIN_ENTRY_SIZE_USD`, default 0 = off):
+ * a finalized entry size that is positive but below the configured minimum
+ * is SKIPPED, never raised to meet the floor (raising could breach the
+ * wallet/TVL/allocation caps that produced the small size). On-chain
+ * taxonomy (984 closes, Jun–Dec 2026): sub-$10 tickets ran PF 0.58 and
+ * $10–25 ran PF 0.77, while $25–100 ran PF 1.03 — dust tickets burn round-
+ * trip cost without covering it. Only a positive finite size below a
+ * positive finite minimum trips; 0 = disabled preserves legacy behavior.
+ */
+export function isBelowMinTicket(
+  sizeUsd: number | undefined,
+  minTicketUsd: number | undefined,
+): boolean {
+  if (sizeUsd === undefined || minTicketUsd === undefined) return false;
+  if (!Number.isFinite(sizeUsd) || !Number.isFinite(minTicketUsd)) return false;
+  if (sizeUsd <= 0 || minTicketUsd <= 0) return false;
+  return sizeUsd < minTicketUsd;
+}
+
+/**
+ * Effective smallest submittable size: the dust floor raised by the
+ * min-ticket when enabled. Used as the shrink floor for SOL-budget resizes
+ * so a resize can never land below the min ticket after the gate passed.
+ */
+export function effectiveMinEntrySizeUsd(
+  entrySizeFloorUsd: number,
+  minTicketUsd: number | undefined,
+): number {
+  const base = Number.isFinite(entrySizeFloorUsd) && entrySizeFloorUsd > 0 ? entrySizeFloorUsd : 0;
+  const min =
+    minTicketUsd !== undefined && Number.isFinite(minTicketUsd) && minTicketUsd > 0
+      ? minTicketUsd
+      : 0;
+  return Math.max(base, min);
+}
+
 export interface EntrySizeInput {
   readonly walletBalanceUsd: number;
   readonly tvlUsd: number;

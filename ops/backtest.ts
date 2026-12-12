@@ -630,6 +630,8 @@ export interface BacktestConfig {
   confidenceThreshold?: number | undefined;
   maxEntrySizeUsd?: number | undefined;
   entrySizeFloorUsd?: number | undefined;
+  /** AX-X min ticket (0/absent = off), mirrored from MIN_ENTRY_SIZE_USD. */
+  minEntrySizeUsd?: number | undefined;
   maxNegativeDriftBins?: number | undefined;
   minPoolTvlUsd?: number | undefined;
   momentumReferenceBins?: number | undefined;
@@ -1579,6 +1581,7 @@ export function runBacktestFromTicks(
       walletBalanceUsd: portfolioValueUsd - (hasPosition ? positionSizeUsd : 0),
       maxEntrySizeUsd: cfg.maxEntrySizeUsd,
       entrySizeFloorUsd: cfg.entrySizeFloorUsd,
+      minEntrySizeUsd: cfg.minEntrySizeUsd,
       risk: {
         confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
         maxRebalanceRangeBins: effectiveHalfWidth * 2,
