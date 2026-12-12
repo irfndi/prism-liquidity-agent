@@ -161,6 +161,51 @@ export interface NetRealizedPnlInput {
   readonly executionCostUsd: number;
 }
 
+/**
+ * SOL-denominated realized PnL inputs. `proceedsUsd` and `basisUsd` are the
+ * SAME components the caller's USD realized identity uses (final value +
+ * prior fees + rewards − close costs, and the cost basis in that identity),
+ * converted at the SOL prices observed at entry and exit — so SOL beta
+ * between entry and exit never masquerades as strategy alpha. Approximation:
+ * prior claimed fees/rewards are valued at their USD amounts converted at
+ * the EXIT SOL price, not at the SOL price when each claim actually landed
+ * (claim-time SOL amounts are not retained); the error is second-order
+ * unless SOL moved sharply mid-hold. Live basis note: the adapter's
+ * `withdrawnUsd` is already net of `entryOverheadUsd` (`netWithdrawnUsd`),
+ * so live callers pass `basisUsd = depositedUsd` only — adding the overhead
+ * again would double-subtract it.
+ */
+export interface RealizedPnlSolInput {
+  /** Final value + prior fees + rewards − close costs (USD); null = unpriced. */
+  readonly proceedsUsd: number | null;
+  /** Cost basis in the same identity as the USD realized figure (USD). */
+  readonly basisUsd: number;
+  /** SOL price (USD/SOL) captured at ENTER; null/non-positive = unknown. */
+  readonly entrySolPriceUsd: number | null | undefined;
+  /** SOL price (USD/SOL) at close; null/non-positive = unknown. */
+  readonly exitSolPriceUsd: number | null | undefined;
+}
+
+/** A usable SOL price is finite and positive; anything else is unknown (null). */
+export function solPriceOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * Realized PnL denominated in SOL: proceeds at the exit SOL price minus
+ * basis at the entry SOL price. Null whenever any component is unavailable
+ * (unpriced withdrawal, missing/non-positive SOL price, non-finite amounts)
+ * — never fabricates a SOL figure from a USD-only close.
+ */
+export function computeRealizedPnlSol(input: RealizedPnlSolInput): number | null {
+  if (input.proceedsUsd === null || !Number.isFinite(input.proceedsUsd)) return null;
+  if (!Number.isFinite(input.basisUsd)) return null;
+  const entrySolPriceUsd = solPriceOrNull(input.entrySolPriceUsd);
+  const exitSolPriceUsd = solPriceOrNull(input.exitSolPriceUsd);
+  if (entrySolPriceUsd === null || exitSolPriceUsd === null) return null;
+  return input.proceedsUsd / exitSolPriceUsd - input.basisUsd / entrySolPriceUsd;
+}
+
 /** Computes realized PnL after settlement and execution costs are deducted. */
 export function computeNetRealizedPnlUsd(input: NetRealizedPnlInput): number {
   return (

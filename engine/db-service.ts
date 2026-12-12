@@ -73,6 +73,17 @@ export interface PositionRecord {
   cumulativeRewardsClaimedUsd: number;
   closedAt: number | null;
   realizedPnlUsd: number | null;
+  /**
+   * SOL price (USD/SOL) captured at ENTER for SOL-denominated realized PnL.
+   * NULL on legacy/external rows (unknown) → realizedPnlSol stays null.
+   */
+  entrySolPriceUsd?: number | null;
+  /**
+   * Realized PnL denominated in SOL (proceeds at exit SOL price minus basis
+   * at entry SOL price; see computeRealizedPnlSol). NULL when the USD figure
+   * is unpriced or either SOL price is unknown.
+   */
+  realizedPnlSol?: number | null;
   /** Fallen-angel position mode: "fallen-angel" when active, else null. */
   positionMode?: string | null;
   /** Serialized TP-ladder JSON (see engine/tp-ladder.ts); null for non-FA. */
@@ -284,8 +295,8 @@ export const DbLive = (dbPath?: string) =>
               position_mode, tp_ladder_json, invalidation_stop_price, launch_runner,
               launch_runner_steps, launch_runner_anchor_price,
               valuation_anchor_price_usd, valuation_anchor_bin_id, valuation_anchor_value_usd,
-              entry_overhead_usd
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -340,7 +351,12 @@ export const DbLive = (dbPath?: string) =>
               entry_overhead_usd = COALESCE(
                 excluded.entry_overhead_usd,
                 positions.entry_overhead_usd
-              )`,
+              ),
+              entry_sol_price_usd = COALESCE(
+                excluded.entry_sol_price_usd,
+                positions.entry_sol_price_usd
+              ),
+              realized_pnl_sol = excluded.realized_pnl_sol`,
               pos.positionId,
               pos.poolAddress,
               pos.positionPubKey,
@@ -378,6 +394,8 @@ export const DbLive = (dbPath?: string) =>
               orNull(pos.valuationAnchorBinId),
               orNull(pos.valuationAnchorValueUsd),
               orNull(pos.entryOverheadUsd),
+              orNull(pos.entrySolPriceUsd),
+              orNull(pos.realizedPnlSol),
             );
           }),
 
@@ -454,15 +472,16 @@ export const DbLive = (dbPath?: string) =>
             );
           }),
 
-        closePosition: (positionId, realizedPnlUsd) =>
+        closePosition: (positionId, realizedPnlUsd, realizedPnlSol) =>
           Effect.try({
             try: () => {
               requireOneChange(
                 runOne(
                   db,
-                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
                   Date.now(),
                   realizedPnlUsd,
+                  realizedPnlSol ?? null,
                   positionId,
                 ),
                 `closePosition ${positionId}`,
@@ -517,9 +536,10 @@ export const DbLive = (dbPath?: string) =>
               db.transaction(() => {
                 runOne(
                   db,
-                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
                   input.finalizedAt,
                   input.realizedPnlUsd,
+                  input.realizedPnlSol ?? null,
                   input.positionId,
                 );
                 if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
@@ -1913,6 +1933,8 @@ function rowToPosition(row: DbRow): PositionRecord {
     cumulativeRewardsClaimedUsd: numberColumn(row.cumulative_rewards_claimed_usd, 0),
     closedAt: nullableNumberColumn(row.closed_at),
     realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+    entrySolPriceUsd: nullableNumberColumn(row.entry_sol_price_usd),
+    realizedPnlSol: nullableNumberColumn(row.realized_pnl_sol),
     positionMode: nullableTextColumn(row.position_mode),
     launchRunner: nullableBooleanColumn(row.launch_runner),
     launchRunnerSteps: nullableNumberColumn(row.launch_runner_steps),

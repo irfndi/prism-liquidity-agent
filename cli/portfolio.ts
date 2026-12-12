@@ -214,6 +214,12 @@ export interface PortfolioSummary {
   totalEquityUsd: number;
   /** False when the wallet balance could not be read (equity is positions-only). */
   walletKnown: boolean;
+  /**
+   * Sum of known SOL-denominated realized PnL over the passed positions.
+   * Present only when at least one row carries a SOL figure (legacy rows
+   * stay unknown and are filtered, never booked as 0).
+   */
+  totalRealizedPnlSol?: number | null;
 }
 
 export function computeSummary(positions: ReadonlyArray<PositionRecord>): PortfolioSummary {
@@ -232,6 +238,10 @@ export function computeSummaryWithEquity(
   const equity = computePortfolioEquity({ walletBalanceUsd, positions });
   const totalUnrealizedPnlPct =
     equity.totalDepositedUsd > 0 ? (equity.unrealizedPnlUsd / equity.totalDepositedUsd) * 100 : 0;
+  const knownSol = positions
+    .map((p) => p.realizedPnlSol)
+    .filter((v): v is number => v != null && Number.isFinite(v));
+  const totalRealizedPnlSol = knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null;
 
   return {
     totalDepositedUsd: equity.totalDepositedUsd,
@@ -247,6 +257,7 @@ export function computeSummaryWithEquity(
     walletBalanceUsd: equity.walletKnown ? equity.walletBalanceUsd : null,
     totalEquityUsd: equity.totalEquityUsd,
     walletKnown: equity.walletKnown,
+    totalRealizedPnlSol,
   };
 }
 
@@ -362,7 +373,16 @@ function formatSummary(summary: PortfolioSummary): string {
       ? [`  Rewards Claimed:  ${formatCurrency(summary.totalRewardsClaimedUsd)}`]
       : []),
     `  Unrealized P&L:   ${coloredPnl}`,
+    ...(summary.totalRealizedPnlSol != null
+      ? [`  Realized (SOL):   ${formatSol(summary.totalRealizedPnlSol)}`]
+      : []),
   ].join("\n");
+}
+
+/** SOL amount with sign and 4dp (SOL PnL is small-denomination). */
+function formatSol(value: number): string {
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(4)} SOL`;
 }
 
 function formatPositionsList(
@@ -480,6 +500,9 @@ export interface ClosedTradeStats {
   readonly winRatePct: number | null;
   /** Net realized PnL across priced rows; null when none are priced. */
   readonly netPnlUsd: number | null;
+  /** Net SOL-denominated realized PnL across rows carrying a SOL figure
+   *  (filtered independently of USD priced-ness); null when none do. */
+  readonly netPnlSol: number | null;
   /** Mean realized PnL per priced closed trade (null when no closes). */
   readonly expectancyUsd: number | null;
   readonly avgWinUsd: number | null;
@@ -496,7 +519,9 @@ export interface ClosedTradeStats {
  * unpriceable close cannot masquerade as breakeven).
  */
 export function computeClosedTradeStats(
-  positions: ReadonlyArray<Pick<PositionRecord, "realizedPnlUsd" | "closedAt" | "paperExitedAt">>,
+  positions: ReadonlyArray<
+    Pick<PositionRecord, "realizedPnlUsd" | "realizedPnlSol" | "closedAt" | "paperExitedAt">
+  >,
 ): ClosedTradeStats {
   const closes = positions.filter(
     (p): p is typeof p & { realizedPnlUsd: number } =>
@@ -513,6 +538,7 @@ export function computeClosedTradeStats(
       losses: 0,
       winRatePct: null,
       netPnlUsd: null,
+      netPnlSol: null,
       expectancyUsd: null,
       avgWinUsd: null,
       avgLossUsd: null,
@@ -537,6 +563,9 @@ export function computeClosedTradeStats(
     if (running > peak) peak = running;
     maxDrawdownUsd = Math.max(maxDrawdownUsd, peak - running);
   }
+  const solValues = positions
+    .map((p) => p.realizedPnlSol)
+    .filter((v): v is number => v != null && Number.isFinite(v));
   return {
     count: closes.length,
     totalRows,
@@ -545,6 +574,7 @@ export function computeClosedTradeStats(
     losses: losses.length,
     winRatePct: (wins.length / closes.length) * 100,
     netPnlUsd,
+    netPnlSol: solValues.length > 0 ? solValues.reduce((sum, v) => sum + v, 0) : null,
     expectancyUsd: netPnlUsd / closes.length,
     avgWinUsd: wins.length > 0 ? grossWin / wins.length : null,
     avgLossUsd: losses.length > 0 ? grossLoss / losses.length : null,
@@ -705,9 +735,10 @@ function formatStatsLine(stats: ClosedTradeStats): string {
   const profitFactor = stats.profitFactor != null ? stats.profitFactor.toFixed(3) : "n/a";
   const net = stats.netPnlUsd != null ? formatCurrency(stats.netPnlUsd) : "n/a";
   const maxDrawdown = stats.maxDrawdownUsd != null ? formatCurrency(stats.maxDrawdownUsd) : "n/a";
+  const netSol = stats.netPnlSol != null ? formatSol(stats.netPnlSol) : "n/a";
   return [
     `Closed: ${stats.count}/${stats.totalRows} priced (unknown ${stats.missingOutcomes}; W ${stats.wins} / L ${stats.losses}, win rate ${winRate})`,
-    `Net: ${net}, expectancy/trade: ${expectancy}`,
+    `Net: ${net} (SOL: ${netSol}), expectancy/trade: ${expectancy}`,
     `Profit factor: ${profitFactor}, max drawdown: ${maxDrawdown}`,
   ].join("\n  ");
 }
@@ -757,8 +788,13 @@ function formatClosedPosition(pos: PositionRecord, evidence: HistoryEvidenceCont
   if (pos.cumulativeRewardsClaimedUsd > 0) {
     lines.push(`    Rewards:    ${formatCurrency(pos.cumulativeRewardsClaimedUsd)}`);
   }
+  const solText =
+    pos.realizedPnlSol != null && Number.isFinite(pos.realizedPnlSol)
+      ? formatSol(pos.realizedPnlSol)
+      : "n/a";
   lines.push(
     `    Realized P&L: ${coloredPnl}`,
+    `    Realized (SOL): ${solText}`,
     `    Exited:     ${exitedAt != null ? new Date(exitedAt).toISOString() : "N/A"}`,
     "",
   );
@@ -847,6 +883,7 @@ export interface HistoryJsonOutput {
     rewardsClaimedUsd: number;
     realizedPnlUsd: number | null;
     realizedPnlPct: number | null;
+    realizedPnlSol: number | null;
     closedAt: number | null;
     paperExitedAt: number | null;
     cohort?: string;
@@ -888,6 +925,8 @@ function historyPositionRow(
     rewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
     realizedPnlUsd: pnlUsd,
     realizedPnlPct: pnlPct,
+    realizedPnlSol:
+      pos.realizedPnlSol != null && Number.isFinite(pos.realizedPnlSol) ? pos.realizedPnlSol : null,
     closedAt: pos.closedAt,
     paperExitedAt: pos.paperExitedAt,
   };

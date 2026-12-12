@@ -1319,6 +1319,7 @@ describe("settlement job processing", () => {
         positionId: "position-1",
         jobIds: ["unfinalized", "finalized"],
         realizedPnlUsd: 50,
+        realizedPnlSol: null,
         finalizedAt: 10_000,
         signalSnapshotId: null,
       },

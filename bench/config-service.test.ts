@@ -146,6 +146,23 @@ describe("ConfigService pool PnL kill switch", () => {
   });
 });
 
+describe("ConfigService REALIZED_PNL_HALT_SOL_THRESHOLD (AX-R)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to 0 (disabled — USD halt path unchanged)", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.realizedPnLHaltThresholdSol).toBe(0);
+  });
+
+  it("honours a negative SOL threshold (SOL-denominated halt)", async () => {
+    vi.stubEnv("REALIZED_PNL_HALT_SOL_THRESHOLD", "-0.75");
+    const cfg = await loadConfig();
+    expect(cfg.realizedPnLHaltThresholdSol).toBeCloseTo(-0.75, 10);
+  });
+});
+
 describe("ConfigService TA-exhaustion policy (#237)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

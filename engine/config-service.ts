@@ -1007,6 +1007,11 @@ export interface AppConfig {
   /** USD threshold below which the rolling realized-PnL sum trips the halt.
    *  Default -20. */
   readonly realizedPnLHaltThresholdUsd?: number;
+  /** SOL-denominated halt threshold (AX-R). When < 0, the rolling halt sums
+   *  `realizedPnlSol` over the window and compares against this SOL value
+   *  INSTEAD of the USD sum (SOL beta never trips/clears a SOL halt). 0
+   *  (default) = disabled; the USD path above is unchanged. */
+  readonly realizedPnLHaltThresholdSol?: number;
   /** Pool-local realized-PnL kill switch. When enabled, a pool whose latest
    * N known closes net below the threshold is kept out of new ENTERs for the
    * configured cooldown. Existing positions remain eligible for EXIT and
@@ -1772,6 +1777,13 @@ const loadConfig = Effect.gen(function* () {
     "REALIZED_PNL_HALT_THRESHOLD_USD",
     -Number.MAX_SAFE_INTEGER,
     -20,
+  );
+  // SOL denomination switch (AX-R): 0 = disabled (USD halt). Only a negative
+  // value activates the SOL-denominated window sum.
+  const realizedPnLHaltThresholdSol = yield* validatedNumber(
+    "REALIZED_PNL_HALT_SOL_THRESHOLD",
+    -Number.MAX_SAFE_INTEGER,
+    0,
   );
 
   // ─── Pool-local realized-PnL kill switch ─────────────────────────────────
@@ -3076,6 +3088,7 @@ const loadConfig = Effect.gen(function* () {
     realizedPnLHaltEnabled,
     realizedPnLHaltWindow,
     realizedPnLHaltThresholdUsd,
+    realizedPnLHaltThresholdSol,
     poolPnlKillSwitchEnabled,
     poolPnlKillSwitchMinClosedPositions,
     poolPnlKillSwitchThresholdUsd,

@@ -1172,6 +1172,27 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Dual-denominated realized PnL (AX-R): the SOL price captured at ENTER
+    // and the realized PnL converted into SOL at close. USD realized alone
+    // books SOL beta (price moves between entry and exit) as strategy alpha
+    // when the wallet's base asset is SOL. Additive; legacy rows stay NULL
+    // (unknown), never backfilled from a guessed price. Fresh installs run
+    // every migration in order, so the guarded ALTERs below are also how a
+    // new database gains the columns (same pattern as v26/v32 — the v1
+    // CREATE TABLE is never edited retroactively).
+    version: 33,
+    name: "sol_denominated_realized_pnl",
+    up(db) {
+      if (!hasTable(db, "positions")) return;
+      if (!hasColumn(db, "positions", "entry_sol_price_usd")) {
+        db.exec("ALTER TABLE positions ADD COLUMN entry_sol_price_usd REAL");
+      }
+      if (!hasColumn(db, "positions", "realized_pnl_sol")) {
+        db.exec("ALTER TABLE positions ADD COLUMN realized_pnl_sol REAL");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

@@ -4,7 +4,7 @@ import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { DbService, AdapterService, type DbApi } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
-import { computeRealizedPnlUsd } from "../engine/pnl.js";
+import { computeRealizedPnlSol, computeRealizedPnlUsd } from "../engine/pnl.js";
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { getPrismDbPath } from "../engine/paths.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -127,6 +127,7 @@ function resolvePosition(
 interface ManualCloseAccounting {
   readonly withdrawnUsd: number | null;
   readonly realizedPnlUsd: number | null;
+  readonly realizedPnlSol: number | null;
 }
 
 function manualCloseAccounting(
@@ -135,23 +136,35 @@ function manualCloseAccounting(
     readonly isEmptyReap?: boolean | undefined;
     readonly withdrawnUsd?: number | null | undefined;
   },
-  config: Parameters<typeof liveCloseCostsFor>[1],
+  config: Parameters<typeof liveCloseCostsFor>[1] & {
+    readonly solPriceUsd?: number | undefined;
+  },
 ): ManualCloseAccounting {
   const withdrawnUsd = result.withdrawnUsd ?? null;
   const unmeasuredBasis =
     !(result.isEmptyReap ?? false) &&
     pos.positionPubKey !== null &&
     (pos.entryOverheadUsd ?? null) === null;
-  if (unmeasuredBasis) return { withdrawnUsd, realizedPnlUsd: null };
-  return {
-    withdrawnUsd,
-    realizedPnlUsd: computeClosePnl(
-      withdrawnUsd,
-      result.isEmptyReap,
-      pos,
-      liveCloseCostsFor(pos, config),
-    ),
-  };
+  if (unmeasuredBasis) return { withdrawnUsd, realizedPnlUsd: null, realizedPnlSol: null };
+  const costs = liveCloseCostsFor(pos, config);
+  const realizedPnlUsd = computeClosePnl(withdrawnUsd, result.isEmptyReap, pos, costs);
+  // SOL twin of computeClosePnl's identity (adapter withdrawnUsd is already
+  // net of entry overhead, so basis = depositedUsd only). Empty reaps book
+  // USD 0 but no SOL figure — there is no measured proceeds to denominate.
+  const realizedPnlSol =
+    result.isEmptyReap || withdrawnUsd === null
+      ? null
+      : computeRealizedPnlSol({
+          proceedsUsd:
+            withdrawnUsd +
+            pos.cumulativeFeesClaimedUsd +
+            pos.cumulativeRewardsClaimedUsd -
+            liveCloseCostsUsd(costs),
+          basisUsd: pos.depositedUsd,
+          entrySolPriceUsd: pos.entrySolPriceUsd,
+          exitSolPriceUsd: config.solPriceUsd ?? null,
+        });
+  return { withdrawnUsd, realizedPnlUsd, realizedPnlSol };
 }
 
 export const closeCommand = new Command("close")
@@ -196,9 +209,13 @@ closeCommand.action(async function (this: Command, positionId: string) {
         entryOverheadUsd: pos.entryOverheadUsd ?? undefined,
       });
 
-      const { withdrawnUsd, realizedPnlUsd } = manualCloseAccounting(pos, result, config);
+      const { withdrawnUsd, realizedPnlUsd, realizedPnlSol } = manualCloseAccounting(
+        pos,
+        result,
+        config,
+      );
 
-      yield* db.closePosition(pos.positionId, realizedPnlUsd);
+      yield* db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol);
 
       if (result.isEmptyReap && pos.positionPubKey != null) {
         yield* recordEmptyReap(db, pos.positionPubKey);
@@ -237,6 +254,7 @@ closeCommand.action(async function (this: Command, positionId: string) {
             txSignature: result.txSignature,
             withdrawnUsd,
             realizedPnlUsd,
+            realizedPnlSol,
             rugBlockedMints,
           },
           null,

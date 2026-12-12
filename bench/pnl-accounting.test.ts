@@ -22,9 +22,11 @@ import {
   computeFeeAprPct,
   computeHodlValueUsd,
   computePositionAnalytics,
+  computeRealizedPnlSol,
   computeRealizedPnlUsd,
   computeTimeInRangePct,
   paperClmmMarkUsd,
+  solPriceOrNull,
 } from "../engine/pnl.js";
 import { makePosition } from "./helpers.js";
 import { auditRow } from "../engine/pnl-audit.js";
@@ -207,6 +209,56 @@ describe("computeRealizedPnlUsd", () => {
 
   it("is negative when the position loses more than fees earned", () => {
     expect(computeRealizedPnlUsd(800, 25, 1000)).toBeCloseTo(-175, 8);
+  });
+});
+
+describe("computeRealizedPnlSol (AX-R dual denomination)", () => {
+  it("identity case: SOL price appreciation alone books USD profit but zero SOL PnL", () => {
+    // Deposit 0.276 SOL @ $66.50, withdraw the same 0.276 SOL @ $70.30.
+    const basisUsd = 0.276 * 66.5;
+    const proceedsUsd = 0.276 * 70.3;
+    expect(proceedsUsd - basisUsd).toBeGreaterThan(0); // USD realized > 0
+    expect(
+      computeRealizedPnlSol({
+        proceedsUsd,
+        basisUsd,
+        entrySolPriceUsd: 66.5,
+        exitSolPriceUsd: 70.3,
+      }),
+    ).toBeCloseTo(0, 10); // SOL realized == 0
+  });
+
+  it("credits fees net of close costs, each side at its own SOL price", () => {
+    // Basis $100 entered @ $100/SOL (1 SOL in); proceeds $103 (incl. $5 fees
+    // − $2 costs) exited @ $50/SOL → 2.06 SOL − 1 SOL = +1.06 SOL.
+    expect(
+      computeRealizedPnlSol({
+        proceedsUsd: 103,
+        basisUsd: 100,
+        entrySolPriceUsd: 100,
+        exitSolPriceUsd: 50,
+      }),
+    ).toBeCloseTo(1.06, 10);
+  });
+
+  it("returns null when any component is unavailable", () => {
+    const base = { proceedsUsd: 100, basisUsd: 90, entrySolPriceUsd: 100, exitSolPriceUsd: 100 };
+    expect(computeRealizedPnlSol({ ...base, proceedsUsd: null })).toBeNull();
+    expect(computeRealizedPnlSol({ ...base, entrySolPriceUsd: null })).toBeNull();
+    expect(computeRealizedPnlSol({ ...base, entrySolPriceUsd: undefined })).toBeNull();
+    expect(computeRealizedPnlSol({ ...base, entrySolPriceUsd: 0 })).toBeNull();
+    expect(computeRealizedPnlSol({ ...base, exitSolPriceUsd: -5 })).toBeNull();
+    expect(computeRealizedPnlSol({ ...base, exitSolPriceUsd: Number.NaN })).toBeNull();
+    expect(computeRealizedPnlSol({ ...base, basisUsd: Number.POSITIVE_INFINITY })).toBeNull();
+  });
+
+  it("solPriceOrNull accepts only finite positive prices", () => {
+    expect(solPriceOrNull(66.5)).toBe(66.5);
+    expect(solPriceOrNull(0)).toBeNull();
+    expect(solPriceOrNull(-1)).toBeNull();
+    expect(solPriceOrNull(null)).toBeNull();
+    expect(solPriceOrNull(undefined)).toBeNull();
+    expect(solPriceOrNull(Number.NaN)).toBeNull();
   });
 });
 

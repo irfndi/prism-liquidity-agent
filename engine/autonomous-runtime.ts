@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { SOL_MINT } from "./constants.js";
 import { liveCloseCostsUsd } from "./fee-capture.js";
 import { createLogger } from "./logger.js";
-import { computeNetRealizedPnlUsd } from "./pnl.js";
+import { computeNetRealizedPnlUsd, computeRealizedPnlSol } from "./pnl.js";
 import type { AdapterApi, DbApi } from "./services.js";
 import type {
   ActionType,
@@ -345,6 +345,9 @@ export interface SettlementProcessorInput {
   readonly liveCloseTxCostUsd?: number;
   /** Live close cost: per-claim transaction cost, USD. */
   readonly liveClaimTxCostUsd?: number;
+  /** SOL price (USD/SOL) at settlement finalize for the SOL-denominated
+   *  realized twin (AX-R). Absent/0 → finalized SOL realized stays null. */
+  readonly solPriceUsd?: number;
 }
 
 export interface DailyEquityBaselineScope {
@@ -935,6 +938,8 @@ interface EffectiveRealizedPosition {
   readonly realizedPnlUsd: number | null;
   readonly positionPubKey: string | null;
   readonly entryOverheadUsd?: number | null | undefined;
+  readonly realizedPnlSol?: number | null | undefined;
+  readonly entrySolPriceUsd?: number | null | undefined;
 }
 
 /**
@@ -956,6 +961,40 @@ function effectiveSettlementRealized(
   const overheadUnknown =
     position.positionPubKey !== null && (position.entryOverheadUsd ?? null) === null;
   return overheadUnknown ? null : settlementRealizedPnlUsd;
+}
+
+/**
+ * SOL-denominated realized PnL for a settlement finalize (AX-R). Follows the
+ * SAME effective-source rule as USD: computed from settlement output only
+ * when the settlement figure is the one being booked (fill-in case);
+ * otherwise the exit-time SOL booking is preserved verbatim (never clobbered
+ * by a post-swap twin). Identity mirrors the USD fill: proceeds = outputUsd
+ * + fees + rewards − close costs (execution cost cancels), basis = deposited.
+ */
+function settlementFinalizeRealizedPnlSol(input: {
+  readonly position: EffectiveRealizedPosition & {
+    readonly depositedUsd: number;
+    readonly cumulativeFeesClaimedUsd: number;
+    readonly cumulativeRewardsClaimedUsd: number;
+  };
+  readonly effectiveRealizedPnlUsd: number | null;
+  readonly outputUsd: number;
+  readonly closeCostsUsd: number;
+  readonly exitSolPriceUsd: number | null | undefined;
+}): number | null {
+  const settlementIsSource =
+    input.position.realizedPnlUsd === null && input.effectiveRealizedPnlUsd !== null;
+  if (!settlementIsSource) return input.position.realizedPnlSol ?? null;
+  return computeRealizedPnlSol({
+    proceedsUsd:
+      input.outputUsd +
+      input.position.cumulativeFeesClaimedUsd +
+      input.position.cumulativeRewardsClaimedUsd -
+      input.closeCostsUsd,
+    basisUsd: input.position.depositedUsd,
+    entrySolPriceUsd: input.position.entrySolPriceUsd,
+    exitSolPriceUsd: input.exitSolPriceUsd,
+  });
 }
 
 /** Finalizes positions whose every settlement job confirmed (never clobbers withdrawal-priced PnL). */
@@ -999,10 +1038,18 @@ function finalizeSettlementGroups(
         executionCostUsd: closeCostsUsd,
       });
       const effectiveRealizedPnlUsd = effectiveSettlementRealized(position, realizedPnlUsd);
+      const realizedPnlSol = settlementFinalizeRealizedPnlSol({
+        position,
+        effectiveRealizedPnlUsd,
+        outputUsd,
+        closeCostsUsd,
+        exitSolPriceUsd: input.solPriceUsd ?? null,
+      });
       yield* input.db
         .finalizeSettlementGroup({
           positionId,
           realizedPnlUsd: effectiveRealizedPnlUsd,
+          realizedPnlSol,
           jobIds: jobs.map((job) => job.id),
           finalizedAt: input.now,
           signalSnapshotId: position.entrySignalSnapshotId,
