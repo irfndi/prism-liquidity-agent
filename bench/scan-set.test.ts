@@ -5,8 +5,10 @@
 import { describe, expect, it } from "vitest";
 import {
   buildActiveScanSet,
+  expectedPoolsAfterBudgetSkips,
   isKnownFallingKnife,
   mergePoolSet,
+  shouldSkipNewPoolForCycleBudget,
   snapshotPriceDrift,
   windowPriceChangePct,
   KNOWN_24H_MIN_SPAN_MS,
@@ -58,6 +60,52 @@ describe("buildActiveScanSet held-pool survival", () => {
     const target = ["A"];
     mergePoolSet(target, new Set(["A", "B"]));
     expect(target).toEqual(["A", "B"]);
+  });
+  it("orders held pools before every new-candidate group (AX-X cycle budget)", () => {
+    const active = buildActiveScanSet({
+      approvedPoolAddresses: ["WatchPool111", "HeldWatch111"],
+      marketScanPools: new Set(["MarketPool111", "HeldMarket111"]),
+      autonomousCandidatePools: new Set(["CandidatePool111"]),
+      fallenAngelCandidatePools: new Set(["AngelPool111"]),
+      launchScanPools: new Set(["LaunchPool111"]),
+      heldPoolAddresses: new Set(["HeldPool111", "HeldMarket111", "HeldWatch111"]),
+    });
+    // Held first (insertion order), then watchlist, market, candidates,
+    // fallen angels, launch — deduped across groups.
+    expect(active).toEqual([
+      "HeldPool111",
+      "HeldMarket111",
+      "HeldWatch111",
+      "WatchPool111",
+      "MarketPool111",
+      "CandidatePool111",
+      "AngelPool111",
+      "LaunchPool111",
+    ]);
+  });
+});
+
+describe("shouldSkipNewPoolForCycleBudget (AX-X)", () => {
+  const base = { cycleStartedAtMs: 1_000, nowMs: 61_000, isHeldPool: false };
+  it("skips a new pool once the budget is consumed", () => {
+    expect(shouldSkipNewPoolForCycleBudget({ ...base, budgetMs: 60_000 })).toBe(true);
+    expect(shouldSkipNewPoolForCycleBudget({ ...base, budgetMs: 120_000 })).toBe(false);
+  });
+  it("never skips a held pool, however far past the budget", () => {
+    expect(shouldSkipNewPoolForCycleBudget({ ...base, budgetMs: 1_000, isHeldPool: true })).toBe(
+      false,
+    );
+  });
+  it("a disabled budget (0, negative, non-finite) never skips", () => {
+    for (const budgetMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(shouldSkipNewPoolForCycleBudget({ ...base, budgetMs })).toBe(false);
+    }
+  });
+  it("budget skips leave the core-data expected-pool denominator", () => {
+    expect(expectedPoolsAfterBudgetSkips(10, undefined)).toBe(10);
+    expect(expectedPoolsAfterBudgetSkips(10, 0)).toBe(10);
+    expect(expectedPoolsAfterBudgetSkips(10, 4)).toBe(6);
+    expect(expectedPoolsAfterBudgetSkips(3, 9)).toBe(0);
   });
 });
 

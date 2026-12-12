@@ -189,6 +189,7 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     max: 1,
   },
   { envKey: "SCAN_INTERVAL_MS", kind: "number", field: "scanIntervalMs", min: 10_000 },
+  { envKey: "SCAN_CYCLE_BUDGET_MS", kind: "number", field: "scanCycleBudgetMs", min: 0 },
   { envKey: "ALERTS_ENABLED", kind: "boolean", field: "alertsEnabled" },
   { envKey: "ALERT_COOLDOWN_MINUTES", kind: "number", field: "alertCooldownMinutes", min: 1 },
   { envKey: "ALERT_FEE_MILESTONE_USD", kind: "number", field: "alertFeeMilestoneUsd", min: 0.01 },
