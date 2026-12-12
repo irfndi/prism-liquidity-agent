@@ -348,6 +348,17 @@ export interface SignalSnapshot {
   readonly confidence: number;
   /** Lane that produced the decision (positionMode; null = normal lane). */
   readonly positionMode?: string | null | undefined;
+  /**
+   * Provenance known-flags captured with the signal (schema v34): whether each
+   * signal was MEASURED at decision time — fee/IL datapi-only
+   * (`hasMeasuredFees`), volume authenticity measured-source
+   * (`hasMeasuredVolume`), bin utilization from stocked bins
+   * (`binUtilizationKnown`). Evolution training excludes a row per-signal when
+   * its flag is not known. Absent = unknown provenance (stored 0, fail-closed).
+   */
+  readonly feeIlKnown?: boolean | undefined;
+  readonly volumeAuthKnown?: boolean | undefined;
+  readonly binUtilKnown?: boolean | undefined;
 }
 
 // ─── Position ────────────────────────────────────────────────────────────────

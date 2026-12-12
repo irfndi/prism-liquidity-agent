@@ -4940,11 +4940,14 @@ fn evolve_shadow(cfg: &config::Config) {
             return;
         }
     };
-    // Outcome pairs for lift: (signal, pnl). Fail-open → skip the round.
-    let load = |col: &str| -> Option<Vec<(f64, f64)>> {
+    // Outcome pairs for lift: (signal, pnl), provenance-gated PER LEG like TS
+    // `computeSignalLift` (schema v34 known-flags): a row trains a leg only
+    // when that signal was measured at capture (`<leg>_known = 1`); modeled
+    // gecko/heuristic values never lift. Fail-open → skip the round.
+    let load = |col: &str, known_col: &str| -> Option<Vec<(f64, f64)>> {
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {col}, outcome_pnl_usd FROM signal_snapshots WHERE outcome_recorded_at IS NOT NULL AND outcome_pnl_usd IS NOT NULL AND (action = 'ENTER' OR action = 'HOLD') ORDER BY outcome_recorded_at DESC LIMIT 1000"
+                "SELECT {col}, outcome_pnl_usd FROM signal_snapshots WHERE outcome_recorded_at IS NOT NULL AND outcome_pnl_usd IS NOT NULL AND (action = 'ENTER' OR action = 'HOLD') AND {known_col} = 1 ORDER BY outcome_recorded_at DESC LIMIT 1000"
             ))
             .ok()?;
         let rows = stmt
@@ -4953,9 +4956,9 @@ fn evolve_shadow(cfg: &config::Config) {
         rows.collect::<Result<Vec<_>, _>>().ok()
     };
     let (fee_rows, auth_rows, util_rows) = match (
-        load("fee_il_ratio"),
-        load("volume_authenticity"),
-        load("bin_utilization"),
+        load("fee_il_ratio", "fee_il_known"),
+        load("volume_authenticity", "volume_auth_known"),
+        load("bin_utilization", "bin_util_known"),
     ) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
         _ => return,

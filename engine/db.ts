@@ -1205,6 +1205,35 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Signal provenance known-flags (AX-W): evolution training must never
+    // learn from modeled/heuristic signal values the engine elsewhere refuses
+    // to vote on (gecko-modeled fee/IL, heuristic volume, unknown bin util).
+    // Each flag records, at snapshot capture, whether that signal was MEASURED
+    // (fee = datapi only, volume = datapi/secondary, bin util = stocked bins).
+    // Legacy rows DEFAULT 0 = unknown provenance, excluded from evolution —
+    // conservative and honest. Fresh installs run every migration in order, so
+    // the guarded ALTERs below are also how a new database gains the columns
+    // (same pattern as v32/v33 — the v1 CREATE TABLE is never edited).
+    version: 34,
+    name: "signal_snapshot_known_flags",
+    up(db) {
+      if (!hasTable(db, "signal_snapshots")) return;
+      if (!hasColumn(db, "signal_snapshots", "fee_il_known")) {
+        db.exec("ALTER TABLE signal_snapshots ADD COLUMN fee_il_known INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!hasColumn(db, "signal_snapshots", "volume_auth_known")) {
+        db.exec(
+          "ALTER TABLE signal_snapshots ADD COLUMN volume_auth_known INTEGER NOT NULL DEFAULT 0",
+        );
+      }
+      if (!hasColumn(db, "signal_snapshots", "bin_util_known")) {
+        db.exec(
+          "ALTER TABLE signal_snapshots ADD COLUMN bin_util_known INTEGER NOT NULL DEFAULT 0",
+        );
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

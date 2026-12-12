@@ -2738,11 +2738,9 @@ function executePaperExit(
       tokenY: pool.tokenY,
     });
     yield* persistPaperExitRugBlocks(deps.db, decision.poolAddress, rugMints, deps.rugTokenBlockMs);
-    if (pos.entrySignalSnapshotId != null) {
-      yield* deps.db
-        .recordSignalOutcome(pos.entrySignalSnapshotId, realizedPnlUsd)
-        .pipe(Effect.catch(() => Effect.void));
-    }
+    // Same guard as the live path (finite non-null only): an unpriceable
+    // paper close must never write a training label.
+    yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     yield* persist(`markPaperExited ${pos.positionId}`, deps.db.markPaperExited(pos.positionId));
     deps.trackedPositions.delete(pos.positionId);
     deps.creditPaperCash?.(
@@ -4749,13 +4747,18 @@ function creditExitSweep(
   });
 }
 
-/** Record the entry-signal outcome when both the signal id and PnL are known. */
+/**
+ * Record the entry-signal outcome when both the signal id and PnL are known.
+ * Non-finite PnL (NaN/Infinity from an unpriceable close) is unknown too —
+ * it must never become an evolution training label, live or paper.
+ */
 function recordSignalOutcomeIfKnown(
   db: DbApi,
   entrySignalSnapshotId: number | null | undefined,
   realizedPnlUsd: number | null,
 ): Effect.Effect<void, never> {
-  if (entrySignalSnapshotId == null || realizedPnlUsd == null) return Effect.void;
+  if (entrySignalSnapshotId == null || realizedPnlUsd == null || !Number.isFinite(realizedPnlUsd))
+    return Effect.void;
   return db
     .recordSignalOutcome(entrySignalSnapshotId, realizedPnlUsd)
     .pipe(Effect.catch(() => Effect.void));
@@ -8662,6 +8665,12 @@ export const program = Effect.gen(function* () {
           action: decision.action,
           confidence: decision.confidence,
           positionMode: decision.positionMode ?? null,
+          // Provenance known-flags (v34): evolution must not train on modeled
+          // values — fee/IL known only when datapi-measured, volume when the
+          // source is measured, bin util when stocked bins were observed.
+          feeIlKnown: hasMeasuredFees(candidate.metrics),
+          volumeAuthKnown: hasMeasuredVolume(candidate.metrics),
+          binUtilKnown: candidate.metrics.binUtilizationKnown,
         })
         .pipe(Effect.catch(() => Effect.succeed(null)));
       // Token-level execution-failure breaker (Robinhood rule 12): a redeploy
@@ -16942,6 +16951,13 @@ export const program = Effect.gen(function* () {
               action: decision.action,
               confidence: decision.confidence,
               positionMode: decision.positionMode ?? null,
+              // Provenance known-flags (v34): evolution must not train on
+              // modeled values — fee/IL known only when datapi-measured,
+              // volume when the source is measured, bin util when stocked
+              // bins were observed.
+              feeIlKnown: hasMeasuredFees(metrics),
+              volumeAuthKnown: hasMeasuredVolume(metrics),
+              binUtilKnown: metrics.binUtilizationKnown,
             })
             .pipe(Effect.catch(() => Effect.succeed(null)));
 

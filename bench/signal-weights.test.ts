@@ -165,6 +165,32 @@ describe("computeSignalWeights", () => {
     expect(result.feeIlRatio).toBeLessThanOrEqual(1.0);
   });
 
+  it("leaves a signal weight unchanged when its measured sample is below minOutcomes", () => {
+    const current = makeWeights();
+    // 20 recent outcomes, but every fee value is modeled (feeIlKnown=false):
+    // the fee weight must not move, while measured volume/bin weights evolve.
+    const now = Date.now();
+    const outcomes: OutcomeRecord[] = Array.from({ length: 20 }, (_, i) => {
+      const winner = i < 10;
+      return {
+        feeIlRatio: winner ? 0.1 : 5.0,
+        volumeAuthenticity: winner ? 0.9 : 0.2,
+        binUtilization: winner ? 0.8 : 0.2,
+        pnlUsd: winner ? 100 : -50,
+        outcomeRecordedAt: now - i * 24 * 60 * 60 * 1000,
+        feeIlKnown: false,
+        volumeAuthKnown: true,
+        binUtilKnown: true,
+      };
+    });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBe(current.feeIlRatio);
+    const anyMeasuredChanged =
+      result.volumeAuthenticity !== current.volumeAuthenticity ||
+      result.binUtilization !== current.binUtilization;
+    expect(anyMeasuredChanged).toBe(true);
+  });
+
   it("preserves tvlUsd and tvlVelocity weights (not adjusted by signal lift)", () => {
     const current = makeWeights({ tvlUsd: 1.5, tvlVelocity: 0.8 });
     const outcomes = makeOutcomes(20, { winnersHaveHighSignals: true });

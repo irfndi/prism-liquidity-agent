@@ -884,6 +884,116 @@ describe("paper lifecycle PnL accounting", () => {
     expect(analytics.ilVsHodlUsd).toBeCloseTo(50, 6);
   });
 
+  it("EXIT with non-finite realized PnL writes no signal outcome; finite realized does", async () => {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      currentPrice: 100,
+    };
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const outcomeCalls: Array<{ snapshotId: number; pnlUsd: number }> = [];
+        const spyDb = {
+          ...db,
+          recordSignalOutcome: (snapshotId: number, pnlUsd: number) =>
+            db.recordSignalOutcome(snapshotId, pnlUsd).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  outcomeCalls.push({ snapshotId, pnlUsd });
+                }),
+              ),
+            ),
+        };
+        const paperDeps = {
+          db: spyDb,
+          trackedPositions,
+          strategy: paperStrategy,
+          entryStrategySpec: "spot" as const,
+        };
+        const saveSnapshot = (timestamp: number) =>
+          db.saveSignalSnapshot({
+            poolAddress: "pool1",
+            timestamp,
+            feeIlRatio: 1.5,
+            volumeAuthenticity: 0.85,
+            binUtilization: 0.6,
+            tvlUsd: 100_000,
+            tvlVelocity: 0,
+            volatilityStddev: 2,
+            binStep: 10,
+            action: "ENTER",
+            confidence: 0.8,
+          });
+
+        // Non-finite realized (NaN mark): no training label may be written.
+        const sidNaN = yield* saveSnapshot(1_000_000);
+        yield* executePaper(
+          paperDeps,
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "test entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+          Date.now(),
+          sidNaN,
+        );
+        const nanPos = [...trackedPositions.values()][0]!;
+        nanPos.currentValueUsd = Number.NaN;
+        const nanExit = yield* executePaper(
+          paperDeps,
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "test exit" },
+          pool,
+        );
+        const afterNaN = yield* db.getSignalSnapshots("pool1", 0, 2_000_000);
+        const nanSnapshot = afterNaN.find((s) => s.timestamp === 1_000_000);
+
+        // Positive control: finite realized records exactly one outcome.
+        const sidOk = yield* saveSnapshot(1_500_000);
+        yield* executePaper(
+          paperDeps,
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "test entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+          Date.now(),
+          sidOk,
+        );
+        const okPos = [...trackedPositions.values()][0]!;
+        okPos.currentValueUsd = 1100;
+        yield* executePaper(
+          paperDeps,
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "test exit" },
+          pool,
+        );
+        const afterOk = yield* db.getSignalSnapshots("pool1", 0, 2_000_000);
+        const okSnapshot = afterOk.find((s) => s.timestamp === 1_500_000);
+        return { outcomeCalls, nanExit, nanSnapshot, okSnapshot };
+      }),
+      layer,
+    );
+
+    expect(outcome.nanExit.executed).toBe(true);
+    // Neither call came from the NaN close; the single recorded call is the
+    // finite positive control.
+    expect(outcome.outcomeCalls).toHaveLength(1);
+    expect(Number.isFinite(outcome.outcomeCalls[0]!.pnlUsd)).toBe(true);
+    expect(outcome.nanSnapshot!.outcomePnlUsd).toBeNull();
+    expect(outcome.okSnapshot!.outcomePnlUsd).not.toBeNull();
+  });
+
   it("REBALANCE re-stamps the valuation anchor: no fabricated mark jump", async () => {
     // The P1 fabrication: re-centering the range kept the entry anchor, so
     // the CLMM math re-priced the original deposit across new bins (a $332
