@@ -1264,6 +1264,13 @@ export interface DbApi {
     Error
   >;
   readonly getLatestSnapshotPrice: (poolAddress: string) => Effect.Effect<number | null, Error>;
+  /**
+   * Latest snapshot row for a pool (newest timestamp), or null when the
+   * pool was never snapshotted. Optional so test mocks compile unchanged;
+   * read-side consumers (CLI symbol enrichment) fall back gracefully when
+   * an implementation omits it.
+   */
+  readonly getLatestSnapshot?: (poolAddress: string) => Effect.Effect<PoolSnapshot | null, Error>;
   readonly updatePositionValue: (
     positionId: string,
     currentValueUsd: number,
