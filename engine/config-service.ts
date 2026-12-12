@@ -820,6 +820,11 @@ export interface AppConfig {
   /** Minimum entry size in USD (default $10). Micro-capital profiles lower
    *  this WITH the SOL floors below so tiny wallets can trade at all. */
   readonly entrySizeFloorUsd?: number;
+  /** AX-X min-ticket expectancy floor (default 0 = disabled). A finalized
+   *  entry size that is positive but below this minimum is skipped with an
+   *  audited [min-ticket] decision — sizes are never raised to meet it.
+   *  On-chain taxonomy: sub-$10 PF 0.58, $10–25 PF 0.77, $25–100 PF 1.03. */
+  readonly minEntrySizeUsd?: number;
   /** SOL entry floor in lamports (default 180_000_000 = 0.18 SOL). */
   readonly solMinEntryLamports?: number;
   /** SOL kept unspendable as gas reserve, in lamports (default 20_000_000). */
@@ -1035,6 +1040,14 @@ export interface AppConfig {
   readonly poolPnlKillSwitchMinClosedPositions?: number;
   readonly poolPnlKillSwitchThresholdUsd?: number;
   readonly poolPnlKillSwitchCooldownMs?: number;
+  /** AX-X per-pool consecutive-loss breaker: trip the same persisted pool
+   *  cooldown after this many consecutive PRICED losing closes on one pool
+   *  (NULL realized excluded, a priced non-loss resets the streak).
+   *  Default 0 = off; independent of poolPnlKillSwitchEnabled. */
+  readonly poolPnlKillSwitchMaxConsecLosses?: number;
+  /** Cooldown for a consecutive-loss trip (default: reuses
+   *  POOL_PNL_KILL_SWITCH_COOLDOWN_MS). */
+  readonly poolPnlKillSwitchConsecCooldownMs?: number;
 
   /** Master switch for periodic LM farm reward claims (Wave 8). Default true;
    *  scoring stays farm-aware regardless — this only gates on-chain claims. */
@@ -1748,6 +1761,8 @@ const loadConfig = Effect.gen(function* () {
     ENTRY_SIZE_FLOOR_USD,
     50,
   );
+  // AX-X min ticket: 0 = disabled (preserves legacy behavior exactly).
+  const minEntrySizeUsd = yield* validatedNumber("MIN_ENTRY_SIZE_USD", 0, 0, 100_000);
   const solMinEntryLamports = yield* validatedNumber(
     "SOL_MIN_ENTRY_LAMPORTS",
     0,
@@ -1820,6 +1835,21 @@ const loadConfig = Effect.gen(function* () {
     "POOL_PNL_KILL_SWITCH_COOLDOWN_MS",
     1,
     48 * 60 * 60 * 1000,
+    30 * 24 * 60 * 60 * 1000,
+  );
+  // AX-X consecutive-loss breaker: 0 = off. Its cooldown defaults to the
+  // resolved trailing-sum cooldown above so one knob governs both trips
+  // unless the operator overrides it.
+  const poolPnlKillSwitchMaxConsecLosses = yield* validatedNumber(
+    "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
+    0,
+    0,
+    100,
+  );
+  const poolPnlKillSwitchConsecCooldownMs = yield* validatedNumber(
+    "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
+    1,
+    poolPnlKillSwitchCooldownMs,
     30 * 24 * 60 * 60 * 1000,
   );
 
@@ -3054,6 +3084,7 @@ const loadConfig = Effect.gen(function* () {
     maxPositionsPerPool,
     maxEntrySizeUsd,
     entrySizeFloorUsd,
+    minEntrySizeUsd,
     solMinEntryLamports,
     solGasReserveLamports,
     solWrapBufferLamports,
@@ -3123,6 +3154,8 @@ const loadConfig = Effect.gen(function* () {
     poolPnlKillSwitchMinClosedPositions,
     poolPnlKillSwitchThresholdUsd,
     poolPnlKillSwitchCooldownMs,
+    poolPnlKillSwitchMaxConsecLosses,
+    poolPnlKillSwitchConsecCooldownMs,
     farmRewardsEnabled,
     reconcileAdoptExternalPositions,
     alertsEnabled,

@@ -144,6 +144,41 @@ describe("phantom EXIT gating (Wave 2)", () => {
     15_000,
   );
 
+  it("skips a hot-window ENTER below MIN_ENTRY_SIZE_USD via the shared tail (AX-X)", async () => {
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [POOL]: makePool({ address: POOL }) }),
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: POOL,
+              tvlUsd: 5_000,
+              feeTvlRatio1h: 2,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [POOL],
+        hotWindowEnabled: true,
+        hotWindowEntrySizeUsd: 30,
+        minPoolTvlUsd: 50_000,
+        paperPortfolioUsd: 10_000,
+        // Hot ticket is $30 — below the $50 minimum.
+        minEntrySizeUsd: 50,
+      },
+    });
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(Effect.provide(test, layer)),
+    );
+    expect(decisions.some((d) => d.reasoning.includes("[min-ticket]"))).toBe(true);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+  }, 15_000);
+
   it("does NOT record an EXIT for a positionless pool whose TVL dropped", async () => {
     const layer = makeTestLayer({
       adapter: makeAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) }),
@@ -1105,6 +1140,94 @@ describe("no exit-and-reenter in one pass (launch lane)", () => {
       enters,
       `no exit-and-reenter: a pool that exited this cycle must not ENTER in the same pass, got ${stringifySafe(enters)}`,
     ).toHaveLength(0);
+  }, 15_000);
+
+  it("skips a launch ENTER below MIN_ENTRY_SIZE_USD via the shared tail (AX-X)", async () => {
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: makePool({ address: POOL, binStep: 100, tvlUsd: 300_000 }) },
+        { discoverHotPools: () => Effect.succeed([makeHotDiscoveredPool(POOL)]) },
+      ),
+      datapi: makeHotDatapi(POOL),
+      configOverrides: {
+        watchlistPools: [POOL],
+        launchScanEnabled: true,
+        launchExecutionEnabled: true,
+        // Any launch ticket this fixture sizes is far below $100k.
+        minEntrySizeUsd: 100_000,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(Effect.provide(test, layer)),
+    );
+
+    expect(
+      decisions.some((d) => d.poolAddress === POOL && d.reasoning.includes("[min-ticket]")),
+      `expected an audited [min-ticket] skip, got ${stringifySafe(decisions)}`,
+    ).toBe(true);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+  }, 15_000);
+
+  it("arms the persisted pool cooldown after N consecutive priced losses (AX-X)", async () => {
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: makePool({ address: POOL, binStep: 100, tvlUsd: 300_000 }) },
+        { discoverHotPools: () => Effect.succeed([makeHotDiscoveredPool(POOL)]) },
+      ),
+      datapi: makeHotDatapi(POOL),
+      configOverrides: {
+        watchlistPools: [POOL],
+        launchScanEnabled: true,
+        launchExecutionEnabled: true,
+        // Consecutive-loss breaker only (trailing-sum switch stays off).
+        poolPnlKillSwitchMaxConsecLosses: 3,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      // Three consecutive priced losing closes on POOL (newest first by
+      // closedAt): the streak must arm the persisted ENTER cooldown before
+      // the pool loop runs, even with the trailing-sum switch disabled.
+      for (const [index, agoMs] of [3_600_000, 7_200_000, 10_800_000].entries()) {
+        yield* db.savePosition(
+          makePosition({
+            positionId: `closed-loser-${index}`,
+            poolAddress: POOL,
+            depositedUsd: 100,
+            currentValueUsd: 95,
+            closedAt: Date.now() - agoMs,
+            realizedPnlUsd: -5,
+          }),
+        );
+      }
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const cooldown = yield* db.getPoolCooldown(POOL);
+      const audit = yield* AuditService;
+      const decisions = yield* audit.getRecentDecisions(50);
+      return { cooldown, decisions };
+    });
+    const { cooldown, decisions } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            cooldown: { reason: string } | null;
+            decisions: ReadonlyArray<DecisionRow>;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(cooldown?.reason).toContain("[pool-pnl-kill-switch-consec]");
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
   }, 15_000);
 });
 

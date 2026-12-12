@@ -8,6 +8,53 @@ export const MIN_FEE_WINDOW_SPAN_MS = 3_600_000;
 
 type DriftAnchor = Pick<PoolSnapshot, "currentPrice" | "timestamp">;
 
+/** Oldest-anchor span at/above which a window price change reads as ~24h. */
+export const KNOWN_24H_MIN_SPAN_MS = 20 * 60 * 60 * 1000;
+/** AX-X falling-knife floor: a known 24h drop beyond this fraction blocks
+ *  drift-unknown runner/launch entries on non-major pools. */
+export const FALLING_KNIFE_DROP_PCT = 0.25;
+
+/**
+ * Known window price change (fraction) from the oldest in-window snapshot
+ * anchor to `currentPrice`, or null when the anchor is missing, either
+ * price is unusable, or the window spans less than `minSpanMs` (a short
+ * window's change is not a 24h change). Cold start → null → fail-open.
+ */
+export function windowPriceChangePct(
+  previousSnapshots: ReadonlyArray<DriftAnchor>,
+  previousSnapshot: DriftAnchor | undefined,
+  currentPrice: number,
+  latestTimestamp: number,
+  minSpanMs: number = KNOWN_24H_MIN_SPAN_MS,
+): number | null {
+  const anchor = previousSnapshots.length > 0 ? previousSnapshots[0] : previousSnapshot;
+  if (anchor === undefined) return null;
+  if (!Number.isFinite(anchor.currentPrice) || anchor.currentPrice <= 0) return null;
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null;
+  if (!Number.isFinite(latestTimestamp) || latestTimestamp - anchor.timestamp < minSpanMs) {
+    return null;
+  }
+  return currentPrice / anchor.currentPrice - 1;
+}
+
+/**
+ * AX-X falling-knife predicate (narrow): TRUE only when bin drift is
+ * UNKNOWN (cold in-memory ring), the pool carries a non-major leg, and the
+ * known ~24h snapshot change is a drop beyond the floor. Known drift
+ * always wins (the fresher ring signal governs); unknown change fails
+ * open so true cold starts are never blocked.
+ */
+export function isKnownFallingKnife(args: {
+  readonly driftKnown: boolean;
+  readonly changePct: number | null;
+  readonly hasNonMajorLeg: boolean;
+  readonly dropFloorPct?: number | undefined;
+}): boolean {
+  if (args.driftKnown || !args.hasNonMajorLeg || args.changePct === null) return false;
+  const floor = args.dropFloorPct ?? FALLING_KNIFE_DROP_PCT;
+  return Number.isFinite(args.changePct) && args.changePct < -floor;
+}
+
 /** Price-drift context for fee/IL metrics, anchored to the fee window.
  * feeIl compares the trailing-24h FEE figure against IL over the SAME window,
  * so the drift endpoint must be the oldest snapshot INSIDE that window —

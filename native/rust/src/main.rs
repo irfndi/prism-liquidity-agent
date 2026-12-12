@@ -1645,6 +1645,13 @@ mod config {
     pub const POOL_PNL_KILL_SWITCH_COOLDOWN_DEFAULT_MS: i64 = 172_800_000;
     pub const POOL_PNL_KILL_SWITCH_COOLDOWN_MIN_MS: i64 = 1;
     pub const POOL_PNL_KILL_SWITCH_COOLDOWN_MAX_MS: i64 = 2_592_000_000;
+    /// AX-X consecutive-loss breaker (TS validatedNumber max 100, default 0 =
+    /// off): after N consecutive priced losing closes on one pool, the same
+    /// persisted cooldown arms. Its cooldown defaults to the trailing-sum
+    /// cooldown in TS; the shadow resolves absent -> the 48h const (TS
+    /// resolves from the CONFIGURED trailing value — observational gap).
+    pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_DEFAULT: i64 = 0;
+    pub const POOL_PNL_KILL_SWITCH_MAX_CONSEC_MAX: i64 = 100;
     /// Mirrors engine/config-service.ts validatedNumber("MAX_PER_POOL_ALLOCATION_PCT", 0, 0.4, 1.0).
     /// Per-pool portfolio-share cap: aggregate currentValueUsd on one pool
     /// may not exceed this fraction of the portfolio (TS default 0.4).
@@ -1739,6 +1746,8 @@ mod config {
         pub pool_pnl_kill_switch_min_closed_positions: i64,
         pub pool_pnl_kill_switch_threshold_usd: f64,
         pub pool_pnl_kill_switch_cooldown_ms: i64,
+        pub pool_pnl_kill_switch_max_consec_losses: i64,
+        pub pool_pnl_kill_switch_consec_cooldown_ms: i64,
         pub max_rebalance_range_bins: i64,
         pub rebalance_gas_cost_sol: f64,
         pub sol_price_usd: f64,
@@ -2519,6 +2528,48 @@ mod config {
             ))
         }
     }
+    /// Parse-or-default for `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`.
+    /// Absent -> 0 (off, the TS default); garbage/below-0 -> `Err`
+    /// (file-style fail-closed); above the TS 100 max it clamps.
+    pub fn parse_pool_pnl_kill_switch_max_consec_losses(raw: Option<&str>) -> Result<i64, String> {
+        let Some(s) = raw else {
+            return Ok(POOL_PNL_KILL_SWITCH_MAX_CONSEC_DEFAULT);
+        };
+        let v: i64 = s
+            .trim()
+            .parse()
+            .map_err(|_| format!("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES={s:?} is not a number"))?;
+        if v >= 0 {
+            Ok(v.min(POOL_PNL_KILL_SWITCH_MAX_CONSEC_MAX))
+        } else {
+            Err(format!(
+                "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES={v} below min 0"
+            ))
+        }
+    }
+    /// Parse-or-default for `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS`.
+    /// Absent -> `fallback` (the caller passes the 48h const; TS resolves
+    /// from the configured trailing cooldown — see consts note). Garbage /
+    /// below-1 -> `Err`; above the TS 30d max it clamps.
+    pub fn parse_pool_pnl_kill_switch_consec_cooldown_ms(
+        raw: Option<&str>,
+        fallback: i64,
+    ) -> Result<i64, String> {
+        let Some(s) = raw else {
+            return Ok(fallback);
+        };
+        let v: i64 = s.trim().parse().map_err(|_| {
+            format!("POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS={s:?} is not a number")
+        })?;
+        if v >= POOL_PNL_KILL_SWITCH_COOLDOWN_MIN_MS {
+            Ok(v.min(POOL_PNL_KILL_SWITCH_COOLDOWN_MAX_MS))
+        } else {
+            Err(format!(
+                "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS={v} below min {}",
+                POOL_PNL_KILL_SWITCH_COOLDOWN_MIN_MS
+            ))
+        }
+    }
     /// Parse-or-default for `STOP_LOSS_PCT`. Absent -> 0.15 (TS fallback);
     /// garbage/non-finite/below-0 -> `Err` (same fail-closed shape as the
     /// other pct parsers; exact TS comparison has no disabled arm — pct 0
@@ -2852,6 +2903,19 @@ mod config {
                 pool_pnl_kill_switch_cooldown_ms: parse_pool_pnl_kill_switch_cooldown_ms(
                     env::var("POOL_PNL_KILL_SWITCH_COOLDOWN_MS").ok().as_deref(),
                 )?,
+                pool_pnl_kill_switch_max_consec_losses:
+                    parse_pool_pnl_kill_switch_max_consec_losses(
+                        env::var("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES")
+                            .ok()
+                            .as_deref(),
+                    )?,
+                pool_pnl_kill_switch_consec_cooldown_ms:
+                    parse_pool_pnl_kill_switch_consec_cooldown_ms(
+                        env::var("POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS")
+                            .ok()
+                            .as_deref(),
+                        POOL_PNL_KILL_SWITCH_COOLDOWN_DEFAULT_MS,
+                    )?,
                 max_rebalance_range_bins: parse_max_rebalance_range_bins(
                     env::var("MAX_REBALANCE_RANGE_BINS").ok().as_deref(),
                 )?,
@@ -3392,6 +3456,58 @@ fn find_pool_pnl_kill_switch_trips(
                     .map(|observation| observation.position_id.clone())
                     .collect(),
                 realized_pnl_usd,
+            });
+        }
+    }
+    trips
+}
+
+/// Mirror of TS `findConsecutiveLossTrips` (AX-X): per-pool streak of
+/// consecutive PRICED losing closes from the newest backward. Unknown /
+/// non-finite realized values are filtered BEFORE counting (they neither
+/// count nor break the streak — same valued-only invariant as the
+/// trailing-sum mirror above); a priced non-loss (>= 0) resets. Trips at
+/// `max_consec_losses` or more; `<= 0` disables.
+fn find_consecutive_loss_trips(
+    observations: &[PoolPnlObservation],
+    max_consec_losses: i64,
+) -> Vec<PoolPnlKillSwitchTrip> {
+    if max_consec_losses <= 0 {
+        return Vec::new();
+    }
+    let need = max_consec_losses as usize;
+    let mut by_pool: Vec<(String, Vec<&PoolPnlObservation>)> = Vec::new();
+    for observation in observations {
+        match by_pool
+            .iter_mut()
+            .find(|(pool, _)| pool == &observation.pool_address)
+        {
+            Some((_, list)) => list.push(observation),
+            None => by_pool.push((observation.pool_address.clone(), vec![observation])),
+        }
+    }
+    let mut trips = Vec::new();
+    for (pool_address, pool_observations) in by_pool {
+        let mut streak_ids: Vec<String> = Vec::new();
+        let mut streak_pnl = 0.0_f64;
+        for observation in pool_observations {
+            let Some(value) = observation.realized_pnl_usd else {
+                continue;
+            };
+            if !value.is_finite() {
+                continue;
+            }
+            if value >= 0.0 {
+                break;
+            }
+            streak_ids.push(observation.position_id.clone());
+            streak_pnl += value;
+        }
+        if streak_ids.len() >= need {
+            trips.push(PoolPnlKillSwitchTrip {
+                pool_address,
+                position_ids: streak_ids,
+                realized_pnl_usd: streak_pnl,
             });
         }
     }
@@ -4157,6 +4273,55 @@ fn tick(cfg: &config::Config, n: u64) {
             cooldown.reason
         );
         killswitch_cooldowns.push((cooldown.pool_address, cooldown.cooldown_until));
+    }
+    // AX-X consecutive-loss shadow: separate priced-loss streak counter
+    // arming the same observational cooldown set (distinct marker, its own
+    // cooldown horizon — mirrors TS `runPoolPnlKillSwitch` consec arm).
+    let consec_trips = if cfg.pool_pnl_kill_switch_max_consec_losses > 0 {
+        let observations = read_closed_pool_pnl_observations(&cfg.sqlite_path);
+        find_consecutive_loss_trips(&observations, cfg.pool_pnl_kill_switch_max_consec_losses)
+    } else {
+        Vec::new()
+    };
+    for trip in &consec_trips {
+        let existing = cooldowns
+            .iter()
+            .find(|(pool, _, _)| pool == &trip.pool_address)
+            .map(|(_, until, reason)| (*until, reason.as_str()));
+        let first_id = trip
+            .position_ids
+            .first()
+            .map(String::as_str)
+            .unwrap_or("unknown");
+        let marker = format!("[pool-pnl-kill-switch-consec] {first_id}");
+        let desired_until =
+            tick_now_cool_ms.saturating_add(cfg.pool_pnl_kill_switch_consec_cooldown_ms);
+        if should_skip_kill_switch_rearm(
+            existing.map(|(until, reason)| (reason, until)),
+            &marker,
+            desired_until,
+        ) {
+            continue;
+        }
+        let cooldown_until = existing
+            .map(|(until, _)| until)
+            .unwrap_or(0)
+            .max(desired_until);
+        let reason = format!(
+            "{marker} {} consecutive priced losses net ${:.2} (max {})",
+            trip.position_ids.len(),
+            trip.realized_pnl_usd,
+            cfg.pool_pnl_kill_switch_max_consec_losses
+        );
+        println!(
+            "[prismd] pool-kill-switch-consec pool={} until={} streak={} net_usd={:.2} reason={} (observational)",
+            trip.pool_address,
+            cooldown_until,
+            trip.position_ids.len(),
+            trip.realized_pnl_usd,
+            reason
+        );
+        killswitch_cooldowns.push((trip.pool_address.clone(), cooldown_until));
     }
     println!(
         "[prismd] pool-kill-switch enabled={} min_closed={} threshold_usd={} cooldown_ms={} trips={} armed={} (observational)",
@@ -8316,6 +8481,69 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_loss_trips_mirror_bench() {
+        // Mirrors bench/pool-pnl-kill-switch.test.ts AX-X cases: trip after
+        // N consecutive priced losses; win/flat resets; NULL neither counts
+        // nor breaks; off at 0.
+        let obs = |position_id: &str, pool_address: &str, pnl: Option<f64>| PoolPnlObservation {
+            position_id: position_id.to_string(),
+            pool_address: pool_address.to_string(),
+            realized_pnl_usd: pnl,
+        };
+        let trips = find_consecutive_loss_trips(
+            &[
+                obs("a3", "A", Some(-2.0)),
+                obs("a2", "A", Some(-2.0)),
+                obs("a1", "A", Some(-2.0)),
+                obs("b1", "B", Some(-50.0)),
+            ],
+            3,
+        );
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].pool_address, "A");
+        assert_eq!(trips[0].position_ids, vec!["a3", "a2", "a1"]);
+        assert_eq!(trips[0].realized_pnl_usd, -6.0);
+        // Win resets; NULL is invisible to the streak.
+        assert!(find_consecutive_loss_trips(
+            &[
+                obs("a4", "A", Some(-2.0)),
+                obs("a3", "A", Some(1.0)),
+                obs("a2", "A", Some(-2.0)),
+                obs("a1", "A", Some(-2.0)),
+            ],
+            3,
+        )
+        .is_empty());
+        let null_trips = find_consecutive_loss_trips(
+            &[
+                obs("a4", "A", Some(-2.0)),
+                obs("a3", "A", None),
+                obs("a2", "A", Some(-2.0)),
+                obs("a1", "A", Some(-2.0)),
+            ],
+            3,
+        );
+        assert_eq!(null_trips.len(), 1);
+        assert_eq!(null_trips[0].position_ids, vec!["a4", "a2", "a1"]);
+        // Off at 0.
+        assert!(find_consecutive_loss_trips(&[obs("a1", "A", Some(-2.0))], 0,).is_empty());
+        // Parse pins: absent defaults, clamp at TS max, below-min Err.
+        assert_eq!(
+            config::parse_pool_pnl_kill_switch_max_consec_losses(None),
+            Ok(0)
+        );
+        assert_eq!(
+            config::parse_pool_pnl_kill_switch_max_consec_losses(Some("999")),
+            Ok(100)
+        );
+        assert!(config::parse_pool_pnl_kill_switch_max_consec_losses(Some("-1")).is_err());
+        assert_eq!(
+            config::parse_pool_pnl_kill_switch_consec_cooldown_ms(None, 172_800_000),
+            Ok(172_800_000)
+        );
+    }
+
+    #[test]
     fn pool_pnl_kill_switch_filters_before_slice() {
         // Filter-first distinguishing case: unknowns interspersed among
         // the newest closes must not consume window slots. N=2 over
@@ -9076,6 +9304,8 @@ mod tests {
             pool_pnl_kill_switch_min_closed_positions: 10,
             pool_pnl_kill_switch_threshold_usd: -15.0,
             pool_pnl_kill_switch_cooldown_ms: 172_800_000,
+            pool_pnl_kill_switch_max_consec_losses: 0,
+            pool_pnl_kill_switch_consec_cooldown_ms: 172_800_000,
             max_rebalance_range_bins: 200,
             rebalance_gas_cost_sol: 0.01,
             sol_price_usd: 150.0,

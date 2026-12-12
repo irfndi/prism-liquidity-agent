@@ -587,6 +587,46 @@ describe("EntryPrepService", () => {
     expect(swapSpy).not.toHaveBeenCalled();
   });
 
+  it("falls through to auto-swap when the held leg is a non-major meme token (AX-X)", async () => {
+    // 1000 FAKE covers the full $1000 single-sided size and SOL is short its
+    // half — the pre-guard behavior skipped the swap and deposited all-FAKE.
+    // The funded leg is non-major (FAKE is not SOL/stablecoin-allowlisted),
+    // so prep must fall through and top up the SOL leg via USDC instead.
+    let solBalance = 1_000_000_000n; // 1 SOL < $500 half at $150
+    const swapSpy = vi.fn((mint: string) => {
+      if (mint === SOL_MINT) {
+        solBalance = 10_000_000_000n;
+      }
+      return Effect.succeed("mock-swap-tx");
+    });
+    const layer = buildLayer(
+      {
+        getNativeSolBalance: () => Effect.succeed(solBalance),
+        getTokenBalance: (mint: string) =>
+          Effect.succeed(
+            mint === USDC_MINT
+              ? 10_000_000_000n
+              : mint === TOKEN_Y
+                ? 1_000_000_000n // 1000 FAKE at 6dp
+                : 0n,
+          ),
+        getTokenDecimals: (mint: string) => Effect.succeed(mint === TOKEN_X ? 9 : 6),
+        swapUSDCForToken: swapSpy,
+      },
+      true,
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const prep = yield* EntryPrepService;
+        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 1_000);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(swapSpy).toHaveBeenCalledTimes(1);
+    expect(swapSpy).toHaveBeenCalledWith(SOL_MINT, expect.any(BigInt), expect.anything());
+  });
+
   it("single-sided precedence succeeds even when the missing leg is USDC itself", async () => {
     // SOL/USDC pool with 10 SOL and no USDC: the native single-sided SOL
     // deposit wins over the (impossible) USDC top-up — no swap, no error.

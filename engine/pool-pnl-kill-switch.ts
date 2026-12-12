@@ -18,6 +18,19 @@ export interface PoolPnlKillSwitchConfig {
   readonly thresholdUsd: number;
 }
 
+export interface ConsecutiveLossConfig {
+  /** Consecutive priced losing closes that trip the breaker. 0 = off. */
+  readonly maxConsecLosses: number;
+}
+
+/** A consecutive-loss trip: the priced losing streak (newest-first). */
+export interface ConsecutiveLossTrip {
+  readonly poolAddress: string;
+  readonly positionIds: ReadonlyArray<string>;
+  readonly realizedPnlUsd: number;
+  readonly streakLength: number;
+}
+
 export interface PoolPnlKillSwitchTrip {
   readonly poolAddress: string;
   readonly positionIds: ReadonlyArray<string>;
@@ -66,6 +79,64 @@ export function findPoolPnlKillSwitchTrips(
         poolAddress,
         positionIds: trailing.map((observation) => observation.positionId),
         realizedPnlUsd,
+      });
+    }
+  }
+
+  return trips;
+}
+
+function knownRealized(observation: PoolPnlObservation): number | null {
+  const value = observation.realizedPnlUsd;
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  return value;
+}
+
+/**
+ * AX-X per-pool consecutive-loss breaker (separate counter from the
+ * trailing-sum trip above; same newest-first observation order and the
+ * same valued-only invariant). Unknown/non-finite realized values are
+ * filtered BEFORE the streak is counted — matching the trailing-sum
+ * rule, a NULL close neither counts toward the streak nor breaks it.
+ * A priced non-loss (win or flat ≥ 0) resets the streak. Trips when the
+ * newest priced closes form a losing streak of at least
+ * `maxConsecLosses`; `maxConsecLosses <= 0` disables the breaker.
+ * Realized losses only: a fabricated/mark value can never trip it.
+ */
+export function findConsecutiveLossTrips(
+  observations: ReadonlyArray<PoolPnlObservation>,
+  config: ConsecutiveLossConfig,
+): ReadonlyArray<ConsecutiveLossTrip> {
+  const maxConsecLosses = Math.floor(config.maxConsecLosses);
+  if (!(maxConsecLosses > 0)) return [];
+
+  const byPool = new Map<string, PoolPnlObservation[]>();
+  for (const observation of observations) {
+    const list = byPool.get(observation.poolAddress);
+    if (list) {
+      list.push(observation);
+    } else {
+      byPool.set(observation.poolAddress, [observation]);
+    }
+  }
+
+  const trips: ConsecutiveLossTrip[] = [];
+  for (const [poolAddress, poolObservations] of byPool) {
+    const streak: PoolPnlObservation[] = [];
+    let streakPnlUsd = 0;
+    for (const observation of poolObservations) {
+      const realized = knownRealized(observation);
+      if (realized === null) continue;
+      if (realized >= 0) break;
+      streak.push(observation);
+      streakPnlUsd += realized;
+    }
+    if (streak.length >= maxConsecLosses) {
+      trips.push({
+        poolAddress,
+        positionIds: streak.map((observation) => observation.positionId),
+        realizedPnlUsd: streakPnlUsd,
+        streakLength: streak.length,
       });
     }
   }
