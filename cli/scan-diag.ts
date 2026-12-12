@@ -38,7 +38,7 @@ async function loadUniverse(pages: number): Promise<ReadonlyArray<DiscoveredPool
  * carry only the JSON document: adapter/logger lines during universe
  * discovery would corrupt it, so they are diverted for the load only.
  */
-async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
+export async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
   const originalLog = console.log;
   const originalInfo = console.info;
   const originalWarn = console.warn;

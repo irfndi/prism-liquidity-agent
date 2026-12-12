@@ -14,6 +14,7 @@ import {
 } from "../engine/token-metadata-cache.js";
 import { getPrismDbPath } from "../engine/paths.js";
 import { exitReasonTag as engineExitReasonTag } from "../engine/exit-reason.js";
+import { dailyRealizedPnl, type DailyPnlSummary } from "../engine/explorer-service.js";
 
 const logger = createLogger("portfolio-cli");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -742,9 +743,47 @@ function formatStatsLine(stats: ClosedTradeStats): string {
     `Profit factor: ${profitFactor}, max drawdown: ${maxDrawdown}`,
   ].join("\n  ");
 }
+/** Daily realized-PnL closes view: one entry per exited position (UTC close day). */
+function dailyClosesOf(positions: ReadonlyArray<PositionRecord>) {
+  return positions.map((pos) => ({
+    closedAtMs: pos.closedAt ?? pos.paperExitedAt,
+    realizedPnlUsd: pos.realizedPnlUsd,
+    realizedPnlSol: pos.realizedPnlSol ?? null,
+  }));
+}
+
+/**
+ * Daily green/red calendar for the trailing window (UTC). Days with only
+ * unpriced closes render as unknown — never as flat/$0 days.
+ */
+export function formatDailyCalendar(
+  positions: ReadonlyArray<PositionRecord>,
+  days = 90,
+  nowMs: number = Date.now(),
+): string {
+  const daily = dailyRealizedPnl(dailyClosesOf(positions), days, nowMs);
+  const lines = [
+    `Daily realized PnL (last ${daily.days}d, UTC): net ${daily.totalPnlUsd !== null ? formatCurrency(daily.totalPnlUsd) : "n/a"} · green ${daily.greenDays} / red ${daily.redDays} / flat ${daily.flatDays} days · ${daily.pricedCloses} priced closes, ${daily.unknownCloses} unpriced`,
+  ];
+  const active = daily.series
+    .filter((d) => d.closes > 0)
+    .reverse()
+    .slice(0, 14);
+  for (const day of active) {
+    const amount =
+      day.pnlUsd !== null
+        ? `${formatCurrency(day.pnlUsd)} (${day.pricedCloses} priced close${day.pricedCloses === 1 ? "" : "s"})`
+        : `unknown (${day.unknownCloses} unpriced close${day.unknownCloses === 1 ? "" : "s"})`;
+    const partial = day.pnlUsd !== null && !day.complete ? ` +${day.unknownCloses} unpriced` : "";
+    lines.push(`  ${day.date}  ${amount}${partial}`);
+  }
+  return lines.join("\n");
+}
+
 function formatHistoryList(
   positions: ReadonlyArray<PositionRecord>,
   evidence: HistoryEvidenceContext = {},
+  days = 90,
 ): string {
   if (positions.length === 0) {
     return "No exited positions.\n";
@@ -761,6 +800,7 @@ function formatHistoryList(
   lines.push("Closed-trade evidence");
   lines.push("-".repeat(40));
   lines.push(...formatEvidenceTail(positions, evidence));
+  lines.push(formatDailyCalendar(positions, days));
   lines.push("");
 
   return lines.join("\n");
@@ -891,17 +931,21 @@ export interface HistoryJsonOutput {
   }>;
   summary: PortfolioSummary;
   stats: ClosedTradeStats;
+  daily: DailyPnlSummary;
   units?: ReadonlyArray<ClosedTradeUnit>;
 }
 
 export function toHistoryJsonOutput(
   positions: ReadonlyArray<PositionRecord>,
   evidence: HistoryEvidenceContext = {},
+  days = 90,
+  nowMs: number = Date.now(),
 ): HistoryJsonOutput {
   const output: HistoryJsonOutput = {
     positions: positions.map((pos) => historyPositionRow(pos, evidence)),
     summary: computeSummary(positions),
     stats: computeClosedTradeStats(positions),
+    daily: dailyRealizedPnl(dailyClosesOf(positions), days, nowMs),
   };
   if (evidence.enterByPositionId !== undefined) {
     output.units = groupClosedTradeUnits(positions, evidence.enterByPositionId);
@@ -1142,10 +1186,17 @@ portfolioCommand
   .command("history")
   .description("Show exited positions with realized P&L")
   .option("-j, --json", "Output as JSON")
-  .action(async function (this: Command, opts: { json?: boolean }) {
+  .option(
+    "-d, --days <n>",
+    "Trailing window for the daily realized PnL calendar (default 90)",
+    "90",
+  )
+  .action(async function (this: Command, opts: { json?: boolean; days?: string }) {
     await runPortfolioAction(async () => {
       const allOpts = this.optsWithGlobals();
       const isJson = opts.json || allOpts.json;
+      const parsedDays = Math.trunc(Number(opts.days ?? 90));
+      const days = Number.isFinite(parsedDays) ? Math.min(366, Math.max(1, parsedDays)) : 90;
 
       const program = buildProgram();
       await Effect.runPromise(
@@ -1156,11 +1207,11 @@ portfolioCommand
           const evidence = yield* readHistoryEvidence(db, positions);
 
           if (isJson) {
-            console.log(JSON.stringify(toHistoryJsonOutput(positions, evidence), null, 2));
+            console.log(JSON.stringify(toHistoryJsonOutput(positions, evidence, days), null, 2));
             return;
           }
 
-          console.log(formatHistoryList(positions, evidence));
+          console.log(formatHistoryList(positions, evidence, days));
         }).pipe(Effect.provide(program)),
       );
     });

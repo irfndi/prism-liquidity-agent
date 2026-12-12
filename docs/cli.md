@@ -205,6 +205,51 @@ curl -H "Authorization: Bearer $COPY_SIGNALS_TOKEN" http://127.0.0.1:8787/health
 `/health` reports feed health, not process liveness: `ok: false` with
 `reason: "feed is empty …"` means the process is fine and nobody is publishing.
 
+## Explorer Commands
+
+On-demand read-only chain reads — no indexer and nothing is stored. Detail
+reads are capped (`--limit`, default 60); outputs always state how many
+positions were discovered on-chain vs actually detailed, and values cover
+the detailed subset only when truncated.
+
+### `prism pool <address>`
+
+Any Meteora DLMM pool: stats (with their measured/modeled source), stocked
+bins around the active bin, per-LP ranges/values/fees, and per-bin owner
+shares for the detailed positions.
+
+```bash
+prism pool 5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6
+prism pool <address> --limit 25 --json
+```
+
+### `prism lp <address>`
+
+Any wallet's open DLMM positions: ranges, live USD marks (null when a leg
+cannot be priced), pending and lifetime claimed fees in token units.
+Closed positions are not reconstructed. (`prism wallet` remains the
+keypair-management command.)
+
+```bash
+prism lp <wallet>
+prism lp <wallet> --pool <address> --json
+```
+
+### `prism share`
+
+Shareable card for the local ledger's realized PnL over a trailing window
+(default 90 days): net USD/SOL, priced vs unpriced closes (unpriced closes
+are counted, never $0), win rate, green/red days, and a sha256 seal over
+the JSON payload so the artifact can be re-derived and checked.
+
+```bash
+prism share                        # text card
+prism share --json --out pnl.json  # sealed JSON artifact (+ file, 0600)
+```
+
+`prism portfolio history` carries the same daily realized series
+(`--days <n>`, UTC) in text and `--json` (`daily`) output.
+
 ## Development Commands
 
 These are used when developing Prism itself:
