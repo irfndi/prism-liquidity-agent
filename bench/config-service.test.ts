@@ -24,6 +24,24 @@ async function loadConfig() {
   );
 }
 
+describe("ConfigService wire meter and discovery page size", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("enables metering for nonzero values and disables it through canonical config", async () => {
+    vi.stubEnv("PRISM_WIRE_METER", "1");
+    expect((await loadConfig()).wireMeterEnabled).toBe(true);
+    vi.stubEnv("PRISM_WIRE_METER", "0");
+    expect((await loadConfig()).wireMeterEnabled).toBe(false);
+  });
+
+  it("clamps a positive fractional universe page size to one row", async () => {
+    vi.stubEnv("MARKET_SCAN_UNIVERSE_PAGE_SIZE", "0.5");
+    expect((await loadConfig()).marketScanUniversePageSize).toBe(1);
+  });
+});
+
 describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn throttle)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

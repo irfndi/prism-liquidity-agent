@@ -20,6 +20,14 @@ const HOUR_MS = 3_600_000;
 // clock is not rejected as "in the future" when the host clock lags.
 const CLOCK_SKEW_MS = 60_000;
 
+/** Fetch enough launch candidates to fill the configured top-K after gating. */
+export function resolveLaunchUniverseFetchSize(
+  universeSize: number | undefined,
+  topK: number | undefined,
+): number {
+  return Math.max(universeSize ?? 100, topK ?? 30);
+}
+
 export interface LaunchGateConfig {
   readonly minTvlUsd: number;
   readonly maxTvlUsd: number;

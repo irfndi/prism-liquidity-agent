@@ -58,6 +58,15 @@ async function runRecurringDiscover(layer: Layer.Layer<AdapterService, never, ne
   return Effect.runPromise(Effect.provide(program, layer));
 }
 
+async function runOneShotThenRecurringDiscover(layer: Layer.Layer<AdapterService, never, never>) {
+  const program = Effect.gen(function* () {
+    const adapter = yield* AdapterService;
+    yield* adapter.discoverPools();
+    return yield* adapter.discoverPools(1);
+  });
+  return Effect.runPromise(Effect.provide(program, layer));
+}
+
 async function runDiscoverFlip(
   layer: Layer.Layer<AdapterService, never, never>,
 ): Promise<DiscoverPoolsError> {
@@ -606,6 +615,88 @@ describe("Meteora discovery pagination", () => {
       const sorts = requestedUrls.map((u) => new URL(u).searchParams.get("sort_by"));
       expect(sorts.filter((s) => s === "tvl:desc")).toHaveLength(2);
       expect(sorts.filter((s) => s === "fee_tvl_ratio_24h:desc")).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("emits the configured 250-row page size on both axes", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverPoolsTopPages!(1, 250);
+      });
+      await Effect.runPromise(Effect.provide(program, buildAdapterLayer()));
+      expect(requestedUrls).toHaveLength(2);
+      for (const url of requestedUrls) {
+        expect(new URL(url).searchParams.get("page_size")).toBe("250");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("clamps a fractional positive page size to one in emitted URLs", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverPoolsTopPages!(1, 0.5);
+      });
+      await Effect.runPromise(Effect.provide(program, buildAdapterLayer()));
+      expect(requestedUrls).toHaveLength(2);
+      for (const url of requestedUrls) {
+        expect(new URL(url).searchParams.get("page_size")).toBe("1");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps one-shot 1000-row pagination out of recurring 100-row rotation state", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const urlText = asFetchUrl(input);
+      requestedUrls.push(urlText);
+      const params = new URL(urlText).searchParams;
+      const pageSize = Number(params.get("page_size") ?? 1000);
+      return new Response(
+        JSON.stringify({
+          total: 20_000,
+          pages: pageSize === 1000 ? 20 : 200,
+          current_page: Number(params.get("page") ?? 1),
+          page_size: pageSize,
+          data: [],
+        }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      await runOneShotThenRecurringDiscover(
+        buildAdapterLayer({ meteoraPoolsUrl: "https://example.test/pools?page_size=1000" }),
+      );
+      expect(requestedUrls).toHaveLength(2);
+      expect(new URL(requestedUrls[0]!).searchParams.get("page_size")).toBe("1000");
+      expect(new URL(requestedUrls[1]!).searchParams.get("page")).toBe("1");
+      expect(new URL(requestedUrls[1]!).searchParams.get("page_size")).toBe("100");
     } finally {
       restore();
     }

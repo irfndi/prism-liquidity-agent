@@ -5241,7 +5241,7 @@ export const makeAdapterLive = (
 
       // ─── API implementation ────────────────────────────────────────────────
 
-      let discoveryPageCount = 1;
+      let recurringDiscoveryPageCount = 1;
 
       const api: AdapterApi = {
         hasWallet: () => wallet !== null,
@@ -6618,7 +6618,10 @@ export const makeAdapterLive = (
             const requestedPage =
               scanOrdinal === undefined
                 ? null
-                : selectRecurringDiscoveryPage({ scanOrdinal, pageCount: discoveryPageCount });
+                : selectRecurringDiscoveryPage({
+                    scanOrdinal,
+                    pageCount: recurringDiscoveryPageCount,
+                  });
             if (scanOrdinal !== undefined && requestedPage === null) {
               return yield* Effect.fail(
                 new DiscoverPoolsError({
@@ -6627,11 +6630,10 @@ export const makeAdapterLive = (
                 }),
               );
             }
-            // BR6: consumers keep at most 50 pools after the TVL filter
-            // (.slice(0, 50) below); fetching 1,000-row pages (~1.6 MB raw)
-            // for that is the last large /pools consumer (box meter: ~1.6 MB
-            // bursts on screener cycles). Cap at 100 = 2x slice headroom for
-            // the TVL pre-filter. Rotation still advances page by page.
+            // BR6: recurring consumers keep at most 50 pools after the TVL
+            // filter (.slice(0, 50) below). Cap their page size at 100 = 2x
+            // slice headroom; one-shot calls keep the operator URL's size,
+            // defaulting to 1000 when it has no page_size override.
             const pageSize = Math.min(safeMeteoraPageSize(baseUrl) ?? 1000, 100);
             // Non-recurring (one-shot) callers keep their operator URL
             // verbatim; the BR6 cap binds the recurring per-cycle path.
@@ -6684,7 +6686,9 @@ export const makeAdapterLive = (
                 }),
             });
             const discovery = yield* parseDiscoveryResponse(parsed, url, requestedPage, pageSize);
-            discoveryPageCount = Math.max(discovery.pages, 1);
+            if (requestedPage !== null) {
+              recurringDiscoveryPageCount = Math.max(discovery.pages, 1);
+            }
             return discovery.pools
               .filter((p) => p.tvlUsd >= config.discoveryMinTvlUsd)
               .slice(0, 50);
@@ -6705,7 +6709,7 @@ export const makeAdapterLive = (
             // explicit env override). Absent (legacy callers/tests) keeps the
             // historical 1000.
             const effectivePageSize =
-              pageSize !== undefined && pageSize > 0 ? Math.floor(pageSize) : 1000;
+              pageSize !== undefined && pageSize > 0 ? Math.max(1, Math.floor(pageSize)) : 1000;
             // Dual-axis fetch: TVL-sorted pages alone miss every fee-hot
             // pool below the ~3000th TVL rank (much of the profitable
             // 100-500k band); fee-sorted pages alone fill the slots with

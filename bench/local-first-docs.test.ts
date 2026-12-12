@@ -7,6 +7,7 @@ const files = [
   "docs/install.md",
   "docs/cli.md",
   "docs/agent-harness.md",
+  // This is the independently maintained acpx install skill, not marketplace output.
   ".agents/skills/prism-install.md",
   "marketplaces/opencode/SKILL.md",
   "marketplaces/hermes/SKILL.md",
@@ -30,5 +31,22 @@ describe("local-first onboarding docs", () => {
         expect(text, `${file} contains ${pattern}`).not.toMatch(pattern);
       }
     }
+  });
+
+  it("documents hash-only embeddings without promising the retired ONNX backend", () => {
+    for (const file of ["docs/install.md", "docs/environment.md"]) {
+      const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+      expect(text, `${file} still promises ONNX model embeddings`).not.toMatch(
+        /(?:to opt into the real model|`onnx`\s*=\s*xenova|onnx.{0,60}(?:miniLM|weights))/i,
+      );
+      expect(text, `${file} should explain deterministic hash vectors`).toMatch(/hash vectors/i);
+    }
+  });
+
+  it("marks the acpx install skill as an independent source", () => {
+    const text = readFileSync(new URL("../docs/agent-harness.md", import.meta.url), "utf8");
+    expect(text).toMatch(/acpx install guide is maintained independently/i);
+    expect(text).toMatch(/update that file directly/i);
+    expect(text).toContain(".agents/skills/prism-install.md");
   });
 });

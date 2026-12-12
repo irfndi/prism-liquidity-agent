@@ -3,6 +3,7 @@
 import { describe, it, expect } from "vitest";
 import {
   gateAndRankLaunchPools,
+  resolveLaunchUniverseFetchSize,
   summarizeLaunchRejections,
   type LaunchGateConfig,
   type LaunchGateResult,
@@ -15,6 +16,12 @@ const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 
 const NOW = 1_800_000_000_000;
+
+describe("resolveLaunchUniverseFetchSize", () => {
+  it("widens the default universe when top-K is larger", () => {
+    expect(resolveLaunchUniverseFetchSize(undefined, 150)).toBe(150);
+  });
+});
 
 function makePool(overrides: Partial<DiscoveredPool> & { address: string }): DiscoveredPool {
   const { address, ...rest } = overrides;
