@@ -573,6 +573,14 @@ interface WithdrawalMeasure {
   readonly measured: boolean;
 }
 
+function snapshotIsPositive(snapshotAmount: string): boolean {
+  try {
+    return BigInt(snapshotAmount) > 0n;
+  } catch {
+    return false;
+  }
+}
+
 function measureSolWithdrawalDelta(
   beforeNativeSol: bigint | null,
   afterNativeSol: bigint | null,
@@ -583,6 +591,17 @@ function measureSolWithdrawalDelta(
   }
   const delta = afterNativeSol - beforeNativeSol;
   if (delta < 0n) return { amountAtomic: snapshotAmount, measured: false };
+  // An exact-zero native delta against a material SOL snapshot is the
+  // stale-cache signature (the post-close read served the balance cached by
+  // the pre-close forced read): a DLMM close unwraps wSOL to native SOL and
+  // refunds position rent, so the two reads cannot legitimately be equal
+  // when the snapshot leg is nonzero. Fall back to the snapshot instead of
+  // booking $0 for the SOL leg (field-verified 2026-12-12: FAUCAT/SOL close
+  // booked a −95% phantom loss). A zero snapshot (genuinely empty SOL leg)
+  // still measures as a true zero below.
+  if (delta === 0n && snapshotIsPositive(snapshotAmount)) {
+    return { amountAtomic: snapshotAmount, measured: false };
+  }
   return { amountAtomic: delta.toString(), measured: true };
 }
 
@@ -4988,7 +5007,17 @@ export const makeAdapterLive = (
         return Effect.all(
           {
             held: readWalletHoldingsRaw().pipe(Effect.catch(() => Effect.succeed(null))),
-            nativeSol: readNativeSolBalance().pipe(Effect.catch(() => Effect.succeed(null))),
+            // FORCED: the pre-close snapshot's forced read populated the 30s
+            // native-balance cache with the PRE-close balance, so a cached
+            // post-close read returns that same value and the SOL withdrawal
+            // leg measures an exact-zero delta ($0 booked for the SOL leg —
+            // field-verified 2026-12-12 on a FAUCAT/SOL close). The entry
+            // path invalidates explicitly before measuring; here the read
+            // itself must bypass the cache. Entry-overhead measurement
+            // shares this reader and wants the same fresh post-mutation read.
+            nativeSol: readNativeSolBalance({ force: true }).pipe(
+              Effect.catch(() => Effect.succeed(null)),
+            ),
           },
           { concurrency: "unbounded" },
         ).pipe(
