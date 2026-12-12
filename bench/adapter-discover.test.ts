@@ -106,6 +106,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 60,
                 volume: { "24h": 50_000 },
                 fees: { "24h": 500 },
+                is_blacklisted: false,
               },
               {
                 address: "Pool222222222222222222222222222222222222222",
@@ -117,6 +118,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 120,
                 volume: { "24h": 200_000 },
                 fees: { "24h": 2_000 },
+                is_blacklisted: false,
               },
               {
                 address: "Pool333333333333333333333333333333333333333",
@@ -128,6 +130,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 120,
                 volume: { "24h": 200_000 },
                 fees: { "24h": 2_000 },
+                is_blacklisted: false,
                 launchpad: "pump.fun",
               },
             ],
@@ -343,6 +346,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 60,
                 volume: { "24h": 50_000 },
                 fees: { "24h": 500 },
+                is_blacklisted: false,
               },
               {
                 address: "PoolMissingFields111111111111111111111111111111",
@@ -356,6 +360,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 60,
                 volume: { "24h": 50_000 },
                 fees: { "24h": 500 },
+                is_blacklisted: false,
               },
             ],
           }),
@@ -454,6 +459,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 60,
                 volume: { "24h": 50_000 },
                 fees: { "24h": 500 },
+                is_blacklisted: false,
               },
               {
                 address: "PoolBadVolume11111111111111111111111111111111",
@@ -501,6 +507,7 @@ describe("AdapterService.discoverPools", () => {
                 apr: 60,
                 volume: { "24h": 50_000 },
                 fees: { "24h": 500 },
+                is_blacklisted: false,
               },
               {
                 address: "PoolBadFees111111111111111111111111111111111",
@@ -525,6 +532,58 @@ describe("AdapterService.discoverPools", () => {
     } finally {
       restore();
       warnSpy.mockRestore();
+    }
+  });
+
+  it("requires a boolean Data API blacklist flag at the discovery boundary", async () => {
+    const base = {
+      token_x: { address: "So11111111111111111111111111111111111111112" },
+      token_y: { address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" },
+      pool_config: { bin_step: 10 },
+      tvl: 200_000,
+      apr: 60,
+      volume: { "24h": 50_000 },
+      fees: { "24h": 500 },
+    };
+    const restore = mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify({
+            total: 4,
+            pages: 1,
+            current_page: 1,
+            page_size: 4,
+            data: [
+              {
+                ...base,
+                address: "BlacklistedTrue1111111111111111111111111111",
+                is_blacklisted: true,
+              },
+              {
+                ...base,
+                address: "BlacklistedFalse111111111111111111111111111",
+                is_blacklisted: false,
+              },
+              {
+                ...base,
+                address: "MalformedFlag11111111111111111111111111111",
+                is_blacklisted: "true",
+              },
+              { ...base, address: "MissingFlag1111111111111111111111111111111" },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+
+    try {
+      const result = await runDiscover(buildAdapterLayer());
+      expect(result.map((pool) => [pool.address, pool.isBlacklisted])).toEqual([
+        ["BlacklistedTrue1111111111111111111111111111", true],
+        ["BlacklistedFalse111111111111111111111111111", false],
+      ]);
+    } finally {
+      restore();
     }
   });
 

@@ -76,5 +76,8 @@ export function decodePositionTail(
 ): { readonly lowerBinId: number; readonly upperBinId: number } | null {
   if (data.length < 8) return null;
   const view = new DataView(data.buffer, data.byteOffset, 8);
-  return { lowerBinId: view.getInt32(0, true), upperBinId: view.getInt32(4, true) };
+  const lowerBinId = view.getInt32(0, true);
+  const upperBinId = view.getInt32(4, true);
+  if (lowerBinId > upperBinId) return null;
+  return { lowerBinId, upperBinId };
 }

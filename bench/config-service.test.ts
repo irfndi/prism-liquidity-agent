@@ -71,6 +71,20 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService MARKET_SCAN_RUNNER_CONFIRM_CYCLES", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("supports up to the four observations retained by the runner ring", async () => {
+    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "4");
+    expect((await loadConfig()).marketScanRunnerConfirmCycles).toBe(4);
+
+    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "5");
+    expect((await loadConfig()).marketScanRunnerConfirmCycles).toBe(4);
+  });
+});
+
 describe("capAdvisoryTimeoutMs", () => {
   it("caps at a quarter of the cadence and never below 1s", () => {
     expect(capAdvisoryTimeoutMs(150_000, 120_000)).toBe(30_000);

@@ -459,7 +459,10 @@ export function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): Mete
     hasFarm: null,
     farmApr: null,
     farmApy: null,
-    isBlacklisted: null,
+    // AX-V: safety screening fails closed on missing/invalid blacklist flags,
+    // so the realistic default is an explicit false (the Data API always
+    // sends a boolean); tests for the fail-closed path override with null.
+    isBlacklisted: false,
     tokenXFreezeAuthorityDisabled: null,
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,

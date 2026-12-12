@@ -131,7 +131,7 @@ function enterableDatapi(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     hasFarm: null,
     farmApr: null,
     farmApy: null,
-    isBlacklisted: null,
+    isBlacklisted: false,
     tokenXFreezeAuthorityDisabled: null,
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,

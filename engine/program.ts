@@ -64,9 +64,11 @@ import {
   DEFAULT_RUNNER_MIN_DRIFT_BINS,
   DEFAULT_RUNNER_MIN_FEE_APR,
   DEFAULT_ROTATION_APR_MULT,
+  MAX_RUNNER_CONFIRM_CYCLES,
   consecutiveAboveFloorObservations,
   isMarketRunnerPool,
   lowestAprHeldPosition,
+  runnerObservationMaxGapMs,
   shouldRotate,
 } from "./market-runner.js";
 import { assessHerding, herdingBlocksEntry, type ReturnSeries } from "./regime-gate.js";
@@ -1519,9 +1521,14 @@ function pendingMutationPosition(
 interface ReconcilablePosition {
   readonly poolAddress: string;
   readonly positionPubKey: string;
+  readonly lowerBinId: number | null;
+  readonly upperBinId: number | null;
+}
+
+type RangedReconcilablePosition = ReconcilablePosition & {
   readonly lowerBinId: number;
   readonly upperBinId: number;
-}
+};
 
 /** Reconcile wallet address (null = walletless; reconcile degrades to success). */
 function resolveReconcileWallet(adapter: AdapterApi): string | null | undefined {
@@ -1666,6 +1673,7 @@ function syncDriftedPositionRange(
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     if (source !== "chain") return;
+    if (onChainPos.lowerBinId === null || onChainPos.upperBinId === null) return;
     if (
       tracked.lowerBinId === onChainPos.lowerBinId &&
       tracked.upperBinId === onChainPos.upperBinId
@@ -1738,7 +1746,7 @@ function discoverExternalPosition(
   memory: MemoryApi,
   trackedPositions: Map<string, PositionRecord>,
   unresolvedPoolAddresses: Set<string>,
-  onChainPos: ReconcilablePosition,
+  onChainPos: RangedReconcilablePosition,
   adoptedOutsideScanSet: boolean,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
@@ -1814,6 +1822,48 @@ function discoverExternalPosition(
         poolAddress: onChainPos.poolAddress,
       })
       .pipe(Effect.catch(() => Effect.void));
+  });
+}
+
+function reconcileUntrackedPosition(
+  adapter: AdapterApi,
+  db: DbApi,
+  memory: MemoryApi,
+  trackedPositions: Map<string, PositionRecord>,
+  unresolvedPoolAddresses: Set<string>,
+  watchedPoolSet: ReadonlySet<string>,
+  adoptExternalPositions: boolean,
+  onChainPos: ReconcilablePosition,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const lowerBinId = onChainPos.lowerBinId;
+    const upperBinId = onChainPos.upperBinId;
+    if (lowerBinId === null || upperBinId === null) {
+      unresolvedPoolAddresses.add(onChainPos.poolAddress);
+      console.warn(
+        `Reconciling: position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} exists but its range is unknown — skipping adoption and holding the pool unresolved`,
+      );
+      return;
+    }
+    const rangedOnChainPos: RangedReconcilablePosition = {
+      ...onChainPos,
+      lowerBinId,
+      upperBinId,
+    };
+    const poolInScanSet = watchedPoolSet.has(onChainPos.poolAddress);
+    if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet)) {
+      yield* discoverExternalPosition(
+        adapter,
+        db,
+        memory,
+        trackedPositions,
+        unresolvedPoolAddresses,
+        rangedOnChainPos,
+        !poolInScanSet,
+      );
+      return;
+    }
+    yield* reportUnadoptedExternalPosition(memory, onChainPos);
   });
 }
 
@@ -1895,20 +1945,16 @@ export function reconcilePositions(
         yield* syncDriftedPositionRange(db, memory, trackedPositions, tracked, onChainPos, source);
         continue;
       }
-      const poolInScanSet = watchedPoolSet.has(onChainPos.poolAddress);
-      if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet)) {
-        yield* discoverExternalPosition(
-          adapter,
-          db,
-          memory,
-          trackedPositions,
-          unresolvedPoolAddresses,
-          onChainPos,
-          !poolInScanSet,
-        );
-      } else {
-        yield* reportUnadoptedExternalPosition(memory, onChainPos);
-      }
+      yield* reconcileUntrackedPosition(
+        adapter,
+        db,
+        memory,
+        trackedPositions,
+        unresolvedPoolAddresses,
+        watchedPoolSet,
+        adoptExternalPositions,
+        onChainPos,
+      );
     }
 
     return { succeeded: true, unresolvedPoolAddresses };
@@ -10512,6 +10558,8 @@ export const program = Effect.gen(function* () {
   interface PoolStatsOutcome {
     readonly pool: PoolState;
     readonly datapiStats: MeteoraPoolStats | null;
+    /** Universe print time when stats came from cache; null = fresh detail just fetched. */
+    readonly datapiStatsObservedAtMs: number | null;
     readonly poolFeeAprPct: number;
     readonly runnerAprOutlier: boolean;
     readonly runnerConsecutiveCount: number;
@@ -10526,6 +10574,17 @@ export const program = Effect.gen(function* () {
     } catch {
       return [];
     }
+  }
+
+  function runnerAprMaxGapMs(observedAtMs: number | null): number {
+    const scanIntervalMs = config.scanIntervalMs ?? 600_000;
+    const printIntervalMs =
+      observedAtMs === null ? scanIntervalMs : (config.marketScanRefreshIntervalMs ?? 1_800_000);
+    return runnerObservationMaxGapMs(
+      printIntervalMs,
+      scanIntervalMs,
+      config.marketScanRunnerConfirmCycles ?? 2,
+    );
   }
 
   /** Record this cycle's fee-APR observation; persistence across the
@@ -10543,20 +10602,16 @@ export const program = Effect.gen(function* () {
       // (`aprob:<pool>`, newest-first, max 4). Fail-open: a metadata read
       // error yields an empty history, so a cold-start pool builds
       // observations before it can qualify.
-      const RUNNER_OBS_RING = 4;
+      const RUNNER_OBS_RING = MAX_RUNNER_CONFIRM_CYCLES;
       const aprObsRaw = yield* db
         .getMetadata(`aprob:${poolAddress}`)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       const aprObs = parseAprObsRing(aprObsRaw);
       const obsNow = observedAtMs ?? Date.now();
-      // Gap tolerance follows the PRINT cadence: detail prints arrive per
-      // scan (3×scan), universe prints per refresh (3×refresh) — judging
-      // 30-min-apart prints against a 30-min scan-gap would reset every
-      // print and starve runner persistence under reuse (BR10 review).
-      const runnerMaxGapMs =
-        (observedAtMs !== null
-          ? (config.marketScanRefreshIntervalMs ?? 1_800_000)
-          : (config.scanIntervalMs ?? 600_000)) * 3;
+      // Universe prints follow the refresh cadence; detail prints follow the
+      // scan cadence. Include scan-cycle jitter across the supported window
+      // so four production refreshes can still confirm a runner.
+      const runnerMaxGapMs = runnerAprMaxGapMs(observedAtMs);
       // BR7 dedupe (BR10 review): a universe print served across cycles
       // carries the same observedAtMs — appending it again fakes
       // persistence. Reject ANY already-seen-or-older timestamp, not just
@@ -10658,6 +10713,16 @@ export const program = Effect.gen(function* () {
    * non-universe pools fetch fresh detail. Returns the stats print time for
    * runner-ring dedupe (null = fetched just now).
    */
+  function shouldPreserveCachedBlacklist(
+    entry: { stats: MeteoraPoolStats; fetchedAtMs: number } | undefined,
+  ): boolean {
+    return (
+      entry !== undefined &&
+      entry.stats.isBlacklisted !== false &&
+      Date.now() - entry.fetchedAtMs < (config.marketScanRefreshIntervalMs ?? 1_800_000)
+    );
+  }
+
   function resolveDatapiStats(
     poolAddress: string,
   ): Effect.Effect<
@@ -10676,12 +10741,21 @@ export const program = Effect.gen(function* () {
       // of synthesizing stats the gates would misread.
       const reuseUniverseStats =
         universeEntry !== undefined &&
+        universeEntry.stats.isBlacklisted === false &&
         universeEntry.stats.feeTvlRatio24h !== null &&
         Date.now() - universeEntry.fetchedAtMs < (config.marketScanRefreshIntervalMs ?? 1_800_000);
       if (reuseUniverseStats) {
         return { stats: universeEntry.stats, observedAtMs: universeEntry.fetchedAtMs };
       }
       const stats = yield* meteoraDatapi.getPoolData(poolAddress);
+      // Failed refresh of a suspicious cached row (blacklist flag true or
+      // unknown): preserve the cached verdict entry-blocking instead of
+      // failing open to secondary stats. The caller treats cached verdicts
+      // as non-terminal (no candidate quarantine) — a later successful
+      // detail response with explicit false clears the restriction.
+      if (stats === null && shouldPreserveCachedBlacklist(universeEntry)) {
+        return { stats: universeEntry!.stats, observedAtMs: universeEntry!.fetchedAtMs };
+      }
       return { stats, observedAtMs: null };
     });
   }
@@ -10760,6 +10834,7 @@ export const program = Effect.gen(function* () {
       return {
         pool,
         datapiStats,
+        datapiStatsObservedAtMs: statsObservedAtMs,
         poolFeeAprPct,
         runnerAprOutlier,
         runnerConsecutiveCount,
@@ -10902,6 +10977,7 @@ export const program = Effect.gen(function* () {
     poolFeeAprPct: number,
     runnerConsecutiveCount: number,
     runnerAprOutlier: boolean,
+    blacklistVerdictFromCache: boolean,
   ): Effect.Effect<
     { rejections: ReadonlyArray<AgentDecision> | null; mintAuthorityRunnerExempt: boolean },
     never
@@ -10931,13 +11007,22 @@ export const program = Effect.gen(function* () {
       });
     return Effect.gen(function* () {
       // 1. Meteora Data API flags: is_blacklisted, freeze_authority_disabled.
-      if (datapiStats?.isBlacklisted === true) {
+      if (datapiStats !== null && datapiStats.isBlacklisted !== false) {
+        const isBlacklisted = datapiStats.isBlacklisted === true;
+        const blacklistReason = isBlacklisted
+          ? "Meteora Data API flags pool as blacklisted"
+          : "Meteora Data API blacklist flag is missing or invalid";
         // The only verdict quarantined on the candidate: a third-party
         // blacklist that is never exempted by any config flag, so there is no
-        // operator action that could legitimately rehabilitate it.
-        yield* rejectCandidatesForPool(poolAddress, "Meteora Data API flags pool as blacklisted");
+        // operator action that could legitimately rehabilitate it. A verdict
+        // preserved from an unexpired universe row after a FAILED detail
+        // refresh blocks entry but is NOT terminal — a later successful
+        // detail response with explicit false clears it.
+        if (isBlacklisted && !blacklistVerdictFromCache) {
+          yield* rejectCandidatesForPool(poolAddress, blacklistReason);
+        }
         return {
-          rejections: yield* rejectForSafety("Meteora Data API flags pool as blacklisted"),
+          rejections: yield* rejectForSafety(blacklistReason),
           mintAuthorityRunnerExempt: false,
         };
       }
@@ -11626,6 +11711,7 @@ export const program = Effect.gen(function* () {
     poolAddress: string,
     pool: PoolState,
     datapiStats: MeteoraPoolStats | null,
+    suppressEnter: boolean,
   ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
     if (config.hotWindowEnabled !== true) return Effect.succeed(null);
     return Effect.gen(function* () {
@@ -11683,13 +11769,11 @@ export const program = Effect.gen(function* () {
         });
       }
 
-      const hotEnterState = yield* resolveHotEnter(
-        hotPositions,
-        nonHotHeld,
-        dayState,
-        hotCfg,
-        nowMs,
-      );
+      // Entry safety rejection blocks NEW entries only — held-position exit
+      // evaluation (timebox/OOR/daily-loss above) always runs.
+      const hotEnterState = suppressEnter
+        ? { hotEnter: null, hotSkipReason: "safety-rejected" }
+        : yield* resolveHotEnter(hotPositions, nonHotHeld, dayState, hotCfg, nowMs);
       const hotEnter = hotEnterState.hotEnter;
       const hotSkipReason = hotEnterState.hotSkipReason;
       // Funnel audit: every pool the lane does not enter gets one
@@ -13424,9 +13508,7 @@ export const program = Effect.gen(function* () {
       // Hot-window exits must see the range/value state refreshed above. The
       // earlier gate pass only admits the lane; evaluating it before refresh
       // let a newly out-of-range position wait one extra cycle.
-      const hotLane = safetyRejected
-        ? null
-        : yield* runHotWindowLane(poolAddress, pool, datapiStats);
+      const hotLane = yield* runHotWindowLane(poolAddress, pool, datapiStats, safetyRejected);
 
       // ── Phase 1: EXIT evaluation per position ───────────────────────────
       // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
@@ -17861,8 +17943,14 @@ export const program = Effect.gen(function* () {
       function runPoolEntryGates() {
         return Effect.gen(function* () {
           const stats = yield* resolvePoolStats(poolAddress);
-          const { pool, datapiStats, poolFeeAprPct, runnerAprOutlier, runnerConsecutiveCount } =
-            stats;
+          const {
+            pool,
+            datapiStats,
+            datapiStatsObservedAtMs,
+            poolFeeAprPct,
+            runnerAprOutlier,
+            runnerConsecutiveCount,
+          } = stats;
           // Safety screening records a rejected ENTER gate but does not stop
           // management of an already-held position. A positive blacklist,
           // freeze, transfer-tax or mint-authority signal must block new
@@ -17879,6 +17967,7 @@ export const program = Effect.gen(function* () {
             poolFeeAprPct,
             runnerConsecutiveCount,
             runnerAprOutlier,
+            datapiStatsObservedAtMs !== null,
           );
           const safetyRejected = safetyScreen.rejections !== null;
           const mintAuthorityRunnerExempt = safetyScreen.mintAuthorityRunnerExempt;

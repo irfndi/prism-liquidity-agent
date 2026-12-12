@@ -135,6 +135,49 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
+  it("keeps an existing position open and preserves its ledger range when the tail is unknown", () => {
+    const dbLayer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pos = makePosition("pool1", "pubkey1");
+        const trackedPositions = new Map<string, PositionRecord>([[pos.positionId, pos]]);
+        yield* db.savePosition(pos);
+
+        const reconciled = yield* reconcilePositions(
+          makeMockAdapter({
+            getAllWalletPositions: () =>
+              Effect.succeed([
+                {
+                  poolAddress: "pool1",
+                  positionPubKey: "pubkey1",
+                  lowerBinId: null,
+                  upperBinId: null,
+                },
+              ]),
+          }),
+          db,
+          makeMockMemory(),
+          trackedPositions,
+          ["pool1"],
+        );
+
+        expect(reconciled.succeeded).toBe(true);
+        expect(trackedPositions.get(pos.positionId)).toMatchObject({
+          lowerBinId: 4980,
+          upperBinId: 5020,
+        });
+        expect(yield* db.getPosition(pos.positionId)).toMatchObject({
+          lowerBinId: 4980,
+          upperBinId: 5020,
+          closedAt: null,
+        });
+        expect(yield* db.getClosedPositions()).toHaveLength(0);
+      }),
+      dbLayer,
+    );
+  });
+
   it("resolves a pending close only when an authoritative chain read proves absence", () => {
     const dbLayer = DbLive(":memory:");
     run(

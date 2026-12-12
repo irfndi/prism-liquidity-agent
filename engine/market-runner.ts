@@ -12,10 +12,25 @@
 
 export const DEFAULT_RUNNER_MIN_FEE_APR = 500;
 export const DEFAULT_ROTATION_APR_MULT = 5;
+export const MAX_RUNNER_CONFIRM_CYCLES = 4;
 /** Default runner drift floor: matches the normal-lane drift-gate default
  *  (MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS = -8). A runner below this floor is a
  *  sustained decliner, not a dip. */
 export const DEFAULT_RUNNER_MIN_DRIFT_BINS = -8;
+
+/** Maximum age accepted across the retained APR confirmation window. */
+export function runnerObservationMaxGapMs(
+  printIntervalMs: number,
+  cycleJitterMs: number,
+  confirmCycles: number,
+): number {
+  const interval = Number.isFinite(printIntervalMs) ? Math.max(0, printIntervalMs) : 0;
+  const jitter = Number.isFinite(cycleJitterMs) ? Math.max(0, cycleJitterMs) : 0;
+  const observationCount = Number.isFinite(confirmCycles)
+    ? Math.max(1, Math.ceil(confirmCycles))
+    : 1;
+  return (observationCount - 1) * (interval + jitter);
+}
 
 /** A market-scan pool is a RUNNER when the lane is enabled, the pool is in
  * the market scan set, its fees are MEASURED (datapi — modeled gecko /

@@ -6,7 +6,7 @@ import type { PoolMetrics, Position } from "../engine/types.js";
 
 const metrics: PoolMetrics = {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-  pool: { tvlUsd: 200_000 } as PoolMetrics["pool"],
+  pool: { tvlUsd: 200_000, binStep: 10 } as PoolMetrics["pool"],
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   binArray: {} as PoolMetrics["binArray"],
   tvlVelocity: 0,
@@ -44,6 +44,47 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("ENTER");
     expect(result.riskApproved).toBe(true);
     expect(result.adjustedSizeUsd).toBe(4_000);
+  });
+
+  it("caps no-wallet proposals before expected-profit is evaluated", () => {
+    const expectedProfit = {
+      dailyFeesUsd: 20_000,
+      holdingDays: 1,
+      rangeHalfWidthBins: 1_000,
+      volatilityStddev: 0,
+      txCostUsd: 300,
+    };
+    const profitAtProposal = expectedEnterProfitUsd({
+      ...expectedProfit,
+      positionSizeUsd: 9_000,
+      poolTvlUsd: 200_000,
+      binStep: 10,
+      swapCostPct: undefined,
+      harvestCostUsd: undefined,
+      conversionCostPct: undefined,
+    });
+    const profitAtHeadroom = expectedEnterProfitUsd({
+      ...expectedProfit,
+      positionSizeUsd: 4_000,
+      poolTvlUsd: 200_000,
+      binStep: 10,
+      swapCostPct: undefined,
+      harvestCostUsd: undefined,
+      conversionCostPct: undefined,
+    });
+    expect(profitAtProposal).toBeGreaterThan(0);
+    expect(profitAtHeadroom).toBeLessThanOrEqual(0);
+
+    const result = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      expectedProfit,
+    });
+
+    expect(result.rejectTag).toBe("[expected-profit]");
+    expect(result.adjustedSizeUsd).toBe(4_000);
+    expect(result.decision.reasoning).toContain("size $4000");
   });
 
   it("forces a capital-protection EXIT when the trailing stop is breached", () => {
@@ -912,7 +953,7 @@ describe("evaluateReplayPool", () => {
     };
     const expected = expectedEnterProfitUsd({
       ...ep,
-      positionSizeUsd: 9_000,
+      positionSizeUsd: 4_000,
       poolTvlUsd: 200_000,
       binStep: 10,
       swapCostPct: undefined,

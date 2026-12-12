@@ -67,7 +67,7 @@ function makeStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPoolStats 
     hasFarm: null,
     farmApr: null,
     farmApy: null,
-    isBlacklisted: null,
+    isBlacklisted: false,
     tokenXFreezeAuthorityDisabled: null,
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
@@ -208,6 +208,7 @@ describe("datapiStatsFromDiscovered (BR7)", () => {
       tokenXFreezeDisabled: true,
       tokenYFreezeDisabled: false,
       tokenXVerified: true,
+      isBlacklisted: false,
     });
     expect(stats.address).toBe("PoolBR7");
     expect(stats.tvlUsd).toBe(250_000);

@@ -17,6 +17,7 @@ import { defaultAppConfig, mockFetch } from "./helpers.js";
 const POOL = "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6";
 const WALLET = "11111111111111111111111111111112";
 const POS1 = new PublicKey("15epaNKpgFea2uLBHEPJiW4mvdunSh9ZVBJt8TLc4Ff");
+const POS2 = new PublicKey("11111111111111111111111111111113");
 
 function buildAdapterLayer(): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
@@ -40,10 +41,10 @@ function buildAdapterLayer(): Layer.Layer<AdapterService, never, never> {
   return withDeps as Layer.Layer<AdapterService, never, never>;
 }
 
-function headAccount() {
+function headAccount(poolAddress = POOL) {
   const data = Buffer.alloc(40);
   Buffer.from(POSITION_V2_DISCRIMINATOR).copy(data, 0);
-  new PublicKey(POOL).toBuffer().copy(data, 8);
+  new PublicKey(poolAddress).toBuffer().copy(data, 8);
   return {
     data: [data.toString("base64"), "base64"],
     executable: false,
@@ -53,10 +54,10 @@ function headAccount() {
   };
 }
 
-function tailValue() {
+function tailValue(lowerBinId = -7162, upperBinId = -6992) {
   const tail = Buffer.alloc(8);
-  tail.writeInt32LE(-7162, 0);
-  tail.writeInt32LE(-6992, 4);
+  tail.writeInt32LE(lowerBinId, 0);
+  tail.writeInt32LE(upperBinId, 4);
   return {
     data: [tail.toString("base64"), "base64"],
     executable: false,
@@ -89,12 +90,17 @@ describe("sliced position discovery (BR3)", () => {
       };
       calls.push({ method: body.method ?? "", params: body.params });
       if (body.method === "getProgramAccounts") {
-        // Real RPC shape: bare array (no context/value wrapper).
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id ?? 1,
-            result: [{ pubkey: POS1.toBase58(), account: headAccount() }],
+            result: {
+              context: { apiVersion: "4.5.0", slot: 200 },
+              value: [
+                { pubkey: POS1.toBase58(), account: headAccount() },
+                { pubkey: POS2.toBase58(), account: headAccount() },
+              ],
+            },
           }),
           { status: 200 },
         );
@@ -104,7 +110,10 @@ describe("sliced position discovery (BR3)", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id ?? 1,
-            result: { context: { apiVersion: "4.5.0", slot: 1 }, value: [tailValue()] },
+            result: {
+              context: { apiVersion: "4.5.0", slot: 200 },
+              value: [tailValue(), tailValue(-8200, -8000)],
+            },
           }),
           { status: 200 },
         );
@@ -128,23 +137,182 @@ describe("sliced position discovery (BR3)", () => {
           lowerBinId: -7162,
           upperBinId: -6992,
         },
+        {
+          poolAddress: POOL,
+          positionPubKey: POS2.toBase58(),
+          lowerBinId: -8200,
+          upperBinId: -8000,
+        },
       ]);
 
-      // Wire proof: exactly one GPA (40 B head slice) + one GMAI (8 B tail).
+      // Wire proof: one contextual GPA (40 B head) + one contextual GMAI (8 B tails).
       const gpa = calls.find((c) => c.method === "getProgramAccounts");
       const gmai = calls.find((c) => c.method === "getMultipleAccounts");
       expect(gpa).toBeDefined();
       expect(gmai).toBeDefined();
+      expect(calls.filter((c) => c.method === "getProgramAccounts")).toHaveLength(1);
+      expect(calls.filter((c) => c.method === "getMultipleAccounts")).toHaveLength(1);
       // SAFETY: params were captured from this test's own stubbed client
       // calls above; the cast only names the wire shape already asserted.
-      const gpaParams = gpa?.params as [{}, { dataSlice?: { offset: number; length: number } }];
+      const gpaParams = gpa?.params as [
+        {},
+        {
+          dataSlice?: { offset: number; length: number };
+          withContext?: boolean;
+          filters?: ReadonlyArray<{ memcmp?: { offset: number; bytes: string } }>;
+        },
+      ];
       expect(gpaParams[1]?.dataSlice).toEqual({ offset: 0, length: 40 });
+      expect(gpaParams[1]?.withContext).toBe(true);
+      const ownerFilter = gpaParams[1]?.filters?.find((filter) => filter.memcmp?.offset === 40);
+      expect(ownerFilter?.memcmp).toMatchObject({
+        offset: 40,
+        bytes: new PublicKey(WALLET).toBase58(),
+      });
       // SAFETY: same captured-call cast as above.
       const gmaiParams = gmai?.params as [
-        unknown,
-        { dataSlice?: { offset: number; length: number } },
+        ReadonlyArray<string>,
+        {
+          dataSlice?: { offset: number; length: number };
+          minContextSlot?: number;
+        },
       ];
+      expect(gmaiParams[0]).toEqual([POS1.toBase58(), POS2.toBase58()]);
       expect(gmaiParams[1]?.dataSlice).toEqual({ offset: 7912, length: 8 });
+      expect(gmaiParams[1]?.minContextSlot).toBe(200);
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    { name: "missing", tail: null },
+    {
+      name: "short",
+      tail: {
+        ...tailValue(),
+        data: [Buffer.from([1, 2, 3, 4]).toString("base64"), "base64"],
+      },
+    },
+    { name: "undecodable", tail: tailValue(20, 10) },
+  ])("keeps position identity when the $name tail cannot be decoded", async ({ tail }) => {
+    const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+      const bodyText = await new Request(input, init).text();
+      // SAFETY: the request originates from the adapter's own captured JSON-RPC call.
+      const body = JSON.parse(bodyText) as { id?: number; method?: string };
+      const value =
+        body.method === "getProgramAccounts"
+          ? [{ pubkey: POS1.toBase58(), account: headAccount() }]
+          : [tail];
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          result: { context: { slot: 200 }, value },
+        }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      const rows = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.getAllWalletPositions(WALLET);
+        }).pipe(Effect.provide(buildAdapterLayer())),
+      );
+      expect(rows).toEqual([
+        {
+          poolAddress: POOL,
+          positionPubKey: POS1.toBase58(),
+          lowerBinId: null,
+          upperBinId: null,
+        },
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves the range unknown when the tail response is older than the head slot", async () => {
+    const calls: RpcCallRecord[] = [];
+    const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+      const bodyText = await new Request(input, init).text();
+      // SAFETY: the request originates from the adapter's own captured JSON-RPC call.
+      const body = JSON.parse(bodyText) as {
+        id?: number;
+        method?: string;
+        params?: unknown;
+      };
+      calls.push({ method: body.method ?? "", params: body.params });
+      const value =
+        body.method === "getProgramAccounts"
+          ? [{ pubkey: POS1.toBase58(), account: headAccount() }]
+          : [tailValue()];
+      const slot = body.method === "getProgramAccounts" ? 200 : 199;
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          result: { context: { slot }, value },
+        }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      const rows = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.getAllWalletPositions(WALLET);
+        }).pipe(Effect.provide(buildAdapterLayer())),
+      );
+      expect(rows[0]).toMatchObject({
+        positionPubKey: POS1.toBase58(),
+        lowerBinId: null,
+        upperBinId: null,
+      });
+      const tailCall = calls.find((call) => call.method === "getMultipleAccounts");
+      // SAFETY: params were captured from this test's own stubbed JSON-RPC request.
+      const tailParams = tailCall?.params as [ReadonlyArray<string>, { minContextSlot?: number }];
+      expect(tailParams[1]?.minContextSlot).toBe(200);
+    } finally {
+      restore();
+    }
+  });
+
+  it("uses a head-only read for existence checks", async () => {
+    const calls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+      const bodyText = await new Request(input, init).text();
+      // SAFETY: the request originates from the adapter's own captured JSON-RPC call.
+      const body = JSON.parse(bodyText) as { id?: number; method?: string };
+      calls.push(body.method ?? "");
+      if (body.method !== "getProgramAccounts") {
+        return new Response("tail read should not be requested", { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          result: {
+            context: { slot: 200 },
+            value: [{ pubkey: POS1.toBase58(), account: headAccount() }],
+          },
+        }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      const rows = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.getPositions(POOL, WALLET);
+        }).pipe(Effect.provide(buildAdapterLayer())),
+      );
+      expect(rows.map((row) => row.id)).toEqual([POS1.toBase58()]);
+      expect(calls).toEqual(["getProgramAccounts"]);
     } finally {
       restore();
     }
