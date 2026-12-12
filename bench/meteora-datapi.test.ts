@@ -198,4 +198,38 @@ describe("enrichPoolWithDatapi", () => {
     expect(enriched.activeBinId).toBe(pool.activeBinId);
     expect(enriched.currentPrice).toBe(pool.currentPrice);
   });
+
+  it("upgrades mint-prefix symbols from Data API symbols (FAUCAT class)", () => {
+    const FAUCAT_MINT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+    const stats = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT, symbol: "FAUCAT" },
+    });
+    expect(stats?.tokenXSymbol).toBe("FAUCAT");
+
+    // Adapter read lagged metadata and stored the mint prefix: upgraded.
+    const prefixPool = makePool({
+      tokenX: FAUCAT_MINT,
+      tokenXSymbol: "AUNQ",
+      tokenY: "So11111111111111111111111111111111111111112",
+      tokenYSymbol: "SOL",
+    });
+    expect(enrichPoolWithDatapi(prefixPool, stats!).tokenXSymbol).toBe("FAUCAT");
+
+    // Already-resolved symbols are never overwritten by the payload.
+    const resolvedPool = makePool({
+      tokenX: FAUCAT_MINT,
+      tokenXSymbol: "FAUCAT",
+      tokenY: "So11111111111111111111111111111111111111112",
+      tokenYSymbol: "SOL",
+    });
+    expect(enrichPoolWithDatapi(resolvedPool, stats!).tokenXSymbol).toBe("FAUCAT");
+
+    // Payload without a symbol leaves the prefix as-is (no fabrication).
+    const noSymbol = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT },
+    });
+    expect(enrichPoolWithDatapi(prefixPool, noSymbol!).tokenXSymbol).toBe("AUNQ");
+  });
 });
