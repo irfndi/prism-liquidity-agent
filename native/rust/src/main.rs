@@ -2531,15 +2531,14 @@ mod config {
     /// Parse-or-default for `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`.
     /// Absent -> 0 (off, the TS default); garbage/below-0 -> `Err`
     /// (file-style fail-closed); above the TS 100 max it clamps.
-    pub fn parse_pool_pnl_kill_switch_max_consec_losses(
-        raw: Option<&str>,
-    ) -> Result<i64, String> {
+    pub fn parse_pool_pnl_kill_switch_max_consec_losses(raw: Option<&str>) -> Result<i64, String> {
         let Some(s) = raw else {
             return Ok(POOL_PNL_KILL_SWITCH_MAX_CONSEC_DEFAULT);
         };
-        let v: i64 = s.trim().parse().map_err(|_| {
-            format!("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES={s:?} is not a number")
-        })?;
+        let v: i64 = s
+            .trim()
+            .parse()
+            .map_err(|_| format!("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES={s:?} is not a number"))?;
         if v >= 0 {
             Ok(v.min(POOL_PNL_KILL_SWITCH_MAX_CONSEC_MAX))
         } else {
@@ -8527,11 +8526,7 @@ mod tests {
         assert_eq!(null_trips.len(), 1);
         assert_eq!(null_trips[0].position_ids, vec!["a4", "a2", "a1"]);
         // Off at 0.
-        assert!(find_consecutive_loss_trips(
-            &[obs("a1", "A", Some(-2.0))],
-            0,
-        )
-        .is_empty());
+        assert!(find_consecutive_loss_trips(&[obs("a1", "A", Some(-2.0))], 0,).is_empty());
         // Parse pins: absent defaults, clamp at TS max, below-min Err.
         assert_eq!(
             config::parse_pool_pnl_kill_switch_max_consec_losses(None),
