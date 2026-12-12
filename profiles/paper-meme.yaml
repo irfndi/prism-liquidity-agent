@@ -1,0 +1,58 @@
+# paper-meme — early-meme LP lane, paper-first capital-curve experiment.
+# Apply via: prism config profile profiles/paper-meme.yaml  (secrets stay in .env)
+#
+# Question: what minimum ticket / account capital makes early meme-pool LP
+# net-positive after measured costs? Field data (2026-12-12 audits):
+# live entry overhead averages $2.35/trade (12.7% of a $19 ticket) vs $1.80
+# total fees earned; papers show pools <1h old are the only consistently
+# profitable entry bucket (+65% win) while >24h-old entries lose heavily.
+# This profile exists to measure the lane honestly at a realistic scale:
+# PAPER_PORTFOLIO_USD=300 with $50 tickets x 6 slots, so wallet/allocation
+# gates bind the way they would on a $300 live account (the $10k paper
+# default makes every size gate non-binding and the curve meaningless).
+# Snapshot capture stays on so the lane replays offline later.
+SCAN_INTERVAL_MS: 120000
+PAPER_PORTFOLIO_USD: 300
+MARKET_SCAN_ENABLED: true
+MARKET_SCAN_REFRESH_INTERVAL_MS: 1800000
+MARKET_SCAN_UNIVERSE_PAGES: 6
+MARKET_SCAN_MIN_TVL_USD: 5000
+MARKET_SCAN_MIN_FEE_APR: 100
+MARKET_SCAN_MIN_FEES_24H_USD: 0
+MARKET_SCAN_MIN_VOLUME_24H_USD: 5000
+MARKET_SCAN_MIN_HOLDERS: 50
+MARKET_SCAN_MIN_POOL_AGE_HOURS: 0
+MARKET_SCAN_MIN_BIN_STEP: 2
+MARKET_SCAN_MAX_BIN_STEP: 200
+MARKET_SCAN_TOP_K: 40
+MARKET_SCAN_MAX_POOLS: 60
+MARKET_SCAN_MAX_POOLS_PER_PAIR: 2
+# Early-meme admission: mint authority tolerated ONLY for measured runners,
+# hard-capped at the experiment ticket size.
+MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER: true
+MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD: 50
+MARKET_SCAN_RUNNER_ENABLED: true
+MARKET_SCAN_RUNNER_CONFIRM_CYCLES: 1
+LAUNCH_SCAN_ENABLED: true
+LAUNCH_SCAN_UNIVERSE_SIZE: 100
+LAUNCH_SCAN_MAX_AGE_HOURS: 24
+HOT_WINDOW_ENABLED: true
+FALLEN_ANGEL_ENABLED: false
+# Sizing under test: $50 ticket, 6 slots, $300 paper capital.
+MAX_OPEN_POSITIONS: 6
+MAX_POSITIONS_PER_POOL: 1
+MAX_ENTRY_SIZE_USD: 50
+ENTRY_SIZE_FLOOR_USD: 5
+# Price the expected-profit gate over a measured ~1h hold, not the legacy
+# ~1d proxy that admits pools which cannot break even before age-free exits.
+EXPECTED_PROFIT_HOLDING_MS: 3600000
+EXPECTED_PROFIT_MIN_NET_USD: -0.30
+MIN_YIELD_EXIT_AGE_MS: 14400000
+MIN_REBALANCE_INTERVAL_MS: 3600000
+MIN_REENTRY_COOLDOWN_MS: 0
+TRAILING_STOP_PCT: 0.20
+VOLUME_AUTH_THRESHOLD: 0.55
+MIN_FEE_IL_RATIO: 1.2
+REALIZED_PNL_HALT_THRESHOLD_USD: -60
+ENABLE_SNAPSHOT_CAPTURE: true
+RPC_MIN_INTERVAL_MS: 100

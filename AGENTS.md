@@ -346,7 +346,9 @@ Bun.YAML, flat ENV-key leaves under section headings) installed via
 never hand-edit overlapping drop-ins, where systemd silently wins over
 the `.env` file on duplicate keys. Repo profiles are YAML:
 `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`,
-`profiles/paper-aggressive.yaml`.
+`profiles/paper-aggressive.yaml`, `profiles/paper-meme.yaml` (early-meme
+lane capital-curve experiment: $300 paper portfolio, $50 tickets, mint-runner
+exemption on, expected-profit priced over a 1h hold).
 
 ## Common gotchas
 
