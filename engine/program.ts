@@ -1672,9 +1672,45 @@ function syncDriftedPositionRange(
   });
 }
 
+/** Pubkeys already warned about as unadopted external positions this process,
+ *  so the adoption-disabled skip does not warn + memory-spam every cycle. */
+const unadoptedExternalWarnedPubkeys = new Set<string>();
+
+/** External-position adoption decision: any-pool adoption
+ *  (`RECONCILE_ADOPT_EXTERNAL_POSITIONS`, default on) or a scan-set pool. */
+function shouldAdoptExternalPosition(
+  adoptExternalPositions: boolean,
+  poolInScanSet: boolean,
+): boolean {
+  return adoptExternalPositions || poolInScanSet;
+}
+
+/** One-time-per-pubkey warning (+ memory entry) for an external position
+ *  skipped because adoption is disabled and its pool is outside the scan set. */
+function reportUnadoptedExternalPosition(
+  memory: MemoryApi,
+  onChainPos: ReconcilablePosition,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    if (unadoptedExternalWarnedPubkeys.has(onChainPos.positionPubKey)) return;
+    unadoptedExternalWarnedPubkeys.add(onChainPos.positionPubKey);
+    console.warn(
+      `Reconciling: skipping external position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} (pool not in scan set and RECONCILE_ADOPT_EXTERNAL_POSITIONS=false) — not adding to tracking`,
+    );
+    yield* memory
+      .upsert({
+        category: "warning",
+        content: `External position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} skipped during reconcile: pool not in scan set and RECONCILE_ADOPT_EXTERNAL_POSITIONS=false.`,
+        poolAddress: onChainPos.poolAddress,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+  });
+}
+
 /**
- * Adopt one newly discovered on-chain position on a watched pool (tombstoned
- * reaped-empty ghosts stay excluded until the bound lapses).
+ * Adopt one newly discovered on-chain position (on a scan-set pool, or on any
+ * pool when external adoption is on; tombstoned reaped-empty ghosts stay
+ * excluded until the bound lapses).
  */
 function discoverExternalPosition(
   adapter: AdapterApi,
@@ -1683,6 +1719,7 @@ function discoverExternalPosition(
   trackedPositions: Map<string, PositionRecord>,
   unresolvedPoolAddresses: Set<string>,
   onChainPos: ReconcilablePosition,
+  adoptedOutsideScanSet: boolean,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     // Never re-admit an account the engine already reaped as empty-on-chain
@@ -1700,7 +1737,9 @@ function discoverExternalPosition(
       return;
     }
     console.warn(
-      `Reconciling: discovered external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — adding to tracking`,
+      adoptedOutsideScanSet
+        ? `Reconciling: adopted external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} (pool not in scan set) — adding to tracking`
+        : `Reconciling: discovered external position ${onChainPos.positionPubKey} in ${onChainPos.poolAddress} — adding to tracking`,
     );
     const pool = yield* adapter.getPoolState(onChainPos.poolAddress).pipe(
       Effect.catch((err) => {
@@ -1760,6 +1799,7 @@ export function reconcilePositions(
   memory: MemoryApi,
   trackedPositions: Map<string, PositionRecord>,
   poolsToScan: ReadonlyArray<string>,
+  adoptExternalPositions = true,
 ): Effect.Effect<PositionReconcileResult> {
   return Effect.gen(function* () {
     const walletAddress = resolveReconcileWallet(adapter);
@@ -1831,7 +1871,8 @@ export function reconcilePositions(
         yield* syncDriftedPositionRange(db, memory, trackedPositions, tracked, onChainPos, source);
         continue;
       }
-      if (watchedPoolSet.has(onChainPos.poolAddress)) {
+      const poolInScanSet = watchedPoolSet.has(onChainPos.poolAddress);
+      if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet)) {
         yield* discoverExternalPosition(
           adapter,
           db,
@@ -1839,7 +1880,10 @@ export function reconcilePositions(
           trackedPositions,
           unresolvedPoolAddresses,
           onChainPos,
+          !poolInScanSet,
         );
+      } else {
+        yield* reportUnadoptedExternalPosition(memory, onChainPos);
       }
     }
 
@@ -7575,9 +7619,14 @@ export const program = Effect.gen(function* () {
       }
     });
 
-  const initialReconcileResult = yield* reconcilePositions(adapter, db, memory, trackedPositions, [
-    ...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools]),
-  ]);
+  const initialReconcileResult = yield* reconcilePositions(
+    adapter,
+    db,
+    memory,
+    trackedPositions,
+    [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
+    config.reconcileAdoptExternalPositions !== false,
+  );
   refreshPoolsToScan(initialReconcileResult);
 
   // Seed the agent state snapshot with current positions before exposing the
@@ -17866,14 +17915,21 @@ export const program = Effect.gen(function* () {
         pools: [...reconcileRequestedPools],
       });
     }
-    const reconcileResult = yield* reconcilePositions(adapter, db, memory, trackedPositions, [
-      ...new Set([
-        ...approvedPoolAddresses,
-        ...marketScanPools,
-        ...autonomousCandidatePoolAddresses,
-        ...reconcileRequestedPools,
-      ]),
-    ]);
+    const reconcileResult = yield* reconcilePositions(
+      adapter,
+      db,
+      memory,
+      trackedPositions,
+      [
+        ...new Set([
+          ...approvedPoolAddresses,
+          ...marketScanPools,
+          ...autonomousCandidatePoolAddresses,
+          ...reconcileRequestedPools,
+        ]),
+      ],
+      config.reconcileAdoptExternalPositions !== false,
+    );
     reconcileRequestedPools.clear();
     refreshPoolsToScan(reconcileResult);
     yield* claimAllFees();
