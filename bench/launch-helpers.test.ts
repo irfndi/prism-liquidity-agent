@@ -216,6 +216,15 @@ describe("scale-in and launch resolvers", () => {
     expect(resolveScaleInSolCost(true, 100, 150, true)).toBeGreaterThan(0n);
   });
 
+  it("reserves more lamports at the effective live price ($58) than at the stale config price ($150)", () => {
+    // Scale-in wiring passes effectiveSolPriceUsd(cycle, config) =
+    // min(config, live) = $58 here; the same $100 top-up must reserve
+    // strictly more lamports than at the $150 config price.
+    const atEffective = resolveScaleInSolCost(true, 100, 58, true);
+    const atConfig = resolveScaleInSolCost(true, 100, 150, true);
+    expect(atEffective).toBeGreaterThan(atConfig);
+  });
+
   it("resolveScaleInTrigger pins defaults", () => {
     expect(resolveScaleInTrigger(null, 42, undefined, null, undefined)).toEqual({
       anchorPrice: 0,

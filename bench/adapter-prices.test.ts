@@ -515,17 +515,22 @@ describe("AdapterService getTokenPrices fallback behavior", () => {
     }
   });
 
-  it("resolves unresolved mints to 0 with useFallback: false instead of fabricated fallback prices", async () => {
+  it("resolves unresolved volatile mints to 0 even with the fallback default; stables keep $1", async () => {
     // All price sources fail (mockFetch 500s): fetchTokenPrices never fails —
     // every source catches its own errors and returns {} — so an unresolved
-    // mint resolves to 0 with useFallback: false, and to the hardcoded
-    // fallback price with the default. The stranded-status classification
-    // passes useFallback: false precisely so a price-provider outage can
-    // never report stranded capital at a fabricated value.
+    // mint resolves to 0. SOL (and other volatile mints) have NO static
+    // fallback even with useFallback: true, so money-critical callers fail
+    // closed instead of sizing at a stale hardcoded price; pegged stables
+    // (USDC) keep their $1 fallback.
     const restore = mockFetch(async () => new Response("down", { status: 500 }));
     try {
       expect(await readTokenPrices([SOL_MINT], false)).toEqual({ [SOL_MINT]: 0 });
-      expect(await readTokenPrices([SOL_MINT], true)).toEqual({ [SOL_MINT]: 165 });
+      expect(await readTokenPrices([SOL_MINT], true)).toEqual({ [SOL_MINT]: 0 });
+      expect(await readTokenPrices([USDC_MINT], true)).toEqual({ [USDC_MINT]: 1 });
+      // Volatile non-SOL mints (JitoSOL, JUP) also get no $1 fiction.
+      const jitoSol = "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYk6U5Yf9sW";
+      const jup = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+      expect(await readTokenPrices([jitoSol, jup], true)).toEqual({ [jitoSol]: 0, [jup]: 0 });
     } finally {
       restore();
     }

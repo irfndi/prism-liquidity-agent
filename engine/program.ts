@@ -331,6 +331,7 @@ import {
 } from "./autonomous-runtime.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import {
+  effectiveSolPriceUsd,
   estimateEntrySolLamports,
   fitEntrySizeToSolBudget,
   freeEntrySolLamports,
@@ -7451,7 +7452,8 @@ export const program = Effect.gen(function* () {
     ...(config.harvestTxCostUsdEst !== undefined
       ? { harvestTxCostUsdEst: config.harvestTxCostUsdEst }
       : undefined),
-    rebalanceCostUsd: config.rebalanceGasCostSol * config.solPriceUsd,
+    rebalanceCostUsd:
+      config.rebalanceGasCostSol * effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
     debitPaperCash: (sizeUsd: number): void => {
       if (finiteNonNegativeNumber(sizeUsd)) paperCashUsd -= sizeUsd;
     },
@@ -12377,7 +12379,7 @@ export const program = Effect.gen(function* () {
           const solCostLamports = resolveScaleInSolCost(
             solFundedEntryMode,
             topUpUsd,
-            config.solPriceUsd,
+            effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
             pool.tokenX === SOL_MINT || pool.tokenY === SOL_MINT,
           );
           function reserveScaleInSol(solCostLamports: bigint): boolean {
@@ -13642,7 +13644,9 @@ export const program = Effect.gen(function* () {
                   newUpperBinId: recommended.upperBinId,
                   binStep: pool.binStep,
                   holdingDays: Math.max(config.gasAwareMinDaysOfFeesPaidAhead, 1),
-                  rebalanceCostUsd: config.rebalanceGasCostSol * config.solPriceUsd,
+                  rebalanceCostUsd:
+                    config.rebalanceGasCostSol *
+                    effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
                 }),
               );
             }
@@ -13694,7 +13698,7 @@ export const program = Effect.gen(function* () {
           });
           const gasGate = evaluateGasGate({
             rebalanceGasCostSol: config.rebalanceGasCostSol,
-            solPriceUsd: config.solPriceUsd,
+            solPriceUsd: effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
             positionDailyFeesUsd,
             minDaysOfFeesPaidAhead: config.gasAwareMinDaysOfFeesPaidAhead,
           });
@@ -16397,7 +16401,7 @@ export const program = Effect.gen(function* () {
                 oorGraceExpired,
                 minIntervalFloorMs: config.rebalanceGraceFloorMs ?? 3_600_000,
                 rebalanceGasCostSol: config.rebalanceGasCostSol,
-                solPriceUsd: config.solPriceUsd,
+                solPriceUsd: effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
                 positionDailyFeesUsd,
                 minDaysOfFeesPaidAhead: config.gasAwareMinDaysOfFeesPaidAhead,
                 recoveryProbability: recoveryProb,
@@ -18093,7 +18097,9 @@ export const program = Effect.gen(function* () {
             const positionPubKey = pos.positionPubKey;
             if (!positionPubKey) return;
             if (config.autoCompoundFees && config.paperTrading === false) {
-              const rebalanceGasCostUsd = config.rebalanceGasCostSol * config.solPriceUsd;
+              const rebalanceGasCostUsd =
+                config.rebalanceGasCostSol *
+                effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd);
               const compoundGate = evaluateCompoundGate({
                 netFeesUsd,
                 minCompoundFeesUsd: config.minCompoundFeesUsd,

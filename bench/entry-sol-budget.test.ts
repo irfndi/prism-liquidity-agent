@@ -6,12 +6,22 @@ import {
   SOL_MINT,
 } from "../engine/constants.js";
 import {
+  effectiveSolPriceUsd,
   estimateEntrySolLamports,
   fitEntrySizeToSolBudget,
   freeEntrySolLamports,
   hasNativeSolLeg,
   usdToLamports,
 } from "../engine/entry-sol-budget.js";
+
+describe("effectiveSolPriceUsd", () => {
+  it("uses the cycle entry price (min(config, live)) when resolved, else config", () => {
+    // Live SOL $58 with config $150: the cycle price is already
+    // min(150, 58) = 58, so reservations price at the conservative live rate.
+    expect(effectiveSolPriceUsd(58, 150)).toBe(58);
+    expect(effectiveSolPriceUsd(0, 150)).toBe(150);
+  });
+});
 
 describe("estimateEntrySolLamports", () => {
   it("covers the full entry with SOL in solFunded mode (worst case) plus overhead and wSOL wrap", () => {
