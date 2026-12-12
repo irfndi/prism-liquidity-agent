@@ -187,6 +187,44 @@ export function shouldScaleInRunner(input: ScaleInDecisionInput): ScaleInDecisio
   };
 }
 
+export interface WinnerScaleInDecisionInput extends ScaleInDecisionInput {
+  /** Position equity (mark + banked fees/rewards) is above cost basis. */
+  readonly equityPositive: boolean;
+}
+
+/**
+ * Winner scale-in trigger (AX-X): the mirror of the dip trigger — when the
+ * price rises a full step ABOVE the last anchor while position equity is
+ * positive, re-anchor and add capital into strength (size up the runner
+ * that is working, per concentrated-winner LP practice). Shares the dip
+ * scale-in step counter/sizing; band re-centers at market (no dip offset).
+ */
+export function shouldScaleInWinner(input: WinnerScaleInDecisionInput): ScaleInDecision {
+  if (input.steps >= input.maxSteps) {
+    return { scale: false, reason: `max steps reached (${input.steps}/${input.maxSteps})` };
+  }
+  if (!Number.isFinite(input.anchorPrice) || input.anchorPrice <= 0) {
+    return { scale: false, reason: "anchor price unknown" };
+  }
+  if (input.currentPrice <= 0 || !Number.isFinite(input.currentPrice)) {
+    return { scale: false, reason: "current price unknown" };
+  }
+  if (!input.equityPositive) {
+    return { scale: false, reason: "equity not positive — no winner scale-in" };
+  }
+  const rise = input.currentPrice / input.anchorPrice - 1;
+  if (rise < input.stepPct) {
+    return {
+      scale: false,
+      reason: `price rise ${(rise * 100).toFixed(2)}% < step ${(input.stepPct * 100).toFixed(0)}%`,
+    };
+  }
+  return {
+    scale: true,
+    reason: `price rose ${(rise * 100).toFixed(2)}% above anchor with positive equity — sizing up winner (step ${input.steps + 1}/${input.maxSteps})`,
+  };
+}
+
 export interface ScaleInTopUpInput {
   /** Remaining quote capital in the wallet (USD). */
   readonly walletUsd: number;

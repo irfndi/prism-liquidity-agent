@@ -256,6 +256,7 @@ import {
   launchPositionExit,
   scaleInTopUpUsd,
   shouldScaleInRunner,
+  shouldScaleInWinner,
 } from "./launch-position.js";
 import type {
   AgentDecision,
@@ -12571,6 +12572,7 @@ export const program = Effect.gen(function* () {
         topUpUsd: number,
         topUpAtomicX: bigint,
         scaleInReason: string | null | undefined,
+        dipOffsetOverride?: number,
       ): Effect.Effect<AgentDecision | null, never> {
         return Effect.gen(function* () {
           // Reserve the SOL the top-up costs (autonomous canary/live
@@ -12595,7 +12597,8 @@ export const program = Effect.gen(function* () {
             });
             return null;
           }
-          const dipOffset = resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct);
+          const dipOffset =
+            dipOffsetOverride ?? resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct);
           const runnerWidth = clampRunnerHalfWidth(
             dipOffset,
             config.launchRunnerHalfWidthBins,
@@ -12627,7 +12630,11 @@ export const program = Effect.gen(function* () {
         launchLifecycle: LifecycleExit | null,
       ): Effect.Effect<AgentDecision | null, never> {
         if (launchLifecycle !== null) return Effect.succeed(null);
-        if (!(pos.launchRunner === true && config.launchRunnerScaleInEnabled !== false)) {
+        if (!(
+          pos.launchRunner === true &&
+          (config.launchRunnerScaleInEnabled !== false ||
+            config.launchWinnerScaleInEnabled === true)
+        )) {
           return Effect.succeed(null);
         }
         function sizeRunnerTopUp(): number {
@@ -12652,16 +12659,33 @@ export const program = Effect.gen(function* () {
           });
         }
 
-        return Effect.gen(function* () {
-          const scaleInDecision = shouldScaleInRunner(
-            resolveScaleInTrigger(
-              pos.launchRunnerAnchorPrice,
-              pool.currentPrice,
-              config.launchRunnerScaleInStepPct,
-              pos.launchRunnerSteps,
-              config.launchRunnerScaleInMaxSteps,
-            ),
+        function pickScaleInDecision() {
+          const trigger = resolveScaleInTrigger(
+            pos.launchRunnerAnchorPrice,
+            pool.currentPrice,
+            config.launchRunnerScaleInStepPct,
+            pos.launchRunnerSteps,
+            config.launchRunnerScaleInMaxSteps,
           );
+          if (config.launchRunnerScaleInEnabled !== false) {
+            const dip = shouldScaleInRunner(trigger);
+            if (dip.scale) return { decision: dip, winner: false };
+          }
+          if (config.launchWinnerScaleInEnabled === true) {
+            const equityPositive =
+              pos.currentValueUsd + pos.cumulativeFeesClaimedUsd + pos.cumulativeRewardsClaimedUsd >
+              pos.depositedUsd;
+            const winner = shouldScaleInWinner({ ...trigger, equityPositive });
+            if (winner.scale) return { decision: winner, winner: true };
+          }
+          return {
+            decision: { scale: false, reason: null },
+            winner: false,
+          };
+        }
+
+        return Effect.gen(function* () {
+          const { decision: scaleInDecision, winner } = pickScaleInDecision();
           if (scaleInDecision.scale && pos.positionPubKey !== null) {
             const topUpUsd = sizeRunnerTopUp();
             const topUpAtomicX = yield* sizeScaleInTopUp(topUpUsd);
@@ -12671,6 +12695,7 @@ export const program = Effect.gen(function* () {
                 topUpUsd,
                 topUpAtomicX,
                 scaleInDecision.reason,
+                winner ? 0 : undefined,
               );
             }
           }

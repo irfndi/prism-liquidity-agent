@@ -8,6 +8,7 @@ import {
   launchEntrySizeUsd,
   scaleInTopUpUsd,
   shouldScaleInRunner,
+  shouldScaleInWinner,
   type LaunchPositionExitInput,
 } from "../engine/launch-position.js";
 
@@ -292,6 +293,39 @@ describe("shouldScaleInRunner (Heart Attack step 2)", () => {
     expect(
       shouldScaleInRunner({ ...base, anchorPrice: 94, currentPrice: 92, steps: 1 }).scale,
     ).toBe(false);
+  });
+});
+
+describe("shouldScaleInWinner (AX-X size-up-winners)", () => {
+  const base = {
+    anchorPrice: 100,
+    currentPrice: 100,
+    stepPct: 0.05,
+    steps: 0,
+    maxSteps: 3,
+    equityPositive: true,
+  };
+
+  it("scales when price rose a full step above anchor with positive equity", () => {
+    const d = shouldScaleInWinner({ ...base, currentPrice: 106 }); // +6% >= 5%
+    expect(d.scale).toBe(true);
+    expect(d.reason).toContain("sizing up winner");
+  });
+
+  it("does not scale without positive equity even on a rise", () => {
+    expect(shouldScaleInWinner({ ...base, currentPrice: 110, equityPositive: false }).scale).toBe(
+      false,
+    );
+  });
+
+  it("does not scale on a dip (dip trigger's territory)", () => {
+    expect(shouldScaleInWinner({ ...base, currentPrice: 94 }).scale).toBe(false);
+  });
+
+  it("stops at max steps and never scales without anchor/price", () => {
+    expect(shouldScaleInWinner({ ...base, currentPrice: 120, steps: 3 }).scale).toBe(false);
+    expect(shouldScaleInWinner({ ...base, anchorPrice: 0, currentPrice: 120 }).scale).toBe(false);
+    expect(shouldScaleInWinner({ ...base, currentPrice: 0 }).scale).toBe(false);
   });
 });
 

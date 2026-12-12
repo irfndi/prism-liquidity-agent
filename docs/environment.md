@@ -216,6 +216,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `LAUNCH_RUNNER_HALF_WIDTH_BINS` | `5` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_MODE_ENABLED` | `false` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_SCALE_IN_ENABLED` | `true` | See `engine/config-service.ts` |
+| `LAUNCH_WINNER_SCALE_IN_ENABLED` | `false` | Winner scale-in (AX-X): when a launch/runner position's price rises a full scale-in step above its anchor WITH positive equity, add capital into strength (band re-centers at market, no dip offset) instead of only buying dips. Shares the dip scale-in step/size/max-steps knobs and step counter. Off by default; enable on paper profiles first. |
 | `LAUNCH_RUNNER_SCALE_IN_MAX_STEPS` | `3` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_SCALE_IN_SIZE_PCT` | `code` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_SCALE_IN_STEP_PCT` | `code` | See `engine/config-service.ts` |
