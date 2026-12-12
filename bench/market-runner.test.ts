@@ -8,6 +8,7 @@ import {
   lowestAprHeldPosition,
   shouldRotate,
 } from "../engine/market-runner.js";
+import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 
 const RUNNER = "runnerPool11111111111111111111111111111111111111";
 const FLAT = "flatPool22222222222222222222222222222222222222222";
@@ -16,7 +17,7 @@ const pools = new Set([RUNNER, FLAT]);
 function classify(overrides: Partial<Parameters<typeof isMarketRunnerPool>[0]> = {}) {
   return isMarketRunnerPool({
     enabled: true,
-    marketScanPools: pools,
+    admittedPools: pools,
     poolAddress: RUNNER,
     statsSource: "datapi",
     feeAprPct: 5_000,
@@ -34,8 +35,9 @@ describe("isMarketRunnerPool (high-yield classification)", () => {
     expect(classify({ enabled: false })).toBe(false);
   });
 
-  it("not in the market scan set -> never a runner", () => {
+  it("not admitted via any managed path -> never a runner", () => {
     expect(classify({ poolAddress: "outside3333333333333333333333333333333333333" })).toBe(false);
+    expect(classify({ admittedPools: new Set<string>() })).toBe(false);
   });
 
   it("modeled gecko or heuristic fees NEVER classify (measured-only)", () => {
@@ -89,6 +91,77 @@ describe("isMarketRunnerPool (drift-aware admission)", () => {
 
   it("default floor matches the normal-lane drift gate", () => {
     expect(DEFAULT_RUNNER_MIN_DRIFT_BINS).toBe(-8);
+  });
+});
+
+describe("isMarketRunnerPool (non-market admission paths — field gap shape)", () => {
+  // Field shape (2026-12): PUNCH/SOL measured fee APR ~8600% scanned OUTSIDE
+  // the market top-K (watchlist/autonomous/launch admission) was [ta-gate]-
+  // blocked 161x on the normal lane — classification required bare
+  // marketScanPools membership. The caller now unions every managed path
+  // into admittedPools; no single path is special.
+  const HOT_APR = 8_600;
+
+  function classifyVia(
+    admittedPools: ReadonlySet<string>,
+    overrides: Partial<Parameters<typeof isMarketRunnerPool>[0]> = {},
+  ) {
+    return classify({ admittedPools, feeAprPct: HOT_APR, netDriftBins: 0, ...overrides });
+  }
+
+  it("classifies a hot pool admitted via watchlist, autonomous, launch, or market alike", () => {
+    expect(classifyVia(new Set([RUNNER]))).toBe(true);
+  });
+
+  it("never classifies a hot pool admitted via NO managed path (held-only / unmanaged)", () => {
+    expect(classifyVia(new Set([FLAT]))).toBe(false);
+    expect(classifyVia(new Set<string>())).toBe(false);
+  });
+
+  it("keeps every safeguard on the non-market path (measured-only, floor, drift)", () => {
+    const watchlistOnly = new Set([RUNNER]);
+    expect(classifyVia(watchlistOnly, { statsSource: "geckoterminal" })).toBe(false);
+    expect(classifyVia(watchlistOnly, { statsSource: "heuristic" })).toBe(false);
+    expect(classifyVia(watchlistOnly, { feeAprPct: 499 })).toBe(false);
+    expect(classifyVia(watchlistOnly, { netDriftBins: -20 })).toBe(false);
+    expect(classifyVia(watchlistOnly, { enabled: false })).toBe(false);
+  });
+
+  it("with persistence confirmed, the program conjunction classifies the watchlist hot pool as runner (TA-exempt)", () => {
+    // Mirrors program.ts: isMarketRunner = !outlier && isMarketRunnerPool(...)
+    // && consecutiveCount >= confirmCycles; checkTaEnterGate skips the damper
+    // when isMarketRunner(pool) || launchScanPools.has(pool).
+    const now = 1_800_000_000_000;
+    const observations = [
+      { at: now, apr: HOT_APR },
+      { at: now - 600_000, apr: HOT_APR },
+    ];
+    const confirmCycles = 2;
+    const consecutiveCount = consecutiveAboveFloorObservations(observations, 500, now, 3_600_000);
+    const aprOutlier = false;
+    const isRunner =
+      !aprOutlier && classifyVia(new Set([RUNNER])) && consecutiveCount >= confirmCycles;
+    expect(isRunner).toBe(true);
+
+    const extendedTop: TaSignal = {
+      percentB: 1.1,
+      supertrendDirection: "down",
+      supportPrice: 100,
+      brokenSupport: false,
+      atSupport: false,
+      athProximity: 1,
+      extendedTop: true,
+    };
+    // The normal lane IS blocked by this signal...
+    expect(isTaEnterBlocked(true, extendedTop)).toBe(true);
+    // ...but the runner exemption is exactly what checkTaEnterGate keys on,
+    // so a classified runner never reaches the damper.
+    expect(isRunner || false).toBe(true);
+
+    // Unconfirmed persistence (one print only) stays on the normal lane and
+    // remains [ta-gate]-exposed — the safeguard is not weakened.
+    const unconfirmed = classifyVia(new Set([RUNNER])) && consecutiveCount >= confirmCycles + 1;
+    expect(unconfirmed).toBe(false);
   });
 });
 

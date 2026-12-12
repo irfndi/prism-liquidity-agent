@@ -1084,7 +1084,9 @@ describeIf("lean parity", () => {
 // evaluateRisk with fixtures patterned on bench/pnl-halt.test.ts +
 // bench/multi-position.test.ts), and evaluatePerPoolAllocation (exported pure
 // fn). Host projections: hundreds of a percent for APR, cents for money,
-// signed (neg, mag) pairs for drift, datapi/in-universe/known booleans;
+// signed (neg, mag) pairs for drift, datapi/admitted/known booleans
+// (admitted = in the scan set via any managed path — watchlist, market
+// top-K, autonomous candidates, or the launch radar);
 // non-finite APR maps to 0c (the kernel's 0 < apr guard mirrors the TS
 // positive-finite check) and negative proposed deposits map to 0c (Nat cents
 // cannot carry a sign; the TS adjusted<=0 reject branch is equivalent).
@@ -1143,7 +1145,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
 
   interface AxoRunnerVector {
     readonly enabled: boolean;
-    readonly inUniverse: boolean;
+    readonly admitted: boolean;
     readonly datapi: boolean;
     readonly aprPct: number;
     readonly floorPct: number | undefined;
@@ -1155,7 +1157,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
   function axoRunnerTs(v: AxoRunnerVector): boolean {
     const params: Parameters<typeof isMarketRunnerPool>[0] = {
       enabled: v.enabled,
-      marketScanPools: new Set(v.inUniverse ? [AXO_POOL] : []),
+      admittedPools: new Set(v.admitted ? [AXO_POOL] : []),
       poolAddress: AXO_POOL,
       statsSource: v.datapi ? "datapi" : "geckoterminal",
       feeAprPct: v.aprPct,
@@ -1177,7 +1179,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       v.drift !== null && v.drift !== undefined && Number.isFinite(v.drift) ? v.drift : 0;
     const driftFloorVal = v.driftFloor ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
     return runLeanBool(
-      `K.runner_admitted(${axoBool(v.enabled)}, ${axoBool(v.inUniverse)}, ${axoBool(v.datapi)}, ${aprC}n, ${floorC}n, ${axoBool(driftKnown)}, ${axoBool(driftVal < 0)}, ${Math.abs(driftVal)}n, ${axoBool(driftFloorVal < 0)}, ${Math.abs(driftFloorVal)}n)`,
+      `K.runner_admitted(${axoBool(v.enabled)}, ${axoBool(v.admitted)}, ${axoBool(v.datapi)}, ${aprC}n, ${floorC}n, ${axoBool(driftKnown)}, ${axoBool(driftVal < 0)}, ${Math.abs(driftVal)}n, ${axoBool(driftFloorVal < 0)}, ${Math.abs(driftFloorVal)}n)`,
     );
   }
 
@@ -1186,7 +1188,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // Happy path + drift-floor boundaries (-8 default floor shape).
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1196,7 +1198,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1206,7 +1208,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1217,7 +1219,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // Zero drift floor: -1 rejects, 0 admits (prompt boundary).
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1227,7 +1229,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1238,7 +1240,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // Unknown drift fails open at the TS call site (null / undefined / NaN).
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1248,7 +1250,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1258,7 +1260,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1269,7 +1271,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // Structural rejects.
       {
         enabled: false,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1279,7 +1281,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: false,
+        admitted: false,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1289,7 +1291,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: false,
         aprPct: 600,
         floorPct: 500,
@@ -1300,7 +1302,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // APR floor boundaries + the positive-finite guard (apr 0 / NaN reject).
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 499,
         floorPct: 500,
@@ -1310,7 +1312,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 500,
         floorPct: 500,
@@ -1320,7 +1322,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 0,
         floorPct: 0,
@@ -1330,7 +1332,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: Number.NaN,
         floorPct: 500,
@@ -1341,7 +1343,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // Signed-compare quadrants beyond the usual negative floor.
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1351,7 +1353,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1361,7 +1363,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: 500,
@@ -1372,7 +1374,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       // Undefined floors fall back to the TS defaults (500% APR / -8 bins).
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 600,
         floorPct: undefined,
@@ -1382,7 +1384,7 @@ describeIf("lean parity AX-O runner + risk gates", () => {
       },
       {
         enabled: true,
-        inUniverse: true,
+        admitted: true,
         datapi: true,
         aprPct: 499,
         floorPct: undefined,

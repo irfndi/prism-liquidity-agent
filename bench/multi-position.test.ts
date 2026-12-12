@@ -41,6 +41,7 @@ import {
   type MeteoraPoolStats,
 } from "../engine/services.js";
 import type { AgentDecision, PoolState, Position } from "../engine/types.js";
+import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { defaultAppConfig, makePool, makeBinArray, mockFetch, run, asOwner } from "./helpers.js";
 
 interface PositionSqlRow {
@@ -2462,6 +2463,148 @@ describe("AX-R: size-capped mint-authority runner exemption (e2e)", () => {
       `expected a capped executed ENTER, got: ${JSON.stringify(decisions.map((d) => `${d.action}:${d.executed}:${(d.reasoning ?? "").slice(0, 80)}`))}`,
     ).not.toHaveLength(0);
     expect(cappedEnters[0]?.reasoning).toContain("$25");
+  }, 20_000);
+});
+
+describe("runner classification via non-market admission (watchlist hot pool)", () => {
+  // Field shape (2026-12 audit DBs): a hot pool (measured datapi fee APR far
+  // above the runner floor, persistence-confirmed) scanned via the WATCHLIST
+  // — never in the market top-K — was evaluated on the NORMAL lane and
+  // [ta-gate]-blocked 161x. Runner classification must evaluate for a pool
+  // admitted via ANY managed path, so it takes the launch dispatch and the
+  // TA damper (normal-lane only) never applies.
+  const WATCH_POOL = "PoolWatchRunner11111111111111111111111111111";
+
+  function extendedTopOhlcvRows(): ReadonlyArray<ReadonlyArray<number>> {
+    // Wide-range downtrend then a violent bounce closing above the Bollinger
+    // upper band without crossing the ratcheted Supertrend upper band — the
+    // bench/ta-signals.test.ts extended-top fixture, as Gecko daily bars.
+    // GeckoTerminal serves newest-first.
+    const closes = Array.from({ length: 40 }, (_, i) => 200 - 2.5 * i);
+    closes.push(185);
+    const highs = closes.map((c) => c + 30);
+    const lows = closes.map((c) => c - 2);
+    highs[40] = 215;
+    lows[40] = 183;
+    const baseTs = 1_800_000_000;
+    const ascending = closes.map((c, i) => [
+      baseTs + i * 86_400,
+      i === 0 ? c : closes[i - 1]!,
+      highs[i]!,
+      lows[i]!,
+      c,
+      1_000,
+    ]);
+    return [...ascending].reverse();
+  }
+
+  it("watchlist-admitted hot pool with confirmed persistence launch-dispatches and is never [ta-gate]-blocked", async () => {
+    resetGeckoOhlcvCache();
+    const restore = mockFetch((url: string | URL | Request) => {
+      const href = url instanceof URL ? url.href : url instanceof Request ? url.url : url;
+      if (href.includes("/ohlcv/day")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { attributes: { ohlcv_list: extendedTopOhlcvRows() } },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 404 }));
+    });
+    try {
+      const hotPool = makePool({
+        address: WATCH_POOL,
+        tokenYSymbol: "PUNCH",
+        tvlUsd: 100_000,
+        // 1825% measured fee APR at 5x turnover / 1% fee-per-volume — the
+        // AX-R fixture shape that clears the authenticity + candidate gates.
+        fees24hUsd: 5_000,
+        volume24hUsd: 500_000,
+      });
+      const layer = makeProgramLayer({
+        adapter: makeProgramAdapter({ [WATCH_POOL]: hotPool }),
+        datapi: {
+          getPoolData: (addr: string) =>
+            Effect.succeed(
+              makeDatapiStats({
+                address: addr,
+                tvlUsd: 100_000,
+                fees24hUsd: 5_000,
+                volume24hUsd: 500_000,
+                tokenXFreezeAuthorityDisabled: true,
+                tokenYFreezeAuthorityDisabled: true,
+              }),
+            ),
+        },
+        configOverrides: {
+          watchlistPools: [WATCH_POOL],
+          marketScanEnabled: false,
+          marketScanRunnerEnabled: true,
+          marketScanRunnerMinFeeApr: 500,
+          marketScanRunnerConfirmCycles: 2,
+          // Detail-print persistence gap = 2x scan interval; keep the seeded
+          // prior observation comfortably inside it (see runnerAprMaxGapMs).
+          scanIntervalMs: 600_000,
+          taGateEnabled: true,
+          minPoolTvlUsd: 10_000,
+          maxOpenPositions: 5,
+        },
+      });
+      const test = Effect.gen(function* () {
+        const db = yield* DbService;
+        // One prior above-floor measured observation; this cycle's datapi
+        // print is the second consecutive one (confirmCycles=2).
+        yield* db.setMetadata(
+          `aprob:${WATCH_POOL}`,
+          JSON.stringify([{ at: Date.now() - 60_000, apr: 1825 }]),
+        );
+        yield* Effect.raceFirst(program, Effect.sleep(3_500));
+        const audit = yield* AuditService;
+        const decisions = yield* audit.getRecentDecisions(300);
+        const positions = yield* db.getAllPositions();
+        return { decisions, positions };
+      });
+      const { decisions, positions } = await Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            {
+              decisions: ReadonlyArray<{
+                action: string;
+                executed: boolean;
+                poolAddress: string;
+                reasoning: string | null;
+              }>;
+              positions: ReadonlyArray<PositionRecord>;
+            },
+            Error,
+            never
+          >
+        >(Effect.provide(test, layer)),
+      );
+
+      const poolDecisions = decisions.filter((d) => d.poolAddress === WATCH_POOL);
+      const taGateRejections = poolDecisions.filter((d) =>
+        (d.reasoning ?? "").includes("[ta-gate]"),
+      );
+      expect(
+        taGateRejections,
+        `runner must be TA-exempt, got: ${JSON.stringify(poolDecisions.map((d) => `${d.action}:${d.executed}:${(d.reasoning ?? "").slice(0, 80)}`))}`,
+      ).toHaveLength(0);
+      const launchEnters = poolDecisions.filter(
+        (d) => d.action === "ENTER" && d.executed && (d.reasoning ?? "").includes("Launch:"),
+      );
+      expect(
+        launchEnters,
+        `expected a launch-dispatched ENTER, got: ${JSON.stringify(poolDecisions.map((d) => `${d.action}:${d.executed}:${(d.reasoning ?? "").slice(0, 80)}`))}`,
+      ).not.toHaveLength(0);
+      expect(positions.some((p) => p.positionMode === "launch")).toBe(true);
+    } finally {
+      restore();
+      resetGeckoOhlcvCache();
+    }
   }, 20_000);
 });
 

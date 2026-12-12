@@ -32,15 +32,24 @@ export function runnerObservationMaxGapMs(
   return (observationCount - 1) * (interval + jitter);
 }
 
-/** A market-scan pool is a RUNNER when the lane is enabled, the pool is in
- * the market scan set, its fees are MEASURED (datapi — modeled gecko /
+/** A scanned pool is a RUNNER when the lane is enabled, the pool is in the
+ * admitted scan set, its fees are MEASURED (datapi — modeled gecko /
  * heuristic fees never classify, same measured-only exclusion as paper fee
  * accrual), and its fee APR clears the runner floor. The drift floor keeps the
  * dip-ladder honest: a runner whose net active-bin drift sits BELOW
  * `runnerMinDriftBins` is a sustained decliner, not a shakeout — it is never
  * admitted even when its APR is enormous (the normal lane's drift-gate would
  * have rejected it). Unknown drift (no bin history) fails OPEN — it cannot
- * prove a decline, so admission is not blocked on a cold start. */
+ * prove a decline, so admission is not blocked on a cold start.
+ *
+ * Admission scope (`admittedPools`): the caller supplies every pool admitted
+ * to the scan cycle via a managed path — watchlist, market top-K, eligible
+ * autonomous candidates, or the launch radar (the same set the ENTER
+ * unmanaged-pool guard accepts). Membership stays REQUIRED: a merely-held
+ * or fallen-angel-only pool never classifies. Gating on the bare market
+ * top-K evaluated equally-hot watchlist/autonomous pools on the normal lane,
+ * where the [ta-gate] damper blocked them forever and the launch dispatch
+ * never ran (field: PUNCH/SOL, measured APR ~8600%, [ta-gate] 161x). */
 function passesRunnerDriftFloor(
   netDriftBins: number | null | undefined,
   runnerMinDriftBins: number | undefined,
@@ -53,7 +62,7 @@ function passesRunnerDriftFloor(
 
 export function isMarketRunnerPool(params: {
   enabled: boolean;
-  marketScanPools: ReadonlySet<string>;
+  admittedPools: ReadonlySet<string>;
   poolAddress: string;
   statsSource: string | undefined;
   feeAprPct: number;
@@ -63,7 +72,7 @@ export function isMarketRunnerPool(params: {
   runnerMinDriftBins?: number | undefined;
 }): boolean {
   if (!params.enabled) return false;
-  if (!params.marketScanPools.has(params.poolAddress)) return false;
+  if (!params.admittedPools.has(params.poolAddress)) return false;
   if (params.statsSource !== "datapi") return false;
   if (!Number.isFinite(params.feeAprPct) || params.feeAprPct <= 0) return false;
   if (params.feeAprPct < (params.runnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR)) return false;

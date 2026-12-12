@@ -255,8 +255,10 @@ function runnerExemptPersistenceConditions(
  * (on-chain — the downstream freeze/token-risk gates are unchanged), and a
  * KNOWN holder count at/above the market holder floor. Unknown holders fail
  * CLOSED: an exemption that trades mint risk for unknown distribution is no
- * bargain. The caller only consults this for pools already in the market
- * scan set, mirroring the dispatch-time runner classification inputs.
+ * bargain. The caller consults this for scanned pools (the renounce reject
+ * itself stays market-scan-only; the returned exemption feeds the AX-R size
+ * cap at launch dispatch for runner pools admitted via any managed path),
+ * mirroring the dispatch-time runner classification inputs.
  */
 export function isMintAuthorityRunnerExemptLeg(params: {
   readonly allowMintAuthorityRunner: boolean | undefined;

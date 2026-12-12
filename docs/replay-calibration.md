@@ -147,8 +147,11 @@ Source: `maybeRotateForRunnerLaunch` + `checkLaunchGates` in
    (`[launch-cap]` audit) — the freed slot can admit it next cycle at the
    earliest (no same-cycle exit-and-re-enter).
 2. **Runner classification.** `isMarketRunnerPool` requires: runner lane
-   enabled, pool ∈ `marketScanPools` (the top-K of the last universe gate
-   refresh, `MARKET_SCAN_*` ranking over *all* DLMM pools), datapi-measured
+   enabled, pool ∈ the admitted scan set (watchlist ∪ market top-K ∪
+   eligible autonomous candidates ∪ launch radar — the ENTER
+   unmanaged-pool guard's set; live previously required bare
+   `marketScanPools` top-K membership, which left hot non-market pools on
+   the normal lane), datapi-measured
    fees, fee APR ≥ `MARKET_SCAN_RUNNER_MIN_FEE_APR` (default 500), net drift
    ≥ the runner floor (default −8, unknown drift fails open), not a
    self-outlier APR print, and persistence (next item).

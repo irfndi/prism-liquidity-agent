@@ -329,7 +329,7 @@ private def runKernel : String → List String → Option String
       return toString (signed_ge an am bn bm)
   | "runner_admitted", [a, b, c, d, e, f, g, h, i, j] => do
       let en ← parseBool a
-      let iu ← parseBool b
+      let adm ← parseBool b
       let dm ← parseBool c
       let apr ← parseNat d
       let fl ← parseNat e
@@ -338,7 +338,7 @@ private def runKernel : String → List String → Option String
       let dmag ← parseNat h
       let fn ← parseBool i
       let fmag ← parseNat j
-      return toString (runner_admitted en iu dm apr fl dk dn dmag fn fmag)
+      return toString (runner_admitted en adm dm apr fl dk dn dmag fn fmag)
   | "halt_blocks_enter", [a, b] => do
       let ie ← parseBool a
       let ha ← parseBool b

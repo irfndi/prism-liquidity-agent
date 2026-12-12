@@ -437,16 +437,18 @@ def signed_ge (a_neg : Bool) (a_mag : Nat) (b_neg : Bool) (b_mag : Nat) : Bool :
   | true, false => decide (a_mag = 0) && decide (b_mag = 0)
   | true, true => decide (a_mag ≤ b_mag)
 
-/-- Runner admission (`isMarketRunnerPool`): lane enabled AND pool in the
-market-scan universe AND fees measured (datapi only) AND apr > 0 AND
-apr >= floor AND (drift unknown OR signed drift >= signed drift floor).
-Unknown drift (null/undefined/non-finite at the TS call site) fails OPEN.
-apr/floor in hundredths of a percent; drift/floor as signed (neg, mag) pairs. -/
+/-- Runner admission (`isMarketRunnerPool`): lane enabled AND pool admitted
+to the scan set via any managed path (watchlist / market top-K / autonomous
+candidates / launch radar — the host projects the union as this Bool) AND
+fees measured (datapi only) AND apr > 0 AND apr >= floor AND (drift unknown
+OR signed drift >= signed drift floor). Unknown drift
+(null/undefined/non-finite at the TS call site) fails OPEN. apr/floor in
+hundredths of a percent; drift/floor as signed (neg, mag) pairs. -/
 def runner_admitted
-    (enabled in_universe datapi : Bool) (apr_c floor_c : Nat)
+    (enabled admitted datapi : Bool) (apr_c floor_c : Nat)
     (drift_known drift_neg : Bool) (drift_mag : Nat) (floor_neg : Bool) (floor_mag : Nat) :
     Bool :=
-  enabled && (in_universe && (datapi &&
+  enabled && (admitted && (datapi &&
     (decide (0 < apr_c) && (decide (floor_c ≤ apr_c) &&
       (!drift_known || signed_ge drift_neg drift_mag floor_neg floor_mag)))))
 
