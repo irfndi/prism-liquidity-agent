@@ -141,7 +141,7 @@ export function isRetriableError<T>(err: T): boolean {
   return false;
 }
 
-function isRateLimitError<T>(err: T): boolean {
+export function isRateLimitError<T>(err: T): boolean {
   if (hasCode(err) && (err.code === 429 || err.code === -32005)) return true;
   if (hasMessage(err)) {
     const msg = err.message.toLowerCase();
@@ -235,6 +235,13 @@ export interface RetryOptions {
   readonly baseDelayMs?: number;
   readonly maxDelayMs?: number;
   readonly rateLimitBaseDelayMs?: number;
+  /** Total retry-sleep wall-time budget (ms) for one logical call. A retry
+   * whose computed delay (exponential + jitter, floored at `Retry-After`)
+   * would push cumulative sleep past this budget fails fast with the
+   * original error instead of sleeping — Retry-After is honoured only
+   * within the budget. Bounds a single 300s Retry-After (or a chain of
+   * them) from stalling a whole scan cycle behind one pool's fetch. */
+  readonly maxTotalRetryDelayMs?: number;
 }
 
 const DEFAULT_RETRY_OPTIONS: Required<Omit<RetryOptions, "rateLimitBaseDelayMs">> & {
@@ -244,18 +251,19 @@ const DEFAULT_RETRY_OPTIONS: Required<Omit<RetryOptions, "rateLimitBaseDelayMs">
   baseDelayMs: 1000,
   maxDelayMs: 30000,
   rateLimitBaseDelayMs: 5_000,
+  maxTotalRetryDelayMs: 30_000,
 };
 
 export function retryEffectWithBackoff<T, E>(
   effect: Effect.Effect<T, E>,
   opts?: RetryOptions,
 ): Effect.Effect<T, E> {
-  const { maxRetries, baseDelayMs, maxDelayMs, rateLimitBaseDelayMs } = {
+  const { maxRetries, baseDelayMs, maxDelayMs, rateLimitBaseDelayMs, maxTotalRetryDelayMs } = {
     ...DEFAULT_RETRY_OPTIONS,
     ...opts,
   };
 
-  const attempt = (attemptNumber: number): Effect.Effect<T, E> =>
+  const attempt = (attemptNumber: number, sleptMs = 0): Effect.Effect<T, E> =>
     effect.pipe(
       Effect.catch((err) => {
         if (attemptNumber >= maxRetries || !isRetriableError(err)) {
@@ -265,6 +273,14 @@ export function retryEffectWithBackoff<T, E>(
         const exponentialDelay = Math.min(maxDelayMs, effectiveBase * 2 ** attemptNumber);
         const jitter = Math.random() * exponentialDelay * 0.5;
         const delay = Math.max(Math.floor(exponentialDelay + jitter), retryAfterMs(err) ?? 0);
+        if (sleptMs + delay > maxTotalRetryDelayMs) {
+          return Effect.sync(() =>
+            logRetry(
+              err,
+              `Retriable RPC error (attempt ${attemptNumber + 1}/${maxRetries}), retry sleep budget exhausted (${sleptMs}ms slept + ${delay}ms next > ${maxTotalRetryDelayMs}ms budget), failing without sleeping`,
+            ),
+          ).pipe(Effect.andThen(Effect.fail(err)));
+        }
         return Effect.sync(() =>
           logRetry(
             err,
@@ -272,12 +288,57 @@ export function retryEffectWithBackoff<T, E>(
           ),
         ).pipe(
           Effect.andThen(Effect.sleep(delay)),
-          Effect.andThen(Effect.suspend(() => attempt(attemptNumber + 1))),
+          Effect.andThen(Effect.suspend(() => attempt(attemptNumber + 1, sleptMs + delay))),
         );
       }),
     );
 
   return Effect.suspend(() => attempt(0));
+}
+
+/** Cooldown length after a rate-limit failure: the provider's
+ * `Retry-After` when present (already capped at 5 min by `retryAfterMs`),
+ * else a 30s fallback matching the RPC circuit breaker's reset timeout. */
+export const RATE_LIMIT_COOLDOWN_FALLBACK_MS = 30_000;
+
+export function rateLimitCooldownMs<T>(
+  err: T,
+  fallbackMs = RATE_LIMIT_COOLDOWN_FALLBACK_MS,
+): number {
+  return retryAfterMs(err) ?? fallbackMs;
+}
+
+/**
+ * Per-endpoint rate-limit negative cache (AX-X 429 dampening): after an
+ * endpoint answers 429/-32005, subsequent calls skip that endpoint for the
+ * cooldown window instead of serially re-hammering it pool-by-pool (each
+ * with its own retry sleep). Selection-level only — a cooling endpoint is
+ * treated exactly like an OPEN circuit-breaker leg (no call, no strike),
+ * and a success clears the window. Failing because every leg is cooling
+ * surfaces the existing `CircuitBreakerOpenError`, so every caller's
+ * current fail-open-with-warning handling (mint authorities, blacklist,
+ * token-risk, datapi overlays) is preserved unchanged.
+ */
+export class RateLimitCooldown {
+  private coolingUntilMs = 0;
+
+  trip<T>(err: T, nowMs = Date.now(), fallbackMs = RATE_LIMIT_COOLDOWN_FALLBACK_MS): number {
+    const untilMs = nowMs + rateLimitCooldownMs(err, fallbackMs);
+    if (untilMs > this.coolingUntilMs) this.coolingUntilMs = untilMs;
+    return Math.max(0, this.coolingUntilMs - nowMs);
+  }
+
+  isCooling(nowMs = Date.now()): boolean {
+    return nowMs < this.coolingUntilMs;
+  }
+
+  remainingMs(nowMs = Date.now()): number {
+    return Math.max(0, this.coolingUntilMs - nowMs);
+  }
+
+  clear(): void {
+    this.coolingUntilMs = 0;
+  }
 }
 
 export class CircuitBreakerOpenError extends Error {

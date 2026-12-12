@@ -94,7 +94,7 @@ describe("adapter RPC provider routing", () => {
     ]);
   }, 5_000);
 
-  it("stops selecting a provider after its circuit opens", async () => {
+  it("parks a rate-limited provider after its first 429 instead of re-hammering it until the breaker opens", async () => {
     const endpoints: string[] = [];
     vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(function (
       this: Connection,
@@ -115,7 +115,10 @@ describe("adapter RPC provider routing", () => {
       }).pipe(Effect.provide(adapterLayer())),
     );
 
-    expect(endpoints.filter((url) => url.includes("primary.example.com"))).toHaveLength(3);
+    // AX-X 429 dampening: the first primary 429 parks the leg for the
+    // cooldown window, so later calls go straight to the fallback instead
+    // of spending three strikes opening the circuit breaker.
+    expect(endpoints.filter((url) => url.includes("primary.example.com"))).toHaveLength(1);
     expect(endpoints.filter((url) => url.includes("fallback.example.com"))).toHaveLength(4);
   });
 });

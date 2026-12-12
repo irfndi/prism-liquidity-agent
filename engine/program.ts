@@ -4,7 +4,9 @@ import { AdapterLive, getUnpricedWalletMintCount } from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
 import {
   buildActiveScanSet,
+  expectedPoolsAfterBudgetSkips,
   isKnownFallingKnife,
+  shouldSkipNewPoolForCycleBudget,
   snapshotPriceDrift,
   windowPriceChangePct,
 } from "./scan-set.js";
@@ -10072,8 +10074,40 @@ export const program = Effect.gen(function* () {
     idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
   ): Effect.Effect<void, never, EntryPrepService> {
+    // AX-X cycle budget: poolsToScan is held-first (buildActiveScanSet), so
+    // EXIT-relevant work on open positions runs before the new-candidate
+    // tail. Once SCAN_CYCLE_BUDGET_MS (0 = disabled) is exhausted, remaining
+    // NEW pools are skipped this cycle — held pools never are. Pools stay
+    // sequential: evaluatePool mutates trackedPositions / paper cash / fee
+    // APR rings / cycle counters and writes DB rows, so a read-only
+    // prefetch split is not a safe concurrency win without restructuring it.
+    const heldPoolAddresses = new Set<string>();
+    for (const pos of trackedPositions.values()) heldPoolAddresses.add(pos.poolAddress);
+    const recordBudgetSkips = (count: number): void => {
+      if (count <= 0) return;
+      cycle.poolsBudgetSkipped = count;
+      logger.info("[cycle-budget] Skipped new-pool evaluations past SCAN_CYCLE_BUDGET_MS", {
+        cycleId: cycle.cycleId,
+        skipped: count,
+        budgetMs: config.scanCycleBudgetMs ?? 0,
+        elapsedMs: Date.now() - cycle.startedAt,
+        heldPools: heldPoolAddresses.size,
+      });
+    };
     return Effect.gen(function* () {
+      let budgetSkipped = 0;
       for (const poolAddress of poolsToScan) {
+        if (
+          shouldSkipNewPoolForCycleBudget({
+            budgetMs: config.scanCycleBudgetMs ?? 0,
+            cycleStartedAtMs: cycle.startedAt,
+            nowMs: Date.now(),
+            isHeldPool: heldPoolAddresses.has(poolAddress),
+          })
+        ) {
+          budgetSkipped++;
+          continue;
+        }
         // A pool yields one decision per held position plus at most one ENTER.
         const decisions = yield* evaluatePool(
           poolAddress,
@@ -10106,6 +10140,7 @@ export const program = Effect.gen(function* () {
         }
         cycle.poolsScanned++;
       }
+      recordBudgetSkips(budgetSkipped);
     });
   }
 
@@ -10171,7 +10206,14 @@ export const program = Effect.gen(function* () {
       ) {
         yield* runIdleRedeployPass(idleRedeployCandidates, cycle, executedExitPools);
       }
-      yield* accountCoreDataAvailability(cycle.poolsScanned, poolsToScan.length);
+      // Budget-skipped new pools are neither scanned nor data failures:
+      // exclude them from the expected count so a fully budget-skipped
+      // cycle does not read as a core-data outage (scanned === 0 with
+      // expected > 0 increments the consecutive-failure counter).
+      yield* accountCoreDataAvailability(
+        cycle.poolsScanned,
+        expectedPoolsAfterBudgetSkips(poolsToScan.length, cycle.poolsBudgetSkipped),
+      );
       // Issue #182: quiet-cycle decay BEFORE the arm evaluates — a cycle with
       // no execution failures resets the consecutive counter, so a stale
       // breach from a previous spike can never re-arm the pause in the same
@@ -10279,10 +10321,10 @@ export const program = Effect.gen(function* () {
     return Effect.gen(function* () {
       coreDataFailuresThisCycle = 0;
       // Prune APR observations older than the previous cycle: rotation
-      // consumers read incumbents scanned later in the cycle (held pools
-      // scan last), so last-cycle entries must survive — but entries from
-      // pools that left the scan set must not validate rotation arms or
-      // yield baselines forever.
+      // consumers may read an incumbent not yet re-scanned this cycle, so
+      // last-cycle entries must survive — but entries from pools that left
+      // the scan set must not validate rotation arms or yield baselines
+      // forever.
       for (const [addr, entry] of poolFeeAprByAddress) {
         if (entry.scanCount < scanCount - 1) poolFeeAprByAddress.delete(addr);
       }
@@ -10385,6 +10427,7 @@ export const program = Effect.gen(function* () {
             decided: cycle.poolsDecided,
             executed: cycle.poolsExecuted,
             failed: cycle.poolsFailed,
+            budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
             durationSec: ((completedAt - cycle.startedAt) / 1000).toFixed(1),
             rotation: {
               entriesExecuted: sessionEntriesExecuted,

@@ -24,6 +24,20 @@
 \* invariants constrain the policy's chosen action. TLC therefore checks the
 \* whole decision table, not samples of it.
 \*
+\* AX-X additions stay WITHIN these modeled bounds (no equation changes):
+\*   - `retryEffectWithBackoff` caps the total retry-sleep wall-time per
+\*     logical call (`maxTotalRetryDelayMs`, default 30s): a retry whose
+\*     delay (Retry-After included) would exceed the remaining budget is
+\*     turned into `fail`. That only shrinks the set of `retry` decisions —
+\*     every emitted retry still has attempt < MaxRetries, so RetryBounded
+\*     and RetryOnlyRetriable are preserved verbatim.
+\*   - `rpcCall` parks a rate-limited endpoint leg for its Retry-After
+\*     window (fallback 30s) and skips it during selection exactly like an
+\*     OPEN breaker leg: no call is made and no strike is recorded for a
+\*     parked leg, so OpenRejectsWithoutCall / RejectedNeverOpens hold; a
+\*     success clears the park. All-legs-parked surfaces the existing
+\*     CircuitBreakerOpenError, i.e. the modeled `reject-open` outcome.
+\*
 \* Run:
 \*   bunx everystate -config ResilienceFixed.cfg Resilience.tla
 \*   bunx everystate -config ResilienceBuggy.cfg Resilience.tla

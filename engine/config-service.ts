@@ -254,6 +254,10 @@ export interface AppConfig {
   readonly maxConsecutiveExecutionFailures: number;
   readonly agentInstanceId: string;
   readonly scanIntervalMs: number;
+  /** Per-cycle wall-clock budget (ms) for NEW-pool evaluations; held pools
+   * always scan. 0/unset = disabled (unbounded candidate tail, pre-AX-X
+   * behaviour). Optional so standalone fixtures that omit it keep compiling. */
+  readonly scanCycleBudgetMs?: number;
   readonly minPoolTvlUsd: number;
   readonly minFeeIlRatio: number;
   readonly tvlDropExitPct: number;
@@ -1576,6 +1580,7 @@ const loadConfig = Effect.gen(function* () {
   );
   const agentInstanceId = yield* requireAgentInstanceId(agentInstanceIdRaw);
   const scanIntervalMs = yield* validatedNumber("SCAN_INTERVAL_MS", 10_000, 600_000, 3_600_000);
+  const scanCycleBudgetMs = yield* validatedNumber("SCAN_CYCLE_BUDGET_MS", 0, 0, 3_600_000);
   const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
   const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
   const tvlDropExitPct = yield* validatedNumber("TVL_DROP_EXIT_PCT", 0, 0.3, 1);
@@ -2896,6 +2901,7 @@ const loadConfig = Effect.gen(function* () {
     maxConsecutiveExecutionFailures,
     agentInstanceId,
     scanIntervalMs,
+    scanCycleBudgetMs,
     minPoolTvlUsd,
     minFeeIlRatio,
     tvlDropExitPct,

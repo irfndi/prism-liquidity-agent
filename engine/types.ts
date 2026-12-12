@@ -528,6 +528,10 @@ export interface AgentCycle {
   poolsDecided: number;
   poolsExecuted: number;
   poolsFailed: number;
+  /** New pools not evaluated this cycle because SCAN_CYCLE_BUDGET_MS was
+   * exhausted (held pools are never budget-skipped). Optional so legacy /
+   * fixture constructors still typecheck. */
+  poolsBudgetSkipped?: number;
   decisions: AgentDecision[];
   totalGasCostSol: number;
   paperTrading: boolean;

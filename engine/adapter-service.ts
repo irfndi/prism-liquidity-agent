@@ -89,7 +89,9 @@ import type { BinData, EntryDepositMode, EntryStrategySpec } from "./types.js";
 import {
   CircuitBreaker,
   CircuitBreakerOpenError,
+  isRateLimitError,
   isRpcNetworkError,
+  RateLimitCooldown,
   retryEffectWithBackoff,
 } from "./adapter-retry.js";
 import { jupiterFetch } from "./jupiter-client.js";
@@ -2303,6 +2305,7 @@ export const makeAdapterLive = (
         readonly url: string;
         readonly conn: Connection;
         readonly breaker: CircuitBreaker;
+        readonly rateLimitCooldown: RateLimitCooldown;
         nextRpcStartAt: number;
       }
       const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) => ({
@@ -2311,6 +2314,7 @@ export const makeAdapterLive = (
         // on this connection) is counted into the wire-bytes snapshot.
         conn: new Connection(url, { commitment: "confirmed", fetch: meteredFetch }),
         breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
+        rateLimitCooldown: new RateLimitCooldown(),
         nextRpcStartAt: 0,
       }));
       const wallet = config.walletPrivateKey
@@ -2355,7 +2359,12 @@ export const makeAdapterLive = (
         for (let offset = 0; offset < rpcEndpoints.length; offset += 1) {
           const index = (rpcRoundRobinCursor + offset) % rpcEndpoints.length;
           const endpoint = rpcEndpoints[index]!;
-          if (excluded.has(endpoint) || endpoint.breaker.getState() === "OPEN") continue;
+          if (
+            excluded.has(endpoint) ||
+            endpoint.breaker.getState() === "OPEN" ||
+            endpoint.rateLimitCooldown.isCooling(now)
+          )
+            continue;
           const waitMs = Math.max(0, endpoint.nextRpcStartAt - now);
           if (waitMs < bestWaitMs) {
             best = endpoint;
@@ -2415,7 +2424,15 @@ export const makeAdapterLive = (
             }
             tried.add(endpoint);
             return run(endpoint).pipe(
+              Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
               Effect.catch((err) => {
+                // AX-X 429 dampening: park a rate-limited leg for its
+                // Retry-After window (fallback 30s) so later pools skip it
+                // instead of re-hammering it serially. A success above
+                // clears the window; all-legs-cooling fails fast with the
+                // CircuitBreakerOpenError below, preserving every caller's
+                // existing fail-open handling.
+                if (isRateLimitError(err)) endpoint.rateLimitCooldown.trip(err);
                 if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                   return Effect.sync(() =>
                     logger.warn("RPC endpoint failed, rotating to next", {

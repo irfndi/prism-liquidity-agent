@@ -1008,22 +1008,25 @@ describe("launch pools never enter idle-redeploy (regression)", () => {
       >(Effect.provide(test, layer)),
     );
 
-    // The launch lane REJECTED the entry at the allocation gate (portfolio
-    // was full) — that is correct. The regression: the pool must not then
-    // be entered by the redeploy pass after EXIT_POOL's exit freed a slot,
-    // because a redeploy decision carries no positionMode (no launch
-    // timebox/decay/drawdown protection).
-    const launchEntryRejected = decisions.some(
+    // The regression: the pool must not be entered by the redeploy pass
+    // after EXIT_POOL's exit freed a slot, because a redeploy decision
+    // carries no positionMode (no launch timebox/decay/drawdown
+    // protection). Under held-first cycle ordering (AX-X cycle budget) the
+    // exits evaluate BEFORE the launch pool, so the slot is already free
+    // when the launch lane itself dispatches — that entry carries the
+    // launch lifecycle and is legitimate. The invariant is path-based:
+    // no executed [idle-redeploy] ENTER may ever land on a launch pool.
+    const redeployEnters = decisions.filter(
       (d) =>
-        d.reasoning.includes("[launch-alloc-gate]") ||
-        // Portfolio-full launch-cap rejection (market-runner lane: the cap
-        // block now also fires when MAX_OPEN_POSITIONS is reached, before
-        // the allocation gate).
-        d.reasoning.includes("[launch-cap]"),
+        d.poolAddress === LAUNCH_POOL &&
+        d.action === "ENTER" &&
+        d.executed &&
+        d.reasoning.includes("[idle-redeploy]"),
     );
-    expect(launchEntryRejected, "the launch entry must have been allocation-rejected").toBe(true);
+    expect(redeployEnters.length, "the redeploy must never enter the launch pool").toBe(0);
+    // At most one direct adapter entry (the protected launch dispatch).
     const launchEnterCalls = enterSpy.mock.calls.filter((c) => c[0] === LAUNCH_POOL);
-    expect(launchEnterCalls.length, "the redeploy must never enter the launch pool").toBe(0);
+    expect(launchEnterCalls.length).toBeLessThanOrEqual(1);
     const launchPositions = positions.filter((p) => p.poolAddress === LAUNCH_POOL);
     expect(
       launchPositions.every((p) => p.positionMode === "launch"),

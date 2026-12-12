@@ -87,12 +87,16 @@ export function mergePoolSet(target: Array<string>, poolSet: ReadonlySet<string>
   }
 }
 
-/** Pure active-scan-set assembly: approved snapshot + market top-K + eligible
- * autonomous candidates + fallen-angel candidates + launch pools, plus every
- * held pool. Held pools must survive every rebuild: a pool that drops out of
- * the market top-K while a position is still open needs its protective exits
- * (timebox/max-age/fee-il) evaluated until it actually closes. Pure so the
- * held-pool survival invariant is unit-testable without the program harness. */
+/** Pure active-scan-set assembly: every held pool FIRST, then the approved
+ * snapshot + market top-K + eligible autonomous candidates + fallen-angel
+ * candidates + launch pools (relative order inside each group preserved).
+ * Held pools must survive every rebuild — a pool that drops out of the
+ * market top-K while a position is still open needs its protective exits
+ * (timebox/max-age/fee-il) evaluated until it actually closes — and they
+ * scan first so EXIT-relevant work is never queued behind the new-candidate
+ * tail (the cycle-budget skip below relies on that ordering). Pure so the
+ * held-pool survival + ordering invariants are unit-testable without the
+ * program harness. */
 export function buildActiveScanSet(args: {
   readonly approvedPoolAddresses: ReadonlyArray<string>;
   readonly marketScanPools: ReadonlySet<string>;
@@ -101,11 +105,44 @@ export function buildActiveScanSet(args: {
   readonly launchScanPools: ReadonlySet<string>;
   readonly heldPoolAddresses: ReadonlySet<string>;
 }): Array<string> {
-  const active = [...args.approvedPoolAddresses];
+  const active: Array<string> = [];
+  mergePoolSet(active, args.heldPoolAddresses);
+  for (const poolAddress of args.approvedPoolAddresses) {
+    if (!active.includes(poolAddress)) active.push(poolAddress);
+  }
   mergePoolSet(active, args.marketScanPools);
   mergePoolSet(active, args.autonomousCandidatePools);
   mergePoolSet(active, args.fallenAngelCandidatePools);
   mergePoolSet(active, args.launchScanPools);
-  mergePoolSet(active, args.heldPoolAddresses);
   return active;
+}
+
+/** Expected-pool count for core-data accounting after a budget-skipped
+ * cycle: skipped new pools are neither scanned nor data failures, so they
+ * leave the denominator (a fully skipped cycle must not read as a
+ * core-data outage). Pure; clamps at 0 for defensive callers. */
+export function expectedPoolsAfterBudgetSkips(
+  totalPools: number,
+  budgetSkipped: number | undefined,
+): number {
+  return Math.max(0, totalPools - (budgetSkipped ?? 0));
+}
+
+/**
+ * AX-X cycle-budget skip predicate (pure): when a positive budget is set
+ * (`SCAN_CYCLE_BUDGET_MS`; 0 = disabled/unbounded) and the cycle has already
+ * consumed it, a NEW-pool evaluation is skipped this cycle. Held pools are
+ * never skipped — their EXIT path must run every cycle regardless of how
+ * long the candidate tail already took. A disabled/non-finite budget never
+ * skips, preserving the unbounded behaviour operators had before the knob.
+ */
+export function shouldSkipNewPoolForCycleBudget(args: {
+  readonly budgetMs: number;
+  readonly cycleStartedAtMs: number;
+  readonly nowMs: number;
+  readonly isHeldPool: boolean;
+}): boolean {
+  if (args.isHeldPool) return false;
+  if (!Number.isFinite(args.budgetMs) || args.budgetMs <= 0) return false;
+  return args.nowMs - args.cycleStartedAtMs >= args.budgetMs;
 }

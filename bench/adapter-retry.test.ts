@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect } from "effect";
 import {
+  isRateLimitError,
   isRetriableError,
   isRpcNetworkError,
+  rateLimitCooldownMs,
+  RateLimitCooldown,
   retryAfterMs,
+  retryEffectWithBackoff,
   safeErrorMessage,
   CircuitBreaker,
 } from "../engine/adapter-retry.js";
@@ -412,5 +416,100 @@ describe("safeErrorMessage redaction", () => {
     expect(safeErrorMessage(new Error("Authorization: Custom credential\nnext line"))).toBe(
       "Authorization: ***\nnext line",
     );
+  });
+});
+
+// ── retry total sleep budget (AX-X) ───────────────────────────────
+
+describe("retryEffectWithBackoff total sleep budget", () => {
+  const rateLimited = (retryAfterSeconds?: string) => {
+    const err = Object.assign(new Error("HTTP 429 Too Many Requests"), { code: 429 });
+    if (retryAfterSeconds !== undefined) {
+      Object.assign(err, { headers: { get: () => retryAfterSeconds } });
+    }
+    return err;
+  };
+
+  it("fails fast instead of sleeping past the budget on a huge Retry-After", async () => {
+    let attempts = 0;
+    const effect = fromPromise(async () => {
+      attempts++;
+      throw rateLimited("120");
+    });
+    const startedAt = Date.now();
+    await expect(
+      Effect.runPromise(
+        retryEffectWithBackoff(effect, {
+          maxRetries: 5,
+          baseDelayMs: 1,
+          rateLimitBaseDelayMs: 1,
+          maxTotalRetryDelayMs: 1_000,
+        }),
+      ),
+    ).rejects.toThrow("429");
+    // One attempt only: the 120s Retry-After exceeds the 1s budget, so no
+    // sleep happened (the run would otherwise take minutes).
+    expect(attempts).toBe(1);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it("still retries within budget and honours a small Retry-After", async () => {
+    let attempts = 0;
+    const effect = fromPromise(async () => {
+      attempts++;
+      if (attempts === 1) throw rateLimited("0");
+      return "recovered";
+    });
+    const result = await Effect.runPromise(
+      retryEffectWithBackoff(effect, {
+        maxRetries: 2,
+        baseDelayMs: 1,
+        rateLimitBaseDelayMs: 1,
+        maxTotalRetryDelayMs: 30_000,
+      }),
+    );
+    expect(result).toBe("recovered");
+    expect(attempts).toBe(2);
+  });
+});
+
+// ── RateLimitCooldown (AX-X 429 dampening) ────────────────────────
+
+describe("RateLimitCooldown", () => {
+  it("isRateLimitError covers 429 code, -32005, and message phrasing only", () => {
+    expect(isRateLimitError({ code: 429 })).toBe(true);
+    expect(isRateLimitError({ code: -32005 })).toBe(true);
+    expect(isRateLimitError(new Error("HTTP 429"))).toBe(true);
+    expect(isRateLimitError(new Error("RPC request timeout after 15s"))).toBe(false);
+    expect(isRateLimitError({ code: 500 })).toBe(false);
+  });
+
+  it("trips for the Retry-After window, then expires", () => {
+    const cooldown = new RateLimitCooldown();
+    const err = Object.assign(new Error("429"), { headers: { get: () => "2" } });
+    expect(cooldown.trip(err, 1_000)).toBe(2_000);
+    expect(cooldown.isCooling(1_000)).toBe(true);
+    expect(cooldown.isCooling(2_999)).toBe(true);
+    expect(cooldown.isCooling(3_000)).toBe(false);
+    expect(cooldown.remainingMs(1_500)).toBe(1_500);
+  });
+
+  it("falls back to 30s without Retry-After and never shortens an active window", () => {
+    const cooldown = new RateLimitCooldown();
+    expect(rateLimitCooldownMs(new Error("429"))).toBe(30_000);
+    cooldown.trip(new Error("429"), 1_000);
+    // A shorter later trip must not pull the window earlier.
+    cooldown.trip(Object.assign(new Error("429"), { headers: { get: () => "1" } }), 2_000);
+    expect(cooldown.isCooling(30_999)).toBe(true);
+    expect(cooldown.isCooling(31_000)).toBe(false);
+  });
+
+  it("clear() on success reopens the endpoint immediately", () => {
+    const cooldown = new RateLimitCooldown();
+    cooldown.trip(new Error("429"), 1_000);
+    expect(cooldown.isCooling(1_500)).toBe(true);
+    cooldown.clear();
+    expect(cooldown.isCooling(1_500)).toBe(false);
+    expect(cooldown.remainingMs(1_500)).toBe(0);
   });
 });
