@@ -1360,6 +1360,8 @@ export interface DbApi {
   readonly getSnapshotPools: () => Effect.Effect<ReadonlyArray<string>, Error>;
   readonly getSnapshotCount: (poolAddress: string) => Effect.Effect<number, Error>;
   readonly pruneSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
+  /** Delete audit decision rows older than the cutoff (storage lifecycle). */
+  readonly pruneAudit: (olderThanMs: number) => Effect.Effect<number, Error>;
   /**
    * One-time price-scale backfill: rescale legacy raw (pricePerLamport)
    * `entry_price_usd` and `current_price` rows to real (pricePerToken) units

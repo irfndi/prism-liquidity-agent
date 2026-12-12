@@ -578,6 +578,7 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getSnapshotPools: () => unmocked("getSnapshotPools"),
     getSnapshotCount: () => unmocked("getSnapshotCount"),
     pruneSnapshots: () => unmocked("pruneSnapshots"),
+    pruneAudit: () => unmocked("pruneAudit"),
     saveFeedback: () => unmocked("saveFeedback"),
     getFeedbackByHash: () => unmocked("getFeedbackByHash"),
     getRecentFeedbackForAgent: () => unmocked("getRecentFeedbackForAgent"),

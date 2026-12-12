@@ -10040,6 +10040,19 @@ export const program = Effect.gen(function* () {
             retentionDays: config.snapshotRetentionDays,
           });
         }
+        // Audit decisions grow faster than snapshots (every proposal per
+        // pool per cycle, with metrics JSON); same daily cadence bounds it.
+        const auditRetentionDays = config.auditRetentionDays ?? 30;
+        const auditCutoff = nowForPrune - auditRetentionDays * 86_400_000;
+        const auditPruned = yield* db
+          .pruneAudit(auditCutoff)
+          .pipe(Effect.catch(() => Effect.succeed(0)));
+        if (auditPruned > 0) {
+          console.info("[audit-retention] Pruned old audit decisions", {
+            pruned: auditPruned,
+            retentionDays: auditRetentionDays,
+          });
+        }
       }
       // Report engine status to the Prism Cloud API, throttled to 15 min
       // (BR5 — per-cycle POSTs were ~99% handshake overhead). PnL is the
