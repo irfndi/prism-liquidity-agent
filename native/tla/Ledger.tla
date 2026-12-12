@@ -41,6 +41,7 @@
 \*
 \* Run: bunx everystate -config LedgerFixed.cfg Ledger.tla
 \*      bunx everystate -config LedgerBuggy.cfg Ledger.tla
+\*      bunx everystate -config LedgerOverheadBuggy.cfg Ledger.tla
 
 EXTENDS Naturals, Integers, Sequences
 

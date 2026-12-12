@@ -60,9 +60,12 @@ describe("phantom EXIT gating (Wave 2)", () => {
     };
   }
 
-  it("executes hot-window timebox decisions through the risk and execution tail", async () => {
+  it("runs a held hot-window timebox EXIT after a safety rejection and suppresses hot ENTER", async () => {
     const layer = makeTestLayer({
       adapter: makeAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 10_000 }) }),
+      datapi: {
+        getPoolData: () => Effect.succeed(makeDatapiStats({ address: POOL, isBlacklisted: true })),
+      },
       configOverrides: {
         watchlistPools: [POOL],
         hotWindowEnabled: true,
@@ -89,6 +92,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
     const exits = decisions.filter((d) => d.action === "EXIT" && d.executed);
     expect(exits).toHaveLength(1);
     expect(exits[0]?.reasoning).toContain("[hot-window:");
+    expect(decisions.some((d) => d.reasoning.includes("[safety]"))).toBe(true);
     expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
   }, 15_000);
 

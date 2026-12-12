@@ -178,6 +178,27 @@ def break_even_days (cost_bps apr_bps : Nat) : Nat := (cost_bps * 365) / apr_bps
 /-- Entry cost basis gap: cash that left the wallet beyond the deposit. -/
 def entry_overhead_c (spent_c deposit_c : Nat) : Nat := spent_c - deposit_c
 
+/-- Both-legs-or-NULL ledger booking gate. `cents` is the magnitude of the
+realized amount; the existing gain/loss kernels retain its direction. Pricing
+or overhead uncertainty and a gross withdrawal below overhead book no value. -/
+def booked_realized
+    (overhead_known gross_ge_overhead legs_priced : Bool)
+    (gain_c loss_c : Nat) : Bool × Nat :=
+  if overhead_known && gross_ge_overhead && legs_priced
+  then (true, gain_c + loss_c)
+  else (false, 0)
+
+/-- AX-X min-ticket guard (`isBelowMinTicket`): only a positive finalized
+size below a positive configured minimum blocks. Zero disables the guard;
+zero-sized entries pass this particular predicate. -/
+def min_ticket_blocks (size_c min_c : Nat) : Bool :=
+  decide (0 < size_c) && decide (0 < min_c) && decide (size_c < min_c)
+
+/-- AX-X scan-cycle budget: held pools are always evaluated; a zero budget is
+off; otherwise a new pool skips once elapsed time reaches the budget. -/
+def budget_skips (budget_ms elapsed_ms : Nat) (is_held : Bool) : Bool :=
+  !is_held && decide (0 < budget_ms) && decide (budget_ms ≤ elapsed_ms)
+
 /-! ## TA-exhaustion projected P&L + policy (#237)
 
 Ported from `taExhaustionNetPnlUsd`, `taExhaustionPnlGateSatisfied`,
@@ -437,20 +458,31 @@ def signed_ge (a_neg : Bool) (a_mag : Nat) (b_neg : Bool) (b_mag : Nat) : Bool :
   | true, false => decide (a_mag = 0) && decide (b_mag = 0)
   | true, true => decide (a_mag ≤ b_mag)
 
+/-- Narrow AX-X predicate matching `engine/scan-set.ts:isKnownFallingKnife`:
+unknown bin drift, a non-major leg, and a known negative price change whose
+magnitude strictly exceeds the drop floor. Price-change values use 1e-4
+fraction units; callers project null/non-finite values through `change_known`. -/
+def falling_knife_blocks
+    (drift_known has_non_major change_known change_neg : Bool)
+    (change_mag floor_mag : Nat) : Bool :=
+  !drift_known && has_non_major && change_known && change_neg && decide (floor_mag < change_mag)
+
 /-- Runner admission (`isMarketRunnerPool`): lane enabled AND pool admitted
 to the scan set via any managed path (watchlist / market top-K / autonomous
 candidates / launch radar — the host projects the union as this Bool) AND
 fees measured (datapi only) AND apr > 0 AND apr >= floor AND (drift unknown
-OR signed drift >= signed drift floor). Unknown drift
-(null/undefined/non-finite at the TS call site) fails OPEN. apr/floor in
-hundredths of a percent; drift/floor as signed (neg, mag) pairs. -/
+OR signed drift >= signed drift floor), with the program's AX-X falling-knife
+veto. `knife_blocked` projects `isKnownFallingKnife` (unknown drift + a
+non-major leg + known drop beyond the floor). Unknown drift otherwise fails
+OPEN. apr/floor in hundredths of a percent; drift/floor are signed
+(neg, magnitude) pairs. -/
 def runner_admitted
     (enabled admitted datapi : Bool) (apr_c floor_c : Nat)
-    (drift_known drift_neg : Bool) (drift_mag : Nat) (floor_neg : Bool) (floor_mag : Nat) :
+    (drift_known drift_neg : Bool) (drift_mag : Nat) (floor_neg : Bool) (floor_mag : Nat)
+    (knife_blocked : Bool) :
     Bool :=
-  enabled && (admitted && (datapi &&
-    (decide (0 < apr_c) && (decide (floor_c ≤ apr_c) &&
-      (!drift_known || signed_ge drift_neg drift_mag floor_neg floor_mag)))))
+  enabled && admitted && datapi && decide (0 < apr_c) && decide (floor_c ≤ apr_c) &&
+    (!drift_known || signed_ge drift_neg drift_mag floor_neg floor_mag) && !knife_blocked
 
 /-- Rolling-PnL halt gate (risk gate 2a, `checkRollingPnlHaltGate`): blocks
 iff the action is ENTER (host projects `action == "ENTER"`) and the halt is

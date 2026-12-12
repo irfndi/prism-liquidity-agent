@@ -119,6 +119,11 @@ export function runLeanNat(expr: string): bigint {
   return BigInt(out);
 }
 
+/** Run a string-encoded kernel result, used by pair-valued probes. */
+export function runLeanText(expr: string): string {
+  return runProbe(expr);
+}
+
 /** Run a Bool-valued kernel expression, e.g. `K.enter_blocked(True{}, False{}, 20n, 30n)`. */
 export function runLeanBool(expr: string): boolean {
   const out = runProbe(expr);
