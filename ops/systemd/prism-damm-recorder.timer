@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly DAMM v2 forward recording sweep
+
+[Timer]
+OnCalendar=hourly
+OnUnitInactiveSec=1h
+Persistent=true
+Unit=prism-damm-recorder.service
+
+[Install]
+WantedBy=timers.target
