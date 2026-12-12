@@ -7616,6 +7616,20 @@ export const program = Effect.gen(function* () {
   // backstops the gap (contract: no persistence for the peak tracker).
   const launchPeakFees1h = new Map<string, number>();
 
+  // Runner-classification admission scope: pools admitted to the scan set via
+  // ANY managed path (watchlist / market top-K / autonomous candidates /
+  // launch radar) — the same set the ENTER unmanaged-pool guard accepts.
+  // Bare marketScanPools membership evaluated equally-hot watchlist pools on
+  // the normal lane, where [ta-gate] blocked them forever (field: PUNCH/SOL
+  // measured APR ~8600%, [ta-gate] 161x, 0 executed).
+  const runnerAdmittedPoolSet = (): ReadonlySet<string> =>
+    new Set([
+      ...approvedPoolAddresses,
+      ...marketScanPools,
+      ...autonomousCandidatePools,
+      ...launchScanPools,
+    ]);
+
   // Rebuild the active scan set via the pure buildActiveScanSet helper
   // (engine/scan-set.ts): the approved (watchlist) snapshot, the market-scan
   // top-K, eligible autonomous candidates, fallen-angel candidates and launch
@@ -10816,9 +10830,12 @@ export const program = Effect.gen(function* () {
             : geckoStats !== null
               ? enrichPoolFromGecko(rawPool, geckoStats)
               : rawPool;
-      // A market-scan pool whose MEASURED (datapi) fee APR clears the runner
-      // floor enters with the LAUNCH posture instead of the flat normal
-      // posture. Modeled secondary-source / heuristic fees never classify a runner.
+      // A runner-admitted pool (any managed scan path) whose MEASURED
+      // (datapi) fee APR clears the runner floor enters with the LAUNCH
+      // posture instead of the flat normal posture. Modeled
+      // secondary-source / heuristic fees never classify a runner. The APR
+      // ring records for every scanned pool, so persistence accumulates
+      // regardless of which path admitted it.
       const poolFeeAprPct = pool.tvlUsd > 0 ? (pool.fees24hUsd * 365 * 100) / pool.tvlUsd : 0;
       const { runnerConsecutiveCount, runnerAprOutlier } = yield* trackRunnerApr(
         poolAddress,
@@ -11122,7 +11139,15 @@ export const program = Effect.gen(function* () {
         never
       > {
         if (!marketScanPools.has(poolAddress)) {
-          return Effect.succeed({ reject: null, runnerExempt: false });
+          // The renounce REJECT stays market-scan-only (watchlist/launch
+          // pools were never renounce-gated), but a runner-classified pool
+          // admitted via any managed path still carries the AX-R size cap
+          // when the exemption conditions hold — the cap is a launch-dispatch
+          // safeguard, not a market-membership perk.
+          return Effect.succeed({
+            reject: null,
+            runnerExempt: runnerExemptMintSet().size > 0,
+          });
         }
         const exemptMints = runnerExemptMintSet();
         const reject = mintAuthorityRejectReason(
@@ -18001,11 +18026,12 @@ export const program = Effect.gen(function* () {
             return { halt, safetyRejected };
           }
           const binArray = yield* adapter.getBinArray(poolAddress);
+          const admittedPools = runnerAdmittedPoolSet();
           const isMarketRunner = (addr: string): boolean =>
             !runnerAprOutlier &&
             isMarketRunnerPool({
               enabled: config.marketScanRunnerEnabled === true,
-              marketScanPools,
+              admittedPools,
               poolAddress: addr,
               statsSource: pool.statsSource,
               feeAprPct: poolFeeAprPct,
@@ -18061,7 +18087,7 @@ export const program = Effect.gen(function* () {
               // netDriftBins, initialized later in evaluatePool (TDZ).
               isMarketRunnerPool({
                 enabled: config.marketScanRunnerEnabled === true,
-                marketScanPools,
+                admittedPools,
                 poolAddress,
                 statsSource: pool.statsSource,
                 feeAprPct: poolFeeAprPct,

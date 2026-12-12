@@ -371,7 +371,7 @@ theorem lane_cap_at_cap_blocks : (lane_cap_allows (3) (3)) = false := by decide
 
 theorem runner_disabled_never_admits : ∀ (u d dk dn : Bool) (fneg : Bool), (runner_admitted (false) (u) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
 
-theorem runner_not_in_universe_never_admits : ∀ (e d dk dn : Bool) (fneg : Bool), (runner_admitted (e) (false) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
+theorem runner_not_admitted_never_admits : ∀ (e d dk dn : Bool) (fneg : Bool), (runner_admitted (e) (false) (d) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
 
 theorem runner_non_datapi_never_admits : ∀ (e u dk dn : Bool) (fneg : Bool), (runner_admitted (e) (u) (false) (60000) (50000) (dk) (dn) (20) (fneg) (8)) = false := by decide
 
