@@ -85,6 +85,41 @@ describe("auditRow", () => {
     const finding = auditRow(row({ realizedPnlUsd: 3.01 }));
     expect(finding.status).toBe("ok");
   });
+
+  it("flags a stored zero overhead as rent-unaccounted (field: oh=0 legacy rows)", () => {
+    // A funded live entry always pays rent + tx fee, so a stored 0 is an
+    // unmeasured overhead wearing a measured value's clothes: the withdrawal
+    // still contains the rent refund and realized books it as profit.
+    const finding = auditRow(
+      row({ closedAt: AFTER_FIX, entryOverheadUsd: 0, realizedPnlUsd: 3.0 }),
+    );
+    expect(finding.status).toBe("rent-unaccounted");
+  });
+
+  it("flags the full-loss signature: net withdrawn 0 despite a priced gross withdrawal", () => {
+    // Field shape: DB realized = −100% of deposit while chain truth was flat.
+    // The stored legs balance (0 + fees − deposit = realized), so the identity
+    // alone passes — the gross EXIT-basis figure proves value was withdrawn.
+    const finding = auditRow(
+      row({
+        depositedUsd: 25,
+        withdrawnUsd: 0,
+        grossWithdrawnUsd: 27.96,
+        realizedPnlUsd: -25.134,
+        modeledCostsUsd: 0.134,
+        entryOverheadUsd: 2.96,
+      }),
+    );
+    expect(finding.status).toBe("drift");
+    expect(finding.reason).toContain("full-loss");
+  });
+
+  it("does not flag a genuine zero-withdrawal close with no gross withdrawal recorded", () => {
+    const finding = auditRow(
+      row({ depositedUsd: 25, withdrawnUsd: 0, realizedPnlUsd: -25, modeledCostsUsd: 0 }),
+    );
+    expect(finding.status).toBe("ok");
+  });
 });
 
 describe("auditRows", () => {
@@ -312,5 +347,65 @@ describe("writer -> auditor agreement (settlement-path regression)", () => {
     const computed = computeLedgerExitRealized(pos, exitData, COSTS);
     expect(computed.realizedPnlUsd).toBeNull();
     expect(computed.overheadUnknown).toBe(true);
+  });
+
+  it("books null when the stored entry overhead is a legacy 0 (field: oh=0 rows)", () => {
+    // Rows written by the pre-2026-12-09 measurement stored 0 for a funded
+    // entry whose snapshot gap failed to measure. Treating that 0 as measured
+    // books the rent refund inside the gross withdrawal as profit.
+    const pos = makePosition({
+      positionId: "p-zero-overhead",
+      positionPubKey: "LivePubkey666",
+      depositedUsd: 20,
+      entryOverheadUsd: 0,
+    });
+    // SAFETY: same minimal exit-result stand-in as above.
+    const exitData = { withdrawnUsd: 22.96, sweptRewards: [], isEmptyReap: false } as never;
+    const computed = computeLedgerExitRealized(pos, exitData, COSTS);
+    expect(computed.realizedPnlUsd).toBeNull();
+    expect(computed.overheadUnknown).toBe(true);
+  });
+
+  it("books null when the priced gross withdrawal is below the measured overhead", () => {
+    // netWithdrawnUsd floors gross−overhead at 0; booking that 0 realizes a
+    // full-deposit loss from a measurement inconsistency. Both-legs-or-NULL:
+    // a negative net withdrawal is unpriceable, never a $0 leg.
+    const pos = makePosition({
+      positionId: "p-gross-below-overhead",
+      positionPubKey: "LivePubkey777",
+      depositedUsd: 20,
+      entryOverheadUsd: 3,
+    });
+    // SAFETY: same minimal exit-result stand-in as above.
+    const exitData = {
+      withdrawnUsd: 0,
+      grossWithdrawnUsd: 2,
+      entryOverheadUsd: 3,
+      sweptRewards: [],
+      isEmptyReap: false,
+    } as never;
+    const computed = computeLedgerExitRealized(pos, exitData, COSTS);
+    expect(computed.realizedPnlUsd).toBeNull();
+    expect(computed.pricingUnresolved).toBe(true);
+  });
+
+  it("books the normal both-legs-priced close unchanged", () => {
+    const pos = makePosition({
+      positionId: "p-normal",
+      positionPubKey: "LivePubkey888",
+      depositedUsd: 20,
+      entryOverheadUsd: 2.96,
+    });
+    // SAFETY: same minimal exit-result stand-in as above.
+    const exitData = {
+      withdrawnUsd: 20.4,
+      grossWithdrawnUsd: 23.36,
+      entryOverheadUsd: 2.96,
+      sweptRewards: [{ amountUsd: 0.1 }],
+      isEmptyReap: false,
+    } as never;
+    const computed = computeLedgerExitRealized(pos, exitData, COSTS);
+    expect(computed.realizedPnlUsd).not.toBeNull();
+    expect(computed.pricingUnresolved).toBe(false);
   });
 });

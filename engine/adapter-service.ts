@@ -1836,6 +1836,31 @@ function requireNonZeroEntryLegs(
   );
 }
 
+/**
+ * Final quantified-amount guard at the `addLiquidityByStrategy` site: the
+ * resolved deposit (after funding classification) must carry value on at
+ * least one leg before broadcast. Field evidence: 14 on-chain positions
+ * deposited 0 on BOTH legs — empty accounts that pay rent to create and can
+ * only ever be reaped. Single-sided deposits legitimately zero ONE leg;
+ * both-zero never does. Defense-in-depth behind the per-path zero checks in
+ * `resolveEntryDeposit` (which key on the REQUESTED amounts, not the final
+ * resolved deposit handed to the SDK).
+ */
+export function requirePositiveDepositAmounts(
+  depositXAtomic: bigint,
+  depositYAtomic: bigint,
+  poolAddress: string,
+): Effect.Effect<void, AdapterError> {
+  if (depositXAtomic > 0n || depositYAtomic > 0n) return Effect.void;
+  return Effect.fail(
+    new AdapterError({
+      message:
+        "Refusing to broadcast a zero-liquidity entry: resolved deposit amounts are 0 on both legs",
+      poolAddress,
+    }),
+  );
+}
+
 function isEmptyExitPosition(positionData: MeteoraDlmmPositionData): boolean {
   return (
     positionData.totalXAmountExcludeTransferFee.isZero() &&
@@ -2089,8 +2114,17 @@ function priceExitLegs(
 ): PricedExitLegs {
   // All-or-nothing on the withdrawn/pending legs: ANY unresolved leg
   // price poisons both (a partial USD value would mis-state realized
-  // PnL). price<=0 (incl. the negative-cache 0) counts as unresolved.
-  if (priceX == null || priceX <= 0 || priceY == null || priceY <= 0) {
+  // PnL). price<=0 (incl. the negative-cache 0) counts as unresolved,
+  // as does a non-finite price (NaN slips past a bare `<= 0` check and
+  // would book a NaN realized).
+  if (
+    priceX == null ||
+    !Number.isFinite(priceX) ||
+    priceX <= 0 ||
+    priceY == null ||
+    !Number.isFinite(priceY) ||
+    priceY <= 0
+  ) {
     return { withdrawnUsd: null, pendingFeeUsd: null };
   }
   return {
@@ -5795,6 +5829,8 @@ export const makeAdapterLive = (
               forceSingleSidedX,
             );
 
+            yield* requirePositiveDepositAmounts(depositXAtomic, depositYAtomic, poolAddress);
+
             const totalXAmount = new BN(depositXAtomic.toString());
             const totalYAmount = new BN(depositYAtomic.toString());
 
@@ -6068,7 +6104,16 @@ export const makeAdapterLive = (
                 ? rawOverheadUsd
                 : 0;
             const grossWithdrawnUsd = accounting.withdrawnUsd;
-            const withdrawnUsd = netWithdrawnUsd(grossWithdrawnUsd, entryOverheadUsd);
+            // Gross below the measured overhead: the net difference is
+            // negative and `netWithdrawnUsd` would floor it to a $0 leg,
+            // booking a full-deposit loss from inconsistent measurements.
+            // Both-legs-or-NULL — resolve to null and keep the gross figure
+            // + overhead in the result for the audit trail (the ledger ALSO
+            // gates on this pair for results that bypass this adapter).
+            const withdrawnUsd =
+              grossWithdrawnUsd !== null && grossWithdrawnUsd < entryOverheadUsd
+                ? null
+                : netWithdrawnUsd(grossWithdrawnUsd, entryOverheadUsd);
 
             return {
               txSignature: txSignatures[0] ?? "batch-confirmed",

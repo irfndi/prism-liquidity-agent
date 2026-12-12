@@ -130,7 +130,11 @@ Ported from `netWithdrawnUsd` / `computeEntryOverheadUsd` and
 `computeRealizedPnlUsd`. Units: whole US cents (Nat). Saturating subtraction
 IS the max(0, …) floor. -/
 
-/-- Deposit-only realized value for an exit: gross back minus entry overhead. -/
+/-- Deposit-only realized value for an exit: gross back minus entry overhead.
+The host refuses to BOOK a negative net (gross below overhead resolves to
+NULL realized, never the floored 0 this saturating subtraction yields) —
+the gate is a host-side pricing condition like `ta_known`, so the cent
+arithmetic below is unchanged: it describes booked values only. -/
 def net_withdrawn (gross_c overhead_c : Nat) : Nat := gross_c - overhead_c
 
 /-- Realized gain: what is left after covering the cost basis. -/

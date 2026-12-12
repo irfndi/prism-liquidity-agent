@@ -3,7 +3,11 @@ import { Effect } from "effect";
 import { SOL_MINT } from "./constants.js";
 import { liveCloseCostsUsd } from "./fee-capture.js";
 import { createLogger } from "./logger.js";
-import { computeNetRealizedPnlUsd, computeRealizedPnlSol } from "./pnl.js";
+import {
+  computeNetRealizedPnlUsd,
+  computeRealizedPnlSol,
+  hasMeasuredEntryOverhead,
+} from "./pnl.js";
 import type { AdapterApi, DbApi } from "./services.js";
 import type {
   ActionType,
@@ -955,12 +959,25 @@ interface EffectiveRealizedPosition {
  */
 function effectiveSettlementRealized(
   position: EffectiveRealizedPosition,
-  settlementRealizedPnlUsd: number,
+  settlementRealizedPnlUsd: number | null,
 ): number | null {
   if (position.realizedPnlUsd !== null) return position.realizedPnlUsd;
+  // Null settlement figure = the group did not fully price (e.g. a leg sold
+  // for $0 output): both-legs-or-NULL, never fill from a partial group.
+  if (settlementRealizedPnlUsd === null) return null;
+  // A stored 0 overhead is legacy-unmeasured, not measured (see pnl.ts).
   const overheadUnknown =
-    position.positionPubKey !== null && (position.entryOverheadUsd ?? null) === null;
+    position.positionPubKey !== null && !hasMeasuredEntryOverhead(position.entryOverheadUsd);
   return overheadUnknown ? null : settlementRealizedPnlUsd;
+}
+
+/** True when a job intended to sell a positive amount (unparseable = positive, fail-closed). */
+function jobHasPositiveIntent(job: SettlementJobRecord): boolean {
+  try {
+    return BigInt(job.amountAtomic) > 0n;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -1037,7 +1054,21 @@ function finalizeSettlementGroups(
         settlementCostUsd: executionCostUsd,
         executionCostUsd: closeCostsUsd,
       });
-      const effectiveRealizedPnlUsd = effectiveSettlementRealized(position, realizedPnlUsd);
+      // Both-legs-or-NULL: a job that intended to sell a positive amount but
+      // confirmed with $0/non-finite output valued that leg at $0 — filling
+      // realized from the group total then books the missing leg as a loss
+      // (field: −100% of deposit on flat round trips). Keep the ledger value
+      // (or null); never fill from an incompletely priced group.
+      const outputsFullyPriced = completeJobs.every(
+        (job) =>
+          Number.isFinite(job.outputUsd) &&
+          Number.isFinite(job.executionCostUsd) &&
+          (!jobHasPositiveIntent(job) || job.outputUsd > 0),
+      );
+      const effectiveRealizedPnlUsd = effectiveSettlementRealized(
+        position,
+        outputsFullyPriced ? realizedPnlUsd : null,
+      );
       const realizedPnlSol = settlementFinalizeRealizedPnlSol({
         position,
         effectiveRealizedPnlUsd,

@@ -4,7 +4,11 @@ import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { DbService, AdapterService, type DbApi } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
-import { computeRealizedPnlSol, computeRealizedPnlUsd } from "../engine/pnl.js";
+import {
+  computeRealizedPnlSol,
+  computeRealizedPnlUsd,
+  hasMeasuredEntryOverhead,
+} from "../engine/pnl.js";
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { getPrismDbPath } from "../engine/paths.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -42,20 +46,24 @@ function computeClosePnl(
   isEmptyReap: boolean | undefined,
   pos: PositionRecord,
   costs: LiveCloseCostsParams,
+  sweptRewardUsd = 0,
 ): number | null {
   // An empty-reap (zero-liquidity on-chain account) realizes 0: there is
   // nothing to withdraw and the heuristic mark was phantom, so no loss
   // against the (suspect) deposited basis and no rug-block is booked.
   if (isEmptyReap) return 0;
-  if (withdrawnUsd === null) return null;
+  if (withdrawnUsd === null || !Number.isFinite(withdrawnUsd)) return null;
   // Same close costs the engine's live path debits (exit swap, entry/exit gas,
-  // claim txs) so a manual close settles to the same net figure.
+  // claim txs) so a manual close settles to the same net figure. Priced swept
+  // rewards credit here exactly as the ledger path credits them (the adapter
+  // excludes same-mint rewards from the withdrawal delta and books them
+  // separately); unpriced ones null the whole figure in the caller.
   return (
     computeRealizedPnlUsd(
       withdrawnUsd,
       pos.cumulativeFeesClaimedUsd,
       pos.depositedUsd,
-      pos.cumulativeRewardsClaimedUsd,
+      pos.cumulativeRewardsClaimedUsd + sweptRewardUsd,
     ) - liveCloseCostsUsd(costs)
   );
 }
@@ -130,40 +138,80 @@ interface ManualCloseAccounting {
   readonly realizedPnlSol: number | null;
 }
 
+interface ManualExitResult {
+  readonly isEmptyReap?: boolean | undefined;
+  readonly withdrawnUsd?: number | null | undefined;
+  readonly sweptRewards?: ReadonlyArray<{ readonly amountUsd: number | null }> | undefined;
+}
+
+/**
+ * Both-legs-or-NULL gate for a manual close (field-verified 2026-12-12): a
+ * stored 0 overhead is legacy-unmeasured (see hasMeasuredEntryOverhead), and
+ * a swept reward with no USD price is unpriced value inside the withdrawal —
+ * the ledger path nulls realized for both, and a manual close must not book
+ * the gross/partial figure the engine path refuses.
+ */
+function manualCloseBasisUnknown(pos: PositionRecord, result: ManualExitResult): boolean {
+  if (result.isEmptyReap ?? false) return false;
+  if (pos.positionPubKey === null) return false;
+  if (!hasMeasuredEntryOverhead(pos.entryOverheadUsd)) return true;
+  return (result.sweptRewards ?? []).some((reward) => reward.amountUsd == null);
+}
+
+function pricedSweptRewardUsd(result: ManualExitResult): number {
+  return (result.sweptRewards ?? []).reduce((sum, reward) => sum + (reward.amountUsd ?? 0), 0);
+}
+
+/** SOL twin of computeClosePnl's identity; null for empty reaps / unpriced withdrawals. */
+function manualClosePnlSol(
+  pos: PositionRecord,
+  result: ManualExitResult,
+  withdrawnUsd: number | null,
+  costs: LiveCloseCostsParams,
+  sweptRewardUsd: number,
+  solPriceUsd: number | undefined,
+): number | null {
+  if (result.isEmptyReap || withdrawnUsd === null) return null;
+  return computeRealizedPnlSol({
+    proceedsUsd:
+      withdrawnUsd +
+      pos.cumulativeFeesClaimedUsd +
+      pos.cumulativeRewardsClaimedUsd +
+      sweptRewardUsd -
+      liveCloseCostsUsd(costs),
+    basisUsd: pos.depositedUsd,
+    entrySolPriceUsd: pos.entrySolPriceUsd,
+    exitSolPriceUsd: solPriceUsd ?? null,
+  });
+}
+
 function manualCloseAccounting(
   pos: PositionRecord,
-  result: {
-    readonly isEmptyReap?: boolean | undefined;
-    readonly withdrawnUsd?: number | null | undefined;
-  },
+  result: ManualExitResult,
   config: Parameters<typeof liveCloseCostsFor>[1] & {
     readonly solPriceUsd?: number | undefined;
   },
 ): ManualCloseAccounting {
   const withdrawnUsd = result.withdrawnUsd ?? null;
-  const unmeasuredBasis =
-    !(result.isEmptyReap ?? false) &&
-    pos.positionPubKey !== null &&
-    (pos.entryOverheadUsd ?? null) === null;
-  if (unmeasuredBasis) return { withdrawnUsd, realizedPnlUsd: null, realizedPnlSol: null };
+  if (manualCloseBasisUnknown(pos, result))
+    return { withdrawnUsd, realizedPnlUsd: null, realizedPnlSol: null };
   const costs = liveCloseCostsFor(pos, config);
-  const realizedPnlUsd = computeClosePnl(withdrawnUsd, result.isEmptyReap, pos, costs);
-  // SOL twin of computeClosePnl's identity (adapter withdrawnUsd is already
-  // net of entry overhead, so basis = depositedUsd only). Empty reaps book
-  // USD 0 but no SOL figure — there is no measured proceeds to denominate.
-  const realizedPnlSol =
-    result.isEmptyReap || withdrawnUsd === null
-      ? null
-      : computeRealizedPnlSol({
-          proceedsUsd:
-            withdrawnUsd +
-            pos.cumulativeFeesClaimedUsd +
-            pos.cumulativeRewardsClaimedUsd -
-            liveCloseCostsUsd(costs),
-          basisUsd: pos.depositedUsd,
-          entrySolPriceUsd: pos.entrySolPriceUsd,
-          exitSolPriceUsd: config.solPriceUsd ?? null,
-        });
+  const sweptRewardUsd = pricedSweptRewardUsd(result);
+  const realizedPnlUsd = computeClosePnl(
+    withdrawnUsd,
+    result.isEmptyReap,
+    pos,
+    costs,
+    sweptRewardUsd,
+  );
+  const realizedPnlSol = manualClosePnlSol(
+    pos,
+    result,
+    withdrawnUsd,
+    costs,
+    sweptRewardUsd,
+    config.solPriceUsd,
+  );
   return { withdrawnUsd, realizedPnlUsd, realizedPnlSol };
 }
 
