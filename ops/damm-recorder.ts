@@ -1,0 +1,757 @@
+#!/usr/bin/env bun
+/**
+ * Paper-only forward recorder for Meteora DAMM v2 pools. This ops script owns
+ * a separate SQLite database and has no engine, wallet, or trading imports.
+ *
+ * Phase-1 audit: at $50, age-1h/hold-1h clone mean was -4.2% and median was
+ * -5.4%; all 15/15 top clones drained below $25 liquidity. The established
+ * sample was n=2 (beta). The 7-30d launch cohort cannot be estimated from
+ * today's pool lists because survivors are overrepresented, so this recorder
+ * discovers pools as they launch and follows them forward.
+ *
+ * GeckoTerminal supplies discovery and OHLCV; its reserve and 24h volume are
+ * retained as raw diagnostics. reserve_in_usd has shown 1000x errors on
+ * clones, so DexScreener liquidityUSD is the only reserve truth recorded.
+ * DAMM v2's Dex identity is Gecko dex_id `meteora-damm-v2`, DexScreener label
+ * `DYN2`, and program `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`. This
+ * recorder does not capture fee scheduler configuration or vault reserves.
+ *
+ * Usage: bun run ops/damm-recorder.ts [--once] [--db <path>] [--status]
+ * Default DB: PRISM_DAMM_RECORDER_DB or ./damm-recorder.db
+ */
+import { Database } from "bun:sqlite";
+import { Schema } from "effect";
+
+const GECKO_BASE = "https://api.geckoterminal.com/api/v2";
+const DEXSCREENER_BASE = "https://api.dexscreener.com/latest/dex/pairs/solana";
+const DAMM_V2_DEX_ID = "meteora-damm-v2";
+const GECKO_MIN_INTERVAL_MS = 2_500;
+const GECKO_429_BACKOFF_MS = 5_000;
+const DEXSCREENER_MIN_INTERVAL_MS = 1_000;
+const MAX_DISCOVERY_PAGES = 3;
+const MAX_OHLCV_PAGES = 3;
+const MAX_TRACKED_POOLS = 120;
+const MAX_AGE_MS = 31 * 24 * 60 * 60 * 1_000;
+const OHLCV_LIMIT = 1_000;
+const DEXSCREENER_BATCH_SIZE = 30;
+
+const NumericInputSchema = Schema.Union([Schema.Number, Schema.String]);
+const NumericSchema = Schema.Union([Schema.Number, Schema.NumberFromString]);
+const RelationshipSchema = Schema.Struct({
+  data: Schema.optional(Schema.Struct({ id: Schema.optional(Schema.String) })),
+});
+const GeckoPoolResourceSchema = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  attributes: Schema.optional(
+    Schema.Struct({
+      address: Schema.optional(Schema.String),
+      name: Schema.optional(Schema.String),
+      pool_created_at: Schema.optional(Schema.String),
+      reserve_in_usd: Schema.optional(NumericInputSchema),
+      volume_usd: Schema.optional(Schema.Struct({ h24: Schema.optional(NumericInputSchema) })),
+    }),
+  ),
+  relationships: Schema.optional(
+    Schema.Struct({
+      dex: Schema.optional(RelationshipSchema),
+      base_token: Schema.optional(RelationshipSchema),
+      quote_token: Schema.optional(RelationshipSchema),
+    }),
+  ),
+});
+const GeckoPoolPageSchema = Schema.Struct({
+  data: Schema.optional(Schema.Array(GeckoPoolResourceSchema)),
+});
+const OhlcvRowSchema = Schema.Array(NumericInputSchema);
+const OhlcvPayloadSchema = Schema.Struct({
+  data: Schema.optional(
+    Schema.Struct({
+      attributes: Schema.optional(
+        Schema.Struct({ ohlcv_list: Schema.optional(Schema.Array(OhlcvRowSchema)) }),
+      ),
+    }),
+  ),
+});
+const DexPairSchema = Schema.Struct({
+  chainId: Schema.optional(Schema.String),
+  pairAddress: Schema.optional(Schema.String),
+  labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  liquidity: Schema.optional(Schema.Struct({ usd: Schema.optional(NumericInputSchema) })),
+  priceUsd: Schema.optional(NumericInputSchema),
+});
+const DexPairsPayloadSchema = Schema.Struct({
+  pairs: Schema.optional(Schema.Array(DexPairSchema)),
+});
+
+type GeckoPoolResource = Schema.Schema.Type<typeof GeckoPoolResourceSchema>;
+type OhlcvPayload = Schema.Schema.Type<typeof OhlcvPayloadSchema>;
+type DexPairResource = Schema.Schema.Type<typeof DexPairSchema>;
+
+export interface DiscoveredPool {
+  readonly address: string;
+  readonly name: string;
+  readonly createdAtMs: number | null;
+  readonly token0Mint: string | null;
+  readonly token1Mint: string | null;
+  readonly geckoReserveUsd: number | null;
+  readonly geckoVolume24hUsd: number | null;
+}
+
+export interface OhlcvBar {
+  readonly tsSec: number;
+  readonly open: number;
+  readonly high: number;
+  readonly low: number;
+  readonly close: number;
+  readonly volumeUsd: number;
+}
+
+export interface DexPairObservation {
+  readonly address: string;
+  readonly liquidityUsd: number | null;
+  readonly priceUsd: number | null;
+}
+
+interface CliArgs {
+  readonly dbPath: string;
+  readonly statusOnly: boolean;
+}
+
+interface PoolSweepRow {
+  readonly address: string;
+  readonly created_at_ms: number;
+}
+
+interface MaxBarRow {
+  readonly max_ts_sec: number | null;
+}
+
+interface StatusRow {
+  readonly age_bucket: string;
+  readonly pool_count: number;
+  readonly bar_count: number;
+}
+
+interface StatusBucket {
+  readonly label: string;
+  readonly poolCount: number;
+  readonly barCount: number;
+}
+
+interface DbCounts {
+  readonly poolCount: number;
+  readonly barCount: number;
+}
+
+let lastGeckoRequestCompletedAtMs = 0;
+let lastDexScreenerRequestCompletedAtMs = 0;
+
+function stringValue(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : null;
+}
+
+function numericValue<T>(value: T): number | null {
+  try {
+    const parsed = Schema.decodeUnknownSync(NumericSchema)(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function positiveNumberValue<T>(value: T): number | null {
+  const parsed = numericValue(value);
+  return parsed !== null && parsed > 0 ? parsed : null;
+}
+
+function parseCreatedAtMs(value: string | undefined): number | null {
+  if (value === undefined) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function relationshipId(
+  value: GeckoPoolResource,
+  relationship: "dex" | "base_token" | "quote_token",
+): string | null {
+  return stringValue(value.relationships?.[relationship]?.data?.id);
+}
+
+function tokenMint(id: string | null): string | null {
+  if (id === null) return null;
+  return id.startsWith("solana_") ? id.slice("solana_".length) : null;
+}
+
+function poolAddress(value: GeckoPoolResource): string | null {
+  const attributeAddress = stringValue(value.attributes?.address);
+  if (attributeAddress !== null) return attributeAddress;
+  const id = stringValue(value.id);
+  return id?.startsWith("solana_") ? id.slice("solana_".length) : null;
+}
+
+function decodeGeckoPool<T>(raw: T): GeckoPoolResource | null {
+  try {
+    return Schema.decodeUnknownSync(GeckoPoolResourceSchema)(raw);
+  } catch {
+    return null;
+  }
+}
+
+function hasDammV2Identity(pool: GeckoPoolResource, allowMissingRelationship: boolean): boolean {
+  const dexId = relationshipId(pool, "dex");
+  return dexId === DAMM_V2_DEX_ID || (allowMissingRelationship && dexId === null);
+}
+
+function buildDiscoveredPool(pool: GeckoPoolResource, address: string): DiscoveredPool {
+  const attributes = pool.attributes;
+  return {
+    address,
+    name: stringValue(attributes?.name) ?? "",
+    createdAtMs: parseCreatedAtMs(attributes?.pool_created_at),
+    token0Mint: tokenMint(relationshipId(pool, "base_token")),
+    token1Mint: tokenMint(relationshipId(pool, "quote_token")),
+    geckoReserveUsd: positiveNumberValue(attributes?.reserve_in_usd),
+    geckoVolume24hUsd: numericValue(attributes?.volume_usd?.h24),
+  };
+}
+
+/** Parse a DAMM v2 GeckoTerminal pool resource; rejects other dex identities. */
+export function parseGeckoPool<T>(
+  raw: T,
+  allowMissingDexRelationship = false,
+): DiscoveredPool | null {
+  const pool = decodeGeckoPool(raw);
+  if (pool === null || !hasDammV2Identity(pool, allowMissingDexRelationship)) return null;
+  const address = poolAddress(pool);
+  if (address === null) return null;
+  return buildDiscoveredPool(pool, address);
+}
+
+export function parseGeckoPoolPage<T>(
+  raw: T,
+  allowMissingDexRelationship = false,
+): DiscoveredPool[] {
+  try {
+    const payload = Schema.decodeUnknownSync(GeckoPoolPageSchema)(raw);
+    return (payload.data ?? []).flatMap((resource) => {
+      const pool = parseGeckoPool(resource, allowMissingDexRelationship);
+      return pool === null ? [] : [pool];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function validTimestamp(tsSec: number | null): tsSec is number {
+  return tsSec !== null && Number.isInteger(tsSec) && tsSec > 0;
+}
+
+function validPriceSet(
+  prices: [number | null, number | null, number | null, number | null],
+): prices is [number, number, number, number] {
+  const [open, high, low, close] = prices;
+  return (
+    open !== null &&
+    high !== null &&
+    low !== null &&
+    close !== null &&
+    open > 0 &&
+    high > 0 &&
+    low > 0 &&
+    close > 0 &&
+    high >= low
+  );
+}
+
+function parseOhlcvRow<T>(raw: T): OhlcvBar | null {
+  let row: ReadonlyArray<number | string>;
+  try {
+    row = Schema.decodeUnknownSync(OhlcvRowSchema)(raw);
+  } catch {
+    return null;
+  }
+  if (row.length < 6) return null;
+  const tsSec = numericValue(row[0]);
+  const prices: [number | null, number | null, number | null, number | null] = [
+    positiveNumberValue(row[1]),
+    positiveNumberValue(row[2]),
+    positiveNumberValue(row[3]),
+    positiveNumberValue(row[4]),
+  ];
+  const volumeUsd = numericValue(row[5]);
+  if (!validTimestamp(tsSec) || !validPriceSet(prices)) return null;
+  if (volumeUsd === null || volumeUsd < 0) return null;
+  const [open, high, low, close] = prices;
+  return { tsSec, open, high, low, close, volumeUsd };
+}
+
+/** Parse GeckoTerminal OHLCV `ohlcv_list` rows, deduping by timestamp. */
+export function parseOhlcvBars<T>(raw: T): OhlcvBar[] {
+  let payload: OhlcvPayload;
+  try {
+    payload = Schema.decodeUnknownSync(OhlcvPayloadSchema)(raw);
+  } catch {
+    return [];
+  }
+  const rows = payload.data?.attributes?.ohlcv_list ?? [];
+  const byTimestamp = new Map<number, OhlcvBar>();
+  for (const row of rows) {
+    const parsed = parseOhlcvRow(row);
+    if (parsed !== null && !byTimestamp.has(parsed.tsSec)) byTimestamp.set(parsed.tsSec, parsed);
+  }
+  return [...byTimestamp.values()].sort((left, right) => right.tsSec - left.tsSec);
+}
+
+function parseDexPair(value: DexPairResource): DexPairObservation | null {
+  const address = stringValue(value.pairAddress);
+  if (address === null || value.chainId !== "solana") return null;
+  if (value.labels && !value.labels.includes("DYN2")) return null;
+  const liquidity = positiveNumberValue(value.liquidity?.usd);
+  const price = positiveNumberValue(value.priceUsd);
+  if (liquidity === null && price === null) return null;
+  return { address, liquidityUsd: liquidity, priceUsd: price };
+}
+
+/** Parse DexScreener pair rows for Solana pool addresses. */
+export function parseDexPairs<T>(raw: T): DexPairObservation[] {
+  let payload: Schema.Schema.Type<typeof DexPairsPayloadSchema>;
+  try {
+    payload = Schema.decodeUnknownSync(DexPairsPayloadSchema)(raw);
+  } catch {
+    return [];
+  }
+  const byAddress = new Map<string, DexPairObservation>();
+  for (const pair of payload.pairs ?? []) {
+    const parsed = parseDexPair(pair);
+    if (parsed !== null) byAddress.set(parsed.address, parsed);
+  }
+  return [...byAddress.values()];
+}
+
+/** Merge duplicate discoveries without erasing known metadata with nulls. */
+export function dedupeGeckoPools(pools: ReadonlyArray<DiscoveredPool>): DiscoveredPool[] {
+  const byAddress = new Map<string, DiscoveredPool>();
+  for (const pool of pools) {
+    const previous = byAddress.get(pool.address);
+    if (previous === undefined) {
+      byAddress.set(pool.address, pool);
+      continue;
+    }
+    byAddress.set(pool.address, {
+      address: pool.address,
+      name: pool.name.length > 0 ? pool.name : previous.name,
+      createdAtMs: pool.createdAtMs ?? previous.createdAtMs,
+      token0Mint: pool.token0Mint ?? previous.token0Mint,
+      token1Mint: pool.token1Mint ?? previous.token1Mint,
+      geckoReserveUsd: pool.geckoReserveUsd ?? previous.geckoReserveUsd,
+      geckoVolume24hUsd: pool.geckoVolume24hUsd ?? previous.geckoVolume24hUsd,
+    });
+  }
+  return [...byAddress.values()];
+}
+
+export function initializeDatabase(db: Database): void {
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pools (
+      address TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at_ms INTEGER,
+      token0_mint TEXT,
+      token1_mint TEXT,
+      first_seen_ms INTEGER NOT NULL,
+      last_seen_ms INTEGER NOT NULL,
+      gecko_reserve_usd REAL,
+      gecko_volume24h_usd REAL,
+      dex_liquidity_usd REAL,
+      dex_price_usd REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_damm_pools_created ON pools(created_at_ms DESC);
+    CREATE INDEX IF NOT EXISTS idx_damm_pools_last_seen ON pools(last_seen_ms DESC);
+    CREATE TABLE IF NOT EXISTS bars (
+      pool TEXT NOT NULL REFERENCES pools(address) ON DELETE CASCADE,
+      ts_sec INTEGER NOT NULL,
+      open REAL NOT NULL,
+      high REAL NOT NULL,
+      low REAL NOT NULL,
+      close REAL NOT NULL,
+      volume_usd REAL NOT NULL,
+      PRIMARY KEY (pool, ts_sec)
+    );
+    CREATE INDEX IF NOT EXISTS idx_damm_bars_ts ON bars(ts_sec DESC);
+  `);
+}
+
+/** Upsert de-duplicated discoveries, preserving each pool's first-seen time. */
+export function upsertDiscoveredPools(
+  db: Database,
+  pools: ReadonlyArray<DiscoveredPool>,
+  seenAtMs: number,
+): number {
+  const statement = db.query(`
+    INSERT INTO pools (
+      address, name, created_at_ms, token0_mint, token1_mint,
+      first_seen_ms, last_seen_ms, gecko_reserve_usd, gecko_volume24h_usd
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(address) DO UPDATE SET
+      name = CASE WHEN excluded.name = '' THEN pools.name ELSE excluded.name END,
+      created_at_ms = COALESCE(excluded.created_at_ms, pools.created_at_ms),
+      token0_mint = COALESCE(excluded.token0_mint, pools.token0_mint),
+      token1_mint = COALESCE(excluded.token1_mint, pools.token1_mint),
+      last_seen_ms = excluded.last_seen_ms,
+      gecko_reserve_usd = COALESCE(excluded.gecko_reserve_usd, pools.gecko_reserve_usd),
+      gecko_volume24h_usd = COALESCE(excluded.gecko_volume24h_usd, pools.gecko_volume24h_usd)
+  `);
+  for (const pool of pools) {
+    statement.run(
+      pool.address,
+      pool.name,
+      pool.createdAtMs,
+      pool.token0Mint,
+      pool.token1Mint,
+      seenAtMs,
+      seenAtMs,
+      pool.geckoReserveUsd,
+      pool.geckoVolume24hUsd,
+    );
+  }
+  return pools.length;
+}
+
+function updateDexObservations(
+  db: Database,
+  observations: ReadonlyArray<DexPairObservation>,
+): number {
+  const update = db.query(`
+    UPDATE pools SET
+      dex_liquidity_usd = COALESCE(?, dex_liquidity_usd),
+      dex_price_usd = COALESCE(?, dex_price_usd)
+    WHERE address = ?
+  `);
+  let updated = 0;
+  for (const observation of observations) {
+    const result = update.run(observation.liquidityUsd, observation.priceUsd, observation.address);
+    if (result.changes > 0) updated += 1;
+  }
+  return updated;
+}
+
+function parseArgs(argv: ReadonlyArray<string>): CliArgs {
+  let dbPath = process.env.PRISM_DAMM_RECORDER_DB ?? "./damm-recorder.db";
+  let statusOnly = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--status") {
+      statusOnly = true;
+      continue;
+    }
+    if (arg === "--once") continue;
+    if (arg === "--db") {
+      const next = argv[index + 1];
+      if (next === undefined || next.startsWith("--")) throw new Error("--db requires a path");
+      dbPath = next;
+      index += 1;
+      continue;
+    }
+    throw new Error(`Unknown argument: ${arg}`);
+  }
+  return { dbPath, statusOnly };
+}
+
+function sleep(durationMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, durationMs));
+}
+
+async function waitForGeckoSlot(): Promise<void> {
+  const elapsedMs = Date.now() - lastGeckoRequestCompletedAtMs;
+  const delayMs = Math.max(0, GECKO_MIN_INTERVAL_MS - elapsedMs);
+  if (delayMs > 0) await sleep(delayMs);
+}
+
+async function getGeckoResponse(url: string): Promise<Response> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await waitForGeckoSlot();
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    } finally {
+      lastGeckoRequestCompletedAtMs = Date.now();
+    }
+    if (response.status !== 429 || attempt === 1) return response;
+    await sleep(GECKO_429_BACKOFF_MS);
+  }
+  throw new Error("GeckoTerminal retry loop ended unexpectedly");
+}
+
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : "non-Error failure";
+}
+
+async function fetchGeckoResponse(url: string, label: string): Promise<Response | null> {
+  try {
+    const response = await getGeckoResponse(url);
+    if (!response.ok) {
+      console.warn(`[damm-recorder] ${label}: HTTP ${response.status}`);
+      return null;
+    }
+    return response;
+  } catch (error) {
+    console.warn(`[damm-recorder] ${label}: ${errorMessage(error)}`);
+    return null;
+  }
+}
+
+async function fetchGeckoPoolsPage(
+  url: string,
+  label: string,
+  allowMissingDexRelationship = false,
+): Promise<DiscoveredPool[]> {
+  const response = await fetchGeckoResponse(url, label);
+  if (response === null) return [];
+  try {
+    return parseGeckoPoolPage(await response.json(), allowMissingDexRelationship);
+  } catch (error) {
+    console.warn(`[damm-recorder] ${label}: ${errorMessage(error)}`);
+    return [];
+  }
+}
+
+async function fetchGeckoOhlcvPage(url: string, label: string): Promise<OhlcvBar[]> {
+  const response = await fetchGeckoResponse(url, label);
+  if (response === null) return [];
+  try {
+    return parseOhlcvBars(await response.json());
+  } catch (error) {
+    console.warn(`[damm-recorder] ${label}: ${errorMessage(error)}`);
+    return [];
+  }
+}
+
+async function discoverPools(): Promise<DiscoveredPool[]> {
+  const discoveries: DiscoveredPool[] = [];
+  for (let page = 1; page <= MAX_DISCOVERY_PAGES; page += 1) {
+    const url = `${GECKO_BASE}/networks/solana/new_pools?page=${page}`;
+    discoveries.push(...(await fetchGeckoPoolsPage(url, `new pools page ${page}`)));
+  }
+  const topPoolsUrl = `${GECKO_BASE}/networks/solana/dexes/${DAMM_V2_DEX_ID}/pools?page=1`;
+  discoveries.push(...(await fetchGeckoPoolsPage(topPoolsUrl, "DAMM v2 top-volume pools", true)));
+  return dedupeGeckoPools(discoveries);
+}
+
+function baseOhlcvUrl(address: string): string {
+  return `${GECKO_BASE}/networks/solana/pools/${encodeURIComponent(address)}/ohlcv/hour?aggregate=1&currency=usd&limit=${OHLCV_LIMIT}`;
+}
+
+function oldestBarTimestamp(bars: ReadonlyArray<OhlcvBar>): number | null {
+  let oldest: number | null = null;
+  for (const bar of bars) {
+    oldest = oldest === null ? bar.tsSec : Math.min(oldest, bar.tsSec);
+  }
+  return oldest;
+}
+
+function getLastStoredTimestamp(db: Database, address: string): number | null {
+  const row = db
+    .query<MaxBarRow, [string]>("SELECT MAX(ts_sec) AS max_ts_sec FROM bars WHERE pool = ?")
+    .get(address);
+  return row?.max_ts_sec ?? null;
+}
+
+async function fetchOhlcvPages(address: string, lowerBoundSec: number): Promise<OhlcvBar[]> {
+  const bars: OhlcvBar[] = [];
+  let beforeTimestamp: number | null = null;
+  for (let page = 0; page < MAX_OHLCV_PAGES; page += 1) {
+    const pagination = beforeTimestamp === null ? "" : `&before_timestamp=${beforeTimestamp}`;
+    const pageBars = await fetchGeckoOhlcvPage(
+      `${baseOhlcvUrl(address)}${pagination}`,
+      `OHLCV ${address} page ${page + 1}`,
+    );
+    if (pageBars.length === 0) break;
+    for (const bar of pageBars) {
+      if (bar.tsSec >= lowerBoundSec) bars.push(bar);
+    }
+    const oldest = oldestBarTimestamp(pageBars);
+    if (oldest === null || oldest <= lowerBoundSec) break;
+    beforeTimestamp = oldest - 1;
+  }
+  return bars;
+}
+
+function insertBars(db: Database, address: string, bars: ReadonlyArray<OhlcvBar>): number {
+  const insert = db.query(`
+    INSERT OR IGNORE INTO bars (pool, ts_sec, open, high, low, close, volume_usd)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  let inserted = 0;
+  for (const bar of bars) {
+    const result = insert.run(
+      address,
+      bar.tsSec,
+      bar.open,
+      bar.high,
+      bar.low,
+      bar.close,
+      bar.volumeUsd,
+    );
+    inserted += result.changes;
+  }
+  return inserted;
+}
+
+async function recordPoolBars(db: Database, pool: PoolSweepRow): Promise<number> {
+  const lastStoredSec = getLastStoredTimestamp(db, pool.address);
+  const createdAtSec = Math.floor(pool.created_at_ms / 1_000);
+  const lowerBoundSec = lastStoredSec ?? createdAtSec;
+  if (lowerBoundSec <= 0 || createdAtSec <= 0) return 0;
+  const bars = await fetchOhlcvPages(pool.address, lowerBoundSec);
+  return insertBars(db, pool.address, bars);
+}
+
+function eligiblePools(db: Database, nowMs: number): PoolSweepRow[] {
+  const cutoffMs = nowMs - MAX_AGE_MS;
+  return db
+    .query<PoolSweepRow, [number]>(`
+    SELECT address, created_at_ms
+    FROM pools
+    WHERE created_at_ms >= ?
+    ORDER BY created_at_ms DESC
+    LIMIT ${MAX_TRACKED_POOLS}
+  `)
+    .all(cutoffMs);
+}
+
+function chunk<T>(values: ReadonlyArray<T>, size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
+}
+
+async function waitForDexScreenerSlot(): Promise<void> {
+  const elapsedMs = Date.now() - lastDexScreenerRequestCompletedAtMs;
+  const delayMs = Math.max(0, DEXSCREENER_MIN_INTERVAL_MS - elapsedMs);
+  if (delayMs > 0) await sleep(delayMs);
+}
+
+async function fetchDexScreenerBatch(
+  addresses: ReadonlyArray<string>,
+): Promise<DexPairObservation[]> {
+  if (addresses.length === 0) return [];
+  await waitForDexScreenerSlot();
+  let response: Response;
+  try {
+    response = await fetch(`${DEXSCREENER_BASE}/${addresses.join(",")}`, {
+      signal: AbortSignal.timeout(20_000),
+    });
+  } finally {
+    lastDexScreenerRequestCompletedAtMs = Date.now();
+  }
+  if (!response.ok) {
+    console.warn(`[damm-recorder] DexScreener batch: HTTP ${response.status}`);
+    return [];
+  }
+  return parseDexPairs(await response.json());
+}
+
+async function recordDexScreener(
+  db: Database,
+  pools: ReadonlyArray<PoolSweepRow>,
+): Promise<number> {
+  const observations: DexPairObservation[] = [];
+  for (const batch of chunk(
+    pools.map((pool) => pool.address),
+    DEXSCREENER_BATCH_SIZE,
+  )) {
+    try {
+      observations.push(...(await fetchDexScreenerBatch(batch)));
+    } catch (error) {
+      console.warn(`[damm-recorder] DexScreener batch: ${errorMessage(error)}`);
+    }
+  }
+  return updateDexObservations(db, observations);
+}
+
+function poolAndBarCounts(db: Database): DbCounts {
+  const pools = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM pools").get();
+  const bars = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM bars").get();
+  return { poolCount: pools?.count ?? 0, barCount: bars?.count ?? 0 };
+}
+
+const AGE_BUCKETS = ["<1d", "1-7d", "7-30d", ">30d", "unknown"] as const;
+
+function statusBuckets(db: Database, nowMs: number): StatusBucket[] {
+  const dayMs = 24 * 60 * 60 * 1_000;
+  const rows = db
+    .query<StatusRow, []>(`
+    SELECT CASE
+      WHEN p.created_at_ms IS NULL THEN 'unknown'
+      WHEN p.created_at_ms >= ${nowMs - dayMs} THEN '<1d'
+      WHEN p.created_at_ms >= ${nowMs - 7 * dayMs} THEN '1-7d'
+      WHEN p.created_at_ms >= ${nowMs - 30 * dayMs} THEN '7-30d'
+      ELSE '>30d'
+    END AS age_bucket,
+    COUNT(DISTINCT p.address) AS pool_count,
+    COUNT(b.ts_sec) AS bar_count
+    FROM pools p
+    LEFT JOIN bars b ON b.pool = p.address
+    GROUP BY age_bucket
+  `)
+    .all();
+  const byLabel = new Map(rows.map((row) => [row.age_bucket, row]));
+  return AGE_BUCKETS.map((label) => {
+    const row = byLabel.get(label);
+    return { label, poolCount: row?.pool_count ?? 0, barCount: row?.bar_count ?? 0 };
+  });
+}
+
+function printStatus(db: Database, nowMs: number): void {
+  const totals = poolAndBarCounts(db);
+  console.log(`DAMM recorder: ${totals.poolCount} pools, ${totals.barCount} hourly bars`);
+  console.log("age bucket | pools | bars");
+  for (const bucket of statusBuckets(db, nowMs)) {
+    console.log(
+      `${bucket.label.padEnd(10)} | ${String(bucket.poolCount).padStart(5)} | ${bucket.barCount}`,
+    );
+  }
+}
+
+async function runSweep(db: Database, nowMs: number): Promise<void> {
+  const discoveries = await discoverPools();
+  const upserted = upsertDiscoveredPools(db, discoveries, nowMs);
+  const pools = eligiblePools(db, nowMs);
+  const dexUpdated = await recordDexScreener(db, pools);
+  let barsInserted = 0;
+  for (const pool of pools) {
+    barsInserted += await recordPoolBars(db, pool);
+  }
+  const totals = poolAndBarCounts(db);
+  console.log(
+    `[damm-recorder] sweep complete: discoveries=${upserted} ` +
+      `tracked=${pools.length} dex_updated=${dexUpdated} bars_inserted=${barsInserted} ` +
+      `total_pools=${totals.poolCount} total_bars=${totals.barCount}`,
+  );
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(Bun.argv.slice(2));
+  const db = new Database(args.dbPath, { create: true, readwrite: true });
+  try {
+    initializeDatabase(db);
+    if (args.statusOnly) {
+      printStatus(db, Date.now());
+      return;
+    }
+    await runSweep(db, Date.now());
+  } finally {
+    db.close();
+  }
+}
+
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(`[damm-recorder] fatal: ${errorMessage(error)}`);
+    process.exitCode = 1;
+  });
+}

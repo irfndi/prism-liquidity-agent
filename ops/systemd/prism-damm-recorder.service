@@ -1,0 +1,26 @@
+# Install after checking out the source repository at /root/prism-src, running
+# `bun install --frozen-lockfile` there, and creating /root/.local/share/prism-damm:
+#   sudo cp ops/systemd/prism-damm-recorder.service /etc/systemd/system/
+#   sudo cp ops/systemd/prism-damm-recorder.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now prism-damm-recorder.timer
+# This runs the source Bun script directly; it is not included in the Prism
+# engine/CLI bundles. No wallet, engine adapter, or trading process is started.
+
+[Unit]
+Description=Paper-only Meteora DAMM v2 forward recorder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/.local/share/prism-damm
+Environment=PRISM_DAMM_RECORDER_DB=/root/.local/share/prism-damm/damm-recorder.db
+ExecStart=/usr/local/bin/bun /root/prism-src/ops/damm-recorder.ts --once
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/root/.local/share/prism-damm
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=prism-damm-recorder
