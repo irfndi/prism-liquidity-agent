@@ -615,6 +615,9 @@ export interface AppConfig {
   readonly launchRunnerHalfWidthBins?: number;
   /** Runner scale-in knobs (Heart Attack step 2). */
   readonly launchRunnerScaleInEnabled?: boolean;
+  /** Winner scale-in: size UP a runner rising a full step above anchor with
+   *  positive equity (mirror of dip scale-in; shares step/size/max knobs). */
+  readonly launchWinnerScaleInEnabled?: boolean;
   readonly launchRunnerScaleInStepPct?: number;
   readonly launchRunnerScaleInSizePct?: number;
   readonly launchRunnerScaleInMaxSteps?: number;
@@ -2699,6 +2702,9 @@ const loadConfig = Effect.gen(function* () {
   const launchRunnerScaleInEnabled = yield* Config.Boolean("LAUNCH_RUNNER_SCALE_IN_ENABLED").pipe(
     Effect.orElseSucceed(() => true),
   );
+  const launchWinnerScaleInEnabled = yield* Config.Boolean("LAUNCH_WINNER_SCALE_IN_ENABLED").pipe(
+    Effect.orElseSucceed(() => false),
+  );
   const launchRunnerScaleInStepPct = yield* validatedNumber(
     "LAUNCH_RUNNER_SCALE_IN_STEP_PCT",
     0.01,
@@ -3008,6 +3014,7 @@ const loadConfig = Effect.gen(function* () {
     launchRunnerDrawdownPct,
     launchRunnerHalfWidthBins,
     launchRunnerScaleInEnabled,
+    launchWinnerScaleInEnabled,
     launchRunnerScaleInStepPct,
     launchRunnerScaleInSizePct,
     launchRunnerScaleInMaxSteps,
