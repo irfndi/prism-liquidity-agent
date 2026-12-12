@@ -944,6 +944,7 @@ interface EffectiveRealizedPosition {
   readonly entryOverheadUsd?: number | null | undefined;
   readonly realizedPnlSol?: number | null | undefined;
   readonly entrySolPriceUsd?: number | null | undefined;
+  readonly settlementCloseSolProceedsUsd?: number | null | undefined;
 }
 
 /**
@@ -982,11 +983,9 @@ function jobHasPositiveIntent(job: SettlementJobRecord): boolean {
 
 /**
  * SOL-denominated realized PnL for a settlement finalize (AX-R). Follows the
- * SAME effective-source rule as USD: computed from settlement output only
- * when the settlement figure is the one being booked (fill-in case);
- * otherwise the exit-time SOL booking is preserved verbatim (never clobbered
- * by a post-swap twin). Identity mirrors the USD fill: proceeds = outputUsd
- * + fees + rewards − close costs (execution cost cancels), basis = deposited.
+ * SAME effective-source rule as USD: computed only for a settlement fill-in;
+ * otherwise the exit-time SOL booking is preserved verbatim. Derive proceeds
+ * from the effective USD result so both denominations share one identity.
  */
 function settlementFinalizeRealizedPnlSol(input: {
   readonly position: EffectiveRealizedPosition & {
@@ -995,23 +994,80 @@ function settlementFinalizeRealizedPnlSol(input: {
     readonly cumulativeRewardsClaimedUsd: number;
   };
   readonly effectiveRealizedPnlUsd: number | null;
-  readonly outputUsd: number;
-  readonly closeCostsUsd: number;
   readonly exitSolPriceUsd: number | null | undefined;
 }): number | null {
   const settlementIsSource =
     input.position.realizedPnlUsd === null && input.effectiveRealizedPnlUsd !== null;
   if (!settlementIsSource) return input.position.realizedPnlSol ?? null;
   return computeRealizedPnlSol({
-    proceedsUsd:
-      input.outputUsd +
-      input.position.cumulativeFeesClaimedUsd +
-      input.position.cumulativeRewardsClaimedUsd -
-      input.closeCostsUsd,
+    proceedsUsd: input.effectiveRealizedPnlUsd + input.position.depositedUsd,
     basisUsd: input.position.depositedUsd,
     entrySolPriceUsd: input.position.entrySolPriceUsd,
     exitSolPriceUsd: input.exitSolPriceUsd,
   });
+}
+
+/** A stored close SOL component counts as priced only when finite and non-negative. */
+function isPricedCloseSolProceeds(value: number | null | undefined): boolean {
+  return value != null && Number.isFinite(value) && value >= 0;
+}
+
+/** Every job's output and execution cost is finite, and positive-intent legs sold for positive output. */
+function settlementJobsFullyPriced(
+  jobs: ReadonlyArray<SettlementJobRecord & { outputUsd: number; executionCostUsd: number }>,
+): boolean {
+  return jobs.every(
+    (job) =>
+      Number.isFinite(job.outputUsd) &&
+      Number.isFinite(job.executionCostUsd) &&
+      (!jobHasPositiveIntent(job) || job.outputUsd > 0),
+  );
+}
+
+/**
+ * Settlement-derived realized PnL for a completed group, or null when any
+ * component is unpriced. Job output is the post-swap SOL delta for non-SOL
+ * legs; the close's direct SOL leg is stored on the position and added once,
+ * its rent refund then removed with the measured entry overhead. Settlement
+ * slippage already lives in `outputUsd` (the execution-cost terms cancel),
+ * while gas, claims, and entry overhead debit proceeds. A priced gross below
+ * the measured overhead stays null rather than booking the floored remainder.
+ * Both-legs-or-NULL: a job that intended to sell a positive amount but
+ * confirmed with $0/non-finite output valued that leg at $0 — filling from
+ * the group total would book the missing leg as a loss.
+ */
+function settlementGroupRealizedUsd(input: {
+  readonly position: EffectiveRealizedPosition & {
+    readonly depositedUsd: number;
+    readonly cumulativeFeesClaimedUsd: number;
+    readonly cumulativeRewardsClaimedUsd: number;
+  };
+  readonly jobs: ReadonlyArray<
+    SettlementJobRecord & { outputUsd: number; executionCostUsd: number }
+  >;
+  readonly outputUsd: number;
+  readonly executionCostUsd: number;
+  readonly closeCostsUsd: number;
+}): number | null {
+  const closeSolProceedsUsd = input.position.settlementCloseSolProceedsUsd;
+  const closeSolPriced = isPricedCloseSolProceeds(closeSolProceedsUsd);
+  const settlementProceedsUsd = input.outputUsd + (closeSolPriced ? (closeSolProceedsUsd ?? 0) : 0);
+  const entryOverheadUsd = hasMeasuredEntryOverhead(input.position.entryOverheadUsd)
+    ? (input.position.entryOverheadUsd ?? 0)
+    : 0;
+  const grossProceedsUsd = settlementProceedsUsd + input.executionCostUsd;
+  const overheadCovered = entryOverheadUsd === 0 || grossProceedsUsd >= entryOverheadUsd;
+  const realizedPnlUsd = computeNetRealizedPnlUsd({
+    finalValueUsd: settlementProceedsUsd + input.executionCostUsd,
+    cumulativeFeesClaimedUsd: input.position.cumulativeFeesClaimedUsd,
+    cumulativeRewardsClaimedUsd: input.position.cumulativeRewardsClaimedUsd,
+    costBasisUsd: input.position.depositedUsd,
+    settlementCostUsd: input.executionCostUsd,
+    executionCostUsd: input.closeCostsUsd + entryOverheadUsd,
+  });
+  const outputsFullyPriced =
+    settlementJobsFullyPriced(input.jobs) && closeSolPriced && overheadCovered;
+  return outputsFullyPriced ? realizedPnlUsd : null;
 }
 
 /** Finalizes positions whose every settlement job confirmed (never clobbers withdrawal-priced PnL). */
@@ -1036,9 +1092,6 @@ function finalizeSettlementGroups(
       if (!position) continue;
       const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
       const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
-      // `outputUsd` is post-swap proceeds, so the exit leg's slippage is already
-      // inside it (`settlementCostUsd`/`executionCostUsd` cancel below). What no
-      // measured figure carries is gas and the claim transactions — those debit.
       const closeCostsUsd = liveCloseCostsUsd({
         positionSizeUsd: position.depositedUsd,
         ageDays: Math.max(input.now - position.timestamp, 0) / 86_400_000,
@@ -1046,34 +1099,20 @@ function finalizeSettlementGroups(
         harvestCostUsd: input.liveClaimTxCostUsd ?? 0,
         txCostUsd: input.liveCloseTxCostUsd ?? 0,
       });
-      const realizedPnlUsd = computeNetRealizedPnlUsd({
-        finalValueUsd: outputUsd + executionCostUsd,
-        cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd,
-        cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd,
-        costBasisUsd: position.depositedUsd,
-        settlementCostUsd: executionCostUsd,
-        executionCostUsd: closeCostsUsd,
+      const settlementRealizedPnlUsd = settlementGroupRealizedUsd({
+        position,
+        jobs: completeJobs,
+        outputUsd,
+        executionCostUsd,
+        closeCostsUsd,
       });
-      // Both-legs-or-NULL: a job that intended to sell a positive amount but
-      // confirmed with $0/non-finite output valued that leg at $0 — filling
-      // realized from the group total then books the missing leg as a loss
-      // (field: −100% of deposit on flat round trips). Keep the ledger value
-      // (or null); never fill from an incompletely priced group.
-      const outputsFullyPriced = completeJobs.every(
-        (job) =>
-          Number.isFinite(job.outputUsd) &&
-          Number.isFinite(job.executionCostUsd) &&
-          (!jobHasPositiveIntent(job) || job.outputUsd > 0),
-      );
       const effectiveRealizedPnlUsd = effectiveSettlementRealized(
         position,
-        outputsFullyPriced ? realizedPnlUsd : null,
+        settlementRealizedPnlUsd,
       );
       const realizedPnlSol = settlementFinalizeRealizedPnlSol({
         position,
         effectiveRealizedPnlUsd,
-        outputUsd,
-        closeCostsUsd,
         exitSolPriceUsd: input.solPriceUsd ?? null,
       });
       yield* input.db

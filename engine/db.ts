@@ -1234,6 +1234,20 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // The settlement swap output excludes a direct SOL withdrawal from the
+    // close transaction. Preserve that exit-priced leg for settlement PnL.
+    version: 35,
+    name: "settlement_close_sol_proceeds",
+    up(db) {
+      if (
+        hasTable(db, "positions") &&
+        !hasColumn(db, "positions", "settlement_close_sol_proceeds_usd")
+      ) {
+        db.exec("ALTER TABLE positions ADD COLUMN settlement_close_sol_proceeds_usd REAL");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

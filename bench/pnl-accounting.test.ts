@@ -1724,7 +1724,9 @@ describe("live lifecycle PnL accounting", () => {
         const events = yield* db.getPositionEvents("pool1");
         const feeClaims = yield* db.getUnreportedFeeClaims();
         const signalSnapshots = yield* db.getSignalSnapshots("pool1", 0, Date.now() + 60_000);
-        return { closed, events, feeClaims, signalSnapshots };
+        const settlementJobs = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        const position = yield* db.getPosition("pos-1");
+        return { closed, events, feeClaims, signalSnapshots, settlementJobs, position };
       }),
       layer,
     );
@@ -2140,6 +2142,24 @@ describe("live lifecycle PnL accounting", () => {
       sweepFeeUsd,
     });
     expect(finding.status).toBe("ok");
+  });
+
+  it("persists the direct close SOL leg outside the post-swap settlement jobs", async () => {
+    const outcome = await runLiveExitScenario({
+      attributed: true,
+      exit: exitResult({
+        withdrawnUsd: null,
+        withdrawnXAtomic: "1000000000",
+        withdrawnYAtomic: "5000000",
+        pendingFeeUsd: 0,
+      }),
+    });
+
+    expect(outcome.position?.settlementCloseSolProceedsUsd).toBe(150);
+    expect(outcome.settlementJobs).toHaveLength(1);
+    expect(outcome.settlementJobs[0]?.tokenMint).toBe(
+      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    );
   });
 
   it("records NULL realized when exit pricing is unresolved, but still closes with raw amounts", async () => {

@@ -48,6 +48,7 @@ function makePosition(
     paperExitedAt: number | null;
     entrySignalTimestamp: number | null;
     entrySignalSnapshotId: number | null;
+    settlementCloseSolProceedsUsd: number | null;
   }> = {},
 ) {
   const poolAddress = overrides.poolAddress ?? "Pool111111111111111111111111111111111111111";
@@ -84,6 +85,7 @@ function makePosition(
     cumulativeRewardsClaimedUsd: 0,
     closedAt: null,
     realizedPnlUsd: null,
+    settlementCloseSolProceedsUsd: overrides.settlementCloseSolProceedsUsd ?? null,
   };
 }
 
@@ -153,17 +155,26 @@ describe("DbService — positions", () => {
   });
   it("round-trips SOL-denominated fields (AX-R): entry price, close SOL, COALESCE guard", () => {
     const layer = makeLayer();
-    const pos = makePosition({ positionId: "paper-SOL1", poolAddress: "pool-sol" });
+    const pos = makePosition({
+      positionId: "paper-SOL1",
+      poolAddress: "pool-sol",
+      settlementCloseSolProceedsUsd: null,
+    });
 
     run(
       Effect.gen(function* () {
         const db = yield* DbService;
-        yield* db.savePosition({ ...pos, entrySolPriceUsd: 66.5 });
+        yield* db.savePosition({
+          ...pos,
+          entrySolPriceUsd: 66.5,
+          settlementCloseSolProceedsUsd: 19.34,
+        });
         // A later periodic save without the SOL stamp must not wipe it
         // (COALESCE upsert, same as entry_price_usd).
         yield* db.savePosition(pos);
         const open = yield* db.getPosition(pos.positionId);
         expect(open!.entrySolPriceUsd).toBe(66.5);
+        expect(open!.settlementCloseSolProceedsUsd).toBe(19.34);
         expect(open!.realizedPnlSol).toBeNull();
         // Close with the SOL twin; both denominations persist on the row.
         yield* db.closePosition(pos.positionId, 1.0488, 0);

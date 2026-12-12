@@ -463,13 +463,13 @@ describe("Signal staging", () => {
         .get() as { fee_il_known: number; volume_auth_known: number; bin_util_known: number };
       expect(legacy).toEqual({ fee_il_known: 0, volume_auth_known: 0, bin_util_known: 0 });
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 34,
+        version: 35,
       });
       db.close();
 
       const reopened = createDatabase(dbPath);
       expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 34,
+        version: 35,
       });
       reopened.close();
     } finally {
