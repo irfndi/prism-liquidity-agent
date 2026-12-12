@@ -276,8 +276,9 @@ export function clearTokenRiskCache(): void {
 }
 
 /** Serve fresh cache hits into `result` and return the mints that need a
- *  network fetch. Expired REAL signals are served as resilience in case the
- *  refresh fails; expired negative entries stay omitted. */
+ *  network fetch. Expired hard-risk signals remain fail-closed during a
+ *  refresh failure, but verification is downgraded because it is an
+ *  exemption and must never outlive its TTL. */
 function collectCachedSignals(
   mints: ReadonlyArray<string>,
   ttlMs: number,
@@ -290,9 +291,11 @@ function collectCachedSignals(
     if (entry === undefined) {
       toFetch.push(mint);
     } else if (now - entry.fetchedAt >= ttlMs) {
-      // Expired: re-fetch. A stale REAL signal is served as resilience in case
-      // the refresh fails; a stale negative entry stays omitted.
-      if (entry.signal !== UNKNOWN_TOKEN_RISK_SIGNAL) result.set(mint, entry.signal);
+      // Expired: re-fetch. Keep hard-risk flags during an outage, but an
+      // expired verification cannot continue to exempt a freeze-enabled mint.
+      if (entry.signal !== UNKNOWN_TOKEN_RISK_SIGNAL) {
+        result.set(mint, { ...entry.signal, isVerified: null });
+      }
       toFetch.push(mint);
     } else if (entry.signal !== UNKNOWN_TOKEN_RISK_SIGNAL) {
       // Fresh real signal: serve from cache, no network call. A fresh negative

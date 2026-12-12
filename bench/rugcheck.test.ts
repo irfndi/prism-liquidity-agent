@@ -1,5 +1,10 @@
-import { describe, it, expect } from "vitest";
-import { parseRugCheckReport, getRugCheckReport } from "../engine/rugcheck-service.js";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import {
+  clearRugCheckReportCache,
+  getCachedRugCheckReport,
+  parseRugCheckReport,
+  getRugCheckReport,
+} from "../engine/rugcheck-service.js";
 
 // Live-verified payload (2026-08-05, ANTFUN CWZ6BsdnjkDVTGkmL6bGbJXXig6ceef12KvyGQW14cMt):
 // score_normalised 56 = RISKY (higher=riskier); has danger risks + topHolders.
@@ -161,5 +166,53 @@ describe("getRugCheckReport", () => {
     };
     await getRugCheckReport("abc123", { fetchImpl, baseUrl: "https://x.example/v1" });
     expect(calledUrl).toBe("https://x.example/v1/tokens/abc123/report");
+  });
+});
+
+describe("getCachedRugCheckReport", () => {
+  afterEach(() => {
+    clearRugCheckReportCache();
+    vi.useRealTimers();
+  });
+
+  it("retries a cached failure after its short retry TTL", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response("{}", { status: 404 })
+        : new Response(JSON.stringify(LIVE_JITO), { status: 200 });
+    };
+
+    expect(await getCachedRugCheckReport("retry-mint", { fetchImpl })).toBeNull();
+    expect(await getCachedRugCheckReport("retry-mint", { fetchImpl })).toBeNull();
+    expect(calls).toBe(1);
+
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(await getCachedRugCheckReport("retry-mint", { fetchImpl })).not.toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it("refetches a clean report after the success TTL", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let calls = 0;
+    const cleanReport = {
+      ...LIVE_JITO,
+      token: { mintAuthority: null, freezeAuthority: null },
+      risks: [],
+    };
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response(JSON.stringify(cleanReport), { status: 200 });
+    };
+
+    await getCachedRugCheckReport("clean-mint", { fetchImpl });
+    await getCachedRugCheckReport("clean-mint", { fetchImpl });
+    expect(calls).toBe(1);
+
+    vi.setSystemTime(Date.now() + 61 * 60_000);
+    await getCachedRugCheckReport("clean-mint", { fetchImpl });
+    expect(calls).toBe(2);
   });
 });

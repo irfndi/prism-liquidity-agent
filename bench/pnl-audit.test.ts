@@ -75,6 +75,17 @@ describe("auditRow", () => {
     expect(finding.driftUsd).toBeCloseTo(2.0, 9);
   });
 
+  it("flags non-finite USD as drift instead of letting NaN compare equal", () => {
+    const finding = auditRow(row({ realizedPnlUsd: Number.NaN }));
+    expect(finding.status).toBe("drift");
+    expect(finding.reason).toContain("non-finite realizedPnlUsd");
+
+    const audit = auditRows([row({ realizedPnlUsd: Number.POSITIVE_INFINITY })]);
+    expect(audit.counts.drift).toBe(1);
+    expect(audit.reportedUsd).toBe(0);
+    expect(audit.adjustedUsd).toBe(0);
+  });
+
   it("treats an unpriced close as n/a, never as drift", () => {
     const finding = auditRow(row({ realizedPnlUsd: null, withdrawnUsd: null }));
     expect(finding.status).toBe("unpriced");

@@ -4,6 +4,73 @@ import { BlacklistService, type BlacklistApi } from "./services.js";
 import { BlacklistError } from "./errors.js";
 import defaultDeployerBlacklist from "./data/deployer-blacklist.json" with { type: "json" };
 import defaultTokenBlacklist from "./data/token-blacklist.json" with { type: "json" };
+import type { JsonValue } from "./services.js";
+
+function isJsonArray(value: JsonValue): value is ReadonlyArray<JsonValue> {
+  return Array.isArray(value);
+}
+
+function isJsonString(value: JsonValue): value is string {
+  return Object.prototype.toString.call(value) === "[object String]";
+}
+
+function parseBlacklistEntries(value: JsonValue): Set<string> | null {
+  if (!isJsonArray(value)) return null;
+  const entries: string[] = [];
+  for (const item of value) {
+    if (!isJsonString(item)) return null;
+    entries.push(item);
+  }
+  return new Set(entries);
+}
+
+function blacklistFileSignature(path: string): string | null {
+  try {
+    const stat = fs.statSync(path);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return "missing";
+    console.error(`Failed to inspect blacklist from ${path}: ${String(err)}`);
+    return null;
+  }
+}
+
+function readBlacklistSet(path: string): Set<string> | null {
+  try {
+    // SAFETY: JSON.parse returns only JSON primitives, arrays, and objects.
+    const parsed = JSON.parse(fs.readFileSync(path, "utf-8")) as JsonValue;
+    const entries = parseBlacklistEntries(parsed);
+    if (entries === null) throw new Error("expected a JSON array of strings");
+    return entries;
+  } catch (err) {
+    console.error(`Failed to load blacklist from ${path}: ${String(err)}`);
+    return null;
+  }
+}
+
+function createBlacklistSet(path: string, defaultSet: ReadonlyArray<string>): () => Set<string> {
+  let values = new Set(defaultSet);
+  let loadedSignature: string | null = null;
+
+  function refresh(): void {
+    const signature = blacklistFileSignature(path);
+    if (signature === null || signature === loadedSignature) return;
+    if (signature === "missing") {
+      values = new Set(defaultSet);
+      loadedSignature = signature;
+      return;
+    }
+    const loaded = readBlacklistSet(path);
+    if (loaded !== null) values = loaded;
+    loadedSignature = signature;
+  }
+
+  refresh();
+  return () => {
+    refresh();
+    return values;
+  };
+}
 
 export const BlacklistLive = (opts: {
   deployerBlacklistPath: string;
@@ -13,27 +80,18 @@ export const BlacklistLive = (opts: {
     BlacklistService,
     BlacklistService.of(
       ((): BlacklistApi => {
-        function loadSet(path: string, defaultSet: ReadonlyArray<string>): Set<string> {
-          try {
-            if (!fs.existsSync(path)) return new Set(defaultSet);
-            // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-            const data = JSON.parse(fs.readFileSync(path, "utf-8")) as ReadonlyArray<string>;
-            return new Set(data);
-          } catch (err) {
-            console.error(`Failed to load blacklist from ${path}: ${String(err)}`);
-            return new Set(defaultSet);
-          }
-        }
-
-        const deployerSet = loadSet(opts.deployerBlacklistPath, defaultDeployerBlacklist);
-        const tokenSet = loadSet(opts.tokenBlacklistPath, defaultTokenBlacklist);
+        const deployerSet = createBlacklistSet(
+          opts.deployerBlacklistPath,
+          defaultDeployerBlacklist,
+        );
+        const tokenSet = createBlacklistSet(opts.tokenBlacklistPath, defaultTokenBlacklist);
 
         function isDeployerBlacklisted(deployer: string): boolean {
-          return deployerSet.has(deployer);
+          return deployerSet().has(deployer);
         }
 
         function isTokenBlacklisted(mint: string): boolean {
-          return tokenSet.has(mint);
+          return tokenSet().has(mint);
         }
 
         return {
@@ -41,7 +99,9 @@ export const BlacklistLive = (opts: {
           isTokenBlacklisted,
           checkPool(poolAddress, tokenXMint, tokenYMint, tokenXDeployer, tokenYDeployer) {
             return Effect.gen(function* () {
-              if (isTokenBlacklisted(tokenXMint)) {
+              const tokens = tokenSet();
+              const deployers = deployerSet();
+              if (tokens.has(tokenXMint)) {
                 return yield* Effect.fail(
                   new BlacklistError({
                     message: `Token X ${tokenXMint} is blacklisted`,
@@ -49,7 +109,7 @@ export const BlacklistLive = (opts: {
                   }),
                 );
               }
-              if (isTokenBlacklisted(tokenYMint)) {
+              if (tokens.has(tokenYMint)) {
                 return yield* Effect.fail(
                   new BlacklistError({
                     message: `Token Y ${tokenYMint} is blacklisted`,
@@ -57,7 +117,7 @@ export const BlacklistLive = (opts: {
                   }),
                 );
               }
-              if (tokenXDeployer && isDeployerBlacklisted(tokenXDeployer)) {
+              if (tokenXDeployer && deployers.has(tokenXDeployer)) {
                 return yield* Effect.fail(
                   new BlacklistError({
                     message: `Token X deployer ${tokenXDeployer} is blacklisted`,
@@ -65,7 +125,7 @@ export const BlacklistLive = (opts: {
                   }),
                 );
               }
-              if (tokenYDeployer && isDeployerBlacklisted(tokenYDeployer)) {
+              if (tokenYDeployer && deployers.has(tokenYDeployer)) {
                 return yield* Effect.fail(
                   new BlacklistError({
                     message: `Token Y deployer ${tokenYDeployer} is blacklisted`,

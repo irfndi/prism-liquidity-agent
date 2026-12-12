@@ -8,7 +8,11 @@ import {
   marketLegPasses,
   type MarketGateConfig,
 } from "../engine/market-gate.js";
-import { parsedMintHasTransferFee, type ParsedMintInfo } from "../engine/adapter-service.js";
+import {
+  hasParsedMintAuthorities,
+  parsedMintHasTransferFee,
+  type ParsedMintInfo,
+} from "../engine/adapter-service.js";
 import { asOwner } from "./helpers.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
@@ -277,5 +281,24 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
         ],
       }),
     ).toBe(true);
+  });
+});
+
+describe("hasParsedMintAuthorities (adapter mint safety parse)", () => {
+  it("accepts explicit null authorities as a parsed, renounced mint", () => {
+    expect(hasParsedMintAuthorities({ mintAuthority: null, freezeAuthority: null })).toBe(true);
+  });
+
+  it("keeps null account values and incomplete payloads unknown", () => {
+    expect(hasParsedMintAuthorities(null)).toBe(false);
+    expect(hasParsedMintAuthorities(undefined)).toBe(false);
+    expect(hasParsedMintAuthorities({ mintAuthority: null })).toBe(false);
+    expect(hasParsedMintAuthorities({ mintAuthority: null, freezeAuthority: undefined })).toBe(
+      false,
+    );
+  });
+
+  it("rejects malformed authority values instead of coercing them to revoked", () => {
+    expect(hasParsedMintAuthorities({ mintAuthority: 1, freezeAuthority: null })).toBe(false);
   });
 });

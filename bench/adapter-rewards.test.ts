@@ -372,6 +372,25 @@ describe("AdapterService.claimRewards", () => {
     }
   });
 
+  it("records a reward whose USD multiplication overflows as unpriced", async () => {
+    dlmmState.current = makeFakeDlmm({ positionData: makePositionData() });
+    mockRpcSendPipeline();
+    mockRewardMintDecimals(6);
+    const restore = mockPrices({ [REWARD_MINT.toBase58()]: 1e308 });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.claimRewards(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      expect(result.rewards).toHaveLength(1);
+      expect(result.rewards[0]?.amountUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
   it("(v) second cycle after a claim is a no-op (no double-claim)", async () => {
     // First cycle: rewards pending. After the claim the on-chain pending
     // amounts reset to zero — the next cycle must skip without calling the SDK.
