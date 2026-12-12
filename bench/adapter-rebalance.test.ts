@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { asOwner } from "./helpers.js";
 import type { PositionData, RebalanceWithDeposit, RebalanceWithWithdraw } from "@meteora-ag/dlmm";
+import DLMM, { MAX_ACTIVE_BIN_SLIPPAGE } from "@meteora-ag/dlmm";
 import { Effect, Layer } from "effect";
 import {
   Connection,
@@ -17,7 +18,11 @@ import {
 } from "@meteora-ag/dlmm";
 import bs58 from "bs58";
 import { AdapterService } from "../engine/services.js";
-import { makeAdapterLive } from "../engine/adapter-service.js";
+import {
+  makeAdapterLive,
+  wrapSdkRebalancePosition,
+  type DlmmCreate,
+} from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -186,6 +191,7 @@ const walletPrivateKey = bs58.encode(walletKeypair.secretKey);
 
 function makeAdapterLayer(
   overrides: Parameters<typeof defaultAppConfig>[0] = {},
+  createDlmm: DlmmCreate = createFakeDlmm,
 ): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
     ConfigService,
@@ -203,7 +209,7 @@ function makeAdapterLayer(
   const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   return Layer.provide(
-    makeAdapterLive(createFakeDlmm),
+    makeAdapterLive(createDlmm),
     Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(":memory:"))),
   ) as Layer.Layer<AdapterService, never, never>;
 }
@@ -475,6 +481,165 @@ describe("adapter.rebalancePosition (atomic via SDK rebalancePosition)", () => {
 
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     expect((err as { message: string }).message).toContain("No wallet");
+  });
+});
+
+// ─── SDK rebalance wrapper (production wiring via wrapSdkRebalancePosition) ──
+// Every test above injects `createFakeDlmm`, bypassing the wrapper the
+// DEFAULT factory in makeAdapterLive applies around the real
+// dlmm.rebalancePosition (wrapSdkRebalancePosition). These tests apply that
+// same wrapper to the fake client — mirroring the production factory one
+// line for one — so the wrapper itself is under test. It previously called
+// client.rebalancePosition AFTER Object.assign had replaced that property
+// with the wrapper, recursing until "Maximum call stack size exceeded" on
+// 100% of live rebalances while every injected-fake test stayed green.
+
+/** A simulation fixture built like the real SDK RebalancePositionResponse. */
+function makeSdkRebalanceSimulation(positionData: FakePositionData) {
+  return {
+    rebalancePosition: {
+      address: new PublicKey(POSITION_ADDRESS),
+      lowerBinId: new BN(positionData.lowerBinId),
+      upperBinId: new BN(positionData.upperBinId),
+      lbPair: { activeId: ACTIVE_BIN_ID, binStep: BIN_STEP },
+      owner: walletKeypair.publicKey,
+      shouldClaimFee: false,
+      shouldClaimReward: false,
+      rebalancePositionBinData: [
+        {
+          binId: positionData.lowerBinId,
+          price: "1",
+          pricePerToken: "1",
+          amountX: new BN(positionData.totalXAmount),
+          amountY: new BN(positionData.totalYAmount),
+          claimableRewardAmount: [new BN(0), new BN(0)],
+          claimableFeeXAmount: new BN(0),
+          claimableFeeYAmount: new BN(0),
+        },
+      ],
+      activeBin: null,
+      currentTimestamp: new BN(0),
+    },
+    simulationResult: {
+      amountXDeposited: new BN(positionData.totalXAmount),
+      amountYDeposited: new BN(positionData.totalYAmount),
+      actualAmountXDeposited: new BN(positionData.totalXAmount),
+      actualAmountYDeposited: new BN(positionData.totalYAmount),
+      actualAmountXWithdrawn: new BN(0),
+      actualAmountYWithdrawn: new BN(0),
+      rewardAmountsClaimed: [new BN(0), new BN(0)],
+      depositParams: [
+        {
+          minDeltaId: 4990 - ACTIVE_BIN_ID,
+          maxDeltaId: 5030 - ACTIVE_BIN_ID,
+          x0: new BN(0),
+          y0: new BN(0),
+          deltaX: new BN(0),
+          deltaY: new BN(0),
+          bitFlag: 0,
+          padding: Array(16).fill(0),
+          favorXInActiveId: false,
+        },
+      ],
+      withdrawParams: [
+        {
+          minBinId: positionData.lowerBinId,
+          maxBinId: positionData.upperBinId,
+          bps: 10_000,
+          padding: Array(16).fill(0),
+        },
+      ],
+      rentalCostLamports: new BN(0),
+    },
+    binArrayCost: 2 * BIN_ARRAY_FEE_SOL,
+    binArrayCount: 2,
+    binArrayExistence: new Set<string>(),
+    bitmapExtensionCost: BITMAP_FEE_SOL,
+  };
+}
+
+describe("adapter.rebalancePosition through wrapSdkRebalancePosition", () => {
+  it("delegates to the SDK rebalancePosition exactly once (no wrapper self-recursion)", async () => {
+    const positionData = makePositionData();
+    const fake = makeFakeDlmm({ positionData });
+    const simulation = makeSdkRebalanceSimulation(positionData);
+    fake.simulateRebalancePosition = vi.fn(async () => simulation);
+
+    let sdkArgs: Parameters<InstanceType<typeof DLMM>["rebalancePosition"]> | null = null;
+    // Hold the spy itself: the wrapper replaces client.rebalancePosition
+    // with its wrapper, so asserting on fake.rebalancePosition afterwards
+    // would inspect the wrapper, not the SDK method.
+    const sdkRebalancePosition = vi.fn(async function (
+      this: typeof fake,
+      sim: Parameters<InstanceType<typeof DLMM>["rebalancePosition"]>[0],
+      maxActiveBinSlippage: BN,
+      rentPayer?: PublicKey,
+      slippage?: number,
+    ) {
+      sdkArgs = [sim, maxActiveBinSlippage, rentPayer, slippage];
+      return {
+        initBinArrayInstructions: [makeIx()],
+        rebalancePositionInstruction: [makeIx(), makeIx()],
+      };
+    });
+    Object.assign(fake, { rebalancePosition: sdkRebalancePosition });
+    // Mirrors the production default factory: wrapSdkRebalancePosition(client).
+    const wrappedFactory: DlmmCreate = async () => wrapSdkRebalancePosition(fake);
+    const sent = mockRpcSendPipeline();
+
+    const result = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.rebalancePosition(POOL_ADDRESS, POSITION_ADDRESS, 4990, 5030);
+        }),
+        makeAdapterLayer({}, wrappedFactory),
+      ),
+    );
+
+    // The wrapper validated the simulation, then called the ORIGINAL SDK
+    // method once — bound to the client, with the simulation passed through
+    // by identity and the adapter's slippage/rent-payer arguments intact.
+    expect(sdkRebalancePosition).toHaveBeenCalledTimes(1);
+    expect(sdkRebalancePosition.mock.instances[0]).toBe(fake);
+    expect(sdkArgs).not.toBeNull();
+    const args = sdkArgs!;
+    expect(args[0]).toBe(simulation);
+    expect(args[1].toNumber()).toBe(MAX_ACTIVE_BIN_SLIPPAGE);
+    expect(args[2]?.toBase58()).toBe(walletKeypair.publicKey.toBase58());
+    expect(args[3]).toBe(10);
+    // The SDK-built instructions are what actually get sent.
+    expect(sent).toHaveLength(2);
+    expect(result.positionPubKey).toBe(POSITION_ADDRESS);
+    expect(result.txSignatures).toEqual(["mock-sig-1", "mock-sig-2"]);
+  });
+
+  it("rejects a simulation missing the SDK response shape without calling the SDK rebalance", async () => {
+    const positionData = makePositionData();
+    const fake = makeFakeDlmm({ positionData });
+    const sdkRebalancePosition = fake.rebalancePosition;
+    // Degenerate simulation: neither rebalancePosition nor simulationResult.
+    Object.assign(fake, { simulateRebalancePosition: vi.fn(async () => ({})) });
+    const wrappedFactory: DlmmCreate = async () => wrapSdkRebalancePosition(fake);
+    mockRpcSendPipeline();
+
+    const err = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter
+            .rebalancePosition(POOL_ADDRESS, POSITION_ADDRESS, 4990, 5030)
+            .pipe(Effect.flip);
+        }),
+        makeAdapterLayer({}, wrappedFactory),
+      ),
+    );
+
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    expect((err as { message: string }).message).toContain(
+      "Invalid SDK rebalance simulation response",
+    );
+    expect(sdkRebalancePosition).not.toHaveBeenCalled();
   });
 });
 

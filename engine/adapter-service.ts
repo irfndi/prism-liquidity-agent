@@ -1307,6 +1307,33 @@ function isSdkRebalanceResponse(
   return "rebalancePosition" in value && "simulationResult" in value;
 }
 
+/**
+ * Wrap an SDK client's `rebalancePosition` with the simulation-shape guard
+ * the adapter's truncated simulation type requires, delegating to the SDK
+ * method with the full simulation response. The SDK method is captured
+ * (bound) BEFORE the wrapper replaces it on the client — resolving
+ * `client.rebalancePosition` inside the wrapper after assignment recursed
+ * into the wrapper itself until stack overflow (100% of live rebalances).
+ */
+export function wrapSdkRebalancePosition<T extends Pick<DLMM, "rebalancePosition">>(
+  client: T,
+): Omit<T, "rebalancePosition"> & Pick<MeteoraDlmmClient, "rebalancePosition"> {
+  const sdkRebalancePosition = client.rebalancePosition.bind(client);
+  return Object.assign(client, {
+    rebalancePosition: async (
+      simulation: MeteoraDlmmRebalanceSimulation,
+      maxActiveBinSlippage: BN,
+      rentPayer?: PublicKey,
+      slippage?: number,
+    ) => {
+      if (!isSdkRebalanceResponse(simulation)) {
+        throw new Error("Invalid SDK rebalance simulation response");
+      }
+      return sdkRebalancePosition(simulation, maxActiveBinSlippage, rentPayer, slippage);
+    },
+  });
+}
+
 interface TokenMeta {
   readonly symbol: string;
   readonly decimals: number;
@@ -2183,19 +2210,7 @@ function buildRewardClaimSlots(
 export const makeAdapterLive = (
   createDlmm: DlmmCreate = async (connection, publicKey, options) => {
     const client = await DLMM.create(connection, publicKey, options);
-    return Object.assign(client, {
-      rebalancePosition: async (
-        simulation: MeteoraDlmmRebalanceSimulation,
-        maxActiveBinSlippage: BN,
-        rentPayer?: PublicKey,
-        slippage?: number,
-      ) => {
-        if (!isSdkRebalanceResponse(simulation)) {
-          throw new Error("Invalid SDK rebalance simulation response");
-        }
-        return client.rebalancePosition(simulation, maxActiveBinSlippage, rentPayer, slippage);
-      },
-    });
+    return wrapSdkRebalancePosition(client);
   },
 ) =>
   Layer.effect(
