@@ -457,7 +457,8 @@ function subsOf(tree: CommandTree, top: string): Set<string> {
   return subs;
 }
 
-function addSubcommand(tree: CommandTree, parent: string, child: string): void {
+function addSubcommand(tree: CommandTree, parent: string, rawChild: string): void {
+  const child = rawChild.trim().split(/\s+/)[0] ?? "";
   if (parent.length > 0 && child.length > 0) subsOf(tree, parent).add(child);
 }
 
@@ -514,11 +515,14 @@ type VarMaps = ReadonlyMap<string, string>;
 function linkCommand(
   tree: CommandTree,
   receiver: string,
-  child: string,
+  rawChild: string,
   declared: VarMaps,
   imported: VarMaps,
   globalVars: VarMaps,
 ): void {
+  // Command declarations may carry positional args (`"pool <address>"`);
+  // the command name is the first token.
+  const child = rawChild.trim().split(/\s+/)[0] ?? "";
   if (child.length === 0) return;
   if (receiver === "program") {
     subsOf(tree, child);

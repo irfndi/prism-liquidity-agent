@@ -64,6 +64,7 @@ import {
   POSITION_HEAD_SLICE,
   POSITION_TAIL_SLICE,
   decodePositionHead,
+  decodePositionOwner,
   decodePositionTail,
   positionLbPairFilter,
   positionOwnerFilter,
@@ -162,6 +163,21 @@ export interface MeteoraDlmmPositionData {
   readonly rewardOneExcludeTransferFee: BN;
   readonly rewardTwoExcludeTransferFee: BN;
   readonly lastUpdatedAt: number;
+  // Explorer-only fields the SDK position read carries at runtime; optional
+  // so hand-built fixtures/constructions compile unchanged.
+  readonly owner?: PublicKey;
+  readonly feeOwner?: PublicKey;
+  readonly totalClaimedFeeXAmount?: BN;
+  readonly totalClaimedFeeYAmount?: BN;
+  readonly positionBinData?: ReadonlyArray<{
+    readonly binId: number;
+    readonly positionXAmount: string;
+    readonly positionYAmount: string;
+    readonly positionLiquidity: string;
+    readonly binLiquidity: string;
+    readonly positionFeeXAmount: string;
+    readonly positionFeeYAmount: string;
+  }>;
 }
 
 export interface MeteoraDlmmPosition {
@@ -2614,6 +2630,8 @@ export const makeAdapterLive = (
       interface PositionHeadRow {
         readonly pubkey: PublicKey;
         readonly poolAddress: string;
+        /** Decoded only on the ownerless (pool-wide) crawl; undefined otherwise. */
+        readonly owner?: string | undefined;
       }
 
       interface PositionHeadRead {
@@ -2624,6 +2642,7 @@ export const makeAdapterLive = (
       interface PositionSliceRow {
         readonly pubkey: string;
         readonly poolAddress: string;
+        readonly owner: string | null;
         readonly lowerBinId: number | null;
         readonly upperBinId: number | null;
       }
@@ -2635,12 +2654,16 @@ export const makeAdapterLive = (
        * range so it cannot be mistaken for an absent position or range 0-0.
        */
       function fetchPositionHeads(
-        walletAddress: string,
+        walletAddress: string | null,
         lbPairAddress?: string,
       ): Effect.Effect<PositionHeadRead, Error> {
         return Effect.gen(function* () {
-          const wallet = new PublicKey(walletAddress);
-          const filters = [positionV2Filter(), positionOwnerFilter(wallet)];
+          // Ownerless (null wallet) is the explorer's pool-wide crawl: no
+          // owner memcmp, and a 72 B slice so `owner@40` decodes locally.
+          const filters = [positionV2Filter()];
+          if (walletAddress !== null) {
+            filters.push(positionOwnerFilter(new PublicKey(walletAddress)));
+          }
           if (lbPairAddress !== undefined) {
             filters.push(positionLbPairFilter(new PublicKey(lbPairAddress)));
           }
@@ -2648,7 +2671,8 @@ export const makeAdapterLive = (
             conn.getProgramAccounts(DLMM_PROGRAM_ID, {
               encoding: "base64",
               filters,
-              dataSlice: { ...POSITION_HEAD_SLICE },
+              dataSlice:
+                walletAddress === null ? { offset: 0, length: 72 } : { ...POSITION_HEAD_SLICE },
               withContext: true,
             }),
           );
@@ -2659,7 +2683,12 @@ export const makeAdapterLive = (
             const bytes = slicedBytes(head.account.data as Buffer);
             const pool = decodePositionHead(bytes);
             if (pool !== null) {
-              rows.push({ pubkey: head.pubkey, poolAddress: pool.toBase58() });
+              const owner = walletAddress === null ? decodePositionOwner(bytes) : null;
+              rows.push({
+                pubkey: head.pubkey,
+                poolAddress: pool.toBase58(),
+                owner: owner?.toBase58(),
+              });
             }
           }
           return { slot: response.context.slot, rows };
@@ -2667,9 +2696,9 @@ export const makeAdapterLive = (
       }
 
       function fetchPositionSlices(
-        walletAddress: string,
+        walletAddress: string | null,
         lbPairAddress?: string,
-      ): Effect.Effect<ReadonlyArray<PositionSliceRow>, Error> {
+      ): Effect.Effect<{ slot: number; rows: ReadonlyArray<PositionSliceRow> }, Error> {
         return Effect.gen(function* () {
           const { slot, rows: headRows } = yield* fetchPositionHeads(walletAddress, lbPairAddress);
           const tails = new Map<string, { lowerBinId: number; upperBinId: number }>();
@@ -2712,15 +2741,19 @@ export const makeAdapterLive = (
               if (decoded !== null) tails.set(row.pubkey.toBase58(), decoded);
             });
           }
-          return headRows.map((row) => {
-            const tail = tails.get(row.pubkey.toBase58());
-            return {
-              pubkey: row.pubkey.toBase58(),
-              poolAddress: row.poolAddress,
-              lowerBinId: tail?.lowerBinId ?? null,
-              upperBinId: tail?.upperBinId ?? null,
-            };
-          });
+          return {
+            slot,
+            rows: headRows.map((row) => {
+              const tail = tails.get(row.pubkey.toBase58());
+              return {
+                pubkey: row.pubkey.toBase58(),
+                poolAddress: row.poolAddress,
+                owner: row.owner ?? null,
+                lowerBinId: tail?.lowerBinId ?? null,
+                upperBinId: tail?.upperBinId ?? null,
+              };
+            }),
+          };
         });
       }
 
@@ -5818,7 +5851,7 @@ export const makeAdapterLive = (
         // Return shape unchanged: {poolAddress, positionPubKey, lower/upper}.
         getAllWalletPositions: (walletAddress) =>
           Effect.gen(function* () {
-            const rows = yield* fetchPositionSlices(walletAddress);
+            const { rows } = yield* fetchPositionSlices(walletAddress);
             const result: Array<{
               poolAddress: string;
               positionPubKey: string;
@@ -5835,6 +5868,59 @@ export const makeAdapterLive = (
             }
             return result;
           }),
+
+        // Explorer: pool-wide ownerless crawl (any owner's positions in one
+        // DLMM pool). Identity + owner + range only — economics come from
+        // getPositionDetail, which callers cap and expense-account.
+        listPoolPositions: (poolAddress) =>
+          Effect.gen(function* () {
+            const { slot, rows } = yield* fetchPositionSlices(null, poolAddress);
+            return {
+              fetchedSlot: slot,
+              discovered: rows.length,
+              positions: rows.map((row) => ({
+                positionPubKey: row.pubkey,
+                owner: row.owner,
+                lowerBinId: row.lowerBinId,
+                upperBinId: row.upperBinId,
+              })),
+            };
+          }),
+
+        // Explorer: full position detail via the SDK read (cached). Fail-open
+        // to null like getPositionValueUsd — a missing read must not fail a
+        // whole explorer view; the caller labels the gap.
+        getPositionDetail: (poolAddress, positionPubKey) =>
+          Effect.gen(function* () {
+            const dlmm = yield* getDlmm(poolAddress);
+            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
+            const data = position.positionData;
+            return {
+              positionPubKey,
+              poolAddress,
+              owner: data.owner?.toBase58() ?? null,
+              feeOwner: data.feeOwner?.toBase58() ?? null,
+              lowerBinId: data.lowerBinId,
+              upperBinId: data.upperBinId,
+              tokenXMint: dlmm.lbPair.tokenXMint.toBase58(),
+              tokenYMint: dlmm.lbPair.tokenYMint.toBase58(),
+              decimalsX: dlmm.tokenX.mint.decimals,
+              decimalsY: dlmm.tokenY.mint.decimals,
+              totalXAtomic: data.totalXAmount.toString(),
+              totalYAtomic: data.totalYAmount.toString(),
+              pendingFeeXAtomic: data.feeX.toString(),
+              pendingFeeYAtomic: data.feeY.toString(),
+              claimedFeeXAtomic: data.totalClaimedFeeXAmount?.toString() ?? null,
+              claimedFeeYAtomic: data.totalClaimedFeeYAmount?.toString() ?? null,
+              bins: (data.positionBinData ?? []).map((bin) => ({
+                binId: bin.binId,
+                positionXAtomic: bin.positionXAmount,
+                positionYAtomic: bin.positionYAmount,
+                positionLiquidity: bin.positionLiquidity,
+                binLiquidity: bin.binLiquidity,
+              })),
+            };
+          }).pipe(Effect.catch(() => Effect.succeed(null))),
 
         getWalletPositionsFromDatapi: (walletAddress) =>
           Effect.gen(function* () {
