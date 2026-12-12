@@ -475,3 +475,59 @@ describe("DbService — price-scale migration", () => {
     expect(result.flag).toBe("applied");
   });
 });
+
+describe("DbService — audit retention prune (AX-T)", () => {
+  function makeAudit(id: string, timestamp: number) {
+    return {
+      id,
+      timestamp,
+      cycleId: "1",
+      poolAddress: "PoolA",
+      action: "HOLD",
+      confidence: 0.5,
+      reasoning: "test",
+      metricsJson: "{}",
+      riskResultJson: "{}",
+      executed: false,
+      paperTrading: true,
+      txSignature: null,
+      error: null,
+      ruleIdsJson: "[]",
+      policyVersion: "1",
+      positionId: null,
+    };
+  }
+
+  it("pruneAudit deletes only rows older than the cutoff and reports the count", () => {
+    const layer = DbLive(":memory:");
+    const now = Date.now();
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveAudit(makeAudit("old-1", now - 40 * 86_400_000));
+        yield* db.saveAudit(makeAudit("old-2", now - 31 * 86_400_000));
+        yield* db.saveAudit(makeAudit("fresh", now - 1 * 86_400_000));
+        const pruned = yield* db.pruneAudit(now - 30 * 86_400_000);
+        const remaining = yield* db.getRecentAudit(10);
+        return { pruned, ids: remaining.map((r) => r.id) };
+      }),
+      layer,
+    );
+    expect(result.pruned).toBe(2);
+    expect(result.ids).toEqual(["fresh"]);
+  });
+
+  it("pruneAudit with a cutoff before all rows deletes nothing", () => {
+    const layer = DbLive(":memory:");
+    const now = Date.now();
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveAudit(makeAudit("fresh", now));
+        return yield* db.pruneAudit(now - 365 * 86_400_000);
+      }),
+      layer,
+    );
+    expect(result).toBe(0);
+  });
+});

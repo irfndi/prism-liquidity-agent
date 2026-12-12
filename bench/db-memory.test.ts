@@ -219,6 +219,31 @@ describe("DbService memory operations (vec_memory present)", () => {
     expect(result[0]!.content).toBe("SOL/USDC pool performed well");
   });
 
+  it("insertMemory dedupes an identical unexpired entry (AX-T lifecycle)", async () => {
+    const db = tryCreateVecDatabase();
+    if (!db) return; // Skip if sqlite-vec unavailable.
+    db.close();
+
+    const layer = DbLive(":memory:");
+    const result = await run(
+      Effect.gen(function* () {
+        const dbService = yield* DbService;
+        const entry = {
+          content: "repeated gate warning for pool",
+          category: "warning" as const,
+          poolAddress: "PoolDedupe",
+        };
+        yield* dbService.insertMemory(entry);
+        yield* dbService.insertMemory(entry);
+        yield* dbService.insertMemory(entry);
+        return yield* dbService.queryMemory("repeated gate warning for pool", 10);
+      }),
+      layer,
+    );
+    const matches = result.filter((r) => r.content === "repeated gate warning for pool");
+    expect(matches).toHaveLength(1);
+  });
+
   it("insertMemory + queryMemory roundtrip with INTEGER-valued pnlUsd/confidence", async () => {
     const db = tryCreateVecDatabase();
     if (!db) return; // Skip if sqlite-vec unavailable.

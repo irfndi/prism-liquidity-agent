@@ -36,9 +36,9 @@ beforeAll(() => {
 // not surfaced), so score-boundedness is not service-observable; ordering is.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const PATTERN_TTL_MS = 90 * DAY_MS;
-const WARNING_TTL_MS = 60 * DAY_MS;
-const OUTCOME_TTL_MS = 180 * DAY_MS;
+const PATTERN_TTL_MS = 30 * DAY_MS;
+const WARNING_TTL_MS = 7 * DAY_MS;
+const OUTCOME_TTL_MS = 90 * DAY_MS;
 
 /** Detect sqlite-vec once so vec-dependent tests report as explicit skips
  * (it.skipIf) instead of silent passes where it is absent
@@ -322,7 +322,7 @@ describe("MemoryLive.recordOutcome", () => {
 // ─── TTL assignment ──────────────────────────────────────────────────────────
 
 describe("MemoryLive TTL assignment", () => {
-  it.skipIf(!vecAvailable)("sets a pattern entry's expiry to createdAt + 90 days", async () => {
+  it.skipIf(!vecAvailable)("sets a pattern entry's expiry to createdAt + 30 days", async () => {
     const content = "ttl pattern probe";
     const result = await run(
       Effect.gen(function* () {
@@ -336,7 +336,7 @@ describe("MemoryLive TTL assignment", () => {
     expect(entry.expiresAt - entry.createdAt).toBe(PATTERN_TTL_MS);
   });
 
-  it.skipIf(!vecAvailable)("sets an outcome entry's expiry to createdAt + 180 days", async () => {
+  it.skipIf(!vecAvailable)("sets an outcome entry's expiry to createdAt + 90 days", async () => {
     const pool = "PoolTtl";
     const expectedContent = `HOLD on ${pool}: PnL=$5.00. Context: steady`;
     const result = await run(
@@ -351,7 +351,7 @@ describe("MemoryLive TTL assignment", () => {
     expect(entry.expiresAt - entry.createdAt).toBe(OUTCOME_TTL_MS);
   });
 
-  it.skipIf(!vecAvailable)("sets a warning entry's expiry to createdAt + 60 days", async () => {
+  it.skipIf(!vecAvailable)("sets a warning entry's expiry to createdAt + 7 days", async () => {
     const content = "ttl warning probe";
     const result = await run(
       Effect.gen(function* () {

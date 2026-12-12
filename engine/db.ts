@@ -199,6 +199,18 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
+  // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
+  // metadata; on multi-user boxes they must not be world-readable (sqlite
+  // creates them 644 under a default umask). Best-effort, never fatal.
+  if (dbPath !== ":memory:") {
+    for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+      try {
+        fs.chmodSync(p, 0o600);
+      } catch {
+        // File may not exist yet (wal/shm) or fs may not support modes.
+      }
+    }
+  }
   const vecLoaded = tryLoadVecExtension(db);
   runMigrations(db);
   verifyVecMemoryTable(db, vecLoaded);

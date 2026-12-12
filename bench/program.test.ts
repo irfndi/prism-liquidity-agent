@@ -239,6 +239,7 @@ describe("executeLive", () => {
       getSnapshotPools: () => Effect.succeed([]),
       getSnapshotCount: () => Effect.succeed(0),
       pruneSnapshots: () => Effect.succeed(0),
+      pruneAudit: () => Effect.succeed(0),
       saveFeedback: () => Effect.void,
       getFeedbackByHash: () => Effect.succeed(null),
       getRecentFeedbackForAgent: () => Effect.succeed([]),

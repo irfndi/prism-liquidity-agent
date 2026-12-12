@@ -28,12 +28,39 @@ export interface LogEntry {
 const AUDIT_PATH = getPrismLogsPath();
 let auditStream: fs.WriteStream | null = null;
 
+/**
+ * Audit-trail size cap (AX-T storage lifecycle): at 256MB the trail rotates
+ * to `<path>.1` (previous backup overwritten) and a fresh file starts, so
+ * the on-disk footprint is bounded at ~512MB per profile on small boxes.
+ * Fail-open: rotation errors never break logging.
+ */
+export const AUDIT_TRAIL_MAX_BYTES = 256 * 1024 * 1024;
+let auditBytesWritten = 0;
+
 function getAuditStream(): fs.WriteStream {
   if (!auditStream) {
     fs.mkdirSync(path.dirname(AUDIT_PATH), { recursive: true, mode: 0o700 });
+    try {
+      auditBytesWritten = fs.statSync(AUDIT_PATH).size;
+    } catch {
+      auditBytesWritten = 0;
+    }
     auditStream = fs.createWriteStream(AUDIT_PATH, { flags: "a" });
   }
   return auditStream;
+}
+
+function rotateAuditTrailIfNeeded(): void {
+  if (auditBytesWritten < AUDIT_TRAIL_MAX_BYTES) return;
+  try {
+    auditStream?.end();
+    auditStream = null;
+    fs.renameSync(AUDIT_PATH, `${AUDIT_PATH}.1`);
+  } catch {
+    // Keep appending to the existing stream/file on any rotation failure.
+  } finally {
+    auditBytesWritten = 0;
+  }
 }
 
 const LEVEL_COLOR = {
@@ -71,7 +98,10 @@ function emit(level: LogLevel, component: string, msg: string, data?: LoggableDa
     console.log(line, data ?? "");
   }
 
-  getAuditStream().write(JSON.stringify(entry) + "\n");
+  rotateAuditTrailIfNeeded();
+  const lineOut = JSON.stringify(entry) + "\n";
+  auditBytesWritten += Buffer.byteLength(lineOut);
+  getAuditStream().write(lineOut);
 }
 
 export function createLogger(component: string) {

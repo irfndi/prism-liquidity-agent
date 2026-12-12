@@ -716,6 +716,21 @@ export const DbLive = (dbPath?: string) =>
                 Effect.gen(function* () {
                   const id = randomUUID();
                   const now = Date.now();
+                  // Dedupe (AX-T): engine gates re-emit identical warnings
+                  // every cycle; an unexpired exact duplicate (same category,
+                  // pool, content) makes the insert a no-op instead of
+                  // unbounded growth. Aux-column filters are legal outside
+                  // KNN queries (pruneMemory precedent).
+                  const duplicate = queryOne<{ n: number }>(
+                    db,
+                    `SELECT COUNT(*) as n FROM vec_memory
+                     WHERE category = ? AND pool_address IS ? AND content = ? AND expiresAt > ?`,
+                    entry.category,
+                    entry.poolAddress ?? null,
+                    entry.content,
+                    now,
+                  );
+                  if ((duplicate?.n ?? 0) > 0) return;
                   const expiresAt = now + ttlMs(entry.category);
                   const embedding = yield* getEmbedding(entry.content);
                   yield* Effect.try({
@@ -967,6 +982,13 @@ export const DbLive = (dbPath?: string) =>
         pruneSnapshots: (olderThanMs) =>
           Effect.sync(() => {
             runOne(db, "DELETE FROM pool_snapshots WHERE timestamp < ?", olderThanMs);
+            const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
+            return row?.n ?? 0;
+          }),
+
+        pruneAudit: (olderThanMs) =>
+          Effect.sync(() => {
+            runOne(db, "DELETE FROM audit WHERE timestamp < ?", olderThanMs);
             const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
             return row?.n ?? 0;
           }),
@@ -2097,14 +2119,18 @@ function rowToFeedback(row: DbRow): FeedbackRecord {
 }
 
 function ttlMs(category: MemoryCategory): number {
+  // Storage lifecycle (AX-T): warning writes arrive per gated decision per
+  // cycle (~10k/day on a 60s scan), so TTL is the only bound on table growth.
+  // Consumers read only recent warnings/patterns, hence the short windows;
+  // outcomes keep a longer tail for forensics.
   switch (category) {
     case "pattern":
-      return 90 * 24 * 60 * 60 * 1000;
-    case "warning":
-      return 60 * 24 * 60 * 60 * 1000;
-    case "outcome":
-      return 180 * 24 * 60 * 60 * 1000;
-    default:
       return 30 * 24 * 60 * 60 * 1000;
+    case "warning":
+      return 7 * 24 * 60 * 60 * 1000;
+    case "outcome":
+      return 90 * 24 * 60 * 60 * 1000;
+    default:
+      return 14 * 24 * 60 * 60 * 1000;
   }
 }

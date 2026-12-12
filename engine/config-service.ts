@@ -631,6 +631,8 @@ export interface AppConfig {
   readonly enableSnapshotCapture: boolean;
   /** Days of pool_snapshots history to keep; older rows are pruned daily. Default 14. */
   readonly snapshotRetentionDays: number;
+  /** Days of audit decision rows to keep; older rows are pruned daily with the snapshot prune. Default 30; optional like other late additions so standalone fixtures omitting it keep compiling. */
+  readonly auditRetentionDays?: number;
   // Auto-update settings
   readonly autoUpdate: boolean;
   readonly updateCheckIntervalMs: number;
@@ -2706,6 +2708,7 @@ const loadConfig = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
   const snapshotRetentionDays = yield* validatedNumber("SNAPSHOT_RETENTION_DAYS", 1, 14);
+  const auditRetentionDays = yield* validatedNumber("AUDIT_RETENTION_DAYS", 1, 30, 365);
 
   // Auto-update config
   const autoUpdate = yield* Config.Boolean("AUTO_UPDATE").pipe(Effect.orElseSucceed(() => true));
@@ -2982,6 +2985,7 @@ const loadConfig = Effect.gen(function* () {
     sqliteDbPath,
     enableSnapshotCapture,
     snapshotRetentionDays,
+    auditRetentionDays,
     autoUpdate,
     updateCheckIntervalMs,
     updateChannel,
