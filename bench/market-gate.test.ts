@@ -63,7 +63,8 @@ describe("gateAndRankMarketPools", () => {
 
   it("ranks higher-fee-APR pools first", () => {
     const low = makePool({ address: "low", fees24hUsd: 1_000 }); // 36.5% APR
-    const high = makePool({ address: "high", fees24hUsd: 3_000 }); // 109.5% APR
+    // Distinct binStep: same pair + binStep would now exact-dedup (AX-S).
+    const high = makePool({ address: "high", fees24hUsd: 3_000, binStep: 25 }); // 109.5% APR
     const result = gateAndRankMarketPools([low, high], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["high", "low"]);
   });
@@ -81,9 +82,11 @@ describe("gateAndRankMarketPools", () => {
       feeYieldWindows: { "1h": 0.01, "12h": 0.3, "24h": 0.6 },
     });
     // Steady $200k pool printing $1,000/day across all windows (182% APR).
+    // Distinct binStep from `dying` (same pair): exact-dedup would collapse them.
     const steady = makePool({
       address: "steady",
       tokenY: meme,
+      binStep: 25,
       tvlUsd: 200_000,
       fees24hUsd: 1_000,
       feeYieldWindows: { "1h": 0.021, "12h": 0.25, "24h": 0.5 },
@@ -99,6 +102,8 @@ describe("gateAndRankMarketPools", () => {
     const at1m = makePool({ address: "at1m", tvlUsd: 1_000_000, fees24hUsd: 5_000 });
     const at10m = makePool({
       address: "at10m",
+      // Distinct binStep from `at1m` (same pair): exact-dedup would collapse them.
+      binStep: 25,
       tvlUsd: 10_000_000,
       fees24hUsd: 50_000, // same raw APR as at1m
       volume24hUsd: 5_000_000,
@@ -114,7 +119,8 @@ describe("gateAndRankMarketPools", () => {
       // Windows consistent with the default $1,500/day on $1M TVL (0.15%/day).
       feeYieldWindows: { "1h": 0.00625, "12h": 0.075, "24h": 0.15 },
     });
-    const bare = makePool({ address: "bare" }); // same TVL/fees, no windows
+    // Distinct binStep from `withWindows` (same pair): exact-dedup would collapse them.
+    const bare = makePool({ address: "bare", binStep: 25 }); // same TVL/fees, no windows
     const result = gateAndRankMarketPools([bare, withWindows], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["windowed", "bare"]);
   });
@@ -128,6 +134,8 @@ describe("gateAndRankMarketPools", () => {
     });
     const rising = makePool({
       address: "rising",
+      // Distinct binStep from `steady` (same pair): exact-dedup would collapse them.
+      binStep: 25,
       feeYieldWindows: { "1h": 0.2, "24h": 2 },
     });
     const result = gateAndRankMarketPools([steady, rising], config);
@@ -553,7 +561,8 @@ describe("fee-window spike guard", () => {
 
   it("fails open when windows are absent or singular", () => {
     const noWindows = makePool({ address: "plain" });
-    const single = makePool({ address: "single", feeYieldWindows: { "1h": 50 } });
+    // Distinct binStep from `plain` (same pair): exact-dedup would collapse them.
+    const single = makePool({ address: "single", binStep: 25, feeYieldWindows: { "1h": 50 } });
     const result = gateAndRankMarketPools([noWindows, single], config);
     expect(result.ranked).toHaveLength(2);
   });
@@ -586,6 +595,144 @@ describe("fee-window spike guard", () => {
     expect(result.rejected.find((r) => r.address === "major-sol-usdc")!.reason).toMatch(
       /major-pair floor/,
     );
+  });
+});
+
+describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
+  const loose = { ...config, minTvlUsd: 50_000 };
+  const MEME = "Meme111111111111111111111111111111111111111";
+
+  it("collapses exact duplicates (same unordered pair + binStep) keeping the highest stable APR, not raw 24h", () => {
+    // Same pair+binStep; `dying` has the higher RAW 24h APR (730%) but the
+    // lower stable-window APR — the steady earner must be the survivor.
+    // `dying` also swaps X/Y mint order to prove the pair key is unordered.
+    const dying = makePool({
+      address: "dying",
+      tokenX: MEME,
+      tokenY: SOL,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "SOL",
+      tokenXVerified: true,
+      tokenYVerified: true,
+      tokenXHolders: 5_000,
+      tvlUsd: 100_000,
+      fees24hUsd: 2_000,
+      feeYieldWindows: { "1h": 0.01, "12h": 0.3, "24h": 0.6 },
+    });
+    const steady = makePool({
+      address: "steady",
+      tokenY: MEME,
+      tokenYSymbol: "MEME",
+      tokenYVerified: true,
+      tokenYHolders: 5_000,
+      tvlUsd: 200_000,
+      fees24hUsd: 1_000,
+      feeYieldWindows: { "1h": 0.021, "12h": 0.25, "24h": 0.5 },
+    });
+    const result = gateAndRankMarketPools([dying, steady], loose);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["steady"]);
+    expect(result.rejected).toEqual([
+      expect.objectContaining({
+        address: "dying",
+        reason: expect.stringMatching(/exact duplicate of steady/),
+      }),
+    ]);
+  });
+
+  it("breaks an exact-duplicate stable-APR tie by higher TVL", () => {
+    const small = makePool({
+      address: "small",
+      tvlUsd: 1_000_000,
+      fees24hUsd: 1_500,
+      volume24hUsd: 500_000,
+    });
+    const big = makePool({
+      address: "big",
+      tvlUsd: 2_000_000,
+      fees24hUsd: 3_000, // same APR as small
+      volume24hUsd: 1_000_000,
+    });
+    const result = gateAndRankMarketPools([small, big], config);
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["big"]);
+    expect(result.rejected.map((r) => r.address)).toEqual(["small"]);
+  });
+
+  // Five same-pair pools at DISTINCT bin steps (survive exact-dup) ranked by
+  // descending fees, plus one distinct-pair pool ranked last.
+  function pairCluster(): DiscoveredPool[] {
+    const fees = [5_000, 4_000, 3_000, 2_000, 1_500];
+    const binSteps = [10, 20, 25, 50, 100];
+    const cluster = fees.map((fees24hUsd, i) => {
+      // Pool 4 swaps mint order: still the same unordered pair.
+      const swapped = i === 4;
+      return makePool({
+        address: `pair-${i}`,
+        binStep: binSteps[i]!,
+        fees24hUsd,
+        tokenX: swapped ? USDC : SOL,
+        tokenY: swapped ? SOL : USDC,
+        tokenXSymbol: swapped ? "USDC" : "SOL",
+        tokenYSymbol: swapped ? "SOL" : "USDC",
+      });
+    });
+    const distinct = makePool({
+      address: "distinct",
+      tokenY: USDT,
+      tokenYSymbol: "USDT",
+      fees24hUsd: 900, // clears the 25% APR floor, ranks below the cluster
+    });
+    return [...cluster, distinct];
+  }
+
+  it("caps at 2 pools per pair and backfills the next distinct pair into TOP_K", () => {
+    const result = gateAndRankMarketPools(pairCluster(), { ...config, maxPoolsPerPair: 2 });
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["pair-0", "pair-1", "distinct"]);
+    // Simulated TOP_K slice: the distinct-pair pool backfills slot 3 instead of a
+    // third same-pair variant consuming it.
+    expect(result.ranked.slice(0, 3).map((r) => r.pool.address)).toEqual([
+      "pair-0",
+      "pair-1",
+      "distinct",
+    ]);
+    const capped = result.rejected.filter((r) => r.address.startsWith("pair-"));
+    expect(capped.map((r) => r.address).sort()).toEqual(["pair-2", "pair-3", "pair-4"]);
+    expect(capped[0]!.reason).toMatch(/pair cap 2/);
+  });
+
+  it("disables the per-pair cap at 0 (all variants kept)", () => {
+    const result = gateAndRankMarketPools(pairCluster(), { ...config, maxPoolsPerPair: 0 });
+    expect(result.ranked.map((r) => r.pool.address)).toEqual([
+      "pair-0",
+      "pair-1",
+      "pair-2",
+      "pair-3",
+      "pair-4",
+      "distinct",
+    ]);
+  });
+
+  it("defaults to cap 2 through resolveMarketScanConfig (production default)", () => {
+    // marketScanMajorMinFeeApr: 0 — the resolved 200 major floor would reject
+    // these SOL/USDC fixtures on APR before pair-cap could be observed.
+    const resolved = resolveMarketScanConfig({
+      marketScanMajorMinFeeApr: 0,
+      stablecoinMints: new Set([USDC, USDT]),
+    });
+    expect(resolved.maxPoolsPerPair).toBe(2);
+    const result = gateAndRankMarketPools(pairCluster(), resolved);
+    // Resolved minTvl is $250k (pools are $1M) and age floor fails open (no createdAtMs).
+    expect(result.ranked.map((r) => r.pool.address)).toEqual(["pair-0", "pair-1", "distinct"]);
+  });
+
+  it("threads an explicit 0 (unlimited) through resolveMarketScanConfig", () => {
+    const resolved = resolveMarketScanConfig({
+      marketScanMaxPoolsPerPair: 0,
+      marketScanMajorMinFeeApr: 0,
+      stablecoinMints: new Set([USDC, USDT]),
+    });
+    expect(resolved.maxPoolsPerPair).toBe(0);
+    const result = gateAndRankMarketPools(pairCluster(), resolved);
+    expect(result.ranked).toHaveLength(6);
   });
 });
 

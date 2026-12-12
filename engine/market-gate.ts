@@ -76,6 +76,16 @@ export interface MarketGateConfig {
    * turnover. Absent/false leaves selection exactly as it was.
    */
   readonly runnerPreset?: RunnerPresetGate | undefined;
+  /**
+   * Per-pair cap applied while walking the ranked list (AX-S): at most this
+   * many pools sharing one unordered mint pair survive ranking, so one pair's
+   * bin-step/fee-tier variants cannot fill TOP_K (skipped pools don't consume
+   * slots — the walk continues to the next distinct pair). 0/absent disables
+   * (legacy direct callers); `resolveMarketScanConfig` supplies the
+   * production default of 2. Exact-duplicate collapse (same pair + binStep)
+   * is separate and always on.
+   */
+  readonly maxPoolsPerPair?: number | undefined;
 }
 
 /** The opt-in hot-runner admission filter, as the market gate consumes it. */
@@ -547,12 +557,109 @@ export function runnerPresetReject(
   return verdict.qualifies ? null : `[runner-preset] ${verdict.reasons.join(",")}`;
 }
 
+/** Unordered mint-pair identity: SOL/USDC and USDC/SOL are the same pair. */
+export function unorderedPairKey(tokenX: string, tokenY: string): string {
+  return tokenX <= tokenY ? `${tokenX}/${tokenY}` : `${tokenY}/${tokenX}`;
+}
+
+function exactDuplicateKey(pool: DiscoveredPool): string {
+  return `${unorderedPairKey(pool.tokenX, pool.tokenY)}|${pool.binStep}`;
+}
+
+interface RankedCandidate {
+  readonly rank: MarketPoolRank;
+  /** Rank-basis APR (stable-window APR, or 24h at half credit when windows
+   *  are unassessable) — the basis exact-duplicate collapse keeps by. */
+  readonly stableFeeAprPct: number;
+}
+
+type MarketRejection = { readonly address: string; readonly reason: string };
+
+/** Exact-duplicate preference: higher stable-fee APR wins; tie → higher TVL. */
+function isPreferredExactDuplicate(
+  candidate: RankedCandidate,
+  incumbent: RankedCandidate,
+): boolean {
+  if (candidate.stableFeeAprPct !== incumbent.stableFeeAprPct) {
+    return candidate.stableFeeAprPct > incumbent.stableFeeAprPct;
+  }
+  return candidate.rank.pool.tvlUsd > incumbent.rank.pool.tvlUsd;
+}
+
+/**
+ * Exact-duplicate collapse (AX-S, always on): pools sharing the same
+ * unordered pair AND binStep are pure redundancy — keep only the best by
+ * stable-fee APR (TVL tie-break) and record the rest as rejected
+ * duplicates of the winner.
+ */
+function dedupeExactDuplicates(
+  candidates: ReadonlyArray<RankedCandidate>,
+  rejected: Array<MarketRejection>,
+): MarketPoolRank[] {
+  const bestByKey = new Map<string, RankedCandidate>();
+  for (const candidate of candidates) {
+    const key = exactDuplicateKey(candidate.rank.pool);
+    const incumbent = bestByKey.get(key);
+    if (incumbent === undefined || isPreferredExactDuplicate(candidate, incumbent)) {
+      bestByKey.set(key, candidate);
+    }
+  }
+  const kept = new Set(bestByKey.values());
+  for (const candidate of candidates) {
+    if (kept.has(candidate)) continue;
+    const winner = bestByKey.get(exactDuplicateKey(candidate.rank.pool));
+    if (winner === undefined) continue;
+    rejected.push({
+      address: candidate.rank.pool.address,
+      reason: `exact duplicate of ${winner.rank.pool.address} (same pair+binStep ${candidate.rank.pool.binStep})`,
+    });
+  }
+  return [...bestByKey.values()].map((candidate) => candidate.rank);
+}
+
+function resolvePerPairCap(maxPoolsPerPair: number | undefined): number {
+  if (maxPoolsPerPair === undefined || !Number.isFinite(maxPoolsPerPair)) return 0;
+  return Math.max(0, Math.floor(maxPoolsPerPair));
+}
+
+/**
+ * Per-pair cap walk over the SORTED ranking (AX-S): keep a pool only while
+ * its unordered pair count is below the cap; skipped pools are recorded as
+ * rejected and consume no slot, so the next distinct pair backfills.
+ * Cap 0/absent disables. Applied before the caller's TOP_K slice, which
+ * therefore selects from the already pair-capped ranking.
+ */
+function applyPerPairCap(
+  ranked: ReadonlyArray<MarketPoolRank>,
+  maxPoolsPerPair: number | undefined,
+  rejected: Array<MarketRejection>,
+): MarketPoolRank[] {
+  const cap = resolvePerPairCap(maxPoolsPerPair);
+  if (cap === 0) return [...ranked];
+  const counts = new Map<string, number>();
+  const kept: MarketPoolRank[] = [];
+  for (const rank of ranked) {
+    const key = unorderedPairKey(rank.pool.tokenX, rank.pool.tokenY);
+    const count = counts.get(key) ?? 0;
+    if (count >= cap) {
+      rejected.push({
+        address: rank.pool.address,
+        reason: `pair cap ${cap} reached for ${key} (skipped in ranking)`,
+      });
+      continue;
+    }
+    counts.set(key, count + 1);
+    kept.push(rank);
+  }
+  return kept;
+}
+
 export function gateAndRankMarketPools(
   pools: ReadonlyArray<DiscoveredPool>,
   config: MarketGateConfig,
 ): MarketGateResult {
-  const ranked: MarketPoolRank[] = [];
-  const rejected: Array<{ readonly address: string; readonly reason: string }> = [];
+  const candidates: RankedCandidate[] = [];
+  const rejected: Array<MarketRejection> = [];
 
   for (const pool of pools) {
     const candidateReject =
@@ -592,10 +699,18 @@ export function gateAndRankMarketPools(
       `turnover ${volumeTurnover.toFixed(2)}`,
       ...(momentumFactor !== 1 ? [`momentum ${momentumFactor.toFixed(2)}x`] : []),
     ];
-    ranked.push({ pool, feeAprPct, volumeTurnover, score, notes });
+    candidates.push({
+      rank: { pool, feeAprPct, volumeTurnover, score, notes },
+      stableFeeAprPct: rankAprPct,
+    });
   }
 
-  ranked.sort((a, b) => b.score - a.score);
+  // AX-S pair dedup: exact duplicates (same pair + binStep) collapse to the
+  // best stable-APR pool, then the per-pair cap walks the sorted ranking so
+  // skipped variants never consume a TOP_K slot downstream.
+  const deduped = dedupeExactDuplicates(candidates, rejected);
+  deduped.sort((a, b) => b.score - a.score);
+  const ranked = applyPerPairCap(deduped, config.maxPoolsPerPair, rejected);
   return { ranked, rejected };
 }
 
@@ -616,6 +731,7 @@ export interface MarketScanConfigSource {
   readonly marketScanMaxTurnover?: number | undefined;
   readonly stablecoinMints?: ReadonlySet<string> | undefined;
   readonly runnerPresetEnabled?: boolean | undefined;
+  readonly marketScanMaxPoolsPerPair?: number | undefined;
 }
 
 /**
@@ -635,6 +751,17 @@ function resolveTurnoverBand(config: MarketScanConfigSource) {
   return { minVolumeTurnover, maxVolumeTurnover };
 }
 
+/** Hot-runner preset gate values, present only when the preset is enabled. */
+function resolveRunnerPresetGate(enabled: boolean | undefined): RunnerPresetGate | undefined {
+  if (enabled !== true) return undefined;
+  return {
+    minFeeTvl30mPct: RUNNER_PRESET_MIN_FEE_TVL_30M_PCT,
+    minBinStep: RUNNER_PRESET_MIN_BIN_STEP,
+    maxEffectiveFeeRate: RUNNER_PRESET_MAX_EFFECTIVE_FEE_RATE,
+    minTurnover: RUNNER_PRESET_DEFAULTS.minTurnover,
+  };
+}
+
 export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketGateConfig {
   return {
     minTvlUsd: config.marketScanMinTvlUsd ?? 250_000,
@@ -650,16 +777,10 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     minBinStep: config.marketScanMinBinStep ?? 2,
     maxBinStep: config.marketScanMaxBinStep ?? 200,
     stablecoinMints: config.stablecoinMints ?? new Set<string>(),
-    ...(config.runnerPresetEnabled === true
-      ? {
-          runnerPreset: {
-            minFeeTvl30mPct: RUNNER_PRESET_MIN_FEE_TVL_30M_PCT,
-            minBinStep: RUNNER_PRESET_MIN_BIN_STEP,
-            maxEffectiveFeeRate: RUNNER_PRESET_MAX_EFFECTIVE_FEE_RATE,
-            minTurnover: RUNNER_PRESET_DEFAULTS.minTurnover,
-          },
-        }
-      : undefined),
+    // AX-S pair dedup: production default 2 pools per unordered pair in the
+    // ranking (0 disables, via MARKET_SCAN_MAX_POOLS_PER_PAIR=0).
+    maxPoolsPerPair: config.marketScanMaxPoolsPerPair ?? 2,
+    runnerPreset: resolveRunnerPresetGate(config.runnerPresetEnabled),
   };
 }
 

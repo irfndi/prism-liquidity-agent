@@ -297,6 +297,13 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     max: 500,
   },
   {
+    envKey: "MARKET_SCAN_MAX_POOLS_PER_PAIR",
+    kind: "number",
+    field: "marketScanMaxPoolsPerPair",
+    min: 0,
+    max: 200,
+  },
+  {
     envKey: "MARKET_SCAN_MIN_HOLDERS",
     kind: "number",
     field: "marketScanMinHolders",

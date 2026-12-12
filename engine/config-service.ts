@@ -478,6 +478,10 @@ export interface AppConfig {
   readonly marketScanTopK?: number;
   /** Hard cap on market-scan pools in the active scan set. */
   readonly marketScanMaxPools?: number;
+  /** Max pools per unordered token pair kept in the market ranking (AX-S
+   *  pair dedup: one pair's bin-step variants must not fill TOP_K). 0 =
+   *  unlimited/disabled. Default 2. */
+  readonly marketScanMaxPoolsPerPair?: number;
   /** Minimum holders for a non-stable, non-SOL leg to pass the market gate
    *  (rug/IL-safety pre-filter; the per-pool token-risk overlay still runs). */
   readonly marketScanMinHolders?: number;
@@ -2510,6 +2514,12 @@ const loadConfig = Effect.gen(function* () {
   );
   const marketScanTopK = yield* validatedNumber("MARKET_SCAN_TOP_K", 1, 30, 200);
   const marketScanMaxPools = yield* validatedNumber("MARKET_SCAN_MAX_POOLS", 1, 60, 500);
+  const marketScanMaxPoolsPerPair = yield* validatedNumber(
+    "MARKET_SCAN_MAX_POOLS_PER_PAIR",
+    0,
+    2,
+    200,
+  );
   const marketScanMinHolders = yield* validatedNumber("MARKET_SCAN_MIN_HOLDERS", 0, 1000);
   const marketScanMinTokenMarketCapUsd = yield* validatedNumber(
     "MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD",
@@ -2880,6 +2890,7 @@ const loadConfig = Effect.gen(function* () {
     backtestTolerateEmptyBins,
     marketScanTopK,
     marketScanMaxPools,
+    marketScanMaxPoolsPerPair,
     marketScanMinHolders,
     marketScanMinTokenMarketCapUsd,
     marketScanRequireRenouncedMint,
