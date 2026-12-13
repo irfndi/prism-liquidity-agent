@@ -286,6 +286,10 @@ const RPC_RETRY_OPTIONS = {
 } as const;
 const RPC_MIN_INTERVAL_MS = 50;
 const RPC_REQUEST_TIMEOUT_MS = 15_000;
+// Bounded post-mutation fill-proof reads: a proven-bad verdict must repeat
+// across every attempt before it fails the mutation (one lagging read must
+// never reap a funded position), and an unreadable position fails open.
+const FILL_VERIFY_MAX_READS = 3;
 const MAX_SWAP_QUOTE_AGE_MS = 30_000;
 const HARD_MAX_SWAP_SLIPPAGE_BPS = 50;
 const HARD_MAX_SWAP_PRICE_IMPACT_BPS = 100;
@@ -2051,6 +2055,48 @@ export function requirePositiveDepositAmounts(
       poolAddress,
     }),
   );
+}
+
+export interface FilledAmounts {
+  readonly amountXAtomic: bigint;
+  readonly amountYAtomic: bigint;
+}
+
+export type FillVerdict = "filled" | "zero-fill" | "top-up-missing" | "unverified";
+
+/**
+ * Classify a freshly read post-mutation position against what was requested.
+ * Field incident (CGYimoYQUVTpcQ8bpsag2nyHdUHEJnxvr2XDtyRb5SBN): a prep swap
+ * funded the wallet but the SDK deposit landed 0/0 on-chain while the ledger
+ * booked the requested basis — a phantom position. A both-legs-zero read
+ * against a positive request is therefore proven only across the caller's
+ * bounded retries, then reaped and failed. A `topUp` that left both legs
+ * exactly at their pre-rebalance amounts likewise never landed and must not
+ * be booked as new basis. `null` (unreadable) is unverified: fail open.
+ */
+function amountsEqual(a: FilledAmounts, b: FilledAmounts): boolean {
+  return a.amountXAtomic === b.amountXAtomic && a.amountYAtomic === b.amountYAtomic;
+}
+
+function hasPositiveLeg(amounts: FilledAmounts | undefined): boolean {
+  return amounts !== undefined && (amounts.amountXAtomic > 0n || amounts.amountYAtomic > 0n);
+}
+
+export function classifyFilledAmounts(args: {
+  readonly actual: FilledAmounts | null;
+  readonly preAmounts?: FilledAmounts | undefined;
+  readonly topUp?: FilledAmounts | undefined;
+}): FillVerdict {
+  if (args.actual === null) return "unverified";
+  if (!hasPositiveLeg(args.actual)) return "zero-fill";
+  if (
+    hasPositiveLeg(args.topUp) &&
+    args.preAmounts !== undefined &&
+    amountsEqual(args.actual, args.preAmounts)
+  ) {
+    return "top-up-missing";
+  }
+  return "filled";
 }
 
 function isEmptyExitPosition(positionData: MeteoraDlmmPositionData): boolean {
@@ -4988,6 +5034,77 @@ export const makeAdapterLive = (
         });
       }
 
+      interface FillVerification {
+        readonly verdict: FillVerdict;
+        readonly position: MeteoraDlmmPosition | null;
+        readonly amounts: FilledAmounts | null;
+      }
+
+      function readPositionOnce(
+        dlmm: MeteoraDlmmClient,
+        positionPubkey: PublicKey,
+      ): Effect.Effect<
+        { readonly position: MeteoraDlmmPosition; readonly amounts: FilledAmounts } | null,
+        never
+      > {
+        return Effect.tryPromise(() => dlmm.getPosition(positionPubkey)).pipe(
+          Effect.map((position) => ({
+            position,
+            amounts: {
+              amountXAtomic: BigInt(position.positionData.totalXAmount.toString()),
+              amountYAtomic: BigInt(position.positionData.totalYAmount.toString()),
+            },
+          })),
+          Effect.catch(() => Effect.succeed(null)),
+          Effect.timeoutOrElse({
+            duration: RPC_REQUEST_TIMEOUT_MS,
+            orElse: () => Effect.succeed(null),
+          }),
+        );
+      }
+
+      /**
+       * Fresh-read fill proof after a confirmed entry/rebalance. A "filled"
+       * verdict returns on the first good read; zero-fill / top-up-missing
+       * verdicts must repeat on every bounded attempt (RPC lag after confirm
+       * can still show pre-fill state); reads that never succeed return
+       * "unverified" and the caller proceeds fail-open with a warn — the
+       * mutation already landed on-chain and must not fail on RPC lag.
+       */
+      function verifyFilledAmounts(args: {
+        readonly dlmm: MeteoraDlmmClient;
+        readonly positionPubkey: PublicKey;
+        readonly poolAddress: string;
+        readonly preAmounts?: FilledAmounts | undefined;
+        readonly topUp?: FilledAmounts | undefined;
+      }): Effect.Effect<FillVerification, never> {
+        return Effect.gen(function* () {
+          let last: FillVerification = { verdict: "unverified", position: null, amounts: null };
+          for (let attempt = 0; attempt < FILL_VERIFY_MAX_READS; attempt += 1) {
+            const read = yield* readPositionOnce(args.dlmm, args.positionPubkey);
+            if (read === null) continue;
+            const verdict = classifyFilledAmounts({
+              actual: read.amounts,
+              preAmounts: args.preAmounts,
+              topUp: args.topUp,
+            });
+            last = { verdict, position: read.position, amounts: read.amounts };
+            if (verdict === "filled") return last;
+          }
+          if (last.verdict === "unverified") {
+            logger.warn(
+              "[fill-verify] post-mutation position read unverified after retries — proceeding fail-open",
+              {
+                pool: args.poolAddress,
+                position: args.positionPubkey.toBase58(),
+                attempts: FILL_VERIFY_MAX_READS,
+              },
+            );
+          }
+          return last;
+        });
+      }
+
       function readPreCloseSnapshot() {
         return Effect.all(
           {
@@ -6256,15 +6373,40 @@ export const makeAdapterLive = (
             yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
             yield* invalidateBalanceCaches;
 
+            // Fill proof: the pre-broadcast guard keys on REQUESTED amounts,
+            // but the SDK can still land 0/0 on-chain (field incident: prep
+            // swap funded the wallet, deposit transferred nothing, ledger
+            // booked the requested basis — a phantom position). Re-read the
+            // confirmed position fresh (bounded retries); a proven zero-fill
+            // is reaped via the exit path's empty-position machinery and the
+            // entry FAILS so the caller books nothing. An unverified read
+            // fails OPEN (the entry already landed) with a structured warn.
+            const fill = yield* verifyFilledAmounts({
+              dlmm,
+              positionPubkey: positionKeypair.publicKey,
+              poolAddress,
+            });
+            if (fill.verdict === "zero-fill" && fill.position !== null) {
+              yield* reapEmptyPosition(dlmm, fill.position, positionKeypair.publicKey.toBase58());
+              return yield* Effect.fail(
+                new AdapterError({
+                  message:
+                    `zero-fill entry reaped: confirmed deposit landed 0/0 on-chain for pool ${poolAddress} ` +
+                    `(requested X=${depositXAtomic} Y=${depositYAtomic}); refusing to book phantom basis`,
+                  poolAddress,
+                }),
+              );
+            }
+
             // Measured entry cost basis: cash out (deposit + rent + fee + wrap)
             // minus the deposit. Stored on the position so the exit can keep
             // realized PnL deposit-only. A read failure fails OPEN (the entry
             // already landed) — realized PnL on that position then stays gross
             // of rent, which is the pre-fix behaviour, never a fabricated value.
-            // The deposit basis is the requested atomic amount: upstream no
-            // longer re-reads the confirmed position here, and an extra RPC per
-            // entry would buy only rounding. The rent leg (the actual defect)
-            // comes from the SOL wallet delta, not from these amounts.
+            // The deposit basis is the requested atomic amount, now backed by
+            // the fill proof above (positive on-chain, or unverified-but-
+            // landed). The rent leg comes from the SOL wallet delta, not from
+            // these amounts.
             const entryOverheadUsd = yield* measureEntryOverhead({
               before: preEntry,
               tokenXMint: pool.tokenX,
@@ -6529,6 +6671,13 @@ export const makeAdapterLive = (
             yield* Effect.tryPromise(() => dlmm.refetchStates());
             const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
             const positionData = position.positionData;
+            // Pre-rebalance on-chain amounts (already read above — no extra
+            // RPC): the post-confirm fill proof compares against these to
+            // detect a topUp that never landed.
+            const preAmounts: FilledAmounts = {
+              amountXAtomic: BigInt(positionData.totalXAmount.toString()),
+              amountYAtomic: BigInt(positionData.totalYAmount.toString()),
+            };
 
             const plan = buildAtomicRebalancePlan({
               activeBinId: dlmm.lbPair.activeId,
@@ -6583,6 +6732,39 @@ export const makeAdapterLive = (
             }
             txSignatures.push(yield* sendInstructions(rebalancePositionInstruction));
             yield* invalidateBalanceCaches;
+
+            // Fill proof (same guard as entry): a rebalance that landed 0/0
+            // is reaped and failed; a topUp whose amounts are exactly the
+            // pre-rebalance amounts never landed and must not be booked as
+            // new basis by the caller. Unverified reads fail open.
+            const fill = yield* verifyFilledAmounts({
+              dlmm,
+              positionPubkey,
+              poolAddress,
+              preAmounts,
+              topUp,
+            });
+            if (fill.verdict === "zero-fill" && fill.position !== null) {
+              yield* reapEmptyPosition(dlmm, fill.position, positionPubKey);
+              return yield* Effect.fail(
+                new AdapterError({
+                  message:
+                    `zero-fill rebalance reaped: atomic rebalance landed 0/0 on-chain for position ${positionPubKey} ` +
+                    `in pool ${poolAddress}; refusing to book reshaped basis`,
+                  poolAddress,
+                }),
+              );
+            }
+            if (fill.verdict === "top-up-missing") {
+              return yield* Effect.fail(
+                new AdapterError({
+                  message:
+                    `[fill-verify] rebalance top-up did not land: amounts unchanged on-chain for position ${positionPubKey} ` +
+                    `in pool ${poolAddress}; refusing to book topUp basis`,
+                  poolAddress,
+                }),
+              );
+            }
 
             logger.info("atomic rebalance executed", {
               pool: poolAddress,

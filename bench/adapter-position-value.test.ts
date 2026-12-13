@@ -335,9 +335,9 @@ describe("adapter.getPositionValueUsd (real on-chain mark)", () => {
         }),
       );
       expect(second).toBeCloseTo(500, 5);
-      // 1 initial read + 1 rebalance read + 1 post-rebalance read — the last
-      // read must NOT have hit the cache.
-      expect(fake.getPosition).toHaveBeenCalledTimes(3);
+      // 1 initial read + 1 rebalance read + 1 fill-proof read + 1
+      // post-rebalance read — the last read must NOT have hit the cache.
+      expect(fake.getPosition).toHaveBeenCalledTimes(4);
     } finally {
       restore();
     }
