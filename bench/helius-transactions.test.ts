@@ -68,11 +68,13 @@ describe("Helius transaction fetch", () => {
     // /v0/transactions path serves; /v0/transactions/ answers 404 on both
     // api-mainnet.helius-rpc.com and api.helius.xyz. The production URL
     // carried the slash and every hourly tx-history sweep failed on it.
-    let seenUrl = "";
+    let seenPath = "";
+    let seenApiKey: string | null = null;
     const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
-      seenUrl = String(url);
-      const path = new URL(seenUrl).pathname;
-      if (path !== "/v0/transactions") return new Response("Not Found", { status: 404 });
+      const parsed = url instanceof URL ? url : typeof url === "string" ? new URL(url) : null;
+      seenPath = parsed?.pathname ?? "";
+      seenApiKey = parsed?.searchParams.get("api-key") ?? null;
+      if (seenPath !== "/v0/transactions") return new Response("Not Found", { status: 404 });
       // SAFETY: fetchEnhancedTransactions writes a JSON string body.
       const body = JSON.parse(init?.body as string) as { transactions: string[] };
       return Response.json(body.transactions.map((signature) => transaction(signature)));
@@ -84,8 +86,8 @@ describe("Helius transaction fetch", () => {
       fetchImpl,
     });
     expect(rows.map((row) => row.signature)).toEqual(["sig-1"]);
-    expect(new URL(seenUrl).pathname).toBe("/v0/transactions");
-    expect(new URL(seenUrl).searchParams.get("api-key")).toBe("secret-key");
+    expect(seenPath).toBe("/v0/transactions");
+    expect(seenApiKey).toBe("secret-key");
   });
 
   it("does not expose the API key in failures", async () => {
