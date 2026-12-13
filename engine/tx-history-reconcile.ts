@@ -896,6 +896,12 @@ const TransactionEnvelopeSchema = Schema.Struct({
   result: Schema.NullOr(RawTransactionJsonSchema),
 });
 
+const TokenSupplyEnvelopeSchema = Schema.Struct({
+  result: Schema.Struct({
+    value: Schema.Struct({ decimals: Schema.Number }),
+  }),
+});
+
 interface MutableRawInstruction {
   programId: string;
   accounts: readonly string[];
@@ -958,6 +964,14 @@ function decodeTransactionEnvelope<T>(raw: T): RawTransactionJson | null {
     return Schema.decodeUnknownSync(TransactionEnvelopeSchema)(raw).result;
   } catch {
     throw new Error("tx-history RPC getTransaction returned an error or malformed body");
+  }
+}
+
+function decodeTokenSupplyDecimals<T>(raw: T): number | null {
+  try {
+    return Schema.decodeUnknownSync(TokenSupplyEnvelopeSchema)(raw).result.value.decimals;
+  } catch {
+    return null;
   }
 }
 
@@ -1024,6 +1038,23 @@ export interface HttpTxHistoryChainInput {
  */
 export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHistoryChain {
   const fetchImpl = input.fetchImpl ?? fetch;
+  // New-shape Helius enhanced payloads omit token `decimals`; resolve them
+  // from the mint supply (decimals are immutable per mint, so cache per chain).
+  const decimalsCache = new Map<string, number | null>();
+  const resolveDecimals = async (mint: string): Promise<number | null> => {
+    const cached = decimalsCache.get(mint);
+    if (cached !== undefined) return cached;
+    let decimals: number | null = null;
+    try {
+      const response = await postJsonRpc(fetchImpl, input.rpcUrl, "getTokenSupply", [mint]);
+      const body: unknown = await response.json();
+      decimals = decodeTokenSupplyDecimals(body);
+    } catch {
+      decimals = null;
+    }
+    decimalsCache.set(mint, decimals);
+    return decimals;
+  };
   return {
     getSignaturesForAddress: (wallet, opts) =>
       fetchSignaturesViaRpc(input, fetchImpl, wallet, opts),
@@ -1037,6 +1068,7 @@ export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHist
         apiKey: input.heliusApiKey,
         signatures,
         fetchImpl,
+        resolveDecimals,
       });
     },
     fetchRawTransaction: (signature) => fetchRawViaRpc(input, fetchImpl, signature),
