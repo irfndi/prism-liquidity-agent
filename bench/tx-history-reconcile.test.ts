@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Effect } from "effect";
 import bs58 from "bs58";
 import { DbService } from "../engine/services.js";
@@ -589,25 +589,35 @@ describe("tx-history RPC retry (429 hardening)", () => {
   });
 
   it("Retry-After: oversized seconds cap at 30s and HTTP-date is honoured", async () => {
-    const { sleeps, sleep } = recordingSleep();
-    let attempts = 0;
-    const fetchImpl: FetchLike = async () => {
-      attempts += 1;
-      if (attempts === 1)
-        return new Response(null, { status: 429, headers: { "Retry-After": "120" } });
-      if (attempts === 2)
-        return new Response(null, {
-          status: 503,
-          headers: { "Retry-After": new Date(Date.now() + 2_000).toUTCString() },
-        });
-      return rawTxResponse();
-    };
-    const raw = await chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG);
-    expect(raw?.instructions).toHaveLength(1);
-    expect(attempts).toBe(3);
-    expect(sleeps[0]).toBe(30_000);
-    expect(sleeps[1]).toBeGreaterThan(0);
-    expect(sleeps[1]).toBeLessThanOrEqual(2_000);
+    // Freeze the clock: the HTTP-date is computed from Date.now() at fake
+    // fetch time, so a runner pause >2s between header creation and delay
+    // parsing would otherwise expire it (CodeRabbit #404). Fixed epoch is
+    // on a whole second, so the HTTP-date delay is exactly 2000ms.
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = recordingSleep();
+      let attempts = 0;
+      const fetchImpl: FetchLike = async () => {
+        attempts += 1;
+        if (attempts === 1)
+          return new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+        if (attempts === 2)
+          return new Response(null, {
+            status: 503,
+            headers: { "Retry-After": new Date(fixedNow + 2_000).toUTCString() },
+          });
+        return rawTxResponse();
+      };
+      const raw = await chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG);
+      expect(raw?.instructions).toHaveLength(1);
+      expect(attempts).toBe(3);
+      expect(sleeps[0]).toBe(30_000);
+      expect(sleeps[1]).toBe(2_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("network throw retries like 5xx (bounded), succeeding on the next attempt", async () => {
