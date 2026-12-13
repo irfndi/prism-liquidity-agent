@@ -975,19 +975,100 @@ function decodeTokenSupplyDecimals<T>(raw: T): number | null {
   }
 }
 
+export type TxHistoryRpcSleep = (ms: number) => Promise<void>;
+
+const defaultRpcSleep: TxHistoryRpcSleep = (ms) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Total attempts per logical RPC call (1 initial + up to 3 retries). */
+export const TX_HISTORY_RPC_MAX_ATTEMPTS = 4;
+const TX_HISTORY_RPC_RETRY_AFTER_CAP_MS = 30_000;
+/** Exponential fallback delays for retries 1..3 when no Retry-After applies. */
+const TX_HISTORY_RPC_BACKOFF_MS: readonly number[] = [250, 1_000, 4_000];
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (header === null || header.trim() === "") return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const retryAt = Date.parse(header);
+  if (Number.isFinite(retryAt)) return Math.max(0, retryAt - Date.now());
+  return undefined;
+}
+
+function rpcRetryAfterHeader(response: Response): string | null {
+  try {
+    return response.headers.get("retry-after");
+  } catch {
+    return null;
+  }
+}
+
+function isRetryableRpcStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+/** Delay before the next attempt: capped Retry-After when present, else backoff. */
+function rpcRetryDelayMs(response: Response | null, attempt: number): number {
+  if (response !== null) {
+    const retryAfterMs = parseRetryAfterMs(rpcRetryAfterHeader(response));
+    if (retryAfterMs !== undefined)
+      return Math.min(retryAfterMs, TX_HISTORY_RPC_RETRY_AFTER_CAP_MS);
+  }
+  return TX_HISTORY_RPC_BACKOFF_MS[attempt - 1] ?? 4_000;
+}
+
+/**
+ * One logical JSON-RPC call with bounded retry on transient failures only:
+ * HTTP 429 / 5xx responses and network throws (fetch rejections) retry up to
+ * `TX_HISTORY_RPC_MAX_ATTEMPTS` total attempts, sleeping the response's
+ * `Retry-After` (seconds or HTTP-date, capped at 30s) when present, else the
+ * exponential schedule 250ms → 1s → 4s. Non-retryable 4xx throw immediately;
+ * after exhaustion the failure throws exactly as before (HTTP status error,
+ * or the original network error), so the sweep still fails closed and the
+ * watermark is retained — retry only absorbs bursts that clear in time.
+ */
 async function postJsonRpc(
   fetchImpl: FetchLike,
   rpcUrl: string,
   method: string,
   params: readonly JsonValue[],
+  sleep: TxHistoryRpcSleep = defaultRpcSleep,
 ): Promise<Response> {
-  const response = await fetchImpl(rpcUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  if (!response.ok) throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
-  return response;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  for (let attempt = 1; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetchImpl(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+    } catch (err) {
+      if (attempt >= TX_HISTORY_RPC_MAX_ATTEMPTS) throw err;
+      const delayMs = rpcRetryDelayMs(null, attempt);
+      logger.warn("tx-history RPC network error, retrying after backoff", {
+        method,
+        attempt,
+        maxAttempts: TX_HISTORY_RPC_MAX_ATTEMPTS,
+        delayMs,
+        error: String(err),
+      });
+      await sleep(delayMs);
+      continue;
+    }
+    if (response.ok) return response;
+    if (!isRetryableRpcStatus(response.status) || attempt >= TX_HISTORY_RPC_MAX_ATTEMPTS)
+      throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
+    const effectiveDelayMs = rpcRetryDelayMs(response, attempt);
+    logger.warn("tx-history RPC transient HTTP status, retrying", {
+      method,
+      status: response.status,
+      attempt,
+      maxAttempts: TX_HISTORY_RPC_MAX_ATTEMPTS,
+      delayMs: effectiveDelayMs,
+    });
+    await sleep(effectiveDelayMs);
+  }
 }
 
 type SignaturePageOptions = { limit: number; before?: string };
@@ -1000,10 +1081,13 @@ async function fetchSignaturesViaRpc(
 ): Promise<readonly SignatureRef[]> {
   const pageOptions: SignaturePageOptions = { limit: opts.limit };
   if (opts.before !== undefined) pageOptions.before = opts.before;
-  const response = await postJsonRpc(fetchImpl, input.rpcUrl, "getSignaturesForAddress", [
-    wallet,
-    pageOptions,
-  ]);
+  const response = await postJsonRpc(
+    fetchImpl,
+    input.rpcUrl,
+    "getSignaturesForAddress",
+    [wallet, pageOptions],
+    input.sleep,
+  );
   const body: unknown = await response.json();
   return decodeSignaturesEnvelope(body);
 }
@@ -1013,10 +1097,16 @@ async function fetchRawViaRpc(
   fetchImpl: FetchLike,
   signature: string,
 ): Promise<RawWalletTransaction | null> {
-  const response = await postJsonRpc(fetchImpl, input.rpcUrl, "getTransaction", [
-    signature,
-    { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
-  ]);
+  const response = await postJsonRpc(
+    fetchImpl,
+    input.rpcUrl,
+    "getTransaction",
+    [
+      signature,
+      { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
+    ],
+    input.sleep,
+  );
   const body: unknown = await response.json();
   const decoded = decodeTransactionEnvelope(body);
   return decoded === null ? null : normalizeDecodedTransaction(decoded, signature);
@@ -1027,6 +1117,8 @@ export interface HttpTxHistoryChainInput {
   readonly enhancedHost: string | null;
   readonly heliusApiKey: string;
   readonly fetchImpl?: FetchLike | undefined;
+  /** Retry sleep for the JSON-RPC helper (tests record delays); real timer by default. */
+  readonly sleep?: TxHistoryRpcSleep | undefined;
   readonly resolvePool: (poolAddress: string) => Promise<TxHistoryPoolInfo | null>;
 }
 
@@ -1046,6 +1138,7 @@ export interface HttpTxHistoryChainInput {
 export function createRpcTokenDecimalsResolver(
   rpcUrl: string,
   fetchImpl: FetchLike = fetch,
+  sleep?: TxHistoryRpcSleep,
 ): (mint: string) => Promise<number | null> {
   const decimalsCache = new Map<string, number | null>();
   return async (mint: string): Promise<number | null> => {
@@ -1053,7 +1146,7 @@ export function createRpcTokenDecimalsResolver(
     if (cached !== undefined) return cached;
     let decimals: number | null = null;
     try {
-      const response = await postJsonRpc(fetchImpl, rpcUrl, "getTokenSupply", [mint]);
+      const response = await postJsonRpc(fetchImpl, rpcUrl, "getTokenSupply", [mint], sleep);
       const body: unknown = await response.json();
       decimals = decodeTokenSupplyDecimals(body);
     } catch {
@@ -1066,7 +1159,7 @@ export function createRpcTokenDecimalsResolver(
 
 export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHistoryChain {
   const fetchImpl = input.fetchImpl ?? fetch;
-  const resolveDecimals = createRpcTokenDecimalsResolver(input.rpcUrl, fetchImpl);
+  const resolveDecimals = createRpcTokenDecimalsResolver(input.rpcUrl, fetchImpl, input.sleep);
   return {
     getSignaturesForAddress: (wallet, opts) =>
       fetchSignaturesViaRpc(input, fetchImpl, wallet, opts),
