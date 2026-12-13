@@ -169,6 +169,10 @@ describe("AX-PERF targeted closed-ledger queries equal legacy JS filters", () =>
           sinceClosedAtMs: DAY + 2500,
         });
         expect(since.map((w) => w.realizedPnlUsd)).toEqual([7]);
+        // Review M1: fractional window config must floor (legacy JS did);
+        // a fractional SQL LIMIT throws SQLITE_MISMATCH and fail-opens.
+        const fractional = yield* db.getRecentClosedRealizations({ limit: 2.7, useSol: false });
+        expect(fractional.map((w) => w.realizedPnlUsd)).toEqual([7, -4]);
       }),
     );
   });
@@ -261,9 +265,14 @@ describe("AX-PERF targeted closed-ledger queries equal legacy JS filters", () =>
         expect(light[0]?.volume24hUsd).toBe(80_000);
         expect(light[0]?.statsSource).toBe("datapi");
         expect(light[0]?.binArray.bins).toHaveLength(0);
-        expect(yield* db.existsSnapshotInBinRange(POOL_A, DAY, 4990, 5010)).toBe(true);
-        expect(yield* db.existsSnapshotInBinRange(POOL_A, DAY, 5010, 5020)).toBe(false);
-        expect(yield* db.existsSnapshotInBinRange(POOL_B, DAY, 4990, 5010)).toBe(false);
+        const until = DAY + DAY_MS;
+        expect(yield* db.existsSnapshotInBinRange(POOL_A, DAY, until, 4990, 5010)).toBe(true);
+        expect(yield* db.existsSnapshotInBinRange(POOL_A, DAY, until, 5010, 5020)).toBe(false);
+        expect(yield* db.existsSnapshotInBinRange(POOL_B, DAY, until, 4990, 5010)).toBe(false);
+        // Future-dated snapshots (timestamp > until) are not evidence (L4).
+        expect(yield* db.existsSnapshotInBinRange(POOL_A, until, until + DAY_MS, 4990, 5010)).toBe(
+          false,
+        );
       }),
     );
   });

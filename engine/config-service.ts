@@ -1506,8 +1506,11 @@ const loadConfig = Effect.gen(function* () {
   // AX-PERF: default 300s → 1800s. The cached DLMM instance's consumed
   // fields (mints, binStep, decimals) are immutable on-chain; dynamic
   // values (active bin, bins, reserves, position values) are read fresh
-  // via the sliced-RPC paths and never served from this cache. A 30-min
-  // TTL cuts SDK create crawls ~6x on cold-pool rotations.
+  // via the sliced-RPC paths and never served from this cache, and the
+  // tx-building paths (ENTER, both REBALANCEs) call refetchStates() on
+  // the cached instance before building instructions, so a stale
+  // lbPair.activeId can never reach a deposit/rebalance. A 30-min TTL
+  // cuts SDK create crawls ~6x on cold-pool rotations.
   const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 1_800_000, 3_600_000);
   const paperTrading = yield* Config.Boolean("PAPER_TRADING").pipe(
     Effect.orElseSucceed(() => true),

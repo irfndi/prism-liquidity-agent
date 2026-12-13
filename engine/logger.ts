@@ -121,8 +121,9 @@ function emit(level: LogLevel, component: string, msg: string, data?: LoggableDa
 
   rotateAuditTrailIfNeeded();
   const lineOut = JSON.stringify(entry) + "\n";
-  // UTF-16 length ≈ byte length for the ASCII-dominated trail; a slight
-  // overestimate on non-ASCII data only rotates marginally early.
+  // UTF-16 length ≤ UTF-8 byte length for the ASCII-dominated trail, so
+  // rotation triggers marginally late on non-ASCII data (bounded by the
+  // threshold overshoot of one line).
   auditBytesWritten += lineOut.length;
   getAuditStream().write(lineOut);
 }

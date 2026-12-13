@@ -337,7 +337,11 @@ export const MeteoraDatapiLive = Layer.effect(
     // retries, serialized into the scan cycle (minutes of pure waiting per
     // cycle at 30 pools). After 3 consecutive failures the breaker opens
     // for 30 s: calls fail through to the next stats source immediately.
-    // Any success resets the counter and closes it.
+    // The counter is NOT reset on open (review M2): after expiry a single
+    // trial failure reopens immediately, instead of re-paying a full
+    // 3-failure stall sequence every cycle during a sustained outage.
+    // Only a success resets it. Per-pool HTTP 404s (delisted pool, not a
+    // provider outage) never count toward the breaker.
     const BREAKER_FAILURE_THRESHOLD = 3;
     const BREAKER_OPEN_MS = 30_000;
     let consecutiveFailures = 0;
@@ -387,10 +391,12 @@ export const MeteoraDatapiLive = Layer.effect(
         ),
         Effect.catch((err) =>
           Effect.sync(() => {
-            consecutiveFailures++;
-            if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
-              breakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
-              consecutiveFailures = 0;
+            const isPoolNotFound = err instanceof Error && err.message.includes("HTTP 404");
+            if (!isPoolNotFound) {
+              consecutiveFailures++;
+              if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+                breakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
+              }
             }
             logger.warn("Meteora Data API unavailable — falling back to heuristic pool stats", {
               pool: poolAddress,

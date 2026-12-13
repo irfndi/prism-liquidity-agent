@@ -266,6 +266,10 @@ function mockTokenPrices(): () => void {
 function capturedStrategy() {
   const fake = dlmmState.current!;
   expect(fake.initializePositionAndAddLiquidityByStrategy).toHaveBeenCalledTimes(1);
+  // Review H1: ENTER refetches the cached instance before building the
+  // deposit so a stale lbPair.activeId (long DLMM cache TTL) cannot fail
+  // preflight on fast pools.
+  expect(fake.refetchStates).toHaveBeenCalledTimes(1);
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   const params = fake.initializePositionAndAddLiquidityByStrategy.mock
     .calls[0]![0] as TInitializePositionAndAddLiquidityParamsByStrategy;

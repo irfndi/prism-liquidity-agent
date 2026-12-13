@@ -3354,8 +3354,10 @@ export const makeAdapterLive = (
       // 60 s. Previously EVERY newly resolved mint serialized the entire
       // cache map and rewrote the metadata row — O(N) write per mint,
       // O(N²) over a market-scan lifetime with rotating universes. The
-      // cache is best-effort by design (a crash loses ≤60 s of new mints,
-      // which simply re-resolve on next lookup).
+      // cache is best-effort by design (review L5: there is no shutdown
+      // flush, so mints resolved inside the debounce window persist only
+      // when a later resolve triggers the next write — lost mints simply
+      // re-resolve after restart; runtime correctness never depends on it).
       let lastTokenMetaPersistAt = 0;
       const TOKEN_META_PERSIST_MIN_INTERVAL_MS = 60_000;
       function persistTokenMeta(mint: string, meta: TokenMeta): Effect.Effect<void, never> {
@@ -3363,10 +3365,10 @@ export const makeAdapterLive = (
           tokenMetaCache.set(mint, { meta, fetchedAt: Date.now() });
           const now = Date.now();
           if (now - lastTokenMetaPersistAt < TOKEN_META_PERSIST_MIN_INTERVAL_MS) return;
-          lastTokenMetaPersistAt = now;
           yield* savePersistedCache(db, TOKEN_META_NAMESPACE, tokenMetaCache).pipe(
             Effect.catch(() => Effect.void),
           );
+          lastTokenMetaPersistAt = Date.now();
         });
       }
 
@@ -6295,6 +6297,12 @@ export const makeAdapterLive = (
             }
 
             const dlmm = yield* getDlmm(poolAddress);
+            // Fresh lbPair before building the deposit: the SDK builds it
+            // from lbPair.activeId with slippage tolerance, and the cached
+            // instance can be up to DLMM_CACHE_TTL_MS old — a fast pool
+            // moving past tolerance would fail preflight every cycle until
+            // TTL expiry (AX-PERF review H1). Mirrors the rebalance paths.
+            yield* Effect.tryPromise(() => dlmm.refetchStates());
             const pool = yield* api.getPoolState(poolAddress);
 
             const forceSingleSidedX = options?.forceSingleSidedX === true;

@@ -1289,7 +1289,7 @@ export interface DbApi {
     }>,
     Error
   >;
-  /** SUM(realized_pnl_usd) over rows with closed_at in [dayStartMs, +1d). */
+  /** SUM(realized_pnl_usd) over rows with closed_at >= dayStartMs. */
   readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
   /** SUM(realized) over hot-window rows closed in [dayStartMs, +1d) (COALESCE
    *  of closed_at/paper_exited_at; NULL realized counts 0, as SQL SUM does). */
@@ -1313,11 +1313,12 @@ export interface DbApi {
     startMs: number,
     endMs: number,
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
-  /** True when any snapshot for the pool since `sinceMs` has its active bin
-   *  inside [lowerBinId, upperBinId] (paper in-range observation). */
+  /** True when any snapshot for the pool in [sinceMs, untilMs] has its
+   *  active bin inside [lowerBinId, upperBinId] (paper in-range observation). */
   readonly existsSnapshotInBinRange: (
     poolAddress: string,
     sinceMs: number,
+    untilMs: number,
     lowerBinId: number,
     upperBinId: number,
   ) => Effect.Effect<boolean, Error>;

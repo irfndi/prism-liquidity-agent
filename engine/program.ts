@@ -7181,8 +7181,13 @@ export const program = Effect.gen(function* () {
   // page EVERY cycle (1,440 fetches/day at 60 s cadence, each followed by
   // per-pool signal consults). A 30-min cadence matches the market
   // universe refresh; qualified candidates persist in the scan set
-  // between refreshes, and scanOrdinal still advances so pages rotate.
+  // between refreshes. Page rotation uses its OWN ordinal advancing by 1
+  // per refresh (review M3): reusing scanOrdinal would sample every ~30th
+  // ordinal, aliasing forever to one page whenever pageCount divides the
+  // stride. The throttle stamps only on a successful (non-empty) fetch,
+  // so a discovery outage retries next cycle instead of burning 30 min.
   let lastFallenAngelRefreshAtMs = 0;
+  let fallenAngelPageOrdinal = 0;
   const FALLEN_ANGEL_REFRESH_INTERVAL_MS = 30 * 60_000;
   // Lower bound (epoch ms) of the next per-cycle PnL audit window. Advances
   // after every completed audit so closes from cycles that never reach
@@ -8070,21 +8075,22 @@ export const program = Effect.gen(function* () {
   // fallenAngelMinTvlUsd) and feeds qualified pools into poolsToScan. RugCheck
   // reports use a bounded TTL cache; the gecko OHLCV fetch is shared with the
   // main stats path and bounded by the discovery page size.
-  const refreshFallenAngelCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
+  const refreshFallenAngelCandidates = (_scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.fallenAngelEnabled !== true || !shouldDiscoverPools(config)) return;
       const refreshNow = Date.now();
       if (refreshNow - lastFallenAngelRefreshAtMs < FALLEN_ANGEL_REFRESH_INTERVAL_MS) return;
-      lastFallenAngelRefreshAtMs = refreshNow;
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const discovered = yield* (
         adapter
-          .discoverPools(scanOrdinal)
+          .discoverPools(fallenAngelPageOrdinal)
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<DiscoveredPool>)))
       );
       if (discovered.length === 0) return;
+      lastFallenAngelRefreshAtMs = refreshNow;
+      fallenAngelPageOrdinal++;
 
       const fetchSignals = async (pool: {
         readonly address: string;
@@ -14400,7 +14406,13 @@ export const program = Effect.gen(function* () {
           // AX-PERF: SQL EXISTS over the position's lifetime instead of
           // loading every snapshot since entry to run `.some` over them.
           return yield* db
-            .existsSnapshotInBinRange(poolAddress, pos.timestamp, pos.lowerBinId, pos.upperBinId)
+            .existsSnapshotInBinRange(
+              poolAddress,
+              pos.timestamp,
+              Date.now(),
+              pos.lowerBinId,
+              pos.upperBinId,
+            )
             .pipe(Effect.catch(() => Effect.succeed(false)));
         });
       }

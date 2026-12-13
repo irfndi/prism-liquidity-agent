@@ -451,6 +451,10 @@ export const DbLive = (dbPath?: string) =>
         // filter; SQLite stores NaN as NULL so IS NOT NULL covers it).
         getRecentClosedRealizations: ({ limit, useSol, sinceClosedAtMs }) =>
           Effect.sync(() => {
+            // M1 (review): config clamps the window to >=1 but never floors;
+            // a fractional LIMIT bound throws SQLITE_MISMATCH in bun:sqlite
+            // (silently fail-opening the halt). Legacy JS floored — mirror it.
+            const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1;
             const col = useSol ? "realized_pnl_sol" : "realized_pnl_usd";
             const rows = queryAll<DbRow>(
               db,
@@ -460,11 +464,11 @@ export const DbLive = (dbPath?: string) =>
                WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
                  AND ${col} IS NOT NULL AND ${col} > -1e308 AND ${col} < 1e308
                  AND (? IS NULL OR COALESCE(closed_at, paper_exited_at) > ?)
-               ORDER BY COALESCE(closed_at, paper_exited_at) DESC
+               ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC
                LIMIT ?`,
               sinceClosedAtMs ?? null,
               sinceClosedAtMs ?? null,
-              limit,
+              safeLimit,
             );
             return rows.map((r) => ({
               realizedPnlUsd: r.realized_pnl_usd == null ? null : Number(r.realized_pnl_usd),
@@ -1139,16 +1143,17 @@ export const DbLive = (dbPath?: string) =>
             return rows.map((r) => rowToSnapshot(r, true));
           }),
 
-        existsSnapshotInBinRange: (poolAddress, sinceMs, lowerBinId, upperBinId) =>
+        existsSnapshotInBinRange: (poolAddress, sinceMs, untilMs, lowerBinId, upperBinId) =>
           Effect.sync(() => {
             const row = queryOne<DbRow>(
               db,
               `SELECT 1 AS found FROM pool_snapshots
-               WHERE pool_address = ? AND timestamp >= ?
+               WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
                  AND active_bin_id >= ? AND active_bin_id <= ?
                LIMIT 1`,
               poolAddress,
               sinceMs,
+              untilMs,
               lowerBinId,
               upperBinId,
             );
