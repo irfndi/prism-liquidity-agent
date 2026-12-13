@@ -18,8 +18,8 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import semver from "semver";
 import { createLogger } from "../engine/logger.js";
+import { coerceVersion, satisfiesRange } from "../engine/semver-utils.js";
 
 const logger = createLogger("toolchain");
 
@@ -47,9 +47,9 @@ function pin(manifest: Manifest, name: string): string {
 }
 
 function bare(range: string): string {
-  const cleaned = semver.coerce(range);
+  const cleaned = coerceVersion(range);
   if (cleaned === null) throw new Error(`cannot read a version out of "${range}"`);
-  return cleaned.version;
+  return cleaned;
 }
 
 const failures: Array<string> = [];
@@ -68,7 +68,7 @@ check(
   "@effect/tsgo",
   `tsgo ${tsgo.version} is built against effect ${tsgoEffectRange}, installed effect is ${effectVersion}. ` +
     `Move both pins together: effect and @effect/tsgo ship as a matched pair.`,
-  tsgoEffectRange !== undefined && semver.satisfies(effectVersion, tsgoEffectRange),
+  tsgoEffectRange !== undefined && satisfiesRange(effectVersion, tsgoEffectRange),
 );
 
 // ─── @effect/tsgo ↔ Typescript / Oxlint / tsgolint ───────────────────────────
@@ -126,7 +126,7 @@ for (const name of ["@solana/web3.js", "@coral-xyz/anchor"]) {
     `@meteora-ag/dlmm ↔ ${name}`,
     `dlmm ${dlmm.version} requires ${name} ${dlmmRange ?? "(none)"}; package.json pins ${installed}. ` +
       `The DLMM SDK and the adapter are written against that API — do not chase "latest" here.`,
-    dlmmRange !== undefined && semver.satisfies(installed, dlmmRange),
+    dlmmRange !== undefined && satisfiesRange(installed, dlmmRange),
   );
 }
 

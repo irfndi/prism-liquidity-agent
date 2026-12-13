@@ -1,6 +1,8 @@
 import { Effect } from "effect";
-import semver from "semver";
 import path from "path";
+import { compareVersions, isValidVersion } from "./semver-utils.js";
+
+export { compareVersions, isValidVersion };
 
 /** Parse a URL and return its origin; null when malformed. */
 function safeUrlOrigin(url: string): string | null {
@@ -79,17 +81,6 @@ function requireValidRelease(
     return Effect.fail(new Error(`Unexpected GitHub release shape from ${url}`));
   }
   return Effect.succeed(candidate);
-}
-
-export function compareVersions(a: string, b: string): number {
-  const cleanA = semver.clean(a) || a;
-  const cleanB = semver.clean(b) || b;
-  return semver.compare(cleanA, cleanB);
-}
-
-export function isValidVersion(version: string): boolean {
-  const clean = semver.clean(version);
-  return clean !== null && semver.valid(clean) !== null;
 }
 
 export interface ReleaseInfo {

@@ -60,7 +60,6 @@
     "bs58": "^6.0.0",
     "commander": "^15.1.0",
     "effect": "4.2.1",
-    "semver": "^7.8.6",
     "solid-js": "^1.9.21",
     "sqlite-vec": "^0.1.9"
   },
@@ -68,7 +67,6 @@
     "@effect/tsgo": "0.77.1",
     "@oxlint/plugins": "1.97.0",
     "@types/node": "^26.6.12",
-    "@types/semver": "^7.8.0",
     "@vitest/coverage-istanbul": "^5.1.2",
     "bigint-buffer": "^1.1.5",
     "bun-types": "1.4.5",

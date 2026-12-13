@@ -41,7 +41,6 @@ export default defineConfig({
     alwaysBundle: [
       "sqlite-vec",
       "effect",
-      "semver",
       "bs58",
       "@solana/web3.js",
       "@solana/spl-token",
