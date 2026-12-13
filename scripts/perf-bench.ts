@@ -226,4 +226,23 @@ console.warn = () => undefined;
 console.error = () => undefined;
 timeit("loggerInfo", 20_000, () =>
   log.info("bench message", { pool: pool.address, value: 123.45 }),
-... (+20 lines) [see remaining: rtk proxy git show 7d3077a:scripts/perf-bench.ts | tail -n +229]
+);
+timeit("loggerDebugNoData", 20_000, () => log.debug("Agent state updated"));
+console.log = realLog;
+console.warn = realWarn;
+console.error = realError;
+
+fs.rmSync(tmpDir, { recursive: true, force: true });
+
+const json = process.argv.includes("--json");
+if (json) {
+  console.log(JSON.stringify({ ...scalars, ...timings }, null, 2));
+} else {
+  console.log("prism perf bench (offline, deterministic fixtures)");
+  for (const [k, v] of Object.entries(scalars)) {
+    console.log(`  ${k}: ${v}`);
+  }
+  for (const [k, timing] of Object.entries(timings)) {
+    console.log(`  ${k}: ${timing.totalMs}ms total, ${timing.perOpUs}us/op (${timing.ops} ops)`);
+  }
+}
