@@ -197,6 +197,81 @@ describe("paperClmmMarkUsd", () => {
     expect(mark).toBeCloseTo(900, 6);
   });
 
+  // ─── Quote-USD conversion (#325) ─────────────────────────────────────────
+  // Anchor stamped at entry: price 150, value 1000, quote (SOL) at $100.
+  const anchored = {
+    ...base,
+    valuationAnchorPriceUsd: 150,
+    valuationAnchorBinId: 5000,
+    valuationAnchorValueUsd: 1000,
+    valuationAnchorQuotePriceUsd: 100,
+  } satisfies PaperClmmMarkInput;
+
+  it("reprices ×2 on a quote-only move (pool price in quote terms unchanged)", () => {
+    expect(paperClmmMarkUsd({ ...anchored, currentQuotePriceUsd: 200 })).toBeCloseTo(2000, 6);
+  });
+
+  it("scales a price-moved mark by the same quote ratio", () => {
+    const legacy = paperClmmMarkUsd({ ...base, currentPrice: 165 });
+    const adjusted = paperClmmMarkUsd({ ...anchored, currentPrice: 165, currentQuotePriceUsd: 50 });
+    expect(legacy).not.toBeNull();
+    expect(adjusted).not.toBeNull();
+    expect(adjusted!).toBeCloseTo(legacy! * 0.5, 6);
+  });
+
+  it("is bit-identical to legacy when the quote price is unchanged", () => {
+    const legacy = paperClmmMarkUsd({ ...base, currentPrice: 165 });
+    expect(paperClmmMarkUsd({ ...anchored, currentPrice: 165, currentQuotePriceUsd: 100 })).toBe(
+      legacy,
+    );
+  });
+
+  it("falls back to the legacy mark when either quote price is unknown/invalid", () => {
+    const legacy = paperClmmMarkUsd({ ...base, currentPrice: 165 });
+    for (const currentQuotePriceUsd of [null, undefined, 0, -100, Number.NaN, Infinity]) {
+      expect(paperClmmMarkUsd({ ...anchored, currentPrice: 165, currentQuotePriceUsd })).toBe(
+        legacy,
+      );
+    }
+    for (const valuationAnchorQuotePriceUsd of [null, undefined, 0, -1, Number.NaN]) {
+      expect(
+        paperClmmMarkUsd({
+          ...anchored,
+          currentPrice: 165,
+          valuationAnchorQuotePriceUsd,
+          currentQuotePriceUsd: 200,
+        }),
+      ).toBe(legacy);
+    }
+  });
+
+  it("ignores a quote anchor not paired with a stamped valuation anchor", () => {
+    // Entry-anchor fallback (legacy rows): the anchor quote describes a later
+    // rebalance print, not the entry print, so it must not reprice the mark.
+    const legacy = paperClmmMarkUsd({ ...base, currentPrice: 165 });
+    expect(
+      paperClmmMarkUsd({
+        ...base,
+        currentPrice: 165,
+        valuationAnchorQuotePriceUsd: 100,
+        currentQuotePriceUsd: 200,
+      }),
+    ).toBe(legacy);
+  });
+
+  it("reprices from a rebalance anchor quote (anchor value was USD then)", () => {
+    const mark = paperClmmMarkUsd({
+      ...base,
+      currentPrice: 165,
+      valuationAnchorPriceUsd: 165,
+      valuationAnchorBinId: 5000,
+      valuationAnchorValueUsd: 900,
+      valuationAnchorQuotePriceUsd: 50,
+      currentQuotePriceUsd: 100,
+    });
+    expect(mark).toBeCloseTo(1800, 6);
+  });
+
   it("stays continuous across a re-centered range (no fabrication jump)", () => {
     // Entry 1000 @150 (range 4980-5020); price 150 → 142, mark ~947;
     // rebalance re-centers to 4960-5000 and re-stamps the anchor at the

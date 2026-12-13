@@ -6,7 +6,7 @@ import {
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
 } from "./services.js";
-import type { PoolState } from "./types.js";
+import { positivePriceOrNull, type PoolState } from "./types.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
 import { isMintPrefixSymbol } from "./token-metadata-cache.js";
@@ -31,6 +31,7 @@ interface RawDatapiToken {
   readonly freeze_authority_disabled: unknown;
   readonly is_verified: unknown;
   readonly symbol: unknown;
+  readonly price: unknown;
 }
 
 interface RawDatapiPoolConfig {
@@ -137,6 +138,12 @@ function readTokenSymbol(token: RawDatapiToken | null): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/** Read a token USD price (#325): finite-positive number only, else null. */
+function readTokenPrice(token: RawDatapiToken | null): number | null {
+  if (token === null) return null;
+  return positivePriceOrNull(readNumber(token.price));
+}
+
 /** Read one boolean token flag, or null when the token (or flag) is absent. */
 function readTokenFlag(
   token: RawDatapiToken | null,
@@ -188,6 +195,8 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     tokenYVerified: readTokenFlag(tokenY, "is_verified"),
     tokenXSymbol: readTokenSymbol(tokenX),
     tokenYSymbol: readTokenSymbol(tokenY),
+    tokenXPriceUsd: readTokenPrice(tokenX),
+    tokenYPriceUsd: readTokenPrice(tokenY),
   };
 }
 
@@ -234,6 +243,8 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     tokenYVerified: row.tokenYVerified ?? null,
     tokenXSymbol: symbols.tokenXSymbol,
     tokenYSymbol: symbols.tokenYSymbol,
+    tokenXPriceUsd: positivePriceOrNull(row.tokenXPriceUsd),
+    tokenYPriceUsd: positivePriceOrNull(row.tokenYPriceUsd),
   };
 }
 
@@ -293,6 +304,12 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
     // the generic binStep fee model overstates per-pool base fees ~4x.
     baseFeePct: stats.baseFeePct ?? null,
     feeYieldWindows: feeYieldWindowsFromStats(stats),
+    // Token USD prices (#325): datapi wins; a null datapi price keeps any
+    // price already on the pool (secondary enrichment upstream), else null.
+    tokenXPriceUsd:
+      positivePriceOrNull(stats.tokenXPriceUsd) ?? positivePriceOrNull(pool.tokenXPriceUsd),
+    tokenYPriceUsd:
+      positivePriceOrNull(stats.tokenYPriceUsd) ?? positivePriceOrNull(pool.tokenYPriceUsd),
   };
 }
 

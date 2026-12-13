@@ -106,6 +106,9 @@ export interface PositionRecord {
   valuationAnchorPriceUsd?: number | null;
   valuationAnchorBinId?: number | null;
   valuationAnchorValueUsd?: number | null;
+  /** Quote-token (token Y) USD price at the valuation anchor (#325). NULL on
+   *  legacy/external rows → paper marks keep the legacy quote-as-$1 value. */
+  valuationAnchorQuotePriceUsd?: number | null;
   /**
    * Cash spent at entry BEYOND the deposit — position/bin-array/ATA rent,
    * entry tx fee, wSOL wrap rent — measured from the wallet delta around the
@@ -297,9 +300,10 @@ export const DbLive = (dbPath?: string) =>
               position_mode, tp_ladder_json, invalidation_stop_price, launch_runner,
               launch_runner_steps, launch_runner_anchor_price,
               valuation_anchor_price_usd, valuation_anchor_bin_id, valuation_anchor_value_usd,
+              valuation_anchor_quote_price_usd,
               entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
               settlement_close_sol_proceeds_usd
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -351,6 +355,14 @@ export const DbLive = (dbPath?: string) =>
                 excluded.valuation_anchor_value_usd,
                 positions.valuation_anchor_value_usd
               ),
+              -- Quote price is paired with the anchor price print (#325): a
+              -- re-stamp (non-null price) replaces it even with NULL (unknown
+              -- at the new print); otherwise the stamped quote is kept.
+              valuation_anchor_quote_price_usd = CASE
+                WHEN excluded.valuation_anchor_price_usd IS NOT NULL
+                THEN excluded.valuation_anchor_quote_price_usd
+                ELSE positions.valuation_anchor_quote_price_usd
+              END,
               entry_overhead_usd = COALESCE(
                 excluded.entry_overhead_usd,
                 positions.entry_overhead_usd
@@ -400,6 +412,7 @@ export const DbLive = (dbPath?: string) =>
               orNull(pos.valuationAnchorPriceUsd),
               orNull(pos.valuationAnchorBinId),
               orNull(pos.valuationAnchorValueUsd),
+              orNull(pos.valuationAnchorQuotePriceUsd),
               orNull(pos.entryOverheadUsd),
               orNull(pos.entrySolPriceUsd),
               orNull(pos.realizedPnlSol),
@@ -2190,6 +2203,7 @@ function rowToPosition(row: DbRow): PositionRecord {
     valuationAnchorPriceUsd: nullableNumberColumn(row.valuation_anchor_price_usd),
     valuationAnchorBinId: nullableNumberColumn(row.valuation_anchor_bin_id),
     valuationAnchorValueUsd: nullableNumberColumn(row.valuation_anchor_value_usd),
+    valuationAnchorQuotePriceUsd: nullableNumberColumn(row.valuation_anchor_quote_price_usd),
     entryOverheadUsd: nullableNumberColumn(row.entry_overhead_usd),
     settlementCloseSolProceedsUsd: nullableNumberColumn(row.settlement_close_sol_proceeds_usd),
     closePendingVerificationAt: nullableNumberColumn(row.close_pending_verification_at),

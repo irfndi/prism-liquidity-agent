@@ -1,7 +1,7 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { GeckoTerminalService } from "./services.js";
-import type { PoolState } from "./types.js";
+import { positivePriceOrNull, type PoolState } from "./types.js";
 
 /**
  * GeckoTerminal secondary pool-stats source. Sits between the Meteora Data API
@@ -259,8 +259,8 @@ export function parseGeckoPoolStats<T>(raw: T, baseFeeRate: number): GeckoPoolSt
     tvlUsd: readUsableReserve(attrs.reserve_in_usd),
     volume24hUsd,
     fees24hUsd: volume24hUsd * effectiveFeeRate,
-    basePriceUsd: readFiniteNumber(attrs.base_token_price_usd),
-    quotePriceUsd: readFiniteNumber(attrs.quote_token_price_usd),
+    basePriceUsd: positivePriceOrNull(readFiniteNumber(attrs.base_token_price_usd)),
+    quotePriceUsd: positivePriceOrNull(readFiniteNumber(attrs.quote_token_price_usd)),
   };
 }
 
@@ -289,6 +289,14 @@ export function enrichPoolFromGecko(pool: PoolState, stats: GeckoPoolStats): Poo
     hasFarm: null,
     farmAprPct: null,
     statsSource: "geckoterminal",
+    // Token USD prices (#325): secondary base/quote prices fill the quote
+    // price when datapi was absent (program only enriches from one source
+    // per cycle, datapi first). A null secondary price keeps any price
+    // already on the pool, else null (unknown — legacy fallback downstream).
+    tokenXPriceUsd:
+      positivePriceOrNull(stats.basePriceUsd) ?? positivePriceOrNull(pool.tokenXPriceUsd),
+    tokenYPriceUsd:
+      positivePriceOrNull(stats.quotePriceUsd) ?? positivePriceOrNull(pool.tokenYPriceUsd),
   };
 }
 

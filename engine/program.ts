@@ -151,6 +151,7 @@ import {
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
   paperClmmMarkUsd,
+  quoteAdjustedUsdValue,
   solPriceOrNull,
 } from "./pnl.js";
 import {
@@ -283,7 +284,12 @@ import type {
   SettlementJobRecord,
   TokenCandidateRecord,
 } from "./types.js";
-import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import {
+  hasMeasuredFees,
+  hasMeasuredVolume,
+  poolQuotePriceUsd,
+  positivePriceOrNull,
+} from "./types.js";
 import { pnlAuditAlarmFindings } from "./pnl-audit.js";
 import {
   buildHotEnterReasoning,
@@ -1102,16 +1108,34 @@ function hasKnownEntryLegs(pos: PositionRecord, pool: PoolState): boolean {
   );
 }
 
+/**
+ * Reprice a legacy (quote-units) HODL figure into USD (#325) so it stays
+ * comparable to the quote-adjusted paper mark it is subtracted from (IL
+ * dominance) or returned as (fallback mark). Legacy rows without a stamped
+ * valuation anchor keep the exact legacy figure. After a rebalance the
+ * anchor quote is the rebalance print's, so the entry-leg HODL scales from
+ * there — the same approximation class as the entry-leg fallback itself.
+ */
+function quoteAdjustedHodlUsd(pos: PositionRecord, pool: PoolState, hodlLegacyUsd: number): number {
+  if (positivePriceOrNull(pos.valuationAnchorPriceUsd) === null) return hodlLegacyUsd;
+  return quoteAdjustedUsdValue(
+    hodlLegacyUsd,
+    pos.valuationAnchorQuotePriceUsd,
+    poolQuotePriceUsd(pool),
+  );
+}
+
 export function estimatePositionValue(pos: PositionRecord, pool: PoolState): number {
   if (!hasKnownEntryLegs(pos, pool)) return pos.depositedUsd;
   // SAFETY: hasKnownEntryLegs proved every leg non-null; the ?? 0 legs are dead
   // fallbacks that keep the typechecker honest without narrowing assertions.
-  const hodl = computeHodlValueUsd(
+  const hodlLegacy = computeHodlValueUsd(
     pos.entryAmountXUsd ?? 0,
     pos.entryAmountYUsd ?? 0,
     pos.entryPriceUsd ?? 0,
     pool.currentPrice,
   );
+  const hodl = hodlLegacy === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacy);
   if (hodl !== null && Number.isFinite(hodl) && hodl > 0) return hodl;
   return pos.depositedUsd;
 }
@@ -2336,6 +2360,7 @@ function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
     valuationAnchorPriceUsd: pool.currentPrice,
     valuationAnchorBinId: input.activeBinId,
     valuationAnchorValueUsd: input.depositedUsd,
+    valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
   };
 }
 
@@ -2955,6 +2980,7 @@ function buildPaperRebalancedPosition(
           valuationAnchorPriceUsd: pool.currentPrice,
           valuationAnchorBinId: pool.activeBinId,
           valuationAnchorValueUsd: scaled.currentValueUsd,
+          valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
         };
       }
       const edgePrice =
@@ -2965,12 +2991,14 @@ function buildPaperRebalancedPosition(
           valuationAnchorPriceUsd: pool.currentPrice,
           valuationAnchorBinId: pool.activeBinId,
           valuationAnchorValueUsd: scaled.currentValueUsd,
+          valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
         };
       }
       return {
         valuationAnchorPriceUsd: edgePrice,
         valuationAnchorBinId: params.newLowerBinId,
         valuationAnchorValueUsd: scaled.currentValueUsd,
+        valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
       };
     })(),
     lastRebalanceAt: Date.now(),
@@ -3099,6 +3127,8 @@ export function executePaper(
     tokenYSymbol: string;
     tokenX?: string;
     tokenY?: string;
+    /** Quote-token (token Y) USD price (#325); absent/null = unknown. */
+    tokenYPriceUsd?: number | null | undefined;
     currentPrice: number;
   },
   signalTimestamp?: number,
@@ -3696,6 +3726,7 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     valuationAnchorPriceUsd: pool.currentPrice,
     valuationAnchorBinId: pool.activeBinId,
     valuationAnchorValueUsd: input.depositedUsd,
+    valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
     entryOverheadUsd: input.entryOverheadUsd,
   };
 }
@@ -6205,6 +6236,7 @@ function buildRebalancedRecord(
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
   resultPubkey: string,
   activeBinId?: number,
+  valuationAnchorQuotePriceUsd?: number | null,
 ): PositionRecord {
   const topUpUsd = rebalanceParams.topUpUsd ?? 0;
   const scaled = applyCompoundToCostBasis({
@@ -6236,6 +6268,7 @@ function buildRebalancedRecord(
           valuationAnchorPriceUsd: currentPrice,
           valuationAnchorBinId: activeBinId,
           valuationAnchorValueUsd: scaled.currentValueUsd,
+          valuationAnchorQuotePriceUsd: valuationAnchorQuotePriceUsd ?? null,
         }
       : undefined),
     lastFeeClaimAt: Date.now(),
@@ -6319,6 +6352,7 @@ function executeLiveRebalance(
         rebalanceParams,
         rebalanceResult.result.positionPubKey,
         pool.activeBinId,
+        poolQuotePriceUsd(pool),
       );
       if (updated.positionId !== pos.positionId) {
         // Defensive re-key: the SDK preserves the account, but if the
@@ -6587,6 +6621,8 @@ export function executeLive(
     tokenYSymbol: string;
     tokenX?: string;
     tokenY?: string;
+    /** Quote-token (token Y) USD price (#325); absent/null = unknown. */
+    tokenYPriceUsd?: number | null | undefined;
     currentPrice: number;
   },
   signalTimestamp?: number,
@@ -12492,6 +12528,8 @@ export const program = Effect.gen(function* () {
                   valuationAnchorPriceUsd: pos.valuationAnchorPriceUsd,
                   valuationAnchorBinId: pos.valuationAnchorBinId,
                   valuationAnchorValueUsd: pos.valuationAnchorValueUsd,
+                  valuationAnchorQuotePriceUsd: pos.valuationAnchorQuotePriceUsd,
+                  currentQuotePriceUsd: poolQuotePriceUsd(pool),
                 })
               : null;
           const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
@@ -12662,12 +12700,16 @@ export const program = Effect.gen(function* () {
           // currentValueUsd is the heuristic estimatePositionValue mark
           // refreshed in the per-position value loop above, not an oracle
           // price; the HODL benchmark is the real on-chain entry legs.
-          const hodlValueUsd = computeHodlValueUsd(
+          const hodlLegacyUsd = computeHodlValueUsd(
             pos.entryAmountXUsd,
             pos.entryAmountYUsd,
             pos.entryPriceUsd,
             pool.currentPrice,
           );
+          // Same quote-USD repricing as the mark (#325): comparing a USD mark
+          // against a quote-units HODL would fabricate IL on a quote drop.
+          const hodlValueUsd =
+            hodlLegacyUsd === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacyUsd);
           if (hodlValueUsd !== null) {
             const ilUsd = hodlValueUsd - pos.currentValueUsd;
             const feesClaimedUsd = pos.cumulativeFeesClaimedUsd;

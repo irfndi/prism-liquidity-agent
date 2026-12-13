@@ -15,12 +15,14 @@ const SAMPLE_POOL_RESPONSE = {
   token_x: {
     address: "So11111111111111111111111111111111111111112",
     symbol: "SOL",
+    price: 151.25,
     freeze_authority_disabled: true,
     is_verified: false,
   },
   token_y: {
     address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     symbol: "USDC",
+    price: 1,
     freeze_authority_disabled: false,
     is_verified: true,
   },
@@ -84,6 +86,8 @@ describe("MeteoraDatapiService", () => {
       expect(stats!.tokenYFreezeAuthorityDisabled).toBe(false);
       expect(stats!.tokenXVerified).toBe(false);
       expect(stats!.tokenYVerified).toBe(true);
+      expect(stats!.tokenXPriceUsd).toBeCloseTo(151.25);
+      expect(stats!.tokenYPriceUsd).toBe(1);
     } finally {
       restore();
     }
@@ -100,6 +104,24 @@ describe("MeteoraDatapiService", () => {
     const stats = parseMeteoraPoolStats(raw);
     expect(stats).not.toBeNull();
     expect(stats?.isBlacklisted).toBeNull();
+  });
+
+  it.each([
+    { name: "missing price", price: undefined },
+    { name: "negative price", price: -5 },
+    { name: "zero price", price: 0 },
+    { name: "string price", price: "150" },
+    { name: "NaN price", price: Number.NaN },
+    { name: "infinite price", price: Infinity },
+  ])("nulls an unusable token price without throwing ($name, #325)", ({ price }) => {
+    const stats = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_y: { ...SAMPLE_POOL_RESPONSE.token_y, price },
+    });
+    expect(stats).not.toBeNull();
+    expect(stats?.tokenYPriceUsd).toBeNull();
+    // The other leg is unaffected.
+    expect(stats?.tokenXPriceUsd).toBeCloseTo(151.25);
   });
 
   it("preserves an explicit true blacklist flag", () => {
@@ -297,14 +319,37 @@ describe("enrichPoolWithDatapi", () => {
       tokenYVerified: true,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      tokenXPriceUsd: 151.25,
+      tokenYPriceUsd: 1,
     });
     expect(enriched.tvlUsd).toBe(1_000_000);
     expect(enriched.volume24hUsd).toBeCloseTo(456_789.12);
     expect(enriched.fees24hUsd).toBeCloseTo(1_234.56);
     expect(enriched.statsSource).toBe("datapi");
+    expect(enriched.tokenXPriceUsd).toBeCloseTo(151.25);
+    expect(enriched.tokenYPriceUsd).toBe(1);
     // On-chain identity fields are preserved.
     expect(enriched.activeBinId).toBe(pool.activeBinId);
     expect(enriched.currentPrice).toBe(pool.currentPrice);
+  });
+
+  it("keeps an existing pool quote price when datapi omits it (datapi > secondary > null, #325)", () => {
+    const pool = makePool({ tokenYPriceUsd: 42 });
+    const stats = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_y: { address: SAMPLE_POOL_RESPONSE.token_y.address, symbol: "SOL" },
+    });
+    expect(stats?.tokenYPriceUsd).toBeNull();
+    const enriched = enrichPoolWithDatapi(pool, stats!);
+    expect(enriched.tokenYPriceUsd).toBe(42);
+    // A negative injected price never lands on PoolState either.
+    const bad = enrichPoolWithDatapi(makePool(), {
+      ...stats!,
+      tokenXPriceUsd: -1,
+      tokenYPriceUsd: -2,
+    });
+    expect(bad.tokenXPriceUsd).toBeNull();
+    expect(bad.tokenYPriceUsd).toBeNull();
   });
 
   it("upgrades mint-prefix symbols from Data API symbols (FAUCAT class)", () => {

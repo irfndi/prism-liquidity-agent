@@ -482,6 +482,8 @@ export function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): Mete
     tokenXSymbol: null,
     tokenYSymbol: null,
     ...overrides,
+    tokenXPriceUsd: overrides.tokenXPriceUsd ?? null,
+    tokenYPriceUsd: overrides.tokenYPriceUsd ?? null,
   };
 }
 

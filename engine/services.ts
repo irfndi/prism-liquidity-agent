@@ -99,6 +99,10 @@ export interface DiscoveredPool {
   readonly tokenYFreezeDisabled?: boolean;
   readonly tokenXHolders?: number;
   readonly tokenYHolders?: number;
+  /** Per-token USD prices from the list payload (`token_x/y.price`, #325).
+   *  Optional so legacy mappers/tests compile unchanged; absent = unknown. */
+  readonly tokenXPriceUsd?: number;
+  readonly tokenYPriceUsd?: number;
   /** Leg market caps (USD) from the Data API list payload. Optional so
    *  legacy mappers/tests compile unchanged; the market gate's established-
    *  coin floor (bear lane) reads them. Absent/zero fails open there. */
@@ -778,6 +782,12 @@ export interface MeteoraPoolStats {
    *  on PoolState. Required: both production constructors always set them. */
   readonly tokenXSymbol: string | null;
   readonly tokenYSymbol: string | null;
+  /** Per-token USD prices (`token_x/y.price`, #325); null when the payload
+   *  omits them or they are not finite-positive. The Y price is the quote
+   *  price paper marks convert with. Required: both production constructors
+   *  (detail parse, discovered-row synthesis) always set them. */
+  readonly tokenXPriceUsd: number | null;
+  readonly tokenYPriceUsd: number | null;
 }
 
 export interface MeteoraDatapiApi {
@@ -1063,6 +1073,8 @@ export interface DbApi {
     valuationAnchorPriceUsd?: number | null;
     valuationAnchorBinId?: number | null;
     valuationAnchorValueUsd?: number | null;
+    /** Quote-token (token Y) USD price at the valuation-anchor print (#325). */
+    valuationAnchorQuotePriceUsd?: number | null;
     /** Cash spent beyond the deposit (rent + entry fee + wrap). */
     entryOverheadUsd?: number | null | undefined;
     settlementCloseSolProceedsUsd?: number | null | undefined;
@@ -1107,6 +1119,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       settlementCloseSolProceedsUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
@@ -1153,6 +1166,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
@@ -1198,6 +1212,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
@@ -1264,6 +1279,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,

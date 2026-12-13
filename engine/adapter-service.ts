@@ -1324,6 +1324,17 @@ function applyPoolBaseFee(result: MutableDiscoveredPool, baseFeePct: number): vo
   result.baseFeePct = baseFeePct;
 }
 
+function applyPoolTokenPrices(
+  result: MutableDiscoveredPool,
+  tokenXPrice: number,
+  tokenYPrice: number,
+): void {
+  // #325: carry only a positive measured price; 0/garbage stays absent
+  // (unknown) so quote-price marks fall back to the legacy valuation.
+  if (Number.isFinite(tokenXPrice) && tokenXPrice > 0) result.tokenXPriceUsd = tokenXPrice;
+  if (Number.isFinite(tokenYPrice) && tokenYPrice > 0) result.tokenYPriceUsd = tokenYPrice;
+}
+
 function applyPoolMarketCaps(
   result: MutableDiscoveredPool,
   tokenXMarketCap: number,
@@ -1376,6 +1387,7 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   applyPoolWindowCurves(result, feeYieldWindows, volumeWindows);
   applyPoolBaseFee(result, p.pool_config.base_fee_pct);
   applyPoolMarketCaps(result, tokenX.market_cap, tokenY.market_cap);
+  applyPoolTokenPrices(result, tokenX.price, tokenY.price);
   return result;
 }
 

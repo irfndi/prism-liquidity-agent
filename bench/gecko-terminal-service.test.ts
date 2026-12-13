@@ -289,6 +289,9 @@ describe("enrichPoolFromGecko", () => {
     expect(enriched.volume24hUsd).toBeCloseTo(23_551_730.4205602);
     expect(enriched.fees24hUsd).toBeCloseTo(23_551_730.4205602 * BASE_FEE_RATE);
     expect(enriched.statsSource).toBe("geckoterminal");
+    // #325: secondary base/quote prices land on the pool token legs.
+    expect(enriched.tokenXPriceUsd).toBeCloseTo(77.59);
+    expect(enriched.tokenYPriceUsd).toBeCloseTo(1.0);
     // Data-API-exclusive signals are never sourced from gecko.
     expect(enriched.hasFarm).toBeNull();
     expect(enriched.farmAprPct).toBeNull();

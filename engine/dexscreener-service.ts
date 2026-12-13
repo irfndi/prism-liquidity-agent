@@ -186,12 +186,18 @@ export function parseDexscreenerPoolStats<T>(
   if (pair === null) return null;
   const volume = readDexVolumeUsd(pair);
   if (volume === null) return null;
+  const basePriceUsd = readPositiveNumber(pair.priceUsd);
+  const priceNative = readPositiveNumber(pair.priceNative);
+  // No explicit quote USD field: quote = base USD / base-in-quote (priceNative),
+  // the same derivation parseDexscreenerTokenPrices uses per mint (#325).
+  const quotePriceUsd =
+    basePriceUsd !== null && priceNative !== null ? basePriceUsd / priceNative : null;
   return {
     tvlUsd: readDexLiquidityUsd(pair),
     volume24hUsd: volume,
     fees24hUsd: volume * baseFeeRate,
-    basePriceUsd: readFiniteNumber(pair.priceUsd),
-    quotePriceUsd: null,
+    basePriceUsd,
+    quotePriceUsd: quotePriceUsd !== null && Number.isFinite(quotePriceUsd) ? quotePriceUsd : null,
   };
 }
 
