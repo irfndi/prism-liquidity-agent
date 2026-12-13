@@ -354,6 +354,133 @@ describe("createHttpTxHistoryChain", () => {
     expect(decodeDlmmInstruction(raw!.instructions[1]!)?.kind).toBe("open");
     await expect(chain.fetchEnhanced([CLOSE_SIG])).rejects.toThrow("requires Helius");
   });
+
+  it("fetchEnhanced resolves new-shape token decimals via getTokenSupply, cached per chain", async () => {
+    const tokenSupplyCalls: string[] = [];
+    const fetchImpl = async (_input: string | URL | Request, init?: RequestInit) => {
+      // SAFETY: postJsonRpc/fetchEnhancedTransactions write a JSON string body.
+      const body = JSON.parse(init?.body as string) as {
+        method?: string;
+        params?: unknown[];
+        transactions?: string[];
+      };
+      if (body.method === "getSignaturesForAddress") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: [{ signature: CLOSE_SIG, blockTime: 1_799_990 }],
+        });
+      }
+      if (body.method === "getTokenSupply") {
+        // SAFETY: postJsonRpc sends getTokenSupply params as [mint].
+        const mint = body.params?.[0] as string;
+        tokenSupplyCalls.push(mint);
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            context: { slot: 1 },
+            value: { amount: "10250000", decimals: 6, uiAmount: 10.25, uiAmountString: "10.25" },
+          },
+        });
+      }
+      // Helius enhanced parse body: { transactions: [...] } — new shape, no decimals.
+      return Response.json(
+        (body.transactions ?? []).map((signature) => ({
+          signature,
+          timestamp: 1_799_990,
+          fee: 5_000,
+          feePayer: WALLET,
+          source: "METEORA",
+          type: "UNKNOWN",
+          nativeTransfers: [],
+          tokenTransfers: [
+            {
+              fromTokenAccount: "from-ata",
+              fromUserAccount: WALLET,
+              mint: USDC,
+              toTokenAccount: "to-ata",
+              toUserAccount: "vault",
+              tokenAmount: "10.25",
+              tokenStandard: "SPL",
+            },
+          ],
+        })),
+      );
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrl: "https://rpc.example",
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      heliusApiKey: "secret-key",
+      fetchImpl,
+      resolvePool: () => Promise.resolve(null),
+    });
+    const sigs = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+    expect(sigs).toEqual([{ signature: CLOSE_SIG, blockTimeSec: 1_799_990 }]);
+
+    const rows = await chain.fetchEnhanced([CLOSE_SIG]);
+    expect(rows[0]?.tokenTransfers).toEqual([
+      {
+        mint: USDC,
+        fromUserAccount: WALLET,
+        toUserAccount: "vault",
+        amountAtomic: 10_250_000n,
+        decimals: 6,
+      },
+    ]);
+    expect(tokenSupplyCalls).toEqual([USDC]);
+
+    // Second fetch on the same chain instance reuses the per-chain cache.
+    const again = await chain.fetchEnhanced([CLOSE_SIG]);
+    expect(again[0]?.tokenTransfers[0]?.decimals).toBe(6);
+    expect(tokenSupplyCalls).toEqual([USDC]);
+  });
+
+  it("fetchEnhanced fails strict when getTokenSupply cannot resolve decimals", async () => {
+    const fetchImpl = async (_input: string | URL | Request, init?: RequestInit) => {
+      // SAFETY: postJsonRpc/fetchEnhancedTransactions write a JSON string body.
+      const body = JSON.parse(init?.body as string) as { method?: string; transactions?: string[] };
+      if (body.method === "getTokenSupply") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32_602, message: "Invalid param" },
+        });
+      }
+      return Response.json(
+        (body.transactions ?? []).map((signature) => ({
+          signature,
+          timestamp: 1_799_990,
+          fee: 5_000,
+          feePayer: WALLET,
+          source: "METEORA",
+          type: "UNKNOWN",
+          nativeTransfers: [],
+          tokenTransfers: [
+            {
+              fromTokenAccount: "from-ata",
+              fromUserAccount: WALLET,
+              mint: USDC,
+              toTokenAccount: "to-ata",
+              toUserAccount: "vault",
+              tokenAmount: "10.25",
+              tokenStandard: "SPL",
+            },
+          ],
+        })),
+      );
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrl: "https://rpc.example",
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      heliusApiKey: "secret-key",
+      fetchImpl,
+      resolvePool: () => Promise.resolve(null),
+    });
+    await expect(chain.fetchEnhanced([CLOSE_SIG])).rejects.toThrow(
+      "Helius transaction parse returned a malformed row",
+    );
+  });
 });
 
 describe("runTxHistorySweep", () => {

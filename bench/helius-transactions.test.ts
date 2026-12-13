@@ -35,6 +35,40 @@ function transaction(signature = "sig-1") {
   };
 }
 
+// Field-verified 2026-12-13 new shape: no `decimals` key on any
+// tokenTransfer, plus fromTokenAccount/toTokenAccount/tokenStandard extras.
+function transactionMissingDecimals(signature = "sig-1") {
+  return {
+    signature,
+    timestamp: 1_800_000_000,
+    fee: 5_000,
+    feePayer: WALLET,
+    source: "METEORA",
+    type: "UNKNOWN",
+    nativeTransfers: [],
+    tokenTransfers: [
+      {
+        fromTokenAccount: "from-ata",
+        fromUserAccount: WALLET,
+        mint: "USDC",
+        toTokenAccount: "to-ata",
+        toUserAccount: VAULT,
+        tokenAmount: "10.25",
+        tokenStandard: "SPL",
+      },
+      {
+        fromTokenAccount: "to-ata",
+        fromUserAccount: VAULT,
+        mint: "USDC",
+        toTokenAccount: "from-ata",
+        toUserAccount: WALLET,
+        tokenAmount: 8.5,
+        tokenStandard: "SPL",
+      },
+    ],
+  };
+}
+
 describe("Helius transaction fetch", () => {
   it("deduplicates signatures and preserves requested order", async () => {
     const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
@@ -110,4 +144,111 @@ describe("Helius transaction fetch", () => {
       }),
     ).rejects.not.toThrow("secret-key");
   });
+
+  it("resolves decimals for new-shape transfers that lack them, caching per call", async () => {
+    const resolved: string[] = [];
+    const resolveDecimals = async (mint: string) => {
+      resolved.push(mint);
+      return mint === "USDC" ? 2 : null;
+    };
+    const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
+      // SAFETY: fetchEnhancedTransactions writes a JSON string body.
+      const body = JSON.parse(init?.body as string) as { transactions: string[] };
+      return Response.json(
+        body.transactions.map((signature) => transactionMissingDecimals(signature)),
+      );
+    };
+    // 101 signatures span two 100-batches; the mint must resolve only once.
+    const signatures = Array.from({ length: 101 }, (_, i) => `sig-${i}`);
+    const rows = await fetchEnhancedTransactions({
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      apiKey: "secret-key",
+      signatures,
+      fetchImpl,
+      resolveDecimals,
+    });
+    expect(rows).toHaveLength(101);
+    expect(rows[0]?.tokenTransfers).toEqual([
+      {
+        mint: "USDC",
+        fromUserAccount: WALLET,
+        toUserAccount: VAULT,
+        amountAtomic: 1025n,
+        decimals: 2,
+      },
+      {
+        mint: "USDC",
+        fromUserAccount: VAULT,
+        toUserAccount: WALLET,
+        amountAtomic: 850n,
+        decimals: 2,
+      },
+    ]);
+    expect(resolved).toEqual(["USDC"]);
+  });
+
+  it("does not consult the resolver when decimals are present in the payload", async () => {
+    let calls = 0;
+    const resolveDecimals = async () => {
+      calls += 1;
+      return 9;
+    };
+    const fetchImpl = async () => Response.json([transaction("sig-1")]);
+    const rows = await fetchEnhancedTransactions({
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      apiKey: "secret-key",
+      signatures: ["sig-1"],
+      fetchImpl,
+      resolveDecimals,
+    });
+    expect(calls).toBe(0);
+    expect(rows[0]?.tokenTransfers[0]).toEqual({
+      mint: "USDC",
+      fromUserAccount: WALLET,
+      toUserAccount: VAULT,
+      amountAtomic: 1025n,
+      decimals: 2,
+    });
+  });
+
+  it("rejects new-shape transfers when the resolver returns null (strict)", async () => {
+    const fetchImpl = async () => Response.json([transactionMissingDecimals("sig-1")]);
+    await expect(
+      fetchEnhancedTransactions({
+        enhancedHost: "api-mainnet.helius-rpc.com",
+        apiKey: "secret-key",
+        signatures: ["sig-1"],
+        fetchImpl,
+        resolveDecimals: async () => null,
+      }),
+    ).rejects.toThrow("Helius transaction parse returned a malformed row");
+  });
+
+  it("rejects new-shape transfers when no resolver is supplied (strict)", async () => {
+    const fetchImpl = async () => Response.json([transactionMissingDecimals("sig-1")]);
+    await expect(
+      fetchEnhancedTransactions({
+        enhancedHost: "api-mainnet.helius-rpc.com",
+        apiKey: "secret-key",
+        signatures: ["sig-1"],
+        fetchImpl,
+      }),
+    ).rejects.toThrow("Helius transaction parse returned a malformed row");
+  });
+
+  it.each([256, 1.5, -1])(
+    "rejects when the resolver returns invalid decimals %s",
+    async (value) => {
+      const fetchImpl = async () => Response.json([transactionMissingDecimals("sig-1")]);
+      await expect(
+        fetchEnhancedTransactions({
+          enhancedHost: "api-mainnet.helius-rpc.com",
+          apiKey: "secret-key",
+          signatures: ["sig-1"],
+          fetchImpl,
+          resolveDecimals: async () => value,
+        }),
+      ).rejects.toThrow("Helius transaction parse returned a malformed row");
+    },
+  );
 });

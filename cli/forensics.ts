@@ -7,6 +7,7 @@ import { getPrismDbPath } from "../engine/paths.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import { resolveHeliusEnhancedHost } from "../engine/helius-host.js";
 import { fetchEnhancedTransactions, type FetchLike } from "../engine/helius-transactions.js";
+import { createRpcTokenDecimalsResolver } from "../engine/tx-history-reconcile.js";
 import { createPythHistoricalPriceBook } from "../engine/pyth-historical-price.js";
 import {
   buildReconciliationReport,
@@ -454,11 +455,34 @@ function resolveReconcileHelius() {
     throw new Error("Reconciliation requires a Helius SOLANA_RPC_URL or HELIUS_API_KEY.");
   }
   if (apiKey.length === 0) throw new Error("Reconciliation requires HELIUS_API_KEY.");
-  return { enhancedHost, apiKey };
+  return { enhancedHost, apiKey, rpcUrl };
+}
+
+/**
+ * Append the Helius API key to an RPC URL ONLY when the host is Helius
+ * (helius-rpc.com or a subdomain) — never leak the credential to another
+ * provider named by SOLANA_RPC_URL. Existing query params are preserved
+ * via URL.searchParams (a naive `?api-key=` append corrupts URLs that
+ * already carry a query string). Non-Helius or unparseable URLs pass
+ * through unchanged.
+ */
+export function withHeliusApiKeyForRpc(rpcUrl: string, apiKey: string): string {
+  if (resolveHeliusEnhancedHost(rpcUrl) === null) return rpcUrl;
+  try {
+    const url = new URL(rpcUrl);
+    url.searchParams.set("api-key", apiKey);
+    return url.toString();
+  } catch {
+    return rpcUrl;
+  }
 }
 
 function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
-  const { enhancedHost, apiKey } = resolveReconcileHelius();
+  const { enhancedHost, apiKey, rpcUrl } = resolveReconcileHelius();
+  // New-shape Helius enhanced payloads omit token decimals; resolve them
+  // from chain (the default rpcUrl may lack the api-key query param).
+  const effectiveRpcUrl = withHeliusApiKeyForRpc(rpcUrl, apiKey);
+  const resolveDecimals = createRpcTokenDecimalsResolver(effectiveRpcUrl, fetchImpl);
   const prices = createPythHistoricalPriceBook({
     apiKey: process.env.PYTH_API_KEY?.trim() ?? "",
     baseUrl: process.env.PYTH_BASE_URL,
@@ -466,7 +490,7 @@ function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
   });
   return {
     fetchTransactions: (signatures) =>
-      fetchEnhancedTransactions({ enhancedHost, apiKey, signatures, fetchImpl }),
+      fetchEnhancedTransactions({ enhancedHost, apiKey, signatures, fetchImpl, resolveDecimals }),
     getPriceUsd: (mint, timestampMs) => prices.getPriceUsd(mint, timestampMs),
   };
 }

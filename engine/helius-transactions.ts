@@ -55,10 +55,16 @@ const NativeTransferJsonSchema = Schema.Struct({
 
 const TokenTransferJsonSchema = Schema.Struct({
   mint: Schema.String,
+  fromTokenAccount: Schema.optional(NullableStringSchema),
   fromUserAccount: NullableStringSchema,
+  toTokenAccount: Schema.optional(NullableStringSchema),
   toUserAccount: NullableStringSchema,
   tokenAmount: TokenAmountSchema,
-  decimals: Schema.Number,
+  tokenStandard: Schema.optional(NullableStringSchema),
+  // New-shape Helius enhanced payloads (field-verified 2026-12-13) omit
+  // `decimals` entirely; fetchEnhancedTransactions injects real decimals
+  // from a resolver before conversion and fails strict without one.
+  decimals: Schema.optional(Schema.Number),
 });
 
 const EnhancedTransactionJsonSchema = Schema.Struct({
@@ -111,6 +117,7 @@ function toNativeTransfer(row: NativeTransferJson): NativeTransfer | null {
 }
 
 function toTokenTransfer(row: TokenTransferJson): TokenTransfer | null {
+  if (row.decimals === undefined) return null;
   const decimals = readDecimals(row.decimals);
   if (decimals === null) return null;
   const amountAtomic = decimalToAtomic(row.tokenAmount, decimals);
@@ -212,9 +219,50 @@ export function computeWalletTransactionDelta(
   };
 }
 
-function decodeTransactionRows<T>(body: T): EnhancedTransaction[] {
+export type ResolveTokenDecimals = (mint: string) => Promise<number | null>;
+
+async function withResolvedDecimals(
+  rows: readonly EnhancedTransactionJson[],
+  resolveDecimals: ResolveTokenDecimals | undefined,
+  cache: Map<string, number | null>,
+): Promise<EnhancedTransactionJson[]> {
+  if (resolveDecimals === undefined) return [...rows];
+  const missing = new Set<string>();
+  for (const transaction of rows) {
+    for (const transfer of transaction.tokenTransfers) {
+      if (transfer.decimals === undefined) missing.add(transfer.mint);
+    }
+  }
+  if (missing.size === 0) return [...rows];
+  for (const mint of missing) {
+    if (cache.has(mint)) continue;
+    let validated: number | null = null;
+    try {
+      const raw = await resolveDecimals(mint);
+      validated = raw === null ? null : readDecimals(raw);
+    } catch {
+      validated = null;
+    }
+    cache.set(mint, validated);
+  }
+  return rows.map((transaction) => ({
+    ...transaction,
+    tokenTransfers: transaction.tokenTransfers.map((transfer) => {
+      if (transfer.decimals !== undefined) return transfer;
+      const decimals = cache.get(transfer.mint);
+      return decimals === null || decimals === undefined ? transfer : { ...transfer, decimals };
+    }),
+  }));
+}
+
+async function decodeTransactionRows<T>(
+  body: T,
+  resolveDecimals: ResolveTokenDecimals | undefined,
+  cache: Map<string, number | null>,
+): Promise<EnhancedTransaction[]> {
   const decoded = Schema.decodeUnknownSync(Schema.Array(EnhancedTransactionJsonSchema))(body);
-  const rows = parseRows(decoded, toEnhancedTransaction);
+  const withDecimals = await withResolvedDecimals(decoded, resolveDecimals, cache);
+  const rows = parseRows(withDecimals, toEnhancedTransaction);
   if (rows === null) throw new Error("Helius transaction parse returned a malformed row");
   return rows;
 }
@@ -224,10 +272,12 @@ export async function fetchEnhancedTransactions(input: {
   readonly apiKey: string;
   readonly signatures: readonly string[];
   readonly fetchImpl?: FetchLike | undefined;
+  readonly resolveDecimals?: ResolveTokenDecimals | undefined;
 }): Promise<readonly EnhancedTransaction[]> {
   if (input.signatures.length === 0) return [];
   const fetchImpl = input.fetchImpl ?? fetch;
   const transactions = new Map<string, EnhancedTransaction>();
+  const resolvedDecimals = new Map<string, number | null>();
   const uniqueSignatures = [...new Set(input.signatures)];
 
   for (let offset = 0; offset < uniqueSignatures.length; offset += 100) {
@@ -245,7 +295,11 @@ export async function fetchEnhancedTransactions(input: {
       throw new Error(`Helius transaction parse failed with HTTP ${response.status}`);
     }
     const body: unknown = await response.json();
-    for (const transaction of decodeTransactionRows(body)) {
+    for (const transaction of await decodeTransactionRows(
+      body,
+      input.resolveDecimals,
+      resolvedDecimals,
+    )) {
       transactions.set(transaction.signature, transaction);
     }
   }

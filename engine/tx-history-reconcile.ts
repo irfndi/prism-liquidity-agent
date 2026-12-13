@@ -896,6 +896,12 @@ const TransactionEnvelopeSchema = Schema.Struct({
   result: Schema.NullOr(RawTransactionJsonSchema),
 });
 
+const TokenSupplyEnvelopeSchema = Schema.Struct({
+  result: Schema.Struct({
+    value: Schema.Struct({ decimals: Schema.Number }),
+  }),
+});
+
 interface MutableRawInstruction {
   programId: string;
   accounts: readonly string[];
@@ -961,6 +967,14 @@ function decodeTransactionEnvelope<T>(raw: T): RawTransactionJson | null {
   }
 }
 
+function decodeTokenSupplyDecimals<T>(raw: T): number | null {
+  try {
+    return Schema.decodeUnknownSync(TokenSupplyEnvelopeSchema)(raw).result.value.decimals;
+  } catch {
+    return null;
+  }
+}
+
 async function postJsonRpc(
   fetchImpl: FetchLike,
   rpcUrl: string,
@@ -1022,8 +1036,37 @@ export interface HttpTxHistoryChainInput {
  * transactions via the Helius batch helper, pool resolution injected by the
  * caller (the adapter's `getPoolState` in program wiring).
  */
+/**
+ * Token-decimals resolver for new-shape Helius enhanced payloads (which
+ * omit `decimals`): reads the immutable per-mint decimals via JSON-RPC
+ * `getTokenSupply`, cached per resolver instance (successes and failures).
+ * Any transport/protocol failure resolves to null (fail-closed: the caller
+ * rejects the row rather than guessing).
+ */
+export function createRpcTokenDecimalsResolver(
+  rpcUrl: string,
+  fetchImpl: FetchLike = fetch,
+): (mint: string) => Promise<number | null> {
+  const decimalsCache = new Map<string, number | null>();
+  return async (mint: string): Promise<number | null> => {
+    const cached = decimalsCache.get(mint);
+    if (cached !== undefined) return cached;
+    let decimals: number | null = null;
+    try {
+      const response = await postJsonRpc(fetchImpl, rpcUrl, "getTokenSupply", [mint]);
+      const body: unknown = await response.json();
+      decimals = decodeTokenSupplyDecimals(body);
+    } catch {
+      decimals = null;
+    }
+    decimalsCache.set(mint, decimals);
+    return decimals;
+  };
+}
+
 export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHistoryChain {
   const fetchImpl = input.fetchImpl ?? fetch;
+  const resolveDecimals = createRpcTokenDecimalsResolver(input.rpcUrl, fetchImpl);
   return {
     getSignaturesForAddress: (wallet, opts) =>
       fetchSignaturesViaRpc(input, fetchImpl, wallet, opts),
@@ -1037,6 +1080,7 @@ export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHist
         apiKey: input.heliusApiKey,
         signatures,
         fetchImpl,
+        resolveDecimals,
       });
     },
     fetchRawTransaction: (signature) => fetchRawViaRpc(input, fetchImpl, signature),
