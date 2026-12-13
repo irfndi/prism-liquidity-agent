@@ -91,8 +91,13 @@ import {
   liveCloseSwapComponentUsd,
   type LiveCloseCostsParams,
   paperCloseCostsUsd,
+  resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
+  stableDailyFeesUsd,
+  valueBinsUsd,
+  type PaperAccrualResolution,
+  type ValuedBinUsd,
 } from "./fee-capture.js";
 import { advanceScreenedCandidates } from "./candidate-discovery.js";
 import {
@@ -224,6 +229,7 @@ import {
   type EntryPreparationOutcome,
   type EntryPreparationReceipt,
   type AgentStateApi,
+  type JsonValue,
 } from "./services.js";
 import {
   MeteoraDatapiLive,
@@ -1148,22 +1154,25 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TA_PENDING_READ_TIMEOUT = "2 seconds";
 
 /**
- * Paper notional-fee accrual for one cycle (A4 paper/live parity). A paper
- * position never claims on-chain, so it accrues its concentration-aware share
- * of the pool's REAL 24h fees while the active bin sits in range — a narrow
- * $10 leg earns more per cycle than a wide $10 leg on the same pool, matching
- * live concentrated-liquidity behavior. Pure and guard-first: heuristic pools
- * (fees24h null/NaN/<=0) and dead TVL accrue 0 — never fabricate. The elapsed
- * window resolves to one scan interval on the first cycle for a position, and
- * is capped at 2× the scan interval afterwards so a long downtime cannot dump
- * a lump of fees into a single cycle. `inRange` is a binary gate (active bin
- * inside [lower, upper]), not a partial weight. Time out of range accrues
- * nothing; the separate churn/IL cost belongs to the position mark, not here.
- * Gross by design: conversion/harvest/round-trip costs are debited ONCE at
- * close (paperCloseCostsUsd) so floored per-cycle netting can never make
- * excess costs disappear — reported expectancy prices the full cost load.
+ * Paper notional-fee accrual for one cycle (A4 paper/live parity, #324
+ * measured share). A paper position never claims on-chain, so it accrues its
+ * share of the pool's REAL fees while the active bin sits in range. The share
+ * + fee base resolve down the chain in `resolvePaperAccrualShare`
+ * (fee-capture.ts): measured per-bin share × trailing-24h fees when bin
+ * reserves could be valued, else stable-window fees × capped concentration,
+ * else the legacy uncapped path unchanged. Pure and guard-first: no usable
+ * fee base (fees24h and stable both absent/invalid) or dead TVL on a
+ * TVL-divided tier accrues 0 — never fabricate. The elapsed window resolves
+ * to one scan interval on the first cycle for a position, and is capped at
+ * 2× the scan interval afterwards so a long downtime cannot dump a lump of
+ * fees into a single cycle. `inRange` is a binary gate (active bin inside
+ * [lower, upper]), not a partial weight. Time out of range accrues nothing;
+ * the separate churn/IL cost belongs to the position mark, not here. Gross by
+ * design: conversion/harvest/round-trip costs are debited ONCE at close
+ * (paperCloseCostsUsd) so floored per-cycle netting can never make excess
+ * costs disappear — reported expectancy prices the full cost load.
  */
-export function computePaperFeeAccrualUsd(input: {
+export interface PaperFeeAccrualInput {
   readonly fees24hUsd: number | null | undefined;
   readonly tvlUsd: number;
   readonly depositedUsd: number;
@@ -1177,22 +1186,75 @@ export function computePaperFeeAccrualUsd(input: {
   readonly rangeHalfWidthBins?: number | undefined;
   /** DLMM bin step in basis points. Absent → flat TVL slice (legacy). */
   readonly binStep?: number | undefined;
-}): number {
-  const fees24hUsd = input.fees24hUsd;
-  if (
-    fees24hUsd == null ||
-    !Number.isFinite(fees24hUsd) ||
-    fees24hUsd <= 0 ||
-    !(input.tvlUsd > 0) ||
-    !(input.depositedUsd > 0)
-  ) {
-    return 0;
-  }
+  /** Stable daily fee estimate (stableDailyFeesUsd); absent/null → legacy tier. */
+  readonly stableDailyFeesUsd?: number | null | undefined;
+  /**
+   * USD-valued bin reserves (valueBinsUsd). Null/absent when reserves were
+   * not fetched or could not be priced — the measured tier then falls back.
+   */
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+}
+
+/** CLAIM-event metadata recorded for every paper accrual (#324 auditability). */
+export interface PaperAccrualEventMetadata {
+  readonly [key: string]: JsonValue;
+  kind: string;
+  share: number;
+  baseFeesUsd: number;
+  source: string;
+  poolPerBinUsd: number | null;
+  rangeBinsUsd: number | null;
+  positionPerBinUsd: number;
+  concentration: number | null;
+  binsFallbackReason?: string;
+}
+
+export interface PaperFeeAccrualDetail {
+  readonly accrualUsd: number;
+  /** Share/base resolution behind the accrual (null when guarded out entirely). */
+  readonly resolution: PaperAccrualResolution | null;
+  readonly windowMs: number;
+}
+
+/** A usable daily fee base: finite and non-negative, else unknown (null). */
+function validDailyFeeBase(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function computePaperFeeAccrualDetailed(input: PaperFeeAccrualInput): PaperFeeAccrualDetail {
   const windowMs = resolvePaperAccrualWindowMs(input);
-  if (!(windowMs > 0)) return 0;
-  const share = resolvePaperFeeShare(input);
-  if (!(share > 0)) return 0;
-  return fees24hUsd * share * (windowMs / DAY_MS);
+  const feesBase = validDailyFeeBase(input.fees24hUsd);
+  const stableBase = validDailyFeeBase(input.stableDailyFeesUsd);
+  if (!(input.depositedUsd > 0) || !(windowMs > 0) || (feesBase === null && stableBase === null)) {
+    return { accrualUsd: 0, resolution: null, windowMs };
+  }
+  const resolution = resolvePaperAccrualShare({
+    fees24hUsd: feesBase ?? 0,
+    stableDailyFeesUsd: stableBase,
+    tvlUsd: input.tvlUsd,
+    positionSizeUsd: input.depositedUsd,
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    activeBinId: input.activeBinId,
+    rangeHalfWidthBins: input.rangeHalfWidthBins,
+    binStep: input.binStep,
+    valuedBins: input.valuedBins,
+  });
+  // Non-measured shares divide by TVL: dead TVL accrues nothing (legacy guard).
+  // The measured tier competes against bin reserves, so TVL is not consulted.
+  if (resolution.source !== "measured" && !(input.tvlUsd > 0)) {
+    return { accrualUsd: 0, resolution, windowMs };
+  }
+  const accrual = resolution.baseFeesUsd * resolution.share * (windowMs / DAY_MS);
+  return {
+    accrualUsd: Number.isFinite(accrual) && accrual > 0 ? accrual : 0,
+    resolution,
+    windowMs,
+  };
+}
+
+export function computePaperFeeAccrualUsd(input: PaperFeeAccrualInput): number {
+  return computePaperFeeAccrualDetailed(input).accrualUsd;
 }
 
 /** Accrual window: one scan interval on the first cycle, capped at 2× after (0 when invalid). */
@@ -12357,6 +12419,10 @@ export const program = Effect.gen(function* () {
       const isMarketRunner = entryGates.isMarketRunner;
       const w15Signals = entryGates.w15Signals;
       const mintAuthorityRunnerExempt = entryGates.mintAuthorityRunnerExempt;
+      // Fetched this cycle for metrics; paper accrual (#324) values its bin
+      // reserves for the measured fee share — captured here because the
+      // gate-phase union only narrows at this site.
+      const cycleBinArray = entryGates.binArray;
 
       // Decision rules
       const feeIlRatio = metrics.feeIlRatio;
@@ -12555,13 +12621,16 @@ export const program = Effect.gen(function* () {
           if (equityValueUsd > highest) {
             pos.highestValueUsd = equityValueUsd;
           }
-          // Paper notional-fee accrual (parity with live): a paper position
-          // never claims on-chain, so accrue its concentration-aware GROSS
-          // share of the pool's real 24h fees while the active bin sits in
-          // range. Costs debit once at close (paperCloseCostsUsd) — never
-          // netted per cycle, so excess costs cannot disappear into a floor.
-          // Do NOT touch currentValueUsd: unrealized PnL already sums claimed
-          // fees (pnl.ts), so crediting the value column too would double-add.
+          // Paper notional-fee accrual (parity with live, #324): a paper
+          // position never claims on-chain, so accrue its MEASURED share of
+          // the pool's real fees while the active bin sits in range — the
+          // position's per-bin liquidity against the pool's reserves at the
+          // active bin, falling back to stable-window fees × capped
+          // concentration, then the legacy path. Costs debit once at close
+          // (paperCloseCostsUsd) — never netted per cycle, so excess costs
+          // cannot disappear into a floor. Do NOT touch currentValueUsd:
+          // unrealized PnL already sums claimed fees (pnl.ts), so crediting
+          // the value column too would double-add.
           function accruePaperPositionFees(): Effect.Effect<void, never> {
             return Effect.gen(function* () {
               if (!(
@@ -12574,7 +12643,16 @@ export const program = Effect.gen(function* () {
               const now = Date.now();
               const lastAccrualAt = paperFeeAccrualAt.get(pos.positionId);
               paperFeeAccrualAt.set(pos.positionId, now);
-              const deltaFeesUsd = computePaperFeeAccrualUsd({
+              const inRange =
+                pool.activeBinId >= pos.lowerBinId && pool.activeBinId <= pos.upperBinId;
+              let valuedBins: ReadonlyArray<ValuedBinUsd> | null = null;
+              let binsFallbackReason: string | null = "out-of-range";
+              if (inRange) {
+                const resolved = yield* resolvePaperAccrualBins(pool);
+                valuedBins = resolved.valuedBins;
+                binsFallbackReason = resolved.binsFallbackReason;
+              }
+              const detail = computePaperFeeAccrualDetailed({
                 fees24hUsd: pool.fees24hUsd,
                 tvlUsd: pool.tvlUsd,
                 depositedUsd: pos.depositedUsd,
@@ -12586,9 +12664,26 @@ export const program = Effect.gen(function* () {
                 scanIntervalMs: config.scanIntervalMs,
                 rangeHalfWidthBins: Math.max((pos.upperBinId - pos.lowerBinId) / 2, 0),
                 binStep: pool.binStep,
+                stableDailyFeesUsd: stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd),
+                valuedBins,
               });
-              if (deltaFeesUsd <= 0) return;
+              const deltaFeesUsd = detail.accrualUsd;
+              if (deltaFeesUsd <= 0 || detail.resolution === null) return;
+              const resolution = detail.resolution;
               pos.cumulativeFeesClaimedUsd += deltaFeesUsd;
+              const accrualMetadata: PaperAccrualEventMetadata = {
+                kind: "paper_accrual",
+                share: resolution.share,
+                baseFeesUsd: resolution.baseFeesUsd,
+                source: resolution.source,
+                poolPerBinUsd: resolution.poolPerBinUsd,
+                rangeBinsUsd: resolution.rangeBinsUsd,
+                positionPerBinUsd: resolution.positionPerBinUsd,
+                concentration: resolution.concentration,
+              };
+              if (binsFallbackReason != null) {
+                accrualMetadata.binsFallbackReason = binsFallbackReason;
+              }
               yield* db
                 .savePositionEvent({
                   id: randomUUID(),
@@ -12599,10 +12694,56 @@ export const program = Effect.gen(function* () {
                   valueUsd: deltaFeesUsd,
                   feesUsd: deltaFeesUsd,
                   price: pool.currentPrice,
-                  metadata: { kind: "paper_accrual" },
+                  metadata: accrualMetadata,
                   createdAt: now,
                 })
                 .pipe(Effect.catch(() => Effect.void));
+            });
+          }
+
+          /**
+           * USD-valued bin reserves for the measured accrual share (#324):
+           * this cycle's fetched bins priced with the pool's per-leg token
+           * prices (#325 plumbing) and on-chain decimals. Every gap —
+           * reserves not fetched, a leg price unknown, decimals unavailable
+           * or unpriceable reserves — returns null + the reason, and the
+           * accrual falls back down the chain. Never fails the cycle.
+           */
+          function resolvePaperAccrualBins(
+            accrualPool: PoolState,
+          ): Effect.Effect<
+            { valuedBins: ReadonlyArray<ValuedBinUsd> | null; binsFallbackReason: string | null },
+            never
+          > {
+            return Effect.gen(function* () {
+              if (
+                cycleBinArray == null ||
+                cycleBinArray.reservesKnown === false ||
+                cycleBinArray.bins.length === 0
+              ) {
+                return { valuedBins: null, binsFallbackReason: "bins-unavailable" };
+              }
+              const priceX = positivePriceOrNull(accrualPool.tokenXPriceUsd);
+              const priceY = poolQuotePriceUsd(accrualPool);
+              if (priceX == null || priceY == null) {
+                return { valuedBins: null, binsFallbackReason: "token-prices-unavailable" };
+              }
+              const decX = yield* adapter
+                .getTokenDecimals(accrualPool.tokenX)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
+              const decY = yield* adapter
+                .getTokenDecimals(accrualPool.tokenY)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
+              const valuedBins = valueBinsUsd({
+                bins: cycleBinArray.bins,
+                tokenXPriceUsd: priceX,
+                tokenYPriceUsd: priceY,
+                tokenXDecimals: decX,
+                tokenYDecimals: decY,
+              });
+              return valuedBins == null
+                ? { valuedBins: null, binsFallbackReason: "bins-unpriceable" }
+                : { valuedBins, binsFallbackReason: null };
             });
           }
 

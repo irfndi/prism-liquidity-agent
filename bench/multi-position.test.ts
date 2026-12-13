@@ -1770,7 +1770,17 @@ describe("program — multiple positions per pool", () => {
     const bEvents = events.filter((e) => e.positionId === "seeded-B");
     expect(bEvents).toHaveLength(1);
     expect(bEvents[0]!.event).toBe("CLAIM");
-    expect(JSON.parse(bEvents[0]!.metadata ?? "{}").kind).toBe("paper_accrual");
+    const accrualMeta = JSON.parse(bEvents[0]!.metadata ?? "{}");
+    expect(accrualMeta.kind).toBe("paper_accrual");
+    // #324: the accrual records its resolution inputs for auditability —
+    // share + base fees used + which tier produced them (bins fallback
+    // reason when the measured tier was unavailable).
+    expect(accrualMeta.share).toBeGreaterThan(0);
+    expect(["measured", "stable-capped", "legacy"]).toContain(accrualMeta.source);
+    expect(accrualMeta).toHaveProperty("poolPerBinUsd");
+    expect(accrualMeta).toHaveProperty("rangeBinsUsd");
+    expect(accrualMeta).toHaveProperty("positionPerBinUsd");
+    expect(accrualMeta).toHaveProperty("concentration");
 
     const executedExits = decisions.filter((d) => d.action === "EXIT" && d.executed);
     expect(executedExits.length).toBeGreaterThanOrEqual(1);

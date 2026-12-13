@@ -42,11 +42,13 @@ import {
   liveCloseCostsUsd,
   paperCloseCostsUsd,
   resolveEnterDailyFeesUsd,
+  resolvePaperAccrualShare,
+  stableDailyFeesUsd,
+  type ValuedBinUsd,
 } from "../engine/fee-capture.js";
 import { resolveTaExhaustionPolicy } from "../engine/ta-exhaustion.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
-import { activeShareEstimate } from "../engine/fee-capture.js";
 import { exitReasonTag } from "../engine/exit-reason.js";
 import { isBelowMinTicket } from "../engine/entry-sizing.js";
 
@@ -916,28 +918,56 @@ function shouldReenterAfterDrift(hasPosition: boolean, binDrift: number): boolea
 }
 
 /**
- * Replay fee share for one tick. Parity mode (real replay ticks): the live
- * paper accrual's concentration model (activeShareEstimate) — the old flat
- * size/TVL slice understated narrow-range fees 10-20x vs live paper and made
- * wide ranges look free. Synthetic fixtures (accrueUnmeasuredFees) and the
- * opt-in dilution knob keep the legacy flat share.
+ * Replay fee share + daily fee base for one tick (#324 parity). Parity mode
+ * (real replay ticks) resolves through the SAME chain as live paper accrual
+ * (`resolvePaperAccrualShare`): measured per-bin share when valued bins are
+ * supplied, else stable-window fees × capped concentration, else the legacy
+ * uncapped path. Ticks today carry no token decimals/prices, so `feesForTick`
+ * passes valuedBins null and replay lands on the stable-capped tier whenever
+ * the tick has fee windows. Synthetic fixtures (accrueUnmeasuredFees) and the
+ * opt-in dilution knob keep the legacy flat share on the trailing-24h base.
  */
+/** Replay fee resolution for one tick: accrual share × daily fee base. */
+export interface ReplayFeeShareResolution {
+  readonly share: number;
+  readonly baseFeesUsd: number;
+}
+
 export function resolveReplayFeeShare(input: {
   readonly cfg: BacktestConfig;
   readonly sizeUsd: number;
   readonly tvlUsd: number;
+  readonly fees24hUsd: number;
   readonly effectiveHalfWidth: number;
   readonly binStep: number;
-}): number {
+  readonly lowerBinId?: number | undefined;
+  readonly upperBinId?: number | undefined;
+  readonly activeBinId?: number | undefined;
+  readonly stableDailyFeesUsd?: number | null | undefined;
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+}): ReplayFeeShareResolution {
   if (input.cfg.accrueUnmeasuredFees === true || input.cfg.feeShareDilutionRefWidth) {
-    return Math.min(input.sizeUsd / input.tvlUsd, 1);
+    return {
+      share: Math.min(input.sizeUsd / input.tvlUsd, 1),
+      baseFeesUsd: input.fees24hUsd,
+    };
   }
-  return activeShareEstimate({
+  const activeBinId = input.activeBinId ?? 0;
+  const lowerBinId = input.lowerBinId ?? activeBinId - input.effectiveHalfWidth;
+  const upperBinId = input.upperBinId ?? activeBinId + input.effectiveHalfWidth;
+  const resolution = resolvePaperAccrualShare({
+    fees24hUsd: input.fees24hUsd,
+    stableDailyFeesUsd: input.stableDailyFeesUsd ?? null,
+    tvlUsd: input.tvlUsd,
     positionSizeUsd: input.sizeUsd,
-    poolTvlUsd: input.tvlUsd,
+    lowerBinId,
+    upperBinId,
+    activeBinId,
     rangeHalfWidthBins: input.effectiveHalfWidth,
     binStep: input.binStep,
+    valuedBins: input.valuedBins ?? null,
   });
+  return { share: resolution.share, baseFeesUsd: resolution.baseFeesUsd };
 }
 
 /** Owner contract for the resolved pre-filter floors. */
@@ -1213,12 +1243,21 @@ export function runBacktestFromTicks(
     // Fee share is the deployed position size, not the whole portfolio; fall
     // back to the portfolio value when no position size is recorded yet.
     const size = positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
-    const positionShare = resolveReplayFeeShare({
+    // #324 parity: same resolution chain as live accrual. Ticks carry no
+    // token decimals/prices, so valuedBins stays null (stable-capped tier
+    // when the tick has fee windows, legacy otherwise).
+    const { share: positionShare, baseFeesUsd } = resolveReplayFeeShare({
       cfg,
       sizeUsd: size,
       tvlUsd: tvl,
+      fees24hUsd: tick.pool.fees24hUsd,
       effectiveHalfWidth,
       binStep: tick.pool.binStep,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      activeBinId: tick.pool.activeBinId,
+      stableDailyFeesUsd: stableDailyFeesUsd(tick.pool.feeYieldWindows, tvl),
+      valuedBins: null,
     });
     // Concentration-aware dilution: a position spread over `effectiveHalfWidth`
     // bins captures ~(refWidth ÷ effectiveWidth) of the fee income the
@@ -1229,7 +1268,7 @@ export function runBacktestFromTicks(
       cfg.feeShareDilutionRefWidth && cfg.feeShareDilutionRefWidth > 0 && effectiveHalfWidth > 0
         ? Math.min(1, cfg.feeShareDilutionRefWidth / effectiveHalfWidth)
         : 1;
-    return (tick.pool.fees24hUsd / ticksPerYearForInterval) * 365 * positionShare * dilution;
+    return (baseFeesUsd / ticksPerYearForInterval) * 365 * positionShare * dilution;
   }
 
   // In-range fee accrual for the tick: portfolio + held-position fees.

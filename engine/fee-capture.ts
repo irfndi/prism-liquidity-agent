@@ -95,10 +95,10 @@ function clamp01(n: number): number {
  *
  * // ponytail: uniform-liquidity model — share is linear in size and width,
  * // and TVL is treated as uniformly distributed across bins. Real per-bin
- * // liquidity (active-bin TVL, bin liquidity histogram, fee tier) would
- * // refine this; those are not available at rank time. Ceiling: feed the
- * // active bin's TVL + the position's liquidity per bin into the same
- * // quotient.
+ * // liquidity is not available at rank time. Paper fee ACCRUAL no longer
+ * // uses this model when per-bin reserves can be valued (issue #324 —
+ * // see measuredActiveShare below); this estimate remains for rank-time
+ * // consumers (runner/rotation gates) and the legacy accrual fallback.
  *
  * Fail-closed: non-positive or non-finite tvl / size / bins / binStep → 0.
  */
@@ -115,6 +115,369 @@ export function activeShareEstimate(params: ActiveShareParams): number {
   const spanPct = 2 * rangeHalfWidthBins * binStep * BIN_STEP_BPS_TO_PCT;
   const concentration = Math.max(FEE_CAPTURE_REFERENCE_SPAN_PCT / spanPct, 1);
   return Math.min((positionSizeUsd / poolTvlUsd) * concentration, 1);
+}
+
+// ─── Paper fee accrual share (issue #324) ────────────────────────────────────
+// The legacy accrual booked `fees24h × activeShareEstimate`, whose uncapped
+// concentration (max(2/spanPct, 1) — 25× for a ±20-bin/binStep-20 range, 50×
+// for ±5 bins at binStep 40) overstated a paper position's fee income ~5–15×
+// against what the same liquidity earns on-chain: fees accrue only at the
+// ACTIVE bin, and there the position competes with the pool's actual reserves
+// in that bin, not with a uniform slice of total TVL. The resolution chain:
+//
+//   1. "measured" — valued per-bin reserves are available: share from the
+//      position's per-bin liquidity vs the pool's per-bin liquidity at the
+//      active bin (measuredActiveShare), base = trailing-24h fees.
+//   2. "stable-capped" — bins unavailable/unpriceable but the multi-window
+//      stable daily fee estimate exists: share = proportional slice ×
+//      concentration CAPPED at PAPER_ACCRUAL_MAX_CONCENTRATION, base = stable.
+//   3. "legacy" — neither available: the pre-#324 path unchanged (uncapped
+//      concentration × trailing-24h fees), kept only so a total data outage
+//      keeps accruing on the old basis instead of fabricating a new one.
+
+/**
+ * Concentration cap for the stable-fee accrual fallback. The uncapped legacy
+ * model credits 25–50× for typical narrow ranges; the IL-side stress cap is
+ * 10 (`MAX_CONCENTRATION_MULTIPLIER`, strategy-service) and accrual books
+ * income rather than stress, so the fallback credits at most 5× — a position
+ * treated as if its liquidity sat in the most concentrated fifth of the
+ * reference span. On the stable (minimum-across-windows) fee base this stays
+ * within measured-share magnitudes; anything tighter needs real bins.
+ */
+export const PAPER_ACCRUAL_MAX_CONCENTRATION = 5;
+
+/** USD value of one bin's reserves, already priced by the caller. */
+export interface ValuedBinUsd {
+  readonly binId: number;
+  readonly usd: number;
+}
+
+/** Atomic bin reserves as fetched on-chain (BinData shape). */
+export interface BinReservesForValuation {
+  readonly binId: number;
+  readonly reserveX: bigint;
+  readonly reserveY: bigint;
+}
+
+/**
+ * Value bin reserves to USD bin-by-bin: `reserveX/10^decX × priceX +
+ * reserveY/10^decY × priceY`. Null when either price is unknown/invalid or
+ * either decimals value is missing/invalid — an unpriceable bin set must
+ * fall back, never value at a fabricated price. One non-finite bin nulls the
+ * whole valuation (partial sums would silently understate pool liquidity).
+ */
+/** Finite positive value guard for optional price inputs. */
+function finitePositiveValue(value: number | null | undefined): value is number {
+  return value != null && Number.isFinite(value) && value > 0;
+}
+
+/** Valid token-decimals guard for optional decimals inputs. */
+function validDecimalsValue(value: number | null | undefined): value is number {
+  return value != null && Number.isInteger(value) && value >= 0;
+}
+
+export function valueBinsUsd(params: {
+  readonly bins: ReadonlyArray<BinReservesForValuation>;
+  readonly tokenXPriceUsd: number | null | undefined;
+  readonly tokenYPriceUsd: number | null | undefined;
+  readonly tokenXDecimals: number | null | undefined;
+  readonly tokenYDecimals: number | null | undefined;
+}): ReadonlyArray<ValuedBinUsd> | null {
+  const priceX = params.tokenXPriceUsd;
+  const priceY = params.tokenYPriceUsd;
+  const decX = params.tokenXDecimals;
+  const decY = params.tokenYDecimals;
+  if (!finitePositiveValue(priceX) || !finitePositiveValue(priceY)) return null;
+  if (!validDecimalsValue(decX) || !validDecimalsValue(decY)) return null;
+  const scaleX = 10 ** decX;
+  const scaleY = 10 ** decY;
+  const out: ValuedBinUsd[] = [];
+  for (const b of params.bins) {
+    const usd = (Number(b.reserveX) / scaleX) * priceX + (Number(b.reserveY) / scaleY) * priceY;
+    if (!Number.isFinite(usd) || usd < 0) return null;
+    out.push({ binId: b.binId, usd });
+  }
+  return out;
+}
+
+export interface MeasuredActiveShare {
+  /** Fraction of the pool's active-bin fee flow the position captures, [0, 1]. */
+  readonly share: number;
+  /** Pool USD liquidity per bin the share competed against. */
+  readonly poolPerBinUsd: number;
+  /** Position USD liquidity per bin (size spread uniformly over its range). */
+  readonly positionPerBinUsd: number;
+  /** Σ USD reserves of fetched bins inside [lowerBinId, upperBinId]. */
+  readonly rangeBinsUsd: number;
+  /** "active-bin": the active bin's own reserves; "range-mean": mean over range bins. */
+  readonly poolPerBinSource: "active-bin" | "range-mean";
+}
+
+/**
+ * Measured share of active-bin fees for a uniform (spot) position:
+ *
+ *   positionPerBin = positionSizeUsd / (upperBinId − lowerBinId + 1)
+ *   share = positionPerBin / (positionPerBin + poolPerBin)
+ *
+ * where poolPerBin is the USD reserves of the ACTIVE bin when fetched (fees
+ * accrue only there — this is the number the legacy model approximated with
+ * TVL × span), else the mean per-bin reserves over fetched bins inside the
+ * position range. An active bin holding exactly the position's per-bin
+ * liquidity yields share 0.5; a $10 leg in $10k bins yields ~0.1%. A fetched
+ * active bin with zero reserves means the position is alone at the active
+ * bin → share 1. Null when no bin in range was fetched or inputs are invalid
+ * — the caller falls back (stable-capped, then legacy), never fabricates.
+ */
+function validMeasuredShareInputs(params: {
+  readonly positionSizeUsd: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly valuedBins: ReadonlyArray<ValuedBinUsd>;
+}): boolean {
+  return (
+    finitePositive(params.positionSizeUsd) &&
+    params.valuedBins.length > 0 &&
+    Number.isFinite(params.lowerBinId) &&
+    Number.isFinite(params.upperBinId) &&
+    Number.isFinite(params.activeBinId)
+  );
+}
+
+function poolLiquidityPerBin(
+  valuedBins: ReadonlyArray<ValuedBinUsd>,
+  activeBinId: number,
+  inRangeBins: ReadonlyArray<ValuedBinUsd>,
+  rangeBinsUsd: number,
+): { poolPerBinUsd: number; poolPerBinSource: MeasuredActiveShare["poolPerBinSource"] } | null {
+  const active = valuedBins.find((b) => b.binId === activeBinId);
+  if (active !== undefined) return { poolPerBinUsd: active.usd, poolPerBinSource: "active-bin" };
+  if (inRangeBins.length === 0) return null;
+  return { poolPerBinUsd: rangeBinsUsd / inRangeBins.length, poolPerBinSource: "range-mean" };
+}
+
+export function measuredActiveShare(params: {
+  readonly positionSizeUsd: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly valuedBins: ReadonlyArray<ValuedBinUsd>;
+}): MeasuredActiveShare | null {
+  if (!validMeasuredShareInputs(params)) return null;
+  const { positionSizeUsd, lowerBinId, upperBinId, activeBinId, valuedBins } = params;
+  const rangeBins = upperBinId - lowerBinId + 1;
+  if (!(rangeBins >= 1)) return null;
+  const positionPerBinUsd = positionSizeUsd / rangeBins;
+  const inRangeBins = valuedBins.filter((b) => b.binId >= lowerBinId && b.binId <= upperBinId);
+  const rangeBinsUsd = inRangeBins.reduce((sum, b) => sum + b.usd, 0);
+  if (!Number.isFinite(rangeBinsUsd)) return null;
+  const pool = poolLiquidityPerBin(valuedBins, activeBinId, inRangeBins, rangeBinsUsd);
+  if (pool === null) return null;
+  const { poolPerBinUsd, poolPerBinSource } = pool;
+  if (!Number.isFinite(poolPerBinUsd) || poolPerBinUsd < 0) return null;
+  const share =
+    poolPerBinUsd > 0 ? clamp01(positionPerBinUsd / (positionPerBinUsd + poolPerBinUsd)) : 1;
+  return { share, poolPerBinUsd, positionPerBinUsd, rangeBinsUsd, poolPerBinSource };
+}
+
+/** Uncapped reference-span concentration for a range (0 on invalid inputs). */
+function rangeConcentration(rangeHalfWidthBins: number, binStep: number): number {
+  if (!finitePositive(rangeHalfWidthBins) || !finitePositive(binStep)) return 0;
+  const spanPct = 2 * rangeHalfWidthBins * binStep * BIN_STEP_BPS_TO_PCT;
+  return spanPct > 0 ? Math.max(FEE_CAPTURE_REFERENCE_SPAN_PCT / spanPct, 1) : 0;
+}
+
+/**
+ * Proportional TVL slice × concentration capped at
+ * PAPER_ACCRUAL_MAX_CONCENTRATION (the stable-fee fallback share). Fail-closed
+ * 0 on the same degenerate inputs as activeShareEstimate.
+ */
+export function cappedConcentrationShare(params: ActiveShareParams): number {
+  const { positionSizeUsd, poolTvlUsd, rangeHalfWidthBins, binStep } = params;
+  if (
+    !finitePositive(positionSizeUsd) ||
+    !finitePositive(poolTvlUsd) ||
+    !finitePositive(rangeHalfWidthBins) ||
+    !finitePositive(binStep)
+  ) {
+    return 0;
+  }
+  const concentration = Math.min(
+    rangeConcentration(rangeHalfWidthBins, binStep),
+    PAPER_ACCRUAL_MAX_CONCENTRATION,
+  );
+  return Math.min((positionSizeUsd / poolTvlUsd) * concentration, 1);
+}
+
+export type PaperAccrualSource = "measured" | "stable-capped" | "legacy";
+
+export interface PaperAccrualResolution {
+  readonly share: number;
+  /** Daily fee base the accrual multiplies the share against. */
+  readonly baseFeesUsd: number;
+  readonly source: PaperAccrualSource;
+  /** Pool per-bin USD liquidity (measured tier only, else null). */
+  readonly poolPerBinUsd: number | null;
+  /** Σ USD reserves in fetched range bins (measured tier only, else null). */
+  readonly rangeBinsUsd: number | null;
+  readonly positionPerBinUsd: number;
+  /** Uncapped legacy concentration when a range model produced the share. */
+  readonly concentration: number | null;
+}
+
+/**
+ * Resolve one paper accrual's share + fee base down the #324 fallback chain
+ * (see the section header). Out-of-range always yields share 0. `valuedBins`
+ * must be null when reserves were not fetched or could not be valued — the
+ * caller owns that adjudication (decimals/prices) and records the reason.
+ */
+export interface PaperAccrualShareInput {
+  /** Trailing-24h pool fees, USD (measured tier + legacy base). */
+  readonly fees24hUsd: number;
+  /** Stable daily fee estimate (stableDailyFeesUsd); null = unavailable. */
+  readonly stableDailyFeesUsd?: number | null | undefined;
+  readonly tvlUsd: number;
+  readonly positionSizeUsd: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly rangeHalfWidthBins?: number | undefined;
+  readonly binStep?: number | undefined;
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+}
+
+interface AccrualTierContext {
+  readonly positionPerBinUsd: number;
+  readonly inRange: boolean;
+  readonly rangeHalfWidthBins: number | null;
+  readonly binStep: number | null;
+  readonly concentration: number | null;
+  readonly flatShare: number;
+}
+
+/** Validated range pair, or null when either input is absent/invalid. */
+function validAccrualRange(
+  halfWidth: number | undefined,
+  binStep: number | undefined,
+): { rangeHalfWidthBins: number; binStep: number } | null {
+  if (halfWidth == null || binStep == null) return null;
+  if (!finitePositive(halfWidth) || !finitePositive(binStep)) return null;
+  return { rangeHalfWidthBins: halfWidth, binStep };
+}
+
+function flatTvlShare(positionSizeUsd: number, tvlUsd: number): number {
+  if (!finitePositive(positionSizeUsd) || !finitePositive(tvlUsd)) return 0;
+  return Math.min(positionSizeUsd / tvlUsd, 1);
+}
+
+function accrualTierContext(input: PaperAccrualShareInput): AccrualTierContext {
+  const rangeBins = input.upperBinId - input.lowerBinId + 1;
+  const range = validAccrualRange(input.rangeHalfWidthBins, input.binStep);
+  return {
+    positionPerBinUsd:
+      finitePositive(input.positionSizeUsd) && rangeBins >= 1
+        ? input.positionSizeUsd / rangeBins
+        : 0,
+    inRange: input.activeBinId >= input.lowerBinId && input.activeBinId <= input.upperBinId,
+    rangeHalfWidthBins: range?.rangeHalfWidthBins ?? null,
+    binStep: range?.binStep ?? null,
+    concentration:
+      range === null ? null : rangeConcentration(range.rangeHalfWidthBins, range.binStep),
+    flatShare: flatTvlShare(input.positionSizeUsd, input.tvlUsd),
+  };
+}
+
+/** Usable stable daily fee base (finite, non-negative), else unknown. */
+function usableStableBase(value: number | null | undefined): value is number {
+  return value != null && Number.isFinite(value) && value >= 0;
+}
+
+function measuredTierResolution(
+  input: PaperAccrualShareInput,
+  ctx: AccrualTierContext,
+): PaperAccrualResolution | null {
+  if (!ctx.inRange || input.valuedBins == null || input.valuedBins.length === 0) return null;
+  const valuedBins = input.valuedBins;
+  const measured = measuredActiveShare({
+    positionSizeUsd: input.positionSizeUsd,
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    activeBinId: input.activeBinId,
+    valuedBins,
+  });
+  if (measured === null) return null;
+  return {
+    share: measured.share,
+    baseFeesUsd: input.fees24hUsd,
+    source: "measured",
+    poolPerBinUsd: measured.poolPerBinUsd,
+    rangeBinsUsd: measured.rangeBinsUsd,
+    positionPerBinUsd: measured.positionPerBinUsd,
+    concentration: null,
+  };
+}
+
+function stableTierResolution(
+  input: PaperAccrualShareInput,
+  ctx: AccrualTierContext,
+): PaperAccrualResolution | null {
+  const stable = input.stableDailyFeesUsd;
+  if (!usableStableBase(stable)) return null;
+  const halfWidth = ctx.rangeHalfWidthBins;
+  const binStep = ctx.binStep;
+  const share =
+    halfWidth != null && binStep != null
+      ? cappedConcentrationShare({
+          positionSizeUsd: input.positionSizeUsd,
+          poolTvlUsd: input.tvlUsd,
+          rangeHalfWidthBins: halfWidth,
+          binStep,
+        })
+      : ctx.flatShare;
+  return {
+    share: ctx.inRange ? share : 0,
+    baseFeesUsd: stable,
+    source: "stable-capped",
+    poolPerBinUsd: null,
+    rangeBinsUsd: null,
+    positionPerBinUsd: ctx.positionPerBinUsd,
+    concentration: ctx.concentration,
+  };
+}
+
+function legacyTierResolution(
+  input: PaperAccrualShareInput,
+  ctx: AccrualTierContext,
+): PaperAccrualResolution {
+  const halfWidth = ctx.rangeHalfWidthBins;
+  const binStep = ctx.binStep;
+  const share =
+    halfWidth != null && binStep != null
+      ? activeShareEstimate({
+          positionSizeUsd: input.positionSizeUsd,
+          poolTvlUsd: input.tvlUsd,
+          rangeHalfWidthBins: halfWidth,
+          binStep,
+        })
+      : ctx.flatShare;
+  return {
+    share: ctx.inRange ? share : 0,
+    baseFeesUsd: input.fees24hUsd,
+    source: "legacy",
+    poolPerBinUsd: null,
+    rangeBinsUsd: null,
+    positionPerBinUsd: ctx.positionPerBinUsd,
+    concentration: ctx.concentration,
+  };
+}
+
+export function resolvePaperAccrualShare(input: PaperAccrualShareInput): PaperAccrualResolution {
+  const ctx = accrualTierContext(input);
+  return (
+    measuredTierResolution(input, ctx) ??
+    stableTierResolution(input, ctx) ??
+    legacyTierResolution(input, ctx)
+  );
 }
 
 /**

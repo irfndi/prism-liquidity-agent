@@ -781,5 +781,12 @@ What would move expectancy, in order, none of which is a silent code change:
    safety net rather than a profit lever.
 2. Fix the operational capacity limits the review names: repeated RPC endpoint
    failures and unpriced wallet tokens suppress trading and skew marks.
-3. Calibrate `activeShareEstimate` against per-bin liquidity and actual claims
-   before tuning range width from its absolute estimates.
+3. ~~Calibrate `activeShareEstimate` against per-bin liquidity~~ — done for
+   paper accrual (#324): the accrual now books a MEASURED share (position
+   per-bin liquidity vs the pool's reserves at the active bin, from the same
+   cycle's fetched bins valued at the pool's per-leg token prices), falling
+   back to stable-window fees × concentration capped at 5×, then the legacy
+   uncapped path only when both are unavailable. `activeShareEstimate`
+   remains a rank-time signal; do not tune range width from its absolute
+   estimates. Remaining calibration: compare measured shares against actual
+   live claim amounts per pool.

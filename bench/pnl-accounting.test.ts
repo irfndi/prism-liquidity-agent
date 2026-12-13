@@ -16,7 +16,12 @@ import {
   type RevenueConfigApi,
   type EntryPrepApi,
 } from "../engine/services.js";
-import { executePaper, executeLive, computePaperFeeAccrualUsd } from "../engine/program.js";
+import {
+  executePaper,
+  executeLive,
+  computePaperFeeAccrualUsd,
+  computePaperFeeAccrualDetailed,
+} from "../engine/program.js";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import {
   applyCompoundToCostBasis,
@@ -2636,5 +2641,95 @@ describe("computePaperFeeAccrualUsd", () => {
     const gross = computePaperFeeAccrualUsd({ ...base });
     expect(gross).toBeGreaterThan(0);
     expect(gross).toBeCloseTo(300 * 0.008 * (600_000 / 86_400_000), 12);
+  });
+
+  // ─── #324 measured-share accrual ──────────────────────────────────────────
+
+  it("measured tier: position = half the active bin accrues half the window's fees", () => {
+    // Single-bin range: positionPerBin = 100/1 = 100; active bin holds $100
+    // of pool reserves → share = 100/(100+100) = 0.5.
+    // Accrual = 300 × 0.5 × (600000/86400000) = 1.041666…
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      depositedUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      valuedBins: [{ binId: 5000, usd: 100 }],
+    });
+    expect(detail.resolution?.source).toBe("measured");
+    expect(detail.resolution?.share).toBeCloseTo(0.5, 12);
+    expect(detail.accrualUsd).toBeCloseTo(300 * 0.5 * (600_000 / 86_400_000), 12);
+  });
+
+  it("measured tier: tiny position in deep bins accrues a small share (not concentration-inflated)", () => {
+    // $10 over 41 bins (4980..5020) → 10/41 ≈ $0.2439/bin vs $10,000 active bin.
+    // share = 0.2439/(0.2439+10000) ≈ 2.44e-5 — vs the legacy uncapped path
+    // (span = 2×20×20×1e-4 = 0.08 → conc 25 → share 10/100000×25 = 0.0025) the
+    // measured accrual is ~100× smaller: that gap IS the #324 overstatement.
+    const measured = computePaperFeeAccrualDetailed({
+      ...base,
+      depositedUsd: 10,
+      rangeHalfWidthBins: 20,
+      binStep: 20,
+      valuedBins: [{ binId: 5000, usd: 10_000 }],
+    });
+    const legacy = computePaperFeeAccrualUsd({
+      ...base,
+      depositedUsd: 10,
+      rangeHalfWidthBins: 20,
+      binStep: 20,
+    });
+    expect(measured.resolution?.source).toBe("measured");
+    expect(measured.accrualUsd).toBeCloseTo(
+      300 * (10 / 41 / (10 / 41 + 10_000)) * (600_000 / 86_400_000),
+      12,
+    );
+    expect(legacy / measured.accrualUsd).toBeGreaterThan(50);
+  });
+
+  it("stable-capped tier: stable base × concentration capped at 5", () => {
+    // $1000 in $1M TVL, half-width 5 @ binStep 40: uncapped conc = 2/(2×5×40×1e-4)
+    // = 50 → capped share = 0.001 × 5 = 0.005. Base = stable 120 (not 300).
+    // Accrual = 120 × 0.005 × (600000/86400000) = 0.0041666…
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      tvlUsd: 1_000_000,
+      depositedUsd: 1000,
+      rangeHalfWidthBins: 5,
+      binStep: 40,
+      stableDailyFeesUsd: 120,
+      valuedBins: null,
+    });
+    expect(detail.resolution?.source).toBe("stable-capped");
+    expect(detail.resolution?.share).toBeCloseTo(0.005, 12);
+    expect(detail.resolution?.baseFeesUsd).toBe(120);
+    expect(detail.accrualUsd).toBeCloseTo(120 * 0.005 * (600_000 / 86_400_000), 12);
+  });
+
+  it("legacy tier unchanged when valued bins and stable fees are both unavailable", () => {
+    // Same inputs as the stable-capped case minus the stable base: uncapped
+    // conc 50 → share 0.05 on trailing-24h 300 → 300×0.05×(600000/86400000).
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      tvlUsd: 1_000_000,
+      depositedUsd: 1000,
+      rangeHalfWidthBins: 5,
+      binStep: 40,
+      valuedBins: null,
+    });
+    expect(detail.resolution?.source).toBe("legacy");
+    expect(detail.accrualUsd).toBeCloseTo(300 * 0.05 * (600_000 / 86_400_000), 12);
+  });
+
+  it("zero valued bins falls back (empty array never measures)", () => {
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      depositedUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      valuedBins: [],
+      stableDailyFeesUsd: 120,
+    });
+    expect(detail.resolution?.source).toBe("stable-capped");
   });
 });

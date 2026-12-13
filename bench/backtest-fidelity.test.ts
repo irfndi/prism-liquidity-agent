@@ -16,6 +16,7 @@ import {
   parseArgs,
   parseSeedList,
   rankBacktestResults,
+  resolveReplayFeeShare,
   resolveReplayHotWindowConfig,
   runBacktestFromTicks,
   snapshotsToTicks,
@@ -1167,5 +1168,68 @@ describe("backtest replay fidelity", () => {
       // …while a full-history median WOULD have shifted to 1h (the old bug).
       expect(trailingMedianTickDeltaMs(extended, extended.length - 1)).toBeGreaterThan(600_000);
     });
+  });
+});
+
+// ─── #324 replay accrual parity ──────────────────────────────────────────────
+
+describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
+  const parityBase = {
+    cfg: BASE_CONFIG,
+    sizeUsd: 1000,
+    tvlUsd: 1_000_000,
+    fees24hUsd: 300,
+    effectiveHalfWidth: 5,
+    binStep: 40,
+    lowerBinId: 4995,
+    upperBinId: 5005,
+    activeBinId: 5000,
+  };
+
+  it("measured tier matches the live chain (valued bins → share 0.5)", () => {
+    // Position per-bin = 1000/11; active bin holds the same → share 0.5,
+    // base = trailing-24h 300 (identical to resolvePaperAccrualShare).
+    const r = resolveReplayFeeShare({
+      ...parityBase,
+      stableDailyFeesUsd: 120,
+      valuedBins: [{ binId: 5000, usd: 1000 / 11 }],
+    });
+    expect(r.share).toBeCloseTo(0.5, 12);
+    expect(r.baseFeesUsd).toBe(300);
+  });
+
+  it("stable-capped tier matches live when ticks carry fee windows but no bins", () => {
+    // Ticks have no decimals/prices → valuedBins null. Uncapped conc = 50 →
+    // capped share = 0.001 × 5 = 0.005 on the stable base 120.
+    const r = resolveReplayFeeShare({
+      ...parityBase,
+      stableDailyFeesUsd: 120,
+      valuedBins: null,
+    });
+    expect(r.share).toBeCloseTo(0.005, 12);
+    expect(r.baseFeesUsd).toBe(120);
+  });
+
+  it("legacy tier unchanged with neither bins nor stable fees", () => {
+    const r = resolveReplayFeeShare({
+      ...parityBase,
+      stableDailyFeesUsd: null,
+      valuedBins: null,
+    });
+    expect(r.share).toBeCloseTo(0.05, 12);
+    expect(r.baseFeesUsd).toBe(300);
+  });
+
+  it("synthetic fixtures keep the flat share on the trailing-24h base", () => {
+    const r = resolveReplayFeeShare({
+      ...parityBase,
+      cfg: { ...BASE_CONFIG, accrueUnmeasuredFees: true },
+      sizeUsd: 800,
+      tvlUsd: 100_000,
+      stableDailyFeesUsd: 120,
+      valuedBins: [{ binId: 5000, usd: 1 }],
+    });
+    expect(r.share).toBeCloseTo(0.008, 12);
+    expect(r.baseFeesUsd).toBe(300);
   });
 });
