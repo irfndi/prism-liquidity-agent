@@ -1036,17 +1036,24 @@ export interface HttpTxHistoryChainInput {
  * transactions via the Helius batch helper, pool resolution injected by the
  * caller (the adapter's `getPoolState` in program wiring).
  */
-export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHistoryChain {
-  const fetchImpl = input.fetchImpl ?? fetch;
-  // New-shape Helius enhanced payloads omit token `decimals`; resolve them
-  // from the mint supply (decimals are immutable per mint, so cache per chain).
+/**
+ * Token-decimals resolver for new-shape Helius enhanced payloads (which
+ * omit `decimals`): reads the immutable per-mint decimals via JSON-RPC
+ * `getTokenSupply`, cached per resolver instance (successes and failures).
+ * Any transport/protocol failure resolves to null (fail-closed: the caller
+ * rejects the row rather than guessing).
+ */
+export function createRpcTokenDecimalsResolver(
+  rpcUrl: string,
+  fetchImpl: FetchLike = fetch,
+): (mint: string) => Promise<number | null> {
   const decimalsCache = new Map<string, number | null>();
-  const resolveDecimals = async (mint: string): Promise<number | null> => {
+  return async (mint: string): Promise<number | null> => {
     const cached = decimalsCache.get(mint);
     if (cached !== undefined) return cached;
     let decimals: number | null = null;
     try {
-      const response = await postJsonRpc(fetchImpl, input.rpcUrl, "getTokenSupply", [mint]);
+      const response = await postJsonRpc(fetchImpl, rpcUrl, "getTokenSupply", [mint]);
       const body: unknown = await response.json();
       decimals = decodeTokenSupplyDecimals(body);
     } catch {
@@ -1055,6 +1062,11 @@ export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHist
     decimalsCache.set(mint, decimals);
     return decimals;
   };
+}
+
+export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHistoryChain {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const resolveDecimals = createRpcTokenDecimalsResolver(input.rpcUrl, fetchImpl);
   return {
     getSignaturesForAddress: (wallet, opts) =>
       fetchSignaturesViaRpc(input, fetchImpl, wallet, opts),

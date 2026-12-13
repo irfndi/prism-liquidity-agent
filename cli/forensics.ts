@@ -7,6 +7,7 @@ import { getPrismDbPath } from "../engine/paths.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import { resolveHeliusEnhancedHost } from "../engine/helius-host.js";
 import { fetchEnhancedTransactions, type FetchLike } from "../engine/helius-transactions.js";
+import { createRpcTokenDecimalsResolver } from "../engine/tx-history-reconcile.js";
 import { createPythHistoricalPriceBook } from "../engine/pyth-historical-price.js";
 import {
   buildReconciliationReport,
@@ -454,11 +455,17 @@ function resolveReconcileHelius() {
     throw new Error("Reconciliation requires a Helius SOLANA_RPC_URL or HELIUS_API_KEY.");
   }
   if (apiKey.length === 0) throw new Error("Reconciliation requires HELIUS_API_KEY.");
-  return { enhancedHost, apiKey };
+  return { enhancedHost, apiKey, rpcUrl };
 }
 
 function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
-  const { enhancedHost, apiKey } = resolveReconcileHelius();
+  const { enhancedHost, apiKey, rpcUrl } = resolveReconcileHelius();
+  // New-shape Helius enhanced payloads omit token decimals; resolve them
+  // from chain (the default rpcUrl may lack the api-key query param).
+  const effectiveRpcUrl = rpcUrl.includes("api-key=")
+    ? rpcUrl
+    : `${rpcUrl}?api-key=${encodeURIComponent(apiKey)}`;
+  const resolveDecimals = createRpcTokenDecimalsResolver(effectiveRpcUrl, fetchImpl);
   const prices = createPythHistoricalPriceBook({
     apiKey: process.env.PYTH_API_KEY?.trim() ?? "",
     baseUrl: process.env.PYTH_BASE_URL,
@@ -466,7 +473,7 @@ function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
   });
   return {
     fetchTransactions: (signatures) =>
-      fetchEnhancedTransactions({ enhancedHost, apiKey, signatures, fetchImpl }),
+      fetchEnhancedTransactions({ enhancedHost, apiKey, signatures, fetchImpl, resolveDecimals }),
     getPriceUsd: (mint, timestampMs) => prices.getPriceUsd(mint, timestampMs),
   };
 }
