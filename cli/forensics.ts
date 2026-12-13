@@ -460,16 +460,18 @@ function resolveReconcileHelius() {
 
 /**
  * Append the Helius API key to an RPC URL ONLY when the host is Helius
- * (helius-rpc.com or a subdomain) — never leak the credential to another
- * provider named by SOLANA_RPC_URL. Existing query params are preserved
- * via URL.searchParams (a naive `?api-key=` append corrupts URLs that
- * already carry a query string). Non-Helius or unparseable URLs pass
- * through unchanged.
+ * (helius-rpc.com or a subdomain) over https — never leak the credential
+ * to another provider named by SOLANA_RPC_URL, nor send it in plaintext
+ * over an http:// Helius URL. Existing query params are preserved via
+ * URL.searchParams (a naive `?api-key=` append corrupts URLs that already
+ * carry a query string). Non-Helius, non-https, or unparseable URLs pass
+ * through unchanged (downstream then fails closed without a key).
  */
 export function withHeliusApiKeyForRpc(rpcUrl: string, apiKey: string): string {
   if (resolveHeliusEnhancedHost(rpcUrl) === null) return rpcUrl;
   try {
     const url = new URL(rpcUrl);
+    if (url.protocol !== "https:") return rpcUrl;
     url.searchParams.set("api-key", apiKey);
     return url.toString();
   } catch {

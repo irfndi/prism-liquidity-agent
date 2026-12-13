@@ -2525,6 +2525,45 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     }
   });
 
+  // DOCUMENTED PARITY BAND (decision on CodeRabbit #396 thread, 2026-12-13):
+  // at stepPct=0.14 the TS float threshold 0.14*50 = 7.000000000000001
+  // exceeds the exact movement 7, so TS misses the exact-step trigger
+  // while the exact-integer kernel fires. This is the accepted residual
+  // divergence: the kernel encodes exact math (the spec), TS float
+  // rounding is not encoded as spec, and no production change is made for
+  // a band with no demonstrated trading impact (default stepPct=0.05 and
+  // the cross-multiplied boundaries above all agree). Pinned here so the
+  // divergence is explicit and bounded, not silent.
+  it("pins the documented float parity band at stepPct=0.14 (TS misses, kernel fires)", () => {
+    const dipTs = shouldScaleInRunner({
+      anchorPrice: 50,
+      currentPrice: 43,
+      stepPct: 0.14,
+      steps: 0,
+      maxSteps: 3,
+    }).scale;
+    const winnerTs = shouldScaleInWinner({
+      anchorPrice: 50,
+      currentPrice: 57,
+      stepPct: 0.14,
+      steps: 0,
+      maxSteps: 3,
+      equityPositive: true,
+    }).scale;
+    expect(dipTs).toBe(false);
+    expect(winnerTs).toBe(false);
+    const dipPair = axxPricePair(50, 43);
+    const dipLean = runLeanBool(
+      `K.dip_scale_fires(${axxBool(dipPair.anchor.known)}, ${axxBool(dipPair.current.known)}, 0n, 3n, ${dipPair.anchor.nat}n, ${dipPair.current.nat}n, ${Math.round(0.14 * AXX_PRICE_SCALE)}n, ${AXX_PRICE_SCALE}n)`,
+    );
+    expect(dipLean).toBe(true);
+    const winnerPair = axxPricePair(50, 57);
+    const winnerLean = runLeanBool(
+      `K.winner_scale_fires(${axxBool(true)}, ${axxBool(winnerPair.anchor.known)}, ${axxBool(winnerPair.current.known)}, 0n, 3n, ${winnerPair.anchor.nat}n, ${winnerPair.current.nat}n, ${Math.round(0.14 * AXX_PRICE_SCALE)}n, ${AXX_PRICE_SCALE}n)`,
+    );
+    expect(winnerLean).toBe(true);
+  });
+
   interface AxxConsecVector {
     readonly realized: readonly (number | null)[];
     readonly maxConsecLosses: number;
