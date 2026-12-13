@@ -189,6 +189,8 @@ describe("enrichPoolWithDatapi", () => {
       tokenYFreezeAuthorityDisabled: false,
       tokenXVerified: false,
       tokenYVerified: true,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
     });
     expect(enriched.tvlUsd).toBe(1_000_000);
     expect(enriched.volume24hUsd).toBeCloseTo(456_789.12);
@@ -231,5 +233,20 @@ describe("enrichPoolWithDatapi", () => {
       token_x: { address: FAUCAT_MINT },
     });
     expect(enrichPoolWithDatapi(prefixPool, noSymbol!).tokenXSymbol).toBe("AUNQ");
+
+    // Whitespace-only payload symbols never clobber the readable prefix
+    // fallback (AX-V sweep F, #382 leftover): parser nulls them and the
+    // enrichment guard trims before upgrading.
+    const whitespace = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT, symbol: "   " },
+    });
+    expect(whitespace?.tokenXSymbol).toBeNull();
+    expect(enrichPoolWithDatapi(prefixPool, whitespace!).tokenXSymbol).toBe("AUNQ");
+    const padded = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT, symbol: "  FAUCAT " },
+    });
+    expect(padded?.tokenXSymbol).toBe("FAUCAT");
   });
 });

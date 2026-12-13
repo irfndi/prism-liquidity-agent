@@ -262,23 +262,18 @@ describe("ConfigService upper-bound clamping", () => {
   // AX-V follow-up (PR #329 CodeRabbit threads): the runner drift floor is
   // clamped to [-100, 0] — there is no numeric disable below -100.
   it("clamps MARKET_SCAN_RUNNER_MIN_DRIFT_BINS to [-100, 0] with default -8", async () => {
-    // Ambient-env independence (AX-V sweep F): the default assertion must
-    // not depend on the developer's shell env — clear, then restore.
-    const prevDriftEnv = process.env.MARKET_SCAN_RUNNER_MIN_DRIFT_BINS;
-    delete process.env.MARKET_SCAN_RUNNER_MIN_DRIFT_BINS;
-    try {
-      const def = await loadConfig();
-      expect(def.marketScanRunnerMinDriftBins).toBe(-8);
-      vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", "-1000");
-      const clampedLow = await loadConfig();
-      expect(clampedLow.marketScanRunnerMinDriftBins).toBe(-100);
-      vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", "5");
-      const clampedHigh = await loadConfig();
-      expect(clampedHigh.marketScanRunnerMinDriftBins).toBe(0);
-    } finally {
-      if (prevDriftEnv === undefined) delete process.env.MARKET_SCAN_RUNNER_MIN_DRIFT_BINS;
-      else process.env.MARKET_SCAN_RUNNER_MIN_DRIFT_BINS = prevDriftEnv;
-    }
+    // Ambient-env independence (AX-V sweep F): stub-unset FIRST so vitest
+    // records the inherited value and unstubAllEnvs restores it correctly
+    // (manual delete+restore is defeated by the afterEach unstub).
+    vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", undefined);
+    const def = await loadConfig();
+    expect(def.marketScanRunnerMinDriftBins).toBe(-8);
+    vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", "-1000");
+    const clampedLow = await loadConfig();
+    expect(clampedLow.marketScanRunnerMinDriftBins).toBe(-100);
+    vi.stubEnv("MARKET_SCAN_RUNNER_MIN_DRIFT_BINS", "5");
+    const clampedHigh = await loadConfig();
+    expect(clampedHigh.marketScanRunnerMinDriftBins).toBe(0);
   });
 
   it("clamps values below the minimum instead of accepting an unsafe range", async () => {

@@ -479,6 +479,8 @@ export function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): Mete
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
     tokenYVerified: null,
+    tokenXSymbol: null,
+    tokenYSymbol: null,
     ...overrides,
   };
 }

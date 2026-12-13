@@ -1401,6 +1401,8 @@ function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
     tokenYVerified: null,
+    tokenXSymbol: null,
+    tokenYSymbol: null,
     ...overrides,
   };
 }

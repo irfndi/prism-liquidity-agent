@@ -773,11 +773,11 @@ export interface MeteoraPoolStats {
    */
   readonly tokenXVerified: boolean | null;
   readonly tokenYVerified: boolean | null;
-  /** Data API token symbols (`token_x/y.symbol`) when present. Used by
-   *  enrichment to replace mint-prefix fallback symbols on PoolState.
-   *  Optional for legacy constructors; parsers always set string | null. */
-  readonly tokenXSymbol?: string | null;
-  readonly tokenYSymbol?: string | null;
+  /** Data API token symbols (`token_x/y.symbol`); null when the payload
+   *  omits them. Used by enrichment to replace mint-prefix fallback symbols
+   *  on PoolState. Required: both production constructors always set them. */
+  readonly tokenXSymbol: string | null;
+  readonly tokenYSymbol: string | null;
 }
 
 export interface MeteoraDatapiApi {
