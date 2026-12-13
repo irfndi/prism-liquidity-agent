@@ -510,7 +510,7 @@ describe("migration v16 — pnl_accounting", () => {
     );
     old.close();
 
-    // Opening via createDatabase must run migrations 16..25.
+    // Opening via createDatabase must run migrations 16..37.
     const db = createDatabase(dbPath);
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     const columns = (db.query("PRAGMA table_info(positions)").all() as Array<{ name: string }>).map(
@@ -520,13 +520,16 @@ describe("migration v16 — pnl_accounting", () => {
       "valuation_anchor_price_usd",
       "valuation_anchor_bin_id",
       "valuation_anchor_value_usd",
+      // #325: quote anchor column lands via migration v37 on this same
+      // pre-v16 → current upgrade path.
+      "valuation_anchor_quote_price_usd",
     ]) {
       expect(columns).toContain(col);
     }
     db.close();
 
     // Legacy row reads NULL anchors (entry-anchor fallback) and a stamped
-    // savePosition round-trips the anchor (validates the 36 placeholders).
+    // savePosition round-trips the anchor (validates the 41 placeholders).
     // Note: v18 re-keys legacy paper rows to `paper-<pool>` synthetic ids.
     const layer = DbLive(dbPath);
     const result = await runDb(
@@ -564,17 +567,54 @@ describe("migration v16 — pnl_accounting", () => {
           valuationAnchorPriceUsd: 100,
           valuationAnchorBinId: 5000,
           valuationAnchorValueUsd: 1000,
+          valuationAnchorQuotePriceUsd: 100,
         });
         return { legacy, reread: yield* svc.getPosition("paper-anchored") };
       }),
       layer,
     );
-    expect(result.legacy?.valuationAnchorPriceUsd).toBeNull();
-    expect(result.legacy?.valuationAnchorBinId).toBeNull();
-    expect(result.legacy?.valuationAnchorValueUsd).toBeNull();
-    expect(result.reread?.valuationAnchorPriceUsd).toBe(100);
-    expect(result.reread?.valuationAnchorBinId).toBe(5000);
-    expect(result.reread?.valuationAnchorValueUsd).toBe(1000);
+    expect(result.legacy).not.toBeNull();
+    expect(result.legacy!.valuationAnchorPriceUsd).toBeNull();
+    expect(result.legacy!.valuationAnchorBinId).toBeNull();
+    expect(result.legacy!.valuationAnchorValueUsd).toBeNull();
+    expect(result.legacy!.valuationAnchorQuotePriceUsd).toBeNull();
+    expect(result.reread).not.toBeNull();
+    expect(result.reread!.valuationAnchorPriceUsd).toBe(100);
+    expect(result.reread!.valuationAnchorBinId).toBe(5000);
+    expect(result.reread!.valuationAnchorValueUsd).toBe(1000);
+    expect(result.reread!.valuationAnchorQuotePriceUsd).toBe(100);
+  });
+
+  it("anchor quote follows the anchor-price stamp: re-stamp with unknown quote clears the stale quote (#325)", async () => {
+    const layer = DbLive(":memory:");
+    const stamped = makePosition({ positionId: "paper-quote-pairing" });
+    stamped.valuationAnchorPriceUsd = 100;
+    stamped.valuationAnchorBinId = 5000;
+    stamped.valuationAnchorValueUsd = 1000;
+    stamped.valuationAnchorQuotePriceUsd = 100;
+    const result = await runDb(
+      Effect.gen(function* () {
+        const svc = yield* DbService;
+        yield* svc.savePosition(stamped);
+        // Unstamped save (mark refresh shape): anchor + quote survive.
+        const refreshed = yield* svc.getPosition("paper-quote-pairing");
+        yield* svc.savePosition({ ...refreshed!, valuationAnchorPriceUsd: null });
+        const kept = yield* svc.getPosition("paper-quote-pairing");
+        // Rebalance re-stamp at a print where the quote price is unknown:
+        // the stale $100 quote must NOT survive against the new anchor.
+        yield* svc.savePosition({
+          ...kept!,
+          valuationAnchorPriceUsd: 110,
+          valuationAnchorValueUsd: 900,
+          valuationAnchorQuotePriceUsd: null,
+        });
+        return yield* svc.getPosition("paper-quote-pairing");
+      }),
+      layer,
+    );
+    expect(result).not.toBeNull();
+    expect(result!.valuationAnchorPriceUsd).toBe(110);
+    expect(result!.valuationAnchorQuotePriceUsd).toBeNull();
   });
 });
 
@@ -770,6 +810,63 @@ describe("paper lifecycle PnL accounting", () => {
     expect(outcome.events.map((e) => e.event)).toEqual(["ENTER"]);
     expect(outcome.events[0]!.valueUsd).toBe(1000);
     expect(outcome.events[0]!.price).toBe(100);
+  });
+
+  it("ENTER in a SOL-quoted pool stamps the quote anchor; a SOL double reprices the DB mark (#325)", async () => {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "SOL",
+      tokenYPriceUsd: 100,
+      currentPrice: 100,
+    };
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* executePaper(
+          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            action: "ENTER",
+            poolAddress: "solQuotedPool",
+            confidence: 0.8,
+            reasoning: "test entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+        );
+        const tracked = [...trackedPositions.values()][0]!;
+        const entered = yield* db.getPosition(tracked.positionId);
+        // Next cycle: pool price in quote terms unchanged, SOL doubled.
+        // Mark from the PERSISTED row exactly as refreshPositionValue does.
+        const mark = paperClmmMarkUsd({
+          depositedUsd: entered!.depositedUsd,
+          entryPriceUsd: entered!.entryPriceUsd,
+          anchorBinId: entered!.activeBinId,
+          currentPrice: pool.currentPrice,
+          lowerBinId: entered!.lowerBinId,
+          upperBinId: entered!.upperBinId,
+          binStep: pool.binStep,
+          entryAmountXUsd: entered!.entryAmountXUsd,
+          entryAmountYUsd: entered!.entryAmountYUsd,
+          valuationAnchorPriceUsd: entered!.valuationAnchorPriceUsd,
+          valuationAnchorBinId: entered!.valuationAnchorBinId,
+          valuationAnchorValueUsd: entered!.valuationAnchorValueUsd,
+          valuationAnchorQuotePriceUsd: entered!.valuationAnchorQuotePriceUsd,
+          currentQuotePriceUsd: 200,
+        });
+        yield* db.savePosition({ ...entered!, currentValueUsd: mark! });
+        return { entered, mark, reread: yield* db.getPosition(tracked.positionId) };
+      }),
+      layer,
+    );
+
+    expect(outcome.entered!.valuationAnchorQuotePriceUsd).toBe(100);
+    expect(outcome.mark).toBeCloseTo(2000, 6);
+    expect(outcome.reread!.currentValueUsd).toBeCloseTo(2000, 6);
   });
 
   it("EXIT computes realized PnL (value + fees − basis), writes EXIT event, soft-closes", async () => {

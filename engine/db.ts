@@ -1282,6 +1282,26 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Quote-token USD price at the valuation anchor (#325): paper CLMM marks
+    // were computed in quote units as if the quote were a $1 stablecoin, so a
+    // SOL/SPCX-quoted pool's mark ignored every quote-price move. Stamping
+    // the anchor quote price lets the mark reprice by current/anchor. Additive;
+    // legacy rows stay NULL (unknown) and keep the legacy valuation exactly —
+    // never backfilled from a guessed price. Fresh installs run every
+    // migration in order, so this guarded ALTER is also how a new database
+    // gains the column (same pattern as v33/v35).
+    version: 37,
+    name: "position_valuation_anchor_quote_price",
+    up(db) {
+      if (
+        hasTable(db, "positions") &&
+        !hasColumn(db, "positions", "valuation_anchor_quote_price_usd")
+      ) {
+        db.exec("ALTER TABLE positions ADD COLUMN valuation_anchor_quote_price_usd REAL");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

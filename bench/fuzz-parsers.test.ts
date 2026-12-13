@@ -315,6 +315,18 @@ function assertNullableFiniteField(value: number | null, ctx: string): void {
   expect(Number.isFinite(value), ctx).toBe(true);
 }
 
+function assertPositivePriceField(value: number | null, ctx: string): void {
+  // #325: a token USD price is either unknown (null) or finite-positive.
+  expect(value === null || (Number.isFinite(value) && value > 0), ctx).toBe(true);
+}
+
+function expectedTokenPrice(value: FuzzValue): number | null {
+  if (!isFiniteNumberValue(value)) return null;
+  // SAFETY: isFiniteNumberValue established the number primitive above.
+  const num = value as number;
+  return num > 0 ? num : null;
+}
+
 function assertNullableBoolField(value: boolean | null, ctx: string): void {
   if (value === null) return;
   expect(tagIs(value, "[object Boolean]"), ctx).toBe(true);
@@ -351,6 +363,8 @@ function assertStatsContract(stats: MeteoraPoolStats | null, ctx: string): void 
   assertNullableBoolField(stats.tokenYVerified, `${ctx} tokenYVerified`);
   assertSymbolField(stats.tokenXSymbol, `${ctx} tokenXSymbol`);
   assertSymbolField(stats.tokenYSymbol, `${ctx} tokenYSymbol`);
+  assertPositivePriceField(stats.tokenXPriceUsd, `${ctx} tokenXPriceUsd`);
+  assertPositivePriceField(stats.tokenYPriceUsd, `${ctx} tokenYPriceUsd`);
   expect(tagIs(stats.name, "[object String]"), `${ctx} name`).toBe(true);
   expect(stats.address.length, `${ctx} address`).toBeGreaterThan(0);
 }
@@ -555,6 +569,20 @@ describe("fuzz: parseMeteoraPoolStats", () => {
     for (const badConfig of badConfigs) assertBadPoolConfig(badConfig);
   });
 
+  it("token prices accept only finite-positive numbers, else null (#325)", () => {
+    for (const bad of MUTANTS) {
+      const payload = cloneSample();
+      setTokenField(payload, "token_x", "price", bad);
+      setTokenField(payload, "token_y", "price", bad);
+      const stats = parseMeteoraPoolStats(payload);
+      const ctx = describeFuzz(bad);
+      expect(stats, ctx).not.toBeNull();
+      if (stats === null) continue;
+      expect(stats.tokenXPriceUsd, ctx).toBe(expectedTokenPrice(bad));
+      expect(stats.tokenYPriceUsd, ctx).toBe(expectedTokenPrice(bad));
+    }
+  });
+
   it("keeps finite numeric extremes verbatim (no clamping, no fabrication)", () => {
     const payload = cloneSample();
     payload.tvl = 1e308;
@@ -736,6 +764,8 @@ function baseStats(): MeteoraPoolStats {
     tokenYVerified: true,
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
+    tokenXPriceUsd: 150,
+    tokenYPriceUsd: 1,
   };
 }
 
