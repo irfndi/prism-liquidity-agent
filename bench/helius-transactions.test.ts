@@ -71,9 +71,10 @@ describe("Helius transaction fetch", () => {
     let seenPath = "";
     let seenApiKey: string | null = null;
     const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
-      const parsed = url instanceof URL ? url : typeof url === "string" ? new URL(url) : null;
-      seenPath = parsed?.pathname ?? "";
-      seenApiKey = parsed?.searchParams.get("api-key") ?? null;
+      // SAFETY: the production caller always passes a string URL.
+      const parsed = new URL(url as string);
+      seenPath = parsed.pathname;
+      seenApiKey = parsed.searchParams.get("api-key");
       if (seenPath !== "/v0/transactions") return new Response("Not Found", { status: 404 });
       // SAFETY: fetchEnhancedTransactions writes a JSON string body.
       const body = JSON.parse(init?.body as string) as { transactions: string[] };
