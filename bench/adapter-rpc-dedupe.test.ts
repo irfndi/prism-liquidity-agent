@@ -202,21 +202,37 @@ function installRpcStub(activeSeq: number[]) {
     const bodyText = await new Request(input, init).text();
     // SAFETY: stub parses only this test's own client JSON-RPC strings.
     const body = JSON.parse(bodyText) as StubRpcBody;
-    const id = body.id ?? 1;
-    if (body.method !== "getAccountInfo") return nullResult(id);
-    const pubkey = body.params?.[0] ?? "";
-    if (body.params?.[1]?.encoding === "jsonParsed") {
-      if (pubkey === TOKEN_X.toBase58())
-        return new Response(mintAccountInfoBody(id, 9), { status: 200 });
-      if (pubkey === TOKEN_Y.toBase58())
-        return new Response(mintAccountInfoBody(id, 6), { status: 200 });
-    }
-    const slice = body.params?.[1]?.dataSlice;
-    if (slice !== undefined)
-      slicedCalls.push({ pubkey, offset: slice.offset, length: slice.length });
-    return stubAccountSlice(id, pubkey, slice, nextActiveId) ?? nullResult(id);
+    return handleStubRpc(body, slicedCalls, nextActiveId);
   });
   return { slicedCalls };
+}
+
+function parsedMintResponse(id: number, pubkey: string): Response | null {
+  if (pubkey === TOKEN_X.toBase58())
+    return new Response(mintAccountInfoBody(id, 9), { status: 200 });
+  if (pubkey === TOKEN_Y.toBase58())
+    return new Response(mintAccountInfoBody(id, 6), { status: 200 });
+  return null;
+}
+
+function parsedMintForBody(body: StubRpcBody, id: number, pubkey: string): Response | null {
+  if (body.params?.[1]?.encoding !== "jsonParsed") return null;
+  return parsedMintResponse(id, pubkey);
+}
+
+function handleStubRpc(
+  body: StubRpcBody,
+  slicedCalls: SlicedCall[],
+  nextActiveId: () => number,
+): Response {
+  const id = body.id ?? 1;
+  if (body.method !== "getAccountInfo") return nullResult(id);
+  const pubkey = body.params?.[0] ?? "";
+  const parsed = parsedMintForBody(body, id, pubkey);
+  if (parsed !== null) return parsed;
+  const slice = body.params?.[1]?.dataSlice;
+  if (slice !== undefined) slicedCalls.push({ pubkey, offset: slice.offset, length: slice.length });
+  return stubAccountSlice(id, pubkey, slice, nextActiveId) ?? nullResult(id);
 }
 
 const activeSliceReads = (calls: SlicedCall[]): number =>
