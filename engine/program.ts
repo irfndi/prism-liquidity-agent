@@ -237,7 +237,11 @@ import {
   detectDepegAndLiquidityDrain,
   type DepegLiquiditySignals,
 } from "./depeg-liquidity-detector.js";
-import { consultTokenRisks, type TokenRiskSignal } from "./token-risk-service.js";
+import {
+  consultTokenRisks,
+  prefetchTokenRisks,
+  type TokenRiskSignal,
+} from "./token-risk-service.js";
 import { CopySignalLive, applyCopySignalBoost } from "./copy-trading-signals.js";
 import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
@@ -10499,6 +10503,36 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  // Token-risk prefetch: warm the overlay cache for the active scan set's
+  // market-pool legs in O(1) batched Jupiter requests (≤100 mints/chunk)
+  // instead of one paced slot per pool reaching a token-risk gate inside the
+  // sequential loop (~30 rotating pools ≈ 75s of pacing serialized into the
+  // cycle). Forked fire-and-forget so EXIT evaluation never waits on it; a
+  // gate consult racing it shares the in-flight refresh inside
+  // token-risk-service. Mints are known without extra RPC only for
+  // market-ranked pools — watchlist/launch/held legs are few and stable, so
+  // they keep consulting per-pool (status quo, cache-warm after cycle 1).
+  // Bounded + fail-open inside the service.
+  function forkScanSetTokenRiskPrefetch(): Effect.Effect<void, never> {
+    if (config.jupiterTokenRiskEnabled === false || marketRankedPools.length === 0) {
+      return Effect.void;
+    }
+    const activeScanSet = new Set(poolsToScan);
+    const prefetchMints: string[] = [];
+    for (const rank of marketRankedPools) {
+      if (!activeScanSet.has(rank.pool.address)) continue;
+      prefetchMints.push(rank.pool.tokenX, rank.pool.tokenY);
+    }
+    if (prefetchMints.length === 0) return Effect.void;
+    return Effect.forkChild(
+      Effect.promise(() => prefetchTokenRisks(prefetchMints, config)).pipe(
+        Effect.asVoid,
+        Effect.catchCause(() => Effect.void),
+      ),
+      { startImmediately: true },
+    ).pipe(Effect.asVoid);
+  }
+
   const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
@@ -10543,6 +10577,7 @@ export const program = Effect.gen(function* () {
       // The universe refresh may have rebuilt the market top-K — make the
       // fresh active set visible to the "no pools" check and the scan loop.
       rebuildPoolsToScan();
+      yield* forkScanSetTokenRiskPrefetch();
       const oldestSettlementAgeMs = yield* runCycleSettlementPhase();
 
       yield* resolveCycleExecutionFailuresPause();
