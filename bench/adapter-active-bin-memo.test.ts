@@ -154,6 +154,22 @@ describe("active-bin memoization (RPC dedup)", () => {
     expect(dlmm.getBinsAroundActiveBin).toHaveBeenCalledTimes(1);
   });
 
+  it("getBinArray alone never fetches the active bin (bins snapshot carries it)", async () => {
+    await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          yield* adapter.getBinArray(POOL_ADDRESS);
+        }),
+        makeAdapterLayer(),
+      ),
+    );
+
+    const dlmm = dlmmState.current!;
+    expect(dlmm.getActiveBin).not.toHaveBeenCalled();
+    expect(dlmm.getBinsAroundActiveBin).toHaveBeenCalledTimes(1);
+  });
+
   it("refetches after the memo expires (a later cycle sees fresh state)", async () => {
     const layer = makeAdapterLayer();
     const dlmm = dlmmState.current!;

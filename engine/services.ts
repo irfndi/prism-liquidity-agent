@@ -1270,6 +1270,95 @@ export interface DbApi {
     Error
   >;
   /**
+   * Newest-first realized-PnL entries for the rolling halt window (AX-PERF):
+   * SQL-side equivalent of filtering `getClosedPositions()` to known
+   * (finite, non-null) realizations for the active denomination, applying the
+   * override baseline (`COALESCE(closed_at, paper_exited_at) > since`), then
+   * taking the newest `limit`. Returns at most `limit` light entries instead
+   * of materializing the whole closed ledger (~40 columns/row, unbounded).
+   */
+  readonly getRecentClosedRealizations: (input: {
+    readonly limit: number;
+    readonly useSol: boolean;
+    readonly sinceClosedAtMs?: number | undefined;
+  }) => Effect.Effect<
+    ReadonlyArray<{
+      readonly realizedPnlUsd: number | null;
+      readonly realizedPnlSol: number | null;
+      readonly closedAt: number | null;
+    }>,
+    Error
+  >;
+  /** SUM(realized_pnl_usd) over rows with closed_at >= dayStartMs. */
+  readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
+  /** SUM(realized) over hot-window rows closed in [dayStartMs, +1d) (COALESCE
+   *  of closed_at/paper_exited_at; NULL realized counts 0, as SQL SUM does). */
+  readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;
+  /** Count of CLOSED rows for one pool opened in [dayStartMs, +1d) — the
+   *  closed half of the churn-guard daily entry count. */
+  readonly countPoolClosedEntriesOpenedOnDay: (
+    poolAddress: string,
+    dayStartMs: number,
+  ) => Effect.Effect<number, Error>;
+  /** SUM(realized_pnl_usd) over closed paper rows (position_pubkey IS NULL). */
+  readonly getPaperClosedRealizedSum: () => Effect.Effect<number, Error>;
+  /**
+   * Snapshot rows WITHOUT bin-array parsing (AX-PERF): same scalar columns as
+   * `getSnapshots`, but `binArray` is synthesized light (bins [], bounds =
+   * active bin). For consumers that read only scalars (TVL velocity, depeg
+   * drain, TA closes, drift anchors, volume spikes) — never for replay.
+   */
+  readonly getLightSnapshots: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+  /** True when any snapshot for the pool in [sinceMs, untilMs] has its
+   *  active bin inside [lowerBinId, upperBinId] (paper in-range observation). */
+  readonly existsSnapshotInBinRange: (
+    poolAddress: string,
+    sinceMs: number,
+    untilMs: number,
+    lowerBinId: number,
+    upperBinId: number,
+  ) => Effect.Effect<boolean, Error>;
+  /** Events for ONE position (position_id index), oldest first — the
+   *  per-position projection of `getPositionEvents`. */
+  readonly getPositionEventsByPosition: (positionId: string) => Effect.Effect<
+    ReadonlyArray<{
+      id: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      positionId: string | null;
+      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+      valueUsd: number | null;
+      feesUsd: number | null;
+      price: number | null;
+      metadata: string | null;
+      createdAt: number;
+    }>,
+    Error
+  >;
+  /** Narrow per-cycle position update (mark + accrued fees + OOR counters):
+   *  writes only the columns `refreshPositionValue`/`trackPositionRange`
+   *  mutate, instead of the 39-column `savePosition` upsert. */
+  readonly updatePositionCycleState: (
+    positionId: string,
+    state: {
+      readonly currentValueUsd: number;
+      readonly highestValueUsd: number | null;
+      readonly cumulativeFeesClaimedUsd: number;
+      readonly outOfRangeSince: number | null;
+      readonly oorCycleCount: number;
+    },
+  ) => Effect.Effect<void, Error>;
+  /** True when a warning memory for the pool exists since `sinceMs` —
+   *  SQL-side replacement for KNN-recalling warnings just to test existence. */
+  readonly hasRecentPoolWarning: (
+    poolAddress: string,
+    sinceMs: number,
+  ) => Effect.Effect<boolean, Error>;
+  /**
    * Re-derive realized PnL for positions closed at/after `sinceMs` and report
    * ledger drift / missing rent provenance (the per-cycle runtime invariant;
    * see engine/pnl-audit.ts). Resolves null when the read itself failed —

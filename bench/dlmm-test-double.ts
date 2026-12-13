@@ -29,9 +29,10 @@ export const unsupportedDlmmMethods = {
   rebalancePosition: vi.fn(async () => {
     throw new Error("unexpected rebalancePosition call");
   }),
-  refetchStates: vi.fn(async () => {
-    throw new Error("unexpected refetchStates call");
-  }),
+  // ENTER and both REBALANCE paths refetchStates() on the cached instance
+  // before building txs (review H1) — a recording no-op, asserted in
+  // adapter-enter/rebalance tests where the path is exercised.
+  refetchStates: vi.fn(async () => {}),
   removeLiquidity: vi.fn(async () => {
     throw new Error("unexpected removeLiquidity call");
   }),

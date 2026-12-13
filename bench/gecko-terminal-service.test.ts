@@ -175,11 +175,19 @@ describe("getGeckoPoolStats", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("BR5: failures are not cached — a retry refetches", async () => {
+  it("AX-PERF: failures negative-cache 60s — an immediate retry does not refetch (no pacing slot paid)", async () => {
     const fetchImpl = vi.fn(() => Promise.resolve(new Response("{}", { status: 429 })));
-    await getGeckoPoolStats("CacheMissPoolBR5", { baseFeeRate: BASE_FEE_RATE, fetchImpl });
-    await getGeckoPoolStats("CacheMissPoolBR5", { baseFeeRate: BASE_FEE_RATE, fetchImpl });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const first = await getGeckoPoolStats("CacheMissPoolBR5", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    const second = await getGeckoPoolStats("CacheMissPoolBR5", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(first).toBeNull();
+    expect(second).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it.each([404, 429, 500, 503])("returns null on HTTP %i (fail-through)", async (status) => {

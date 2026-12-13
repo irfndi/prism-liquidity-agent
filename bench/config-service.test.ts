@@ -135,7 +135,7 @@ describe("ConfigService DLMM_CACHE_TTL_MS (DLMM client cache)", () => {
 
   it("defaults to 5 min (300_000) when unset", async () => {
     const cfg = await loadConfig();
-    expect(cfg.dlmmCacheTtlMs).toBe(300_000);
+    expect(cfg.dlmmCacheTtlMs).toBe(1_800_000);
   });
 
   it("carries a custom value", async () => {

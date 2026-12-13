@@ -80,10 +80,16 @@ export function snapshotPriceDrift(
   };
 }
 
-/** Merge one pool set into the active scan list without duplicates. */
+/** Merge one pool set into the active scan list without duplicates.
+ *  AX-PERF: Set-backed membership (was Array.includes per element — O(n)
+ *  per merge step, quadratic over the whole rebuild). */
 export function mergePoolSet(target: Array<string>, poolSet: ReadonlySet<string>): void {
+  const seen = new Set(target);
   for (const poolAddress of poolSet) {
-    if (!target.includes(poolAddress)) target.push(poolAddress);
+    if (!seen.has(poolAddress)) {
+      seen.add(poolAddress);
+      target.push(poolAddress);
+    }
   }
 }
 
@@ -107,8 +113,12 @@ export function buildActiveScanSet(args: {
 }): Array<string> {
   const active: Array<string> = [];
   mergePoolSet(active, args.heldPoolAddresses);
+  const seen = new Set(active);
   for (const poolAddress of args.approvedPoolAddresses) {
-    if (!active.includes(poolAddress)) active.push(poolAddress);
+    if (!seen.has(poolAddress)) {
+      seen.add(poolAddress);
+      active.push(poolAddress);
+    }
   }
   mergePoolSet(active, args.marketScanPools);
   mergePoolSet(active, args.autonomousCandidatePools);

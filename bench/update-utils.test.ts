@@ -31,6 +31,24 @@ describe("update-utils", () => {
       expect(() => compareVersions("1.2.3", "not-a-version")).toThrow();
     });
 
+    it("orders the semver.org prerelease chain (alpha < alpha.1 < beta < release)", () => {
+      const chain = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+      ];
+      for (let i = 0; i < chain.length - 1; i++) {
+        expect(compareVersions(chain[i]!, chain[i + 1]!)).toBe(-1);
+      }
+      // Build metadata never affects ordering.
+      expect(compareVersions("1.0.0-rc.1+build.5", "1.0.0-rc.1")).toBe(0);
+    });
+
     it("orders canary versions by timestamp and against stable", () => {
       expect(
         compareVersions("0.0.32-canary.20260721T000001", "0.0.32-canary.20260720T000000"),

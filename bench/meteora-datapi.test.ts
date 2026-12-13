@@ -161,6 +161,112 @@ describe("MeteoraDatapiService", () => {
   });
 });
 
+describe("MeteoraDatapiService outage breaker (AX-PERF review M2)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  // One gen per test: the layer (and its breaker state) is built once for
+  // the whole program, like prod. Separate runPromise calls would rebuild
+  // the layer and reset the breaker between calls.
+  function fetchPools(pools: readonly string[]) {
+    return Effect.gen(function* () {
+      const datapi = yield* MeteoraDatapiService;
+      const out: Array<unknown> = [];
+      for (const pool of pools) out.push(yield* datapi.getPoolData(pool));
+      return out;
+    }).pipe(Effect.provide(makeLayer()));
+  }
+
+  it("opens after 3 consecutive failures — later calls fetch nothing", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const seen: string[] = [];
+    const restore = mockFetch((input) => {
+      seen.push(String(input));
+      return Promise.reject(new TypeError("fetch failed"));
+    });
+    try {
+      const results = await Effect.runPromise(
+        fetchPools(["BreakerPool1", "BreakerPool2", "BreakerPool3", "BreakerPool4"]),
+      );
+      expect(results).toEqual([null, null, null, null]);
+      // 3 logical failures (retries included) then the breaker opens: the
+      // 4th pool never reaches fetch at all.
+      expect(seen.some((u) => u.includes("BreakerPool1"))).toBe(true);
+      expect(seen.some((u) => u.includes("BreakerPool3"))).toBe(true);
+      expect(seen.some((u) => u.includes("BreakerPool4"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("per-pool 404s never trip the breaker", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const seen: string[] = [];
+    const restore = mockFetch((input) => {
+      seen.push(String(input));
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    try {
+      const pools = ["Missing1", "Missing2", "Missing3", "Missing4", "Missing5"];
+      const results = await Effect.runPromise(fetchPools(pools));
+      expect(results).toEqual([null, null, null, null, null]);
+      // All 5 pools attempted — the breaker never opened on 404s.
+      for (const pool of pools) {
+        expect(seen.some((u) => u.includes(pool))).toBe(true);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("after expiry one failure reopens immediately; success resets", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let fetchCount = 0;
+    let failing = true;
+    const restore = mockFetch(() => {
+      fetchCount++;
+      return failing
+        ? Promise.reject(new TypeError("fetch failed"))
+        : Promise.resolve(new Response(JSON.stringify(SAMPLE_POOL_RESPONSE), { status: 200 }));
+    });
+    try {
+      const program = Effect.gen(function* () {
+        const datapi = yield* MeteoraDatapiService;
+        const counts: number[] = [];
+        for (const pool of ["TrialPool1", "TrialPool2", "TrialPool3"]) {
+          yield* datapi.getPoolData(pool);
+        }
+        counts.push(fetchCount);
+        yield* datapi.getPoolData("TrialPool4"); // breaker open: no fetch
+        counts.push(fetchCount);
+        yield* Effect.sync(() => vi.advanceTimersByTime(31_000));
+        yield* datapi.getPoolData("TrialPool5"); // trial fetch, fails, reopens
+        counts.push(fetchCount);
+        yield* datapi.getPoolData("TrialPool6"); // reopened: no fetch
+        counts.push(fetchCount);
+        yield* Effect.sync(() => {
+          vi.advanceTimersByTime(31_000);
+          failing = false;
+        });
+        const stats = yield* datapi.getPoolData("PoolABC111"); // success closes
+        return { counts, statsOk: stats !== null };
+      }).pipe(Effect.provide(makeLayer()));
+      const { counts, statsOk } = await Effect.runPromise(program);
+      expect(counts[0]!).toBeGreaterThan(0);
+      expect(counts[1]!).toBe(counts[0]!); // 4th logical call never fetched
+      expect(counts[2]!).toBeGreaterThan(counts[1]!); // trial after expiry fetched
+      expect(counts[3]!).toBe(counts[2]!); // single trial failure reopened
+      expect(statsOk).toBe(true);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("enrichPoolWithDatapi", () => {
   it("replaces heuristic volume/fees/tvl with real Data API values", () => {
     const pool = makePool({ tvlUsd: 50_000, volume24hUsd: 15_000, fees24hUsd: 150 });

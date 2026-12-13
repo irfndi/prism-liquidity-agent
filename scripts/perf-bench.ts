@@ -1,0 +1,248 @@
+// Perf bench (AX-PERF): deterministic, offline microbench of the hot paths.
+// Run: bun scripts/perf-bench.ts   (add --json for machine-readable output)
+// Measures: replay kernel, computeMetrics, audit record+readback (bytes+time),
+// DB file writes, logger emit. No network. DB/log writes go to a tmp dir.
+process.env.PRISM_DATA_DIR = process.env.PRISM_DATA_DIR ?? "/tmp/prism-perf-bench";
+
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { Effect, Layer } from "effect";
+import { DLMMStrategy } from "../engine/strategy-service.js";
+import { AuditLive } from "../engine/audit-service.js";
+import { AuditService, DbService } from "../engine/services.js";
+import { DbLive, type PositionRecord } from "../engine/db-service.js";
+import { stringifySafe } from "../engine/bigint-json.js";
+import { createLogger } from "../engine/logger.js";
+import type { PoolState, BinArray, PoolMetrics, PoolSnapshot } from "../engine/types.js";
+import { generateMockHistory, runBacktestFromTicks, createSeededRandom } from "../ops/backtest.js";
+import type { BacktestConfig } from "../ops/backtest.js";
+
+function timeit(label: string, n: number, fn: () => void): number {
+  const t0 = performance.now();
+  for (let i = 0; i < n; i++) fn();
+  const ms = performance.now() - t0;
+  timings[label] = { totalMs: round(ms), perOpUs: round((ms / n) * 1000), ops: n };
+  return ms;
+}
+const round = (x: number) => Math.round(x * 100) / 100;
+
+interface BenchTiming {
+  readonly totalMs: number;
+  readonly perOpUs: number;
+  readonly ops: number;
+}
+const timings: Record<string, BenchTiming> = {};
+const scalars: Record<string, number> = {};
+
+function makePool(): PoolState {
+  return {
+    address: "BenchPool1111111111111111111111111111111111111",
+    // Synthetic low-entropy addresses (not real mints): the fixture never
+    // touches the network, and real mint strings trip secret scanners.
+    tokenX: "1111111111111111111111111111111111111111",
+    tokenY: "2222222222222222222222222222222222222222",
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    tvlUsd: 250_000,
+    volume24hUsd: 80_000,
+    fees24hUsd: 900,
+    apr: 131,
+    activeBinId: 5000,
+    binStep: 20,
+    currentPrice: 150,
+    timestamp: 1_800_000_000_000,
+    statsSource: "datapi",
+  };
+}
+
+function makeBinArray(activeBinId = 5000, halfWidth = 20): BinArray {
+  const bins = Array.from({ length: halfWidth * 2 }, (_, i) => ({
+    binId: activeBinId - halfWidth + i,
+    price: 150 + (i - halfWidth) * 0.1,
+    reserveX: BigInt(1_000_000_000),
+    reserveY: BigInt(2_000_000_000),
+    liquiditySupply: BigInt(1_000_000_000_000),
+  }));
+  return {
+    lowerBinId: activeBinId - halfWidth,
+    upperBinId: activeBinId + halfWidth - 1,
+    bins,
+    activeBinId,
+    binStep: 20,
+    reservesKnown: true,
+  };
+}
+
+const pool = makePool();
+const binArray = makeBinArray();
+
+// 1) computeMetrics (pure per-pool CPU)
+timeit("computeMetrics", 20_000, () => DLMMStrategy.computeMetrics(pool, binArray, 240_000));
+
+// 2) Replay kernel (offline backtest)
+const CFG: BacktestConfig = {
+  halfWidth: 10,
+  driftThreshold: 0.1,
+  minHoldTicks: 2,
+  minNetBenefitUsd: 0,
+  maxRebalances: 5,
+  maxPositionsPerPool: 2,
+  minPoolTvlUsd: 25_000,
+};
+const ticks = generateMockHistory(
+  pool.address,
+  7,
+  100_000,
+  createSeededRandom(42),
+  1_800_000_000_000,
+);
+scalars.replayTicks = ticks.length;
+timeit("replayRunBacktestFromTicks_7d", 20, () => runBacktestFromTicks(ticks, CFG));
+
+// 3) Audit: record + readback on a FILE db (fsync-bound like prod)
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-perf-"));
+const dbPath = path.join(tmpDir, "bench.db");
+const layer = Layer.provideMerge(AuditLive, DbLive(dbPath));
+const metrics: PoolMetrics = DLMMStrategy.computeMetrics(pool, binArray, 240_000);
+scalars.auditMetricsJsonRawBytes = stringifySafe(metrics).length;
+
+// One program, layer built once (like prod): timing inside sync blocks.
+const benchDb = Effect.gen(function* () {
+  const api = yield* AuditService;
+  const dbApi = yield* DbService;
+  const t = (label: string, n: number, body: () => void) => {
+    const t0 = performance.now();
+    body();
+    const ms = performance.now() - t0;
+    timings[label] = { totalMs: round(ms), perOpUs: round((ms / n) * 1000), ops: n };
+  };
+  const rec = {
+    timestamp: 1_800_000_000_000,
+    cycleId: "bench",
+    poolAddress: pool.address,
+    action: "HOLD",
+    confidence: 0.8,
+    reasoning: "bench hold",
+    metrics,
+    riskResult: { approved: true, reason: "ok" },
+    executed: false,
+    paperTrading: true,
+  };
+  const snap: PoolSnapshot = {
+    poolAddress: pool.address,
+    timestamp: 1_800_000_000_000,
+    activeBinId: 5000,
+    tvlUsd: 250_000,
+    volume24hUsd: 80_000,
+    fees24hUsd: 900,
+    apr: 131,
+    currentPrice: 150,
+    binStep: 20,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    binArray: { ...binArray, bins: [] },
+    statsSource: "datapi",
+  };
+  yield* Effect.sync(() => {
+    t("auditRecordDecision_fileDb", 1000, () => {
+      for (let i = 0; i < 1000; i++) Effect.runSync(api.recordDecision(rec));
+    });
+    t("auditGetRecentDecisions20_fileDb", 200, () => {
+      for (let i = 0; i < 200; i++) Effect.runSync(api.getRecentDecisions(20));
+    });
+    t("dbSaveSnapshot_fileDb", 1000, () => {
+      for (let i = 0; i < 1000; i++) {
+        Effect.runSync(dbApi.saveSnapshot({ ...snap, timestamp: 1_800_000_000_000 + i }));
+      }
+    });
+    scalars.auditMetricsJsonStoredBytes =
+      Effect.runSync(dbApi.getRecentAudit(1))[0]?.metricsJson?.length ?? 0;
+
+    // 5) Closed-ledger structural comparison: legacy full fetch + JS filters
+    // (per-pool-per-cycle pattern) vs targeted SQL-side queries, on a
+    // 10k-row closed history (~40 days at fast-churn 250 closes/day).
+    const DAY_MS = 86_400_000;
+    const dayStart = Math.floor(1_800_000_000_000 / DAY_MS) * DAY_MS;
+    const closedRow = (i: number): PositionRecord => ({
+      positionId: `bench-closed-${i}`,
+      poolAddress: pool.address,
+      positionPubKey: `BenchPub${i}`,
+      depositedUsd: 100,
+      currentValueUsd: 95,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      activeBinId: 5000,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: dayStart - 40 * DAY_MS + i * 1000,
+      outOfRangeSince: null,
+      oorCycleCount: 0,
+      lastFeeClaimAt: 0,
+      trailingStopThreshold: null,
+      highestValueUsd: 100,
+      lastRebalanceAt: 0,
+      paperExitedAt: null,
+      entrySignalTimestamp: null,
+      entrySignalSnapshotId: null,
+      entryPriceUsd: 150,
+      entryAmountXUsd: 50,
+      entryAmountYUsd: 50,
+      cumulativeFeesClaimedUsd: 1,
+      cumulativeRewardsClaimedUsd: 0,
+      closedAt: dayStart - 40 * DAY_MS + i * 1000 + 500,
+      realizedPnlUsd: i % 7 === 0 ? null : (i % 13) - 6,
+    });
+    for (let i = 0; i < 10_000; i++) Effect.runSync(dbApi.savePosition(closedRow(i)));
+    t("legacyClosedLedger_dailySum", 20, () => {
+      const closed = Effect.runSync(dbApi.getClosedPositions());
+      scalars.closedRowsLegacy = closed.length;
+      closed.reduce(
+        (s, p) =>
+          p.closedAt !== null && p.closedAt >= dayStart && p.realizedPnlUsd !== null
+            ? s + p.realizedPnlUsd
+            : s,
+        0,
+      );
+    });
+    t("targetedQueries_dailySum_haltWindow_churnCount", 20, () => {
+      Effect.runSync(dbApi.getDailyRealizedPnlSum(dayStart));
+      const win = Effect.runSync(dbApi.getRecentClosedRealizations({ limit: 100, useSol: false }));
+      scalars.closedRowsTargeted = win.length;
+      Effect.runSync(dbApi.countPoolClosedEntriesOpenedOnDay(pool.address, dayStart));
+    });
+  });
+});
+Effect.runSync(benchDb.pipe(Effect.provide(layer)));
+scalars.dbFileBytes = fs.statSync(dbPath).size;
+
+// 4) Logger emit (file sink under PRISM_DATA_DIR tmp; console muted during timing)
+const log = createLogger("perf-bench");
+const realLog = console.log.bind(console);
+const realWarn = console.warn.bind(console);
+const realError = console.error.bind(console);
+console.log = () => undefined;
+console.warn = () => undefined;
+console.error = () => undefined;
+timeit("loggerInfo", 20_000, () =>
+  log.info("bench message", { pool: pool.address, value: 123.45 }),
+);
+timeit("loggerDebugNoData", 20_000, () => log.debug("Agent state updated"));
+console.log = realLog;
+console.warn = realWarn;
+console.error = realError;
+
+fs.rmSync(tmpDir, { recursive: true, force: true });
+
+const json = process.argv.includes("--json");
+if (json) {
+  console.log(JSON.stringify({ ...scalars, ...timings }, null, 2));
+} else {
+  console.log("prism perf bench (offline, deterministic fixtures)");
+  for (const [k, v] of Object.entries(scalars)) {
+    console.log(`  ${k}: ${v}`);
+  }
+  for (const [k, timing] of Object.entries(timings)) {
+    console.log(`  ${k}: ${timing.totalMs}ms total, ${timing.perOpUs}us/op (${timing.ops} ops)`);
+  }
+}

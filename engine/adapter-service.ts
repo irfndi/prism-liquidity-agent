@@ -2526,7 +2526,7 @@ export const makeAdapterLive = (
           )
         : null;
 
-      const DLMM_CACHE_TTL_MS = 5 * 60 * 1000;
+      const DLMM_CACHE_TTL_MS = 30 * 60 * 1000;
       const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
       const rpcIntervalMs = config.rpcMinIntervalMs ?? RPC_MIN_INTERVAL_MS;
       let rpcRoundRobinCursor = 0;
@@ -2867,6 +2867,10 @@ export const makeAdapterLive = (
       // loaded). A SHORT TTL serves the within-cycle pair (ms apart) without
       // going stale across cycles (the active bin moves with every swap). The
       // DLMM instance itself is cached 5 min; this memo is strictly tighter.
+      // getBinArray additionally fetches bins-around FIRST (its verified
+      // snapshot carries the active bin + price), so a cold getBinArray no
+      // longer pays a separate active-bin fetch whose result it discarded;
+      // memoizedActiveBin runs there only on the bins-failure report path.
       const ACTIVE_BIN_MEMO_TTL_MS = 3_000;
       const activeBinMemo = new Map<string, ActiveBinMemo>();
 
@@ -2899,10 +2903,17 @@ export const makeAdapterLive = (
           if (active === null || active.binStep !== Number(dlmm.lbPair.binStep)) return null;
           const slot = yield* fetchSlicedBinSlot(poolPk, active.activeId, active.activeId);
           if (slot === null) return null;
-          // Consistency: the pool must not have moved between the lbPair
-          // slice and the slot slice (separate rpcCalls may span slots).
-          const verify = yield* readActiveSlice(poolPk);
-          if (verify === null || verify.activeId !== active.activeId) return null;
+          // No consistency re-read (RPC dedup): the returned pair cannot be
+          // torn. The slot is fetched for the FIXED id read above, and a
+          // bin's priceU128 is immutable for that binId (set when the bin
+          // array is initialized; swaps move amounts/supply, never price),
+          // so (activeId, slot.price) always describe the same bin. A
+          // re-read would only prove currency at return time — freshness
+          // the 3s memo already bounds more loosely (a hit may serve a
+          // pair up to TTL old). Worst case added here: the pair is stale
+          // by the slot-read duration (one RPC round-trip), still inside
+          // that same TTL bound. Compare fetchSlicedBinsAround, where
+          // reserves ARE mutable and the verify re-read stays load-bearing.
           const price = u128PriceToDecimalString(slot.priceU128);
           const priceNum = Number(price);
           if (!Number.isFinite(priceNum) || priceNum <= 0) return null;
@@ -3028,10 +3039,49 @@ export const makeAdapterLive = (
       ): Effect.Effect<MeteoraDlmmBinsAround | null, Error> {
         return Effect.gen(function* () {
           const poolPk = new PublicKey(poolAddress);
-          const active = yield* readActiveSlice(poolPk);
-          if (active === null || active.binStep !== Number(dlmm.lbPair.binStep)) return null;
-          const lo = active.activeId - halfRange;
-          const hi = active.activeId + halfRange;
+          const expectedBinStep = Number(dlmm.lbPair.binStep);
+          let active = yield* readActiveSlice(poolPk);
+          if (active === null || active.binStep !== expectedBinStep) return null;
+          // Bounded 2-attempt fetch. Consistency: the active bin must not
+          // have moved across the window reads (separate rpcCalls may span
+          // slots/endpoints) — mixed snapshots would mark reserves known
+          // from two different chain states. The verify slice proves that
+          // for the attempt that returns; on mismatch it also yields the
+          // NEW active id, so the one retry re-reads windows around it
+          // without paying a fresh initial slice. A second mismatch (or a
+          // null/short verify) returns null and the caller takes the SDK
+          // fallback exactly as before — torn reads are never served.
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const bins = yield* fetchSlicedBinsWindow(
+              poolPk,
+              active.activeId,
+              halfRange,
+              dlmm.tokenX.mint.decimals,
+              dlmm.tokenY.mint.decimals,
+            );
+            if (bins === null) return null;
+            const verify = yield* readActiveSlice(poolPk);
+            if (verify === null || verify.binStep !== expectedBinStep) return null;
+            if (verify.activeId === active.activeId) {
+              return { activeBin: active.activeId, bins };
+            }
+            active = verify;
+          }
+          return null;
+        });
+      }
+
+      /** One ±halfRange window sweep around `activeId`; null on any anomalous slice. */
+      function fetchSlicedBinsWindow(
+        poolPk: PublicKey,
+        activeId: number,
+        halfRange: number,
+        decimalsX: number,
+        decimalsY: number,
+      ): Effect.Effect<MeteoraDlmmBinsAround["bins"] | null, Error> {
+        return Effect.gen(function* () {
+          const lo = activeId - halfRange;
+          const hi = activeId + halfRange;
           const bins: MeteoraDlmmBinsAround["bins"] = [];
           for (
             let arrayIndex = binArrayIndexFor(lo);
@@ -3043,19 +3093,14 @@ export const makeAdapterLive = (
             const windowBins = yield* fetchSlicedArrayWindow(
               poolPk,
               window,
-              active.activeId,
-              dlmm.tokenX.mint.decimals,
-              dlmm.tokenY.mint.decimals,
+              activeId,
+              decimalsX,
+              decimalsY,
             );
             if (windowBins === null) return null;
             bins.push(...windowBins);
           }
-          // Consistency: active bin must not have moved across the reads
-          // (separate rpcCalls may span slots/endpoints) — mixed snapshots
-          // would mark reserves known from two different chain states.
-          const verify = yield* readActiveSlice(poolPk);
-          if (verify === null || verify.activeId !== active.activeId) return null;
-          return { activeBin: active.activeId, bins };
+          return bins;
         });
       }
 
@@ -3305,12 +3350,25 @@ export const makeAdapterLive = (
       // Persist a resolved token metadata to the in-memory cache (and, best
       // effort, to SQLite so the keyed Helius lookup is not repeated after a
       // restart). Fail-open: a persistence error never fails the lookup.
+      // AX-PERF: whole-map persistence is debounced to at most once per
+      // 60 s. Previously EVERY newly resolved mint serialized the entire
+      // cache map and rewrote the metadata row — O(N) write per mint,
+      // O(N²) over a market-scan lifetime with rotating universes. The
+      // cache is best-effort by design (review L5: there is no shutdown
+      // flush, so mints resolved inside the debounce window persist only
+      // when a later resolve triggers the next write — lost mints simply
+      // re-resolve after restart; runtime correctness never depends on it).
+      let lastTokenMetaPersistAt = 0;
+      const TOKEN_META_PERSIST_MIN_INTERVAL_MS = 60_000;
       function persistTokenMeta(mint: string, meta: TokenMeta): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           tokenMetaCache.set(mint, { meta, fetchedAt: Date.now() });
+          const now = Date.now();
+          if (now - lastTokenMetaPersistAt < TOKEN_META_PERSIST_MIN_INTERVAL_MS) return;
           yield* savePersistedCache(db, TOKEN_META_NAMESPACE, tokenMetaCache).pipe(
             Effect.catch(() => Effect.void),
           );
+          lastTokenMetaPersistAt = Date.now();
         });
       }
 
@@ -5827,16 +5885,23 @@ export const makeAdapterLive = (
         getBinArray: (poolAddress) =>
           Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
-            const activeBin = yield* memoizedActiveBin(poolAddress, dlmm);
             const halfRange = 20;
-            const lowerBinId = activeBin.binId - halfRange;
-            const upperBinId = activeBin.binId + halfRange;
             const binStep = Number(dlmm.lbPair.binStep);
 
             // Real per-bin reserves from the on-chain bin arrays. The SDK fills
             // uninitialized bins with zero-amount placeholders, which is the
             // truthful "empty bin" representation. Memoized with the active bin
             // so getPoolState + getBinArray share one fetch pair.
+            //
+            // Bins-around FIRST (RPC dedup): its verified snapshot carries the
+            // active bin id and the active slot's price, and the bounds/active
+            // below are derived from that snapshot anyway — a preceding
+            // memoizedActiveBin fetch (active slice + slot + re-read) was
+            // pure duplication on the success path, worst exactly when the
+            // memo had expired between getPoolState and here (cold path paid
+            // both fetches = 6-7 sliced reads). The active-bin fetch now runs
+            // only where its value is actually consumed: the failure report
+            // below, and the missing-snapshot-price fallback.
             const realBins = yield* memoizedBinsAround(poolAddress, dlmm, halfRange).pipe(
               Effect.catch((err) => {
                 logger.warn(
@@ -5848,12 +5913,13 @@ export const makeAdapterLive = (
             );
 
             if (realBins === null) {
+              const activeBin = yield* memoizedActiveBin(poolAddress, dlmm);
               // Explicit unknown state: metrics skip the auth/utilization gates
               // with a warning instead of consuming fabricated 1.0 values. The
               // local memo value is the best available fallback.
               return {
-                lowerBinId,
-                upperBinId,
+                lowerBinId: activeBin.binId - halfRange,
+                upperBinId: activeBin.binId + halfRange,
                 bins: [],
                 activeBinId: activeBin.binId,
                 binStep,
@@ -5873,10 +5939,14 @@ export const makeAdapterLive = (
             const snapshotActivePrice = realBins.bins.find(
               (b) => b.binId === snapshotActiveBinId,
             )?.price;
+            // Missing snapshot price (active bin absent from the window —
+            // not expected for ±20): fall back to the memoized active bin,
+            // which the bins fetch just populated from this same snapshot,
+            // so this is a memo hit, not another RPC.
             const basePrice =
               snapshotActivePrice !== undefined
                 ? Number(snapshotActivePrice)
-                : Number(activeBin.price);
+                : Number((yield* memoizedActiveBin(poolAddress, dlmm)).price);
             const bins: BinData[] = realBins.bins
               .filter((b) => b.binId >= snapshotLower && b.binId <= snapshotUpper)
               .map((b) => {
@@ -6227,6 +6297,12 @@ export const makeAdapterLive = (
             }
 
             const dlmm = yield* getDlmm(poolAddress);
+            // Fresh lbPair before building the deposit: the SDK builds it
+            // from lbPair.activeId with slippage tolerance, and the cached
+            // instance can be up to DLMM_CACHE_TTL_MS old — a fast pool
+            // moving past tolerance would fail preflight every cycle until
+            // TTL expiry (AX-PERF review H1). Mirrors the rebalance paths.
+            yield* Effect.tryPromise(() => dlmm.refetchStates());
             const pool = yield* api.getPoolState(poolAddress);
 
             const forceSingleSidedX = options?.forceSingleSidedX === true;

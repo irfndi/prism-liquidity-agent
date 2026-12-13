@@ -2,7 +2,6 @@ import { Command } from "commander";
 import fs from "fs";
 import { requireRegistered, type PrismCredentials } from "./api.js";
 import { acquireLock, releaseLock, LOCKFILE_PATH } from "./lockfile.js";
-import { runEngine } from "../engine/run-engine.js";
 import { reportDevStartTelemetry } from "./dev-telemetry.js";
 import { getPrismEnvPath } from "../engine/paths.js";
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
@@ -141,6 +140,11 @@ export const devCommand = new Command("dev")
 
     preflightWarnings();
     console.log("Starting Prism trading agent...");
+    // Deferred: run-engine pulls the whole engine graph (and redirects
+    // stdout/stderr to logs/engine.log at import). Importing it here keeps
+    // `prism dev --help` light; the engine starts exactly as before once
+    // the command actually runs.
+    const { runEngine } = await import("../engine/run-engine.js");
     await runEngine();
     // runEngine blocks until the engine exits; the following line is only
     // reached if it returns without a fatal error.

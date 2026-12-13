@@ -31,17 +31,35 @@ function resolveEntryScript(): string {
   return process.argv[1] ?? "";
 }
 
-function resolveProjectRoot(): string {
-  // The wrapper sets this so bundled/source installs resolve consistently
-  // regardless of how the binary was invoked or where the caller's CWD is.
-  if (process.env.PRISM_INSTALL_DIR) {
-    return path.resolve(process.env.PRISM_INSTALL_DIR);
+function tryRealpath(candidate: string): string | null {
+  try {
+    return path.resolve(fs.realpathSync(candidate));
+  } catch {
+    return null;
   }
+}
 
+/**
+ * Real entry path, or null when neither Bun.main nor argv[1] resolves.
+ * Compiled binaries report Bun.main inside the $bunfs virtual fs
+ * ("/$bunfs/root/prism"), which does not lstat — realpathSync throws
+ * ENOENT there (hit by the compiled-binaries CI smoke after the CLI
+ * bundle code-split changed the embedded entry name). argv[1] is the
+ * real exe path on disk; a compiled binary is never a source install,
+ * so the caller falls back to cwd/home resolution when both fail.
+ */
+function resolveRealEntry(): string | null {
   const entry = resolveEntryScript();
-  if (!entry) return process.cwd();
+  if (!entry) return null;
+  const direct = tryRealpath(entry);
+  if (direct !== null) return direct;
+  const argvEntry = process.argv[1] ?? "";
+  return argvEntry && argvEntry !== entry ? tryRealpath(argvEntry) : null;
+}
 
-  const realEntry = path.resolve(fs.realpathSync(entry));
+/** Source-tree root for a resolved entry path, or null when the entry is
+ *  not inside a Prism source checkout (bundled/compiled installs). */
+function sourceInstallRootForEntry(realEntry: string): string | null {
   const entryDir = path.dirname(realEntry);
   const entryDirName = path.basename(entryDir);
   const parentDir = path.dirname(entryDir);
@@ -64,8 +82,18 @@ function resolveProjectRoot(): string {
     }
     dir = path.dirname(dir);
   }
+  return null;
+}
 
-  return process.cwd();
+function resolveProjectRoot(): string {
+  // The wrapper sets this so bundled/source installs resolve consistently
+  // regardless of how the binary was invoked or where the caller's CWD is.
+  if (process.env.PRISM_INSTALL_DIR) {
+    return path.resolve(process.env.PRISM_INSTALL_DIR);
+  }
+  const realEntry = resolveRealEntry();
+  if (realEntry === null) return process.cwd();
+  return sourceInstallRootForEntry(realEntry) ?? process.cwd();
 }
 
 function isRunningFromSource(): boolean {
@@ -115,6 +143,9 @@ export function getPrismDbPath(): string {
 }
 
 export function getPrismLogsDir(): string {
+  // AX-PERF: explicit override (tests redirect logs to a tmp dir instead of
+  // appending test fixtures to the live audit trail / paying live-path IO).
+  if (process.env.PRISM_LOGS_DIR) return path.resolve(process.env.PRISM_LOGS_DIR);
   return path.join(getPrismDataDir(), "logs");
 }
 

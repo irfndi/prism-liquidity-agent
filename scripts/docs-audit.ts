@@ -655,6 +655,31 @@ function applyCommandAliases(tree: CommandTree, aliases: readonly CommandAlias[]
  * root), and subcommands come from `addCommand` / `.command()` edges in
  * each command file. Commander also provides a built-in `help` command.
  */
+/**
+ * Lazy CLI registration (cli/index.ts): unselected command groups are
+ * registered as stubs built from StubSpec literals (`stubs: [{ name: "x",
+ * … }]`) via `program.addCommand(stubCommand(group, spec))`. The generic
+ * collectors above cannot see through the helper, so harvest the stub
+ * literals directly: each `name:` is a top-level command on the root
+ * program, each `alias:` its alias. Gated on the stubCommand registration
+ * being present so unrelated `stubs:` shapes are never harvested.
+ */
+function collectLazyStubCommands(tree: CommandTree, text: string): CommandAlias[] {
+  const aliases: CommandAlias[] = [];
+  if (!text.includes("addCommand(stubCommand(")) return aliases;
+  for (const block of text.matchAll(/stubs:\s*\[([\s\S]*?)\]\s*,/g)) {
+    const body = block[1] ?? "";
+    for (const obj of body.matchAll(/\{\s*name:\s*"([^"]+)"([^}]*)\}/g)) {
+      const name = obj[1] ?? "";
+      if (name.length === 0) continue;
+      subsOf(tree, name);
+      const alias = /alias:\s*"([^"]+)"/.exec(obj[2] ?? "");
+      if (alias !== null) aliases.push({ target: name, alias: alias[1] ?? "" });
+    }
+  }
+  return aliases;
+}
+
 function buildCommandTree(files: readonly CliFile[]): CommandTree {
   const tree: CommandTree = { subsByTop: new Map() };
   const imported = importedCommandVars(files);
@@ -667,6 +692,7 @@ function buildCommandTree(files: readonly CliFile[]): CommandTree {
     collectCommandCalls(tree, file.text, declared, imported, globalVars);
     collectChainedAddCommands(tree, file.text, declared, imported, globalVars);
     aliases.push(...commandAliasesForFile(file.text, declared, imported, globalVars));
+    aliases.push(...collectLazyStubCommands(tree, file.text));
   }
   applyCommandAliases(tree, aliases);
   // Commander's built-in `help` command takes a command path: model every

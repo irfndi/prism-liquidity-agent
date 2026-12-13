@@ -11,6 +11,7 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["bench/**/*.test.ts"],
+    setupFiles: ["bench/test-setup.ts"],
     testTimeout: 120000,
     // A handful of suites spawn real `bun cli/index.ts` subprocesses (60s+
     // each under load) and race the live scan loop. On a loaded machine one of
