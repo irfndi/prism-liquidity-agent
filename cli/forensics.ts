@@ -458,13 +458,30 @@ function resolveReconcileHelius() {
   return { enhancedHost, apiKey, rpcUrl };
 }
 
+/**
+ * Append the Helius API key to an RPC URL ONLY when the host is Helius
+ * (helius-rpc.com or a subdomain) — never leak the credential to another
+ * provider named by SOLANA_RPC_URL. Existing query params are preserved
+ * via URL.searchParams (a naive `?api-key=` append corrupts URLs that
+ * already carry a query string). Non-Helius or unparseable URLs pass
+ * through unchanged.
+ */
+export function withHeliusApiKeyForRpc(rpcUrl: string, apiKey: string): string {
+  if (resolveHeliusEnhancedHost(rpcUrl) === null) return rpcUrl;
+  try {
+    const url = new URL(rpcUrl);
+    url.searchParams.set("api-key", apiKey);
+    return url.toString();
+  } catch {
+    return rpcUrl;
+  }
+}
+
 function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
   const { enhancedHost, apiKey, rpcUrl } = resolveReconcileHelius();
   // New-shape Helius enhanced payloads omit token decimals; resolve them
   // from chain (the default rpcUrl may lack the api-key query param).
-  const effectiveRpcUrl = rpcUrl.includes("api-key=")
-    ? rpcUrl
-    : `${rpcUrl}?api-key=${encodeURIComponent(apiKey)}`;
+  const effectiveRpcUrl = withHeliusApiKeyForRpc(rpcUrl, apiKey);
   const resolveDecimals = createRpcTokenDecimalsResolver(effectiveRpcUrl, fetchImpl);
   const prices = createPythHistoricalPriceBook({
     apiKey: process.env.PYTH_API_KEY?.trim() ?? "",

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runForensicsReconcile } from "../cli/forensics.js";
+import { runForensicsReconcile, withHeliusApiKeyForRpc } from "../cli/forensics.js";
 import type { EnhancedTransaction } from "../engine/helius-transactions.js";
 import type { ReconciliationChain } from "../engine/pnl-reconcile.js";
 import { PYTH_FEED_IDS } from "../engine/pyth-price-service.js";
@@ -179,5 +179,34 @@ describe("forensics --reconcile", () => {
       ),
     ).rejects.toThrow("Database not found");
     expect(() => readFileSync(missing)).toThrow();
+  });
+});
+
+describe("withHeliusApiKeyForRpc (credential scoping)", () => {
+  it("appends the key to a bare Helius RPC URL", () => {
+    const out = new URL(withHeliusApiKeyForRpc("https://mainnet.helius-rpc.com", "secret-key"));
+    expect(out.searchParams.get("api-key")).toBe("secret-key");
+  });
+
+  it("never sends the key to a non-Helius provider URL", () => {
+    for (const url of [
+      "https://api.pocket.network/lcd/graphql",
+      "https://solana.publicnode.com",
+      "https://rpc.example.com/?x=1",
+    ]) {
+      expect(withHeliusApiKeyForRpc(url, "secret-key")).toBe(url);
+    }
+  });
+
+  it("preserves existing query parameters on Helius URLs", () => {
+    const out = new URL(
+      withHeliusApiKeyForRpc("https://mainnet.helius-rpc.com/?foo=bar", "secret-key"),
+    );
+    expect(out.searchParams.get("foo")).toBe("bar");
+    expect(out.searchParams.get("api-key")).toBe("secret-key");
+  });
+
+  it("passes unparseable URLs through unchanged", () => {
+    expect(withHeliusApiKeyForRpc("not a url", "secret-key")).toBe("not a url");
   });
 });
