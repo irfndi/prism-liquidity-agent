@@ -279,9 +279,9 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `PolicyFixed`, `TaExhaustionFixed`,
-  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`), and everystate on every buggy
+  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
-  `ResilienceBuggy`) which **must
+  `ResilienceBuggy`, `TxHistoryBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
@@ -298,7 +298,10 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   control), and `Resilience.tla` (the RPC retry budget + circuit breaker, matching the runtime's two
   classifiers: `isRpcNetworkError` strikes on rate limits, HTTP 4xx/5xx and transport failures,
   `isRetriableError` retries the rate-limited class only, a caller-side error does neither, and a
-  refused call never opens the breaker). Each has a fixed config that must pass and a buggy config
+  refused call never opens the breaker), and `TxHistory.tla` (the tx-history backfill sweep: the
+  watermark advances only on a complete sweep — never past a failed fetch/decode — replay is
+  idempotent via the known-row skip, and a complete sweep eventually reaches the head; the buggy
+  config advances on partial failure). Each has a fixed config that must pass and a buggy config
   that must fail — the buggy configs are the regression each model exists for. The ledger also
   includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`. Lean's binary
   `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in
