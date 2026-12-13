@@ -1,18 +1,20 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Effect } from "effect";
 import bs58 from "bs58";
 import { DbService } from "../engine/services.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
-import type { EnhancedTransaction } from "../engine/helius-transactions.js";
+import type { EnhancedTransaction, FetchLike } from "../engine/helius-transactions.js";
 import {
   anchorDiscriminator,
   applyTxHistoryEvents,
   createHttpTxHistoryChain,
+  createRpcTokenDecimalsResolver,
   decodeDlmmInstruction,
   dlmmProgramId,
   runTxHistorySweep,
   shouldRunTxHistorySweep,
   TX_HISTORY_LAST_SIGNATURE_KEY,
+  TX_HISTORY_RPC_MAX_ATTEMPTS,
   type RawInstruction,
   type SignatureRef,
   type TxHistoryChain,
@@ -480,6 +482,178 @@ describe("createHttpTxHistoryChain", () => {
     await expect(chain.fetchEnhanced([CLOSE_SIG])).rejects.toThrow(
       "Helius transaction parse returned a malformed row",
     );
+  });
+});
+
+describe("tx-history RPC retry (429 hardening)", () => {
+  function recordingSleep() {
+    const sleeps: number[] = [];
+    return {
+      sleeps,
+      sleep: (ms: number) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    };
+  }
+
+  function rawTxResponse(): Response {
+    return Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        transaction: {
+          message: {
+            instructions: [
+              {
+                programId: dlmmProgramId(),
+                accounts: [POS, POOL],
+                data: dataFor("remove_liquidity"),
+              },
+            ],
+          },
+        },
+        meta: { innerInstructions: [] },
+        blockTime: 1_799_990,
+      },
+    });
+  }
+
+  function chainFor(fetchImpl: FetchLike, sleep: (ms: number) => Promise<void>): TxHistoryChain {
+    return createHttpTxHistoryChain({
+      rpcUrl: "https://rpc.example",
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+  }
+
+  it("getTransaction: 429 (Retry-After: 2), 429, then 200 succeeds with sleeps [2000, 1000]", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      if (attempts === 1)
+        return new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+      if (attempts === 2) return new Response(null, { status: 429 });
+      return rawTxResponse();
+    };
+    const raw = await chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual([2_000, 1_000]);
+  });
+
+  it("getTransaction: 503 once then 200 succeeds with exponential delay [250]", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      return attempts === 1 ? new Response(null, { status: 503 }) : rawTxResponse();
+    };
+    const raw = await chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(attempts).toBe(2);
+    expect(sleeps).toEqual([250]);
+  });
+
+  it("getTransaction: 404 throws immediately — exactly 1 attempt, no sleep", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      return new Response(null, { status: 404 });
+    };
+    await expect(chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG)).rejects.toThrow(
+      "HTTP 404",
+    );
+    expect(attempts).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("getTransaction: persistent 429 throws after max attempts, message still carries HTTP 429", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      return new Response(null, { status: 429 });
+    };
+    await expect(chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG)).rejects.toThrow(
+      "tx-history RPC getTransaction failed with HTTP 429",
+    );
+    expect(attempts).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
+    expect(attempts).toBe(4);
+    expect(sleeps).toEqual([250, 1_000, 4_000]);
+  });
+
+  it("Retry-After: oversized seconds cap at 30s and HTTP-date is honoured", async () => {
+    // Freeze the clock: the HTTP-date is computed from Date.now() at fake
+    // fetch time, so a runner pause >2s between header creation and delay
+    // parsing would otherwise expire it (CodeRabbit #404). Fixed epoch is
+    // on a whole second, so the HTTP-date delay is exactly 2000ms.
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = recordingSleep();
+      let attempts = 0;
+      const fetchImpl: FetchLike = async () => {
+        attempts += 1;
+        if (attempts === 1)
+          return new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+        if (attempts === 2)
+          return new Response(null, {
+            status: 503,
+            headers: { "Retry-After": new Date(fixedNow + 2_000).toUTCString() },
+          });
+        return rawTxResponse();
+      };
+      const raw = await chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG);
+      expect(raw?.instructions).toHaveLength(1);
+      expect(attempts).toBe(3);
+      expect(sleeps[0]).toBe(30_000);
+      expect(sleeps[1]).toBe(2_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("network throw retries like 5xx (bounded), succeeding on the next attempt", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("fetch failed");
+      return rawTxResponse();
+    };
+    const raw = await chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(attempts).toBe(2);
+    expect(sleeps).toEqual([250]);
+  });
+
+  it("getTokenSupply resolver inherits the retry (429 + Retry-After then 200)", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      if (attempts === 1)
+        return new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { value: { amount: "1", decimals: 9, uiAmount: 1, uiAmountString: "1" } },
+      });
+    };
+    const resolveDecimals = createRpcTokenDecimalsResolver("https://rpc.example", fetchImpl, sleep);
+    await expect(resolveDecimals(USDC)).resolves.toBe(9);
+    expect(attempts).toBe(2);
+    expect(sleeps).toEqual([2_000]);
+    // Cached: a second resolve for the same mint makes no new RPC call.
+    await expect(resolveDecimals(USDC)).resolves.toBe(9);
+    expect(attempts).toBe(2);
   });
 });
 
