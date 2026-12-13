@@ -20,9 +20,9 @@ import type { JsonValue } from "./services.js";
  * entirely (load-env gate), mirroring db-config determinism.
  */
 
-// Captured at module init: load-env imports this module before running
-// dotenv, so this snapshot is the raw process env (systemd/shell) BEFORE
-// `.env`/`config.yaml` injection. `prism config show` uses it to attribute
+// Captured at module init: load-env imports this module before loading
+// the `.env` file, so this snapshot is the raw process env (systemd/shell)
+// BEFORE `.env`/`config.yaml` injection. `prism config show` uses it to attribute
 // sources honestly instead of guessing from the merged process.env.
 export const PROCESS_ENV_AT_STARTUP: Readonly<Record<string, string | undefined>> = Object.freeze({
   ...process.env,
@@ -211,7 +211,7 @@ function parseDotEnvLine(line: string, out: Map<string, string>): void {
   out.set(m[1]!, stripQuotes(m[2] ?? ""));
 }
 
-/** Minimal .env parser for source attribution (NOT a dotenv replacement). */
+/** Minimal .env parser for source attribution (and the no-`loadEnvFile` fallback in load-env). */
 export function parseDotEnvText(text: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const line of text.split("\n")) parseDotEnvLine(line, out);

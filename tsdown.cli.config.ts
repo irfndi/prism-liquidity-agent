@@ -44,7 +44,6 @@ export default defineConfig({
       "sqlite-vec",
       "effect",
       "commander",
-      "dotenv",
       "@clack/prompts",
       "semver",
       "bs58",
