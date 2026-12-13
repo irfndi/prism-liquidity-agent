@@ -2322,11 +2322,31 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
   const AXX_PRICE_SCALE = 1_000_000;
 
   // Host projection for the scale-in kernels: a price is known iff finite
-  // and positive (the TS guards in launch-position.ts), and known prices
-  // project to integer micro-units; stepPct projects to millionths.
-  function axxPrice(price: number) {
-    const known = Number.isFinite(price) && price > 0;
-    return { known, nat: known ? Math.round(price * AXX_PRICE_SCALE) : 0 };
+  // and positive (the TS guards in launch-position.ts); stepPct projects
+  // to millionths. Known prices project with a COMMON pair scale starting
+  // at AXX_PRICE_SCALE and escalating by decades (safe-integer capped) so
+  // the smaller known price still lands near AXX_PRICE_SCALE: tiny prices
+  // (1e-7 vs 9e-8) keep their relative movement instead of both rounding
+  // to 0 under a fixed scale. Decimal escalation keeps short-decimal
+  // prices exact, so exact-step boundaries are not perturbed by rounding.
+  function axxPricePair(anchorPrice: number, currentPrice: number) {
+    const isKnown = (price: number) => Number.isFinite(price) && price > 0;
+    const anchorKnown = isKnown(anchorPrice);
+    const currentKnown = isKnown(currentPrice);
+    const knownPrices = [
+      ...(anchorKnown ? [anchorPrice] : []),
+      ...(currentKnown ? [currentPrice] : []),
+    ];
+    const minKnown = knownPrices.length > 0 ? Math.min(...knownPrices) : 0;
+    const maxKnown = knownPrices.length > 0 ? Math.max(...knownPrices) : 0;
+    let scale = AXX_PRICE_SCALE;
+    while (minKnown > 0 && minKnown * scale < AXX_PRICE_SCALE && maxKnown * scale * 10 <= 9e15) {
+      scale *= 10;
+    }
+    return {
+      anchor: { known: anchorKnown, nat: anchorKnown ? Math.round(anchorPrice * scale) : 0 },
+      current: { known: currentKnown, nat: currentKnown ? Math.round(currentPrice * scale) : 0 },
+    };
   }
 
   interface AxxScaleVector {
@@ -2405,6 +2425,22 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     // Non-default anchor/step: 8% < 10% quiet, exactly 10% fires.
     { anchorPrice: 50, currentPrice: 54, stepPct: 0.1, steps: 0, maxSteps: 3, expected: false },
     { anchorPrice: 50, currentPrice: 55, stepPct: 0.1, steps: 0, maxSteps: 3, expected: true },
+    // Float boundary (CodeRabbit #396): 100 -> 120 at exactly 20% fired
+    // neither side under the old division form (120/100 - 1 = 0.19999…);
+    // TS now cross-multiplies, matching the kernel's exact comparison.
+    { anchorPrice: 100, currentPrice: 120, stepPct: 0.2, steps: 0, maxSteps: 3, expected: true },
+    // Tiny prices keep relative movement under pair scaling: a 10% DECLINE
+    // never fires winner, an 11% rise fires (fixed micro-scale rounded
+    // both to 0 and the kernel fired spuriously on 0 <= 0).
+    {
+      anchorPrice: 1e-7,
+      currentPrice: 9e-8,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    { anchorPrice: 9e-8, currentPrice: 1e-7, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
   ];
 
   it("winner scale-in kernel matches shouldScaleInWinner incl. step boundary", () => {
@@ -2418,8 +2454,7 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
         equityPositive: v.equityPositive ?? true,
       }).scale;
       expect(expected).toBe(v.expected);
-      const anchor = axxPrice(v.anchorPrice);
-      const current = axxPrice(v.currentPrice);
+      const { anchor, current } = axxPricePair(v.anchorPrice, v.currentPrice);
       const stepNum = Math.round(v.stepPct * AXX_PRICE_SCALE);
       const lean = runLeanBool(
         `K.winner_scale_fires(${axxBool(v.equityPositive ?? true)}, ${axxBool(anchor.known)}, ${axxBool(current.known)}, ${v.steps}n, ${v.maxSteps}n, ${anchor.nat}n, ${current.nat}n, ${stepNum}n, ${AXX_PRICE_SCALE}n)`,
@@ -2452,11 +2487,23 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     // Zero step: flat fires (drop 0 >= 0), any rise does not.
     { anchorPrice: 100, currentPrice: 100, stepPct: 0, steps: 0, maxSteps: 3, expected: true },
     { anchorPrice: 100, currentPrice: 101, stepPct: 0, steps: 0, maxSteps: 3, expected: false },
-    // Non-default anchor/step (44 is -12% fires, 46 is -8% quiet; the exact
-    // 10% float boundary 45/50 is avoided — TS float 1-0.9 < 0.1, a known
-    // quantization caveat vs the kernel's exact integer comparison).
+    // Non-default anchor/step: 44 is -12% (fires), 46 is -8% (quiet), and
+    // the exact 10% boundary 45/50 fires on both sides now that TS
+    // cross-multiplies (anchor - current >= stepPct * anchor) instead of
+    // comparing the rounded float 1 - 0.9 = 0.09999… < 0.1.
     { anchorPrice: 50, currentPrice: 44, stepPct: 0.1, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 50, currentPrice: 45, stepPct: 0.1, steps: 0, maxSteps: 3, expected: true },
     { anchorPrice: 50, currentPrice: 46, stepPct: 0.1, steps: 0, maxSteps: 3, expected: false },
+    // Tiny prices under pair scaling: 11% rise never fires dip, 10% drop does.
+    {
+      anchorPrice: 9e-8,
+      currentPrice: 1e-7,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    { anchorPrice: 1e-7, currentPrice: 9e-8, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
   ];
 
   it("dip scale-in kernel matches shouldScaleInRunner incl. step boundary", () => {
@@ -2469,8 +2516,7 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
         maxSteps: v.maxSteps,
       }).scale;
       expect(expected).toBe(v.expected);
-      const anchor = axxPrice(v.anchorPrice);
-      const current = axxPrice(v.currentPrice);
+      const { anchor, current } = axxPricePair(v.anchorPrice, v.currentPrice);
       const stepNum = Math.round(v.stepPct * AXX_PRICE_SCALE);
       const lean = runLeanBool(
         `K.dip_scale_fires(${axxBool(anchor.known)}, ${axxBool(current.known)}, ${v.steps}n, ${v.maxSteps}n, ${anchor.nat}n, ${current.nat}n, ${stepNum}n, ${AXX_PRICE_SCALE}n)`,

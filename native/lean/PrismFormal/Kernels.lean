@@ -576,8 +576,10 @@ Ported from `engine/launch-position.ts` (`shouldScaleInWinner`,
 `shouldScaleInRunner`) and the streak leg of
 `engine/pool-pnl-kill-switch.ts` (`findConsecutiveLossTrips`). Host
 projections: prices are integer micro-units (`round(price × 1e6)` in the
-parity vectors), the known flags project the TS finite-and-positive price
-guards, `stepPct` is `step_num/step_den` (millionths in parity), and
+parity vectors, with a common pair scale chosen so the smaller known price
+still projects ≥ 1e6 — a fixed scale would round 1e-7 and 9e-8 both to 0
+and erase the movement), the known flags project the TS finite-and-positive
+price guards, `stepPct` is `step_num/step_den` (millionths in parity), and
 consecutive-loss observations are per-pool newest-first codes
 (0 unknown/non-finite, 1 priced loss, 2 priced non-loss). Cross-multiplication
 keeps the step comparison exact on projected integers:
