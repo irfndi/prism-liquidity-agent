@@ -17,6 +17,7 @@ import {
   type EntryPrepApi,
 } from "../engine/services.js";
 import { executePaper, executeLive, computePaperFeeAccrualUsd } from "../engine/program.js";
+import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import {
   applyCompoundToCostBasis,
   computeFeeAprPct,
@@ -2250,6 +2251,215 @@ describe("live lifecycle PnL accounting", () => {
     // if it was half-closed on-chain (the phantom-row guard).
     expect(result.executed).toBe(false);
     expect(reconcileRequestedPools.has("pool1")).toBe(true);
+  });
+
+  // ── Deep E2E: attributed settlement composition against real DbLive ──────
+  // Existing coverage splits the chain: pnl-accounting proves the attributed
+  // EXIT persists jobs + the close SOL leg; program-autonomous-token proves
+  // processSettlementJobs' composition math against a mock Db capturing
+  // finalize arguments. Nothing drove ENTER → attributed EXIT → swap →
+  // finalizeSettlementGroup into REAL rows. Chain identity (hand-computed):
+  //   close SOL leg 0.48 SOL × $125 = $60 (stored, NOT a settlement output)
+  //   meme leg swapped post-swap to 0.152 SOL × $125 = $19 outputUsd
+  //   execution cost $20 pre-swap − $19 post-swap = $1 (cancels in finalize)
+  //   realized = 60 + 19 + 0 fees − $3 overhead − 2×$0.25 tx − $100 basis
+  //            = −$24.50 ; SOL twin = 75.5/125 − 100/100 = −0.396 SOL.
+  const SETTLE_SOL_MINT = "So11111111111111111111111111111111111111112";
+  const SETTLE_MEME_MINT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+  const SETTLE_ENTRY_SOL_PRICE = 100;
+  const SETTLE_EXIT_SOL_PRICE = 125;
+  const SETTLE_DEPOSIT_USD = 100;
+  const SETTLE_OVERHEAD_USD = 3;
+  const SETTLE_TX_COST_USD = 0.25;
+
+  async function runAttributedSettlementScenario(
+    mode: "confirm" | "swap-fails" | "unpriced-close-sol",
+  ) {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    let nativeLamports = 2_000_000_000n;
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "FAUCAT",
+      tokenX: SETTLE_SOL_MINT,
+      tokenY: SETTLE_MEME_MINT,
+      currentPrice: 100,
+    };
+    const adapter = makeLiveAdapter({
+      enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
+        Effect.succeed({
+          positionPubKey: "pos-1",
+          txSignature: "tx-enter",
+          depositMode: "single-sided-x" as const,
+          amountXUsd: size,
+          amountYUsd: 0,
+          entryOverheadUsd: SETTLE_OVERHEAD_USD,
+        }),
+      exitPosition: () =>
+        Effect.succeed(
+          exitResult({
+            // 0.48 SOL direct + 100 meme (6dp); withdrawal USD unpriced at
+            // close (withdrawnUsd null) so ONLY the settlement finalize can
+            // fill realized — the composition under test.
+            withdrawnXAtomic: "480000000",
+            withdrawnYAtomic: "100000000",
+            withdrawnUsd: null,
+            grossWithdrawnUsd: 80,
+            entryOverheadUsd: SETTLE_OVERHEAD_USD,
+            pendingFeeUsd: null,
+          }),
+        ),
+      getTokenPrices: () =>
+        Effect.succeed({
+          [SETTLE_SOL_MINT]: SETTLE_EXIT_SOL_PRICE,
+          [SETTLE_MEME_MINT]: 0.2,
+        }),
+      getTokenBalance: () => Effect.succeed(1_000_000_000n),
+      getTokenDecimals: () => Effect.succeed(6),
+      getNativeSolBalance: () => Effect.sync(() => nativeLamports),
+      quoteSwap: (request) =>
+        mode === "swap-fails"
+          ? Effect.fail(new Error("quote unavailable"))
+          : Effect.succeed({
+              request,
+              outAmountAtomic: 152_000_000n,
+              minimumOutAmountAtomic: 150_000_000n,
+              priceImpactBps: 50,
+              quotedAt: 1,
+              route: [{ inputMint: request.inputMint, outputMint: request.outputMint }],
+              rawQuote: {},
+            }),
+      prepareSwap: (quote) =>
+        Effect.succeed({
+          quote,
+          transactionBase64: "prepared",
+          transactionFormat: "versioned" as const,
+          preparedAt: 1,
+        }),
+      simulateSwap: () =>
+        Effect.succeed({ successful: true as const, logs: [], unitsConsumed: null }),
+      submitSwap: (_prepared, onBroadcast) =>
+        Effect.gen(function* () {
+          if (onBroadcast) yield* onBroadcast("settlement-tx");
+          nativeLamports += 152_000_000n;
+          return "settlement-tx";
+        }),
+    });
+    return runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const deps = {
+          adapter,
+          strategy: liveStrategy,
+          db,
+          revenueConfigSvc: liveRevenueConfig,
+          trackedPositions,
+          entryPrep: liveEntryPrep,
+          solPriceUsd: SETTLE_ENTRY_SOL_PRICE,
+          entryStrategySpec: "spot" as const,
+          cycleSolPriceUsd: SETTLE_ENTRY_SOL_PRICE,
+          autonomous: {
+            mode: "live" as const,
+            walletAddress: "Wallet111",
+            agentInstanceId: "agent-test",
+            settlementMaxPendingMs: 600_000,
+            settlementDustUsd: 0.1,
+          },
+        };
+        const enter = yield* executeLive(
+          deps,
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "single-sided SOL entry",
+            positionSizeUsd: SETTLE_DEPOSIT_USD,
+          },
+          pool,
+        );
+        expect(enter.executed).toBe(true);
+        deps.cycleSolPriceUsd = mode === "unpriced-close-sol" ? 0 : SETTLE_EXIT_SOL_PRICE;
+        const exit = yield* executeLive(
+          deps,
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "close" },
+          pool,
+        );
+        expect(exit.executed).toBe(true);
+        const afterExitPosition = yield* db.getPosition("pos-1");
+        const jobsAfterExit = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        const processed = yield* processSettlementJobs({
+          adapter,
+          db,
+          jobs: jobsAfterExit,
+          mode: "live",
+          now: Date.now() + 5_000,
+          maxSwapSlippageBps: 50,
+          liveCloseTxCostUsd: SETTLE_TX_COST_USD,
+          solPriceUsd: SETTLE_EXIT_SOL_PRICE,
+        });
+        const closed = yield* db.getClosedPositions();
+        const finalPosition = yield* db.getPosition("pos-1");
+        const jobsFinal = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        return { afterExitPosition, jobsAfterExit, processed, closed, finalPosition, jobsFinal };
+      }),
+      layer,
+    );
+  }
+
+  it("composes close SOL + post-swap proceeds into realized USD and SOL exactly once (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("confirm");
+
+    // After the attributed EXIT (before settlement): the direct SOL leg is
+    // persisted on the row, realized is still NULL (unpriced withdrawal), and
+    // exactly one pending meme-leg job exists — the SOL leg is NOT a job.
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    expect(outcome.afterExitPosition?.realizedPnlUsd).toBeNull();
+    expect(outcome.afterExitPosition?.realizedPnlSol).toBeNull();
+    expect(outcome.afterExitPosition?.entryOverheadUsd).toBe(SETTLE_OVERHEAD_USD);
+    expect(outcome.afterExitPosition?.entrySolPriceUsd).toBe(SETTLE_ENTRY_SOL_PRICE);
+    expect(outcome.jobsAfterExit).toHaveLength(1);
+    expect(outcome.jobsAfterExit[0]?.tokenMint).toBe(SETTLE_MEME_MINT);
+    expect(outcome.jobsAfterExit[0]?.amountAtomic).toBe("100000000");
+
+    // After swap + finalize: 60 + 19 − 3 overhead − 0.50 close tx − 100 = −24.50.
+    expect(outcome.closed).toHaveLength(1);
+    const closed = outcome.closed[0]!;
+    expect(closed.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+    expect(closed.realizedPnlSol).toBeCloseTo(75.5 / 125 - 100 / 100, 8);
+    expect(outcome.finalPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    const job = outcome.jobsFinal[0]!;
+    expect(job.status).toBe("confirmed");
+    expect(job.outputUsd).toBeCloseTo(19, 8);
+    expect(job.executionCostUsd).toBeCloseTo(1, 8);
+    expect(job.finalizedAt).not.toBeNull();
+    expect(job.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+  });
+
+  it("keeps realized NULL when the settlement swap fails — never a partial fill (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("swap-fails");
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    expect(outcome.closed).toHaveLength(1);
+    // The close happened, but the group never confirmed: no partial realized.
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeNull();
+    expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
+    const job = outcome.jobsFinal[0]!;
+    expect(job.status).toBe("retryable");
+    expect(job.finalizedAt).toBeNull();
+    expect(job.outputUsd).toBeNull();
+  });
+
+  it("keeps realized NULL when the close SOL leg is unpriced, even though the swap confirms (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("unpriced-close-sol");
+    // Exit SOL price 0 → the direct leg cannot be valued at close: stored null.
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeNull();
+    expect(outcome.jobsFinal[0]?.status).toBe("confirmed");
+    expect(outcome.jobsFinal[0]?.outputUsd).toBeCloseTo(19, 8);
+    // Both-legs-or-NULL: a confirmed swap must not fill from a partial group.
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeNull();
+    expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
+    expect(outcome.finalPosition?.realizedPnlUsd).toBeNull();
   });
 });
 

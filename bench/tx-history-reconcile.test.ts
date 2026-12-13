@@ -486,4 +486,78 @@ describe("runTxHistorySweep", () => {
     ).toBe(true);
     expect(outcome.events.some((e) => e.event === "EXIT")).toBe(true);
   });
+
+  it("is idempotent on DbLive: re-sweeps (watermark kept, then watermark lost) insert no rows or events", async () => {
+    // Deep variant of the round-trip above: the FakeDb sweep tests prove the
+    // insert path once, but only a real DbLive proves the second sweep cannot
+    // duplicate ledger rows/events — neither via the watermark short-circuit
+    // nor via the known-row skip after the watermark is lost.
+    const dbLayer = DbLive(":memory:");
+    const chain = makeChain();
+    const outcome = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const bridge: TxHistoryDb = {
+            getPosition: (id) => Effect.runPromise(db.getPosition(id)),
+            getMetadata: (key) => Effect.runPromise(db.getMetadata(key)),
+            setMetadata: (key, value) => Effect.runPromise(db.setMetadata(key, value)),
+            savePosition: (pos) => Effect.runPromise(db.savePosition(pos)),
+            savePositionEvent: (event) => Effect.runPromise(db.savePositionEvent(event)),
+          };
+          const sweep = () => Effect.promise(() => runTxHistorySweep(sweepDeps(bridge, chain)));
+          const first = yield* sweep();
+          const closedAfterFirst = yield* db.getClosedPositions();
+          const eventsAfterFirst = [
+            ...(yield* db.getPositionEvents(POOL)),
+            ...(yield* db.getPositionEvents(POOL2)),
+          ];
+          // Watermark kept: nothing new is even collected.
+          const second = yield* sweep();
+          // Watermark lost (metadata wiped): everything is re-collected, so
+          // only the known-row skip can stop duplicate events.
+          yield* db.deleteMetadata(TX_HISTORY_LAST_SIGNATURE_KEY);
+          const third = yield* sweep();
+          const closed = yield* db.getClosedPositions();
+          const events = [
+            ...(yield* db.getPositionEvents(POOL)),
+            ...(yield* db.getPositionEvents(POOL2)),
+          ];
+          const watermark = yield* db.getMetadata(TX_HISTORY_LAST_SIGNATURE_KEY);
+          return {
+            first,
+            second,
+            third,
+            closedAfterFirst,
+            closed,
+            eventsAfterFirst,
+            events,
+            watermark,
+          };
+        }),
+        dbLayer,
+      ),
+    );
+
+    expect(outcome.first.inserted).toBe(2);
+    expect(outcome.closedAfterFirst).toHaveLength(2);
+    // Second sweep: the watermark bounds the window at the newest signature,
+    // and every re-collected pubkey is already a known row.
+    expect(outcome.second.inserted).toBe(0);
+    expect(outcome.second.skippedKnown).toBeGreaterThanOrEqual(1);
+    // Third sweep (watermark lost): both pubkeys are known rows — no dupes.
+    expect(outcome.third.inserted).toBe(0);
+    expect(outcome.third.skippedKnown).toBe(2);
+    expect(outcome.third.watermarkAdvanced).toBe(true);
+    expect(outcome.watermark).toBe(CLOSE_SIG);
+    // Ledger + events are exactly the first sweep's — byte-for-byte counts.
+    expect(outcome.closed).toHaveLength(2);
+    expect(outcome.events).toHaveLength(outcome.eventsAfterFirst.length);
+    expect(outcome.events.filter((e) => e.event === "ENTER")).toHaveLength(2);
+    expect(outcome.events.filter((e) => e.event === "EXIT")).toHaveLength(2);
+    // The claim leg of the missed POS lifecycle survives in the EXIT event.
+    const posExit = outcome.events.find((e) => e.event === "EXIT" && e.positionId === POS);
+    expect(posExit?.metadata).toContain(CLAIM_SIG);
+    expect(outcome.closed.every((p) => p.realizedPnlUsd === null)).toBe(true);
+  });
 });
