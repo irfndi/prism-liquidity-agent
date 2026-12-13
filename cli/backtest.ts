@@ -1,6 +1,5 @@
 import { Command } from "commander";
 import { createLogger } from "../engine/logger.js";
-import { runBacktest } from "../ops/backtest.js";
 
 const logger = createLogger("backtest");
 
@@ -36,6 +35,9 @@ export const backtestCommand = new Command("backtest")
   )
   .option("--hot-window", "Enable the hot-window lane in replay (default off)")
   .action(async () => {
+    // Deferred: ops/backtest pulls the replay kernel graph; importing it
+    // here keeps `prism backtest --help` light.
+    const { runBacktest } = await import("../ops/backtest.js");
     logger.info("Starting backtest...");
     // Filter out the subcommand name so the underlying backtest parser sees only
     // its own flags (e.g. --days, --pools).

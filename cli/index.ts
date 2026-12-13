@@ -1,37 +1,477 @@
 #!/usr/bin/env bun
 import "../engine/load-env.js";
 import { Command } from "commander";
-import { setupCommand } from "./setup.js";
-import { registerCommand } from "./register.js";
-import { loginCommand } from "./login.js";
-import { whoamiCommand } from "./whoami.js";
-import { walletCommand } from "./wallet.js";
-import { telegramCommand } from "./telegram.js";
-import { subscriptionCommand } from "./subscription.js";
-import { issueCommand, supportCommand } from "./support.js";
-import { devCommand } from "./dev.js";
-import { backtestCommand } from "./backtest.js";
-import { updateCommand } from "./update.js";
-import { versionCommand } from "./version.js";
-import { feedbackCommand } from "./feedback.js";
-import { referralCommand } from "./referral.js";
-import { portfolioCommand } from "./portfolio.js";
-import { closeCommand } from "./close.js";
-import { statusCommand } from "./status.js";
-import { watchCommand } from "./watch.js";
-import { tuiCommand } from "./tui-command.js";
-import { doctorCommand } from "./doctor.js";
-import { resumeCommand } from "./resume.js";
-import { telemetryCommand } from "./telemetry.js";
-import { configCommand } from "./config.js";
-import { registerPnlAuditCommand } from "./pnl-audit.js";
-import { registerScanDiagCommand } from "./scan-diag.js";
-import { registerExplorerCommands } from "./explorer.js";
-import { forensicsCommand } from "./forensics.js";
-import { backupCommand, restoreCommand } from "./backup.js";
-import { copyFeedCommand } from "./copy-feed.js";
 import { getCurrentVersion } from "../engine/version.js";
-import { registerCompletionCommand } from "./completion.js";
+
+/**
+ * Lazy command registration (cold-start): only the invoked command's module
+ * is imported. Previously every invocation — including `--help`, `--version`
+ * and light commands like `whoami` — statically imported all 30 command
+ * modules, dragging in the engine graph (adapter SDK, Effect services,
+ * sqlite-vec, the `dev` → run-engine → program chain, `@clack/prompts`, …).
+ *
+ * Mechanism: scan argv for the first positional token BEFORE registering
+ * anything. If it names a known command (or alias), that command's group is
+ * loaded with a dynamic `import()` and registered for real; every other
+ * command is registered as a lightweight stub carrying exactly the metadata
+ * Commander's top-level help renders from it (name, first alias, argument
+ * signature, `[options]` presence, description). Subcommand `--help` output
+ * therefore always comes from the real command object, and top-level
+ * `--help` output is byte-identical as long as the stub table below stays in
+ * sync with the real modules — the descriptions/args/option-presence were
+ * captured from the live commands (see bench/cli-lazy-help.test.ts, which
+ * diffs `--help` against the fully-loaded tree and fails on drift).
+ *
+ * Special cases:
+ *  - `help <cmd>` selects <cmd>'s group so its real help is rendered.
+ *  - The hidden `__complete` passthrough walks the live command tree, so it
+ *    deliberately loads every group (previous behaviour, unchanged).
+ *  - No/unknown first token registers stubs only: `--help`, `--version`,
+ *    bare `prism`, `help`, and unknown-command errors/suggestions all render
+ *    correctly from stubs.
+ *  - A stub's action is a safety net for argv shapes the pre-scan cannot
+ *    classify (e.g. exotic flag placement): it loads the real module and
+ *    re-parses the tail argv against the real command.
+ */
+
+interface StubSpec {
+  readonly name: string;
+  /** Argument signature as Commander renders it, e.g. "<key>" or "[summary]". */
+  readonly args?: string;
+  /** Whether the real command defines options (drives the `[options]` suffix). */
+  readonly options?: boolean;
+  readonly alias?: string;
+  readonly description: string;
+}
+
+type GroupLoader = (program: Command) => Promise<void>;
+
+interface CommandGroup {
+  /** Command names/aliases whose invocation selects this group. */
+  readonly tokens: readonly string[];
+  readonly stubs: readonly StubSpec[];
+  readonly load: GroupLoader;
+}
+
+/** Loader for a group whose module exports ready-made Command objects. */
+function exported(load: () => Promise<readonly Command[]>): GroupLoader {
+  return async (program) => {
+    for (const command of await load()) program.addCommand(command);
+  };
+}
+
+/** Loader for a group whose module registers itself onto the program. */
+function registrar(load: (program: Command) => Promise<void>): GroupLoader {
+  return load;
+}
+
+// Registration order and stub metadata mirror the real command modules.
+// Keep in sync: bench/cli-lazy-help.test.ts fails if top-level help drifts.
+const GROUPS: readonly CommandGroup[] = [
+  {
+    tokens: ["setup"],
+    stubs: [{ name: "setup", options: true, description: "Configure Prism trading agent" }],
+    load: exported(async () => [(await import("./setup.js")).setupCommand]),
+  },
+  {
+    tokens: ["register"],
+    stubs: [
+      {
+        name: "register",
+        description: "Register with Prism and get an API key",
+      },
+    ],
+    load: exported(async () => [(await import("./register.js")).registerCommand]),
+  },
+  {
+    tokens: ["login"],
+    stubs: [
+      {
+        name: "login",
+        args: "<key>",
+        description: "Validate an existing API key and store it locally",
+      },
+    ],
+    load: exported(async () => [(await import("./login.js")).loginCommand]),
+  },
+  {
+    tokens: ["whoami"],
+    stubs: [{ name: "whoami", description: "Show current user info" }],
+    load: exported(async () => [(await import("./whoami.js")).whoamiCommand]),
+  },
+  {
+    tokens: ["wallet"],
+    stubs: [{ name: "wallet", description: "Manage Solana wallet" }],
+    load: exported(async () => [(await import("./wallet.js")).walletCommand]),
+  },
+  {
+    tokens: ["link-telegram"],
+    stubs: [
+      {
+        name: "link-telegram",
+        description: "Generate a one-time code to link your Telegram account",
+      },
+    ],
+    load: exported(async () => [(await import("./telegram.js")).telegramCommand]),
+  },
+  {
+    tokens: ["subscription"],
+    stubs: [{ name: "subscription", description: "Manage subscription" }],
+    load: exported(async () => [(await import("./subscription.js")).subscriptionCommand]),
+  },
+  {
+    tokens: ["issue", "support"],
+    stubs: [
+      {
+        name: "issue",
+        args: "<text>",
+        description: "Submit an issue to the Prism Cloud feedback store",
+      },
+      { name: "support", description: "Get support contact info" },
+    ],
+    load: exported(async () => {
+      const m = await import("./support.js");
+      return [m.issueCommand, m.supportCommand];
+    }),
+  },
+  {
+    tokens: ["dev"],
+    stubs: [{ name: "dev", options: true, description: "Start the trading agent" }],
+    load: exported(async () => [(await import("./dev.js")).devCommand]),
+  },
+  {
+    tokens: ["backtest"],
+    stubs: [
+      {
+        name: "backtest",
+        options: true,
+        description: "Run historical simulation",
+      },
+    ],
+    load: exported(async () => [(await import("./backtest.js")).backtestCommand]),
+  },
+  {
+    tokens: ["update", "upgrade"],
+    stubs: [
+      {
+        name: "update",
+        alias: "upgrade",
+        options: true,
+        description: "Check for and apply updates",
+      },
+    ],
+    load: exported(async () => {
+      const m = await import("./update.js");
+      m.updateCommand.alias("upgrade");
+      return [m.updateCommand];
+    }),
+  },
+  {
+    tokens: ["version"],
+    stubs: [{ name: "version", description: "Show current version" }],
+    load: exported(async () => [(await import("./version.js")).versionCommand]),
+  },
+  {
+    tokens: ["feedback"],
+    stubs: [
+      {
+        name: "feedback",
+        args: "[summary]",
+        description:
+          "Submit or manage agent feedback (friction, suggestions, observations, praise)",
+      },
+    ],
+    load: exported(async () => [(await import("./feedback.js")).feedbackCommand]),
+  },
+  {
+    tokens: ["referral"],
+    stubs: [{ name: "referral", description: "Manage referrals and earn credits" }],
+    load: exported(async () => [(await import("./referral.js")).referralCommand]),
+  },
+  {
+    tokens: ["portfolio"],
+    stubs: [
+      {
+        name: "portfolio",
+        options: true,
+        description: "View portfolio positions and P&L",
+      },
+    ],
+    load: exported(async () => [(await import("./portfolio.js")).portfolioCommand]),
+  },
+  {
+    tokens: ["close"],
+    stubs: [
+      {
+        name: "close",
+        args: "<positionId>",
+        description: "Close an open position: withdraw on-chain and settle the ledger",
+      },
+    ],
+    load: exported(async () => [(await import("./close.js")).closeCommand]),
+  },
+  {
+    tokens: ["status"],
+    stubs: [
+      {
+        name: "status",
+        options: true,
+        description: "Show current agent status for humans and agent runtimes",
+      },
+    ],
+    load: exported(async () => [(await import("./status.js")).statusCommand]),
+  },
+  {
+    tokens: ["watch"],
+    stubs: [
+      {
+        name: "watch",
+        options: true,
+        description: "Live terminal dashboard (status refreshed on an interval)",
+      },
+    ],
+    load: exported(async () => [(await import("./watch.js")).watchCommand]),
+  },
+  {
+    tokens: ["tui"],
+    stubs: [
+      {
+        name: "tui",
+        description: "Full-screen terminal dashboard (OpenTUI/Solid — OpenCode's TUI stack)",
+      },
+    ],
+    // tui-command.ts itself lazily imports cli/tui.tsx only when invoked.
+    load: exported(async () => [(await import("./tui-command.js")).tuiCommand]),
+  },
+  {
+    tokens: ["doctor"],
+    stubs: [
+      {
+        name: "doctor",
+        options: true,
+        description: "Validate Prism installation, registration, providers, and local state",
+      },
+    ],
+    load: exported(async () => [(await import("./doctor.js")).doctorCommand]),
+  },
+  {
+    tokens: ["resume"],
+    stubs: [
+      {
+        name: "resume",
+        options: true,
+        description: "Clear the current wallet's active autonomous safety pause",
+      },
+    ],
+    load: exported(async () => [(await import("./resume.js")).resumeCommand]),
+  },
+  {
+    tokens: ["telemetry"],
+    stubs: [
+      {
+        name: "telemetry",
+        description: "Inspect or control Prism client error telemetry",
+      },
+    ],
+    load: exported(async () => [(await import("./telemetry.js")).telemetryCommand]),
+  },
+  {
+    tokens: ["config"],
+    stubs: [
+      {
+        name: "config",
+        description:
+          "Inspect or edit config (precedence: env > .env > config.yaml > DB > defaults; secrets stay in .env)",
+      },
+    ],
+    load: exported(async () => [(await import("./config.js")).configCommand]),
+  },
+  {
+    tokens: ["audit-pnl"],
+    stubs: [
+      {
+        name: "audit-pnl",
+        options: true,
+        description:
+          "Verify the closed-position ledger (identity + rent provenance). Exits 1 on drift.",
+      },
+    ],
+    load: registrar(async (program) => {
+      (await import("./pnl-audit.js")).registerPnlAuditCommand(program);
+    }),
+  },
+  {
+    tokens: ["scan-diag"],
+    stubs: [
+      {
+        name: "scan-diag",
+        options: true,
+        description:
+          "Run the live market gate against the live universe and print the rejection histogram.",
+      },
+    ],
+    load: registrar(async (program) => {
+      (await import("./scan-diag.js")).registerScanDiagCommand(program);
+    }),
+  },
+  {
+    tokens: ["pool", "lp", "share"],
+    stubs: [
+      {
+        name: "pool",
+        args: "<address>",
+        options: true,
+        description:
+          "Inspect any Meteora DLMM pool: bins, LPs, and who owns each bin (on-demand, read-only)",
+      },
+      {
+        name: "lp",
+        args: "<address>",
+        options: true,
+        description:
+          "Inspect any LP wallet's open DLMM positions: ranges, values, fees (read-only)",
+      },
+      {
+        name: "share",
+        options: true,
+        description: "Render a shareable own-PnL card (sealed JSON artifact with --out)",
+      },
+    ],
+    load: registrar(async (program) => {
+      (await import("./explorer.js")).registerExplorerCommands(program);
+    }),
+  },
+  {
+    tokens: ["forensics"],
+    stubs: [
+      {
+        name: "forensics",
+        options: true,
+        description: "Per-rule and per-pool PnL attribution from the local ledger (read-only)",
+      },
+    ],
+    load: exported(async () => [(await import("./forensics.js")).forensicsCommand]),
+  },
+  {
+    tokens: ["backup", "restore"],
+    stubs: [
+      {
+        name: "backup",
+        options: true,
+        description:
+          "Archive the live SQLite databases with a verifiable manifest (read-only on the sources)",
+      },
+      {
+        name: "restore",
+        args: "<archive>",
+        options: true,
+        description: "Verify and restore a Prism backup archive",
+      },
+    ],
+    load: exported(async () => {
+      const m = await import("./backup.js");
+      return [m.backupCommand, m.restoreCommand];
+    }),
+  },
+  {
+    tokens: ["copy-feed"],
+    stubs: [
+      {
+        name: "copy-feed",
+        options: true,
+        description: "Serve the copy-trading signal feed consumed by COPY_SIGNALS_ENDPOINT",
+      },
+    ],
+    load: exported(async () => [(await import("./copy-feed.js")).copyFeedCommand]),
+  },
+  {
+    tokens: ["completion", "__complete"],
+    stubs: [
+      {
+        name: "completion",
+        args: "<shell>",
+        description: "Print a shell completion script (bash, zsh, fish)",
+      },
+    ],
+    load: registrar(async (program) => {
+      (await import("./completion.js")).registerCompletionCommand(program);
+    }),
+  },
+];
+
+const GROUP_BY_TOKEN = new Map<string, CommandGroup>();
+for (const group of GROUPS) {
+  for (const token of group.tokens) GROUP_BY_TOKEN.set(token, group);
+}
+
+/** First positional argv token (skipping flags and `--`) and its index. */
+function firstPositional(args: readonly string[]): {
+  token: string;
+  index: number;
+} | null {
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i] ?? "";
+    // Commander still dispatches the token after `--` (`prism -- status`
+    // runs status), so `--` does not stop the search.
+    if (token === "--" || token.startsWith("-")) continue;
+    return { token, index: i };
+  }
+  return null;
+}
+
+/**
+ * Which group to load for real: the one named by the first positional
+ * token, `help`'s target group, or "all" for the hidden `__complete`
+ * passthrough (which walks the full tree). Null = stubs only.
+ */
+function selectGroup(args: readonly string[]): CommandGroup | "all" | null {
+  const first = firstPositional(args);
+  if (!first) return null;
+  if (first.token === "__complete") return "all";
+  if (first.token === "help") {
+    const target = firstPositional(args.slice(first.index + 1));
+    return target ? (GROUP_BY_TOKEN.get(target.token) ?? null) : null;
+  }
+  return GROUP_BY_TOKEN.get(first.token) ?? null;
+}
+
+/**
+ * Fallback for argv shapes the pre-scan cannot classify: load the real
+ * command into an ephemeral root and re-parse the tail argv after the
+ * command token against it.
+ */
+async function redispatch(group: CommandGroup, name: string): Promise<void> {
+  const ephemeral = new Command("prism");
+  await group.load(ephemeral);
+  const real = ephemeral.commands.find((c) => c.name() === name || c.aliases().includes(name));
+  if (!real) throw new Error(`prism: internal error: no command '${name}'`);
+  const argv = process.argv;
+  const index = argv.findIndex((t, i) => i >= 2 && (t === name || real.aliases().includes(t)));
+  const tail = index >= 0 ? argv.slice(index + 1) : [];
+  await real.parseAsync([argv[0] ?? "bun", name, ...tail]);
+}
+
+/**
+ * Lightweight stand-in for a not-yet-loaded command. Carries only the
+ * metadata top-level help/suggestions render from; its `--help` surface is
+ * never shown in practice because invoking `<cmd> --help` selects the real
+ * group in the pre-scan. The dummy option exists solely so Commander's
+ * `[options]` suffix appears exactly as it does for the real command.
+ */
+function stubCommand(group: CommandGroup, spec: StubSpec): Command {
+  // `.argument()`, not args in the name string: Commander renders
+  // `"pool <address>"` + options as `pool <address> [options]` in the
+  // parent listing, while the real commands render `pool [options]
+  // <address>`. The .argument() form matches byte-for-byte.
+  const command = new Command(spec.name).description(spec.description);
+  if (spec.args) command.argument(spec.args);
+  if (spec.alias) command.alias(spec.alias);
+  if (spec.options) command.option("--__lazy-stub");
+  command.action(async () => {
+    await redispatch(group, spec.name);
+  });
+  return command;
+}
 
 const program = new Command();
 
@@ -55,38 +495,13 @@ Exit codes: 0 = ok · 1 = failure (doctor: any FAIL) · 2 = update applied,
 restart required.`,
   );
 
-program.addCommand(setupCommand);
-program.addCommand(registerCommand);
-program.addCommand(loginCommand);
-program.addCommand(whoamiCommand);
-program.addCommand(walletCommand);
-program.addCommand(telegramCommand);
-program.addCommand(subscriptionCommand);
-program.addCommand(issueCommand);
-program.addCommand(supportCommand);
-program.addCommand(devCommand);
-program.addCommand(backtestCommand);
-program.addCommand(updateCommand);
-updateCommand.alias("upgrade");
-program.addCommand(versionCommand);
-program.addCommand(feedbackCommand);
-program.addCommand(referralCommand);
-program.addCommand(portfolioCommand);
-program.addCommand(closeCommand);
-program.addCommand(statusCommand);
-program.addCommand(watchCommand);
-program.addCommand(tuiCommand);
-program.addCommand(doctorCommand);
-program.addCommand(resumeCommand);
-program.addCommand(telemetryCommand);
-program.addCommand(configCommand);
-registerPnlAuditCommand(program);
-registerScanDiagCommand(program);
-registerExplorerCommands(program);
-program.addCommand(forensicsCommand);
-program.addCommand(backupCommand);
-program.addCommand(restoreCommand);
-program.addCommand(copyFeedCommand);
-registerCompletionCommand(program);
+const selected = selectGroup(process.argv.slice(2));
+for (const group of GROUPS) {
+  if (selected === "all" || selected === group) {
+    await group.load(program);
+  } else {
+    for (const spec of group.stubs) program.addCommand(stubCommand(group, spec));
+  }
+}
 
 await program.parseAsync();
