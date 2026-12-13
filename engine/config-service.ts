@@ -1503,7 +1503,12 @@ const loadConfig = Effect.gen(function* () {
   const rpcMinIntervalMs = yield* validatedNumber("RPC_MIN_INTERVAL_MS", 0, 250, 10_000);
   // DLMM.create costs 1-2 Solana RPC reads per pool; the lbPair immutable
   // fields do not change, so a longer TTL skips re-creation on repeat cycles.
-  const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 300_000, 3_600_000);
+  // AX-PERF: default 300s → 1800s. The cached DLMM instance's consumed
+  // fields (mints, binStep, decimals) are immutable on-chain; dynamic
+  // values (active bin, bins, reserves, position values) are read fresh
+  // via the sliced-RPC paths and never served from this cache. A 30-min
+  // TTL cuts SDK create crawls ~6x on cold-pool rotations.
+  const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 1_800_000, 3_600_000);
   const paperTrading = yield* Config.Boolean("PAPER_TRADING").pipe(
     Effect.orElseSucceed(() => true),
   );

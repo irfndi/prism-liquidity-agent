@@ -251,7 +251,7 @@ import {
   hotWindowDayKey,
   type VolumeSpikeResult,
 } from "./hot-window.js";
-import { evaluateChurnGuard, type ChurnEntry } from "./churn-guard.js";
+import { evaluateChurnGuard, utcDayStart, type ChurnEntry } from "./churn-guard.js";
 import {
   applyMintAuthorityRunnerCap,
   launchEntrySizeUsd,
@@ -2834,9 +2834,9 @@ function executePaperExit(
         error: `Skipping EXIT for live position in paper mode: ${pos.positionId}`,
       };
     }
-    const positionEvents = deps.db.getPositionEvents
+    const positionEvents = deps.db.getPositionEventsByPosition
       ? yield* deps.db
-          .getPositionEvents(decision.poolAddress)
+          .getPositionEventsByPosition(pos.positionId)
           .pipe(Effect.catch(() => Effect.succeed([])))
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
@@ -4955,6 +4955,53 @@ function recordSignalOutcomeIfKnown(
     .pipe(Effect.catch(() => Effect.void));
 }
 
+/**
+ * AX-PERF: persist the signal snapshot for ENTER decisions only. Outcome
+ * labelling reaches a snapshot exclusively via an ENTER's
+ * entrySignalSnapshotId (recordSignalOutcomeIfKnown at close), and
+ * evolution trains on labelled outcomes — HOLD/REBALANCE/EXIT rows were
+ * written every cycle and never read back. Non-ENTER resolves null (the
+ * cancelled/held paths never consume an id).
+ */
+function saveSignalSnapshotForDecision(
+  db: DbApi,
+  input: {
+    readonly action: ActionType;
+    readonly poolAddress: string;
+    readonly timestamp: number;
+    readonly metrics: PoolMetrics;
+    readonly tvlUsd: number;
+    readonly volatilityStddev: number;
+    readonly binStep: number;
+    readonly confidence: number;
+    readonly positionMode: string | null;
+  },
+): Effect.Effect<number | null, never> {
+  if (input.action !== "ENTER") return Effect.succeed(null);
+  return db
+    .saveSignalSnapshot({
+      poolAddress: input.poolAddress,
+      timestamp: input.timestamp,
+      feeIlRatio: input.metrics.feeIlRatio,
+      volumeAuthenticity: input.metrics.volumeAuthenticity,
+      binUtilization: input.metrics.binUtilization,
+      tvlUsd: input.tvlUsd,
+      tvlVelocity: input.metrics.tvlVelocity,
+      volatilityStddev: input.volatilityStddev,
+      binStep: input.binStep,
+      action: input.action,
+      confidence: input.confidence,
+      positionMode: input.positionMode,
+      // Provenance known-flags (v34): evolution must not train on modeled
+      // values — fee/IL known only when datapi-measured, volume when the
+      // source is measured, bin util when stocked bins were observed.
+      feeIlKnown: hasMeasuredFees(input.metrics),
+      volumeAuthKnown: hasMeasuredVolume(input.metrics),
+      binUtilKnown: input.metrics.binUtilizationKnown,
+    })
+    .pipe(Effect.catch(() => Effect.succeed(null)));
+}
+
 /** Pricing provenance for an unpriced exit (rent unknown vs value unknown). */
 function unpricedPricing(overheadUnknown: boolean, isEmptyReap: boolean) {
   return {
@@ -6839,20 +6886,8 @@ interface PaperLedgerCapital {
   hasEntry: boolean;
 }
 
-function finiteValue(value: number | null | undefined): number | null {
-  return value !== null && value !== undefined && Number.isFinite(value) ? value : null;
-}
-
 function finiteNonNegativeValue(value: number | null | undefined): number | null {
   return value !== null && value !== undefined && finiteNonNegativeNumber(value) ? value : null;
-}
-
-function paperClosedRealizedUsd(positions: ReadonlyArray<PositionRecord>): number {
-  return positions.reduce(
-    (sum, pos) =>
-      pos.positionPubKey === null ? sum + (finiteValue(pos.realizedPnlUsd) ?? 0) : sum,
-    0,
-  );
 }
 
 function paperFreshScaleInUsd(
@@ -6929,9 +6964,11 @@ function loadPaperCashLedger(
   allPositions: ReadonlyArray<PositionRecord>,
 ): Effect.Effect<number, never, never> {
   return Effect.gen(function* () {
-    const closedPaperPositions = yield* db
-      .getClosedPositions()
-      .pipe(Effect.catch(() => Effect.succeed([])));
+    // AX-PERF: SQL SUM over closed paper rows (the JS reduce below only
+    // needed the total, not every closed row).
+    const closedPaperRealizedUsd = yield* db
+      .getPaperClosedRealizedSum()
+      .pipe(Effect.catch(() => Effect.succeed(0)));
     const openPaperPositions = allPositions.filter((pos) => pos.positionPubKey === null);
     const openPaperIds = new Set(openPaperPositions.map((pos) => pos.positionId));
     const openPaperById = new Map(openPaperPositions.map((pos) => [pos.positionId, pos]));
@@ -6951,10 +6988,7 @@ function loadPaperCashLedger(
       0,
     );
     return Math.max(
-      seedUsd +
-        paperClosedRealizedUsd(closedPaperPositions) -
-        openPaperCapitalUsd -
-        openPaperRebalanceCostsUsd,
+      seedUsd + closedPaperRealizedUsd - openPaperCapitalUsd - openPaperRebalanceCostsUsd,
       0,
     );
   });
@@ -7139,6 +7173,13 @@ export const program = Effect.gen(function* () {
   // shutdown report bypasses the throttle (separate call site).
   let lastHeartbeatAtMs = 0;
   const HEARTBEAT_MIN_INTERVAL_MS = 900_000;
+  // AX-PERF: fallen-angel discovery previously fetched a fresh discovery
+  // page EVERY cycle (1,440 fetches/day at 60 s cadence, each followed by
+  // per-pool signal consults). A 30-min cadence matches the market
+  // universe refresh; qualified candidates persist in the scan set
+  // between refreshes, and scanOrdinal still advances so pages rotate.
+  let lastFallenAngelRefreshAtMs = 0;
+  const FALLEN_ANGEL_REFRESH_INTERVAL_MS = 30 * 60_000;
   // Lower bound (epoch ms) of the next per-cycle PnL audit window. Advances
   // after every completed audit so closes from cycles that never reach
   // finalizeScanCycle (empty scan set after the settlement phase) are still
@@ -7629,6 +7670,9 @@ export const program = Effect.gen(function* () {
   // active set is rebuilt each cycle from these + eligible candidates + held
   // positions (exits must never stall).
   let marketRankedPools: ReadonlyArray<MarketPoolRank> = [];
+  // AX-PERF: address index over marketRankedPools, rebuilt at each refresh
+  // assignment — runnerExemptMintSet previously linear-scanned per pool.
+  let marketRankedByAddress = new Map<string, MarketPoolRank>();
   // BR7: universe-row stats cache for per-pool detail reuse (positionless
   // pools only — see resolvePoolStats). Rebuilt on each successful refresh;
   // entries carry the refresh timestamp so reuse is age-bounded and the
@@ -7757,13 +7801,11 @@ export const program = Effect.gen(function* () {
   // Bare marketScanPools membership evaluated equally-hot watchlist pools on
   // the normal lane, where [ta-gate] blocked them forever (field: PUNCH/SOL
   // measured APR ~8600%, [ta-gate] 161x, 0 executed).
-  const runnerAdmittedPoolSet = (): ReadonlySet<string> =>
-    new Set([
-      ...approvedPoolAddresses,
-      ...marketScanPools,
-      ...autonomousCandidatePools,
-      ...launchScanPools,
-    ]);
+  // AX-PERF: built once per rebuildPoolsToScan (all four source sets are
+  // mutated only by the cycle-start refreshes that precede the rebuild),
+  // instead of a fresh 4-set spread per pool evaluation.
+  let runnerAdmittedPoolsCache: ReadonlySet<string> = new Set(approvedPoolAddresses);
+  const runnerAdmittedPoolSet = (): ReadonlySet<string> => runnerAdmittedPoolsCache;
 
   // Rebuild the active scan set via the pure buildActiveScanSet helper
   // (engine/scan-set.ts): the approved (watchlist) snapshot, the market-scan
@@ -7786,6 +7828,12 @@ export const program = Effect.gen(function* () {
       launchScanPools,
       heldPoolAddresses: heldPools,
     });
+    runnerAdmittedPoolsCache = new Set([
+      ...approvedPoolAddresses,
+      ...marketScanPools,
+      ...autonomousCandidatePools,
+      ...launchScanPools,
+    ]);
   };
   const refreshPoolsToScan = (reconcileResult: PositionReconcileResult) => {
     unresolvedPoolAddresses = new Set(reconcileResult.unresolvedPoolAddresses);
@@ -8021,6 +8069,9 @@ export const program = Effect.gen(function* () {
   const refreshFallenAngelCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.fallenAngelEnabled !== true || !shouldDiscoverPools(config)) return;
+      const refreshNow = Date.now();
+      if (refreshNow - lastFallenAngelRefreshAtMs < FALLEN_ANGEL_REFRESH_INTERVAL_MS) return;
+      lastFallenAngelRefreshAtMs = refreshNow;
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const discovered = yield* (
         adapter
@@ -9571,6 +9622,7 @@ export const program = Effect.gen(function* () {
         resolveMarketScanConfig(config),
       );
       marketRankedPools = ranked;
+      marketRankedByAddress = new Map(ranked.map((r) => [r.pool.address, r]));
       const activeCount = resolveMarketActiveCount(config);
       marketScanPools.clear();
       for (const rank of ranked.slice(0, activeCount)) {
@@ -9713,12 +9765,13 @@ export const program = Effect.gen(function* () {
     Effect.Success<ReturnType<typeof db.getClosedPositions>>,
     never
   > {
-    // The closed ledger is newest-first. Reuse one per-cycle snapshot for
-    // both portfolio-wide and pool-local PnL guards. A read failure fails
-    // open here; it must not prevent existing positions from reaching EXIT
-    // evaluation.
+    // AX-PERF: the full closed ledger (unbounded history, ~40 cols/row) is
+    // fetched only for the pool-local PnL kill switches, which genuinely
+    // need per-pool history. The rolling halt reads its newest-window
+    // realizations directly in SQL (getRecentClosedRealizations). A read
+    // failure fails open here; it must not prevent existing positions from
+    // reaching EXIT evaluation.
     const needsClosedLedger =
-      (config.realizedPnLHaltEnabled ?? false) ||
       (config.poolPnlKillSwitchEnabled ?? false) ||
       (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
     if (!needsClosedLedger) return Effect.succeed([]);
@@ -9783,26 +9836,25 @@ export const program = Effect.gen(function* () {
   // deadlocked at 0 open positions (no new closes can net it back up) lifts
   // immediately and only fresh post-override losses can re-arm it. A missing
   // or unreadable baseline fails open to the legacy whole-ledger window.
-  function evaluateCycleRealizedPnlHalt(
-    closedPositionsForCycle: Effect.Success<ReturnType<typeof db.getClosedPositions>>,
-  ): Effect.Effect<boolean, never> {
+  function evaluateCycleRealizedPnlHalt(): Effect.Effect<boolean, never> {
     if (!(config.realizedPnLHaltEnabled ?? false)) return Effect.succeed(false);
     return Effect.gen(function* () {
       const rawOverride = yield* db
         .getMetadata(REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       const sinceClosedAtMs = parseRealizedPnlHaltOverrideBaseline(rawOverride);
-      const closesForHalt = closedPositionsForCycle.map((p) => ({
-        realizedPnlUsd: p.realizedPnlUsd,
-        realizedPnlSol: p.realizedPnlSol,
-        closedAt: p.closedAt ?? p.paperExitedAt,
-      }));
       // AX-R denomination switch: a negative SOL threshold sums SOL-denominated
       // closes instead of USD (SOL beta never trips/clears the halt); 0 keeps
       // the USD path byte-identical.
       const solThreshold = config.realizedPnLHaltThresholdSol ?? 0;
       const useSol = solThreshold < 0;
       const haltWindow = config.realizedPnLHaltWindow ?? 100;
+      // AX-PERF: newest-window known realizations from SQL (baseline +
+      // null/finite filtering SQL-side, identical ordering semantics);
+      // the JS rolling functions re-apply the same filters idempotently.
+      const closesForHalt = yield* db
+        .getRecentClosedRealizations({ limit: haltWindow, useSol, sinceClosedAtMs })
+        .pipe(Effect.catch(() => Effect.succeed([])));
       const halted = useSol
         ? rollingRealizedPnlHaltSignalSol(closesForHalt, haltWindow, solThreshold, {
             sinceClosedAtMs,
@@ -10381,13 +10433,15 @@ export const program = Effect.gen(function* () {
       }
       cycle.completedAt = Date.now();
       yield* auditCycleCloses();
-      // Prune expired memories after each cycle
-      yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
+      // AX-PERF: expired-memory pruning moved into the daily retention
+      // block below (was a full vec scan every cycle; recall already
+      // filters expired rows in JS, and TTLs are day-scale).
       // Prune pool_snapshots past the retention window (they grow every
       // cycle). Runs at most once per day; the first cycle prunes immediately.
       const nowForPrune = Date.now();
       if (nowForPrune - lastSnapshotPruneAt > SNAPSHOT_PRUNE_INTERVAL_MS) {
         lastSnapshotPruneAt = nowForPrune;
+        yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
         const cutoff = nowForPrune - config.snapshotRetentionDays * 86_400_000;
         const pruned = yield* db.pruneSnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
         if (pruned > 0) {
@@ -10460,7 +10514,7 @@ export const program = Effect.gen(function* () {
       }
       assessCycleHerding();
       const closedPositionsForCycle = yield* readClosedLedgerForCycle();
-      const cycleRealizedPnlHalted = yield* evaluateCycleRealizedPnlHalt(closedPositionsForCycle);
+      const cycleRealizedPnlHalted = yield* evaluateCycleRealizedPnlHalt();
       yield* runPoolPnlKillSwitch(closedPositionsForCycle);
 
       const cycle: AgentCycle = {
@@ -11046,7 +11100,11 @@ export const program = Effect.gen(function* () {
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const previousSnapshots = yield* (
         db
-          .getSnapshots(poolAddress, pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS, pool.timestamp)
+          .getLightSnapshots(
+            poolAddress,
+            pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
+            pool.timestamp,
+          )
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<PoolSnapshot>)))
@@ -11268,7 +11326,7 @@ export const program = Effect.gen(function* () {
       // come from the ranked universe row (PoolState/datapiStats carry none);
       // unknown holders fail closed inside the predicate.
       function runnerExemptMintSet(): ReadonlySet<string> {
-        const discovered = marketRankedPools.find((r) => r.pool.address === poolAddress)?.pool;
+        const discovered = marketRankedByAddress.get(poolAddress)?.pool;
         const holdersFor = (mint: string): number | undefined =>
           discovered === undefined
             ? undefined
@@ -11678,13 +11736,24 @@ export const program = Effect.gen(function* () {
           return null;
         }
       }
-      // Check memory for warnings
-      const warnings = yield* memory
-        .getRelevantContext(`warnings for pool ${poolAddress}`, 3, poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const hasRecentWarning = warnings.some(
-        (w) => w.category === "warning" && w.createdAt > Date.now() - 7 * 24 * 60 * 60 * 1000,
-      );
+      // Check memory for warnings. AX-PERF: the KNN recall (embedding +
+      // expanding-window vec0 queries) only feeds the agent prompt; when
+      // agentic mode is off, the deterministic boolean is a SQL existence
+      // check and no recall runs at all. Fail-open to false either way.
+      const warnings =
+        config.agentiveMode === true
+          ? yield* memory
+              .getRelevantContext(`warnings for pool ${poolAddress}`, 3, poolAddress)
+              .pipe(Effect.catch(() => Effect.succeed([])))
+          : [];
+      const hasRecentWarning =
+        config.agentiveMode === true
+          ? warnings.some(
+              (w) => w.category === "warning" && w.createdAt > Date.now() - 7 * 24 * 60 * 60 * 1000,
+            )
+          : yield* db
+              .hasRecentPoolWarning(poolAddress, Date.now() - 7 * 24 * 60 * 60 * 1000)
+              .pipe(Effect.catch(() => Effect.succeed(false)));
       return { metrics, warnings, hasRecentWarning, entryEligible };
     });
   }
@@ -11693,30 +11762,13 @@ export const program = Effect.gen(function* () {
   function readHotWindowDayState(nowMs: number, dailyLossHaltUsd: number) {
     return Effect.gen(function* () {
       // Daily loss halt: sum today's closed hot-window realized PnL.
+      // AX-PERF: SQL-side sum over today's hot-window closes (UTC day window
+      // == hotWindowDayKey equality) instead of the full closed ledger.
       let halted = false;
-      const closedHot = yield* db.getClosedPositions().pipe(
-        Effect.catch(() =>
-          Effect.succeed(
-            // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-            [] as ReadonlyArray<{
-              positionMode?: string | null;
-              closedAt: number | null;
-              paperExitedAt: number | null;
-              realizedPnlUsd: number | null;
-            }>,
-          ),
-        ),
-      );
-      const todayClosed: Array<{ at: number; realized: number }> = closedHot
-        .filter((r) => r.positionMode === "hot-window")
-        .map((r) => ({
-          at: r.closedAt ?? r.paperExitedAt ?? 0,
-          realized: r.realizedPnlUsd ?? 0,
-        }));
       const dayKey = hotWindowDayKey(nowMs);
-      let todaysRealizedHot = 0;
-      for (const r of todayClosed)
-        if (hotWindowDayKey(r.at) === dayKey) todaysRealizedHot += r.realized;
+      const todaysRealizedHot = yield* db
+        .getHotWindowRealizedSumSince(utcDayStart(nowMs))
+        .pipe(Effect.catch(() => Effect.succeed(0)));
       if (todaysRealizedHot < -dailyLossHaltUsd) halted = true;
       // Trip budget for today.
       const tripsRaw = yield* db
@@ -11812,12 +11864,14 @@ export const program = Effect.gen(function* () {
             30 * 60_000,
             (hotCfg.volumeSpike.baselineWindow + 3) * (config.scanIntervalMs ?? 600_000),
           );
-          const volSnaps = yield* db.getSnapshots(poolAddress, nowMs - volWindowMs, nowMs).pipe(
-            Effect.catch(() =>
-              // SAFETY: The fallback literal satisfies the declared readonly array type.
-              Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
-            ),
-          );
+          const volSnaps = yield* db
+            .getLightSnapshots(poolAddress, nowMs - volWindowMs, nowMs)
+            .pipe(
+              Effect.catch(() =>
+                // SAFETY: The fallback literal satisfies the declared readonly array type.
+                Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
+              ),
+            );
           const measuredVols = volSnaps
             .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
             .map((s) => s.volume24hUsd);
@@ -12431,11 +12485,13 @@ export const program = Effect.gen(function* () {
           // fees (pnl.ts), so crediting the value column too would double-add.
           function accruePaperPositionFees(): Effect.Effect<void, never> {
             return Effect.gen(function* () {
-              if (!(
-                config.paperTrading &&
-                pos.positionPubKey == null &&
-                pool.statsSource === "datapi"
-              )) {
+              if (
+                !(
+                  config.paperTrading &&
+                  pos.positionPubKey == null &&
+                  pool.statsSource === "datapi"
+                )
+              ) {
                 return;
               }
               const now = Date.now();
@@ -12474,7 +12530,19 @@ export const program = Effect.gen(function* () {
           }
 
           yield* accruePaperPositionFees();
-          yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+          // AX-PERF: narrow cycle-state write (mark/peak/fees/OOR) instead
+          // of the 39-column savePosition upsert for every held position
+          // every cycle. Lifecycle transitions keep using savePosition.
+          yield* persist(
+            `updatePositionCycleState ${pos.positionId}`,
+            db.updatePositionCycleState(pos.positionId, {
+              currentValueUsd: pos.currentValueUsd,
+              highestValueUsd: pos.highestValueUsd,
+              cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+              outOfRangeSince: pos.outOfRangeSince,
+              oorCycleCount: pos.oorCycleCount,
+            }),
+          );
         });
       }
 
@@ -12829,11 +12897,13 @@ export const program = Effect.gen(function* () {
         launchLifecycle: LifecycleExit | null,
       ): Effect.Effect<AgentDecision | null, never> {
         if (launchLifecycle !== null) return Effect.succeed(null);
-        if (!(
-          pos.launchRunner === true &&
-          (config.launchRunnerScaleInEnabled !== false ||
-            config.launchWinnerScaleInEnabled === true)
-        )) {
+        if (
+          !(
+            pos.launchRunner === true &&
+            (config.launchRunnerScaleInEnabled !== false ||
+              config.launchWinnerScaleInEnabled === true)
+          )
+        ) {
           return Effect.succeed(null);
         }
         function sizeRunnerTopUp(): number {
@@ -12966,7 +13036,7 @@ export const program = Effect.gen(function* () {
               TA_EXHAUSTION_MIN_POINTS * 2 * (config.scanIntervalMs ?? 600_000),
             );
             const taSnaps = yield* db
-              .getSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
+              .getLightSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
               .pipe(
                 Effect.catch(() =>
                   // SAFETY: The fallback literal satisfies the declared readonly array type.
@@ -13055,7 +13125,9 @@ export const program = Effect.gen(function* () {
           // charge them; a read failure matches the close path (caught → 0).
           function readTaRebalanceCosts(position: PositionRecord): Effect.Effect<number, never> {
             if (taLiveAccounting(position)) return Effect.succeed(0);
-            return db.getPositionEvents(poolAddress).pipe(
+            // AX-PERF: this position's events only (position_id index) —
+            // the pool-wide history read grew with every pool round-trip.
+            return db.getPositionEventsByPosition(position.positionId).pipe(
               Effect.map((events) => paperRebalanceCostsUsd(events, position.positionId)),
               Effect.catch(() => Effect.succeed(0)),
             );
@@ -13384,12 +13456,14 @@ export const program = Effect.gen(function* () {
         pos: PositionRecord,
       ): Effect.Effect<AgentDecision | null, Error> {
         const yieldWindowMature = economicExitMature(pos);
-        if (!(
-          yieldWindowMature &&
-          pos.positionMode !== "launch" &&
-          pool.statsSource === "datapi" &&
-          poolFeeAprPct > 0
-        )) {
+        if (
+          !(
+            yieldWindowMature &&
+            pos.positionMode !== "launch" &&
+            pool.statsSource === "datapi" &&
+            poolFeeAprPct > 0
+          )
+        ) {
           return Effect.succeed(null);
         }
         return Effect.gen(function* () {
@@ -13698,7 +13772,7 @@ export const program = Effect.gen(function* () {
             TA_EXHAUSTION_MIN_POINTS * 2 * (config.scanIntervalMs ?? 600_000),
           );
           const taSnaps = yield* db
-            .getSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
+            .getLightSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
             .pipe(
               Effect.catch(() =>
                 // SAFETY: The fallback literal satisfies the declared readonly array type.
@@ -13882,18 +13956,11 @@ export const program = Effect.gen(function* () {
       );
       const dayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
       const dayKey = new Date(dayStart).toISOString().slice(0, 10);
-      const closedToday = yield* db
-        .getClosedPositions()
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const realizedTodayUsd = closedToday.reduce(
-        (sum, position) =>
-          position.closedAt !== null &&
-          position.closedAt >= dayStart &&
-          position.realizedPnlUsd !== null
-            ? sum + position.realizedPnlUsd
-            : sum,
-        0,
-      );
+      // AX-PERF: SQL SUM over today's closes instead of materializing the
+      // whole closed ledger to sum one day.
+      const realizedTodayUsd = yield* db
+        .getDailyRealizedPnlSum(dayStart)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
       const drawdownOutcome = yield* evaluateDailyDrawdown();
       dailyDrawdownPct = drawdownOutcome.dailyDrawdownPct;
       const recentPnlUsd = openPositions.reduce((sum, pos) => sum + pos.unrealizedPnlUsd, 0);
@@ -14301,12 +14368,11 @@ export const program = Effect.gen(function* () {
       ): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           if (pos.lastRebalanceAt > 0) return false;
-          const snaps = yield* db
-            .getSnapshots(poolAddress, pos.timestamp, Date.now())
-            .pipe(Effect.catch(() => Effect.succeed([])));
-          return snaps.some(
-            (s) => s.activeBinId >= pos.lowerBinId && s.activeBinId <= pos.upperBinId,
-          );
+          // AX-PERF: SQL EXISTS over the position's lifetime instead of
+          // loading every snapshot since entry to run `.some` over them.
+          return yield* db
+            .existsSnapshotInBinRange(poolAddress, pos.timestamp, pos.lowerBinId, pos.upperBinId)
+            .pipe(Effect.catch(() => Effect.succeed(false)));
         });
       }
 
@@ -14841,18 +14907,21 @@ export const program = Effect.gen(function* () {
           return Effect.succeed(false);
         }
         return Effect.gen(function* () {
-          const closedLedger = yield* db.getClosedPositions().pipe(
-            Effect.catch(() =>
-              // SAFETY: The fallback literal satisfies the declared readonly array type.
-              Effect.succeed([] as ReadonlyArray<PositionRecord>),
-            ),
-          );
+          // AX-PERF: today's closed-entry count from SQL (one pool, one day)
+          // instead of materializing the whole closed ledger per ENTER check.
+          // The guard only counts entries opened today, so closed rows are
+          // represented by their count at today's day-start.
+          const dayStartMs = utcDayStart(Date.now());
+          const closedTodayCount = yield* db
+            .countPoolClosedEntriesOpenedOnDay(poolAddress, dayStartMs)
+            .pipe(Effect.catch(() => Effect.succeed(0)));
           // Count BOTH closed rows and currently-open tracked positions on
           // this pool — an ENTER made earlier today that is still open must
           // consume the daily budget too.
-          const churnHistory: Array<ChurnEntry> = closedLedger
-            .filter((p) => p.poolAddress === poolAddress)
-            .map((p) => ({ openedAt: p.timestamp, closed: true }));
+          const churnHistory: Array<ChurnEntry> = Array.from({ length: closedTodayCount }, () => ({
+            openedAt: dayStartMs,
+            closed: true,
+          }));
           for (const p of trackedPositions.values()) {
             if (p.poolAddress === poolAddress && p.positionMode !== "hot-window") {
               churnHistory.push({ openedAt: p.timestamp, closed: false });
@@ -15279,14 +15348,16 @@ export const program = Effect.gen(function* () {
           // thesis IS post-drawdown entry. Applies to the NORMAL/market lane only.
           function checkDriftEnterGate(): Effect.Effect<boolean, never> {
             return Effect.gen(function* () {
-              if (!(
-                !isMarketRunner(poolAddress) &&
-                !launchScanPools.has(poolAddress) &&
-                driftGateRejected(
-                  netDriftBins,
-                  config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+              if (
+                !(
+                  !isMarketRunner(poolAddress) &&
+                  !launchScanPools.has(poolAddress) &&
+                  driftGateRejected(
+                    netDriftBins,
+                    config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+                  )
                 )
-              )) {
+              ) {
                 return false;
               }
               console.info(
@@ -15323,11 +15394,13 @@ export const program = Effect.gen(function* () {
           // from EVERY ENTER gate when feeIlRatioKnown=false (datapi-only).
           function checkFeeIlEnterGate(): Effect.Effect<boolean, never> {
             return Effect.gen(function* () {
-              if (!(
-                config.ilProtectionEnabled === true &&
-                hasMeasuredFees(metrics) &&
-                feeIlRatio < config.minFeeIlRatio
-              )) {
+              if (
+                !(
+                  config.ilProtectionEnabled === true &&
+                  hasMeasuredFees(metrics) &&
+                  feeIlRatio < config.minFeeIlRatio
+                )
+              ) {
                 return false;
               }
               yield* audit
@@ -15796,11 +15869,13 @@ export const program = Effect.gen(function* () {
                   launchSizeUsd: number,
                 ): Effect.Effect<boolean, never> {
                   return Effect.gen(function* () {
-                    if (!(
-                      config.marketScanRunnerEnabled === true &&
-                      hasMeasuredFees(metrics) &&
-                      launchSizeUsd > 0
-                    )) {
+                    if (
+                      !(
+                        config.marketScanRunnerEnabled === true &&
+                        hasMeasuredFees(metrics) &&
+                        launchSizeUsd > 0
+                      )
+                    ) {
                       return false;
                     }
                     const entryNetPct = computePositionNetDailyPct(
@@ -16825,11 +16900,13 @@ export const program = Effect.gen(function* () {
                 decision.positionId,
                 trackedPositions,
               );
-              if (!(
-                validation.valid &&
-                validation.adjustedDecision?.action === "REBALANCE" &&
-                gatePos !== undefined
-              )) {
+              if (
+                !(
+                  validation.valid &&
+                  validation.adjustedDecision?.action === "REBALANCE" &&
+                  gatePos !== undefined
+                )
+              ) {
                 return validation;
               }
               const positionCenter = (gatePos.lowerBinId + gatePos.upperBinId) / 2;
@@ -17445,29 +17522,17 @@ export const program = Effect.gen(function* () {
           }
 
           const signalTimestamp = Date.now();
-          const signalSnapshotId = yield* db
-            .saveSignalSnapshot({
-              poolAddress,
-              timestamp: signalTimestamp,
-              feeIlRatio: metrics.feeIlRatio,
-              volumeAuthenticity: metrics.volumeAuthenticity,
-              binUtilization: metrics.binUtilization,
-              tvlUsd: pool.tvlUsd,
-              tvlVelocity: metrics.tvlVelocity,
-              volatilityStddev,
-              binStep: pool.binStep,
-              action: decision.action,
-              confidence: decision.confidence,
-              positionMode: decision.positionMode ?? null,
-              // Provenance known-flags (v34): evolution must not train on
-              // modeled values — fee/IL known only when datapi-measured,
-              // volume when the source is measured, bin util when stocked
-              // bins were observed.
-              feeIlKnown: hasMeasuredFees(metrics),
-              volumeAuthKnown: hasMeasuredVolume(metrics),
-              binUtilKnown: metrics.binUtilizationKnown,
-            })
-            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const signalSnapshotId = yield* saveSignalSnapshotForDecision(db, {
+            action: decision.action,
+            poolAddress,
+            timestamp: signalTimestamp,
+            metrics,
+            tvlUsd: pool.tvlUsd,
+            volatilityStddev,
+            binStep: pool.binStep,
+            confidence: decision.confidence,
+            positionMode: decision.positionMode ?? null,
+          });
 
           // Execute
           let executed = false;
@@ -18103,12 +18168,14 @@ export const program = Effect.gen(function* () {
 
           function armDailyDrawdownPause(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
-              if (!(
-                autonomousExecution &&
-                activeSafetyPause?.resolvedAt !== null &&
-                config.maxDailyDrawdownPct > 0 &&
-                dailyDrawdownPct >= config.maxDailyDrawdownPct
-              )) {
+              if (
+                !(
+                  autonomousExecution &&
+                  activeSafetyPause?.resolvedAt !== null &&
+                  config.maxDailyDrawdownPct > 0 &&
+                  dailyDrawdownPct >= config.maxDailyDrawdownPct
+                )
+              ) {
                 return;
               }
               activeSafetyPause = {

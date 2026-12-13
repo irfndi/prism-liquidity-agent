@@ -199,6 +199,21 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
+  // AX-PERF: explicit WAL tuning (previously only WAL was set, leaving
+  // SQLite defaults: FULL synchronous = one fsync per autocommit write —
+  // audit/snapshot/signal inserts measured ~1.25 ms each on APFS).
+  // NORMAL in WAL remains atomic and survives application crashes; the
+  // only loss window is OS crash/power loss of the most recent commits.
+  // cache_size -16000 = 16 MB page cache (default was 2 MB, thrashing on
+  // windowed snapshot/audit reads); mmap avoids read syscalls for scans;
+  // busy_timeout lets CLI readers/writers contend with the engine instead
+  // of failing SQLITE_BUSY; temp_store keeps sorts/prunes in RAM.
+  db.exec("PRAGMA synchronous = NORMAL;");
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec("PRAGMA cache_size = -16000;");
+  db.exec("PRAGMA temp_store = MEMORY;");
+  db.exec("PRAGMA mmap_size = 268435456;");
+  db.exec("PRAGMA wal_autocheckpoint = 4000;");
   // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
   // metadata; on multi-user boxes they must not be world-readable (sqlite
   // creates them 644 under a default umask). Best-effort, never fatal.
@@ -1245,6 +1260,25 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
         !hasColumn(db, "positions", "settlement_close_sol_proceeds_usd")
       ) {
         db.exec("ALTER TABLE positions ADD COLUMN settlement_close_sol_proceeds_usd REAL");
+      }
+    },
+  },
+  {
+    // AX-PERF: index hygiene. (pool_address,timestamp) existed twice
+    // (idx_snapshots_pool_time + uniq_snapshots_pool_time) — every snapshot
+    // insert maintained both. Drop the non-unique duplicate. Add
+    // timestamp-leading indexes so prune-by-age (pool_snapshots/audit) and
+    // getRecentAudit's global ORDER BY timestamp DESC stop full-scanning
+    // the largest tables.
+    version: 36,
+    name: "perf_index_hygiene",
+    up(db) {
+      db.exec("DROP INDEX IF EXISTS idx_snapshots_pool_time");
+      if (hasTable(db, "pool_snapshots")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_timestamp ON pool_snapshots(timestamp)");
+      }
+      if (hasTable(db, "audit")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit(timestamp)");
       }
     },
   },

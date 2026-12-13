@@ -2526,7 +2526,7 @@ export const makeAdapterLive = (
           )
         : null;
 
-      const DLMM_CACHE_TTL_MS = 5 * 60 * 1000;
+      const DLMM_CACHE_TTL_MS = 30 * 60 * 1000;
       const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
       const rpcIntervalMs = config.rpcMinIntervalMs ?? RPC_MIN_INTERVAL_MS;
       let rpcRoundRobinCursor = 0;
@@ -3305,9 +3305,20 @@ export const makeAdapterLive = (
       // Persist a resolved token metadata to the in-memory cache (and, best
       // effort, to SQLite so the keyed Helius lookup is not repeated after a
       // restart). Fail-open: a persistence error never fails the lookup.
+      // AX-PERF: whole-map persistence is debounced to at most once per
+      // 60 s. Previously EVERY newly resolved mint serialized the entire
+      // cache map and rewrote the metadata row — O(N) write per mint,
+      // O(N²) over a market-scan lifetime with rotating universes. The
+      // cache is best-effort by design (a crash loses ≤60 s of new mints,
+      // which simply re-resolve on next lookup).
+      let lastTokenMetaPersistAt = 0;
+      const TOKEN_META_PERSIST_MIN_INTERVAL_MS = 60_000;
       function persistTokenMeta(mint: string, meta: TokenMeta): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           tokenMetaCache.set(mint, { meta, fetchedAt: Date.now() });
+          const now = Date.now();
+          if (now - lastTokenMetaPersistAt < TOKEN_META_PERSIST_MIN_INTERVAL_MS) return;
+          lastTokenMetaPersistAt = now;
           yield* savePersistedCache(db, TOKEN_META_NAMESPACE, tokenMetaCache).pipe(
             Effect.catch(() => Effect.void),
           );

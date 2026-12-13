@@ -25,7 +25,14 @@ export interface LogEntry {
   data?: LoggableData;
 }
 
-const AUDIT_PATH = getPrismLogsPath();
+// AX-PERF: resolve the audit path lazily on first emit (was module-load),
+// so env-based redirection (PRISM_LOGS_DIR in tests) applies regardless of
+// import order.
+let auditPath: string | null = null;
+function getAuditPath(): string {
+  auditPath ??= getPrismLogsPath();
+  return auditPath;
+}
 let auditStream: fs.WriteStream | null = null;
 
 /**
@@ -39,13 +46,14 @@ let auditBytesWritten = 0;
 
 function getAuditStream(): fs.WriteStream {
   if (!auditStream) {
-    fs.mkdirSync(path.dirname(AUDIT_PATH), { recursive: true, mode: 0o700 });
+    const auditPathNow = getAuditPath();
+    fs.mkdirSync(path.dirname(auditPathNow), { recursive: true, mode: 0o700 });
     try {
-      auditBytesWritten = fs.statSync(AUDIT_PATH).size;
+      auditBytesWritten = fs.statSync(auditPathNow).size;
     } catch {
       auditBytesWritten = 0;
     }
-    auditStream = fs.createWriteStream(AUDIT_PATH, { flags: "a" });
+    auditStream = fs.createWriteStream(auditPathNow, { flags: "a" });
   }
   return auditStream;
 }
@@ -55,7 +63,8 @@ function rotateAuditTrailIfNeeded(): void {
   try {
     auditStream?.end();
     auditStream = null;
-    fs.renameSync(AUDIT_PATH, `${AUDIT_PATH}.1`);
+    const auditPathNow = getAuditPath();
+    fs.renameSync(auditPathNow, `${auditPathNow}.1`);
   } catch {
     // Keep appending to the existing stream/file on any rotation failure.
   } finally {
@@ -75,6 +84,24 @@ const RESET = "\x1b[0m";
 const COLOR_ENABLED =
   (process.stdout.isTTY === true || process.stderr.isTTY === true) &&
   process.env.NO_COLOR === undefined;
+const IS_TTY = process.stdout.isTTY === true || process.stderr.isTTY === true;
+
+function echoLogLine(level: LogLevel, line: string, data?: LoggableData): void {
+  // AX-PERF: debug lines are audit-file-only when stdout is not a TTY.
+  // Piped contexts (engine.log redirect, systemd, agent capture, tests)
+  // previously paid util.inspect formatting + a second disk write for
+  // every debug line on top of the JSONL audit write. The audit trail
+  // still records every level; info/warn/error always echo.
+  if (level !== "debug" || IS_TTY) {
+    if (level === "error") {
+      console.error(line, data ?? "");
+    } else if (level === "warn") {
+      console.warn(line, data ?? "");
+    } else {
+      console.log(line, data ?? "");
+    }
+  }
+}
 
 function emit(level: LogLevel, component: string, msg: string, data?: LoggableData) {
   const entry: LogEntry = {
@@ -90,17 +117,13 @@ function emit(level: LogLevel, component: string, msg: string, data?: LoggableDa
   const tag = `${color}[${level.toUpperCase().padEnd(5)}]${reset}`;
   const comp = COLOR_ENABLED ? `\x1b[35m[${component}]${RESET}` : `[${component}]`;
   const line = `${entry.ts} ${tag} ${comp} ${msg}`;
-  if (level === "error") {
-    console.error(line, data ?? "");
-  } else if (level === "warn") {
-    console.warn(line, data ?? "");
-  } else {
-    console.log(line, data ?? "");
-  }
+  echoLogLine(level, line, data);
 
   rotateAuditTrailIfNeeded();
   const lineOut = JSON.stringify(entry) + "\n";
-  auditBytesWritten += Buffer.byteLength(lineOut);
+  // UTF-16 length ≈ byte length for the ASCII-dominated trail; a slight
+  // overestimate on non-ASCII data only rotates marginally early.
+  auditBytesWritten += lineOut.length;
   getAuditStream().write(lineOut);
 }
 

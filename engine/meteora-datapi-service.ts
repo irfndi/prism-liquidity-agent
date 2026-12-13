@@ -332,11 +332,25 @@ export const MeteoraDatapiLive = Layer.effect(
       }
     }
 
+    // AX-PERF: outage breaker (mirrors the DexScreener client). Without it,
+    // a Data API outage made EVERY pool pay a 10 s-timeout fetch with 2
+    // retries, serialized into the scan cycle (minutes of pure waiting per
+    // cycle at 30 pools). After 3 consecutive failures the breaker opens
+    // for 30 s: calls fail through to the next stats source immediately.
+    // Any success resets the counter and closes it.
+    const BREAKER_FAILURE_THRESHOLD = 3;
+    const BREAKER_OPEN_MS = 30_000;
+    let consecutiveFailures = 0;
+    let breakerOpenUntilMs = 0;
+
     const getPoolData = (poolAddress: string): Effect.Effect<MeteoraPoolStats | null, never> => {
       prunePoolStatsCache();
       const cached = poolStatsCache.get(poolAddress);
       if (cached && Date.now() - cached.fetchedAt < POOL_STATS_CACHE_TTL_MS) {
         return Effect.succeed(cached.stats);
+      }
+      if (Date.now() < breakerOpenUntilMs) {
+        return Effect.succeed(null);
       }
       const url = `${baseUrl}/pools/${poolAddress}`;
       const fetchJson = retryEffectWithBackoff(
@@ -366,11 +380,18 @@ export const MeteoraDatapiLive = Layer.effect(
         }),
         Effect.tap((stats) =>
           Effect.sync(() => {
+            consecutiveFailures = 0;
+            breakerOpenUntilMs = 0;
             poolStatsCache.set(poolAddress, { stats, fetchedAt: Date.now() });
           }),
         ),
         Effect.catch((err) =>
           Effect.sync(() => {
+            consecutiveFailures++;
+            if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+              breakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
+              consecutiveFailures = 0;
+            }
             logger.warn("Meteora Data API unavailable — falling back to heuristic pool stats", {
               pool: poolAddress,
               error: String(err),

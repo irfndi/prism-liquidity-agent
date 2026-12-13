@@ -46,7 +46,8 @@
     "verify:lean": "(cd native/lean && lake build)",
     "verify:tla": "bash scripts/tla-verify.sh",
     "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts",
-    "test:mutation": "bun run scripts/mutation-smoke.ts"
+    "test:mutation": "bun run scripts/mutation-smoke.ts",
+    "perf": "bun scripts/perf-bench.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",

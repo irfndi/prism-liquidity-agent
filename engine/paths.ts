@@ -115,6 +115,9 @@ export function getPrismDbPath(): string {
 }
 
 export function getPrismLogsDir(): string {
+  // AX-PERF: explicit override (tests redirect logs to a tmp dir instead of
+  // appending test fixtures to the live audit trail / paying live-path IO).
+  if (process.env.PRISM_LOGS_DIR) return path.resolve(process.env.PRISM_LOGS_DIR);
   return path.join(getPrismDataDir(), "logs");
 }
 

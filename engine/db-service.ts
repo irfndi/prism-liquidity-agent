@@ -446,6 +446,89 @@ export const DbLive = (dbPath?: string) =>
             return rows.map(rowToPosition);
           }),
 
+        // AX-PERF: SQL-side window for the rolling halt — newest known
+        // realizations only (finite bounds mirror the JS Number.isFinite
+        // filter; SQLite stores NaN as NULL so IS NOT NULL covers it).
+        getRecentClosedRealizations: ({ limit, useSol, sinceClosedAtMs }) =>
+          Effect.sync(() => {
+            const col = useSol ? "realized_pnl_sol" : "realized_pnl_usd";
+            const rows = queryAll<DbRow>(
+              db,
+              `SELECT realized_pnl_usd, realized_pnl_sol,
+                      COALESCE(closed_at, paper_exited_at) AS closed_at
+               FROM positions
+               WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND ${col} IS NOT NULL AND ${col} > -1e308 AND ${col} < 1e308
+                 AND (? IS NULL OR COALESCE(closed_at, paper_exited_at) > ?)
+               ORDER BY COALESCE(closed_at, paper_exited_at) DESC
+               LIMIT ?`,
+              sinceClosedAtMs ?? null,
+              sinceClosedAtMs ?? null,
+              limit,
+            );
+            return rows.map((r) => ({
+              realizedPnlUsd: r.realized_pnl_usd == null ? null : Number(r.realized_pnl_usd),
+              realizedPnlSol: r.realized_pnl_sol == null ? null : Number(r.realized_pnl_sol),
+              closedAt: r.closed_at == null ? null : Number(r.closed_at),
+            }));
+          }),
+
+        getDailyRealizedPnlSum: (dayStartMs) =>
+          Effect.sync(() => {
+            const row = queryOne<{ s: number }>(
+              db,
+              `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+               WHERE closed_at IS NOT NULL AND closed_at >= ?
+                 AND realized_pnl_usd IS NOT NULL
+                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+              dayStartMs,
+            );
+            return Number(row?.s ?? 0);
+          }),
+
+        getHotWindowRealizedSumSince: (dayStartMs) =>
+          Effect.sync(() => {
+            const row = queryOne<{ s: number }>(
+              db,
+              `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+               WHERE position_mode = 'hot-window'
+                 AND COALESCE(closed_at, paper_exited_at) >= ?
+                 AND COALESCE(closed_at, paper_exited_at) < ?
+                 AND (realized_pnl_usd IS NULL OR (realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308))`,
+              dayStartMs,
+              dayStartMs + 86_400_000,
+            );
+            return Number(row?.s ?? 0);
+          }),
+
+        countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>
+          Effect.sync(() => {
+            const row = queryOne<{ n: number }>(
+              db,
+              `SELECT COUNT(*) AS n FROM positions
+               WHERE pool_address = ?
+                 AND (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND timestamp >= ? AND timestamp < ?`,
+              poolAddress,
+              dayStartMs,
+              dayStartMs + 86_400_000,
+            );
+            return Number(row?.n ?? 0);
+          }),
+
+        getPaperClosedRealizedSum: () =>
+          Effect.sync(() => {
+            const row = queryOne<{ s: number }>(
+              db,
+              `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+               WHERE position_pubkey IS NULL
+                 AND (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND realized_pnl_usd IS NOT NULL
+                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+            );
+            return Number(row?.s ?? 0);
+          }),
+
         auditRecentCloses: (sinceMs) =>
           Effect.sync(() => {
             // Fail-open by contract (DbApi declares `never`): a failed audit
@@ -613,6 +696,21 @@ export const DbLive = (dbPath?: string) =>
             return rows.map(rowToPositionEvent);
           }),
 
+        // AX-PERF: per-position projection (position_id index) — callers that
+        // sum one position's REBALANCE costs no longer read the pool's whole
+        // event history.
+        getPositionEventsByPosition: (positionId) =>
+          Effect.sync(() => {
+            const rows = queryAll<DbRow>(
+              db,
+              `SELECT * FROM position_events
+               WHERE position_id = ?
+               ORDER BY created_at ASC, rowid ASC`,
+              positionId,
+            );
+            return rows.map(rowToPositionEvent);
+          }),
+
         getLatestSnapshotPrice: (poolAddress) =>
           Effect.sync(() => {
             const row = queryOne<{ current_price: number }>(
@@ -655,6 +753,28 @@ export const DbLive = (dbPath?: string) =>
                 positionId,
               );
             }
+          }),
+
+        // AX-PERF: narrow per-cycle write — only the columns the mark
+        // refresh (current/highest/fees) and range tracker (OOR) mutate.
+        updatePositionCycleState: (positionId, state) =>
+          Effect.sync(() => {
+            runOne(
+              db,
+              `UPDATE positions SET
+                 current_value_usd = ?,
+                 highest_value_usd = ?,
+                 cumulative_fees_claimed_usd = ?,
+                 out_of_range_since = ?,
+                 oor_cycle_count = ?
+               WHERE position_id = ?`,
+              state.currentValueUsd,
+              state.highestValueUsd,
+              state.cumulativeFeesClaimedUsd,
+              state.outOfRangeSince,
+              state.oorCycleCount,
+              positionId,
+            );
           }),
 
         saveAudit: (record) =>
@@ -894,6 +1014,30 @@ export const DbLive = (dbPath?: string) =>
               )
             : Effect.succeed([]),
 
+        // AX-PERF: existence check without embedding/KNN. Aux-column WHERE is
+        // legal outside KNN queries (insertMemory precedent). Missing vec
+        // table fails open to false, matching the KNN callers' catch-to-[].
+        hasRecentPoolWarning: (poolAddress, sinceMs) =>
+          hasVecMemoryTable(db)
+            ? Effect.catch(
+                Effect.try({
+                  try: () => {
+                    const row = queryOne<DbRow>(
+                      db,
+                      `SELECT 1 AS found FROM vec_memory
+                       WHERE category = 'warning' AND pool_address = ? AND createdAt > ?
+                       LIMIT 1`,
+                      poolAddress,
+                      sinceMs,
+                    );
+                    return row != null;
+                  },
+                  catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+                }),
+                (e) => (isVecMemoryMissingError(e) ? Effect.succeed(false) : Effect.fail(e)),
+              )
+            : Effect.succeed(false),
+
         pruneMemory: () =>
           hasVecMemoryTable(db)
             ? Effect.catch(
@@ -968,7 +1112,47 @@ export const DbLive = (dbPath?: string) =>
               startMs,
               endMs,
             );
-            return rows.map(rowToSnapshot);
+            return rows.map((r) => rowToSnapshot(r));
+          }),
+
+        // AX-PERF: scalar projection — no bin_array_json column, no per-row
+        // JSON/BigInt bin parsing. binArray is synthesized light (see
+        // DbApi.getLightSnapshots contract).
+        getLightSnapshots: (poolAddress, startMs, endMs) =>
+          Effect.sync(() => {
+            const rows = queryAll<DbRow>(
+              db,
+              `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
+                      fees_24h_usd, apr, current_price, bin_step,
+                      token_x_symbol, token_y_symbol, stats_source,
+                      token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+                      fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
+                      fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+                      base_fee_pct, bin_utilization, reserves_known
+               FROM pool_snapshots
+               WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
+               ORDER BY timestamp ASC`,
+              poolAddress,
+              startMs,
+              endMs,
+            );
+            return rows.map((r) => rowToSnapshot(r, true));
+          }),
+
+        existsSnapshotInBinRange: (poolAddress, sinceMs, lowerBinId, upperBinId) =>
+          Effect.sync(() => {
+            const row = queryOne<DbRow>(
+              db,
+              `SELECT 1 AS found FROM pool_snapshots
+               WHERE pool_address = ? AND timestamp >= ?
+                 AND active_bin_id >= ? AND active_bin_id <= ?
+               LIMIT 1`,
+              poolAddress,
+              sinceMs,
+              lowerBinId,
+              upperBinId,
+            );
+            return row != null;
           }),
 
         getSnapshotPools: () =>
@@ -2037,7 +2221,7 @@ function parseStatsSource(value: string): "datapi" | "geckoterminal" | "heuristi
   return "heuristic";
 }
 
-function rowToSnapshot(row: DbRow): PoolSnapshot {
+function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
   return {
     poolAddress: String(row.pool_address),
     timestamp: Number(row.timestamp),
@@ -2052,7 +2236,16 @@ function rowToSnapshot(row: DbRow): PoolSnapshot {
     tokenXSymbol: String((row.token_x_symbol ?? "") as unknown),
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
     tokenYSymbol: String((row.token_y_symbol ?? "") as unknown),
-    binArray: deserializeBinArray(String(row.bin_array_json)),
+    binArray: light
+      ? {
+          lowerBinId: Number(row.active_bin_id),
+          upperBinId: Number(row.active_bin_id),
+          bins: [],
+          activeBinId: Number(row.active_bin_id),
+          binStep: Number(row.bin_step),
+          reservesKnown: nullableBooleanColumn(row.reserves_known) ?? undefined,
+        }
+      : deserializeBinArray(String(row.bin_array_json)),
     statsSource: parseStatsSource(String(row.stats_source)),
     // v30 capture enrichments: absent columns (pre-v30 rows read during
     // migration) and NULLs both surface as null = unknown.
