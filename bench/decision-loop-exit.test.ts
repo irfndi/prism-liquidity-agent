@@ -1519,6 +1519,147 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
     ).toBeNull();
     expect(rugBlock, "an empty reap must not rug-block the suspect token").toBeNull();
   }, 15_000);
+
+  it("corrects today's persisted drawdown baseline by the reaped phantom mark", async () => {
+    // Field incident 2026-12-13: the phantom mark was seeded into the daily
+    // baseline at rollover; reaping it dropped portfolio value by the mark
+    // and false-triggered the 10% daily_drawdown pause for the rest of the
+    // day. The reap must subtract the mark from the baseline instead.
+    const exitSpy = vi.fn(() =>
+      Effect.succeed({
+        txSignature: "empty-reap",
+        withdrawnXAtomic: "0",
+        withdrawnYAtomic: "0",
+        withdrawnUsd: 0,
+        pendingFeeXAtomic: "0",
+        pendingFeeYAtomic: "0",
+        pendingFeeUsd: 0,
+        sweptRewards: [],
+        isEmptyReap: true,
+      }),
+    );
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) },
+        { exitPosition: exitSpy, hasWallet: () => true },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        dustExitUsd: 2_000,
+      },
+    });
+    const today = new Date(new Date(Date.now()).setUTCHours(0, 0, 0, 0)).toISOString().slice(0, 10);
+    // Mock wallet is $10,000 with no wallet address → baseline scope is
+    // paper:primary. Seed includes the phantom $1,000 mark (total $11,000).
+    const seededEquityUsd = 11_000;
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata("dailyBaseline:paper:primary:day", today);
+      yield* db.setMetadata("dailyBaseline:paper:primary:equityUsd", String(seededEquityUsd));
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "pos-phantom",
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+        }),
+      );
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const closed = yield* db.getClosedPositions();
+      const day = yield* db
+        .getMetadata("dailyBaseline:paper:primary:day")
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const equity = yield* db
+        .getMetadata("dailyBaseline:paper:primary:equityUsd")
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { closed, day, equity };
+    });
+    const { closed, day, equity } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          { closed: PositionRecord[]; day: string | null; equity: string | null },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(exitSpy, "the EXIT for a held position must execute").toHaveBeenCalledTimes(1);
+    const reaped = closed.find((p) => p.positionPubKey === "pos-phantom");
+    expect(reaped, "the phantom row must close").toBeDefined();
+    expect(reaped!.currentValueUsd, "the phantom must carry a positive last mark").toBeGreaterThan(
+      0,
+    );
+    expect(day).toBe(today);
+    expect(
+      Number(equity),
+      "the persisted baseline must drop by exactly the reaped phantom mark",
+    ).toBeCloseTo(seededEquityUsd - reaped!.currentValueUsd, 4);
+  }, 15_000);
+
+  it("leaves today's baseline unchanged on a funded close", async () => {
+    const exitSpy = vi.fn(() =>
+      Effect.succeed({
+        txSignature: "funded-close",
+        withdrawnXAtomic: "900000",
+        withdrawnYAtomic: "0",
+        withdrawnUsd: 900,
+        pendingFeeUsd: 0,
+        sweptRewards: [],
+        isEmptyReap: false,
+      }),
+    );
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) },
+        { exitPosition: exitSpy, hasWallet: () => true },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        dustExitUsd: 2_000,
+      },
+    });
+    const today = new Date(new Date(Date.now()).setUTCHours(0, 0, 0, 0)).toISOString().slice(0, 10);
+    const seededEquityUsd = 11_000;
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata("dailyBaseline:paper:primary:day", today);
+      yield* db.setMetadata("dailyBaseline:paper:primary:equityUsd", String(seededEquityUsd));
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "pos-funded",
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+        }),
+      );
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const closed = yield* db.getClosedPositions();
+      const equity = yield* db
+        .getMetadata("dailyBaseline:paper:primary:equityUsd")
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { closed, equity };
+    });
+    const { closed, equity } = await Effect.runPromise(
+      asOwner<Effect.Effect<{ closed: PositionRecord[]; equity: string | null }, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+
+    expect(exitSpy, "the EXIT for a held position must execute").toHaveBeenCalledTimes(1);
+    expect(
+      closed.find((p) => p.positionPubKey === "pos-funded"),
+      "the funded row must close",
+    ).toBeDefined();
+    expect(
+      Number(equity),
+      "a funded close keeps the baseline untouched so its loss still counts",
+    ).toBe(seededEquityUsd);
+  }, 15_000);
 });
 
 describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () => {

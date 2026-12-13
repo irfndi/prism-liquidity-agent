@@ -407,6 +407,40 @@ export function persistDailyEquityBaseline(
     .pipe(Effect.catch(() => Effect.void));
 }
 
+export interface EmptyReapBaselineCorrection {
+  readonly equityUsd: number;
+  readonly adjusted: boolean;
+}
+
+/**
+ * Excludes a reaped phantom mark from the daily drawdown baseline. A
+ * zero-liquidity position's heuristic mark was seeded into the baseline at
+ * rollover but never existed as wallet equity, so removing it at reap must
+ * not register as drawdown. Applies ONLY to empty-reap closes on the
+ * baseline's own UTC day; funded closes keep the baseline untouched so
+ * genuine losses still count. The entry-side zero-fill reap books no
+ * position row, so it never enters a baseline and needs no correction.
+ */
+export function applyEmptyReapBaselineCorrection(input: {
+  readonly baselineDay: string;
+  readonly baselineEquityUsd: number;
+  readonly reapDay: string;
+  readonly reapMarkUsd: number;
+  readonly isEmptyReap: boolean;
+}): EmptyReapBaselineCorrection {
+  const unchanged: EmptyReapBaselineCorrection = {
+    equityUsd: input.baselineEquityUsd,
+    adjusted: false,
+  };
+  if (!input.isEmptyReap || input.baselineDay !== input.reapDay) return unchanged;
+  const mark = input.reapMarkUsd;
+  if (!Number.isFinite(mark) || mark <= 0) return unchanged;
+  const baseline = Number.isFinite(input.baselineEquityUsd)
+    ? Math.max(input.baselineEquityUsd, 0)
+    : 0;
+  return { equityUsd: Math.max(baseline - mark, 0), adjusted: true };
+}
+
 function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: number): number {
   const scale = 10n ** BigInt(decimals);
   const whole = amountAtomic / scale;
