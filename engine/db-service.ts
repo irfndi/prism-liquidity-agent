@@ -1828,10 +1828,14 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveSettlementJob: (job) =>
-          Effect.sync(() => {
-            runOne(
-              db,
-              `INSERT INTO settlement_jobs (
+          // Effect.try (not sync): a SQLite write throw must surface as a
+          // typed failure so callers' Effect.catch handles it — sync defects
+          // bypass typed catches (e.g. the settlement persist warn).
+          Effect.try({
+            try: () =>
+              runOne(
+                db,
+                `INSERT INTO settlement_jobs (
                 id, wallet_address, agent_instance_id, position_id, pool_address,
                 token_mint, amount_atomic, destination_asset, status, attempts,
                 next_retry_at, tx_signature, confirmed_output_atomic, output_usd,
@@ -1867,28 +1871,30 @@ export const DbLive = (dbPath?: string) =>
               WHERE settlement_jobs.status != 'confirmed'
                  OR excluded.status = 'confirmed'
                  OR settlement_jobs.output_usd IS NULL`,
-              job.id,
-              job.walletAddress,
-              job.agentInstanceId,
-              job.positionId,
-              job.poolAddress,
-              job.tokenMint,
-              job.amountAtomic,
-              job.destinationAsset,
-              job.status,
-              job.attempts,
-              job.nextRetryAt,
-              job.txSignature,
-              job.confirmedOutputAtomic ?? null,
-              job.outputUsd ?? null,
-              job.executionCostUsd ?? null,
-              job.finalizedAt ?? null,
-              job.realizedPnlUsd ?? null,
-              job.expiresAt,
-              job.error,
-              job.createdAt,
-              job.updatedAt,
-            );
+                job.id,
+                job.walletAddress,
+                job.agentInstanceId,
+                job.positionId,
+                job.poolAddress,
+                job.tokenMint,
+                job.amountAtomic,
+                job.destinationAsset,
+                job.status,
+                job.attempts,
+                job.nextRetryAt,
+                job.txSignature,
+                job.confirmedOutputAtomic ?? null,
+                job.outputUsd ?? null,
+                job.executionCostUsd ?? null,
+                job.finalizedAt ?? null,
+                job.realizedPnlUsd ?? null,
+                job.expiresAt,
+                job.error,
+                job.createdAt,
+                job.updatedAt,
+              ),
+            // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+            catch: (error) => error as Error,
           }),
 
         getSettlementJob: (id) =>

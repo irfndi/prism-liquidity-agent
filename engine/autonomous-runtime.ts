@@ -932,7 +932,17 @@ function processOneSettlementJob(
     }).pipe(Effect.catch((error) => Effect.succeed(retryableJob(job, input.now, error))));
     const persisted = yield* input.db.saveSettlementJob(result).pipe(
       Effect.as(true),
-      Effect.catch(() => Effect.succeed(false)),
+      Effect.catch((err) => {
+        logger.warn(
+          "[settlement-persist-failed] processed settlement job could not be persisted — job skipped this cycle",
+          {
+            jobId: result.id,
+            status: result.status,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        );
+        return Effect.succeed(false);
+      }),
     );
     return persisted ? result : null;
   });

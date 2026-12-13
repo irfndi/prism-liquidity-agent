@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
+import { asOwner } from "./helpers.js";
 
 function job(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
   return {
@@ -79,6 +80,29 @@ describe("saveSettlementJob confirmed-preservation guard", () => {
         expect(jobs[0]?.status).toBe("terminal");
       }).pipe(Effect.provide(layer)),
     );
+  });
+
+  it("a failing SQLite write surfaces as a typed failure, not a defect", async () => {
+    // Regression (CodeRabbit #412): saveSettlementJob used Effect.sync, so a
+    // database throw became a defect that bypassed callers' typed catches
+    // (incl. the [settlement-persist-failed] warn). An unbindable parameter
+    // makes bun:sqlite throw synchronously inside the write.
+    const layer = DbLive(":memory:");
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        // SAFETY: deliberately unbindable value to force the write to throw.
+        return yield* db
+          .saveSettlementJob(job({ amountAtomic: asOwner<string>({}) }))
+          .pipe(Effect.result);
+      }).pipe(Effect.provide(layer)),
+    );
+    // Typed failure (Effect.result captures Fail only; a defect would have
+    // torn down the gen above instead of returning a Failure result).
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") {
+      expect(result.failure).toBeInstanceOf(Error);
+    }
   });
 
   it("a later confirmed write still lands after a terminal save", async () => {

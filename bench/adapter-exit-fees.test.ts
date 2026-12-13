@@ -332,6 +332,10 @@ describe("AdapterService.exitPosition accounting", () => {
       // withdrawn = principal + swept fees, in the *ExcludeTransferFee variants.
       expect(result.withdrawnXAtomic).toBe("2100000000"); // 2 + 0.1
       expect(result.withdrawnYAtomic).toBe("310000000"); // 300 + 10
+      // Authoritative lbPair mints ride along so settlement attribution keys
+      // jobs by the mints the amounts were measured against, not scan mints.
+      expect(result.tokenXMint).toBe(TOKEN_X.toBase58());
+      expect(result.tokenYMint).toBe(TOKEN_Y.toBase58());
       expect(result.pendingFeeXAtomic).toBe("100000000");
       expect(result.pendingFeeYAtomic).toBe("10000000");
       // 2.1 × 150 + 310 × 1 = 625 ; fees 0.1 × 150 + 10 × 1 = 25.
@@ -404,6 +408,8 @@ describe("AdapterService.exitPosition accounting", () => {
       // Rent reclaim attempted best-effort.
       expect(dlmmState.current.closePositionIfEmpty).toHaveBeenCalled();
       expect(result.isEmptyReap).toBe(true);
+      expect(result.tokenXMint).toBe(TOKEN_X.toBase58());
+      expect(result.tokenYMint).toBe(TOKEN_Y.toBase58());
       expect(result.withdrawnUsd).toBe(0);
       expect(result.withdrawnXAtomic).toBe("0");
       expect(result.withdrawnYAtomic).toBe("0");

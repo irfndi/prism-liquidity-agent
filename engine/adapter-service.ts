@@ -6541,6 +6541,10 @@ export const makeAdapterLive = (
 
             const positionPubkey = new PublicKey(positionPubKey);
             const dlmm = yield* getDlmm(poolAddress);
+            // Authoritative on-chain mints: every return below carries them so
+            // settlement attribution never has to trust scan-pool mints.
+            const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
+            const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
 
             const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
             const positionData = position.positionData;
@@ -6569,6 +6573,8 @@ export const makeAdapterLive = (
                 txSignature,
                 withdrawnXAtomic: "0",
                 withdrawnYAtomic: "0",
+                tokenXMint,
+                tokenYMint,
                 withdrawnUsd: 0,
                 pendingFeeXAtomic: "0",
                 pendingFeeYAtomic: "0",
@@ -6585,8 +6591,6 @@ export const makeAdapterLive = (
             // gross for plain SPL and are correct (net-of-fee) for token-2022.
             //
             // Issue #205: the SDK snapshot can understate the actual withdrawal
-            const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
-            const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
             const rewardOneAtomic = positionData.rewardOneExcludeTransferFee;
             const rewardTwoAtomic = positionData.rewardTwoExcludeTransferFee;
             // Reward slots (mint + pending atomic), resolved once and shared by
@@ -6721,6 +6725,8 @@ export const makeAdapterLive = (
               txSignatures,
               withdrawnXAtomic,
               withdrawnYAtomic,
+              tokenXMint,
+              tokenYMint,
               withdrawnUsd,
               grossWithdrawnUsd,
               entryOverheadUsd,

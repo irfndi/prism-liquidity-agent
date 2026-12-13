@@ -4184,6 +4184,25 @@ function preparePendingClose(
   });
 }
 
+/**
+ * Confirmed exit-operation row. The planned row keyed tokenX from the scan
+ * pool (adapter mints are only known after the close), so correct it to the
+ * authoritative lbPair mint the withdrawal was measured against when the
+ * adapter reported one.
+ */
+function confirmedExitOperation(
+  exitOperation: ExecutionOperationRecord,
+  result: LiveExitResultData,
+): ExecutionOperationRecord {
+  const confirmed: ExecutionOperationRecord = {
+    ...exitOperation,
+    status: "confirmed",
+    txSignature: result.txSignature,
+    updatedAt: Date.now(),
+  };
+  return result.tokenXMint ? { ...confirmed, tokenMint: result.tokenXMint } : confirmed;
+}
+
 /** Run the on-chain EXIT + confirm/fail bookkeeping for a live position row. */
 function runLiveExitPosition(
   deps: LiveExecDeps,
@@ -4230,12 +4249,7 @@ function runLiveExitPosition(
     const exitResultData = exitResult.result;
     if (exited) deps.trackedPositions.delete(pos.positionId);
     if (exitOperation && exitResult.result) {
-      const confirmedOperation = {
-        ...exitOperation,
-        status: "confirmed" as const,
-        txSignature: exitResult.result.txSignature,
-        updatedAt: Date.now(),
-      };
+      const confirmedOperation = confirmedExitOperation(exitOperation, exitResult.result);
       yield* deps.db
         .saveExecutionOperation(confirmedOperation)
         .pipe(Effect.catch(() => Effect.void));
@@ -4296,34 +4310,101 @@ function warnUnpricedExit(
     : Effect.void;
 }
 
-/** Positive exit attributions: withdrawn legs + known-mint rewards above zero. */
-function positiveAttributions(exitResultData: LiveExitResultData, tokenX: string, tokenY: string) {
+/** True for a parseable atomic amount strictly above zero. */
+function isPositiveAtomic(amountAtomic: string | undefined): boolean {
+  if (amountAtomic === undefined) return false;
+  try {
+    return BigInt(amountAtomic) > 0n;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when a POSITIVE withdrawn leg's adapter (lbPair) mint is absent or
+ * disagrees with the scan pool mint. Settlement attribution keys jobs by the
+ * adapter mints, so a disagreement must fail closed to the plain ledger
+ * close — never guess which mint a measured amount belongs to (field
+ * forensic 2026-12-13: scan-minted jobs substituted GM8Eys… for the
+ * withdrawn STONK/BP legs while the amounts were exact).
+ */
+function settlementMintMismatch(
+  exitResultData: LiveExitResultData,
+  tokenX: string,
+  tokenY: string,
+): boolean {
+  const legs = [
+    {
+      scanMint: tokenX,
+      adapterMint: exitResultData.tokenXMint,
+      amountAtomic: exitResultData.withdrawnXAtomic,
+    },
+    {
+      scanMint: tokenY,
+      adapterMint: exitResultData.tokenYMint,
+      amountAtomic: exitResultData.withdrawnYAtomic,
+    },
+  ];
+  return legs.some((leg) => isPositiveAtomic(leg.amountAtomic) && leg.adapterMint !== leg.scanMint);
+}
+
+/** Structured warn + warning-memory audit note for a mint-mismatch fallback. */
+function warnSettlementMintMismatch(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pos: PositionRecord,
+  attribution: LiveAttributionInputs,
+): Effect.Effect<void, never> {
+  const content = `EXIT on ${decision.poolAddress} closed with scan-pool mints disagreeing with the adapter lbPair mints for a positive withdrawn leg — settlement attribution skipped, ledger close booked`;
+  logger.warn(`[settlement-mint-mismatch] ${content}`, {
+    pool: decision.poolAddress,
+    position: pos.positionId,
+    scanTokenX: attribution.tokenX,
+    scanTokenY: attribution.tokenY,
+    adapterTokenX: attribution.exitResultData.tokenXMint ?? null,
+    adapterTokenY: attribution.exitResultData.tokenYMint ?? null,
+  });
+  return deps.memory
+    ? deps.memory
+        .upsert({ category: "warning", content, poolAddress: decision.poolAddress })
+        .pipe(Effect.catch(() => Effect.void))
+    : Effect.void;
+}
+
+/**
+ * Positive exit attributions: withdrawn legs + known-mint rewards above zero.
+ * Leg mints are the ADAPTER's lbPair mints (the mints the amounts were
+ * measured against); callers gate on `settlementMintMismatch` first, so a
+ * positive leg reaching here always carries a verified adapter mint.
+ */
+function positiveAttributions(exitResultData: LiveExitResultData) {
   const withdrawnLegs = [
-    { mint: tokenX, amountAtomic: exitResultData.withdrawnXAtomic ?? "0" },
-    { mint: tokenY, amountAtomic: exitResultData.withdrawnYAtomic ?? "0" },
-  ].filter(({ mint }) => mint !== SOL_MINT);
+    { mint: exitResultData.tokenXMint, amountAtomic: exitResultData.withdrawnXAtomic ?? "0" },
+    { mint: exitResultData.tokenYMint, amountAtomic: exitResultData.withdrawnYAtomic ?? "0" },
+  ].filter(
+    (leg): leg is { mint: string; amountAtomic: string } =>
+      leg.mint !== undefined && leg.mint !== SOL_MINT,
+  );
   return [
     ...withdrawnLegs,
     ...(exitResultData.sweptRewards ?? [])
       .filter((reward) => reward.mint !== "unknown")
       .map((reward) => ({ mint: reward.mint, amountAtomic: String(reward.amountAtomic) })),
-  ].filter(({ amountAtomic }) => {
-    try {
-      return BigInt(amountAtomic) > 0n;
-    } catch {
-      return false;
-    }
-  });
+  ].filter(({ amountAtomic }) => isPositiveAtomic(amountAtomic));
 }
 
-/** Withdrawn atomic of the SOL pool leg, or "0" when neither leg is SOL. */
+/**
+ * Withdrawn atomic of the SOL pool leg, or "0" when neither leg is SOL.
+ * Adapter lbPair mints win when present; the scan-mint fallback only decides
+ * zero legs (the mismatch gate owns positive legs before attribution runs).
+ */
 function withdrawnSolLegAtomic(
   exitResultData: LiveExitResultData,
   tokenX: string,
   tokenY: string,
 ): string | undefined {
-  if (tokenX === SOL_MINT) return exitResultData.withdrawnXAtomic;
-  if (tokenY === SOL_MINT) return exitResultData.withdrawnYAtomic;
+  if ((exitResultData.tokenXMint ?? tokenX) === SOL_MINT) return exitResultData.withdrawnXAtomic;
+  if ((exitResultData.tokenYMint ?? tokenY) === SOL_MINT) return exitResultData.withdrawnYAtomic;
   return "0";
 }
 
@@ -4510,7 +4591,7 @@ function settleLiveExitAttribution(
       tokenY,
       liveCycleSolPriceUsd(deps),
     );
-    const attributable = positiveAttributions(exitResultData, tokenX, tokenY);
+    const attributable = positiveAttributions(exitResultData);
     let settlementPersisted = true;
     for (const item of attributable) {
       settlementPersisted = yield* persistExitSettlement(
@@ -6550,20 +6631,30 @@ function executeLiveExit(
       pool.tokenY,
     );
     if (attribution) {
-      const settled = yield* settleLiveExitAttribution(
-        deps,
-        decision,
-        pool,
-        attribution.pos,
-        attribution.exitResultData,
-        attribution.tokenX,
-        attribution.tokenY,
-        attribution.autonomous,
-      );
-      if (settled.fatal) {
-        return { executed: false, error: settled.fatal };
+      // Fail closed on mint disagreement: jobs keyed by scan-pool mints once
+      // substituted a wrong mint for a measured withdrawal (2026-12-13). A
+      // mismatch falls through to the plain ledger close below — realized
+      // from the withdrawal only, no settlement group.
+      if (
+        settlementMintMismatch(attribution.exitResultData, attribution.tokenX, attribution.tokenY)
+      ) {
+        yield* warnSettlementMintMismatch(deps, decision, pos, attribution);
+      } else {
+        const settled = yield* settleLiveExitAttribution(
+          deps,
+          decision,
+          pool,
+          attribution.pos,
+          attribution.exitResultData,
+          attribution.tokenX,
+          attribution.tokenY,
+          attribution.autonomous,
+        );
+        if (settled.fatal) {
+          return { executed: false, error: settled.fatal };
+        }
+        return { executed: true, error: undefined };
       }
-      return { executed: true, error: undefined };
     }
     const computed = computeLedgerExitRealized(
       pos,
