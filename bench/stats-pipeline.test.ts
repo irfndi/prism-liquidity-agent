@@ -272,6 +272,8 @@ function makeDatapiStats(): MeteoraPoolStats {
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
     tokenYVerified: null,
+    tokenXSymbol: null,
+    tokenYSymbol: null,
   };
 }
 

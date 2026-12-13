@@ -130,9 +130,11 @@ function readDatapiBaseFeePct(report: RawDatapiPool): number | null {
   return readNumber((config as RawDatapiPoolConfig).base_fee_pct);
 }
 
-/** Read a token symbol, or null when the token/symbol is absent or empty. */
+/** Read a token symbol (trimmed), or null when absent/empty/whitespace-only. */
 function readTokenSymbol(token: RawDatapiToken | null): string | null {
-  return token === null ? null : readString(token.symbol) || null;
+  if (token === null) return null;
+  const trimmed = (readString(token.symbol) ?? "").trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 /** Read one boolean token flag, or null when the token (or flag) is absent. */
@@ -250,7 +252,8 @@ function upgradePrefixSymbol(
   mint: string,
   datapiSymbol: string | null | undefined,
 ): string {
-  return datapiSymbol && isMintPrefixSymbol(current, mint) ? datapiSymbol : current;
+  const trimmed = datapiSymbol?.trim() ?? "";
+  return trimmed.length > 0 && isMintPrefixSymbol(current, mint) ? trimmed : current;
 }
 
 /**
