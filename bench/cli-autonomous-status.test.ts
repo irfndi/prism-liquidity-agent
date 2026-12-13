@@ -61,7 +61,11 @@ async function seedAutonomousState(
   dbPath: string,
   walletAddress: string,
   agentInstanceId: string,
-  options: { readonly recovered?: boolean; readonly recurring?: boolean } = {},
+  options: {
+    readonly recovered?: boolean;
+    readonly recurring?: boolean;
+    readonly finalizedExpired?: boolean;
+  } = {},
 ): Promise<void> {
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -201,6 +205,38 @@ async function seedAutonomousState(
           updatedAt: 2_000,
         });
       }
+      if (options.finalizedExpired) {
+        // Broadcast terminal jobs with no priced output: one already finalized
+        // (reconciled — must not be listed) and one still unresolved (listed).
+        for (const [id, mint, finalizedAt] of [
+          ["settlement-5", "mint-3", 6_000],
+          ["settlement-6", "mint-4", null],
+        ] as const) {
+          yield* db.saveSettlementJob({
+            id,
+            walletAddress,
+            agentInstanceId,
+            positionId: `position-${id}`,
+            poolAddress: "pool-1",
+            tokenMint: mint,
+            amountAtomic: "15413",
+            destinationAsset: "SOL",
+            status: "terminal",
+            attempts: 6,
+            nextRetryAt: null,
+            txSignature: `${id}-sig`,
+            confirmedOutputAtomic: null,
+            outputUsd: null,
+            executionCostUsd: null,
+            finalizedAt,
+            realizedPnlUsd: null,
+            expiresAt: 5_000,
+            error: "broadcast expired unresolved",
+            createdAt: 3_000,
+            updatedAt: 3_000,
+          });
+        }
+      }
       yield* db.saveSafetyPause({
         walletAddress,
         agentInstanceId,
@@ -325,6 +361,32 @@ describe("autonomous CLI operator surface", () => {
     const text = decode(result.stdout);
     expect(text).toContain("Unpriceable: 1 terminal settlement(s) with no USD price");
     expect(text).not.toContain("Stranded:");
+  });
+
+  it("lists unfinalized expired-unresolved settlements but not finalized ones", async () => {
+    // Given two broadcast terminal jobs with no priced output — mint-3 already
+    // finalized, mint-4 not.
+    testDirectory = mkdtempSync(join(tmpdir(), "prism-cli-autonomous-expired-"));
+    const dbPath = join(testDirectory, "prism.db");
+    const walletKeypair = Keypair.generate();
+    const wallet = walletKeypair.publicKey.toBase58();
+    const agentInstanceId = "operator-test";
+    await seedAutonomousState(dbPath, wallet, agentInstanceId, { finalizedExpired: true });
+
+    // When
+    const result = runCli(["status"], {
+      SQLITE_DB_PATH: dbPath,
+      AGENT_INSTANCE_ID: agentInstanceId,
+      WALLET_PRIVATE_KEY: bs58.encode(walletKeypair.secretKey),
+    });
+
+    // Then only the unfinalized row is listed as expired-unresolved.
+    expect(result.exitCode).toBe(0);
+    const text = decode(result.stdout);
+    const expiredLine = text.split("\n").find((line) => line.includes("Expired unresolved:"));
+    expect(expiredLine).toContain("1 terminal settlement(s)");
+    expect(expiredLine).toContain("mint-4");
+    expect(expiredLine).not.toContain("mint-3");
   });
 
   // Spawns two real CLI subprocesses (resume + status), each booting the

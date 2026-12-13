@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import {
   isActionAllowedDuringSafetyPause,
@@ -663,6 +663,46 @@ describe("settlement job processing", () => {
     // Then
     expect(processed).toMatchObject({ status: "terminal", nextRetryAt: null });
     expect(savedJobs).toEqual([processed]);
+  });
+
+  it("warns with the job id and error when persisting a processed settlement fails", async () => {
+    // Given an expired job (terminalizes without any adapter swap calls) whose
+    // final persist fails: the job is skipped this cycle (retry semantics
+    // unchanged) but the failure must be observable, not silent.
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const job = settlementJob({ expiresAt: 9_999 });
+      const adapter = makeAdapter(
+        {},
+        {
+          getTokenPrices: () => Effect.fail(new Error("expired settlement")),
+        },
+      );
+
+      // When
+      const processed = await Effect.runPromise(
+        processSettlementJobs({
+          adapter,
+          db: makeDb({
+            saveSettlementJob: () => Effect.fail(new Error("disk full")),
+            getPosition: () => Effect.succeed(null),
+          }),
+          jobs: [job],
+          mode: "live",
+          now: 10_000,
+          maxSwapSlippageBps: 50,
+        }),
+      );
+
+      // Then
+      expect(processed).toEqual([]);
+      const rendered = warnSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+      expect(rendered).toContain("[settlement-persist-failed]");
+      expect(rendered).toContain("settlement-1");
+      expect(rendered).toContain("disk full");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("marks a due job retryable when generic swap operations are unavailable", async () => {

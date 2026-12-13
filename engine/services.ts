@@ -429,6 +429,16 @@ export interface AdapterApi {
       txSignatures?: ReadonlyArray<string> | undefined;
       withdrawnXAtomic?: string | undefined;
       withdrawnYAtomic?: string | undefined;
+      /**
+       * Authoritative on-chain lbPair mints the withdrawn atomics were
+       * measured against. Settlement attribution keys jobs by THESE mints and
+       * fails closed to the plain ledger close when a positive leg's adapter
+       * mint is absent or disagrees with the scan pool mint (field forensic
+       * 2026-12-13: scan-minted jobs substituted GM8Eys… for the withdrawn
+       * STONK/BP legs). Absent only in legacy mocks that return bare results.
+       */
+      tokenXMint?: string | undefined;
+      tokenYMint?: string | undefined;
       /** Deposit-only realized value: gross measured withdrawal − entry overhead. */
       withdrawnUsd?: number | null | undefined;
       /** The raw measured withdrawal before the entry-overhead subtraction. */

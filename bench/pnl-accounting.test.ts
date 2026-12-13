@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Database } from "bun:sqlite";
+import { USDC_MINT } from "../engine/constants.js";
 import { createDatabase } from "../engine/db.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import {
@@ -2185,6 +2186,10 @@ describe("live lifecycle PnL accounting", () => {
       exit: exitResult({
         withdrawnUsd: 1000,
         withdrawnXAtomic: "5000000000",
+        // Adapter lbPair mints matching the scan pool (SOL/USDC) — attribution
+        // keys settlement jobs by these, never by scan-pool mints alone.
+        tokenXMint: "So11111111111111111111111111111111111111112",
+        tokenYMint: USDC_MINT,
         pendingFeeYAtomic: "4000000", // 4 USDC swept at close
         pendingFeeUsd: 3,
         sweptRewards: [{ mint: "RewardMint111", amountAtomic: 2_000_000, amountUsd: 1.5 }],
@@ -2254,15 +2259,68 @@ describe("live lifecycle PnL accounting", () => {
         withdrawnUsd: null,
         withdrawnXAtomic: "1000000000",
         withdrawnYAtomic: "5000000",
+        tokenXMint: "So11111111111111111111111111111111111111112",
+        tokenYMint: USDC_MINT,
         pendingFeeUsd: 0,
       }),
     });
 
     expect(outcome.position?.settlementCloseSolProceedsUsd).toBe(150);
     expect(outcome.settlementJobs).toHaveLength(1);
-    expect(outcome.settlementJobs[0]?.tokenMint).toBe(
-      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    );
+    expect(outcome.settlementJobs[0]?.tokenMint).toBe(USDC_MINT);
+  });
+
+  it("fails closed to the ledger close when a positive leg's adapter mint disagrees with the scan pool mint", async () => {
+    // Field forensic 2026-12-13: settlement jobs were minted from the SCAN
+    // pool object while amounts were measured against the on-chain lbPair —
+    // a stale scan mint silently substituted GM8Eys… for the withdrawn
+    // STONK/BP legs. Attribution must never guess: no job rows, ledger
+    // realized from the withdrawal only, structured warn emitted.
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const outcome = await runLiveExitScenario({
+        attributed: true,
+        exit: exitResult({
+          withdrawnUsd: 1000,
+          withdrawnXAtomic: "1000000000",
+          withdrawnYAtomic: "5000000",
+          tokenXMint: "So11111111111111111111111111111111111111112",
+          // Scan pool says USDC; the lbPair the adapter measured against
+          // says otherwise for the positive Y leg.
+          tokenYMint: "WrongMint111111111111111111111111111111111",
+          pendingFeeUsd: 0,
+        }),
+      });
+
+      expect(outcome.settlementJobs).toHaveLength(0);
+      const closed = outcome.closed[0]!;
+      expect(closed.closedAt).not.toBeNull();
+      // Plain ledger path: withdrawn 1000 − basis 1000 = 0, booked at exit.
+      expect(closed.realizedPnlUsd).toBeCloseTo(0, 8);
+      expect(outcome.position?.settlementCloseSolProceedsUsd).toBeNull();
+      const rendered = warnSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+      expect(rendered).toContain("[settlement-mint-mismatch]");
+      expect(rendered).toContain("WrongMint111111111111111111111111111111111");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("fails closed to the ledger close when the adapter result carries no lbPair mints for a positive leg", async () => {
+    // Absent adapter mints cannot prove agreement with the scan pool, so a
+    // positive withdrawn leg must not be attributed by guessing the scan mint.
+    const outcome = await runLiveExitScenario({
+      attributed: true,
+      exit: exitResult({
+        withdrawnUsd: 1000,
+        withdrawnXAtomic: "1000000000",
+        withdrawnYAtomic: "5000000",
+        pendingFeeUsd: 0,
+      }),
+    });
+
+    expect(outcome.settlementJobs).toHaveLength(0);
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeCloseTo(0, 8);
   });
 
   it("records NULL realized when exit pricing is unresolved, but still closes with raw amounts", async () => {
@@ -2407,6 +2465,8 @@ describe("live lifecycle PnL accounting", () => {
             // fill realized — the composition under test.
             withdrawnXAtomic: "480000000",
             withdrawnYAtomic: "100000000",
+            tokenXMint: SETTLE_SOL_MINT,
+            tokenYMint: SETTLE_MEME_MINT,
             withdrawnUsd: null,
             grossWithdrawnUsd: 80,
             entryOverheadUsd: SETTLE_OVERHEAD_USD,
