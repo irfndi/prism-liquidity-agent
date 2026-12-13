@@ -570,5 +570,55 @@ def size_gate_adjusted_c
   | 1 => alloc_headroom_c cap_c exposure_c
   | _ => 0
 
+/-! ## AX-X: winner/dip scale-in triggers + consecutive-loss breaker
+
+Ported from `engine/launch-position.ts` (`shouldScaleInWinner`,
+`shouldScaleInRunner`) and the streak leg of
+`engine/pool-pnl-kill-switch.ts` (`findConsecutiveLossTrips`). Host
+projections: prices are integer micro-units (`round(price × 1e6)` in the
+parity vectors, with a common pair scale chosen so the smaller known price
+still projects ≥ 1e6 — a fixed scale would round 1e-7 and 9e-8 both to 0
+and erase the movement), the known flags project the TS finite-and-positive
+price guards, `stepPct` is `step_num/step_den` (millionths in parity), and
+consecutive-loss observations are per-pool newest-first codes
+(0 unknown/non-finite, 1 priced loss, 2 priced non-loss). Cross-multiplication
+keeps the step comparison exact on projected integers:
+rise ≥ step ⟺ current×den ≥ anchor×(den+num);
+drop ≥ step ⟺ anchor×den ≥ current×den + anchor×num. -/
+
+/-- Winner scale-in (`shouldScaleInWinner`): steps remaining AND both prices
+known AND equity positive AND price rose at least one full step above the
+anchor (>= is inclusive: a rise exactly equal to the step fires). -/
+def winner_scale_fires
+    (equity_positive anchor_known current_known : Bool)
+    (steps max_steps anchor current step_num step_den : Nat) : Bool :=
+  equity_positive && anchor_known && current_known &&
+    decide (steps < max_steps) &&
+    decide (anchor * (step_den + step_num) ≤ current * step_den)
+
+/-- Dip scale-in (`shouldScaleInRunner`): the mirror trigger — steps
+remaining AND both prices known AND price fell at least one full step below
+the anchor (inclusive at the boundary). No equity condition. -/
+def dip_scale_fires
+    (anchor_known current_known : Bool)
+    (steps max_steps anchor current step_num step_den : Nat) : Bool :=
+  anchor_known && current_known && decide (steps < max_steps) &&
+    decide (current * step_den + anchor * step_num ≤ anchor * step_den)
+
+/-- Priced-loss streak length over newest-first observation codes: unknowns
+(0) are filtered BEFORE counting — a NULL/non-finite close neither counts
+toward the streak nor breaks it (the TS valued-only invariant) — then the
+prefix of priced losses (1) is taken; the first priced non-loss (2, a win
+or flat ≥ 0) ends the streak. Anything other than 0/1 also ends it, as a
+non-loss does. -/
+def consec_streak (obs : List Nat) : Nat :=
+  ((obs.filter fun c => c != 0).takeWhile fun c => c == 1).length
+
+/-- Consecutive-loss trip: `max_losses ≤ 0` disables the breaker (host
+projects a floored TS config to Nat, so ≤ 0 arrives as 0); otherwise trips
+iff the newest-first priced-loss streak reaches the configured count. -/
+def consec_trip (max_losses : Nat) (obs : List Nat) : Bool :=
+  decide (0 < max_losses) && decide (max_losses ≤ consec_streak obs)
+
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300

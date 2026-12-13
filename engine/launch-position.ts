@@ -175,7 +175,11 @@ export function shouldScaleInRunner(input: ScaleInDecisionInput): ScaleInDecisio
     return { scale: false, reason: "current price unknown" };
   }
   const drop = 1 - input.currentPrice / input.anchorPrice;
-  if (drop < input.stepPct) {
+  // Cross-multiplied comparison (anchor - current >= stepPct * anchor):
+  // 1 - current/anchor rounds before comparing, so an exact-step drop can
+  // miss (50 -> 45 at 10%: 1 - 0.9 = 0.09999… < 0.1 in float). The exact
+  // form matches the Lean kernel (dip_scale_fires) at the boundary.
+  if (input.anchorPrice - input.currentPrice < input.stepPct * input.anchorPrice) {
     return {
       scale: false,
       reason: `price drop ${(drop * 100).toFixed(2)}% < step ${(input.stepPct * 100).toFixed(0)}%`,
@@ -213,7 +217,10 @@ export function shouldScaleInWinner(input: WinnerScaleInDecisionInput): ScaleInD
     return { scale: false, reason: "equity not positive — no winner scale-in" };
   }
   const rise = input.currentPrice / input.anchorPrice - 1;
-  if (rise < input.stepPct) {
+  // Cross-multiplied comparison, mirroring dip above: current/anchor - 1
+  // rounds before comparing (100 -> 120 at 20% measured 0.19999… < 0.2 in
+  // float and missed). Matches winner_scale_fires at the exact boundary.
+  if (input.currentPrice - input.anchorPrice < input.stepPct * input.anchorPrice) {
     return {
       scale: false,
       reason: `price rise ${(rise * 100).toFixed(2)}% < step ${(input.stepPct * 100).toFixed(0)}%`,
