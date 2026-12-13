@@ -109,6 +109,11 @@ function expandExponentDecimal(text: string): string | null {
   const [, sign, wholePart = "", fractionPart = "", expText = "0"] = match;
   const digits = `${wholePart}${fractionPart}`;
   const point = wholePart.length + Number.parseInt(expText, 10);
+  // Bound expansion BEFORE allocating zeros: an absurd exponent
+  // ("1e-999999999") would otherwise repeat() ~1e9 chars. Legitimate token
+  // amounts sit far inside ±1024 (decimals ≤ 255 downstream), and anything
+  // beyond still fails the precision check — reject here instead.
+  if (point < -1024 || point - digits.length > 1024) return null;
   let expanded: string;
   if (point <= 0) expanded = `0.${"0".repeat(-point)}${digits}`;
   else if (point >= digits.length) expanded = `${digits}${"0".repeat(point - digits.length)}`;

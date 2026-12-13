@@ -176,6 +176,32 @@ describe("Helius transaction fetch", () => {
     expect(byMint.get("NEGEXP")).toBe(-1500n);
   });
 
+  it("rejects absurd exponents without unbounded allocation", async () => {
+    // "1e-999999999" must fail fast: expansion is bounded before any
+    // repeat() allocation (CodeRabbit #402). The row is malformed → reject.
+    const row = {
+      ...transaction("sig-huge-exp"),
+      tokenTransfers: [
+        {
+          mint: "HUGEEXP",
+          fromUserAccount: WALLET,
+          toUserAccount: VAULT,
+          tokenAmount: "1e-999999999",
+          decimals: 8,
+        },
+      ],
+    };
+    const fetchImpl = async () => Response.json([row]);
+    await expect(
+      fetchEnhancedTransactions({
+        enhancedHost: "api-mainnet.helius-rpc.com",
+        apiKey: "secret-key",
+        signatures: ["sig-huge-exp"],
+        fetchImpl,
+      }),
+    ).rejects.toThrow("malformed row");
+  });
+
   it("does not expose the API key in failures", async () => {
     const fetchImpl = async () => new Response("down", { status: 503 });
     await expect(
