@@ -63,6 +63,31 @@ describe("Helius transaction fetch", () => {
     ).rejects.toThrow("missed 1 requested signature");
   });
 
+  it("posts to /v0/transactions without a trailing slash (real Helius 404s the slashed path)", async () => {
+    // Emulates the live router (field-verified 2026-12-13): only the exact
+    // /v0/transactions path serves; /v0/transactions/ answers 404 on both
+    // api-mainnet.helius-rpc.com and api.helius.xyz. The production URL
+    // carried the slash and every hourly tx-history sweep failed on it.
+    let seenUrl = "";
+    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url);
+      const path = new URL(seenUrl).pathname;
+      if (path !== "/v0/transactions") return new Response("Not Found", { status: 404 });
+      // SAFETY: fetchEnhancedTransactions writes a JSON string body.
+      const body = JSON.parse(init?.body as string) as { transactions: string[] };
+      return Response.json(body.transactions.map((signature) => transaction(signature)));
+    };
+    const rows = await fetchEnhancedTransactions({
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      apiKey: "secret-key",
+      signatures: ["sig-1"],
+      fetchImpl,
+    });
+    expect(rows.map((row) => row.signature)).toEqual(["sig-1"]);
+    expect(new URL(seenUrl).pathname).toBe("/v0/transactions");
+    expect(new URL(seenUrl).searchParams.get("api-key")).toBe("secret-key");
+  });
+
   it("does not expose the API key in failures", async () => {
     const fetchImpl = async () => new Response("down", { status: 503 });
     await expect(

@@ -232,7 +232,10 @@ export async function fetchEnhancedTransactions(input: {
 
   for (let offset = 0; offset < uniqueSignatures.length; offset += 100) {
     const batch = uniqueSignatures.slice(offset, offset + 100);
-    const url = `https://${input.enhancedHost}/v0/transactions/?api-key=${encodeURIComponent(input.apiKey)}`;
+    // No trailing slash before the query: Helius 404s /v0/transactions/
+    // (field-verified 2026-12-13 on both enhanced hosts; the sweep died
+    // hourly on it while unit fakes accepted any URL).
+    const url = `https://${input.enhancedHost}/v0/transactions?api-key=${encodeURIComponent(input.apiKey)}`;
     const response = await fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
