@@ -95,9 +95,31 @@ function readDecimals(value: number): number | null {
   return Number.isSafeInteger(value) && value >= 0 && value <= 255 ? value : null;
 }
 
+/**
+ * Expand exponent notation ("7.6e-7", "1.5e3") to plain decimal digits.
+ * JS String(number) switches to exponent form below 1e-6 (and at ≥1e21),
+ * and Helius sends small amounts that way (field: tokenAmount 7.6e-7
+ * killed whole sweep batches). Expansion is digit-exact (string shifting
+ * only — no float arithmetic). Returns null for non-decimal text.
+ */
+function expandExponentDecimal(text: string): string | null {
+  if (/^-?\d+(?:\.\d+)?$/.test(text)) return text;
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(text);
+  if (match === null) return null;
+  const [, sign, wholePart = "", fractionPart = "", expText = "0"] = match;
+  const digits = `${wholePart}${fractionPart}`;
+  const point = wholePart.length + Number.parseInt(expText, 10);
+  let expanded: string;
+  if (point <= 0) expanded = `0.${"0".repeat(-point)}${digits}`;
+  else if (point >= digits.length) expanded = `${digits}${"0".repeat(point - digits.length)}`;
+  else expanded = `${digits.slice(0, point)}.${digits.slice(point)}`;
+  return `${sign}${expanded}`;
+}
+
 function decimalToAtomic(value: string | number, decimals: number): bigint | null {
-  const text = String(value);
-  if (!/^-?\d+(?:\.\d+)?$/.test(text)) return null;
+  const expanded = expandExponentDecimal(String(value));
+  if (expanded === null) return null;
+  const text = expanded;
   const negative = text.startsWith("-");
   const unsigned = negative ? text.slice(1) : text;
   const [whole = "", fraction = ""] = unsigned.split(".");
