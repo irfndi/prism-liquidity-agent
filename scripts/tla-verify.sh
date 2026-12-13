@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # TLA+ verification with everystate (no Java): the ledger/halt model, the
-# EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, and the
-# TA-exhaustion gate model — each with the negative control that proves the
-# model still detects the defect it was written for. (Also called by
-# scripts/verify.sh and CI.)
+# EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, the
+# TA-exhaustion gate model, and the tx-history backfill watermark model —
+# each with the negative control that proves the model still detects the
+# defect it was written for. (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
@@ -75,3 +75,6 @@ run_must_fail TaExhaustion.tla TaExhaustionBuggy.cfg "buggy TA-exhaustion" NoLos
 
 run_must_pass Resilience.tla ResilienceFixed.cfg "ResilienceFixed (retry budget and circuit breaker)"
 run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDoesNotStrike
+
+run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
+run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure
