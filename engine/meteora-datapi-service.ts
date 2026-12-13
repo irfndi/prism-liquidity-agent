@@ -252,7 +252,10 @@ function upgradePrefixSymbol(
   mint: string,
   datapiSymbol: string | null | undefined,
 ): string {
-  const trimmed = datapiSymbol?.trim() ?? "";
+  // readString establishes the runtime contract: a non-string stats symbol
+  // (untyped payloads) is treated as absent instead of throwing on .trim()
+  // or leaking verbatim into PoolState.
+  const trimmed = (readString(datapiSymbol) ?? "").trim();
   return trimmed.length > 0 && isMintPrefixSymbol(current, mint) ? trimmed : current;
 }
 
