@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# TLA+ verification with everystate (no Java): the ledger/halt model, the
+# TLA+ verification with everystate (no Java): the ledger/halt model (incl.
+# the v35 settlement-proceeds composition), the
 # EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, the
 # TA-exhaustion gate model, and the tx-history backfill watermark model —
 # each with the negative control that proves the model still detects the
@@ -64,6 +65,8 @@ run_must_fail() {
 run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities + rolling halt/override)"
 run_must_fail Ledger.tla LedgerBuggy.cfg "buggy ledger" HaltImpliesLoss
 run_must_fail Ledger.tla LedgerOverheadBuggy.cfg "buggy overhead ledger" LedgerMatchesTruePnl
+run_must_pass Ledger.tla LedgerSettlementFixed.cfg "LedgerSettlementFixed (v35 settlement composition)"
+run_must_fail Ledger.tla LedgerSettlementBuggy.cfg "buggy settlement composition" SettledMatchesComponents
 
 run_must_pass Policy.tla PolicyFixed.cfg "PolicyFixed (safety precedence, no positive-carry exit, rotation gating)"
 run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositiveCarry

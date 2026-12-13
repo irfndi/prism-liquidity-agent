@@ -278,9 +278,9 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   (`check:toolchain`) + import boundaries (`check:boundaries` — engine never
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
-  everystate on every fixed config (`LedgerFixed`, `PolicyFixed`, `TaExhaustionFixed`,
+  everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`), and everystate on every buggy
-  config (`LedgerBuggy`, `LedgerOverheadBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
+  config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
   `ResilienceBuggy`, `TxHistoryBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
@@ -291,7 +291,7 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   (strategy + PnL + selection + hold + TA-exhaustion policy + entry-momentum + both-legs-or-NULL
   booking + min-ticket + falling-knife + cycle-budget laws, proved in
   Lean 4 with no Mathlib dependency — `decide` for closed/Bool-quantified laws, definitional
-  reduction for Nat laws; a wrong constant makes `lake build` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt), `Policy.tla`
+  reduction for Nat laws; a wrong constant makes `lake build` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt + v35 settlement-proceeds composition: the close-SOL leg added once to confirmed job outputs less overhead/close costs, NULL unless every positive-intent job confirmed with positive output; the settlement buggy config double-counts the close-SOL leg), `Policy.tla`
   (EXIT/HOLD/ROTATE decision table, 10,648 observations), `TaExhaustion.tla` (the TA gate's temporal
   contract: no unqualified loss close — a measured fee/IL above the floor is the only exception and
   the gate defaults off — plus the hold floor, honest-gate liveness, and a must-fail pre-#237
@@ -303,7 +303,8 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
   idempotent via the known-row skip, and a complete sweep eventually reaches the head; the buggy
   config advances on partial failure). Each has a fixed config that must pass and a buggy config
   that must fail — the buggy configs are the regression each model exists for. The ledger also
-  includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`. Lean's binary
+  includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`, and
+  `LedgerSettlementBuggy.cfg`, which must violate `SettledMatchesComponents`. Lean's binary
   `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in
   `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits).
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what

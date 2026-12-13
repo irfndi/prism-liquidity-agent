@@ -39,9 +39,39 @@
 \* override legitimately clears a halt, so re-arming is stated as the
 \* safety invariant PostOverrideRearm below instead.
 \*
+\* Settlement composition (v35, `engine/autonomous-runtime.ts`
+\* `settlementGroupRealizedUsd`/`finalizeSettlementGroups`): a close whose
+\* withdrawal pricing was NULL can be filled in from its settlement group --
+\* the direct close-SOL leg (`settlementCloseSolProceedsUsd`, stored on the
+\* position, never submitted as a job) added ONCE to the confirmed job
+\* outputs, less the measured entry overhead and the close costs. In the
+\* runtime's algebra (`computeNetRealizedPnlUsd`, `engine/pnl.ts`) the job
+\* execution costs gross the proceeds back up and debit again, so they
+\* cancel; the realized figure is
+\*   closeSol + SUM(jobOutputs) + priorFees + priorRewards
+\*     - depositedUsd - closeCosts - entryOverhead.
+\* It is NULL unless every priced component is present
+\* (`settlementJobsFullyPriced` + `isPricedCloseSolProceeds` +
+\* overhead-covered): a positive-intent job that confirmed with $0 output,
+\* or never confirmed, values that leg at $0, so filling from a partial
+\* group would book the missing leg as a loss. The fill-in only ever
+\* replaces a NULL realized (`effectiveSettlementRealized` never clobbers a
+\* withdrawal-priced figure), so the settled closes below are a parallel
+\* candidate log (`settled`), NOT extra entries in `history`: the close
+\* itself is already represented there (as `CloseUnknown` when its
+\* withdrawal went unpriced), and the halt machinery is untouched.
+\* `DoubleCountCloseSol = TRUE` selects the defective build that adds the
+\* close-SOL leg twice (once inside the job outputs, once from the stored
+\* component); it must violate SettledMatchesComponents. Amounts are fixed
+\* model constants in cents (prior fees/rewards abstracted to 0, the
+\* execution-cost cancellation above applied); `MaxSettledCloses = 0` in
+\* the older configs disables the lane and preserves their state spaces.
+\*
 \* Run: bunx everystate -config LedgerFixed.cfg Ledger.tla
 \*      bunx everystate -config LedgerBuggy.cfg Ledger.tla
 \*      bunx everystate -config LedgerOverheadBuggy.cfg Ledger.tla
+\*      bunx everystate -config LedgerSettlementFixed.cfg Ledger.tla
+\*      bunx everystate -config LedgerSettlementBuggy.cfg Ledger.tla
 
 EXTENDS Naturals, Integers, Sequences
 
@@ -53,19 +83,22 @@ CONSTANTS
   HaltLoss,         \* halt arms once the rolling sum is below -HaltLoss cents
   WindowSize,       \* rolling window: last WindowSize KNOWN post-baseline closes
   SubtractOverhead, \* TRUE = fixed books, FALSE = the 2026-11 regression
-  StickyHalt        \* TRUE = old sticky/cumulative halt, FALSE = rolling halt
+  StickyHalt,       \* TRUE = old sticky/cumulative halt, FALSE = rolling halt
+  MaxSettledCloses, \* settled closes in the run (0 disables the settlement lane)
+  DoubleCountCloseSol \* TRUE = defective build: close-SOL leg added twice
 
 VARIABLES
   history,          \* realized PnL per close, oldest first; Unknown = NULL
   baseline,         \* override baseline as a history length (0 = no override)
-  halt              \* rolling halt armed (recomputed, never sticky unless StickyHalt)
+  halt,             \* rolling halt armed (recomputed, never sticky unless StickyHalt)
+  settled           \* settled candidates: <<closeSolPriced, job1Kind, job2Kind, realized>>
 
 \* NULL realized marker for one history entry. An integer sentinel, not a
 \* string: everystate equality is typed (int /= string comparison errors),
 \* and no configured PerClose can equal it.
 Unknown == 1000000007
 
-vars == <<history, baseline, halt>>
+vars == <<history, baseline, halt, settled>>
 
 CashBack == Deposit - RealLoss + Rent
 
@@ -113,10 +146,61 @@ HaltUpdate(newHist, newBase) ==
   THEN halt \/ (CumulativeSum(newHist) < -HaltLoss)
   ELSE RollingHalted(newHist, newBase)
 
+\* ── Settlement composition (v35) ─────────────────────────────────────────────
+\* Fixed component amounts, cents. `Rent` is the measured entry overhead the
+\* finalizer debits once; `Deposit` is the cost basis; prior claimed
+\* fees/rewards are abstracted to 0 and job execution costs cancel (see the
+\* header algebra), leaving close costs (`liveCloseCostsUsd` with
+\* `swapCostPct: 0` in the settlement path: gas + claims only).
+CloseSolAmt == 600
+JobOutputAmt == 500
+CloseCostsAmt == 40
+
+\* The two modeled jobs, by intent/outcome kind:
+\*   "posConfirmed"   positive intent, confirmed, positive output
+\*   "posZero"        positive intent, confirmed, $0 output (priced at $0)
+\*   "posUnconfirmed" positive intent, never confirmed
+\*   "zeroIntent"     zero-amount job, confirmed, $0 output (vacuously priced)
+JobKinds == {"posConfirmed", "posZero", "posUnconfirmed", "zeroIntent"}
+
+JobPositiveIntent(kind) == kind /= "zeroIntent"
+
+JobOutput(kind) == IF kind = "posConfirmed" THEN JobOutputAmt ELSE 0
+
+\* `settlementJobsFullyPriced` per job: a zero-intent job is vacuously
+\* priced; a positive-intent job needs confirmed positive output.
+JobPriced(kind) == ~JobPositiveIntent(kind) \/ kind = "posConfirmed"
+
+\* Every priced component present: close-SOL finite (`isPricedCloseSol-
+\* Proceeds`), both jobs priced, and the gross proceeds covering the
+\* measured overhead (`overheadCovered`; with the amounts above the gross
+\* of a fully priced group is >= CloseSolAmt > Rent in the configs, so this
+\* clause mirrors the code without biting independently).
+FullyPriced(cp, j1, j2) ==
+  /\ cp
+  /\ JobPriced(j1)
+  /\ JobPriced(j2)
+  /\ (Rent = 0 \/ (IF cp THEN CloseSolAmt ELSE 0) + JobOutput(j1) + JobOutput(j2) >= Rent)
+
+\* The component sum the finalizer books when fully priced: close-SOL leg
+\* added ONCE plus confirmed job outputs, less cost basis (`Deposit`),
+\* entry overhead (`Rent`) and close costs.
+ComponentSum(cp, j1, j2) ==
+  (IF cp THEN CloseSolAmt ELSE 0) + JobOutput(j1) + JobOutput(j2)
+    - Deposit - Rent - CloseCostsAmt
+
+\* What the selected build books for one settled close: Unknown (NULL)
+\* unless fully priced; the defective build adds the close-SOL leg twice.
+SettledRealized(cp, j1, j2) ==
+  IF ~FullyPriced(cp, j1, j2) THEN Unknown
+  ELSE IF DoubleCountCloseSol THEN ComponentSum(cp, j1, j2) + CloseSolAmt
+       ELSE ComponentSum(cp, j1, j2)
+
 Init ==
   /\ history = <<>>
   /\ baseline = 0
   /\ halt = FALSE
+  /\ settled = <<>>
 
 \* One close with a measured realized value.
 CloseKnown ==
@@ -125,6 +209,7 @@ CloseKnown ==
      IN /\ history' = newHist
         /\ baseline' = baseline
         /\ halt' = HaltUpdate(newHist, baseline)
+  /\ UNCHANGED settled
 
 \* One close whose realized PnL is unknown (NULL): recorded in the
 \* history, filtered out of every sum and window.
@@ -134,6 +219,7 @@ CloseUnknown ==
      IN /\ history' = newHist
         /\ baseline' = baseline
         /\ halt' = HaltUpdate(newHist, baseline)
+  /\ UNCHANGED settled
 
 \* `prism resume --pnl-halt`: move the baseline to the current end of the
 \* history. No post-baseline close exists yet, so the rolling window is
@@ -144,8 +230,20 @@ Override ==
      IN /\ baseline' = newBase
         /\ history' = history
         /\ halt' = HaltUpdate(history, newBase)
+  /\ UNCHANGED settled
 
-Next == CloseKnown \/ CloseUnknown \/ Override \/ UNCHANGED vars
+\* One settlement-group finalization candidate: the close-SOL leg priced or
+\* not, and <= 2 jobs in any intent/outcome kind. The booked realized is
+\* NULL (Unknown) unless every positive-intent job confirmed with positive
+\* output and the close-SOL leg is priced. Appends to the parallel settled
+\* log only -- `history`/`halt` are untouched (see header).
+CloseSettled ==
+  /\ Len(settled) < MaxSettledCloses
+  /\ \E cp \in BOOLEAN, j1 \in JobKinds, j2 \in JobKinds:
+       settled' = Append(settled, <<cp, j1, j2, SettledRealized(cp, j1, j2)>>)
+  /\ UNCHANGED <<history, baseline, halt>>
+
+Next == CloseKnown \/ CloseUnknown \/ Override \/ CloseSettled \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
 
@@ -154,6 +252,12 @@ TypeInvariant ==
   /\ baseline \in 0..Len(history)
   /\ halt \in BOOLEAN
   /\ \A i \in DOMAIN history: history[i] \in {PerClose, Unknown}
+  /\ Len(settled) <= MaxSettledCloses
+  /\ \A i \in DOMAIN settled:
+       /\ settled[i][1] \in BOOLEAN
+       /\ settled[i][2] \in JobKinds
+       /\ settled[i][3] \in JobKinds
+       /\ settled[i][4] \in Int
 
 \* (a) Safety: the halt is armed only while the rolling sum over the last
 \* WindowSize known post-baseline closes is below the threshold. (The
@@ -182,5 +286,23 @@ LedgerMatchesTruePnl == CumulativeSum(history) = KnownCount(history) * (-RealLos
 
 \* Never report profit while every known close loses money.
 NoPhantomProfit == CumulativeSum(history) <= 0
+
+\* (d) Settlement composition (v35), the parallel of LedgerMatchesTruePnl
+\* for settled closes: the booked realized equals the component sum --
+\* close-SOL leg once + confirmed job outputs - Deposit - entry overhead
+\* (`Rent`) - close costs -- IFF the close-SOL leg is priced AND every
+\* positive-intent job confirmed with positive output (zero-intent jobs
+\* vacuous, `FullyPriced`); otherwise the booked realized is NULL
+\* (Unknown), never a partial-group figure. Violated by
+\* DoubleCountCloseSol = TRUE.
+SettledMatchesComponents ==
+  \A i \in DOMAIN settled:
+    LET e == settled[i]
+        cp == e[1]
+        j1 == e[2]
+        j2 == e[3]
+    IN IF FullyPriced(cp, j1, j2)
+       THEN e[4] = ComponentSum(cp, j1, j2)
+       ELSE e[4] = Unknown
 
 ====
