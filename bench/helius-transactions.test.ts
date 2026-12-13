@@ -125,6 +125,83 @@ describe("Helius transaction fetch", () => {
     expect(seenApiKey).toBe("secret-key");
   });
 
+  it("converts exponent-notation token amounts exactly (field: 7.6e-7 killed sweep batches)", async () => {
+    // Real Helius payloads emit tokenAmount as a JSON number; below 1e-6 JS
+    // String() switches to exponent form ("7.6e-7"), which the plain-decimal
+    // regex rejected → whole batch malformed. Expansion is digit-exact.
+    const row = {
+      ...transaction("sig-exp"),
+      tokenTransfers: [
+        {
+          mint: "SMALL",
+          fromUserAccount: WALLET,
+          toUserAccount: VAULT,
+          tokenAmount: 7.6e-7,
+          decimals: 8,
+        },
+        {
+          mint: "SMALLSTR",
+          fromUserAccount: WALLET,
+          toUserAccount: VAULT,
+          tokenAmount: "7.6e-7",
+          decimals: 8,
+        },
+        {
+          mint: "BIGEXP",
+          fromUserAccount: WALLET,
+          toUserAccount: VAULT,
+          tokenAmount: "1.5e3",
+          decimals: 2,
+        },
+        {
+          mint: "NEGEXP",
+          fromUserAccount: WALLET,
+          toUserAccount: VAULT,
+          tokenAmount: "-1.5e-3",
+          decimals: 6,
+        },
+      ],
+    };
+    const fetchImpl = async () => Response.json([row]);
+    const rows = await fetchEnhancedTransactions({
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      apiKey: "secret-key",
+      signatures: ["sig-exp"],
+      fetchImpl,
+    });
+    const byMint = new Map(rows[0]!.tokenTransfers.map((t) => [t.mint, t.amountAtomic]));
+    expect(byMint.get("SMALL")).toBe(76n);
+    expect(byMint.get("SMALLSTR")).toBe(76n);
+    expect(byMint.get("BIGEXP")).toBe(150000n);
+    expect(byMint.get("NEGEXP")).toBe(-1500n);
+  });
+
+  it("rejects absurd exponents without unbounded allocation", async () => {
+    // "1e-999999999" must fail fast: expansion is bounded before any
+    // repeat() allocation (CodeRabbit #402). The row is malformed → reject.
+    const row = {
+      ...transaction("sig-huge-exp"),
+      tokenTransfers: [
+        {
+          mint: "HUGEEXP",
+          fromUserAccount: WALLET,
+          toUserAccount: VAULT,
+          tokenAmount: "1e-999999999",
+          decimals: 8,
+        },
+      ],
+    };
+    const fetchImpl = async () => Response.json([row]);
+    await expect(
+      fetchEnhancedTransactions({
+        enhancedHost: "api-mainnet.helius-rpc.com",
+        apiKey: "secret-key",
+        signatures: ["sig-huge-exp"],
+        fetchImpl,
+      }),
+    ).rejects.toThrow("malformed row");
+  });
+
   it("does not expose the API key in failures", async () => {
     const fetchImpl = async () => new Response("down", { status: 503 });
     await expect(
