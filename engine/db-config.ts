@@ -454,6 +454,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "LAUNCH_TIMEBOX_HOURS", kind: "number", field: "launchTimeboxHours", min: 1, max: 72 },
   { envKey: "LAUNCH_RUNNER_MODE_ENABLED", kind: "boolean", field: "launchRunnerModeEnabled" },
   { envKey: "HOT_WINDOW_ENABLED", kind: "boolean", field: "hotWindowEnabled" },
+  {
+    envKey: "HOT_WINDOW_REENTRY_BLOCK_MS",
+    kind: "number",
+    field: "hotWindowReentryBlockMs",
+    min: 0,
+    default: 3_600_000,
+  },
   { envKey: "MARKET_SCAN_RUNNER_ENABLED", kind: "boolean", field: "marketScanRunnerEnabled" },
   {
     envKey: "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",

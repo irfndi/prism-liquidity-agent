@@ -813,6 +813,23 @@ export const DbLive = (dbPath?: string) =>
             return Number(row?.s ?? 0);
           }),
 
+        getLatestHotWindowLossCloseAt: (poolAddress, sinceMs) =>
+          Effect.sync(() => {
+            const row = queryOne<{ latest: number | null }>(
+              db,
+              `SELECT MAX(COALESCE(closed_at, paper_exited_at)) AS latest FROM positions
+               WHERE position_mode = 'hot-window'
+                 AND pool_address = ?
+                 AND COALESCE(closed_at, paper_exited_at) >= ?
+                 AND realized_pnl_usd IS NOT NULL
+                 AND realized_pnl_usd < 0
+                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+              poolAddress,
+              sinceMs,
+            );
+            return row?.latest === null || row?.latest === undefined ? null : Number(row.latest);
+          }),
+
         countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>
           Effect.sync(() => {
             const row = queryOne<{ n: number }>(

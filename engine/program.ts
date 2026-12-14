@@ -263,6 +263,7 @@ import {
   evaluateHotWindowEnter,
   evaluateHotWindowExit,
   hotWindowDayKey,
+  isHotLossReentryBlocked,
   type VolumeSpikeResult,
 } from "./hot-window.js";
 import { evaluateChurnGuard, utcDayStart, type ChurnEntry } from "./churn-guard.js";
@@ -9953,6 +9954,7 @@ export const program = Effect.gen(function* () {
         mode: autonomousExecution.mode,
         now: settlementNow,
         maxSwapSlippageBps: config.maxSwapSlippageBps,
+        settlementMaxImpactPct: config.settlementMaxImpactPct,
         settlementDustUsd: autonomousExecution.settlementDustUsd,
         // AX-R: exit SOL price for the settlement-fill realized twin.
         solPriceUsd: entrySolPriceUsd > 0 ? entrySolPriceUsd : config.solPriceUsd,
@@ -11663,6 +11665,7 @@ export const program = Effect.gen(function* () {
     readonly maxTripsPerDay: number;
     readonly dailyLossHaltUsd: number;
     readonly maxOpen: number;
+    readonly lossReentryBlockMs: number;
     readonly volumeSpike:
       | {
           readonly baselineWindow: number;
@@ -11823,6 +11826,7 @@ export const program = Effect.gen(function* () {
       maxTripsPerDay: config.hotWindowMaxTripsPerDay ?? 30,
       dailyLossHaltUsd: config.hotWindowDailyLossHaltUsd ?? 3,
       maxOpen: config.hotWindowMaxOpen ?? 2,
+      lossReentryBlockMs: config.hotWindowReentryBlockMs ?? 3_600_000,
       volumeSpike: buildHotWindowVolumeSpike(
         config.flashVolumeTriggerEnabled,
         config.flashBaselineWindow,
@@ -11878,6 +11882,29 @@ export const program = Effect.gen(function* () {
           }
           if (dayState.tripsToday >= hotCfg.maxTripsPerDay) {
             return { hotEnter: null, hotSkipReason: "trip-budget" };
+          }
+          // AX-X loss re-entry block: a hot close on THIS pool that realized
+          // a loss (read fresh from the closed row, so a settlement
+          // actualization landing after the exit counts) inside the window
+          // blocks hot re-entry — the field case compounded one impact loss
+          // with a second trade on the same pool inside the hour. Fail-open
+          // on a missing/failing read (no proven loss, no block).
+          if (hotCfg.lossReentryBlockMs > 0) {
+            const readLatestLoss = db.getLatestHotWindowLossCloseAt;
+            const latestLossCloseAtMs = readLatestLoss
+              ? yield* readLatestLoss(poolAddress, nowMs - hotCfg.lossReentryBlockMs).pipe(
+                  Effect.catch(() => Effect.succeed(null)),
+                )
+              : null;
+            if (
+              isHotLossReentryBlocked({
+                blockMs: hotCfg.lossReentryBlockMs,
+                latestLossCloseAtMs,
+                nowMs,
+              })
+            ) {
+              return { hotEnter: null, hotSkipReason: "loss-reentry-block" };
+            }
           }
           const entered = yield* qualifyHotWindowEnter(
             poolAddress,

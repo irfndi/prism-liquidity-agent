@@ -50,6 +50,11 @@ export interface HotWindowConfig {
   dailyLossHaltUsd: number;
   /** Concurrent hot positions cap. */
   maxOpen: number;
+  /** Re-entry block after a losing hot close on the same pool (ms).
+   *  Optional so existing config literals keep compiling; absent/0 = off.
+   *  Evaluated at ENTER time from the closed-position row, so a settlement
+   *  actualization that revises realized after the exit still counts. */
+  lossReentryBlockMs?: number | undefined;
   /** Volume-spike trigger (optional; absent = trigger disabled). A measured
    *  volume burst against the pool's OWN trailing baseline qualifies the
    *  entry even while the 1h fee ratio lags below its floor — fees lag
@@ -242,6 +247,24 @@ export function evaluateHotWindowExit(input: HotWindowExitInput): HotWindowExitR
     return { exit: true, reason: "timebox" };
   }
   return { exit: false };
+}
+
+/**
+ * True when hot re-entry on a pool is blocked by a recent losing hot close:
+ * the latest hot-window loss close (ms) sits inside the block window.
+ * Fail-open on missing evidence (no loss close, block disabled) — an
+ * unpriced (NULL realized) close never counts as a loss. A loss timestamp
+ * in the future (clock skew) blocks: the diff is negative, hence inside
+ * any positive window.
+ */
+export function isHotLossReentryBlocked(input: {
+  readonly blockMs: number | undefined;
+  readonly latestLossCloseAtMs: number | null;
+  readonly nowMs: number;
+}): boolean {
+  const blockMs = input.blockMs ?? 0;
+  if (!(blockMs > 0) || input.latestLossCloseAtMs === null) return false;
+  return input.nowMs - input.latestLossCloseAtMs < blockMs;
 }
 
 /** Date key used for the daily trip/pnl counters. */

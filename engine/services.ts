@@ -1340,6 +1340,17 @@ export interface DbApi {
   /** SUM(realized) over hot-window rows closed in [dayStartMs, +1d) (COALESCE
    *  of closed_at/paper_exited_at; NULL realized counts 0, as SQL SUM does). */
   readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;
+  /**
+   * Latest COALESCE(closed_at, paper_exited_at) among hot-window rows for
+   * one pool closed at/after `sinceMs` with realized_pnl_usd < 0, or null.
+   * Read at hot ENTER time, so settlement-actualized revisions count.
+   * Optional so legacy mocks compile unchanged — an absent/failing read is
+   * fail-open (no re-entry block).
+   */
+  readonly getLatestHotWindowLossCloseAt?: (
+    poolAddress: string,
+    sinceMs: number,
+  ) => Effect.Effect<number | null, Error>;
   /** Count of CLOSED rows for one pool opened in [dayStartMs, +1d) — the
    *  closed half of the churn-guard daily entry count. */
   readonly countPoolClosedEntriesOpenedOnDay: (
