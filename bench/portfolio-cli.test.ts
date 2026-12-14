@@ -19,7 +19,9 @@ import {
   exitEconomicsFromMetadata,
   exitReasonFromMetadata,
   exitReasonTag,
+  foldHistoryEvents,
   formatAge,
+  type HistoryEventView,
   formatPosition,
   groupClosedTradeUnits,
   readPositionsWithPending,
@@ -960,6 +962,63 @@ describe("pool reconciliation (engine vs principal-only)", () => {
     expect(json.pools).toHaveLength(1);
     expect(json.positions.find((p) => p.positionId === "w-reaped")?.reapedZero).toBe(true);
     expect(json.positions.find((p) => p.positionId === "w-a")?.reapedZero).toBeUndefined();
+  });
+
+  const sweepClaim = {
+    positionId: "w-a",
+    event: "CLAIM",
+    metadata: '{"kind":"exit_sweep"}',
+    feesUsd: 1.911724,
+  };
+  const sweepExit = {
+    positionId: "w-a",
+    event: "EXIT",
+    metadata: '{"grossWithdrawnUsd":32.866268,"modeledCostsUsd":4.671696}',
+    feesUsd: null,
+  };
+
+  function expectSweepPreserved(events: ReadonlyArray<HistoryEventView>): void {
+    const evidence = foldHistoryEvents(events);
+    expect(evidence.exitEconomicsByPositionId?.get("w-a")).toEqual({
+      grossWithdrawnUsd: 32.866268,
+      modeledCostsUsd: 4.671696,
+      sweepFeesUsd: 1.911724,
+    });
+  }
+
+  it("retains sweep fees when CLAIM arrives before EXIT", () => {
+    expectSweepPreserved([sweepClaim, sweepExit]);
+  });
+
+  it("retains sweep fees when EXIT arrives before CLAIM", () => {
+    expectSweepPreserved([sweepExit, sweepClaim]);
+  });
+
+  function mixedCoveragePool() {
+    const complete = pricedTrade("w-a", 31.820584, -4.901156, 1.911724, 1.275144);
+    const legacy = pricedTrade("w-legacy", 20, -1.5, 0.25, 1.2);
+    const pools = computePoolReconciliation([complete, legacy], {
+      exitEconomicsByPositionId: new Map([
+        [
+          "w-a",
+          { grossWithdrawnUsd: 32.866268, modeledCostsUsd: 4.671696, sweepFeesUsd: 1.911724 },
+        ],
+      ]),
+    });
+    return pools[0]!;
+  }
+
+  it("mixed coverage: engine subtotal matches principal population, excluded disclosed", () => {
+    const pool = mixedCoveragePool();
+    expect(pool.principalRows).toBe(1);
+    expect(pool.principalExcludedPriced).toBe(1);
+    expect(pool.engineRealizedUsd).toBeCloseTo(-6.401156, 6);
+    expect(pool.engineRealizedOnPrincipalRowsUsd).toBeCloseTo(-4.901156, 6);
+    // Matched-population identity still exact over principal rows.
+    const principal = pool.principalOnlyPnlUsd ?? 0;
+    const drag = pool.overheadPlusModeledUsd ?? 0;
+    const subtotal = pool.engineRealizedOnPrincipalRowsUsd ?? 0;
+    expect(principal - drag).toBeCloseTo(subtotal, 6);
   });
 
   it("legacy priced rows without exit economics count as principal-excluded", () => {

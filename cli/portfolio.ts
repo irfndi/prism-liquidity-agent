@@ -817,6 +817,8 @@ export interface PoolReconciliation {
   readonly rewardsClaimedUsd: number;
   /** Engine realized over priced rows (null when none priced). */
   readonly engineRealizedUsd: number | null;
+  /** Engine realized over principal rows only (matched population; null when none). */
+  readonly engineRealizedOnPrincipalRowsUsd: number | null;
   /** Rows with complete exit economics (gross + modeled + overhead finite). */
   readonly principalRows: number;
   /** Priced rows excluded from principal-only for missing economics. */
@@ -833,6 +835,7 @@ function finiteOrZero(value: number | null | undefined): number {
 }
 
 interface PrincipalContribution {
+  readonly positionId: string;
   readonly principalUsd: number;
   readonly overheadUsd: number;
   readonly modeledCostsUsd: number;
@@ -854,6 +857,7 @@ function principalContribution(
   }
   const priorFees = Math.max(0, finiteOrZero(pos.cumulativeFeesClaimedUsd) - econ.sweepFeesUsd);
   return {
+    positionId: pos.positionId,
     principalUsd:
       econ.grossWithdrawnUsd +
       priorFees +
@@ -885,6 +889,13 @@ function buildPoolReconciliation(
   const principalOnly = contributions.reduce((sum, c) => sum + c.principalUsd, 0);
   const overheadSum = contributions.reduce((sum, c) => sum + c.overheadUsd, 0);
   const modeledSum = contributions.reduce((sum, c) => sum + c.modeledCostsUsd, 0);
+  const principalIds = new Set(contributions.map((c) => c.positionId));
+  const engineOnPrincipal =
+    contributions.length > 0
+      ? priced
+          .filter((p) => principalIds.has(p.positionId))
+          .reduce((sum, p) => sum + p.realizedPnlUsd, 0)
+      : null;
   const hasPrincipal = contributions.length > 0;
   const first = rows[0]!;
   return {
@@ -899,6 +910,7 @@ function buildPoolReconciliation(
     rewardsClaimedUsd: sumFiniteField(rows, (p) => p.cumulativeRewardsClaimedUsd),
     engineRealizedUsd:
       priced.length > 0 ? priced.reduce((sum, p) => sum + p.realizedPnlUsd, 0) : null,
+    engineRealizedOnPrincipalRowsUsd: engineOnPrincipal,
     principalRows: contributions.length,
     principalExcludedPriced: priced.length - contributions.length,
     principalOnlyPnlUsd: hasPrincipal ? principalOnly : null,
@@ -1081,18 +1093,22 @@ function formatPoolReconciliationLines(
   const pools = computePoolReconciliation(positions, evidence);
   if (pools.length === 0) return [];
   const lines = ["  By pool (engine realized = principal-only − overhead − modeled costs)"];
-  for (const pool of pools) {
-    const engine = pool.engineRealizedUsd != null ? formatCurrency(pool.engineRealizedUsd) : "n/a";
-    const principal =
-      pool.principalOnlyPnlUsd != null ? formatCurrency(pool.principalOnlyPnlUsd) : "n/a";
-    const drag =
-      pool.overheadPlusModeledUsd != null ? formatCurrency(pool.overheadPlusModeledUsd) : "n/a";
-    const reaped = pool.reapedZeroCount > 0 ? `, reaped $0 ×${pool.reapedZeroCount}` : "";
-    lines.push(
-      `    ${sanitizeSymbol(pool.poolName)}: trades ${pool.trades} (priced ${pool.pricedCount}, unpriced ${pool.unpricedCount}${reaped}), deposits ${formatCurrency(pool.depositsUsd)}, engine ${engine}, principal-only ${principal}, overhead+costs ${drag}, fees ${formatCurrency(pool.feesClaimedUsd)}`,
-    );
-  }
+  for (const pool of pools) lines.push(`    ${formatPoolReconciliationLine(pool)}`);
   return lines;
+}
+
+function formatPoolReconciliationLine(pool: PoolReconciliation): string {
+  const engine = pool.engineRealizedUsd != null ? formatCurrency(pool.engineRealizedUsd) : "n/a";
+  const principal =
+    pool.principalOnlyPnlUsd != null ? formatCurrency(pool.principalOnlyPnlUsd) : "n/a";
+  const drag =
+    pool.overheadPlusModeledUsd != null ? formatCurrency(pool.overheadPlusModeledUsd) : "n/a";
+  const reaped = pool.reapedZeroCount > 0 ? `, reaped $0 ×${pool.reapedZeroCount}` : "";
+  const excluded =
+    pool.principalExcludedPriced > 0
+      ? `, principal excludes ${pool.principalExcludedPriced} legacy priced (engine on principal rows ${pool.engineRealizedOnPrincipalRowsUsd != null ? formatCurrency(pool.engineRealizedOnPrincipalRowsUsd) : "n/a"})`
+      : "";
+  return `${sanitizeSymbol(pool.poolName)}: trades ${pool.trades} (priced ${pool.pricedCount}, unpriced ${pool.unpricedCount}${reaped}), deposits ${formatCurrency(pool.depositsUsd)}, engine ${engine}, principal-only ${principal}, overhead+costs ${drag}, fees ${formatCurrency(pool.feesClaimedUsd)}${excluded}`;
 }
 /** Cohort/pair/exit-reason evidence lines for one closed position. */
 function formatClosedPositionEvidence(
@@ -1399,36 +1415,74 @@ interface HistoryEvidenceAccumulator {
   readonly enterByPositionId: Map<string, EnterEvidence>;
   readonly exitReasonByPositionId: Map<string, string>;
   readonly exitEconomicsByPositionId: Map<string, ExitEconomics>;
+  /** Sweep fees accumulated independently of EXIT arrival (CLAIM may precede EXIT). */
+  readonly sweepFeesByPositionId: Map<string, number>;
 }
 
-interface HistoryEventView {
+export interface HistoryEventView {
   readonly positionId: string | null;
   readonly event: string;
   readonly metadata: string | null;
   readonly feesUsd: number | null;
 }
 
-/** Fold one stored event into the history-evidence maps (first ENTER/EXIT wins). */
-function recordHistoryEvent(acc: HistoryEvidenceAccumulator, e: HistoryEventView): void {
-  if (e.positionId == null) return;
+function recordEnterEvent(
+  acc: HistoryEvidenceAccumulator,
+  e: HistoryEventView & { positionId: string },
+): void {
   if (e.event === "ENTER" && !acc.enterByPositionId.has(e.positionId)) {
     acc.enterByPositionId.set(e.positionId, enterEvidenceFromMetadata(e.metadata));
   }
-  if (e.event === "EXIT" && !acc.exitReasonByPositionId.has(e.positionId)) {
-    acc.exitReasonByPositionId.set(e.positionId, exitReasonFromMetadata(e.metadata));
-    const econ = exitEconomicsFromMetadata(e.metadata);
-    acc.exitEconomicsByPositionId.set(e.positionId, { ...econ, sweepFeesUsd: 0 });
+}
+
+function recordExitEvent(
+  acc: HistoryEvidenceAccumulator,
+  e: HistoryEventView & { positionId: string },
+): void {
+  if (e.event !== "EXIT" || acc.exitReasonByPositionId.has(e.positionId)) return;
+  acc.exitReasonByPositionId.set(e.positionId, exitReasonFromMetadata(e.metadata));
+  const econ = exitEconomicsFromMetadata(e.metadata);
+  acc.exitEconomicsByPositionId.set(e.positionId, {
+    ...econ,
+    sweepFeesUsd: acc.sweepFeesByPositionId.get(e.positionId) ?? 0,
+  });
+}
+
+function recordSweepEvent(
+  acc: HistoryEvidenceAccumulator,
+  e: HistoryEventView & { positionId: string },
+): void {
+  if (e.event !== "CLAIM" || claimKindFromMetadata(e.metadata) !== "exit_sweep") return;
+  const fee = finiteNumberOrNull(e.feesUsd);
+  if (fee === null) return;
+  const total = (acc.sweepFeesByPositionId.get(e.positionId) ?? 0) + fee;
+  acc.sweepFeesByPositionId.set(e.positionId, total);
+  const existing = acc.exitEconomicsByPositionId.get(e.positionId);
+  if (existing !== undefined) {
+    acc.exitEconomicsByPositionId.set(e.positionId, { ...existing, sweepFeesUsd: total });
   }
-  if (e.event === "CLAIM" && claimKindFromMetadata(e.metadata) === "exit_sweep") {
-    const existing = acc.exitEconomicsByPositionId.get(e.positionId);
-    const fee = finiteNumberOrNull(e.feesUsd);
-    if (existing !== undefined && fee !== null) {
-      acc.exitEconomicsByPositionId.set(e.positionId, {
-        ...existing,
-        sweepFeesUsd: existing.sweepFeesUsd + fee,
-      });
-    }
-  }
+}
+
+/** Fold one stored event into the history-evidence maps (first ENTER/EXIT wins). */
+function recordHistoryEvent(acc: HistoryEvidenceAccumulator, e: HistoryEventView): void {
+  const positionId = e.positionId;
+  if (positionId == null) return;
+  const identified = { ...e, positionId };
+  recordEnterEvent(acc, identified);
+  recordExitEvent(acc, identified);
+  recordSweepEvent(acc, identified);
+}
+
+/** Fold stored events (any pool order) into the history-evidence maps. */
+export function foldHistoryEvents(events: ReadonlyArray<HistoryEventView>): HistoryEvidenceContext {
+  const acc: HistoryEvidenceAccumulator = {
+    enterByPositionId: new Map<string, EnterEvidence>(),
+    exitReasonByPositionId: new Map<string, string>(),
+    exitEconomicsByPositionId: new Map<string, ExitEconomics>(),
+    sweepFeesByPositionId: new Map<string, number>(),
+  };
+  for (const e of events) recordHistoryEvent(acc, e);
+  return acc;
 }
 
 function readHistoryEvidence(
@@ -1436,18 +1490,14 @@ function readHistoryEvidence(
   positions: ReadonlyArray<PositionRecord>,
 ): Effect.Effect<HistoryEvidenceContext, never, never> {
   return Effect.gen(function* () {
-    const acc: HistoryEvidenceAccumulator = {
-      enterByPositionId: new Map<string, EnterEvidence>(),
-      exitReasonByPositionId: new Map<string, string>(),
-      exitEconomicsByPositionId: new Map<string, ExitEconomics>(),
-    };
+    const all: HistoryEventView[] = [];
     for (const poolAddress of new Set(positions.map((p) => p.poolAddress))) {
       const events = yield* db
         .getPositionEvents(poolAddress)
         .pipe(Effect.catch(() => Effect.succeed([])));
-      for (const e of events) recordHistoryEvent(acc, e);
+      all.push(...events);
     }
-    return acc;
+    return foldHistoryEvents(all);
   });
 }
 
