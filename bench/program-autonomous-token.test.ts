@@ -2080,15 +2080,21 @@ describe("settlement job processing", () => {
     expect(metadata.get("dailyBaseline:wallet-1:primary:equityUsd")).toBe("49500");
   });
 
+  // Present-at-seed fixture: entered the day before the 2026-12-13 seed
+  // instant (2026-12-13T00:00:00.000Z), so its mark WAS in the seeded equity.
+  const PRE_SEED_MS = Date.parse("2026-12-12T12:00:00.000Z");
+
   it("excludes a reaped phantom mark from today's baseline (2026-12-13 poisoning)", () => {
     // Given: baseline seeded with a $44.34 phantom mark (total $125.82, true
-    // equity ~$81.48); the position is reaped empty the same day.
+    // equity ~$81.48); the position predates the seed and is reaped empty
+    // the same day.
     const corrected = applyEmptyReapBaselineCorrection({
       baselineDay: "2026-12-13",
       baselineEquityUsd: 125.82,
       reapDay: "2026-12-13",
       reapMarkUsd: 44.34,
       isEmptyReap: true,
+      positionTimestampMs: PRE_SEED_MS,
     });
 
     // Then: baseline drops by exactly the phantom mark; drawdown vs the
@@ -2107,6 +2113,7 @@ describe("settlement job processing", () => {
       reapDay: "2026-12-13",
       reapMarkUsd: 44.34,
       isEmptyReap: false,
+      positionTimestampMs: PRE_SEED_MS,
     });
 
     // Then: no correction; a portfolio now worth $81.48 still draws down.
@@ -2124,6 +2131,7 @@ describe("settlement job processing", () => {
       reapDay: "2026-12-13",
       reapMarkUsd: 44.34,
       isEmptyReap: true,
+      positionTimestampMs: Date.parse("2026-12-11T12:00:00.000Z"),
     });
     expect(result).toEqual({ equityUsd: 125.82, adjusted: false });
   });
@@ -2135,6 +2143,7 @@ describe("settlement job processing", () => {
       reapDay: "2026-12-13",
       reapMarkUsd: 44.34,
       isEmptyReap: true,
+      positionTimestampMs: PRE_SEED_MS,
     });
     expect(clamped).toEqual({ equityUsd: 0, adjusted: true });
 
@@ -2144,8 +2153,69 @@ describe("settlement job processing", () => {
       reapDay: "2026-12-13",
       reapMarkUsd: 0,
       isEmptyReap: true,
+      positionTimestampMs: PRE_SEED_MS,
     });
     expect(zeroMark).toEqual({ equityUsd: 125.82, adjusted: false });
+  });
+
+  it("leaves the baseline untouched for a position adopted after today's seed (2026-12-14 field drift)", () => {
+    // Given: adopted $0-basis row (timestamp = adoption time, after the
+    // 2026-12-14T00:00:00.000Z seed) reaped empty; its ~$29 heuristic mark
+    // was never in the seeded $78.21 equity. Subtracting it drifted the
+    // baseline to $49.32 with no economic loss — the field bug.
+    const result = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-14",
+      baselineEquityUsd: 78.21,
+      reapDay: "2026-12-14",
+      reapMarkUsd: 28.89,
+      isEmptyReap: true,
+      positionTimestampMs: Date.parse("2026-12-14T06:00:00.000Z"),
+    });
+    expect(result).toEqual({ equityUsd: 78.21, adjusted: false });
+  });
+
+  it("leaves the baseline untouched for a funded position entered after today's seed", () => {
+    // Given: funded entry later the same day (after the seed instant),
+    // reaped empty that evening. Its mark entered portfolio value only
+    // after seeding, so the baseline keeps today's seeded equity.
+    const result = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-14",
+      baselineEquityUsd: 125.82,
+      reapDay: "2026-12-14",
+      reapMarkUsd: 44.34,
+      isEmptyReap: true,
+      positionTimestampMs: Date.parse("2026-12-14T09:30:00.000Z"),
+    });
+    expect(result).toEqual({ equityUsd: 125.82, adjusted: false });
+  });
+
+  it("treats only timestamps strictly before the UTC-midnight seed as present at seed", () => {
+    const base = {
+      baselineDay: "2026-12-14",
+      baselineEquityUsd: 78.21,
+      reapDay: "2026-12-14",
+      reapMarkUsd: 10,
+      isEmptyReap: true,
+    };
+    const seedMs = Date.parse("2026-12-14T00:00:00.000Z");
+
+    // At the seed instant it does not predate the seed → untouched.
+    expect(applyEmptyReapBaselineCorrection({ ...base, positionTimestampMs: seedMs })).toEqual({
+      equityUsd: 78.21,
+      adjusted: false,
+    });
+    // 1ms before the seed it was present → subtracted.
+    const before = applyEmptyReapBaselineCorrection({
+      ...base,
+      positionTimestampMs: seedMs - 1,
+    });
+    expect(before.adjusted).toBe(true);
+    expect(before.equityUsd).toBeCloseTo(68.21, 6);
+    // Unknown timestamp fails closed → untouched.
+    expect(applyEmptyReapBaselineCorrection({ ...base, positionTimestampMs: Number.NaN })).toEqual({
+      equityUsd: 78.21,
+      adjusted: false,
+    });
   });
 });
 
