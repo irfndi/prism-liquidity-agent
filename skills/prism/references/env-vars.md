@@ -33,26 +33,27 @@ value not set in `.env`.
 | `OOR_GRACE_PERIOD_CYCLES` | `3` | Cycles before acting on OOR position. |
 | `FEE_CLAIM_INTERVAL_MS` | `86400000` | Min interval between fee claims. |
 
-## Agent runtime overlay
+## External harness proposals (CLI/MCP DB queue)
+
+The harness drives Prism one-way via `prism propose` / `prism mcp`; Prism
+never connects back. See [agent-harness.md](agent-harness.md).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AGENTIC_MODE` | `false` | Enable agent runtime overlay. |
-| `AGENT_RUNTIME` | `auto` | `auto`, `hermes`, `openclaw`, or `none`. |
-| `AGENT_ACP_COMMAND` | `hermes` | Hermes binary for ACP. |
-| `AGENT_ACP_ARGS` | `acp` | Arguments passed to ACP command. |
-| `AGENT_GATEWAY_URL` | `ws://127.0.0.1:18789` | OpenClaw Gateway WebSocket URL. |
-| `AGENT_GATEWAY_TOKEN` | — | Optional Gateway auth token. |
-| `AGENT_PROMPT_TIMEOUT_MS` | `60000` | Prompt/check-in timeout. |
-| `AGENT_VETO_TIMEOUT_MS` | `AGENT_PROMPT_TIMEOUT_MS` | Inline veto-review timeout; clamp [1s, 5min], capped at ¼ `SCAN_INTERVAL_MS`. |
-| `AGENT_CHECKIN_INTERVAL_MS` | `3600000` | Periodic check-in interval. |
-| `AGENT_CHECKIN_ON_EVENTS` | `true` | Check-in on ENTER/EXIT/REBALANCE. |
-| `AGENT_CHECKIN_INCLUDE_HISTORY` | `true` | Include recent decisions/warnings. |
-| `AGENT_CHECKIN_MAX_POSITIONS` | `10` | Max positions in check-in summary. |
-| `AGENT_OPENCLAW_WEBHOOK_URL` | — | OpenClaw webhook URL for alerts. |
-| `AGENT_HERMES_API_URL` | — | Hermes HTTP API URL for alerts. |
-| `AGENT_HTTP_PORT` | `0` | Local HTTP status API port (`0` disables). |
-| `AGENT_MCP_ENABLED` | `false` | Expose MCP tools over stdio. |
+| `AGENT_HTTP_PORT` | `0` | Read-only HTTP status API port, GET-only (`0` disables). |
+| `AGENT_PROPOSAL_MODE` | `autonomous` | `autonomous` (stored, never applied) or `supervised` (ENTER/REBALANCE need `prism approve`; EXIT free). |
+| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50` | Max queued proposals retained in the DB. |
+| `AGENT_PROPOSAL_STALE_MS` | `1800000` | Proposal validity window (30 min). |
+| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4` | Max proposal size as portfolio fraction. |
+| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65` | Minimum proposal confidence. |
+| `AGENT_INSTANCE_ID` | `primary` | Autonomous-mode instance id (not blank). |
+| `SYSTEMONE_ENABLED` | `false` | System One (Clef-2) shadow consult; never drives ENTER/EXIT. |
+| `SYSTEMONE_TIMEOUT_MS` | `10000` | Per-attempt System One timeout (ms). |
+| `SYSTEMONE_CACHE_TTL_MS` | `2700000` | Verdict cache TTL / model cadence (45 min). |
+| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false` | Paper-only stress halve soft gate. |
+| `SYSTEMONE_STRESS_HALVE_THRESHOLD` | `0.35` | Stress threshold for the halve. |
+| `CLOUDFLARE_ACCOUNT_ID` | — | Cloudflare account id for Workers AI REST. |
+| `CLOUDFLARE_API_TOKEN` | — | Cloudflare API token. Empty = System One skipped. |
 
 ## Optional features
 

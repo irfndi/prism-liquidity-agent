@@ -9,19 +9,59 @@
 Precedence (highest wins): **process env / systemd `Environment=` > `.env` file > `config.yaml` > DB sidecar (`prism config set`) > code defaults.**
 
 - **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `SQLITE_DB_PATH`) its book.
-- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.yaml` or the DB sidecar (`prism config profile` refuses secret-looking keys).
-- **Strategy/profile config in `config.yaml`** (same dir): nested sections are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.yaml>` (templates: `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`, `profiles/paper-aggressive.yaml`), restart to apply.
+- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.yaml` or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
+- **Strategy/profile config in `config.yaml`** (same dir): nested sections are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.yaml>`, restart to apply. Shipped profiles are templates (all paper-first): `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`, `profiles/paper-aggressive.yaml`, `profiles/paper-meme.yaml`, `profiles/paper-fallen-angel.yaml`, `profiles/paper-rotation.yaml`, `profiles/paper-autonomous-shadow.yaml`, and `profiles/paper-recovery.yaml` (DRAFT — install requires `prism config profile --force`).
 - **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
 - **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
 
+## Feature lanes: mass vs profile-selected
+
+Classification is by code default + shipped-profile evidence, not by flag name:
+
+- **Mass, default-on** — TA gates (`TA_GATE_ENABLED=true`, `TA_LIMIT_PROXY_ENABLED=true`,
+  TA-exhaustion): the bear-lane damper/shape/proxy/profit-lock ships on in every
+  profile unless a profile pins it off.
+- **Mass but invisible** — market-scan, idle-redeploy, auto-swap entry
+  (`AUTO_SWAP_ENTRY`), and autonomous-shadow candidate plumbing: present in the
+  shared scan loop for every setup, easy to overlook because no single flag
+  brands the feature. Market-scan still needs `MARKET_SCAN_ENABLED=true`;
+  idle-redeploy needs `IDLE_REDEPLOY_ENABLED=true`; auto-swap needs
+  `AUTO_SWAP_ENTRY=true`; autonomous shadow needs `AUTONOMOUS_TOKEN_MODE=shadow`
+  (see `profiles/paper-autonomous-shadow.yaml`).
+- **Profile-selected (correct)** — `HOT_WINDOW`, market-runner (`MARKET_SCAN_RUNNER_*`),
+  mint-authority runner exemption (`MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER`),
+  `LAUNCH_*` execution, copy signals (`COPY_SIGNALS_*`), and fee accumulation
+  (`FEE_DESTINATION=accumulate-*`): each ships OFF by default and a profile turns
+  it on deliberately (`profiles/paper-meme.yaml` selects hot-window + runner +
+  launch; `profiles/paper-runner.yaml` selects runner + launch).
+- **FALLEN_ANGEL — profile-selected via `profiles/paper-fallen-angel.yaml`**:
+  intended profile-selected, but previously orphaned (no shipped profile enabled
+  it, and the flag alone no-ops without its discovery prerequisite). The shipped
+  profile now satisfies the whole chain explicitly: `FALLEN_ANGEL_ENABLED=true`
+  plus `ENABLE_POOL_DISCOVERY=true` for `shouldDiscoverPools` (discovery+paper OR
+  autonomous!=off) — see `docs/fallen-angel-mode.md`.
+- **MARKET_SCAN_ROTATION — profile-selected via `profiles/paper-rotation.yaml`**:
+  wired in code but previously had no copyable profile; the rotation profile
+  (runner chassis + `MARKET_SCAN_ROTATION_ENABLED=true`) is now the staged trial.
+- **Legacy discovery is superseded plumbing** — `ENABLE_POOL_DISCOVERY` +
+  blank-watchlist discovery remains only as the fallen-angel prerequisite above
+  and the migration conversion source; market-scan is the mass discovery path.
+- Also mass in every profile: IL protection (`IL_PROTECTION_ENABLED=true`) and
+  fee compounding (`FEE_DESTINATION=compound` default).
+
+Profiles state their selected lanes in their headers (opt-in lanes selected by
+that profile vs the mass features above).
+
 | Variable                      | Default                                                            | Meaning                                                                                                            |
 | ----------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `HELIUS_API_KEY`              | —                                                                  | Required for Solana RPC. In test mode defaults to a dummy value.                                                   |
+| `HELIUS_API_KEY`              | — (optional)                                                      | Optional. Keyless paper works without it (public RPC); a key raises limits and, when `SOLANA_RPC_URL` is unset, derives the Helius URL. In test mode defaults to a dummy value. |
 | `HELIUS_DAS_DISABLED`         | `false`                                                            | Skip the keyed Helius DAS `getAsset` metadata/decimal/price fallback entirely. Use when a free-tier key is exhausted (HTTP 429) and its backoff stalls scan cycles; the keyless standard RPC still resolves decimals for most SPL mints. Gates the shared `fetchHeliusAsset` choke point, so it also suppresses the Helius price and asset paths. |
 | `SOLANA_RPC_URL`              | Helius URL if key present                                          | RPC endpoint (comma-separated for multiple providers). Falls back to public Solana RPC if absent.                  |
 | `SOLANA_RPC_FALLBACK_URL`     | keyless public pool                                                | Fallback RPC endpoint(s), comma-separated. Legs are deduped canonically (variants of one endpoint collapse) and health-routed with per-leg pacing/circuit breakers. Empty in prod defaults to independent keyless providers. |
 | `WALLET_PRIVATE_KEY`          | —                                                                  | Optional; required only for live trading.                                                                          |
 | `PAPER_TRADING`               | `true`                                                             | Simulated positions by default.                                                                                    |
+| `AUTONOMOUS_TOKEN_MODE`       | `off`                                                              | Autonomous candidate lifecycle: `off` \| `shadow` \| `canary` \| `live`. Shadow observes candidates only and never sends (safe first rung; `profiles/paper-autonomous-shadow.yaml`). | |
+| `AUTO_SWAP_ENTRY`             | `false`                                                            | Auto-swap USDC into a missing pool token before a live ENTER (mass-but-invisible plumbing; never overrides the single-sided native-deposit path). | |
 | `SCAN_INTERVAL_MS`            | `600000`                                                           | Target start-to-start scan interval (10 min); the scheduler paces from cycle start, so overruns shorten the following sleep instead of shifting cadence. |
 | `SCAN_CYCLE_BUDGET_MS`        | `0`                                                                | Per-cycle wall-clock budget for NEW-pool evaluations (held pools always scan first and are never skipped). Once elapsed since cycle start reaches the budget, remaining new pools are skipped this cycle (counted as `budgetSkipped` in the cycle-complete log; not a core-data failure). `0` = disabled/unbounded. |
 | `WATCHLIST_POOLS`             | —                                                                  | Comma-separated Meteora DLMM pool addresses.                                                                       |
@@ -86,7 +126,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `TA_ATH_BIDASK_THRESHOLD` | `0.95` | ATH proximity (current/ATH) at/above which `ENTRY_STRATEGY_TYPE=auto` flips the deposit shape to `bidask` (AMA ATH play). Clamped [0.8, 1]. |
 | `MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD` | `0` | Established-coin floor: minimum KNOWN market cap (USD) for a non-stable, non-SOL leg to pass the market gate. `0` disables; unknown mcap fails open. |
 | `BACKTEST_TOLERATE_EMPTY_BINS` | `true`                                                 | Backtest replay fidelity: empty-bin snapshots (the paper DB stores `bins:[]` for every row) degrade bin-utilization to UNKNOWN (skip the requirement) instead of 0 (reject every tick). False = parity with the pre-fix replay. |
-| `VOLATILITY_LOOKBACK_SNAPSHOTS` | (existing)                                             | Recent-bin window length — the drift signal's lookback. |
+| `VOLATILITY_LOOKBACK_SNAPSHOTS` | `12`                                                       | Recent-bin window length — the drift signal's lookback (min 3). |
 | `MARKET_SCAN_TOP_K`           | `30`                                                               | How many top-ranked market pools are actively scanned each cycle (1–200).                                           |
 | `MARKET_SCAN_MAX_POOLS`       | `60`                                                               | Hard cap on market-scan pools in the active scan set.                                                               |
 | `MARKET_SCAN_MAX_POOLS_PER_PAIR` | `2`                                                               | Per-pair cap in market ranking: at most this many pools sharing one unordered token pair survive ranking (skipped variants consume no `MARKET_SCAN_TOP_K` slot — the next distinct pair backfills). `0` disables. Exact duplicates (same pair + bin step) always collapse to the best stable-fee-APR pool (TVL tie-break). Stops one pair's bin-step/fee-tier variants (e.g. five STONK/SOL pools) from filling the active set and hiding correlated per-pair exposure; per-pool risk allocation caps are unchanged. |
@@ -122,6 +162,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `NORMAL_LANE_MAX_OPEN_POSITIONS` | `0`                                                             | Normal-lane sub-cap (AX-I): max simultaneous normal-lane positions; `0` = unlimited (global cap only). Launch/fallen-angel/hot-window lanes keep their own sub-caps. Reserves global slots for those lanes in mixed profiles. |
 | `MAX_POSITIONS_PER_POOL`      | `2`                                                                | Max simultaneous positions on one pool (Wave 10). Aggregate per-pool exposure stays bounded by `MAX_PER_POOL_ALLOCATION_PCT`. Set `1` for legacy single-position behavior. |
 | `MAX_ENTRY_SIZE_USD`          | `500`                                                              | Hard USD ceiling per conservative entry (the sizing formula's cap term). Raise for high-frequency rotation profiles. |
+| `MAX_POSITION_LOSS_PCT`       | `0.35`                                                             | Per-position equity loss cap: EXIT when a position's equity drawdown exceeds this fraction of its cost basis (launch-mode positions use the launch lifecycle instead). `0` disables. |
 | `ENTRY_SIZE_FLOOR_USD`        | `10`                                                               | Minimum entry size in USD (dust floor). Lower only for micro-capital profiles alongside the SOL floors below.         |
 | `MIN_ENTRY_SIZE_USD`          | `0`                                                                | AX-X min-ticket expectancy floor (0 = disabled). A finalized entry size (post risk-cap/allocation, every lane incl. idle-redeploy) that is positive but below this minimum is SKIPPED with an audited `[min-ticket]` decision — sizes are never raised to meet it. On-chain taxonomy: sub-$10 tickets PF 0.58, $10–25 PF 0.77, $25–100 PF 1.03. |
 | `SOL_MIN_ENTRY_LAMPORTS`      | `180000000` (0.18 SOL)                                             | Per-entry SOL floor in the wallet-reserve estimate (gas + rent + ATA + priority buffer).                             |
@@ -142,7 +183,7 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `PYTH_API_KEY`                | `""`                                                               | Optional Hermes API key, sent as an `Authorization: Bearer <key>` header (never a query param — verified against docs.pyth.network). Empty = public keyless access, which Pyth **ends right after 2026-07-31** (docs.pyth.network also cites 2026-08-18); a key is required after that. Get one from the Pyth Terminal (docs.pyth.network → price feeds → Hermes API keys). |
 | `PYTH_MAX_STALENESS_MS`       | `60000`                                                            | Max age of a Hermes `publish_time` before the price is treated as unknown (→ null, min 5000). |
 | `PYTH_BASE_URL`               | `https://hermes.pyth.network`                                     | Hermes base URL; `/v2/updates/price/latest?ids[]=<feedId>&parsed=true` is appended in code. SOL/USDC/USDT feed IDs are built in (verified against the official feed list) and arbitrary feed IDs are accepted. |
-| `EMBEDDINGS_BACKEND`          | `fallback`                                                         | Deterministic hash vectors are the only backend. The retired `onnx` value logs a warning and still uses hash vectors. |
+| `EMBEDDINGS_BACKEND`          | ignored (value ignored)                                          | onnx removed — hash vectors always used, value ignored. The retired `onnx` value logs a warning and still uses hash vectors. |
 | `ENTRY_STRATEGY_TYPE`         | `spot`                                                             | DLMM deposit distribution for new positions: `spot` \| `curve` \| `bidask` \| `auto` (auto picks per pool from volatility/trend; see Entry strategy shapes). |
 | `LAUNCH_ENTRY_STRATEGY_TYPE`  | follows `ENTRY_STRATEGY_TYPE`                                      | Deposit distribution for launch-lane (runner/launch-radar) entries only, same enum. Unset = global shape. Lets one process run e.g. normal=`curve` + launch=`spot`. ENTER events record `strategyId` (lane) + resolved `strategySpec` per position. |
 | `ENTRY_RANGE_HALF_WIDTH_BINS` | `0`                                                                | Static baseline range half-width (bins each side) for entries/rebalances. `0` = binStep-tiered default (25/20/15). Bounded by `MAX_REBALANCE_RANGE_BINS`; see Volatility-adaptive range width. |
@@ -163,19 +204,24 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS` | `POOL_PNL_KILL_SWITCH_COOLDOWN_MS` (48h)               | Cooldown duration for a consecutive-loss trip; defaults to the resolved trailing-sum cooldown unless overridden. |
 | `FARM_REWARDS_ENABLED`        | `true`                                                             | Master switch for periodic LM farm reward claims (live only). Scoring stays farm-aware regardless. See Farm rewards. |
 | `RECONCILE_ADOPT_EXTERNAL_POSITIONS` | `true`                                                      | Adopt wallet positions opened outside Prism (manual UI trades) into tracking during reconcile on ANY pool, not only scan-set pools. `false` restores scan-only adoption: unwatched external positions are skipped with a one-time warning per position. |
-| `AGENTIC_MODE`                | `false`                                                            | Enable agent runtime overlay.                                                                                      |
-| `AGENT_MCP_ENABLED`           | `false`                                                            | Expose stdio MCP server.                                                                                           |
-| `AGENT_HTTP_PORT`             | `0`                                                                | Local HTTP status port (`0` = disabled).                                                                           |
+| `AGENT_HTTP_PORT`             | `0`                                                                | Read-only local HTTP status port (GET-only: `/health` `/status` `/positions` `/decisions` `/config` `/agent-policy`; `0` = disabled). Writes go through the `prism propose` / `prism mcp` DB queue, never HTTP. |
 | `COPY_SIGNALS_ENABLED`        | `false`                                                            | Consume the copy-trading signal feed (advisory confidence boost, capped).                                          |
 | `COPY_SIGNALS_ENDPOINT`       | `""`                                                               | Feed URL served by `prism copy-feed` (e.g. `http://127.0.0.1:18793/signals`).                                       |
 | `COPY_SIGNALS_TOKEN`          | `""`                                                               | Bearer token. Must equal the `COPY_SIGNALS_TOKEN` of `prism copy-feed`, which requires it on every request (GET and POST). The engine sends `Authorization: Bearer <token>` when non-empty — but only over HTTPS or to a loopback HTTP endpoint (never cleartext to a remote host). If empty, the engine sends no header and a `prism copy-feed` server rejects the request with 401 (fail-open: no boost). |
 | `COPY_SIGNAL_WALLETS`         | `""`                                                               | Comma-separated wallet allowlist whose signals count.                                                              |
-| `AGENT_PROMPT_TIMEOUT_MS`     | `60000`                                                            | Prompt/check-in timeout (min 1000). 60s default because first-token latency for slow models can exceed 15s; raise for slower runtimes. |
-| `AGENT_VETO_TIMEOUT_MS`       | `AGENT_PROMPT_TIMEOUT_MS`                                         | Inline veto-review timeout (veto overlay only). Defaults to `AGENT_PROMPT_TIMEOUT_MS`; clamped to [1000, 300000], then capped at ¼ of `SCAN_INTERVAL_MS` (`capAdvisoryTimeoutMs`) — the veto runs inline per pool, so a budget larger than the cadence delays every later pool and any EXIT queued behind it. |
-| `AGENT_PROPOSAL_MODE`         | `veto`                                                             | `veto` \| `suggest` \| `supervised` \| `full` (see Agent runtime overlay).                                         |
-| `AGENT_PROPOSAL_TOKEN`        | `""`                                                               | Bearer token for `/propose` enqueue. Empty disables enqueue.                                                       |
-| `AGENT_APPROVAL_TOKEN`        | `""`                                                               | Bearer token for `/approve` / MCP approve. Required for supervised; no fallback to proposal token.                 |
-| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50`                                                             | Max pending proposals in the in-memory queue.                                                                      |
+| `AGENT_PROPOSAL_MODE`         | `autonomous`                                                       | External-harness proposal mode: `autonomous` (stored, never applied) \| `supervised` (`ENTER`/`REBALANCE` need a human-approved queued proposal via `prism approve`; deterministic `EXIT` free). Any other value falls back to `autonomous`. See Agent runtime overlay. |
+| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50`                                                             | Max non-expired pending/approved proposals retained in the DB queue (enqueue beyond it is rejected `queue_full`). |
+| `AGENT_PROPOSAL_STALE_MS`     | `1800000`                                                          | How long a proposal stays valid for approval/application (30 min default — a human approval loop needs longer than the old sync advisor's 5 min; stale approvals are refused at the `prism approve` boundary). |
+| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4`                                                      | Max position size as a fraction of portfolio a proposal may request (further capped by per-pool allocation). |
+| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65`                                                           | Minimum confidence for an agent proposal (preserve/defensive-downgrade waivers apply on apply). |
+| `AGENT_INSTANCE_ID`           | `primary`                                                          | Autonomous-mode instance id (must not be blank); scopes autonomous identities, not harness control. |
+| `SYSTEMONE_ENABLED`           | `false`                                                            | System One (Clef-2) shadow consult. Shadow/advisory only — never drives `ENTER`/`EXIT`. Needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (Workers AI REST direct from the local process, no Worker deploy). |
+| `SYSTEMONE_TIMEOUT_MS`        | `10000`                                                            | Per-attempt System One timeout (ms, 1000–60000). |
+| `SYSTEMONE_CACHE_TTL_MS`      | `2700000` (45 min)                                                 | Verdict cache TTL — the model's effective cadence, decoupled from the scan loop. Lower = higher cadence/cost; never changes authority. |
+| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false`                                                          | Paper-only soft gate: halve a normal-lane `ENTER` when regime-stress ≥ threshold. Never vetoes, never touches runner/launch lanes, fail-open. |
+| `SYSTEMONE_STRESS_HALVE_THRESHOLD` | `0.35`                                                         | Regime-stress threshold for the paper halve (A-tune→B-validate). |
+| `CLOUDFLARE_ACCOUNT_ID`       | `""`                                                               | Cloudflare account id for the Workers AI System One endpoint. Empty = System One skipped. |
+| `CLOUDFLARE_API_TOKEN`        | `""`                                                               | Cloudflare API token (Workers AI). Empty = System One skipped. |
 | `AUTO_UPDATE`                 | `true`                                                             | Check for releases periodically.                                                                                   |
 | `UPDATE_CHANNEL`              | `stable`                                                           | `stable`, `beta`, `dev` or `canary`.                                                                               |
 | `PRISM_CONFIG_DIR`            | `~/.config/prism`                                                  | Override the shared credentials and config directory. Explicitly exporting it (and `PRISM_DATA_DIR`) wins over the source-checkout `.env` pin — this is the multi-profile isolation lever (see below). |
@@ -186,42 +232,42 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `ALERT_FEE_MILESTONE_USD`     | `10`                                                               | USD step between cumulative-fee milestone alerts.                                                                  |
 
 | `FALLEN_ANGEL_ENABLED` | `false` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_INVALIDATION_STOP_PCT` | `code` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_MAX_DRAWDOWN_PCT` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_INVALIDATION_STOP_PCT` | `0.25` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_DRAWDOWN_PCT` | `0.95` | See `engine/config-service.ts` |
 | `FALLEN_ANGEL_MAX_POSITIONS` | `2` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_MAX_RUGCHECK_SCORE` | `code` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT` | `code` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_MIN_DRAWDOWN_PCT` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_RUGCHECK_SCORE` | `60` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT` | `0.5` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_MIN_DRAWDOWN_PCT` | `0.6` | See `engine/config-service.ts` |
 | `FALLEN_ANGEL_MIN_HOLDERS` | `300` | See `engine/config-service.ts` |
 | `FALLEN_ANGEL_MIN_TVL_USD` | `50000` | See `engine/config-service.ts` |
 | `FALLEN_ANGEL_TP_FRACTIONS` | `"0.4,0.3,0.3"` | See `engine/config-service.ts` |
 | `FALLEN_ANGEL_TP_RUNGS` | `"0.15,0.30,0.50"` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_VOL_BASELINE_MAX` | `code` | See `engine/config-service.ts` |
-| `FALLEN_ANGEL_VOL_BASELINE_MIN` | `code` | See `engine/config-service.ts` |
-| `HOT_WINDOW_DAILY_LOSS_HALT_USD` | `code` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_VOL_BASELINE_MAX` | `0.35` | See `engine/config-service.ts` |
+| `FALLEN_ANGEL_VOL_BASELINE_MIN` | `0.02` | See `engine/config-service.ts` |
+| `HOT_WINDOW_DAILY_LOSS_HALT_USD` | `3` | See `engine/config-service.ts` |
 | `HOT_WINDOW_ENABLED` | `false` | See `engine/config-service.ts` |
 | `HOT_WINDOW_ENTRY_SIZE_USD` | `30` | See `engine/config-service.ts` |
-| `HOT_WINDOW_HOLD_MAX_MS` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_HOLD_MAX_MS` | `1800000` | See `engine/config-service.ts` |
 | `HOT_WINDOW_MAX_OPEN` | `2` | See `engine/config-service.ts` |
-| `HOT_WINDOW_MAX_POOL_TVL_USD` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MAX_POOL_TVL_USD` | `25000` | See `engine/config-service.ts` |
 | `HOT_WINDOW_MAX_SHARE_PCT` | `0.05` | See `engine/config-service.ts` |
-| `HOT_WINDOW_MAX_TRIPS_PER_DAY` | `code` | See `engine/config-service.ts` |
-| `HOT_WINDOW_MIN_POOL_TVL_USD` | `code` | See `engine/config-service.ts` |
-| `HOT_WINDOW_MIN_SHARE_PCT` | `code` | See `engine/config-service.ts` |
-| `HOT_WINDOW_PRINTING_RATIO_1H` | `code` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MAX_TRIPS_PER_DAY` | `30` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MIN_POOL_TVL_USD` | `500` | See `engine/config-service.ts` |
+| `HOT_WINDOW_MIN_SHARE_PCT` | `0.005` | See `engine/config-service.ts` |
+| `HOT_WINDOW_PRINTING_RATIO_1H` | `1` | See `engine/config-service.ts` |
 | `LAUNCH_EXECUTION_ENABLED` | `false` | See `engine/config-service.ts` |
 | `LAUNCH_EXIT_DRAWDOWN_PCT` | `0.25` | See `engine/config-service.ts` |
 | `LAUNCH_MAX_OPEN_POSITIONS` | `3` | See `engine/config-service.ts` |
 | `LAUNCH_POSITION_MAX_SIZE_USD` | `100` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_DIP_PCT` | `0.12` | See `engine/config-service.ts` |
-| `LAUNCH_RUNNER_DRAWDOWN_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_DRAWDOWN_PCT` | `0.25` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_HALF_WIDTH_BINS` | `5` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_MODE_ENABLED` | `false` | See `engine/config-service.ts` |
 | `LAUNCH_RUNNER_SCALE_IN_ENABLED` | `true` | See `engine/config-service.ts` |
 | `LAUNCH_WINNER_SCALE_IN_ENABLED` | `false` | Winner scale-in (AX-X): when a launch/runner position's price rises a full scale-in step above its anchor WITH positive equity, add capital into strength (band re-centers at market, no dip offset) instead of only buying dips. Shares the dip scale-in step/size/max-steps knobs and step counter. Off by default; enable on paper profiles first. |
 | `LAUNCH_RUNNER_SCALE_IN_MAX_STEPS` | `3` | See `engine/config-service.ts` |
-| `LAUNCH_RUNNER_SCALE_IN_SIZE_PCT` | `code` | See `engine/config-service.ts` |
-| `LAUNCH_RUNNER_SCALE_IN_STEP_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_SCALE_IN_SIZE_PCT` | `0.25` | See `engine/config-service.ts` |
+| `LAUNCH_RUNNER_SCALE_IN_STEP_PCT` | `0.05` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_ENABLED` | `false` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_MAX_AGE_HOURS` | `24` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_MAX_BIN_STEP` | `200` | See `engine/config-service.ts` |
@@ -229,12 +275,126 @@ Precedence (highest wins): **process env / systemd `Environment=` > `.env` file 
 | `LAUNCH_SCAN_MIN_BASE_FEE_PCT` | `1` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_MIN_BIN_STEP` | `50` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_MIN_TVL_USD` | `5000` | See `engine/config-service.ts` |
-| `LAUNCH_SCAN_MIN_VOLUME_1H_USD` | `code` | See `engine/config-service.ts` |
-| `LAUNCH_SCAN_REFRESH_INTERVAL_MS` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_MIN_VOLUME_1H_USD` | `5000` | See `engine/config-service.ts` |
+| `LAUNCH_SCAN_REFRESH_INTERVAL_MS` | `120000` | See `engine/config-service.ts` |
 | `LAUNCH_SCAN_TOP_K` | `30` | See `engine/config-service.ts` |
 | `LAUNCH_TIMEBOX_HOURS` | `6` | See `engine/config-service.ts` |
-| `LAUNCH_VOLUME_DECAY_EXIT_PCT` | `code` | See `engine/config-service.ts` |
+| `LAUNCH_VOLUME_DECAY_EXIT_PCT` | `0.1` | See `engine/config-service.ts` |
 | `LAUNCH_WASH_FORENSICS_ENABLED` | `false` | See `engine/config-service.ts` |
+
+
+### Remaining keys (grouped completeness table)
+
+One row per remaining config-service key; defaults are the code defaults in `engine/config-service.ts` (mechanical extraction, gated by `bun run docs:audit`).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AGENT_INSTANCE_ID` | `primary` | Autonomous-mode identity scope for harness proposals. |
+| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4` | Harness proposal queue tuning (see docs/agent-harness.md). |
+| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65` | Harness proposal queue tuning. |
+| `AGENT_PROPOSAL_STALE_MS` | `1800000` | Harness proposal queue tuning. |
+| `COINGECKO_API_KEY` | `` | Optional CoinGecko key for price fallback; empty = keyless. |
+| `DEFILLAMA_COINS_API_URL` | `` | Base-URL override for the DefiLlama coins API; empty = built-in default. |
+| `DEXSCREENER_API_URL` | `` | Base-URL override for the DexScreener API; empty = built-in default. |
+| `DEXSCREENER_TOKEN_API_URL` | `` | Base-URL override for the DexScreener token API; empty = built-in default. |
+| `JUPITER_API_KEY` | `` | Optional Jupiter API key (keyed/keyless pace identically in code). |
+| `PRISM_API_URL` | `` | Prism Cloud API base URL override (alerts/feedback); empty = built-in default. |
+| `PRISM_CREDENTIALS_FILE` | `` | Credentials file path override; empty = `<config-dir>/credentials.json`. |
+| `PRISM_VEC0_PATH` | `` | sqlite-vec extension path override; empty = bundled/embedded fallback. |
+| `RUGCHECK_API_URL` | `` | Base-URL override for the RugCheck API; empty = built-in default. |
+| `AUTO_COMPOUND_FEES` | `false` | See engine/config-service.ts for semantics; default from code. |
+| `CANDIDATE_MIN_HEALTHY_SCANS` | `6` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `CANDIDATE_MIN_OBSERVATION_MS` | `3600000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `CANDIDATE_MIN_POOL_AGE_MS` | `86400000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `CANDIDATE_SCAN_LIMIT` | `20` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `CHURN_MAX_ENTRIES_PER_POOL_PER_DAY` | `4` | Shared entry/sizing/exit tuning. |
+| `COMPOUND_GAS_BUFFER_USD` | `0.05` | See engine/config-service.ts for semantics; default from code. |
+| `COPY_SIGNALS_MAX_BOOST` | `0.05` | Copy-signal / take-profit tuning. |
+| `COPY_SIGNALS_STALE_MS` | `900000` | Copy-signal / take-profit tuning. |
+| `DEFILLAMA_ENABLED` | `true` | Secondary data-source / discovery tuning. |
+| `DEPEG_ABSOLUTE_USD` | `0.02` | See engine/config-service.ts for semantics; default from code. |
+| `DEPEG_RELATIVE_PCT` | `0.02` | See engine/config-service.ts for semantics; default from code. |
+| `DEPLOYER_BLACKLIST_PATH` | `./engine/data/deployer-blacklist.json` | Secondary data-source / discovery tuning. |
+| `DEXSCREENER_ENABLED` | `true` | Secondary data-source / discovery tuning. |
+| `DISCOVERY_MIN_FEE_RATIO` | `1.5` | Secondary data-source / discovery tuning. |
+| `DUST_EXIT_USD` | `5` | See engine/config-service.ts for semantics; default from code. |
+| `EVOLUTION_INTERVAL` | `5` | Signal-weight evolution tuning. |
+| `EVOLUTION_MAX_CHANGE_PCT` | `0.2` | Signal-weight evolution tuning. |
+| `FEE_CLAIM_INTERVAL_MS` | `86400000` | See engine/config-service.ts for semantics; default from code. |
+| `FLASH_BASELINE_WINDOW` | `8` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `FLASH_MIN_SPIKE_RATIO` | `1.2` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `FLASH_MIN_VOLUME_USD` | `10000` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `FLASH_VOLUME_TRIGGER_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `FORCE_UPDATE_AFTER_DAYS` | `14` | Update-check tuning. |
+| `FORCE_UPDATE_ENABLED` | `false` | Update-check tuning. |
+| `GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD` | `3` | See engine/config-service.ts for semantics; default from code. |
+| `GITHUB_REPO` | `irfndi/prism-liquidity-agent` | Update-check tuning. |
+| `GITHUB_TOKEN` | `` | Update-check tuning. |
+| `GOPLUS_API_KEY` | `` | See engine/config-service.ts for semantics; default from code. |
+| `GOPLUS_API_SECRET` | `` | See engine/config-service.ts for semantics; default from code. |
+| `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | `30` | See engine/config-service.ts for semantics; default from code. |
+| `GOPLUS_TOKEN_RISK_ENABLED` | `true` | See engine/config-service.ts for semantics; default from code. |
+| `HOLD_BIAS_ENABLED` | `false` | Shared entry/sizing/exit tuning. |
+| `JEV_BASE_URL` | `https://api.typesafe.ai/v1/systemone` | Jev shadow-judgment tuning. |
+| `JEV_ENABLED` | `false` | Jev shadow-judgment tuning. |
+| `JEV_MODEL` | `jev-latest` | Jev shadow-judgment tuning. |
+| `JEV_STRESS_HALVE_ENABLED` | `false` | Jev shadow-judgment tuning. |
+| `JEV_STRESS_HALVE_THRESHOLD` | `0.35` | Jev shadow-judgment tuning. |
+| `JEV_TIMEOUT_MS` | `10000` | Jev shadow-judgment tuning. |
+| `LADDER_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `LADDER_TIGHT_MULT` | `0.6` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `LADDER_WIDE_MULT` | `1.6` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `LIQUIDITY_DRAIN_LOOKBACK_SNAPSHOTS` | `12` | See engine/config-service.ts for semantics; default from code. |
+| `LIQUIDITY_DRAIN_PCT` | `0.9` | See engine/config-service.ts for semantics; default from code. |
+| `MARKET_SCAN_MAJOR_MIN_FEE_APR` | `200` | Market-scan gate/universe tuning. |
+| `MARKET_SCAN_MIN_FEES_24H_USD` | `0` | Market-scan gate/universe tuning. |
+| `MARKET_SCAN_MIN_VOLUME_24H_USD` | `0` | Market-scan gate/universe tuning. |
+| `MAX_CONSECUTIVE_EXECUTION_FAILURES` | `3` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `MAX_DAILY_DRAWDOWN_PCT` | `5` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `MAX_MARKET_DATA_AGE_MS` | `300000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `MAX_POSITION_AGE_MS` | `604800000` | Position loss / drawdown breakers. |
+| `MAX_SWAP_PRICE_IMPACT_BPS` | `100` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `MAX_SWAP_SLIPPAGE_BPS` | `50` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `METEORA_POOLS_URL` | `` | Secondary data-source / discovery tuning. |
+| `MIN_BIN_UTILIZATION` | `0.3` | See engine/config-service.ts for semantics; default from code. |
+| `MIN_COMPOUND_FEES_USD` | `0.5` | See engine/config-service.ts for semantics; default from code. |
+| `MIN_REBALANCE_NET_BENEFIT_USD` | `10` | See engine/config-service.ts for semantics; default from code. |
+| `OOR_GRACE_PERIOD_CYCLES` | `3` | See engine/config-service.ts for semantics; default from code. |
+| `OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD` | `0.2` | See engine/config-service.ts for semantics; default from code. |
+| `OOR_RECOVERY_HOLD_THRESHOLD` | `0.6` | See engine/config-service.ts for semantics; default from code. |
+| `PAPER_MODE_EXIT_LIVE` | `false` | Shared entry/sizing/exit tuning. |
+| `PAPER_VALIDATION_ENFORCE` | `false` | See engine/config-service.ts for semantics; default from code. |
+| `PAPER_VALIDATION_MIN_DAYS` | `7` | See engine/config-service.ts for semantics; default from code. |
+| `REGIME_HERDING_CORR_THRESHOLD` | `0.6` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `REGIME_HERDING_EDGE_THRESHOLD` | `0.8` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `REGIME_HERDING_GATE_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
+| `RPC_MIN_INTERVAL_MS` | `250` | See engine/config-service.ts for semantics; default from code. |
+| `RUNNER_APR_OUTLIER_ENABLED` | `false` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
+| `RUNNER_APR_OUTLIER_PERCENTILE` | `0.98` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
+| `RUNNER_NET_FLOOR_PCT` | `1` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
+| `RUNNER_PRESET_ENABLED` | `false` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
+| `RUNNER_SWAP_COST_PCT` | `0.005` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
+| `SETTLEMENT_ASSET` | `SOL` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `SETTLEMENT_DUST_USD` | `0.1` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `SETTLEMENT_MAX_PENDING_MS` | `3600000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `SIGNAL_WEIGHT_BOOST_FACTOR` | `1.05` | Signal-weight evolution tuning. |
+| `SIGNAL_WEIGHT_CEILING` | `2.5` | Signal-weight evolution tuning. |
+| `SIGNAL_WEIGHT_DECAY_FACTOR` | `0.95` | Signal-weight evolution tuning. |
+| `SIGNAL_WEIGHT_FLOOR` | `0.3` | Signal-weight evolution tuning. |
+| `SIGNAL_WEIGHT_MIN_OUTCOMES` | `10` | Signal-weight evolution tuning. |
+| `SIGNAL_WEIGHT_WINDOW_DAYS` | `60` | Signal-weight evolution tuning. |
+| `SOL_PRICE_USD` | `150` | See engine/config-service.ts for semantics; default from code. |
+| `TOKEN_BLACKLIST_PATH` | `./engine/data/token-blacklist.json` | Secondary data-source / discovery tuning. |
+| `TRAILING_STOP_CONFIRM_CYCLES` | `2` | See engine/config-service.ts for semantics; default from code. |
+| `TVL_DROP_EXIT_PCT` | `0.3` | See engine/config-service.ts for semantics; default from code. |
+| `TYPESAFEAI_API` | `` | Jev shadow-judgment tuning. |
+| `TYPESAFE_API_KEY` | `` | Jev shadow-judgment tuning. |
+| `UPDATE_ALLOW_DIRTY` | `false` | Update-check tuning. |
+| `UPDATE_CHECK_INTERVAL_MS` | `21600000` | Update-check tuning. |
+| `UPDATE_GITHUB_REPO` | `irfndi/prism-liquidity-agent` | Update-check tuning. |
+| `VOLATILITY_EXIT_STDDEV` | `5` | See engine/config-service.ts for semantics; default from code. |
+| `VOLATILITY_WIDE_HALF_WIDTH_BINS` | `50` | See engine/config-service.ts for semantics; default from code. |
+| `WEIGHTED_ENTRY_SCORE_THRESHOLD` | `1.8` | Signal-weight evolution tuning. |
 
 In test mode (`NODE_ENV=test` or `VITEST=true`), missing `HELIUS_API_KEY` defaults to `test-helius-key` and `SOLANA_RPC_URL` defaults to `https://example.com`.
 
@@ -258,3 +418,72 @@ Each profile gets its own `.env`, keystore, DB, logs, credentials, and
 API is enabled. The `systemd/prism-profile@.service` preset encodes this
 (`%i` → both dirs). Never point two processes at the same `SQLITE_DB_PATH`
 or wallet — they will corrupt each other's book.
+
+## Migrating an existing box
+
+Existing installs predate the layered layout: old setups carry active
+strategy pins and empty-string keys in `.env` (from old setup/postinstall),
+secrets and tuning mixed in one file, and sometimes discovery-on with a blank
+watchlist. Do NOT copy `.env.example` over a working `.env`. Migrate with
+`prism config migrate` instead (`--from <path>` selects a non-default source
+layout; `--json` emits the machine-readable plan for helper agents):
+
+```bash
+prism config migrate --dry-run   # review the plan first; always safe, no writes
+prism config migrate             # apply (from v1+; below v1 see the version gate)
+prism config show                # verify the layered result
+prism doctor                     # verify the box end to end
+```
+
+What moves where:
+
+- **Secrets stay in `.env` (0600)** — API keys, `WALLET_PRIVATE_KEY`, keyed RPC
+  URLs never move to `config.yaml`.
+- **Tuning moves to `config.yaml`** — strategy/risk pins become profile-style
+  ENV keys in the YAML layer.
+- **DB-settable toggles** are listed in the plan for optional
+  `prism config set` (DB sidecar wins over code defaults only, env/yaml shadow it).
+- **Default-equal active pins are dropped to commented** in the source file —
+  the code default already says it, so the pin stops shadowing future defaults.
+- **Empty-string keys become unset** (an empty pin must not read as a value).
+- **Unknown keys are quarantined, never carried** — they are reported in the
+  plan, not silently copied into either file.
+- **Legacy discovery converts**: `ENABLE_POOL_DISCOVERY=true` with a blank
+  watchlist converts to `MARKET_SCAN_ENABLED` (market-scan supersedes the old
+  discovery plumbing).
+- Backups are timestamped **0600** copies of the pre-migration pair; the
+  migration is idempotent — re-running it on an already-migrated layout is a
+  no-op plan, not a second rewrite.
+
+### Config versions and the breaking gate
+
+| Version | Meaning |
+| ------- | ------- |
+| v0 | Unmarked legacy: no `# prism-config-version:` marker. Includes the pre-YAML `.env`-profile era, active-pin `.env` installs, and every box before this change. |
+| v1 | Current: stamped marker, layered layout (secrets `.env` / tuning `config.yaml` / DB sidecar / code defaults). |
+
+`CURRENT_CONFIG_VERSION=1` and `MIN_AUTO_MIGRATE_VERSION=1` live in
+`engine/config-service.ts`. Detection is the marker comment
+`# prism-config-version: N` on the **first line** of `.env`/`config.yaml`
+(written by setup/postinstall/migrate); absent marker = v0.
+
+**Migrating from below v1 is BREAKING, stated plainly:** the layout change
+(secrets↔tuning separation), default-equal active pins dropped to commented,
+empty-string keys becoming unset, unknown keys quarantined, and the
+blank-watchlist discovery→market-scan conversion. Below v1,
+`prism config migrate` **refuses to apply (exit 2, no writes)** until a human
+runs it manually with `--acknowledge-breaking`. A dry-run / `--json` plan is
+always safe — that plan is what an agent shows the user first, and an agent
+must NOT add `--acknowledge-breaking` on the user's behalf without the user
+explicitly instructing it in that session.
+
+Chain rule for future versions: migration applies steps sequentially
+(0→1→…→current); each step declares breaking or not in
+`CONFIG_MIGRATION_STEPS`; a missing step refuses (fail-safe, never
+half-migrates). Bumping `MIN_AUTO_MIGRATE_VERSION` is how a future breaking
+wave forces manual acknowledgment again.
+
+Rollback: `prism config migrate --rollback` restores the timestamped 0600
+backups (latest complete `.env`+`config.yaml` pair; a safety backup of the
+pre-rollback state is taken first) — the backwards swap if the new layout
+misbehaves.

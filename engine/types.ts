@@ -462,24 +462,30 @@ export interface AgentDecision {
 
 // ─── Agent Proposals ───────────────────────────────────────────────────────────
 
-export type AgentProposalMode = "veto" | "suggest" | "supervised" | "full";
+/**
+ * How an external harness (CLI/MCP) may influence execution:
+ * - `autonomous` — the engine trades on its deterministic chain alone;
+ *   queued proposals are stored/readable but never applied.
+ * - `supervised` — ENTER/REBALANCE execute only with a human-approved queued
+ *   proposal; deterministic EXIT stays free. No sync advisor prompts.
+ */
+export type AgentProposalMode = "autonomous" | "supervised";
 
 export interface AgentProposal extends AgentDecision {
   readonly proposalId: string;
   readonly proposedAt: number;
   readonly expiresAt: number;
-  readonly source: "sync-prompt" | "http-queue";
+  /** Surface that enqueued the proposal (`prism propose` CLI or `prism mcp`). */
+  readonly source: "cli" | "mcp";
   readonly originalAction?: ActionType;
   readonly originalConfidence?: number;
-  readonly status: "pending" | "approved" | "rejected" | "executed";
+  readonly status: "pending" | "approved" | "rejected";
 }
 
 export interface AgentPolicySnapshot {
   readonly mode: AgentProposalMode;
   readonly proposalsQueued: number;
   readonly lastProposalAt: number | null;
-  readonly badProposalBackoffUntil: number | null;
-  readonly circuitBreakerOpen: boolean;
   readonly hardCaps: {
     readonly maxPositionSizePct: number;
     readonly maxRebalanceRangeBins: number;

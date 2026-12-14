@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for AI agent harnesses (OpenClaw, Hermes, acpx, custom agents) and OpenCode sessions working in `prism-liquidity-agent`. Read this before editing — several older docs (`README.md`, `CLAUDE.md`, `ARCHITECTURE.md`) describe stale designs (MCP hot path, Chroma, etc.). The current code is the source of truth.
+Notes for AI agent harnesses (any CLI/MCP-capable harness: OpenCode, pi, Claude Code, OpenClaw, Hermes, acpx, custom agents) and OpenCode sessions working in `prism-liquidity-agent`. Read this before editing — several older docs (`README.md`, `CLAUDE.md`, `ARCHITECTURE.md`) describe stale designs (in-process MCP hot path, Chroma, sync advisor transports, etc.). The current code is the source of truth.
 
 ## TL;DR for agent harnesses
 
@@ -31,9 +31,9 @@ operations); Telegram remains optional.
 Design of record: `docs/plan/2026-09-18-rust-bend-hybrid.md` (+ follow-ups in `docs/plan/`).
 
 - **Rust host + Lean kernels + temporary TS engine** — TS (`engine/`, `cli/`, `bench/`) stays source of truth until parity is green. **No Cloudflare** compute; local-first product path.
-- **Local-first setup**: no register/cloud account required; Helius key (+ optional Jev key) in `.env`.
+- **Local-first setup**: no register/cloud account required; Helius key (+ optional System One / Cloudflare credentials) in `.env`.
 - **Lean workflow**: encode invariants as theorems in `native/lean/PrismFormal/Laws.lean` over kernels in `native/lean/PrismFormal/Kernels.lean`, run `lake build` (in `native/lean`) before commit; the compiled `prism-kernels` exe is the probe surface prismd + parity tests shell.
-- **Jev (TypeSafe) is soft-only**: calibrated probabilistic gates; deepen only on measured expectancy lift; never overrides hard EXITs/LAWS.
+- **System One (Clef-2) is soft-only**: calibrated probabilistic judgments via the Cloudflare Workers AI REST endpoint called directly from the local process (no Worker deployment); shadow-only by default, deepen only on measured expectancy lift — vendor benchmarks are not proof; never drives ENTER/EXIT and never overrides hard EXITs/LAWS (the one paper-only soft gate is the stress halve, see System One below).
 - **Box ops**: one binary, many profiles (`~/.config/prism-*`); measure CPU/RSS after every deploy.
 - **Cloudflare data (D1/KV/R2/Vectorize) stays** until exported and verified — never destroy in this wave.
 
@@ -53,8 +53,9 @@ bun run verify        # full gate: toolchain, lint, format, Lean proofs, tests, 
 `bun run dev` routes through the CLI (`cli/index.ts dev`, watch mode).
 Running `engine/index.ts` directly is guarded: use `prism dev`
 (or `bun cli/index.ts dev`) instead. `PRISM_ALLOW_DIRECT=true` overrides the guard.
-Cloudflare and `mcp-server` are separate Bun/Node subprojects with their own
-`package.json`; `cloudflare/README.md` and `mcp-server/README.md` cover them.
+Cloudflare is a separate Bun subproject with its own `package.json`;
+`cloudflare/README.md` covers it. The harness MCP server ships in-tree as
+`prism mcp` (`cli/mcp.ts`) — there is no standalone MCP subproject.
 
 ## Runtime architecture
 
@@ -128,7 +129,7 @@ The engine is not position-count-limited by code: `MAX_OPEN_POSITIONS` has a def
 | `MARKET_SCAN_TOP_K` / `MAX_POOLS` | `30` / `60` | `100`-`200` / `200`-`500` |
 | `MARKET_SCAN_MIN_FEE_APR` | `100` | `25`-`50` (hot pools only; code default is 100) |
 
-Systemic constraints, not config: (1) **RPC budget** — ~4-8 calls per pool per cycle (pool state, bins, positions, value marks, wallet, prices); 60 pools @ 60 s ≈ 4-8 RPS is fine on Helius paid tiers, 500 pools @ 10 s ≈ 100-200 RPS breaks standard tiers — active set × interval is the real scale equation; (2) **exit-and-re-enter on the same pool is blocked in one pass** (re-entry next cycle, 1 ENTER per pool per cycle); (3) the ENTER quality gates (volume auth > 0.8, fee/IL ≥ 1.2, bin utilization, token-risk) reject most pools most cycles — throughput = pools passing gates × cycles/day, so a high `MARKET_SCAN_MIN_FEE_APR` matters more than raising caps; (4) sync advisor mode serializes the cycle (see Agent runtime overlay — use the async `/propose` queue for high throughput). The `Scan cycle complete` log reports session rotation metrics (`rotation.entriesExecuted`, `rotation.exitsExecuted`, `rotation.avgPositionAgeMin`) so throughput is measurable.
+Systemic constraints, not config: (1) **RPC budget** — ~4-8 calls per pool per cycle (pool state, bins, positions, value marks, wallet, prices); 60 pools @ 60 s ≈ 4-8 RPS is fine on Helius paid tiers, 500 pools @ 10 s ≈ 100-200 RPS breaks standard tiers — active set × interval is the real scale equation; (2) **exit-and-re-enter on the same pool is blocked in one pass** (re-entry next cycle, 1 ENTER per pool per cycle); (3) the ENTER quality gates (volume auth > 0.8, fee/IL ≥ 1.2, bin utilization, token-risk) reject most pools most cycles — throughput = pools passing gates × cycles/day, so a high `MARKET_SCAN_MIN_FEE_APR` matters more than raising caps; (4) harness proposals never serialize the cycle — they are async DB-queue writes the daemon polls next cycle (see Agent runtime overlay), so proposer throughput is not a scan-cycle constraint. The `Scan cycle complete` log reports session rotation metrics (`rotation.entriesExecuted`, `rotation.exitsExecuted`, `rotation.avgPositionAgeMin`) so throughput is measurable.
 
 ### Wallet balance (walletBalanceUsd)
 
@@ -237,25 +238,40 @@ W14 remains blocked and is not implemented. The current Meteora SDK path provide
 
 `engine/ta-signals.ts` (pure, fail-open) turns the Meteora AMA bear-market playbook into gates: Gecko daily OHLCV bars (ascending) feed Bollinger %B + Supertrend(10,3) + Fibonacci-retracement support + ATH proximity; measured snapshot closes are the fallback feed (ATH unknown). The `[ta-gate]` ENTER damper blocks normal-lane entries only on a known extended top (%B ≥ 1 with Supertrend down) or broken support (below the 0.786 Fib level) — runner/launch lanes keep their own drift floors. `ENTRY_STRATEGY_TYPE=auto` additionally flips to `bidask` near ATH and `spot` at support; at support the entry range shifts halfway toward the support level (two-sided), and at very low turnover (`TA_LIMIT_PROXY_MAX_TURNOVER`) it becomes a below-market single-sided-X dip entry — the sanctioned limit-order *proxy*, never a W14 limit order. `[ta-profit-lock]` closes only in-profit positions at an extended top, so TA alone never forces a loss close. The market gate gained an established-coin floor (`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, known mcap only, fail-open) beside the age/holder floors; `profiles/paper-bear.yaml` is the low-risk paper profile (all speculative lanes off, $250 cap), installed via `prism config profile`. Replay parity: `taEnterBlocked` input in `engine/cycle/evaluate-pool.ts`; Lean twin `ta_enter_blocked` (`native/lean/PrismFormal/Kernels.lean`).
 
-### Agent runtime overlay
+### Agent runtime overlay (external harness control)
 
-When `AGENTIC_MODE=true`, the engine can talk to a local agent harness (Hermes via ACP, OpenClaw via Gateway WebSocket). It exposes:
+Prism never connects back to a harness. Control flows one way: the external harness owns its loop, context compaction, and scheduling (cron/heartbeats); it drives Prism through the `prism` CLI and the in-tree MCP server. The daemon stays deterministic and local-first; harness writes are inert DB rows until the daemon validates them next cycle. Skill: `skills/prism/SKILL.md` (also linked at `.agents/skills/prism`); full journeys and safety invariants in `docs/agent-harness.md`.
 
-- **MCP server** over stdio — tools `prism_status`, `prism_positions`, `prism_decisions`, `prism_config`, plus proposal tools when enabled. Enable with `AGENT_MCP_ENABLED=true`.
-- **HTTP fallback** on `127.0.0.1:AGENT_HTTP_PORT` — endpoints `/health`, `/status`, `/positions`, `/decisions`, `/config`, and (when proposal mode allows) `/propose` + `/approve`.
+- **CLI proposal queue (canonical write path)** — `cli/proposals.ts`:
+  - `prism propose` — enqueue (JSON from `--file <path>` or stdin; `--dry-run` validates without enqueueing; `--id <proposalId>` is the client-supplied idempotency key — a retry with an existing id returns the stored row instead of duplicating). ENTER proposals must carry `positionSizeUsd`; REBALANCE proposals must carry `rebalanceParams` (`{lowerBinId, upperBinId}`).
+  - `prism proposals` — list queued proposals (`--pool <address>`, `--status pending|approved|rejected` filters; stale pendings are pruned on read).
+  - `prism approve <proposalId>...` / `prism reject <proposalId>...` — the human approval boundary. Approve refuses stale proposals (`stale` code) so an old intent can never be rubber-stamped into execution.
+  - Stdout is always one JSON envelope; exit 0 = ok, 1 = failure with a `code` field (`invalid_proposal`, `not_found`, `not_pending`, `stale`, `queue_full`, `approved_exists`). Re-proposing a pool with a pending row replaces that pending row (`replaced` status + `replacedIds`); it never silently cancels a human-approved row (`approved_exists` rejection).
+  - `prism close <positionId>` (unchanged) — direct on-chain EXIT + ledger close that bypasses the queue entirely; the incident path. Deterministic EXITs inside the scan loop likewise never require a proposal and are never blocked by approver absence.
+- **MCP server** — `prism mcp` (`cli/mcp.ts`, official `@modelcontextprotocol/sdk`, stdio, DB-backed). The harness spawns it (OpenCode/pi/Claude Code…); reads work with the daemon stopped and writes land in the same `proposals` table the daemon polls. No wallet key is needed — proposals cannot sign or execute anything. Tools: `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy` (read-only: mode + hard caps), `prism_propose` (write, idempotent `proposalId`), `prism_pending_proposals`. There is deliberately **no approve tool**: approval exists only as the `prism approve` CLI, so an LLM loop cannot self-approve.
+- **HTTP status API** — read-only GET on `127.0.0.1:AGENT_HTTP_PORT` (`engine/http-status-server.ts`): `GET /health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy`. Non-GET returns 405; the old POST propose/approve endpoints are gone — writes go through the CLI/MCP DB queue. Loopback-only; reads are unauthenticated on 127.0.0.1 by design (single-user box).
+- **Proposal queue** — SQLite table `proposals` (migration v36 in `engine/db.ts`). Rows carry `pending` → `approved`/`rejected` status plus `proposed_at`/`expires_at`, and expire by `AGENT_PROPOSAL_STALE_MS`. Writes never touch the scan loop synchronously.
 
-**Proposal modes** (`AGENT_PROPOSAL_MODE`, default `veto`):
+**Proposal modes** (`AGENT_PROPOSAL_MODE`, default `autonomous`; any other value falls back to `autonomous` in `engine/config-service.ts`):
 
 | Mode | Applied to execution? | Authority |
 | --- | --- | --- |
-| `veto` | Yes (overlay only) | May **reduce confidence** or force `HOLD` only. Legacy safety overlay. |
-| `suggest` | No | Advisory log only; never changes the decision. |
-| `supervised` | Only human-approved queue | `ENTER`/`REBALANCE` require an approved queued proposal (`AGENT_APPROVAL_TOKEN`). Deterministic `EXIT` stays free. No sync-advisor apply. |
-| `full` | Yes, after validation | May change action except non-`ENTER`→`ENTER` and safety-`EXIT` downgrades. `HOLD`→`REBALANCE` still must pass min-interval / gas / recovery gates. |
+| `autonomous` | Never | Deterministic chain alone. Proposals are stored and readable (queue/history) but never applied — the `prism propose` envelope says so explicitly. |
+| `supervised` | Only human-approved rows | `ENTER`/`REBALANCE` require an approved, non-stale queued proposal matching the pool. Deterministic `EXIT` stays free (capital protection is never gated on approval). |
 
-Defaults stay fail-closed (`AGENTIC_MODE=false`, mode `veto`, empty tokens). `/approve` requires a distinct `AGENT_APPROVAL_TOKEN` (no fallback to the proposal enqueue token). No remote LLM API keys are used.
+On apply, the daemon re-validates from scratch — a stored approval grants nothing by itself: `evaluateAgentProposal` (`engine/risk-service.ts`) runs structural gates (known action, pool match, no safety-EXIT downgrade, no non-ENTER→ENTER promotion), the confidence floor (`AGENT_PROPOSAL_MIN_CONFIDENCE`, with preserve/defensive-downgrade waivers), sizing (ENTER needs a positive `positionSizeUsd`, capped to the stricter of `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` and per-pool allocation), the rebalance range gate (integer bins, within `MAX_REBALANCE_RANGE_BINS`, containing the active bin when known), and position targeting (explicit id, deterministic target, or the pool's single position — otherwise fail closed). A proposal-applied ENTER additionally re-runs the deterministic hard floors (fee/IL, drift, launch drift) in `engine/program.ts` and is forced to HOLD on any hit, and the adjusted decision still passes the unchanged `risk.evaluate` chain. Proposals must target managed pools (watchlist, market-scan top-K, eligible autonomous candidates, launch radar, or held positions).
 
-Veto-fetch failures log the underlying gateway error (Effect wraps rejections in `UnknownException`; the cause is unwrapped so the real reason surfaces) and the per-pool warn is throttled to one warn per `AGENT_PROPOSAL_STALE_MS` window (suppressed occurrences drop to debug). The gateway transport is no longer selected when `AGENT_GATEWAY_TOKEN` is empty: an explicit `AGENT_RUNTIME=openclaw` with an empty token emits one actionable startup warning ("AGENT_GATEWAY_TOKEN is required for the OpenClaw gateway runtime; decision review disabled") and disables veto review, while `auto` falls back to the Hermes/ACP transport when available (info-logged) and otherwise falls through. `getStatus().connected` is truthful — it reports `false` when the startup connect actually failed. Fail-open semantics are preserved: a transport or fetch failure never alters the decision.
+**Kept env** (every other `AGENT_*` overlay knob was deleted with the sync transports): `AGENT_HTTP_PORT` (default `0` = HTTP API disabled), `AGENT_PROPOSAL_MODE`, `AGENT_PROPOSAL_MAX_QUEUE_SIZE` (default `50`; enqueue beyond it is rejected `queue_full`), `AGENT_PROPOSAL_STALE_MS` (default `1800000` = 30 min — long enough for a human approval loop), `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` (default `0.4`), `AGENT_PROPOSAL_MIN_CONFIDENCE` (default `0.65`), `AGENT_INSTANCE_ID` (default `primary`; scopes autonomous-mode identities, not harness control).
+
+### System One shadow judgments
+
+System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker (`engine/systemone-service.ts`, pure module with injectable fetch, fail-open on every error/timeout/429):
+
+- One batched call per pool yields four judgments beside their deterministic heuristics: deposit distribution choice (`spot`/`curve`/`bidask`), toxic-flow, recovery-hold, and regime-stress probabilities. The engine logs System One vs heuristic deltas for calibration; judgments never drive ENTER/EXIT.
+- Provider: Cloudflare Workers AI REST called directly from the local process (`https://api.cloudflare.com/client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef-2`) — no Worker deployment. Credentials: `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (empty = skipped). All traffic paces through `engine/systemone-gate.ts` (sustained pacing plus an escalating 429 breaker).
+- Cadence is decoupled from the scan loop by the verdict cache (`SYSTEMONE_CACHE_TTL_MS`, default `2700000` = 45 min, keyed per pool + regime bucket): cycles read cached verdicts, only misses spend model calls. Lowering the TTL raises cadence and cost; it never changes authority.
+- The single soft gate: with `SYSTEMONE_STRESS_HALVE_ENABLED=true` (default `false`), a paper normal-lane ENTER whose regime-stress is at or above `SYSTEMONE_STRESS_HALVE_THRESHOLD` (default `0.35`) is halved in size — never vetoed, never applied to runner/launch lanes, fail-open when the judgment is unusable. `SYSTEMONE_TIMEOUT_MS` defaults to `10000`; `SYSTEMONE_ENABLED` defaults to `false`.
+- Clef-2 superiority over the deterministic heuristics is **not proven** — vendor benchmarks only. Deepening System One beyond shadow/half requires measured expectancy lift on Prism's own paper/live cohorts, never a benchmark claim.
 
 ### Proactive Telegram alerts
 
@@ -317,9 +333,9 @@ Veto-fetch failures log the underlying gateway error (Effect wraps rejections in
 - `bench/audit.test.ts` writes to `bench/tmp-audit/` — do not commit it.
 - Coverage is configured in `vitest.config.ts`:
   - Thresholds: `statements 75`, `branches 60`, `functions 75`, `lines 75`.
-  - Excluded from coverage: `engine/index.ts`, `engine/types.ts`, `engine/services.ts`, `engine/logger.ts`, `engine/adapter-service.ts`, `engine/program.ts`, `engine/acp-transport.ts`, `engine/agent-detection.ts`, `engine/agent-transport.ts`, `engine/gateway-transport.ts`, `engine/hermes-api-transport.ts`, `engine/openclaw-webhook-transport.ts`, `engine/run-engine.ts`, `engine/load-env.ts`. The transport/entrypoint modules need external processes, WebSockets, or live HTTP; the rationale lives in the comments next to each exclusion in `vitest.config.ts`.
+  - Excluded from coverage: `engine/index.ts`, `engine/types.ts`, `engine/services.ts`, `engine/logger.ts`, `engine/adapter-service.ts`, `engine/program.ts`, `engine/run-engine.ts`, `engine/load-env.ts`. These entrypoint/type-only modules need a live engine process or carry no runtime logic; the rationale lives in the comments next to each exclusion in `vitest.config.ts`. `engine/systemone-service.ts` and `engine/systemone-gate.ts` are deliberately NOT excluded — pure/injectable modules inside the coverage gate (the deleted sync transports were removed from the tree, not excluded).
 - Cloudflare worker tests live in `cloudflare/workers/**/*.test.ts` but are NOT a CI check: the `cloudflare-tests` job was deleted after the 2026-09-18 sunset gated it off (`if: false`) — Cloudflare compute is undeployed and the workers are frozen pending the data-export decision. Do not re-add the job without undeprecating the workers.
-- The `mcp-server` subproject uses Node's built-in test runner with `tsx`.
+- Harness coverage lives in `bench/` (MCP stdio server, proposal CLI/schema, HTTP status API) against isolated DBs; there is no standalone MCP subproject or separate test runner.
 
 ## Security and privacy
 
@@ -351,11 +367,17 @@ Bun.YAML, flat ENV-key leaves under section headings) installed via
 `prism config profile <path>`; inspect/verify any layer with
 `prism config show` (redacted, per-layer attribution + shadow warnings) —
 never hand-edit overlapping drop-ins, where systemd silently wins over
-the `.env` file on duplicate keys. Repo profiles are YAML:
+the `.env` file on duplicate keys. Existing boxes migrate with
+`prism config migrate` (see `docs/environment.md` → "Migrating an existing
+box"; below v1 the version gate refuses to apply until a human passes
+`--acknowledge-breaking`). Repo profiles are YAML:
 `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`,
 `profiles/paper-aggressive.yaml`, `profiles/paper-meme.yaml` (early-meme
 lane capital-curve experiment: $300 paper portfolio, $50 tickets, mint-runner
-exemption on, expected-profit priced over a 1h hold).
+exemption on, expected-profit priced over a 1h hold),
+`profiles/paper-fallen-angel.yaml`, `profiles/paper-rotation.yaml`,
+`profiles/paper-autonomous-shadow.yaml`, and `profiles/paper-recovery.yaml`
+(DRAFT — requires `prism config profile --force`).
 
 ## Common gotchas
 

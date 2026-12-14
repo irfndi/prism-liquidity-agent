@@ -92,13 +92,8 @@ export interface StatusJsonOutput {
   running: boolean;
   dbPath: string;
   timestamp: string;
-  agentRuntime: {
-    enabled: boolean;
-    runtime: string;
-    acpCommand: string;
-    gatewayUrl: string;
-    checkinIntervalMs: number;
-    checkinOnEvents: boolean;
+  proposals: {
+    mode: string;
   };
   portfolio: PortfolioSummary;
   positions: ReturnType<typeof toJsonOutput>["positions"];
@@ -204,13 +199,12 @@ function buildPortfolioStatusLines(
   activeCount: number,
   pendingCloseCount: number,
   summary: PortfolioSummary,
-  agentiveMode: boolean,
-  agentRuntime: string,
+  proposalMode: string,
   autonomousMode: string,
   walletAddress: string | null,
 ): ReadonlyArray<string> {
   const pnlText = `${summary.totalUnrealizedPnlUsd >= 0 ? "+" : ""}$${summary.totalUnrealizedPnlUsd.toFixed(2)} (${summary.totalUnrealizedPnlPct.toFixed(2)}%)`;
-  const agentStatus = agentiveMode ? `agent overlay: ${agentRuntime}` : "agent overlay: off";
+  const agentStatus = `proposals: ${proposalMode} (see prism proposals)`;
   return [
     `  Database:    ${dbPath}`,
     `  Positions:   ${activeCount} active`,
@@ -404,13 +398,8 @@ network; with no stranded settlements it is fully offline.`,
               running: runningFlag,
               dbPath,
               timestamp: new Date().toISOString(),
-              agentRuntime: {
-                enabled: config.agentiveMode,
-                runtime: config.agentRuntime,
-                acpCommand: config.agentAcpCommand,
-                gatewayUrl: config.agentGatewayUrl,
-                checkinIntervalMs: config.agentCheckinIntervalMs,
-                checkinOnEvents: config.agentCheckinOnEvents,
+              proposals: {
+                mode: config.agentProposalMode,
               },
               portfolio: summary,
               positions: toJsonOutput(activePositions, prices).positions,
@@ -526,8 +515,8 @@ network; with no stranded settlements it is fully offline.`,
               "*Recent decisions*",
               ...decisionLines,
             ];
-            if (config.agentiveMode) {
-              lines.push("", `Agent overlay: ${config.agentRuntime}`);
+            if (config.agentProposalMode === "supervised") {
+              lines.push("", "Proposals: supervised (prism proposals)");
             }
             return lines.join("\n");
           }
@@ -779,8 +768,7 @@ network; with no stranded settlements it is fully offline.`,
                 activePositions.length - pendingClosePositions.length,
                 pendingClosePositions.length,
                 summary,
-                config.agentiveMode,
-                config.agentRuntime,
+                config.agentProposalMode,
                 config.autonomousTokenMode,
                 walletAddress,
               ),

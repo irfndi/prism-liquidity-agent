@@ -377,7 +377,7 @@ type RunOutcome =
  * 0 covers it). Exact scope, because "hermetic" would be false:
  * - An ambient var OUTSIDE this list cannot reach the child — observable in
  *   the startup report: `HELIUS_API_KEY`/`TYPESAFE_API_KEY` are set in this
- *   repo's `.env` yet arrive `helius=unset jev_key=unset`.
+ *   repo's `.env` yet arrive `helius=unset systemone_key=unset`.
  * - An ON-list var that also lives in `.env` (`MIN_FEE_IL_RATIO`,
  *   `VOLUME_AUTH_THRESHOLD`, `PAPER_TRADING`, `SOLANA_RPC_URL`, …) still
  *   forwards: Bun preloads `.env` into `process.env`, and this list copies

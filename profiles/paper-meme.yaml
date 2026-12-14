@@ -12,6 +12,14 @@
 # a $300 live account (the $10k paper default makes every size gate
 # non-binding and the curve meaningless).
 # Snapshot capture stays on so the lane replays offline later.
+# Portfolio basis: $300 (PAPER_PORTFOLIO_USD pinned below; NOT the $10K default).
+# RPC pacing: RPC_MIN_INTERVAL_MS=250 is the public-safe code default; paid
+# Helius users may override it in .env only.
+# Lanes: mass features every profile shares = market-scan, TA gates, IL
+# protection, fee compounding. Opt-in lanes SELECTED by this profile:
+# MARKET_SCAN_RUNNER (incl. mint-authority runner exemption) + LAUNCH
+# (scan + execution) + HOT_WINDOW. OFF here: fallen-angel (explicit below),
+# rotation (code default off).
 SCAN_INTERVAL_MS: 120000
 PAPER_PORTFOLIO_USD: 300
 MARKET_SCAN_ENABLED: true
@@ -38,6 +46,12 @@ MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD: 1000000
 MARKET_SCAN_RUNNER_ENABLED: true
 MARKET_SCAN_RUNNER_CONFIRM_CYCLES: 1
 LAUNCH_SCAN_ENABLED: true
+# Execution ON: radar without execution burns RPC for nothing; meme is a
+# launch experiment, so the radar must be able to enter.
+LAUNCH_EXECUTION_ENABLED: true
+# Stated explicitly (matches runner profile): defaults true inside off lane —
+# stated so flipping execution isn't a silent scale-in inheritance.
+LAUNCH_RUNNER_SCALE_IN_ENABLED: true
 LAUNCH_SCAN_UNIVERSE_SIZE: 100
 LAUNCH_SCAN_MAX_AGE_HOURS: 24
 HOT_WINDOW_ENABLED: true
@@ -66,6 +80,12 @@ MIN_REENTRY_COOLDOWN_MS: 0
 TRAILING_STOP_PCT: 0.20
 VOLUME_AUTH_THRESHOLD: 0.55
 MIN_FEE_IL_RATIO: 1.2
+# Halt defaults OFF in code — threshold alone is inert without this.
+REALIZED_PNL_HALT_ENABLED: true
 REALIZED_PNL_HALT_THRESHOLD_USD: -60
 ENABLE_SNAPSHOT_CAPTURE: true
-RPC_MIN_INTERVAL_MS: 100
+# Public-safe pacing (code default 250); paid-Helius override belongs in .env.
+RPC_MIN_INTERVAL_MS: 250
+# PAPER-ONLY: do not set PAPER_TRADING here; promote only after ≥100
+# halt-green closes. Installing this profile against a PAPER_TRADING=false
+# .env runs this LIVE.

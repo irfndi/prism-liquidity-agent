@@ -78,10 +78,14 @@ Use the pinned form when you need a specific release version (CI, reproducible d
 git clone https://github.com/irfndi/prism-liquidity-agent
 cd prism-liquidity-agent
 bun install
-bun run dev          # during development (routes through cli/index.ts dev)
 prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
+bun run dev          # during development (routes through cli/index.ts dev)
 prism dev              # or the CLI directly in a source checkout
 ```
+
+Existing installs: do not re-run setup over a working layout — see
+`docs/environment.md` ("Migrating an existing box") and run
+`prism config migrate --dry-run` first.
 
 Development requires Bun >= 1.4.0. The checked-in `bunfig.toml` files use Bun's
 isolated linker and shared global virtual store, reducing duplicated dependency
@@ -221,81 +225,36 @@ and scan logs report decided, executed, and failed pools separately.
 `failed` counts processing or execution failures; risk and backoff gates are
 rejected decisions recorded in the audit trail, not execution failures.
 
-## Agent runtime overlay
+## Agent harness control (CLI + MCP)
 
-Prism integrates with agent harnesses at two layers:
+Prism never connects back to a harness. The external harness owns its loop, context compaction, and scheduling; it drives Prism one-way through the `prism` CLI and the in-tree MCP server. Harness writes are inert rows in the SQLite `proposals` queue until a human approves them and the daemon re-validates them next cycle — no proposal can bypass the deterministic gates or `risk.evaluate`. Full journeys: [docs/agent-harness.md](docs/agent-harness.md); machine-readable index: [`llms.txt`](llms.txt); skill: `skills/prism/SKILL.md`.
 
-1. **Operating boundary (always on)** — a harness drives Prism through the `prism` CLI
-   and the auto-discovered skill files (`.agents/skills/prism/`, `skills/`,
-   `marketplaces/`), e.g. `prism status --message` for a chat-ready summary. The
-   machine-readable index is [`llms.txt`](llms.txt); harness setup snippets live in
-   [docs/agent-harness.md](docs/agent-harness.md).
-2. **Decision overlay (opt-in)** — set `AGENTIC_MODE=true` and Prism connects *back* to
-   a local agent harness so it can **review each decision and receive proactive
-   check-ins/alerts**. No remote LLM API keys are used. Authority depends on
-   `AGENT_PROPOSAL_MODE`: `veto` (default — reduce confidence or force `HOLD` only),
-   `suggest` (advisory log, never applied), `supervised` (only human-approved queued
-   proposals execute; deterministic `EXIT` stays free), or `full` (may change the
-   action after validation, except promoting non-`ENTER` to `ENTER` or downgrading a
-   safety `EXIT`). Defaults stay fail-closed.
+- **Propose (canonical write path):** `prism propose` (JSON via `--file` or stdin, `--dry-run` to validate only, `--id` for idempotent retries), `prism proposals` to list the queue, `prism approve <id>` / `prism reject <id>` as the human boundary. Always a JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field.
+- **Incident close:** `prism close <positionId>` exits directly on-chain, bypassing the queue. Deterministic `EXIT`s in the scan loop never require approval either.
+- **MCP:** `prism mcp` serves stdio tools `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy` (read-only), `prism_propose` (write, idempotent), and `prism_pending_proposals`. There is deliberately **no approve tool** — approval is CLI-only, so a loop cannot self-approve. No wallet key is needed.
+- **HTTP (read-only):** `AGENT_HTTP_PORT` (default `0` = disabled) serves GET-only `/health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy` on loopback. POST propose/approve no longer exist.
 
-### Decision-review runtimes (the overlay)
+Proposal modes (`AGENT_PROPOSAL_MODE`, default `autonomous`): `autonomous` stores proposals but never applies them (the deterministic chain runs alone); `supervised` applies only human-approved, non-stale proposals — `ENTER`/`REBALANCE` need approval, deterministic `EXIT` stays free. On apply the daemon re-runs structural/confidence/sizing/range/targeting validation plus the hard fee/IL and drift floors, then the unchanged risk gates.
 
-These review each decision (`sendPrompt` -> a JSON override that can only lower
-confidence or switch to `HOLD`). `AGENT_RUNTIME` (`auto` by default) selects one:
-
-| Runtime | Transport | Config | Notes |
-| ------- | --------- | ------ | ----- |
-| Any [ACP](https://agentclientprotocol.com) agent | stdio JSON-RPC | `AGENT_RUNTIME=hermes` (default), `AGENT_ACP_COMMAND`, `AGENT_ACP_ARGS` | Hermes (`hermes acp`), Claude Code, Codex CLI, Gemini CLI, OpenCode, or any ACP-compatible agent. Prism speaks canonical ACP v1 (`initialize` / `session/new` / `session/prompt`, reply streamed via `session/update`). Point `AGENT_ACP_COMMAND`/`AGENT_ACP_ARGS` at any ACP agent (e.g. `npx -y @agentclientprotocol/codex-acp`). |
-| OpenClaw | Gateway WebSocket | `AGENT_RUNTIME=openclaw`, `AGENT_GATEWAY_URL`, `AGENT_GATEWAY_TOKEN` | Requires **OpenClaw >= 2026.7.1** (gateway protocol v4). `AGENT_GATEWAY_TOKEN` is required: on loopback a valid shared token lets Prism's `cli` client keep its scopes without device pairing. Prism reviews decisions via `chat.send`. |
-
-### Delivery transports (alerts + check-ins)
-
-These fan out **alerts and check-ins** when configured. They do **not** review
-decisions — decision review uses one of the runtimes above — and they run
-independently and additively alongside it.
-
-| Transport | Config | Notes |
-| --------- | ------ | ----- |
-| OpenClaw webhook | `AGENT_OPENCLAW_WEBHOOK_URL`, `AGENT_OPENCLAW_WEBHOOK_TOKEN` | POSTs alerts + check-ins to the webhook; use when a persistent WebSocket is not desired. |
-| Hermes HTTP API | `AGENT_HERMES_API_URL`, `AGENT_HERMES_API_TOKEN` | POSTs alerts + check-ins as user messages to `{base}/v1/chat/completions` (model `hermes-agent`); the Bearer token is Hermes' `API_SERVER_KEY`. |
-
-
-Prism also exposes pull interfaces for agent runtimes to query state on demand:
-
-- **MCP server** (stdio): tools `prism_status`, `prism_positions`, `prism_decisions`, `prism_config`. Enable with `AGENT_MCP_ENABLED=true` (disabled by default).
-- **HTTP fallback** on `127.0.0.1:AGENT_HTTP_PORT` (default `0`, disabled): `GET /status`, `/positions`, `/decisions`, `/config`, `/health`. Set `AGENT_HTTP_PORT` to a non-zero port to enable.
-
-| Variable                        | Default                    | Description                                          |
-| ------------------------------- | -------------------------- | ---------------------------------------------------- |
-| `AGENTIC_MODE`                 | `false`                    | Enable the decision overlay                          |
-| `AGENT_RUNTIME`                 | `auto`                     | `auto`, `hermes` (ACP), `openclaw` (gateway), or `none` |
-| `AGENT_ACP_COMMAND`             | `hermes`                   | Executable for the ACP runtime (any ACP agent)       |
-| `AGENT_ACP_ARGS`                | `acp`                      | Arguments passed to the ACP command                  |
-| `AGENT_GATEWAY_URL`             | `ws://127.0.0.1:18789`     | OpenClaw Gateway WebSocket URL                       |
-| `AGENT_GATEWAY_TOKEN`           | ``                         | OpenClaw shared gateway token (required for the gateway transport) |
-| `AGENT_OPENCLAW_WEBHOOK_URL`    | ``                         | OpenClaw webhook URL for alert/check-in delivery      |
-| `AGENT_OPENCLAW_WEBHOOK_TOKEN`  | ``                         | Bearer token for the OpenClaw webhook                |
-| `AGENT_HERMES_API_URL`          | ``                         | Hermes HTTP API base URL (OpenAI-compatible)         |
-| `AGENT_HERMES_API_TOKEN`        | ``                         | Bearer token (Hermes `API_SERVER_KEY`) for the Hermes HTTP API |
-| `AGENT_PROMPT_TIMEOUT_MS`       | `60000`                    | Prompt/check-in timeout (slow-model first-token latency can exceed 15s) |
-| `AGENT_VETO_TIMEOUT_MS`         | `AGENT_PROMPT_TIMEOUT_MS`  | Inline veto-review timeout; clamp [1s, 5min], capped at ¼ `SCAN_INTERVAL_MS` |
-| `AGENT_CHECKIN_INTERVAL_MS`     | `3600000`                  | Periodic check-in interval                           |
-| `AGENT_CHECKIN_ON_EVENTS`       | `true`                     | Check-in on ENTER/EXIT/REBALANCE                     |
-| `AGENT_CHECKIN_INCLUDE_HISTORY` | `true`                     | Include recent decisions/warnings                    |
-| `AGENT_CHECKIN_MAX_POSITIONS`   | `10`                       | Max positions in check-in summary                    |
-| `AGENT_HTTP_PORT`               | `0`                        | Local HTTP status API port (`0` disables)            |
-| `AGENT_MCP_ENABLED`             | `false`                    | Expose MCP tools over stdio                          |
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `AGENT_HTTP_PORT` | `0` | Read-only HTTP status API port (`0` disables) |
+| `AGENT_PROPOSAL_MODE` | `autonomous` | `autonomous` (never applied) or `supervised` (approved-only) |
+| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50` | Max queued proposals retained |
+| `AGENT_PROPOSAL_STALE_MS` | `1800000` | Proposal validity window (30 min) |
+| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4` | Max proposal size as portfolio fraction |
+| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65` | Minimum proposal confidence |
+| `AGENT_INSTANCE_ID` | `primary` | Autonomous-mode instance id |
 
 ## Messaging summary
 
-When Prism runs under an agent runtime that owns messaging channels (Telegram, WhatsApp, Discord, Slack, etc.), the runtime can call:
+When your harness owns messaging channels (Telegram, WhatsApp, Discord, Slack, etc.), it can call:
 
 ```bash
 prism status --message
 ```
 
-This returns a short markdown summary with emojis and bullets, formatted for chat apps. Prism never sends messages directly; the agent runtime forwards summaries and alerts to the user's preferred channel.
+This returns a short markdown summary with emojis and bullets, formatted for chat apps. Prism never sends messages directly; the harness forwards summaries and alerts to the user's preferred channel.
 
 ## Risk gates
 

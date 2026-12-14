@@ -64,10 +64,6 @@ updates:
     commit-message:
       prefix: "chore(deps)"
 
-  # `mcp-server` is the one npm subproject, but its lockfile is gitignored, so
-  # Dependabot has nothing to update there. It is upgraded by hand with the
-  # rest of the toolchain.
-
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

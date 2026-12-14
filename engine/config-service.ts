@@ -10,11 +10,52 @@ import type {
 } from "./types.js";
 import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
-import { applyDbConfigOverrides, readDbConfigOverrides } from "./db-config.js";
+import { INTENTIONAL_EMPTY_KEYS, isSecretConfigKey } from "./config-yaml.js";
+import { applyDbConfigOverrides, DB_CONFIG_KEYS, readDbConfigOverrides } from "./db-config.js";
+
+export { INTENTIONAL_EMPTY_KEYS };
 import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
 
 const logger = createLogger("ConfigService");
+
+/** One structured record per config value the loader had to override
+ *  (garbage, out-of-bounds clamp, inverted band, stale credential). */
+export interface ConfigWarning {
+  readonly name: string;
+  readonly raw: string;
+  readonly applied: string;
+}
+
+/** Module-level collector: every validated* helper and band guard pushes
+ *  here (and logger.warns) so `prism config show`/doctor and tests can read
+ *  the exact overrides loadConfig applied. Accumulates across loads; call
+ *  clearConfigWarnings() to reset. */
+export const configWarnings: ConfigWarning[] = [];
+
+export function clearConfigWarnings(): void {
+  configWarnings.length = 0;
+}
+
+function recordConfigWarning(name: string, raw: string, applied: string): void {
+  configWarnings.push({ name, raw, applied });
+  logger.warn("Config value overridden", { name, raw, applied });
+}
+
+/**
+ * Parse a config boolean: Effect-compatible literals, case-insensitive —
+ * true/false/yes/no/on/off/1/0/y/n. Returns undefined for garbage/empty so
+ * callers can warn-and-fall-back (validatedBoolean) instead of dying.
+ */
+const CONFIG_TRUE_LITERALS: ReadonlySet<string> = new Set(["true", "yes", "on", "1", "y"]);
+const CONFIG_FALSE_LITERALS: ReadonlySet<string> = new Set(["false", "no", "off", "0", "n"]);
+
+export function parseConfigBoolean(raw: string): boolean | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (CONFIG_TRUE_LITERALS.has(normalized)) return true;
+  if (CONFIG_FALSE_LITERALS.has(normalized)) return false;
+  return undefined;
+}
 
 export type FeeDestination = "compound" | "accumulate-quote" | "accumulate-sol";
 
@@ -192,13 +233,25 @@ export function normalizeHeliusUrl(url: string, heliusApiKey: string): HeliusUrl
 
   if (heliusApiKey) {
     const emptyKeyMatch = result.match(/api-key=(&|$)/);
+    const presentKeys = [...result.matchAll(/api-key=([^&\s]*)/g)].map((m) => m[1] ?? "");
+    const staleKey = presentKeys.some((k) => k !== "" && k !== heliusApiKey);
     if (emptyKeyMatch) {
       result = result.replace(/api-key=(&|$)/, `api-key=${heliusApiKey}$1`);
       normalized = true;
       logger.warn("Helius URL had empty api-key value; replaced with configured key", {
         corrected: maskHeliusUrl(result),
       });
-    } else if (!result.includes("api-key=")) {
+    }
+    if (staleKey) {
+      // A present, non-empty, MISMATCHED api-key is a stale credential from
+      // an old .env: replace it with the configured HELIUS_API_KEY instead
+      // of silently authenticating against the wrong project/quota.
+      const corrected = result.replace(/api-key=[^&\s]+/g, `api-key=${heliusApiKey}`);
+      recordConfigWarning("HELIUS_API_KEY", maskHeliusUrl(trimmed), maskHeliusUrl(corrected));
+      result = corrected;
+      normalized = true;
+    }
+    if (!emptyKeyMatch && !result.includes("api-key=")) {
       const separator = result.includes("?") ? "&" : "?";
       result = `${result}${separator}api-key=${heliusApiKey}`;
       normalized = true;
@@ -232,7 +285,7 @@ export interface AppConfig {
   readonly heliusDasDisabled?: boolean;
   readonly solanaRpcUrl: string;
   readonly solanaRpcFallbackUrl: string;
-  /** Minimum interval between Solana RPC requests (ms). Defaults to 150. */
+  /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
   readonly rpcMinIntervalMs?: number;
   /** DLMM client cache TTL per pool (ms). Defaults to 300000 (5 min). */
   readonly dlmmCacheTtlMs?: number;
@@ -316,7 +369,7 @@ export interface AppConfig {
    *  (`pool_created_at:desc`) each refresh so <1h-old pools enter the fetched
    *  universe. Default true; false restores tvl/fee axes only. */
   readonly marketScanUniverseCreatedAxis?: boolean;
-  /** Minimum TVL for a pool to pass the market gate. Default $250K. */
+  /** Minimum TVL for a pool to pass the market gate. Default $50K. */
   readonly marketScanMinTvlUsd?: number;
   /** Maximum TVL for market-gate admission; 0 (default) disables. Deep pools
    *  dilute fee share at small sizes — see MarketGateConfig.maxTvlUsd. */
@@ -554,9 +607,9 @@ export interface AppConfig {
   readonly launchScanMaxTvlUsd?: number;
   /** Wash guard: reject launch pools with volume1h/tvl above this. Default 50 (was hardcoded). */
   readonly launchScanMaxTurnover?: number;
-  /** Maximum pool age in hours (from pool creation). Default 6 (1..72). */
+  /** Maximum pool age in hours (from pool creation). Default 24 (1..72). */
   readonly launchScanMaxAgeHours?: number;
-  /** Minimum 1h volume (USD) for a launch pool. Default $50K. */
+  /** Minimum 1h volume (USD) for a launch pool. Default $5K. */
   readonly launchScanMinVolume1hUsd?: number;
   /** Minimum base fee percent (pool_config.base_fee_pct). Default 1%. */
   readonly launchScanMinBaseFeePct?: number;
@@ -733,6 +786,38 @@ export interface AppConfig {
   /** Keyless DefiLlama coin-price/metadata fallback. Defaults to true. */
   readonly defillamaEnabled?: boolean;
 
+  // ─── Direct-process.env knobs, now layered through loadConfig ─────────────
+  // These were historically read straight from process.env inside leaf
+  // services (adapter Jupiter/CoinGecko keys, embeddings backend, Prism
+  // cloud URL/credentials, the sqlite-vec extension path, and the
+  // secondary-price-source base URLs). loadConfig now resolves them through
+  // the same env > .env > config.yaml > defaults chain (NOT DB-settable:
+  // credentials and traffic-redirecting URLs stay out of DB_CONFIG_KEYS).
+  // Empty string = the owning service's built-in default (its resolvers
+  // already treat "" that way). Optional for fixture compatibility.
+  /** Jupiter swap API key (loadConfig-layered). Empty = keyless tier. */
+  readonly jupiterApiKey?: string;
+  /** CoinGecko API key for the adapter price fallback. Empty = keyless. */
+  readonly coingeckoApiKey?: string;
+  /** Embeddings backend selector (only "hash" is supported; "onnx" warns). */
+  readonly embeddingsBackend?: string;
+  /** Prism cloud API base URL (alerts/feedback). Empty = service default. */
+  readonly prismApiUrl?: string;
+  /** Credentials file path override. Empty = ~/.config/prism/credentials.json. */
+  readonly prismCredentialsFile?: string;
+  /** sqlite-vec extension path override (PRISM_VEC0_PATH). */
+  readonly prismVec0Path?: string;
+  /** GeckoTerminal API base URL override. Empty = service default. */
+  readonly geckoTerminalApiUrl?: string;
+  /** DexScreener pool API base URL override. Empty = service default. */
+  readonly dexscreenerApiUrl?: string;
+  /** DexScreener token-prices API base URL override. Empty = default. */
+  readonly dexscreenerTokenApiUrl?: string;
+  /** DefiLlama coins API base URL override. Empty = service default. */
+  readonly defillamaCoinsApiUrl?: string;
+  /** RugCheck API base URL override. Empty = service default. */
+  readonly rugcheckApiUrl?: string;
+
   // ─── Pyth Hermes price feeds ─────────────────────────────────────────────────
   // Optional so standalone test fixtures that omit new fields keep compiling;
   // loadConfig always sets all four. SERVICE-ONLY: the poller layer is
@@ -750,29 +835,31 @@ export interface AppConfig {
   /** Hermes base URL. Default https://hermes.pyth.network. */
   readonly pythBaseUrl?: string;
 
-  // ─── Jev shadow judgments (TypeSafe System One) ──────────────────────────
+  // ─── System One shadow judgments (Clef-2 decision model) ─────────────
   // Optional so standalone test fixtures that omit new fields keep compiling;
-  // loadConfig always sets all seven. SHADOW-ONLY: the consult runs alongside
-  // the deterministic gates and only logs Jev-vs-heuristic deltas — it never
-  // drives ENTER/EXIT. Guard contract: `jevEnabled === true` (default false;
-  // absent = disabled) AND a non-empty key, else the consult is skipped.
-  // Paper-only soft gate (JEV_STRESS_HALVE_*): when enabled, a normal-lane
-  // ENTER whose stress >= threshold halves its size — never vetoes, never
-  // touches runner/launch lanes, fail-open on !ok.
-  /** Master switch for the Jev shadow consult. Default false. */
-  readonly jevEnabled?: boolean;
-  /** TypeSafe API key (Authorization: Bearer). Empty = consult skipped. */
-  readonly jevApiKey?: string;
-  /** SystemOne base URL. Default https://api.typesafe.ai. */
-  readonly jevBaseUrl?: string;
-  /** Jev model. Default jev-latest. */
-  readonly jevModel?: string;
+  // loadConfig always sets all. SHADOW-ONLY: the consult runs alongside the
+  // deterministic gates and only logs SystemOne-vs-heuristic deltas — it never
+  // drives ENTER/EXIT. Guard contract: `systemOneEnabled === true` (default
+  // false; absent = disabled) AND Cloudflare account id + token, else skipped.
+  // The model's cadence is decoupled from the scan loop by the verdict cache
+  // TTL (`systemOneCacheTtlMs`): engine cycles do not multiply model calls.
+  // Paper-only soft gate (SYSTEMONE_STRESS_HALVE_*): when enabled, a
+  // normal-lane ENTER whose stress >= threshold halves its size — never
+  // vetoes, never touches runner/launch lanes, fail-open on !ok.
+  /** Master switch for the System One shadow consult. Default false. */
+  readonly systemOneEnabled?: boolean;
+  /** Cloudflare account id for the Workers AI REST endpoint. Empty = skipped. */
+  readonly cloudflareAccountId?: string;
+  /** Cloudflare API token (Workers AI Read/Edit). Empty = skipped. */
+  readonly cloudflareApiToken?: string;
   /** Per-attempt timeout (ms). Default 10000. */
-  readonly jevTimeoutMs?: number;
+  readonly systemOneTimeoutMs?: number;
+  /** Verdict cache TTL (ms) — the model's effective refresh cadence. Default 45 min. */
+  readonly systemOneCacheTtlMs?: number;
   /** Paper-only soft gate: halve normal ENTER size on stress. Default false. */
-  readonly jevStressHalveEnabled?: boolean;
+  readonly systemOneStressHalveEnabled?: boolean;
   /** Stress threshold for the halve. Default 0.35 (A-tune→B-validate). */
-  readonly jevStressHalveThreshold?: number;
+  readonly systemOneStressHalveThreshold?: number;
 
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
   /** Estimated SOL cost of a single rebalance tx (entry + close). */
@@ -875,7 +962,7 @@ export interface AppConfig {
    * pathological churn class found in live forensics (2026-08): the pre-existing
    * cooldown armed only for OOR/low-yield exits, so trailing-stop/rotation/TP/
    * yield-regression exits armed NOTHING and a hot pool could exit and re-admit
-   * the same pool every ~10 min (5rCf1: 221 round-trips / 2 days, −$163 of pure
+   * the same pool every ~10 min (one pool: 221 round-trips / 2 days, −$163 of pure
    * swap/spread cost drag at ~50% win rate). A 2h throttle blocks ~90% of the
    * observed re-entries. OOR/low-yield exits keep their own (possibly longer)
    * cooldown above it. 0 disables. Default 7 200 000 (2 h).
@@ -905,86 +992,24 @@ export interface AppConfig {
    *  an inverted band falls back to defaults for both. Default 0.0005. */
   readonly feeDensityLowPct: number;
 
-  // ─── Agentic mode / agent runtime overlay ────────────────────────────
-  /** Enable non-deterministic agent reasoning overlay. Only active when Prism runs under an agent runtime (Hermes/OpenClaw). Default false. */
-  readonly agentiveMode: boolean;
-  /** Which agent runtime to use. `auto` detects Hermes or OpenClaw; `none` disables agent overlay. Default "auto". */
-  readonly agentRuntime: "auto" | "hermes" | "openclaw" | "none";
-  /** Command or binary name for the ACP agent runtime (Hermes). Default "hermes". */
-  readonly agentAcpCommand: string;
-  /** Arguments passed to the ACP command. Default ["acp"]. */
-  readonly agentAcpArgs: ReadonlyArray<string>;
-  /** OpenClaw Gateway WebSocket URL. Default "ws://127.0.0.1:18789". */
-  readonly agentGatewayUrl: string;
-  /** Auth token for OpenClaw Gateway. Empty string = no auth. Default "". */
-  readonly agentGatewayToken: string;
-  /** Timeout for agent prompt responses. Default 60000 ms. */
-  readonly agentPromptTimeoutMs: number;
-  /** Timeout for inline veto review. Defaults to agentPromptTimeoutMs; clamp [1s, 5min]. */
-  readonly agentVetoTimeoutMs: number;
-  /** Interval between periodic agent check-ins. Default 3600000 ms (1 hour). */
-  readonly agentCheckinIntervalMs: number;
-  /** Send check-ins on significant trade/position events. Default true. */
-  readonly agentCheckinOnEvents: boolean;
-  /** Include recent decision history in check-ins. Default true. */
-  readonly agentCheckinIncludeHistory: boolean;
-  /** Max positions to include in check-in summary. Default 10. */
-  readonly agentCheckinMaxPositions: number;
-  /** OpenClaw webhook URL for one-way agent alerts. Empty = disabled. Default "". */
-  readonly agentOpenclawWebhookUrl: string;
-  /** Bearer token for the OpenClaw webhook. Empty = no auth header. Default "". */
-  readonly agentOpenclawWebhookToken: string;
-  /** Hermes HTTP API URL for one-way agent alerts. Empty = disabled. Default "". */
-  readonly agentHermesApiUrl: string;
-  /** Bearer token (Hermes API_SERVER_KEY) for the Hermes HTTP API. Empty = no auth header. Default "". */
-  readonly agentHermesApiToken: string;
-  /** Port for the local agent HTTP status API. 0 = disabled. Default 0 (disabled unless explicitly enabled). */
+  // ─── External harness proposals (CLI/MCP queue) ──────────────────────
+  /** Port for the local read-only HTTP status API. 0 = disabled. Default 0. */
   readonly agentHttpPort: number;
-  /** Enable the MCP server for agent runtime tool discovery. Default false (enable only when stdout is isolated). */
-  readonly agentMcpEnabled: boolean;
-  // ─── Agent Proposals ───────────────────────────────────────────────────────
   /**
-   * Agent proposal mode. Default "veto".
-   *
-   * Authority matrix:
-   * - `veto` — legacy overlay only: may reduce confidence or force HOLD; never promotes action.
-   * - `suggest` — proposals are advisory logs only; never applied to execution.
+   * Proposal mode. Default "autonomous".
+   * - `autonomous` — deterministic chain alone; queued proposals never applied.
    * - `supervised` — ENTER/REBALANCE require a human-approved queued proposal
-   *   (`AGENT_APPROVAL_TOKEN`); deterministic EXIT remains free. No sync advisor apply.
-   * - `full` — validated proposals may change action (except non-ENTER→ENTER and
-   *   EXIT downgrades). HOLD→REBALANCE still passes min-interval/gas/recovery gates;
-   *   HOLD→EXIT is allowed when a position exists. Defaults keep this off
-   *   (`agentiveMode=false`, mode=`veto`).
+   *   (`prism approve`); deterministic EXIT remains free.
    */
   readonly agentProposalMode: AgentProposalMode;
-  /** Auth token for agent proposal enqueue (`/propose`). Empty = disabled. Default "". */
-  readonly agentProposalToken: string;
-  /**
-   * Auth token for `/approve` and MCP `prism_approve_proposals`. Required for
-   * supervised approvals; does not fall back to `agentProposalToken` (fail-closed).
-   * Default "".
-   */
-  readonly agentApprovalToken: string;
-  /** Timeout for agent proposal responses. Default 15000 ms. */
-  readonly agentProposalTimeoutMs: number;
-  /** Max proposals to queue in one batch. Default 10. */
-  readonly agentProposalMaxBatchSize: number;
-  /** Max pending proposals retained in the in-memory queue. Default 50. */
+  /** Max non-expired pending/approved proposals retained in the DB queue. Default 50. */
   readonly agentProposalMaxQueueSize: number;
-  /** How long a proposal is valid before considered stale. Default 300000 ms. */
+  /** How long a proposal stays valid for approval/application. Default 1800000 ms (30 min — a human approval loop needs longer than the old sync advisor's 5 min). */
   readonly agentProposalStaleMs: number;
-  /** Base backoff duration for bad proposals. Default 60000 ms. */
-  readonly agentProposalBackoffBaseMs: number;
-  /** Max backoff duration for bad proposals. Default 3600000 ms. */
-  readonly agentProposalBackoffMaxMs: number;
-  /** Max position size as percentage of portfolio. Default 0.4. */
+  /** Max position size as percentage of portfolio a proposal may request. Default 0.4. */
   readonly agentProposalMaxPositionSizePct: number;
   /** Minimum confidence for an agent proposal. Default 0.65. */
   readonly agentProposalMinConfidence: number;
-  /** Bad proposals before circuit breaker opens. Default 5. */
-  readonly agentProposalCircuitBreakerThreshold: number;
-  /** Cooldown before circuit breaker can close. Default 300000 ms. */
-  readonly agentProposalCircuitBreakerCooldownMs: number;
 
   // ─── Threshold evolution ─────────────────────────────────────────────
   /** How many closed positions between evolution rounds. Default 5. */
@@ -1146,22 +1171,575 @@ export interface AppConfig {
 
 export class ConfigService extends Context.Service<ConfigService, AppConfig>()("ConfigService") {}
 
-function validatedNumber(name: string, min: number, fallback: number, max?: number) {
-  return Config.Number(name).pipe(
-    Effect.map((n) => {
+// ─── Migration substrate (prism config migrate) ─────────────────────────────
+// Plain-data exports the CLI migration consumes: every env var this module
+// reads, proven renames, and a per-key classification. KNOWN_CONFIG_KEYS is
+// mechanically extracted from the Config.*/validated* call sites below
+// (sorted, deduped) — regenerate it from those call sites, never by hand.
+export const KNOWN_CONFIG_KEYS: readonly string[] = [
+  "AGENT_HTTP_PORT",
+  "AGENT_INSTANCE_ID",
+  "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
+  "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
+  "AGENT_PROPOSAL_MIN_CONFIDENCE",
+  "AGENT_PROPOSAL_MODE",
+  "AGENT_PROPOSAL_STALE_MS",
+  "ALERTS_ENABLED",
+  "ALERT_COOLDOWN_MINUTES",
+  "ALERT_FEE_MILESTONE_USD",
+  "ALLOW_TRANSFER_FEE_TOKENS",
+  "AUDIT_RETENTION_DAYS",
+  "AUTONOMOUS_TOKEN_MODE",
+  "AUTO_COMPOUND_FEES",
+  "AUTO_SWAP_ENTRY",
+  "AUTO_UPDATE",
+  "BACKTEST_TOLERATE_EMPTY_BINS",
+  "CANDIDATE_MIN_HEALTHY_SCANS",
+  "CANDIDATE_MIN_OBSERVATION_MS",
+  "CANDIDATE_MIN_POOL_AGE_MS",
+  "CANDIDATE_SCAN_LIMIT",
+  "CHURN_MAX_ENTRIES_PER_POOL_PER_DAY",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_TOKEN",
+  "COINGECKO_API_KEY",
+  "COMPOUND_GAS_BUFFER_USD",
+  "CONFIDENCE_THRESHOLD",
+  "COPY_SIGNALS_ENABLED",
+  "COPY_SIGNALS_ENDPOINT",
+  "COPY_SIGNALS_MAX_BOOST",
+  "COPY_SIGNALS_STALE_MS",
+  "COPY_SIGNALS_TOKEN",
+  "COPY_SIGNAL_WALLETS",
+  "DEFILLAMA_COINS_API_URL",
+  "DEFILLAMA_ENABLED",
+  "DEPEG_ABSOLUTE_USD",
+  "DEPEG_RELATIVE_PCT",
+  "DEPLOYER_BLACKLIST_PATH",
+  "DEXSCREENER_API_URL",
+  "DEXSCREENER_ENABLED",
+  "DEXSCREENER_TOKEN_API_URL",
+  "DISCOVERY_MIN_FEE_RATIO",
+  "DISCOVERY_MIN_TVL_USD",
+  "DLMM_CACHE_TTL_MS",
+  "DUST_EXIT_USD",
+  "EMBEDDINGS_BACKEND",
+  "ENABLE_POOL_DISCOVERY",
+  "ENABLE_SNAPSHOT_CAPTURE",
+  "ENTRY_MOMENTUM_CONF_BOOST",
+  "ENTRY_MOMENTUM_REFERENCE_BINS",
+  "ENTRY_MOMENTUM_SCORE_WEIGHT",
+  "ENTRY_RANGE_HALF_WIDTH_BINS",
+  "ENTRY_SIZE_FLOOR_USD",
+  "ENTRY_STRATEGY_TYPE",
+  "EVOLUTION_INTERVAL",
+  "EVOLUTION_MAX_CHANGE_PCT",
+  "EXPECTED_PROFIT_HOLDING_MS",
+  "EXPECTED_PROFIT_MIN_NET_USD",
+  "FALLEN_ANGEL_ENABLED",
+  "FALLEN_ANGEL_INVALIDATION_STOP_PCT",
+  "FALLEN_ANGEL_MAX_DRAWDOWN_PCT",
+  "FALLEN_ANGEL_MAX_POSITIONS",
+  "FALLEN_ANGEL_MAX_RUGCHECK_SCORE",
+  "FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT",
+  "FALLEN_ANGEL_MIN_DRAWDOWN_PCT",
+  "FALLEN_ANGEL_MIN_HOLDERS",
+  "FALLEN_ANGEL_MIN_TVL_USD",
+  "FALLEN_ANGEL_TP_FRACTIONS",
+  "FALLEN_ANGEL_TP_RUNGS",
+  "FALLEN_ANGEL_VOL_BASELINE_MAX",
+  "FALLEN_ANGEL_VOL_BASELINE_MIN",
+  "FARM_REWARDS_ENABLED",
+  "FEE_CAPTURE_CONVERSION_COST_PCT",
+  "FEE_CAPTURE_HARVEST_COST_USD",
+  "FEE_CLAIM_INTERVAL_MS",
+  "FEE_DENSITY_COOLDOWNS",
+  "FEE_DENSITY_COOLDOWN_MIN_MS",
+  "FEE_DENSITY_HIGH_PCT",
+  "FEE_DENSITY_LOW_PCT",
+  "FEE_DESTINATION",
+  "FEE_STARVATION_AGE_MS",
+  "FEE_STARVATION_MIN_FEES_USD",
+  "FLASH_BASELINE_WINDOW",
+  "FLASH_MIN_SPIKE_RATIO",
+  "FLASH_MIN_VOLUME_USD",
+  "FLASH_VOLUME_TRIGGER_ENABLED",
+  "FORCE_UPDATE_AFTER_DAYS",
+  "FORCE_UPDATE_ENABLED",
+  "FREEZE_SMART_SCREENING",
+  "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
+  "GECKO_TERMINAL_API_URL",
+  "GECKO_TERMINAL_ENABLED",
+  "GITHUB_REPO",
+  "GITHUB_TOKEN",
+  "GOPLUS_API_KEY",
+  "GOPLUS_API_SECRET",
+  "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN",
+  "GOPLUS_TOKEN_RISK_ENABLED",
+  "HARVEST_MAX_COST_PCT",
+  "HARVEST_MIN_NET_USD",
+  "HARVEST_TX_COST_USD_EST",
+  "HELIUS_API_KEY",
+  "HELIUS_DAS_DISABLED",
+  "HOLD_BIAS_ENABLED",
+  "HOT_WINDOW_DAILY_LOSS_HALT_USD",
+  "HOT_WINDOW_ENABLED",
+  "HOT_WINDOW_ENTRY_SIZE_USD",
+  "HOT_WINDOW_HOLD_MAX_MS",
+  "HOT_WINDOW_MAX_OPEN",
+  "HOT_WINDOW_MAX_POOL_TVL_USD",
+  "HOT_WINDOW_MAX_SHARE_PCT",
+  "HOT_WINDOW_MAX_TRIPS_PER_DAY",
+  "HOT_WINDOW_MIN_POOL_TVL_USD",
+  "HOT_WINDOW_MIN_SHARE_PCT",
+  "HOT_WINDOW_PRINTING_RATIO_1H",
+  "IDLE_REDEPLOY_ENABLED",
+  "IDLE_REDEPLOY_MAX_SIZE_USD",
+  "IDLE_REDEPLOY_THRESHOLD_USD",
+  "IL_DOMINANCE_EXIT_FACTOR",
+  "IL_DOMINANCE_MIN_USD",
+  "IL_PROTECTION_ENABLED",
+  "JUPITER_API_KEY",
+  "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
+  "JUPITER_TOKEN_RISK_ENABLED",
+  "LADDER_ENABLED",
+  "LADDER_TIGHT_MULT",
+  "LADDER_WIDE_MULT",
+  "LAUNCH_ENTRY_STRATEGY_TYPE",
+  "LAUNCH_EXECUTION_ENABLED",
+  "LAUNCH_EXIT_DRAWDOWN_PCT",
+  "LAUNCH_MAX_OPEN_POSITIONS",
+  "LAUNCH_POSITION_MAX_SIZE_USD",
+  "LAUNCH_RUNNER_DIP_PCT",
+  "LAUNCH_RUNNER_DRAWDOWN_PCT",
+  "LAUNCH_RUNNER_HALF_WIDTH_BINS",
+  "LAUNCH_RUNNER_MODE_ENABLED",
+  "LAUNCH_RUNNER_SCALE_IN_ENABLED",
+  "LAUNCH_RUNNER_SCALE_IN_MAX_STEPS",
+  "LAUNCH_RUNNER_SCALE_IN_SIZE_PCT",
+  "LAUNCH_RUNNER_SCALE_IN_STEP_PCT",
+  "LAUNCH_SCAN_ENABLED",
+  "LAUNCH_SCAN_MAX_AGE_HOURS",
+  "LAUNCH_SCAN_MAX_BIN_STEP",
+  "LAUNCH_SCAN_MAX_TURNOVER",
+  "LAUNCH_SCAN_MAX_TVL_USD",
+  "LAUNCH_SCAN_MIN_BASE_FEE_PCT",
+  "LAUNCH_SCAN_MIN_BIN_STEP",
+  "LAUNCH_SCAN_MIN_TVL_USD",
+  "LAUNCH_SCAN_MIN_VOLUME_1H_USD",
+  "LAUNCH_SCAN_REFRESH_INTERVAL_MS",
+  "LAUNCH_SCAN_TOP_K",
+  "LAUNCH_SCAN_UNIVERSE_SIZE",
+  "LAUNCH_TIMEBOX_HOURS",
+  "LAUNCH_VOLUME_DECAY_EXIT_PCT",
+  "LAUNCH_WASH_FORENSICS_ENABLED",
+  "LAUNCH_WINNER_SCALE_IN_ENABLED",
+  "LIQUIDITY_DRAIN_LOOKBACK_SNAPSHOTS",
+  "LIQUIDITY_DRAIN_PCT",
+  "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
+  "MARKET_SCAN_ENABLED",
+  "MARKET_SCAN_MAJOR_MIN_FEE_APR",
+  "MARKET_SCAN_MAX_BIN_STEP",
+  "MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS",
+  "MARKET_SCAN_MAX_POOLS",
+  "MARKET_SCAN_MAX_POOLS_PER_PAIR",
+  "MARKET_SCAN_MAX_TURNOVER",
+  "MARKET_SCAN_MAX_TVL_USD",
+  "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
+  "MARKET_SCAN_MIN_BIN_STEP",
+  "MARKET_SCAN_MIN_FEES_24H_USD",
+  "MARKET_SCAN_MIN_FEE_APR",
+  "MARKET_SCAN_MIN_HOLDERS",
+  "MARKET_SCAN_MIN_POOL_AGE_HOURS",
+  "MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD",
+  "MARKET_SCAN_MIN_TURNOVER",
+  "MARKET_SCAN_MIN_TVL_USD",
+  "MARKET_SCAN_MIN_VOLUME_24H_USD",
+  "MARKET_SCAN_REFRESH_INTERVAL_MS",
+  "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
+  "MARKET_SCAN_ROTATION_APR_MULT",
+  "MARKET_SCAN_ROTATION_ARM_MS",
+  "MARKET_SCAN_ROTATION_ENABLED",
+  "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
+  "MARKET_SCAN_RUNNER_ENABLED",
+  "MARKET_SCAN_RUNNER_MIN_DRIFT_BINS",
+  "MARKET_SCAN_RUNNER_MIN_FEE_APR",
+  "MARKET_SCAN_TOP_K",
+  "MARKET_SCAN_UNIVERSE_CREATED_AXIS",
+  "MARKET_SCAN_UNIVERSE_PAGES",
+  "MARKET_SCAN_UNIVERSE_PAGE_SIZE",
+  "MARKET_SCAN_UNIVERSE_SORT",
+  "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
+  "MAX_CONSECUTIVE_EXECUTION_FAILURES",
+  "MAX_DAILY_DRAWDOWN_PCT",
+  "MAX_ENTRY_SIZE_USD",
+  "MAX_MARKET_DATA_AGE_MS",
+  "MAX_OOR_COOLDOWN_EXITS",
+  "MAX_OPEN_POSITIONS",
+  "MAX_PER_POOL_ALLOCATION_PCT",
+  "MAX_POSITIONS_PER_POOL",
+  "MAX_POSITION_AGE_MS",
+  "MAX_POSITION_LOSS_PCT",
+  "MAX_REBALANCE_RANGE_BINS",
+  "MAX_SWAP_PRICE_IMPACT_BPS",
+  "MAX_SWAP_SLIPPAGE_BPS",
+  "METEORA_DATA_API_URL",
+  "METEORA_POOLS_URL",
+  "MIN_BIN_UTILIZATION",
+  "MIN_COMPOUND_FEES_USD",
+  "MIN_ENTRY_SIZE_USD",
+  "MIN_FEE_IL_RATIO",
+  "MIN_POOL_TVL_USD",
+  "MIN_RANGE_HALF_WIDTH_PCT",
+  "MIN_REBALANCE_INTERVAL_MS",
+  "MIN_REBALANCE_NET_BENEFIT_USD",
+  "MIN_REENTRY_COOLDOWN_MS",
+  "MIN_YIELD_EXIT_AGE_MS",
+  "NORMAL_LANE_MAX_OPEN_POSITIONS",
+  "OOR_COOLDOWN_MS",
+  "OOR_GRACE_PERIOD_CYCLES",
+  "OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD",
+  "OOR_RECOVERY_HOLD_THRESHOLD",
+  "OOR_RECOVERY_LOOKBACK_CYCLES",
+  "PAPER_MODE_EXIT_LIVE",
+  "PAPER_PORTFOLIO_USD",
+  "PAPER_TRADING",
+  "PAPER_VALIDATION_ENFORCE",
+  "PAPER_VALIDATION_MIN_DAYS",
+  "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
+  "POOL_PNL_KILL_SWITCH_COOLDOWN_MS",
+  "POOL_PNL_KILL_SWITCH_ENABLED",
+  "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
+  "POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS",
+  "POOL_PNL_KILL_SWITCH_THRESHOLD_USD",
+  "PRISM_API_URL",
+  "PRISM_CREDENTIALS_FILE",
+  "PRISM_FEEDBACK_OPT_OUT",
+  "PRISM_VEC0_PATH",
+  "PRISM_WIRE_METER",
+  "PYTH_API_KEY",
+  "PYTH_BASE_URL",
+  "PYTH_ENABLED",
+  "PYTH_MAX_STALENESS_MS",
+  "REALIZED_PNL_HALT_ENABLED",
+  "REALIZED_PNL_HALT_SOL_THRESHOLD",
+  "REALIZED_PNL_HALT_THRESHOLD_USD",
+  "REALIZED_PNL_HALT_WINDOW",
+  "REBALANCE_GAS_COST_SOL",
+  "REBALANCE_GRACE_FLOOR_MS",
+  "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
+  "REGIME_HERDING_CORR_THRESHOLD",
+  "REGIME_HERDING_EDGE_THRESHOLD",
+  "REGIME_HERDING_GATE_ENABLED",
+  "REPEAT_OOR_COOLDOWN_MS",
+  "RPC_MIN_INTERVAL_MS",
+  "RUGCHECK_API_URL",
+  "RUG_EXIT_LOSS_PCT",
+  "RUG_TOKEN_BLOCK_MS",
+  "RUNNER_APR_OUTLIER_ENABLED",
+  "RUNNER_APR_OUTLIER_PERCENTILE",
+  "RUNNER_CHASE_UP_ENABLED",
+  "RUNNER_CHASE_UP_EVERY_BINS",
+  "RUNNER_NET_FLOOR_PCT",
+  "RUNNER_PRESET_ENABLED",
+  "RUNNER_RELIST_ABOVE_ENABLED",
+  "RUNNER_SWAP_COST_PCT",
+  "SCAN_CYCLE_BUDGET_MS",
+  "SCAN_INTERVAL_MS",
+  "SETTLEMENT_ASSET",
+  "SETTLEMENT_DUST_USD",
+  "SETTLEMENT_MAX_PENDING_MS",
+  "SIGNAL_WEIGHT_BOOST_FACTOR",
+  "SIGNAL_WEIGHT_CEILING",
+  "SIGNAL_WEIGHT_DECAY_FACTOR",
+  "SIGNAL_WEIGHT_FLOOR",
+  "SIGNAL_WEIGHT_MIN_OUTCOMES",
+  "SIGNAL_WEIGHT_WINDOW_DAYS",
+  "SNAPSHOT_RETENTION_DAYS",
+  "SOLANA_RPC_FALLBACK_URL",
+  "SOLANA_RPC_URL",
+  "SOL_GAS_RESERVE_LAMPORTS",
+  "SOL_MIN_ENTRY_LAMPORTS",
+  "SOL_PRICE_USD",
+  "SOL_WRAP_BUFFER_LAMPORTS",
+  "SQLITE_DB_PATH",
+  "STABLECOIN_MINTS",
+  "STOP_LOSS_PCT",
+  "SYSTEMONE_CACHE_TTL_MS",
+  "SYSTEMONE_ENABLED",
+  "SYSTEMONE_STRESS_HALVE_ENABLED",
+  "SYSTEMONE_STRESS_HALVE_THRESHOLD",
+  "SYSTEMONE_TIMEOUT_MS",
+  "TAKE_PROFIT_ENABLED",
+  "TAKE_PROFIT_PCT",
+  "TA_ATH_BIDASK_THRESHOLD",
+  "TA_EXHAUSTION_ENABLED",
+  "TA_EXHAUSTION_MATURITY_FLOOR",
+  "TA_EXHAUSTION_MIN_FEE_IL_RATIO",
+  "TA_EXHAUSTION_MIN_HOLD_MS",
+  "TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL",
+  "TA_EXHAUSTION_RSI_THRESHOLD",
+  "TA_GATE_ENABLED",
+  "TA_LIMIT_DIP_PCT",
+  "TA_LIMIT_PROXY_ENABLED",
+  "TA_LIMIT_PROXY_MAX_TURNOVER",
+  "TOKEN_BLACKLIST_PATH",
+  "TOKEN_FAILURE_BLOCK_MS",
+  "TRAILING_STOP_CONFIRM_CYCLES",
+  "TRAILING_STOP_PCT",
+  "TVL_DROP_EXIT_PCT",
+  "UPDATE_ALLOW_DIRTY",
+  "UPDATE_CHANNEL",
+  "UPDATE_CHECK_INTERVAL_MS",
+  "UPDATE_GITHUB_REPO",
+  "VOLATILITY_ADAPTIVE_RANGES",
+  "VOLATILITY_EXIT_STDDEV",
+  "VOLATILITY_LOOKBACK_SNAPSHOTS",
+  "VOLATILITY_WIDE_HALF_WIDTH_BINS",
+  "VOLUME_AUTH_THRESHOLD",
+  "WALLET_PRIVATE_KEY",
+  "WATCHLIST_POOLS",
+  "WEIGHTED_ENTRY_SCORE_THRESHOLD",
+  "YIELD_REGRESSION_EXIT_PCT",
+];
+
+/** Old key → canonical key for keys renamed by the v0.4.0 System One
+ *  redesign (Jev → System One/Clef-2, computed from the loader call-site
+ *  diff). Deleted keys (JEV_BASE_URL, JEV_MODEL, the TYPESAFE keys, and the
+ *  AGENT transport keys) have no successor: they are absent from
+ *  KNOWN_CONFIG_KEYS, so migration quarantines them instead of carrying them. */
+export interface LegacyConfigKeyMap {
+  readonly [oldKey: string]: string;
+}
+
+export const LEGACY_CONFIG_KEY_MAP: LegacyConfigKeyMap = {
+  JEV_ENABLED: "SYSTEMONE_ENABLED",
+  JEV_TIMEOUT_MS: "SYSTEMONE_TIMEOUT_MS",
+  JEV_STRESS_HALVE_ENABLED: "SYSTEMONE_STRESS_HALVE_ENABLED",
+  JEV_STRESS_HALVE_THRESHOLD: "SYSTEMONE_STRESS_HALVE_THRESHOLD",
+};
+
+/** Old enum value → canonical value for keys whose literal set changed in
+ *  v0.4.0. AGENT_PROPOSAL_MODE collapsed veto/suggest/full onto
+ *  autonomous/supervised (full → supervised is authority-preserving: human
+ *  approval is still required before application). */
+export interface LegacyConfigValueMap {
+  readonly [key: string]: Readonly<Record<string, string>>;
+}
+
+export const LEGACY_CONFIG_VALUE_MAP: LegacyConfigValueMap = {
+  AGENT_PROPOSAL_MODE: {
+    veto: "autonomous",
+    suggest: "autonomous",
+    full: "supervised",
+    autonomous: "autonomous",
+    supervised: "supervised",
+  },
+};
+
+/** Map a legacy value through LEGACY_CONFIG_VALUE_MAP; identity when unmapped. */
+export function mapLegacyConfigValue(name: string, value: string): string {
+  return LEGACY_CONFIG_VALUE_MAP[name]?.[value] ?? value;
+}
+
+export type ConfigKeyMigrationClass =
+  | "secret-env"
+  | "tuning-yaml"
+  | "db-settable"
+  | "drop-default-equal"
+  | "unknown";
+
+/** Env-only names that are not secret-shaped by isSecretConfigKey but must
+ *  never land in config.yaml / the DB sidecar: credential-file and other
+ *  filesystem paths, plus every *_URL / *_PATH slot (traffic redirects). */
+const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set([
+  "PRISM_CREDENTIALS_FILE",
+  // Account-scoping identifier for the System One Workers AI endpoint:
+  // useless alone, but belongs with credentials in .env (0600), never yaml/DB.
+  "CLOUDFLARE_ACCOUNT_ID",
+]);
+
+function isEnvOnlyMigrationKey(name: string): boolean {
+  return (
+    ENV_ONLY_MIGRATION_KEYS.has(name) ||
+    isSecretConfigKey(name) ||
+    name.endsWith("_URL") ||
+    name.endsWith("_PATH")
+  );
+}
+
+/**
+ * Classify one legacy key for migration. "drop-default-equal" is never
+ * returned here — the CLI decides that by comparing the value against
+ * configDefaultFor(name). Order: legacy alias resolves first; unknown keys
+ * are reported, never carried; secret/env-only known keys stay in .env even
+ * when they look DB-settable; DB_CONFIG_KEYS members are db-settable; the
+ * remaining known strategy knobs belong in config.yaml.
+ */
+export function classifyConfigKeyForMigration(name: string): ConfigKeyMigrationClass {
+  const canonical = LEGACY_CONFIG_KEY_MAP[name] ?? name;
+  if (!KNOWN_CONFIG_KEYS.includes(canonical)) return "unknown";
+  if (isEnvOnlyMigrationKey(canonical)) return "secret-env";
+  if (DB_CONFIG_KEYS.some((spec) => spec.envKey === canonical)) return "db-settable";
+  return "tuning-yaml";
+}
+
+/** Explicit enum defaults loadConfig falls back to (evidence, not guesses). */
+interface ConfigDefaultsMap {
+  readonly [key: string]: string;
+}
+
+const EXPLICIT_CONFIG_DEFAULTS: ConfigDefaultsMap = {
+  ENTRY_STRATEGY_TYPE: "spot",
+  FEE_DESTINATION: "compound",
+  UPDATE_CHANNEL: "stable",
+  MARKET_SCAN_UNIVERSE_SORT: "tvl",
+  AGENT_PROPOSAL_MODE: "autonomous",
+  AUTONOMOUS_TOKEN_MODE: "off",
+  SETTLEMENT_ASSET: "SOL",
+};
+
+/**
+ * The code default for an env key, as a string, for drop-default-equal
+ * comparison during migration. Sources, in order: DB_CONFIG_KEYS spec
+ * defaults, the explicit enum defaults above, and fallbacks registered by
+ * the validated* helpers once loadConfig has run. Returns undefined (never
+ * a guess) when no default is evidenced for the key.
+ */
+export function configDefaultFor(name: string): string | undefined {
+  const canonical = LEGACY_CONFIG_KEY_MAP[name] ?? name;
+  const spec = DB_CONFIG_KEYS.find((s) => s.envKey === canonical);
+  if (spec?.default !== undefined) return String(spec.default);
+  const explicit = EXPLICIT_CONFIG_DEFAULTS[canonical];
+  if (explicit !== undefined) return explicit;
+  return registeredConfigDefaults.get(canonical);
+}
+
+// ─── Versioned config migration ─────────────────────────────────────────────
+
+/** Config-file layout version written by setup/postinstall/migrate. */
+export const CURRENT_CONFIG_VERSION = 1;
+/** Sources below this version contain breaking changes and must never be
+ *  auto-migrated — a human acknowledges them first (CLI enforces). */
+export const MIN_AUTO_MIGRATE_VERSION = 1;
+
+export interface ConfigMigrationStep {
+  readonly from: number;
+  readonly to: number;
+  readonly breaking: boolean;
+  readonly title: string;
+  readonly breakingChanges: string[];
+}
+
+export const CONFIG_MIGRATION_STEPS: readonly ConfigMigrationStep[] = [
+  {
+    from: 0,
+    to: 1,
+    breaking: true,
+    title: "Legacy .env layout → layered config (secrets in .env, tuning in config.yaml)",
+    breakingChanges: [
+      "drop active pins equal to defaults → commented",
+      "empty-string keys become unset",
+      "unknown keys quarantined not carried",
+      "blank-watchlist ENABLE_POOL_DISCOVERY→MARKET_SCAN_ENABLED conversion",
+      "secrets never move to config.yaml",
+    ],
+  },
+];
+
+/** Canonical version-stamp comment writers emit so detectConfigVersion and
+ *  hand edits agree byte-for-byte. */
+export const CONFIG_VERSION_MARKER = (v: number): string => `# prism-config-version: ${v}`;
+
+/** Pure version sniff: first `# prism-config-version: N` (or `= N`) comment,
+ *  env text before yaml text; 0 (unmarked legacy) when absent/unparseable. */
+export function detectConfigVersion(sources: { envText?: string; yamlText?: string }): number {
+  const marker = /#\s*prism-config-version\s*[:=]\s*(\d+)/;
+  for (const text of [sources.envText, sources.yamlText]) {
+    if (!text) continue;
+    const match = marker.exec(text);
+    if (match) {
+      const version = Number(match[1]);
+      return Number.isFinite(version) ? version : 0;
+    }
+  }
+  return 0;
+}
+
+/** True when migrating from `fromVersion` crosses any breaking step — and
+ *  fail-safe true for unknown gaps (versions above CURRENT, or a chain hole). */
+export function isBreakingMigrationPath(fromVersion: number): boolean {
+  let version = fromVersion;
+  while (version < CURRENT_CONFIG_VERSION) {
+    const step = CONFIG_MIGRATION_STEPS.find((s) => s.from === version);
+    if (!step) return true;
+    if (step.breaking) return true;
+    version = step.to;
+  }
+  return version !== CURRENT_CONFIG_VERSION;
+}
+
+/** Fallbacks registered by validated* helpers as loadConfig runs — backs
+ *  configDefaultFor() for keys without a DB_CONFIG_KEYS spec default. */
+const registeredConfigDefaults = new Map<string, string>();
+
+function registerConfigDefault(name: string, applied: string): void {
+  registeredConfigDefaults.set(name, applied);
+}
+
+export function validatedNumber(name: string, min: number, fallback: number, max?: number) {
+  registerConfigDefault(name, String(fallback));
+  return Config.String(name).pipe(
+    Effect.map((raw) => {
+      const trimmed = raw.trim();
+      if (trimmed === "") return fallback;
+      const n = Number(trimmed);
       if (!Number.isFinite(n)) {
-        logger.warn("Invalid numeric configuration; using fallback", { name, value: n, fallback });
+        recordConfigWarning(name, raw, String(fallback));
         return fallback;
       }
       if (n < min) {
-        logger.warn("Numeric configuration below minimum; clamping", { name, value: n, min });
+        recordConfigWarning(name, raw, String(min));
         return min;
       }
       if (max !== undefined && n > max) {
-        logger.warn("Numeric configuration above maximum; clamping", { name, value: n, max });
+        recordConfigWarning(name, raw, String(max));
         return max;
       }
       return n;
+    }),
+    Effect.orElseSucceed(() => fallback),
+  );
+}
+
+export function validatedBoolean(name: string, fallback: boolean) {
+  registerConfigDefault(name, String(fallback));
+  return Config.String(name).pipe(
+    Effect.map((raw) => {
+      if (raw.trim() === "") return fallback;
+      const parsed = parseConfigBoolean(raw);
+      if (parsed === undefined) {
+        recordConfigWarning(name, raw, String(fallback));
+        return fallback;
+      }
+      return parsed;
+    }),
+    Effect.orElseSucceed(() => fallback),
+  );
+}
+
+export function validatedEnum<T extends string>(
+  name: string,
+  allowed: ReadonlyArray<T>,
+  fallback: T,
+) {
+  registerConfigDefault(name, fallback);
+  return Config.String(name).pipe(
+    Effect.map((raw) => {
+      // SAFETY: the includes() check below establishes membership before use.
+      const candidate = raw as T;
+      if (allowed.includes(candidate)) return candidate;
+      if (raw.trim() !== "") recordConfigWarning(name, raw, fallback);
+      return fallback;
     }),
     Effect.orElseSucceed(() => fallback),
   );
@@ -1186,33 +1764,6 @@ export function capAdvisoryTimeoutMs(configuredMs: number, scanIntervalMs: numbe
       ? scanIntervalMs / 4
       : Number.POSITIVE_INFINITY;
   return Math.max(floorMs, Math.min(bounded, cadenceCap));
-}
-
-/** Applies the advisory cap and warns when the configured budget was truncated. */
-function resolveAdvisoryTimeoutMs(configuredMs: number, scanIntervalMs: number): number {
-  const applied = capAdvisoryTimeoutMs(configuredMs, scanIntervalMs);
-  if (applied < configuredMs) {
-    logger.warn("Advisory veto budget exceeds a quarter of the scan interval; capping", {
-      configured: configuredMs,
-      applied,
-      scanIntervalMs,
-    });
-  }
-  return applied;
-}
-
-/**
- * Coerce a raw string env value into one of an allowed literal union, falling
- * back when the value is not a member. Centralizes the includes-then-assert
- * pattern (agent runtime, proposal mode, entry strategy, update channel).
- */
-function coerceOneOf<T extends string>(raw: string, allowed: ReadonlyArray<T>, fallback: T): T {
-  // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-  if (allowed.includes(raw as T)) {
-    // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-    return raw as T;
-  }
-  return fallback;
 }
 
 /** Defect when an env value that must be an integer is set to anything else. */
@@ -1261,6 +1812,31 @@ function parsePublicKeyList(raw: string, envName: string): Effect.Effect<Array<s
   );
 }
 
+/**
+ * Parse a comma-separated pct list (fallen-angel TP rungs/fractions).
+ * Non-finite entries are dropped with a ConfigWarning each; when nothing
+ * survives, the caller's default list applies (never an empty list).
+ */
+export function parsePctList(
+  name: string,
+  raw: string,
+  fallback: ReadonlyArray<number>,
+): ReadonlyArray<number> {
+  const values: number[] = [];
+  for (const entry of raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)) {
+    const n = Number(entry);
+    if (Number.isFinite(n)) {
+      values.push(n);
+    } else {
+      recordConfigWarning(name, entry, fallback.join(","));
+    }
+  }
+  return values.length > 0 ? values : [...fallback];
+}
+
 /** Prefer the operator's Helius key over the public Solana RPC when no explicit
  *  RPC URL is configured outside test mode. */
 function resolvePrimaryRpcUrl(rawUrl: string, isTest: boolean, heliusApiKey: string): string {
@@ -1270,24 +1846,11 @@ function resolvePrimaryRpcUrl(rawUrl: string, isTest: boolean, heliusApiKey: str
   return rawUrl;
 }
 
-/**
- * Validate FEE_DESTINATION against the supported literal union.
- *
- * Startup-fatal like every other config contract in this module: a bad value is
- * a defect, not a typed failure the caller is expected to handle. Declaring it
- * as a typed `ConfigError` used to leak a phantom error channel through
- * `ConfigLive` into `buildLayer`, which a cast then asserted away.
- */
-function parseFeeDestination(value: string): Effect.Effect<FeeDestination> {
-  if (value === "compound" || value === "accumulate-quote" || value === "accumulate-sol") {
-    return Effect.succeed(value);
-  }
-  return Effect.die(
-    new ConfigError({
-      message: `FEE_DESTINATION must be compound, accumulate-quote, or accumulate-sol; got ${value}`,
-    }),
-  );
-}
+const FEE_DESTINATION_VALUES: ReadonlyArray<FeeDestination> = [
+  "compound",
+  "accumulate-quote",
+  "accumulate-sol",
+];
 
 /** AUTONOMOUS_TOKEN_MODE gate: defect on an unknown mode. */
 function parseAutonomousTokenMode(raw: string): Effect.Effect<AutonomousTokenMode> {
@@ -1320,15 +1883,9 @@ function resolveFeeDensityCooldownMinMs(raw: number, oorCooldownMs: number): num
   if (!inverted) {
     return raw;
   }
-  logger.warn(
-    "FEE_DENSITY_COOLDOWN_MIN_MS must be below OOR_COOLDOWN_MS; clamping the floor just under the static value",
-    {
-      feeDensityCooldownMinMs: raw,
-      oorCooldownMs,
-      fallback: Math.min(raw, Math.max(oorCooldownMs - 1, 0)),
-    },
-  );
-  return Math.min(raw, Math.max(oorCooldownMs - 1, 0));
+  const applied = Math.min(raw, Math.max(oorCooldownMs - 1, 0));
+  recordConfigWarning("FEE_DENSITY_COOLDOWN_MIN_MS", String(raw), String(applied));
+  return applied;
 }
 
 /* Test/prod default pairs stay inline (ts-no-tiny-functions: one-use wrappers cost more than they save). */
@@ -1395,56 +1952,62 @@ function applyDbOverridesIfPresent(cfg: AppConfig, isTest: boolean): AppConfig {
   return applyDbConfigOverrides(cfg, dbOverrides);
 }
 
-/** Owner contract for the Jev shadow-consult settings (see AppConfig). */
-interface JevSettings {
-  readonly jevEnabled: boolean;
-  readonly jevApiKey: string;
-  readonly jevBaseUrl: string;
-  readonly jevModel: string;
-  readonly jevTimeoutMs: number;
-  readonly jevStressHalveEnabled: boolean;
-  readonly jevStressHalveThreshold: number;
+/** Owner contract for the System One shadow-consult settings (see AppConfig). */
+interface SystemOneSettings {
+  readonly systemOneEnabled: boolean;
+  readonly cloudflareAccountId: string;
+  readonly cloudflareApiToken: string;
+  readonly systemOneTimeoutMs: number;
+  readonly systemOneCacheTtlMs: number;
+  readonly systemOneStressHalveEnabled: boolean;
+  readonly systemOneStressHalveThreshold: number;
 }
 
 /**
- * Load the Jev shadow-consult settings. Default OFF: shadow-only, needs a
- * TYPESAFE_API_KEY to do anything. Canonical key TYPESAFE_API_KEY; legacy
- * TYPESAFEAI_API alias honored. Soft gate default OFF, threshold 0.35
- * (A-tune→B-validate: kept PF 3.53 vs base 1.74 on split B).
+ * Load the System One shadow-consult settings. Default OFF: shadow-only,
+ * needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN to do anything (REST
+ * call from the local process — no Worker deployment). Soft gate default
+ * OFF, threshold 0.35 (A-tune→B-validate: kept PF 3.53 vs base 1.74 on split B).
  */
-function loadJevSettings(): Effect.Effect<JevSettings> {
+function loadSystemOneSettings(): Effect.Effect<SystemOneSettings> {
   return Effect.gen(function* () {
-    const jevEnabled = yield* Config.Boolean("JEV_ENABLED").pipe(Effect.orElseSucceed(() => false));
-    const jevApiKeyPrimary = yield* Config.String("TYPESAFE_API_KEY").pipe(
+    const systemOneEnabled = yield* validatedBoolean("SYSTEMONE_ENABLED", false);
+    const cloudflareAccountId = yield* Config.String("CLOUDFLARE_ACCOUNT_ID").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    const jevApiKeyLegacy = yield* Config.String("TYPESAFEAI_API").pipe(
+    const cloudflareApiToken = yield* Config.String("CLOUDFLARE_API_TOKEN").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    const jevBaseUrl = yield* Config.String("JEV_BASE_URL").pipe(
-      Effect.orElseSucceed(() => "https://api.typesafe.ai/v1/systemone"),
+    const systemOneTimeoutMs = yield* validatedNumber(
+      "SYSTEMONE_TIMEOUT_MS",
+      1_000,
+      10_000,
+      60_000,
     );
-    const jevModel = yield* Config.String("JEV_MODEL").pipe(
-      Effect.orElseSucceed(() => "jev-latest"),
+    const systemOneCacheTtlMs = yield* validatedNumber(
+      "SYSTEMONE_CACHE_TTL_MS",
+      60_000,
+      45 * 60_000,
+      24 * 60 * 60_000,
     );
-    const jevTimeoutMs = yield* validatedNumber("JEV_TIMEOUT_MS", 1_000, 10_000, 60_000);
-    const jevStressHalveEnabled = yield* Config.Boolean("JEV_STRESS_HALVE_ENABLED").pipe(
-      Effect.orElseSucceed(() => false),
+    const systemOneStressHalveEnabled = yield* validatedBoolean(
+      "SYSTEMONE_STRESS_HALVE_ENABLED",
+      false,
     );
-    const jevStressHalveThreshold = yield* validatedNumber(
-      "JEV_STRESS_HALVE_THRESHOLD",
+    const systemOneStressHalveThreshold = yield* validatedNumber(
+      "SYSTEMONE_STRESS_HALVE_THRESHOLD",
       0,
       0.35,
       1,
     );
     return {
-      jevEnabled,
-      jevApiKey: jevApiKeyPrimary.trim() || jevApiKeyLegacy.trim(),
-      jevBaseUrl,
-      jevModel,
-      jevTimeoutMs,
-      jevStressHalveEnabled,
-      jevStressHalveThreshold,
+      systemOneEnabled,
+      cloudflareAccountId: cloudflareAccountId.trim(),
+      cloudflareApiToken: cloudflareApiToken.trim(),
+      systemOneTimeoutMs,
+      systemOneCacheTtlMs,
+      systemOneStressHalveEnabled,
+      systemOneStressHalveThreshold,
     };
   });
 }
@@ -1456,9 +2019,7 @@ const loadConfig = Effect.gen(function* () {
   const heliusApiKey = yield* Config.String("HELIUS_API_KEY").pipe(
     Effect.orElseSucceed(() => (isTest ? "test-helius-key" : "")),
   );
-  const heliusDasDisabled = yield* Config.Boolean("HELIUS_DAS_DISABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const heliusDasDisabled = yield* validatedBoolean("HELIUS_DAS_DISABLED", false);
   const solanaRpcUrlRaw = yield* Config.String("SOLANA_RPC_URL").pipe(
     Effect.orElseSucceed(() =>
       isTest ? "https://example.com" : "https://api.mainnet-beta.solana.com",
@@ -1491,13 +2052,8 @@ const loadConfig = Effect.gen(function* () {
   // DLMM.create costs 1-2 Solana RPC reads per pool; the lbPair immutable
   // fields do not change, so a longer TTL skips re-creation on repeat cycles.
   const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 300_000, 3_600_000);
-  const paperTrading = yield* Config.Boolean("PAPER_TRADING").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const wireMeterRaw = yield* Config.String("PRISM_WIRE_METER").pipe(
-    Effect.orElseSucceed(() => "1"),
-  );
-  const wireMeterEnabled = wireMeterRaw !== "0";
+  const paperTrading = yield* validatedBoolean("PAPER_TRADING", true);
+  const wireMeterEnabled = yield* validatedBoolean("PRISM_WIRE_METER", true);
   const autonomousTokenModeRaw = yield* Config.String("AUTONOMOUS_TOKEN_MODE").pipe(
     Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode),
   );
@@ -1617,19 +2173,13 @@ const loadConfig = Effect.gen(function* () {
     12,
   );
 
-  const freezeSmartScreening = yield* Config.Boolean("FREEZE_SMART_SCREENING").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-  const ilProtectionEnabled = yield* Config.Boolean("IL_PROTECTION_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const freezeSmartScreening = yield* validatedBoolean("FREEZE_SMART_SCREENING", false);
+  const ilProtectionEnabled = yield* validatedBoolean("IL_PROTECTION_ENABLED", true);
   const ilDominanceExitFactor = yield* validatedNumber("IL_DOMINANCE_EXIT_FACTOR", 1, 2);
   const ilDominanceMinUsd = yield* validatedNumber("IL_DOMINANCE_MIN_USD", 0, 5);
   const dustExitUsd = yield* validatedNumber("DUST_EXIT_USD", 0, 5);
 
-  const jupiterTokenRiskEnabled = yield* Config.Boolean("JUPITER_TOKEN_RISK_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const jupiterTokenRiskEnabled = yield* validatedBoolean("JUPITER_TOKEN_RISK_ENABLED", true);
   const jupiterTokenRiskCacheTtlMin = yield* validatedNumber(
     "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
     1,
@@ -1640,43 +2190,55 @@ const loadConfig = Effect.gen(function* () {
   const goPlusApiSecret = yield* Config.String("GOPLUS_API_SECRET").pipe(
     Effect.orElseSucceed(() => ""),
   );
-  const goPlusTokenRiskEnabled = yield* Config.Boolean("GOPLUS_TOKEN_RISK_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const goPlusTokenRiskEnabled = yield* validatedBoolean("GOPLUS_TOKEN_RISK_ENABLED", true);
   const goPlusTokenRiskCacheTtlMin = yield* validatedNumber(
     "GOPLUS_TOKEN_RISK_CACHE_TTL_MIN",
     1,
     30,
   );
 
-  const geckoTerminalEnabled = yield* Config.Boolean("GECKO_TERMINAL_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const geckoTerminalEnabled = yield* validatedBoolean("GECKO_TERMINAL_ENABLED", true);
 
-  const dexscreenerEnabled = yield* Config.Boolean("DEXSCREENER_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const defillamaEnabled = yield* Config.Boolean("DEFILLAMA_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const dexscreenerEnabled = yield* validatedBoolean("DEXSCREENER_ENABLED", true);
+  const defillamaEnabled = yield* validatedBoolean("DEFILLAMA_ENABLED", true);
 
-  // ─── Jev shadow judgments (TypeSafe System One) ──────────────────────────
+  // ─── Formerly direct-process.env knobs, now layered ───────────────────────
+  // Resolved through the same env > .env > config.yaml chain as everything
+  // else (ConfigLive already honors the injected yaml layer). Empty = the
+  // owning service's built-in default. Boot-path keys (PRISM_CONFIG_DIR /
+  // PRISM_DATA_DIR / PRISM_INSTALL_DIR in paths.ts) intentionally stay
+  // process-level: they locate the config files themselves.
+  const loadLayeredString = (name: string) =>
+    Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+  const jupiterApiKey = yield* loadLayeredString("JUPITER_API_KEY");
+  const coingeckoApiKey = yield* loadLayeredString("COINGECKO_API_KEY");
+  const embeddingsBackend = yield* loadLayeredString("EMBEDDINGS_BACKEND");
+  const prismApiUrl = yield* loadLayeredString("PRISM_API_URL");
+  const prismCredentialsFile = yield* loadLayeredString("PRISM_CREDENTIALS_FILE");
+  const prismVec0Path = yield* loadLayeredString("PRISM_VEC0_PATH");
+  const geckoTerminalApiUrl = yield* loadLayeredString("GECKO_TERMINAL_API_URL");
+  const dexscreenerApiUrl = yield* loadLayeredString("DEXSCREENER_API_URL");
+  const dexscreenerTokenApiUrl = yield* loadLayeredString("DEXSCREENER_TOKEN_API_URL");
+  const defillamaCoinsApiUrl = yield* loadLayeredString("DEFILLAMA_COINS_API_URL");
+  const rugcheckApiUrl = yield* loadLayeredString("RUGCHECK_API_URL");
+
+  // ─── System One shadow judgments (Clef-2) ────────────────────────────────
   const {
-    jevEnabled,
-    jevApiKey,
-    jevBaseUrl,
-    jevModel,
-    jevTimeoutMs,
-    jevStressHalveEnabled,
-    jevStressHalveThreshold,
-  } = yield* loadJevSettings();
+    systemOneEnabled,
+    cloudflareAccountId,
+    cloudflareApiToken,
+    systemOneTimeoutMs,
+    systemOneCacheTtlMs,
+    systemOneStressHalveEnabled,
+    systemOneStressHalveThreshold,
+  } = yield* loadSystemOneSettings();
 
   // ─── Pyth Hermes price feeds ──────────────────────────────────────────────
   // Default OFF: Pyth's public keyless Hermes access ends 2026-08-18 (a key is
   // required after that). The service is not consumed by any decision path, so
   // opting in only when a PYTH_API_KEY is present avoids a silently-dead
   // keyless poller after the cutoff. Set PYTH_ENABLED=true (with a key) to use it.
-  const pythEnabled = yield* Config.Boolean("PYTH_ENABLED").pipe(Effect.orElseSucceed(() => false));
+  const pythEnabled = yield* validatedBoolean("PYTH_ENABLED", false);
   const pythApiKey = yield* Config.String("PYTH_API_KEY").pipe(Effect.orElseSucceed(() => ""));
   const pythMaxStalenessMs = yield* validatedNumber("PYTH_MAX_STALENESS_MS", 5_000, 60_000);
   const pythBaseUrl = yield* Config.String("PYTH_BASE_URL").pipe(
@@ -1716,9 +2278,7 @@ const loadConfig = Effect.gen(function* () {
   const entryRangeHalfWidthBins = Math.floor(
     yield* validatedNumber("ENTRY_RANGE_HALF_WIDTH_BINS", 0, 0, 200),
   );
-  const volatilityAdaptiveRanges = yield* Config.Boolean("VOLATILITY_ADAPTIVE_RANGES").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const volatilityAdaptiveRanges = yield* validatedBoolean("VOLATILITY_ADAPTIVE_RANGES", true);
   // Profitability floor for fine-binStep pools: the resolved range half-width is
   // never narrower than the bins needed to span this percent of price each side
   // (see strategy-service.ts halfWidthForPriceCoveragePct). The binStep-tier
@@ -1736,14 +2296,16 @@ const loadConfig = Effect.gen(function* () {
   const minRangeHalfWidthPct = yield* validatedNumber("MIN_RANGE_HALF_WIDTH_PCT", 0, 5, 50);
 
   // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
-  const autoCompoundFees = yield* Config.Boolean("AUTO_COMPOUND_FEES").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const autoCompoundFees = yield* validatedBoolean("AUTO_COMPOUND_FEES", false);
   const minCompoundFeesUsd = yield* validatedNumber("MIN_COMPOUND_FEES_USD", 0, 0.5);
   const compoundGasBufferUsd = yield* validatedNumber("COMPOUND_GAS_BUFFER_USD", 0, 0.05);
-  const feeDestination = yield* Config.String("FEE_DESTINATION").pipe(
-    Effect.flatMap(parseFeeDestination),
-    Effect.orElseSucceed((): FeeDestination => "compound"),
+  // Uniform warn+fallback (validatedEnum): an unknown destination falls
+  // back to "compound" with a ConfigWarning instead of dying at startup —
+  // consistent with every other enum knob in this loader.
+  const feeDestination: FeeDestination = yield* validatedEnum(
+    "FEE_DESTINATION",
+    FEE_DESTINATION_VALUES,
+    "compound",
   );
 
   // ─── F4: OOR recovery prediction ─────────────────────────────────────────────
@@ -1817,16 +2379,12 @@ const loadConfig = Effect.gen(function* () {
   );
 
   // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
-  const idleRedeployEnabled = yield* Config.Boolean("IDLE_REDEPLOY_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const idleRedeployEnabled = yield* validatedBoolean("IDLE_REDEPLOY_ENABLED", false);
   const idleRedeployThresholdUsd = yield* validatedNumber("IDLE_REDEPLOY_THRESHOLD_USD", 0, 500);
   const idleRedeployMaxSizeUsd = yield* validatedNumber("IDLE_REDEPLOY_MAX_SIZE_USD", 0, 2000);
 
   // ─── Rolling realized-PnL loss halt ─────────────────────────────────────────
-  const realizedPnLHaltEnabled = yield* Config.Boolean("REALIZED_PNL_HALT_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const realizedPnLHaltEnabled = yield* validatedBoolean("REALIZED_PNL_HALT_ENABLED", false);
   const realizedPnLHaltWindow = yield* validatedNumber("REALIZED_PNL_HALT_WINDOW", 1, 100);
   const realizedPnLHaltThresholdUsd = yield* validatedNumber(
     "REALIZED_PNL_HALT_THRESHOLD_USD",
@@ -1842,9 +2400,7 @@ const loadConfig = Effect.gen(function* () {
   );
 
   // ─── Pool-local realized-PnL kill switch ─────────────────────────────────
-  const poolPnlKillSwitchEnabled = yield* Config.Boolean("POOL_PNL_KILL_SWITCH_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const poolPnlKillSwitchEnabled = yield* validatedBoolean("POOL_PNL_KILL_SWITCH_ENABLED", false);
   const poolPnlKillSwitchMinClosedPositions = yield* validatedNumber(
     "POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS",
     1,
@@ -1880,9 +2436,7 @@ const loadConfig = Effect.gen(function* () {
 
   // ─── F6: Paper-trading validation period ────────────────────────────────────
   const paperValidationMinDays = yield* validatedNumber("PAPER_VALIDATION_MIN_DAYS", 0, 7);
-  const paperValidationEnforce = yield* Config.Boolean("PAPER_VALIDATION_ENFORCE").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const paperValidationEnforce = yield* validatedBoolean("PAPER_VALIDATION_ENFORCE", false);
 
   // ─── F7: Pool cooldown after failed exits ───────────────────────────────────
   const oorCooldownMs = yield* validatedNumber("OOR_COOLDOWN_MS", 0, 4 * 60 * 60 * 1000);
@@ -1901,9 +2455,7 @@ const loadConfig = Effect.gen(function* () {
   );
 
   // ─── Fee-density-driven low-yield exit cooldowns ────────────────────────────
-  const feeDensityCooldowns = yield* Config.Boolean("FEE_DENSITY_COOLDOWNS").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const feeDensityCooldowns = yield* validatedBoolean("FEE_DENSITY_COOLDOWNS", true);
   const DEFAULT_FEE_DENSITY_COOLDOWN_MIN_MS = 60 * 60 * 1000;
   const feeDensityCooldownMinMsRaw = yield* validatedNumber(
     "FEE_DENSITY_COOLDOWN_MIN_MS",
@@ -1939,6 +2491,16 @@ const loadConfig = Effect.gen(function* () {
   // validatedNumber). This also catches high == 0, since low >= 0.
   const feeDensityBandInverted = feeDensityLowPctRaw >= feeDensityHighPctRaw;
   if (feeDensityBandInverted) {
+    recordConfigWarning(
+      "FEE_DENSITY_HIGH_PCT",
+      String(feeDensityHighPctRaw),
+      String(DEFAULT_FEE_DENSITY_HIGH_PCT),
+    );
+    recordConfigWarning(
+      "FEE_DENSITY_LOW_PCT",
+      String(feeDensityLowPctRaw),
+      String(DEFAULT_FEE_DENSITY_LOW_PCT),
+    );
     logger.warn("FEE_DENSITY_LOW_PCT must be below FEE_DENSITY_HIGH_PCT; using defaults for both", {
       feeDensityHighPct: feeDensityHighPctRaw,
       feeDensityLowPct: feeDensityLowPctRaw,
@@ -1955,116 +2517,12 @@ const loadConfig = Effect.gen(function* () {
     ? DEFAULT_FEE_DENSITY_LOW_PCT
     : feeDensityLowPctRaw;
 
-  // ─── Agentic mode / agent runtime overlay ────────────────────────────
-  const agentiveMode = yield* Config.Boolean("AGENTIC_MODE").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-  const agentRuntimeRaw = yield* Config.String("AGENT_RUNTIME").pipe(
-    Effect.orElseSucceed(() => "auto"),
-  );
-  const validAgentRuntimes = ["auto", "hermes", "openclaw", "none"] as const;
-  // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-  const agentRuntime = validAgentRuntimes.includes(
-    // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    agentRuntimeRaw as (typeof validAgentRuntimes)[number],
-  )
-    ? // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (agentRuntimeRaw as (typeof validAgentRuntimes)[number])
-    : "auto";
-  const agentAcpCommand = yield* Config.String("AGENT_ACP_COMMAND").pipe(
-    Effect.orElseSucceed(() => "hermes"),
-  );
-  const agentAcpArgsRaw = yield* Config.String("AGENT_ACP_ARGS").pipe(
-    Effect.orElseSucceed(() => "acp"),
-  );
-  const agentAcpArgs = agentAcpArgsRaw
-    .split(" ")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const agentGatewayUrl = yield* Config.String("AGENT_GATEWAY_URL").pipe(
-    Effect.orElseSucceed(() => "ws://127.0.0.1:18789"),
-  );
-  const agentGatewayToken = yield* Config.String("AGENT_GATEWAY_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentPromptTimeoutMs = yield* validatedNumber(
-    "AGENT_PROMPT_TIMEOUT_MS",
-    1_000,
-    60_000,
-    300_000,
-  );
-  // Veto runs inline in the per-pool scan loop, so it gets its own latency budget.
-  // Defaults to AGENT_PROMPT_TIMEOUT_MS when unset; clamped to the [1s, 5min] band,
-  // then capped at a quarter of the scan interval so an advisory review can never
-  // outlast the cycle it sits inside (see capAdvisoryTimeoutMs).
-  const agentVetoTimeoutConfigured = yield* validatedNumber(
-    "AGENT_VETO_TIMEOUT_MS",
-    1_000,
-    agentPromptTimeoutMs,
-    300_000,
-  );
-  const agentVetoTimeoutMs = resolveAdvisoryTimeoutMs(agentVetoTimeoutConfigured, scanIntervalMs);
-  const agentCheckinIntervalMs = yield* validatedNumber(
-    "AGENT_CHECKIN_INTERVAL_MS",
-    0,
-    60 * 60 * 1000,
-  );
-  const agentCheckinOnEvents = yield* Config.Boolean("AGENT_CHECKIN_ON_EVENTS").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const agentCheckinIncludeHistory = yield* Config.Boolean("AGENT_CHECKIN_INCLUDE_HISTORY").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const agentCheckinMaxPositions = yield* validatedNumber("AGENT_CHECKIN_MAX_POSITIONS", 0, 10);
-  const agentOpenclawWebhookUrl = yield* Config.String("AGENT_OPENCLAW_WEBHOOK_URL").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentOpenclawWebhookToken = yield* Config.String("AGENT_OPENCLAW_WEBHOOK_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentHermesApiUrl = yield* Config.String("AGENT_HERMES_API_URL").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentHermesApiToken = yield* Config.String("AGENT_HERMES_API_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
+  // ─── External harness proposals (CLI/MCP queue) ──────────────────────
   const agentHttpPort = yield* validatedNumber("AGENT_HTTP_PORT", 0, 0, 65_535);
-  const agentMcpEnabled = yield* Config.Boolean("AGENT_MCP_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-
-  // ─── Agent Proposals ───────────────────────────────────────────────────────
-  const agentProposalModeRaw = yield* Config.String("AGENT_PROPOSAL_MODE").pipe(
-    Effect.orElseSucceed(() => "veto"),
-  );
-  const validAgentProposalModes = ["veto", "suggest", "supervised", "full"] as const;
-  // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-  const agentProposalMode = validAgentProposalModes.includes(
-    // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    agentProposalModeRaw as (typeof validAgentProposalModes)[number],
-  )
-    ? // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (agentProposalModeRaw as (typeof validAgentProposalModes)[number])
-    : "veto";
-  const agentProposalToken = yield* Config.String("AGENT_PROPOSAL_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentApprovalToken = yield* Config.String("AGENT_APPROVAL_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentProposalTimeoutMs = yield* validatedNumber(
-    "AGENT_PROPOSAL_TIMEOUT_MS",
-    1_000,
-    15_000,
-    60_000,
-  );
-  const agentProposalMaxBatchSize = yield* validatedNumber(
-    "AGENT_PROPOSAL_MAX_BATCH_SIZE",
-    1,
-    10,
-    100,
+  const agentProposalMode = yield* validatedEnum(
+    "AGENT_PROPOSAL_MODE",
+    ["autonomous", "supervised"] as const,
+    "autonomous",
   );
   const agentProposalMaxQueueSize = yield* validatedNumber(
     "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
@@ -2075,18 +2533,8 @@ const loadConfig = Effect.gen(function* () {
   const agentProposalStaleMs = yield* validatedNumber(
     "AGENT_PROPOSAL_STALE_MS",
     10_000,
-    300_000,
     1_800_000,
-  );
-  const agentProposalBackoffBaseMs = yield* validatedNumber(
-    "AGENT_PROPOSAL_BACKOFF_BASE_MS",
-    1_000,
-    60_000,
-    3_600_000,
-  );
-  const agentProposalBackoffMaxMs = Math.max(
-    yield* validatedNumber("AGENT_PROPOSAL_BACKOFF_MAX_MS", 60_000, 3_600_000, 3_600_000),
-    agentProposalBackoffBaseMs,
+    1_800_000,
   );
   const agentProposalMaxPositionSizePct = yield* validatedNumber(
     "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
@@ -2099,18 +2547,6 @@ const loadConfig = Effect.gen(function* () {
     0,
     0.65,
     1.0,
-  );
-  const agentProposalCircuitBreakerThreshold = yield* validatedNumber(
-    "AGENT_PROPOSAL_CIRCUIT_BREAKER_THRESHOLD",
-    1,
-    5,
-    20,
-  );
-  const agentProposalCircuitBreakerCooldownMs = yield* validatedNumber(
-    "AGENT_PROPOSAL_CIRCUIT_BREAKER_COOLDOWN_MS",
-    60_000,
-    300_000,
-    1_800_000,
   );
 
   // ─── Threshold evolution ─────────────────────────────────────────────
@@ -2138,22 +2574,13 @@ const loadConfig = Effect.gen(function* () {
     0.1,
     1.8,
   );
-  const autoSwapEntry = yield* Config.Boolean("AUTO_SWAP_ENTRY").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-  const entryStrategyTypeRaw = yield* Config.String("ENTRY_STRATEGY_TYPE").pipe(
-    Effect.orElseSucceed(() => "spot"),
-  );
+  const autoSwapEntry = yield* validatedBoolean("AUTO_SWAP_ENTRY", false);
   const validEntryStrategyTypes = ["spot", "curve", "bidask", "auto"] as const;
-  // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
-  const entryStrategyType: EntryStrategyType = validEntryStrategyTypes.includes(
-    // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    entryStrategyTypeRaw as (typeof validEntryStrategyTypes)[number],
-  )
-    ? // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (entryStrategyTypeRaw as (typeof validEntryStrategyTypes)[number])
-    : "spot";
+  const entryStrategyType: EntryStrategyType = yield* validatedEnum(
+    "ENTRY_STRATEGY_TYPE",
+    validEntryStrategyTypes,
+    "spot",
+  );
   const launchEntryStrategyTypeRaw = yield* Config.String("LAUNCH_ENTRY_STRATEGY_TYPE").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -2163,19 +2590,14 @@ const loadConfig = Effect.gen(function* () {
   );
 
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
-  const alertsEnabled = yield* Config.Boolean("ALERTS_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const alertsEnabled = yield* validatedBoolean("ALERTS_ENABLED", true);
   // ─── LM farm reward claims (Wave 8) ───────────────────────────────────────
-  const farmRewardsEnabled = yield* Config.Boolean("FARM_REWARDS_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const reconcileAdoptExternalPositions = yield* Config.Boolean(
+  const farmRewardsEnabled = yield* validatedBoolean("FARM_REWARDS_ENABLED", true);
+  const reconcileAdoptExternalPositions = yield* validatedBoolean(
     "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
-  ).pipe(Effect.orElseSucceed(() => true));
-  const copySignalsEnabled = yield* Config.Boolean("COPY_SIGNALS_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
+    true,
   );
+  const copySignalsEnabled = yield* validatedBoolean("COPY_SIGNALS_ENABLED", false);
   const copySignalsEndpoint = yield* Config.String("COPY_SIGNALS_ENDPOINT").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -2185,10 +2607,10 @@ const loadConfig = Effect.gen(function* () {
   const copySignalWalletsRaw = yield* Config.String("COPY_SIGNAL_WALLETS").pipe(
     Effect.orElseSucceed(() => ""),
   );
-  const copySignalWallets = copySignalWalletsRaw
-    .split(",")
-    .map((wallet) => wallet.trim())
-    .filter(Boolean);
+  // Same fail-closed contract as WATCHLIST_POOLS: a garbage wallet entry
+  // dies at startup with a per-entry message instead of feeding the copy
+  // signal allowlist unvalidated.
+  const copySignalWallets = yield* parsePublicKeyList(copySignalWalletsRaw, "COPY_SIGNAL_WALLETS");
   const copySignalsStaleMs = yield* validatedNumber(
     "COPY_SIGNALS_STALE_MS",
     60_000,
@@ -2200,9 +2622,7 @@ const loadConfig = Effect.gen(function* () {
   const alertFeeMilestoneUsd = yield* validatedNumber("ALERT_FEE_MILESTONE_USD", 0.01, 10);
 
   // ─── Fallen-angel mode (Wave 19) ───────────────────────────────────────────
-  const fallenAngelEnabled = yield* Config.Boolean("FALLEN_ANGEL_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const fallenAngelEnabled = yield* validatedBoolean("FALLEN_ANGEL_ENABLED", false);
   const fallenAngelMinTvlUsd = yield* validatedNumber("FALLEN_ANGEL_MIN_TVL_USD", 0, 50_000);
   const fallenAngelMinDrawdownPct = yield* validatedNumber(
     "FALLEN_ANGEL_MIN_DRAWDOWN_PCT",
@@ -2239,22 +2659,19 @@ const loadConfig = Effect.gen(function* () {
     0.5,
     1,
   );
-  const parsePctList = (raw: string): ReadonlyArray<number> =>
-    raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
-      .map(Number)
-      .filter((n) => Number.isFinite(n));
   const fallenAngelTpRungs = parsePctList(
+    "FALLEN_ANGEL_TP_RUNGS",
     yield* Config.String("FALLEN_ANGEL_TP_RUNGS").pipe(
       Effect.orElseSucceed(() => "0.15,0.30,0.50"),
     ),
+    [0.15, 0.3, 0.5],
   );
   const fallenAngelTpFractions = parsePctList(
+    "FALLEN_ANGEL_TP_FRACTIONS",
     yield* Config.String("FALLEN_ANGEL_TP_FRACTIONS").pipe(
       Effect.orElseSucceed(() => "0.4,0.3,0.3"),
     ),
+    [0.4, 0.3, 0.3],
   );
   const fallenAngelInvalidationStopPct = yield* validatedNumber(
     "FALLEN_ANGEL_INVALIDATION_STOP_PCT",
@@ -2279,14 +2696,10 @@ const loadConfig = Effect.gen(function* () {
     0,
     24 * 60 * 60 * 1000,
   );
-  const enablePoolDiscovery = yield* Config.Boolean("ENABLE_POOL_DISCOVERY").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const enablePoolDiscovery = yield* validatedBoolean("ENABLE_POOL_DISCOVERY", false);
   const discoveryMinTvlUsd = yield* validatedNumber("DISCOVERY_MIN_TVL_USD", 0, 1_000_000);
   const discoveryMinFeeRatio = yield* validatedNumber("DISCOVERY_MIN_FEE_RATIO", 0, 1.5);
-  const marketScanEnabled = yield* Config.Boolean("MARKET_SCAN_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const marketScanEnabled = yield* validatedBoolean("MARKET_SCAN_ENABLED", false);
   const marketScanRefreshIntervalMs = yield* validatedNumber(
     "MARKET_SCAN_REFRESH_INTERVAL_MS",
     60_000,
@@ -2304,21 +2717,19 @@ const loadConfig = Effect.gen(function* () {
   // in the adapter, so hot small-TVL pools enter the fetched universe
   // automatically; MARKET_SCAN_UNIVERSE_SORT=fee keeps the single-axis
   // fee fetch. The "tvl" fallback value is the both-axes trigger.
-  const marketScanUniverseSortRaw = yield* Config.String("MARKET_SCAN_UNIVERSE_SORT").pipe(
-    Effect.orElseSucceed(() => "tvl"),
-  );
-  const marketScanUniverseSort = coerceOneOf(
-    marketScanUniverseSortRaw,
+  const marketScanUniverseSort = yield* validatedEnum(
+    "MARKET_SCAN_UNIVERSE_SORT",
     ["tvl", "fee"] as const,
     "tvl",
   );
-  const marketScanUniverseCreatedAxis = yield* Config.Boolean(
+  const marketScanUniverseCreatedAxis = yield* validatedBoolean(
     "MARKET_SCAN_UNIVERSE_CREATED_AXIS",
-  ).pipe(Effect.orElseSucceed(() => true));
+    true,
+  );
   const marketScanMinTvlUsd = yield* validatedNumber("MARKET_SCAN_MIN_TVL_USD", 0, 50_000);
   const marketScanMaxTvlUsd = yield* validatedNumber("MARKET_SCAN_MAX_TVL_USD", 0, 0, 100_000_000);
-  const marketScanMinTurnover = yield* validatedNumber("MARKET_SCAN_MIN_TURNOVER", 0, 0.02);
-  const marketScanMaxTurnover = yield* validatedNumber("MARKET_SCAN_MAX_TURNOVER", 0, 50);
+  const marketScanMinTurnoverRaw = yield* validatedNumber("MARKET_SCAN_MIN_TURNOVER", 0, 0.02);
+  const marketScanMaxTurnoverRaw = yield* validatedNumber("MARKET_SCAN_MAX_TURNOVER", 0, 50);
   const marketScanMinFeeApr = yield* validatedNumber("MARKET_SCAN_MIN_FEE_APR", 0, 100);
   // Flat SOL/stable majors need a higher measured APR than the general market
   // floor — historical ledger: two SOL/USDC pools ≈ −$217 all-time.
@@ -2329,13 +2740,9 @@ const loadConfig = Effect.gen(function* () {
   // holds HIGH-YIELD pools rather than flat majors. Rotation exits the lowest-
   // APR held position when the portfolio is full and a much hotter runner is
   // available. OFF by default; paper-first.
-  const runnerPresetEnabled = yield* Config.Boolean("RUNNER_PRESET_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const runnerPresetEnabled = yield* validatedBoolean("RUNNER_PRESET_ENABLED", false);
 
-  const marketScanRunnerEnabled = yield* Config.Boolean("MARKET_SCAN_RUNNER_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const marketScanRunnerEnabled = yield* validatedBoolean("MARKET_SCAN_RUNNER_ENABLED", false);
   const marketScanRunnerMinFeeApr = yield* validatedNumber(
     "MARKET_SCAN_RUNNER_MIN_FEE_APR",
     0,
@@ -2352,9 +2759,7 @@ const loadConfig = Effect.gen(function* () {
     -8,
     0,
   );
-  const marketScanRotationEnabled = yield* Config.Boolean("MARKET_SCAN_ROTATION_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const marketScanRotationEnabled = yield* validatedBoolean("MARKET_SCAN_ROTATION_ENABLED", false);
   const marketScanRotationAprMult = yield* validatedNumber("MARKET_SCAN_ROTATION_APR_MULT", 1, 5);
   // Runner admission + rotation superiority must persist across this many
   // consecutive above-floor APR observations (rule: no single-cycle spikes).
@@ -2391,9 +2796,7 @@ const loadConfig = Effect.gen(function* () {
   // Herding damper: block NEW ENTERs while scanned pools move in lockstep
   // (systemic stress — the window where rugs cluster). Fail-open: unknown
   // correlation state never blocks; exits are never affected.
-  const regimeHerdingGateEnabled = yield* Config.Boolean("REGIME_HERDING_GATE_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const regimeHerdingGateEnabled = yield* validatedBoolean("REGIME_HERDING_GATE_ENABLED", false);
   const regimeHerdingEdgeThreshold = yield* validatedNumber(
     "REGIME_HERDING_EDGE_THRESHOLD",
     0.5,
@@ -2409,9 +2812,7 @@ const loadConfig = Effect.gen(function* () {
   // Euphoria damper (runner lane): reject a runner whose current measured APR
   // is a vertical spike vs its OWN recent history (top-percentile self-rank).
   // Durable high APR is flat-high and passes; blow-off tops fail.
-  const runnerAprOutlierEnabled = yield* Config.Boolean("RUNNER_APR_OUTLIER_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const runnerAprOutlierEnabled = yield* validatedBoolean("RUNNER_APR_OUTLIER_ENABLED", false);
   const runnerAprOutlierPercentile = yield* validatedNumber(
     "RUNNER_APR_OUTLIER_PERCENTILE",
     0.5,
@@ -2424,9 +2825,7 @@ const loadConfig = Effect.gen(function* () {
   // baseline is the EARLY entry signal while the 1h fee ratio still lags its
   // floor. Signal source is the pool_snapshots history we already persist —
   // zero new API load. Measured stats only; default OFF.
-  const flashVolumeTriggerEnabled = yield* Config.Boolean("FLASH_VOLUME_TRIGGER_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const flashVolumeTriggerEnabled = yield* validatedBoolean("FLASH_VOLUME_TRIGGER_ENABLED", false);
   const flashMinSpikeRatio = yield* validatedNumber("FLASH_MIN_SPIKE_RATIO", 1, 1.2, 20);
   const flashBaselineWindow = yield* validatedNumber("FLASH_BASELINE_WINDOW", 3, 8, 24);
   const flashMinVolumeUsd = yield* validatedNumber("FLASH_MIN_VOLUME_USD", 0, 10_000, 10_000_000);
@@ -2443,15 +2842,11 @@ const loadConfig = Effect.gen(function* () {
     4,
     100,
   );
-  const holdBiasEnabled = yield* Config.Boolean("HOLD_BIAS_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const holdBiasEnabled = yield* validatedBoolean("HOLD_BIAS_ENABLED", false);
   // Laddering: tight+wide split for fee capture vs buffer. Default OFF — when ON an ENTER
   // is executed as two positions (half size each) with scaled half-widths, reusing the
   // existing MAX_POSITIONS_PER_POOL=2 capacity. Tight leg harvests fees, wide leg survives chop.
-  const ladderEnabled = yield* Config.Boolean("LADDER_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const ladderEnabled = yield* validatedBoolean("LADDER_ENABLED", false);
   const ladderTightMult = yield* validatedNumber("LADDER_TIGHT_MULT", 0.1, 0.6, 2);
   const ladderWideMult = yield* validatedNumber("LADDER_WIDE_MULT", 0.1, 1.6, 3);
   // Volume+fees focus: absolute activity floors keep the scan universe on
@@ -2482,9 +2877,7 @@ const loadConfig = Effect.gen(function* () {
   const harvestTxCostUsdEst = yield* validatedNumber("HARVEST_TX_COST_USD_EST", 0, 0.001);
   // G5 transfer-tax screen: reject legs with an enabled Token-2022
   // transfer-fee extension unless explicitly allowed.
-  const allowTransferFeeTokens = yield* Config.Boolean("ALLOW_TRANSFER_FEE_TOKENS").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const allowTransferFeeTokens = yield* validatedBoolean("ALLOW_TRANSFER_FEE_TOKENS", false);
   // G6 token-level failure breaker: a failed EXIT on a token blocks new
   // entries into any pool holding that token for this window.
   const tokenFailureBlockMs = yield* validatedNumber("TOKEN_FAILURE_BLOCK_MS", 60_000, 3_600_000);
@@ -2546,17 +2939,13 @@ const loadConfig = Effect.gen(function* () {
   const entryMomentumScoreWeight = yield* validatedNumber("ENTRY_MOMENTUM_SCORE_WEIGHT", 0, 0.15);
   // C: take-profit for normal positions (winrate — lock profits instead of
   // waiting for a loss-side exit). Single-rung full exit at the target.
-  const takeProfitEnabled = yield* Config.Boolean("TAKE_PROFIT_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const takeProfitEnabled = yield* validatedBoolean("TAKE_PROFIT_ENABLED", false);
   const takeProfitPct = yield* validatedNumber("TAKE_PROFIT_PCT", 0.01, 0.15); // 0 would build an at-entry rung -> instant zero-profit EXIT
   // TA-exhaustion EXIT policy (#237): the trigger is price-only, so its
   // threshold, hold floor and an optional P&L gate are operator-tunable.
   // Defaults keep the pre-#237 behavior: enabled, RSI(2) > 90, no min hold,
   // no P&L requirement.
-  const taExhaustionEnabled = yield* Config.Boolean("TA_EXHAUSTION_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const taExhaustionEnabled = yield* validatedBoolean("TA_EXHAUSTION_ENABLED", true);
   const taExhaustionRsiThreshold = yield* validatedNumber(
     "TA_EXHAUSTION_RSI_THRESHOLD",
     50,
@@ -2569,12 +2958,11 @@ const loadConfig = Effect.gen(function* () {
     0,
     604_800_000,
   );
-  const taExhaustionMaturityFloor = yield* Config.Boolean("TA_EXHAUSTION_MATURITY_FLOOR").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const taExhaustionRequireNonnegativePnl = yield* Config.Boolean(
+  const taExhaustionMaturityFloor = yield* validatedBoolean("TA_EXHAUSTION_MATURITY_FLOOR", true);
+  const taExhaustionRequireNonnegativePnl = yield* validatedBoolean(
     "TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL",
-  ).pipe(Effect.orElseSucceed(() => false));
+    false,
+  );
   const taExhaustionMinFeeIlRatio = yield* validatedNumber(
     "TA_EXHAUSTION_MIN_FEE_IL_RATIO",
     0,
@@ -2585,20 +2973,14 @@ const loadConfig = Effect.gen(function* () {
   // + profit-lock EXIT + ATH bidask / support spot shape picks. Fail-open on
   // cold history; the limit proxy is a dip-anchored single-sided entry, never
   // a W14 limit order.
-  const taGateEnabled = yield* Config.Boolean("TA_GATE_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
-  const taLimitProxyEnabled = yield* Config.Boolean("TA_LIMIT_PROXY_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const taGateEnabled = yield* validatedBoolean("TA_GATE_ENABLED", true);
+  const taLimitProxyEnabled = yield* validatedBoolean("TA_LIMIT_PROXY_ENABLED", true);
   const taLimitProxyMaxTurnover = yield* validatedNumber("TA_LIMIT_PROXY_MAX_TURNOVER", 0, 0.1, 50);
   const taLimitDipPct = yield* validatedNumber("TA_LIMIT_DIP_PCT", 0.005, 0.03, 0.25);
   const taAthBidaskThreshold = yield* validatedNumber("TA_ATH_BIDASK_THRESHOLD", 0.8, 0.95, 1);
   // D: backtest replay fidelity — empty-bin snapshots must not reject every
   // tick (paper DB stores bins:[] so the replay admitted nothing).
-  const backtestTolerateEmptyBins = yield* Config.Boolean("BACKTEST_TOLERATE_EMPTY_BINS").pipe(
-    Effect.orElseSucceed(() => true),
-  );
+  const backtestTolerateEmptyBins = yield* validatedBoolean("BACKTEST_TOLERATE_EMPTY_BINS", true);
   const marketScanTopK = yield* validatedNumber("MARKET_SCAN_TOP_K", 1, 30, 200);
   const marketScanMaxPools = yield* validatedNumber("MARKET_SCAN_MAX_POOLS", 1, 60, 500);
   const marketScanMaxPoolsPerPair = yield* validatedNumber(
@@ -2614,9 +2996,10 @@ const loadConfig = Effect.gen(function* () {
     0,
     1_000_000_000_000,
   );
-  const marketScanRequireRenouncedMint = yield* Config.Boolean(
+  const marketScanRequireRenouncedMint = yield* validatedBoolean(
     "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
-  ).pipe(Effect.orElseSucceed(() => true));
+    true,
+  );
   const marketScanVerifiedExemptMinTvlUsd = yield* validatedNumber(
     "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
     0,
@@ -2625,9 +3008,10 @@ const loadConfig = Effect.gen(function* () {
   // AX-R: size-capped mint-authority runner exemption (default OFF). The cap
   // is validated like its neighbors; 0 disables the exemption end-to-end
   // (screen never exempts, and sizing rejects rather than clamps).
-  const marketScanAllowMintAuthorityRunner = yield* Config.Boolean(
+  const marketScanAllowMintAuthorityRunner = yield* validatedBoolean(
     "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
-  ).pipe(Effect.orElseSucceed(() => false));
+    false,
+  );
   const marketScanMintAuthorityRunnerMaxSizeUsd = yield* validatedNumber(
     "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
     0,
@@ -2639,11 +3023,9 @@ const loadConfig = Effect.gen(function* () {
     24,
     24 * 30,
   );
-  const marketScanMinBinStep = yield* validatedNumber("MARKET_SCAN_MIN_BIN_STEP", 0, 2, 100);
-  const marketScanMaxBinStep = yield* validatedNumber("MARKET_SCAN_MAX_BIN_STEP", 1, 200, 2000);
-  const launchScanEnabled = yield* Config.Boolean("LAUNCH_SCAN_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const marketScanMinBinStepRaw = yield* validatedNumber("MARKET_SCAN_MIN_BIN_STEP", 0, 2, 100);
+  const marketScanMaxBinStepRaw = yield* validatedNumber("MARKET_SCAN_MAX_BIN_STEP", 1, 200, 2000);
+  const launchScanEnabled = yield* validatedBoolean("LAUNCH_SCAN_ENABLED", false);
   const launchScanRefreshIntervalMs = yield* validatedNumber(
     "LAUNCH_SCAN_REFRESH_INTERVAL_MS",
     10_000,
@@ -2651,8 +3033,40 @@ const loadConfig = Effect.gen(function* () {
   );
   const launchScanTopK = yield* validatedNumber("LAUNCH_SCAN_TOP_K", 1, 30, 200);
   const launchScanUniverseSize = yield* validatedNumber("LAUNCH_SCAN_UNIVERSE_SIZE", 1, 100, 1000);
-  const launchScanMinTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MIN_TVL_USD", 0, 5_000);
-  const launchScanMaxTvlUsd = yield* validatedNumber("LAUNCH_SCAN_MAX_TVL_USD", 0, 1_000_000);
+  const launchScanMinTvlUsdRaw = yield* validatedNumber("LAUNCH_SCAN_MIN_TVL_USD", 0, 5_000);
+  const launchScanMaxTvlUsdRaw = yield* validatedNumber("LAUNCH_SCAN_MAX_TVL_USD", 0, 1_000_000);
+
+  // ─── Band cross-checks (same warn channel as the fee-density guard) ───────
+  // Individual clamps permit MIN > MAX, which silently empties the band.
+  // Bin-step: raise max to min (mirrors db-config normalizeBinStepRange).
+  // Turnover / launch-TVL: fall back to defaults for BOTH ends (the
+  // fee-density band pattern), keeping the pair sane.
+  let marketScanMinBinStep = marketScanMinBinStepRaw;
+  let marketScanMaxBinStep = marketScanMaxBinStepRaw;
+  if (marketScanMinBinStepRaw > marketScanMaxBinStepRaw) {
+    recordConfigWarning(
+      "MARKET_SCAN_MAX_BIN_STEP",
+      String(marketScanMaxBinStepRaw),
+      String(marketScanMinBinStepRaw),
+    );
+    marketScanMaxBinStep = marketScanMinBinStepRaw;
+  }
+  let marketScanMinTurnover = marketScanMinTurnoverRaw;
+  let marketScanMaxTurnover = marketScanMaxTurnoverRaw;
+  if (marketScanMinTurnoverRaw > marketScanMaxTurnoverRaw) {
+    recordConfigWarning("MARKET_SCAN_MIN_TURNOVER", String(marketScanMinTurnoverRaw), "0.02");
+    recordConfigWarning("MARKET_SCAN_MAX_TURNOVER", String(marketScanMaxTurnoverRaw), "50");
+    marketScanMinTurnover = 0.02;
+    marketScanMaxTurnover = 50;
+  }
+  let launchScanMinTvlUsd = launchScanMinTvlUsdRaw;
+  let launchScanMaxTvlUsd = launchScanMaxTvlUsdRaw;
+  if (launchScanMinTvlUsdRaw > launchScanMaxTvlUsdRaw) {
+    recordConfigWarning("LAUNCH_SCAN_MIN_TVL_USD", String(launchScanMinTvlUsdRaw), "5000");
+    recordConfigWarning("LAUNCH_SCAN_MAX_TVL_USD", String(launchScanMaxTvlUsdRaw), "1000000");
+    launchScanMinTvlUsd = 5_000;
+    launchScanMaxTvlUsd = 1_000_000;
+  }
   const launchScanMaxTurnover = yield* validatedNumber("LAUNCH_SCAN_MAX_TURNOVER", 0, 50);
   // Pre-hot window: launch admits pools up to 24h old (the market lane's
   // rug-factory age floor), handing off seamlessly at 24h. The 1h-volume
@@ -2673,9 +3087,7 @@ const loadConfig = Effect.gen(function* () {
   // ─── Launch Mode v2: execution lane ───────────────────────────────────────
   // Launch EXECUTION is opt-in on top of the launch radar; both switches must
   // be on for the lane to exist (Slice B wiring).
-  const launchExecutionEnabled = yield* Config.Boolean("LAUNCH_EXECUTION_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const launchExecutionEnabled = yield* validatedBoolean("LAUNCH_EXECUTION_ENABLED", false);
   const launchMaxOpenPositions = yield* validatedNumber("LAUNCH_MAX_OPEN_POSITIONS", 1, 3, 30);
   const launchPositionMaxSizeUsd = yield* validatedNumber("LAUNCH_POSITION_MAX_SIZE_USD", 10, 100);
   const launchTimeboxHours = yield* validatedNumber("LAUNCH_TIMEBOX_HOURS", 1, 6, 72);
@@ -2693,9 +3105,7 @@ const loadConfig = Effect.gen(function* () {
   // getting stopped by them) with a tight HALF_WIDTH band, and launch exits
   // use the wider runner DRAWDOWN (shakeout tolerance) instead of the crash
   // calibration. The timebox and volume-decay exits are unchanged.
-  const launchRunnerModeEnabled = yield* Config.Boolean("LAUNCH_RUNNER_MODE_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const launchRunnerModeEnabled = yield* validatedBoolean("LAUNCH_RUNNER_MODE_ENABLED", false);
   const launchRunnerDipPct = yield* validatedNumber("LAUNCH_RUNNER_DIP_PCT", 0, 0.12, 0.5);
   const launchRunnerDrawdownPct = yield* validatedNumber(
     "LAUNCH_RUNNER_DRAWDOWN_PCT",
@@ -2711,11 +3121,13 @@ const loadConfig = Effect.gen(function* () {
   // and top up the position with fresh quote capital (atomic rebalance
   // redeposits the mixed basket + top-up). Persisted per position
   // (launch_runner_steps / launch_runner_anchor_price), restart-safe.
-  const launchRunnerScaleInEnabled = yield* Config.Boolean("LAUNCH_RUNNER_SCALE_IN_ENABLED").pipe(
-    Effect.orElseSucceed(() => true),
+  const launchRunnerScaleInEnabled = yield* validatedBoolean(
+    "LAUNCH_RUNNER_SCALE_IN_ENABLED",
+    true,
   );
-  const launchWinnerScaleInEnabled = yield* Config.Boolean("LAUNCH_WINNER_SCALE_IN_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
+  const launchWinnerScaleInEnabled = yield* validatedBoolean(
+    "LAUNCH_WINNER_SCALE_IN_ENABLED",
+    false,
   );
   const launchRunnerScaleInStepPct = yield* validatedNumber(
     "LAUNCH_RUNNER_SCALE_IN_STEP_PCT",
@@ -2738,24 +3150,21 @@ const loadConfig = Effect.gen(function* () {
   // MIN_REBALANCE_INTERVAL_MS. Fill-proof is enforced in program.ts (paper:
   // zero booked fees; live: zero claimable fees in simulation AND zero Y
   // holdings on-chain) — unknown fill state fails closed. OFF by default.
-  const runnerChaseUpEnabled = yield* Config.Boolean("RUNNER_CHASE_UP_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const runnerChaseUpEnabled = yield* validatedBoolean("RUNNER_CHASE_UP_ENABLED", false);
   const runnerChaseUpEveryBins = Math.floor(
     yield* validatedNumber("RUNNER_CHASE_UP_EVERY_BINS", 1, 5, 1000),
   );
   // Runner relist-above: paper lane evaluates the filled→bounced relist; the
   // live adapter cannot force-deposit the acquired (Y) leg today, so live
   // verdicts stay blocked-and-logged. OFF by default.
-  const runnerRelistAboveEnabled = yield* Config.Boolean("RUNNER_RELIST_ABOVE_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const runnerRelistAboveEnabled = yield* validatedBoolean("RUNNER_RELIST_ABOVE_ENABLED", false);
   // Wash forensics: one Helius enhanced-API call per admitted launch pool —
   // wallet-concentration / burst-density evidence that flags wash volume
   // before ENTER. OFF by default (RPC cost + heuristic noise); advisory in
   // the radar log, hard-rejecting only at egregious thresholds.
-  const launchWashForensicsEnabled = yield* Config.Boolean("LAUNCH_WASH_FORENSICS_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
+  const launchWashForensicsEnabled = yield* validatedBoolean(
+    "LAUNCH_WASH_FORENSICS_ENABLED",
+    false,
   );
 
   const deployerBlacklistPath = yield* Config.String("DEPLOYER_BLACKLIST_PATH").pipe(
@@ -2767,49 +3176,35 @@ const loadConfig = Effect.gen(function* () {
   const sqliteDbPath = yield* Config.String("SQLITE_DB_PATH").pipe(
     Effect.orElseSucceed(() => getPrismDbPath()),
   );
-  const enableSnapshotCapture = yield* Config.Boolean("ENABLE_SNAPSHOT_CAPTURE").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const enableSnapshotCapture = yield* validatedBoolean("ENABLE_SNAPSHOT_CAPTURE", false);
   const snapshotRetentionDays = yield* validatedNumber("SNAPSHOT_RETENTION_DAYS", 1, 14);
   const auditRetentionDays = yield* validatedNumber("AUDIT_RETENTION_DAYS", 1, 30, 365);
 
   // Auto-update config
-  const autoUpdate = yield* Config.Boolean("AUTO_UPDATE").pipe(Effect.orElseSucceed(() => true));
+  const autoUpdate = yield* validatedBoolean("AUTO_UPDATE", true);
   const updateCheckIntervalMs = yield* validatedNumber(
     "UPDATE_CHECK_INTERVAL_MS",
     60_000,
     21_600_000,
   );
-  const updateChannelRaw = yield* Config.String("UPDATE_CHANNEL").pipe(
-    Effect.orElseSucceed(() => "stable"),
+  const updateChannel = yield* validatedEnum(
+    "UPDATE_CHANNEL",
+    ["stable", "beta", "dev", "canary"] as const,
+    "stable",
   );
-  const validChannels = ["stable", "beta", "dev", "canary"] as const;
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const updateChannel = validChannels.includes(updateChannelRaw as (typeof validChannels)[number])
-    ? // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (updateChannelRaw as (typeof validChannels)[number])
-    : "stable";
   const updateGithubRepo = yield* Config.String("UPDATE_GITHUB_REPO").pipe(
     Effect.orElseSucceed(() => "irfndi/prism-liquidity-agent"),
   );
-  const updateAllowDirty = yield* Config.Boolean("UPDATE_ALLOW_DIRTY").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-  const forceUpdateEnabled = yield* Config.Boolean("FORCE_UPDATE_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const updateAllowDirty = yield* validatedBoolean("UPDATE_ALLOW_DIRTY", false);
+  const forceUpdateEnabled = yield* validatedBoolean("FORCE_UPDATE_ENABLED", false);
   const forceUpdateAfterDays = yield* validatedNumber("FORCE_UPDATE_AFTER_DAYS", 1, 14);
 
   const githubToken = yield* Config.String("GITHUB_TOKEN").pipe(Effect.orElseSucceed(() => ""));
   const githubRepo = yield* Config.String("GITHUB_REPO").pipe(
     Effect.orElseSucceed(() => "irfndi/prism-liquidity-agent"),
   );
-  const feedbackOptOut = yield* Config.Boolean("PRISM_FEEDBACK_OPT_OUT").pipe(
-    Effect.orElseSucceed(() => false),
-  );
-  const paperModeExitLive = yield* Config.Boolean("PAPER_MODE_EXIT_LIVE").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const feedbackOptOut = yield* validatedBoolean("PRISM_FEEDBACK_OPT_OUT", false);
+  const paperModeExitLive = yield* validatedBoolean("PAPER_MODE_EXIT_LIVE", false);
   const meteoraPoolsUrlRaw = yield* Config.String("METEORA_POOLS_URL").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -2827,9 +3222,7 @@ const loadConfig = Effect.gen(function* () {
   );
 
   // ── Hot-window capture lane knobs ────────────────────────────────────────
-  const hotWindowEnabled = yield* Config.Boolean("HOT_WINDOW_ENABLED").pipe(
-    Effect.orElseSucceed(() => false),
-  );
+  const hotWindowEnabled = yield* validatedBoolean("HOT_WINDOW_ENABLED", false);
   const hotWindowEntrySizeUsd = yield* validatedNumber("HOT_WINDOW_ENTRY_SIZE_USD", 5, 30, 500);
   const hotWindowMaxPoolTvlUsd = yield* validatedNumber(
     "HOT_WINDOW_MAX_POOL_TVL_USD",
@@ -3085,14 +3478,25 @@ const loadConfig = Effect.gen(function* () {
     geckoTerminalEnabled,
     dexscreenerEnabled,
     defillamaEnabled,
+    jupiterApiKey,
+    coingeckoApiKey,
+    embeddingsBackend,
+    prismApiUrl,
+    prismCredentialsFile,
+    prismVec0Path,
+    geckoTerminalApiUrl,
+    dexscreenerApiUrl,
+    dexscreenerTokenApiUrl,
+    defillamaCoinsApiUrl,
+    rugcheckApiUrl,
 
-    jevEnabled,
-    jevApiKey,
-    jevBaseUrl,
-    jevModel,
-    jevTimeoutMs,
-    jevStressHalveEnabled,
-    jevStressHalveThreshold,
+    systemOneEnabled,
+    cloudflareAccountId,
+    cloudflareApiToken,
+    systemOneTimeoutMs,
+    systemOneCacheTtlMs,
+    systemOneStressHalveEnabled,
+    systemOneStressHalveThreshold,
 
     pythEnabled,
     pythApiKey,
@@ -3137,37 +3541,12 @@ const loadConfig = Effect.gen(function* () {
     feeDensityCooldownMinMs,
     feeDensityHighPct,
     feeDensityLowPct,
-    agentiveMode,
-    agentRuntime,
-    agentAcpCommand,
-    agentAcpArgs,
-    agentGatewayUrl,
-    agentGatewayToken,
-    agentPromptTimeoutMs,
-    agentVetoTimeoutMs,
-    agentCheckinIntervalMs,
-    agentCheckinOnEvents,
-    agentCheckinIncludeHistory,
-    agentCheckinMaxPositions,
-    agentOpenclawWebhookUrl,
-    agentOpenclawWebhookToken,
-    agentHermesApiUrl,
-    agentHermesApiToken,
     agentHttpPort,
-    agentMcpEnabled,
     agentProposalMode,
-    agentProposalToken,
-    agentApprovalToken,
-    agentProposalTimeoutMs,
-    agentProposalMaxBatchSize,
     agentProposalMaxQueueSize,
     agentProposalStaleMs,
-    agentProposalBackoffBaseMs,
-    agentProposalBackoffMaxMs,
     agentProposalMaxPositionSizePct,
     agentProposalMinConfidence,
-    agentProposalCircuitBreakerThreshold,
-    agentProposalCircuitBreakerCooldownMs,
     evolutionInterval,
     evolutionMaxChangePct,
     signalWeightWindowDays,
@@ -3238,7 +3617,7 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
         ConfigProvider.ConfigProvider,
         // v4 treats literal "" as a missing env value by default; the engine
         // contract says empty strings are meaningful (STABLECOIN_MINTS=""
-        // disables the allowlist, AGENT_GATEWAY_TOKEN="" disables a runtime).
+        // disables the allowlist, CLOUDFLARE_API_TOKEN="" disables System One).
         ConfigProvider.fromEnv({ preserveEmptyStrings: true }),
       ),
     );

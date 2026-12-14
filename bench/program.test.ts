@@ -11,15 +11,11 @@ import {
   executeLive,
   executePaper,
   finalizeAppliedProposal,
-  hasSyncProposalTransport,
   isProposalStale,
   decisionChangesExecutableBehavior,
-  recordAppliedProposalRiskApproval,
   recordAppliedProposalRiskDenial,
   shouldHoldForSupervisedApproval,
-  shouldPenalizeAppliedProposalDenial,
 } from "../engine/program.js";
-import type { ProposalBackoff } from "../engine/proposal-backoff.js";
 import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
 import { ConfigService } from "../engine/config-service.js";
@@ -34,7 +30,6 @@ import {
   ScreenerService,
   DbService,
   EntryPrepService,
-  AgentService,
   AgentStateService,
   type AdapterApi,
   type StrategyApi,
@@ -65,7 +60,6 @@ describe("Program integration", () => {
         yield* ScreenerService;
         yield* DbService;
         yield* EntryPrepService;
-        yield* AgentService;
         yield* AgentStateService;
         return "ok";
       }),
@@ -249,6 +243,12 @@ describe("executeLive", () => {
       setMetadata: () => Effect.void,
       deleteMetadata: () => Effect.void,
       setMetadataBatch: () => Effect.void,
+      insertProposal: () => Effect.succeed({ status: "enqueued" } as const),
+      listProposals: () => Effect.succeed([]),
+      getProposal: () => Effect.succeed(null),
+      setProposalStatus: () => Effect.succeed(true),
+      deleteProposal: () => Effect.void,
+      pruneProposals: () => Effect.void,
       saveFeeClaim: () => Effect.void,
       getUnreportedFeeClaims: () => Effect.succeed([]),
       markFeeClaimReported: () => Effect.void,
@@ -802,7 +802,7 @@ describe("isProposalStale", () => {
   function makeProposal(proposedAt: number, expiresAt: number) {
     return {
       proposalId: "p-1",
-      source: "http-queue" as const,
+      source: "cli" as const,
       originalAction: "HOLD" as const,
       action: "HOLD" as const,
       poolAddress: "pool1",
@@ -835,42 +835,38 @@ describe("isProposalStale", () => {
 
 describe("shouldHoldForSupervisedApproval", () => {
   it("holds ENTER and REBALANCE in supervised mode without an approved proposal", () => {
-    expect(shouldHoldForSupervisedApproval(true, "supervised", false, "ENTER")).toBe(true);
-    expect(shouldHoldForSupervisedApproval(true, "supervised", false, "REBALANCE")).toBe(true);
+    expect(shouldHoldForSupervisedApproval("supervised", false, "ENTER")).toBe(true);
+    expect(shouldHoldForSupervisedApproval("supervised", false, "REBALANCE")).toBe(true);
   });
 
   it("does not hold deterministic EXITs — the engine keeps final safety authority", () => {
-    expect(shouldHoldForSupervisedApproval(true, "supervised", false, "EXIT")).toBe(false);
+    expect(shouldHoldForSupervisedApproval("supervised", false, "EXIT")).toBe(false);
   });
 
   it("does not hold HOLD decisions", () => {
-    expect(shouldHoldForSupervisedApproval(true, "supervised", false, "HOLD")).toBe(false);
+    expect(shouldHoldForSupervisedApproval("supervised", false, "HOLD")).toBe(false);
   });
 
   it("does not hold when an approved queued proposal was applied", () => {
-    expect(shouldHoldForSupervisedApproval(true, "supervised", true, "ENTER")).toBe(false);
+    expect(shouldHoldForSupervisedApproval("supervised", true, "ENTER")).toBe(false);
   });
 
-  it("does not hold in full or suggest modes", () => {
-    expect(shouldHoldForSupervisedApproval(true, "full", false, "ENTER")).toBe(false);
-    expect(shouldHoldForSupervisedApproval(true, "suggest", false, "ENTER")).toBe(false);
-  });
-
-  it("does not hold when the agent overlay is disabled", () => {
-    expect(shouldHoldForSupervisedApproval(false, "supervised", false, "ENTER")).toBe(false);
+  it("never holds in autonomous mode (proposals stored, never applied)", () => {
+    expect(shouldHoldForSupervisedApproval("autonomous", false, "ENTER")).toBe(false);
+    expect(shouldHoldForSupervisedApproval("autonomous", false, "REBALANCE")).toBe(false);
   });
 });
 
 describe("finalizeAppliedProposal", () => {
   const makeAgentState = () => {
     const dequeued: string[][] = [];
-    const agentState = {
-      dequeueProposals: (ids: ReadonlyArray<string>) => {
-        dequeued.push([...ids]);
-        return Effect.void;
-      },
+    const db = {
+      deleteProposal: (id: string) =>
+        Effect.sync(() => {
+          dequeued.push([id]);
+        }),
     };
-    return { agentState, dequeued };
+    return { agentState: db, dequeued };
   };
 
   it("dequeues the applied proposal after successful execution", async () => {
@@ -895,21 +891,6 @@ describe("finalizeAppliedProposal", () => {
     const { agentState, dequeued } = makeAgentState();
     await Effect.runPromise(finalizeAppliedProposal(agentState, undefined, true, "ENTER"));
     expect(dequeued).toEqual([]);
-  });
-});
-
-describe("hasSyncProposalTransport", () => {
-  it("is false for AgentNoOp / disconnected runtimes", () => {
-    expect(hasSyncProposalTransport({ transport: null })).toBe(false);
-  });
-
-  it("is false for alert-only transports", () => {
-    expect(hasSyncProposalTransport({ transport: "alert-only" })).toBe(false);
-  });
-
-  it("is true when a real advisor transport is present", () => {
-    expect(hasSyncProposalTransport({ transport: "acp" })).toBe(true);
-    expect(hasSyncProposalTransport({ transport: "gateway" })).toBe(true);
   });
 });
 
@@ -1004,275 +985,31 @@ describe("decisionChangesExecutableBehavior", () => {
   });
 });
 
-describe("recordAppliedProposalRiskApproval", () => {
-  it("clears backoff and records circuit success for a validated proposal", () => {
-    const proposalBackoff = new Map<string, ProposalBackoff>([
-      ["pool-a", { failures: 2, nextProposalAt: 1_000_000 }],
-    ]);
-    let successes = 0;
-    recordAppliedProposalRiskApproval({
-      proposalValidated: true,
-      proposalBackoff,
-      recordCircuitSuccess: () => {
-        successes++;
-      },
-      poolAddress: "pool-a",
-    });
-    expect(proposalBackoff.has("pool-a")).toBe(false);
-    expect(successes).toBe(1);
-  });
-
-  it("does nothing when no proposal was validated", () => {
-    const proposalBackoff = new Map<string, ProposalBackoff>([
-      ["pool-a", { failures: 2, nextProposalAt: 1_000_000 }],
-    ]);
-    let successes = 0;
-    recordAppliedProposalRiskApproval({
-      proposalValidated: false,
-      proposalBackoff,
-      recordCircuitSuccess: () => {
-        successes++;
-      },
-      poolAddress: "pool-a",
-    });
-    expect(proposalBackoff.has("pool-a")).toBe(true);
-    expect(successes).toBe(0);
-  });
-});
-
-describe("shouldPenalizeAppliedProposalDenial", () => {
-  const base = (overrides: Partial<AgentDecision> = {}): AgentDecision => ({
-    action: "HOLD",
-    poolAddress: "pool-a",
-    confidence: 0.5,
-    reasoning: "deterministic",
-    ...overrides,
-  });
-
-  it("is false when no behavior-changing proposal was applied", () => {
-    expect(
-      shouldPenalizeAppliedProposalDenial({
-        appliedAgentProposal: false,
-        preApplyDecision: undefined,
-        appliedDecision: base(),
-        isPreApplyRiskApproved: () => {
-          throw new Error("must not be consulted");
-        },
-      }),
-    ).toBe(false);
-  });
-
-  it("is true for a real behavior change without consulting pre-apply risk", () => {
-    expect(
-      shouldPenalizeAppliedProposalDenial({
-        appliedAgentProposal: true,
-        preApplyDecision: base(),
-        appliedDecision: base({ action: "EXIT" }),
-        isPreApplyRiskApproved: () => {
-          throw new Error("must not be consulted");
-        },
-      }),
-    ).toBe(true);
-  });
-
-  it("is true for a confidence-only nudge that caused the denial", () => {
-    expect(
-      shouldPenalizeAppliedProposalDenial({
-        appliedAgentProposal: true,
-        preApplyDecision: base({ confidence: 0.652 }),
-        appliedDecision: base({ confidence: 0.648 }),
-        isPreApplyRiskApproved: () => true,
-      }),
-    ).toBe(true);
-  });
-
-  it("is false for a confidence-only nudge when the deterministic decision was already denied", () => {
-    expect(
-      shouldPenalizeAppliedProposalDenial({
-        appliedAgentProposal: true,
-        preApplyDecision: base({ confidence: 0.652 }),
-        appliedDecision: base({ confidence: 0.648 }),
-        isPreApplyRiskApproved: () => false,
-      }),
-    ).toBe(false);
-  });
-
-  it("is false for a >=0.005 same-action nudge when the deterministic decision was already denied", () => {
-    expect(
-      shouldPenalizeAppliedProposalDenial({
-        appliedAgentProposal: true,
-        preApplyDecision: base({ action: "ENTER", confidence: 0.66 }),
-        appliedDecision: base({ action: "ENTER", confidence: 0.65 }),
-        isPreApplyRiskApproved: () => false,
-      }),
-    ).toBe(false);
-  });
-
-  it("is true when the pre-apply decision is unavailable", () => {
-    expect(
-      shouldPenalizeAppliedProposalDenial({
-        appliedAgentProposal: true,
-        preApplyDecision: undefined,
-        appliedDecision: base({ confidence: 0.648 }),
-        isPreApplyRiskApproved: () => false,
-      }),
-    ).toBe(true);
-  });
-});
-
 describe("recordAppliedProposalRiskDenial", () => {
-  it("rejects a queued applied proposal, arms backoff, and records circuit failure", async () => {
-    const rejected: string[] = [];
-    const circuitFailures: number[] = [];
-    const proposalBackoff = new Map<string, ProposalBackoff>();
-    const agentState = {
-      rejectProposal: (id: string) =>
+  it("rejects the applied queued proposal in the DB", async () => {
+    const rejected: Array<[string, string]> = [];
+    const db = {
+      setProposalStatus: (id: string, status: "approved" | "rejected") =>
         Effect.sync(() => {
-          rejected.push(id);
+          rejected.push([id, status]);
+          return true;
         }),
     };
-
-    await Effect.runPromise(
-      recordAppliedProposalRiskDenial(agentState, {
-        penalizeAdvisor: true,
-        appliedQueuedProposalId: "p-risk-1",
-        proposalBackoff,
-        recordCircuitFailure: (now) => {
-          circuitFailures.push(now);
-        },
-        poolAddress: "pool-a",
-        now: 1_000_000,
-        backoff: { baseMs: 60_000, maxMs: 3_600_000 },
-      }),
-    );
-
-    expect(rejected).toEqual(["p-risk-1"]);
-    expect(circuitFailures).toEqual([1_000_000]);
-    const backoff = proposalBackoff.get("pool-a");
-    expect(backoff).toBeDefined();
-    expect(backoff!.failures).toBe(1);
-    expect(backoff!.nextProposalAt).toBeGreaterThan(1_000_000);
+    await Effect.runPromise(recordAppliedProposalRiskDenial(db, "p-risk-1"));
+    expect(rejected).toEqual([["p-risk-1", "rejected"]]);
   });
 
-  it("arms backoff and circuit failure for sync proposals without a queue id", async () => {
-    const rejected: string[] = [];
-    const circuitFailures: number[] = [];
-    const proposalBackoff = new Map<string, ProposalBackoff>();
-    const agentState = {
-      rejectProposal: (id: string) =>
+  it("is a no-op when no queued proposal was applied", async () => {
+    const rejected: Array<[string, string]> = [];
+    const db = {
+      setProposalStatus: (id: string, status: "approved" | "rejected") =>
         Effect.sync(() => {
-          rejected.push(id);
+          rejected.push([id, status]);
+          return true;
         }),
     };
-
-    await Effect.runPromise(
-      recordAppliedProposalRiskDenial(agentState, {
-        penalizeAdvisor: true,
-        appliedQueuedProposalId: undefined,
-        proposalBackoff,
-        recordCircuitFailure: (now) => {
-          circuitFailures.push(now);
-        },
-        poolAddress: "pool-a",
-        now: 1_000_000,
-        backoff: { baseMs: 60_000, maxMs: 3_600_000 },
-      }),
-    );
-
+    await Effect.runPromise(recordAppliedProposalRiskDenial(db, undefined));
     expect(rejected).toEqual([]);
-    expect(circuitFailures).toEqual([1_000_000]);
-    const backoff = proposalBackoff.get("pool-a");
-    expect(backoff).toBeDefined();
-    expect(backoff!.failures).toBe(1);
-  });
-
-  it("is a no-op when penalization is not warranted", async () => {
-    const rejected: string[] = [];
-    const circuitFailures: number[] = [];
-    const proposalBackoff = new Map<string, ProposalBackoff>();
-    const agentState = {
-      rejectProposal: (id: string) =>
-        Effect.sync(() => {
-          rejected.push(id);
-        }),
-    };
-
-    await Effect.runPromise(
-      recordAppliedProposalRiskDenial(agentState, {
-        penalizeAdvisor: false,
-        appliedQueuedProposalId: undefined,
-        proposalBackoff,
-        recordCircuitFailure: (now) => {
-          circuitFailures.push(now);
-        },
-        poolAddress: "pool-a",
-        now: 1_000_000,
-        backoff: { baseMs: 60_000, maxMs: 3_600_000 },
-      }),
-    );
-
-    expect(rejected).toEqual([]);
-    expect(circuitFailures).toEqual([]);
-    expect(proposalBackoff.size).toBe(0);
-  });
-
-  it("rejects a queued no-op echo without arming backoff", async () => {
-    const rejected: string[] = [];
-    const circuitFailures: number[] = [];
-    const proposalBackoff = new Map<string, ProposalBackoff>();
-    const agentState = {
-      rejectProposal: (id: string) =>
-        Effect.sync(() => {
-          rejected.push(id);
-        }),
-    };
-
-    await Effect.runPromise(
-      recordAppliedProposalRiskDenial(agentState, {
-        penalizeAdvisor: false,
-        appliedQueuedProposalId: "p-noop",
-        proposalBackoff,
-        recordCircuitFailure: (now) => {
-          circuitFailures.push(now);
-        },
-        poolAddress: "pool-a",
-        now: 1_000_000,
-        backoff: { baseMs: 60_000, maxMs: 3_600_000 },
-      }),
-    );
-
-    expect(rejected).toEqual(["p-noop"]);
-    expect(circuitFailures).toEqual([]);
-    expect(proposalBackoff.size).toBe(0);
-  });
-
-  it("escalates backoff across repeated penalized cycles without intermediate success", async () => {
-    const proposalBackoff = new Map<string, ProposalBackoff>();
-    const agentState = {
-      rejectProposal: () => Effect.void,
-    };
-    const args = {
-      penalizeAdvisor: true as const,
-      // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-      appliedQueuedProposalId: undefined as string | undefined,
-      proposalBackoff,
-      recordCircuitFailure: () => {},
-      poolAddress: "pool-a",
-      backoff: { baseMs: 60_000, maxMs: 3_600_000 },
-    };
-
-    await Effect.runPromise(
-      recordAppliedProposalRiskDenial(agentState, { ...args, now: 1_000_000 }),
-    );
-    const first = proposalBackoff.get("pool-a");
-    expect(first?.failures).toBe(1);
-
-    await Effect.runPromise(
-      recordAppliedProposalRiskDenial(agentState, { ...args, now: 2_000_000 }),
-    );
-    const second = proposalBackoff.get("pool-a");
-    expect(second?.failures).toBe(2);
-    expect(second!.nextProposalAt).toBeGreaterThan(first!.nextProposalAt);
   });
 });
 

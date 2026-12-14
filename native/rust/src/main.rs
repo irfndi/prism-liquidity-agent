@@ -1,7 +1,7 @@
 //! prismd — paper-first Rust host (Phase 3 stub).
 //!
 //! Owns process lifecycle, config, scan-loop ticks, SQLite reads, and the
-//! call points where Lean kernels + Jev soft consult plug in. TS engine
+//! call points where Lean kernels + System One soft consult plug in. TS engine
 //! remains source of truth until parity is green; this binary only SHADOWS.
 
 use std::env;
@@ -22,7 +22,7 @@ pub fn clamp_fee_il(v: f64) -> f64 {
 }
 
 /// Capital-protection EXIT is never gated — always approved.
-/// Jev scores and confidence thresholds MUST NOT veto this path.
+/// System One scores and confidence thresholds MUST NOT veto this path.
 pub fn exit_approved() -> bool {
     true
 }
@@ -1058,8 +1058,8 @@ fn status_json_body() -> (&'static str, &'static str, String) {
         r#"{"ok":true,"service":"prismd","mode":"shadow"}"#.to_string(),
     )
 }
-/// Jev soft consult: fail-open. `Err` (or disabled) → `None` = "no opinion",
-pub fn jev_soft_gate(enabled: bool, fetched: Result<f64, &str>) -> Option<f64> {
+/// System One soft consult: fail-open. `Err` (or disabled) → `None` = "no opinion",
+pub fn systemone_soft_gate(enabled: bool, fetched: Result<f64, &str>) -> Option<f64> {
     if !enabled {
         return None;
     }
@@ -1508,10 +1508,11 @@ mod lean {
 /// - `SCAN_INTERVAL_MS`: default 600_000, fail-closed outside [10_000, 3_600_000].
 /// - `SQLITE_DB_PATH` (canonical; legacy `SQLITE_PATH` fallback): default `prism.db`.
 /// - `PAPER_PORTFOLIO_USD`: default 10_000, fail-closed below 1.
-/// - `HELIUS_API_KEY`, `TYPESAFE_API_KEY` (`TYPESAFEAI_API` legacy alias),
-///   `JEV_BASE_URL`, `JEV_MODEL`, `JEV_TIMEOUT_MS`: passthrough only — read
-///   from env, never logged; startup reports set/unset at most.
-/// - `JEV_ENABLED`, `LEAN_BIN` (default `prism-kernels`): as before.
+/// - `HELIUS_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+///   `SYSTEMONE_TIMEOUT_MS`: passthrough only — read from env, never logged;
+///   startup reports set/unset at most. The System One endpoint is derived
+///   from `CLOUDFLARE_ACCOUNT_ID` (Cloudflare Clef-2 Workers AI REST).
+/// - `SYSTEMONE_ENABLED`, `LEAN_BIN` (default `prism-kernels`): as before.
 ///
 /// Absent = documented default; present-but-garbage = `Err` (fail-closed:
 /// `main` exits non-zero rather than shadowing with a guessed value).
@@ -1710,11 +1711,10 @@ mod config {
         pub sqlite_path: String,
         pub scan_interval_ms: u64,
         pub paper_portfolio_usd: f64,
-        pub jev_enabled: bool,
-        pub jev_api_key: String,
-        pub jev_base_url: String,
-        pub jev_model: String,
-        pub jev_timeout_ms: u64,
+        pub systemone_enabled: bool,
+        pub cloudflare_account_id: String,
+        pub cloudflare_api_token: String,
+        pub systemone_timeout_ms: u64,
         pub lean_bin: String,
         pub min_yield_exit_age_ms: i64,
         pub paper_trading: bool,
@@ -1849,32 +1849,25 @@ mod config {
         }
     }
 
-    pub fn parse_jev_base_url(raw: Option<&str>) -> String {
-        raw.map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("https://api.typesafe.ai/v1/systemone")
-            .to_string()
+    /// Trim-or-empty for Cloudflare credential env vars (`CLOUDFLARE_ACCOUNT_ID`,
+    /// `CLOUDFLARE_API_TOKEN`); absent/blank resolves to empty = no credentials.
+    pub fn parse_cloudflare_credential(raw: Option<&str>) -> String {
+        raw.map(str::trim).unwrap_or_default().to_string()
     }
 
-    pub fn parse_jev_model(raw: Option<&str>) -> String {
-        raw.map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("jev-latest")
-            .to_string()
-    }
-
-    pub fn parse_jev_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
+    /// Mirrors engine/config-service.ts validatedNumber("SYSTEMONE_TIMEOUT_MS", 1_000, 10_000, 60_000).
+    pub fn parse_systemone_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
         let Some(value) = raw else {
             return Ok(10_000);
         };
         let parsed: u64 = value
             .trim()
             .parse()
-            .map_err(|_| format!("JEV_TIMEOUT_MS={value:?} is not a number"))?;
+            .map_err(|_| format!("SYSTEMONE_TIMEOUT_MS={value:?} is not a number"))?;
         if (1_000..=60_000).contains(&parsed) {
             Ok(parsed)
         } else {
-            Err("JEV_TIMEOUT_MS must be between 1000 and 60000".into())
+            Err("SYSTEMONE_TIMEOUT_MS must be between 1000 and 60000".into())
         }
     }
 
@@ -2783,16 +2776,6 @@ mod config {
         }
     }
 
-    pub(super) fn resolve_jev_api_key(canonical: Option<&str>, legacy: Option<&str>) -> String {
-        [canonical, legacy]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .find(|value| !value.is_empty())
-            .unwrap_or_default()
-            .to_string()
-    }
-
     impl Config {
         pub fn from_env() -> Result<Self, String> {
             let pool_pnl_kill_switch_cooldown_ms = parse_pool_pnl_kill_switch_cooldown_ms(
@@ -2816,14 +2799,16 @@ mod config {
                 paper_portfolio_usd: parse_paper_portfolio_usd(
                     env::var("PAPER_PORTFOLIO_USD").ok().as_deref(),
                 )?,
-                jev_enabled: flag("JEV_ENABLED"),
-                jev_api_key: resolve_jev_api_key(
-                    env::var("TYPESAFE_API_KEY").ok().as_deref(),
-                    env::var("TYPESAFEAI_API").ok().as_deref(),
+                systemone_enabled: flag("SYSTEMONE_ENABLED"),
+                cloudflare_account_id: parse_cloudflare_credential(
+                    env::var("CLOUDFLARE_ACCOUNT_ID").ok().as_deref(),
                 ),
-                jev_base_url: parse_jev_base_url(env::var("JEV_BASE_URL").ok().as_deref()),
-                jev_model: parse_jev_model(env::var("JEV_MODEL").ok().as_deref()),
-                jev_timeout_ms: parse_jev_timeout_ms(env::var("JEV_TIMEOUT_MS").ok().as_deref())?,
+                cloudflare_api_token: parse_cloudflare_credential(
+                    env::var("CLOUDFLARE_API_TOKEN").ok().as_deref(),
+                ),
+                systemone_timeout_ms: parse_systemone_timeout_ms(
+                    env::var("SYSTEMONE_TIMEOUT_MS").ok().as_deref(),
+                )?,
                 lean_bin: env::var("LEAN_BIN").unwrap_or_else(|_| "prism-kernels".into()),
                 min_yield_exit_age_ms: parse_min_yield_exit_age_ms(
                     env::var("MIN_YIELD_EXIT_AGE_MS").ok().as_deref(),
@@ -2981,37 +2966,69 @@ mod config {
     }
 }
 
-/// Jev advisory client. The HTTP transport is shadow-only: every failure
-/// collapses to `None`, and no score can veto ENTER or EXIT.
-mod jev {
+/// System One advisory client (Cloudflare Clef-2 via Workers AI REST).
+/// Shadow-only: every failure collapses to `None`, and no score can veto
+/// ENTER or EXIT. Mirrors `engine/systemone-service.ts`: endpoint derived
+/// from the Cloudflare account id, Bearer token auth, and the REST
+/// `{result:{answers}}` envelope (direct `{answers}` also accepted).
+mod systemone {
     use reqwest::blocking::Client;
     use serde_json::{json, Value};
     use std::time::Duration;
 
+    /// Clef-2 model id, mirroring `SYSTEMONE_MODEL` in engine/systemone-service.ts.
+    pub const SYSTEMONE_MODEL: &str = "clef-2";
+
+    /// Workers AI REST endpoint for Clef-2, mirroring `systemOneEndpoint` in TS.
+    pub fn systemone_endpoint(account_id: &str) -> String {
+        format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/@cf/cloudflare/{SYSTEMONE_MODEL}",
+            account_id.trim()
+        )
+    }
+
     /// Advisory score consult: `Some(score)` in [0,1], or `None` = no opinion.
-    pub trait JevClient {
+    pub trait SystemOneClient {
         fn consult(&self, positions: i64) -> Option<f64>;
     }
 
-    pub struct HttpJev {
+    pub struct HttpSystemOne {
         enabled: bool,
-        api_key: String,
-        base_url: String,
-        model: String,
+        endpoint: String,
+        api_token: String,
         max_positions: i64,
         client: Option<Client>,
     }
 
-    impl HttpJev {
+    impl HttpSystemOne {
+        /// Build from Cloudflare credentials; the endpoint is derived from
+        /// `account_id`. Missing credentials (blank account id or token)
+        /// leave the client disabled — `consult` is a no-op `None`, never HTTP.
         pub fn new(
             enabled: bool,
-            api_key: &str,
-            base_url: &str,
-            model: &str,
+            account_id: &str,
+            api_token: &str,
             timeout_ms: u64,
             max_positions: i64,
         ) -> Self {
-            let client = if enabled && !api_key.trim().is_empty() {
+            let endpoint = if account_id.trim().is_empty() {
+                String::new()
+            } else {
+                systemone_endpoint(account_id)
+            };
+            Self::with_endpoint(enabled, &endpoint, api_token, timeout_ms, max_positions)
+        }
+
+        /// Build against an explicit endpoint (loopback test stubs, mirroring
+        /// the TS injectable-fetch seam). Same credential gating as `new`.
+        pub fn with_endpoint(
+            enabled: bool,
+            endpoint: &str,
+            api_token: &str,
+            timeout_ms: u64,
+            max_positions: i64,
+        ) -> Self {
+            let client = if enabled && !endpoint.trim().is_empty() && !api_token.trim().is_empty() {
                 crate::install_ring_provider();
                 Client::builder()
                     .timeout(Duration::from_millis(timeout_ms))
@@ -3022,9 +3039,8 @@ mod jev {
             };
             Self {
                 enabled,
-                api_key: api_key.trim().to_string(),
-                base_url: base_url.trim().to_string(),
-                model: model.trim().to_string(),
+                endpoint: endpoint.trim().to_string(),
+                api_token: api_token.trim().to_string(),
                 max_positions,
                 client,
             }
@@ -3032,31 +3048,61 @@ mod jev {
     }
 
     fn stress_score(body: Value) -> Option<f64> {
-        let answers = body.get("answers")?.as_object()?;
+        // Workers AI REST wraps the model output in `result`; the binding
+        // returns it directly. Accept both envelopes (TS parseSystemOneBody).
+        let result = body
+            .get("result")
+            .filter(|value| value.is_object())
+            .unwrap_or(&body);
+        let answers = result.get("answers")?.as_object()?;
         let answer = answers.get("regime_stress")?.as_object()?;
         let score = answer.get("noul")?.as_f64()?;
         (score.is_finite() && (0.0..=1.0).contains(&score)).then_some(score)
     }
 
-    impl JevClient for HttpJev {
+    impl SystemOneClient for HttpSystemOne {
         fn consult(&self, positions: i64) -> Option<f64> {
-            if !self.enabled || self.api_key.is_empty() || positions >= self.max_positions {
+            if !self.enabled
+                || self.api_token.is_empty()
+                || self.endpoint.is_empty()
+                || positions >= self.max_positions
+            {
                 return None;
             }
             let client = self.client.as_ref()?;
+            // Same four questions/criteria as engine/systemone-service.ts.
+            // The Rust shadow only has portfolio-level state to send and
+            // consumes the regime_stress noul, exactly as before.
             let body = json!({
+                "model": SYSTEMONE_MODEL,
                 "state": { "portfolio": { "openPositions": positions } },
-                "model": self.model,
                 "questions": {
+                    "deposit_pick": {
+                        "type": "choice",
+                        "instructions": "Which DLMM deposit distribution best fits this pool regime?",
+                        "criteria": {
+                            "spot": "Uniform distribution; high-volatility chop or no clear trend",
+                            "curve": "Concentrated around the active bin; calm/mean-reverting",
+                            "bidask": "Edge-weighted; dominant directional trend",
+                        },
+                    },
+                    "toxic_flow": {
+                        "type": "noul",
+                        "instructions": "Is current volume toxic directional flow LPs should avoid (rather than organic fee-rich trading)?",
+                    },
+                    "recovery_hold": {
+                        "type": "noul",
+                        "instructions": "If out of range, is near-term mean reversion back into range likely enough to hold rather than rebalance?",
+                    },
                     "regime_stress": {
                         "type": "noul",
-                        "instructions": "Is the portfolio in systemic stress where new capital should pause?"
-                    }
+                        "instructions": "Is this pool in systemic stress (manipulation, drain, spike shape) where new capital should pause?",
+                    },
                 }
             });
             let response = client
-                .post(&self.base_url)
-                .bearer_auth(&self.api_key)
+                .post(&self.endpoint)
+                .bearer_auth(&self.api_token)
                 .json(&body)
                 .send()
                 .ok()?;
@@ -3099,10 +3145,27 @@ mod jev {
                     .unwrap_or(0);
                 let header_end = request.find("\r\n\r\n").expect("header end");
                 let received = request.len() - header_end - 4;
+                let mut full_request = request.into_owned();
                 if received < content_length {
                     let mut remaining = vec![0u8; content_length - received];
                     socket.read_exact(&mut remaining).expect("read body");
+                    full_request.push_str(&String::from_utf8_lossy(&remaining));
                 }
+                // Clef-2 body: model id + the four-question set (TS parity).
+                assert!(full_request.contains("\"clef-2\""), "body: {full_request}");
+                assert!(
+                    full_request.contains("deposit_pick"),
+                    "body: {full_request}"
+                );
+                assert!(full_request.contains("toxic_flow"), "body: {full_request}");
+                assert!(
+                    full_request.contains("recovery_hold"),
+                    "body: {full_request}"
+                );
+                assert!(
+                    full_request.contains("regime_stress"),
+                    "body: {full_request}"
+                );
                 write!(
                     socket,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -3114,27 +3177,59 @@ mod jev {
         }
 
         #[test]
-        fn http_consult_parses_stress_and_fails_open() {
-            let url = serve_once("200 OK", r#"{"answers":{"regime_stress":{"noul":0.72}}}"#);
-            let jev = HttpJev::new(true, "secret", &url, "jev-latest", 1_000, 3);
-            assert_eq!(jev.consult(1), Some(0.72));
-            assert_eq!(jev.consult(3), None);
+        fn http_consult_parses_rest_envelope_and_fails_open() {
+            // Workers AI REST envelope: {result:{answers:{...}}}
+            let url = serve_once(
+                "200 OK",
+                r#"{"result":{"answers":{"regime_stress":{"noul":0.72}}}}"#,
+            );
+            let client = HttpSystemOne::with_endpoint(true, &url, "secret", 1_000, 3);
+            assert_eq!(client.consult(1), Some(0.72));
+            assert_eq!(client.consult(3), None);
 
-            let invalid = serve_once("200 OK", r#"{"answers":{"regime_stress":{"noul":2}}}"#);
-            let jev = HttpJev::new(true, "secret", &invalid, "jev-latest", 1_000, 3);
-            assert_eq!(jev.consult(1), None);
+            // Direct envelope (no result wrapper) still parses.
+            let url = serve_once("200 OK", r#"{"answers":{"regime_stress":{"noul":0.5}}}"#);
+            let client = HttpSystemOne::with_endpoint(true, &url, "secret", 1_000, 3);
+            assert_eq!(client.consult(1), Some(0.5));
+
+            let invalid = serve_once(
+                "200 OK",
+                r#"{"result":{"answers":{"regime_stress":{"noul":2}}}}"#,
+            );
+            let client = HttpSystemOne::with_endpoint(true, &invalid, "secret", 1_000, 3);
+            assert_eq!(client.consult(1), None);
 
             let limited = serve_once("429 Too Many Requests", "{}");
-            let jev = HttpJev::new(true, "secret", &limited, "jev-latest", 1_000, 3);
-            assert_eq!(jev.consult(1), None);
+            let client = HttpSystemOne::with_endpoint(true, &limited, "secret", 1_000, 3);
+            assert_eq!(client.consult(1), None);
         }
 
         #[test]
-        fn disabled_or_missing_key_never_calls_http() {
-            let jev = HttpJev::new(false, "secret", "http://127.0.0.1:1", "jev-latest", 10, 3);
-            assert_eq!(jev.consult(1), None);
-            let jev = HttpJev::new(true, "", "http://127.0.0.1:1", "jev-latest", 10, 3);
-            assert_eq!(jev.consult(1), None);
+        fn endpoint_derives_from_account_id() {
+            assert_eq!(
+                systemone_endpoint("acct123"),
+                "https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/cloudflare/clef-2"
+            );
+            assert_eq!(
+                systemone_endpoint("  acct123  "),
+                systemone_endpoint("acct123")
+            );
+        }
+
+        #[test]
+        fn disabled_or_missing_credentials_never_calls_http() {
+            // Disabled flag.
+            let client = HttpSystemOne::new(false, "acct", "secret", 10, 3);
+            assert_eq!(client.consult(1), None);
+            // Missing account id (endpoint cannot be derived).
+            let client = HttpSystemOne::new(true, "", "secret", 10, 3);
+            assert_eq!(client.consult(1), None);
+            // Missing API token.
+            let client = HttpSystemOne::new(true, "acct", "", 10, 3);
+            assert_eq!(client.consult(1), None);
+            // Blank-whitespace credentials trim to missing.
+            let client = HttpSystemOne::new(true, "  ", "  ", 10, 3);
+            assert_eq!(client.consult(1), None);
         }
     }
 }
@@ -4100,21 +4195,20 @@ fn fee_il_shadows_capped(
 }
 
 fn tick(cfg: &config::Config, n: u64) {
-    use crate::jev::JevClient;
+    use crate::systemone::SystemOneClient;
     let count = positions_count(&cfg.sqlite_path);
-    // Jev soft consult. Full-book and disabled/missing-key cases skip HTTP.
-    let jev: Option<f64> = jev::HttpJev::new(
-        cfg.jev_enabled,
-        &cfg.jev_api_key,
-        &cfg.jev_base_url,
-        &cfg.jev_model,
-        cfg.jev_timeout_ms,
+    // System One soft consult. Full-book and disabled/missing-credential cases skip HTTP.
+    let systemone: Option<f64> = systemone::HttpSystemOne::new(
+        cfg.systemone_enabled,
+        &cfg.cloudflare_account_id,
+        &cfg.cloudflare_api_token,
+        cfg.systemone_timeout_ms,
         cfg.max_open_positions,
     )
     .consult(count);
     // EXIT path stays ungated regardless of soft signals.
     debug_assert!(exit_approved());
-    println!("[prismd] tick={n} positions={count} jev={jev:?} exit_free=true");
+    println!("[prismd] tick={n} positions={count} systemone={systemone:?} exit_free=true");
     // Rolling-PnL halt shadow (gate 2a): computed ONCE per tick from the
     // closed-position ledger like TS `evaluateCycleRealizedPnlHalt` — while
     // halted, TS pauses every new-capital ENTER (EXIT/REBALANCE stay free).
@@ -5652,8 +5746,8 @@ fn main() {
     } else {
         "unset"
     };
-    let jev_key =
-        if env::var_os("TYPESAFE_API_KEY").is_some() || env::var_os("TYPESAFEAI_API").is_some() {
+    let systemone_key =
+        if !cfg.cloudflare_account_id.is_empty() && !cfg.cloudflare_api_token.is_empty() {
             "set"
         } else {
             "unset"
@@ -5664,11 +5758,11 @@ fn main() {
         "set"
     };
     println!(
-        "[prismd] paper shadow: sqlite={} interval_ms={} paper_usd={} jev={} lean_kernels={} helius={helius} jev_key={jev_key} jup_key={jup_key}",
+        "[prismd] paper shadow: sqlite={} interval_ms={} paper_usd={} systemone={} lean_kernels={} helius={helius} systemone_key={systemone_key} jup_key={jup_key}",
         cfg.sqlite_path,
         cfg.scan_interval_ms,
         cfg.paper_portfolio_usd,
-        cfg.jev_enabled,
+        cfg.systemone_enabled,
         cfg.lean_bin
     );
     lean_health_check(&cfg.lean_bin);
@@ -7504,23 +7598,26 @@ mod tests {
 
     #[test]
     fn exit_always_approved_never_gated() {
-        // Capital protection: no confidence threshold, no Jev veto — always free.
+        // Capital protection: no confidence threshold, no System One veto — always free.
         assert!(exit_approved());
-        let jev: Option<f64> = jev_soft_gate(true, Ok(0.01));
-        assert!(exit_approved(), "low jev score {jev:?} must not gate EXIT");
-        let jev_none: Option<f64> = jev_soft_gate(true, Err("down"));
+        let systemone: Option<f64> = systemone_soft_gate(true, Ok(0.01));
         assert!(
             exit_approved(),
-            "jev outage {jev_none:?} must not gate EXIT"
+            "low systemone score {systemone:?} must not gate EXIT"
+        );
+        let systemone_none: Option<f64> = systemone_soft_gate(true, Err("down"));
+        assert!(
+            exit_approved(),
+            "systemone outage {systemone_none:?} must not gate EXIT"
         );
     }
 
     #[test]
-    fn jev_fail_open() {
-        assert_eq!(jev_soft_gate(false, Ok(0.9)), None); // disabled → no opinion
-        assert_eq!(jev_soft_gate(true, Err("timeout")), None); // error → no opinion
-        assert_eq!(jev_soft_gate(true, Err("not wired")), None);
-        assert_eq!(jev_soft_gate(true, Ok(0.72)), Some(0.72)); // pass-through only
+    fn systemone_fail_open() {
+        assert_eq!(systemone_soft_gate(false, Ok(0.9)), None); // disabled → no opinion
+        assert_eq!(systemone_soft_gate(true, Err("timeout")), None); // error → no opinion
+        assert_eq!(systemone_soft_gate(true, Err("not wired")), None);
+        assert_eq!(systemone_soft_gate(true, Ok(0.72)), Some(0.72)); // pass-through only
     }
 
     /// Mirrors `bench/lean-parity-harness.ts`'s `isLeanAvailable`: skip (do
@@ -7646,18 +7743,27 @@ mod tests {
     }
 
     #[test]
-    fn jev_key_skips_blank_canonical_before_legacy_alias() {
-        use super::config::resolve_jev_api_key;
-        assert_eq!(
-            resolve_jev_api_key(Some("  "), Some(" legacy-key ")),
-            "legacy-key"
-        );
-        assert_eq!(
-            resolve_jev_api_key(Some(" canonical-key "), Some("legacy-key")),
-            "canonical-key"
-        );
-        assert_eq!(resolve_jev_api_key(None, Some("legacy-key")), "legacy-key");
-        assert_eq!(resolve_jev_api_key(Some(""), None), "");
+    fn cloudflare_credential_trims_and_defaults_empty() {
+        use super::config::parse_cloudflare_credential;
+        assert_eq!(parse_cloudflare_credential(Some(" acct ")), "acct");
+        assert_eq!(parse_cloudflare_credential(Some("  ")), "");
+        assert_eq!(parse_cloudflare_credential(Some("")), "");
+        assert_eq!(parse_cloudflare_credential(None), "");
+    }
+
+    #[test]
+    fn systemone_timeout_defaults_and_fails_closed() {
+        use super::config::parse_systemone_timeout_ms;
+        // Mirrors validatedNumber("SYSTEMONE_TIMEOUT_MS", 1_000, 10_000, 60_000).
+        assert_eq!(parse_systemone_timeout_ms(None), Ok(10_000));
+        assert_eq!(parse_systemone_timeout_ms(Some("1000")), Ok(1_000)); // min edge
+        assert_eq!(parse_systemone_timeout_ms(Some("60000")), Ok(60_000)); // max edge
+        for bad in ["", "abc", "0", "999", "60001", "-1"] {
+            assert!(
+                parse_systemone_timeout_ms(Some(bad)).is_err(),
+                "systemone timeout {bad:?} must fail closed"
+            );
+        }
     }
 
     #[test]
@@ -9272,11 +9378,10 @@ mod tests {
             sqlite_path: path_str.clone(),
             scan_interval_ms: 10_000,
             paper_portfolio_usd: 10_000.0,
-            jev_enabled: false,
-            jev_api_key: String::new(),
-            jev_base_url: "https://api.typesafe.ai/v1/systemone".into(),
-            jev_model: "jev-latest".into(),
-            jev_timeout_ms: 10_000,
+            systemone_enabled: false,
+            cloudflare_account_id: String::new(),
+            cloudflare_api_token: String::new(),
+            systemone_timeout_ms: 10_000,
             lean_bin: "definitely-not-a-real-binary".to_string(),
             min_yield_exit_age_ms: 43_200_000,
             paper_trading: true,

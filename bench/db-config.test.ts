@@ -55,6 +55,16 @@ function baseConfig(): AppConfig {
     idleRedeployEnabled: false,
     idleRedeployThresholdUsd: 500,
     idleRedeployMaxSizeUsd: 2_000,
+    systemOneEnabled: false,
+    systemOneTimeoutMs: 10_000,
+    systemOneCacheTtlMs: 2_700_000,
+    systemOneStressHalveEnabled: false,
+    systemOneStressHalveThreshold: 0.35,
+    agentProposalMode: "autonomous",
+    agentProposalStaleMs: 1_800_000,
+    agentProposalMaxQueueSize: 50,
+    agentProposalMaxPositionSizePct: 0.4,
+    agentProposalMinConfidence: 0.65,
   });
 }
 
@@ -202,6 +212,47 @@ describe("parseDbConfigValue", () => {
     expect(parseDbConfigValue(num, "abc")).toBeNull();
     // empty
     expect(parseDbConfigValue(num, "  ")).toBeNull();
+  });
+
+  it("parses enum kinds against the allowed values only", () => {
+    const mode = {
+      envKey: "AGENT_PROPOSAL_MODE",
+      kind: "enum",
+      field: "agentProposalMode",
+      values: ["autonomous", "supervised"],
+    } as const;
+    expect(parseDbConfigValue(mode, "supervised")).toBe("supervised");
+    expect(parseDbConfigValue(mode, "autonomous")).toBe("autonomous");
+    expect(parseDbConfigValue(mode, "veto")).toBeNull();
+    expect(parseDbConfigValue(mode, "full")).toBeNull();
+  });
+
+  it("registers the System One + proposal knobs (credentials stay out)", () => {
+    expect(findDbConfigSpec("SYSTEMONE_ENABLED")?.field).toBe("systemOneEnabled");
+    expect(findDbConfigSpec("SYSTEMONE_CACHE_TTL_MS")?.field).toBe("systemOneCacheTtlMs");
+    expect(findDbConfigSpec("SYSTEMONE_STRESS_HALVE_THRESHOLD")?.field).toBe(
+      "systemOneStressHalveThreshold",
+    );
+    expect(findDbConfigSpec("AGENT_PROPOSAL_MODE")?.kind).toBe("enum");
+    expect(findDbConfigSpec("CLOUDFLARE_API_TOKEN")).toBeUndefined();
+    expect(findDbConfigSpec("CLOUDFLARE_ACCOUNT_ID")).toBeUndefined();
+  });
+
+  it("applies System One + proposal-mode DB overrides", () => {
+    const base = baseConfig();
+    const applied = applyDbConfigOverrides(
+      base,
+      new Map([
+        [dbConfigKey("SYSTEMONE_ENABLED"), "true"],
+        [dbConfigKey("SYSTEMONE_CACHE_TTL_MS"), "60000"],
+        [dbConfigKey("AGENT_PROPOSAL_MODE"), "supervised"],
+        [dbConfigKey("AGENT_PROPOSAL_STALE_MS"), "600000"],
+      ]),
+    );
+    expect(applied.systemOneEnabled).toBe(true);
+    expect(applied.systemOneCacheTtlMs).toBe(60_000);
+    expect(applied.agentProposalMode).toBe("supervised");
+    expect(applied.agentProposalStaleMs).toBe(600_000);
   });
 });
 

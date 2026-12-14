@@ -5,6 +5,12 @@
 # DUST 5, STOP 0.15 / TRL 0.10×2, OOR 4h→12h, MIN_REENTRY 2h, FEE_DENSITY true,
 # DRIFT -8, MIN_YIELD_AGE 4h, RUG 7d, TOKEN-BLOCK 1h, ALLOW_TRANSFER_FEE false).
 # Apply as: prism config profile profiles/paper-aggressive.yaml && prism dev
+# Portfolio basis: $10,000 code default (PAPER_PORTFOLIO_USD not pinned here).
+# RPC pacing: RPC_MIN_INTERVAL_MS=250 is the public-safe code default; paid
+# Helius users may override it in .env only.
+# Lanes: mass features every profile shares = market-scan, TA gates, IL
+# protection, fee compounding. Opt-in lanes SELECTED by this profile: none
+# (hot-window/launch/runner/fallen-angel/rotation all OFF below, explicitly).
 SCAN_INTERVAL_MS: 60000
 MARKET_SCAN_ENABLED: true
 MARKET_SCAN_REFRESH_INTERVAL_MS: 600000
@@ -47,7 +53,8 @@ REALIZED_PNL_HALT_ENABLED: true
 REALIZED_PNL_HALT_WINDOW: 100
 REALIZED_PNL_HALT_THRESHOLD_USD: -20
 ENABLE_POOL_DISCOVERY: false
-RPC_MIN_INTERVAL_MS: 100
+# Public-safe pacing (code default 250); paid-Helius override belongs in .env.
+RPC_MIN_INTERVAL_MS: 250
 ENABLE_SNAPSHOT_CAPTURE: true
 # Do not set PAPER_TRADING here — keep the global default (paper) and
 # promote a lane to live only after paper halt stays green over ≥100 closes.

@@ -1,11 +1,14 @@
 import { Command } from "commander";
 import fs from "fs";
+import { Effect } from "effect";
 import { requireRegistered, type PrismCredentials } from "./api.js";
 import { acquireLock, releaseLock, LOCKFILE_PATH } from "./lockfile.js";
 import { runEngine } from "../engine/run-engine.js";
-import { reportDevStartTelemetry } from "./dev-telemetry.js";
+import { reportDevStartTelemetry, isTelemetryOptedIn } from "./dev-telemetry.js";
+import { evaluateFirstRunGate, isLiveMode } from "./dev-preflight.js";
 import { getPrismEnvPath } from "../engine/paths.js";
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
+import { ConfigService, ConfigLive } from "../engine/config-service.js";
 import bs58 from "bs58";
 
 /**
@@ -26,9 +29,7 @@ function hasDecodableWallet(candidate: string | null): boolean {
 }
 
 function requireLiveWallet(): void {
-  const paperRaw = (process.env.PAPER_TRADING ?? "").trim().toLowerCase();
-  const live = paperRaw === "false" || paperRaw === "0" || paperRaw === "no";
-  if (!live) return;
+  if (!isLiveMode(process.env.PAPER_TRADING)) return;
   const candidate = (process.env.WALLET_PRIVATE_KEY ?? "").trim() || loadKeystoreSecretKeyBase58();
   if (hasDecodableWallet(candidate)) return;
   console.error(
@@ -42,9 +43,8 @@ function requireLiveWallet(): void {
 }
 
 /**
- * AX preflight (warn-only): name the three zero-pool/no-RPC traps before the
- * engine starts looping silently (postinstall .env has no RPC keys; a fresh
- * `prism dev` without setup scans nothing forever).
+ * Preflight warnings: name the no-RPC trap before the engine starts looping
+ * silently. The zero-pool trap is a hard gate (see enforceFirstRunGate).
  */
 function preflightWarnings(): void {
   const envPath = getPrismEnvPath();
@@ -62,19 +62,53 @@ function preflightWarnings(): void {
       "⚠️  No SOLANA_RPC_URL or HELIUS_API_KEY configured — engine falls back to the public RPC (rate-limited). Run 'prism setup --non-interactive --rpc-url=<URL>' to fix.",
     );
   }
-  const hasPoolSource =
-    (process.env.WATCHLIST_POOLS ?? "").trim() !== "" ||
-    process.env.MARKET_SCAN_ENABLED === "true" ||
-    process.env.ENABLE_POOL_DISCOVERY === "true";
-  if (!hasPoolSource) {
-    console.warn(
-      "⚠️  No pool source configured (WATCHLIST_POOLS empty, MARKET_SCAN_ENABLED and ENABLE_POOL_DISCOVERY off) — the engine will scan zero pools. Run 'prism setup' or set MARKET_SCAN_ENABLED=true.",
-    );
+}
+
+/**
+ * First-run gate: load the effective config (same ConfigLive path doctor
+ * uses) and refuse to start when no pool source exists anywhere — a fresh
+ * `prism dev` without setup would otherwise scan zero pools forever.
+ * `--allow-empty-scan` is the explicit opt-out. A config-load failure does
+ * not block here: run-engine reports the precise defect at startup.
+ */
+async function enforceFirstRunGate(allowEmptyScan: boolean): Promise<void> {
+  let config: Awaited<ReturnType<typeof loadEffectiveConfig>>;
+  try {
+    config = await loadEffectiveConfig();
+  } catch {
+    return;
   }
+  const gate = evaluateFirstRunGate(
+    {
+      watchlistPools: config.watchlistPools,
+      marketScanEnabled: config.marketScanEnabled,
+      enablePoolDiscovery: config.enablePoolDiscovery,
+    },
+    allowEmptyScan,
+  );
+  if (!gate.allowed) {
+    console.error(gate.message);
+    process.exit(1);
+  }
+  if (allowEmptyScan) {
+    console.warn("⚠️  --allow-empty-scan: starting with no pool source configured.");
+  }
+}
+
+async function loadEffectiveConfig() {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* ConfigService;
+      }),
+      ConfigLive,
+    ),
+  );
 }
 
 interface DevCommandOptions {
   exitLive: boolean;
+  allowEmptyScan: boolean;
 }
 
 export const devCommand = new Command("dev")
@@ -84,15 +118,24 @@ export const devCommand = new Command("dev")
     "Execute live on-chain EXIT transactions even in paper mode (requires wallet — sends real transactions)",
     false,
   )
+  .option(
+    "--allow-empty-scan",
+    "Start even with no pool source configured (watchlist empty, market scan and discovery off)",
+    false,
+  )
   .action(async (options: DevCommandOptions) => {
     requireLiveWallet();
     let creds: PrismCredentials | null = null;
     try {
       creds = await requireRegistered(true);
     } catch (err) {
-      console.warn(
-        `Continuing without a Prism account (${err instanceof Error ? err.message : String(err)}). Cloud features stay disabled; dev continues locally.`,
-      );
+      // Local-first: account/telemetry warnings stay silent unless telemetry
+      // was explicitly opted into (PRISM_TELEMETRY).
+      if (isTelemetryOptedIn()) {
+        console.warn(
+          `Continuing without a Prism account (${err instanceof Error ? err.message : String(err)}). Cloud features stay disabled; dev continues locally.`,
+        );
+      }
     }
 
     await reportDevStartTelemetry(creds?.userId ?? "local");
@@ -140,6 +183,7 @@ export const devCommand = new Command("dev")
     process.on("exit", () => cleanup());
 
     preflightWarnings();
+    await enforceFirstRunGate(options.allowEmptyScan === true);
     console.log("Starting Prism trading agent...");
     await runEngine();
     // runEngine blocks until the engine exits; the following line is only

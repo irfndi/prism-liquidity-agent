@@ -1,427 +1,223 @@
 # Agent Harness Integration
 
-Prism is designed to be operated by AI agent harnesses (OpenClaw, Hermes, acpx, custom agents) as well as humans. The Cloudflare infrastructure is already deployed — agents only need to clone, register, and start the agent.
+Prism is operated by an external agent harness (OpenCode, pi, Claude Code,
+OpenClaw, Hermes, acpx, or a script/cron job). Control flows **one way**:
+the harness owns its own loop, context compaction, and scheduling
+(cron/heartbeats); it drives Prism through the `prism` CLI and the in-tree
+MCP server. Prism never connects back, never runs a prompt loop, and never
+pushes check-ins — the deterministic daemon keeps scanning locally and only
+ever reads inert proposal rows the harness (or a human) wrote to the DB.
 
-## Supported Agent Platforms
+Setup and dev are local-first: no cloud account is required. Registration
+only owns opt-in cloud features (telemetry, cloud feedback, Telegram).
+Telegram remains optional.
 
-Every harness operates Prism through the `prism` CLI plus the auto-discovered skill
-files. On top of that, harnesses that implement a supported runtime protocol can plug
-into Prism's opt-in *decision overlay* (`AGENTIC_MODE=true`) to review decisions and
-receive check-ins/alerts — see the
-[README agent runtime overlay](../README.md#agent-runtime-overlay) for the env vars.
+## Surfaces
 
-| Platform / runtime | Operating boundary | Decision review (`AGENTIC_MODE=true`) |
-| ------------------ | ------------------ | ------------------------------------- |
-| Hermes | CLI + `skills/prism-hermes/` | **ACP** (`AGENT_RUNTIME=hermes`, `hermes acp`) |
-| OpenClaw | CLI + `skills/prism-openclaw/` | **Gateway WebSocket** (`AGENT_RUNTIME=openclaw`, gateway protocol v4 / OpenClaw >= 2026.7.1, token required) |
-| Any [ACP](https://agentclientprotocol.com) agent (Claude Code, Codex CLI, Gemini CLI, OpenCode, …) | CLI | **ACP** via `AGENT_ACP_COMMAND` / `AGENT_ACP_ARGS` |
-| acpx / custom | CLI wrapper / `skills/prism/` | ACP (above), or the local **MCP server** / HTTP pull interfaces |
-
-Decision review is performed by the ACP runtime or the OpenClaw gateway. Independently,
-the HTTP delivery transports — the OpenClaw webhook (`AGENT_OPENCLAW_WEBHOOK_URL`) and
-the Hermes HTTP API (`AGENT_HERMES_API_URL`) — fan out **alerts and check-ins** when
-configured; they do not review decisions.
-
-## Skills (auto-discovered by agent harnesses)
-
-Prism ships two kinds of skill files:
-
-1. **Installation guide skills** — teach the agent harness how to install Prism. These live in [`marketplaces/`](../marketplaces/) and [`.agents/skills/`](../.agents/skills/).
-2. **Runtime skills** — let the agent harness query and receive alerts from a running Prism instance. These live in [`skills/prism/`](../skills/prism/), [`skills/prism-openclaw/`](../skills/prism-openclaw/), and [`skills/prism-hermes/`](../skills/prism-hermes/).
-
-### Installation guide skills
-
-| Harness | Local install path | Skill file |
-|---|---|---|
-| OpenCode | `~/.config/opencode/skills/prism-install/SKILL.md` | [`marketplaces/opencode/SKILL.md`](../marketplaces/opencode/SKILL.md) |
-| OpenClaw | `~/.openclaw/skills/prism-install/SKILL.md` | [`marketplaces/openclaw/SKILL.md`](../marketplaces/openclaw/SKILL.md) |
-| Hermes | `~/.hermes/skills/software-development/prism-install/SKILL.md` | [`marketplaces/hermes/SKILL.md`](../marketplaces/hermes/SKILL.md) |
-| acpx / custom | `~/.agents/skills/prism-install.md` | [`.agents/skills/prism-install.md`](../.agents/skills/prism-install.md) — independent source; edit directly |
+| Surface | Entry point | Direction | Notes |
+| ------- | ----------- | --------- | ----- |
+| CLI proposal queue | `prism propose`, `prism proposals`, `prism approve`, `prism reject` | Harness/human → Prism (write) | Canonical write path. Always one JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field. |
+| MCP server | `prism mcp` (stdio) | Harness → Prism (read + propose) | Official SDK, DB-backed. Works with the daemon stopped; no wallet key needed. **No approve tool** — approval is CLI-only. |
+| HTTP status API | `AGENT_HTTP_PORT` (loopback, GET-only) | Prism → harness (read) | `/health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy`. Non-GET → 405. |
+| Incident close | `prism close <positionId>` | Human/harness → Prism (write) | Direct on-chain EXIT + ledger close, bypasses the queue entirely. |
+| Skill | `skills/prism/SKILL.md` | Harness config | Operating contract for CLI-first harnesses (also linked at `.agents/skills/prism`). |
 
 The acpx install guide is maintained independently at
-`.agents/skills/prism-install.md`; it is not generated from a marketplace
-skill. Update that file directly when changing acpx installation guidance.
+`.agents/skills/prism-install.md`; update that file directly when changing
+acpx installation guidance.
 
-### Runtime skills
+## Proposal queue and modes
 
-Place these in the harness's runtime skills directory after Prism is installed and configured:
-
-| Skill | Runtime | Local install path | When to install |
-|-------|---------|-------------------|-----------------|
-| `skills/prism/` | Universal | `~/.agents/skills/prism` or `~/.hermes/skills/prism` | Works with any AgentSkills-compatible runtime |
-| `skills/prism-openclaw/` | OpenClaw | `~/.agents/skills/prism-openclaw` | Best OpenClaw integration |
-| `skills/prism-hermes/` | Hermes | `~/.hermes/skills/prism-hermes` | Enables hourly blueprint check-ins |
+Proposals live in the SQLite `proposals` table (migration v36). A row is
+inert until the daemon's next cycle validates and applies it — enqueueing
+never executes anything and never blocks the scan loop.
 
 ```bash
-# OpenClaw runtime skill
-ln -s $(pwd)/skills/prism-openclaw ~/.agents/skills/prism-openclaw
-
-# Hermes runtime skill
-ln -s $(pwd)/skills/prism-hermes ~/.hermes/skills/prism-hermes
-
-# Universal runtime skill (fallback)
-ln -s $(pwd)/skills/prism ~/.agents/skills/prism
+# Enqueue (JSON file or stdin). --id makes retries idempotent; --dry-run validates only.
+prism propose --file proposal.json
+echo '{"action":"ENTER","poolAddress":"<pool>","confidence":0.8,"positionSizeUsd":50}' | prism propose --id my-idem-key
+prism proposals --status pending        # inspect the queue
+prism approve <proposalId>              # human boundary (supervised mode)
+prism reject <proposalId>               # drop a queued proposal for good
 ```
 
-For the full status of all 10 target marketplaces (including the 6 that still need code packages — MCP server, AutoGPT, LangChain, CrewAI, Dify, Flowise), see [`../marketplaces/README.md`](../marketplaces/README.md).
+Proposal JSON: `action` (`ENTER`/`EXIT`/`REBALANCE`/`HOLD`), `poolAddress`,
+`confidence` (0–1), optional `positionSizeUsd` (required for `ENTER`),
+optional `rebalanceParams` (`{lowerBinId, upperBinId}`, required for
+`REBALANCE`), optional `reasoning`. Executable params apply only to their
+own action. Enqueue outcomes: `enqueued`, `replaced` (a pending row for the
+same pool was superseded; `replacedIds` listed), or rejected `queue_full` /
+`approved_exists` (a human-approved row is never silently cancelled by
+re-proposing). Approve/reject failures carry `code` values `not_found`,
+`not_pending`, or `stale`.
 
-## Live Infrastructure (Already Deployed)
+Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`; anything else falls
+back to `autonomous`):
 
-Agents do **not** need to deploy Cloudflare workers. They are already running:
+| Mode | Applied? | Meaning |
+| ---- | -------- | ------- |
+| `autonomous` | Never | Deterministic chain alone. Proposals are stored/readable but never applied; the `prism propose` envelope carries an explicit notice. |
+| `supervised` | Approved rows only | `ENTER`/`REBALANCE` require a human-approved, non-stale queued proposal for the pool. Deterministic `EXIT` stays free. |
 
-| Resource     | URL / ID                                        |
-| ------------ | ----------------------------------------------- |
-| API Worker   | `https://prism-api.irfndi.workers.dev`          |
-| Telegram Bot | `https://prism-telegram-bot.irfndi.workers.dev` |
-| Bot username | `@prism_agent_bot`                              |
+Quotas and floors: `AGENT_PROPOSAL_MAX_QUEUE_SIZE` (default 50),
+`AGENT_PROPOSAL_STALE_MS` (default 1800000 = 30 min; stale approvals are
+refused at `prism approve`), `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT`
+(default 0.4), `AGENT_PROPOSAL_MIN_CONFIDENCE` (default 0.65). Propose
+only managed pools — watchlist, market-scan top-K, eligible autonomous
+candidates, launch radar, or pools with held positions.
 
-## Quick Start for Agents (3-layer approach)
+## Journeys
 
-Prism has 3 layers. The CLI is the operating boundary and runs locally. The API
-account is optional and enables cloud telemetry, feedback, subscriptions, and
-Telegram. See [`install.md`](install.md) for details.
+### 1. Observer (read-only)
 
-### Layer 1: CLI (Local) — Required
+For status questions and dashboards, never write proposals:
 
 ```bash
-# Install the compiled bundle for your platform (auto-installs Bun if needed)
+prism status --json
+prism mcp   # tools: prism_status, prism_positions, prism_decisions, prism_policy (all read-only)
+curl http://127.0.0.1:18790/status   # when AGENT_HTTP_PORT is set
+```
+
+### 2. Scanner → propose → approve → gated execute
+
+The supervised trading loop:
+
+1. Scan: `prism status --json` / MCP reads; shortlist managed pools.
+2. Propose: `prism propose` (or MCP `prism_propose`) with a stable `--id`
+   per intent so retries are idempotent. Check the envelope `code`.
+3. Human approves: a person runs `prism approve <proposalId>` (CLI only —
+   there is deliberately no MCP approve tool, so a loop cannot self-approve).
+4. Daemon applies next cycle **after full re-validation** (see Safety
+   invariants) and the unchanged risk gates. Approval grants nothing by
+   itself.
+
+### 3. Portfolio manager
+
+Review positions (`prism portfolio`, MCP `prism_positions`), check recent
+decisions (MCP `prism_decisions`, GET `/decisions`), then propose
+`REBALANCE` with explicit `rebalanceParams` or `EXIT` for managed pools.
+Deterministic scan-cycle EXITs (trailing stop, fee/IL, drawdown) fire
+without any proposal — capital protection is never approval-gated.
+
+### 4. Incident close
+
+When a position must exit now, skip the queue:
+
+```bash
+prism close <positionId>
+```
+
+Direct on-chain withdraw + ledger close (both-legs-or-NULL realized PnL,
+same costing model as scan-cycle exits). Wrong/unknown ids fail with
+exit 1 and change nothing on-chain.
+
+### 5. Scheduled headless
+
+Cron/heartbeat jobs own scheduling; Prism exposes no scheduler:
+
+```bash
+# e.g. hourly observer (harness cron) — read-only, safe unattended:
+prism status --message   # chat-ready markdown; forward it yourself
+# supervised proposer: propose in quiet hours, human approves in the morning.
+```
+
+## Safety invariants
+
+- **EXIT is always free.** Deterministic EXITs and `prism close` never
+  require approval; risk evaluation approves EXIT first (capital
+  protection beats the confidence gate). HOLD executes nothing.
+- **A proposal grants nothing.** On apply, the daemon re-runs, in order:
+  structural gates (known action, pool match, no safety-EXIT downgrade,
+  no non-`ENTER`→`ENTER` promotion), the confidence floor (with
+  preserve/defensive-downgrade waivers), sizing (positive `positionSizeUsd`
+  for `ENTER`, capped to the stricter of the proposal cap and per-pool
+  allocation), the rebalance range gate (integer bins within the max range,
+  containing the active bin when known), and position targeting (explicit
+  id, deterministic target, or the pool's single position — else fail
+  closed). A proposal-applied `ENTER` additionally re-runs the hard
+  fee/IL, drift, and launch-drift floors and is forced to `HOLD` on any
+  hit. The adjusted decision still passes the full `risk.evaluate` chain.
+- **No self-approval.** Approval exists only as `prism approve` on a CLI;
+  the MCP server has no approve tool and needs no wallet key — proposals
+  cannot sign or execute anything by themselves.
+- **Staleness is enforced twice:** enqueue stamps expiry, `prism approve`
+  refuses stale rows, and the daemon re-checks staleness on apply.
+- **Modeled fees never vote** (see AGENTS.md): harnesses must not treat
+  secondary-source modeled fee APRs as measured economics.
+- **Secrets via env, never argv:** pass RPC URLs/keys through the
+  environment (e.g. `SOLANA_RPC_URL=... prism setup --non-interactive`);
+  argv lands in process listings and shell history.
+
+## Quick start
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
 
-# Setup (writes .env)
-prism setup --non-interactive \
-  --rpc-url="$SOLANA_RPC_URL" \
-  --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
-
-# Start trading
-prism dev
+SOLANA_RPC_URL=... prism setup --non-interactive   # or HELIUS_API_KEY=... (writes .env)
+prism doctor                                        # verify before trading
+prism dev                                           # paper trading (default)
 ```
 
-Validate: the agent starts scanning. Check `logs/audit-trail.jsonl` for decisions.
+Local setup and dev do not require a cloud account. `prism register` is
+optional and only enables cloud account features (feedback, Telegram).
 
-### Layer 2: API (Cloud) — Optional
+For the supervised loop, set `AGENT_PROPOSAL_MODE=supervised` in `.env`,
+restart `prism dev`, then use the propose/approve flow above.
 
-Registration enables cloud telemetry, error capture, feedback, whoami,
-subscription, and Telegram linking:
+## Common mistakes
 
-```bash
-# Register with the cloud API
-prism register
+1. **Expecting proposals to execute in `autonomous` mode.** They are stored
+   only. The enqueue envelope says so; set `supervised` to apply approved rows.
+2. **Looking for an MCP approve tool.** There is none by design — approval
+   is the human CLI boundary (`prism approve`).
+3. **Proposing unmanaged pools or oversized ENTERs.** Proposals must target
+   managed pools; sizes are capped on apply and invalid proposals are
+   rejected at validation, never partially executed.
+4. **Editing the Prism checkout while operating an installed agent.** Use
+   the installed `prism` wrapper and `prism update`. `bun install` and
+   source edits belong to Prism development only.
+5. **Using `bun add --global prism`.** Prism is not published under that npm
+   name. The release installer is the supported global install.
+6. **Skipping `prism doctor`.** Run it before `prism dev`; use `--fix` only
+   for missing directories or permissions.
 
-# Validate
-prism whoami   # should show your user ID and tier
-```
+## Environment for harnesses
 
-Local setup and dev do not validate or require this layer.
-
-### Layer 3: Telegram (Chat) — Optional
-
-Adds Telegram-based monitoring. Requires the API layer first:
-
-```bash
-prism link-telegram   # generates a 6-char code
-# User sends the code to @prism_agent_bot
-```
-
-### Common Mistakes
-
-1. **Manually editing .env instead of using `prism setup`.** Postinstall writes a
-   default `.env` and `prism setup` is the supported way to update it. Editing
-   `.env` by hand works but skips validation.
-
-2. **Running `bun run dev` instead of `prism dev`.** Both start the engine, but
-   `prism dev` goes through the CLI layer and respects credentials, config paths,
-   and update checks. `bun run dev` bypasses all of that. Always use `prism dev`.
-
-3. **Registering before local setup.** Registration is optional. Run `prism setup`
-   directly unless cloud account features are wanted.
-
-4. **Expecting `LOG_LEVEL` to silence output.** It is not a supported knob: the
-   logger never reads it, and all log levels write to the audit trail.
-
-5. **Editing the Prism checkout while operating the agent.** Use the installed
-   `prism` wrapper and `prism update` instead. `bun install`, `bun run dev`, and
-   source edits belong to Prism development work only.
-
-6. **Using `bun add --global prism`.** Prism is not published under that npm
-   name. The release installer is the supported global install and writes a
-   checksum-verified bundle under `~/.prism`.
-
-7. **Skipping `prism doctor`.** Run `prism doctor` before `prism dev`; use
-   `prism doctor --fix` only for missing directories or permissions.
-
-## Agent-Driven Onboarding Paths
-
-### Path A: Install first, link Telegram later
+Kept harness variables (defaults in `engine/config-service.ts`; full table
+in [`environment.md`](environment.md)):
 
 ```bash
-# Agent runs:
-prism register
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
-prism link-telegram
-# Returns: 6-char code (e.g., ABC123)
-
-# Agent tells user:
-# "Send code ABC123 to @prism_agent_bot on Telegram to link your account"
-```
-
-### Path B: Telegram first, install later
-
-```bash
-# User starts Telegram bot first:
-# 1. User messages @prism_agent_bot
-# 2. Bot replies: /register → returns API key
-
-# Then agent runs:
-prism login $API_KEY_FROM_BOT
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
-```
-
-### Path C: Agent-driven cloud setup (optional)
-
-```bash
-# Agent runs (all non-interactive):
-prism register
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
-
-# User then uses the CLI directly:
-prism whoami  # see their account info
-```
-
-### Path D: CLI-only (no Telegram)
-
-```bash
-prism setup --non-interactive --rpc-url="$SOLANA_RPC_URL" --rpc-fallback-url="${SOLANA_RPC_FALLBACK_URL:-}"
-prism wallet generate
-prism dev
-```
-
-## HTTP API (for agents that prefer HTTP over CLI)
-
-The Cloudflare API is the same one the CLI calls internally. Agents can call it directly:
-
-```bash
-# Register a new user
-curl -X POST https://prism-api.irfndi.workers.dev/v1/register \
-  -H "Content-Type: application/json" \
-  -d '{"telegram_id": "123456", "first_name": "Test"}'
-# Returns: { "user_id": "...", "api_key": "sk-prism-..." }
-
-# Login (validate API key)
-curl -X POST https://prism-api.irfndi.workers.dev/v1/login \
-  -H "Authorization: Bearer sk-prism-xxx" \
-  -H "Content-Type: application/json" \
-  -d '{}'
-# Returns: { "user_id": "...", "tier": "free" }
-
-# Whoami
-curl https://prism-api.irfndi.workers.dev/v1/whoami \
-  -H "Authorization: Bearer sk-prism-xxx"
-# Returns: { "user_id": "...", "telegram_id": "...", "tier": "free" }
-
-# Link Telegram (generate 6-char code)
-curl -X POST https://prism-api.irfndi.workers.dev/v1/link-telegram/start \
-  -H "Authorization: Bearer sk-prism-xxx" \
-  -H "Content-Type: application/json" \
-  -d '{}'
-# Returns: { "code": "ABC123", "expires_at": "..." }
-```
-
-## Environment for Agents
-
-Agents should set these env vars before running prism commands:
-
-```bash
-export HELIUS_API_KEY="your-helius-key"          # OPTIONAL with custom RPC
 export SOLANA_RPC_URL="https://your-paid-rpc.example.com"
-export SOLANA_RPC_FALLBACK_URL="https://your-second-rpc.example.com" # OPTIONAL
-export WALLET_PRIVATE_KEY="..."                    # OPTIONAL (for live trading only)
+export AGENT_PROPOSAL_MODE="supervised"        # autonomous (default) | supervised
+export AGENT_HTTP_PORT="0"                     # read-only HTTP API; non-zero enables
+export AGENT_PROPOSAL_STALE_MS="1800000"       # proposal validity (30 min)
+export AGENT_PROPOSAL_MAX_QUEUE_SIZE="50"
+export AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT="0.4"
+export AGENT_PROPOSAL_MIN_CONFIDENCE="0.65"
 ```
 
-Optional agent-runtime overlay (lets a local Hermes/OpenClaw/ACP harness review decisions):
-
-```bash
-export AGENTIC_MODE="true"
-export AGENT_RUNTIME="auto"                      # auto | hermes | openclaw | none
-# ACP runtime (any ACP agent: hermes, claude code, codex, gemini, opencode, ...)
-export AGENT_ACP_COMMAND="hermes"
-export AGENT_ACP_ARGS="acp"
-# OpenClaw gateway (requires OpenClaw >= 2026.7.1, gateway protocol v4)
-export AGENT_GATEWAY_URL="ws://127.0.0.1:18789"
-export AGENT_GATEWAY_TOKEN=""                    # shared gateway token (required for the gateway transport)
-# HTTP alert/check-in transports
-export AGENT_OPENCLAW_WEBHOOK_URL=""             # OpenClaw webhook (POSTs to /hooks/agent)
-export AGENT_OPENCLAW_WEBHOOK_TOKEN=""
-export AGENT_HERMES_API_URL=""                   # Hermes OpenAI-compatible API base URL
-export AGENT_HERMES_API_TOKEN=""                 # Hermes API_SERVER_KEY (Bearer)
-export AGENT_PROMPT_TIMEOUT_MS="15000"
-export AGENT_CHECKIN_INTERVAL_MS="3600000"
-export AGENT_CHECKIN_ON_EVENTS="true"
-export AGENT_CHECKIN_INCLUDE_HISTORY="true"
-export AGENT_CHECKIN_MAX_POSITIONS="10"
-export AGENT_HTTP_PORT="0"                      # local HTTP status API; non-zero enables, 0 disables
-export AGENT_MCP_ENABLED="false"                # expose MCP tools to agent runtime; true enables
-```
-
-The overlay can only reduce confidence or change an action to `HOLD`. No remote LLM
-API keys are used. The ACP runtime speaks canonical ACP v1; the OpenClaw gateway
-transport speaks gateway protocol v4 — on loopback a valid shared token lets Prism's
-`cli` client keep its scopes without device pairing.
-
-## Agent Pull Interfaces (MCP + HTTP)
-
-When `AGENTIC_MODE=true`, Prism exposes two pull interfaces so the agent runtime can query state on demand instead of waiting for push check-ins.
-
-### MCP Server (stdio)
-
-Disabled by default (`AGENT_MCP_ENABLED=false`). Prism implements a minimal MCP server over stdio with these tools:
-
-| Tool | Input | Output |
-|------|-------|--------|
-| `prism_status` | `{}` | Uptime, scan count, portfolio summary |
-| `prism_positions` | `{pool?: string}` | Open positions with deposited/current value and bin ranges |
-| `prism_decisions` | `{limit?: number, pool?: string}` | Recent decision history |
-| `prism_config` | `{}` | Sanitized config (no secrets) |
-
-Both Hermes and OpenClaw can connect to Prism as an MCP client. When the agent runtime launches Prism via `prism dev`, the MCP server is available on the same stdio pipe.
-
-### HTTP Fallback
-
-Enabled when `AGENT_HTTP_PORT` is non-zero (default `0`, disabled). Runs on `127.0.0.1` only:
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET /health` | `{ok: true, uptimeMs, version}` |
-| `GET /status` | Portfolio summary, scan count, uptime |
-| `GET /positions?pool=...` | Open positions (optionally filtered by pool) |
-| `GET /decisions?limit=...&pool=...` | Recent decisions |
-| `GET /config` | Sanitized config (no secrets) |
-
-Example:
-
-```bash
-curl http://127.0.0.1:18790/status | jq .
-```
-
-The HTTP server is a fallback for runtimes that do not yet support MCP. Runtimes that support MCP should prefer the MCP tools.
-
-## Skills Matrix
-
-Prism ships runtime skills for agent harnesses. See [Skills](#skills-auto-discovered-by-agent-harnesses) above for install paths.
-
-| Skill | Runtime | Purpose |
-|-------|---------|---------|
-| `skills/prism/` | Universal | Works with any AgentSkills-compatible runtime |
-| `skills/prism-openclaw/` | OpenClaw | OpenClaw-specific metadata and hourly check-in script |
-| `skills/prism-hermes/` | Hermes | Hermes blueprint for hourly scheduled check-ins |
-
-To publish to skills.sh, submit the `skills/prism/` directory (or the runtime-specific variants) following the [AgentSkills specification](https://agentskills.io).
-
-## Scheduled check-ins (cron / blueprint)
-
-Hermes users get hourly check-ins automatically via the `metadata.hermes.blueprint` schedule declared in `skills/prism-hermes/SKILL.md`.
-
-OpenClaw and other runtimes can use a cron job or built-in scheduler to call:
-
-```bash
-prism status --message
-```
-
-This returns a short markdown summary suitable for Telegram, WhatsApp, Discord, Slack, or any messaging channel the runtime owns.
-
-## acpx Integration
-
-Prism works with the following OpenCode skills (for OpenCode-based agents):
-
-| Skill               | Relevance | Use Case                             |
-| ------------------- | --------- | ------------------------------------ |
-| `git-master`        | 🔴 High   | Git operations on the repo           |
-| `web-perf`          | 🟢 Low    | Performance analysis (rarely needed) |
-| `security-research` | 🟢 Low    | Security audits (rarely needed)      |
-
-Most Prism operations don't need special skills — the CLI is self-contained.
-
-## acpx Integration
-
-acpx (Agent Command Protocol eXtended) can wrap Prism CLI commands:
-
-```yaml
-# acpx.yaml
-commands:
-  prism-register:
-    cmd: prism register
-    description: Register with Prism and get an API key
-
-  prism-setup:
-    cmd: prism setup --non-interactive --rpc-url={{rpc_url}} --rpc-fallback-url={{rpc_fallback_url}}
-    description: Configure Prism with private RPC providers
-    args:
-      rpc_url:
-        required: true
-      rpc_fallback_url:
-        required: false
-
-  prism-dev:
-    cmd: prism dev
-    description: Start paper trading agent
-
-  prism-whoami:
-    cmd: prism whoami
-    description: Get current user account info
-
-  prism-update:
-    cmd: prism update
-    description: Check for and apply updates
-```
-
-## Operator Runbook (for human operators, not agents)
-
-### Daily Checks
-
-```bash
-# Check agent status
-prism whoami
-
-# View recent decisions
-tail -f logs/audit-trail.jsonl
-```
-
-### Weekly Tasks
-
-```bash
-# Update watchlist
-prism setup --watchlist "new-pool-1,new-pool-2"
-
-# Run backtest to verify strategy
-bun run backtest --days 7
-```
-
-### Monthly Tasks
-
-```bash
-# Renew subscription if needed
-prism subscription upgrade pro
-
-# Update to latest version
-prism update
-```
+System One shadow judgments (`SYSTEMONE_ENABLED`, default off) are
+advisory-only and never drive decisions; see AGENTS.md → System One shadow
+judgments. Vendor benchmarks are not proof of superiority — promotion
+requires measured lift on Prism's own cohorts.
 
 ## Troubleshooting
 
-| Symptom                             | Cause               | Fix                                                     |
-| ----------------------------------- | ------------------- | ------------------------------------------------------- |
-| "Helius key invalid"                | Wrong API key       | Re-run `prism setup` with correct key                   |
-| "No wallet configured"              | Missing private key | Add `WALLET_PRIVATE_KEY` to `.env` or use paper trading |
-| "API key expired"                   | Session expired     | Re-run `prism register`                                 |
-| "Pool not found"                    | Invalid watchlist   | Check pool addresses with `prism setup`                 |
-| "401 Unauthorized" on Telegram link | User not registered | User runs `prism register` first                        |
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| Proposal stored but never applied | `autonomous` mode (default) | Set `AGENT_PROPOSAL_MODE=supervised`, restart, then `prism approve` |
+| `prism approve` returns `stale` | Proposal older than `AGENT_PROPOSAL_STALE_MS` | Re-propose with a fresh id/timestamp and approve promptly |
+| Enqueue rejected `queue_full` / `approved_exists` | Queue cap reached, or an approved row already exists for the pool | `prism proposals` to inspect; reject/consume stale rows first |
+| "No wallet configured" on live commands | Missing private key | Add `WALLET_PRIVATE_KEY` to `.env` or stay in paper trading |
+| HTTP API unreachable | `AGENT_HTTP_PORT=0` (disabled) | Set a non-zero loopback port and restart `prism dev` |
 
 ## Reference
 
 - Main README: [`../README.md`](../README.md)
 - Install guide: [`install.md`](install.md)
 - CLI reference: [`cli.md`](cli.md)
+- Environment variables: [`environment.md`](environment.md)
 - Cron examples: [`cron-examples.md`](cron-examples.md)
-- Cloudflare deploy (operators only): [`../cloudflare/README.md`](../cloudflare/README.md)
-- AGENTS.md: [`../AGENTS.md`](../AGENTS.md)
+- Repo conventions: [`../AGENTS.md`](../AGENTS.md)

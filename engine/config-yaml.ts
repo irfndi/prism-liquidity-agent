@@ -30,6 +30,22 @@ export const PROCESS_ENV_AT_STARTUP: Readonly<Record<string, string | undefined>
 
 export const CONFIG_YAML_FILENAME = "config.yaml";
 
+/**
+ * Keys whose EMPTY value is intentional (not "unset"): an empty string in
+ * any layer is a real, meaningful value for exactly these names, so the
+ * empty-string-equals-unset fall-through in applyConfigYamlLayer /
+ * db-config's applySingleDbOverride must NOT skip them.
+ * - STABLECOIN_MINTS: `""` disables the stablecoin allowlist entirely
+ *   (config-service: "An explicit empty value ... disables the allowlist").
+ * - WALLET_PRIVATE_KEY: blank counts as absent and falls through to the
+ *   keystore wallet (loadWalletPrivateKey) — setup writes it empty.
+ * Every other key treats `""` as unset and falls through to the next layer.
+ */
+export const INTENTIONAL_EMPTY_KEYS: ReadonlySet<string> = new Set([
+  "STABLECOIN_MINTS",
+  "WALLET_PRIVATE_KEY",
+]);
+
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
 const MAX_YAML_DEPTH = 8;
 
@@ -147,6 +163,11 @@ export function loadConfigYamlValues(configDir: string): ConfigYamlLayer {
  * Inject YAML values into `env` for keys not already set (env wins).
  * Returns the keys actually applied, sorted. Global-mutating by design —
  * callers pass an explicit env record in tests.
+ *
+ * Empty-string = unset, both directions: an empty YAML value is skipped
+ * (it must not shadow the DB/default layers below), and an empty env value
+ * does not block the YAML fill — EXCEPT INTENTIONAL_EMPTY_KEYS, where ""
+ * is a meaningful value in either layer.
  */
 export function applyConfigYamlLayer(
   values: ReadonlyMap<string, string>,
@@ -154,7 +175,10 @@ export function applyConfigYamlLayer(
 ): string[] {
   const applied: string[] = [];
   for (const [key, val] of values) {
-    if (env[key] === undefined) {
+    const intentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
+    if (val === "" && !intentionalEmpty) continue;
+    const envValue = env[key];
+    if (envValue === undefined || (envValue === "" && !intentionalEmpty)) {
       env[key] = val;
       applied.push(key);
     }

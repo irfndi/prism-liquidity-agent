@@ -17,14 +17,14 @@ describe("mergeEnvContent", () => {
 HELIUS_API_KEY=old-key
 WATCHLIST_POOLS=pool1,pool2
 MARKET_SCAN_ENABLED=true
-AGENTIC_MODE=true
+AGENT_PROPOSAL_MODE=supervised
 # a trailing comment`;
     const merged = mergeEnvContent(existing, MANAGED);
     expect(merged).toContain("# my custom header");
     expect(merged).toContain("HELIUS_API_KEY=new-key");
     expect(merged).toContain("WATCHLIST_POOLS=pool1,pool2");
     expect(merged).toContain("MARKET_SCAN_ENABLED=true");
-    expect(merged).toContain("AGENTIC_MODE=true");
+    expect(merged).toContain("AGENT_PROPOSAL_MODE=supervised");
     expect(merged).toContain("# a trailing comment");
     expect(merged).not.toContain("HELIUS_API_KEY=old-key");
   });

@@ -8,7 +8,7 @@ import type { Layer } from "effect";
 function makeProposal(proposalId: string, poolAddress = "pool1"): AgentProposal {
   return {
     proposalId,
-    source: "http-queue",
+    source: "cli",
     action: "HOLD",
     poolAddress,
     confidence: 0.65,
@@ -31,73 +31,39 @@ function getSnapshot(layer: Layer.Layer<AgentStateService, never, never>) {
   );
 }
 
-describe("AgentStateMutable", () => {
-  it("synchronizes proposalsQueued with pendingProposals on enqueue", async () => {
-    const { layer, enqueueProposal } = AgentStateMutable();
-    const result = enqueueProposal(makeProposal("p-1"));
-    expect(result).toEqual({ status: "enqueued" });
+describe("AgentStateMutable (snapshot mirror; queue lives in DB)", () => {
+  it("synchronizes proposalsQueued with pendingProposals on setPendingProposals", async () => {
+    const { layer, setPendingProposals } = AgentStateMutable();
+    setPendingProposals([makeProposal("p-1")]);
     const snapshot = await getSnapshot(layer);
     expect(snapshot.pendingProposals).toHaveLength(1);
     expect(snapshot.agentPolicy.proposalsQueued).toBe(1);
   });
 
-  it("synchronizes proposalsQueued with pendingProposals on dequeue", async () => {
-    const { layer, enqueueProposal, dequeueProposals } = AgentStateMutable();
-    enqueueProposal(makeProposal("p-1"));
-    enqueueProposal(makeProposal("p-2", "pool2"));
-    dequeueProposals(["p-1"]);
-    const snapshot = await getSnapshot(layer);
-    expect(snapshot.pendingProposals).toHaveLength(1);
-    expect(snapshot.agentPolicy.proposalsQueued).toBe(1);
-  });
-
-  it("synchronizes proposalsQueued after pruning rejected proposals", async () => {
-    const { layer, enqueueProposal, rejectProposal } = AgentStateMutable();
-    enqueueProposal({ ...makeProposal("p-1"), expiresAt: 0 });
-    enqueueProposal(makeProposal("p-2", "pool2"));
-    rejectProposal("p-2");
+  it("clears proposalsQueued when the mirrored queue empties", async () => {
+    const { layer, setPendingProposals } = AgentStateMutable();
+    setPendingProposals([makeProposal("p-1"), makeProposal("p-2", "pool2")]);
+    setPendingProposals([]);
     const snapshot = await getSnapshot(layer);
     expect(snapshot.pendingProposals).toHaveLength(0);
     expect(snapshot.agentPolicy.proposalsQueued).toBe(0);
   });
 
-  it("replaces an older pending proposal for the same pool", async () => {
-    const { layer, enqueueProposal } = AgentStateMutable();
-    enqueueProposal(makeProposal("p-1", "pool1"));
-    const result = enqueueProposal(makeProposal("p-2", "pool1"));
-    expect(result).toEqual({ status: "replaced", replacedIds: ["p-1"] });
+  it("patches agent policy without touching the queue mirror", async () => {
+    const { layer, setPendingProposals, setAgentPolicy } = AgentStateMutable();
+    setPendingProposals([makeProposal("p-1")]);
+    setAgentPolicy({ mode: "supervised", lastProposalAt: 42 });
     const snapshot = await getSnapshot(layer);
-    expect(snapshot.pendingProposals.map((p) => p.proposalId)).toEqual(["p-2"]);
+    expect(snapshot.agentPolicy.mode).toBe("supervised");
+    expect(snapshot.agentPolicy.lastProposalAt).toBe(42);
+    expect(snapshot.agentPolicy.proposalsQueued).toBe(1);
   });
 
-  it("rejects enqueue when the global queue is full", async () => {
-    const { layer, enqueueProposal } = AgentStateMutable({ maxPendingProposals: 1 });
-    expect(enqueueProposal(makeProposal("p-1", "pool1")).status).toBe("enqueued");
-    const full = enqueueProposal(makeProposal("p-2", "pool2"));
-    expect(full).toEqual({ status: "rejected", reason: "queue_full" });
+  it("defaults to autonomous mode with an empty queue", async () => {
+    const { layer } = AgentStateMutable();
     const snapshot = await getSnapshot(layer);
-    expect(snapshot.pendingProposals).toHaveLength(1);
-    expect(snapshot.pendingProposals[0]?.proposalId).toBe("p-1");
-  });
-
-  it("allows same-pool replace even when the queue is at capacity", async () => {
-    const { layer, enqueueProposal } = AgentStateMutable({ maxPendingProposals: 1 });
-    enqueueProposal(makeProposal("p-1", "pool1"));
-    const result = enqueueProposal(makeProposal("p-2", "pool1"));
-    expect(result).toEqual({ status: "replaced", replacedIds: ["p-1"] });
-    const snapshot = await getSnapshot(layer);
-    expect(snapshot.pendingProposals.map((p) => p.proposalId)).toEqual(["p-2"]);
-  });
-
-  it("refuses to replace a human-approved proposal for the same pool", async () => {
-    const { layer, enqueueProposal, approveProposal } = AgentStateMutable();
-    enqueueProposal(makeProposal("p-1", "pool1"));
-    approveProposal("p-1");
-    const result = enqueueProposal(makeProposal("p-2", "pool1"));
-    expect(result).toEqual({ status: "rejected", reason: "approved_exists" });
-    const snapshot = await getSnapshot(layer);
-    expect(snapshot.pendingProposals).toHaveLength(1);
-    expect(snapshot.pendingProposals[0]?.proposalId).toBe("p-1");
-    expect(snapshot.pendingProposals[0]?.status).toBe("approved");
+    expect(snapshot.agentPolicy.mode).toBe("autonomous");
+    expect(snapshot.agentPolicy.proposalsQueued).toBe(0);
+    expect(snapshot.agentPolicy.hardCaps.proposalStaleMs).toBe(300_000);
   });
 });

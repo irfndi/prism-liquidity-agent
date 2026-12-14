@@ -37,7 +37,7 @@ function makeProposal(overrides: Partial<AgentProposal> = {}): AgentProposal {
     proposalId: "prop-1",
     proposedAt: Date.now(),
     expiresAt: Date.now() + 60_000,
-    source: "sync-prompt",
+    source: "cli",
     status: "pending",
     action: "HOLD",
     poolAddress: "TestPool111111111111111111111111111111111111",

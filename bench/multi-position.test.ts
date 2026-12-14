@@ -19,7 +19,6 @@ import { StrategyLive } from "../engine/strategy-service.js";
 import { MemoryLive } from "../engine/memory-service.js";
 import { RiskLive } from "../engine/risk-service.js";
 import { AuditLive } from "../engine/audit-service.js";
-import { AgentNoOp } from "../engine/agent-service.js";
 import { AgentStateMutable } from "../engine/state-service.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import {
@@ -29,8 +28,6 @@ import {
   ScreenerService,
   DbService,
   RevenueConfigService,
-  AgentService,
-  McpServerService,
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
@@ -684,7 +681,7 @@ describe("evaluateAgentProposal — multi-position", () => {
   const config = defaultAppConfig();
   const enterProposal = (size = 1000) => ({
     proposalId: "p-1",
-    source: "sync-prompt" as const,
+    source: "cli" as const,
     confidence: 0.8,
     reasoning: "test",
     proposedAt: Date.now(),
@@ -1474,7 +1471,6 @@ function makeProgramLayer(opts: {
   const config = defaultAppConfig({
     scanIntervalMs: 1_000,
     paperTrading: true,
-    agentMcpEnabled: false,
     agentHttpPort: 0,
     autoUpdate: false,
     ...opts.configOverrides,
@@ -1518,9 +1514,7 @@ function makeProgramLayer(opts: {
           feeWalletAddress: "",
         }),
     }),
-    Layer.succeed(AgentService, AgentNoOp),
-    AgentStateMutable({ maxPendingProposals: 50 }).layer,
-    Layer.succeed(McpServerService, { start: () => Effect.void, stop: () => Effect.void }),
+    AgentStateMutable().layer,
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),

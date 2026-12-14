@@ -3,9 +3,15 @@ import * as p from "@clack/prompts";
 import { PublicKey } from "@solana/web3.js";
 import fs from "fs";
 import { pingInstall, requireRegistered, type PrismCredentials } from "./api.js";
-import { ensurePrismConfigDir, getPrismEnvPath, getPrismDbPath } from "../engine/paths.js";
-import { PUBLIC_SOLANA_RPC_URL } from "../engine/config-service.js";
+import {
+  ensurePrismConfigDir,
+  getPrismConfigDir,
+  getPrismEnvPath,
+  getPrismDbPath,
+} from "../engine/paths.js";
+import { CONFIG_VERSION_MARKER, CURRENT_CONFIG_VERSION } from "../engine/config-service.js";
 import { mergeEnvContent } from "./env-merge.js";
+import bs58 from "bs58";
 
 /** Parsed flags of the setup command (commander supplies the option bag). */
 interface SetupOptions {
@@ -17,10 +23,15 @@ interface SetupOptions {
   walletKeyFile?: string;
   watchlist?: string;
   paperTrading?: boolean;
+  poolSource?: string;
+  idleRedeploy?: boolean;
+  autoSwapEntry?: boolean;
 }
 
+export type PoolSource = "watchlist" | "discovery" | "market-scan";
+
 /** Values collected from either the flag path or the interactive wizard. */
-interface SetupAnswers {
+export interface SetupAnswers {
   heliusKey: string;
   walletKey: string;
   watchlistPools: string;
@@ -28,6 +39,34 @@ interface SetupAnswers {
   rpcUrl: string;
   rpcFallbackUrl: string;
   jupiterApiKey: string;
+  poolSource: PoolSource;
+  idleRedeploy: boolean;
+  autoSwapEntry: boolean;
+}
+
+/**
+ * Resolve the pool source. Explicit flag wins; a non-empty watchlist implies
+ * watchlist; otherwise market-scan (paper-first default). Returns null for an
+ * invalid flag value so the caller can exit with the valid choices.
+ * Discovery is NEVER selected implicitly — only via the flag or the prompt.
+ */
+export function resolvePoolSource(
+  flag: string | undefined,
+  watchlistPools: string,
+  interactive?: PoolSource,
+): PoolSource | null {
+  if (flag !== undefined) {
+    const f = flag.trim().toLowerCase();
+    if (f === "watchlist" || f === "discovery" || f === "market-scan") return f;
+    return null;
+  }
+  if (watchlistPools.trim() !== "") return "watchlist";
+  return interactive ?? "market-scan";
+}
+
+/** Placeholder-looking Helius keys warn (they pass length checks, fail at the API). */
+export function looksLikePlaceholderKey(key: string): boolean {
+  return /^(test|dummy|placeholder|your[-_]|xxx+|<|changeme|example)/i.test(key.trim());
 }
 
 function escapeEnv(value: string): string {
@@ -56,25 +95,22 @@ function firstNonEmpty(primary: string | undefined, secondary: string | undefine
 }
 
 /**
- * RPC URL for non-interactive setup: flag, env, Helius-derived, then the
- * keyless public RPC. Keyless setup must succeed (paper trading needs no
- * key); the public endpoint is rate-limited, so say so once on stderr.
+ * Explicit RPC URL only (flag, then env). Helius is a single source: when
+ * only HELIUS_API_KEY is set, SOLANA_RPC_URL stays unset and the engine
+ * derives the Helius endpoint. When neither is set, warn once — the engine
+ * falls back to the keyless public RPC (rate-limited).
  */
 function resolveNonInteractiveRpcUrl(
   flagUrl: string | undefined,
   envUrl: string | undefined,
   heliusKey: string,
 ): string {
-  let rpcUrl = firstNonEmpty(flagUrl, envUrl);
-  if (rpcUrl === "" && heliusKey !== "") {
-    rpcUrl = `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`;
-  }
-  if (rpcUrl === "") {
+  const rpcUrl = firstNonEmpty(flagUrl, envUrl);
+  if (rpcUrl === "" && heliusKey === "") {
     console.error(
-      "No RPC configured — using the keyless public Solana RPC (rate-limited; " +
-        "fine for paper, not for live). Pass --rpc-url=<URL> or --helius-key for a dedicated provider.",
+      "No RPC configured — engine will use the keyless public Solana RPC (rate-limited; " +
+        "fine for paper, not for live). Set SOLANA_RPC_URL or HELIUS_API_KEY (env) or pass --rpc-url=<URL>.",
     );
-    return PUBLIC_SOLANA_RPC_URL;
   }
   return rpcUrl;
 }
@@ -99,15 +135,26 @@ function loadNonInteractiveAnswers(options: SetupOptions): SetupAnswers {
   const paperTrading = options.paperTrading !== false;
   const walletKey = readWalletKey(options);
   requireNonInteractiveWallet(paperTrading, walletKey);
+  const watchlistPools = firstNonEmpty(options.watchlist, "");
+  const poolSource = resolvePoolSource(options.poolSource, watchlistPools);
+  if (poolSource === null) {
+    console.error(
+      `Error: invalid --pool-source "${options.poolSource}" (expected watchlist|discovery|market-scan).`,
+    );
+    process.exit(1);
+  }
 
   return {
     heliusKey: configuredHeliusKey,
     walletKey,
-    watchlistPools: firstNonEmpty(options.watchlist, ""),
+    watchlistPools,
     paperTrading,
     rpcUrl,
     rpcFallbackUrl: firstNonEmpty(options.rpcFallbackUrl, process.env.SOLANA_RPC_FALLBACK_URL),
     jupiterApiKey: firstNonEmpty(options.jupiterApiKey, process.env.JUPITER_API_KEY),
+    poolSource,
+    idleRedeploy: options.idleRedeploy === true,
+    autoSwapEntry: options.autoSwapEntry === true,
   };
 }
 
@@ -117,17 +164,13 @@ function toTextAnswer(value: string | symbol | undefined): string {
   return (value as string) || "";
 }
 
-/** Interactive RPC URL: answer, else Helius-derived, else keyless public. */
+/** Interactive RPC URL: the explicit answer only (engine derives from HELIUS_API_KEY). */
 function resolveInteractiveRpcUrl(rpcUrl: string, heliusKey: string): string {
-  const resolved =
-    rpcUrl.trim() === "" && heliusKey.trim() !== ""
-      ? `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`
-      : rpcUrl;
-  if (resolved.trim() === "") {
+  const resolved = rpcUrl.trim();
+  if (resolved === "" && heliusKey.trim() === "") {
     p.log.warn(
-      "No RPC configured — using the keyless public Solana RPC (rate-limited). You can set a provider later in .env.",
+      "No RPC configured — engine will use the keyless public Solana RPC (rate-limited). You can set a provider later in .env.",
     );
-    return PUBLIC_SOLANA_RPC_URL;
   }
   return resolved;
 }
@@ -180,9 +223,32 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
 
       watchlistPools: () =>
         p.text({
-          message: "Watchlist pools (comma-separated, leave blank for pool discovery)",
+          message: "Watchlist pools (comma-separated; leave blank and pick a pool source next)",
           placeholder: "ABC123...,DEF456...",
           initialValue: "",
+        }),
+
+      poolSource: () =>
+        p.select<PoolSource>({
+          message: "Pool source",
+          initialValue: "market-scan",
+          options: [
+            {
+              value: "market-scan",
+              label: "Market scan (recommended, paper-first)",
+              hint: "scans the Meteora universe automatically",
+            },
+            {
+              value: "watchlist",
+              label: "Watchlist only",
+              hint: "only the pools entered above",
+            },
+            {
+              value: "discovery",
+              label: "Pool discovery (screener)",
+              hint: "legacy screener discovery path",
+            },
+          ],
         }),
 
       paperTrading: () =>
@@ -209,6 +275,8 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
   // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
   const paperTrading = answers.paperTrading as boolean;
   requireInteractiveWallet(paperTrading, walletKey);
+  const chosenSource = answers.poolSource;
+  const poolSource = resolvePoolSource(undefined, watchlistPools, chosenSource) ?? "market-scan";
 
   return {
     heliusKey,
@@ -218,40 +286,81 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
     rpcUrl,
     rpcFallbackUrl,
     jupiterApiKey,
+    poolSource,
+    idleRedeploy: false,
+    autoSwapEntry: false,
   };
 }
 
-function buildEnvContent(answers: SetupAnswers): string {
-  return [
-    "# RPC providers",
-    `HELIUS_API_KEY=${escapeEnv(answers.heliusKey)}`,
-    `SOLANA_RPC_URL=${escapeEnv(answers.rpcUrl)}`,
-    `SOLANA_RPC_FALLBACK_URL=${escapeEnv(answers.rpcFallbackUrl)}`,
-    `JUPITER_API_KEY=${escapeEnv(answers.jupiterApiKey)}`,
+export const STRATEGY_DEFAULT_COMMENT_LINES: ReadonlyArray<string> = [
+  "# SCAN_INTERVAL_MS=600000",
+  "# MIN_POOL_TVL_USD=50000",
+  "# MIN_FEE_IL_RATIO=1.2",
+  "# TVL_DROP_EXIT_PCT=0.30",
+  "# VOLUME_AUTH_THRESHOLD=0.70",
+  "# MAX_OPEN_POSITIONS=3",
+  "# CONFIDENCE_THRESHOLD=0.65",
+  "# TRAILING_STOP_PCT=0.10",
+];
+
+/**
+ * New `.env` content. Hygiene rules:
+ * - Helius is the single source: only HELIUS_API_KEY is written for a Helius
+ *   setup; an explicit custom SOLANA_RPC_URL is written only when given.
+ * - Empty optional keys (fallback RPC, Jupiter key, wallet key) are omitted.
+ * - No active strategy pins: engine defaults apply; the 8 former pins ship
+ *   as a commented block.
+ * - Pool source is explicit. Blank watchlist defaults to market-scan, never
+ *   to discovery. ENABLE_POOL_DISCOVERY is written only for an explicit
+ *   discovery choice — omitted otherwise, so env-merge preserves an
+ *   explicitly-set existing value on re-run.
+ */
+function pushIfNonEmpty(lines: string[], key: string, value: string): void {
+  if (value.trim() !== "") lines.push(`${key}=${escapeEnv(value)}`);
+}
+
+function poolSourceEnvLines(answers: SetupAnswers): string[] {
+  const lines: string[] = [];
+  pushIfNonEmpty(lines, "WATCHLIST_POOLS", answers.watchlistPools);
+  if (answers.poolSource === "market-scan") lines.push("MARKET_SCAN_ENABLED=true");
+  if (answers.poolSource === "discovery") lines.push("ENABLE_POOL_DISCOVERY=true");
+  return lines;
+}
+
+export function buildEnvContent(answers: SetupAnswers): string {
+  const lines: string[] = [CONFIG_VERSION_MARKER(CURRENT_CONFIG_VERSION), "# RPC providers"];
+  pushIfNonEmpty(lines, "HELIUS_API_KEY", answers.heliusKey);
+  pushIfNonEmpty(lines, "SOLANA_RPC_URL", answers.rpcUrl);
+  pushIfNonEmpty(lines, "SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl);
+  pushIfNonEmpty(lines, "JUPITER_API_KEY", answers.jupiterApiKey);
+  lines.push("", "# Wallet (optional — omitted while paper trading)");
+  pushIfNonEmpty(lines, "WALLET_PRIVATE_KEY", answers.walletKey);
+  lines.push("", "# Trading mode", `PAPER_TRADING=${String(answers.paperTrading)}`);
+  if (answers.idleRedeploy) lines.push("IDLE_REDEPLOY_ENABLED=true");
+  if (answers.autoSwapEntry) lines.push("AUTO_SWAP_ENTRY=true");
+  lines.push(
     "",
-    "# Wallet (optional — leave empty for paper trading)",
-    `WALLET_PRIVATE_KEY=${escapeEnv(answers.walletKey)}`,
-    "",
-    "# Trading mode",
-    `PAPER_TRADING=${String(answers.paperTrading)}`,
-    "SCAN_INTERVAL_MS=600000",
-    "MIN_POOL_TVL_USD=50000",
-    "MIN_FEE_IL_RATIO=1.2",
-    "TVL_DROP_EXIT_PCT=0.30",
-    "VOLUME_AUTH_THRESHOLD=0.70",
-    "MAX_OPEN_POSITIONS=3",
-    "CONFIDENCE_THRESHOLD=0.65",
-    "TRAILING_STOP_PCT=0.10",
+    "# Strategy defaults (commented out — engine defaults apply; uncomment to pin):",
+    ...STRATEGY_DEFAULT_COMMENT_LINES,
     "",
     "# SQLite",
     `SQLITE_DB_PATH=${escapeEnv(getPrismDbPath())}`,
     "",
+    "",
+    "# System One shadow judgments (optional Clef-2 decision model, default off)",
+    "# Uncomment to enable: SYSTEMONE_ENABLED=true plus your Cloudflare account id + token (Workers AI Read/Edit).",
+    "#SYSTEMONE_ENABLED=false",
+    "#CLOUDFLARE_ACCOUNT_ID=",
+    "#CLOUDFLARE_API_TOKEN=",
+    "#SYSTEMONE_CACHE_TTL_MS=2700000",
+    "",
+    "# External harness proposals (prism propose / prism mcp)",
+    "#AGENT_PROPOSAL_MODE=autonomous",
+    "",
     "# Pools",
-    `WATCHLIST_POOLS=${escapeEnv(answers.watchlistPools)}`,
-    // Blank watchlist means discovery (the wizard prompt promises this);
-    // without a pool source a fresh agent scans nothing forever.
-    ...(answers.watchlistPools.trim() === "" ? ["ENABLE_POOL_DISCOVERY=true"] : []),
-  ].join("\n");
+    ...poolSourceEnvLines(answers),
+  );
+  return lines.join("\n");
 }
 
 function writeEnvFile(envContent: string): void {
@@ -266,7 +375,7 @@ function writeEnvFile(envContent: string): void {
     console.warn(`⚠ Existing .env found. Backup created at: ${backupPath}`);
   }
   // MERGE, never replace: unknown user keys (WATCHLIST_POOLS, MARKET_SCAN_*,
-  // AGENTIC_MODE, custom comments) survive a re-run; managed keys get the
+  // AGENT_PROPOSAL_MODE, custom comments) survive a re-run; managed keys get the
   // fresh wizard values; new defaults are appended. An empty wizard value
   // never wipes a non-empty existing value.
   const mergedEnv = existingEnv === null ? envContent : mergeEnvContent(existingEnv, envContent);
@@ -279,30 +388,28 @@ function writeEnvFile(envContent: string): void {
  * RPC URL or watchlist entry must die HERE with an actionable message, not
  * as a raw Effect stack at first `prism dev`.
  */
-function validateSetupAnswers(answers: SetupAnswers): void {
-  for (const [label, urls] of [
-    ["SOLANA_RPC_URL", answers.rpcUrl],
-    ["SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl],
-  ] as const) {
-    // Both slots accept comma-separated provider lists; validate each leg.
-    for (const url of urls
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)) {
-      let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch {
-        console.error(`Error: ${label} entry is not a valid URL.`);
-        process.exit(1);
-      }
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        console.error(`Error: ${label} entry must use http(s): ${parsed.host}`);
-        process.exit(1);
-      }
+function validateRpcUrlList(label: string, urls: string): void {
+  // Both slots accept comma-separated provider lists; validate each leg.
+  for (const url of urls
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      console.error(`Error: ${label} entry is not a valid URL.`);
+      process.exit(1);
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      console.error(`Error: ${label} entry must use http(s): ${parsed.host}`);
+      process.exit(1);
     }
   }
-  for (const entry of answers.watchlistPools
+}
+
+function validateWatchlistEntries(pools: string): void {
+  for (const entry of pools
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)) {
@@ -315,30 +422,105 @@ function validateSetupAnswers(answers: SetupAnswers): void {
   }
 }
 
-function printSetupComplete(isNonInteractive: boolean): void {
-  if (!isNonInteractive) {
-    p.note(
-      [
-        "✓ .env created",
-        "",
-        "Next steps:",
-        "  1. Run agent:     prism dev",
-        "  2. Run backtest:  prism backtest",
-      ].join("\n"),
-      "Setup complete",
+function validateLiveWalletKey(answers: SetupAnswers): void {
+  // Live signing needs a decodable bs58 secret (32-byte seed or 64-byte array).
+  if (answers.paperTrading || answers.walletKey.trim() === "") return;
+  let valid = false;
+  try {
+    const bytes = bs58.decode(answers.walletKey.trim());
+    valid = bytes.length === 32 || bytes.length === 64;
+  } catch {
+    valid = false;
+  }
+  if (!valid) {
+    console.error(
+      "Error: wallet key is not a valid base58 Solana secret key (32 or 64 bytes decoded).",
     );
+    process.exit(1);
+  }
+}
+
+function validateSetupAnswers(answers: SetupAnswers): void {
+  validateRpcUrlList("SOLANA_RPC_URL", answers.rpcUrl);
+  validateRpcUrlList("SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl);
+  validateWatchlistEntries(answers.watchlistPools);
+  if (answers.poolSource === "watchlist" && answers.watchlistPools.trim() === "") {
+    console.error(
+      "Error: pool source 'watchlist' requires at least one pool — pass --watchlist=<POOL,...> or choose --pool-source=market-scan.",
+    );
+    process.exit(1);
+  }
+  if (answers.heliusKey.trim() !== "" && looksLikePlaceholderKey(answers.heliusKey)) {
+    console.warn(
+      "Warning: HELIUS_API_KEY looks like a placeholder — replace it with a real key or RPC calls will fail.",
+    );
+  }
+  validateLiveWalletKey(answers);
+}
+
+/** RPC host for the completion summary — hostname only, never the API key. */
+export function maskedRpcHost(answers: SetupAnswers): string {
+  if (answers.rpcUrl.trim() !== "") {
+    try {
+      return new URL(answers.rpcUrl.trim()).hostname;
+    } catch {
+      return "custom RPC (unparseable)";
+    }
+  }
+  if (answers.heliusKey.trim() !== "") return "mainnet.helius-rpc.com (via HELIUS_API_KEY)";
+  return "public Solana RPC (keyless, rate-limited)";
+}
+
+/** Completion-summary lines: where things landed and what to run next. */
+export function setupSummaryLines(answers: SetupAnswers): string[] {
+  const lines = [
+    `Config dir: ${getPrismConfigDir()}`,
+    `Env path:   ${getPrismEnvPath()}`,
+    `DB path:    ${getPrismDbPath()}`,
+    `RPC:        ${maskedRpcHost(answers)}`,
+    `Mode:       ${answers.paperTrading ? "paper" : "live"}`,
+    `Pool source: ${answers.poolSource}`,
+  ];
+  if (answers.idleRedeploy) lines.push("Idle redeploy: IDLE_REDEPLOY_ENABLED=true (opt-in lane)");
+  if (answers.autoSwapEntry)
+    lines.push("Auto-swap entry: AUTO_SWAP_ENTRY=true (live wallet funding)");
+  lines.push("Next: prism doctor · prism dev");
+  return lines;
+}
+
+function printSetupComplete(answers: SetupAnswers, isNonInteractive: boolean): void {
+  if (!isNonInteractive) {
+    p.note(["✓ .env created", "", ...setupSummaryLines(answers)].join("\n"), "Setup complete");
     p.outro("Happy rebalancing!");
   } else {
     console.log("✓ .env created");
-    console.log("Next steps: prism doctor  ·  prism dev");
+    for (const line of setupSummaryLines(answers)) console.log(line);
   }
 }
 
 export const setupCommand = new Command("setup")
   .description("Configure Prism trading agent")
   .option("--non-interactive", "Run without prompts (for agents/CI)")
-  .option("--helius-key <key>", "Optional Helius API key")
-  .option("--rpc-url <url>", "Primary Solana RPC URL (comma-separated for multiple providers)")
+  .option(
+    "--helius-key <key>",
+    "Optional Helius API key (prefer the HELIUS_API_KEY env var; this flag also works)",
+  )
+  .option(
+    "--rpc-url <url>",
+    "Primary Solana RPC URL (comma-separated for multiple providers; prefer SOLANA_RPC_URL env var)",
+  )
+  .option(
+    "--pool-source <source>",
+    "Pool source: watchlist|discovery|market-scan (blank watchlist defaults to market-scan)",
+  )
+  .option(
+    "--idle-redeploy",
+    "Enable idle-capital auto-redeploy (IDLE_REDEPLOY_ENABLED=true; opt-in lane, default off)",
+  )
+  .option(
+    "--auto-swap-entry",
+    "Enable auto-swap entry funding for live wallets (AUTO_SWAP_ENTRY=true; default off)",
+  )
   .option(
     "--rpc-fallback-url <url>",
     "Optional fallback RPC URL(s) (comma-separated for multiple providers)",
@@ -348,13 +530,21 @@ export const setupCommand = new Command("setup")
   .option("--watchlist <pools>", "Comma-separated pool addresses")
   .option("--paper-trading", "Enable paper trading (default: true)")
   .option("--no-paper-trading", "Disable paper trading (live; requires a wallet key)")
+  .addHelpText(
+    "after",
+    `
+Opt-in lanes (FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER) are profile-selected
+only — enable via a profile (prism config profile ...) or MARKET_SCAN_*/LAUNCH_*
+flags. Setup never enables them by default.
+Secrets: prefer env vars (HELIUS_API_KEY, SOLANA_RPC_URL) over argv flags.`,
+  )
   .action(async (options) => {
     const isNonInteractive = options.nonInteractive;
     // AX P0-4: never hang an agent/CI job on the interactive wizard.
     if (!isNonInteractive && !process.stdin.isTTY) {
       console.error(
         "Error: stdin is not a terminal — interactive setup would hang. " +
-          "Run: prism setup --non-interactive --rpc-url=<URL> [--helius-key=<KEY>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
+          "Run: prism setup --non-interactive [--pool-source=market-scan] [--rpc-url=<URL>] [--helius-key=<KEY>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
       );
       process.exit(1);
     }
@@ -374,5 +564,5 @@ export const setupCommand = new Command("setup")
 
     writeEnvFile(buildEnvContent(answers));
     await pingInstall("setup", credentials ? { userId: credentials.userId } : {});
-    printSetupComplete(isNonInteractive);
+    printSetupComplete(answers, isNonInteractive);
   });
