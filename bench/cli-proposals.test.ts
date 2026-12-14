@@ -1,0 +1,181 @@
+/**
+ * E2E: the harness write path through the real CLI subprocess —
+ * propose (file + dry-run + idempotent retry) → proposals list →
+ * approve (human boundary) → reject, with JSON envelopes and exit codes.
+ * Verifiable artifact: bench/tmp-e2e/cli-proposals-journey.json.
+ */
+import { describe, it, expect } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(__dirname, "..", "cli", "index.ts");
+const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
+const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function decode(buffer: Uint8Array): string {
+  return new TextDecoder().decode(buffer);
+}
+
+function stripAnsi(text: string): string {
+  // oxlint-disable-next-line no-control-regex -- ANSI CSI sequences start with ESC (0x1b); stripping color codes is the point.
+  return text.replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+function makeEnv(isolatedHome: string) {
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries({
+    ...process.env,
+    NO_COLOR: "1",
+    HOME: isolatedHome,
+    PRISM_INSTALL_DIR: path.join(isolatedHome, "install"),
+    PRISM_CONFIG_DIR: path.join(isolatedHome, ".config", "prism"),
+    PRISM_DATA_DIR: path.join(isolatedHome, ".local", "share", "prism"),
+    // A checkout .env may pin SQLITE_DB_PATH; the sandbox must win so suites stay hermetic.
+    SQLITE_DB_PATH: path.join(isolatedHome, "prism.db"),
+    AGENT_PROPOSAL_MODE: "supervised",
+  })) {
+    if (value !== undefined) childEnv[key] = value;
+  }
+  return childEnv;
+}
+
+interface ProposalEnvelopeEntry {
+  readonly proposalId?: string;
+  readonly status?: string;
+  readonly source?: string;
+}
+
+interface CliEnvelope {
+  readonly ok?: boolean;
+  readonly code?: string;
+  readonly proposalId?: string;
+  readonly status?: string;
+  readonly idempotent?: boolean;
+  readonly dryRun?: boolean;
+  readonly proposals?: ReadonlyArray<ProposalEnvelopeEntry>;
+}
+
+interface CliResult {
+  readonly exitCode: number;
+  readonly envelope: CliEnvelope;
+}
+
+function runCli(env: Record<string, string>, args: string[]): CliResult {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 60_000,
+  });
+  const stdout = stripAnsi(decode(result.stdout));
+  const lines = stdout.split("\n").filter((l) => l.trim().startsWith("{"));
+  const last = lines[lines.length - 1];
+  if (last === undefined) {
+    throw new Error(
+      `no JSON envelope on stdout for ${args.join(" ")}:\n${stdout.slice(-1500)}\nSTDERR:${decode(result.stderr).slice(-1500)}`,
+    );
+  }
+  // SAFETY: envelopes are emitted by our own CLI (`printEnvelope` in cli/proposals.ts); fields are asserted explicitly by each journey step below.
+  const envelope = JSON.parse(last) as CliEnvelope;
+  return { exitCode: result.exitCode ?? -1, envelope };
+}
+
+describe("prism propose/approve CLI end-to-end", () => {
+  it("propose → list → approve → reject journey with envelopes + exit codes", async () => {
+    const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-cli-prop-"));
+    fs.mkdirSync(path.join(isolatedHome, "install"), { recursive: true });
+    const env = makeEnv(isolatedHome);
+    const journey: Array<{ step: string; exitCode: number; envelope: CliEnvelope }> = [];
+
+    const proposalFile = path.join(isolatedHome, "proposal.json");
+    fs.writeFileSync(
+      proposalFile,
+      JSON.stringify({
+        action: "ENTER",
+        poolAddress: POOL,
+        confidence: 0.85,
+        positionSizeUsd: 250,
+        reasoning: "e2e scanner pick",
+      }),
+    );
+
+    // 1. Dry-run validates without enqueueing.
+    const dry = runCli(env, ["propose", "--file", proposalFile, "--dry-run", "--id", "e2e-prop-1"]);
+    journey.push({ step: "dry-run", ...dry });
+    expect(dry.exitCode).toBe(0);
+    expect(dry.envelope.ok).toBe(true);
+    expect(dry.envelope.dryRun).toBe(true);
+
+    const listedAfterDry = runCli(env, ["proposals"]);
+    expect(listedAfterDry.exitCode).toBe(0);
+    expect(listedAfterDry.envelope.proposals).toEqual([]);
+
+    // 2. Real enqueue.
+    const proposed = runCli(env, ["propose", "--file", proposalFile, "--id", "e2e-prop-1"]);
+    journey.push({ step: "propose", ...proposed });
+    expect(proposed.exitCode).toBe(0);
+    expect(proposed.envelope).toMatchObject({
+      ok: true,
+      proposalId: "e2e-prop-1",
+      status: "enqueued",
+    });
+
+    // 3. Idempotent retry with the same client id.
+    const retry = runCli(env, ["propose", "--file", proposalFile, "--id", "e2e-prop-1"]);
+    journey.push({ step: "propose-retry", ...retry });
+    expect(retry.exitCode).toBe(0);
+    expect(retry.envelope.idempotent).toBe(true);
+
+    // 4. Invalid proposal fails closed with a machine code.
+    const badFile = path.join(isolatedHome, "bad.json");
+    fs.writeFileSync(
+      badFile,
+      JSON.stringify({ action: "BUY", poolAddress: POOL, confidence: 0.5 }),
+    );
+    const bad = runCli(env, ["propose", "--file", badFile]);
+    journey.push({ step: "propose-invalid", ...bad });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.envelope.ok).toBe(false);
+    expect(bad.envelope.code).toBe("invalid_proposal");
+
+    // 5. Approve (human boundary) then re-approve fails not_pending.
+    const approved = runCli(env, ["approve", "e2e-prop-1"]);
+    journey.push({ step: "approve", ...approved });
+    expect(approved.exitCode).toBe(0);
+    expect(approved.envelope.ok).toBe(true);
+
+    const reapprove = runCli(env, ["approve", "e2e-prop-1"]);
+    journey.push({ step: "reapprove", ...reapprove });
+    expect(reapprove.exitCode).toBe(1);
+    expect(reapprove.envelope.ok).toBe(false);
+
+    // 6. A second pending proposal can be rejected.
+    const second = runCli(env, ["propose", "--id", "e2e-prop-2", "--file", proposalFile]);
+    // approved_exists: pool already has an approved row, so enqueue rejects.
+    journey.push({ step: "propose-second-same-pool", ...second });
+    expect(second.exitCode).toBe(1);
+    expect(second.envelope.code).toBe("approved_exists");
+
+    const listed = runCli(env, ["proposals", "--status", "approved"]);
+    journey.push({ step: "list-approved", ...listed });
+    expect(listed.exitCode).toBe(0);
+    const proposals = listed.envelope.proposals ?? [];
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]?.proposalId).toBe("e2e-prop-1");
+    expect(proposals[0]?.status).toBe("approved");
+    expect(proposals[0]?.source).toBe("cli");
+
+    const rejected = runCli(env, ["reject", "e2e-prop-1"]);
+    journey.push({ step: "reject-approved-row", ...rejected });
+    // Approved rows are not pending: reject refuses with not_pending.
+    expect(rejected.exitCode).toBe(1);
+
+    fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
+    const artifact = path.join(ARTIFACT_DIR, "cli-proposals-journey.json");
+    fs.writeFileSync(artifact, JSON.stringify(journey, null, 2));
+    expect(fs.existsSync(artifact)).toBe(true);
+  }, 120_000);
+});

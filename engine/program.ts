@@ -58,7 +58,6 @@ import { ScreenerLive, type ScreenerConfig } from "./screener-service.js";
 import { DbLive, PRICE_SCALE_MIGRATION_KEY } from "./db-service.js";
 import { RevenueConfigServiceLive } from "./revenue-config-service.js";
 import { AgentStateMutable, initialSnapshot, type PositionSnapshot } from "./state-service.js";
-import { McpServerLive } from "./mcp-server.js";
 import { HttpStatusServerLive } from "./http-status-server.js";
 import { EntryPrepLive } from "./entry-prep-service.js";
 import { shouldDiscoverPools } from "./pool-policy.js";
@@ -81,8 +80,16 @@ import {
   RUNNER_CHASE_UP_EVERY_BINS,
   type ChaseUpPlan,
 } from "./runner-chase-relist.js";
-import { consultJevJudgments, type JevJudgments, type JevPoolState } from "./jev-service.js";
-import { jevCacheKey, jevCachedVerdict, jevStoreVerdict } from "./jev-gate.js";
+import {
+  consultSystemOneJudgments,
+  type SystemOneJudgments,
+  type SystemOnePoolState,
+} from "./systemone-service.js";
+import {
+  systemOneCacheKey,
+  systemOneCachedVerdict,
+  systemOneStoreVerdict,
+} from "./systemone-gate.js";
 import {
   activeShareEstimate,
   expectedEnterProfitUsd,
@@ -171,7 +178,6 @@ import {
   DiscoverPoolsError,
   EntryPrepError,
   PositionCloseError,
-  underlyingErrorMessage,
 } from "./errors.js";
 import {
   GAS_TOP_UP_USDC,
@@ -198,9 +204,7 @@ import {
   ScreenerService,
   DbService,
   RevenueConfigService,
-  AgentService,
   AgentStateService,
-  McpServerService,
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
@@ -222,7 +226,6 @@ import {
   type EntryPrepApi,
   type EntryPreparationOutcome,
   type EntryPreparationReceipt,
-  type AgentStateApi,
 } from "./services.js";
 import {
   MeteoraDatapiLive,
@@ -304,13 +307,7 @@ import {
   trailingEquityUsd,
 } from "./cycle/launch-helpers.js";
 
-import type {
-  AgentPositionState,
-  AgentRuntimeAlert,
-  AgentRuntimeCheckin,
-} from "./agent-transport.js";
 import { randomUUID } from "crypto";
-import { AgentLive, AgentNoOp } from "./agent-service.js";
 import {
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
@@ -323,12 +320,6 @@ import {
   nextEntryFailureBackoff,
   type EntryFailureBackoff,
 } from "./entry-backoff.js";
-import {
-  nextProposalBackoff,
-  isProposalBackoffActive,
-  ProposalCircuitBreaker,
-  type ProposalBackoff,
-} from "./proposal-backoff.js";
 import { computeCooldownForExit, nextOorExitCount } from "./cooldown.js";
 import {
   loadDailyEquityBaseline,
@@ -477,7 +468,6 @@ import { isProposalStale } from "./proposal-schema.js";
 export { isProposalStale };
 
 export function shouldHoldForSupervisedApproval(
-  agentiveMode: boolean,
   mode: AgentProposalMode,
   approvedProposalApplied: boolean,
   action: ActionType,
@@ -488,52 +478,42 @@ export function shouldHoldForSupervisedApproval(
   // engine keeps final authority over — gating them would delay loss-cutting
   // exits while the operator is offline.
   return (
-    agentiveMode &&
     mode === "supervised" &&
     !approvedProposalApplied &&
     (action === "ENTER" || action === "REBALANCE")
   );
 }
 
-/** Derive the advisor-facing position snapshot for a decision that targets an
- *  open position. Unrealized PnL mirrors pnl.ts:
- *  value + fees claimed + rewards claimed − deposited (cost basis). */
-export function toAgentPositionState(pos: PositionRecord, now: number): AgentPositionState {
-  return {
-    positionId: pos.positionId,
-    valueUsd: pos.currentValueUsd,
-    depositedUsd: pos.depositedUsd,
-    unrealizedPnlUsd:
-      pos.currentValueUsd +
-      pos.cumulativeFeesClaimedUsd +
-      pos.cumulativeRewardsClaimedUsd -
-      pos.depositedUsd,
-    feesClaimedUsd: pos.cumulativeFeesClaimedUsd,
-    rewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-    outOfRangeSinceMs: pos.outOfRangeSince,
-    oorCycleCount: pos.oorCycleCount,
-    hoursOutOfRange:
-      pos.outOfRangeSince === null ? null : Math.max(0, now - pos.outOfRangeSince) / 3_600_000,
-    // Clamp against future timestamps (clock skew) — mirrors pnl.ts's
-    // Math.max(0, nowMs - openedAtMs).
-    hoursHeld: Math.max(0, now - pos.timestamp) / 3_600_000,
-    activeBinId: pos.activeBinId,
-    lowerBinId: pos.lowerBinId,
-    upperBinId: pos.upperBinId,
-    entryPriceUsd: pos.entryPriceUsd,
-    highestValueUsd: pos.highestValueUsd,
-    lastRebalanceAtMs: pos.lastRebalanceAt,
-  };
-}
-
-// ─── Jev shadow consult (SHADOW-ONLY) ──────────────────────────────────────
+// ─── SystemOne shadow consult (SHADOW-ONLY) ──────────────────────────────────────
 // Pure helpers for the per-pool shadow log: full live state build, heuristic
 // counterparts, and the disagreement predicate. The Effect wrapper at the
 // call site stays thin (guard → consult → log) so the decision loop keeps
 // its complexity budget. Never gates ENTER/EXIT — outcome-joined later.
 
-/** Owner contract for Jev shadow inputs (pool + metrics + drift context). */
-interface JevShadowInputs {
+/**
+ * Shadow-consult skip predicate: disabled/uncredentialed, pool not
+ * ENTER-eligible, pool already exiting, or full book (at MAX_OPEN_POSITIONS
+ * no ENTER can execute so the halve cannot fire; fail-open: a same-cycle
+ * exit frees a slot AFTER this read — the entering pool then consults
+ * fresh, it just pays one call instead of riding a skip).
+ */
+function systemOneShadowSkipped(input: {
+  readonly enabled: boolean | undefined;
+  readonly cloudflareAccountId: string | undefined;
+  readonly cloudflareApiToken: string | undefined;
+  readonly entryEligible: boolean;
+  readonly poolExitFired: boolean;
+  readonly openPositionCount: number;
+  readonly maxOpenPositions: number | undefined;
+}): boolean {
+  if (input.enabled !== true) return true;
+  if (!input.cloudflareAccountId || !input.cloudflareApiToken) return true;
+  if (!input.entryEligible || input.poolExitFired) return true;
+  return input.openPositionCount >= (input.maxOpenPositions ?? 3);
+}
+
+/** Owner contract for SystemOne shadow inputs (pool + metrics + drift context). */
+interface SystemOneShadowInputs {
   readonly poolAddress: string;
   readonly pool: PoolState;
   readonly metrics: PoolMetrics;
@@ -542,7 +522,7 @@ interface JevShadowInputs {
   readonly recentBinCount: number;
 }
 
-function buildJevShadowState(inputs: JevShadowInputs): JevPoolState {
+function buildSystemOneShadowState(inputs: SystemOneShadowInputs): SystemOnePoolState {
   return {
     poolAddress: inputs.poolAddress,
     tokenXSymbol: inputs.pool.tokenXSymbol,
@@ -565,14 +545,17 @@ function buildJevShadowState(inputs: JevShadowInputs): JevPoolState {
 }
 
 /** Owner contract for the heuristic side of the shadow comparison. */
-interface JevShadowHeuristic {
+interface SystemOneShadowHeuristic {
   readonly deposit: EntryStrategySpec;
   readonly driftReject: boolean;
 }
 
 /** Disagreement predicate: deposit mismatch or any risk flag. Thresholds
  *  mirror the replay calibration (toxic>=0.2, stress>=0.23). */
-function jevShadowDisagrees(judgments: JevJudgments, heuristic: JevShadowHeuristic): boolean {
+function systemOneShadowDisagrees(
+  judgments: SystemOneJudgments,
+  heuristic: SystemOneShadowHeuristic,
+): boolean {
   if (judgments.depositPick !== heuristic.deposit) return true;
   if ((judgments.toxicFlowNoul ?? 0) >= 0.2) return true;
   if ((judgments.regimeStressNoul ?? 0) >= 0.23) return true;
@@ -582,8 +565,8 @@ function jevShadowDisagrees(judgments: JevJudgments, heuristic: JevShadowHeurist
 /** Paper-only soft gate: halve (never veto) on validated stress threshold.
  *  A-tune→B-validate: stress>=0.35 kept PF 3.53 vs base 1.74 on split B.
  *  Fail-open: !ok or null stress never halves. Pure — unit-tested directly. */
-export function jevStressHalvesSize(
-  judgments: Pick<JevJudgments, "ok" | "regimeStressNoul"> | null,
+export function systemOneStressHalvesSize(
+  judgments: Pick<SystemOneJudgments, "ok" | "regimeStressNoul"> | null,
   threshold: number,
 ): boolean {
   if (judgments === null || judgments.ok !== true) return false;
@@ -593,18 +576,18 @@ export function jevStressHalvesSize(
 }
 
 /** Owner contract for the halve-size inputs (flag + judgments + full size). */
-export interface JevStressHalveInput {
+export interface SystemOneStressHalveInput {
   readonly paperTrading: boolean | undefined;
   readonly halveEnabled: boolean | undefined;
   readonly threshold: number;
-  readonly judgments: Pick<JevJudgments, "ok" | "regimeStressNoul"> | null;
+  readonly judgments: Pick<SystemOneJudgments, "ok" | "regimeStressNoul"> | null;
   readonly fullSizeUsd: number;
   /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
   readonly minSizeUsd?: number | undefined;
 }
 
 /** Owner contract for the halve-size verdict. */
-export interface JevStressHalveResult {
+export interface SystemOneStressHalveResult {
   readonly halved: boolean;
   readonly floored: boolean;
   readonly positionSizeUsd: number;
@@ -713,11 +696,13 @@ export function planRedeploySolGate(input: {
 }
 
 /** Halve the full size on stress, floored at the configured dust floor. Pure. */
-export function resolveJevStressHalve(input: JevStressHalveInput): JevStressHalveResult {
+export function resolveSystemOneStressHalve(
+  input: SystemOneStressHalveInput,
+): SystemOneStressHalveResult {
   const halved =
     input.paperTrading === true &&
     input.halveEnabled === true &&
-    jevStressHalvesSize(input.judgments, input.threshold);
+    systemOneStressHalvesSize(input.judgments, input.threshold);
   if (!halved) return { halved: false, floored: false, positionSizeUsd: input.fullSizeUsd };
   const halvedRaw = input.fullSizeUsd / 2;
   // Floor follows the profile (micro floors), and never exceeds the full
@@ -728,7 +713,7 @@ export function resolveJevStressHalve(input: JevStressHalveInput): JevStressHalv
 }
 
 /** Owner contract for heuristic builder inputs (drift context + config). */
-interface JevShadowHeuristicInputs {
+interface SystemOneShadowHeuristicInputs {
   readonly entryStrategyType: EntryStrategyType;
   readonly volatilityStddev: number;
   readonly volatilityExitStddev: number;
@@ -736,7 +721,9 @@ interface JevShadowHeuristicInputs {
   readonly maxNegativeDriftBins: number | undefined;
 }
 
-function buildJevShadowHeuristic(inputs: JevShadowHeuristicInputs): JevShadowHeuristic {
+function buildSystemOneShadowHeuristic(
+  inputs: SystemOneShadowHeuristicInputs,
+): SystemOneShadowHeuristic {
   // Same regime pick as the in-slot tail (see resolveEntryStrategySpec):
   // concrete shape as-is, auto from volatility/trend. Inlined — the tail
   // helper lives inside runScanCycle and is out of reach at module scope.
@@ -756,20 +743,20 @@ function buildJevShadowHeuristic(inputs: JevShadowHeuristicInputs): JevShadowHeu
     ),
   };
 }
-interface JevShadowLogRow {
+interface SystemOneShadowLogRow {
   readonly feeIlRatio: number;
   readonly volumeAuthenticity: number;
   readonly binUtilization: number;
 }
 
-function logJevShadowVerdict(
+function logSystemOneShadowVerdict(
   poolAddress: string,
-  judgments: JevJudgments,
-  heuristic: JevShadowHeuristic,
-  metrics: JevShadowLogRow,
+  judgments: SystemOneJudgments,
+  heuristic: SystemOneShadowHeuristic,
+  metrics: SystemOneShadowLogRow,
   disagrees: boolean,
 ): void {
-  logger.info("Jev shadow judgments", {
+  logger.info("SystemOne shadow judgments", {
     pool: poolAddress,
     depositPick: judgments.depositPick,
     depositConfidence: judgments.depositConfidence,
@@ -787,27 +774,28 @@ function logJevShadowVerdict(
   });
 }
 
-/** Owner contract for one Jev consult's inputs (shadow path + ENTER-slot re-consult share it). */
-export interface JevFetchInput {
+/** Owner contract for one SystemOne consult's inputs (shadow path + ENTER-slot re-consult share it). */
+export interface SystemOneFetchInput {
   readonly poolAddress: string;
   readonly pool: PoolState;
   readonly metrics: PoolMetrics;
   readonly volatilityStddev: number;
   readonly netDriftBins: number;
   readonly recentBinCount: number;
-  readonly jevApiKey: string | undefined;
-  readonly jevBaseUrl: string | undefined;
-  readonly jevModel: string | undefined;
-  readonly jevTimeoutMs: number | undefined;
+  readonly cloudflareAccountId: string | undefined;
+  readonly cloudflareApiToken: string | undefined;
+  readonly systemOneTimeoutMs: number | undefined;
 }
 
-/** Single Jev consult + cache store under the regime key. Shared by the
+/** Single SystemOne consult + cache store under the regime key. Shared by the
  *  shadow path (observability) and the ENTER-slot fresh re-consult (the
  *  validated halve gate). Returns null on any failure (fail-open). */
-export function fetchJevVerdict(input: JevFetchInput): Effect.Effect<JevJudgments | null, never> {
+export function fetchSystemOneVerdict(
+  input: SystemOneFetchInput,
+): Effect.Effect<SystemOneJudgments | null, never> {
   return Effect.promise(() =>
-    consultJevJudgments(
-      buildJevShadowState({
+    consultSystemOneJudgments(
+      buildSystemOneShadowState({
         poolAddress: input.poolAddress,
         pool: input.pool,
         metrics: input.metrics,
@@ -816,11 +804,10 @@ export function fetchJevVerdict(input: JevFetchInput): Effect.Effect<JevJudgment
         recentBinCount: input.recentBinCount,
       }),
       {
-        jevEnabled: true,
-        jevApiKey: input.jevApiKey,
-        jevBaseUrl: input.jevBaseUrl,
-        jevModel: input.jevModel,
-        jevTimeoutMs: input.jevTimeoutMs,
+        systemOneEnabled: true,
+        cloudflareAccountId: input.cloudflareAccountId,
+        cloudflareApiToken: input.cloudflareApiToken,
+        systemOneTimeoutMs: input.systemOneTimeoutMs,
       },
     ),
   ).pipe(
@@ -828,14 +815,14 @@ export function fetchJevVerdict(input: JevFetchInput): Effect.Effect<JevJudgment
     Effect.map((judgments) => {
       if (judgments === null) return null;
       if (!judgments.ok) {
-        logger.info("Jev shadow consult skipped/failed", {
+        logger.info("SystemOne shadow consult skipped/failed", {
           pool: input.poolAddress,
           failure: judgments.failure ?? "error",
         });
         return null;
       }
-      jevStoreVerdict(
-        jevCacheKey(
+      systemOneStoreVerdict(
+        systemOneCacheKey(
           input.poolAddress,
           input.pool.statsSource,
           input.netDriftBins,
@@ -857,15 +844,14 @@ export interface NormalEnterSizeInput {
   readonly netDriftBins: number;
   readonly recentBinCount: number;
   readonly fullSizeUsd: number;
-  readonly jevConsult: { readonly fromCache: boolean };
-  readonly jevJudgments: JevJudgments | null;
+  readonly systemOneConsult: { readonly fromCache: boolean };
+  readonly systemOneJudgments: SystemOneJudgments | null;
   readonly paperTrading: boolean | undefined;
   readonly halveEnabled: boolean | undefined;
   readonly threshold: number;
-  readonly jevApiKey: string | undefined;
-  readonly jevBaseUrl: string | undefined;
-  readonly jevModel: string | undefined;
-  readonly jevTimeoutMs: number | undefined;
+  readonly cloudflareAccountId: string | undefined;
+  readonly cloudflareApiToken: string | undefined;
+  readonly systemOneTimeoutMs: number | undefined;
   /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
   readonly minSizeUsd?: number | undefined;
   readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
@@ -879,7 +865,7 @@ export interface NormalEnterSize {
 }
 
 /** Normal-lane ENTER sizing: expected-profit on the FULL size (null = blocked),
- *  then the paper-only Jev stress halve with a fresh re-consult when the
+ *  then the paper-only SystemOne stress halve with a fresh re-consult when the
  *  shadow verdict came from cache. Pure sequencing — the validated halve
  *  keeps today's inputs while the shadow path rides the TTL cache. */
 export function resolveNormalEnterSize(
@@ -887,23 +873,22 @@ export function resolveNormalEnterSize(
 ): Effect.Effect<NormalEnterSize | null, never> {
   return Effect.gen(function* () {
     if (yield* input.checkExpectedProfit(input.fullSizeUsd)) return null;
-    let halveJudgments = input.jevJudgments;
-    if (input.jevConsult.fromCache && input.jevJudgments !== null) {
-      const fresh = yield* fetchJevVerdict({
+    let halveJudgments = input.systemOneJudgments;
+    if (input.systemOneConsult.fromCache && input.systemOneJudgments !== null) {
+      const fresh = yield* fetchSystemOneVerdict({
         poolAddress: input.poolAddress,
         pool: input.pool,
         metrics: input.metrics,
         volatilityStddev: input.volatilityStddev,
         netDriftBins: input.netDriftBins,
         recentBinCount: input.recentBinCount,
-        jevApiKey: input.jevApiKey,
-        jevBaseUrl: input.jevBaseUrl,
-        jevModel: input.jevModel,
-        jevTimeoutMs: input.jevTimeoutMs,
+        cloudflareAccountId: input.cloudflareAccountId,
+        cloudflareApiToken: input.cloudflareApiToken,
+        systemOneTimeoutMs: input.systemOneTimeoutMs,
       });
       if (fresh !== null) halveJudgments = fresh;
     }
-    const halve = resolveJevStressHalve({
+    const halve = resolveSystemOneStressHalve({
       paperTrading: input.paperTrading,
       halveEnabled: input.halveEnabled,
       threshold: input.threshold,
@@ -924,13 +909,13 @@ export function resolveNormalEnterSize(
 // Failed executions retain the proposal so it can be retried on a later cycle.
 // Risk-engine denials are handled separately (reject + drop) before this runs.
 export const finalizeAppliedProposal = (
-  agentState: Pick<AgentStateApi, "dequeueProposals">,
+  db: Pick<DbApi, "deleteProposal">,
   appliedQueuedProposalId: string | undefined,
   executed: boolean,
   action: ActionType,
 ): Effect.Effect<void> =>
   appliedQueuedProposalId !== undefined && (executed || action === "HOLD")
-    ? agentState.dequeueProposals([appliedQueuedProposalId]).pipe(Effect.catch(() => Effect.void))
+    ? db.deleteProposal(appliedQueuedProposalId).pipe(Effect.catch(() => Effect.void))
     : Effect.void;
 
 /**
@@ -973,91 +958,19 @@ const rebalanceParamsEquivalent = (
 };
 
 /**
- * Counterpart to recordAppliedProposalRiskDenial for the approval side: any
- * validated proposal that survives risk evaluation is a usable advisor
- * response, so clear per-pool backoff and reset the circuit breaker —
- * including no-op echoes.
- */
-export const recordAppliedProposalRiskApproval = (args: {
-  readonly proposalValidated: boolean;
-  readonly proposalBackoff: Map<string, ProposalBackoff>;
-  readonly recordCircuitSuccess: () => void;
-  readonly poolAddress: string;
-}): void => {
-  if (!args.proposalValidated) return;
-  args.proposalBackoff.delete(args.poolAddress);
-  args.recordCircuitSuccess();
-};
-
-/**
- * Whether a risk denial after an applied proposal should arm proposal backoff
- * / circuit failure. If the proposal changed executable behavior (action,
- * position size, bin range), the advisor is penalized. If it only changed
- * confidence, re-evaluate the pre-apply deterministic decision: penalize only
- * when the deterministic decision would have been approved, i.e. the nudge
- * caused the denial.
- */
-export const shouldPenalizeAppliedProposalDenial = (args: {
-  readonly appliedAgentProposal: boolean;
-  readonly preApplyDecision: AgentDecision | undefined;
-  readonly appliedDecision: AgentDecision;
-  readonly isPreApplyRiskApproved: () => boolean;
-}): boolean => {
-  if (!args.appliedAgentProposal || args.preApplyDecision === undefined) {
-    return args.appliedAgentProposal;
-  }
-  const executableParamsUnchanged =
-    args.preApplyDecision.action === args.appliedDecision.action &&
-    (args.preApplyDecision.positionSizeUsd ?? undefined) ===
-      (args.appliedDecision.positionSizeUsd ?? undefined) &&
-    rebalanceParamsEquivalent(
-      args.preApplyDecision.rebalanceParams,
-      args.appliedDecision.rebalanceParams,
-    );
-  return !executableParamsUnchanged || args.isPreApplyRiskApproved();
-};
-
-/**
- * Records sticky risk denials after an applied agent proposal when the advisor
- * should be penalized (`penalizeAdvisor`). Backoff / circuit failure is only
- * armed when penalization is warranted; queued proposals are always rejected
- * so they are not re-selected until TTL prune. Transient execution failures
- * still retry via finalizeAppliedProposal.
+ * A risk denial after an applied proposal rejects the queued proposal so it
+ * is not re-selected next cycle. Transient execution failures still retry
+ * via finalizeAppliedProposal.
  */
 export const recordAppliedProposalRiskDenial = (
-  agentState: Pick<AgentStateApi, "rejectProposal">,
-  args: {
-    readonly penalizeAdvisor: boolean;
-    readonly appliedQueuedProposalId: string | undefined;
-    readonly proposalBackoff: Map<string, ProposalBackoff>;
-    readonly recordCircuitFailure: ((now: number) => void) | undefined;
-    readonly poolAddress: string;
-    readonly now: number;
-    readonly backoff: { readonly baseMs: number; readonly maxMs: number };
-  },
-): Effect.Effect<void> => {
-  if (!args.penalizeAdvisor && args.appliedQueuedProposalId === undefined) {
-    return Effect.void;
-  }
-  if (args.penalizeAdvisor) {
-    args.proposalBackoff.set(
-      args.poolAddress,
-      nextProposalBackoff(args.proposalBackoff.get(args.poolAddress), args.now, args.backoff),
-    );
-    args.recordCircuitFailure?.(args.now);
-  }
-  if (args.appliedQueuedProposalId === undefined) {
-    return Effect.void;
-  }
-  return agentState
-    .rejectProposal(args.appliedQueuedProposalId)
-    .pipe(Effect.catch(() => Effect.void));
-};
-
-/** True when the agent runtime can actually send a sync proposal prompt. */
-export function hasSyncProposalTransport(status: { readonly transport: string | null }): boolean {
-  return status.transport !== null && status.transport !== "alert-only";
-}
+  db: Pick<DbApi, "setProposalStatus">,
+  appliedQueuedProposalId: string | undefined,
+): Effect.Effect<void> =>
+  appliedQueuedProposalId === undefined
+    ? Effect.void
+    : db
+        .setProposalStatus(appliedQueuedProposalId, "rejected")
+        .pipe(Effect.catch(() => Effect.void));
 
 // ─── Position value estimation (fallback mark) ─────────────────
 //
@@ -1977,9 +1890,7 @@ type AllServices =
   | ScreenerService
   | DbService
   | RevenueConfigService
-  | AgentService
   | AgentStateService
-  | McpServerService
   | HttpStatusServerService
   | EntryPrepService
   | MeteoraDatapiService
@@ -2028,26 +1939,9 @@ function riskLayerConfig(cfg?: AppConfig): RiskConfig {
   };
 }
 
-/** Agent decision-review layer: live transport when agentic mode is on, no-op otherwise. */
-function resolveAgentLayer(cfg?: AppConfig): Layer.Layer<AgentService, never, never> {
-  if (cfg?.agentiveMode !== true) return Layer.succeed(AgentService, AgentNoOp);
-  return AgentLive(cfg);
-}
-
-/** Agent-state layer with the operator proposal-queue bound. */
-function buildAgentStateLayer(cfg?: AppConfig): Layer.Layer<AgentStateService, never, never> {
-  return AgentStateMutable({ maxPendingProposals: cfg?.agentProposalMaxQueueSize ?? 50 }).layer;
-}
-
-/** MCP stdio layer: live server when enabled, inert stub otherwise. */
-function resolveMcpLayer(
-  cfg: AppConfig | undefined,
-  agentStateLayer: Layer.Layer<AgentStateService, never, never>,
-): Layer.Layer<McpServerService, never, never> {
-  if (cfg?.agentMcpEnabled !== true) {
-    return Layer.succeed(McpServerService, { start: () => Effect.void, stop: () => Effect.void });
-  }
-  return Layer.provide(McpServerLive(cfg), agentStateLayer);
+/** Agent-state snapshot layer (proposal queue itself is DB-backed). */
+function buildAgentStateLayer(): Layer.Layer<AgentStateService, never, never> {
+  return AgentStateMutable().layer;
 }
 
 /** HTTP status layer: live server on a configured port, inert stub otherwise. */
@@ -2106,18 +2000,12 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged11d = Layer.merge(merged11c, DexScreenerLive);
   const merged11e = Layer.merge(merged11d, pythPrice);
 
-  const agentLayer = resolveAgentLayer(cfg);
-
-  const agentStateLayer = buildAgentStateLayer(cfg);
-
-  const mcpLayer = resolveMcpLayer(cfg, agentStateLayer);
+  const agentStateLayer = buildAgentStateLayer();
 
   const httpLayer = resolveHttpLayer(cfg, agentStateLayer);
 
-  const merged12 = Layer.merge(merged11e, agentLayer);
-  const merged13 = Layer.merge(merged12, agentStateLayer);
-  const merged14 = Layer.merge(merged13, mcpLayer);
-  const merged15 = Layer.merge(merged14, httpLayer);
+  const merged13 = Layer.merge(merged11e, agentStateLayer);
+  const merged15 = Layer.merge(merged13, httpLayer);
 
   const alertDeps = Layer.merge(dbLayer, configLayer);
   const alertLayer = Layer.provide(AlertLive, alertDeps);
@@ -5301,23 +5189,6 @@ function resolveRedeployPortfolioValueUsd(
   return lastWalletBalanceUsd + openValueUsd;
 }
 
-/** Queue/sync source for an adopted redeploy proposal. */
-function resolveRedeployProposalSource(
-  agentProposal: AgentProposal | null,
-): "queue" | "sync" | undefined {
-  return agentProposal ? "queue" : undefined;
-}
-
-/** Sync-proposal eligibility (transport + breaker + backoff + latency). */
-function isSyncProposalEligible(
-  hasTransport: boolean,
-  breakerCanTry: boolean,
-  backoffActive: boolean,
-  latencySkipped: boolean,
-): boolean {
-  return hasTransport && breakerCanTry && !backoffActive && !latencySkipped;
-}
-
 /** Routable mints from probe results (positional parallel arrays). */
 function collectRoutableMints(
   nonSolMints: ReadonlyArray<string>,
@@ -5782,14 +5653,6 @@ function launchDriftHardFloorReason(
   return null;
 }
 
-/** Queued proposal id carried by an applied queue proposal (undefined otherwise). */
-function resolveRedeployAppliedProposalId(
-  proposalSource: "queue" | "sync" | undefined,
-  proposalId: string | undefined,
-): string | undefined {
-  return proposalSource === "queue" && proposalId ? proposalId : undefined;
-}
-
 /** Proposal with deterministic originals backfilled for validation. */
 function buildProposalToEvaluate(
   agentProposal: AgentProposal,
@@ -5857,11 +5720,6 @@ function isCapacityExecutionFailure(
   executionError: string | undefined,
 ): boolean {
   return action === "ENTER" && solFunded && isInsufficientTokenBalanceError(executionError);
-}
-
-/** Post-execution check-in trigger for executed ENTER/EXIT/REBALANCE. */
-function shouldSendPostExecutionCheckin(executed: boolean, action: ActionType): boolean {
-  return executed && (action === "ENTER" || action === "EXIT" || action === "REBALANCE");
 }
 
 /** True when a fee claim carries a platform/operator split worth reporting. */
@@ -6908,9 +6766,7 @@ export const program = Effect.gen(function* () {
   const screener = yield* ScreenerService;
   const db = yield* DbService;
   const revenueConfigSvc = yield* RevenueConfigService;
-  const agent = yield* AgentService;
   const agentState = yield* AgentStateService;
-  const mcpServer = yield* McpServerService;
   const httpStatusServer = yield* HttpStatusServerService;
   const meteoraDatapi = yield* MeteoraDatapiService;
   const gecko = yield* GeckoTerminalService;
@@ -6973,10 +6829,7 @@ export const program = Effect.gen(function* () {
   let dailyBaselineEquityUsd = dailyBaseline.equityUsd;
   let dailyDrawdownPct = 0;
 
-  // Agent check-in state
-  const programStartTime = Date.now();
   let scanCount = 0;
-  let lastAgentCheckinAt = 0;
   let lastWalletBalanceUsd = config.paperPortfolioUsd;
   // Paper-cash ledger: the single paper equity source. Seeded from
   // config.paperPortfolioUsd, then debited per paper ENTER and credited per
@@ -8032,25 +7885,15 @@ export const program = Effect.gen(function* () {
   refreshPoolsToScan(initialReconcileResult);
 
   // Seed the agent state snapshot with current positions before exposing the
-  // HTTP/MCP interfaces, so /propose can accept proposals for held pools
-  // immediately after startup (not just after the first scan cycle).
+  // Seed the HTTP read snapshot so held pools are visible immediately after
+  // startup (not just after the first scan cycle).
   yield* agentState
     .updateSnapshot({ positions: buildPositionSnapshots(trackedPositions.values()) })
     .pipe(Effect.catch(() => Effect.void));
 
-  // Start agent-facing servers (MCP and HTTP fallback)
-  yield* mcpServer.start().pipe(Effect.catch(() => Effect.void));
+  // Start the read-only HTTP status server (proposals go through the
+  // DB queue via `prism propose|approve` / `prism mcp`, not HTTP).
   yield* httpStatusServer.start().pipe(Effect.catch(() => Effect.void));
-
-  if (
-    config.agentiveMode &&
-    config.agentProposalMode === "supervised" &&
-    config.agentApprovalToken.length === 0
-  ) {
-    logger.warn(
-      "Supervised proposal mode is enabled without AGENT_APPROVAL_TOKEN — /approve and MCP prism_approve_proposals will reject all approvals (fail-closed)",
-    );
-  }
 
   // ─── Agent state snapshot ──────────────────────────────────────────────────
 
@@ -8070,17 +7913,19 @@ export const program = Effect.gen(function* () {
         .pipe(Effect.catch(() => Effect.succeed([])));
 
       const now = Date.now();
-      let badProposalBackoffUntil: number | null = null;
-      for (const backoff of proposalBackoff.values()) {
-        if (isProposalBackoffActive(backoff, now)) {
-          if (
-            badProposalBackoffUntil === null ||
-            backoff.nextProposalAt > badProposalBackoffUntil
-          ) {
-            badProposalBackoffUntil = backoff.nextProposalAt;
-          }
-        }
-      }
+      // Mirror the DB proposal queue into the HTTP snapshot (prune first so
+      // expired pending rows disappear from /agent-policy).
+      yield* db
+        .pruneProposals(now, config.agentProposalStaleMs)
+        .pipe(Effect.catch(() => Effect.void));
+      // SAFETY: the catch fallback is an empty list satisfying ReadonlyArray<AgentProposal>.
+      const queuedProposals = yield* db
+        .listProposals({ statuses: ["pending", "approved"] })
+        .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
+      const lastProposalAt =
+        queuedProposals.length > 0
+          ? Math.max(...queuedProposals.map((p) => p.proposedAt))
+          : snapshot.agentPolicy.lastProposalAt;
 
       const reportedWalletBalanceUsd = config.paperTrading
         ? Math.max(paperCashUsd, 0)
@@ -8107,14 +7952,11 @@ export const program = Effect.gen(function* () {
           reasoning: d.reasoning,
           executed: d.executed,
         })),
+        pendingProposals: queuedProposals,
         agentPolicy: {
           mode: config.agentProposalMode,
-          proposalsQueued: snapshot.pendingProposals.length,
-          lastProposalAt: snapshot.agentPolicy.lastProposalAt,
-          badProposalBackoffUntil,
-          circuitBreakerOpen: Array.from(proposalCircuitBreakers.values()).some((breaker) =>
-            breaker.isOpen(now),
-          ),
+          proposalsQueued: queuedProposals.length,
+          lastProposalAt,
           hardCaps: {
             maxPositionSizePct: config.agentProposalMaxPositionSizePct,
             maxRebalanceRangeBins: config.maxRebalanceRangeBins,
@@ -8325,125 +8167,35 @@ export const program = Effect.gen(function* () {
     {
       readonly decision: AgentDecision;
       readonly agentProposal: AgentProposal | null;
-      readonly proposalSource: "queue" | "sync" | undefined;
     },
     never
   > {
-    const { candidate } = ctx;
-    const overlayPoolAddress = candidate.poolAddress;
+    const overlayPoolAddress = ctx.candidate.poolAddress;
     return Effect.gen(function* () {
-      let current = decision;
-      const overlayHasOpenPosition =
-        positionsForPool(trackedPositions, overlayPoolAddress).length > 0;
-      const overlayWarnings = yield* memory
-        .getRelevantContext(`warnings for pool ${overlayPoolAddress}`, 3, overlayPoolAddress)
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const overlayRecentDecisions = yield* audit
-        .getRecentDecisions(10)
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const proposalMode = config.agentProposalMode;
-      const now = Date.now();
-      if (proposalMode === "veto") {
-        // Veto is a safety overlay, applied fail-open exactly as the tail does.
-        const enhanced = yield* agent
-          .enhanceDecision(current, {
-            decision: current,
-            pool: candidate.pool,
-            metrics: candidate.metrics,
-            warnings: overlayWarnings,
-            recentDecisions: overlayRecentDecisions,
-            hasOpenPosition: overlayHasOpenPosition,
-          })
-          .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (enhanced) {
-          idleRedeployLogger.info("Agent veto override on idle-redeploy", {
-            pool: overlayPoolAddress,
-            from: current.action,
-            to: enhanced.action,
-            fromConfidence: current.confidence.toFixed(2),
-            toConfidence: enhanced.confidence.toFixed(2),
-          });
-          current = enhanced;
-        }
-        return { decision: current, agentProposal: null, proposalSource: undefined } as const;
+      if (config.agentProposalMode !== "supervised") {
+        return { decision, agentProposal: null } as const;
       }
-      // suggest | supervised | full — resolve a queued proposal first
-      // (supervised NEVER syncs, mirroring the tail's `!== "supervised"` guard).
-      const snapshot = yield* agentState.getSnapshot();
-      function resolveQueuedRedeployProposal(): AgentProposal | null {
-        return (
-          findPendingProposal(
-            snapshot.pendingProposals,
-            overlayPoolAddress,
-            proposalMode,
-            config.agentProposalStaleMs,
-            now,
-          ) ?? null
-        );
-      }
-      let agentProposal: AgentProposal | null = resolveQueuedRedeployProposal();
-      let proposalSource: "queue" | "sync" | undefined =
-        resolveRedeployProposalSource(agentProposal);
-      if (!agentProposal && proposalMode !== "supervised") {
-        const agentStatus = yield* agent.getStatus().pipe(
-          Effect.catch(() =>
-            Effect.succeed({
-              connected: false,
-              transport: null,
-              lastPromptAt: null,
-              errorCount: 0,
-            }),
-          ),
-        );
-        const latencySkipped = yield* agent.shouldSkipSyncProposal();
-        if (
-          isSyncProposalEligible(
-            hasSyncProposalTransport(agentStatus),
-            getPoolCircuitBreaker(overlayPoolAddress).canTry(now),
-            isProposalBackoffActive(proposalBackoff.get(overlayPoolAddress), now),
-            latencySkipped,
-          )
-        ) {
-          const syncProposal = yield* agent
-            .enhanceDecision(current, {
-              decision: current,
-              pool: candidate.pool,
-              metrics: candidate.metrics,
-              warnings: overlayWarnings,
-              recentDecisions: overlayRecentDecisions,
-              hasOpenPosition: overlayHasOpenPosition,
-            })
-            .pipe(
-              // Outer deadline mirrors the tail: a stalled reconnect must not
-              // stall the redeploy pass past the proposal budget.
-              Effect.timeoutOrElse({
-                duration: `${config.agentProposalTimeoutMs} millis`,
-                orElse: () =>
-                  Effect.fail(
-                    new Error(
-                      `Agent proposal sync timed out after ${config.agentProposalTimeoutMs}ms`,
-                    ),
-                  ),
-              }),
-              Effect.catch(() => Effect.succeed(null)),
-            );
-          if (syncProposal && isAgentProposal(syncProposal)) {
-            agentProposal = syncProposal;
-            proposalSource = "sync";
-          }
-        }
-      }
-      return { decision: current, agentProposal, proposalSource } as const;
+      // SAFETY: the catch fallback is an empty list satisfying ReadonlyArray<AgentProposal>.
+      const proposals = yield* db
+        .listProposals({ poolAddress: overlayPoolAddress, statuses: ["approved"] })
+        .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
+      const agentProposal =
+        findPendingProposal(
+          proposals,
+          overlayPoolAddress,
+          config.agentProposalStaleMs,
+          Date.now(),
+        ) ?? null;
+      return { decision, agentProposal } as const;
     });
   }
 
-  // Apply a resolved proposal to the redeploy decision: suggest stays advisory,
-  // an ENTER must clear the proposal hard floor, anything else cancels.
+  // Apply a resolved (approved) proposal to the redeploy decision: an ENTER
+  // must clear the proposal hard floor, anything else cancels.
   function applyRedeployProposalValidation(
     ctx: RedeployCandidateContext,
     decision: AgentDecision,
     agentProposal: AgentProposal | null,
-    proposalSource: "queue" | "sync" | undefined,
   ): Effect.Effect<RedeployOverlayState, never> {
     const { candidate } = ctx;
     const overlayPoolAddress = candidate.poolAddress;
@@ -8458,7 +8210,6 @@ export const program = Effect.gen(function* () {
     if (!agentProposal) return Effect.succeed(idle);
     return Effect.gen(function* () {
       const proposalMode = config.agentProposalMode;
-      const now = Date.now();
       const proposalToEvaluate: AgentProposal = buildProposalToEvaluate(
         agentProposal,
         decision.action,
@@ -8477,15 +8228,6 @@ export const program = Effect.gen(function* () {
         config,
       );
       if (validation.valid && validation.adjustedDecision) {
-        if (proposalMode === "suggest") {
-          // Advisory only — the deterministic redeploy decision is kept.
-          idleRedeployLogger.info("Agent proposal suggested (advisory) on idle-redeploy", {
-            source: proposalSource,
-            pool: overlayPoolAddress,
-            suggested: validation.adjustedDecision.action,
-          });
-          return { ...idle, proposalValidated: true };
-        }
         if (validation.adjustedDecision.action === "ENTER") {
           // Proposal hard-floor (0.2.27): the idle-redeploy overlay can also
           // apply an agent ENTER — it must not bypass the engine's hard
@@ -8521,7 +8263,6 @@ export const program = Effect.gen(function* () {
             return { ...idle, overlaySkip: true };
           }
           idleRedeployLogger.info("Agent proposal applied to idle-redeploy", {
-            source: proposalSource,
             pool: overlayPoolAddress,
             to: validation.adjustedDecision.action,
           });
@@ -8537,17 +8278,13 @@ export const program = Effect.gen(function* () {
           return {
             decision: applied,
             overlaySkip: false,
-            appliedProposalId: resolveRedeployAppliedProposalId(
-              proposalSource,
-              agentProposal.proposalId,
-            ),
+            appliedProposalId: agentProposal.proposalId,
             preApplyDecision: decision,
             appliedAgentProposal: changed,
             proposalValidated: true,
           };
         }
         idleRedeployLogger.info("Agent proposal cancelled idle-redeploy", {
-          source: proposalSource,
           pool: overlayPoolAddress,
           to: validation.adjustedDecision.action,
         });
@@ -8559,26 +8296,15 @@ export const program = Effect.gen(function* () {
         );
         return { ...idle, overlaySkip: true };
       }
-      // An invalid full/supervised/suggest proposal must not let the redeploy
-      // proceed as if unconstrained; arm backoff (mirrors the tail) and skip.
+      // An invalid proposal must not let the redeploy proceed as if
+      // unconstrained; reject it in the DB queue and skip.
       idleRedeployLogger.warn("Agent proposal rejected on idle-redeploy", {
-        source: proposalSource,
         pool: overlayPoolAddress,
         reason: validation.reason,
       });
-      proposalBackoff.set(
-        overlayPoolAddress,
-        nextProposalBackoff(proposalBackoff.get(overlayPoolAddress), now, {
-          baseMs: config.agentProposalBackoffBaseMs,
-          maxMs: config.agentProposalBackoffMaxMs,
-        }),
-      );
-      getPoolCircuitBreaker(overlayPoolAddress).recordFailure(now);
-      if (proposalSource === "queue" && agentProposal.proposalId) {
-        yield* agentState
-          .rejectProposal(agentProposal.proposalId)
-          .pipe(Effect.catch(() => Effect.void));
-      }
+      yield* db
+        .setProposalStatus(agentProposal.proposalId, "rejected")
+        .pipe(Effect.catch(() => Effect.void));
       return idle;
     });
   }
@@ -8598,7 +8324,6 @@ export const program = Effect.gen(function* () {
       if (
         !state.overlaySkip &&
         shouldHoldForSupervisedApproval(
-          config.agentiveMode,
           config.agentProposalMode,
           state.appliedProposalId !== undefined,
           state.decision.action,
@@ -8638,13 +8363,13 @@ export const program = Effect.gen(function* () {
     });
   }
 
-  // Agent overlay entry: AGENTIC_MODE=false skips the whole block (zero
+  // Agent overlay entry: autonomous mode skips the whole block (zero
   // behavior change); otherwise fetch → validate/apply → supervised/non-ENTER.
   function applyRedeployOverlay(
     ctx: RedeployCandidateContext,
     decision: AgentDecision,
   ): Effect.Effect<RedeployOverlayState, never> {
-    if (config.agentiveMode !== true) {
+    if (config.agentProposalMode !== "supervised") {
       return Effect.succeed({
         decision,
         overlaySkip: false,
@@ -8660,7 +8385,6 @@ export const program = Effect.gen(function* () {
         ctx,
         fetched.decision,
         fetched.agentProposal,
-        fetched.proposalSource,
       );
       return yield* finishRedeployOverlay(ctx, applied);
     });
@@ -8774,42 +8498,11 @@ export const program = Effect.gen(function* () {
             paperTrading: config.paperTrading,
           })
           .pipe(Effect.catch(() => Effect.void));
-        // Follow-up 3655404920: mirror the in-slot tail — a deterministic risk
-        // denial after an applied full/supervised proposal rejects the queued
-        // proposal and arms backoff / circuit breaker.
-        const penalizeAppliedProposal = shouldPenalizeAppliedProposalDenial({
-          appliedAgentProposal: state.appliedAgentProposal,
-          preApplyDecision: state.preApplyDecision,
-          appliedDecision: decision,
-          isPreApplyRiskApproved: () =>
-            state.preApplyDecision !== undefined &&
-            risk.evaluate(state.preApplyDecision, riskCtx).approved,
-        });
-        yield* recordAppliedProposalRiskDenial(agentState, {
-          penalizeAdvisor: penalizeAppliedProposal,
-          appliedQueuedProposalId: state.appliedProposalId,
-          proposalBackoff,
-          recordCircuitFailure: penalizeAppliedProposal
-            ? (t) => getPoolCircuitBreaker(ctx.candidate.poolAddress).recordFailure(t)
-            : undefined,
-          poolAddress: ctx.candidate.poolAddress,
-          now: Date.now(),
-          backoff: {
-            baseMs: config.agentProposalBackoffBaseMs,
-            maxMs: config.agentProposalBackoffMaxMs,
-          },
-        });
+        // Mirror the in-slot tail: a deterministic risk denial after an
+        // applied proposal rejects the queued proposal.
+        yield* recordAppliedProposalRiskDenial(db, state.appliedProposalId);
         return { verdict: "next" } as const;
       }
-      // Follow-up 3655404920: a validated proposal that survives risk is a
-      // usable advisor response — clear per-pool backoff and reset the breaker.
-      recordAppliedProposalRiskApproval({
-        proposalValidated: state.proposalValidated,
-        proposalBackoff,
-        recordCircuitSuccess: () =>
-          getPoolCircuitBreaker(ctx.candidate.poolAddress).recordSuccess(),
-        poolAddress: ctx.candidate.poolAddress,
-      });
       return { verdict: "go", decision, riskResult } as const;
     });
   }
@@ -9121,7 +8814,7 @@ export const program = Effect.gen(function* () {
                   gate.reason,
                   "[idle-redeploy] wallet SOL reserve insufficient",
                 );
-                yield* finalizeAppliedProposal(agentState, undefined, false, decision.action);
+                yield* finalizeAppliedProposal(db, undefined, false, decision.action);
                 return {
                   verdict: "next",
                   executed: false,
@@ -9244,7 +8937,7 @@ export const program = Effect.gen(function* () {
       // Consume an approved queued proposal (supervised) once the redeploy
       // outcome is final — same helper the in-slot tail uses. A failed
       // execution retains it for retry next cycle.
-      yield* finalizeAppliedProposal(agentState, appliedProposalId, executed, decision.action);
+      yield* finalizeAppliedProposal(db, appliedProposalId, executed, decision.action);
       if (executed) {
         cycle.poolsExecuted++;
         recordExecutionOutcome(true);
@@ -10359,7 +10052,6 @@ export const program = Effect.gen(function* () {
         }
       }
       scanCount += 1;
-      yield* maybeSendAgentCheckin("periodic").pipe(Effect.catch(() => Effect.void));
       yield* refreshAgentState();
     });
   }
@@ -10496,150 +10188,10 @@ export const program = Effect.gen(function* () {
 
   // ─── Agent check-ins ────────────────────────────────────────────────────────
 
-  const buildAgentCheckin = (
-    trigger: AgentRuntimeCheckin["trigger"],
-  ): Effect.Effect<AgentRuntimeCheckin, Error> =>
-    Effect.gen(function* () {
-      const recentDecisions = yield* audit
-        .getRecentDecisions(20)
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const warnings = config.agentCheckinIncludeHistory
-        ? yield* memory
-            .getRelevantContext("recent warnings", 10)
-            .pipe(Effect.catch(() => Effect.succeed([])))
-        : [];
-      const positions = Array.from(trackedPositions.values())
-        .sort((a, b) => b.currentValueUsd - a.currentValueUsd)
-        .slice(0, config.agentCheckinMaxPositions);
-      const positionsValueUsd = positions.reduce((sum, p) => sum + p.currentValueUsd, 0);
-      const unrealizedPnlUsd = positions.reduce(
-        (sum, p) => sum + (p.currentValueUsd - p.depositedUsd),
-        0,
-      );
-      const reportedWalletBalanceUsd = config.paperTrading
-        ? Math.max(paperCashUsd, 0)
-        : lastWalletBalanceUsd;
-
-      const totalValueUsd = reportedWalletBalanceUsd + positionsValueUsd;
-      const now = Date.now();
-      return {
-        type: "checkin" as const,
-        trigger,
-        timestamp: now,
-        portfolio: {
-          totalValueUsd,
-          unrealizedPnlUsd,
-          realizedPnlUsd: 0,
-          openPositions: trackedPositions.size,
-          maxPositions: config.maxOpenPositions,
-        },
-        positions: positions.map((p) => ({
-          pool: p.poolAddress,
-          tokenX: p.tokenXSymbol,
-          tokenY: p.tokenYSymbol,
-          valueUsd: p.currentValueUsd,
-          depositedUsd: p.depositedUsd,
-          pnlUsd: p.currentValueUsd - p.depositedUsd,
-          activeBinId: p.activeBinId,
-          lowerBinId: p.lowerBinId,
-          upperBinId: p.upperBinId,
-          hoursHeld: (now - p.timestamp) / 3_600_000,
-          lastAction: p.lastRebalanceAt > p.timestamp ? "REBALANCE" : "ENTER",
-          lastActionAt: p.lastRebalanceAt > p.timestamp ? p.lastRebalanceAt : p.timestamp,
-        })),
-        recentDecisions: recentDecisions.slice(0, 10).map((d) => ({
-          action: d.action,
-          confidence: d.confidence,
-          pool: d.poolAddress,
-          timestamp: d.timestamp,
-          reasoning: d.reasoning,
-        })),
-        warnings: warnings.slice(0, 10).map((w) => ({
-          category: w.category,
-          content: w.content,
-        })),
-        market: {
-          solPriceUsd: config.solPriceUsd,
-          gasEstimateSol: config.rebalanceGasCostSol,
-          scanCount,
-          uptimeMs: now - programStartTime,
-        },
-      };
-    });
-
-  const maybeSendAgentCheckin = (
-    trigger: AgentRuntimeCheckin["trigger"],
-  ): Effect.Effect<void, Error> =>
-    Effect.gen(function* () {
-      if (!config.agentiveMode) return;
-      if (trigger === "periodic") {
-        const since = Date.now() - lastAgentCheckinAt;
-        if (lastAgentCheckinAt > 0 && since < config.agentCheckinIntervalMs) return;
-      } else if (!config.agentCheckinOnEvents) {
-        return;
-      }
-      const checkin = yield* buildAgentCheckin(trigger);
-      yield* agent.sendCheckin(checkin).pipe(Effect.catch(() => Effect.void));
-      lastAgentCheckinAt = Date.now();
-    });
-
-  const sendAgentAlert = (
-    severity: AgentRuntimeAlert["severity"],
-    category: AgentRuntimeAlert["category"],
-    message: string,
-    ctx: { pool: PoolState; metrics: PoolMetrics; position: PositionRecord | undefined },
-  ): Effect.Effect<void, Error> =>
-    Effect.gen(function* () {
-      if (!config.agentiveMode) return;
-      const position = ctx.position
-        ? {
-            depositedUsd: ctx.position.depositedUsd,
-            currentValueUsd: ctx.position.currentValueUsd,
-            pnlUsd: ctx.position.currentValueUsd - ctx.position.depositedUsd,
-            activeBinId: ctx.position.activeBinId,
-            lowerBinId: ctx.position.lowerBinId,
-            upperBinId: ctx.position.upperBinId,
-          }
-        : undefined;
-      const alert: AgentRuntimeAlert = {
-        type: "alert",
-        timestamp: Date.now(),
-        severity,
-        category,
-        pool: ctx.pool.address,
-        tokenPair: `${ctx.pool.tokenXSymbol}/${ctx.pool.tokenYSymbol}`,
-        message,
-        metrics: {
-          tvlUsd: ctx.pool.tvlUsd,
-          feeIlRatio: ctx.metrics.feeIlRatio,
-          volumeAuthenticity: ctx.metrics.volumeAuthenticity,
-          binUtilization: ctx.metrics.binUtilization,
-          tvlVelocity: ctx.metrics.tvlVelocity,
-        },
-        ...(position ? { position } : undefined),
-      };
-      yield* agent.sendAlert(alert).pipe(Effect.catch(() => Effect.void));
-    });
-
-  const proposalBackoff = new Map<string, ProposalBackoff>();
-  const proposalCircuitBreakers = new Map<string, ProposalCircuitBreaker>();
-  const vetoWarningThrottle = new Map<string, number>();
-  const getPoolCircuitBreaker = (poolAddress: string): ProposalCircuitBreaker => {
-    let breaker = proposalCircuitBreakers.get(poolAddress);
-    if (!breaker) {
-      breaker = new ProposalCircuitBreaker({
-        failureThreshold: config.agentProposalCircuitBreakerThreshold,
-        cooldownMs: config.agentProposalCircuitBreakerCooldownMs,
-      });
-      proposalCircuitBreakers.set(poolAddress, breaker);
-    }
-    return breaker;
-  };
-
+  /** Latest approved, non-stale proposal for the pool (supervised apply). */
   const findPendingProposal = (
     proposals: ReadonlyArray<AgentProposal>,
     poolAddress: string,
-    mode: AgentProposalMode,
     staleMs: number,
     now: number,
   ): AgentProposal | undefined => {
@@ -10647,18 +10199,12 @@ export const program = Effect.gen(function* () {
       const p = proposals[i];
       if (!p) continue;
       if (p.poolAddress !== poolAddress) continue;
+      if (p.status !== "approved") continue;
       if (isProposalStale(p, staleMs, now)) continue;
-      if (mode === "supervised") {
-        if (p.status === "approved") return p;
-      } else {
-        if (p.status === "pending" || p.status === "approved") return p;
-      }
+      return p;
     }
     return undefined;
   };
-
-  const isAgentProposal = (value: AgentDecision | null): value is AgentProposal =>
-    value !== null && "proposalId" in value && "source" in value && "status" in value;
 
   // ─── Per-pool evaluation ───────────────────────────────────────────────────
 
@@ -11999,8 +11545,6 @@ export const program = Effect.gen(function* () {
     poolAddress: string,
     trackedPositions: Map<string, PositionRecord>,
     finalDecisions: Array<AgentDecision>,
-    proposalBackoff: Map<string, ProposalBackoff>,
-    getPoolCircuitBreaker: (poolAddress: string) => ProposalCircuitBreaker,
     runDecisionPreRisk: (
       decision: AgentDecision,
       pos: PositionRecord | undefined,
@@ -12080,14 +11624,6 @@ export const program = Effect.gen(function* () {
         decision = riskOutcome.decision;
         const riskResult = riskOutcome.riskResult;
         if (riskOutcome.denied) continue;
-        // Any validated proposal that survives risk is a usable advisor response:
-        // clear per-pool backoff and reset the breaker, including no-op echoes.
-        recordAppliedProposalRiskApproval({
-          proposalValidated: preRisk.proposalValidated,
-          proposalBackoff,
-          recordCircuitSuccess: () => getPoolCircuitBreaker(poolAddress).recordSuccess(),
-          poolAddress,
-        });
         const execResult = yield* executeDecisionTail(
           decision,
           pos,
@@ -12135,7 +11671,7 @@ export const program = Effect.gen(function* () {
       const entryGates = yield* runEntryGatesWithPositionMaintenance();
       if (entryGates.halt) return entryGates.halt;
       const metrics = entryGates.metrics;
-      const { warnings, hasRecentWarning, entryEligible } = entryGates.quality;
+      const { hasRecentWarning, entryEligible } = entryGates.quality;
       const safetyRejected = entryGates.safetyRejected;
       const known24hPriceChangePct = entryGates.known24hPriceChangePct;
       const pool = entryGates.pool;
@@ -13164,12 +12700,6 @@ export const program = Effect.gen(function* () {
                   })
                   .pipe(Effect.catch(() => Effect.void));
               }
-              yield* sendAgentAlert(
-                "critical",
-                "tvl_drop",
-                `TVL dropped ${(Math.abs(tvlVelocity) * 100).toFixed(1)}% on ${pool.tokenXSymbol}/${pool.tokenYSymbol} — capital protection EXIT triggered`,
-                { pool, metrics, position: pos },
-              );
               return {
                 action: "EXIT",
                 poolAddress,
@@ -13207,12 +12737,6 @@ export const program = Effect.gen(function* () {
             return Effect.succeed(null);
           }
           return Effect.gen(function* () {
-            yield* sendAgentAlert(
-              "warning",
-              "risk_rejected",
-              `Volume authenticity ${volumeAuth.toFixed(2)} below threshold on ${pool.tokenXSymbol}/${pool.tokenYSymbol} — EXIT`,
-              { pool, metrics, position: pos },
-            );
             return {
               action: "EXIT",
               poolAddress,
@@ -13276,12 +12800,6 @@ export const program = Effect.gen(function* () {
             return Effect.succeed(null);
           }
           return Effect.gen(function* () {
-            yield* sendAgentAlert(
-              "warning",
-              "risk_rejected",
-              `Fee/IL ratio ${feeIlRatio.toFixed(2)} below 0.5 on ${pool.tokenXSymbol}/${pool.tokenYSymbol} — EXIT`,
-              { pool, metrics, position: pos },
-            );
             return {
               action: "EXIT",
               poolAddress,
@@ -13413,12 +12931,6 @@ export const program = Effect.gen(function* () {
             // EXIT and the confirmed critical alert — no warning spam first.
             const pnlPct = computeUnrealizedPnlPct(pos.depositedUsd, estimatedValue);
             if (pnlPct < -0.15) {
-              yield* sendAgentAlert(
-                "warning",
-                "large_pnl_swing",
-                `Large unrealized loss on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ${(pnlPct * 100).toFixed(1)}% ($${(estimatedValue - pos.depositedUsd).toFixed(2)})`,
-                { pool, metrics, position: pos },
-              );
             }
           }
           return null;
@@ -13499,66 +13011,70 @@ export const program = Effect.gen(function* () {
 
       const { netDriftBins, volatilityStddev, volatilityBins, recentBins } =
         resolvePoolDriftMetrics(binHistory, poolAddress, config.volatilityLookbackSnapshots);
-      // Jev shadow consult + paper-only soft-gate judgments: ENTER-candidate
+      // SystemOne shadow consult + paper-only soft-gate judgments: ENTER-candidate
       // pools only, AFTER Phase-1 EXITs + W15 alerts so advisory latency
       // (~0.5-2.5s + pacing) never blocks capital protection. Fail-open:
-      // disabled without JEV_ENABLED + key; transport/parse failures return
-      // ok:false (paced via jevFetch, no retry). Returns judgments for the
+      // disabled without SYSTEMONE_ENABLED + credentials; transport/parse failures return
+      // ok:false (paced via systemOneFetch, no retry). Returns judgments for the
       // soft gate; memory logs disagreements only.
-      interface JevConsult {
-        readonly judgments: JevJudgments | null;
+      interface SystemOneConsult {
+        readonly judgments: SystemOneJudgments | null;
         readonly fromCache: boolean;
       }
       // Module-scope fetch (below): consult + store under one cache key so
       // the shadow path and the ENTER-slot fresh re-consult share it.
-      function runJevShadowLog(): Effect.Effect<JevConsult, never> {
+      function runSystemOneShadowLog(): Effect.Effect<SystemOneConsult, never> {
         return Effect.gen(function* () {
-          if (config.jevEnabled !== true) return { judgments: null, fromCache: false };
-          if (!config.jevApiKey) return { judgments: null, fromCache: false };
-          if (!entryEligible) return { judgments: null, fromCache: false };
-          if (poolExitFired) return { judgments: null, fromCache: false };
-          // Full-book skip: at MAX_OPEN_POSITIONS no ENTER can execute, so
-          // the halve (the only behavioral consumer) cannot fire. Fail-open:
-          // a same-cycle exit frees a slot AFTER this read — the entering
-          // pool then consults fresh (no stale verdict), it just pays one
-          // call instead of riding a skip.
-          if (trackedPositions.size >= (config.maxOpenPositions ?? 3))
+          if (
+            systemOneShadowSkipped({
+              enabled: config.systemOneEnabled,
+              cloudflareAccountId: config.cloudflareAccountId,
+              cloudflareApiToken: config.cloudflareApiToken,
+              entryEligible,
+              poolExitFired,
+              openPositionCount: trackedPositions.size,
+              maxOpenPositions: config.maxOpenPositions,
+            })
+          )
             return { judgments: null, fromCache: false };
-          const cacheKey = jevCacheKey(
+          const cacheKey = systemOneCacheKey(
             poolAddress,
             pool.statsSource,
             netDriftBins,
             pool.activeBinId,
           );
-          const cached = jevCachedVerdict(cacheKey);
+          const cached = systemOneCachedVerdict(
+            cacheKey,
+            Date.now(),
+            config.systemOneCacheTtlMs ?? 45 * 60_000,
+          );
           if (cached !== null) return { judgments: cached, fromCache: true };
-          const heuristic = buildJevShadowHeuristic({
+          const heuristic = buildSystemOneShadowHeuristic({
             entryStrategyType: config.entryStrategyType,
             volatilityStddev,
             volatilityExitStddev: config.volatilityExitStddev,
             netDriftBins,
             maxNegativeDriftBins: config.marketScanMaxNegativeDriftBins,
           });
-          const judgments = yield* fetchJevVerdict({
+          const judgments = yield* fetchSystemOneVerdict({
             poolAddress,
             pool,
             metrics,
             volatilityStddev,
             netDriftBins,
             recentBinCount: recentBins.length,
-            jevApiKey: config.jevApiKey,
-            jevBaseUrl: config.jevBaseUrl,
-            jevModel: config.jevModel,
-            jevTimeoutMs: config.jevTimeoutMs,
+            cloudflareAccountId: config.cloudflareAccountId,
+            cloudflareApiToken: config.cloudflareApiToken,
+            systemOneTimeoutMs: config.systemOneTimeoutMs,
           });
           if (judgments === null) return { judgments: null, fromCache: false };
-          const disagrees = jevShadowDisagrees(judgments, heuristic);
-          logJevShadowVerdict(poolAddress, judgments, heuristic, metrics, disagrees);
+          const disagrees = systemOneShadowDisagrees(judgments, heuristic);
+          logSystemOneShadowVerdict(poolAddress, judgments, heuristic, metrics, disagrees);
           if (!disagrees) return { judgments, fromCache: false };
           yield* memory
             .upsert({
               category: "pattern",
-              content: `Jev shadow disagree ${poolAddress}: jev-deposit=${judgments.depositPick} heuristic-deposit=${heuristic.deposit} toxic=${judgments.toxicFlowNoul} stress=${judgments.regimeStressNoul}`,
+              content: `SystemOne shadow disagree ${poolAddress}: systemOne-deposit=${judgments.depositPick} heuristic-deposit=${heuristic.deposit} toxic=${judgments.toxicFlowNoul} stress=${judgments.regimeStressNoul}`,
               poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
@@ -13669,14 +13185,14 @@ export const program = Effect.gen(function* () {
 
       yield* runPhase1ExitEvaluation();
 
-      // Jev shadow consult AFTER capital-protecting EXITs: poolExitFired is
+      // SystemOne shadow consult AFTER capital-protecting EXITs: poolExitFired is
       // now assigned, and advisory latency never delays an EXIT or W15
       // alert. ENTER-candidate pools only. Judgments feed the paper-only
       // stress soft gate at the normal ENTER slot below (fresh re-consult
       // there when the shadow verdict came from cache — the validated gate
       // keeps today's inputs).
-      const jevConsult = yield* runJevShadowLog();
-      const jevJudgments = jevConsult.judgments;
+      const systemOneConsult = yield* runSystemOneShadowLog();
+      const systemOneJudgments = systemOneConsult.judgments;
 
       const resolveExitCooldown = (
         exitDecision: AgentDecision,
@@ -13923,12 +13439,6 @@ export const program = Effect.gen(function* () {
                 })
                 .pipe(Effect.catch(() => Effect.void));
             }
-            yield* sendAgentAlert(
-              "warning",
-              "high_volatility",
-              `High volatility exit on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: σ=${volatilityStddev.toFixed(2)}, drift=${(driftPct * 100).toFixed(0)}%`,
-              { pool, metrics, position: pos },
-            );
             return {
               action: "EXIT",
               poolAddress,
@@ -15893,7 +15403,7 @@ export const program = Effect.gen(function* () {
           }): void {
             const taReasonSuffix = poolTaDip !== null ? ` [ta-${poolTaDip.kind}]` : "";
             const baseReasoning = args.halved
-              ? `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)} [jev-stress-halve stress=${args.stress.toFixed(2)}]`
+              ? `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)} [systemOne-stress-halve stress=${args.stress.toFixed(2)}]`
               : `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)}`;
             const decision: AgentDecision = {
               action: "ENTER",
@@ -16155,7 +15665,7 @@ export const program = Effect.gen(function* () {
                 });
               }
 
-              // Paper-only Jev stress soft gate: halve (never veto) the normal
+              // Paper-only SystemOne stress soft gate: halve (never veto) the normal
               // ENTER when stress >= threshold. Expected-profit runs on the
               // FULL size first (profit math must not see a halved size that
               // passes costs the full size would fail); the halve applies
@@ -16175,21 +15685,20 @@ export const program = Effect.gen(function* () {
                 netDriftBins,
                 recentBinCount: recentBins.length,
                 fullSizeUsd: allocation.adjustedDepositUsd,
-                jevConsult,
-                jevJudgments,
+                systemOneConsult,
+                systemOneJudgments,
                 paperTrading: config.paperTrading,
-                halveEnabled: config.jevStressHalveEnabled,
-                threshold: config.jevStressHalveThreshold ?? 0.35,
-                jevApiKey: config.jevApiKey,
-                jevBaseUrl: config.jevBaseUrl,
-                jevModel: config.jevModel,
-                jevTimeoutMs: config.jevTimeoutMs,
+                halveEnabled: config.systemOneStressHalveEnabled,
+                threshold: config.systemOneStressHalveThreshold ?? 0.35,
+                cloudflareAccountId: config.cloudflareAccountId,
+                cloudflareApiToken: config.cloudflareApiToken,
+                systemOneTimeoutMs: config.systemOneTimeoutMs,
                 minSizeUsd: entrySizeFloorUsd,
                 checkExpectedProfit,
               });
               if (enterSize === null) return true;
               const positionSizeUsd = enterSize.positionSizeUsd;
-              // Halved sizes carry the [jev-stress-halve] reasoning tag below —
+              // Halved sizes carry the [systemone-stress-halve] reasoning tag below —
               // no separate log branch (keeps the generator under the
               // complexity gate; the audit record is the observability).
               // Normal-lane take-profit (winrate fix): when enabled, every
@@ -16280,264 +15789,18 @@ export const program = Effect.gen(function* () {
         netDriftBins,
       );
 
-      // Veto safety overlay: fail-open enhanceDecision with throttled warnings.
-      // Returns the (possibly overridden) decision.
-      function fetchVetoOverride(
-        decision: AgentDecision,
-        pos: PositionRecord | undefined,
-        hasOpenPosition: boolean,
-      ): Effect.Effect<AgentDecision, never> {
+      // Supervised proposal resolve: latest approved DB-queue proposal for
+      // this pool (autonomous mode never consults proposals).
+      function resolveQueuedProposal(now: number): Effect.Effect<AgentProposal | null, never> {
         return Effect.gen(function* () {
-          let current = decision;
-          // Veto is a safety overlay: it runs independently of the proposal
-          // backoff/circuit-breaker path so a transient failure cannot silence it.
-          let vetoFetchFailed = false;
-          let vetoWarnEligible = false;
-          const vetoStartedAt = Date.now();
-          const enhanced = yield* agent
-            .enhanceDecision(decision, {
-              decision,
-              pool,
-              metrics,
-              warnings,
-              recentDecisions: yield* audit
-                .getRecentDecisions(10)
-                .pipe(Effect.catch(() => Effect.succeed([]))),
-              hasOpenPosition,
-              ...(pos !== undefined
-                ? { position: toAgentPositionState(pos, Date.now()) }
-                : undefined),
-            })
-            .pipe(
-              // Bound the ENTIRE veto op by the veto deadline, CONNECT included.
-              // sendPrompt's per-request timer only starts AFTER the transport
-              // (re)connects (Gateway ~10s handshake; ACP ensureSession on the
-              // general AGENT_PROMPT_TIMEOUT_MS), so an outer deadline is the only
-              // thing keeping a stalled reconnect from delaying a capital-protecting
-              // EXIT past AGENT_VETO_TIMEOUT_MS. Fails open via the catch below.
-              Effect.timeoutOrElse({
-                duration: `${config.agentVetoTimeoutMs} millis`,
-                orElse: () =>
-                  Effect.fail(
-                    new Error(
-                      `Agent veto review timed out after ${config.agentVetoTimeoutMs}ms (transport connect/session establishment + prompt exceeded the veto budget)`,
-                    ),
-                  ),
-              }),
-              Effect.catch((err) => {
-                vetoFetchFailed = true;
-                const elapsedMs = Date.now() - vetoStartedAt;
-                const message = underlyingErrorMessage(err);
-                // Compute throttle eligibility ONCE: the catch owns the single
-                // throttle read+set so the warn log and the memory warning below
-                // fire together exactly once per veto-warning window
-                // (agentProposalStaleMs, per pool). The memory block reuses
-                // vetoWarnEligible instead of re-reading the map — a second read
-                // would see the just-set timestamp and skip the memory write.
-                // Suppressed occurrences stay at debug with no memory entry.
-                // Fail-open preserved: always resolves to null, decision unchanged.
-                vetoWarnEligible =
-                  Date.now() - (vetoWarningThrottle.get(poolAddress) ?? 0) >
-                  config.agentProposalStaleMs;
-                if (vetoWarnEligible) {
-                  vetoWarningThrottle.set(poolAddress, Date.now());
-                  logger.warn("Agent veto fetch failed", {
-                    pool: poolAddress,
-                    error: message,
-                    elapsedMs,
-                    timeoutMs: config.agentVetoTimeoutMs,
-                    gatewayUrl: config.agentGatewayUrl,
-                  });
-                } else {
-                  logger.debug("Agent veto fetch failed (throttled)", {
-                    pool: poolAddress,
-                    error: message,
-                    elapsedMs,
-                  });
-                }
-                return Effect.succeed(null);
-              }),
-            );
-          if (enhanced) {
-            logger.info("Agent override", {
-              pool: poolAddress,
-              from: decision.action,
-              to: enhanced.action,
-              fromConfidence: decision.confidence.toFixed(2),
-              toConfidence: enhanced.confidence.toFixed(2),
-            });
-            current = enhanced;
-          } else if (vetoFetchFailed && vetoWarnEligible) {
-            // Throttle already consumed in the catch above: this fires
-            // together with the warn log, exactly once per window.
-            yield* memory
-              .upsert({
-                category: "warning",
-                content: `Agent veto fetch failed for ${poolAddress}`,
-                poolAddress,
-              })
-              .pipe(Effect.catch(() => Effect.void));
-          }
-          return current;
-        });
-      }
-
-      // Proposal resolve: adopt a queued proposal, else sync-fetch (non-supervised).
-      function resolveDecisionProposal(
-        decision: AgentDecision,
-        proposalMode: AgentProposalMode,
-        poolCircuitBreaker: ReturnType<typeof getPoolCircuitBreaker>,
-        pos: PositionRecord | undefined,
-        hasOpenPosition: boolean,
-        now: number,
-      ): Effect.Effect<
-        {
-          agentProposal: AgentProposal | null;
-          proposalSource: "queue" | "sync" | undefined;
-          syncFetchFailed: boolean;
-        },
-        never
-      > {
-        function fetchSyncDecisionProposal(
-          decision: AgentDecision,
-          poolCircuitBreaker: ReturnType<typeof getPoolCircuitBreaker>,
-          pos: PositionRecord | undefined,
-          hasOpenPosition: boolean,
-          now: number,
-        ): Effect.Effect<
-          {
-            agentProposal: AgentProposal | null;
-            proposalSource: "queue" | "sync" | undefined;
-            syncFetchFailed: boolean;
-          } | null,
-          never
-        > {
-          return Effect.gen(function* () {
-            const agentStatus = yield* agent.getStatus().pipe(
-              Effect.catch(() =>
-                Effect.succeed({
-                  connected: false,
-                  transport: null,
-                  lastPromptAt: null,
-                  errorCount: 0,
-                }),
-              ),
-            );
-            if (!hasSyncProposalTransport(agentStatus)) {
-              // No local runtime / AgentNoOp: skip sync without recording failure.
-              return null;
-            }
-            if (!poolCircuitBreaker.canTry(now)) {
-              logger.info("Agent proposal circuit breaker open — skipping sync", {
-                pool: poolAddress,
-              });
-              return null;
-            }
-            if (isProposalBackoffActive(proposalBackoff.get(poolAddress), now)) {
-              logger.info("Agent proposal sync skipped — backoff active", {
-                pool: poolAddress,
-              });
-              return null;
-            }
-            // Latency skip mirrors the veto path: when the rolling p95 of
-            // proposal latencies exceeds the proposal budget, skip the
-            // round trip fail-open WITHOUT arming backoff/circuit failure
-            // (a slow model is not a bad advisor).
-            const latencySkipped = yield* agent.shouldSkipSyncProposal();
-            if (latencySkipped) {
-              logger.info(
-                "Agent proposal sync skipped — rolling p95 latency exceeds proposal budget",
-                { pool: poolAddress },
-              );
-              return null;
-            }
-            let syncFetchFailed = false;
-            const syncProposal = yield* agent
-              .enhanceDecision(decision, {
-                decision,
-                pool,
-                metrics,
-                warnings,
-                recentDecisions: yield* audit
-                  .getRecentDecisions(10)
-                  .pipe(Effect.catch(() => Effect.succeed([]))),
-                hasOpenPosition,
-                ...(pos !== undefined
-                  ? { position: toAgentPositionState(pos, Date.now()) }
-                  : undefined),
-              })
-              .pipe(
-                // Outer deadline mirrors the veto path: sendPrompt's own
-                // timer starts only AFTER transport (re)connect, so a
-                // stalled reconnect must not hold the decision loop past
-                // the proposal budget.
-                Effect.timeoutOrElse({
-                  duration: `${config.agentProposalTimeoutMs} millis`,
-                  orElse: () =>
-                    Effect.fail(
-                      new Error(
-                        `Agent proposal sync timed out after ${config.agentProposalTimeoutMs}ms`,
-                      ),
-                    ),
-                }),
-                Effect.catch((err) => {
-                  syncFetchFailed = true;
-                  logger.warn("Agent proposal fetch failed", {
-                    pool: poolAddress,
-                    error: String(err),
-                  });
-                  return Effect.succeed(null);
-                }),
-              );
-            if (syncProposal && isAgentProposal(syncProposal)) {
-              return {
-                agentProposal: syncProposal,
-                proposalSource: "sync",
-                syncFetchFailed,
-              } as const;
-            }
-            // Real transport attempt returned null (parse/timeout/etc.).
-            return {
-              agentProposal: null,
-              proposalSource: undefined,
-              syncFetchFailed: syncFetchFailed || syncProposal === null,
-            };
-          });
-        }
-
-        return Effect.gen(function* () {
-          let agentProposal: AgentProposal | null = null;
-          let proposalSource: "queue" | "sync" | undefined;
-          let syncFetchFailed = false;
-
-          const snapshot = yield* agentState.getSnapshot();
-          const queuedProposal = findPendingProposal(
-            snapshot.pendingProposals,
-            poolAddress,
-            proposalMode,
-            config.agentProposalStaleMs,
-            now,
+          if (config.agentProposalMode !== "supervised") return null;
+          // SAFETY: the catch fallback is an empty list satisfying ReadonlyArray<AgentProposal>.
+          const proposals = yield* db
+            .listProposals({ poolAddress, statuses: ["approved"] })
+            .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
+          return (
+            findPendingProposal(proposals, poolAddress, config.agentProposalStaleMs, now) ?? null
           );
-          if (queuedProposal) {
-            agentProposal = queuedProposal;
-            proposalSource = "queue";
-          }
-
-          if (!agentProposal && proposalMode !== "supervised") {
-            const synced = yield* fetchSyncDecisionProposal(
-              decision,
-              poolCircuitBreaker,
-              pos,
-              hasOpenPosition,
-              now,
-            );
-            if (synced) {
-              agentProposal = synced.agentProposal;
-              proposalSource = synced.proposalSource;
-              syncFetchFailed = synced.syncFetchFailed;
-            }
-          }
-          return { agentProposal, proposalSource, syncFetchFailed };
         });
       }
 
@@ -16545,10 +15808,7 @@ export const program = Effect.gen(function* () {
       function applyDecisionProposal(
         decision: AgentDecision,
         agentProposal: AgentProposal,
-        proposalSource: "queue" | "sync" | undefined,
         now: number,
-        proposalMode: AgentProposalMode,
-        poolCircuitBreaker: ReturnType<typeof getPoolCircuitBreaker>,
       ): Effect.Effect<
         {
           decision: AgentDecision;
@@ -16566,47 +15826,12 @@ export const program = Effect.gen(function* () {
           let appliedAgentProposal = false;
           let appliedQueuedProposalId: string | undefined;
 
-          // Suggest mode: advisory log + dequeue, never changes the decision.
-          function applySuggestProposal(
-            adjustedDecision: AgentDecision,
-          ): Effect.Effect<void, never> {
-            return Effect.gen(function* () {
-              logger.info("Agent proposal suggested (advisory)", {
-                source: proposalSource,
-                pool: poolAddress,
-                from: decision.action,
-                suggested: adjustedDecision.action,
-              });
-              yield* memory
-                .upsert({
-                  category: "pattern",
-                  content: `Advisory suggestion for ${poolAddress}: ${adjustedDecision.action} (confidence ${adjustedDecision.confidence.toFixed(2)})`,
-                  poolAddress,
-                })
-                .pipe(Effect.catch(() => Effect.void));
-
-              proposalBackoff.delete(poolAddress);
-              poolCircuitBreaker.recordSuccess();
-
-              const queuedProposalId = resolveRedeployAppliedProposalId(
-                proposalSource,
-                agentProposal.proposalId,
-              );
-              if (queuedProposalId !== undefined) {
-                yield* agentState
-                  .dequeueProposals([queuedProposalId])
-                  .pipe(Effect.catch(() => Effect.void));
-              }
-            });
-          }
-
-          // Full/veto/supervised commit: apply the validated adjustment.
+          // Supervised commit: apply the validated adjustment.
           function commitProposalAdjustment(
             adjustedDecision: AgentDecision,
           ): Effect.Effect<void, never> {
             return Effect.gen(function* () {
               logger.info("Agent proposal applied", {
-                source: proposalSource,
                 pool: poolAddress,
                 from: decision.action,
                 to: adjustedDecision.action,
@@ -16681,11 +15906,6 @@ export const program = Effect.gen(function* () {
                   };
                 }
               }
-              // Only count real executable changes toward risk-deny backoff /
-              // circuit failure. Pure preserve-original echoes that later
-              // fail the confidence gate must not silence the advisor.
-              // Defer backoff clear / circuit success until risk.evaluate
-              // approves — otherwise apply→risk-deny loops reset counters.
               proposalValidated = true;
               if (
                 decisionChangesExecutableBehavior(
@@ -16702,13 +15922,10 @@ export const program = Effect.gen(function* () {
               // transient failure can be retried on the next cycle.
               // Deterministic risk denials reject/drop the proposal earlier.
               // No-op echoes still set the id so the queue entry is consumed.
-              appliedQueuedProposalId =
-                resolveRedeployAppliedProposalId(proposalSource, agentProposal.proposalId) ??
-                appliedQueuedProposalId;
+              appliedQueuedProposalId = agentProposal.proposalId;
             });
           }
 
-          const poolBackoff = proposalBackoff.get(poolAddress);
           const proposalToEvaluate = buildProposalToEvaluate(
             agentProposal,
             decision.action,
@@ -16790,18 +16007,9 @@ export const program = Effect.gen(function* () {
           function recordProposalRejection(reason: string | undefined): Effect.Effect<void, never> {
             return Effect.gen(function* () {
               logger.warn("Agent proposal rejected", {
-                source: proposalSource,
                 pool: poolAddress,
                 reason,
               });
-              proposalBackoff.set(
-                poolAddress,
-                nextProposalBackoff(poolBackoff, now, {
-                  baseMs: config.agentProposalBackoffBaseMs,
-                  maxMs: config.agentProposalBackoffMaxMs,
-                }),
-              );
-              poolCircuitBreaker.recordFailure(now);
               yield* memory
                 .upsert({
                   category: "warning",
@@ -16809,15 +16017,9 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                 })
                 .pipe(Effect.catch(() => Effect.void));
-              const queuedProposalId = resolveRedeployAppliedProposalId(
-                proposalSource,
-                agentProposal.proposalId,
-              );
-              if (queuedProposalId !== undefined) {
-                yield* agentState
-                  .rejectProposal(queuedProposalId)
-                  .pipe(Effect.catch(() => Effect.void));
-              }
+              yield* db
+                .setProposalStatus(agentProposal.proposalId, "rejected")
+                .pipe(Effect.catch(() => Effect.void));
               yield* agentState
                 .setAgentPolicy({ lastProposalAt: now })
                 .pipe(Effect.catch(() => Effect.void));
@@ -16825,14 +16027,10 @@ export const program = Effect.gen(function* () {
           }
 
           if (validation.valid && validation.adjustedDecision) {
-            if (proposalMode === "suggest") {
-              yield* applySuggestProposal(validation.adjustedDecision);
-            } else {
-              yield* commitProposalAdjustment(validation.adjustedDecision);
-              yield* agentState
-                .setAgentPolicy({ lastProposalAt: now })
-                .pipe(Effect.catch(() => Effect.void));
-            }
+            yield* commitProposalAdjustment(validation.adjustedDecision);
+            yield* agentState
+              .setAgentPolicy({ lastProposalAt: now })
+              .pipe(Effect.catch(() => Effect.void));
           } else {
             yield* recordProposalRejection(validation.reason);
           }
@@ -16846,33 +16044,6 @@ export const program = Effect.gen(function* () {
         });
       }
 
-      // Proposal fetch-failure record: backoff + circuit-breaker + memory note.
-      function recordProposalFetchFailure(
-        now: number,
-        poolCircuitBreaker: ReturnType<typeof getPoolCircuitBreaker>,
-      ): Effect.Effect<void, never> {
-        return Effect.gen(function* () {
-          logger.warn("Agent proposal fetch failed — recording backoff", {
-            pool: poolAddress,
-          });
-          proposalBackoff.set(
-            poolAddress,
-            nextProposalBackoff(proposalBackoff.get(poolAddress), now, {
-              baseMs: config.agentProposalBackoffBaseMs,
-              maxMs: config.agentProposalBackoffMaxMs,
-            }),
-          );
-          poolCircuitBreaker.recordFailure(now);
-          yield* memory
-            .upsert({
-              category: "warning",
-              content: `Agent proposal fetch failed for ${poolAddress}`,
-              poolAddress,
-            })
-            .pipe(Effect.catch(() => Effect.void));
-        });
-      }
-
       // Supervised mode: hold ENTER/REBALANCE without an approved proposal.
       function checkSupervisedHold(
         decision: AgentDecision,
@@ -16882,7 +16053,6 @@ export const program = Effect.gen(function* () {
           let current = decision;
           if (
             shouldHoldForSupervisedApproval(
-              config.agentiveMode,
               config.agentProposalMode,
               appliedQueuedProposalId !== undefined,
               decision.action,
@@ -16934,8 +16104,8 @@ export const program = Effect.gen(function* () {
       function evaluateDecisionRisk(
         decision: AgentDecision,
         pos: PositionRecord | undefined,
-        appliedAgentProposal: boolean,
-        preApplyDecision: AgentDecision | undefined,
+        _appliedAgentProposal: boolean,
+        _preApplyDecision: AgentDecision | undefined,
         appliedQueuedProposalId: string | undefined,
       ): Effect.Effect<
         { decision: AgentDecision; riskResult: RiskResult; denied: boolean },
@@ -16980,12 +16150,6 @@ export const program = Effect.gen(function* () {
               reason: riskResult.reason,
               pool: poolAddress,
             });
-            yield* sendAgentAlert(
-              "warning",
-              "risk_rejected",
-              `Risk gate rejected ${decision.action} on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ${riskResult.reason}`,
-              { pool, metrics, position: pos },
-            );
             yield* alertSvc.sendAlert({
               type: "risk_rejection",
               severity: "warning",
@@ -17017,34 +16181,10 @@ export const program = Effect.gen(function* () {
               })
               .pipe(Effect.catch(() => Effect.void));
 
-            // Deterministic risk denials are sticky (drawdown pause, stop-loss, etc.).
-            // Arm backoff / circuit breaker for applied sync or queue proposals so
-            // the same doomed advisor response is not re-requested every scan.
-            // Queued proposals are rejected; transient execution failures still
-            // retry via finalize. A pure gate-crossing nudge is penalized only when
-            // it caused the denial — denials the deterministic decision would have
-            // received identically are not the advisor's fault.
-            const penalizeAppliedProposal = shouldPenalizeAppliedProposalDenial({
-              appliedAgentProposal,
-              preApplyDecision,
-              appliedDecision: decision,
-              isPreApplyRiskApproved: () =>
-                preApplyDecision !== undefined && risk.evaluate(preApplyDecision, riskCtx).approved,
-            });
-            yield* recordAppliedProposalRiskDenial(agentState, {
-              penalizeAdvisor: penalizeAppliedProposal,
-              appliedQueuedProposalId,
-              proposalBackoff,
-              recordCircuitFailure: penalizeAppliedProposal
-                ? (t) => getPoolCircuitBreaker(poolAddress).recordFailure(t)
-                : undefined,
-              poolAddress,
-              now: Date.now(),
-              backoff: {
-                baseMs: config.agentProposalBackoffBaseMs,
-                maxMs: config.agentProposalBackoffMaxMs,
-              },
-            });
+            // Deterministic risk denial: reject the applied queued proposal
+            // so it is not re-selected next cycle. Transient execution
+            // failures still retry via finalize.
+            yield* recordAppliedProposalRiskDenial(db, appliedQueuedProposalId);
             finalDecisions.push(decision);
             const denied: boolean = true;
             return { decision, riskResult, denied };
@@ -17140,12 +16280,7 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                 })
                 .pipe(Effect.catch(() => Effect.void));
-              yield* finalizeAppliedProposal(
-                agentState,
-                appliedQueuedProposalId,
-                false,
-                decision.action,
-              );
+              yield* finalizeAppliedProposal(db, appliedQueuedProposalId, false, decision.action);
               finalDecisions.push(decision);
               return { done: true };
             });
@@ -17188,12 +16323,7 @@ export const program = Effect.gen(function* () {
                   poolAddress,
                 })
                 .pipe(Effect.catch(() => Effect.void));
-              yield* finalizeAppliedProposal(
-                agentState,
-                appliedQueuedProposalId,
-                false,
-                decision.action,
-              );
+              yield* finalizeAppliedProposal(db, appliedQueuedProposalId, false, decision.action);
               finalDecisions.push(decision);
               return { done: true };
             });
@@ -17313,12 +16443,7 @@ export const program = Effect.gen(function* () {
               // An applied queued proposal follows the failed-execution
               // contract: retained (executed=false) for retry next cycle —
               // capacity may free up (EXIT, fee accrual, top-up).
-              yield* finalizeAppliedProposal(
-                agentState,
-                appliedQueuedProposalId,
-                false,
-                decision.action,
-              );
+              yield* finalizeAppliedProposal(db, appliedQueuedProposalId, false, decision.action);
               finalDecisions.push(decision);
               return { done: true };
             });
@@ -17856,12 +16981,7 @@ export const program = Effect.gen(function* () {
 
           // Risk-rejected paths reject/drop the proposal before this point.
           // Paper-validation-blocked and failed executions retain for retry.
-          yield* finalizeAppliedProposal(
-            agentState,
-            appliedQueuedProposalId,
-            executed,
-            decision.action,
-          );
+          yield* finalizeAppliedProposal(db, appliedQueuedProposalId, executed, decision.action);
 
           // Audit after execution. Ladder ENTERs emit one row per created position.
           for (const positionId of finalAuditPositionIds(decision, pos, positionIds)) {
@@ -17888,20 +17008,14 @@ export const program = Effect.gen(function* () {
             yield* incrementEvolutionCount.pipe(Effect.catch(() => Effect.void));
             yield* tryEvolveThresholds.pipe(Effect.catch(() => Effect.void));
           }
-
-          if (shouldSendPostExecutionCheckin(executed, decision.action)) {
-            // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-            const trigger = decision.action.toLowerCase() as AgentRuntimeCheckin["trigger"];
-            yield* maybeSendAgentCheckin(trigger).pipe(Effect.catch(() => Effect.void));
-          }
         });
       }
 
-      // Decision pre-risk: agent overlay (veto/queue/sync/apply) + supervised + copy-signal.
+      // Decision pre-risk: supervised proposal apply + copy-signal boost.
       function runDecisionPreRisk(
         decision: AgentDecision,
-        pos: PositionRecord | undefined,
-        hasOpenPosition: boolean,
+        _pos: PositionRecord | undefined,
+        _hasOpenPosition: boolean,
       ): Effect.Effect<
         {
           decision: AgentDecision;
@@ -17913,54 +17027,20 @@ export const program = Effect.gen(function* () {
         Error
       > {
         return Effect.gen(function* () {
-          let agentProposal: AgentProposal | null = null;
-          let proposalSource: "queue" | "sync" | undefined;
           let appliedQueuedProposalId: string | undefined;
           let appliedAgentProposal = false;
           let proposalValidated = false;
           let preApplyDecision: AgentDecision | undefined;
-          let syncFetchFailed = false;
-          if (config.agentiveMode) {
-            const proposalMode = config.agentProposalMode;
+          if (config.agentProposalMode === "supervised") {
             const now = Date.now();
-
-            if (proposalMode === "veto") {
-              decision = yield* fetchVetoOverride(decision, pos, hasOpenPosition);
-            } else {
-              // suggest | supervised | full
-              // HTTP queue consumption is independent of sync advisor backoff /
-              // circuit-breaker state so AgentNoOp and failed local runtimes cannot
-              // suppress already-enqueued /propose proposals.
-              const poolCircuitBreaker = getPoolCircuitBreaker(poolAddress);
-              const resolvedProposal = yield* resolveDecisionProposal(
-                decision,
-                proposalMode,
-                poolCircuitBreaker,
-                pos,
-                hasOpenPosition,
-                now,
-              );
-              agentProposal = resolvedProposal.agentProposal;
-              proposalSource = resolvedProposal.proposalSource;
-              syncFetchFailed = resolvedProposal.syncFetchFailed;
-
-              if (agentProposal) {
-                const applied = yield* applyDecisionProposal(
-                  decision,
-                  agentProposal,
-                  proposalSource,
-                  now,
-                  proposalMode,
-                  poolCircuitBreaker,
-                );
-                decision = applied.decision;
-                preApplyDecision = applied.preApplyDecision;
-                proposalValidated = applied.proposalValidated;
-                appliedAgentProposal = applied.appliedAgentProposal;
-                appliedQueuedProposalId = applied.appliedQueuedProposalId;
-              } else if (syncFetchFailed) {
-                yield* recordProposalFetchFailure(now, poolCircuitBreaker);
-              }
+            const agentProposal = yield* resolveQueuedProposal(now);
+            if (agentProposal) {
+              const applied = yield* applyDecisionProposal(decision, agentProposal, now);
+              decision = applied.decision;
+              preApplyDecision = applied.preApplyDecision;
+              proposalValidated = applied.proposalValidated;
+              appliedAgentProposal = applied.appliedAgentProposal;
+              appliedQueuedProposalId = applied.appliedQueuedProposalId;
             }
           }
 
@@ -18279,8 +17359,6 @@ export const program = Effect.gen(function* () {
         poolAddress,
         trackedPositions,
         finalDecisions,
-        proposalBackoff,
-        getPoolCircuitBreaker,
         runDecisionPreRisk,
         evaluateDecisionRisk,
         executeDecisionTail,
@@ -18824,7 +17902,6 @@ export const program = Effect.gen(function* () {
     const pnl = computeCycleUnrealizedPnl(trackedPositions);
     Effect.runFork(
       Fiber.interrupt(schedulerFiber).pipe(
-        Effect.andThen(agent.disconnect()),
         Effect.andThen(
           postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
             Effect.timeout("4 seconds"),

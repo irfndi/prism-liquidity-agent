@@ -1,31 +1,41 @@
 /**
- * Jev judgment service (TypeSafe System One) — shadow/advisory only.
+ * System One judgment service (Clef-2 decision model) — shadow/advisory only.
  *
  * Four narrow judgments, one per existing heuristic gate. Every judgment has
- * a deterministic fallback that the engine keeps using; Jev output is logged
- * alongside the fallback for calibration and NEVER drives ENTER/EXIT.
+ * a deterministic fallback that the engine keeps using; System One output is
+ * logged alongside the fallback for calibration and NEVER drives ENTER/EXIT.
  *
  * - depositPick (Choice spot|curve|bidask) ↔ recommendStrategy
  * - toxicFlow (Noul) ↔ checkVolumeAuthenticity / fee-rate outlier
  * - recoveryHold (Noul) ↔ shouldHoldForRecovery
  * - regimeStress (Noul) ↔ regime-gate assessHerding/herdingBlocksEntry
  *
+ * Provider: Cloudflare Clef-2 via the Workers AI REST endpoint, called
+ * directly from this process (no Worker deployment, no AI Gateway — the
+ * direct REST path preserves zero-data-retention). The model's effective
+ * cadence is decoupled from the engine scan loop by the verdict cache in
+ * systemone-gate.ts (TTL = SYSTEMONE_CACHE_TTL_MS, default 45 min): cycles
+ * read cached verdicts, only misses spend input tokens.
+ *
  * Pure module (like market-gate.ts / token-risk-service.ts): no Effect
  * Context.Tag, injectable fetchImpl, fail-open (unknown/error → caller keeps
- * its deterministic verdict). Key resolution: canonical TYPESAFE_API_KEY,
- * legacy TYPESAFEAI_API alias.
+ * its deterministic verdict). Credentials resolve from config, else
+ * CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN in env.
  */
 
 import type { JsonValue } from "./services.js";
 import type { FetchLike } from "./token-risk-service.js";
 import type { EntryStrategySpec } from "./types.js";
-import { jevFetch } from "./jev-gate.js";
+import { systemOneFetch } from "./systemone-gate.js";
 
-export const JEV_SYSTEMONE_URL = "https://api.typesafe.ai/v1/systemone";
-export const JEV_DEFAULT_MODEL = "jev-latest";
-export const JEV_DEFAULT_TIMEOUT_MS = 10_000;
+export const SYSTEMONE_MODEL = "clef-2";
+export const SYSTEMONE_DEFAULT_TIMEOUT_MS = 10_000;
 
-export interface JevPoolState {
+export function systemOneEndpoint(accountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/cloudflare/${SYSTEMONE_MODEL}`;
+}
+
+export interface SystemOnePoolState {
   readonly poolAddress: string;
   readonly tokenXSymbol: string;
   readonly tokenYSymbol: string;
@@ -51,7 +61,7 @@ export interface DepositChoice {
   readonly confidence: number | null;
 }
 
-export interface JevJudgments {
+export interface SystemOneJudgments {
   readonly depositPick: EntryStrategySpec | null;
   readonly depositConfidence: number | null;
   readonly toxicFlowNoul: number | null;
@@ -63,22 +73,21 @@ export interface JevJudgments {
   readonly failure: string | null;
 }
 
-export interface JevConfigLike {
-  readonly jevEnabled?: boolean | undefined;
-  readonly jevApiKey?: string | undefined;
-  readonly jevBaseUrl?: string | undefined;
-  readonly jevModel?: string | undefined;
-  readonly jevTimeoutMs?: number | undefined;
+export interface SystemOneConfigLike {
+  readonly systemOneEnabled?: boolean | undefined;
+  readonly cloudflareAccountId?: string | undefined;
+  readonly cloudflareApiToken?: string | undefined;
+  readonly systemOneTimeoutMs?: number | undefined;
 }
 
-/** Resolved endpoint triple: URL + model + per-attempt timeout. */
-export interface JevEndpoint {
+/** Resolved endpoint triple: account-scoped URL + per-attempt timeout. */
+export interface SystemOneEndpoint {
   readonly url: string;
-  readonly model: string;
+  readonly accountId: string;
   readonly timeoutMs: number;
 }
 
-export const JEV_DISABLED: JevJudgments = {
+export const SYSTEMONE_DISABLED: SystemOneJudgments = {
   depositPick: null,
   depositConfidence: null,
   toxicFlowNoul: null,
@@ -88,18 +97,24 @@ export const JEV_DISABLED: JevJudgments = {
   failure: "disabled",
 };
 
-/** Minimal env surface for key resolution (process.env satisfies this). */
-export interface JevEnv {
-  readonly TYPESAFE_API_KEY?: string | undefined;
-  readonly TYPESAFEAI_API?: string | undefined;
+/** Minimal env surface for credential resolution (process.env satisfies this). */
+export interface SystemOneEnv {
+  readonly CLOUDFLARE_ACCOUNT_ID?: string | undefined;
+  readonly CLOUDFLARE_API_TOKEN?: string | undefined;
   readonly [key: string]: string | undefined;
 }
 
-/** Resolve the API key: canonical TYPESAFE_API_KEY, legacy TYPESAFEAI_API alias. */
-export function resolveJevApiKey(env: JevEnv = process.env): string {
-  const canonical = (env.TYPESAFE_API_KEY ?? "").trim();
-  if (canonical) return canonical;
-  return (env.TYPESAFEAI_API ?? "").trim();
+export interface SystemOneCredentials {
+  readonly accountId: string;
+  readonly apiToken: string;
+}
+
+/** Resolve credentials from env: CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN. */
+export function resolveSystemOneCredentials(env: SystemOneEnv = process.env): SystemOneCredentials {
+  return {
+    accountId: (env.CLOUDFLARE_ACCOUNT_ID ?? "").trim(),
+    apiToken: (env.CLOUDFLARE_API_TOKEN ?? "").trim(),
+  };
 }
 
 interface UnknownRecord {
@@ -147,14 +162,22 @@ function readNoulAnswer<T>(answer: T): number | null {
   return n;
 }
 
-function jevEndpointFor(config: JevConfigLike): JevEndpoint {
-  const url = (config.jevBaseUrl ?? "").trim() || JEV_SYSTEMONE_URL;
-  const model = (config.jevModel ?? "").trim() || JEV_DEFAULT_MODEL;
-  return { url, model, timeoutMs: config.jevTimeoutMs ?? JEV_DEFAULT_TIMEOUT_MS };
+function credentialsFor(config: SystemOneConfigLike): SystemOneCredentials {
+  // Explicit empty credential = disabled (Bun auto-loads .env into
+  // process.env, so falling back to ambient env here would make an explicit
+  // "" non-hermetic). Only resolve ambient env for fields the caller omitted.
+  const env = resolveSystemOneCredentials();
+  return {
+    accountId:
+      config.cloudflareAccountId === undefined ? env.accountId : config.cloudflareAccountId.trim(),
+    apiToken:
+      config.cloudflareApiToken === undefined ? env.apiToken : config.cloudflareApiToken.trim(),
+  };
 }
 
-function buildJevBody(pool: JevPoolState, model: string) {
+function buildSystemOneBody(pool: SystemOnePoolState) {
   return {
+    model: SYSTEMONE_MODEL,
     state: {
       pool: {
         address: pool.poolAddress,
@@ -178,7 +201,6 @@ function buildJevBody(pool: JevPoolState, model: string) {
       },
       chain: { activeBinId: pool.activeBinId, binStep: pool.binStep },
     },
-    model,
     questions: {
       deposit_pick: {
         type: "choice",
@@ -208,10 +230,10 @@ function buildJevBody(pool: JevPoolState, model: string) {
   };
 }
 
-async function postJevRequest(
+async function postSystemOneRequest(
   fetchImpl: FetchLike,
   url: string,
-  apiKey: string,
+  apiToken: string,
   bodyText: string,
   timeoutMs: number,
 ): Promise<Response> {
@@ -220,7 +242,7 @@ async function postJevRequest(
   try {
     return await fetchImpl(url, {
       method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
       signal: controller.signal,
       body: bodyText,
     });
@@ -229,7 +251,7 @@ async function postJevRequest(
   }
 }
 
-function parseJevAnswers(answers: UnknownRecord): JevJudgments {
+function parseSystemOneAnswers(answers: UnknownRecord): SystemOneJudgments {
   const depositAnswer = "deposit_pick" in answers ? answers.deposit_pick : null;
   const deposit = readDepositChoice(depositAnswer);
   return {
@@ -243,54 +265,67 @@ function parseJevAnswers(answers: UnknownRecord): JevJudgments {
   };
 }
 
-function failureForStatus(response: Response): JevJudgments | null {
-  if (response.status === 429) return { ...JEV_DISABLED, ok: false, failure: "rate_limited" };
-  if (!response.ok) return { ...JEV_DISABLED, ok: false, failure: "error" };
+function failureForStatus(response: Response): SystemOneJudgments | null {
+  if (response.status === 429) return { ...SYSTEMONE_DISABLED, ok: false, failure: "rate_limited" };
+  if (!response.ok) return { ...SYSTEMONE_DISABLED, ok: false, failure: "error" };
   return null;
 }
 
-function parseJevBody<T>(body: T): JevJudgments {
-  if (!isObject(body)) return { ...JEV_DISABLED, ok: false, failure: "invalid" };
-  const answers = "answers" in body ? body.answers : null;
-  if (!isObject(answers)) return { ...JEV_DISABLED, ok: false, failure: "invalid" };
-  return parseJevAnswers(answers);
+function parseSystemOneBody<T>(body: T): SystemOneJudgments {
+  if (!isObject(body)) return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
+  // Workers AI REST wraps the model output in `result`; the binding returns
+  // it directly. Accept both envelopes.
+  const result = "result" in body && isObject(body.result) ? body.result : body;
+  const answers = "answers" in result ? result.answers : null;
+  if (!isObject(answers)) return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
+  return parseSystemOneAnswers(answers);
 }
 
 /**
- * One batched systemOne call for the four shadow judgments. NEVER throws:
- * any transport/parse failure returns ok:false so the caller keeps its
- * deterministic verdict. 429/529 are fail-open (no retry loop — the scan
- * cycle must never stall on an advisory call).
+ * One batched Clef-2 call for the four shadow judgments. NEVER throws: any
+ * transport/parse failure returns ok:false so the caller keeps its
+ * deterministic verdict. 429 is fail-open (no retry loop — the scan cycle
+ * must never stall on an advisory call).
  */
-export async function consultJevJudgments(
-  pool: JevPoolState,
-  config: JevConfigLike,
-  options: { readonly fetchImpl?: FetchLike } = {},
-): Promise<JevJudgments> {
-  if (config.jevEnabled === false) return JEV_DISABLED;
-  // Explicit empty key = disabled (Bun auto-loads .env into process.env, so
-  // falling back to ambient env here would make an explicit "" non-hermetic).
-  // Only resolve ambient env when the caller did not provide a key at all.
-  const apiKey = config.jevApiKey === undefined ? resolveJevApiKey() : config.jevApiKey.trim();
-  if (!apiKey) return JEV_DISABLED;
-  const endpoint = jevEndpointFor(config);
-  const bodyText = JSON.stringify(buildJevBody(pool, endpoint.model));
-  // Injected fakes (tests, offline replay) bypass the process-wide gate;
-  // live traffic paces through jevFetch.
-  const fetchImpl = options.fetchImpl ?? jevFetch;
+async function executeSystemOneConsult(
+  pool: SystemOnePoolState,
+  endpoint: SystemOneEndpoint,
+  apiToken: string,
+  fetchImpl: FetchLike,
+): Promise<SystemOneJudgments> {
+  const bodyText = JSON.stringify(buildSystemOneBody(pool));
   try {
-    const response = await postJevRequest(
+    const response = await postSystemOneRequest(
       fetchImpl,
       endpoint.url,
-      apiKey,
+      apiToken,
       bodyText,
       endpoint.timeoutMs,
     );
     const failed = failureForStatus(response);
     if (failed !== null) return failed;
-    return parseJevBody(await response.json());
+    return parseSystemOneBody(await response.json());
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "AbortError";
-    return { ...JEV_DISABLED, ok: false, failure: timedOut ? "timeout" : "error" };
+    return { ...SYSTEMONE_DISABLED, ok: false, failure: timedOut ? "timeout" : "error" };
   }
+}
+
+export async function consultSystemOneJudgments(
+  pool: SystemOnePoolState,
+  config: SystemOneConfigLike,
+  options: { readonly fetchImpl?: FetchLike } = {},
+): Promise<SystemOneJudgments> {
+  if (config.systemOneEnabled === false) return SYSTEMONE_DISABLED;
+  const credentials = credentialsFor(config);
+  if (!credentials.accountId || !credentials.apiToken) return SYSTEMONE_DISABLED;
+  const endpoint: SystemOneEndpoint = {
+    url: systemOneEndpoint(credentials.accountId),
+    accountId: credentials.accountId,
+    timeoutMs: config.systemOneTimeoutMs ?? SYSTEMONE_DEFAULT_TIMEOUT_MS,
+  };
+  // Injected fakes (tests, offline replay) bypass the process-wide gate;
+  // live traffic paces through systemOneFetch.
+  const fetchImpl = options.fetchImpl ?? systemOneFetch;
+  return executeSystemOneConsult(pool, endpoint, credentials.apiToken, fetchImpl);
 }

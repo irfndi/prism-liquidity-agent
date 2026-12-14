@@ -570,5 +570,36 @@ def size_gate_adjusted_c
   | 1 => alloc_headroom_c cap_c exposure_c
   | _ => 0
 
+/-! ## Supervised-proposal hold (agent runtime overlay)
+
+Ported from `shouldHoldForSupervisedApproval` in `engine/program.ts`:
+supervised mode holds an ENTER/REBALANCE until a human-approved proposal has
+been applied. Deterministic EXITs and no-op HOLDs are never held, and
+autonomous mode never holds. -/
+
+/-- Agent proposal modes (`AgentProposalMode` in `engine/types.ts`). -/
+inductive ProposalMode where
+  | autonomous
+  | supervised
+deriving DecidableEq, Repr
+
+/-- Decision actions (`ActionType` in `engine/types.ts`). -/
+inductive Action where
+  | ENTER
+  | REBALANCE
+  | EXIT
+  | HOLD
+deriving DecidableEq, Repr
+
+/-- Supervised-proposal hold: true iff mode is supervised AND no approved
+proposal has been applied AND the action deploys or reshapes capital
+(ENTER/REBALANCE). EXIT is never held; HOLD is never held; autonomous never
+holds. -/
+def supervisedHold (mode : ProposalMode) (approvedApplied : Bool) (action : Action) : Bool :=
+  match mode, approvedApplied, action with
+  | .supervised, false, .ENTER => true
+  | .supervised, false, .REBALANCE => true
+  | _, _, _ => false
+
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300

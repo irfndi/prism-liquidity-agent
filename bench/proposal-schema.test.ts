@@ -1,13 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
-import type { ActionType } from "../engine/types.js";
-import {
-  parseProposalResponse,
-  parseHttpQueueProposal,
-  ProposalParseError,
-} from "../engine/proposal-schema.js";
+import { parseQueuedProposal, ProposalParseError } from "../engine/proposal-schema.js";
 
-const ORIGINAL_ACTION: ActionType = "HOLD";
+const PROPOSAL_ID = "11111111-2222-4333-8444-555555555555";
 
 function runSyncOrFail<A, E>(effect: Effect.Effect<A, E>): A {
   return Effect.runSync(effect);
@@ -21,21 +16,21 @@ function expectError(effect: Effect.Effect<unknown, ProposalParseError>): void {
   }
 }
 
-describe("parseProposalResponse", () => {
+describe("parseQueuedProposal", () => {
   it("decodes a valid proposal wrapped in markdown", () => {
     const raw = `Here is my decision:
     {"action":"ENTER","poolAddress":"Pool111111111111111111111111111111111111111","confidence":0.85,"positionSizeUsd":1000,"reasoning":"strong fee/IL ratio"}`;
 
-    const proposal = runSyncOrFail(parseProposalResponse(raw, ORIGINAL_ACTION));
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
 
     expect(proposal.action).toBe("ENTER");
-    expect(proposal.originalAction).toBe("HOLD");
+    expect(proposal.originalAction).toBeUndefined();
     expect(proposal.poolAddress).toBe("Pool111111111111111111111111111111111111111");
     expect(proposal.confidence).toBe(0.85);
     expect(proposal.positionSizeUsd).toBe(1000);
     expect(proposal.reasoning).toBe("strong fee/IL ratio");
-    expect(proposal.source).toBe("sync-prompt");
-    expect(proposal.proposalId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(proposal.source).toBe("cli");
+    expect(proposal.proposalId).toBe(PROPOSAL_ID);
     expect(proposal.expiresAt - proposal.proposedAt).toBe(5 * 60 * 1000);
   });
 
@@ -46,7 +41,7 @@ describe("parseProposalResponse", () => {
       confidence: 0.5,
     });
 
-    const proposal = runSyncOrFail(parseProposalResponse(raw, ORIGINAL_ACTION));
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
 
     expect(proposal.action).toBe("HOLD");
     expect(proposal.positionSizeUsd).toBeUndefined();
@@ -61,7 +56,7 @@ describe("parseProposalResponse", () => {
       confidence: 0.85,
     });
 
-    expectError(parseProposalResponse(raw, ORIGINAL_ACTION));
+    expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
   });
 
   it("rejects an empty pool address", () => {
@@ -71,7 +66,7 @@ describe("parseProposalResponse", () => {
       confidence: 0.85,
     });
 
-    expectError(parseProposalResponse(raw, ORIGINAL_ACTION));
+    expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
   });
 
   it("rejects confidence outside [0,1]", () => {
@@ -81,7 +76,7 @@ describe("parseProposalResponse", () => {
       confidence: 1.5,
     });
 
-    expectError(parseProposalResponse(raw, ORIGINAL_ACTION));
+    expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
   });
 
   it("rejects a negative position size", () => {
@@ -92,7 +87,7 @@ describe("parseProposalResponse", () => {
       positionSizeUsd: -100,
     });
 
-    expectError(parseProposalResponse(raw, ORIGINAL_ACTION));
+    expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
   });
 
   it("rejects invalid rebalance range", () => {
@@ -103,11 +98,11 @@ describe("parseProposalResponse", () => {
       rebalanceParams: { lowerBinId: 10, upperBinId: 5 },
     });
 
-    expectError(parseProposalResponse(raw, ORIGINAL_ACTION));
+    expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
   });
 
   it("rejects a response with no JSON object", () => {
-    expectError(parseProposalResponse("no json here", ORIGINAL_ACTION));
+    expectError(parseQueuedProposal("no json here", PROPOSAL_ID, "cli"));
   });
 
   it("strips executable params that do not match the proposed action", () => {
@@ -119,7 +114,7 @@ describe("parseProposalResponse", () => {
       rebalanceParams: { lowerBinId: 100, upperBinId: 110 },
     });
 
-    const proposal = runSyncOrFail(parseProposalResponse(raw, ORIGINAL_ACTION));
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
 
     expect(proposal.positionSizeUsd).toBeUndefined();
     expect(proposal.rebalanceParams).toBeUndefined();
@@ -134,7 +129,7 @@ describe("parseProposalResponse", () => {
       rebalanceParams: { lowerBinId: 100, upperBinId: 110 },
     });
 
-    const proposal = runSyncOrFail(parseProposalResponse(raw, ORIGINAL_ACTION));
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
 
     expect(proposal.positionSizeUsd).toBe(1000);
     expect(proposal.rebalanceParams).toBeUndefined();
@@ -149,7 +144,7 @@ describe("parseProposalResponse", () => {
       rebalanceParams: { lowerBinId: 100, upperBinId: 110 },
     });
 
-    const proposal = runSyncOrFail(parseProposalResponse(raw, ORIGINAL_ACTION));
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
 
     expect(proposal.positionSizeUsd).toBeUndefined();
     expect(proposal.rebalanceParams?.newLowerBinId).toBe(100);
@@ -157,7 +152,7 @@ describe("parseProposalResponse", () => {
   });
 });
 
-describe("parseHttpQueueProposal", () => {
+describe("parseQueuedProposal (queue identity)", () => {
   it("uses the provided proposalId and source", () => {
     const raw = JSON.stringify({
       action: "EXIT",
@@ -165,10 +160,10 @@ describe("parseHttpQueueProposal", () => {
       confidence: 0.9,
     });
 
-    const proposal = runSyncOrFail(parseHttpQueueProposal(raw, "queue-id-123", "http-queue"));
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, "queue-id-123", "cli"));
 
     expect(proposal.proposalId).toBe("queue-id-123");
-    expect(proposal.source).toBe("http-queue");
+    expect(proposal.source).toBe("cli");
     expect(proposal.action).toBe("EXIT");
     expect(proposal.originalAction).toBeUndefined();
   });
@@ -180,12 +175,11 @@ describe("parseHttpQueueProposal", () => {
       confidence: 0.9,
     });
 
-    const proposal = runSyncOrFail(
-      parseHttpQueueProposal(raw, "queue-id-123", "http-queue", 30_000),
-    );
+    const proposal = runSyncOrFail(parseQueuedProposal(raw, "queue-id-123", "mcp", 30_000));
 
+    expect(proposal.source).toBe("mcp");
     expect(proposal.expiresAt - proposal.proposedAt).toBe(30_000);
   });
 });
 
-// Wave 2+ will add integration tests for agent-service.ts wiring and risk gate rejection.
+// Queue insertion/approval semantics live in bench/proposals-db.test.ts.

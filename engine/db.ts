@@ -1248,6 +1248,36 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // DB-backed external-harness proposal queue (replaces the in-memory
+    // queue): CLI/MCP enqueue, the daemon consumes next cycle.
+    version: 36,
+    name: "proposals",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS proposals (
+          proposal_id TEXT PRIMARY KEY,
+          source TEXT NOT NULL,
+          pool_address TEXT NOT NULL,
+          action TEXT NOT NULL,
+          confidence REAL NOT NULL,
+          position_size_usd REAL,
+          rebalance_lower_bin INTEGER,
+          rebalance_upper_bin INTEGER,
+          rebalance_slippage_bps INTEGER,
+          reasoning TEXT NOT NULL DEFAULT '',
+          original_action TEXT,
+          original_confidence REAL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          proposed_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          approved_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_proposals_pool_status
+          ON proposals (pool_address, status, proposed_at);
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

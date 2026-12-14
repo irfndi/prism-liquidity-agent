@@ -266,7 +266,7 @@ function writeEnvFile(envContent: string): void {
     console.warn(`⚠ Existing .env found. Backup created at: ${backupPath}`);
   }
   // MERGE, never replace: unknown user keys (WATCHLIST_POOLS, MARKET_SCAN_*,
-  // AGENTIC_MODE, custom comments) survive a re-run; managed keys get the
+  // AGENT_PROPOSAL_MODE, custom comments) survive a re-run; managed keys get the
   // fresh wizard values; new defaults are appended. An empty wizard value
   // never wipes a non-empty existing value.
   const mergedEnv = existingEnv === null ? envContent : mergeEnvContent(existingEnv, envContent);

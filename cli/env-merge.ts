@@ -2,7 +2,7 @@
  *
  * Re-running setup must NEVER wipe user configuration. The wizard only
  * manages a fixed set of keys; everything else in an existing `.env`
- * (WATCHLIST_POOLS, MARKET_SCAN_*, AGENTIC_MODE, custom comments, ordering)
+ * (WATCHLIST_POOLS, MARKET_SCAN_*, AGENT_PROPOSAL_MODE, custom comments, ordering)
  * is preserved verbatim. Managed keys take the freshly-entered value, EXCEPT
  * when the wizard's new value is empty and the existing value is non-empty —
  * an empty wizard default must not wipe a user's setting.

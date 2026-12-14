@@ -30,6 +30,8 @@ import { registerExplorerCommands } from "./explorer.js";
 import { forensicsCommand } from "./forensics.js";
 import { backupCommand, restoreCommand } from "./backup.js";
 import { copyFeedCommand } from "./copy-feed.js";
+import { proposeCommand, proposalsCommand, approveCommand, rejectCommand } from "./proposals.js";
+import { mcpCommand } from "./mcp.js";
 import { getCurrentVersion } from "../engine/version.js";
 import { registerCompletionCommand } from "./completion.js";
 
@@ -87,6 +89,11 @@ program.addCommand(forensicsCommand);
 program.addCommand(backupCommand);
 program.addCommand(restoreCommand);
 program.addCommand(copyFeedCommand);
+program.addCommand(proposeCommand);
+program.addCommand(proposalsCommand);
+program.addCommand(approveCommand);
+program.addCommand(rejectCommand);
+program.addCommand(mcpCommand);
 registerCompletionCommand(program);
 
 await program.parseAsync();

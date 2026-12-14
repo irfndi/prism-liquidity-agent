@@ -8,7 +8,6 @@ import { DbLive } from "../engine/db-service.js";
 import { MemoryLive } from "../engine/memory-service.js";
 import { RiskLive } from "../engine/risk-service.js";
 import { AuditLive } from "../engine/audit-service.js";
-import { AgentNoOp } from "../engine/agent-service.js";
 import { AgentStateMutable } from "../engine/state-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import {
@@ -17,15 +16,12 @@ import {
   ScreenerService,
   MemoryService,
   RevenueConfigService,
-  AgentService,
-  McpServerService,
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
   GeckoTerminalService,
   AlertService,
   type AdapterApi,
-  type AgentApi,
   type DbApi,
   type MemoryApi,
   type MeteoraDatapiApi,
@@ -335,37 +331,12 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     maxEntrySizeUsd: 500,
     paperValidationMinDays: 7,
     paperValidationEnforce: false,
-    agentiveMode: false,
-    agentRuntime: "none",
-    agentAcpCommand: "hermes",
-    agentAcpArgs: ["acp"],
-    agentGatewayUrl: "ws://127.0.0.1:18789",
-    agentGatewayToken: "",
-    agentPromptTimeoutMs: 15_000,
-    agentVetoTimeoutMs: 15_000,
-    agentCheckinIntervalMs: 3_600_000,
-    agentCheckinOnEvents: true,
-    agentCheckinIncludeHistory: true,
-    agentCheckinMaxPositions: 10,
-    agentOpenclawWebhookUrl: "",
-    agentHermesApiUrl: "",
-    agentOpenclawWebhookToken: "",
-    agentHermesApiToken: "",
     agentHttpPort: 18_790,
-    agentMcpEnabled: true,
-    agentProposalMode: "veto",
-    agentProposalToken: "",
-    agentApprovalToken: "",
-    agentProposalTimeoutMs: 15_000,
-    agentProposalMaxBatchSize: 10,
+    agentProposalMode: "autonomous",
     agentProposalMaxQueueSize: 50,
-    agentProposalStaleMs: 300_000,
-    agentProposalBackoffBaseMs: 60_000,
-    agentProposalBackoffMaxMs: 3_600_000,
+    agentProposalStaleMs: 1_800_000,
     agentProposalMaxPositionSizePct: 0.4,
     agentProposalMinConfidence: 0.65,
-    agentProposalCircuitBreakerThreshold: 5,
-    agentProposalCircuitBreakerCooldownMs: 300_000,
     oorCooldownMs: 4 * 60 * 60 * 1000,
     repeatOorCooldownMs: 12 * 60 * 60 * 1000,
     maxOorCooldownExits: 3,
@@ -606,6 +577,12 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     setMetadata: () => unmocked("setMetadata"),
     deleteMetadata: () => unmocked("deleteMetadata"),
     setMetadataBatch: () => unmocked("setMetadataBatch"),
+    insertProposal: () => unmocked("insertProposal"),
+    listProposals: () => unmocked("listProposals"),
+    getProposal: () => unmocked("getProposal"),
+    setProposalStatus: () => unmocked("setProposalStatus"),
+    deleteProposal: () => Effect.void,
+    pruneProposals: () => Effect.void,
     saveFeeClaim: () => unmocked("saveFeeClaim"),
     getUnreportedFeeClaims: () => unmocked("getUnreportedFeeClaims"),
     markFeeClaimReported: () => unmocked("markFeeClaimReported"),
@@ -673,12 +650,10 @@ export function makeTestLayer(opts: {
   memoryRecorded?: RecordedMemory[];
   datapi?: MeteoraDatapiApi;
   configOverrides?: Partial<AppConfig>;
-  agent?: AgentApi;
 }) {
   const config = defaultAppConfig({
     scanIntervalMs: 3_600_000,
     paperTrading: true,
-    agentMcpEnabled: false,
     agentHttpPort: 0,
     ...opts.configOverrides,
   });
@@ -723,9 +698,7 @@ export function makeTestLayer(opts: {
           feeWalletAddress: "",
         }),
     }),
-    Layer.succeed(AgentService, opts.agent ?? AgentNoOp),
-    AgentStateMutable({ maxPendingProposals: 50 }).layer,
-    Layer.succeed(McpServerService, { start: () => Effect.void, stop: () => Effect.void }),
+    AgentStateMutable().layer,
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),

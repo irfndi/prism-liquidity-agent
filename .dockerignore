@@ -54,5 +54,3 @@ cloudflare/node_modules/
 cloudflare/.wrangler/
 cloudflare/dist/
 
-# MCP server (separate subdir, not part of main build)
-mcp-server/

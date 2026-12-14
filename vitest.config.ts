@@ -38,15 +38,9 @@ export default defineConfig({
         // rather than diluting the gate for everything else.
         "engine/adapter-service.ts",
         "engine/program.ts",
-        // Runtime boundaries require external processes, WebSockets, or live
-        // HTTP endpoints. They are covered by integration/manual checks rather
-        // than the deterministic engine-unit coverage gate.
-        "engine/acp-transport.ts",
-        "engine/agent-detection.ts",
-        "engine/agent-transport.ts",
-        "engine/gateway-transport.ts",
-        "engine/hermes-api-transport.ts",
-        "engine/openclaw-webhook-transport.ts",
+        // Entrypoint boundary: requires a live engine process. Covered by
+        // integration/manual checks rather than the deterministic
+        // engine-unit coverage gate.
         "engine/run-engine.ts",
         "engine/load-env.ts",
       ],

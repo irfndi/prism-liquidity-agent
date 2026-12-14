@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "prism": {
-      "command": "bun",
-      "args": ["--import", "tsx", "./mcp-server/src/index.ts"],
-      "env": {}
-    }
-  }
-}

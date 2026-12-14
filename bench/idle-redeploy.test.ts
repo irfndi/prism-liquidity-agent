@@ -15,7 +15,6 @@ import { MemoryLive } from "../engine/memory-service.js";
 import { RiskLive } from "../engine/risk-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 
-import { AgentNoOp } from "../engine/agent-service.js";
 import { AgentStateMutable } from "../engine/state-service.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import {
@@ -26,16 +25,13 @@ import {
   DbService,
   type DbApi,
   RevenueConfigService,
-  AgentService,
   AgentStateService,
-  McpServerService,
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
   GeckoTerminalService,
   AlertService,
   type AdapterApi,
-  type AgentApi,
   type GeckoTerminalApi,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
@@ -255,13 +251,11 @@ function makeProgramLayer(opts: {
   adapter: AdapterApi;
   datapi?: MeteoraDatapiApi;
   configOverrides?: Partial<AppConfig>;
-  agentApi?: AgentApi;
   agentStateLayer?: Layer.Layer<AgentStateService, never, never>;
   gecko?: GeckoTerminalApi;
 }) {
   const config = defaultAppConfig({
     paperTrading: true,
-    agentMcpEnabled: false,
     agentHttpPort: 0,
     autoUpdate: false,
     scanIntervalMs: 600_000,
@@ -306,9 +300,7 @@ function makeProgramLayer(opts: {
           feeWalletAddress: "",
         }),
     }),
-    Layer.succeed(AgentService, opts.agentApi ?? AgentNoOp),
-    opts.agentStateLayer ?? AgentStateMutable({ maxPendingProposals: 50 }).layer,
-    Layer.succeed(McpServerService, { start: () => Effect.void, stop: () => Effect.void }),
+    opts.agentStateLayer ?? AgentStateMutable().layer,
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),
@@ -767,7 +759,6 @@ describe("program — idle-redeploy agent-overlay routing (P1)", () => {
       configOverrides: {
         watchlistPools: [POOL],
         ...redeployOn,
-        agentiveMode: true,
         agentProposalMode: "supervised",
       },
       // Default agent-state layer carries no pending/approved proposals.
@@ -782,81 +773,6 @@ describe("program — idle-redeploy agent-overlay routing (P1)", () => {
     expect(redeploy.length).toBeGreaterThanOrEqual(1);
     expect(redeploy.every((d) => !d.executed)).toBe(true);
     expect(redeploy.some((d) => d.reasoning.includes("[supervised]"))).toBe(true);
-  }, 15_000);
-
-  it("veto forcing HOLD: redeploy skipped (a vetoed entry means don't enter)", async () => {
-    const layer = makeProgramLayer({
-      adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
-      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
-      configOverrides: {
-        watchlistPools: [POOL],
-        ...redeployOn,
-        agentiveMode: true,
-        agentProposalMode: "veto",
-      },
-      // Veto targets the redeploy entry only; the normal ENTER is left to the
-      // deterministic path (enhance returns null → no change).
-      agentApi: {
-        ...AgentNoOp,
-        enhanceDecision: (decision) =>
-          Effect.succeed(
-            decision.reasoning.includes("[idle-redeploy]")
-              ? { action: "HOLD", poolAddress: POOL, confidence: 0.3, reasoning: "vetoed" }
-              : null,
-          ),
-      },
-    });
-    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-    const { positions, decisions } = await runOneCycle(layer as never);
-
-    expect(positions).toHaveLength(1); // normal ENTER opens; vetoed redeploy skips
-    const redeploy = decisions.filter((d) => d.reasoning.includes("[idle-redeploy]"));
-    expect(redeploy.some((d) => d.reasoning.includes("vetoed to HOLD"))).toBe(true);
-    expect(redeploy.every((d) => !d.executed)).toBe(true);
-  }, 15_000);
-
-  it("veto lowering confidence: still routed through the risk confidence gate (no dispatch)", async () => {
-    const layer = makeProgramLayer({
-      adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
-      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
-      configOverrides: {
-        watchlistPools: [POOL],
-        ...redeployOn,
-        agentiveMode: true,
-        agentProposalMode: "veto",
-      },
-      agentApi: {
-        ...AgentNoOp,
-        enhanceDecision: (decision) =>
-          Effect.succeed(
-            decision.reasoning.includes("[idle-redeploy]")
-              ? {
-                  action: "ENTER",
-                  poolAddress: POOL,
-                  confidence: 0.1, // below the 0.65 confidence threshold
-                  reasoning: "veto nudged confidence down",
-                  positionSizeUsd: 2000,
-                }
-              : null,
-          ),
-      },
-    });
-    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-    const { positions, decisions } = await runOneCycle(layer as never);
-
-    // No redeploy opened; the vetoed confidence is replaced onto the decision and
-    // flows to risk.evaluate (NOT the supervised/veto-HOLD skip path), where the
-    // confidence gate rejects it.
-    expect(positions).toHaveLength(1);
-    const rejectedLowConfidenceEnter = decisions.some(
-      (d) => d.poolAddress === POOL && d.action === "ENTER" && !d.executed && d.confidence < 0.65,
-    );
-    expect(rejectedLowConfidenceEnter).toBe(true);
-    expect(
-      decisions.some(
-        (d) => d.reasoning.includes("[supervised]") || d.reasoning.includes("vetoed to HOLD"),
-      ),
-    ).toBe(false);
   }, 15_000);
 });
 
@@ -1078,68 +994,56 @@ describe("program — idle-redeploy follow-up fidelity (post-merge review)", () 
     expect(positions.filter((p) => p.poolAddress === POOL_B)).toHaveLength(2);
   }, 15_000);
 
-  // A full-mode SYNC advisor: getStatus reports a real transport so the overlay
-  // takes the sync-proposal path; enhanceDecision answers per-decision below.
-  const SYNC_TRANSPORT_STATUS = {
-    connected: true,
-    transport: "acp",
-    lastPromptAt: null,
-    errorCount: 0,
-  };
-
-  it("(g) 3655404934: widened-size guard compares against the agent-ENLARGED normal entry", async () => {
+  it("(g) 3655404934: proposal-enlarged normal entry executes; redeploy needs its own approval", async () => {
     const layer = makeProgramLayer({
       adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
       datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },
       configOverrides: {
         watchlistPools: [POOL],
         paperPortfolioUsd: 10_000,
-        // Let a full-mode proposal enlarge the normal entry up to 50% of portfolio.
+        // Let an approved proposal enlarge the normal entry up to 50% of portfolio.
         agentProposalMaxPositionSizePct: 0.5,
         idleRedeployEnabled: true,
         idleRedeployThresholdUsd: 500,
         idleRedeployMaxSizeUsd: 2000,
         maxPositionsPerPool: 2,
         maxOpenPositions: 5,
-        agentiveMode: true,
-        agentProposalMode: "full",
-      },
-      agentApi: {
-        ...AgentNoOp,
-        getStatus: () => Effect.succeed(SYNC_TRANSPORT_STATUS),
-        // Enlarge the deterministic normal ENTER to $3,000; leave the redeploy
-        // decision untouched so it runs its deterministic path.
-        enhanceDecision: (decision) =>
-          Effect.succeed(
-            decision.action === "ENTER" && !decision.reasoning.includes("[idle-redeploy]")
-              ? {
-                  action: "ENTER" as const,
-                  poolAddress: POOL,
-                  confidence: 0.8,
-                  reasoning: "advisor enlarged entry",
-                  positionSizeUsd: 3000,
-                  proposalId: "sync-g",
-                  proposedAt: Date.now(),
-                  expiresAt: Date.now() + 300_000,
-                  source: "sync-prompt" as const,
-                  status: "pending" as const,
-                }
-              : null,
-          ),
+        agentProposalMode: "supervised",
       },
     });
+    const now = Date.now();
     // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
-    const { positions, decisions } = await runOneCycle(layer as never);
+    const { positions, decisions } = await runOneCycle(layer as never, (db) =>
+      Effect.gen(function* () {
+        yield* db.insertProposal(
+          {
+            proposalId: "approved-g",
+            source: "cli",
+            action: "ENTER",
+            poolAddress: POOL,
+            confidence: 0.8,
+            positionSizeUsd: 3000,
+            reasoning: "advisor enlarged entry",
+            proposedAt: now,
+            expiresAt: now + 300_000,
+            status: "pending",
+          },
+          50,
+        );
+        yield* db.setProposalStatus("approved-g", "approved");
+      }),
+    );
 
-    // Normal ENTER enlarged to $3,000 and executed; the fix synced that FINAL
-    // size onto the candidate. The redeploy caps to POOL headroom (4_000 − 3_000
-    // = $1,000), which is ≤ the enlarged $3,000 → skipped. Without the sync, the
-    // candidate would carry the stale $500 and the $1,000 redeploy would deploy.
+    // Normal ENTER enlarged to $3,000 by the approved proposal and executed.
+    // The proposal is consumed by that application, so the redeploy (a SECOND
+    // capital deployment) has no approval of its own and is supervised-held.
     const poolPositions = positions.filter((p) => p.poolAddress === POOL);
     expect(poolPositions).toHaveLength(1);
     expect(poolPositions[0]!.depositedUsd).toBe(3000);
     expect(
-      decisions.some((d) => d.reasoning.includes("does not exceed normal entry") && !d.executed),
+      decisions.some(
+        (d) => d.reasoning.includes("[idle-redeploy]") && d.reasoning.includes("[supervised]"),
+      ),
     ).toBe(true);
     expect(decisions.some((d) => d.reasoning.includes("[idle-redeploy]") && d.executed)).toBe(
       false,
@@ -1161,42 +1065,35 @@ describe("program — idle-redeploy follow-up fidelity (post-merge review)", () 
         // via the per-pool-cap path) — the redeploy is the ONLY re-entry path.
         maxPositionsPerPool: 1,
         maxOpenPositions: 5,
-        agentiveMode: true,
-        agentProposalMode: "full",
-      },
-      agentApi: {
-        ...AgentNoOp,
-        getStatus: () => Effect.succeed(SYNC_TRANSPORT_STATUS),
-        // Flip the seeded position's deterministic HOLD to EXIT (and execute it);
-        // leave the redeploy decision untouched.
-        enhanceDecision: (decision) =>
-          Effect.succeed(
-            decision.action === "HOLD" && !decision.reasoning.includes("[idle-redeploy]")
-              ? {
-                  action: "EXIT" as const,
-                  poolAddress: POOL,
-                  confidence: 0.8,
-                  reasoning: "advisor exit",
-                  proposalId: "sync-f",
-                  proposedAt: Date.now(),
-                  expiresAt: Date.now() + 300_000,
-                  source: "sync-prompt" as const,
-                  status: "pending" as const,
-                }
-              : null,
-          ),
+        agentProposalMode: "supervised",
       },
     });
+    const now = Date.now();
     // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
     const { positions, decisions } = await runOneCycle(layer as never, (db) =>
       Effect.gen(function* () {
         yield* db.savePosition(makeSeededPosition({ positionId: "seeded-pos", poolAddress: POOL }));
+        yield* db.insertProposal(
+          {
+            proposalId: "approved-f",
+            source: "cli",
+            action: "EXIT",
+            poolAddress: POOL,
+            confidence: 0.8,
+            reasoning: "advisor exit",
+            proposedAt: now,
+            expiresAt: now + 300_000,
+            status: "pending",
+          },
+          50,
+        );
+        yield* db.setProposalStatus("approved-f", "approved");
       }),
     );
 
-    // The advisor EXIT executed (closing the seeded position) and added POOL to
-    // executedExitPools. The redeploy candidate — captured before the exit freed
-    // the slot — is then excluded: no same-cycle re-entry despite the free slot.
+    // The approved EXIT executed (closing the seeded position) and added POOL
+    // to executedExitPools. The redeploy candidate — captured before the exit
+    // freed the slot — is then excluded: no same-cycle re-entry.
     expect(positions.filter((p) => p.poolAddress === POOL)).toHaveLength(0);
     expect(
       decisions.some(

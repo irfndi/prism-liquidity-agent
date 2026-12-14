@@ -6,7 +6,6 @@ import { DbLive } from "../engine/db-service.js";
 import { MemoryLive } from "../engine/memory-service.js";
 import { RiskLive } from "../engine/risk-service.js";
 import { AuditLive } from "../engine/audit-service.js";
-import { AgentNoOp } from "../engine/agent-service.js";
 import { AgentStateMutable } from "../engine/state-service.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import {
@@ -16,8 +15,6 @@ import {
   ScreenerService,
   DbService,
   RevenueConfigService,
-  AgentService,
-  McpServerService,
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
@@ -116,7 +113,6 @@ function makeTestLayer(opts: {
   const config = defaultAppConfig({
     scanIntervalMs: 3_600_000,
     paperTrading: true,
-    agentMcpEnabled: false,
     agentHttpPort: 0,
     ...opts.configOverrides,
   });
@@ -160,9 +156,7 @@ function makeTestLayer(opts: {
           feeWalletAddress: "",
         }),
     }),
-    Layer.succeed(AgentService, AgentNoOp),
-    AgentStateMutable({ maxPendingProposals: 50 }).layer,
-    Layer.succeed(McpServerService, { start: () => Effect.void, stop: () => Effect.void }),
+    AgentStateMutable().layer,
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),
