@@ -623,3 +623,108 @@ theorem consec_trip_below_max_quiet : (consec_trip (3) [1, 1]) = false := by dec
 theorem consec_trip_empty_quiet : (consec_trip (1) []) = false := by decide
 
 theorem consec_streak_empty_zero : (consec_streak []) = 0 := by decide
+
+/-! ## Rebalance crystallization debit -/
+
+theorem rebalance_factor_zero_no_debit : ∀ (net crystallized : Nat), (adjustedRebalanceBenefitCents (net) (0) (crystallized)) = net := by intro net crystallized; simp [adjustedRebalanceBenefitCents]
+
+theorem rebalance_zero_crystallized_no_debit : ∀ (net factor : Nat), (adjustedRebalanceBenefitCents (net) (factor) (0)) = net := by intro net factor; simp [adjustedRebalanceBenefitCents]
+
+theorem rebalance_default_factor_debits_crystallized : (adjustedRebalanceBenefitCents (1000) (10000) (300)) = 700 := by decide
+
+theorem rebalance_adjusted_saturates_at_zero : (adjustedRebalanceBenefitCents (100) (10000) (300)) = 0 := by decide
+
+theorem rebalance_monotone_in_crystallized : ∀ (net factor c1 c2 : Nat), c1 ≤ c2 → (adjustedRebalanceBenefitCents (net) (factor) (c2)) ≤ (adjustedRebalanceBenefitCents (net) (factor) (c1)) := by
+  intro net factor c1 c2 hle
+  have hmul : factor * c1 ≤ factor * c2 := Nat.mul_le_mul_left factor hle
+  have hdiv : (factor * c1) / 10000 ≤ (factor * c2) / 10000 := Nat.div_le_div_right hmul
+  simp only [adjustedRebalanceBenefitCents]
+  omega
+
+theorem rebalance_debit_covering_net_never_ok : ∀ (net factor crystallized minBenefit : Nat), net ≤ (factor * crystallized) / 10000 → (rebalanceBenefitOk (net) (factor) (crystallized) (minBenefit)) = false := by
+  intro net factor crystallized minBenefit hle
+  have hadj : (adjustedRebalanceBenefitCents (net) (factor) (crystallized)) = 0 := by simp only [adjustedRebalanceBenefitCents]; omega
+  simp [rebalanceBenefitOk, hadj]
+
+theorem rebalance_zero_crystallized_ok_iff_above_min : ∀ (net factor minBenefit : Nat), (rebalanceBenefitOk (net) (factor) (0) (minBenefit)) = (decide (minBenefit < net)) := by intro net factor minBenefit; simp [rebalanceBenefitOk, adjustedRebalanceBenefitCents]
+
+theorem rebalance_benefit_ok_above_min_after_debit : (rebalanceBenefitOk (1000) (10000) (300) (100)) = true := by decide
+
+theorem rebalance_benefit_blocked_below_min_after_debit : (rebalanceBenefitOk (1000) (10000) (950) (100)) = false := by decide
+
+/-! ## Launch equity take-profit -/
+
+theorem launch_tp_semantics : ∀ (p b t : Nat), (launchTpTriggered (p) (b) (t)) = (decide (0 < t) && decide (0 < b) && decide (b * (10000 + t) ≤ p * 10000)) := by intro p b t; rfl
+
+theorem launch_tp_threshold_zero_never : ∀ (p b : Nat), (launchTpTriggered (p) (b) (0)) = false := by intro p b; simp [launchTpTriggered]
+
+theorem launch_tp_basis_zero_never : ∀ (p t : Nat), (launchTpTriggered (p) (0) (t)) = false := by intro p t; simp [launchTpTriggered]
+
+theorem launch_tp_proceeds_below_basis_never : ∀ (p b t : Nat), p < b → (launchTpTriggered (p) (b) (t)) = false := by
+  intro p b t hlt
+  have h1 : b * 10000 ≤ b * (10000 + t) := Nat.mul_le_mul_left b (Nat.le_add_right 10000 t)
+  have h2 : p * 10000 < b * 10000 := (Nat.mul_lt_mul_right (show 0 < 10000 by decide)).mpr hlt
+  have hnot : ¬ (b * (10000 + t) ≤ p * 10000) := by omega
+  simp [launchTpTriggered, hnot]
+
+theorem launch_tp_exact_boundary_triggers : ∀ (p b t : Nat), 0 < t → 0 < b → p * 10000 = b * (10000 + t) → (launchTpTriggered (p) (b) (t)) = true := by
+  intro p b t ht hb heq
+  have hle : b * (10000 + t) ≤ p * 10000 := by omega
+  simp [launchTpTriggered, ht, hb, hle]
+
+theorem launch_tp_at_exact_threshold_concrete : (launchTpTriggered (11000) (10000) (1000)) = true := by decide
+
+theorem launch_tp_one_cent_below_boundary_quiet : (launchTpTriggered (10999) (10000) (1000)) = false := by decide
+
+theorem launch_tp_well_above_triggers : (launchTpTriggered (15000) (10000) (1000)) = true := by decide
+
+theorem launch_tp_flat_position_quiet : (launchTpTriggered (10000) (10000) (1000)) = false := by decide
+
+/-! ## Directional rebalance -/
+
+theorem rebalance_direction_both_always : ∀ (delta : Int), (rebalanceDirectionOk (0) (delta)) = true := by intro delta; rfl
+
+theorem rebalance_direction_up_negative_blocks : ∀ (delta : Int), delta < 0 → (rebalanceDirectionOk (1) (delta)) = false := by
+  intro delta hd
+  have hnot : ¬ (0 ≤ delta) := by omega
+  simp [rebalanceDirectionOk, hnot]
+
+theorem rebalance_direction_down_positive_blocks : ∀ (delta : Int), 0 < delta → (rebalanceDirectionOk (2) (delta)) = false := by
+  intro delta hd
+  have hnot : ¬ (delta ≤ 0) := by omega
+  simp [rebalanceDirectionOk, hnot]
+
+theorem rebalance_direction_up_nonnegative_ok : ∀ (delta : Int), 0 ≤ delta → (rebalanceDirectionOk (1) (delta)) = true := by intro delta hd; simp [rebalanceDirectionOk, hd]
+
+theorem rebalance_direction_down_nonpositive_ok : ∀ (delta : Int), delta ≤ 0 → (rebalanceDirectionOk (2) (delta)) = true := by intro delta hd; simp [rebalanceDirectionOk, hd]
+
+/-- Exhaustive direction table: dir ∈ {0 both, 1 up, 2 down} × delta ∈ {-2..2}. -/
+def rebalance_dir_cases : List (Nat × Int × Bool) :=
+  [(0, -2, true), (0, -1, true), (0, 0, true), (0, 1, true), (0, 2, true),
+   (1, -2, false), (1, -1, false), (1, 0, true), (1, 1, true), (1, 2, true),
+   (2, -2, true), (2, -1, true), (2, 0, true), (2, 1, false), (2, 2, false)]
+
+theorem rebalance_direction_table_cases : (rebalance_dir_cases.length) = 15 := by decide
+
+theorem rebalance_direction_table_exhaustive : (rebalance_dir_cases.all fun c => (rebalanceDirectionOk (c.1) (c.2.1)) == (c.2.2)) = true := by decide
+
+/-! ## Reshape trigger -/
+
+theorem reshape_trigger_zero_never : ∀ (drift : Nat) (inRange : Bool), (reshapeDue (drift) (0) (inRange)) = false := by intro drift inRange; simp [reshapeDue]
+
+theorem reshape_out_of_range_never : ∀ (drift trigger : Nat), (reshapeDue (drift) (trigger) (false)) = false := by intro drift trigger; rfl
+
+theorem reshape_below_trigger_quiet : ∀ (drift trigger : Nat) (inRange : Bool), drift < trigger → (reshapeDue (drift) (trigger) (inRange)) = false := by
+  intro drift trigger inRange hd
+  have hnot : ¬ (trigger ≤ drift) := by omega
+  simp [reshapeDue, hnot]
+
+theorem reshape_at_trigger_in_range_fires : ∀ (trigger : Nat), 0 < trigger → (reshapeDue (trigger) (trigger) (true)) = true := by intro trigger ht; simp [reshapeDue, ht]
+
+theorem reshape_above_trigger_in_range_fires : ∀ (drift trigger : Nat), 0 < trigger → trigger ≤ drift → (reshapeDue (drift) (trigger) (true)) = true := by intro drift trigger ht hd; simp [reshapeDue, ht, hd]
+
+theorem reshape_at_trigger_out_of_range_quiet : (reshapeDue (4) (4) (false)) = false := by decide
+
+theorem reshape_above_trigger_in_range_concrete : (reshapeDue (5) (4) (true)) = true := by decide
+
+theorem reshape_below_trigger_concrete_quiet : (reshapeDue (3) (4) (true)) = false := by decide

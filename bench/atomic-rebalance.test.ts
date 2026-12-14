@@ -68,6 +68,27 @@ describe("buildAtomicRebalancePlan amount validation", () => {
       }),
     ).toBeNull();
   });
+
+  it("preserved entry shape changes the redeposit distribution; default is Spot", () => {
+    const funded = {
+      ...base,
+      positionData: { ...base.positionData, totalXAmount: "100000", totalYAmount: "100000" },
+    };
+    const spot = buildAtomicRebalancePlan(funded);
+    const curve = buildAtomicRebalancePlan({ ...funded, strategySpec: "curve" });
+    const bidask = buildAtomicRebalancePlan({ ...funded, strategySpec: "bidask" });
+    expect(spot).not.toBeNull();
+    expect(curve).not.toBeNull();
+    expect(bidask).not.toBeNull();
+    // Default (no shape) must equal explicit Spot — legacy callers unchanged.
+    expect(buildAtomicRebalancePlan({ ...funded, strategySpec: "spot" })?.deposits).toEqual(
+      spot?.deposits,
+    );
+    // Curve concentrates at the active bin and BidAsk at the edges: both
+    // distributions differ from uniform Spot in their strategy parameters.
+    expect(curve?.deposits[0]).not.toEqual(spot?.deposits[0]);
+    expect(bidask?.deposits[0]).not.toEqual(spot?.deposits[0]);
+  });
 });
 
 // ─── Paper heuristic (decision-layer estimate for simulated mode) ────────────

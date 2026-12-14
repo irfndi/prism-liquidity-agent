@@ -319,6 +319,7 @@ export interface AdapterApi {
     positionPubKey: string,
     newLowerBinId: number,
     newUpperBinId: number,
+    strategySpec?: EntryStrategySpec,
   ) => Effect.Effect<
     {
       estimatedFeesUsd: number;
@@ -478,6 +479,7 @@ export interface AdapterApi {
     newLowerBinId: number,
     newUpperBinId: number,
     topUp?: { amountXAtomic: bigint; amountYAtomic: bigint },
+    strategySpec?: EntryStrategySpec,
   ) => Effect.Effect<
     {
       positionPubKey: string;
@@ -1100,6 +1102,8 @@ export interface DbApi {
     entryOverheadUsd?: number | null | undefined;
     settlementCloseSolProceedsUsd?: number | null | undefined;
     settlementDirectLegProceedsUsd?: number | null | undefined;
+    entryDistribution?: string | null | undefined;
+    redistributionAnchorBinId?: number | null | undefined;
   }) => Effect.Effect<void, Error>;
   readonly getPosition: (positionId: string) => Effect.Effect<
     {
@@ -1146,6 +1150,8 @@ export interface DbApi {
       settlementCloseSolProceedsUsd?: number | null | undefined;
       settlementDirectLegProceedsUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
+      entryDistribution?: string | null | undefined;
+      redistributionAnchorBinId?: number | null | undefined;
     } | null,
     Error
   >;

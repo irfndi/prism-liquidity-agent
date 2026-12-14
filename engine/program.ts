@@ -312,6 +312,7 @@ import {
   isHotBurstEntry,
   isIlDominant,
   isNetBleedCandidate,
+  launchEquityTakeProfitTriggered,
   measureCurrentLaunchFees1h,
   resolveHotWindowSizeBand,
   resolveLaunchDrawdownPct,
@@ -323,6 +324,14 @@ import {
   trackLaunchFeePeak,
   trailingEquityUsd,
 } from "./cycle/launch-helpers.js";
+import {
+  adjustedRebalanceBenefitUsd,
+  crystallizedIlUsd,
+  planRedistribution,
+  rebalanceDirectionOk,
+  redistributionAnchorBinId,
+} from "./rebalance-policy.js";
+import { assessToxicGap } from "./toxic-gap.js";
 
 import { randomUUID } from "crypto";
 import {
@@ -2314,6 +2323,8 @@ function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
     valuationAnchorBinId: input.activeBinId,
     valuationAnchorValueUsd: input.depositedUsd,
     valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
+    entryDistribution: input.entryStrategySpec,
+    redistributionAnchorBinId: input.activeBinId,
   };
 }
 
@@ -2955,6 +2966,7 @@ function buildPaperRebalancedPosition(
       };
     })(),
     lastRebalanceAt: Date.now(),
+    redistributionAnchorBinId: pool.activeBinId,
   };
 }
 
@@ -3631,6 +3643,15 @@ interface LivePositionInput {
   readonly entryOverheadUsd?: number | null | undefined;
   /** SOL price at entry for SOL-denominated realized PnL. */
   readonly entrySolPriceUsd?: number | null | undefined;
+  /** Resolved deposit distribution actually executed (preserved through
+   *  rebalances via the position record). */
+  readonly entryStrategySpec?: EntryStrategySpec | undefined;
+}
+
+/** Entry distribution for the live record: the executed spec wins, then the
+ *  decision's lane-resolved spec, else null (legacy Spot fallback). */
+function liveEntryDistribution(input: LivePositionInput): EntryStrategySpec | null {
+  return input.entryStrategySpec ?? input.decision.entryStrategySpec ?? null;
 }
 
 /** Build the live ENTER PositionRecord from the adapter's executed deposit. */
@@ -3681,6 +3702,8 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     valuationAnchorValueUsd: input.depositedUsd,
     valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
     entryOverheadUsd: input.entryOverheadUsd,
+    entryDistribution: liveEntryDistribution(input),
+    redistributionAnchorBinId: pool.activeBinId,
   };
 }
 
@@ -3845,6 +3868,7 @@ function executeLiveEnterPosition(
       signalSnapshotId,
       entryOverheadUsd,
       entrySolPriceUsd: liveCycleSolPriceUsd(deps),
+      entryStrategySpec,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
@@ -6279,12 +6303,22 @@ function readRebalanceHarvestGate(deps: LiveExecDeps, poolAddress: string, posit
   );
 }
 
+/** The position's preserved entry shape (migration v40), when it names a
+ *  concrete SDK distribution. Legacy/unknown rows → undefined (Spot). */
+function preservedEntryDistribution(pos: PositionRecord): EntryStrategySpec | undefined {
+  const distribution = pos.entryDistribution;
+  return distribution === "spot" || distribution === "curve" || distribution === "bidask"
+    ? distribution
+    : undefined;
+}
+
 /** Adapter atomic-rebalance attempt with success/error settlement (never throws). */
 function attemptAtomicRebalance(
   deps: LiveExecDeps,
   decision: AgentDecision,
   positionPubKey: string,
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
+  strategySpec?: EntryStrategySpec,
 ) {
   return deps.adapter
     .rebalancePosition(
@@ -6293,6 +6327,7 @@ function attemptAtomicRebalance(
       rebalanceParams.newLowerBinId,
       rebalanceParams.newUpperBinId,
       rebalanceParams.topUp,
+      strategySpec,
     )
     .pipe(
       Effect.tap((r) =>
@@ -6368,6 +6403,7 @@ function buildRebalancedRecord(
       : undefined),
     lastFeeClaimAt: Date.now(),
     lastRebalanceAt: Date.now(),
+    redistributionAnchorBinId: activeBinId ?? pos.redistributionAnchorBinId ?? null,
   };
 }
 
@@ -6439,6 +6475,7 @@ function executeLiveRebalance(
       decision,
       pos.positionPubKey,
       rebalanceParams,
+      rebalanceParams.strategySpec ?? preservedEntryDistribution(pos),
     );
     if (rebalanceResult.result) {
       const updated = buildRebalancedRecord(
@@ -12614,6 +12651,79 @@ export const program = Effect.gen(function* () {
         }
       }
 
+      /**
+       * Toxic-gap shadow signal (opt-in, never gates): pool price vs the
+       * Jupiter-implied reference (leg-price ratio) beyond the fee band
+       * marks likely informed flow. Logged for calibration against System
+       * One's toxic-flow judgment; promotion to a gate requires measured
+       * lift, mirroring the System One shadow discipline.
+       */
+      function logToxicGapShadow(): Effect.Effect<void, never> {
+        if (config.toxicGapEnabled !== true || config.paperTrading) {
+          return Effect.void;
+        }
+        function computeToxicVerdict(legPrices: TokenPriceMap): ReturnType<typeof assessToxicGap> {
+          const priceX = legPrices[pool.tokenX];
+          const priceY = legPrices[pool.tokenY];
+          const legsKnown = priceX != null && priceY != null && priceX > 0 && priceY > 0;
+          // SAFETY: legsKnown established both leg prices are finite positives.
+          const referencePrice = legsKnown ? (priceY as number) / (priceX as number) : null;
+          const baseFeeRate =
+            pool.baseFeePct != null && Number.isFinite(pool.baseFeePct)
+              ? pool.baseFeePct / 100
+              : 0.0025 + pool.binStep / 1e4;
+          return assessToxicGap({
+            poolPrice: pool.currentPrice,
+            referencePrice,
+            baseFeeRate,
+            maxReferenceAgeMs: config.toxicGapMaxReferenceAgeMs ?? 5_000,
+            excessThresholdBps: config.toxicGapExcessThresholdBps ?? 0,
+          });
+        }
+        return Effect.gen(function* () {
+          const legPrices = yield* adapter
+            .getTokenPrices([pool.tokenX, pool.tokenY], { useFallback: false })
+            .pipe(Effect.catch(() => Effect.succeed(EMPTY_TOKEN_PRICES)));
+          const toxic = computeToxicVerdict(legPrices);
+          if (toxic.known && toxic.toxic) {
+            logger.info("[toxic-gap] pool price beyond fee band vs reference — shadow signal", {
+              pool: poolAddress,
+              gapBps: toxic.gapBps,
+              feeBandBps: toxic.feeBandBps,
+              excessBps: toxic.excessBps,
+            });
+          } else {
+            logger.debug("[toxic-gap] shadow verdict", {
+              pool: poolAddress,
+              known: toxic.known,
+              toxic: toxic.toxic,
+              reason: toxic.reason,
+            });
+          }
+        });
+      }
+
+      /** HODL benchmark USD for a position (entry legs repriced, quote-USD
+       *  adjusted like the mark), or null when entry legs are unknown. */
+      function computePositionHodlUsd(pos: PositionRecord): number | null {
+        if (
+          pos.entryAmountXUsd == null ||
+          pos.entryAmountYUsd == null ||
+          pos.entryPriceUsd == null
+        ) {
+          return null;
+        }
+        const hodlLegacyUsd = computeHodlValueUsd(
+          pos.entryAmountXUsd,
+          pos.entryAmountYUsd,
+          pos.entryPriceUsd,
+          pool.currentPrice,
+        );
+        // Same quote-USD repricing as the mark (#325): comparing a USD mark
+        // against a quote-units HODL would fabricate IL on a quote drop.
+        return hodlLegacyUsd === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacyUsd);
+      }
+
       // IL-dominance pre-check: fires only when IL protection is enabled, the
       // position is actively out of range (fees stopped accruing → pure IL
       // bleed), entry legs are known, and unrealized IL exceeds cumulative
@@ -12629,16 +12739,7 @@ export const program = Effect.gen(function* () {
           // currentValueUsd is the heuristic estimatePositionValue mark
           // refreshed in the per-position value loop above, not an oracle
           // price; the HODL benchmark is the real on-chain entry legs.
-          const hodlLegacyUsd = computeHodlValueUsd(
-            pos.entryAmountXUsd,
-            pos.entryAmountYUsd,
-            pos.entryPriceUsd,
-            pool.currentPrice,
-          );
-          // Same quote-USD repricing as the mark (#325): comparing a USD mark
-          // against a quote-units HODL would fabricate IL on a quote drop.
-          const hodlValueUsd =
-            hodlLegacyUsd === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacyUsd);
+          const hodlValueUsd = computePositionHodlUsd(pos);
           if (hodlValueUsd !== null) {
             const ilUsd = hodlValueUsd - pos.currentValueUsd;
             const feesClaimedUsd = pos.cumulativeFeesClaimedUsd;
@@ -12780,8 +12881,31 @@ export const program = Effect.gen(function* () {
         return "exit";
       }
 
+      /** Launch equity take-profit (Heart Attack TP): launch positions are
+       *  exempt from the generic trailing stop, so without this a runner
+       *  that doubled gives the gain back to the timebox/drawdown exits. */
+      function evaluateLaunchTpExit(pos: PositionRecord): LifecycleExit | null {
+        const triggered = launchEquityTakeProfitTriggered({
+          currentValueUsd: pos.currentValueUsd,
+          cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+          cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+          depositedUsd: pos.depositedUsd,
+          thresholdPct: config.launchTakeProfitPct ?? 0,
+          denomination: config.launchTakeProfitDenomination ?? "usd",
+          entrySolPriceUsd: pos.entrySolPriceUsd ?? null,
+          exitSolPriceUsd: effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
+        });
+        if (!triggered) return null;
+        return {
+          reasoning: `[launch-tp] Equity PnL reached +${((config.launchTakeProfitPct ?? 0) * 100).toFixed(1)}% target (${config.launchTakeProfitDenomination ?? "usd"}) — take profit`,
+        };
+      }
+
       function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {
         if (pos.positionMode !== "launch") return null;
+        // Profits lock before the loss-side lifecycle rules below.
+        const tpExit = evaluateLaunchTpExit(pos);
+        if (tpExit !== null) return tpExit;
         const launchExitEval = launchPositionExit({
           createdAtMs: pos.timestamp,
           now: Date.now(),
@@ -14098,6 +14222,21 @@ export const program = Effect.gen(function* () {
           }
 
           const recommended = recommendRebalanceRange();
+          // Directional policy: an up-only lane never chases a falling price
+          // into a fresh range (that crystallizes IL into the bleed); the
+          // recovery/EXIT gates own the downside path instead.
+          const recommendedCenter = (recommended.lowerBinId + recommended.upperBinId) / 2;
+          if (
+            !rebalanceDirectionOk(
+              config.rebalanceDirection ?? "both",
+              recommendedCenter - positionCenter,
+            )
+          ) {
+            console.info(
+              `[rebalance-direction] Holding ${poolAddress} — direction ${config.rebalanceDirection ?? "both"} refuses move to center ${recommendedCenter} from ${positionCenter}`,
+            );
+            return null;
+          }
           // Simulation-first: live mode runs the SDK's atomic-rebalance
           // simulation against the real position; on any simulation/transport
           // failure the gate fails closed (no rebalance this cycle).
@@ -14133,6 +14272,7 @@ export const program = Effect.gen(function* () {
                 pos.positionPubKey,
                 recommended.lowerBinId,
                 recommended.upperBinId,
+                preservedEntryDistribution(pos),
               )
               .pipe(
                 Effect.catch((err) =>
@@ -14158,8 +14298,21 @@ export const program = Effect.gen(function* () {
               .pipe(Effect.catch(() => Effect.void));
             return null;
           }
+          // Crystallization debit: the simulation prices fees vs gas but not
+          // the reversible IL (HODL − mark) this move would lock in. The
+          // recovery-force path below still bypasses the benefit gate —
+          // when price will not recover, the IL is sunk either way.
+          const crystallizedUsd = crystallizedIlUsd(
+            computePositionHodlUsd(pos),
+            pos.currentValueUsd,
+          );
+          const adjustedNetBenefitUsd = adjustedRebalanceBenefitUsd(
+            sim.netBenefitUsd,
+            crystallizedUsd,
+            config.rebalanceCrystallizationFactor ?? 1,
+          );
           console.info(
-            `[rebalance-sim] ${poolAddress} source=${sim.source} fees=$${sim.estimatedFeesUsd.toFixed(2)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)}`,
+            `[rebalance-sim] ${poolAddress} source=${sim.source} fees=$${sim.estimatedFeesUsd.toFixed(2)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)} crystallized=$${crystallizedUsd.toFixed(2)} adjusted=$${adjustedNetBenefitUsd.toFixed(2)}`,
           );
           // F1: gas-aware gate — skip rebalance when gas cost > N days of position fees
           // Use currentValueUsd (not depositedUsd) so the share reflects the
@@ -14275,7 +14428,7 @@ export const program = Effect.gen(function* () {
             } as const;
           }
 
-          return buildPhase2RebalanceDecision(recoveryProb, sim.netBenefitUsd);
+          return buildPhase2RebalanceDecision(recoveryProb, adjustedNetBenefitUsd);
         });
       }
 
@@ -14538,6 +14691,52 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      /**
+       * Redistribution (HawkFi Reshape-Liquidity kernel): redistribute inside the SAME
+       * bounds when the active bin has drifted `redistributionTriggerBins` from the
+       * anchor recorded at the last range-establishing event. The range never
+       * moves — unlike a Phase-2 rebalance this does not chase price with the
+       * bounds, so it cannot crystallize IL the way HFL-style range-chasing
+       * does. Near an edge (within the flip buffer) the distribution flips to
+       * bidask (swing shape); otherwise the preserved entry shape is kept.
+       * Deliberately bypasses the fee/benefit gates like runner chase-up:
+       * an in-range reshape's value is distribution, not fee harvest — the
+       * downstream risk.evaluate chain still runs unchanged. OFF unless
+       * REDISTRIBUTION_TRIGGER_BINS > 0. Runner positions excluded (their lanes own
+       * repositioning).
+       */
+      function maybeRedistributePosition(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+        timeSinceRebal: number,
+      ): AgentDecision | null {
+        if (isRunnerPosition) return null;
+        const triggerBins = config.redistributionTriggerBins ?? 0;
+        const plan = planRedistribution({
+          activeBinId: pool.activeBinId,
+          anchorBinId: redistributionAnchorBinId(pos),
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          triggerBins,
+          intervalSatisfied: timeSinceRebal >= (config.redistributionMinIntervalMs ?? 3_600_000),
+          flipBufferBins: config.redistributionFlipBufferBins ?? 0,
+        });
+        if (plan === null) return null;
+        return {
+          action: "REBALANCE",
+          poolAddress,
+          positionId: pos.positionId,
+          confidence: 0.9,
+          reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
+          rebalanceParams: {
+            newLowerBinId: pos.lowerBinId,
+            newUpperBinId: pos.upperBinId,
+            slippageBps: config.maxSwapSlippageBps ?? 50,
+            strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
+          },
+        } as const;
+      }
+
       /** Generic Phase-2 rebalance gate (runner positions excluded — their
        *  chase/relist/scale-in lanes own them). */
       function phase2RebalanceDue(args: {
@@ -14603,6 +14802,15 @@ export const program = Effect.gen(function* () {
           // never repositioned — and mutually exclusive by the fill proof.
           const runnerReposition = yield* maybeRunnerReposition(pos, isRunnerPosition);
           if (runnerReposition) return runnerReposition;
+          // Redistribution (in-range) before range-moving rebalance:
+          // while price is still inside the range, fixing the distribution
+          // is strictly less invasive than moving the bounds.
+          const redistributionDecision = maybeRedistributePosition(
+            pos,
+            isRunnerPosition,
+            timeSinceRebal,
+          );
+          if (redistributionDecision) return redistributionDecision;
           // Grace expiry may bypass the drift condition and the configured
           // interval — but never the hard floor: without it a trending pool
           // rebalances every ~10-30 min (3 cycles to re-expire grace). The
@@ -17942,6 +18150,8 @@ export const program = Effect.gen(function* () {
             });
           }
 
+          yield* logToxicGapShadow();
+
           // Hot-window decisions are evaluated after range/value refresh below.
           // Keep the quality record alive for the lane even when the normal
           // entry pre-filter fails; the final ENTER gate still sees
@@ -18343,6 +18553,7 @@ export const program = Effect.gen(function* () {
                           pos.lowerBinId,
                           pos.upperBinId,
                           topUp,
+                          preservedEntryDistribution(pos),
                         )
                         .pipe(
                           Effect.tap((r) =>

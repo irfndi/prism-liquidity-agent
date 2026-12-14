@@ -14,6 +14,7 @@ import { INTENTIONAL_EMPTY_KEYS, isSecretConfigKey } from "./config-yaml.js";
 import { applyDbConfigOverrides, DB_CONFIG_KEYS, readDbConfigOverrides } from "./db-config.js";
 
 export { INTENTIONAL_EMPTY_KEYS };
+import type { RebalanceDirection } from "./rebalance-policy.js";
 import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
 
@@ -326,6 +327,23 @@ export interface AppConfig {
    *  pool cannot rebalance every few minutes. Default 1h; 0 disables. */
   readonly rebalanceGraceFloorMs?: number;
   readonly minRebalanceNetBenefitUsd: number;
+  /** Crystallization debit factor (0..2, default 1): the Phase-2 rebalance
+   *  simulation net benefit is debited by this factor × the IL-vs-HODL gap a
+   *  range move would lock in. 0 restores the legacy fee-vs-gas-only gate. */
+  readonly rebalanceCrystallizationFactor?: number;
+  /** Directional rebalance policy for the generic Phase-2 path: "both"
+   *  (default, symmetric recentering), "up" (never chase a falling price
+   *  down), or "down". Runner/launch lanes keep their own repositioning. */
+  readonly rebalanceDirection?: RebalanceDirection;
+  /** Reshape-Liquidity trigger in bins (0 = off, default): when the active
+   *  bin has drifted this far from the reshape anchor while in range, the
+   *  position is reshaped inside its existing bounds (shape preserved). */
+  readonly redistributionTriggerBins?: number;
+  /** Minimum interval between reshapes (ms). Default 1h. */
+  readonly redistributionMinIntervalMs?: number;
+  /** Edge flip buffer in bins (0 = off, default): within this many bins of a
+   *  range edge a reshape flips the distribution to bidask (swing shape). */
+  readonly redistributionFlipBufferBins?: number;
   readonly confidenceThreshold: number;
   readonly paperPortfolioUsd: number;
   readonly minBinUtilization: number;
@@ -677,6 +695,20 @@ export interface AppConfig {
   readonly launchVolumeDecayExitPct?: number;
   /** Hard drawdown stop from the position's peak value. Default 0.25. */
   readonly launchExitDrawdownPct?: number;
+  /** Launch equity take-profit fraction (0 = off, default): EXIT a launch
+   *  position when mark + banked fees/rewards reach this fraction above the
+   *  deposited basis. */
+  readonly launchTakeProfitPct?: number;
+  /** Denomination for the launch equity take-profit: "usd" (default) or
+   *  "sol" (SOL-beta stripped; unknown SOL prices disable the trigger). */
+  readonly launchTakeProfitDenomination?: "usd" | "sol";
+  /** Toxic-gap shadow signal (HawkFi MEV-Boost toxic-bin kernel): when the
+   *  pool price deviates from the Jupiter reference beyond the fee band,
+   *  flow is likely informed. Shadow-only (log + audit detail) until
+   *  calibration proves lift — never gates execution. Default OFF. */
+  readonly toxicGapEnabled?: boolean;
+  readonly toxicGapMaxReferenceAgeMs?: number;
+  readonly toxicGapExcessThresholdBps?: number;
   /** Runner mode (Heart Attack) knobs — launch entries anchored below market
    *  with shakeout-tolerant stops. OFF by default. */
   readonly launchRunnerModeEnabled?: boolean;
@@ -1362,6 +1394,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "LAUNCH_SCAN_REFRESH_INTERVAL_MS",
   "LAUNCH_SCAN_TOP_K",
   "LAUNCH_SCAN_UNIVERSE_SIZE",
+  "LAUNCH_TAKE_PROFIT_DENOMINATION",
+  "LAUNCH_TAKE_PROFIT_PCT",
   "LAUNCH_TIMEBOX_HOURS",
   "LAUNCH_VOLUME_DECAY_EXIT_PCT",
   "LAUNCH_WASH_FORENSICS_ENABLED",
@@ -1457,9 +1491,14 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "REALIZED_PNL_HALT_SOL_THRESHOLD",
   "REALIZED_PNL_HALT_THRESHOLD_USD",
   "REALIZED_PNL_HALT_WINDOW",
+  "REBALANCE_CRYSTALLIZATION_FACTOR",
+  "REBALANCE_DIRECTION",
   "REBALANCE_GAS_COST_SOL",
   "REBALANCE_GRACE_FLOOR_MS",
   "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
+  "REDISTRIBUTION_FLIP_BUFFER_BINS",
+  "REDISTRIBUTION_MIN_INTERVAL_MS",
+  "REDISTRIBUTION_TRIGGER_BINS",
   "REGIME_HERDING_CORR_THRESHOLD",
   "REGIME_HERDING_EDGE_THRESHOLD",
   "REGIME_HERDING_GATE_ENABLED",
@@ -1518,6 +1557,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TA_LIMIT_PROXY_MAX_TURNOVER",
   "TOKEN_BLACKLIST_PATH",
   "TOKEN_FAILURE_BLOCK_MS",
+  "TOXIC_GAP_ENABLED",
+  "TOXIC_GAP_EXCESS_THRESHOLD_BPS",
+  "TOXIC_GAP_MAX_REFERENCE_AGE_MS",
   "TRAILING_STOP_CONFIRM_CYCLES",
   "TRAILING_STOP_PCT",
   "TVL_DROP_EXIT_PCT",
@@ -1634,6 +1676,8 @@ const EXPLICIT_CONFIG_DEFAULTS: ConfigDefaultsMap = {
   AGENT_PROPOSAL_MODE: "autonomous",
   AUTONOMOUS_TOKEN_MODE: "off",
   SETTLEMENT_ASSET: "SOL",
+  REBALANCE_DIRECTION: "both",
+  LAUNCH_TAKE_PROFIT_DENOMINATION: "usd",
 };
 
 /**
@@ -2200,6 +2244,29 @@ const loadConfig = Effect.gen(function* () {
   );
   const rebalanceGraceFloorMs = yield* validatedNumber("REBALANCE_GRACE_FLOOR_MS", 0, 3_600_000);
   const minRebalanceNetBenefitUsd = yield* validatedNumber("MIN_REBALANCE_NET_BENEFIT_USD", 0, 10);
+  const rebalanceCrystallizationFactor = yield* validatedNumber(
+    "REBALANCE_CRYSTALLIZATION_FACTOR",
+    0,
+    1,
+    2,
+  );
+  const rebalanceDirection: RebalanceDirection = yield* validatedEnum(
+    "REBALANCE_DIRECTION",
+    ["both", "up", "down"] as const,
+    "both",
+  );
+  const redistributionTriggerBins = Math.floor(
+    yield* validatedNumber("REDISTRIBUTION_TRIGGER_BINS", 0, 0, 51),
+  );
+  const redistributionMinIntervalMs = yield* validatedNumber(
+    "REDISTRIBUTION_MIN_INTERVAL_MS",
+    0,
+    3_600_000,
+    86_400_000,
+  );
+  const redistributionFlipBufferBins = Math.floor(
+    yield* validatedNumber("REDISTRIBUTION_FLIP_BUFFER_BINS", 0, 0, 20),
+  );
   const confidenceThreshold = yield* validatedNumber("CONFIDENCE_THRESHOLD", 0, 0.65, 1);
   const paperPortfolioUsd = yield* validatedNumber("PAPER_PORTFOLIO_USD", 1, 10_000);
   const minBinUtilization = yield* validatedNumber("MIN_BIN_UTILIZATION", 0, 0.3, 1);
@@ -3167,6 +3234,25 @@ const loadConfig = Effect.gen(function* () {
     1,
   );
   const launchExitDrawdownPct = yield* validatedNumber("LAUNCH_EXIT_DRAWDOWN_PCT", 0, 0.25, 1);
+  const launchTakeProfitPct = yield* validatedNumber("LAUNCH_TAKE_PROFIT_PCT", 0, 0, 2);
+  const launchTakeProfitDenomination: "usd" | "sol" = yield* validatedEnum(
+    "LAUNCH_TAKE_PROFIT_DENOMINATION",
+    ["usd", "sol"] as const,
+    "usd",
+  );
+  const toxicGapEnabled = yield* validatedBoolean("TOXIC_GAP_ENABLED", false);
+  const toxicGapMaxReferenceAgeMs = yield* validatedNumber(
+    "TOXIC_GAP_MAX_REFERENCE_AGE_MS",
+    0,
+    5_000,
+    300_000,
+  );
+  const toxicGapExcessThresholdBps = yield* validatedNumber(
+    "TOXIC_GAP_EXCESS_THRESHOLD_BPS",
+    0,
+    0,
+    10_000,
+  );
   // Runner mode (Heart Attack): dip-anchored launch entries + shakeout-
   // tolerant stops. OFF by default — the conservative launch lane is
   // unchanged. When on, launch entries anchor their range DIP_PCT below the
@@ -3378,6 +3464,11 @@ const loadConfig = Effect.gen(function* () {
     minRebalanceIntervalMs,
     rebalanceGraceFloorMs,
     minRebalanceNetBenefitUsd,
+    rebalanceCrystallizationFactor,
+    rebalanceDirection,
+    redistributionTriggerBins,
+    redistributionMinIntervalMs,
+    redistributionFlipBufferBins,
     confidenceThreshold,
     paperPortfolioUsd,
     minBinUtilization,
@@ -3490,6 +3581,11 @@ const loadConfig = Effect.gen(function* () {
     launchMaxOpenPositions,
     launchPositionMaxSizeUsd,
     launchTimeboxHours,
+    launchTakeProfitPct,
+    launchTakeProfitDenomination,
+    toxicGapEnabled,
+    toxicGapMaxReferenceAgeMs,
+    toxicGapExcessThresholdBps,
     launchVolumeDecayExitPct,
     launchExitDrawdownPct,
     launchRunnerModeEnabled,

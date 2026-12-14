@@ -440,6 +440,9 @@ export interface RebalanceParams {
    * advisor cannot use it to move liquidity out of range.
    */
   allowOutsideActiveBin?: boolean;
+  /** Deposit distribution for the redeposit. Unset preserves the position's
+   *  entry shape; the reshape edge-flip sets "bidask" near range edges. */
+  strategySpec?: EntryStrategySpec | undefined;
 }
 
 export interface AgentDecision {
