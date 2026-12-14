@@ -1,7 +1,9 @@
 import { Database } from "bun:sqlite";
 import fs from "fs";
+import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
 import { setupCustomSQLite } from "./db.js";
+import { INTENTIONAL_EMPTY_KEYS } from "./config-yaml.js";
 import type { AppConfig } from "./config-service.js";
 
 /**
@@ -46,12 +48,16 @@ export const DB_CONFIG_PREFIX = "config.";
 
 export const dbConfigKey = (envKey: string): string => `${DB_CONFIG_PREFIX}${envKey}`;
 
-export type DbConfigKind = "boolean" | "number";
+export type DbConfigKind = "boolean" | "number" | "string" | "enum" | "pubkey-list";
 
 export interface DbConfigSpec {
   /** The env-style key the user sets, e.g. "MIN_POOL_TVL_USD". */
   readonly envKey: string;
+  /** CLI-facing alias of envKey (populated on DB_CONFIG_KEYS entries). */
+  readonly name?: string;
   readonly kind: DbConfigKind;
+  /** Allowed literals for kind "enum"; values outside this set are rejected. */
+  readonly values?: ReadonlyArray<string>;
   /**
    * AppConfig field this override lands on. Typed as string so specs can
    * reference fields introduced by newer feature branches (market-scan etc.)
@@ -72,7 +78,7 @@ export interface DbConfigSpec {
  * strategy/risk knobs a user might want persistent without touching .env.
  * New fallen-angel keys join here when the gate config lands (Wave C).
  */
-export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
+const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "MIN_POOL_TVL_USD", kind: "number", field: "minPoolTvlUsd", min: 0 },
   { envKey: "MIN_FEE_IL_RATIO", kind: "number", field: "minFeeIlRatio", min: 0 },
   { envKey: "TVL_DROP_EXIT_PCT", kind: "number", field: "tvlDropExitPct", min: 0, max: 1 },
@@ -188,7 +194,13 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     max: 1,
   },
-  { envKey: "SCAN_INTERVAL_MS", kind: "number", field: "scanIntervalMs", min: 10_000 },
+  {
+    envKey: "SCAN_INTERVAL_MS",
+    kind: "number",
+    field: "scanIntervalMs",
+    min: 10_000,
+    max: 3_600_000,
+  },
   { envKey: "SCAN_CYCLE_BUDGET_MS", kind: "number", field: "scanCycleBudgetMs", min: 0 },
   { envKey: "ALERTS_ENABLED", kind: "boolean", field: "alertsEnabled" },
   { envKey: "ALERT_COOLDOWN_MINUTES", kind: "number", field: "alertCooldownMinutes", min: 1 },
@@ -388,7 +400,7 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     envKey: "FEE_CLAIM_INTERVAL_MS",
     kind: "number",
     field: "feeClaimIntervalMs",
-    min: 60_000,
+    min: 0,
   },
   {
     envKey: "MIN_REBALANCE_INTERVAL_MS",
@@ -512,7 +524,76 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     min: -100,
     max: 0,
   },
+  // ── Typed string/enum/list knobs (validators mirror the env loader) ──────
+  { envKey: "WATCHLIST_POOLS", kind: "pubkey-list", field: "watchlistPools" },
+  { envKey: "STABLECOIN_MINTS", kind: "pubkey-list", field: "stablecoinMints" },
+  {
+    envKey: "ENTRY_STRATEGY_TYPE",
+    kind: "enum",
+    field: "entryStrategyType",
+    values: ["spot", "curve", "bidask", "auto"],
+  },
+  {
+    envKey: "FEE_DESTINATION",
+    kind: "enum",
+    field: "feeDestination",
+    values: ["compound", "accumulate-quote", "accumulate-sol"],
+  },
+  {
+    envKey: "UPDATE_CHANNEL",
+    kind: "enum",
+    field: "updateChannel",
+    values: ["stable", "beta", "dev", "canary"],
+  },
+  {
+    envKey: "AUTONOMOUS_TOKEN_MODE",
+    kind: "enum",
+    field: "autonomousTokenMode",
+    values: ["off", "shadow", "canary", "live"],
+  },
+  // ── Default-on mass lanes + entry funding (runtime-tunable) ──────────────
+  { envKey: "TA_GATE_ENABLED", kind: "boolean", field: "taGateEnabled" },
+  { envKey: "TA_LIMIT_PROXY_ENABLED", kind: "boolean", field: "taLimitProxyEnabled" },
+  { envKey: "TA_EXHAUSTION_ENABLED", kind: "boolean", field: "taExhaustionEnabled" },
+  { envKey: "AUTO_SWAP_ENTRY", kind: "boolean", field: "autoSwapEntry" },
 ];
+
+/** DB_CONFIG_KEYS entries carry `name` (= envKey) for the CLI's benefit. */
+export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = DB_CONFIG_KEY_DEFS.map((spec) => ({
+  ...spec,
+  name: spec.envKey,
+}));
+
+/** Plain-data spec info the CLI reports clamping against (name/kind/bounds). */
+export interface DbConfigSpecInfo {
+  readonly name: string;
+  readonly kind: DbConfigKind;
+  readonly field: string;
+  readonly min?: number;
+  readonly max?: number;
+  readonly values?: ReadonlyArray<string>;
+}
+
+interface MutableDbConfigSpecInfo {
+  name: string;
+  kind: DbConfigKind;
+  field: string;
+  min?: number;
+  max?: number;
+  values?: ReadonlyArray<string>;
+}
+
+export const DB_CONFIG_SPECS: ReadonlyArray<DbConfigSpecInfo> = DB_CONFIG_KEYS.map((spec) => {
+  const info: MutableDbConfigSpecInfo = {
+    name: spec.envKey,
+    kind: spec.kind,
+    field: spec.field,
+  };
+  if (spec.min !== undefined) info.min = spec.min;
+  if (spec.max !== undefined) info.max = spec.max;
+  if (spec.values !== undefined) info.values = spec.values;
+  return info;
+});
 
 /**
  * AppConfig fields this base does not declare yet but that land with a newer
@@ -547,10 +628,31 @@ export function findDbConfigSpec(envKey: string): DbConfigSpec | undefined {
  * Numbers are clamped to [min, max] (mirroring the env loader's
  * `validatedNumber` clamp semantics), never bounced.
  */
+const DB_TRUE_LITERALS: ReadonlySet<string> = new Set(["true", "yes", "on", "1", "y"]);
+const DB_FALSE_LITERALS: ReadonlySet<string> = new Set(["false", "no", "off", "0", "n"]);
+
 function parseBooleanDbConfigValue(trimmed: string): boolean | null {
-  if (trimmed === "true" || trimmed === "1") return true;
-  if (trimmed === "false" || trimmed === "0") return false;
+  // Same literal set as config-service parseConfigBoolean (kept local: this
+  // module is imported BY config-service, so importing back would cycle).
+  const normalized = trimmed.toLowerCase();
+  if (DB_TRUE_LITERALS.has(normalized)) return true;
+  if (DB_FALSE_LITERALS.has(normalized)) return false;
   return null;
+}
+
+function parsePubkeyListDbConfigValue(trimmed: string): string[] | null {
+  const list = trimmed
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const candidate of list) {
+    try {
+      new PublicKey(candidate);
+    } catch {
+      return null;
+    }
+  }
+  return list;
 }
 
 function clampDbConfigNumber(spec: DbConfigSpec, value: number): number {
@@ -562,10 +664,20 @@ function clampDbConfigNumber(spec: DbConfigSpec, value: number): number {
 export function parseDbConfigValue(
   spec: DbConfigSpec,
   raw: string,
-): string | number | boolean | null {
+): string | number | boolean | string[] | null {
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0) {
+    // Pubkey lists parse empty to an empty list (STABLECOIN_MINTS="" is the
+    // intentional-empty allowlist case: disable the allowlist).
+    if (spec.kind === "pubkey-list") return [];
+    return null;
+  }
   if (spec.kind === "boolean") return parseBooleanDbConfigValue(trimmed);
+  if (spec.kind === "enum") {
+    return spec.values?.includes(trimmed) ? trimmed : null;
+  }
+  if (spec.kind === "string") return trimmed;
+  if (spec.kind === "pubkey-list") return parsePubkeyListDbConfigValue(trimmed);
   const value = Number(trimmed);
   if (!Number.isFinite(value)) return null;
   return clampDbConfigNumber(spec, value);
@@ -595,8 +707,13 @@ function applySingleDbOverride(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
 ): AppConfig {
-  // Env wins over the DB, always.
-  if (process.env[spec.envKey] !== undefined) return next;
+  // Env wins over the DB, always — but an EMPTY env value is "unset" and
+  // falls through to the DB row, except INTENTIONAL_EMPTY_KEYS where ""
+  // is itself the operator's value.
+  const envValue = process.env[spec.envKey];
+  if (envValue !== undefined && (envValue !== "" || INTENTIONAL_EMPTY_KEYS.has(spec.envKey))) {
+    return next;
+  }
   const raw = overrides.get(dbConfigKey(spec.envKey));
   if (raw === undefined) return next;
   // Typo guard: the field must be declared on AppConfig or be an explicit
@@ -615,15 +732,29 @@ function applySingleDbOverride(
     logger.warn("Skipping malformed DB config row", { key: spec.envKey, raw });
     return next;
   }
-  // Narrowed writes: booleans and numbers spread cleanly onto both optional
-  // (absent = safe off) and required AppConfig fields. A malformed row is
-  // silently dropped above, never clamped into a fake value.
-  if (
-    Object.prototype.toString.call(value) === "[object Boolean]" ||
-    Object.prototype.toString.call(value) === "[object Number]"
-  ) {
-    // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-    return { ...next, [spec.field]: value as boolean | number };
+  return writeDbConfigValue(next, spec, value);
+}
+
+/**
+ * Narrowed write: booleans, numbers, and enum/string literals spread onto
+ * both optional (absent = safe off) and required AppConfig fields. Pubkey
+ * lists land as string[] — except stablecoinMints, whose AppConfig shape is
+ * a Set. Malformed rows never reach here (dropped in the caller).
+ */
+function writeDbConfigValue(
+  next: AppConfig,
+  spec: DbConfigSpec,
+  value: string | number | boolean | string[],
+): AppConfig {
+  if (Array.isArray(value)) {
+    const listValue: string[] | ReadonlySet<string> =
+      spec.field === "stablecoinMints" ? new Set(value) : value;
+    return { ...next, [spec.field]: listValue };
+  }
+  const tag = Object.prototype.toString.call(value);
+  if (tag === "[object Boolean]" || tag === "[object Number]" || tag === "[object String]") {
+    // SAFETY: parseDbConfigValue's kind dispatch establishes the primitive type.
+    return { ...next, [spec.field]: value as string | number | boolean };
   }
   return next;
 }
@@ -646,8 +777,15 @@ function normalizeBinStepRange(next: AppConfig, overrides: ReadonlyMap<string, s
   const binMinSpec = findDbConfigSpec("MARKET_SCAN_MIN_BIN_STEP");
   const binMaxSpec = findDbConfigSpec("MARKET_SCAN_MAX_BIN_STEP");
   if (binMinSpec === undefined || binMaxSpec === undefined) return next;
-  const binMinRaw = process.env[binMinSpec.envKey] ?? overrides.get(dbConfigKey(binMinSpec.envKey));
-  const binMaxRaw = process.env[binMaxSpec.envKey] ?? overrides.get(dbConfigKey(binMaxSpec.envKey));
+  const envOrOverride = (spec: DbConfigSpec): string | undefined => {
+    const envRaw = process.env[spec.envKey];
+    // Empty env = unset (bin-step keys are not intentional-empty).
+    return envRaw === ""
+      ? overrides.get(dbConfigKey(spec.envKey))
+      : (envRaw ?? overrides.get(dbConfigKey(spec.envKey)));
+  };
+  const binMinRaw = envOrOverride(binMinSpec);
+  const binMaxRaw = envOrOverride(binMaxSpec);
   const binMinNum = resolveBinStepEndNumber(binMinSpec, binMinRaw);
   const binMaxNum = resolveBinStepEndNumber(binMaxSpec, binMaxRaw);
   if (binMinNum === undefined || binMaxNum === undefined) return next;

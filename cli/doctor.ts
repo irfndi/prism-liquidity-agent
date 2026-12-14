@@ -1,5 +1,13 @@
 import { Command } from "commander";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, statSync } from "fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from "fs";
 import { gte } from "semver";
 import { getCurrentVersion } from "../engine/version.js";
 import {
@@ -18,10 +26,17 @@ import {
   parseRpcPoolUrls,
   resolveRpcFallbackUrl,
   isSolanaLabsPublicRpcUrl,
+  parseConfigBoolean,
+  KNOWN_CONFIG_KEYS,
+  configWarnings,
+  clearConfigWarnings,
+  type ConfigWarning,
   ConfigService,
   ConfigLive,
 } from "../engine/config-service.js";
-import { findDbConfigSpec, parseDbConfigValue } from "../engine/db-config.js";
+import { DB_CONFIG_KEYS } from "../engine/db-config.js";
+import { shouldDiscoverPools } from "../engine/pool-policy.js";
+import { loadConfigYamlValues, parseDotEnvText } from "../engine/config-yaml.js";
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
 import { getApiBaseUrl, prismApiPost, readCredentials } from "./api.js";
 import { readTelemetryPreference } from "../engine/telemetry-preference.js";
@@ -56,16 +71,10 @@ function check(name: string, status: DoctorStatus, message: string): DoctorCheck
   return { name, status, message };
 }
 
-// Mirror engine/config-service.ts PAPER_TRADING parsing (Effect Config.boolean):
-// true/yes/on/1 = paper, false/no/off/0 = live, anything else = default paper.
-const PAPER_TRUTHY = ["true", "yes", "on", "1"];
-const PAPER_FALSY = ["false", "no", "off", "0"];
-
-function isPaperTrading(): boolean {
-  const raw = process.env.PAPER_TRADING?.trim().toLowerCase() ?? "";
-  if (PAPER_TRUTHY.includes(raw)) return true;
-  if (PAPER_FALSY.includes(raw)) return false;
-  return true;
+// Unified boolean parsing (engine/config-service.ts): false/off/no/0/n = live;
+// anything unrecognized falls back to the engine default (paper).
+export function isPaperTrading(): boolean {
+  return parseConfigBoolean(process.env.PAPER_TRADING ?? "") !== false;
 }
 
 interface RpcEnv {
@@ -321,15 +330,38 @@ async function checkRpcConnectivity(): Promise<DoctorCheck> {
   return checkFallbackConnectivity(normalizedPrimary, effectiveFallback, helius);
 }
 
-async function checkHeliusApiKey(): Promise<DoctorCheck> {
+/** True when the configured primary RPC is a non-Helius endpoint. */
+export function isNonHeliusPrimary(primary: string): boolean {
+  const trimmed = primary.trim();
+  if (trimmed === "") return false;
+  try {
+    const hostname = new URL(trimmed).hostname.toLowerCase();
+    return hostname !== "helius-rpc.com" && !hostname.endsWith(".helius-rpc.com");
+  } catch {
+    return false;
+  }
+}
+
+export async function checkHeliusApiKey(
+  probe: typeof probeRpcEndpoint = probeRpcEndpoint,
+): Promise<DoctorCheck> {
   const heliusKey = process.env.HELIUS_API_KEY?.trim() ?? "";
   if (!heliusKey) {
     return check("helius-api-key", "warn", "HELIUS_API_KEY not set; DAS price lookups disabled");
   }
 
   const url = `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`;
-  const result = await probeRpcEndpoint(url);
+  const result = await probe(url);
   if (!result.ok) {
+    // A rejected Helius key only blocks trading when Helius IS the primary
+    // RPC. With a non-Helius primary it is an optional DAS extra — warn.
+    if (isNonHeliusPrimary(process.env.SOLANA_RPC_URL ?? "")) {
+      return check(
+        "helius-api-key",
+        "warn",
+        `HELIUS_API_KEY rejected by Helius (${result.error}) but the primary RPC is non-Helius; the key is optional`,
+      );
+    }
     return check("helius-api-key", "fail", `HELIUS_API_KEY rejected by Helius: ${result.error}`);
   }
 
@@ -433,7 +465,7 @@ async function probePublicDataProvider(provider: {
 
 async function checkPublicDataProviders(): Promise<DoctorCheck> {
   const probes: Array<() => ReturnType<typeof probePublicDataProvider>> = [];
-  if (process.env.DEFILLAMA_ENABLED?.trim().toLowerCase() !== "false") {
+  if (parseConfigBoolean(process.env.DEFILLAMA_ENABLED ?? "") !== false) {
     probes.push(() =>
       probePublicDataProvider({
         name: "DefiLlama",
@@ -442,7 +474,7 @@ async function checkPublicDataProviders(): Promise<DoctorCheck> {
       }),
     );
   }
-  if (process.env.DEXSCREENER_ENABLED?.trim().toLowerCase() !== "false") {
+  if (parseConfigBoolean(process.env.DEXSCREENER_ENABLED ?? "") !== false) {
     probes.push(() =>
       probePublicDataProvider({
         name: "DexScreener",
@@ -466,13 +498,96 @@ async function checkPublicDataProviders(): Promise<DoctorCheck> {
 }
 
 function resolveMarketScanFlag(
-  spec: Parameters<typeof parseDbConfigValue>[0] | undefined,
   envRaw: string | undefined,
   marketScanEnabled: boolean | undefined,
 ): boolean {
-  if (spec === undefined) return false;
-  if (envRaw !== undefined) return parseDbConfigValue(spec, envRaw) === true;
+  if (envRaw !== undefined) {
+    const parsed = parseConfigBoolean(envRaw);
+    if (parsed !== undefined) return parsed;
+  }
   return marketScanEnabled === true;
+}
+
+export const FALLEN_ANGEL_PREREQ_MESSAGE =
+  "FALLEN_ANGEL_ENABLED has no effect until ENABLE_POOL_DISCOVERY=true (paper) or AUTONOMOUS_TOKEN_MODE!=off";
+
+/**
+ * FALLEN_ANGEL is an opt-in lane whose candidate feed is pool discovery:
+ * enabling the lane without discovery/autonomous mode silently does nothing.
+ * Pure display — doctor never auto-enables discovery.
+ */
+export function fallenAngelPrereqCheck(
+  config: Parameters<typeof shouldDiscoverPools>[0] & { readonly fallenAngelEnabled?: boolean },
+): DoctorCheck {
+  if (config.fallenAngelEnabled !== true) {
+    return check("fallen-angel-prereq", "pass", "Fallen-angel lane off (opt-in lane)");
+  }
+  if (shouldDiscoverPools(config)) {
+    return check(
+      "fallen-angel-prereq",
+      "pass",
+      "Fallen-angel lane on with its discovery prerequisite satisfied",
+    );
+  }
+  return check("fallen-angel-prereq", "warn", FALLEN_ANGEL_PREREQ_MESSAGE);
+}
+
+/** Config parse warnings collected by the engine loader (visible in --json too). */
+export function checkConfigWarnings(
+  warnings: ReadonlyArray<ConfigWarning> = configWarnings,
+): DoctorCheck {
+  if (warnings.length === 0) {
+    return check("config-warnings", "pass", "No config parse warnings");
+  }
+  const detail = warnings
+    .map((w) => `${w.name}="${w.raw}" (applied ${String(w.applied)})`)
+    .join("; ");
+  return check(
+    "config-warnings",
+    "warn",
+    `${warnings.length} config value(s) fell back to defaults: ${detail}`,
+  );
+}
+
+export interface UnknownKeysByLayer {
+  readonly layer: string;
+  readonly keys: ReadonlyArray<string>;
+}
+
+/** Layer keys the engine never reads (not in the known registry or DB allowlist). */
+export function findUnknownConfigKeys(
+  layers: Readonly<Record<string, Iterable<string>>>,
+  known: ReadonlySet<string>,
+): UnknownKeysByLayer[] {
+  const out: UnknownKeysByLayer[] = [];
+  for (const [layer, keys] of Object.entries(layers)) {
+    const unknown = [...keys].filter((k) => !known.has(k)).sort();
+    if (unknown.length > 0) out.push({ layer, keys: unknown });
+  }
+  return out;
+}
+
+function checkUnknownConfigKeys(): DoctorCheck {
+  try {
+    const known = new Set<string>([...KNOWN_CONFIG_KEYS, ...DB_CONFIG_KEYS.map((s) => s.envKey)]);
+    const envPath = getPrismEnvPath();
+    const dotEnvKeys = existsSync(envPath)
+      ? [...parseDotEnvText(readFileSync(envPath, "utf8")).keys()]
+      : [];
+    const yamlKeys = [...loadConfigYamlValues(getPrismConfigDir()).values.keys()];
+    const unknown = findUnknownConfigKeys({ ".env": dotEnvKeys, "config.yaml": yamlKeys }, known);
+    if (unknown.length === 0) {
+      return check("config-unknown-keys", "pass", "No unknown config keys in .env/config.yaml");
+    }
+    const detail = unknown.map((u) => `${u.layer}: ${u.keys.join(", ")}`).join("; ");
+    return check("config-unknown-keys", "warn", `Unknown keys (not read by engine): ${detail}`);
+  } catch (err) {
+    return check(
+      "config-unknown-keys",
+      "warn",
+      `Could not scan config layers for unknown keys: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 export /**
@@ -481,8 +596,9 @@ export /**
  * the .env file exists. This catches broken values that would otherwise only
  * surface at engine startup.
  */
-async function checkConfig(): Promise<DoctorCheck> {
+async function checkConfig(): Promise<DoctorCheck[]> {
   try {
+    clearConfigWarnings();
     const config = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
@@ -496,21 +612,36 @@ async function checkConfig(): Promise<DoctorCheck> {
     // the effective toggle with the engine's env > DB > default precedence:
     // the env var (dotenv already loaded at CLI start) first, then the
     // DB-sidecar override ConfigLive applied onto the loaded config.
-    const spec = findDbConfigSpec("MARKET_SCAN_ENABLED");
     const envRaw = process.env.MARKET_SCAN_ENABLED;
     // The market-scan toggle is forward-declared config on the base AppConfig;
     // read it through a named view of the effective value rather than a
     // widened dictionary lookup.
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    const configView = config as { readonly marketScanEnabled?: boolean };
-    const marketScan = resolveMarketScanFlag(spec, envRaw, configView.marketScanEnabled);
-    return check(
-      "config-load",
-      "pass",
-      `Config loaded (scan=${config.scanIntervalMs}ms, maxPositions=${config.maxOpenPositions}, marketScan=${marketScan})`,
-    );
+    const configView = config as {
+      readonly marketScanEnabled?: boolean;
+      readonly fallenAngelEnabled?: boolean;
+    };
+    const marketScan = resolveMarketScanFlag(envRaw, configView.marketScanEnabled);
+    const fallenAngel = configView.fallenAngelEnabled === true;
+    return [
+      check(
+        "config-load",
+        "pass",
+        `Config loaded (scan=${config.scanIntervalMs}ms, maxPositions=${config.maxOpenPositions}, marketScan=${marketScan}, autonomousTokenMode=${config.autonomousTokenMode}, fallenAngel=${fallenAngel})`,
+      ),
+      fallenAngelPrereqCheck({
+        enablePoolDiscovery: config.enablePoolDiscovery,
+        paperTrading: config.paperTrading,
+        autonomousTokenMode: config.autonomousTokenMode,
+        fallenAngelEnabled: fallenAngel,
+      }),
+      checkConfigWarnings(),
+    ];
   } catch (error) {
-    return check("config-load", "fail", `Config failed to load: ${String(error)}`);
+    return [
+      check("config-load", "fail", `Config failed to load: ${String(error)}`),
+      checkConfigWarnings(),
+    ];
   }
 }
 
@@ -534,15 +665,14 @@ function collectLocalChecks(fix: boolean, sourceInstall: boolean): DoctorCheck[]
   );
   checks.push(checkMemory());
   checks.push(checkNativeBindings());
+  checks.push(checkUnknownConfigKeys());
   checks.push(checkRpc());
   return checks;
 }
 
 function checkTelemetry(): DoctorCheck {
-  // Local-first: error telemetry is off unless PRISM_ERROR_REPORTING=1/true/yes/on explicitly opts in.
-  const cloudOptIn = ["1", "true", "yes", "on"].includes(
-    (process.env.PRISM_ERROR_REPORTING ?? "").trim().toLowerCase(),
-  );
+  // Local-first: error telemetry is off unless PRISM_ERROR_REPORTING explicitly opts in.
+  const cloudOptIn = parseConfigBoolean(process.env.PRISM_ERROR_REPORTING ?? "") === true;
   const telemetryEnabled = cloudOptIn && readTelemetryPreference().enabled;
   if (!telemetryEnabled) {
     return check(
@@ -582,7 +712,7 @@ async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   }
   checks.push(checkPriceProviders());
   checks.push(checkWallet());
-  checks.push(await checkConfig());
+  checks.push(...(await checkConfig()));
   checks.push(await checkRegistration());
   checks.push(checkTelemetry());
 

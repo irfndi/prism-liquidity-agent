@@ -1,0 +1,506 @@
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { Effect } from "effect";
+import {
+  ConfigService,
+  ConfigLive,
+  KNOWN_CONFIG_KEYS,
+  LEGACY_CONFIG_KEY_MAP,
+  INTENTIONAL_EMPTY_KEYS,
+  classifyConfigKeyForMigration,
+  configDefaultFor,
+  configWarnings,
+  clearConfigWarnings,
+  parseConfigBoolean,
+  parsePctList,
+  normalizeHeliusUrl,
+  CURRENT_CONFIG_VERSION,
+  MIN_AUTO_MIGRATE_VERSION,
+  CONFIG_MIGRATION_STEPS,
+  CONFIG_VERSION_MARKER,
+  detectConfigVersion,
+  isBreakingMigrationPath,
+} from "../engine/config-service.js";
+import { applyConfigYamlLayer } from "../engine/config-yaml.js";
+import {
+  DB_CONFIG_KEYS,
+  DB_CONFIG_SPECS,
+  dbConfigKey,
+  findDbConfigSpec,
+  parseDbConfigValue,
+  applyDbConfigOverrides,
+} from "../engine/db-config.js";
+import { asOwner } from "./helpers.js";
+import type { AppConfig } from "../engine/config-service.js";
+
+async function loadConfig() {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* ConfigService;
+      }),
+      ConfigLive,
+      { local: true },
+    ),
+  );
+}
+
+const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+beforeEach(() => {
+  clearConfigWarnings();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("parseConfigBoolean", () => {
+  it.each(["true", "TRUE", "True", "yes", "Yes", "on", "ON", "1", "y", "Y", " true "])(
+    "parses %j as true",
+    (raw) => {
+      expect(parseConfigBoolean(raw)).toBe(true);
+    },
+  );
+
+  it.each(["false", "FALSE", "no", "No", "off", "OFF", "0", "n", "N", " false "])(
+    "parses %j as false",
+    (raw) => {
+      expect(parseConfigBoolean(raw)).toBe(false);
+    },
+  );
+
+  it.each(["", "  ", "maybe", "2", "truthy", "-1"])("returns undefined for %j", (raw) => {
+    expect(parseConfigBoolean(raw)).toBeUndefined();
+  });
+});
+
+describe("validatedNumber parse-failure + clamp warnings", () => {
+  it("warns and falls back on garbage (the old silent orElseSucceed hid this)", async () => {
+    vi.stubEnv("SOL_PRICE_USD", "banana");
+    const cfg = await loadConfig();
+    expect(cfg.solPriceUsd).toBe(150);
+    expect(configWarnings).toContainEqual({
+      name: "SOL_PRICE_USD",
+      raw: "banana",
+      applied: "150",
+    });
+  });
+
+  it("records clamp overrides in the collector too", async () => {
+    vi.stubEnv("PAPER_PORTFOLIO_USD", "-5");
+    const cfg = await loadConfig();
+    expect(cfg.paperPortfolioUsd).toBe(1);
+    expect(configWarnings).toContainEqual({
+      name: "PAPER_PORTFOLIO_USD",
+      raw: "-5",
+      applied: "1",
+    });
+  });
+
+  it("does not warn for a missing key", async () => {
+    vi.stubEnv("SOL_PRICE_USD", undefined);
+    await loadConfig();
+    expect(configWarnings.some((w) => w.name === "SOL_PRICE_USD")).toBe(false);
+  });
+});
+
+describe("validatedBoolean through loadConfig", () => {
+  it("accepts yes/on variants", async () => {
+    vi.stubEnv("IL_PROTECTION_ENABLED", "off");
+    expect((await loadConfig()).ilProtectionEnabled).toBe(false);
+    vi.stubEnv("IL_PROTECTION_ENABLED", "yes");
+    expect((await loadConfig()).ilProtectionEnabled).toBe(true);
+  });
+
+  it("falls back with a warning on garbage", async () => {
+    vi.stubEnv("IL_PROTECTION_ENABLED", "burned-key");
+    const cfg = await loadConfig();
+    expect(cfg.ilProtectionEnabled).toBe(true);
+    expect(configWarnings).toContainEqual({
+      name: "IL_PROTECTION_ENABLED",
+      raw: "burned-key",
+      applied: "true",
+    });
+  });
+});
+
+describe("validatedEnum FEE_DESTINATION (warn+fallback, no die)", () => {
+  it("falls back to compound on garbage with a warning", async () => {
+    vi.stubEnv("FEE_DESTINATION", "burn-it");
+    const cfg = await loadConfig();
+    expect(cfg.feeDestination).toBe("compound");
+    expect(configWarnings.some((w) => w.name === "FEE_DESTINATION")).toBe(true);
+  });
+
+  it("accepts each documented literal", async () => {
+    for (const v of ["compound", "accumulate-quote", "accumulate-sol"] as const) {
+      vi.stubEnv("FEE_DESTINATION", v);
+      expect((await loadConfig()).feeDestination).toBe(v);
+    }
+  });
+});
+
+describe("band cross-checks", () => {
+  it("raises market-scan bin-step max to min when inverted", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_BIN_STEP", "100");
+    vi.stubEnv("MARKET_SCAN_MAX_BIN_STEP", "10");
+    const cfg = await loadConfig();
+    expect(cfg.marketScanMinBinStep).toBe(100);
+    expect(cfg.marketScanMaxBinStep).toBe(100);
+    expect(configWarnings).toContainEqual({
+      name: "MARKET_SCAN_MAX_BIN_STEP",
+      raw: "10",
+      applied: "100",
+    });
+  });
+
+  it("resets an inverted turnover band to defaults for both ends", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_TURNOVER", "10");
+    vi.stubEnv("MARKET_SCAN_MAX_TURNOVER", "1");
+    const cfg = await loadConfig();
+    expect(cfg.marketScanMinTurnover).toBe(0.02);
+    expect(cfg.marketScanMaxTurnover).toBe(50);
+    expect(configWarnings.some((w) => w.name === "MARKET_SCAN_MIN_TURNOVER")).toBe(true);
+    expect(configWarnings.some((w) => w.name === "MARKET_SCAN_MAX_TURNOVER")).toBe(true);
+  });
+
+  it("resets an inverted launch TVL band to defaults for both ends", async () => {
+    vi.stubEnv("LAUNCH_SCAN_MIN_TVL_USD", "2000000");
+    vi.stubEnv("LAUNCH_SCAN_MAX_TVL_USD", "1000");
+    const cfg = await loadConfig();
+    expect(cfg.launchScanMinTvlUsd).toBe(5_000);
+    expect(cfg.launchScanMaxTvlUsd).toBe(1_000_000);
+    expect(configWarnings.some((w) => w.name === "LAUNCH_SCAN_MIN_TVL_USD")).toBe(true);
+  });
+
+  it("leaves a sane band untouched", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_BIN_STEP", "5");
+    vi.stubEnv("MARKET_SCAN_MAX_BIN_STEP", "50");
+    const cfg = await loadConfig();
+    expect(cfg.marketScanMinBinStep).toBe(5);
+    expect(cfg.marketScanMaxBinStep).toBe(50);
+  });
+});
+
+describe("empty-string = unset (yaml layer)", () => {
+  it("skips empty yaml values for ordinary keys", () => {
+    const env: Record<string, string | undefined> = {};
+    const applied = applyConfigYamlLayer(new Map([["SCAN_INTERVAL_MS", ""]]), env);
+    expect(applied).toEqual([]);
+    expect(env.SCAN_INTERVAL_MS).toBeUndefined();
+  });
+
+  it("lets yaml fill an empty env value for ordinary keys", () => {
+    const env = { SCAN_INTERVAL_MS: "" } satisfies Record<string, string | undefined>;
+    const applied = applyConfigYamlLayer(new Map([["SCAN_INTERVAL_MS", "60000"]]), env);
+    expect(applied).toEqual(["SCAN_INTERVAL_MS"]);
+    expect(env.SCAN_INTERVAL_MS).toBe("60000");
+  });
+
+  it("keeps intentional-empty keys meaningful in both directions", () => {
+    const env = { STABLECOIN_MINTS: "" } satisfies Record<string, string | undefined>;
+    // env "" is the operator's value: yaml must not overwrite it.
+    const applied = applyConfigYamlLayer(new Map([["STABLECOIN_MINTS", USDC]]), env);
+    expect(applied).toEqual([]);
+    expect(env.STABLECOIN_MINTS).toBe("");
+    // and an empty yaml value for an intentional key still applies.
+    const env2 = { STABLECOIN_MINTS: undefined } satisfies Record<string, string | undefined>;
+    expect(applyConfigYamlLayer(new Map([["STABLECOIN_MINTS", ""]]), env2)).toEqual([
+      "STABLECOIN_MINTS",
+    ]);
+    expect(env2.STABLECOIN_MINTS).toBe("");
+  });
+});
+
+describe("empty-string = unset (db layer)", () => {
+  function base(): AppConfig {
+    return asOwner<AppConfig>({
+      minPoolTvlUsd: 50_000,
+      stablecoinMints: new Set([USDC]),
+      watchlistPools: [],
+    });
+  }
+
+  it("lets a DB row win over an empty env value for ordinary keys", () => {
+    vi.stubEnv("MIN_POOL_TVL_USD", "");
+    const applied = applyDbConfigOverrides(
+      base(),
+      new Map([[dbConfigKey("MIN_POOL_TVL_USD"), "12345"]]),
+    );
+    expect(applied.minPoolTvlUsd).toBe(12345);
+  });
+
+  it("keeps an intentional empty env value winning over the DB row", () => {
+    vi.stubEnv("STABLECOIN_MINTS", "");
+    const applied = applyDbConfigOverrides(
+      base(),
+      new Map([[dbConfigKey("STABLECOIN_MINTS"), USDC]]),
+    );
+    expect(applied.stablecoinMints).toEqual(new Set([USDC]));
+  });
+});
+
+describe("normalizeHeliusUrl stale-key replacement", () => {
+  it("replaces a present mismatched api-key with the configured key + warning", () => {
+    const { url, normalized } = normalizeHeliusUrl(
+      "https://mainnet.helius-rpc.com/?api-key=stale-old-key",
+      "fresh-key",
+    );
+    expect(url).toBe("https://mainnet.helius-rpc.com/?api-key=fresh-key");
+    expect(normalized).toBe(true);
+    expect(configWarnings.some((w) => w.name === "HELIUS_API_KEY")).toBe(true);
+    // The stale credential never lands in the collector unmasked.
+    expect(JSON.stringify(configWarnings)).not.toContain("stale-old-key");
+  });
+
+  it("leaves a matching api-key untouched", () => {
+    const { url, normalized } = normalizeHeliusUrl(
+      "https://mainnet.helius-rpc.com/?api-key=fresh-key",
+      "fresh-key",
+    );
+    expect(url).toContain("api-key=fresh-key");
+    expect(normalized).toBe(false);
+  });
+});
+
+describe("COPY_SIGNAL_WALLETS validation", () => {
+  it("dies with a per-entry message on garbage", async () => {
+    vi.stubEnv("COPY_SIGNAL_WALLETS", "not-a-wallet");
+    await expect(loadConfig()).rejects.toThrow("COPY_SIGNAL_WALLETS");
+  });
+
+  it("accepts valid wallets and empty", async () => {
+    vi.stubEnv("COPY_SIGNAL_WALLETS", USDC);
+    expect((await loadConfig()).copySignalWallets).toEqual([USDC]);
+    vi.stubEnv("COPY_SIGNAL_WALLETS", "");
+    expect((await loadConfig()).copySignalWallets).toEqual([]);
+  });
+});
+
+describe("parsePctList", () => {
+  it("warns per dropped entry and falls back when nothing survives", () => {
+    const out = parsePctList("FALLEN_ANGEL_TP_RUNGS", "abc,0.2x", [0.15, 0.3, 0.5]);
+    expect(out).toEqual([0.15, 0.3, 0.5]);
+    expect(configWarnings.filter((w) => w.name === "FALLEN_ANGEL_TP_RUNGS")).toHaveLength(2);
+  });
+
+  it("keeps finite entries and warns only on dropped ones", () => {
+    expect(parsePctList("FALLEN_ANGEL_TP_RUNGS", "0.1,junk,0.3", [0.15])).toEqual([0.1, 0.3]);
+    expect(configWarnings).toHaveLength(1);
+  });
+
+  it("falls back through loadConfig when the whole list is garbage", async () => {
+    vi.stubEnv("FALLEN_ANGEL_TP_RUNGS", "garbage");
+    vi.stubEnv("FALLEN_ANGEL_TP_FRACTIONS", "also-garbage");
+    const cfg = await loadConfig();
+    expect(cfg.fallenAngelTpRungs).toEqual([0.15, 0.3, 0.5]);
+    expect(cfg.fallenAngelTpFractions).toEqual([0.4, 0.3, 0.3]);
+  });
+});
+
+describe("DB_CONFIG_KEYS new kinds + bounds", () => {
+  function specFor(envKey: string) {
+    const spec = findDbConfigSpec(envKey);
+    expect(spec, `${envKey} spec`).toBeDefined();
+    return spec!;
+  }
+
+  it("validates/rejects enum values", () => {
+    expect(parseDbConfigValue(specFor("AUTONOMOUS_TOKEN_MODE"), "shadow")).toBe("shadow");
+    expect(parseDbConfigValue(specFor("AUTONOMOUS_TOKEN_MODE"), "live")).toBe("live");
+    expect(parseDbConfigValue(specFor("AUTONOMOUS_TOKEN_MODE"), "turbo")).toBeNull();
+    expect(parseDbConfigValue(specFor("ENTRY_STRATEGY_TYPE"), "curve")).toBe("curve");
+    expect(parseDbConfigValue(specFor("ENTRY_STRATEGY_TYPE"), "spiral")).toBeNull();
+    expect(parseDbConfigValue(specFor("FEE_DESTINATION"), "accumulate-sol")).toBe("accumulate-sol");
+    expect(parseDbConfigValue(specFor("FEE_DESTINATION"), "burn")).toBeNull();
+    expect(parseDbConfigValue(specFor("UPDATE_CHANNEL"), "beta")).toBe("beta");
+    expect(parseDbConfigValue(specFor("UPDATE_CHANNEL"), "nightly")).toBeNull();
+  });
+
+  it("registers the TA lanes and AUTO_SWAP_ENTRY", () => {
+    for (const k of ["TA_GATE_ENABLED", "TA_LIMIT_PROXY_ENABLED", "TA_EXHAUSTION_ENABLED"]) {
+      expect(specFor(k).kind).toBe("boolean");
+    }
+    expect(specFor("AUTO_SWAP_ENTRY").kind).toBe("boolean");
+    expect(parseDbConfigValue(specFor("TA_GATE_ENABLED"), "on")).toBe(true);
+    expect(parseDbConfigValue(specFor("TA_EXHAUSTION_ENABLED"), "off")).toBe(false);
+  });
+
+  it("validates/rejects pubkey lists", () => {
+    expect(parseDbConfigValue(specFor("WATCHLIST_POOLS"), USDC)).toEqual([USDC]);
+    expect(parseDbConfigValue(specFor("WATCHLIST_POOLS"), "not-a-key")).toBeNull();
+    expect(parseDbConfigValue(specFor("STABLECOIN_MINTS"), "")).toEqual([]);
+  });
+
+  it("matches the engine bounds (fee-claim min 0, scan-interval max 1h)", () => {
+    expect(specFor("FEE_CLAIM_INTERVAL_MS").min).toBe(0);
+    expect(parseDbConfigValue(specFor("FEE_CLAIM_INTERVAL_MS"), "0")).toBe(0);
+    expect(specFor("SCAN_INTERVAL_MS").max).toBe(3_600_000);
+    expect(parseDbConfigValue(specFor("SCAN_INTERVAL_MS"), "99999999")).toBe(3_600_000);
+  });
+
+  it("exposes name/kind/min/max spec info for the CLI", () => {
+    const info = DB_CONFIG_SPECS.find((s) => s.name === "SCAN_INTERVAL_MS");
+    expect(info).toMatchObject({
+      name: "SCAN_INTERVAL_MS",
+      kind: "number",
+      min: 10_000,
+      max: 3_600_000,
+    });
+    for (const spec of DB_CONFIG_KEYS) {
+      expect(spec.name).toBe(spec.envKey);
+    }
+  });
+
+  it("applies enum/pubkey-list overrides onto AppConfig", () => {
+    vi.stubEnv("ENTRY_STRATEGY_TYPE", undefined);
+    vi.stubEnv("WATCHLIST_POOLS", undefined);
+    vi.stubEnv("STABLECOIN_MINTS", undefined);
+    vi.stubEnv("AUTONOMOUS_TOKEN_MODE", undefined);
+    const base = asOwner<AppConfig>({
+      entryStrategyType: "spot",
+      watchlistPools: [],
+      stablecoinMints: new Set([USDC]),
+      autonomousTokenMode: "off",
+    });
+    const applied = applyDbConfigOverrides(
+      base,
+      new Map([
+        [dbConfigKey("ENTRY_STRATEGY_TYPE"), "curve"],
+        [dbConfigKey("WATCHLIST_POOLS"), USDC],
+        [dbConfigKey("STABLECOIN_MINTS"), ""],
+        [dbConfigKey("AUTONOMOUS_TOKEN_MODE"), "shadow"],
+      ]),
+    );
+    expect(applied.entryStrategyType).toBe("curve");
+    expect(applied.watchlistPools).toEqual([USDC]);
+    expect(applied.stablecoinMints).toEqual(new Set());
+    expect(applied.autonomousTokenMode).toBe("shadow");
+  });
+});
+
+describe("layered direct-env knobs", () => {
+  it("loads the formerly process.env-only keys through loadConfig", async () => {
+    vi.stubEnv("JUPITER_API_KEY", "jup-key");
+    vi.stubEnv("GECKO_TERMINAL_API_URL", "https://gecko.example");
+    vi.stubEnv("RUGCHECK_API_URL", "https://rug.example");
+    const cfg = await loadConfig();
+    expect(cfg.jupiterApiKey).toBe("jup-key");
+    expect(cfg.geckoTerminalApiUrl).toBe("https://gecko.example");
+    expect(cfg.rugcheckApiUrl).toBe("https://rug.example");
+  });
+});
+
+describe("KNOWN_CONFIG_KEYS registry", () => {
+  it("is sorted, deduped, and covers the new layered knobs", () => {
+    expect(KNOWN_CONFIG_KEYS.length).toBeGreaterThan(300);
+    expect([...new Set(KNOWN_CONFIG_KEYS)]).toEqual([...KNOWN_CONFIG_KEYS]);
+    expect([...KNOWN_CONFIG_KEYS]).toEqual([...KNOWN_CONFIG_KEYS].sort());
+    for (const k of [
+      "JUPITER_API_KEY",
+      "PRISM_API_URL",
+      "PRISM_VEC0_PATH",
+      "GECKO_TERMINAL_API_URL",
+      "DEXSCREENER_TOKEN_API_URL",
+      "TA_GATE_ENABLED",
+      "AUTONOMOUS_TOKEN_MODE",
+    ]) {
+      expect(KNOWN_CONFIG_KEYS).toContain(k);
+    }
+  });
+
+  it("has no secrets/DB-settable drift: every DB spec key is known", () => {
+    for (const spec of DB_CONFIG_KEYS) {
+      expect(KNOWN_CONFIG_KEYS).toContain(spec.envKey);
+    }
+  });
+});
+
+describe("migration classification + defaults", () => {
+  it("classifies secrets as secret-env even when DB-settable-looking", () => {
+    expect(classifyConfigKeyForMigration("WALLET_PRIVATE_KEY")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("HELIUS_API_KEY")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("SOLANA_RPC_URL")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("GITHUB_TOKEN")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("TYPESAFEAI_API")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("PRISM_CREDENTIALS_FILE")).toBe("secret-env");
+  });
+
+  it("classifies DB specs db-settable and other known tuning tuning-yaml", () => {
+    expect(classifyConfigKeyForMigration("MIN_POOL_TVL_USD")).toBe("db-settable");
+    expect(classifyConfigKeyForMigration("TA_GATE_ENABLED")).toBe("db-settable");
+    expect(classifyConfigKeyForMigration("STABLECOIN_MINTS")).toBe("db-settable");
+    expect(classifyConfigKeyForMigration("PAPER_TRADING")).toBe("tuning-yaml");
+    // TOKEN in the middle is not a credential suffix.
+    expect(classifyConfigKeyForMigration("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD")).toBe(
+      "tuning-yaml",
+    );
+  });
+
+  it("classifies unknown names unknown", () => {
+    expect(classifyConfigKeyForMigration("TOTALLY_MADE_UP_KEY")).toBe("unknown");
+  });
+
+  it("legacy map values are all canonical known keys", () => {
+    expect(LEGACY_CONFIG_KEY_MAP.TYPESAFEAI_API).toBe("TYPESAFE_API_KEY");
+    for (const target of Object.values(LEGACY_CONFIG_KEY_MAP)) {
+      expect(KNOWN_CONFIG_KEYS).toContain(target);
+    }
+  });
+
+  it("intentional-empty allowlist members classify sanely", () => {
+    expect(INTENTIONAL_EMPTY_KEYS.has("STABLECOIN_MINTS")).toBe(true);
+    expect(INTENTIONAL_EMPTY_KEYS.has("WALLET_PRIVATE_KEY")).toBe(true);
+    expect(INTENTIONAL_EMPTY_KEYS.has("AGENT_GATEWAY_TOKEN")).toBe(true);
+    expect(classifyConfigKeyForMigration("WALLET_PRIVATE_KEY")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("AGENT_GATEWAY_TOKEN")).toBe("secret-env");
+  });
+
+  it("configDefaultFor returns evidenced defaults, never guesses", async () => {
+    expect(configDefaultFor("ENTRY_SIZE_FLOOR_USD")).toBe("10");
+    expect(configDefaultFor("ENTRY_STRATEGY_TYPE")).toBe("spot");
+    expect(configDefaultFor("AUTONOMOUS_TOKEN_MODE")).toBe("off");
+    expect(configDefaultFor("TOTALLY_MADE_UP_KEY")).toBeUndefined();
+    await loadConfig();
+    expect(configDefaultFor("SCAN_INTERVAL_MS")).toBe("600000");
+  });
+});
+
+describe("config versioning + migration steps", () => {
+  it("stamps and detects the marker (env wins over yaml)", () => {
+    expect(CONFIG_VERSION_MARKER(1)).toBe("# prism-config-version: 1");
+    expect(detectConfigVersion({ envText: "# prism-config-version: 1\nA=1" })).toBe(1);
+    expect(detectConfigVersion({ yamlText: "# prism-config-version=1\n" })).toBe(1);
+    expect(
+      detectConfigVersion({
+        envText: "# prism-config-version: 1",
+        yamlText: "# prism-config-version: 9",
+      }),
+    ).toBe(1);
+    expect(detectConfigVersion({ yamlText: CONFIG_VERSION_MARKER(1) })).toBe(1);
+  });
+
+  it("returns 0 for absent or garbage markers", () => {
+    expect(detectConfigVersion({})).toBe(0);
+    expect(detectConfigVersion({ envText: "A=1\nB=2" })).toBe(0);
+    expect(detectConfigVersion({ envText: "# prism-config-version: abc" })).toBe(0);
+  });
+
+  it("ships the single breaking 0→1 step", () => {
+    expect(CURRENT_CONFIG_VERSION).toBe(1);
+    expect(MIN_AUTO_MIGRATE_VERSION).toBe(1);
+    expect(CONFIG_MIGRATION_STEPS).toHaveLength(1);
+    const step = CONFIG_MIGRATION_STEPS[0]!;
+    expect(step.from).toBe(0);
+    expect(step.to).toBe(1);
+    expect(step.breaking).toBe(true);
+    expect(step.title).toContain("Legacy .env layout");
+    expect(step.breakingChanges.join(" ")).toContain("secrets never move to config.yaml");
+  });
+
+  it("isBreakingMigrationPath: 0 breaking, 1 clean, unknown future fail-safe", () => {
+    expect(isBreakingMigrationPath(0)).toBe(true);
+    expect(isBreakingMigrationPath(1)).toBe(false);
+    expect(isBreakingMigrationPath(99)).toBe(true);
+  });
+});

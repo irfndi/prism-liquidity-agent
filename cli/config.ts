@@ -1,6 +1,16 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { Effect, Layer } from "effect";
+import { PublicKey } from "@solana/web3.js";
 import {
   configYamlPath,
   isSecretConfigKey,
@@ -14,39 +24,129 @@ import {
 } from "../engine/config-yaml.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
-import {
-  ensurePrismConfigDir,
-  getPrismConfigDir,
-  getPrismDbPath,
-  getPrismEnvPath,
-} from "../engine/paths.js";
+import { getPrismConfigDir, getPrismDbPath, getPrismEnvPath } from "../engine/paths.js";
 import {
   DB_CONFIG_KEYS,
   dbConfigKey,
   findDbConfigSpec,
   parseDbConfigValue,
+  type DbConfigSpec,
 } from "../engine/db-config.js";
+import {
+  parseConfigBoolean,
+  KNOWN_CONFIG_KEYS,
+  configDefaultFor,
+  classifyConfigKeyForMigration,
+  LEGACY_CONFIG_KEY_MAP,
+  INTENTIONAL_EMPTY_KEYS,
+  CURRENT_CONFIG_VERSION,
+  MIN_AUTO_MIGRATE_VERSION,
+  CONFIG_MIGRATION_STEPS,
+  detectConfigVersion,
+  CONFIG_VERSION_MARKER,
+  isBreakingMigrationPath,
+  type ConfigMigrationStep,
+} from "../engine/config-service.js";
 
 /**
- * `prism config` — inspect and edit the DB-backed config sidecar.
+ * `prism config` — inspect and edit layered config.
  *
- * Precedence is env > DB > defaults. These commands read/write the SQLite
- * `metadata` table rows keyed `config.<ENV_KEY>`; a row only takes effect when
- * the corresponding env var is UNSET (env always wins). The engine honours
- * these rows at config load; this CLI is the editing surface.
+ * Precedence is env > .env > config.yaml > DB > defaults. `.env` holds
+ * secrets/RPC only; non-secret tuning lives in config.yaml; DB-settable
+ * toggles can also be written with `prism config set`.
  *
- * Only keys in the `DB_CONFIG_KEYS` allowlist are settable — secrets, wallet
- * keys, RPC URLs and paths are never stored here.
+ * Only keys in the `DB_CONFIG_KEYS` allowlist are DB-settable — secrets,
+ * wallet keys, RPC URLs and paths are never stored there.
  */
+
+const FALLEN_ANGEL_PREREQ_MESSAGE =
+  "FALLEN_ANGEL_ENABLED has no effect until ENABLE_POOL_DISCOVERY=true (paper) or AUTONOMOUS_TOKEN_MODE!=off";
 
 function buildLayer(): Layer.Layer<DbService, never, never> {
   return DbLive(process.env.SQLITE_DB_PATH ?? getPrismDbPath());
 }
 
+function knownKeySet(): ReadonlySet<string> {
+  return new Set<string>([...KNOWN_CONFIG_KEYS, ...DB_CONFIG_KEYS.map((s) => s.envKey)]);
+}
+
+export function isKnownConfigKey(key: string): boolean {
+  return knownKeySet().has(key) || findDbConfigSpec(key) !== undefined;
+}
+
+function editDistance(a: string, b: string): number {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  let prev = Array.from({ length: cols }, (_, j) => j);
+  for (let i = 1; i < rows; i++) {
+    const cur = [i];
+    for (let j = 1; j < cols; j++) {
+      cur.push(
+        Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)),
+      );
+    }
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/** Nearest known key by edit distance (typo suggestion), or undefined when too far. */
+export function nearestKnownKey(
+  key: string,
+  candidates: ReadonlyArray<string> = [...knownKeySet()],
+): string | undefined {
+  let best: string | undefined;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    const d = editDistance(key, candidate);
+    if (d < bestDist) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best !== undefined && bestDist <= 3 ? best : undefined;
+}
+
 function unknownKey(envKey: string): void {
-  console.error(`Unknown config key: ${envKey}`);
-  console.error(`Known keys: ${DB_CONFIG_KEYS.map((s) => s.envKey).join(", ")}`);
+  if (isKnownConfigKey(envKey)) {
+    console.error(
+      `${envKey} is a known config key but is not DB-settable — set it in config.yaml or .env.`,
+    );
+    console.error(`DB-settable keys: ${DB_CONFIG_KEYS.map((s) => s.envKey).join(", ")}`);
+  } else {
+    const suggestion = nearestKnownKey(envKey);
+    console.error(
+      `Unknown config key: ${envKey}${suggestion ? ` — did you mean ${suggestion}?` : ""} (not read by engine)`,
+    );
+    console.error("Run 'prism config show' to see known keys across all layers.");
+  }
   process.exitCode = 1;
+}
+
+/** Human-readable layer source with the actual file path where there is one. */
+export function layerFileFor(source: string): string {
+  switch (source) {
+    case "env":
+      return "process environment";
+    case ".env":
+      return getPrismEnvPath();
+    case "config.yaml":
+      return configYamlPath(getPrismConfigDir());
+    case "db":
+      return getPrismDbPath();
+    default:
+      return source;
+  }
+}
+
+function configMeta() {
+  return {
+    configDir: getPrismConfigDir(),
+    envPath: getPrismEnvPath(),
+    configYamlPath: configYamlPath(getPrismConfigDir()),
+    dbPath: getPrismDbPath(),
+    precedence: ["env", ".env", "config.yaml", "db", "default"],
+  };
 }
 
 function loadFileLayerMaps() {
@@ -81,6 +181,27 @@ function layerMapsOf(built: {
   return { rawEnv: PROCESS_ENV_AT_STARTUP, dotEnv: built.dotEnv, yaml: built.yaml, db: built.db };
 }
 
+export interface ShowRow {
+  readonly key: string;
+  readonly source: string | null;
+  readonly shadowed: ReadonlyArray<string>;
+  readonly display: string | null;
+  readonly known: boolean;
+  readonly defaultValue: string | undefined;
+}
+
+function showRowFor(key: string, layers: ConfigLayerMaps): ShowRow {
+  const resolved = resolveConfigKeySource(key, layers);
+  return {
+    key,
+    source: resolved.source,
+    shadowed: resolved.shadowed,
+    display: resolved.value === null ? null : redactConfigValue(key, resolved.value),
+    known: isKnownConfigKey(key),
+    defaultValue: configDefaultFor(key),
+  };
+}
+
 function buildShowRows(
   built: {
     dotEnv: ReadonlyMap<string, string>;
@@ -88,36 +209,96 @@ function buildShowRows(
     db: ReadonlyMap<string, string>;
   },
   onlyKey?: string,
-) {
+): ShowRow[] {
   const layers = layerMapsOf(built);
-  if (onlyKey) {
-    const resolved = resolveConfigKeySource(onlyKey, layers);
-    return [
-      {
-        key: onlyKey,
-        source: resolved.source,
-        shadowed: resolved.shadowed,
-        display: resolved.value === null ? null : redactConfigValue(onlyKey, resolved.value),
-      },
-    ];
-  }
+  if (onlyKey) return [showRowFor(onlyKey, layers)];
+  // Universe: every key set in any layer, seeded from the known registry
+  // (KNOWN_CONFIG_KEYS ∩ layers, not just DB specs) plus unknown layer keys
+  // (marked "not read by engine" so typos are visible instead of silent).
   const universe = new Set<string>([
     ...built.dotEnv.keys(),
     ...built.yaml.keys(),
     ...built.db.keys(),
   ]);
-  for (const spec of DB_CONFIG_KEYS) {
-    if (PROCESS_ENV_AT_STARTUP[spec.envKey] !== undefined) universe.add(spec.envKey);
+  for (const key of KNOWN_CONFIG_KEYS) {
+    if (PROCESS_ENV_AT_STARTUP[key] !== undefined) universe.add(key);
   }
-  return [...universe].sort().map((key) => {
-    const resolved = resolveConfigKeySource(key, layers);
-    return {
-      key,
-      source: resolved.source,
-      shadowed: resolved.shadowed,
-      display: resolved.value === null ? null : redactConfigValue(key, resolved.value),
-    };
-  });
+  return [...universe].sort().map((key) => showRowFor(key, layers));
+}
+
+/** Fallen-angel prerequisite warning over raw layer values (display only). */
+export function fallenAngelShowWarning(layers: ConfigLayerMaps): string | null {
+  const fallen = resolveConfigKeySource("FALLEN_ANGEL_ENABLED", layers);
+  if (fallen.value === null || parseConfigBoolean(fallen.value) !== true) return null;
+  const discovery = resolveConfigKeySource("ENABLE_POOL_DISCOVERY", layers);
+  const paper = resolveConfigKeySource("PAPER_TRADING", layers);
+  const autonomous = resolveConfigKeySource("AUTONOMOUS_TOKEN_MODE", layers);
+  const discoveryOn =
+    discovery.value !== null &&
+    parseConfigBoolean(discovery.value) === true &&
+    (paper.value === null || parseConfigBoolean(paper.value) !== false);
+  const autonomousOn = autonomous.value !== null && autonomous.value.trim().toLowerCase() !== "off";
+  return discoveryOn || autonomousOn ? null : FALLEN_ANGEL_PREREQ_MESSAGE;
+}
+
+interface ShowMeta {
+  readonly configDir: string;
+  readonly envPath: string;
+  readonly configYamlPath: string;
+  readonly dbPath: string;
+  readonly precedence: ReadonlyArray<string>;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+function printShowJson(rows: ReadonlyArray<ShowRow>, meta: ShowMeta): void {
+  console.log(
+    JSON.stringify(
+      {
+        _meta: meta,
+        ...Object.fromEntries(
+          rows.map((r) => [
+            r.key,
+            {
+              value: r.display,
+              source: r.source,
+              shadowed: r.shadowed,
+              known: r.known,
+              default: r.defaultValue ?? null,
+            },
+          ]),
+        ),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+function printShowHuman(
+  rows: ReadonlyArray<ShowRow>,
+  meta: ShowMeta,
+  fallenWarning: string | null,
+): void {
+  // Raw layer values are shown (not ConfigLive-typed mappings) with their
+  // source, shadowed layers, and engine default where known.
+  console.log(`Config dir:  ${meta.configDir}`);
+  console.log(`.env:        ${meta.envPath}`);
+  console.log(`config.yaml: ${meta.configYamlPath}`);
+  console.log(`DB:          ${meta.dbPath}`);
+  console.log("Precedence:  env > .env > config.yaml > DB > defaults");
+  if (fallenWarning) console.log(`⚠️  ${fallenWarning}`);
+  if (rows.length === 0) {
+    console.log("No config keys set in any layer (env/.env/config.yaml/DB all empty).");
+    return;
+  }
+  for (const r of rows) {
+    const shadow = r.shadowed.length > 0 ? ` [shadows: ${r.shadowed.join(", ")}]` : "";
+    const dflt = r.defaultValue !== undefined ? `  (default: ${r.defaultValue})` : "";
+    const unknown = r.known ? "" : "  — not read by engine";
+    const sourceLabel = r.source ?? "default";
+    const shown = r.display ?? r.defaultValue ?? "<default>";
+    console.log(`${r.key} = ${shown}  (from ${sourceLabel})${dflt}${shadow}${unknown}`);
+  }
 }
 
 const showCommand = new Command("show")
@@ -130,31 +311,13 @@ const showCommand = new Command("show")
         const built = yield* buildLayerMaps();
         for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
         const rows = buildShowRows(built, opts.key);
-        if (opts.json) {
-          console.log(
-            JSON.stringify(
-              Object.fromEntries(
-                rows.map((r) => [
-                  r.key,
-                  { value: r.display, source: r.source, shadowed: r.shadowed },
-                ]),
-              ),
-              null,
-              2,
-            ),
-          );
-          return;
-        }
-        if (rows.length === 0) {
-          console.log("No config keys set in any layer (env/.env/config.yaml/DB all empty).");
-          return;
-        }
-        for (const r of rows) {
-          const shadow = r.shadowed.length > 0 ? ` [shadows: ${r.shadowed.join(", ")}]` : "";
-          console.log(
-            `${r.key} = ${r.display ?? "<default>"}  (from ${r.source ?? "default"})${shadow}`,
-          );
-        }
+        const fallenWarning = fallenAngelShowWarning(layerMapsOf(built));
+        const meta: ShowMeta = {
+          ...configMeta(),
+          warnings: fallenWarning ? [fallenWarning] : [],
+        };
+        if (opts.json === true) printShowJson(rows, meta);
+        else printShowHuman(rows, meta, fallenWarning);
       }).pipe(Effect.provide(buildLayer())),
     ).catch((err) => {
       console.error(`Failed to show config: ${err instanceof Error ? err.message : String(err)}`);
@@ -162,38 +325,350 @@ const showCommand = new Command("show")
     });
   });
 
+// ── Profile install ─────────────────────────────────────────────────────────
+
+function bundledProfileDirs(opts: ProfileInstallOptions): string[] {
+  const installDir =
+    opts.installDir ??
+    process.env.PRISM_INSTALL_DIR ??
+    join(dirname(fileURLToPath(import.meta.url)), "..");
+  return [join(opts.cwd ?? process.cwd(), "profiles"), join(installDir, "profiles")];
+}
+
+export interface ProfileInstallOptions {
+  readonly dryRun?: boolean;
+  readonly diff?: boolean;
+  readonly force?: boolean;
+  readonly configDir?: string;
+  readonly envPath?: string;
+  readonly cwd?: string;
+  readonly installDir?: string;
+}
+
+/** Resolve a profile arg: explicit path, else ./profiles/<name>, else <installDir>/profiles/<name>. */
+export function resolveProfilePath(
+  arg: string,
+  opts: ProfileInstallOptions = {},
+): string | undefined {
+  const variants = arg.endsWith(".yaml") ? [arg] : [arg, `${arg}.yaml`];
+  const candidates: string[] = [];
+  for (const v of variants) candidates.push(v);
+  if (!arg.includes("/") && !arg.includes("\\")) {
+    for (const dir of bundledProfileDirs(opts)) {
+      for (const v of variants) candidates.push(join(dir, basename(v)));
+    }
+  }
+  return candidates.find((c) => existsSync(c));
+}
+
+export function listBundledProfiles(opts: ProfileInstallOptions = {}): string[] {
+  const names = new Set<string>();
+  for (const dir of bundledProfileDirs(opts)) {
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      if (entry.endsWith(".yaml")) names.add(entry);
+    }
+  }
+  return [...names].sort();
+}
+
+/** DRAFT profiles (first lines announce themselves) require --force to install. */
+export function isDraftProfile(text: string): boolean {
+  const head = text.split("\n").slice(0, 10).join("\n");
+  return /DRAFT|NOT installed/i.test(head);
+}
+
+/** Validate profile values against the DB registry where a spec exists, plus pubkeys. */
+export function validateProfileValues(values: ReadonlyMap<string, string>): string[] {
+  const errors: string[] = [];
+  for (const [key, value] of values) {
+    const spec = findDbConfigSpec(key);
+    if (spec) {
+      const kind: string = spec.kind;
+      if (kind === "boolean") {
+        if (parseConfigBoolean(value) === undefined && parseDbConfigValue(spec, value) === null) {
+          errors.push(`${key}: "${value}" is not a boolean (true/false/yes/no/on/off/1/0)`);
+        }
+      } else if (parseDbConfigValue(spec, value) === null) {
+        errors.push(
+          `${key}: "${value}" failed ${kind} validation (see prism config show for the key's kind/default)`,
+        );
+      }
+    }
+    if (key === "WATCHLIST_POOLS") {
+      for (const entry of value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)) {
+        try {
+          new PublicKey(entry);
+        } catch {
+          errors.push(`WATCHLIST_POOLS entry is not a valid Solana public key: ${entry}`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
+export function diffProfileValues(
+  incumbent: ReadonlyMap<string, string>,
+  incoming: ReadonlyMap<string, string>,
+): string[] {
+  const lines: string[] = [];
+  for (const key of [...incoming.keys()].sort()) {
+    const next = incoming.get(key)!;
+    const current = incumbent.get(key);
+    if (current === undefined) lines.push(`+ ${key}=${redactConfigValue(key, next)}`);
+    else if (current !== next)
+      lines.push(`~ ${key}: ${redactConfigValue(key, current)} -> ${redactConfigValue(key, next)}`);
+  }
+  return lines;
+}
+
+export interface ProfileInstallResult {
+  readonly ok: boolean;
+  readonly messages: ReadonlyArray<string>;
+  readonly destPath: string | undefined;
+  readonly backupPath: string | undefined;
+  readonly resolvedPath: string | undefined;
+  readonly dryRun: boolean;
+}
+
+type ProfileLoadResult =
+  | {
+      readonly ok: true;
+      readonly resolved: string;
+      readonly text: string;
+      readonly values: ReadonlyMap<string, string>;
+    }
+  | { readonly ok: false; readonly error: string };
+
+function unknownProfileKeyDetail(keys: ReadonlyArray<string>): string {
+  return keys
+    .map((k) => {
+      const s = nearestKnownKey(k);
+      return s ? `${k} (did you mean ${s}?)` : k;
+    })
+    .join(", ");
+}
+
+function loadAndValidateProfile(
+  arg: string,
+  opts: ProfileInstallOptions,
+  messages: string[],
+): ProfileLoadResult {
+  const resolved = resolveProfilePath(arg, opts);
+  if (!resolved) {
+    const available = listBundledProfiles(opts);
+    return {
+      ok: false,
+      error: `Profile not found: ${arg}\nAvailable bundled profiles: ${available.length > 0 ? available.join(", ") : "(none found)"}\nPass a path or a bare bundled profile name.`,
+    };
+  }
+  const text = readFileSync(resolved, "utf8");
+  const parsed = parseConfigYamlText(text);
+  for (const w of parsed.warnings) messages.push(`[config-yaml] ${w}`);
+  const secretKeys = [...parsed.values.keys()].filter(isSecretConfigKey);
+  if (secretKeys.length > 0) {
+    return {
+      ok: false,
+      error: `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`,
+    };
+  }
+  const unknownKeys = [...parsed.values.keys()].filter((k) => !isKnownConfigKey(k));
+  if (unknownKeys.length > 0) {
+    return {
+      ok: false,
+      error: `Refusing profile with unknown config keys (not read by engine): ${unknownProfileKeyDetail(unknownKeys)}`,
+    };
+  }
+  const valueErrors = validateProfileValues(parsed.values);
+  if (valueErrors.length > 0) {
+    return { ok: false, error: `Profile values failed validation: ${valueErrors.join("; ")}` };
+  }
+  if (parsed.values.size === 0) {
+    return { ok: false, error: "Profile contributed no config keys." };
+  }
+  if (isDraftProfile(text) && opts.force !== true) {
+    return {
+      ok: false,
+      error:
+        "Profile is marked DRAFT / NOT installed — refusing without --force. Pass --force to install it anyway.",
+    };
+  }
+  return { ok: true, resolved, text, values: parsed.values };
+}
+
+function profilePaperGuardError(
+  resolved: string,
+  dotEnv: ReadonlyMap<string, string>,
+  incumbent: ReadonlyMap<string, string>,
+): string | undefined {
+  // A paper-* profile must never silently land on a live box.
+  if (!basename(resolved).startsWith("paper-")) return undefined;
+  const effectivePaperRaw =
+    process.env.PAPER_TRADING ?? dotEnv.get("PAPER_TRADING") ?? incumbent.get("PAPER_TRADING");
+  if (parseConfigBoolean(effectivePaperRaw ?? "") === false) {
+    return `Refusing to install paper profile ${basename(resolved)} while PAPER_TRADING=false (live). Switch to paper first or install a live profile.`;
+  }
+  return undefined;
+}
+
+function profileShadowLines(
+  values: ReadonlyMap<string, string>,
+  dotEnv: ReadonlyMap<string, string>,
+  messages: string[],
+): void {
+  // Shadow report (higher layers win over config.yaml) — before any write.
+  const envShadowed = [...values.keys()]
+    .filter((k) => PROCESS_ENV_AT_STARTUP[k] !== undefined || process.env[k] !== undefined)
+    .sort();
+  const dotEnvShadowed = [...values.keys()].filter((k) => dotEnv.has(k)).sort();
+  if (envShadowed.length > 0) messages.push(`shadowed by env: ${envShadowed.join(", ")}`);
+  if (dotEnvShadowed.length > 0) messages.push(`shadowed by .env: ${dotEnvShadowed.join(", ")}`);
+}
+
+function writeProfileFile(dest: string, text: string, messages: string[]): string | undefined {
+  let backupPath: string | undefined;
+  if (existsSync(dest)) {
+    backupPath = `${dest}.bak.${Date.now()}`;
+    writeFileSync(backupPath, readFileSync(dest, "utf8"), { mode: 0o600, flag: "wx" });
+    chmodSync(backupPath, 0o600);
+    messages.push(`Backup of incumbent profile: ${backupPath}`);
+  }
+  writeFileSync(dest, text, { mode: 0o600 });
+  chmodSync(dest, 0o600);
+  return backupPath;
+}
+
+function profileFailResult(
+  messages: string[],
+  opts: ProfileInstallOptions,
+  error: string,
+  resolvedPath?: string,
+  destPath?: string,
+): ProfileInstallResult {
+  messages.push(error);
+  return {
+    ok: false,
+    messages,
+    dryRun: opts.dryRun === true || opts.diff === true,
+    backupPath: undefined,
+    resolvedPath,
+    destPath,
+  };
+}
+
+interface ProfileLayers {
+  readonly dest: string;
+  readonly dotEnv: Map<string, string>;
+  readonly incumbent: ReadonlyMap<string, string>;
+}
+
+function loadProfileLayers(configDir: string, envPath: string): ProfileLayers {
+  const dotEnv = existsSync(envPath)
+    ? parseDotEnvText(readFileSync(envPath, "utf8"))
+    : new Map<string, string>();
+  return {
+    dest: configYamlPath(configDir),
+    dotEnv,
+    incumbent: loadConfigYamlValues(configDir).values,
+  };
+}
+
+function reportProfileDiff(
+  resolved: string,
+  dest: string,
+  incumbent: ReadonlyMap<string, string>,
+  values: ReadonlyMap<string, string>,
+  messages: string[],
+): void {
+  messages.push(`Profile diff (${resolved} -> ${dest}):`);
+  const diff = diffProfileValues(incumbent, values);
+  if (diff.length === 0) messages.push("  (no changes vs incumbent config.yaml)");
+  for (const line of diff) messages.push(`  ${line}`);
+}
+
+export function runProfileInstall(
+  arg: string,
+  opts: ProfileInstallOptions = {},
+): ProfileInstallResult {
+  const messages: string[] = [];
+  const load = loadAndValidateProfile(arg, opts, messages);
+  if (!load.ok) return profileFailResult(messages, opts, load.error);
+  const { resolved, text, values } = load;
+
+  const configDir = opts.configDir ?? getPrismConfigDir();
+  const envPath = opts.envPath ?? getPrismEnvPath();
+  const { dest, dotEnv, incumbent } = loadProfileLayers(configDir, envPath);
+
+  const paperError = profilePaperGuardError(resolved, dotEnv, incumbent);
+  if (paperError) return profileFailResult(messages, opts, paperError, resolved, dest);
+
+  profileShadowLines(values, dotEnv, messages);
+  const dryRun = opts.dryRun === true || opts.diff === true;
+  if (opts.diff === true) reportProfileDiff(resolved, dest, incumbent, values, messages);
+  if (dryRun) {
+    messages.push(
+      `Dry run — would install ${resolved} -> ${dest} (${values.size} keys). No files written.`,
+    );
+    return {
+      ok: true,
+      messages,
+      destPath: dest,
+      resolvedPath: resolved,
+      dryRun: true,
+      backupPath: undefined,
+    };
+  }
+
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const backupPath = writeProfileFile(dest, text, messages);
+  messages.push(`Installed profile ${resolved} -> ${dest} (${values.size} keys).`);
+  messages.push("Restart the engine to apply (config loads at startup). Secrets stay in .env.");
+  return { ok: true, messages, destPath: dest, resolvedPath: resolved, dryRun: false, backupPath };
+}
+
 const profileCommand = new Command("profile")
   .description(
     "Install a YAML profile as <config-dir>/config.yaml (non-secret strategy config; secrets stay in .env)",
   )
-  .argument("<path>", "path to a YAML profile file")
-  .action((path: string) => {
-    if (!existsSync(path)) {
-      console.error(`Profile not found: ${path}`);
-      process.exitCode = 1;
-      return;
+  .argument("<path>", "path to a YAML profile file, or a bare bundled profile name")
+  .option("--dry-run", "Report shadow/diff and stop — write nothing")
+  .option("--diff", "Print the key diff vs incumbent config.yaml (implies --dry-run)")
+  .option("--force", "Install a DRAFT-marked profile anyway")
+  .addHelpText(
+    "after",
+    `
+Format rules:
+  Flat ENV-style keys only (SCAN_INTERVAL_MS: 60000). Nested sections are
+  organizational. No secrets (API/WALLET keys) — those stay in .env.
+  Unknown keys are refused with a nearest-match suggestion.
+  Bare names resolve to ./profiles/<name> then <install-dir>/profiles/<name>.
+  DRAFT / "NOT installed" profiles require --force.
+  paper-* profiles refuse to install while PAPER_TRADING=false.
+Opt-in lanes FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER are profile-selected
+only — enable via this profile or their MARKET_SCAN_*/LAUNCH_* flags.`,
+  )
+  .action((path: string, opts: { dryRun?: boolean; diff?: boolean; force?: boolean }) => {
+    const result = runProfileInstall(path, {
+      dryRun: opts.dryRun === true,
+      diff: opts.diff === true,
+      force: opts.force === true,
+    });
+    for (const line of result.messages) {
+      if (
+        line.startsWith("Refusing") ||
+        line.startsWith("Profile values") ||
+        line.startsWith("Profile not found") ||
+        line.startsWith("Profile contributed") ||
+        line.startsWith("Profile is marked")
+      )
+        console.error(line);
+      else console.log(line);
     }
-    const text = readFileSync(path, "utf8");
-    const parsed = parseConfigYamlText(text);
-    for (const w of parsed.warnings) console.error(`[config-yaml] ${w}`);
-    const secretKeys = [...parsed.values.keys()].filter(isSecretConfigKey);
-    if (secretKeys.length > 0) {
-      console.error(
-        `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`,
-      );
-      process.exitCode = 1;
-      return;
-    }
-    if (parsed.values.size === 0) {
-      console.error("Profile contributed no config keys.");
-      process.exitCode = 1;
-      return;
-    }
-    ensurePrismConfigDir();
-    const dest = configYamlPath(getPrismConfigDir());
-    writeFileSync(dest, text, { mode: 0o600 });
-    console.log(`Installed profile ${path} -> ${dest} (${parsed.values.size} keys).`);
-    console.log("Restart the engine to apply (config loads at startup). Secrets stay in .env.");
+    if (!result.ok) process.exitCode = 1;
   });
 
 const listCommand = new Command("list")
@@ -248,8 +723,10 @@ const getCommand = new Command("get")
         const built = yield* buildLayerMaps();
         for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
         const resolved = resolveConfigKeySource(key, layerMapsOf(built));
+        const dflt = configDefaultFor(key);
         if (resolved.source === null) {
-          console.log(`${key}=<default>  (not set)`);
+          const knownNote = isKnownConfigKey(key) ? "" : "  (not read by engine)";
+          console.log(`${key}=${dflt ?? "<default>"}  (from default)${knownNote}`);
         } else {
           console.log(
             `${key}=${redactConfigValue(key, resolved.value ?? "")}  (from ${resolved.source})`,
@@ -262,36 +739,71 @@ const getCommand = new Command("get")
     });
   });
 
+/** Clamp report for `config set`: null when the parsed value equals the raw number. */
+export function clampMessage(
+  spec: Pick<DbConfigSpec, "envKey" | "kind" | "min" | "max">,
+  raw: string,
+  parsed: string | number | boolean | ReadonlyArray<string>,
+): string | null {
+  if (spec.kind !== "number") return null;
+  if (Object.prototype.toString.call(parsed) !== "[object Number]") return null;
+  // SAFETY: The Object.prototype.toString tag check above establishes parsed is a number here.
+  const parsedNum = parsed as number;
+  const rawNum = Number(raw.trim());
+  if (!Number.isFinite(rawNum) || rawNum === parsedNum) return null;
+  if (spec.max !== undefined && rawNum > spec.max)
+    return `Clamped ${spec.envKey} from ${raw.trim()} to max ${spec.max}.`;
+  if (spec.min !== undefined && rawNum < spec.min)
+    return `Clamped ${spec.envKey} from ${raw.trim()} to min ${spec.min}.`;
+  return `Clamped ${spec.envKey} from ${raw.trim()} to ${parsedNum}.`;
+}
+
 const setCommand = new Command("set")
   .description("Set a DB-backed config override (env still wins if the env var is set)")
   .argument("<KEY>", "env-style key, e.g. MIN_POOL_TVL_USD")
-  .argument("<VALUE>", "value to persist (boolean: true/false/1/0; number: numeric)")
+  .argument(
+    "<VALUE>",
+    "value to persist (boolean: true/false/yes/no/on/off/1/0/y/n; number: numeric)",
+  )
   .action((key: string, value: string) => {
     const spec = findDbConfigSpec(key);
     if (!spec) {
       unknownKey(key);
       return;
     }
+    const kind: string = spec.kind;
     // Validate + clamp BEFORE writing so a malformed value is never persisted.
-    const parsed = parseDbConfigValue(spec, value);
+    // Boolean specs also accept the unified spellings (yes/no/on/off/y/n).
+    const parsed =
+      kind === "boolean"
+        ? (parseConfigBoolean(value.trim()) ?? parseDbConfigValue(spec, value))
+        : parseDbConfigValue(spec, value);
     if (parsed === null) {
       console.error(
-        `Invalid value for ${key}: "${value}" (expected ${spec.kind === "boolean" ? "a boolean (true/false/1/0)" : "a finite number"})`,
+        `Invalid value for ${key}: "${value}" (expected ${kind === "boolean" ? "a boolean (true/false/yes/no/on/off/1/0)" : kind === "number" ? "a finite number" : `a valid ${kind} value`})`,
       );
       process.exitCode = 1;
       return;
     }
-    const stored = String(parsed);
+    const stored = Array.isArray(parsed) ? parsed.join(",") : String(parsed);
+    const clamp = clampMessage(spec, value, parsed);
     Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(dbConfigKey(key), stored);
-        const shadowed = process.env[key] !== undefined;
         console.log(`Set ${key}=${stored} in DB.`);
+        if (clamp) console.log(clamp);
         console.log("Note: the running engine loads config at startup — restart it to apply.");
-        if (shadowed) {
+        const { dotEnv, yaml } = loadFileLayerMaps();
+        const resolved = resolveConfigKeySource(key, {
+          rawEnv: PROCESS_ENV_AT_STARTUP,
+          dotEnv,
+          yaml,
+          db: new Map([[key, stored]]),
+        });
+        if (resolved.source !== null && resolved.source !== "db") {
           console.warn(
-            `Note: env var ${key}=${process.env[key]} is set and will win over this DB value.`,
+            `Shadowed by ${resolved.source} (${layerFileFor(resolved.source)}) — the DB value applies only when that layer is unset.`,
           );
         }
       }).pipe(Effect.provide(buildLayer())),
@@ -322,13 +834,850 @@ const unsetCommand = new Command("unset")
     });
   });
 
+// ── Migration (old .env-pin system → layered config, versioned) ────────────
+
+export interface MigrateInventoryEntry {
+  readonly key: string;
+  readonly value: string;
+  readonly source: "env" | "yaml";
+}
+
+export interface MigrateMove {
+  readonly key: string;
+  readonly from: string;
+  readonly to: string;
+  via?: string;
+  renamedFrom?: string;
+}
+
+export interface MigratePlan {
+  readonly fromVersion: number;
+  readonly toVersion: number;
+  readonly breaking: boolean;
+  readonly breakingChanges: ReadonlyArray<string>;
+  readonly requiresManualAcknowledge: boolean;
+  readonly acknowledged: boolean;
+  readonly move: MigrateMove[];
+  readonly drop: Array<{ key: string; reason: string }>;
+  readonly quarantine: Array<{ key: string; reason: string }>;
+  readonly warnings: string[];
+}
+
+export interface MigrateBuild {
+  readonly plan: MigratePlan;
+  readonly envOut: Map<string, string>;
+  readonly yamlOut: Map<string, string>;
+  readonly commentedDefaults: Array<{ key: string; value: string }>;
+  readonly changes: number;
+  readonly chainBroken: boolean;
+}
+
+function migrationStepsInPath(fromVersion: number) {
+  const steps: ConfigMigrationStep[] = [];
+  let current = fromVersion;
+  const guard = new Set<number>();
+  while (current < CURRENT_CONFIG_VERSION) {
+    if (guard.has(current)) return { steps, broken: true };
+    guard.add(current);
+    const step = CONFIG_MIGRATION_STEPS.find((s) => s.from === current);
+    if (!step) return { steps, broken: true };
+    steps.push(step);
+    current = step.to;
+  }
+  return { steps, broken: current !== CURRENT_CONFIG_VERSION };
+}
+
+const INERT_CLUSTERS: ReadonlyArray<{ enabledKey: string; prefix: string }> = [
+  { enabledKey: "FALLEN_ANGEL_ENABLED", prefix: "FALLEN_ANGEL_" },
+  { enabledKey: "HOT_WINDOW_ENABLED", prefix: "HOT_WINDOW_" },
+  { enabledKey: "LAUNCH_EXECUTION_ENABLED", prefix: "LAUNCH_" },
+  { enabledKey: "MARKET_SCAN_RUNNER_ENABLED", prefix: "MARKET_SCAN_RUNNER_" },
+  { enabledKey: "MARKET_SCAN_ENABLED", prefix: "MARKET_SCAN_" },
+];
+
+type PlaceClass = "secret-env" | "tuning-yaml" | "db-settable" | "unknown";
+
+function classifyForPlace(key: string): PlaceClass {
+  const classified: string = classifyConfigKeyForMigration(key);
+  if (classified === "secret-env" || classified === "tuning-yaml" || classified === "db-settable") {
+    return classified;
+  }
+  return "unknown";
+}
+
+interface MigrateAccum {
+  readonly envOut: Map<string, string>;
+  readonly yamlOut: Map<string, string>;
+  readonly commentedDefaults: Array<{ key: string; value: string }>;
+  readonly move: MigrateMove[];
+  readonly drop: Array<{ key: string; reason: string }>;
+  readonly quarantine: Array<{ key: string; reason: string }>;
+  readonly seen: Set<string>;
+  readonly intentionalEmpty: ReadonlySet<string>;
+  readonly watchlistPresent: boolean;
+  changes: number;
+}
+
+function sourceLabel(source: "env" | "yaml"): string {
+  return source === "env" ? ".env" : "config.yaml";
+}
+
+function makeMove(
+  key: string,
+  from: string,
+  to: string,
+  via?: string,
+  renamedFrom?: string,
+): MigrateMove {
+  const mv: MigrateMove = { key, from, to };
+  if (via !== undefined) mv.via = via;
+  if (renamedFrom !== undefined) mv.renamedFrom = renamedFrom;
+  return mv;
+}
+
+function placeMigrateKey(
+  acc: MigrateAccum,
+  key: string,
+  value: string,
+  source: "env" | "yaml",
+  renamedFrom?: string,
+): void {
+  const cls = classifyForPlace(key);
+  const to = cls === "secret-env" ? ".env" : "config.yaml";
+  if (cls === "secret-env") acc.envOut.set(key, value);
+  else acc.yamlOut.set(key, value);
+  const via = cls === "db-settable" ? "db-settable" : undefined;
+  acc.move.push(makeMove(key, sourceLabel(source), to, via, renamedFrom));
+  if (sourceLabel(source) !== to || renamedFrom !== undefined) acc.changes++;
+}
+
+function handleDiscoveryKey(acc: MigrateAccum, entry: MigrateInventoryEntry): void {
+  const parsed = parseConfigBoolean(entry.value);
+  if (parsed === true && !acc.watchlistPresent) {
+    acc.seen.add("MARKET_SCAN_ENABLED");
+    placeMigrateKey(acc, "MARKET_SCAN_ENABLED", "true", entry.source, "ENABLE_POOL_DISCOVERY");
+    acc.drop.push({
+      key: "ENABLE_POOL_DISCOVERY",
+      reason: "legacy discovery converted to MARKET_SCAN_ENABLED=true (no watchlist)",
+    });
+  } else if (parsed === true) {
+    acc.drop.push({
+      key: "ENABLE_POOL_DISCOVERY",
+      reason: "legacy discovery dropped — watchlist present",
+    });
+  } else {
+    acc.drop.push({
+      key: "ENABLE_POOL_DISCOVERY",
+      reason: "legacy discovery key dropped (off)",
+    });
+  }
+  acc.changes++;
+}
+
+function handleEmptyMigrateEntry(
+  acc: MigrateAccum,
+  entry: MigrateInventoryEntry,
+  newKey: string,
+  renamedFrom: string | undefined,
+): void {
+  if (acc.intentionalEmpty.has(newKey)) {
+    acc.envOut.set(newKey, "");
+    acc.move.push(makeMove(newKey, sourceLabel(entry.source), ".env", undefined, renamedFrom));
+    if (entry.source !== "env" || renamedFrom !== undefined) acc.changes++;
+    return;
+  }
+  const classified: string = classifyConfigKeyForMigration(newKey);
+  if (classified === "unknown") {
+    acc.quarantine.push({ key: newKey, reason: "unknown key — not read by engine; excluded" });
+  } else {
+    acc.drop.push({ key: newKey, reason: "empty value — dropped" });
+  }
+  acc.changes++;
+}
+
+function isDefaultEqualDrop(key: string, value: string, classified: string): boolean {
+  if (classified === "secret-env") return false;
+  const dflt = configDefaultFor(key);
+  return dflt !== undefined && value.trim() === dflt.trim();
+}
+
+function processMigrateEntry(acc: MigrateAccum, entry: MigrateInventoryEntry): void {
+  const mapped = LEGACY_CONFIG_KEY_MAP[entry.key];
+  const newKey = mapped !== undefined && mapped !== "" ? mapped : entry.key;
+  const renamedFrom = newKey !== entry.key ? entry.key : undefined;
+  if (acc.seen.has(newKey)) {
+    acc.drop.push({ key: entry.key, reason: "duplicate — earlier layer wins" });
+    return;
+  }
+  acc.seen.add(newKey);
+
+  // Legacy discovery conversion (before generic classification).
+  if (entry.key === "ENABLE_POOL_DISCOVERY" || newKey === "ENABLE_POOL_DISCOVERY") {
+    handleDiscoveryKey(acc, entry);
+    return;
+  }
+
+  const classified: string = classifyConfigKeyForMigration(newKey);
+  if (entry.value.trim() === "") {
+    handleEmptyMigrateEntry(acc, entry, newKey, renamedFrom);
+    return;
+  }
+  handleClassifiedEntry(acc, entry, newKey, classified, renamedFrom);
+}
+
+function handleClassifiedEntry(
+  acc: MigrateAccum,
+  entry: MigrateInventoryEntry,
+  newKey: string,
+  classified: string,
+  renamedFrom: string | undefined,
+): void {
+  if (classified === "unknown") {
+    acc.quarantine.push({
+      key: newKey,
+      reason: renamedFrom
+        ? `unknown key (renamed from ${renamedFrom}) — not read by engine; excluded`
+        : "unknown key — not read by engine; excluded",
+    });
+    acc.changes++;
+    return;
+  }
+  if (isDefaultEqualDrop(newKey, entry.value, classified)) {
+    acc.drop.push({
+      key: newKey,
+      reason: "equals engine default — kept as commented default in .env",
+    });
+    acc.commentedDefaults.push({ key: newKey, value: entry.value.trim() });
+    acc.changes++;
+    return;
+  }
+  placeMigrateKey(acc, newKey, entry.value, entry.source, renamedFrom);
+}
+
+function fallenAngelPlanWarning(planned: ReadonlyMap<string, string>): string | null {
+  const fallenVal = planned.get("FALLEN_ANGEL_ENABLED");
+  if (fallenVal === undefined || parseConfigBoolean(fallenVal) !== true) return null;
+  const autonomous = planned.get("AUTONOMOUS_TOKEN_MODE");
+  const autonomousOk = autonomous !== undefined && autonomous.trim().toLowerCase() !== "off";
+  // ENABLE_POOL_DISCOVERY=true is converted away by design, so a planned
+  // config can only satisfy the fallen-angel prereq via autonomous mode.
+  return autonomousOk ? null : FALLEN_ANGEL_PREREQ_MESSAGE;
+}
+
+function migratePlanWarnings(planned: ReadonlyMap<string, string>): string[] {
+  const warnings: string[] = [];
+  const fallenWarning = fallenAngelPlanWarning(planned);
+  if (fallenWarning) warnings.push(fallenWarning);
+  for (const cluster of INERT_CLUSTERS) {
+    const members = [...planned.keys()].filter(
+      (k) => k.startsWith(cluster.prefix) && k !== cluster.enabledKey,
+    );
+    const enabledVal = planned.get(cluster.enabledKey);
+    const enabledOn = enabledVal !== undefined && parseConfigBoolean(enabledVal) === true;
+    if (cluster.enabledKey === "FALLEN_ANGEL_ENABLED") {
+      if (members.length > 0 && enabledVal === undefined) {
+        warnings.push(
+          `${members[0]} has no effect until FALLEN_ANGEL_ENABLED=true (opt-in lane: enable via profile or FALLEN_ANGEL_ENABLED=true; discovery prerequisite: ENABLE_POOL_DISCOVERY=true (paper) or AUTONOMOUS_TOKEN_MODE!=off)`,
+        );
+      }
+      continue;
+    }
+    if (members.length > 0 && !enabledOn) {
+      warnings.push(
+        `${cluster.prefix}* keys set but ${cluster.enabledKey} is off — inert until ${cluster.enabledKey}=true (opt-in lane: enable via profile or ${cluster.enabledKey}=true)`,
+      );
+    }
+  }
+  return warnings;
+}
+
+function migrateVersionFields(fromVersion: number, acknowledged: boolean) {
+  const { steps, broken } = migrationStepsInPath(fromVersion);
+  const breakingChanges = steps.flatMap((s) =>
+    s.breakingChanges.length > 0 ? [...s.breakingChanges] : s.breaking ? [s.title] : [],
+  );
+  let breaking: boolean;
+  try {
+    breaking = isBreakingMigrationPath(fromVersion);
+  } catch {
+    breaking = breakingChanges.length > 0;
+  }
+  return {
+    breaking,
+    breakingChanges,
+    chainBroken: broken,
+    requiresManualAcknowledge: fromVersion < MIN_AUTO_MIGRATE_VERSION,
+    acknowledged,
+  };
+}
+
+export function buildMigratePlan(
+  entries: ReadonlyArray<MigrateInventoryEntry>,
+  opts: {
+    readonly acknowledged?: boolean;
+    readonly fromVersion?: number;
+  } = {},
+): MigrateBuild {
+  const fromVersion = opts.fromVersion ?? 0;
+  const versionFields = migrateVersionFields(fromVersion, opts.acknowledged === true);
+  const acc: MigrateAccum = {
+    envOut: new Map<string, string>(),
+    yamlOut: new Map<string, string>(),
+    commentedDefaults: [],
+    move: [],
+    drop: [],
+    quarantine: [],
+    seen: new Set<string>(),
+    intentionalEmpty: new Set<string>(INTENTIONAL_EMPTY_KEYS),
+    watchlistPresent: entries.some((e) => e.key === "WATCHLIST_POOLS" && e.value.trim() !== ""),
+    changes: 0,
+  };
+  for (const entry of entries) processMigrateEntry(acc, entry);
+
+  const planned = new Map<string, string>([...acc.yamlOut, ...acc.envOut]);
+  const plan: MigratePlan = {
+    fromVersion,
+    toVersion: CURRENT_CONFIG_VERSION,
+    breaking: versionFields.breaking,
+    breakingChanges: versionFields.breakingChanges,
+    requiresManualAcknowledge: versionFields.requiresManualAcknowledge,
+    acknowledged: versionFields.acknowledged,
+    move: acc.move,
+    drop: acc.drop,
+    quarantine: acc.quarantine,
+    warnings: migratePlanWarnings(planned),
+  };
+  return {
+    plan,
+    envOut: acc.envOut,
+    yamlOut: acc.yamlOut,
+    commentedDefaults: acc.commentedDefaults,
+    changes: acc.changes,
+    chainBroken: versionFields.chainBroken,
+  };
+}
+
+function yamlScalar(value: string): string {
+  if (/^(true|false)$/.test(value) || /^-?\d+(\.\d+)?$/.test(value)) return value;
+  if (/^[A-Za-z0-9._\-/:]+$/.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+export function serializeMigratedEnv(
+  envOut: ReadonlyMap<string, string>,
+  commentedDefaults: ReadonlyArray<{ key: string; value: string }>,
+): string {
+  const lines: string[] = [CONFIG_VERSION_MARKER(CURRENT_CONFIG_VERSION)];
+  for (const [key, value] of envOut) lines.push(`${key}=${value}`);
+  if (commentedDefaults.length > 0) {
+    lines.push("", "# Engine defaults (were active pins; uncomment to pin):");
+    for (const d of commentedDefaults) lines.push(`# ${d.key}=${d.value}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function serializeMigratedYaml(yamlOut: ReadonlyMap<string, string>): string {
+  const lines: string[] = [CONFIG_VERSION_MARKER(CURRENT_CONFIG_VERSION)];
+  for (const key of [...yamlOut.keys()].sort())
+    lines.push(`${key}: ${yamlScalar(yamlOut.get(key)!)}`);
+  if (yamlOut.size === 0) lines.push("# (no tuning keys)");
+  return `${lines.join("\n")}\n`;
+}
+
+export interface MigrateOptions {
+  readonly from?: string | undefined;
+  readonly dryRun?: boolean | undefined;
+  readonly force?: boolean | undefined;
+  readonly acknowledgeBreaking?: boolean | undefined;
+  readonly configDir?: string | undefined;
+  readonly envPath?: string | undefined;
+  readonly yamlPath?: string | undefined;
+}
+
+export interface MigrateReport {
+  readonly plan: MigratePlan;
+  readonly applied: boolean;
+  readonly backups: ReadonlyArray<string>;
+  readonly alreadyMigrated: boolean;
+}
+
+/** Refusal carrying the documented exit code 2 (needs-ack / no-backup / broken chain). */
+export class MigrateRefusedError extends Error {
+  readonly exitCode = 2;
+}
+
+function backupFile(path: string, ts: number, backups: string[]): void {
+  const backupPath = `${path}.bak.${ts}`;
+  writeFileSync(backupPath, readFileSync(path, "utf8"), { mode: 0o600, flag: "wx" });
+  chmodSync(backupPath, 0o600);
+  backups.push(backupPath);
+}
+
+function writeFile0600(path: string, content: string): void {
+  writeFileSync(path, content, { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+interface MigratePaths {
+  readonly configDir: string;
+  readonly envPath: string;
+  readonly yamlPath: string;
+}
+
+function resolveMigratePaths(opts: MigrateOptions): MigratePaths {
+  const configDir = opts.configDir ?? getPrismConfigDir();
+  return {
+    configDir,
+    envPath: opts.envPath ?? getPrismEnvPath(),
+    yamlPath: opts.yamlPath ?? configYamlPath(configDir),
+  };
+}
+
+interface MigrateInventory {
+  readonly entries: MigrateInventoryEntry[];
+  readonly envText: string | undefined;
+  readonly yamlText: string | undefined;
+}
+
+interface ConfigVersionSources {
+  envText?: string;
+  yamlText?: string;
+}
+
+function inventoryFromEnvText(envText: string): MigrateInventoryEntry[] {
+  const entries: MigrateInventoryEntry[] = [];
+  for (const [key, value] of parseDotEnvText(envText)) {
+    entries.push({ key, value, source: "env" });
+  }
+  return entries;
+}
+
+function appendYamlInventoryEntries(entries: MigrateInventoryEntry[], configDir: string): void {
+  const seenKeys = new Set(entries.map((e) => e.key));
+  for (const [key, value] of loadConfigYamlValues(configDir).values) {
+    if (!seenKeys.has(key)) entries.push({ key, value, source: "yaml" });
+  }
+}
+
+function readActiveInventory(paths: MigratePaths): MigrateInventory {
+  let envText: string | undefined;
+  const entries: MigrateInventoryEntry[] = [];
+  if (existsSync(paths.envPath)) {
+    envText = readFileSync(paths.envPath, "utf8");
+    entries.push(...inventoryFromEnvText(envText));
+  }
+  if (existsSync(paths.yamlPath)) appendYamlInventoryEntries(entries, paths.configDir);
+  return { entries, envText, yamlText: undefined };
+}
+
+function readMigrateInventory(opts: MigrateOptions, paths: MigratePaths): MigrateInventory {
+  if (opts.from !== undefined) {
+    if (!existsSync(opts.from)) throw new Error(`--from file not found: ${opts.from}`);
+    // NOTE: inventory uses parseDotEnvText (the config-show parser). It is
+    // line-based: no multiline values, no variable interpolation, quotes
+    // stripped naively — values needing those features stay hand-migrated.
+    const envText = readFileSync(opts.from, "utf8");
+    const yamlText = existsSync(paths.yamlPath) ? readFileSync(paths.yamlPath, "utf8") : undefined;
+    return { entries: inventoryFromEnvText(envText), envText, yamlText };
+  }
+  const active = readActiveInventory(paths);
+  const yamlText = existsSync(paths.yamlPath) ? readFileSync(paths.yamlPath, "utf8") : undefined;
+  return { entries: active.entries, envText: active.envText, yamlText };
+}
+
+function detectInventoryVersion(inventory: MigrateInventory): number {
+  const sources: ConfigVersionSources = {};
+  if (inventory.envText !== undefined) sources.envText = inventory.envText;
+  if (inventory.yamlText !== undefined) sources.yamlText = inventory.yamlText;
+  return detectConfigVersion(sources);
+}
+
+function assertMigrateAllowed(
+  build: MigrateBuild,
+  opts: MigrateOptions,
+  fromVersion: number,
+  dryRun: boolean,
+  alreadyMigrated: boolean,
+): void {
+  if (dryRun || alreadyMigrated) return;
+  if (build.chainBroken) {
+    throw new MigrateRefusedError(
+      `Refusing to migrate: no complete migration step chain from version ${fromVersion} to ${CURRENT_CONFIG_VERSION} (fail-safe; nothing written).`,
+    );
+  }
+  if (build.plan.requiresManualAcknowledge && opts.acknowledgeBreaking !== true) {
+    const changesList =
+      build.plan.breakingChanges.length > 0
+        ? build.plan.breakingChanges.map((c) => `  - ${c}`).join("\n")
+        : "  - (see migration steps)";
+    throw new MigrateRefusedError(
+      [
+        "Refusing to apply breaking config migration without acknowledgement.",
+        `Detected config version: ${fromVersion} (target: ${CURRENT_CONFIG_VERSION})`,
+        "Breaking changes:",
+        changesList,
+        "A human must run the exact command (agents must not pass this silently):",
+        "  prism config migrate --acknowledge-breaking",
+        "Preview first with: prism config migrate --dry-run",
+      ].join("\n"),
+    );
+  }
+}
+
+interface ApplyMigrateResult {
+  readonly applied: boolean;
+  readonly backups: string[];
+}
+
+function applyMigrate(
+  build: MigrateBuild,
+  paths: MigratePaths,
+  inventory: MigrateInventory,
+): ApplyMigrateResult {
+  const ts = Date.now();
+  mkdirSync(dirname(paths.envPath), { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(paths.yamlPath), { recursive: true, mode: 0o700 });
+  // Secrets must never land in config.yaml even if classification drifts.
+  for (const key of build.yamlOut.keys()) {
+    if (isSecretConfigKey(key)) {
+      build.envOut.set(key, build.yamlOut.get(key)!);
+      build.yamlOut.delete(key);
+    }
+  }
+  const backups: string[] = [];
+  let applied = false;
+  const desiredEnv = serializeMigratedEnv(build.envOut, build.commentedDefaults);
+  if (inventory.envText !== desiredEnv) {
+    if (existsSync(paths.envPath)) backupFile(paths.envPath, ts, backups);
+    writeFile0600(paths.envPath, desiredEnv);
+    applied = true;
+  }
+  const desiredYaml = serializeMigratedYaml(build.yamlOut);
+  const incumbentYaml = existsSync(paths.yamlPath)
+    ? readFileSync(paths.yamlPath, "utf8")
+    : undefined;
+  if (build.yamlOut.size > 0 || incumbentYaml !== undefined) {
+    if (incumbentYaml !== desiredYaml) {
+      if (existsSync(paths.yamlPath)) backupFile(paths.yamlPath, ts, backups);
+      writeFile0600(paths.yamlPath, desiredYaml);
+      applied = true;
+    }
+  }
+  return { applied, backups };
+}
+
+export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
+  const paths = resolveMigratePaths(opts);
+  const inventory = readMigrateInventory(opts, paths);
+  const fromVersion = detectInventoryVersion(inventory);
+  const build = buildMigratePlan(inventory.entries, {
+    acknowledged: opts.acknowledgeBreaking === true,
+    fromVersion,
+  });
+  const dryRun = opts.dryRun === true;
+  const alreadyMigrated = build.changes === 0 && fromVersion >= CURRENT_CONFIG_VERSION;
+  assertMigrateAllowed(build, opts, fromVersion, dryRun, alreadyMigrated);
+  if (dryRun || alreadyMigrated) {
+    return { plan: build.plan, applied: false, backups: [], alreadyMigrated };
+  }
+  const { applied, backups } = applyMigrate(build, paths, inventory);
+  return { plan: build.plan, applied, backups, alreadyMigrated };
+}
+
+function formatMigrateJson(report: MigrateReport): string {
+  return JSON.stringify(
+    {
+      plan: {
+        fromVersion: report.plan.fromVersion,
+        toVersion: report.plan.toVersion,
+        breaking: report.plan.breaking,
+        breakingChanges: report.plan.breakingChanges,
+        requiresManualAcknowledge: report.plan.requiresManualAcknowledge,
+        acknowledged: report.plan.acknowledged,
+        move: report.plan.move,
+        drop: report.plan.drop,
+        quarantine: report.plan.quarantine,
+        warnings: report.plan.warnings,
+      },
+      applied: report.applied,
+      alreadyMigrated: report.alreadyMigrated,
+      backups: report.backups,
+    },
+    null,
+    2,
+  );
+}
+
+function migrateMoveLines(plan: MigratePlan): string[] {
+  const lines: string[] = [];
+  for (const m of plan.move) {
+    const renamed = m.renamedFrom ? ` (renamed from ${m.renamedFrom})` : "";
+    const via = m.via ? ` [via: ${m.via}]` : "";
+    lines.push(`  ${m.key}: ${m.from} -> ${m.to}${renamed}${via}`);
+  }
+  return lines;
+}
+
+function sectionedLines(title: string, itemLines: ReadonlyArray<string>): string[] {
+  return itemLines.length > 0 ? [title, ...itemLines] : [];
+}
+
+function formatMigrateHuman(report: MigrateReport): string {
+  const { plan } = report;
+  const lines: string[] = [
+    `Config migration plan: v${plan.fromVersion} -> v${plan.toVersion}${plan.breaking ? " (BREAKING)" : ""}`,
+  ];
+  if (plan.breakingChanges.length > 0) {
+    lines.push("Breaking changes:");
+    for (const c of plan.breakingChanges) lines.push(`  - ${c}`);
+  }
+  lines.push(...sectionedLines("Move:", migrateMoveLines(plan)));
+  lines.push(
+    ...sectionedLines(
+      "Drop:",
+      plan.drop.map((d) => `  ${d.key} — ${d.reason}`),
+    ),
+  );
+  lines.push(
+    ...sectionedLines(
+      "Quarantine (excluded, never carried over):",
+      plan.quarantine.map((q) => `  ${q.key} — ${q.reason}`),
+    ),
+  );
+  lines.push(
+    ...sectionedLines(
+      "Warnings:",
+      plan.warnings.map((w) => `  ${w}`),
+    ),
+  );
+  if (report.alreadyMigrated) lines.push("Already migrated — nothing to do.");
+  else if (report.applied)
+    lines.push(`Applied. Backups: ${report.backups.join(", ") || "(none needed)"}`);
+  lines.push("Next steps: prism config show · prism doctor · restart the engine to apply.");
+  return lines.join("\n");
+}
+
+export function formatMigrateReport(
+  report: MigrateReport,
+  opts: { readonly json?: boolean } = {},
+): string {
+  return opts.json === true ? formatMigrateJson(report) : formatMigrateHuman(report);
+}
+
+// ── Rollback ────────────────────────────────────────────────────────────────
+
+export interface ConfigBackupGroup {
+  readonly timestamp: string;
+  readonly envBackup?: string;
+  readonly yamlBackup?: string;
+}
+
+export function listConfigBackups(
+  opts: {
+    readonly configDir?: string | undefined;
+    readonly envPath?: string | undefined;
+    readonly yamlPath?: string | undefined;
+  } = {},
+): ConfigBackupGroup[] {
+  const configDir = opts.configDir ?? getPrismConfigDir();
+  const envPath = opts.envPath ?? getPrismEnvPath();
+  const yamlPath = opts.yamlPath ?? configYamlPath(configDir);
+  const groups = new Map<string, { envBackup?: string; yamlBackup?: string }>();
+  const scan = (filePath: string, kind: "envBackup" | "yamlBackup"): void => {
+    const dir = dirname(filePath);
+    if (!existsSync(dir)) return;
+    const prefix = `${basename(filePath)}.bak.`;
+    for (const entry of readdirSync(dir)) {
+      if (!entry.startsWith(prefix)) continue;
+      const ts = entry.slice(prefix.length);
+      const group = groups.get(ts) ?? {};
+      group[kind] = join(dir, entry);
+      groups.set(ts, group);
+    }
+  };
+  scan(envPath, "envBackup");
+  scan(yamlPath, "yamlBackup");
+  return [...groups.entries()]
+    .map(([timestamp, g]) => ({ timestamp, ...g }))
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+}
+
+export interface RollbackReport {
+  readonly dryRun: boolean;
+  readonly timestamp: string;
+  readonly restored: ReadonlyArray<{ from: string; to: string }>;
+  readonly safetyBackups: ReadonlyArray<string>;
+  readonly version: number | undefined;
+}
+
+function chooseBackupGroup(
+  groups: ReadonlyArray<ConfigBackupGroup>,
+  timestamp: string | undefined,
+): ConfigBackupGroup {
+  if (timestamp !== undefined) {
+    const found = groups.find((g) => g.timestamp === timestamp);
+    if (found) return found;
+    throw new MigrateRefusedError(
+      `No backup set with timestamp "${timestamp}". Available: ${groups.map((g) => g.timestamp).join(", ")}`,
+    );
+  }
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const group = groups[i]!;
+    if (group.envBackup !== undefined && group.yamlBackup !== undefined) return group;
+  }
+  return groups[groups.length - 1]!;
+}
+
+function restoreBackupGroup(
+  chosen: ConfigBackupGroup,
+  envPath: string,
+  yamlPath: string,
+  dryRun: boolean,
+): RollbackReport {
+  const restored: Array<{ from: string; to: string }> = [];
+  if (chosen.envBackup) restored.push({ from: chosen.envBackup, to: envPath });
+  if (chosen.yamlBackup) restored.push({ from: chosen.yamlBackup, to: yamlPath });
+  if (dryRun) {
+    const version = chosen.envBackup
+      ? detectConfigVersion({ envText: readFileSync(chosen.envBackup, "utf8") })
+      : undefined;
+    return { dryRun, timestamp: chosen.timestamp, restored, safetyBackups: [], version };
+  }
+  const safetyBackups: string[] = [];
+  const ts = Date.now();
+  for (const r of restored) {
+    if (existsSync(r.to)) backupFile(r.to, ts, safetyBackups);
+  }
+  let version: number | undefined;
+  for (const r of restored) {
+    const content = readFileSync(r.from, "utf8");
+    writeFile0600(r.to, content);
+    if (r.to === envPath) version = detectConfigVersion({ envText: content });
+  }
+  return { dryRun, timestamp: chosen.timestamp, restored, safetyBackups, version };
+}
+
+export function runRollback(
+  opts: {
+    readonly timestamp?: string | undefined;
+    readonly dryRun?: boolean | undefined;
+    readonly configDir?: string | undefined;
+    readonly envPath?: string | undefined;
+    readonly yamlPath?: string | undefined;
+  } = {},
+): RollbackReport {
+  const configDir = opts.configDir ?? getPrismConfigDir();
+  const envPath = opts.envPath ?? getPrismEnvPath();
+  const yamlPath = opts.yamlPath ?? configYamlPath(configDir);
+  const groups = listConfigBackups({ configDir, envPath, yamlPath });
+  if (groups.length === 0) {
+    throw new MigrateRefusedError(
+      "No config backups found to roll back to (looked for <file>.bak.<timestamp> next to .env/config.yaml). Nothing to restore.",
+    );
+  }
+  const chosen = chooseBackupGroup(groups, opts.timestamp);
+  return restoreBackupGroup(chosen, envPath, yamlPath, opts.dryRun === true);
+}
+
+interface MigrateActionOpts {
+  dryRun?: boolean;
+  from?: string;
+  json?: boolean;
+  force?: boolean;
+  acknowledgeBreaking?: boolean;
+  rollback?: boolean | string;
+}
+
+function printRollbackReport(report: RollbackReport, json: boolean): void {
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else if (report.dryRun) {
+    console.log(
+      `Dry-run rollback: would restore backup set ${report.timestamp}:\n${report.restored.map((r) => `  ${r.from} -> ${r.to}`).join("\n")}`,
+    );
+  } else {
+    console.log(
+      `Rolled back to backup set ${report.timestamp} (config version ${report.version ?? "unknown"}). Safety backups: ${report.safetyBackups.join(", ") || "(none)"}`,
+    );
+    for (const r of report.restored) console.log(`  ${r.from} -> ${r.to}`);
+  }
+}
+
+function handleMigrateAction(opts: MigrateActionOpts): void {
+  try {
+    if (opts.rollback !== undefined) {
+      const report = runRollback({
+        timestamp: opts.rollback === true || opts.rollback === false ? undefined : opts.rollback,
+        dryRun: opts.dryRun === true,
+      });
+      printRollbackReport(report, opts.json === true);
+      return;
+    }
+    const report = runMigrate({
+      from: opts.from,
+      dryRun: opts.dryRun === true,
+      force: opts.force === true,
+      acknowledgeBreaking: opts.acknowledgeBreaking === true,
+    });
+    console.log(formatMigrateReport(report, { json: opts.json === true }));
+    if (report.alreadyMigrated) console.log("Already migrated.");
+  } catch (err) {
+    if (err instanceof MigrateRefusedError) {
+      console.error(err.message);
+      process.exitCode = 2;
+      return;
+    }
+    console.error(`Migration failed: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  }
+}
+
+const migrateCommand = new Command("migrate")
+  .description(
+    "Migrate legacy .env-pin config to the layered system (.env secrets + config.yaml tuning)",
+  )
+  .option(
+    "--dry-run",
+    "Print the plan only — write nothing (always allowed, even for breaking paths)",
+  )
+  .option("--from <path>", "Inventory this .env file instead of the active config files")
+  .option("--json", "Machine-readable plan JSON (secret values never included)")
+  .option("--force", "Apply despite plan warnings")
+  .option(
+    "--acknowledge-breaking",
+    "Human acknowledgement for a breaking migration path (flag-only; agents must not pass silently)",
+  )
+  .option(
+    "--rollback [<timestamp>]",
+    "Restore timestamped config backups (latest complete pair by default)",
+  )
+  .addHelpText(
+    "after",
+    `
+Old -> new:
+  active strategy pins in .env      -> engine defaults (commented block) or config.yaml tuning
+  secrets mixed with tuning in .env -> secrets/RPC stay .env (0600), tuning -> config.yaml
+  unknown/typo keys                 -> quarantined (listed, never carried over)
+Agents: always --dry-run first and read the plan JSON.
+Exit codes: 0 ok/no-op · 2 refused (needs --acknowledge-breaking, broken chain, or no backup) · 1 other errors.
+Breaking paths require a human to run: prism config migrate --acknowledge-breaking`,
+  )
+  .action((opts: MigrateActionOpts) => handleMigrateAction(opts));
+
 export const configCommand = new Command("config")
   .description(
     "Inspect or edit config (precedence: env > .env > config.yaml > DB > defaults; secrets stay in .env)",
+  )
+  .addHelpText(
+    "after",
+    `
+Opt-in lanes FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER are profile-selected
+only — enable via a profile or MARKET_SCAN_*/LAUNCH_* flags, never by default.`,
   )
   .addCommand(showCommand)
   .addCommand(profileCommand)
   .addCommand(listCommand)
   .addCommand(getCommand)
   .addCommand(setCommand)
-  .addCommand(unsetCommand);
+  .addCommand(unsetCommand)
+  .addCommand(migrateCommand);

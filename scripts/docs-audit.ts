@@ -26,7 +26,7 @@
  * Exit code 1 means a doc makes a claim the repo no longer supports. Fix the
  * doc (or the allowlist entry, with a reason) instead of deleting the check.
  */
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
@@ -385,6 +385,231 @@ function envExampleValueViolations(): Violation[] {
         doc: ".env.example",
         claim: name,
         reason: `example value ${raw} differs from config-service default ${String(codeDefault)}`,
+      });
+    }
+  }
+  return violations;
+}
+
+// ─── Profile + config-completeness checks ─────────────────────────────────────
+
+/**
+ * Every env var name config-service actually reads: first string argument of
+ * the loader helpers (`validatedNumber`/`validatedBoolean`/`validatedEnum`)
+ * and of Effect `Config.*` calls. `process.env` meta/test reads (NODE_ENV,
+ * VITEST) and path helpers (PRISM_CONFIG_DIR/PRISM_DATA_DIR, read via
+ * engine/paths.ts rather than a Config loader) are deliberately outside this
+ * extraction scope.
+ */
+function configServiceEnvNames(): Set<string> {
+  const names = new Set<string>();
+  if (!existsSync("engine/config-service.ts")) return names;
+  const text = readFileSync("engine/config-service.ts", "utf8");
+  const loader =
+    /(?:validatedNumber|validatedBoolean|validatedEnum|Config\.(?:Boolean|String|Number))\(\s*"([A-Z][A-Z0-9_]*)"/g;
+  for (const match of text.matchAll(loader)) names.add(match[1] ?? "");
+  return names;
+}
+
+interface NumberBounds {
+  readonly min: number | null;
+  readonly max: number | null;
+}
+
+/** `validatedNumber` bounds, sample-parsed like `validatedNumberDefaults`. */
+function validatedNumberBounds(): Map<string, NumberBounds> {
+  const bounds = new Map<string, NumberBounds>();
+  if (!existsSync("engine/config-service.ts")) return bounds;
+  const normalized = readFileSync("engine/config-service.ts", "utf8").replace(/\s+/g, " ");
+  const call = /validatedNumber\(\s*"([A-Z][A-Z0-9_]*)"\s*,([^)]*)\)/g;
+  for (const match of normalized.matchAll(call)) {
+    const args = (match[2] ?? "").split(",");
+    bounds.set(match[1] ?? "", {
+      min: finiteNumber(args[0] ?? ""),
+      max: args.length > 2 ? finiteNumber(args[2] ?? "") : null,
+    });
+  }
+  return bounds;
+}
+
+interface ProfileEntry {
+  readonly key: string;
+  readonly rawValue: string;
+}
+
+function profileEntries(path: string): ProfileEntry[] {
+  const entries: ProfileEntry[] = [];
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const match = /^([A-Z][A-Z0-9_]*):\s*(.+?)\s*$/.exec(line.trim());
+    if (!match) continue;
+    entries.push({ key: match[1] ?? "", rawValue: (match[2] ?? "").replace(/^["']|["']$/g, "") });
+  }
+  return entries;
+}
+
+function isTrueValue(raw: string): boolean {
+  return raw === "true" || raw === "1";
+}
+
+/**
+ * `<PREFIX>_THRESHOLD*` keys are inert unless a matching `<PREFIX>_ENABLED`
+ * is also set true in the same profile (REALIZED_PNL_HALT_THRESHOLD_USD ->
+ * REALIZED_PNL_HALT_ENABLED, POOL_PNL_KILL_SWITCH_THRESHOLD_USD ->
+ * POOL_PNL_KILL_SWITCH_ENABLED). A trailing `_SOL` segment on the prefix
+ * (REALIZED_PNL_HALT_SOL_THRESHOLD) resolves to the same master switch.
+ * Only candidate switches that config-service actually reads count.
+ */
+function thresholdSwitchCandidates(key: string, envNames: ReadonlySet<string>): string[] {
+  const at = key.indexOf("_THRESHOLD");
+  if (at < 0) return [];
+  const base = key.slice(0, at);
+  const bases = base.endsWith("_SOL") ? [base, base.slice(0, -"_SOL".length)] : [base];
+  return bases.map((p) => `${p}_ENABLED`).filter((candidate) => envNames.has(candidate));
+}
+
+interface ProfileAuditContext {
+  readonly envNames: ReadonlySet<string>;
+  readonly bounds: ReadonlyMap<string, NumberBounds>;
+  readonly byKey: ReadonlyMap<string, string>;
+}
+
+function profileBoundsViolations(
+  path: string,
+  entry: ProfileEntry,
+  bounds: ReadonlyMap<string, NumberBounds>,
+): Violation[] {
+  const value = finiteNumber(entry.rawValue);
+  const b = bounds.get(entry.key);
+  if (value === null || b === undefined) return [];
+  const violations: Violation[] = [];
+  if (b.min !== null && value < b.min) {
+    violations.push({
+      doc: path,
+      claim: entry.key,
+      reason: `value ${entry.rawValue} below validatedNumber min ${String(b.min)}`,
+    });
+  }
+  if (b.max !== null && value > b.max) {
+    violations.push({
+      doc: path,
+      claim: entry.key,
+      reason: `value ${entry.rawValue} above validatedNumber max ${String(b.max)}`,
+    });
+  }
+  return violations;
+}
+
+function profileThresholdViolation(
+  path: string,
+  entry: ProfileEntry,
+  ctx: ProfileAuditContext,
+): Violation[] {
+  const switches = thresholdSwitchCandidates(entry.key, ctx.envNames);
+  if (!entry.key.includes("_THRESHOLD") || switches.length === 0) return [];
+  const enabled = switches.some((s) => isTrueValue(ctx.byKey.get(s) ?? ""));
+  if (enabled) return [];
+  return [
+    {
+      doc: path,
+      claim: entry.key,
+      reason: `threshold without ${switches.join(" or ")}=true in same profile (inert dead knob)`,
+    },
+  ];
+}
+
+function profileEntryViolations(
+  path: string,
+  entry: ProfileEntry,
+  ctx: ProfileAuditContext,
+): Violation[] {
+  if (!ctx.envNames.has(entry.key)) {
+    return [
+      {
+        doc: path,
+        claim: entry.key,
+        reason: "profile key never read by config-service (dead knob)",
+      },
+    ];
+  }
+  return [
+    ...profileBoundsViolations(path, entry, ctx.bounds),
+    ...profileThresholdViolation(path, entry, ctx),
+  ];
+}
+
+function profileViolations(): Violation[] {
+  if (!existsSync("profiles")) return [];
+  const envNames = configServiceEnvNames();
+  const bounds = validatedNumberBounds();
+  const files = readdirSync("profiles")
+    .filter((f) => f.endsWith(".yaml") || f.endsWith(".yml"))
+    .sort();
+  const violations: Violation[] = [];
+  for (const file of files) {
+    const path = `profiles/${file}`;
+    const entries = profileEntries(path);
+    const ctx: ProfileAuditContext = {
+      envNames,
+      bounds,
+      byKey: new Map(entries.map((e) => [e.key, e.rawValue])),
+    };
+    for (const entry of entries) {
+      violations.push(...profileEntryViolations(path, entry, ctx));
+    }
+  }
+  return violations;
+}
+
+/**
+ * Env names exempt from the both-files completeness rule. Keep this tight:
+ * an entry is a claim the canonical name is documented elsewhere in the pair.
+ * - TYPESAFEAI_API: legacy alias for TYPESAFE_API_KEY (Jev); the canonical
+ *   key is documented in both files.
+ */
+const CONFIG_DOC_ALLOWLIST: ReadonlyMap<string, string> = new Map([
+  ["TYPESAFEAI_API", "legacy TYPESAFE_API_KEY alias; canonical key documented in both files"],
+]);
+
+function configCompletenessViolations(): Violation[] {
+  const violations: Violation[] = [];
+  const docText = existsSync("docs/environment.md")
+    ? readFileSync("docs/environment.md", "utf8")
+    : "";
+  const exampleText = existsSync(".env.example") ? readFileSync(".env.example", "utf8") : "";
+  for (const name of [...configServiceEnvNames()].sort()) {
+    if (CONFIG_DOC_ALLOWLIST.has(name)) continue;
+    if (!docText.includes(name)) {
+      violations.push({
+        doc: "docs/environment.md",
+        claim: name,
+        reason: "config-service env var missing from docs/environment.md",
+      });
+    }
+    if (!exampleText.includes(name)) {
+      violations.push({
+        doc: ".env.example",
+        claim: name,
+        reason: "config-service env var missing from .env.example",
+      });
+    }
+  }
+  return violations;
+}
+
+function migrationDocViolations(): Violation[] {
+  if (!existsSync("docs/environment.md")) return [];
+  const text = readFileSync("docs/environment.md", "utf8");
+  const violations: Violation[] = [];
+  for (const needle of [
+    "prism config migrate",
+    "--acknowledge-breaking",
+    "prism config migrate --rollback",
+  ]) {
+    if (!text.includes(needle)) {
+      violations.push({
+        doc: "docs/environment.md",
+        claim: needle,
+        reason: "migration contract string missing (see Migrating an existing box)",
       });
     }
   }
@@ -870,6 +1095,9 @@ function checkDocs(entries: DocEntry[]): Violation[] {
     ...duplicateViolations(entries),
     ...envExampleViolations(source),
     ...envExampleValueViolations(),
+    ...profileViolations(),
+    ...configCompletenessViolations(),
+    ...migrationDocViolations(),
   ];
 }
 

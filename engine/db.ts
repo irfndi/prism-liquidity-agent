@@ -194,26 +194,32 @@ function verifyVecMemoryTable(db: Database, vecLoaded: boolean): void {
   sqliteVecEverFailed = true;
 }
 
+function chmodDbFiles(dbPath: string): void {
+  // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
+  // metadata; on multi-user boxes they must not be world-readable (sqlite
+  // creates them 644 under a default umask). Best-effort, never fatal.
+  if (dbPath === ":memory:") return;
+  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    try {
+      fs.chmodSync(p, 0o600);
+    } catch {
+      // File may not exist yet (wal/shm) or fs may not support modes.
+    }
+  }
+}
+
 export function createDatabase(dbPath = "./prism.db"): Database {
   setupCustomSQLite();
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
-  // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
-  // metadata; on multi-user boxes they must not be world-readable (sqlite
-  // creates them 644 under a default umask). Best-effort, never fatal.
-  if (dbPath !== ":memory:") {
-    for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-      try {
-        fs.chmodSync(p, 0o600);
-      } catch {
-        // File may not exist yet (wal/shm) or fs may not support modes.
-      }
-    }
-  }
+  chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
   runMigrations(db);
   verifyVecMemoryTable(db, vecLoaded);
+  // Repeat after migrations/first writes: WAL mode creates -wal/-shm lazily,
+  // so the pre-migration pass above cannot chmod files that do not exist yet.
+  chmodDbFiles(dbPath);
   return db;
 }
 

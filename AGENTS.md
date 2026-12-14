@@ -351,11 +351,17 @@ Bun.YAML, flat ENV-key leaves under section headings) installed via
 `prism config profile <path>`; inspect/verify any layer with
 `prism config show` (redacted, per-layer attribution + shadow warnings) —
 never hand-edit overlapping drop-ins, where systemd silently wins over
-the `.env` file on duplicate keys. Repo profiles are YAML:
+the `.env` file on duplicate keys. Existing boxes migrate with
+`prism config migrate` (see `docs/environment.md` → "Migrating an existing
+box"; below v1 the version gate refuses to apply until a human passes
+`--acknowledge-breaking`). Repo profiles are YAML:
 `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`,
 `profiles/paper-aggressive.yaml`, `profiles/paper-meme.yaml` (early-meme
 lane capital-curve experiment: $300 paper portfolio, $50 tickets, mint-runner
-exemption on, expected-profit priced over a 1h hold).
+exemption on, expected-profit priced over a 1h hold),
+`profiles/paper-fallen-angel.yaml`, `profiles/paper-rotation.yaml`,
+`profiles/paper-autonomous-shadow.yaml`, and `profiles/paper-recovery.yaml`
+(DRAFT — requires `prism config profile --force`).
 
 ## Common gotchas
 

@@ -78,10 +78,14 @@ Use the pinned form when you need a specific release version (CI, reproducible d
 git clone https://github.com/irfndi/prism-liquidity-agent
 cd prism-liquidity-agent
 bun install
-bun run dev          # during development (routes through cli/index.ts dev)
 prism setup --non-interactive --rpc-url=https://your-paid-rpc.example.com
+bun run dev          # during development (routes through cli/index.ts dev)
 prism dev              # or the CLI directly in a source checkout
 ```
+
+Existing installs: do not re-run setup over a working layout — see
+`docs/environment.md` ("Migrating an existing box") and run
+`prism config migrate --dry-run` first.
 
 Development requires Bun >= 1.4.0. The checked-in `bunfig.toml` files use Bun's
 isolated linker and shared global virtual store, reducing duplicated dependency

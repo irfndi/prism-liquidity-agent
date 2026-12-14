@@ -1,7 +1,11 @@
 # paper-recovery — DRAFT approximation of the "selling exhaustion + buyer
 # return, wide asymmetric range" strat. NOT installed: pending the offline
 # ex-ante test (GeckoTerminal OHLCV reconstruction) verdict.
-# Apply via: prism config profile profiles/paper-recovery.yaml  (secrets stay in .env)
+# Install requires: prism config profile --force profiles/paper-recovery.yaml
+# Portfolio basis: $300 (PAPER_PORTFOLIO_USD pinned below; NOT the $10K default).
+# RPC pacing: RPC_MIN_INTERVAL_MS=250 public-safe default; paid Helius in .env.
+# Lanes: mass = market-scan/TA/IL/fee-compounding. Opt-in lanes SELECTED: none
+# (runner/launch/hot-window/fallen-angel all OFF below, explicitly).
 #
 # Approximation limits vs the literal strat (documented, not hidden):
 # - Prism ranges are symmetric half-widths around the active bin; the
@@ -50,6 +54,9 @@ MIN_REENTRY_COOLDOWN_MS: 7200000
 TRAILING_STOP_PCT: 0.20
 VOLUME_AUTH_THRESHOLD: 0.55
 MIN_FEE_IL_RATIO: 1.2
+# Halt defaults OFF in code — threshold alone is inert without this.
+REALIZED_PNL_HALT_ENABLED: true
 REALIZED_PNL_HALT_THRESHOLD_USD: -60
 ENABLE_SNAPSHOT_CAPTURE: true
-RPC_MIN_INTERVAL_MS: 100
+# Public-safe pacing (code default 250); paid-Helius override belongs in .env.
+RPC_MIN_INTERVAL_MS: 250

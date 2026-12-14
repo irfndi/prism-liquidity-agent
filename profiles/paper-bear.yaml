@@ -8,6 +8,12 @@
 # window, no fallen angels. Capital-protection gates at their defaults.
 # Apply as: prism config profile profiles/paper-bear.yaml && prism dev
 # Promote: ≥100 paper closes halt-green (REALIZED_PNL_HALT) before any live use.
+# Portfolio basis: $10,000 code default (PAPER_PORTFOLIO_USD not pinned here).
+# RPC pacing: RPC_MIN_INTERVAL_MS=250 is the public-safe code default; paid
+# Helius users may override it in .env only.
+# Lanes: mass features every profile shares = market-scan, TA gates, IL
+# protection, fee compounding. Opt-in lanes SELECTED by this profile: none
+# (runner/launch/hot-window/fallen-angel/rotation all OFF below, explicitly).
 SCAN_INTERVAL_MS: 60000
 MARKET_SCAN_ENABLED: true
 MARKET_SCAN_REFRESH_INTERVAL_MS: 600000
@@ -69,7 +75,8 @@ OOR_COOLDOWN_MS: 14400000
 REPEAT_OOR_COOLDOWN_MS: 43200000
 MAX_OOR_COOLDOWN_EXITS: 3
 ENABLE_POOL_DISCOVERY: false
-RPC_MIN_INTERVAL_MS: 100
+# Public-safe pacing (code default 250); paid-Helius override belongs in .env.
+RPC_MIN_INTERVAL_MS: 250
 ENABLE_SNAPSHOT_CAPTURE: true
 IL_PROTECTION_ENABLED: true
 MIN_FEE_IL_RATIO: 1.2

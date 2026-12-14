@@ -1,0 +1,669 @@
+/**
+ * Config CLI surface tests: setup hygiene, dev preflight booleans/gate,
+ * doctor downgrades/warnings, profile install guards, and the versioned
+ * `prism config migrate` (breaking gate + rollback). Temp dirs ONLY —
+ * never the operator's real .env/config.yaml.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { createHash } from "crypto";
+import { spawnSync } from "child_process";
+import { fileURLToPath } from "url";
+
+import {
+  buildEnvContent,
+  resolvePoolSource,
+  looksLikePlaceholderKey,
+  maskedRpcHost,
+  setupSummaryLines,
+  type SetupAnswers,
+} from "../cli/setup.js";
+import { isLiveMode, evaluateFirstRunGate } from "../cli/dev-preflight.js";
+import { isTelemetryOptedIn, reportDevStartTelemetry } from "../cli/dev-telemetry.js";
+import {
+  isPaperTrading,
+  fallenAngelPrereqCheck,
+  checkConfigWarnings,
+  findUnknownConfigKeys,
+  checkHeliusApiKey,
+  FALLEN_ANGEL_PREREQ_MESSAGE,
+} from "../cli/doctor.js";
+import {
+  runMigrate,
+  runRollback,
+  listConfigBackups,
+  formatMigrateReport,
+  MigrateRefusedError,
+  clampMessage,
+  nearestKnownKey,
+  runProfileInstall,
+  diffProfileValues,
+} from "../cli/config.js";
+import { findDbConfigSpec, parseDbConfigValue } from "../engine/db-config.js";
+
+let tmp = "";
+
+function mkTmp(): string {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prism-config-cli-"));
+  return tmp;
+}
+
+function sha256(file: string): string {
+  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+function modeOf(file: string): number {
+  return fs.statSync(file).mode & 0o777;
+}
+
+async function withEnv(
+  updates: Record<string, string | undefined>,
+  fn: () => Promise<void> | void,
+): Promise<void> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of Object.keys(updates)) {
+    saved.set(key, process.env[key]);
+    const value = updates[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+beforeEach(() => {
+  mkTmp();
+});
+
+afterEach(() => {
+  if (tmp && fs.existsSync(tmp)) fs.rmSync(tmp, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+
+// ── setup ───────────────────────────────────────────────────────────────────
+
+const baseAnswers: SetupAnswers = {
+  heliusKey: "realkey123456789",
+  walletKey: "",
+  watchlistPools: "",
+  paperTrading: true,
+  rpcUrl: "",
+  rpcFallbackUrl: "",
+  jupiterApiKey: "",
+  poolSource: "market-scan",
+  idleRedeploy: false,
+  autoSwapEntry: false,
+};
+
+describe("setup buildEnvContent hygiene", () => {
+  it("writes only HELIUS_API_KEY (no derived SOLANA_RPC_URL) and no active strategy pins", () => {
+    const content = buildEnvContent(baseAnswers);
+    expect(content.split("\n")[0]).toBe("# prism-config-version: 1");
+    expect(content).toContain("HELIUS_API_KEY=realkey123456789");
+    expect(content).not.toMatch(/^SOLANA_RPC_URL=/m);
+    for (const key of [
+      "SCAN_INTERVAL_MS",
+      "MIN_POOL_TVL_USD",
+      "MIN_FEE_IL_RATIO",
+      "TVL_DROP_EXIT_PCT",
+      "VOLUME_AUTH_THRESHOLD",
+      "MAX_OPEN_POSITIONS",
+      "CONFIDENCE_THRESHOLD",
+      "TRAILING_STOP_PCT",
+    ]) {
+      expect(content).not.toMatch(new RegExp(`^${key}=`, "m"));
+      expect(content).toContain(`# ${key}=`);
+    }
+    expect(content).not.toContain("SOLANA_RPC_FALLBACK_URL=");
+    expect(content).not.toContain("JUPITER_API_KEY=");
+    expect(content).not.toContain("WALLET_PRIVATE_KEY=");
+    expect(content).toContain("MARKET_SCAN_ENABLED=true");
+    expect(content).not.toContain("ENABLE_POOL_DISCOVERY=true");
+  });
+
+  it("writes an explicit custom RPC URL when given", () => {
+    const content = buildEnvContent({ ...baseAnswers, rpcUrl: "https://rpc.example.com" });
+    expect(content).toContain("SOLANA_RPC_URL=https://rpc.example.com");
+  });
+
+  it("discovery source writes ENABLE_POOL_DISCOVERY only when explicitly chosen", () => {
+    const content = buildEnvContent({ ...baseAnswers, poolSource: "discovery" });
+    expect(content).toContain("ENABLE_POOL_DISCOVERY=true");
+    expect(content).not.toContain("MARKET_SCAN_ENABLED=true");
+  });
+
+  it("watchlist source writes the watchlist pools", () => {
+    const pool = "So11111111111111111111111111111111111111112";
+    const content = buildEnvContent({
+      ...baseAnswers,
+      poolSource: "watchlist",
+      watchlistPools: pool,
+    });
+    expect(content).toContain(`WATCHLIST_POOLS=${pool}`);
+  });
+
+  it("--idle-redeploy / --auto-swap-entry write their keys and appear in the summary", () => {
+    const answers: SetupAnswers = { ...baseAnswers, idleRedeploy: true, autoSwapEntry: true };
+    const content = buildEnvContent(answers);
+    expect(content).toContain("IDLE_REDEPLOY_ENABLED=true");
+    expect(content).toContain("AUTO_SWAP_ENTRY=true");
+    const summary = setupSummaryLines(answers).join("\n");
+    expect(summary).toContain("IDLE_REDEPLOY_ENABLED=true");
+    expect(summary).toContain("AUTO_SWAP_ENTRY=true");
+    expect(summary).toContain("Pool source: market-scan");
+    expect(summary).toContain("prism doctor");
+  });
+
+  it("resolvePoolSource: flag wins, watchlist implies watchlist, blank defaults to market-scan, invalid is null", () => {
+    expect(resolvePoolSource(undefined, "")).toBe("market-scan");
+    expect(resolvePoolSource(undefined, "pool1")).toBe("watchlist");
+    expect(resolvePoolSource("discovery", "")).toBe("discovery");
+    expect(resolvePoolSource("market-scan", "pool1")).toBe("market-scan");
+    expect(resolvePoolSource(undefined, "", "discovery")).toBe("discovery");
+    expect(resolvePoolSource("bogus", "")).toBeNull();
+  });
+
+  it("placeholder Helius keys are detected; masked host never leaks the key", () => {
+    expect(looksLikePlaceholderKey("your-key-here")).toBe(true);
+    expect(looksLikePlaceholderKey("test123")).toBe(true);
+    expect(looksLikePlaceholderKey("a1b2c3d4e5f6g7h8")).toBe(false);
+    const host = maskedRpcHost(baseAnswers);
+    expect(host).toContain("helius-rpc.com");
+    expect(host).not.toContain("realkey123456789");
+  });
+});
+
+// ── dev preflight / telemetry ───────────────────────────────────────────────
+
+describe("dev preflight boolean unification", () => {
+  it("isLiveMode: off/n/false/0 (any case) count as live; everything else is paper", () => {
+    for (const raw of ["false", "0", "no", "off", "n", "OFF", "False", "NO"]) {
+      expect(isLiveMode(raw), raw).toBe(true);
+    }
+    for (const raw of ["true", "yes", "on", "1", "y", "", "garbage", undefined]) {
+      expect(isLiveMode(raw), String(raw)).toBe(false);
+    }
+  });
+
+  it("first-run gate refuses no-pool-source with exact setup commands, unless allowed", () => {
+    const empty = { watchlistPools: [], enablePoolDiscovery: false };
+    const refused = evaluateFirstRunGate(empty, false);
+    expect(refused.allowed).toBe(false);
+    expect(refused.message).toContain("prism setup --non-interactive --pool-source=market-scan");
+    expect(refused.message).toContain("--allow-empty-scan");
+    expect(evaluateFirstRunGate(empty, true).allowed).toBe(true);
+    expect(
+      evaluateFirstRunGate({ watchlistPools: ["abc"], enablePoolDiscovery: false }, false).allowed,
+    ).toBe(true);
+    expect(
+      evaluateFirstRunGate(
+        { watchlistPools: [], marketScanEnabled: true, enablePoolDiscovery: false },
+        false,
+      ).allowed,
+    ).toBe(true);
+    expect(
+      evaluateFirstRunGate({ watchlistPools: [], enablePoolDiscovery: true }, false).allowed,
+    ).toBe(true);
+  });
+});
+
+describe("dev telemetry opt-in", () => {
+  it("isTelemetryOptedIn follows PRISM_TELEMETRY", () => {
+    expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "true" })).toBe(true);
+    expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "1" })).toBe(true);
+    expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "off" })).toBe(false);
+    expect(isTelemetryOptedIn({})).toBe(false);
+  });
+
+  it("reportDevStartTelemetry is silent (no ping, no warn) when not opted in", async () => {
+    const ping = vi.fn(async () => true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await withEnv({ PRISM_TELEMETRY: undefined }, async () => {
+      await reportDevStartTelemetry("u1", ping);
+    });
+    expect(ping).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("reportDevStartTelemetry warns on ping failure when opted in", async () => {
+    const ping = vi.fn(async () => false);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await withEnv({ PRISM_TELEMETRY: "true" }, async () => {
+      await reportDevStartTelemetry("u1", ping);
+    });
+    expect(ping).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalled();
+  });
+});
+
+// ── doctor ──────────────────────────────────────────────────────────────────
+
+describe("doctor checks", () => {
+  it("isPaperTrading: off/n/OFF are live", async () => {
+    for (const raw of ["off", "n", "OFF", "false", "0", "no"]) {
+      await withEnv({ PAPER_TRADING: raw }, () => {
+        expect(isPaperTrading(), raw).toBe(false);
+      });
+    }
+    for (const raw of ["true", "yes", "on", "1", "y", ""]) {
+      await withEnv({ PAPER_TRADING: raw }, () => {
+        expect(isPaperTrading(), raw).toBe(true);
+      });
+    }
+    await withEnv({ PAPER_TRADING: undefined }, () => {
+      expect(isPaperTrading()).toBe(true);
+    });
+  });
+
+  it("fallen-angel prereq: warns when lane on without discovery, passes when satisfied", () => {
+    const warn = fallenAngelPrereqCheck({
+      fallenAngelEnabled: true,
+      enablePoolDiscovery: false,
+      paperTrading: true,
+      autonomousTokenMode: "off",
+    });
+    expect(warn.status).toBe("warn");
+    expect(warn.message).toBe(FALLEN_ANGEL_PREREQ_MESSAGE);
+    const withDiscovery = fallenAngelPrereqCheck({
+      fallenAngelEnabled: true,
+      enablePoolDiscovery: true,
+      paperTrading: true,
+      autonomousTokenMode: "off",
+    });
+    expect(withDiscovery.status).toBe("pass");
+    const withAutonomous = fallenAngelPrereqCheck({
+      fallenAngelEnabled: true,
+      enablePoolDiscovery: false,
+      paperTrading: true,
+      autonomousTokenMode: "canary",
+    });
+    expect(withAutonomous.status).toBe("pass");
+    const laneOff = fallenAngelPrereqCheck({
+      fallenAngelEnabled: false,
+      enablePoolDiscovery: false,
+      paperTrading: true,
+      autonomousTokenMode: "off",
+    });
+    expect(laneOff.status).toBe("pass");
+  });
+
+  it("config-warnings check surfaces collector entries", () => {
+    expect(checkConfigWarnings([]).status).toBe("pass");
+    const warn = checkConfigWarnings([
+      { name: "SCAN_INTERVAL_MS", raw: "soon", applied: "600000" },
+    ]);
+    expect(warn.status).toBe("warn");
+    expect(warn.message).toContain("SCAN_INTERVAL_MS");
+    expect(warn.message).toContain("600000");
+  });
+
+  it("findUnknownConfigKeys lists unknown keys per layer", () => {
+    const known = new Set(["MIN_POOL_TVL_USD", "SCAN_INTERVAL_MS"]);
+    const found = findUnknownConfigKeys(
+      { ".env": ["MIN_POOL_TVL_USD", "NOPE_KEY"], "config.yaml": ["SCAN_INTERVAL_MS"] },
+      known,
+    );
+    expect(found).toEqual([{ layer: ".env", keys: ["NOPE_KEY"] }]);
+  });
+
+  it("Helius key failure downgrades to WARN when primary RPC is non-Helius", async () => {
+    const failingProbe = async () => ({ ok: false, status: 401, error: "HTTP 401" });
+    await withEnv(
+      { HELIUS_API_KEY: "key123456789", SOLANA_RPC_URL: "https://rpc.example.com" },
+      async () => {
+        const result = await checkHeliusApiKey(failingProbe);
+        expect(result.status).toBe("warn");
+        expect(result.message).toContain("non-Helius");
+      },
+    );
+    await withEnv(
+      {
+        HELIUS_API_KEY: "key123456789",
+        SOLANA_RPC_URL: "https://mainnet.helius-rpc.com/?api-key=zzz",
+      },
+      async () => {
+        const result = await checkHeliusApiKey(failingProbe);
+        expect(result.status).toBe("fail");
+      },
+    );
+  });
+});
+
+// ── config set clamp / suggestions ──────────────────────────────────────────
+
+describe("config set clamp reporting", () => {
+  it("reports clamped-from values against spec bounds", () => {
+    const maxSpec = findDbConfigSpec("TVL_DROP_EXIT_PCT")!;
+    expect(clampMessage(maxSpec, "5", parseDbConfigValue(maxSpec, "5")!)).toBe(
+      "Clamped TVL_DROP_EXIT_PCT from 5 to max 1.",
+    );
+    const minSpec = findDbConfigSpec("SCAN_INTERVAL_MS")!;
+    expect(clampMessage(minSpec, "5", parseDbConfigValue(minSpec, "5")!)).toBe(
+      "Clamped SCAN_INTERVAL_MS from 5 to min 10000.",
+    );
+    expect(clampMessage(maxSpec, "0.5", parseDbConfigValue(maxSpec, "0.5")!)).toBeNull();
+  });
+
+  it("nearestKnownKey suggests typos and stays silent when far off", () => {
+    expect(nearestKnownKey("MIN_POOL_TVL_US")).toBe("MIN_POOL_TVL_USD");
+    expect(nearestKnownKey("ABC_DE", ["ABC_DEF", "XYZ"])).toBe("ABC_DEF");
+    expect(nearestKnownKey("ZZZZZZ", ["ABC_DEF"])).toBeUndefined();
+  });
+});
+
+// ── profile install ─────────────────────────────────────────────────────────
+
+describe("profile install", () => {
+  function profileSetup() {
+    const configDir = path.join(tmp, "cfg");
+    fs.mkdirSync(configDir, { recursive: true });
+    const envPath = path.join(configDir, ".env");
+    fs.writeFileSync(envPath, "MIN_POOL_TVL_USD=60000\nPAPER_TRADING=true\n", { mode: 0o600 });
+    const dest = path.join(configDir, "config.yaml");
+    fs.writeFileSync(dest, "MAX_OPEN_POSITIONS: 9\n", { mode: 0o644 });
+    fs.chmodSync(dest, 0o644);
+    return { configDir, envPath, dest };
+  }
+
+  it("shadow report + backup + chmod 0600 on install", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const src = path.join(tmp, "mine.yaml");
+    fs.writeFileSync(src, "MIN_POOL_TVL_USD: 75000\nSCAN_INTERVAL_MS: 120000\n");
+    const result = runProfileInstall(src, { configDir, envPath });
+    expect(result.ok).toBe(true);
+    expect(result.messages.join("\n")).toContain("shadowed by .env: MIN_POOL_TVL_USD");
+    expect(result.backupPath).toBeDefined();
+    expect(fs.existsSync(result.backupPath!)).toBe(true);
+    expect(modeOf(result.backupPath!)).toBe(0o600);
+    expect(modeOf(dest)).toBe(0o600);
+    expect(fs.readFileSync(dest, "utf8")).toContain("MIN_POOL_TVL_USD: 75000");
+  });
+
+  it("refuses unknown keys with a nearest-match suggestion and writes nothing", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const before = sha256(dest);
+    const src = path.join(tmp, "typo.yaml");
+    fs.writeFileSync(src, "MIN_POOL_TVL_US: 5\n");
+    const result = runProfileInstall(src, { configDir, envPath });
+    expect(result.ok).toBe(false);
+    expect(result.messages.join("\n")).toContain("did you mean MIN_POOL_TVL_USD");
+    expect(sha256(dest)).toBe(before);
+  });
+
+  it("--dry-run writes nothing and creates no backup", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const before = sha256(dest);
+    const src = path.join(tmp, "dry.yaml");
+    fs.writeFileSync(src, "SCAN_INTERVAL_MS: 99999\n");
+    const result = runProfileInstall(src, { configDir, envPath, dryRun: true });
+    expect(result.ok).toBe(true);
+    expect(result.dryRun).toBe(true);
+    expect(sha256(dest)).toBe(before);
+    expect(fs.readdirSync(configDir).some((f) => f.includes(".bak."))).toBe(false);
+  });
+
+  it("diffProfileValues reports added/changed keys only", () => {
+    const incumbent = new Map([
+      ["A", "1"],
+      ["B", "2"],
+    ]);
+    const incoming = new Map([
+      ["A", "1"],
+      ["B", "3"],
+      ["C", "4"],
+    ]);
+    expect(diffProfileValues(incumbent, incoming)).toEqual(["~ B: 2 -> 3", "+ C=4"]);
+  });
+
+  it("paper guard refuses paper-* profiles on a live box", async () => {
+    const { configDir, envPath, dest } = profileSetup();
+    fs.writeFileSync(envPath, "PAPER_TRADING=false\n", { mode: 0o600 });
+    const before = sha256(dest);
+    const src = path.join(tmp, "paper-test.yaml");
+    fs.writeFileSync(src, "SCAN_INTERVAL_MS: 120000\n");
+    await withEnv({ PAPER_TRADING: undefined }, () => {
+      const result = runProfileInstall(src, { configDir, envPath });
+      expect(result.ok).toBe(false);
+      expect(result.messages.join("\n")).toContain("PAPER_TRADING=false");
+    });
+    expect(sha256(dest)).toBe(before);
+  });
+
+  it("DRAFT profiles require --force", () => {
+    const { configDir, envPath } = profileSetup();
+    const src = path.join(tmp, "draft.yaml");
+    fs.writeFileSync(src, "# DRAFT — NOT installed\nMIN_POOL_TVL_USD: 75000\n");
+    const refused = runProfileInstall(src, { configDir, envPath });
+    expect(refused.ok).toBe(false);
+    expect(refused.messages.join("\n")).toContain("--force");
+    const forced = runProfileInstall(src, { configDir, envPath, force: true });
+    expect(forced.ok).toBe(true);
+  });
+
+  it("bare names resolve via ./profiles/<name>", () => {
+    const { configDir, envPath } = profileSetup();
+    const cwd = path.join(tmp, "cwd");
+    fs.mkdirSync(path.join(cwd, "profiles"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, "profiles", "bundled.yaml"), "SCAN_INTERVAL_MS: 120000\n");
+    const result = runProfileInstall("bundled", { configDir, envPath, cwd });
+    expect(result.ok).toBe(true);
+    expect(result.resolvedPath).toContain(path.join("profiles", "bundled.yaml"));
+  });
+});
+
+// ── migrate ─────────────────────────────────────────────────────────────────
+
+const OLD_ENV = [
+  "HELIUS_API_KEY=supersecretvalue123",
+  "WALLET_PRIVATE_KEY=walletsecretvalue456",
+  "ENTRY_SIZE_FLOOR_USD=10",
+  "MIN_POOL_TVL_USD=75000",
+  "SOLANA_RPC_FALLBACK_URL=",
+  "STABLECOIN_MINTS=",
+  "FEE_IL_RATIO=9.9",
+  "ENABLE_POOL_DISCOVERY=true",
+  "FALLEN_ANGEL_MIN_TVL_USD=12345",
+  "",
+].join("\n");
+
+function migratePaths() {
+  const configDir = path.join(tmp, "cfg");
+  fs.mkdirSync(configDir, { recursive: true });
+  return {
+    configDir,
+    envPath: path.join(configDir, ".env"),
+    yamlPath: path.join(configDir, "config.yaml"),
+  };
+}
+
+describe("prism config migrate", () => {
+  it("dry-run: zero writes, correct classification, JSON carries no secret values", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    fs.writeFileSync(envPath, OLD_ENV, { mode: 0o600 });
+    fs.writeFileSync(yamlPath, "MAX_OPEN_POSITIONS: 7\n");
+    const envBefore = sha256(envPath);
+    const yamlBefore = sha256(yamlPath);
+
+    const report = runMigrate({ dryRun: true, configDir, envPath, yamlPath });
+    expect(report.applied).toBe(false);
+    expect(sha256(envPath)).toBe(envBefore);
+    expect(sha256(yamlPath)).toBe(yamlBefore);
+    expect(report.plan.fromVersion).toBe(0);
+    expect(report.plan.toVersion).toBe(1);
+    expect(report.plan.breaking).toBe(true);
+    expect(report.plan.breakingChanges.length).toBeGreaterThan(0);
+    expect(report.plan.requiresManualAcknowledge).toBe(true);
+    expect(report.plan.acknowledged).toBe(false);
+
+    const parent = report.plan;
+    expect(parent.quarantine.map((q) => q.key)).toContain("FEE_IL_RATIO");
+    expect(parent.drop.map((d) => d.key)).toContain("ENTRY_SIZE_FLOOR_USD");
+    expect(parent.drop.map((d) => d.key)).toContain("SOLANA_RPC_FALLBACK_URL");
+    expect(parent.move).toContainEqual(
+      expect.objectContaining({ key: "MARKET_SCAN_ENABLED", renamedFrom: "ENABLE_POOL_DISCOVERY" }),
+    );
+    expect(parent.move).toContainEqual(
+      expect.objectContaining({ key: "MIN_POOL_TVL_USD", to: "config.yaml", via: "db-settable" }),
+    );
+    expect(parent.warnings.join("\n")).toContain("has no effect until FALLEN_ANGEL_ENABLED=true");
+
+    const json = formatMigrateReport(report, { json: true });
+    expect(json).not.toContain("supersecretvalue123");
+    expect(json).not.toContain("walletsecretvalue456");
+    interface MigrateJsonReport {
+      plan: { fromVersion: number };
+      applied: boolean;
+    }
+    // SAFETY: The JSON under test is produced by formatMigrateReport above in this same test, so its shape is established locally.
+    const parsed = JSON.parse(json) as MigrateJsonReport;
+    expect(parsed.plan.fromVersion).toBe(0);
+    expect(parsed.applied).toBe(false);
+  });
+
+  it("apply without acknowledgement refuses (exit-2 error) before any backup/write", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    fs.writeFileSync(envPath, OLD_ENV, { mode: 0o600 });
+    const before = sha256(envPath);
+    let caught: unknown;
+    try {
+      runMigrate({ configDir, envPath, yamlPath });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(MigrateRefusedError);
+    if (caught instanceof Error) {
+      expect(caught.message).toContain("prism config migrate --acknowledge-breaking");
+    }
+    expect(sha256(envPath)).toBe(before);
+    expect(fs.readdirSync(configDir).some((f) => f.includes(".bak."))).toBe(false);
+    expect(fs.existsSync(yamlPath)).toBe(false);
+  });
+
+  it("apply with acknowledgement migrates, stamps v1, backs up 0600; rerun is a no-op", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    fs.writeFileSync(envPath, OLD_ENV, { mode: 0o600 });
+    fs.writeFileSync(yamlPath, "MAX_OPEN_POSITIONS: 7\n");
+
+    const report = runMigrate({ acknowledgeBreaking: true, configDir, envPath, yamlPath });
+    expect(report.applied).toBe(true);
+    expect(report.plan.acknowledged).toBe(true);
+    expect(report.backups.length).toBeGreaterThan(0);
+    for (const b of report.backups) expect(modeOf(b)).toBe(0o600);
+
+    const envContent = fs.readFileSync(envPath, "utf8");
+    const yamlContent = fs.readFileSync(yamlPath, "utf8");
+    expect(envContent.split("\n")[0]).toBe("# prism-config-version: 1");
+    expect(yamlContent.split("\n")[0]).toBe("# prism-config-version: 1");
+    expect(envContent).toContain("HELIUS_API_KEY=supersecretvalue123");
+    expect(envContent).toContain("WALLET_PRIVATE_KEY=walletsecretvalue456");
+    expect(envContent).toMatch(/^STABLECOIN_MINTS=$/m);
+    expect(envContent).not.toMatch(/^ENTRY_SIZE_FLOOR_USD=/m);
+    expect(envContent).toContain("# ENTRY_SIZE_FLOOR_USD=10");
+    expect(envContent).not.toContain("SOLANA_RPC_FALLBACK_URL");
+    expect(envContent).not.toMatch(/^ENABLE_POOL_DISCOVERY=/m);
+    expect(yamlContent).toContain("MIN_POOL_TVL_USD: 75000");
+    expect(yamlContent).toContain("FALLEN_ANGEL_MIN_TVL_USD: 12345");
+    expect(yamlContent).toContain("MARKET_SCAN_ENABLED: true");
+    expect(yamlContent).toContain("MAX_OPEN_POSITIONS: 7");
+    expect(envContent + yamlContent).not.toContain("FEE_IL_RATIO");
+    expect(modeOf(envPath)).toBe(0o600);
+    expect(modeOf(yamlPath)).toBe(0o600);
+
+    // Idempotent rerun.
+    const envHash = sha256(envPath);
+    const yamlHash = sha256(yamlPath);
+    const rerun = runMigrate({ configDir, envPath, yamlPath });
+    expect(rerun.alreadyMigrated).toBe(true);
+    expect(rerun.applied).toBe(false);
+    expect(sha256(envPath)).toBe(envHash);
+    expect(sha256(yamlPath)).toBe(yamlHash);
+  });
+
+  it("rollback restores the original fixture and keeps a safety backup", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    fs.writeFileSync(envPath, OLD_ENV, { mode: 0o600 });
+    fs.writeFileSync(yamlPath, "MAX_OPEN_POSITIONS: 7\n");
+    runMigrate({ acknowledgeBreaking: true, configDir, envPath, yamlPath });
+
+    // Dry-run rollback writes nothing.
+    const migratedHash = sha256(envPath);
+    const dry = runRollback({ dryRun: true, configDir, envPath, yamlPath });
+    expect(dry.dryRun).toBe(true);
+    expect(sha256(envPath)).toBe(migratedHash);
+
+    const groups = listConfigBackups({ configDir, envPath, yamlPath });
+    expect(groups.length).toBeGreaterThan(0);
+
+    const report = runRollback({ configDir, envPath, yamlPath });
+    expect(report.safetyBackups.length).toBeGreaterThan(0);
+    expect(fs.readFileSync(envPath, "utf8")).toBe(OLD_ENV);
+    expect(report.version).toBe(0);
+  });
+
+  it("rollback with no backups refuses with exit-2 error", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    expect(() => runRollback({ configDir, envPath, yamlPath })).toThrow(MigrateRefusedError);
+  });
+
+  it("pre-stamped v1 fixture is already migrated (no writes)", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    const content = "# prism-config-version: 1\nHELIUS_API_KEY=abc123\n";
+    fs.writeFileSync(envPath, content, { mode: 0o600 });
+    const before = sha256(envPath);
+    const report = runMigrate({ configDir, envPath, yamlPath });
+    expect(report.alreadyMigrated).toBe(true);
+    expect(report.applied).toBe(false);
+    expect(sha256(envPath)).toBe(before);
+  });
+
+  it("--from inventories an external file without touching active files on dry-run", () => {
+    const { configDir, envPath, yamlPath } = migratePaths();
+    const from = path.join(tmp, "old.env");
+    fs.writeFileSync(from, OLD_ENV);
+    const report = runMigrate({ from, dryRun: true, configDir, envPath, yamlPath });
+    expect(report.plan.quarantine.map((q) => q.key)).toContain("FEE_IL_RATIO");
+    expect(fs.existsSync(envPath)).toBe(false);
+    expect(fs.existsSync(yamlPath)).toBe(false);
+  });
+});
+
+// ── postinstall ─────────────────────────────────────────────────────────────
+
+describe("scripts/postinstall.js", () => {
+  it("writes a minimal stamped .env (0600, 0700 dir) and prints next steps", () => {
+    const script = fileURLToPath(new URL("../scripts/postinstall.js", import.meta.url));
+    const configDir = path.join(tmp, "postinstall-cfg");
+    const env: Record<string, string | undefined> =
+      process.platform === "win32"
+        ? { ...process.env, PRISM_CONFIG_DIR: configDir }
+        : {
+            ...process.env,
+            PRISM_CONFIG_DIR: configDir,
+            PRISM_ENV_PATH: path.join(configDir, ".env"),
+          };
+    delete env.PRISM_TELEMETRY;
+    env.PRISM_API_URL = "http://127.0.0.1:9";
+    const result = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const envPath = path.join(configDir, ".env");
+    expect(fs.existsSync(envPath)).toBe(true);
+    expect(modeOf(envPath)).toBe(0o600);
+    if (process.platform !== "win32") expect(modeOf(configDir)).toBe(0o700);
+    const content = fs.readFileSync(envPath, "utf8");
+    expect(content.split("\n")[0]).toBe("# prism-config-version: 1");
+    expect(content).toContain("PAPER_TRADING=true");
+    expect(content).not.toMatch(/^SCAN_INTERVAL_MS=/m);
+    expect(content).toContain("# SCAN_INTERVAL_MS=600000");
+    expect(result.stdout).toContain("prism setup");
+    expect(result.stdout).toContain(envPath);
+  });
+});

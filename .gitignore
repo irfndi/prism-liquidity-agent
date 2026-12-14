@@ -89,3 +89,15 @@ native/tla/*_TTrace_*
 
 # Lean build output (native/lean)
 .lake/
+
+# Operator-local secrets/identity at repo root (never track; root-anchored so
+# same-named files in subdirs are unaffected). Configs are tracked in git;
+# secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not
+# wired in CI.
+/config.yaml
+/credentials.json
+/wallet.json
+/install-id
+/agent-id
+/opencode.json
+/.dev.vars

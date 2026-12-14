@@ -27,12 +27,12 @@ describe("normalizeHeliusUrl", () => {
     expect(normalized).toBe(true);
   });
 
-  it("replaces all occurrences of api_key=", () => {
+  it("replaces all occurrences of api_key= (mismatched second key is stale → configured key)", () => {
     const { url, normalized } = normalizeHeliusUrl(
       "https://mainnet.helius-rpc.com/?api_key=abc&api_key=def",
       "abc",
     );
-    expect(url).toBe("https://mainnet.helius-rpc.com/?api-key=abc&api-key=def");
+    expect(url).toBe("https://mainnet.helius-rpc.com/?api-key=abc&api-key=abc");
     expect(normalized).toBe(true);
   });
 

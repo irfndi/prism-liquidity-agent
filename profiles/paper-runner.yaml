@@ -5,6 +5,13 @@
 # fee-density + drift floor.
 # Apply as: prism config profile profiles/paper-runner.yaml && prism dev
 # Promote: keep ROTATION off until 100+ paper closes stay halt-green.
+# Portfolio basis: $10,000 code default (PAPER_PORTFOLIO_USD not pinned here).
+# RPC pacing: RPC_MIN_INTERVAL_MS=250 is the public-safe code default; paid
+# Helius users may override it in .env only.
+# Lanes: mass features every profile shares = market-scan, TA gates, IL
+# protection, fee compounding. Opt-in lanes SELECTED by this profile:
+# MARKET_SCAN_RUNNER + LAUNCH (scan + execution). OFF here: rotation,
+# hot-window, fallen-angel.
 SCAN_INTERVAL_MS: 60000
 MARKET_SCAN_ENABLED: true
 MARKET_SCAN_REFRESH_INTERVAL_MS: 600000
@@ -26,6 +33,9 @@ MARKET_SCAN_MAX_BIN_STEP: 120
 # as the A/B control.
 LAUNCH_SCAN_ENABLED: true
 LAUNCH_EXECUTION_ENABLED: true
+# Stated explicitly: defaults true inside off lane — stated so flipping
+# execution isn't a silent scale-in inheritance.
+LAUNCH_RUNNER_SCALE_IN_ENABLED: true
 LAUNCH_SCAN_MAX_AGE_HOURS: 24
 LAUNCH_SCAN_UNIVERSE_SIZE: 500
 # Runner lane only — rotation OFF
@@ -34,7 +44,6 @@ MARKET_SCAN_RUNNER_MIN_FEE_APR: 500
 MARKET_SCAN_RUNNER_MIN_DRIFT_BINS: -8
 MARKET_SCAN_RUNNER_CONFIRM_CYCLES: 2
 MARKET_SCAN_ROTATION_ENABLED: false
-MARKET_SCAN_ROTATION_ARM_MS: 1800000
 # Other high-yield lanes stay OFF until measured (launch lane is ON above)
 HOT_WINDOW_ENABLED: false
 FALLEN_ANGEL_ENABLED: false
@@ -69,10 +78,14 @@ OOR_COOLDOWN_MS: 14400000
 REPEAT_OOR_COOLDOWN_MS: 43200000
 MAX_OOR_COOLDOWN_EXITS: 3
 ENABLE_POOL_DISCOVERY: false
-RPC_MIN_INTERVAL_MS: 100
+# Public-safe pacing (code default 250); paid-Helius override belongs in .env.
+RPC_MIN_INTERVAL_MS: 250
 ENABLE_SNAPSHOT_CAPTURE: true
 IL_PROTECTION_ENABLED: true
 MIN_FEE_IL_RATIO: 1.2
 VOLUME_AUTH_THRESHOLD: 0.70
 CONFIDENCE_THRESHOLD: 0.65
 MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS: -8
+# PAPER-ONLY: do not set PAPER_TRADING here; promote only after ≥100
+# halt-green closes. Installing this profile against a PAPER_TRADING=false
+# .env runs this LIVE.
