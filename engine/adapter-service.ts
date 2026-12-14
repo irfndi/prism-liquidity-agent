@@ -1575,8 +1575,31 @@ interface ActiveBinMemo {
   /** Real human price (tokenY per tokenX) — pricePerLamport × 10^(decX - decY). */
   readonly pricePerToken: string;
   readonly fetchedAt: number;
+}
+
+interface BinsAroundMemo {
   readonly halfRange: number;
-  readonly binsAround: MeteoraDlmmBinsAround | null;
+  readonly bins: MeteoraDlmmBinsAround;
+  readonly fetchedAt: number;
+}
+
+/** Bins-around memo bounds (BR15): the ±20-bin window is reused across scan cycles. */
+export const BINS_AROUND_MEMO_MIN_TTL_MS = 60_000;
+export const BINS_AROUND_MEMO_MAX_TTL_MS = 180_000;
+
+/**
+ * TTL for the bins-around reserve snapshot (BR15). Two scan intervals keep a
+ * live window valid for the next cycle (and one grace cycle for scheduler
+ * jitter), clamped to [60s, 180s] so slow profiles do not serve stale reserves
+ * for minutes and fast profiles do not pay a window read every cycle. The
+ * active-bin price memo stays at its short 3s TTL and still refreshes per cycle.
+ */
+export function resolveBinsAroundMemoTtlMs(scanIntervalMs: number | undefined): number {
+  const scan =
+    scanIntervalMs !== undefined && Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
+      ? scanIntervalMs
+      : 600_000;
+  return Math.min(BINS_AROUND_MEMO_MAX_TTL_MS, Math.max(BINS_AROUND_MEMO_MIN_TTL_MS, scan * 2));
 }
 
 /** True when a Helius price is a finite positive USD/USDC quote. */
@@ -1657,37 +1680,21 @@ export function fallbackTokenMeta(
   return meta;
 }
 
-/** True when the cached bins-around entry covers this half-range and is fresh. */
-function isBinsAroundMemoFresh(
-  memo: ActiveBinMemo | undefined,
-  halfRange: number,
-  ttlMs: number,
-): boolean {
-  if (memo === undefined) return false;
-  if (memo.binsAround === null) return false;
-  if (memo.halfRange !== halfRange) return false;
-  return Date.now() - memo.fetchedAt < ttlMs;
-}
-
-function buildBinsAroundMemo(
+/** Active-bin snapshot from a fresh bins-around fetch (short 3s memo only). */
+function buildActiveBinMemoFromBins(
   bins: MeteoraDlmmBinsAround,
   memo: ActiveBinMemo | undefined,
-  halfRange: number,
 ): ActiveBinMemo {
   // The bins fetch carries its OWN active-bin snapshot (the SDK reads
-  // the active bin internally): align the memo with it so binId/price
-  // and binsAround always describe the SAME point in time — retaining
-  // the old binId while refreshing fetchedAt would serve a stale active
-  // bin for another TTL window, and mixing bins from a newer snapshot
-  // with the old id would be internally inconsistent.
+  // the active bin internally): align the short active-bin memo with it so
+  // binId/price always describe the same point in time. This only feeds the
+  // short-TTL active memo; the long-TTL bins-around memo owns the bins.
   const activeBinSnapshot = bins.bins.find((b) => b.binId === bins.activeBin);
   return {
     binId: bins.activeBin,
     price: activeBinSnapshot?.price ?? memo?.price ?? "",
     pricePerToken: activeBinSnapshot?.pricePerToken ?? memo?.pricePerToken ?? "",
     fetchedAt: Date.now(),
-    halfRange,
-    binsAround: bins,
   };
 }
 
@@ -3010,6 +3017,44 @@ export const makeAdapterLive = (
       const ACTIVE_BIN_MEMO_TTL_MS = 3_000;
       const activeBinMemo = new Map<string, ActiveBinMemo>();
 
+      // BR15: bins-around memo separate from the active-bin price memo. The
+      // ±20-bin reserve window (~8 KB base64 per pool) is reused across scan
+      // cycles for scanInterval-derived TTL while getPoolState still refreshes
+      // active bin/price every cycle. Keyed by pool + halfRange so a caller
+      // asking for a different window never gets the wrong slice; invalidated
+      // with the other balance/position caches on every mutating tx.
+      const binsAroundMemoTtlMs = resolveBinsAroundMemoTtlMs(config.scanIntervalMs);
+      const binsAroundMemo = new Map<string, BinsAroundMemo>();
+      let binsAroundMemoGeneration = 0;
+
+      function binsAroundMemoKey(poolAddress: string, halfRange: number): string {
+        return `${poolAddress}|${halfRange}`;
+      }
+
+      function pruneBinsAroundMemo(now: number): void {
+        for (const [key, memo] of binsAroundMemo) {
+          if (now - memo.fetchedAt >= binsAroundMemoTtlMs) {
+            binsAroundMemo.delete(key);
+          }
+        }
+      }
+
+      function recordBinsAroundMemo(
+        poolAddress: string,
+        halfRange: number,
+        bins: MeteoraDlmmBinsAround,
+        startedAt: number,
+        startedGeneration: number,
+      ): void {
+        if (startedGeneration !== binsAroundMemoGeneration) return;
+        const key = binsAroundMemoKey(poolAddress, halfRange);
+        const existing = binsAroundMemo.get(key);
+        if (existing !== undefined && existing.fetchedAt > startedAt) return;
+        const now = Date.now();
+        pruneBinsAroundMemo(now);
+        binsAroundMemo.set(key, { halfRange, bins, fetchedAt: now });
+      }
+
       // Opportunistic eviction: pools rotate out of the active set, and in
       // paper mode no mutation ever clears the memo — without pruning, dropped
       // pools' bin arrays would accumulate unboundedly. Each read prunes the
@@ -3156,7 +3201,7 @@ export const makeAdapterLive = (
             bins.push({
               binId,
               price,
-              // Every bin carries its scaled price so buildBinsAroundMemo
+              // Every bin carries its scaled price so the bins/active memo
               // never retains a stale/empty pricePerToken (BR4 review High).
               pricePerToken: pricePerTokenString(Number(price), decimalsX, decimalsY),
               xAmount: slot.xAmount,
@@ -3276,8 +3321,6 @@ export const makeAdapterLive = (
               price: sliced.price,
               pricePerToken: sliced.pricePerToken,
               fetchedAt: Date.now(),
-              halfRange: 0,
-              binsAround: null,
             });
             return sliced;
           }
@@ -3294,8 +3337,6 @@ export const makeAdapterLive = (
             price: activeBin.price,
             pricePerToken: activeBin.pricePerToken ?? activeBin.price,
             fetchedAt: Date.now(),
-            halfRange: 0,
-            binsAround: null,
           });
           return {
             binId: activeBin.binId,
@@ -3312,24 +3353,33 @@ export const makeAdapterLive = (
       ): Effect.Effect<MeteoraDlmmBinsAround, Error> {
         return Effect.gen(function* () {
           const startedAt = Date.now();
-          pruneActiveBinMemo();
-          const memo = activeBinMemo.get(poolAddress);
+          const cacheKey = binsAroundMemoKey(poolAddress, halfRange);
+          pruneBinsAroundMemo(startedAt);
+          const cached = binsAroundMemo.get(cacheKey);
           if (
-            memo !== undefined &&
-            isBinsAroundMemoFresh(memo, halfRange, ACTIVE_BIN_MEMO_TTL_MS)
+            cached !== undefined &&
+            cached.halfRange === halfRange &&
+            startedAt - cached.fetchedAt < binsAroundMemoTtlMs
           ) {
-            const cached = memo.binsAround;
-            if (cached !== null) return cached;
+            return cached.bins;
           }
+          const startedGeneration = binsAroundMemoGeneration;
           const slicedBins = yield* fetchSlicedBinsAround(poolAddress, dlmm, halfRange).pipe(
             Effect.catch(() => Effect.succeed(null)),
           );
           if (slicedBins !== null) {
-            setActiveBinMemoIfNewer(
-              poolAddress,
-              startedAt,
-              buildBinsAroundMemo(slicedBins, memo, halfRange),
-            );
+            recordBinsAroundMemo(poolAddress, halfRange, slicedBins, startedAt, startedGeneration);
+            // Only a FRESH bins snapshot may refresh the short active-bin
+            // memo; a long-TTL cache hit must not serve a stale active id to
+            // a subsequent getPoolState within the 3s window. A read that
+            // started before a mutation invalidation must not repopulate it.
+            if (startedGeneration === binsAroundMemoGeneration) {
+              setActiveBinMemoIfNewer(
+                poolAddress,
+                startedAt,
+                buildActiveBinMemoFromBins(slicedBins, activeBinMemo.get(poolAddress)),
+              );
+            }
             return slicedBins;
           }
           // Sliced read anomalous/unavailable — SDK fallback (see above).
@@ -3342,11 +3392,14 @@ export const makeAdapterLive = (
               Effect.tryPromise(() => dlmm.getBinsAroundActiveBin(halfRange, halfRange)),
             ),
           );
-          setActiveBinMemoIfNewer(
-            poolAddress,
-            startedAt,
-            buildBinsAroundMemo(bins, memo, halfRange),
-          );
+          recordBinsAroundMemo(poolAddress, halfRange, bins, startedAt, startedGeneration);
+          if (startedGeneration === binsAroundMemoGeneration) {
+            setActiveBinMemoIfNewer(
+              poolAddress,
+              startedAt,
+              buildActiveBinMemoFromBins(bins, activeBinMemo.get(poolAddress)),
+            );
+          }
           return bins;
         });
       }
@@ -4339,6 +4392,8 @@ export const makeAdapterLive = (
 
       const invalidateBalanceCaches = Effect.sync(() => {
         activeBinMemo.clear();
+        binsAroundMemo.clear();
+        binsAroundMemoGeneration += 1;
         tokenBalanceCache.clear();
         nativeSolBalanceCache = undefined;
         // Position marks read the same on-chain accounts a mutation rewrites:
@@ -6058,8 +6113,10 @@ export const makeAdapterLive = (
 
             // Real per-bin reserves from the on-chain bin arrays. The SDK fills
             // uninitialized bins with zero-amount placeholders, which is the
-            // truthful "empty bin" representation. Memoized with the active bin
-            // so getPoolState + getBinArray share one fetch pair.
+            // truthful "empty bin" representation. BR15: served from the
+            // scan-interval bins-around memo (separate from the short
+            // active-bin memo), so the ±20-bin window is shared across scan
+            // cycles while getPoolState still refreshes active bin/price.
             //
             // Bins-around FIRST (RPC dedup): its verified snapshot carries the
             // active bin id and the active slot's price, and the bounds/active
@@ -6067,9 +6124,9 @@ export const makeAdapterLive = (
             // memoizedActiveBin fetch (active slice + slot + re-read) was
             // pure duplication on the success path, worst exactly when the
             // memo had expired between getPoolState and here (cold path paid
-            // both fetches = 6-7 sliced reads). The active-bin fetch now runs
-            // only where its value is actually consumed: the failure report
-            // below, and the missing-snapshot-price fallback.
+            // both fetches = 6-7 sliced reads). On a memo hit no RPC runs; on
+            // a miss the active-bin fetch runs only where its value is consumed:
+            // the failure report below and the missing-snapshot-price fallback.
             const realBins = yield* memoizedBinsAround(poolAddress, dlmm, halfRange).pipe(
               Effect.catch((err) => {
                 logger.warn(

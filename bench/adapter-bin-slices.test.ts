@@ -8,11 +8,20 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { AdapterService } from "../engine/services.js";
-import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";
+import {
+  makeAdapterLive,
+  resolveBinsAroundMemoTtlMs,
+  type MeteoraDlmmClient,
+} from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { BIN_ARRAY_BINS_OFFSET, BIN_SLOT_SIZE, deriveBinArrayPda } from "../engine/bin-layout.js";
+import {
+  settleWireMeterResponses,
+  setWireMeterEnabled,
+  snapshotAndResetWireBytes,
+} from "../engine/wire-meter.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
 import bs58 from "bs58";
@@ -49,7 +58,7 @@ function makeFakeDlmm(): MeteoraDlmmClient {
 
 const walletKeypair = Keypair.generate();
 
-function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {
+function makeAdapterLayer(scanIntervalMs = 600_000): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
     ConfigService,
     defaultAppConfig({
@@ -60,6 +69,7 @@ function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {
       autoUpdate: false,
       paperTrading: false,
       solPriceUsd: 150,
+      scanIntervalMs,
     }),
   );
   const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
@@ -151,6 +161,8 @@ describe("sliced bin reads (BR4)", () => {
     vi.restoreAllMocks();
     getActiveBinSpy.mockClear();
     getBinsAroundSpy.mockClear();
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
   });
 
   it("getBinArray serves ±20 window from slices; SDK hot reads never called", async () => {
@@ -206,5 +218,82 @@ describe("sliced bin reads (BR4)", () => {
     } finally {
       restore();
     }
+  });
+
+  it("BR15: reuses the bins-around window across scan cycles within TTL and refetches after, measured in wire bytes", async () => {
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+    const realNow = Date.now.bind(Date);
+    let fakeNow = realNow();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    const calls: RpcCallRecord[] = [];
+    const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+      const bodyText = await new Request(input, init).text();
+      // SAFETY: stub parses only this test's own client JSON-RPC strings.
+      const body = JSON.parse(bodyText) as StubRpcBody;
+      calls.push({ method: body.method ?? "", params: body.params });
+      return handleStubRpc(body);
+    });
+    const windowSliceCalls = () =>
+      calls.filter((c) => {
+        // SAFETY: params captured from this test's stubbed JSON-RPC getAccountInfo calls.
+        const params = c.params as
+          | [string, { dataSlice?: { offset: number; length: number } }]
+          | undefined;
+        return (
+          c.method === "getAccountInfo" && params?.[1]?.dataSlice?.length === 41 * BIN_SLOT_SIZE
+        );
+      }).length;
+
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+
+            // Cycle 1 at t0: cold window + active slices, counted by meter.
+            yield* adapter.getBinArray(POOL);
+            yield* Effect.promise(() => settleWireMeterResponses());
+            const cold = snapshotAndResetWireBytes();
+            expect(cold.totals.count).toBe(3);
+            expect(cold.totals.respBytes).toBeGreaterThan(5_000);
+            expect(windowSliceCalls()).toBe(1);
+            const coldRespBytes = cold.totals.respBytes;
+
+            // Cycle 2 at scanInterval 60s (< 2x interval = 120s TTL): zero
+            // RPC calls and zero wire bytes for the bins window.
+            fakeNow += 60_000;
+            yield* adapter.getBinArray(POOL);
+            yield* Effect.promise(() => settleWireMeterResponses());
+            const warm = snapshotAndResetWireBytes();
+            expect(warm.totals.count).toBe(0);
+            expect(warm.totals.totalBytes).toBe(0);
+            expect(windowSliceCalls()).toBe(1);
+
+            // At exactly 120s (freshness is age < TTL) the memo expires and
+            // one refetched window round pays the same bytes again.
+            fakeNow += 60_000;
+            yield* adapter.getBinArray(POOL);
+            yield* Effect.promise(() => settleWireMeterResponses());
+            const expired = snapshotAndResetWireBytes();
+            expect(expired.totals.count).toBe(3);
+            expect(expired.totals.respBytes).toBe(coldRespBytes);
+            expect(windowSliceCalls()).toBe(2);
+          }),
+          makeAdapterLayer(60_000),
+        ),
+      );
+    } finally {
+      restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("BR15: clamps the bins-around TTL to [60s, 180s] from scanIntervalMs", () => {
+    expect(resolveBinsAroundMemoTtlMs(10_000)).toBe(60_000);
+    expect(resolveBinsAroundMemoTtlMs(60_000)).toBe(120_000);
+    expect(resolveBinsAroundMemoTtlMs(600_000)).toBe(180_000);
+    expect(resolveBinsAroundMemoTtlMs(undefined)).toBe(180_000);
   });
 });

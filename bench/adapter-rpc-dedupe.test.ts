@@ -324,11 +324,12 @@ describe("sliced-read RPC dedup", () => {
     expect(slicedCalls).toHaveLength(3);
   });
 
-  it("memo staleness bound: fresh below 3s, expired at exactly 3s", async () => {
+  it("BR15: bins-around memo outlives the 3s active-bin memo; active price still refetches each cycle", async () => {
     const { slicedCalls } = installRpcStub([5000]);
     const realNow = Date.now.bind(Date);
     let fakeNow = realNow();
     vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const windowReads = () => slicedCalls.filter((c) => c.length === 41 * BIN_SLOT_SIZE).length;
     try {
       await Effect.runPromise(
         Effect.provide(
@@ -336,17 +337,31 @@ describe("sliced-read RPC dedup", () => {
             const adapter = yield* AdapterService;
             yield* adapter.getBinArray(POOL);
             expect(slicedCalls).toHaveLength(3);
+            expect(windowReads()).toBe(1);
 
-            // Age 2999ms: both memo halves serve with zero sliced reads.
+            // Age 2999ms: both memos serve with zero sliced reads.
             fakeNow += 2_999;
             yield* adapter.getBinArray(POOL);
             yield* adapter.getPoolState(POOL, { skipStats: true });
             expect(slicedCalls).toHaveLength(3);
+            expect(windowReads()).toBe(1);
 
-            // Age exactly 3000ms: expired (freshness is age < TTL), refetch.
+            // Age exactly 3000ms: the active-bin memo expires (freshness is
+            // age < TTL) so getPoolState refetches 2 active slices, while the
+            // bins-around memo still serves with zero window reads.
             fakeNow += 1;
             yield* adapter.getBinArray(POOL);
-            expect(slicedCalls).toHaveLength(6);
+            expect(slicedCalls).toHaveLength(3);
+            yield* adapter.getPoolState(POOL, { skipStats: true });
+            expect(slicedCalls).toHaveLength(5);
+            expect(windowReads()).toBe(1);
+
+            // Age 180s (default 600s scanInterval clamps 2x to 180s): the
+            // bins-around memo expires and refetches its 3 sliced reads.
+            fakeNow += 180_000;
+            yield* adapter.getBinArray(POOL);
+            expect(slicedCalls).toHaveLength(8);
+            expect(windowReads()).toBe(2);
           }),
           makeAdapterLayer(),
         ),
