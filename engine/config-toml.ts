@@ -1,0 +1,399 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getPrismConfigDir } from "./paths.js";
+import type { JsonValue } from "./services.js";
+
+/**
+ * TOML tuning layer for configuration.
+ *
+ * Precedence (highest first): process env (incl. systemd `Environment=`)
+ * > `.env` file > `config.toml` (this layer) > DB sidecar rows > code
+ * defaults in config-service.ts. `.env` keeps SECRETS only (API keys,
+ * wallet key, keyed RPC URLs); strategy/profile config lives in
+ * `config.toml` — nested tables are organizational only, every leaf key
+ * is a full ENV-style key (`SCAN_INTERVAL_MS`). Editing happens through
+ * the CLI (`prism config profile apply`, `prism config set`), never by
+ * hand-editing overlapping files whose precedence is implicit.
+ *
+ * Parsing uses Bun's built-in TOML (the engine requires Bun; no new dep).
+ * Readers accept the TOML 1.1 surface Bun exposes; writers (the CLI)
+ * emit a 1.0-subset file. Fail-open: a missing/malformed file yields
+ * warnings + no values, the engine still starts on env + defaults. Test
+ * mode skips the layer entirely (load-env gate), mirroring db-config
+ * determinism.
+ *
+ * The legacy `config.yaml` readers at the bottom of this module exist
+ * ONLY for `prism config migrate` inventory (converting an old YAML
+ * tuning file); the engine never loads them at runtime.
+ */
+
+// Captured at module init: load-env imports this module before loading
+// the `.env` file, so this snapshot is the raw process env (systemd/shell)
+// BEFORE `.env`/`config.toml` injection. `prism config show` uses it to attribute
+// sources honestly instead of guessing from the merged process.env.
+export const PROCESS_ENV_AT_STARTUP: Readonly<Record<string, string | undefined>> = Object.freeze({
+  ...process.env,
+});
+
+export const CONFIG_TOML_FILENAME = "config.toml";
+export const CONFIG_YAML_FILENAME = "config.yaml";
+
+/**
+ * Keys whose EMPTY value is intentional (not "unset"): an empty string in
+ * any layer is a real, meaningful value for exactly these names, so the
+ * empty-string-equals-unset fall-through in applyConfigTomlLayer /
+ * db-config's applySingleDbOverride must NOT skip them.
+ * - STABLECOIN_MINTS: `""` disables the stablecoin allowlist entirely
+ *   (config-service: "An explicit empty value ... disables the allowlist").
+ * - WALLET_PRIVATE_KEY: blank counts as absent and falls through to the
+ *   keystore wallet (loadWalletPrivateKey) — setup writes it empty.
+ * Every other key treats `""` as unset and falls through to the next layer.
+ */
+export const INTENTIONAL_EMPTY_KEYS: ReadonlySet<string> = new Set([
+  "STABLECOIN_MINTS",
+  "WALLET_PRIVATE_KEY",
+]);
+
+const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
+const MAX_TOML_DEPTH = 8;
+
+export interface ConfigTomlLayer {
+  readonly values: ReadonlyMap<string, string>;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+/** Migration-only alias: the legacy YAML readers return the same layer shape. */
+export type ConfigLegacyYamlLayer = ConfigTomlLayer;
+
+/**
+ * A plain TOML table / YAML mapping — and nothing else. The tag check is
+ * load-bearing: Bun.TOML decodes datetimes into Temporal objects
+ * (`[object Temporal.Instant]` etc.) whose own enumerable fields would
+ * otherwise be flattened into bogus leaves, and only "[object Object]"
+ * may recurse into a mapping.
+ */
+type ConfigMapping = { readonly [key: string]: JsonValue };
+
+function isPlainMapping(value: JsonValue): value is ConfigMapping {
+  return Object.prototype.toString.call(value) === "[object Object]";
+}
+
+function scalarString(value: JsonValue): string | null {
+  const tag = Object.prototype.toString.call(value);
+  if (tag === "[object String]") {
+    // SAFETY: the tag check above establishes the runtime type.
+    return value as string;
+  }
+  if (tag === "[object Number]") {
+    // SAFETY: tag check above establishes the runtime type.
+    const n = value as number;
+    return Number.isFinite(n) ? String(n) : null;
+  }
+  if (tag === "[object Boolean]") {
+    // SAFETY: tag check above establishes the runtime type.
+    return String(value as boolean);
+  }
+  return null;
+}
+
+function isStringArray(value: unknown[]): boolean {
+  return value.every((item) => Object.prototype.toString.call(item) === "[object String]");
+}
+
+function emitLeaf(
+  key: string,
+  val: JsonValue,
+  values: Map<string, string>,
+  warnings: string[],
+  label: string,
+  allowStringArrays: boolean,
+): void {
+  if (!ENV_KEY_RE.test(key)) {
+    warnings.push(`${label} key "${key}" is not an ENV-style key — skipped`);
+    return;
+  }
+  if (allowStringArrays && Array.isArray(val)) {
+    if (!isStringArray(val)) {
+      warnings.push(
+        `${label} key ${key}: unsupported array value (only string arrays allowed) — skipped`,
+      );
+      return;
+    }
+    // SAFETY: isStringArray established every element is a string.
+    const scalar = (val as string[]).join(",");
+    if (values.has(key)) warnings.push(`${label} key ${key} duplicated — last value wins`);
+    values.set(key, scalar);
+    return;
+  }
+  const scalar = scalarString(val);
+  if (scalar === null) {
+    warnings.push(
+      allowStringArrays
+        ? `${label} key ${key}: unsupported value — skipped`
+        : `${label} key ${key}: unsupported value (arrays/null not allowed) — skipped`,
+    );
+    return;
+  }
+  if (values.has(key)) warnings.push(`${label} key ${key} duplicated — last value wins`);
+  values.set(key, scalar);
+}
+
+function flattenInto(
+  node: JsonValue,
+  values: Map<string, string>,
+  warnings: string[],
+  depth: number,
+  label: string,
+  allowStringArrays: boolean,
+): void {
+  if (depth > MAX_TOML_DEPTH) {
+    warnings.push(`${label} nesting too deep — subtree skipped`);
+    return;
+  }
+  if (!isPlainMapping(node)) {
+    warnings.push(`${label} root is not a mapping — ignored`);
+    return;
+  }
+  for (const [key, val] of Object.entries(node)) {
+    if (isPlainMapping(val))
+      flattenInto(val, values, warnings, depth + 1, label, allowStringArrays);
+    else emitLeaf(key, val, values, warnings, label, allowStringArrays);
+  }
+}
+
+/**
+ * Flatten a parsed TOML value into ENV-key -> string leaves (pure).
+ * Accepts `unknown`: TOML datetimes (Temporal objects), non-finite
+ * numbers, and non-string arrays are warn-skipped, never coerced;
+ * string arrays join with "," (the pubkey-list encoding the loaders
+ * split on). A leaf repeated across sections warns and last-wins.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- parser-boundary entry: Bun.TOML output is untrusted-shaped (Temporal leaves); every node is tag-validated in flattenInto before use.
+export function flattenConfigToml(value: unknown): ConfigTomlLayer {
+  const values = new Map<string, string>();
+  const warnings: string[] = [];
+  // SAFETY: flattenInto re-validates every node by tag before use; the
+  // cast only picks the traversal domain type (Temporal/Date leaves are
+  // warn-skipped at runtime, never trusted as JsonValue members).
+  flattenInto(value as JsonValue, values, warnings, 0, "config.toml", true);
+  return { values, warnings };
+}
+
+/**
+ * Flatten a parsed legacy YAML value (migration inventory only). The
+ * pre-TOML flatten logic verbatim: arrays and nulls warn-skip.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- parser-boundary entry: Bun.YAML output is tag-validated in flattenInto before use.
+export function flattenLegacyConfigYaml(value: unknown): ConfigTomlLayer {
+  const values = new Map<string, string>();
+  const warnings: string[] = [];
+  // SAFETY: flattenInto re-validates every node by tag before use.
+  flattenInto(value as JsonValue, values, warnings, 0, "config.yaml", false);
+  return { values, warnings };
+}
+
+/** Parse TOML text (Bun.TOML) and flatten; parse failure = warning + empty. */
+export function parseConfigTomlText(text: string): ConfigTomlLayer {
+  try {
+    return flattenConfigToml(Bun.TOML.parse(text));
+  } catch (err) {
+    return {
+      values: new Map(),
+      warnings: [`config.toml parse failed: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+}
+
+/** Parse legacy YAML text (Bun.YAML) and flatten; migration inventory only. */
+export function parseLegacyConfigYamlText(text: string): ConfigTomlLayer {
+  try {
+    const parsed: unknown = Bun.YAML.parse(text);
+    return flattenLegacyConfigYaml(parsed);
+  } catch (err) {
+    return {
+      values: new Map(),
+      warnings: [`config.yaml parse failed: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+}
+
+export function configTomlPath(configDir: string = getPrismConfigDir()): string {
+  return join(configDir, CONFIG_TOML_FILENAME);
+}
+
+export function configYamlPath(configDir: string = getPrismConfigDir()): string {
+  return join(configDir, CONFIG_YAML_FILENAME);
+}
+
+/** Load `<configDir>/config.toml` if present (fail-open empty layer otherwise). */
+export function loadConfigTomlValues(configDir: string = getPrismConfigDir()): ConfigTomlLayer {
+  const path = configTomlPath(configDir);
+  if (!existsSync(path)) return { values: new Map(), warnings: [] };
+  try {
+    return parseConfigTomlText(readFileSync(path, "utf8"));
+  } catch (err) {
+    return {
+      values: new Map(),
+      warnings: [`config.toml unreadable: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+}
+
+/** Load `<configDir>/config.yaml` if present; migration inventory only. */
+export function loadLegacyConfigYamlValues(
+  configDir: string = getPrismConfigDir(),
+): ConfigTomlLayer {
+  const path = configYamlPath(configDir);
+  if (!existsSync(path)) return { values: new Map(), warnings: [] };
+  try {
+    return parseLegacyConfigYamlText(readFileSync(path, "utf8"));
+  } catch (err) {
+    return {
+      values: new Map(),
+      warnings: [`config.yaml unreadable: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+}
+
+function applyValues(
+  values: ReadonlyMap<string, string>,
+  env: Record<string, string | undefined>,
+): string[] {
+  const applied: string[] = [];
+  for (const [key, val] of values) {
+    const intentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
+    if (val === "" && !intentionalEmpty) continue;
+    const envValue = env[key];
+    if (envValue === undefined || (envValue === "" && !intentionalEmpty)) {
+      env[key] = val;
+      applied.push(key);
+    }
+  }
+  return applied.sort();
+}
+
+let legacyYamlNagWarned = false;
+
+/**
+ * One-time-per-process nag for an unmigrated tuning file: a legacy
+ * `config.yaml` with no `config.toml` beside it is silently IGNORED by
+ * the TOML layer, so say so once instead of letting the operator's
+ * tuning vanish without a trace.
+ */
+function warnLegacyConfigYamlOnce(configDir: string): void {
+  if (legacyYamlNagWarned) return;
+  if (!existsSync(configYamlPath(configDir)) || existsSync(configTomlPath(configDir))) return;
+  legacyYamlNagWarned = true;
+  console.warn(
+    "[config-toml] legacy config.yaml found without config.toml — its values are ignored; " +
+      "run `prism config migrate --acknowledge-breaking` to convert it to config.toml",
+  );
+}
+
+/**
+ * Inject config.toml values into `env` for keys not already set (env wins).
+ * Two call shapes, one semantics ("injects unset-only"):
+ * - `applyConfigTomlLayer(values, env?)` — apply an already-loaded layer
+ *   (the shape load-env's warning loop and the tests use).
+ * - `applyConfigTomlLayer(configDir?, env?)` — load `<configDir>/config.toml`
+ *   (default: the prism config dir) and apply it, emitting the one-time
+ *   legacy-`config.yaml` nag when no `config.toml` exists beside it.
+ * Empty-string = unset, both directions: an empty TOML value is skipped
+ * (it must not shadow the DB/default layers below), and an empty env value
+ * does not block the TOML fill — EXCEPT INTENTIONAL_EMPTY_KEYS, where ""
+ * is a meaningful value in either layer. Returns the keys actually
+ * applied, sorted. Global-mutating by design when `env` is omitted —
+ * callers pass an explicit env record in tests.
+ */
+export function applyConfigTomlLayer(
+  values: ReadonlyMap<string, string>,
+  env?: Record<string, string | undefined>,
+): string[];
+export function applyConfigTomlLayer(
+  configDir?: string,
+  env?: Record<string, string | undefined>,
+): string[];
+export function applyConfigTomlLayer(
+  valuesOrConfigDir?: ReadonlyMap<string, string> | string,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  if (valuesOrConfigDir instanceof Map) return applyValues(valuesOrConfigDir, env);
+  let configDir = getPrismConfigDir();
+  if (Object.prototype.toString.call(valuesOrConfigDir) === "[object String]") {
+    // SAFETY: the tag check above establishes the runtime type.
+    configDir = valuesOrConfigDir as string;
+  }
+  warnLegacyConfigYamlOnce(configDir);
+  return applyValues(loadConfigTomlValues(configDir).values, env);
+}
+
+export type ConfigLayerSource = "env" | ".env" | "config.toml" | "db";
+
+export interface ConfigLayerMaps {
+  readonly rawEnv?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly dotEnv?: ReadonlyMap<string, string> | undefined;
+  readonly toml?: ReadonlyMap<string, string> | undefined;
+  readonly db?: ReadonlyMap<string, string> | undefined;
+}
+
+/**
+ * Resolve one key across layers in precedence order
+ * (process env > .env file > config.toml > DB). `shadowed` lists lower
+ * layers that also define the key (their values lose) — the fd-truth
+ * diagnostic: a key whose file value silently loses to systemd env.
+ */
+export function resolveConfigKeySource(key: string, layers: ConfigLayerMaps) {
+  const present: Array<{ source: ConfigLayerSource; value: string }> = [];
+  const raw = layers.rawEnv?.[key];
+  if (raw !== undefined) present.push({ source: "env", value: raw });
+  const dotEnv = layers.dotEnv?.get(key);
+  if (dotEnv !== undefined) present.push({ source: ".env", value: dotEnv });
+  const toml = layers.toml?.get(key);
+  if (toml !== undefined) present.push({ source: "config.toml", value: toml });
+  const db = layers.db?.get(key);
+  if (db !== undefined) present.push({ source: "db", value: db });
+  const [first, ...rest] = present;
+  if (first === undefined) return { source: null, value: null, shadowed: [] };
+  return { source: first.source, value: first.value, shadowed: rest.map((p) => p.source) };
+}
+
+function stripQuotes(val: string): string {
+  if (val.length >= 2) {
+    const first = val[0];
+    const last = val[val.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return val.slice(1, -1);
+    }
+  }
+  return val;
+}
+
+function parseDotEnvLine(line: string, out: Map<string, string>): void {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return;
+  const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+  if (!m) return;
+  out.set(m[1]!, stripQuotes(m[2] ?? ""));
+}
+
+/** Minimal .env parser for source attribution (and the no-`loadEnvFile` fallback in load-env). */
+export function parseDotEnvText(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of text.split("\n")) parseDotEnvLine(line, out);
+  return out;
+}
+
+const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
+
+export function isSecretConfigKey(key: string): boolean {
+  return SECRET_KEY_RE.test(key);
+}
+
+/** Redact a config value for display: whole-value for secret keys, scrub keyed URLs. */
+export function redactConfigValue(key: string, value: string): string {
+  if (isSecretConfigKey(key)) return "***";
+  return value.replace(
+    /(api[-_]?key\s*=)[^&#\s"'<>]+|(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi,
+    "$1$2***",
+  );
+}

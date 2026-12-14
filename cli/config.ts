@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -12,16 +13,18 @@ import { Command } from "commander";
 import { Effect, Layer } from "effect";
 import { PublicKey } from "@solana/web3.js";
 import {
+  configTomlPath,
   configYamlPath,
   isSecretConfigKey,
-  loadConfigYamlValues,
-  parseConfigYamlText,
+  loadConfigTomlValues,
+  parseConfigTomlText,
+  parseLegacyConfigYamlText,
   parseDotEnvText,
   PROCESS_ENV_AT_STARTUP,
   redactConfigValue,
   resolveConfigKeySource,
   type ConfigLayerMaps,
-} from "../engine/config-yaml.js";
+} from "../engine/config-toml.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { getPrismConfigDir, getPrismDbPath, getPrismEnvPath } from "../engine/paths.js";
@@ -52,8 +55,8 @@ import {
 /**
  * `prism config` — inspect and edit layered config.
  *
- * Precedence is env > .env > config.yaml > DB > defaults. `.env` holds
- * secrets/RPC only; non-secret tuning lives in config.yaml; DB-settable
+ * Precedence is env > .env > config.toml > DB > defaults. `.env` holds
+ * secrets/RPC only; non-secret tuning lives in config.toml; DB-settable
  * toggles can also be written with `prism config set`.
  *
  * Only keys in the `DB_CONFIG_KEYS` allowlist are DB-settable — secrets,
@@ -111,7 +114,7 @@ export function nearestKnownKey(
 function unknownKey(envKey: string): void {
   if (isKnownConfigKey(envKey)) {
     console.error(
-      `${envKey} is a known config key but is not DB-settable — set it in config.yaml or .env.`,
+      `${envKey} is a known config key but is not DB-settable — set it in config.toml or .env.`,
     );
     console.error(`DB-settable keys: ${DB_CONFIG_KEYS.map((s) => s.envKey).join(", ")}`);
   } else {
@@ -131,8 +134,8 @@ export function layerFileFor(source: string): string {
       return "process environment";
     case ".env":
       return getPrismEnvPath();
-    case "config.yaml":
-      return configYamlPath(getPrismConfigDir());
+    case "config.toml":
+      return configTomlPath(getPrismConfigDir());
     case "db":
       return getPrismDbPath();
     default:
@@ -144,9 +147,9 @@ function configMeta() {
   return {
     configDir: getPrismConfigDir(),
     envPath: getPrismEnvPath(),
-    configYamlPath: configYamlPath(getPrismConfigDir()),
+    configTomlPath: configTomlPath(getPrismConfigDir()),
     dbPath: getPrismDbPath(),
-    precedence: ["env", ".env", "config.yaml", "db", "default"],
+    precedence: ["env", ".env", "config.toml", "db", "default"],
   };
 }
 
@@ -155,14 +158,14 @@ function loadFileLayerMaps() {
   const dotEnv = existsSync(envPath)
     ? parseDotEnvText(readFileSync(envPath, "utf8"))
     : new Map<string, string>();
-  const yamlLayer = loadConfigYamlValues(getPrismConfigDir());
-  return { dotEnv, yaml: yamlLayer.values, yamlWarnings: [...yamlLayer.warnings] };
+  const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
+  return { dotEnv, toml: tomlLayer.values, tomlWarnings: [...tomlLayer.warnings] };
 }
 
 function buildLayerMaps() {
   return Effect.gen(function* () {
     const db = yield* DbService;
-    const { dotEnv, yaml, yamlWarnings } = loadFileLayerMaps();
+    const { dotEnv, toml, tomlWarnings } = loadFileLayerMaps();
     const dbMap = new Map<string, string>();
     for (const spec of DB_CONFIG_KEYS) {
       const value = yield* db
@@ -170,16 +173,16 @@ function buildLayerMaps() {
         .pipe(Effect.catch(() => Effect.succeed(null)));
       if (value !== null) dbMap.set(spec.envKey, value);
     }
-    return { dotEnv, yaml, db: dbMap, yamlWarnings };
+    return { dotEnv, toml, db: dbMap, tomlWarnings };
   });
 }
 
 function layerMapsOf(built: {
   dotEnv: ReadonlyMap<string, string>;
-  yaml: ReadonlyMap<string, string>;
+  toml: ReadonlyMap<string, string>;
   db: ReadonlyMap<string, string>;
 }): ConfigLayerMaps {
-  return { rawEnv: PROCESS_ENV_AT_STARTUP, dotEnv: built.dotEnv, yaml: built.yaml, db: built.db };
+  return { rawEnv: PROCESS_ENV_AT_STARTUP, dotEnv: built.dotEnv, toml: built.toml, db: built.db };
 }
 
 export interface ShowRow {
@@ -206,7 +209,7 @@ function showRowFor(key: string, layers: ConfigLayerMaps): ShowRow {
 function buildShowRows(
   built: {
     dotEnv: ReadonlyMap<string, string>;
-    yaml: ReadonlyMap<string, string>;
+    toml: ReadonlyMap<string, string>;
     db: ReadonlyMap<string, string>;
   },
   onlyKey?: string,
@@ -218,7 +221,7 @@ function buildShowRows(
   // (marked "not read by engine" so typos are visible instead of silent).
   const universe = new Set<string>([
     ...built.dotEnv.keys(),
-    ...built.yaml.keys(),
+    ...built.toml.keys(),
     ...built.db.keys(),
   ]);
   for (const key of KNOWN_CONFIG_KEYS) {
@@ -245,7 +248,7 @@ export function fallenAngelShowWarning(layers: ConfigLayerMaps): string | null {
 interface ShowMeta {
   readonly configDir: string;
   readonly envPath: string;
-  readonly configYamlPath: string;
+  readonly configTomlPath: string;
   readonly dbPath: string;
   readonly precedence: ReadonlyArray<string>;
   readonly warnings: ReadonlyArray<string>;
@@ -284,12 +287,12 @@ function printShowHuman(
   // source, shadowed layers, and engine default where known.
   console.log(`Config dir:  ${meta.configDir}`);
   console.log(`.env:        ${meta.envPath}`);
-  console.log(`config.yaml: ${meta.configYamlPath}`);
+  console.log(`config.toml: ${meta.configTomlPath}`);
   console.log(`DB:          ${meta.dbPath}`);
-  console.log("Precedence:  env > .env > config.yaml > DB > defaults");
+  console.log("Precedence:  env > .env > config.toml > DB > defaults");
   if (fallenWarning) console.log(`⚠️  ${fallenWarning}`);
   if (rows.length === 0) {
-    console.log("No config keys set in any layer (env/.env/config.yaml/DB all empty).");
+    console.log("No config keys set in any layer (env/.env/config.toml/DB all empty).");
     return;
   }
   for (const r of rows) {
@@ -303,14 +306,14 @@ function printShowHuman(
 }
 
 const showCommand = new Command("show")
-  .description("Show effective config across env/.env/config.yaml/DB layers (secrets redacted)")
+  .description("Show effective config across env/.env/config.toml/DB layers (secrets redacted)")
   .option("--json", "JSON output")
   .option("--key <KEY>", "only this key")
   .action((opts: { json?: boolean; key?: string }) => {
     Effect.runPromise(
       Effect.gen(function* () {
         const built = yield* buildLayerMaps();
-        for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
+        for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
         const rows = buildShowRows(built, opts.key);
         const fallenWarning = fallenAngelShowWarning(layerMapsOf(built));
         const meta: ShowMeta = {
@@ -346,12 +349,20 @@ export interface ProfileInstallOptions {
   readonly installDir?: string;
 }
 
+export const YAML_PROFILE_REFUSAL =
+  "config v2 uses TOML profiles; run prism config migrate --acknowledge-breaking to convert, or pass a .toml profile";
+
+function isLegacyYamlProfilePath(arg: string): boolean {
+  return arg.endsWith(".yaml") || arg.endsWith(".yml");
+}
+
 /** Resolve a profile arg: explicit path, else ./profiles/<name>, else <installDir>/profiles/<name>. */
 export function resolveProfilePath(
   arg: string,
   opts: ProfileInstallOptions = {},
 ): string | undefined {
-  const variants = arg.endsWith(".yaml") ? [arg] : [arg, `${arg}.yaml`];
+  if (isLegacyYamlProfilePath(arg)) return undefined;
+  const variants = arg.endsWith(".toml") ? [arg] : [arg, `${arg}.toml`];
   const candidates: string[] = [];
   for (const v of variants) candidates.push(v);
   if (!arg.includes("/") && !arg.includes("\\")) {
@@ -367,7 +378,7 @@ export function listBundledProfiles(opts: ProfileInstallOptions = {}): string[] 
   for (const dir of bundledProfileDirs(opts)) {
     if (!existsSync(dir)) continue;
     for (const entry of readdirSync(dir)) {
-      if (entry.endsWith(".yaml")) names.add(entry);
+      if (entry.endsWith(".toml")) names.add(entry);
     }
   }
   return [...names].sort();
@@ -454,11 +465,26 @@ function unknownProfileKeyDetail(keys: ReadonlyArray<string>): string {
     .join(", ");
 }
 
+function profileKeyRefusal(values: ReadonlyMap<string, string>): string | undefined {
+  const secretKeys = [...values.keys()].filter(isSecretConfigKey);
+  if (secretKeys.length > 0) {
+    return `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`;
+  }
+  const unknownKeys = [...values.keys()].filter((k) => !isKnownConfigKey(k));
+  if (unknownKeys.length > 0) {
+    return `Refusing profile with unknown config keys (not read by engine): ${unknownProfileKeyDetail(unknownKeys)}`;
+  }
+  return undefined;
+}
+
 function loadAndValidateProfile(
   arg: string,
   opts: ProfileInstallOptions,
   messages: string[],
 ): ProfileLoadResult {
+  if (isLegacyYamlProfilePath(arg)) {
+    return { ok: false, error: YAML_PROFILE_REFUSAL };
+  }
   const resolved = resolveProfilePath(arg, opts);
   if (!resolved) {
     const available = listBundledProfiles(opts);
@@ -468,21 +494,11 @@ function loadAndValidateProfile(
     };
   }
   const text = readFileSync(resolved, "utf8");
-  const parsed = parseConfigYamlText(text);
-  for (const w of parsed.warnings) messages.push(`[config-yaml] ${w}`);
-  const secretKeys = [...parsed.values.keys()].filter(isSecretConfigKey);
-  if (secretKeys.length > 0) {
-    return {
-      ok: false,
-      error: `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`,
-    };
-  }
-  const unknownKeys = [...parsed.values.keys()].filter((k) => !isKnownConfigKey(k));
-  if (unknownKeys.length > 0) {
-    return {
-      ok: false,
-      error: `Refusing profile with unknown config keys (not read by engine): ${unknownProfileKeyDetail(unknownKeys)}`,
-    };
+  const parsed = parseConfigTomlText(text);
+  for (const w of parsed.warnings) messages.push(`[config-toml] ${w}`);
+  const keyRefusal = profileKeyRefusal(parsed.values);
+  if (keyRefusal !== undefined) {
+    return { ok: false, error: keyRefusal };
   }
   const valueErrors = validateProfileValues(parsed.values);
   if (valueErrors.length > 0) {
@@ -521,7 +537,7 @@ function profileShadowLines(
   dotEnv: ReadonlyMap<string, string>,
   messages: string[],
 ): void {
-  // Shadow report (higher layers win over config.yaml) — before any write.
+  // Shadow report (higher layers win over config.toml) — before any write.
   const envShadowed = [...values.keys()]
     .filter((k) => PROCESS_ENV_AT_STARTUP[k] !== undefined || process.env[k] !== undefined)
     .sort();
@@ -572,9 +588,9 @@ function loadProfileLayers(configDir: string, envPath: string): ProfileLayers {
     ? parseDotEnvText(readFileSync(envPath, "utf8"))
     : new Map<string, string>();
   return {
-    dest: configYamlPath(configDir),
+    dest: configTomlPath(configDir),
     dotEnv,
-    incumbent: loadConfigYamlValues(configDir).values,
+    incumbent: loadConfigTomlValues(configDir).values,
   };
 }
 
@@ -587,7 +603,7 @@ function reportProfileDiff(
 ): void {
   messages.push(`Profile diff (${resolved} -> ${dest}):`);
   const diff = diffProfileValues(incumbent, values);
-  if (diff.length === 0) messages.push("  (no changes vs incumbent config.yaml)");
+  if (diff.length === 0) messages.push("  (no changes vs incumbent config.toml)");
   for (const line of diff) messages.push(`  ${line}`);
 }
 
@@ -633,17 +649,17 @@ export function runProfileInstall(
 
 const profileCommand = new Command("profile")
   .description(
-    "Install a YAML profile as <config-dir>/config.yaml (non-secret strategy config; secrets stay in .env)",
+    "Install a TOML profile as <config-dir>/config.toml (non-secret strategy config; secrets stay in .env)",
   )
-  .argument("<path>", "path to a YAML profile file, or a bare bundled profile name")
+  .argument("<path>", "path to a TOML profile file, or a bare bundled profile name")
   .option("--dry-run", "Report shadow/diff and stop — write nothing")
-  .option("--diff", "Print the key diff vs incumbent config.yaml (implies --dry-run)")
+  .option("--diff", "Print the key diff vs incumbent config.toml (implies --dry-run)")
   .option("--force", "Install a DRAFT-marked profile anyway")
   .addHelpText(
     "after",
     `
 Format rules:
-  Flat ENV-style keys only (SCAN_INTERVAL_MS: 60000). Nested sections are
+  Flat ENV-style keys only (SCAN_INTERVAL_MS = 60000). Nested sections are
   organizational. No secrets (API/WALLET keys) — those stay in .env.
   Unknown keys are refused with a nearest-match suggestion.
   Bare names resolve to ./profiles/<name> then <install-dir>/profiles/<name>.
@@ -664,7 +680,8 @@ only — enable via this profile or their MARKET_SCAN_*/LAUNCH_* flags.`,
         line.startsWith("Profile values") ||
         line.startsWith("Profile not found") ||
         line.startsWith("Profile contributed") ||
-        line.startsWith("Profile is marked")
+        line.startsWith("Profile is marked") ||
+        line.startsWith("config v2 uses TOML profiles")
       )
         console.error(line);
       else console.log(line);
@@ -678,7 +695,7 @@ const listCommand = new Command("list")
     Effect.runPromise(
       Effect.gen(function* () {
         const built = yield* buildLayerMaps();
-        for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
+        for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
         const layers = layerMapsOf(built);
         const rows = [...built.db.entries()].map(([key, value]) => ({ key, value }));
         if (rows.length === 0) {
@@ -693,7 +710,7 @@ const listCommand = new Command("list")
           return;
         }
         console.log(
-          "DB-backed config overrides (precedence: env > .env > config.yaml > DB > defaults):",
+          "DB-backed config overrides (precedence: env > .env > config.toml > DB > defaults):",
         );
         for (const { key, value } of rows) {
           const resolved = resolveConfigKeySource(key, layers);
@@ -710,7 +727,7 @@ const listCommand = new Command("list")
 
 const getCommand = new Command("get")
   .description(
-    "Show the effective value for any config key across env/.env/config.yaml/DB layers (read-only; set stays allowlisted)",
+    "Show the effective value for any config key across env/.env/config.toml/DB layers (read-only; set stays allowlisted)",
   )
   .argument("<KEY>", "env-style key, e.g. MIN_POOL_TVL_USD")
   .action((key: string) => {
@@ -722,7 +739,7 @@ const getCommand = new Command("get")
     Effect.runPromise(
       Effect.gen(function* () {
         const built = yield* buildLayerMaps();
-        for (const w of built.yamlWarnings) console.error(`[config-yaml] ${w}`);
+        for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
         const resolved = resolveConfigKeySource(key, layerMapsOf(built));
         const dflt = configDefaultFor(key);
         if (resolved.source === null) {
@@ -801,11 +818,11 @@ const setCommand = new Command("set")
         console.log(`Set ${key}=${stored} in DB.`);
         if (clamp) console.log(clamp);
         console.log("Note: the running engine loads config at startup — restart it to apply.");
-        const { dotEnv, yaml } = loadFileLayerMaps();
+        const { dotEnv, toml } = loadFileLayerMaps();
         const resolved = resolveConfigKeySource(key, {
           rawEnv: PROCESS_ENV_AT_STARTUP,
           dotEnv,
-          yaml,
+          toml,
           db: new Map([[key, stored]]),
         });
         if (resolved.source !== null && resolved.source !== "db") {
@@ -846,7 +863,7 @@ const unsetCommand = new Command("unset")
 export interface MigrateInventoryEntry {
   readonly key: string;
   readonly value: string;
-  readonly source: "env" | "yaml";
+  readonly source: "env" | "toml" | "yaml";
 }
 
 export interface MigrateMove {
@@ -874,7 +891,7 @@ export interface MigratePlan {
 export interface MigrateBuild {
   readonly plan: MigratePlan;
   readonly envOut: Map<string, string>;
-  readonly yamlOut: Map<string, string>;
+  readonly tomlOut: Map<string, string>;
   readonly commentedDefaults: Array<{ key: string; value: string }>;
   readonly changes: number;
   readonly chainBroken: boolean;
@@ -903,11 +920,11 @@ const INERT_CLUSTERS: ReadonlyArray<{ enabledKey: string; prefix: string }> = [
   { enabledKey: "MARKET_SCAN_ENABLED", prefix: "MARKET_SCAN_" },
 ];
 
-type PlaceClass = "secret-env" | "tuning-yaml" | "db-settable" | "unknown";
+type PlaceClass = "secret-env" | "tuning-toml" | "db-settable" | "unknown";
 
 function classifyForPlace(key: string): PlaceClass {
   const classified: string = classifyConfigKeyForMigration(key);
-  if (classified === "secret-env" || classified === "tuning-yaml" || classified === "db-settable") {
+  if (classified === "secret-env" || classified === "tuning-toml" || classified === "db-settable") {
     return classified;
   }
   return "unknown";
@@ -915,7 +932,7 @@ function classifyForPlace(key: string): PlaceClass {
 
 interface MigrateAccum {
   readonly envOut: Map<string, string>;
-  readonly yamlOut: Map<string, string>;
+  readonly tomlOut: Map<string, string>;
   readonly commentedDefaults: Array<{ key: string; value: string }>;
   readonly move: MigrateMove[];
   readonly drop: Array<{ key: string; reason: string }>;
@@ -926,8 +943,8 @@ interface MigrateAccum {
   changes: number;
 }
 
-function sourceLabel(source: "env" | "yaml"): string {
-  return source === "env" ? ".env" : "config.yaml";
+function sourceLabel(source: "env" | "toml" | "yaml"): string {
+  return source === "env" ? ".env" : source === "toml" ? "config.toml" : "config.yaml";
 }
 
 function makeMove(
@@ -949,14 +966,14 @@ function placeMigrateKey(
   acc: MigrateAccum,
   key: string,
   value: string,
-  source: "env" | "yaml",
+  source: "env" | "toml" | "yaml",
   renamedFrom?: string,
   valueMappedFrom?: string,
 ): void {
   const cls = classifyForPlace(key);
-  const to = cls === "secret-env" ? ".env" : "config.yaml";
+  const to = cls === "secret-env" ? ".env" : "config.toml";
   if (cls === "secret-env") acc.envOut.set(key, value);
-  else acc.yamlOut.set(key, value);
+  else acc.tomlOut.set(key, value);
   const via = cls === "db-settable" ? "db-settable" : undefined;
   acc.move.push(makeMove(key, sourceLabel(source), to, via, renamedFrom, valueMappedFrom));
   if (sourceLabel(source) !== to || renamedFrom !== undefined || valueMappedFrom !== undefined)
@@ -1141,7 +1158,7 @@ export function buildMigratePlan(
   const versionFields = migrateVersionFields(fromVersion, opts.acknowledged === true);
   const acc: MigrateAccum = {
     envOut: new Map<string, string>(),
-    yamlOut: new Map<string, string>(),
+    tomlOut: new Map<string, string>(),
     commentedDefaults: [],
     move: [],
     drop: [],
@@ -1153,7 +1170,7 @@ export function buildMigratePlan(
   };
   for (const entry of entries) processMigrateEntry(acc, entry);
 
-  const planned = new Map<string, string>([...acc.yamlOut, ...acc.envOut]);
+  const planned = new Map<string, string>([...acc.tomlOut, ...acc.envOut]);
   const plan: MigratePlan = {
     fromVersion,
     toVersion: CURRENT_CONFIG_VERSION,
@@ -1169,16 +1186,30 @@ export function buildMigratePlan(
   return {
     plan,
     envOut: acc.envOut,
-    yamlOut: acc.yamlOut,
+    tomlOut: acc.tomlOut,
     commentedDefaults: acc.commentedDefaults,
     changes: acc.changes,
     chainBroken: versionFields.chainBroken,
   };
 }
 
-function yamlScalar(value: string): string {
-  if (/^(true|false)$/.test(value) || /^-?\d+(\.\d+)?$/.test(value)) return value;
-  if (/^[A-Za-z0-9._\-/:]+$/.test(value)) return value;
+const TOML_INT_RE = /^-?(0|[1-9]\d*)$/;
+const TOML_FLOAT_RE =
+  /^[+-]?(0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$|^[+-]?(0|[1-9](?:_?\d)*)[eE][+-]?\d(?:_?\d)*$/;
+
+function tomlScalar(key: string, value: string): string {
+  // Pubkey lists serialize as TOML string arrays (the loader joins them
+  // back with ","), never as a bare/comma string.
+  if (findDbConfigSpec(key)?.kind === "pubkey-list") {
+    const entries = value
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean);
+    if (entries.length > 0) return `[${entries.map((e) => JSON.stringify(e)).join(", ")}]`;
+  }
+  if (value === "true" || value === "false") return value;
+  if (TOML_INT_RE.test(value) && Number.isSafeInteger(Number(value))) return value;
+  if (TOML_FLOAT_RE.test(value) && Number.isFinite(Number(value.replace(/_/g, "")))) return value;
   return JSON.stringify(value);
 }
 
@@ -1195,11 +1226,11 @@ export function serializeMigratedEnv(
   return `${lines.join("\n")}\n`;
 }
 
-export function serializeMigratedYaml(yamlOut: ReadonlyMap<string, string>): string {
+export function serializeMigratedToml(tomlOut: ReadonlyMap<string, string>): string {
   const lines: string[] = [CONFIG_VERSION_MARKER(CURRENT_CONFIG_VERSION)];
-  for (const key of [...yamlOut.keys()].sort())
-    lines.push(`${key}: ${yamlScalar(yamlOut.get(key)!)}`);
-  if (yamlOut.size === 0) lines.push("# (no tuning keys)");
+  for (const key of [...tomlOut.keys()].sort())
+    lines.push(`${key} = ${tomlScalar(key, tomlOut.get(key)!)}`);
+  if (tomlOut.size === 0) lines.push("# (no tuning keys)");
   return `${lines.join("\n")}\n`;
 }
 
@@ -1210,6 +1241,9 @@ export interface MigrateOptions {
   readonly acknowledgeBreaking?: boolean | undefined;
   readonly configDir?: string | undefined;
   readonly envPath?: string | undefined;
+  readonly tomlPath?: string | undefined;
+  /** Legacy incumbent `config.yaml`: inventoried when no `config.toml`
+   *  exists, backed up on apply, then unlinked. */
   readonly yamlPath?: string | undefined;
 }
 
@@ -1250,6 +1284,7 @@ function writeFile0600(path: string, content: string): void {
 interface MigratePaths {
   readonly configDir: string;
   readonly envPath: string;
+  readonly tomlPath: string;
   readonly yamlPath: string;
 }
 
@@ -1258,6 +1293,7 @@ function resolveMigratePaths(opts: MigrateOptions): MigratePaths {
   return {
     configDir,
     envPath: opts.envPath ?? getPrismEnvPath(),
+    tomlPath: opts.tomlPath ?? configTomlPath(configDir),
     yamlPath: opts.yamlPath ?? configYamlPath(configDir),
   };
 }
@@ -1265,12 +1301,13 @@ function resolveMigratePaths(opts: MigrateOptions): MigratePaths {
 interface MigrateInventory {
   readonly entries: MigrateInventoryEntry[];
   readonly envText: string | undefined;
+  readonly tomlText: string | undefined;
   readonly yamlText: string | undefined;
 }
 
 interface ConfigVersionSources {
   envText?: string;
-  yamlText?: string;
+  tomlText?: string;
 }
 
 function inventoryFromEnvText(envText: string): MigrateInventoryEntry[] {
@@ -1281,43 +1318,76 @@ function inventoryFromEnvText(envText: string): MigrateInventoryEntry[] {
   return entries;
 }
 
-function appendYamlInventoryEntries(entries: MigrateInventoryEntry[], configDir: string): void {
+function appendInventoryEntries(
+  entries: MigrateInventoryEntry[],
+  values: ReadonlyMap<string, string>,
+  source: "toml" | "yaml",
+): void {
   const seenKeys = new Set(entries.map((e) => e.key));
-  for (const [key, value] of loadConfigYamlValues(configDir).values) {
-    if (!seenKeys.has(key)) entries.push({ key, value, source: "yaml" });
+  for (const [key, value] of values) {
+    if (!seenKeys.has(key)) entries.push({ key, value, source });
   }
 }
 
 function readActiveInventory(paths: MigratePaths): MigrateInventory {
   let envText: string | undefined;
+  let tomlText: string | undefined;
+  let yamlText: string | undefined;
   const entries: MigrateInventoryEntry[] = [];
   if (existsSync(paths.envPath)) {
     envText = readFileSync(paths.envPath, "utf8");
     entries.push(...inventoryFromEnvText(envText));
   }
-  if (existsSync(paths.yamlPath)) appendYamlInventoryEntries(entries, paths.configDir);
-  return { entries, envText, yamlText: undefined };
+  if (existsSync(paths.tomlPath)) {
+    tomlText = readFileSync(paths.tomlPath, "utf8");
+    appendInventoryEntries(entries, parseConfigTomlText(tomlText).values, "toml");
+  } else if (existsSync(paths.yamlPath)) {
+    // v1 box: no config.toml yet — inventory the legacy YAML tuning file.
+    yamlText = readFileSync(paths.yamlPath, "utf8");
+    appendInventoryEntries(entries, parseLegacyConfigYamlText(yamlText).values, "yaml");
+  }
+  return { entries, envText, tomlText, yamlText };
 }
 
 function readMigrateInventory(opts: MigrateOptions, paths: MigratePaths): MigrateInventory {
   if (opts.from !== undefined) {
     if (!existsSync(opts.from)) throw new Error(`--from file not found: ${opts.from}`);
+    const text = readFileSync(opts.from, "utf8");
+    if (opts.from.endsWith(".yaml") || opts.from.endsWith(".yml")) {
+      const entries: MigrateInventoryEntry[] = [];
+      appendInventoryEntries(entries, parseLegacyConfigYamlText(text).values, "yaml");
+      return { entries, envText: undefined, tomlText: text, yamlText: undefined };
+    }
+    if (opts.from.endsWith(".toml")) {
+      const entries: MigrateInventoryEntry[] = [];
+      appendInventoryEntries(entries, parseConfigTomlText(text).values, "toml");
+      return { entries, envText: undefined, tomlText: text, yamlText: undefined };
+    }
     // NOTE: inventory uses parseDotEnvText (the config-show parser). It is
     // line-based: no multiline values, no variable interpolation, quotes
     // stripped naively — values needing those features stay hand-migrated.
-    const envText = readFileSync(opts.from, "utf8");
-    const yamlText = existsSync(paths.yamlPath) ? readFileSync(paths.yamlPath, "utf8") : undefined;
-    return { entries: inventoryFromEnvText(envText), envText, yamlText };
+    const activeTomlText = existsSync(paths.tomlPath)
+      ? readFileSync(paths.tomlPath, "utf8")
+      : undefined;
+    const activeYamlText =
+      activeTomlText === undefined && existsSync(paths.yamlPath)
+        ? readFileSync(paths.yamlPath, "utf8")
+        : undefined;
+    return {
+      entries: inventoryFromEnvText(text),
+      envText: text,
+      tomlText: activeTomlText,
+      yamlText: activeYamlText,
+    };
   }
-  const active = readActiveInventory(paths);
-  const yamlText = existsSync(paths.yamlPath) ? readFileSync(paths.yamlPath, "utf8") : undefined;
-  return { entries: active.entries, envText: active.envText, yamlText };
+  return readActiveInventory(paths);
 }
 
 function detectInventoryVersion(inventory: MigrateInventory): number {
   const sources: ConfigVersionSources = {};
   if (inventory.envText !== undefined) sources.envText = inventory.envText;
-  if (inventory.yamlText !== undefined) sources.yamlText = inventory.yamlText;
+  const tuningText = inventory.tomlText ?? inventory.yamlText;
+  if (tuningText !== undefined) sources.tomlText = tuningText;
   return detectConfigVersion(sources);
 }
 
@@ -1358,6 +1428,62 @@ interface ApplyMigrateResult {
   readonly backups: string[];
 }
 
+/** Secrets must never land in config.toml even if classification drifts. */
+function moveSecretKeysToEnv(build: MigrateBuild): void {
+  for (const key of build.tomlOut.keys()) {
+    if (isSecretConfigKey(key)) {
+      build.envOut.set(key, build.tomlOut.get(key)!);
+      build.tomlOut.delete(key);
+    }
+  }
+}
+
+function writeMigratedEnv(
+  build: MigrateBuild,
+  paths: MigratePaths,
+  inventory: MigrateInventory,
+  ts: number,
+  backups: string[],
+): boolean {
+  const desiredEnv = serializeMigratedEnv(build.envOut, build.commentedDefaults);
+  if (inventory.envText === desiredEnv) return false;
+  if (existsSync(paths.envPath)) backupFile(paths.envPath, ts, backups);
+  writeFile0600(paths.envPath, desiredEnv);
+  return true;
+}
+
+function readIncumbent(path: string): string | undefined {
+  return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+}
+
+/** Write config.toml (backing up incumbents first), then unlink legacy yaml. */
+function replaceTuningFile(
+  build: MigrateBuild,
+  paths: MigratePaths,
+  ts: number,
+  backups: string[],
+): boolean {
+  const desiredToml = serializeMigratedToml(build.tomlOut);
+  const incumbentToml = readIncumbent(paths.tomlPath);
+  const incumbentYaml = readIncumbent(paths.yamlPath);
+  const writeToml =
+    build.tomlOut.size > 0 || incumbentToml !== undefined || incumbentYaml !== undefined;
+  const replaceToml = writeToml && incumbentToml !== desiredToml;
+  // Back up both incumbents (0600, same ts) before writing/unlinking either.
+  if (incumbentYaml !== undefined) backupFile(paths.yamlPath, ts, backups);
+  if (replaceToml && incumbentToml !== undefined) backupFile(paths.tomlPath, ts, backups);
+  let applied = false;
+  if (replaceToml) {
+    writeFile0600(paths.tomlPath, desiredToml);
+    applied = true;
+  }
+  if (incumbentYaml !== undefined) {
+    unlinkSync(paths.yamlPath);
+    applied = true;
+  }
+  return applied;
+}
+
 function applyMigrate(
   build: MigrateBuild,
   paths: MigratePaths,
@@ -1365,34 +1491,13 @@ function applyMigrate(
 ): ApplyMigrateResult {
   const ts = Date.now();
   mkdirSync(dirname(paths.envPath), { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(paths.tomlPath), { recursive: true, mode: 0o700 });
   mkdirSync(dirname(paths.yamlPath), { recursive: true, mode: 0o700 });
-  // Secrets must never land in config.yaml even if classification drifts.
-  for (const key of build.yamlOut.keys()) {
-    if (isSecretConfigKey(key)) {
-      build.envOut.set(key, build.yamlOut.get(key)!);
-      build.yamlOut.delete(key);
-    }
-  }
+  moveSecretKeysToEnv(build);
   const backups: string[] = [];
-  let applied = false;
-  const desiredEnv = serializeMigratedEnv(build.envOut, build.commentedDefaults);
-  if (inventory.envText !== desiredEnv) {
-    if (existsSync(paths.envPath)) backupFile(paths.envPath, ts, backups);
-    writeFile0600(paths.envPath, desiredEnv);
-    applied = true;
-  }
-  const desiredYaml = serializeMigratedYaml(build.yamlOut);
-  const incumbentYaml = existsSync(paths.yamlPath)
-    ? readFileSync(paths.yamlPath, "utf8")
-    : undefined;
-  if (build.yamlOut.size > 0 || incumbentYaml !== undefined) {
-    if (incumbentYaml !== desiredYaml) {
-      if (existsSync(paths.yamlPath)) backupFile(paths.yamlPath, ts, backups);
-      writeFile0600(paths.yamlPath, desiredYaml);
-      applied = true;
-    }
-  }
-  return { applied, backups };
+  const envApplied = writeMigratedEnv(build, paths, inventory, ts, backups);
+  const tuningApplied = replaceTuningFile(build, paths, ts, backups);
+  return { applied: envApplied || tuningApplied, backups };
 }
 
 export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
@@ -1404,7 +1509,11 @@ export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
     fromVersion,
   });
   const dryRun = opts.dryRun === true;
-  const alreadyMigrated = build.changes === 0 && fromVersion >= CURRENT_CONFIG_VERSION;
+  // An orphan legacy config.yaml beside a v2 .env marker still forces an
+  // apply: the tuning file has not been converted to config.toml yet.
+  const orphanYaml = existsSync(paths.yamlPath) && !existsSync(paths.tomlPath);
+  const alreadyMigrated =
+    !orphanYaml && build.changes === 0 && fromVersion >= CURRENT_CONFIG_VERSION;
   assertMigrateAllowed(build, opts, fromVersion, dryRun, alreadyMigrated);
   if (dryRun || alreadyMigrated) {
     return { plan: build.plan, applied: false, backups: [], alreadyMigrated };
@@ -1498,6 +1607,7 @@ export function formatMigrateReport(
 export interface ConfigBackupGroup {
   readonly timestamp: string;
   readonly envBackup?: string;
+  readonly tomlBackup?: string;
   readonly yamlBackup?: string;
 }
 
@@ -1505,14 +1615,19 @@ export function listConfigBackups(
   opts: {
     readonly configDir?: string | undefined;
     readonly envPath?: string | undefined;
+    readonly tomlPath?: string | undefined;
     readonly yamlPath?: string | undefined;
   } = {},
 ): ConfigBackupGroup[] {
   const configDir = opts.configDir ?? getPrismConfigDir();
   const envPath = opts.envPath ?? getPrismEnvPath();
+  const tomlPath = opts.tomlPath ?? configTomlPath(configDir);
   const yamlPath = opts.yamlPath ?? configYamlPath(configDir);
-  const groups = new Map<string, { envBackup?: string; yamlBackup?: string }>();
-  const scan = (filePath: string, kind: "envBackup" | "yamlBackup"): void => {
+  const groups = new Map<
+    string,
+    { envBackup?: string; tomlBackup?: string; yamlBackup?: string }
+  >();
+  const scan = (filePath: string, kind: "envBackup" | "tomlBackup" | "yamlBackup"): void => {
     const dir = dirname(filePath);
     if (!existsSync(dir)) return;
     const prefix = `${basename(filePath)}.bak.`;
@@ -1525,6 +1640,7 @@ export function listConfigBackups(
     }
   };
   scan(envPath, "envBackup");
+  scan(tomlPath, "tomlBackup");
   scan(yamlPath, "yamlBackup");
   return [...groups.entries()]
     .map(([timestamp, g]) => ({ timestamp, ...g }))
@@ -1537,6 +1653,14 @@ export interface RollbackReport {
   readonly restored: ReadonlyArray<{ from: string; to: string }>;
   readonly safetyBackups: ReadonlyArray<string>;
   readonly version: number | undefined;
+}
+
+/** Complete = env backup + exactly one tuning-format backup (toml XOR yaml). */
+function isCompleteBackupGroup(group: ConfigBackupGroup): boolean {
+  if (group.envBackup === undefined) return false;
+  const hasToml = group.tomlBackup !== undefined;
+  const hasYaml = group.yamlBackup !== undefined;
+  return hasToml !== hasYaml;
 }
 
 function chooseBackupGroup(
@@ -1552,38 +1676,90 @@ function chooseBackupGroup(
   }
   for (let i = groups.length - 1; i >= 0; i--) {
     const group = groups[i]!;
-    if (group.envBackup !== undefined && group.yamlBackup !== undefined) return group;
+    if (isCompleteBackupGroup(group)) return group;
   }
   return groups[groups.length - 1]!;
+}
+
+function backupGroupVersion(chosen: ConfigBackupGroup): number | undefined {
+  if (chosen.envBackup !== undefined) {
+    return detectConfigVersion({ envText: readFileSync(chosen.envBackup, "utf8") });
+  }
+  const tuningBackup = chosen.tomlBackup ?? chosen.yamlBackup;
+  if (tuningBackup !== undefined) {
+    return detectConfigVersion({ tomlText: readFileSync(tuningBackup, "utf8") });
+  }
+  return undefined;
+}
+
+function backupGroupRestores(
+  chosen: ConfigBackupGroup,
+  envPath: string,
+  tomlPath: string,
+  yamlPath: string,
+): Array<{ from: string; to: string }> {
+  const restored: Array<{ from: string; to: string }> = [];
+  if (chosen.envBackup) restored.push({ from: chosen.envBackup, to: envPath });
+  if (chosen.tomlBackup) restored.push({ from: chosen.tomlBackup, to: tomlPath });
+  if (chosen.yamlBackup) restored.push({ from: chosen.yamlBackup, to: yamlPath });
+  return restored;
+}
+
+/**
+ * Cross-format restore displacement: bringing back one tuning format
+ * safety-backs-up and removes the other format's live file, so the
+ * rolled-back box does not resurrect the format the backup predates.
+ */
+function displacedLiveFiles(
+  chosen: ConfigBackupGroup,
+  tomlPath: string,
+  yamlPath: string,
+): string[] {
+  const displaced: string[] = [];
+  if (chosen.yamlBackup !== undefined && chosen.tomlBackup === undefined && existsSync(tomlPath)) {
+    displaced.push(tomlPath);
+  }
+  if (chosen.tomlBackup !== undefined && chosen.yamlBackup === undefined && existsSync(yamlPath)) {
+    displaced.push(yamlPath);
+  }
+  return displaced;
 }
 
 function restoreBackupGroup(
   chosen: ConfigBackupGroup,
   envPath: string,
+  tomlPath: string,
   yamlPath: string,
   dryRun: boolean,
 ): RollbackReport {
-  const restored: Array<{ from: string; to: string }> = [];
-  if (chosen.envBackup) restored.push({ from: chosen.envBackup, to: envPath });
-  if (chosen.yamlBackup) restored.push({ from: chosen.yamlBackup, to: yamlPath });
+  const restored = backupGroupRestores(chosen, envPath, tomlPath, yamlPath);
   if (dryRun) {
-    const version = chosen.envBackup
-      ? detectConfigVersion({ envText: readFileSync(chosen.envBackup, "utf8") })
-      : undefined;
-    return { dryRun, timestamp: chosen.timestamp, restored, safetyBackups: [], version };
+    return {
+      dryRun,
+      timestamp: chosen.timestamp,
+      restored,
+      safetyBackups: [],
+      version: backupGroupVersion(chosen),
+    };
   }
+  const displaced = displacedLiveFiles(chosen, tomlPath, yamlPath);
   const safetyBackups: string[] = [];
   const ts = Date.now();
   for (const r of restored) {
     if (existsSync(r.to)) backupFile(r.to, ts, safetyBackups);
   }
-  let version: number | undefined;
+  for (const live of displaced) backupFile(live, ts, safetyBackups);
   for (const r of restored) {
-    const content = readFileSync(r.from, "utf8");
-    writeFile0600(r.to, content);
-    if (r.to === envPath) version = detectConfigVersion({ envText: content });
+    writeFile0600(r.to, readFileSync(r.from, "utf8"));
   }
-  return { dryRun, timestamp: chosen.timestamp, restored, safetyBackups, version };
+  for (const live of displaced) unlinkSync(live);
+  return {
+    dryRun,
+    timestamp: chosen.timestamp,
+    restored,
+    safetyBackups,
+    version: backupGroupVersion(chosen),
+  };
 }
 
 export function runRollback(
@@ -1592,20 +1768,22 @@ export function runRollback(
     readonly dryRun?: boolean | undefined;
     readonly configDir?: string | undefined;
     readonly envPath?: string | undefined;
+    readonly tomlPath?: string | undefined;
     readonly yamlPath?: string | undefined;
   } = {},
 ): RollbackReport {
   const configDir = opts.configDir ?? getPrismConfigDir();
   const envPath = opts.envPath ?? getPrismEnvPath();
+  const tomlPath = opts.tomlPath ?? configTomlPath(configDir);
   const yamlPath = opts.yamlPath ?? configYamlPath(configDir);
-  const groups = listConfigBackups({ configDir, envPath, yamlPath });
+  const groups = listConfigBackups({ configDir, envPath, tomlPath, yamlPath });
   if (groups.length === 0) {
     throw new MigrateRefusedError(
-      "No config backups found to roll back to (looked for <file>.bak.<timestamp> next to .env/config.yaml). Nothing to restore.",
+      "No config backups found to roll back to (looked for <file>.bak.<timestamp> next to .env/config.toml/config.yaml). Nothing to restore.",
     );
   }
   const chosen = chooseBackupGroup(groups, opts.timestamp);
-  return restoreBackupGroup(chosen, envPath, yamlPath, opts.dryRun === true);
+  return restoreBackupGroup(chosen, envPath, tomlPath, yamlPath, opts.dryRun === true);
 }
 
 interface MigrateActionOpts {
@@ -1663,13 +1841,16 @@ function handleMigrateAction(opts: MigrateActionOpts): void {
 
 const migrateCommand = new Command("migrate")
   .description(
-    "Migrate legacy .env-pin config to the layered system (.env secrets + config.yaml tuning)",
+    "Migrate legacy .env-pin config to the layered system (.env secrets + config.toml tuning)",
   )
   .option(
     "--dry-run",
     "Print the plan only — write nothing (always allowed, even for breaking paths)",
   )
-  .option("--from <path>", "Inventory this .env file instead of the active config files")
+  .option(
+    "--from <path>",
+    "Inventory this .env/.toml/.yaml file instead of the active config files",
+  )
   .option("--json", "Machine-readable plan JSON (secret values never included)")
   .option("--force", "Apply despite plan warnings")
   .option(
@@ -1684,8 +1865,9 @@ const migrateCommand = new Command("migrate")
     "after",
     `
 Old -> new:
-  active strategy pins in .env      -> engine defaults (commented block) or config.yaml tuning
-  secrets mixed with tuning in .env -> secrets/RPC stay .env (0600), tuning -> config.yaml
+  active strategy pins in .env      -> engine defaults (commented block) or config.toml tuning
+  secrets mixed with tuning in .env -> secrets/RPC stay .env (0600), tuning -> config.toml
+  legacy config.yaml (v1)           -> backed up, converted to config.toml, then unlinked
   unknown/typo keys                 -> quarantined (listed, never carried over)
 Agents: always --dry-run first and read the plan JSON.
 Exit codes: 0 ok/no-op · 2 refused (needs --acknowledge-breaking, broken chain, or no backup) · 1 other errors.
@@ -1695,7 +1877,7 @@ Breaking paths require a human to run: prism config migrate --acknowledge-breaki
 
 export const configCommand = new Command("config")
   .description(
-    "Inspect or edit config (precedence: env > .env > config.yaml > DB > defaults; secrets stay in .env)",
+    "Inspect or edit config (precedence: env > .env > config.toml > DB > defaults; secrets stay in .env)",
   )
   .addHelpText(
     "after",

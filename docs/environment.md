@@ -6,11 +6,11 @@
 
 ## Configuration layers & where things live
 
-Precedence (highest wins): **process env / systemd `Environment=` > `.env` file > `config.yaml` > DB sidecar (`prism config set`) > code defaults.**
+Precedence (highest wins): **process env / systemd `Environment=` > `.env` file > `config.toml` > DB sidecar (`prism config set`) > code defaults.**
 
 - **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `SQLITE_DB_PATH`) its book.
-- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.yaml` or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
-- **Strategy/profile config in `config.yaml`** (same dir): nested sections are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.yaml>`, restart to apply. Shipped profiles are templates (all paper-first): `profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`, `profiles/paper-aggressive.yaml`, `profiles/paper-meme.yaml`, `profiles/paper-fallen-angel.yaml`, `profiles/paper-rotation.yaml`, `profiles/paper-autonomous-shadow.yaml`, and `profiles/paper-recovery.yaml` (DRAFT — install requires `prism config profile --force`).
+- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.toml` or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
+- **Strategy/profile config in `config.toml`** (same dir): nested tables are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.toml>`, restart to apply. Shipped profiles are templates (all paper-first): `profiles/paper-bear.toml`, `profiles/paper-runner.toml`, `profiles/paper-aggressive.toml`, `profiles/paper-meme.toml`, `profiles/paper-fallen-angel.toml`, `profiles/paper-rotation.toml`, `profiles/paper-autonomous-shadow.toml`, and `profiles/paper-recovery.toml` (DRAFT — install requires `prism config profile --force`).
 - **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
 - **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
 
@@ -27,20 +27,20 @@ Classification is by code default + shipped-profile evidence, not by flag name:
   brands the feature. Market-scan still needs `MARKET_SCAN_ENABLED=true`;
   idle-redeploy needs `IDLE_REDEPLOY_ENABLED=true`; auto-swap needs
   `AUTO_SWAP_ENTRY=true`; autonomous shadow needs `AUTONOMOUS_TOKEN_MODE=shadow`
-  (see `profiles/paper-autonomous-shadow.yaml`).
+  (see `profiles/paper-autonomous-shadow.toml`).
 - **Profile-selected (correct)** — `HOT_WINDOW`, market-runner (`MARKET_SCAN_RUNNER_*`),
   mint-authority runner exemption (`MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER`),
   `LAUNCH_*` execution, copy signals (`COPY_SIGNALS_*`), and fee accumulation
   (`FEE_DESTINATION=accumulate-*`): each ships OFF by default and a profile turns
-  it on deliberately (`profiles/paper-meme.yaml` selects hot-window + runner +
-  launch; `profiles/paper-runner.yaml` selects runner + launch).
-- **FALLEN_ANGEL — profile-selected via `profiles/paper-fallen-angel.yaml`**:
+  it on deliberately (`profiles/paper-meme.toml` selects hot-window + runner +
+  launch; `profiles/paper-runner.toml` selects runner + launch).
+- **FALLEN_ANGEL — profile-selected via `profiles/paper-fallen-angel.toml`**:
   intended profile-selected, but previously orphaned (no shipped profile enabled
   it, and the flag alone no-ops without its discovery prerequisite). The shipped
   profile now satisfies the whole chain explicitly: `FALLEN_ANGEL_ENABLED=true`
   plus `ENABLE_POOL_DISCOVERY=true` for `shouldDiscoverPools` (discovery+paper OR
   autonomous!=off) — see `docs/fallen-angel-mode.md`.
-- **MARKET_SCAN_ROTATION — profile-selected via `profiles/paper-rotation.yaml`**:
+- **MARKET_SCAN_ROTATION — profile-selected via `profiles/paper-rotation.toml`**:
   wired in code but previously had no copyable profile; the rotation profile
   (runner chassis + `MARKET_SCAN_ROTATION_ENABLED=true`) is now the staged trial.
 - **Legacy discovery is superseded plumbing** — `ENABLE_POOL_DISCOVERY` +
@@ -60,7 +60,7 @@ that profile vs the mass features above).
 | `SOLANA_RPC_FALLBACK_URL`     | keyless public pool                                                | Fallback RPC endpoint(s), comma-separated. Legs are deduped canonically (variants of one endpoint collapse) and health-routed with per-leg pacing/circuit breakers. Empty in prod defaults to independent keyless providers. |
 | `WALLET_PRIVATE_KEY`          | —                                                                  | Optional; required only for live trading.                                                                          |
 | `PAPER_TRADING`               | `true`                                                             | Simulated positions by default.                                                                                    |
-| `AUTONOMOUS_TOKEN_MODE`       | `off`                                                              | Autonomous candidate lifecycle: `off` \| `shadow` \| `canary` \| `live`. Shadow observes candidates only and never sends (safe first rung; `profiles/paper-autonomous-shadow.yaml`). | |
+| `AUTONOMOUS_TOKEN_MODE`       | `off`                                                              | Autonomous candidate lifecycle: `off` \| `shadow` \| `canary` \| `live`. Shadow observes candidates only and never sends (safe first rung; `profiles/paper-autonomous-shadow.toml`). | |
 | `AUTO_SWAP_ENTRY`             | `false`                                                            | Auto-swap USDC into a missing pool token before a live ENTER (mass-but-invisible plumbing; never overrides the single-sided native-deposit path). | |
 | `SCAN_INTERVAL_MS`            | `600000`                                                           | Target start-to-start scan interval (10 min); the scheduler paces from cycle start, so overruns shorten the following sleep instead of shifting cadence. |
 | `SCAN_CYCLE_BUDGET_MS`        | `0`                                                                | Per-cycle wall-clock budget for NEW-pool evaluations (held pools always scan first and are never skipped). Once elapsed since cycle start reaches the budget, remaining new pools are skipped this cycle (counted as `budgetSkipped` in the cycle-complete log; not a core-data failure). `0` = disabled/unbounded. |
@@ -448,7 +448,7 @@ layout; `--json` emits the machine-readable plan for helper agents):
 
 ```bash
 prism config migrate --dry-run   # review the plan first; always safe, no writes
-prism config migrate             # apply (from v1+; below v1 see the version gate)
+prism config migrate             # apply (from v2+; below v2 see the version gate)
 prism config show                # verify the layered result
 prism doctor                     # verify the box end to end
 ```
@@ -456,11 +456,13 @@ prism doctor                     # verify the box end to end
 What moves where:
 
 - **Secrets stay in `.env` (0600)** — API keys, `WALLET_PRIVATE_KEY`, keyed RPC
-  URLs never move to `config.yaml`.
-- **Tuning moves to `config.yaml`** — strategy/risk pins become profile-style
-  ENV keys in the YAML layer.
+  URLs never move to `config.toml`.
+- **Tuning moves to `config.toml`** — strategy/risk pins become profile-style
+  ENV keys in the TOML layer. A legacy v1 `config.yaml` (when no
+  `config.toml` exists yet) is inventoried by the migrator, backed up, and
+  unlinked once `config.toml` is written.
 - **DB-settable toggles** are listed in the plan for optional
-  `prism config set` (DB sidecar wins over code defaults only, env/yaml shadow it).
+  `prism config set` (DB sidecar wins over code defaults only, env/`config.toml` shadow it).
 - **Default-equal active pins are dropped to commented** in the source file —
   the code default already says it, so the pin stops shadowing future defaults.
 - **Empty-string keys become unset** (an empty pin must not read as a value).
@@ -469,26 +471,33 @@ What moves where:
 - **Legacy discovery converts**: `ENABLE_POOL_DISCOVERY=true` with a blank
   watchlist converts to `MARKET_SCAN_ENABLED` (market-scan supersedes the old
   discovery plumbing).
-- Backups are timestamped **0600** copies of the pre-migration pair; the
+- Backups are timestamped **0600** copies of the pre-migration incumbents
+  (`.env` and `config.yaml` and/or `config.toml`, whichever existed); the
   migration is idempotent — re-running it on an already-migrated layout is a
-  no-op plan, not a second rewrite.
+  no-op plan, not a second rewrite. An orphan legacy `config.yaml` forces an
+  apply even when the `.env` marker already says v2.
 
 ### Config versions and the breaking gate
 
 | Version | Meaning |
 | ------- | ------- |
-| v0 | Unmarked legacy: no `# prism-config-version:` marker. Includes the pre-YAML `.env`-profile era, active-pin `.env` installs, and every box before this change. |
-| v1 | Current: stamped marker, layered layout (secrets `.env` / tuning `config.yaml` / DB sidecar / code defaults). |
+| v0 | Unmarked legacy: no `# prism-config-version:` marker. Includes the pre-layered `.env`-profile era, active-pin `.env` installs, and every box before this change. |
+| v1 | Historical: stamped marker, layered layout with the YAML tuning layer (secrets `.env` / tuning `config.yaml` / DB sidecar / code defaults). |
+| v2 | Current: stamped marker, layered layout with the TOML tuning layer (secrets `.env` / tuning `config.toml` / DB sidecar / code defaults). |
 
-`CURRENT_CONFIG_VERSION=1` and `MIN_AUTO_MIGRATE_VERSION=1` live in
+`CURRENT_CONFIG_VERSION=2` and `MIN_AUTO_MIGRATE_VERSION=2` live in
 `engine/config-service.ts`. Detection is the marker comment
-`# prism-config-version: N` on the **first line** of `.env`/`config.yaml`
-(written by setup/postinstall/migrate); absent marker = v0.
+`# prism-config-version: N` on the **first line** of `.env`/`config.toml`
+(written by setup/postinstall/migrate; a legacy `config.yaml` marker is
+honored by the migrator's version sniff when no `config.toml` exists);
+absent marker = v0.
 
-**Migrating from below v1 is BREAKING, stated plainly:** the layout change
-(secrets↔tuning separation), default-equal active pins dropped to commented,
+**Migrating from below v2 is BREAKING, stated plainly:** the v1→v2 tuning
+file switch (`config.yaml` backed up and unlinked, `config.toml` written)
+plus everything the v0→v1 layout change already required — the
+secrets↔tuning separation, default-equal active pins dropped to commented,
 empty-string keys becoming unset, unknown keys quarantined, and the
-blank-watchlist discovery→market-scan conversion. Below v1,
+blank-watchlist discovery→market-scan conversion. Below v2,
 `prism config migrate` **refuses to apply (exit 2, no writes)** until a human
 runs it manually with `--acknowledge-breaking`. A dry-run / `--json` plan is
 always safe — that plan is what an agent shows the user first, and an agent
@@ -502,6 +511,10 @@ half-migrates). Bumping `MIN_AUTO_MIGRATE_VERSION` is how a future breaking
 wave forces manual acknowledgment again.
 
 Rollback: `prism config migrate --rollback` restores the timestamped 0600
-backups (latest complete `.env`+`config.yaml` pair; a safety backup of the
-pre-rollback state is taken first) — the backwards swap if the new layout
-misbehaves.
+backups (latest complete group: an `.env` backup plus exactly one of
+`config.toml`/`config.yaml`; a safety backup of the pre-rollback state is
+taken first). Restoring across formats safety-backs-up and removes the
+other format's live file (restoring a `config.yaml` backup removes the live
+`config.toml`, and vice versa); the reported version comes from the `.env`
+backup, falling back to the tuning-file backup. This is the backwards swap
+if the new layout misbehaves.

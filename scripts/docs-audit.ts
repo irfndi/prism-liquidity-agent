@@ -437,12 +437,26 @@ interface ProfileEntry {
   readonly rawValue: string;
 }
 
+/** TOML scalar -> audit string: JSON-unquote double-quoted strings, strip single quotes. */
+function tomlProfileValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Object.prototype.toString.call(parsed) === "[object String]") return String(parsed);
+    } catch {
+      // fall through to naive quote stripping
+    }
+  }
+  return trimmed.replace(/^["']|["']$/g, "");
+}
+
 function profileEntries(path: string): ProfileEntry[] {
   const entries: ProfileEntry[] = [];
   for (const line of readFileSync(path, "utf8").split("\n")) {
-    const match = /^([A-Z][A-Z0-9_]*):\s*(.+?)\s*$/.exec(line.trim());
+    const match = /^([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$/.exec(line.trim());
     if (!match) continue;
-    entries.push({ key: match[1] ?? "", rawValue: (match[2] ?? "").replace(/^["']|["']$/g, "") });
+    entries.push({ key: match[1] ?? "", rawValue: tomlProfileValue(match[2] ?? "") });
   }
   return entries;
 }
@@ -542,7 +556,7 @@ function profileViolations(): Violation[] {
   const envNames = configServiceEnvNames();
   const bounds = validatedNumberBounds();
   const files = readdirSync("profiles")
-    .filter((f) => f.endsWith(".yaml") || f.endsWith(".yml"))
+    .filter((f) => f.endsWith(".toml"))
     .sort();
   const violations: Violation[] = [];
   for (const file of files) {

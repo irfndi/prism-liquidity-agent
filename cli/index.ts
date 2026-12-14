@@ -281,7 +281,7 @@ const GROUPS: readonly CommandGroup[] = [
       {
         name: "config",
         description:
-          "Inspect or edit config (precedence: env > .env > config.yaml > DB > defaults; secrets stay in .env)",
+          "Inspect or edit config (precedence: env > .env > config.toml > DB > defaults; secrets stay in .env)",
       },
     ],
     load: exported(async () => [(await import("./config.js")).configCommand]),

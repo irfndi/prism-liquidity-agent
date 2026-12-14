@@ -17,19 +17,32 @@ function configServiceEnvNames(): Set<string> {
   return names;
 }
 
+function tomlValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Object.prototype.toString.call(parsed) === "[object String]") return String(parsed);
+    } catch {
+      // fall through to naive quote stripping
+    }
+  }
+  return trimmed.replace(/^["']|["']$/g, "");
+}
+
 function parseProfile(rel: string): Map<string, string> {
   const entries = new Map<string, string>();
   for (const line of readText(rel).split("\n")) {
-    const match = /^([A-Z][A-Z0-9_]*):\s*(.+?)\s*$/.exec(line.trim());
+    const match = /^([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$/.exec(line.trim());
     if (!match) continue;
-    entries.set(match[1] ?? "", (match[2] ?? "").replace(/^["']|["']$/g, ""));
+    entries.set(match[1] ?? "", tomlValue(match[2] ?? ""));
   }
   return entries;
 }
 
 function profileFiles(): string[] {
   return readdirSync(join(root, "profiles"))
-    .filter((f) => f.endsWith(".yaml") || f.endsWith(".yml"))
+    .filter((f) => f.endsWith(".toml"))
     .sort()
     .map((f) => `profiles/${f}`);
 }
@@ -38,6 +51,11 @@ describe("shipped profiles vs config-service", () => {
   it("every profile key is read by config-service (no dead knobs)", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
+    // Non-vacuous: the eight shipped TOML profiles actually parse entries.
+    expect(profileFiles()).toHaveLength(8);
+    for (const rel of profileFiles()) {
+      expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
+    }
     for (const rel of profileFiles()) {
       for (const key of parseProfile(rel).keys()) {
         expect(envNames.has(key), `${rel}: ${key}`).toBe(true);
@@ -73,19 +91,19 @@ describe("shipped profiles vs config-service", () => {
   });
 
   it("fallen-angel profile selects the lane and its discovery prerequisite", () => {
-    const entries = parseProfile("profiles/paper-fallen-angel.yaml");
+    const entries = parseProfile("profiles/paper-fallen-angel.toml");
     expect(entries.get("FALLEN_ANGEL_ENABLED")).toBe("true");
     // shouldDiscoverPools: discovery+paper OR autonomous!=off — paper lane uses discovery.
     expect(entries.get("ENABLE_POOL_DISCOVERY")).toBe("true");
   });
 
   it("rotation profile selects net-fee rotation", () => {
-    const entries = parseProfile("profiles/paper-rotation.yaml");
+    const entries = parseProfile("profiles/paper-rotation.toml");
     expect(entries.get("MARKET_SCAN_ROTATION_ENABLED")).toBe("true");
   });
 
   it("autonomous-shadow profile pins shadow mode explicitly", () => {
-    const entries = parseProfile("profiles/paper-autonomous-shadow.yaml");
+    const entries = parseProfile("profiles/paper-autonomous-shadow.toml");
     expect(entries.get("AUTONOMOUS_TOKEN_MODE")).toBe("shadow");
   });
 });
@@ -96,7 +114,7 @@ describe(".gitignore root-anchored secret files", () => {
       .split("\n")
       .map((l) => l.trim());
     for (const anchor of [
-      "/config.yaml",
+      "/config.toml",
       "/credentials.json",
       "/wallet.json",
       "/install-id",

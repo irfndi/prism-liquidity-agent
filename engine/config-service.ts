@@ -10,7 +10,7 @@ import type {
 } from "./types.js";
 import { PublicKey } from "@solana/web3.js";
 import { createLogger } from "./logger.js";
-import { INTENTIONAL_EMPTY_KEYS, isSecretConfigKey } from "./config-yaml.js";
+import { INTENTIONAL_EMPTY_KEYS, isSecretConfigKey } from "./config-toml.js";
 import { applyDbConfigOverrides, DB_CONFIG_KEYS, readDbConfigOverrides } from "./db-config.js";
 
 export { INTENTIONAL_EMPTY_KEYS };
@@ -1623,18 +1623,18 @@ export function mapLegacyConfigValue(name: string, value: string): string {
 
 export type ConfigKeyMigrationClass =
   | "secret-env"
-  | "tuning-yaml"
+  | "tuning-toml"
   | "db-settable"
   | "drop-default-equal"
   | "unknown";
 
 /** Env-only names that are not secret-shaped by isSecretConfigKey but must
- *  never land in config.yaml / the DB sidecar: credential-file and other
+ *  never land in config.toml / the DB sidecar: credential-file and other
  *  filesystem paths, plus every *_URL / *_PATH slot (traffic redirects). */
 const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set([
   "PRISM_CREDENTIALS_FILE",
   // Account-scoping identifier for the System One Workers AI endpoint:
-  // useless alone, but belongs with credentials in .env (0600), never yaml/DB.
+  // useless alone, but belongs with credentials in .env (0600), never TOML/DB.
   "CLOUDFLARE_ACCOUNT_ID",
 ]);
 
@@ -1653,14 +1653,14 @@ function isEnvOnlyMigrationKey(name: string): boolean {
  * configDefaultFor(name). Order: legacy alias resolves first; unknown keys
  * are reported, never carried; secret/env-only known keys stay in .env even
  * when they look DB-settable; DB_CONFIG_KEYS members are db-settable; the
- * remaining known strategy knobs belong in config.yaml.
+ * remaining known strategy knobs belong in config.toml.
  */
 export function classifyConfigKeyForMigration(name: string): ConfigKeyMigrationClass {
   const canonical = LEGACY_CONFIG_KEY_MAP[name] ?? name;
   if (!KNOWN_CONFIG_KEYS.includes(canonical)) return "unknown";
   if (isEnvOnlyMigrationKey(canonical)) return "secret-env";
   if (DB_CONFIG_KEYS.some((spec) => spec.envKey === canonical)) return "db-settable";
-  return "tuning-yaml";
+  return "tuning-toml";
 }
 
 /** Explicit enum defaults loadConfig falls back to (evidence, not guesses). */
@@ -1699,10 +1699,10 @@ export function configDefaultFor(name: string): string | undefined {
 // ─── Versioned config migration ─────────────────────────────────────────────
 
 /** Config-file layout version written by setup/postinstall/migrate. */
-export const CURRENT_CONFIG_VERSION = 1;
+export const CURRENT_CONFIG_VERSION = 2;
 /** Sources below this version contain breaking changes and must never be
  *  auto-migrated — a human acknowledges them first (CLI enforces). */
-export const MIN_AUTO_MIGRATE_VERSION = 1;
+export const MIN_AUTO_MIGRATE_VERSION = 2;
 
 export interface ConfigMigrationStep {
   readonly from: number;
@@ -1726,6 +1726,17 @@ export const CONFIG_MIGRATION_STEPS: readonly ConfigMigrationStep[] = [
       "secrets never move to config.yaml",
     ],
   },
+  {
+    from: 1,
+    to: 2,
+    breaking: true,
+    title: "config.yaml → config.toml (TOML tuning layer)",
+    breakingChanges: [
+      "config.yaml renamed to config.toml (rollback restores by extension)",
+      "values re-serialized as TOML (strings quoted; pubkey lists as arrays)",
+      "config show source label config.yaml → config.toml; _meta.configYamlPath → _meta.configTomlPath",
+    ],
+  },
 ];
 
 /** Canonical version-stamp comment writers emit so detectConfigVersion and
@@ -1733,10 +1744,10 @@ export const CONFIG_MIGRATION_STEPS: readonly ConfigMigrationStep[] = [
 export const CONFIG_VERSION_MARKER = (v: number): string => `# prism-config-version: ${v}`;
 
 /** Pure version sniff: first `# prism-config-version: N` (or `= N`) comment,
- *  env text before yaml text; 0 (unmarked legacy) when absent/unparseable. */
-export function detectConfigVersion(sources: { envText?: string; yamlText?: string }): number {
+ *  env text before toml text; 0 (unmarked legacy) when absent/unparseable. */
+export function detectConfigVersion(sources: { envText?: string; tomlText?: string }): number {
   const marker = /#\s*prism-config-version\s*[:=]\s*(\d+)/;
-  for (const text of [sources.envText, sources.yamlText]) {
+  for (const text of [sources.envText, sources.tomlText]) {
     if (!text) continue;
     const match = marker.exec(text);
     if (match) {
