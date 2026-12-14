@@ -1,124 +1,182 @@
 ---- MODULE Reshape ----
-\* Formal model of the position RESHAPE trigger, independent of pricing:
-\* when the active bin has drifted at least TRIGGER bins from the position
-\* anchor while the position is still in range, the engine reshapes
-\* (re-centers the anchor on the current bin; the position bounds — here
-\* abstracted away — are unchanged by a reshape).
+\* Formal model of the in-range redistribution ("reshape") trigger, matching
+\* the live engine code:
+\*   engine/rebalance-policy.ts  redistributionDue / planRedistribution /
+\*     redistributionAnchorBinId
+\*   engine/program.ts           maybeRedistributePosition (REBALANCE with the
+\*     SAME lower/upper bounds; runner positions excluded elsewhere)
+\*   native/lean/PrismFormal/Kernels.lean  reshapeDue (the inner predicate)
 \*
-\* Kernel (`reshapeDue` in native/lean/PrismFormal/Kernels.lean):
-\*   reshapeDue drift trigger inRange
-\*     == inRange /\ trigger > 0 /\ drift >= trigger
-\* The temporal contract carried here:
-\*   (I1) a reshape only ever fires with drift >= TRIGGER (encoded in the
-\*        Reshape action guard and made state-checkable through the
-\*        lastReshapeDrift history variable);
-\*   (I2) a reshape only ever fires while in range (guard + the
-\*        lastReshapeInRange history variable);
-\*   (I3) trigger = 0 disables reshaping entirely (no reshape at all).
+\* The live trigger is ANCHOR-RELATIVE: a position redistributes when it is
+\* in range, reshaping is enabled (triggerBins > 0), an anchor exists
+\* (redistributionAnchorBinId, else the valuation anchor, else null → quiet),
+\* the rebalance interval has elapsed, and
+\*   |activeBinId - anchorBinId| >= triggerBins
+\* (`redistributionDue`). The range bounds never move; a redistribution
+\* re-stamps the anchor at the active bin (`redistributionAnchorBinId:
+\* activeBinId` in the rebalance row update), so a second redistribution
+\* requires a fresh trigger-sized move away from the NEW anchor.
 \*
-\* IgnoreTrigger models the regression in which the trigger guard was
-\* dropped (reshape whenever in range, i.e. at drift >= 0): ReshapeBuggy.cfg
-\* sets it TRUE and must violate ReshapeOnlyAtTrigger.
+\* `planRedistribution` additionally flips the redeposit distribution to
+\* "bidask" when within `flipBufferBins` of either bound (edge flip); that
+\* distribution choice is modeled via lastDistribution/lastEdgeDist.
+\*
+\* `IgnoreAnchor = TRUE` models the regression this model was re-anchored
+\* away from: measuring drift against the ORIGIN bin (the old model's
+\* absolute `drift` from bin 0) instead of the anchor. After a redistribution
+\* re-anchors at the active bin, the buggy guard still fires with
+\* anchor-relative drift 0 and must violate RedistributeOnlyAtTrigger.
 \*
 \* Run:
 \*   bunx everystate -config ReshapeFixed.cfg Reshape.tla
+\*   bunx everystate -config ReshapeTriggerZero.cfg Reshape.tla
 \*   bunx everystate -config ReshapeBuggy.cfg Reshape.tla
 
 EXTENDS Naturals, Integers, TLC
 
 CONSTANTS
-  Trigger,        \* bins of drift that make a reshape due (0 = disabled)
-  IgnoreTrigger   \* TRUE = buggy build: the trigger guard is dropped
+  Trigger,       \* redistributionTriggerBins (0 disables redistribution)
+  FlipBuffer,    \* redistributionFlipBufferBins (0 = never flip to bidask)
+  IgnoreAnchor   \* defect: measure drift from the origin bin, not the anchor
 
-\* Model bounds (bins). DRIFT 5..6 is out of range (positions stop earning
-\* there); EDGE is where the deposit shape flips center -> edge.
-MaxDrift == 6
-RangeMax == 4
-EdgeDrift == 4
+\* Fixed model geometry (bins). The position range never moves
+\* (reshape inside existing bounds); active can walk one bin past the range
+\* to exercise the in-range guard.
+LoBin == 0
+HiBin == 6
+MaxActive == 7
+OriginBin == 0
+
+Abs(x) == IF x < 0 THEN -x ELSE x
 
 VARIABLES
-  drift,              \* active bin offset from the origin bin, 0..MaxDrift
-  anchor,             \* bin the position is anchored at (last reshape/flip)
-  inRange,            \* the active bin is inside the position range
-  shape,              \* "center" | "edge" (deposit distribution)
-  lastReshapeDrift,   \* history: drift at the last reshape, -1 = never
-  lastReshapeInRange  \* history: inRange at the last reshape
+  active,             \* current active bin
+  anchor,             \* redistribution anchor bin (last range-establishing event)
+  anchorPresent,      \* false when redistributionAnchorBinId / valuation anchor is null
+  intervalSatisfied,  \* time since last rebalance >= redistributionMinIntervalMs
+  lastDrift,          \* anchor-relative |active - anchor| at the last redistribution, -1 = never
+  lastInRange,        \* active was inside [LoBin, HiBin] at the last redistribution
+  lastAnchorPresent,  \* an anchor existed at the last redistribution
+  lastEdgeDist,       \* distance to the nearest bound at the last redistribution
+  lastDistribution    \* "preserved" | "bidask" chosen by planRedistribution
 
-vars == <<drift, anchor, inRange, shape, lastReshapeDrift, lastReshapeInRange>>
+vars == <<active, anchor, anchorPresent, intervalSatisfied, lastDrift,
+          lastInRange, lastAnchorPresent, lastEdgeDist, lastDistribution>>
 
 Init ==
-  /\ drift \in 0..MaxDrift
-  /\ anchor \in 0..MaxDrift
-  /\ inRange = (drift <= RangeMax)
-  /\ shape \in {"center", "edge"}
-  /\ lastReshapeDrift = -1
-  /\ lastReshapeInRange = TRUE
+  /\ active \in 0..MaxActive
+  /\ anchor \in 0..MaxActive
+  /\ anchorPresent \in BOOLEAN
+  /\ intervalSatisfied \in BOOLEAN
+  /\ lastDrift = -1
+  /\ lastInRange = TRUE
+  /\ lastAnchorPresent = TRUE
+  /\ lastEdgeDist = 0
+  /\ lastDistribution = "preserved"
 
-\* The market walks the active bin one bin per tick; drifting past
-\* RangeMax leaves the range (and stops earning).
+\* The market walks the active bin one bin per tick.
 TickUp ==
-  /\ drift < MaxDrift
-  /\ drift' = drift + 1
-  /\ inRange' = (drift' <= RangeMax)
-  /\ UNCHANGED <<anchor, shape, lastReshapeDrift, lastReshapeInRange>>
+  /\ active < MaxActive
+  /\ active' = active + 1
+  /\ UNCHANGED <<anchor, anchorPresent, intervalSatisfied, lastDrift,
+                 lastInRange, lastAnchorPresent, lastEdgeDist, lastDistribution>>
 
 TickDown ==
-  /\ 0 < drift
-  /\ drift' = drift - 1
-  /\ inRange' = (drift' <= RangeMax)
-  /\ UNCHANGED <<anchor, shape, lastReshapeDrift, lastReshapeInRange>>
+  /\ 0 < active
+  /\ active' = active - 1
+  /\ UNCHANGED <<anchor, anchorPresent, intervalSatisfied, lastDrift,
+                 lastInRange, lastAnchorPresent, lastEdgeDist, lastDistribution>>
 
-\* The reshape itself: only in range, only with a configured trigger, and
-\* (unless IgnoreTrigger models the dropped-guard regression) only once
-\* the drift has reached the trigger. Re-centers the anchor on the
-\* current bin; drift (the absolute bin) and the range are unchanged.
-Reshape ==
-  /\ inRange
+\* The rebalance interval elapses (redistributionMinIntervalMs).
+IntervalElapses ==
+  /\ ~intervalSatisfied
+  /\ intervalSatisfied' = TRUE
+  /\ UNCHANGED <<active, anchor, anchorPresent, lastDrift, lastInRange,
+                 lastAnchorPresent, lastEdgeDist, lastDistribution>>
+
+\* Anchor availability: a row can lose/acquire its redistribution anchor
+\* (redistributionAnchorBinId falls back to valuationAnchorBinId else null).
+LoseAnchor ==
+  /\ anchorPresent
+  /\ anchorPresent' = FALSE
+  /\ UNCHANGED <<active, anchor, intervalSatisfied, lastDrift, lastInRange,
+                 lastAnchorPresent, lastEdgeDist, lastDistribution>>
+
+GainAnchor ==
+  /\ ~anchorPresent
+  /\ anchorPresent' = TRUE
+  /\ anchor' = active
+  /\ UNCHANGED <<active, intervalSatisfied, lastDrift, lastInRange,
+                 lastAnchorPresent, lastEdgeDist, lastDistribution>>
+
+AnchorDrift == Abs(active - anchor)
+OriginDrift == Abs(active - OriginBin)
+GuardDrift == IF IgnoreAnchor THEN OriginDrift ELSE AnchorDrift
+EdgeDist ==
+  IF active - LoBin <= HiBin - active
+  THEN active - LoBin
+  ELSE HiBin - active
+
+\* Redistribution (`redistributionDue` + `planRedistribution`): interval met,
+\* anchor present, trigger enabled, in range, and anchor-relative drift at or
+\* above the trigger. Re-stamps the anchor at the active bin (same bounds);
+\* flips the distribution to "bidask" within FlipBuffer of an edge.
+Redistribute ==
+  /\ intervalSatisfied
+  /\ anchorPresent
   /\ 0 < Trigger
-  /\ (IgnoreTrigger \/ Trigger <= drift)
-  /\ anchor' = drift
-  /\ lastReshapeDrift' = drift
-  /\ lastReshapeInRange' = inRange
-  /\ UNCHANGED <<drift, inRange, shape>>
+  /\ LoBin <= active /\ active <= HiBin
+  /\ Trigger <= GuardDrift
+  /\ anchor' = active
+  /\ intervalSatisfied' = FALSE
+  /\ lastDrift' = AnchorDrift
+  /\ lastInRange' = TRUE
+  /\ lastAnchorPresent' = anchorPresent
+  /\ lastEdgeDist' = EdgeDist
+  /\ lastDistribution' =
+       IF FlipBuffer > 0 /\ EdgeDist <= FlipBuffer THEN "bidask" ELSE "preserved"
+  /\ UNCHANGED <<active, anchorPresent>>
 
-\* Near the edge the deposit shape flips (and the anchor resets on it):
-\* center -> edge at the edge, edge -> center back near the middle.
-FlipToEdge ==
-  /\ shape = "center"
-  /\ EdgeDrift <= drift
-  /\ shape' = "edge"
-  /\ anchor' = drift
-  /\ UNCHANGED <<drift, inRange, lastReshapeDrift, lastReshapeInRange>>
-
-FlipToCenter ==
-  /\ shape = "edge"
-  /\ drift <= 1
-  /\ shape' = "center"
-  /\ anchor' = drift
-  /\ UNCHANGED <<drift, inRange, lastReshapeDrift, lastReshapeInRange>>
-
-Next == TickUp \/ TickDown \/ Reshape \/ FlipToEdge \/ FlipToCenter
+Next == TickUp \/ TickDown \/ IntervalElapses \/ LoseAnchor \/ GainAnchor
+        \/ Redistribute
 
 Spec == Init /\ [][Next]_vars
 
 TypeInvariant ==
-  /\ drift \in 0..MaxDrift
-  /\ anchor \in 0..MaxDrift
-  /\ inRange \in BOOLEAN
-  /\ shape \in {"center", "edge"}
-  /\ lastReshapeDrift \in -1..MaxDrift
-  /\ lastReshapeInRange \in BOOLEAN
+  /\ active \in 0..MaxActive
+  /\ anchor \in 0..MaxActive
+  /\ anchorPresent \in BOOLEAN
+  /\ intervalSatisfied \in BOOLEAN
+  /\ lastDrift \in -1..MaxActive
+  /\ lastInRange \in BOOLEAN
+  /\ lastAnchorPresent \in BOOLEAN
+  /\ lastEdgeDist \in 0..MaxActive
+  /\ lastDistribution \in {"preserved", "bidask"}
 
-\* Range membership is derived from the drift, never free-floating.
-InRangeConsistent == inRange = (drift <= RangeMax)
+\* I1. Anchor-relative trigger: a redistribution only fires once
+\* |active - anchor| has reached the trigger. Violated by IgnoreAnchor = TRUE.
+RedistributeOnlyAtTrigger ==
+  lastDrift = -1 \/ Trigger <= lastDrift
 
-\* I1. A reshape only fires once the drift has reached the trigger.
-ReshapeOnlyAtTrigger == lastReshapeDrift = -1 \/ Trigger <= lastReshapeDrift
+\* I2. In range only (redistributionDue's lower/upper check).
+RedistributeOnlyInRange ==
+  lastDrift = -1 \/ lastInRange
 
-\* I2. A reshape only fires while the position is in range.
-ReshapeOnlyInRange == lastReshapeDrift = -1 \/ lastReshapeInRange
+\* I3. Null anchor stays quiet (redistributionDue's anchorPresent guard).
+RedistributionRequiresAnchor ==
+  lastDrift = -1 \/ lastAnchorPresent
 
-\* I3. Trigger 0 disables reshaping: no reshape ever happens.
-TriggerZeroNeverReshapes == Trigger = 0 => lastReshapeDrift = -1
+\* I4. Trigger 0 disables redistribution entirely.
+TriggerZeroNeverRedistributes ==
+  Trigger = 0 => lastDrift = -1
+
+\* I5. planRedistribution's edge flip: bidask iff within FlipBuffer of a bound.
+BidaskOnlyNearEdge ==
+  lastDrift = -1 \/
+    (lastDistribution = "bidask" => FlipBuffer > 0 /\ lastEdgeDist <= FlipBuffer)
+
+NearEdgeAlwaysBidask ==
+  (lastDrift /= -1 /\ FlipBuffer > 0 /\ lastEdgeDist <= FlipBuffer)
+    => lastDistribution = "bidask"
 
 ====

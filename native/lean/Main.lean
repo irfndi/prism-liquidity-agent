@@ -23,6 +23,17 @@ private def parseBool (s : String) : Option Bool :=
   | "false" => some false
   | _ => none
 
+/-- Signed decimal integer, e.g. "-3" or "12" (rebalanceDirectionOk delta). -/
+private def parseSigned (s : String) : Option Int :=
+  if s.startsWith "-" then
+    let body := (s.drop 1).toString
+    if body.isEmpty || !(body.all fun c => c.isDigit) then
+      none
+    else
+      (parseNat body).map fun n => 0 - Int.ofNat n
+  else
+    (parseNat s).map fun n => Int.ofNat n
+
 private def parseNatList : List String → Option (List Nat)
   | [] => some []
   | a :: rest => do
@@ -521,6 +532,33 @@ private def runKernel : String → List String → Option String
       let reb ← parseNat g
       let cl ← parseNat h
       return toString (ta_loss_c m fee r pf pr dep reb cl)
+  -- HawkFi borrowings kernels: crystallization debit, launch equity TP,
+  -- directional rebalance gate, reshape trigger.
+  | "adjustedRebalanceBenefitCents", [a, b, c] => do
+      let net ← parseNat a
+      let factorBps ← parseNat b
+      let crystallized ← parseNat c
+      return toString (adjustedRebalanceBenefitCents net factorBps crystallized)
+  | "rebalanceBenefitOk", [a, b, c, d] => do
+      let net ← parseNat a
+      let factorBps ← parseNat b
+      let crystallized ← parseNat c
+      let minBenefit ← parseNat d
+      return toString (rebalanceBenefitOk net factorBps crystallized minBenefit)
+  | "launchTpTriggered", [a, b, c] => do
+      let proceeds ← parseNat a
+      let basis ← parseNat b
+      let thresholdBps ← parseNat c
+      return toString (launchTpTriggered proceeds basis thresholdBps)
+  | "rebalanceDirectionOk", [a, b] => do
+      let dir ← parseNat a
+      let delta ← parseSigned b
+      return toString (rebalanceDirectionOk dir delta)
+  | "reshapeDue", [a, b, c] => do
+      let driftBins ← parseNat a
+      let triggerBins ← parseNat b
+      let inRange ← parseBool c
+      return toString (reshapeDue driftBins triggerBins inRange)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

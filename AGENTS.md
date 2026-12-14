@@ -295,9 +295,11 @@ System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
-  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`), and everystate on every buggy
+  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
+  `ReshapeTriggerZero`, `StaleReadFixed`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
-  `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`) which **must
+  `TaExhaustionHoldBuggy`, `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`, `StaleReadBuggy`,
+  `StaleReadBootBuggy`, `StaleReadAddBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
@@ -317,8 +319,13 @@ System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker
   refused call never opens the breaker), and `TxHistory.tla` (the tx-history backfill sweep: the
   watermark advances only on a complete sweep — never past a failed fetch/decode — replay is
   idempotent via the known-row skip, and a complete sweep eventually reaches the head; the buggy
-  config advances on partial failure). Each has a fixed config that must pass and a buggy config
-  that must fail — the buggy configs are the regression each model exists for. The ledger also
+  config advances on partial failure), `Reshape.tla` (anchor-relative redistribution trigger: null
+  anchor / interval / in-range guards, trigger 0 disables, edge flip re-anchors; the buggy config
+  drops anchor-relative drift), and `StaleRead.tla` (stale position-read tracker: thresholds,
+  boot grace anchors at first failure, mark-dependent exits suppressed while stale, adds blocked,
+  forced exit at the effective threshold; three negative controls). Each has a fixed config that
+  must pass and a buggy config that must fail — the buggy configs are the regression each model
+  exists for. The ledger also
   includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`, and
   `LedgerSettlementBuggy.cfg`, which must violate `SettledMatchesComponents`. Lean's binary
   `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in

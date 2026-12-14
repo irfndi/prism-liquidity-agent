@@ -38,7 +38,16 @@ import {
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { computeNetRealizedPnlUsd, hasMeasuredEntryOverhead } from "../engine/pnl.js";
 import { ledgerPricingUnresolved } from "../engine/program.js";
-import { computeTrailingDrawdown, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
+import {
+  computeTrailingDrawdown,
+  launchEquityTakeProfitTriggered,
+  trailingEquityUsd,
+} from "../engine/cycle/launch-helpers.js";
+import {
+  adjustedRebalanceBenefitUsd,
+  rebalanceDirectionOk,
+  redistributionDue,
+} from "../engine/rebalance-policy.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
 import {
   resolveExitMaturityMs,
@@ -2646,5 +2655,176 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
       );
       expect(runLeanBool(`K.consec_trip(${maxNat}n${codeArgs})`)).toBe(v.expectedTrip);
     }
+  });
+});
+
+// ── HawkFi borrowings kernels (crystallization debit, launch TP, direction, reshape) ──
+// Real TS sources of truth: adjustedRebalanceBenefitUsd / rebalanceDirectionOk /
+// redistributionDue (engine/rebalance-policy.ts) and
+// launchEquityTakeProfitTriggered (engine/cycle/launch-helpers.ts).
+// Host projections (Kernels.lean header): money in whole cents; factor in bps;
+// negative crystallized clamps to 0 (TS Math.max(0, crystallized)); the kernel's
+// saturating subtraction floors negative adjusted benefit at 0, matching the
+// `<= minBenefit` comparison only when minBenefit >= 0 (vectors stay there).
+// rebalanceDirectionOk maps "both" -> 0, "up" -> 1, "down" -> 2 and passes a
+// signed delta. reshapeDue mirrors the inner predicate of redistributionDue
+// after the host computes driftBins = |active - anchor| and in-range; the null
+// anchor guard is host-side and asserted directly on the TS function.
+describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
+  const hawkBool = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  it("crystallization debit kernel matches adjustedRebalanceBenefitUsd", () => {
+    const vectors = [
+      { net: 15, crystallized: 20, factor: 0.5 },
+      { net: 15, crystallized: 20, factor: 1 },
+      { net: 15, crystallized: 20, factor: 0 },
+      { net: 15, crystallized: -50, factor: 1 },
+      { net: 12.34, crystallized: 7.5, factor: 1 },
+      { net: 10.01, crystallized: 10, factor: 1 },
+      { net: 0, crystallized: 5, factor: 1 },
+      { net: 100, crystallized: 33.33, factor: 2 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = adjustedRebalanceBenefitUsd(v.net, v.crystallized, v.factor);
+      const expectedC = BigInt(Math.max(0, Math.round(ts * 100)));
+      const args = [
+        toNat(v.net),
+        `${Math.round(v.factor * 10_000)}n`,
+        toNat(Math.max(0, v.crystallized)),
+      ].join(", ");
+      expect(runLeanNat(`K.adjustedRebalanceBenefitCents(${args})`)).toBe(expectedC);
+    }
+  });
+
+  it("rebalance benefit gate kernel matches adjusted > minBenefit (program.ts:14547)", () => {
+    // The gate is inline in buildPhase2RebalanceDecision: a non-force
+    // rebalance holds when adjustedNetBenefitUsd <= minRebalanceNetBenefitUsd,
+    // i.e. it is allowed iff adjusted > minBenefit. The kernel saturates
+    // negative adjusted values to 0; vectors keep minBenefit >= 0 so the
+    // saturating subtraction preserves the verdict.
+    const vectors = [
+      { net: 15, crystallized: 20, factor: 1, minBenefit: 0 },
+      { net: 10.01, crystallized: 10, factor: 1, minBenefit: 0 },
+      { net: 15, crystallized: 20, factor: 0.5, minBenefit: 4.99 },
+      { net: 15, crystallized: 20, factor: 0.5, minBenefit: 5 },
+      { net: 5, crystallized: 3, factor: 1, minBenefit: 2 },
+      { net: 5, crystallized: 3, factor: 1, minBenefit: 1.99 },
+      { net: 25, crystallized: 10, factor: 0.5, minBenefit: 10 },
+      { net: 25, crystallized: 10, factor: 0.5, minBenefit: 20.01 },
+    ] as const;
+    for (const v of vectors) {
+      const adjusted = adjustedRebalanceBenefitUsd(v.net, v.crystallized, v.factor);
+      const tsAllowed = adjusted > v.minBenefit;
+      const args = [
+        toNat(v.net),
+        `${Math.round(v.factor * 10_000)}n`,
+        toNat(Math.max(0, v.crystallized)),
+        toNat(v.minBenefit),
+      ].join(", ");
+      expect(runLeanBool(`K.rebalanceBenefitOk(${args})`)).toBe(tsAllowed);
+    }
+  });
+
+  it("launch equity TP kernel matches launchEquityTakeProfitTriggered (USD denomination)", () => {
+    // Kernel covers the USD path only (proceeds = mark + claimed fees +
+    // rewards, basis = deposit). SOL denomination converts through prices
+    // host-side and is intentionally not projected into this kernel.
+    const vectors = [
+      { deposit: 100, current: 125, fees: 0, rewards: 0, threshold: 0.25 },
+      { deposit: 100, current: 124.99, fees: 0, rewards: 0, threshold: 0.25 },
+      { deposit: 100, current: 130, fees: 0, rewards: 0, threshold: 0.25 },
+      { deposit: 100, current: 100, fees: 0, rewards: 0, threshold: 0.25 },
+      { deposit: 100, current: 150, fees: 0, rewards: 0, threshold: 0.5 },
+      { deposit: 100, current: 149.99, fees: 0, rewards: 0, threshold: 0.5 },
+      { deposit: 100, current: 90, fees: 25, rewards: 15, threshold: 0.25 },
+      { deposit: 100, current: 80, fees: 15, rewards: 5, threshold: 0.25 },
+      { deposit: 100, current: 110.01, fees: 0, rewards: 0, threshold: 0.1 },
+      { deposit: 100, current: 109.99, fees: 0, rewards: 0, threshold: 0.1 },
+      { deposit: 100, current: 200, fees: 0, rewards: 0, threshold: 0 },
+      { deposit: 0, current: 50, fees: 0, rewards: 0, threshold: 0.5 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = launchEquityTakeProfitTriggered({
+        currentValueUsd: v.current,
+        cumulativeFeesClaimedUsd: v.fees,
+        cumulativeRewardsClaimedUsd: v.rewards,
+        depositedUsd: v.deposit,
+        thresholdPct: v.threshold,
+        denomination: "usd",
+      });
+      const proceeds = v.current + v.fees + v.rewards;
+      const args = [toNat(proceeds), toNat(v.deposit), `${Math.round(v.threshold * 10_000)}n`].join(
+        ", ",
+      );
+      expect(runLeanBool(`K.launchTpTriggered(${args})`)).toBe(ts);
+    }
+  });
+
+  it("directional rebalance kernel matches rebalanceDirectionOk across the grid", () => {
+    const dirs = [
+      ["both", 0],
+      ["up", 1],
+      ["down", 2],
+    ] as const;
+    const deltas = [-2, -1, 0, 1, 2];
+    for (const [direction, dirCode] of dirs) {
+      for (const delta of deltas) {
+        const ts = rebalanceDirectionOk(direction, delta);
+        const lean = runLeanBool(`K.rebalanceDirectionOk(${dirCode}n, ${delta}n)`);
+        expect(lean).toBe(ts);
+      }
+    }
+    // Non-finite delta fails open in TS (host guard); the Nat/Int kernel has
+    // no NaN representation.
+    expect(rebalanceDirectionOk("up", Number.NaN)).toBe(true);
+  });
+
+  it("reshape kernel matches redistributionDue on absolute anchor-relative drift", () => {
+    const base = { lowerBinId: 120, upperBinId: 130, triggerBins: 3 };
+    const vectors: ReadonlyArray<{
+      readonly active: number;
+      readonly anchor: number;
+      readonly trigger?: number;
+    }> = [
+      { active: 127, anchor: 124 },
+      { active: 121, anchor: 124 },
+      { active: 126, anchor: 124 },
+      { active: 120, anchor: 124 },
+      { active: 130, anchor: 124 },
+      { active: 131, anchor: 124 },
+      { active: 119, anchor: 124 },
+      { active: 124, anchor: 124, trigger: 0 },
+      { active: 127, anchor: 124, trigger: 0 },
+      { active: 125, anchor: 121, trigger: 4 },
+      { active: 125, anchor: 121, trigger: 3 },
+    ];
+    for (const v of vectors) {
+      const triggerBins = v.trigger ?? base.triggerBins;
+      const ts = redistributionDue({
+        activeBinId: v.active,
+        anchorBinId: v.anchor,
+        lowerBinId: base.lowerBinId,
+        upperBinId: base.upperBinId,
+        triggerBins,
+      });
+      const driftBins = Math.abs(v.active - v.anchor);
+      const inRange = v.active >= base.lowerBinId && v.active <= base.upperBinId;
+      const lean = runLeanBool(
+        `K.reshapeDue(${driftBins}n, ${triggerBins}n, ${hawkBool(inRange)})`,
+      );
+      expect(lean).toBe(ts);
+    }
+    // Null anchor is a host-side guard (redistributionAnchorBinId null) that
+    // the Nat kernel deliberately does not model; redistribution must stay
+    // quiet without an anchor.
+    expect(
+      redistributionDue({
+        activeBinId: 127,
+        anchorBinId: null,
+        lowerBinId: base.lowerBinId,
+        upperBinId: base.upperBinId,
+        triggerBins: base.triggerBins,
+      }),
+    ).toBe(false);
   });
 });
