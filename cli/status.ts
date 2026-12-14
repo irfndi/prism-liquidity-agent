@@ -124,6 +124,8 @@ export interface StatusJsonOutput {
   timestamp: string;
   proposals: {
     mode: string;
+    pending: number;
+    approved: number;
   };
   portfolio: PortfolioSummary;
   positions: ReturnType<typeof toJsonOutput>["positions"];
@@ -403,6 +405,13 @@ network; with no stranded settlements it is fully offline.`,
             safetyPause: yield* db.getSafetyPause(autonomousWalletAddress, config.agentInstanceId),
           };
 
+          yield* db.pruneProposals(Date.now(), config.agentProposalStaleMs);
+          const queuedProposals = yield* db.listProposals({
+            statuses: ["pending", "approved"],
+          });
+          const pendingProposals = queuedProposals.filter((p) => p.status === "pending").length;
+          const approvedProposals = queuedProposals.filter((p) => p.status === "approved").length;
+
           const activePositions = positions.filter((p) => p.paperExitedAt === null);
           const pendingClosePositions = activePositions.filter(
             (position) => position.closePendingVerificationAt != null,
@@ -442,6 +451,8 @@ network; with no stranded settlements it is fully offline.`,
               timestamp: new Date().toISOString(),
               proposals: {
                 mode: config.agentProposalMode,
+                pending: pendingProposals,
+                approved: approvedProposals,
               },
               portfolio: summary,
               positions: toJsonOutput(activePositions, prices).positions,
