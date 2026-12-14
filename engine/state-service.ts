@@ -70,10 +70,13 @@ export const initialSnapshot: PrismStateSnapshot = {
     proposalsQueued: 0,
     lastProposalAt: null,
     hardCaps: {
+      // Must match the config-service defaults for AGENT_PROPOSAL_* and
+      // MAX_REBALANCE_RANGE_BINS; the first cycle overwrites these with the
+      // resolved config, but /agent-policy can be read before that happens.
       maxPositionSizePct: 0.4,
-      maxRebalanceRangeBins: 50,
+      maxRebalanceRangeBins: 200,
       minProposalConfidence: 0.65,
-      proposalStaleMs: 300_000,
+      proposalStaleMs: 1_800_000,
     },
   },
   pendingProposals: [],

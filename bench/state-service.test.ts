@@ -64,6 +64,7 @@ describe("AgentStateMutable (snapshot mirror; queue lives in DB)", () => {
     const snapshot = await getSnapshot(layer);
     expect(snapshot.agentPolicy.mode).toBe("autonomous");
     expect(snapshot.agentPolicy.proposalsQueued).toBe(0);
-    expect(snapshot.agentPolicy.hardCaps.proposalStaleMs).toBe(300_000);
+    expect(snapshot.agentPolicy.hardCaps.proposalStaleMs).toBe(1_800_000);
+    expect(snapshot.agentPolicy.hardCaps.maxRebalanceRangeBins).toBe(200);
   });
 });
