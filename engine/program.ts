@@ -347,6 +347,7 @@ import {
 } from "./proposal-backoff.js";
 import { computeCooldownForExit, nextOorExitCount } from "./cooldown.js";
 import {
+  applyEmptyReapBaselineCorrection,
   loadDailyEquityBaseline,
   oldestActiveSettlementAgeMs,
   persistDailyEquityBaseline,
@@ -6589,6 +6590,16 @@ function liveAttributionInputs(
   return { autonomous, pos, exitResultData, tokenX, tokenY };
 }
 
+/** Fire the empty-reap baseline correction hook when a close proved empty. */
+function fireEmptyReapBaselineHook(
+  deps: LiveExecDeps,
+  pos: PositionRecord,
+  exitResultData: LiveExitResultData | null,
+): Effect.Effect<void, never> {
+  if (exitResultData?.isEmptyReap !== true || deps.onEmptyReap === undefined) return Effect.void;
+  return deps.onEmptyReap({ markUsd: pos.currentValueUsd });
+}
+
 /** Live EXIT: rotation-arm gate, planned op, on-chain close, settlement/ledger paths. */
 function executeLiveExit(
   deps: LiveExecDeps,
@@ -6622,6 +6633,11 @@ function executeLiveExit(
         pendingVerification: pos.closePendingVerificationAt != null,
       };
     }
+    // Phantom-mark exclusion: an empty reap proves the position held zero
+    // liquidity on-chain, so its last mark was never wallet equity. Correct
+    // the daily baseline now (before either close path settles) so the
+    // mark's disappearance cannot false-trigger the daily drawdown pause.
+    yield* fireEmptyReapBaselineHook(deps, pos, exitResultData);
     const autonomous = deps.autonomous;
     const attribution = liveAttributionInputs(
       autonomous,
@@ -6747,6 +6763,10 @@ export function executeLive(
     reconcileRequestedPools?: Set<string>;
     memory?: MemoryApi;
     unpricedExitWarnedPools?: Set<string>;
+    /** Fired once when a tracked position closes via the empty-reap path
+     *  (zero withdrawn on-chain): the caller excludes the position's last
+     *  mark from the daily drawdown baseline. Absent → no correction. */
+    onEmptyReap?: (input: { readonly markUsd: number }) => Effect.Effect<void, never>;
     autonomous?: AutonomousExecutionContext;
     candidateId?: string;
     /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
@@ -7279,6 +7299,30 @@ export const program = Effect.gen(function* () {
   let dailyBaselineDay = dailyBaseline.day;
   let dailyBaselineEquityUsd = dailyBaseline.equityUsd;
   let dailyDrawdownPct = 0;
+  // Empty-reap baseline correction: subtract the reaped position's last mark
+  // from today's baseline and persist immediately, but only when the reap
+  // day matches the baseline day (a stale prior-day baseline is reseeded
+  // from the post-reap portfolio at rollover, so touching it would
+  // double-subtract). Pure paper closes never reach the live executor's
+  // empty-reap path, so paper baselines are untouched by construction.
+  const correctDailyBaselineForEmptyReap = (markUsd: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      const reapDayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
+      const reapDay = new Date(reapDayStart).toISOString().slice(0, 10);
+      const corrected = applyEmptyReapBaselineCorrection({
+        baselineDay: dailyBaselineDay,
+        baselineEquityUsd: dailyBaselineEquityUsd,
+        reapDay,
+        reapMarkUsd: markUsd,
+        isEmptyReap: true,
+      });
+      if (!corrected.adjusted) return;
+      dailyBaselineEquityUsd = corrected.equityUsd;
+      yield* persistDailyEquityBaseline(db, dailyBaselineScope, {
+        day: dailyBaselineDay,
+        equityUsd: dailyBaselineEquityUsd,
+      });
+    });
 
   // Agent check-in state
   const programStartTime = Date.now();
@@ -17897,6 +17941,7 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
+                  onEmptyReap: ({ markUsd }) => correctDailyBaselineForEmptyReap(markUsd),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
@@ -17973,6 +18018,7 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
+                  onEmptyReap: ({ markUsd }) => correctDailyBaselineForEmptyReap(markUsd),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
