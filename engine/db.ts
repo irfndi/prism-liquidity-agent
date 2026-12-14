@@ -1340,6 +1340,24 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    // Direct-leg settlement proceeds (AX-X follow-up): cash returned by the
+    // close tx that no settlement job sells — native SOL delta incl. the rent
+    // refund plus allowlisted-stablecoin legs. The v35 SOL-only column dropped
+    // the USDC direct leg + rent refund on non-SOL pools (2026-12-14 CLAUDIA/
+    // USDC: −$8.99 actualized vs −$0.85 chain truth). Legacy rows stay NULL
+    // and keep the v35 close-SOL composition; never backfilled.
+    version: 39,
+    name: "settlement_direct_leg_proceeds",
+    up(db) {
+      if (
+        hasTable(db, "positions") &&
+        !hasColumn(db, "positions", "settlement_direct_leg_proceeds_usd")
+      ) {
+        db.exec("ALTER TABLE positions ADD COLUMN settlement_direct_leg_proceeds_usd REAL");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

@@ -25,8 +25,9 @@ describe("pending close verification state", () => {
       // SAFETY: PRAGMA table_info returns one row per positions column with a name field.
       const columns = db.query("PRAGMA table_info(positions)").all() as Array<{ name: string }>;
       expect(columns.map((column) => column.name)).toContain("close_pending_verification_at");
+      expect(columns.map((column) => column.name)).toContain("settlement_direct_leg_proceeds_usd");
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 38,
+        version: 39,
       });
       db.close();
     } finally {

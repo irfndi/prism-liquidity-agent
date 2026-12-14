@@ -49,6 +49,7 @@ function makePosition(
     entrySignalTimestamp: number | null;
     entrySignalSnapshotId: number | null;
     settlementCloseSolProceedsUsd: number | null;
+    settlementDirectLegProceedsUsd: number | null;
   }> = {},
 ) {
   const poolAddress = overrides.poolAddress ?? "Pool111111111111111111111111111111111111111";
@@ -86,6 +87,7 @@ function makePosition(
     closedAt: null,
     realizedPnlUsd: null,
     settlementCloseSolProceedsUsd: overrides.settlementCloseSolProceedsUsd ?? null,
+    settlementDirectLegProceedsUsd: overrides.settlementDirectLegProceedsUsd ?? null,
   };
 }
 
@@ -199,6 +201,44 @@ describe("DbService — positions", () => {
         const retrieved = yield* db.getPosition(pos.positionId);
         expect(retrieved!.entrySolPriceUsd).toBeNull();
         expect(retrieved!.realizedPnlSol).toBeNull();
+      }),
+      layer,
+    );
+  });
+
+  it("round-trips settlement direct-leg proceeds (v39) with the COALESCE guard", () => {
+    const layer = makeLayer();
+    const pos = makePosition({
+      positionId: "paper-DL1",
+      poolAddress: "pool-dl",
+      settlementCloseSolProceedsUsd: 0,
+      settlementDirectLegProceedsUsd: null,
+    });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition({ ...pos, settlementDirectLegProceedsUsd: 7.94394 });
+        // A later periodic save without the stamp must not wipe it.
+        yield* db.savePosition(pos);
+        const retrieved = yield* db.getPosition(pos.positionId);
+        expect(retrieved!.settlementDirectLegProceedsUsd).toBeCloseTo(7.94394, 8);
+        expect(retrieved!.settlementCloseSolProceedsUsd).toBe(0);
+      }),
+      layer,
+    );
+  });
+
+  it("defaults settlement direct-leg proceeds to null for legacy rows", () => {
+    const layer = makeLayer();
+    const pos = makePosition();
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        const retrieved = yield* db.getPosition(pos.positionId);
+        expect(retrieved!.settlementDirectLegProceedsUsd).toBeNull();
       }),
       layer,
     );

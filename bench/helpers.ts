@@ -182,6 +182,12 @@ function positionSettlementDefaults(overrides: Partial<PositionRecord>) {
       overrides.settlementCloseSolProceedsUsd === undefined
         ? 0
         : overrides.settlementCloseSolProceedsUsd,
+    // Absent (null), NOT 0: a present direct-leg total would shadow the
+    // legacy close-SOL component in settlement composition.
+    settlementDirectLegProceedsUsd:
+      overrides.settlementDirectLegProceedsUsd === undefined
+        ? null
+        : overrides.settlementDirectLegProceedsUsd,
     entrySolPriceUsd: overrides.entrySolPriceUsd ?? null,
     realizedPnlSol: overrides.realizedPnlSol ?? null,
   };
