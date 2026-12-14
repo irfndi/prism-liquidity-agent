@@ -11,10 +11,12 @@ async function runAsync<T, E>(
 }
 import {
   computeClosedTradeStats,
+  computePoolReconciliation,
   computeSummary,
   displaySymbolFor,
   enrichPositionSymbols,
   enterEvidenceFromMetadata,
+  exitEconomicsFromMetadata,
   exitReasonFromMetadata,
   exitReasonTag,
   formatAge,
@@ -886,5 +888,104 @@ describe("closed-trade evidence", () => {
     expect(json.units?.[0]?.kind).toBe("tight");
     expect(json.units?.[0]?.expectancyPct).toBeCloseTo(10, 10);
     expect(json.positions[0]?.cohort).toBe("tight");
+  });
+});
+
+describe("pool reconciliation (engine vs principal-only)", () => {
+  const POOL = "PoolReconcile11111111111111111111111111111111";
+
+  function pricedTrade(
+    positionId: string,
+    depositedUsd: number,
+    realizedPnlUsd: number,
+    cumulativeFeesClaimedUsd: number,
+    entryOverheadUsd: number,
+  ): PositionRecord {
+    return {
+      ...makePosition({
+        poolAddress: POOL,
+        positionId,
+        tokenXSymbol: "WEIGHTS",
+        tokenYSymbol: "SOL",
+        depositedUsd,
+        cumulativeFeesClaimedUsd,
+        cumulativeRewardsClaimedUsd: 0,
+        closedAt: 1_700_000_000_000,
+        realizedPnlUsd,
+      }),
+      entryOverheadUsd,
+    };
+  }
+
+  it("WEIGHTS-shaped pair: principal-only − (overhead+modeled) == engine exactly", () => {
+    const a = pricedTrade("w-a", 31.820584, -4.901156, 1.911724, 1.275144);
+    const b = pricedTrade("w-b", 29.787219, -0.130247, 0, 1.225999);
+    const evidence = {
+      exitEconomicsByPositionId: new Map([
+        [
+          "w-a",
+          { grossWithdrawnUsd: 32.866268, modeledCostsUsd: 4.671696, sweepFeesUsd: 1.911724 },
+        ],
+        ["w-b", { grossWithdrawnUsd: 31.03397, modeledCostsUsd: 0.150999, sweepFeesUsd: 0 }],
+      ]),
+    };
+    const pools = computePoolReconciliation([a, b], evidence);
+    expect(pools).toHaveLength(1);
+    const pool = pools[0]!;
+    expect(pool.trades).toBe(2);
+    expect(pool.pricedCount).toBe(2);
+    expect(pool.depositsUsd).toBeCloseTo(61.607803, 6);
+    expect(pool.engineRealizedUsd).toBeCloseTo(-5.031403, 6);
+    expect(pool.principalOnlyPnlUsd).toBeCloseTo(2.292435, 6);
+    expect(pool.overheadPlusModeledUsd).toBeCloseTo(7.323838, 6);
+    expect((pool.principalOnlyPnlUsd ?? 0) - (pool.overheadPlusModeledUsd ?? 0)).toBeCloseTo(
+      pool.engineRealizedUsd ?? 0,
+      6,
+    );
+    expect(pool.feesClaimedUsd).toBeCloseTo(1.911724, 6);
+  });
+
+  it("flags $0-basis unpriced rows as reapedZero in pools and history rows", () => {
+    const reaped = pricedTrade("w-reaped", 0, 0, 0, 0);
+    const reapedRow: PositionRecord = {
+      ...reaped,
+      entryOverheadUsd: null,
+      realizedPnlUsd: null,
+    };
+    const priced = pricedTrade("w-a", 31.820584, -4.901156, 1.911724, 1.275144);
+    const pools = computePoolReconciliation([priced, reapedRow], {});
+    expect(pools[0]?.reapedZeroCount).toBe(1);
+    expect(pools[0]?.unpricedCount).toBe(1);
+    const json = toHistoryJsonOutput([priced, reapedRow], {});
+    expect(json.pools).toHaveLength(1);
+    expect(json.positions.find((p) => p.positionId === "w-reaped")?.reapedZero).toBe(true);
+    expect(json.positions.find((p) => p.positionId === "w-a")?.reapedZero).toBeUndefined();
+  });
+
+  it("legacy priced rows without exit economics count as principal-excluded", () => {
+    const legacy = pricedTrade("w-legacy", 20, -1.5, 0.25, 1.2);
+    const pools = computePoolReconciliation([legacy], {});
+    expect(pools[0]?.engineRealizedUsd).toBeCloseTo(-1.5, 6);
+    expect(pools[0]?.principalRows).toBe(0);
+    expect(pools[0]?.principalExcludedPriced).toBe(1);
+    expect(pools[0]?.principalOnlyPnlUsd).toBeNull();
+  });
+
+  it("exitEconomicsFromMetadata validates shapes fail-closed", () => {
+    expect(
+      exitEconomicsFromMetadata('{"grossWithdrawnUsd":32.866268,"modeledCostsUsd":4.671696}'),
+    ).toEqual({ grossWithdrawnUsd: 32.866268, modeledCostsUsd: 4.671696 });
+    expect(exitEconomicsFromMetadata('{"grossWithdrawnUsd":"32.8"}')).toEqual({
+      grossWithdrawnUsd: null,
+      modeledCostsUsd: null,
+    });
+    expect(exitEconomicsFromMetadata("not json")).toEqual({
+      grossWithdrawnUsd: null,
+      modeledCostsUsd: null,
+    });
+    expect(exitEconomicsFromMetadata(null)).toEqual({
+      grossWithdrawnUsd: null,
+      modeledCostsUsd: null,
+    });
   });
 });
