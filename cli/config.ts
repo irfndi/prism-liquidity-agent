@@ -265,7 +265,10 @@ const getCommand = new Command("get")
 const setCommand = new Command("set")
   .description("Set a DB-backed config override (env still wins if the env var is set)")
   .argument("<KEY>", "env-style key, e.g. MIN_POOL_TVL_USD")
-  .argument("<VALUE>", "value to persist (boolean: true/false/1/0; number: numeric)")
+  .argument(
+    "<VALUE>",
+    "value to persist (boolean: true/false/1/0; number: numeric; enum: one of the allowed values)",
+  )
   .action((key: string, value: string) => {
     const spec = findDbConfigSpec(key);
     if (!spec) {
@@ -275,9 +278,13 @@ const setCommand = new Command("set")
     // Validate + clamp BEFORE writing so a malformed value is never persisted.
     const parsed = parseDbConfigValue(spec, value);
     if (parsed === null) {
-      console.error(
-        `Invalid value for ${key}: "${value}" (expected ${spec.kind === "boolean" ? "a boolean (true/false/1/0)" : "a finite number"})`,
-      );
+      const expected =
+        spec.kind === "boolean"
+          ? "a boolean (true/false/1/0)"
+          : spec.kind === "enum"
+            ? `one of: ${(spec.values ?? []).join(", ")}`
+            : "a finite number";
+      console.error(`Invalid value for ${key}: "${value}" (expected ${expected})`);
       process.exitCode = 1;
       return;
     }

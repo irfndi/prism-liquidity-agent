@@ -538,6 +538,38 @@ function collectLocalChecks(fix: boolean, sourceInstall: boolean): DoctorCheck[]
   return checks;
 }
 
+export function checkSystemOne(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): DoctorCheck {
+  const truthy = ["1", "true", "yes", "on"].includes(
+    (env.SYSTEMONE_ENABLED ?? "").trim().toLowerCase(),
+  );
+  if (!truthy) {
+    return check(
+      "system-one",
+      "pass",
+      "Disabled by default (shadow consult off); set SYSTEMONE_ENABLED=true + CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN in .env to enable",
+    );
+  }
+  const missing = [
+    ...(env.CLOUDFLARE_ACCOUNT_ID?.trim() ? [] : ["CLOUDFLARE_ACCOUNT_ID"]),
+    ...(env.CLOUDFLARE_API_TOKEN?.trim() ? [] : ["CLOUDFLARE_API_TOKEN"]),
+  ];
+  if (missing.length > 0) {
+    return check(
+      "system-one",
+      "warn",
+      `SYSTEMONE_ENABLED=true but ${missing.join(", ")} missing in .env — shadow consults are skipped (fail-open); add them to .env`,
+    );
+  }
+  const ttl = (env.SYSTEMONE_CACHE_TTL_MS ?? "2700000").trim();
+  return check(
+    "system-one",
+    "pass",
+    `Enabled (Clef-2 via Workers AI REST, verdict-cache TTL ${ttl}ms)`,
+  );
+}
+
 function checkTelemetry(): DoctorCheck {
   // Local-first: error telemetry is off unless PRISM_ERROR_REPORTING=1/true/yes/on explicitly opts in.
   const cloudOptIn = ["1", "true", "yes", "on"].includes(
@@ -582,6 +614,7 @@ async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   }
   checks.push(checkPriceProviders());
   checks.push(checkWallet());
+  checks.push(checkSystemOne());
   checks.push(await checkConfig());
   checks.push(await checkRegistration());
   checks.push(checkTelemetry());

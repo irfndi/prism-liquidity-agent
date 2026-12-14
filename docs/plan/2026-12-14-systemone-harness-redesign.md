@@ -73,7 +73,10 @@ scheduled headless harness runs.
 - `bun run lint` (tsc + oxlint), `bun run format`, `bun run docs:audit`.
 - New E2E artifacts: `bench/tmp-e2e/cli-proposals-journey.json`,
   `bench/tmp-e2e/cli-mcp-transcript.json` (tests:
-  `bench/cli-proposals.test.ts`, `bench/cli-mcp.test.ts`).
+  `bench/cli-proposals.test.ts`, `bench/cli-mcp.test.ts`). The CLI journey
+  also covers `prism config set` for the non-secret System One/proposal
+  knobs (DB-sidecar allowlist incl. the `AGENT_PROPOSAL_MODE` enum;
+  Cloudflare credentials stay `.env`-only and are refused there).
 - Lean: `supervisedHold` kernel + laws (`lake build` green).
 - TLA+: PolicyFixed passes (127,776 states), PolicyBuggy still fails;
   `scripts/tla-verify.sh` green.

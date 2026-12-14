@@ -46,7 +46,7 @@ export const DB_CONFIG_PREFIX = "config.";
 
 export const dbConfigKey = (envKey: string): string => `${DB_CONFIG_PREFIX}${envKey}`;
 
-export type DbConfigKind = "boolean" | "number";
+export type DbConfigKind = "boolean" | "number" | "enum";
 
 export interface DbConfigSpec {
   /** The env-style key the user sets, e.g. "MIN_POOL_TVL_USD". */
@@ -63,6 +63,8 @@ export interface DbConfigSpec {
   readonly field: string;
   readonly min?: number;
   readonly max?: number;
+  /** Allowed values for kind "enum"; anything else is dropped as malformed. */
+  readonly values?: ReadonlyArray<string>;
   /** Fallback used only by the bin-step range cross-check (env > DB > default). */
   readonly default?: number;
 }
@@ -512,6 +514,71 @@ export const DB_CONFIG_KEYS: ReadonlyArray<DbConfigSpec> = [
     min: -100,
     max: 0,
   },
+  // System One (Clef-2) non-secret knobs. Credentials
+  // (CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN) deliberately stay OUT of
+  // this allowlist — secrets live only in .env (0600), never DB rows.
+  { envKey: "SYSTEMONE_ENABLED", kind: "boolean", field: "systemOneEnabled" },
+  {
+    envKey: "SYSTEMONE_TIMEOUT_MS",
+    kind: "number",
+    field: "systemOneTimeoutMs",
+    min: 1_000,
+    max: 60_000,
+  },
+  {
+    envKey: "SYSTEMONE_CACHE_TTL_MS",
+    kind: "number",
+    field: "systemOneCacheTtlMs",
+    min: 60_000,
+    max: 86_400_000,
+  },
+  {
+    envKey: "SYSTEMONE_STRESS_HALVE_ENABLED",
+    kind: "boolean",
+    field: "systemOneStressHalveEnabled",
+  },
+  {
+    envKey: "SYSTEMONE_STRESS_HALVE_THRESHOLD",
+    kind: "number",
+    field: "systemOneStressHalveThreshold",
+    min: 0,
+    max: 1,
+  },
+  // Harness proposal knobs (mode is the supervised/autonomous switch).
+  {
+    envKey: "AGENT_PROPOSAL_MODE",
+    kind: "enum",
+    field: "agentProposalMode",
+    values: ["autonomous", "supervised"],
+  },
+  {
+    envKey: "AGENT_PROPOSAL_STALE_MS",
+    kind: "number",
+    field: "agentProposalStaleMs",
+    min: 10_000,
+    max: 1_800_000,
+  },
+  {
+    envKey: "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
+    kind: "number",
+    field: "agentProposalMaxQueueSize",
+    min: 1,
+    max: 1000,
+  },
+  {
+    envKey: "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
+    kind: "number",
+    field: "agentProposalMaxPositionSizePct",
+    min: 0,
+    max: 1,
+  },
+  {
+    envKey: "AGENT_PROPOSAL_MIN_CONFIDENCE",
+    kind: "number",
+    field: "agentProposalMinConfidence",
+    min: 0,
+    max: 1,
+  },
 ];
 
 /**
@@ -566,6 +633,9 @@ export function parseDbConfigValue(
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
   if (spec.kind === "boolean") return parseBooleanDbConfigValue(trimmed);
+  if (spec.kind === "enum") {
+    return (spec.values ?? []).includes(trimmed) ? trimmed : null;
+  }
   const value = Number(trimmed);
   if (!Number.isFinite(value)) return null;
   return clampDbConfigNumber(spec, value);
@@ -624,6 +694,10 @@ function applySingleDbOverride(
   ) {
     // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
     return { ...next, [spec.field]: value as boolean | number };
+  }
+  if (Object.prototype.toString.call(value) === "[object String]") {
+    // SAFETY: parseDbConfigValue only returns a string for kind "enum" after the allowed-values check, so the write lands on the enum-typed field.
+    return { ...next, [spec.field]: value as string };
   }
   return next;
 }

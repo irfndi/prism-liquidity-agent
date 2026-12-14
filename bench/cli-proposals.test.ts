@@ -83,6 +83,19 @@ function runCli(env: Record<string, string>, args: string[]): CliResult {
   return { exitCode: result.exitCode ?? -1, envelope };
 }
 
+function runCliText(env: Record<string, string>, args: string[]) {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 60_000,
+  });
+  return {
+    exitCode: result.exitCode ?? -1,
+    output: stripAnsi(decode(result.stdout) + decode(result.stderr)),
+  };
+}
+
 describe("prism propose/approve CLI end-to-end", () => {
   it("propose → list → approve → reject journey with envelopes + exit codes", async () => {
     const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-cli-prop-"));
@@ -101,6 +114,25 @@ describe("prism propose/approve CLI end-to-end", () => {
         reasoning: "e2e scanner pick",
       }),
     );
+
+    // 0. Config CLI journey: System One + proposal-mode knobs persist via the
+    // DB sidecar allowlist; secrets and invalid enum values are refused.
+    const setTtl = runCliText(env, ["config", "set", "SYSTEMONE_CACHE_TTL_MS", "60000"]);
+    expect(setTtl.exitCode).toBe(0);
+    expect(setTtl.output).toContain("Set SYSTEMONE_CACHE_TTL_MS=60000 in DB.");
+    const setBadMode = runCliText(env, ["config", "set", "AGENT_PROPOSAL_MODE", "veto"]);
+    expect(setBadMode.exitCode).toBe(1);
+    expect(setBadMode.output).toContain("one of: autonomous, supervised");
+    const setSecret = runCliText(env, ["config", "set", "CLOUDFLARE_API_TOKEN", "nope"]);
+    expect(setSecret.exitCode).toBe(1);
+    expect(setSecret.output).toContain("Unknown config key: CLOUDFLARE_API_TOKEN");
+    const doctor = runCliText(env, ["doctor", "--skip-network"]);
+    expect(doctor.output).toContain("system-one");
+    journey.push({
+      step: "config-set-systemone",
+      exitCode: setTtl.exitCode,
+      envelope: { ok: setTtl.exitCode === 0 },
+    });
 
     // 1. Dry-run validates without enqueueing.
     const dry = runCli(env, ["propose", "--file", proposalFile, "--dry-run", "--id", "e2e-prop-1"]);

@@ -3,7 +3,7 @@ import { existsSync } from "fs";
 import { fileURLToPath } from "url";
 
 import { probeVecAvailability } from "../engine/db.js";
-import { checkMemory, checkNativeBindings } from "../cli/doctor.js";
+import { checkMemory, checkNativeBindings, checkSystemOne } from "../cli/doctor.js";
 
 const unavailableVecDependencies = {
   loadVec: () => {
@@ -111,6 +111,43 @@ describe("doctor memory check", () => {
       expect(result.status).toBe("fail");
       expect(result.message).toContain("unavailable");
     });
+  });
+});
+
+describe("doctor system-one check", () => {
+  it("passes when System One is disabled (default)", () => {
+    const result = checkSystemOne({});
+    expect(result.name).toBe("system-one");
+    expect(result.status).toBe("pass");
+    expect(result.message).toContain("Disabled by default");
+  });
+
+  it("warns when enabled without Cloudflare credentials", () => {
+    const result = checkSystemOne({ SYSTEMONE_ENABLED: "true" });
+    expect(result.status).toBe("warn");
+    expect(result.message).toContain("CLOUDFLARE_ACCOUNT_ID");
+    expect(result.message).toContain("CLOUDFLARE_API_TOKEN");
+  });
+
+  it("warns when only one credential is present", () => {
+    const result = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      CLOUDFLARE_ACCOUNT_ID: "acct-1",
+    });
+    expect(result.status).toBe("warn");
+    expect(result.message).toContain("CLOUDFLARE_API_TOKEN");
+    expect(result.message).not.toContain("CLOUDFLARE_ACCOUNT_ID,");
+  });
+
+  it("passes when enabled with both credentials", () => {
+    const result = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      CLOUDFLARE_ACCOUNT_ID: "acct-1",
+      CLOUDFLARE_API_TOKEN: "tok-1",
+      SYSTEMONE_CACHE_TTL_MS: "60000",
+    });
+    expect(result.status).toBe("pass");
+    expect(result.message).toContain("60000ms");
   });
 });
 
