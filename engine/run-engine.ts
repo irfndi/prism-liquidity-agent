@@ -68,7 +68,6 @@ function redirectStdoutStderrToFile(): void {
     );
   }
 
-
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   process.stdout.write = function (
     chunk: string | Uint8Array,
