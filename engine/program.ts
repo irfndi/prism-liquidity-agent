@@ -108,6 +108,7 @@ import {
 } from "./fee-capture.js";
 import { advanceScreenedCandidates } from "./candidate-discovery.js";
 import {
+  countUniversePageRequests,
   gateAndRankMarketPools,
   resolveMarketScanConfig,
   resolveUniversePageSize,
@@ -5583,6 +5584,15 @@ function resolveMarketActiveCount(config: AppConfig): number {
   return Math.min(config.marketScanTopK ?? 30, config.marketScanMaxPools ?? 60);
 }
 
+/** Expected page requests for one market-universe refresh (BR14 budget divisor). */
+function resolveUniversePageRequestCount(config: AppConfig): number {
+  return countUniversePageRequests(
+    config.marketScanUniversePages ?? 3,
+    config.marketScanUniverseSort === "fee" ? "fee" : "tvl",
+    config.marketScanUniverseCreatedAxis !== false,
+  );
+}
+
 /** Redeploy portfolio value: paper cash + open marks, or wallet + positions. */
 function resolveRedeployPortfolioValueUsd(
   paperTrading: boolean,
@@ -9693,14 +9703,16 @@ export const program = Effect.gen(function* () {
       }
       if (now - lastMarketRefreshAt < (config.marketScanRefreshIntervalMs ?? 1_800_000)) return;
       lastMarketRefreshAt = now;
+      const universePages = config.marketScanUniversePages ?? 3;
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const discovered = yield* (
         adapter
           .discoverPoolsTopPages(
-            config.marketScanUniversePages ?? 3,
+            universePages,
             resolveUniversePageSize(
               resolveMarketActiveCount(config),
               config.marketScanUniversePageSize,
+              resolveUniversePageRequestCount(config),
             ),
           )
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.

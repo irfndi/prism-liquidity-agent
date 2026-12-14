@@ -879,22 +879,44 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
 }
 
 /**
- * Universe fetch page size (BR1 wire reduction). A positive configured
- * value is floored to an integer of at least one; otherwise derive from the active-set size so the
- * fetch covers ~3× the slots actually kept, clamped to [150, 1000]. The
- * old fixed 1000 pulled 6,000 records/refresh (≈456 MB/day decompressed)
- * to keep 30 pools; at topK 30 this derives 150 rows per page, or
- * 3 pages × 2 sort axes × 150 = 900 records/refresh (−85% universe bytes),
- * scaling back up automatically at topK 200 (600 rows per page).
+ * Universe fetch page size (BR1 + BR14 wire reduction). A positive configured
+ * value is floored to an integer of at least one; otherwise derive from the
+ * active-set size so the TOTAL rows fetched across the refresh cover ~3× the
+ * slots actually kept (minimum 150, capped at 1000 per page).
+ *
+ * BR14: the row budget used to be applied PER PAGE, so a 3-page dual-axis
+ * fetch (plus the created-axis page) multiplied it by 7 — 1,050 records per
+ * refresh to keep 30 pools. Dividing the budget across the expected page
+ * requests (floor 25 rows/page) keeps the same total coverage at 1/6th the
+ * bytes. Callers that pass no request count keep the BR1 per-page contract.
  */
 export function resolveUniversePageSize(
   activeCount: number,
   configuredPageSize: number | undefined,
+  expectedPageRequests = 1,
 ): number {
   if (configuredPageSize !== undefined && configuredPageSize > 0) {
     return Math.min(1000, Math.max(1, Math.floor(configuredPageSize)));
   }
-  return Math.min(1000, Math.max(150, Math.floor(activeCount) * 3));
+  const budget = Math.max(150, Math.floor(activeCount) * 3);
+  const requests = Math.max(1, Math.floor(expectedPageRequests));
+  return Math.min(1000, Math.max(25, Math.ceil(budget / requests)));
+}
+
+/**
+ * Number of HTTP page requests a market-universe refresh will issue for the
+ * current axis configuration. Mirrors the adapter's `discoverPoolsTopPages`
+ * shape: `fee` is a single axis; `tvl` fetches TVL + fee (and one extra
+ * newest-first created-axis page unless disabled).
+ */
+export function countUniversePageRequests(
+  pages: number,
+  sort: "tvl" | "fee",
+  createdAxis: boolean,
+): number {
+  const pageCount = Math.min(Math.max(Math.floor(pages), 1), 10);
+  if (sort === "fee") return pageCount;
+  return pageCount * 2 + (createdAxis ? 1 : 0);
 }
 
 /** Coarse rejection bucket from a gate reason ("tvl 4.9e-9 < 5000" -> "tvl"). */
