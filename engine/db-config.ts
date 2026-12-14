@@ -581,6 +581,20 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     max: 1,
   },
+  {
+    envKey: "POSITION_STALE_READ_MS",
+    kind: "number",
+    field: "positionStaleReadMs",
+    min: 0,
+    max: 86_400_000,
+  },
+  {
+    envKey: "POSITION_STALE_EXIT_MS",
+    kind: "number",
+    field: "positionStaleExitMs",
+    min: 0,
+    max: 86_400_000,
+  },
   { envKey: "LADDER_ENABLED", kind: "boolean", field: "ladderEnabled" },
   { envKey: "LADDER_TIGHT_MULT", kind: "number", field: "ladderTightMult", min: 0.1, max: 2 },
   { envKey: "LADDER_WIDE_MULT", kind: "number", field: "ladderWideMult", min: 0.1, max: 3 },
@@ -759,6 +773,8 @@ const FORWARD_REFERENCE_FIELDS: ReadonlySet<string> = new Set([
   "marketScanMinBinStep",
   "marketScanMaxBinStep",
   "maxPositionLossPct",
+  "positionStaleReadMs",
+  "positionStaleExitMs",
 ]);
 
 export function findDbConfigSpec(envKey: string): DbConfigSpec | undefined {

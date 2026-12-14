@@ -520,6 +520,22 @@ export interface AppConfig {
    * 0 disables. Age-free capital protection (independent of trailing stop).
    */
   readonly maxPositionLossPct?: number;
+  /**
+   * Stale-read guard (2026-12-14): ms of consecutive failed live
+   * position-value reads before the mark counts as stale — mark-projection
+   * EXITs (TA-exhaustion, trailing stop, loss-cap) are suppressed, adds on
+   * the pool are blocked, and HOLDs carry `[stale-read]`. Default 5 min;
+   * 0 disables. Live mode only (paper marks are local). In-memory per
+   * process: a restart re-anchors on its first observed failure.
+   */
+  readonly positionStaleReadMs?: number;
+  /**
+   * Stale-read hard limit: ms of consecutive failed live reads before a
+   * confidence-1 EXIT is forced (the exit path re-reads fresh chain state).
+   * Default 30 min; 0 disables forced exits (stale marking still applies).
+   * Never precedes `positionStaleReadMs`.
+   */
+  readonly positionStaleExitMs?: number;
   readonly marketScanMaxNegativeDriftBins?: number;
   readonly entryMomentumConfBoost?: number;
   readonly entryMomentumReferenceBins?: number;
@@ -1478,6 +1494,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
   "POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS",
   "POOL_PNL_KILL_SWITCH_THRESHOLD_USD",
+  "POSITION_STALE_EXIT_MS",
+  "POSITION_STALE_READ_MS",
   "PRISM_API_URL",
   "PRISM_CREDENTIALS_FILE",
   "PRISM_FEEDBACK_OPT_OUT",
@@ -3070,6 +3088,20 @@ const loadConfig = Effect.gen(function* () {
   const feeStarvationMinFeesUsd = yield* validatedNumber("FEE_STARVATION_MIN_FEES_USD", 0, 1, 100);
   // Left-tail hard stop: mark PnL ≤ -(deposited × pct) → EXIT. Default 35%.
   const maxPositionLossPct = yield* validatedNumber("MAX_POSITION_LOSS_PCT", 0, 0.35, 1);
+  // Stale-read guard (2026-12-14): a blind fallback mark must never vote on
+  // mark-projection exits. 5 min stale / 30 min forced exit; 0 disables.
+  const positionStaleReadMs = yield* validatedNumber(
+    "POSITION_STALE_READ_MS",
+    0,
+    300_000,
+    86_400_000,
+  );
+  const positionStaleExitMs = yield* validatedNumber(
+    "POSITION_STALE_EXIT_MS",
+    0,
+    1_800_000,
+    86_400_000,
+  );
   // B: momentum/timing ENTER gate + confidence boost — the throughput fix.
   // ENTER rejected when the recent active-bin drift is strongly negative
   // (cascading price); positive drift boosts the confidence so a feeIl ~2
@@ -3546,6 +3578,8 @@ const loadConfig = Effect.gen(function* () {
     feeStarvationAgeMs,
     feeStarvationMinFeesUsd,
     maxPositionLossPct,
+    positionStaleReadMs,
+    positionStaleExitMs,
     marketScanMaxNegativeDriftBins,
     entryMomentumConfBoost,
     entryMomentumReferenceBins,
