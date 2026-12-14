@@ -74,6 +74,18 @@ describe("computeEntryOverheadUsd", () => {
     expect(computeEntryOverheadUsd({ ...input, afterNativeSol: null })).toBeNull();
   });
 
+  it("measures single-sided-Y (SOL) overhead when the SPL holdings snapshot is unavailable", () => {
+    // 2026-12-15 field gap: the unused X leg has deposit 0, so it cannot
+    // spend that mint and needs no holdings snapshot; the SOL delta alone
+    // measures rent+fee (MIHAO/PUNCH Bnyb lost their realized PnL to NULL).
+    const input = {
+      ...solLegCase(274_889_220n, 317_089_220n),
+      beforeHeld: null,
+      afterHeld: null,
+    };
+    expect(computeEntryOverheadUsd(input)).toBeCloseTo(0.0422 * SOL_PRICE, 6);
+  });
+
   it("is unmeasurable only when a leg that SPENT something has no price", () => {
     const input = solLegCase(274_889_220n, 317_089_220n);
     // The SOL leg spent the money; without a price for it the gap is unknown.

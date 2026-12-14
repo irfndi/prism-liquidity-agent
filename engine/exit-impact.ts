@@ -13,9 +13,9 @@
  * the normal lane is unchanged. Sizing is already finalized when the
  * probe runs; the worst-case sellable amount is the token leg the entry
  * could be holding at exit:
- *   - single-sided shapes (forced single-sided-X, or a SOL-funded quote
- *     deposit that entry-prep may deposit single-sided): up to 100% of
- *     the deposit converts to / is held in the non-major leg;
+ *   - single-sided shapes (forced single-sided dip band, or a SOL-funded
+ *     quote deposit that entry-prep may deposit single-sided): up to 100%
+ *     of the deposit converts to / is held in the non-major leg;
  *   - two-sided deposits: the non-major leg's entry share (half the
  *     deposit at spot USD value).
  * A Jupiter quote-only sell of that amount (the typed `quoteSwap` seam,
@@ -39,8 +39,8 @@ export interface ExitImpactProbeInput {
   readonly lane: string | undefined;
   /** Finalized entry size in USD (post risk-cap / allocation / SOL resize). */
   readonly positionSizeUsd: number | undefined;
-  /** Forced single-sided-X entry shape (runner dip / TA limit proxy). */
-  readonly singleSidedX: boolean;
+  /** Forced single-sided entry shape (runner dip / TA limit proxy). */
+  readonly singleSided: boolean;
   /**
    * SOL-funded quote deposit: entry-prep may deposit the SOL leg
    * single-sided (native deposit precedence), so the whole deposit is
@@ -98,7 +98,7 @@ function pickSellLeg(input: ExitImpactProbeInput): { sell: "x" | "y"; buy: "x" |
 function worstCaseSellUsd(input: ExitImpactProbeInput): number | null {
   const size = input.positionSizeUsd;
   if (size === undefined || !Number.isFinite(size) || size <= 0) return null;
-  return input.singleSidedX || input.solFundedQuoteDeposit ? size : size / 2;
+  return input.singleSided || input.solFundedQuoteDeposit ? size : size / 2;
 }
 
 /**

@@ -445,6 +445,9 @@ export interface RebalanceParams {
   strategySpec?: EntryStrategySpec | undefined;
 }
 
+/** Pool leg a forced single-sided deposit funds ("x" | "y"). */
+export type EntrySingleSidedSide = "x" | "y";
+
 export interface AgentDecision {
   action: ActionType;
   poolAddress: string;
@@ -473,9 +476,9 @@ export interface AgentDecision {
    *  bins (support shift or limit-proxy dip). Runner/launch dip derivation
    *  in the execution tail takes precedence when it applies. */
   entryDipOffsetBins?: number | undefined;
-  /** Force the below-market range single-sided in tokenX (limit proxy only;
-   *  a two-sided support shift leaves this unset/false). */
-  entrySingleSidedX?: boolean | undefined;
+  /** Force the below-market range single-sided in the quote leg (tokenY);
+   *  a two-sided support shift leaves this unset. */
+  entrySingleSidedSide?: EntrySingleSidedSide | undefined;
   /** Serialized TP-ladder JSON (see engine/tp-ladder.ts) for FA positions. */
   tpLadderJson?: string | undefined;
   /** Invalidation stop price for FA positions. */

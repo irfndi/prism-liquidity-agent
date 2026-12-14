@@ -526,6 +526,10 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
 
 describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
   const POOL = "ChasePool11111111111111111111111111111111111111111";
+  // Realistic launch-pool orientation: base/memecoin X, quote SOL Y (the
+  // dip band deposits Y; a filled band acquires X).
+  const CHASE_MEME = "FakeToken1111111111111111111111111111111111";
+  const CHASE_SOL = "So11111111111111111111111111111111111111112";
 
   function dipPosition(feesClaimed: number): PositionRecord {
     const position = makePosition({
@@ -536,8 +540,8 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
       launchRunnerSteps: 0,
       depositedUsd: 1_000,
       currentValueUsd: 1_000,
-      entryAmountXUsd: 1_000,
-      entryAmountYUsd: 0,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 1_000,
       cumulativeFeesClaimedUsd: feesClaimed,
       timestamp: Date.now(),
     });
@@ -552,7 +556,16 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
   function chaseLayer(overrides: Partial<AppConfig> = {}) {
     return makeTestLayer({
       adapter: makeAdapter({
-        [POOL]: makePool({ address: POOL, activeBinId: 5_000, binStep: 10, tvlUsd: 500_000 }),
+        [POOL]: makePool({
+          address: POOL,
+          tokenX: CHASE_MEME,
+          tokenY: CHASE_SOL,
+          tokenXSymbol: "MEME",
+          tokenYSymbol: "SOL",
+          activeBinId: 5_000,
+          binStep: 10,
+          tvlUsd: 500_000,
+        }),
       }),
       configOverrides: {
         watchlistPools: [POOL],
@@ -617,8 +630,8 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
     expect(saved?.valuationAnchorBinId).toBe(5_006);
     expect(saved?.valuationAnchorPriceUsd).toBeCloseTo(150 * Math.pow(1.001, 6), 6);
     // Original entry legs stay untouched (cost basis / HODL reporting).
-    expect(saved?.entryAmountXUsd).toBe(1_000);
-    expect(saved?.entryAmountYUsd).toBe(0);
+    expect(saved?.entryAmountXUsd).toBe(0);
+    expect(saved?.entryAmountYUsd).toBe(1_000);
   }, 15_000);
 
   it("stays off by default: no chase/relist decisions with the flags unset", async () => {
@@ -684,12 +697,23 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
     expect(saved?.lowerBinId).toBe(4_872);
   }, 15_000);
 
-  it("live relist is blocked (no acquired-leg deposit path) — no rebalance fires", async () => {
+  it("live relist now relists the acquired X leg above market (forced side supported)", async () => {
     const rebalanceSpy = vi.fn(() =>
       Effect.succeed({ positionPubKey: "mock-pos", txSignatures: ["mock-tx"] }),
     );
     const adapter = makeAdapter(
-      { [POOL]: makePool({ address: POOL, activeBinId: 5_000, binStep: 10, tvlUsd: 500_000 }) },
+      {
+        [POOL]: makePool({
+          address: POOL,
+          tokenX: CHASE_MEME,
+          tokenY: CHASE_SOL,
+          tokenXSymbol: "MEME",
+          tokenYSymbol: "SOL",
+          activeBinId: 5_000,
+          binStep: 10,
+          tvlUsd: 500_000,
+        }),
+      },
       { rebalancePosition: rebalanceSpy, hasWallet: () => true },
     );
     const layer = makeTestLayer({
@@ -708,8 +732,7 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
     position.positionPubKey = "mock-pos";
     position.positionId = "mock-pos";
     const { decisions } = await runWithPosition(layer, position);
-    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(false);
-    expect(rebalanceSpy).not.toHaveBeenCalled();
+    expect(decisions.some((d) => d.reasoning.includes("[runner-relist]"))).toBe(true);
   }, 15_000);
 });
 

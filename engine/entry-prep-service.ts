@@ -13,6 +13,7 @@ import {
   type SwapSimulation,
 } from "./services.js";
 import { ConfigService } from "./config-service.js";
+import type { EntrySingleSidedSide } from "./types.js";
 import { isStableOrSol } from "./market-gate.js";
 import { EntryPrepError } from "./errors.js";
 import { createLogger } from "./logger.js";
@@ -206,7 +207,7 @@ interface PrepRequirementsInput {
   readonly priceY: number;
   readonly tokenXDecimals: number;
   readonly tokenYDecimals: number;
-  readonly xOnly: boolean;
+  readonly onlySide?: EntrySingleSidedSide | undefined;
 }
 
 /** Owner contract for the single-sided precedence check. */
@@ -223,7 +224,7 @@ interface PrepSingleSidedInput {
   readonly requiredY: bigint;
   readonly availableX: bigint;
   readonly availableY: bigint;
-  readonly xOnly: boolean;
+  readonly onlySide?: EntrySingleSidedSide | undefined;
   /** Configured stablecoin allowlist (major = SOL or in this set). */
   readonly stablecoinMints: ReadonlySet<string>;
 }
@@ -269,22 +270,23 @@ function priceOrZero(prices: Record<string, number>, mint: string): number {
 }
 
 /**
- * Mints whose prices the preparation must load (runner xOnly skips the Y
- * leg). SOL_MINT is ALWAYS included: prep receipts price their on-chain tx
- * fee in SOL lamports (`swapFeeUsd`), so a USDC-funded prep on a non-SOL
- * pool needs the SOL price too — omitting it made every such receipt's
- * feeUsd null, poisoning entry overhead (and thus realized PnL) forever.
+ * Mints whose prices the preparation must load (a forced single-sided
+ * prep skips the unused leg). SOL_MINT is ALWAYS included: prep receipts
+ * price their on-chain tx fee in SOL lamports (`swapFeeUsd`), so a
+ * USDC-funded prep on a non-SOL pool needs the SOL price too — omitting it
+ * made every such receipt's feeUsd null, poisoning entry overhead (and thus
+ * realized PnL) forever.
  */
-function prepPriceMints(tokenX: string, tokenY: string, xOnly: boolean): string[] {
-  const mints = xOnly ? [tokenX] : [tokenX, tokenY];
+function prepPriceMints(tokenX: string, tokenY: string, onlySide?: EntrySingleSidedSide): string[] {
+  const mints = onlySide === "x" ? [tokenX] : onlySide === "y" ? [tokenY] : [tokenX, tokenY];
   return mints.includes(SOL_MINT) ? mints : [...mints, SOL_MINT];
 }
 
-/** Leg-price gate (runner xOnly skips the Y leg). */
-function prepPricesValid(priceX: number, priceY: number, xOnly: boolean): boolean {
-  if (!isUsablePrice(priceX)) return false;
-  if (xOnly) return true;
-  return isUsablePrice(priceY);
+/** Leg-price gate (a forced single-sided prep only needs its funded leg). */
+function prepPricesValid(priceX: number, priceY: number, onlySide?: EntrySingleSidedSide): boolean {
+  if (onlySide === "x") return isUsablePrice(priceX);
+  if (onlySide === "y") return isUsablePrice(priceY);
+  return isUsablePrice(priceX) && isUsablePrice(priceY);
 }
 
 /** SOL-funded mode covers canary and live autonomous operation. */
@@ -439,19 +441,23 @@ function gasDepleted(swapped: boolean, nativeAfter: bigint): boolean {
   return nativeAfter < MIN_SOL_FOR_GAS_LAMPORTS;
 }
 
-/** Resolve the atomic funding requirements for each leg (xOnly funds the X leg at full size). */
+/** Resolve the atomic funding requirements for each leg (a forced side funds that leg at full size). */
 function resolvePrepRequirements(
   input: PrepRequirementsInput,
 ): Effect.Effect<{ requiredX: bigint; requiredY: bigint }, EntryPrepError> {
-  const halfUsd = input.xOnly ? input.positionSizeUsd : input.positionSizeUsd / 2;
+  const fullSide = input.onlySide;
+  const halfUsd = fullSide === undefined ? input.positionSizeUsd / 2 : input.positionSizeUsd;
   const requiredX =
-    computeRequiredAtomic(halfUsd, input.priceX, input.tokenXDecimals) +
-    (input.tokenX === SOL_MINT ? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS : 0n);
-  const requiredY = input.xOnly
-    ? 0n
-    : computeRequiredAtomic(halfUsd, input.priceY, input.tokenYDecimals) +
-      (input.tokenY === SOL_MINT ? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS : 0n);
-  if (!input.xOnly && (requiredX === 0n || requiredY === 0n)) {
+    fullSide === "y"
+      ? 0n
+      : computeRequiredAtomic(halfUsd, input.priceX, input.tokenXDecimals) +
+        (input.tokenX === SOL_MINT ? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS : 0n);
+  const requiredY =
+    fullSide === "x"
+      ? 0n
+      : computeRequiredAtomic(halfUsd, input.priceY, input.tokenYDecimals) +
+        (input.tokenY === SOL_MINT ? SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS : 0n);
+  if (fullSide === undefined && (requiredX === 0n || requiredY === 0n)) {
     return Effect.fail(
       makePrepError(
         "PRICE_UNAVAILABLE",
@@ -471,21 +477,21 @@ function resolvePrepRequirements(
  * when the entry is already fundable and preparation must stop.
  */
 /**
- * Precedence-skip predicate: xOnly (the adapter's forceSingleSidedX owns the
- * balance check — skipping would swallow an X shortfall), symmetric leg
- * shortfalls, and the AX-X meme guard. Depositing the FULL size into a
- * non-major leg (neither SOL nor an allowlisted stablecoin) concentrates the
- * whole position in the volatile token with no quote leg — on-chain
- * taxonomy: single-sided into a meme token −$4.36/151 closes vs majors
- * +$1.30. Falling through tops up the missing leg via the swap path; when
- * no swap can fund it, prep fails closed there.
+ * Precedence-skip predicate: a forced single-sided prep (the adapter owns
+ * its leg check), symmetric leg shortfalls, and the AX-X meme guard.
+ * Depositing the FULL size into a non-major leg (neither SOL nor an
+ * allowlisted stablecoin) concentrates the whole position in the volatile
+ * token with no quote leg — on-chain taxonomy: single-sided into a meme
+ * token −$4.36/151 closes vs majors +$1.30. Falling through tops up the
+ * missing leg via the swap path; when no swap can fund it, prep fails
+ * closed there.
  */
 function shouldFallThroughToSwap(
   input: PrepSingleSidedInput,
   heldMint: string,
   legsSymmetricShort: boolean,
 ): boolean {
-  if (input.xOnly || legsSymmetricShort) return true;
+  if (input.onlySide !== undefined || legsSymmetricShort) return true;
   if (isStableOrSol(heldMint, input.stablecoinMints)) return false;
   logger.info(
     "Single-sided native deposit blocked for non-major held leg — falling through to auto-swap funding",
@@ -639,11 +645,12 @@ export const EntryPrepLive = Layer.effect(
 
     /**
      * Load and validate everything the funding math needs: pool state,
-     * leg prices, and leg decimals. Runner xOnly mode skips the Y leg.
+     * leg prices, and leg decimals. A forced single-sided prep skips the
+     * unused leg.
      */
     function loadPrepMarketData(
       poolAddress: string,
-      xOnly: boolean,
+      onlySide?: EntrySingleSidedSide,
     ): Effect.Effect<
       {
         pool: Effect.Success<ReturnType<typeof adapter.getPoolState>>;
@@ -671,7 +678,7 @@ export const EntryPrepLive = Layer.effect(
         const [prices, tokenXDecimals, maybeTokenYDecimals] = yield* Effect.all(
           [
             adapter
-              .getTokenPrices(prepPriceMints(pool.tokenX, pool.tokenY, xOnly))
+              .getTokenPrices(prepPriceMints(pool.tokenX, pool.tokenY, onlySide))
               .pipe(
                 Effect.mapError((err) =>
                   makePrepError(
@@ -682,49 +689,49 @@ export const EntryPrepLive = Layer.effect(
                   ),
                 ),
               ),
-            adapter
-              .getTokenDecimals(pool.tokenX)
-              .pipe(
-                Effect.mapError((err) =>
-                  makePrepError(
-                    "PRICE_UNAVAILABLE",
-                    `Failed to fetch decimals for ${pool.tokenX}: ${String(err)}`,
-                    poolAddress,
-                    err,
-                  ),
-                ),
-              ),
-            ...(xOnly
-              ? []
-              : [
-                  adapter
-                    .getTokenDecimals(pool.tokenY)
-                    .pipe(
-                      Effect.mapError((err) =>
-                        makePrepError(
-                          "PRICE_UNAVAILABLE",
-                          `Failed to fetch decimals for ${pool.tokenY}: ${String(err)}`,
-                          poolAddress,
-                          err,
-                        ),
+            onlySide === "y"
+              ? Effect.succeed(0)
+              : adapter
+                  .getTokenDecimals(pool.tokenX)
+                  .pipe(
+                    Effect.mapError((err) =>
+                      makePrepError(
+                        "PRICE_UNAVAILABLE",
+                        `Failed to fetch decimals for ${pool.tokenX}: ${String(err)}`,
+                        poolAddress,
+                        err,
                       ),
                     ),
-                ]),
+                  ),
+            onlySide === "x"
+              ? Effect.succeed(0)
+              : adapter
+                  .getTokenDecimals(pool.tokenY)
+                  .pipe(
+                    Effect.mapError((err) =>
+                      makePrepError(
+                        "PRICE_UNAVAILABLE",
+                        `Failed to fetch decimals for ${pool.tokenY}: ${String(err)}`,
+                        poolAddress,
+                        err,
+                      ),
+                    ),
+                  ),
           ],
           { concurrency: "unbounded" },
         );
         const tokenYDecimals = maybeTokenYDecimals ?? 0;
         yield* validateTokenDecimals(
           [
-            [pool.tokenX, tokenXDecimals],
-            ...(xOnly ? [] : [[pool.tokenY, tokenYDecimals] as const]),
+            ...(onlySide === "y" ? [] : [[pool.tokenX, tokenXDecimals] as const]),
+            ...(onlySide === "x" ? [] : [[pool.tokenY, tokenYDecimals] as const]),
           ],
           poolAddress,
         );
-        const priceX = priceOrZero(prices, pool.tokenX);
-        const priceY = priceOrZero(prices, pool.tokenY);
+        const priceX = onlySide === "y" ? 0 : priceOrZero(prices, pool.tokenX);
+        const priceY = onlySide === "x" ? 0 : priceOrZero(prices, pool.tokenY);
         const solPrice = priceOrZero(prices, SOL_MINT);
-        if (!prepPricesValid(priceX, priceY, xOnly)) {
+        if (!prepPricesValid(priceX, priceY, onlySide)) {
           return yield* Effect.fail(
             makePrepError(
               "PRICE_UNAVAILABLE",
@@ -769,9 +776,10 @@ export const EntryPrepLive = Layer.effect(
       prepareEntryTokens: (poolAddress, positionSizeUsd, opts) =>
         Effect.gen(function* () {
           const solFunded = solFundedFromMode(config.autonomousTokenMode);
-          // Runner mode: only the quote (X) leg is funded — the dip-anchored
-          // deposit is single-sided X, so acquiring the Y half is a wasted swap.
-          const xOnly = opts?.xOnly === true;
+          // Forced single-sided dip band: only the deposited leg is funded
+          // (below-market bands deposit quote Y; acquiring the other half is
+          // a wasted swap).
+          const onlySide = opts?.onlySide;
           if (shouldSkipPrep(config.autoSwapEntry, solFunded)) {
             return;
           }
@@ -783,15 +791,7 @@ export const EntryPrepLive = Layer.effect(
           }
 
           const { pool, priceX, priceY, tokenXDecimals, tokenYDecimals, solPrice } =
-            yield* loadPrepMarketData(poolAddress, xOnly);
-
-          // NOTE (AX-X): the forced-X (xOnly) shape is deliberately NOT
-          // meme-guarded here — funding tokenX via SOL swaps IS the runner/
-          // launch dip-entry design (tokenX is routinely the memecoin leg;
-          // see the xOnly fixtures). The single-sided meme guard covers the
-          // balance-driven held-leg shape only (singleSidedNativeDeposit
-          // fallthrough + adapter backstop); falling-knife runner entries
-          // are addressed at the lane gates instead.
+            yield* loadPrepMarketData(poolAddress, onlySide);
 
           const { requiredX, requiredY } = yield* resolvePrepRequirements({
             poolAddress,
@@ -802,7 +802,7 @@ export const EntryPrepLive = Layer.effect(
             priceY,
             tokenXDecimals,
             tokenYDecimals,
-            xOnly,
+            onlySide,
           });
           const nativeSolLamports = yield* readNativeSol(poolAddress);
           // Issue #201: a pending settlement job claims wallet funds that
@@ -815,10 +815,14 @@ export const EntryPrepLive = Layer.effect(
           const claimedX = claimFor(pendingClaims, pool.tokenX);
           const claimedY = claimFor(pendingClaims, pool.tokenY);
 
-          const balanceX = yield* readLegBalance(pool.tokenX, nativeSolLamports, poolAddress);
-          const balanceY = xOnly
-            ? 0n
-            : yield* readLegBalance(pool.tokenY, nativeSolLamports, poolAddress);
+          const balanceX =
+            onlySide === "y"
+              ? 0n
+              : yield* readLegBalance(pool.tokenX, nativeSolLamports, poolAddress);
+          const balanceY =
+            onlySide === "x"
+              ? 0n
+              : yield* readLegBalance(pool.tokenY, nativeSolLamports, poolAddress);
 
           const availableX = spendableLeg(balanceX, pool.tokenX === SOL_MINT, claimedX);
           const availableY = spendableLeg(balanceY, pool.tokenY === SOL_MINT, claimedY);
@@ -886,7 +890,7 @@ export const EntryPrepLive = Layer.effect(
             requiredY,
             availableX,
             availableY,
-            xOnly,
+            onlySide,
             stablecoinMints: config.stablecoinMints ?? new Set<string>(),
           });
           if (singleSidedReady) return;

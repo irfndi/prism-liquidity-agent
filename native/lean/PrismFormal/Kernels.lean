@@ -714,3 +714,20 @@ trigger is configured (`triggerBins = 0` disables the reshape entirely)
 AND the drift from the anchor has reached the trigger (inclusive). -/
 def reshapeDue (driftBins triggerBins : Nat) (inRange : Bool) : Bool :=
   inRange && decide (0 < triggerBins) && decide (triggerBins ≤ driftBins)
+
+/-- Entry range/deposit side compatibility (mirrors
+`resolveEntryRangeSupport` in engine/entry-range-guard.ts). Mode is a Nat
+code: 1 = forced single-sided Y (below-market dip band: every bin must sit
+strictly below the active bin because bins below market hold Y), 2 = forced
+single-sided X (above-market band: strictly above active), 3 = balance-driven
+single-sided Y (active above the lower bin), 4 = single-sided X (active below
+the upper bin), anything else = two-sided (active strictly inside). Field
+incident 2026-12-15: forced X into a range wholly below active landed 0/0
+on-chain and created phantom empty positions. -/
+def entryRangeCompatible (mode : Nat) (active lower upper : Int) : Bool :=
+  match mode with
+  | 1 => decide (upper < active)
+  | 2 => decide (active < lower)
+  | 3 => decide (lower < active)
+  | 4 => decide (active < upper)
+  | _ => decide (lower < active) && decide (active < upper)

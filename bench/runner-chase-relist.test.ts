@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   evaluateRunnerRelist,
-  isProvablyUnfilledSingleSidedX,
+  isProvablyUnfilledSingleSidedY,
   paperFillProvenByFees,
   planChaseUpRange,
   planRelistRange,
@@ -18,8 +18,8 @@ const STABLES: ReadonlySet<string> = new Set([USDC_MINT]);
 
 function paperFacts(overrides: Partial<UnfilledSingleSidedFacts> = {}): UnfilledSingleSidedFacts {
   return {
-    entryAmountXUsd: 1_000,
-    entryAmountYUsd: 0,
+    entryAmountXUsd: 0,
+    entryAmountYUsd: 1_000,
     cumulativeFeesClaimedUsd: 0,
     cumulativeRewardsClaimedUsd: 0,
     activeBinId: 5_000,
@@ -30,64 +30,65 @@ function paperFacts(overrides: Partial<UnfilledSingleSidedFacts> = {}): Unfilled
   };
 }
 
-describe("isProvablyUnfilledSingleSidedX (chase-up fill proof)", () => {
-  it("accepts a clean paper dip position wholly below market", () => {
-    expect(isProvablyUnfilledSingleSidedX(paperFacts())).toBe(true);
+describe("isProvablyUnfilledSingleSidedY (chase-up fill proof)", () => {
+  it("accepts a clean paper quote-funded dip position wholly below market", () => {
+    expect(isProvablyUnfilledSingleSidedY(paperFacts())).toBe(true);
   });
 
   it("fails closed on any booked fees or rewards (a fill trades, trading books fees)", () => {
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ cumulativeFeesClaimedUsd: 0.01 }))).toBe(
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ cumulativeFeesClaimedUsd: 0.01 }))).toBe(
       false,
     );
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ cumulativeRewardsClaimedUsd: 1 }))).toBe(
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ cumulativeRewardsClaimedUsd: 1 }))).toBe(
       false,
     );
   });
 
   it("fails closed in paper without never-in-range evidence (zero fees on an unmeasured source prove nothing)", () => {
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ paperNeverInRange: false }))).toBe(false);
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ paperNeverInRange: undefined }))).toBe(
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ paperNeverInRange: false }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ paperNeverInRange: undefined }))).toBe(
       false,
     );
   });
 
   it("fails closed when the position is in range or below it (not the chase-up side)", () => {
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ activeBinId: 4_882 }))).toBe(false);
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ activeBinId: 4_800 }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ activeBinId: 4_882 }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ activeBinId: 4_800 }))).toBe(false);
   });
 
-  it("fails closed on two-sided or unknown entry legs", () => {
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ entryAmountYUsd: 500 }))).toBe(false);
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ entryAmountXUsd: null }))).toBe(false);
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ entryAmountYUsd: null }))).toBe(false);
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ entryAmountXUsd: 0 }))).toBe(false);
+  it("fails closed on two-sided, X-funded, or unknown entry legs", () => {
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ entryAmountXUsd: 500 }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ entryAmountYUsd: 0 }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ entryAmountXUsd: null }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ entryAmountYUsd: null }))).toBe(false);
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ entryAmountYUsd: 0 }))).toBe(false);
   });
 
   it("fails closed on NaN bookings", () => {
-    expect(isProvablyUnfilledSingleSidedX(paperFacts({ cumulativeFeesClaimedUsd: NaN }))).toBe(
+    expect(isProvablyUnfilledSingleSidedY(paperFacts({ cumulativeFeesClaimedUsd: NaN }))).toBe(
       false,
     );
   });
 
-  it("live: requires on-chain X-only holdings — a fill leaves Y in the position", () => {
+  it("live: requires on-chain Y-only holdings — a fill converts Y to X", () => {
     const live = (overrides: Partial<UnfilledSingleSidedFacts>) =>
       paperFacts({ paperTrading: false, ...overrides });
     expect(
-      isProvablyUnfilledSingleSidedX(live({ liveAmountXAtomic: 100n, liveAmountYAtomic: 0n })),
+      isProvablyUnfilledSingleSidedY(live({ liveAmountXAtomic: 0n, liveAmountYAtomic: 100n })),
     ).toBe(true);
     expect(
-      isProvablyUnfilledSingleSidedX(live({ liveAmountXAtomic: 90n, liveAmountYAtomic: 10n })),
+      isProvablyUnfilledSingleSidedY(live({ liveAmountXAtomic: 10n, liveAmountYAtomic: 90n })),
     ).toBe(false);
     expect(
-      isProvablyUnfilledSingleSidedX(live({ liveAmountXAtomic: null, liveAmountYAtomic: null })),
+      isProvablyUnfilledSingleSidedY(live({ liveAmountXAtomic: null, liveAmountYAtomic: null })),
     ).toBe(false);
     expect(
-      isProvablyUnfilledSingleSidedX(
+      isProvablyUnfilledSingleSidedY(
         live({ liveAmountXAtomic: undefined, liveAmountYAtomic: undefined }),
       ),
     ).toBe(false);
     expect(
-      isProvablyUnfilledSingleSidedX(live({ liveAmountXAtomic: 0n, liveAmountYAtomic: 0n })),
+      isProvablyUnfilledSingleSidedY(live({ liveAmountXAtomic: 0n, liveAmountYAtomic: 0n })),
     ).toBe(false);
   });
 });
@@ -123,18 +124,18 @@ describe("planChaseUpRange / planRunnerChaseUp", () => {
 });
 
 describe("paperFillProvenByFees (relist fill proof)", () => {
-  it("booked fees prove the paper position traded in range", () => {
+  it("booked fees prove the paper quote-funded dip position traded in range", () => {
     expect(
       paperFillProvenByFees({
-        entryAmountXUsd: 1_000,
-        entryAmountYUsd: 0,
+        entryAmountXUsd: 0,
+        entryAmountYUsd: 1_000,
         cumulativeFeesClaimedUsd: 0.5,
       }),
     ).toBe(true);
     expect(
       paperFillProvenByFees({
-        entryAmountXUsd: 1_000,
-        entryAmountYUsd: 0,
+        entryAmountXUsd: 0,
+        entryAmountYUsd: 1_000,
         cumulativeFeesClaimedUsd: 0,
       }),
     ).toBe(false);
@@ -147,7 +148,14 @@ describe("paperFillProvenByFees (relist fill proof)", () => {
     ).toBe(false);
     expect(
       paperFillProvenByFees({
-        entryAmountXUsd: null,
+        entryAmountXUsd: 0,
+        entryAmountYUsd: null,
+        cumulativeFeesClaimedUsd: 0.5,
+      }),
+    ).toBe(false);
+    expect(
+      paperFillProvenByFees({
+        entryAmountXUsd: 1_000,
         entryAmountYUsd: 0,
         cumulativeFeesClaimedUsd: 0.5,
       }),
@@ -156,7 +164,7 @@ describe("paperFillProvenByFees (relist fill proof)", () => {
 });
 
 describe("resolveRelistLeg (leg orientation)", () => {
-  it("single-sided-X fill acquires Y — not forceable live today", () => {
+  it("single-sided-X fill acquires Y and is forceable live", () => {
     expect(
       resolveRelistLeg({
         tokenXMint: SOL_MINT,
@@ -169,7 +177,24 @@ describe("resolveRelistLeg (leg orientation)", () => {
       acquiredLeg: "y",
       acquiredMint: MEME_MINT,
       quoteLike: false,
-      forceableLive: false,
+      forceableLive: true,
+    });
+  });
+
+  it("single-sided-Y (below-market dip) fill acquires X (base token)", () => {
+    expect(
+      resolveRelistLeg({
+        tokenXMint: MEME_MINT,
+        tokenYMint: SOL_MINT,
+        depositedLeg: "y",
+        solMint: SOL_MINT,
+        stableMints: STABLES,
+      }),
+    ).toEqual({
+      acquiredLeg: "x",
+      acquiredMint: MEME_MINT,
+      quoteLike: false,
+      forceableLive: true,
     });
   });
 
@@ -251,15 +276,15 @@ describe("evaluateRunnerRelist verdicts", () => {
 
 describe("planRunnerRelistForFacts + planRelistRange", () => {
   const facts = {
-    entryAmountXUsd: 1_000,
-    entryAmountYUsd: 0,
+    entryAmountXUsd: 0,
+    entryAmountYUsd: 1_000,
     cumulativeFeesClaimedUsd: 2.5,
     activeBinId: 5_000,
     lowerBinId: 4_872,
     upperBinId: 4_882,
     paperTrading: true,
-    tokenXMint: SOL_MINT,
-    tokenYMint: MEME_MINT,
+    tokenXMint: MEME_MINT,
+    tokenYMint: SOL_MINT,
     solMint: SOL_MINT,
     stableMints: STABLES,
     halfWidthBins: 5,
@@ -276,15 +301,15 @@ describe("planRunnerRelistForFacts + planRelistRange", () => {
     });
   });
 
-  it("live verdict is blocked-live and names the acquired leg", () => {
+  it("live verdict relists the acquired X leg now that both forced sides are supported", () => {
     expect(planRunnerRelistForFacts({ ...facts, paperTrading: false })).toEqual({
-      kind: "blocked-live",
-      acquiredLeg: "y",
+      kind: "relist",
+      range: { newLowerBinId: 5_006, newUpperBinId: 5_016 },
     });
   });
 
   it("never relists a quote-like acquired leg or an unfilled position", () => {
-    expect(planRunnerRelistForFacts({ ...facts, tokenYMint: SOL_MINT })).toEqual({ kind: "none" });
+    expect(planRunnerRelistForFacts({ ...facts, tokenXMint: SOL_MINT })).toEqual({ kind: "none" });
     expect(planRunnerRelistForFacts({ ...facts, cumulativeFeesClaimedUsd: 0 })).toEqual({
       kind: "none",
     });

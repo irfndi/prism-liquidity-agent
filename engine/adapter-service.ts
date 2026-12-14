@@ -86,7 +86,17 @@ import {
   type BinSlot,
 } from "./bin-layout.js";
 import { getPrismUserConfigDir } from "./paths.js";
-import type { BinData, EntryDepositMode, EntryStrategySpec } from "./types.js";
+import type {
+  BinData,
+  EntryDepositMode,
+  EntrySingleSidedSide,
+  EntryStrategySpec,
+} from "./types.js";
+import {
+  entrySlippagePercentForBins,
+  resolveEntryRangeSupport,
+  type EntryRangeSupportInput,
+} from "./entry-range-guard.js";
 import {
   CircuitBreaker,
   CircuitBreakerOpenError,
@@ -289,7 +299,9 @@ const RPC_REQUEST_TIMEOUT_MS = 15_000;
 // Bounded post-mutation fill-proof reads: a proven-bad verdict must repeat
 // across every attempt before it fails the mutation (one lagging read must
 // never reap a funded position), and an unreadable position fails open.
-const FILL_VERIFY_MAX_READS = 3;
+// Reads are spaced so post-confirm RPC visibility lag clears between attempts.
+const FILL_VERIFY_RETRY_DELAYS_MS = [100, 200, 400, 700, 1000] as const;
+const FILL_VERIFY_MAX_READS = FILL_VERIFY_RETRY_DELAYS_MS.length + 1;
 const MAX_SWAP_QUOTE_AGE_MS = 30_000;
 const HARD_MAX_SWAP_SLIPPAGE_BPS = 50;
 const HARD_MAX_SWAP_PRICE_IMPACT_BPS = 100;
@@ -415,7 +427,7 @@ interface EntryDepositInput {
   readonly yShort: boolean;
   readonly shortageX: string;
   readonly shortageY: string;
-  readonly forceSingleSidedX: boolean;
+  readonly forceSingleSided?: EntrySingleSidedSide | undefined;
   /** Configured stablecoin allowlist (major = SOL or in this set). */
   readonly stablecoinMints: ReadonlySet<string>;
 }
@@ -443,9 +455,8 @@ function failSingleSidedImpossible(
  * allowlisted stablecoin) concentrates the full position in the volatile
  * token with no quote leg. Entry-prep falls through to auto-swap funding
  * first when it runs; this fail-closed backstop covers prep-skipped
- * entries. The FORCED single-sided-X shape is intentionally exempt:
- * funding tokenX (routinely the memecoin leg) is the runner/launch
- * dip-entry design, gated at the lane level instead.
+ * entries. The FORCED single-sided shapes are lane-gated (below-market dip
+ * bands deposit quote Y; above-market sell bands deposit X).
  */
 function failSingleSidedMeme(
   poolAddress: string,
@@ -470,7 +481,7 @@ function resolveForcedSingleSidedX(
   if (fullSizeXAtomic === 0n || fullSizeXAtomic > input.maxX) {
     return Effect.fail(
       new AdapterError({
-        message: `Runner single-sided-X entry impossible: available ${formatTokenAmount(input.maxX, input.tokenXDecimals)} is below the full-size requirement ${formatTokenAmount(fullSizeXAtomic, input.tokenXDecimals)} for a $${input.positionSizeUsd} deposit in ${input.tokenX}. Fund the quote leg up to the full position size.`,
+        message: `Forced single-sided-X entry impossible: available ${formatTokenAmount(input.maxX, input.tokenXDecimals)} is below the full-size requirement ${formatTokenAmount(fullSizeXAtomic, input.tokenXDecimals)} for a $${input.positionSizeUsd} deposit in ${input.tokenX}. Fund the quote leg up to the full position size.`,
         poolAddress: input.poolAddress,
       }),
     );
@@ -482,6 +493,32 @@ function resolveForcedSingleSidedX(
     depositMode: "single-sided-x",
     amountXUsd: input.positionSizeUsd,
     amountYUsd: 0,
+  });
+}
+
+function resolveForcedSingleSidedY(
+  input: EntryDepositInput,
+): Effect.Effect<EntryDepositPlan, AdapterError> {
+  const fullSizeYAtomic = computeRequiredAtomic(
+    input.positionSizeUsd,
+    input.priceY,
+    input.tokenYDecimals,
+  );
+  if (fullSizeYAtomic === 0n || fullSizeYAtomic > input.maxY) {
+    return Effect.fail(
+      new AdapterError({
+        message: `Forced single-sided-Y entry impossible: available ${formatTokenAmount(input.maxY, input.tokenYDecimals)} is below the full-size requirement ${formatTokenAmount(fullSizeYAtomic, input.tokenYDecimals)} for a $${input.positionSizeUsd} deposit in ${input.tokenY}. Fund the quote leg up to the full position size.`,
+        poolAddress: input.poolAddress,
+      }),
+    );
+  }
+  return Effect.succeed({
+    depositXAtomic: 0n,
+    depositYAtomic: fullSizeYAtomic,
+    singleSidedX: false,
+    depositMode: "single-sided-y",
+    amountXUsd: 0,
+    amountYUsd: input.positionSizeUsd,
   });
 }
 
@@ -533,7 +570,8 @@ function resolveEntryDeposit(
   input: EntryDepositInput,
 ): Effect.Effect<EntryDepositPlan, AdapterError> {
   const halfUsd = input.positionSizeUsd / 2;
-  if (input.forceSingleSidedX) return resolveForcedSingleSidedX(input);
+  if (input.forceSingleSided === "x") return resolveForcedSingleSidedX(input);
+  if (input.forceSingleSided === "y") return resolveForcedSingleSidedY(input);
   if (input.xShort && input.yShort) {
     return Effect.fail(
       new AdapterError({
@@ -2024,20 +2062,22 @@ function resolveEntryMaxBalances(
   nativeSolBalance: bigint | undefined,
   tokenX: string,
   tokenY: string,
-  forceSingleSidedX: boolean,
+  forceSingleSided?: EntrySingleSidedSide,
 ): EntryMaxBalances {
   const maxX = capSolLegForGas(balanceX, tokenX === SOL_MINT, nativeSolBalance);
-  if (forceSingleSidedX) return { maxX, maxY: 0n };
-  return { maxX, maxY: capSolLegForGas(balanceY, tokenY === SOL_MINT, nativeSolBalance) };
+  const maxY = capSolLegForGas(balanceY, tokenY === SOL_MINT, nativeSolBalance);
+  if (forceSingleSided === "x") return { maxX, maxY: 0n };
+  if (forceSingleSided === "y") return { maxX: 0n, maxY };
+  return { maxX, maxY };
 }
 
 function requireNonZeroEntryLegs(
   requestedXAmount: bigint,
   requestedYAmount: bigint,
-  forceSingleSidedX: boolean,
+  forceSingleSided: EntrySingleSidedSide | undefined,
   poolAddress: string,
 ): Effect.Effect<void, AdapterError> {
-  if (forceSingleSidedX || (requestedXAmount !== 0n && requestedYAmount !== 0n)) {
+  if (forceSingleSided !== undefined || (requestedXAmount !== 0n && requestedYAmount !== 0n)) {
     return Effect.void;
   }
   return Effect.fail(
@@ -2045,6 +2085,63 @@ function requireNonZeroEntryLegs(
       message: "Cannot enter a position with a zero-sized token leg",
       poolAddress,
     }),
+  );
+}
+
+/** Validate the optional forced single-sided leg from `enterPosition` options. */
+function forcedSideFromEntryOptions(options?: {
+  readonly forceSingleSided?: EntrySingleSidedSide;
+}): EntrySingleSidedSide | undefined {
+  return options?.forceSingleSided === "x" || options?.forceSingleSided === "y"
+    ? options.forceSingleSided
+    : undefined;
+}
+
+interface RequestedEntryLegAmounts {
+  readonly requestedXAmount: bigint;
+  readonly requestedYAmount: bigint;
+}
+
+/** Half-size requested amounts for two-sided entries; unused leg is zero when forced. */
+function requestedEntryLegAmounts(input: {
+  readonly forceSingleSided: EntrySingleSidedSide | undefined;
+  readonly positionSizeUsd: number;
+  readonly priceX: number;
+  readonly priceY: number;
+  readonly tokenXDecimals: number;
+  readonly tokenYDecimals: number;
+}): RequestedEntryLegAmounts {
+  const halfUsd = input.positionSizeUsd / 2;
+  return {
+    requestedXAmount:
+      input.forceSingleSided === "y"
+        ? 0n
+        : computeRequiredAtomic(halfUsd, input.priceX, input.tokenXDecimals),
+    requestedYAmount:
+      input.forceSingleSided === "x"
+        ? 0n
+        : computeRequiredAtomic(halfUsd, input.priceY, input.tokenYDecimals),
+  };
+}
+
+/**
+ * Require a composable range/active-bin/deposit shape and return the SDK
+ * slippage percent that enforces the derived active-bin tolerance.
+ */
+function requireEntryRangeSlippage(
+  input: EntryRangeSupportInput & { readonly poolAddress: string; readonly binStep: number },
+): Effect.Effect<number, AdapterError> {
+  const support = resolveEntryRangeSupport(input);
+  if (!support.ok) {
+    return Effect.fail(
+      new AdapterError({
+        message: `[entry-range-guard] ${support.reason} — refusing to broadcast a zero-fill deposit for pool ${input.poolAddress}`,
+        poolAddress: input.poolAddress,
+      }),
+    );
+  }
+  return Effect.succeed(
+    entrySlippagePercentForBins(support.maxActiveBinSlippageBins, input.binStep),
   );
 }
 
@@ -2270,9 +2367,23 @@ function legSpendUnits(
   decimals: number,
   depositAtomic: string,
 ): number | null {
-  return mint === SOL_MINT
-    ? solSpendUnits(input)
-    : splSpendUnits(input, mint, decimals, depositAtomic);
+  if (mint === SOL_MINT) return solSpendUnits(input);
+  // An unused SPL leg (deposit 0) cannot spend that mint — no wallet
+  // holdings snapshot is needed to price its 0 spend. Field incident
+  // 2026-12-15: single-sided-Y (SOL) entries booked a NULL entry overhead
+  // because the held-mint snapshot failed, nulling realized PnL later.
+  if (depositAtomicNormalizesToZero(depositAtomic)) return 0;
+  return splSpendUnits(input, mint, decimals, depositAtomic);
+}
+
+function depositAtomicNormalizesToZero(depositAtomic: string): boolean {
+  const trimmed = depositAtomic.trim();
+  if (trimmed === "" || trimmed === "0") return true;
+  try {
+    return BigInt(trimmed) === 0n;
+  } catch {
+    return false;
+  }
 }
 
 /** USD price for one leg: the SOL leg always uses the resolved SOL price. */
@@ -2850,98 +2961,113 @@ export const makeAdapterLive = (
 
       /**
        * Identity-only reconcile reads use the head slice alone. Range reads
-       * pair that contextual head with a tail read pinned to its slot; an
-       * unavailable or older tail preserves the identity with an unknown
+       * pair that contextual head with a tail read pinned to its slot on the
+       * SAME RPC connection: head and tail fetched through separate `rpcCall`
+       * rotations could land on different endpoints, and a lagging tail
+       * endpoint rejected every `minContextSlot` with "Minimum context slot
+       * has not been reached" (field noise + lost range sync 2026-12-14/15).
+       * An unavailable or older tail preserves the identity with an unknown
        * range so it cannot be mistaken for an absent position or range 0-0.
        */
       function fetchPositionHeads(
         walletAddress: string | null,
         lbPairAddress?: string,
       ): Effect.Effect<PositionHeadRead, Error> {
-        return Effect.gen(function* () {
-          // Ownerless (null wallet) is the explorer's pool-wide crawl: no
-          // owner memcmp, and a 72 B slice so `owner@40` decodes locally.
-          const filters = [positionV2Filter()];
-          if (walletAddress !== null) {
-            filters.push(positionOwnerFilter(new PublicKey(walletAddress)));
-          }
-          if (lbPairAddress !== undefined) {
-            filters.push(positionLbPairFilter(new PublicKey(lbPairAddress)));
-          }
-          const response = yield* rpcCall((conn) =>
-            conn.getProgramAccounts(DLMM_PROGRAM_ID, {
-              encoding: "base64",
-              filters,
-              dataSlice:
-                walletAddress === null ? { offset: 0, length: 72 } : { ...POSITION_HEAD_SLICE },
-              withContext: true,
-            }),
-          );
-          const rows: PositionHeadRow[] = [];
-          for (const head of response.value) {
-            // SAFETY: encoding:"base64" returns Buffer data at runtime
-            // (verified live); slicedBytes also handles the [b64,enc] tuple.
-            const bytes = slicedBytes(head.account.data as Buffer);
-            const pool = decodePositionHead(bytes);
-            if (pool !== null) {
-              const owner = walletAddress === null ? decodePositionOwner(bytes) : null;
-              rows.push({
-                pubkey: head.pubkey,
-                poolAddress: pool.toBase58(),
-                owner: owner?.toBase58(),
-              });
-            }
-          }
-          return { slot: response.context.slot, rows };
+        return rpcCall((conn) => fetchPositionHeadsOn(conn, walletAddress, lbPairAddress));
+      }
+
+      async function fetchPositionHeadsOn(
+        conn: Connection,
+        walletAddress: string | null,
+        lbPairAddress?: string,
+      ): Promise<PositionHeadRead> {
+        // Ownerless (null wallet) is the explorer's pool-wide crawl: no
+        // owner memcmp, and a 72 B slice so `owner@40` decodes locally.
+        const filters = [positionV2Filter()];
+        if (walletAddress !== null) {
+          filters.push(positionOwnerFilter(new PublicKey(walletAddress)));
+        }
+        if (lbPairAddress !== undefined) {
+          filters.push(positionLbPairFilter(new PublicKey(lbPairAddress)));
+        }
+        const response = await conn.getProgramAccounts(DLMM_PROGRAM_ID, {
+          encoding: "base64",
+          filters,
+          dataSlice:
+            walletAddress === null ? { offset: 0, length: 72 } : { ...POSITION_HEAD_SLICE },
+          withContext: true,
         });
+        const rows: PositionHeadRow[] = [];
+        for (const head of response.value) {
+          // SAFETY: encoding:"base64" returns Buffer data at runtime
+          // (verified live); slicedBytes also handles the [b64,enc] tuple.
+          const bytes = slicedBytes(head.account.data as Buffer);
+          const pool = decodePositionHead(bytes);
+          if (pool !== null) {
+            const owner = walletAddress === null ? decodePositionOwner(bytes) : null;
+            rows.push({
+              pubkey: head.pubkey,
+              poolAddress: pool.toBase58(),
+              owner: owner?.toBase58(),
+            });
+          }
+        }
+        return { slot: response.context.slot, rows };
+      }
+
+      async function fetchPositionTailsOn(
+        conn: Connection,
+        slot: number,
+        headRows: ReadonlyArray<PositionHeadRow>,
+      ): Promise<Map<string, { lowerBinId: number; upperBinId: number }>> {
+        const tails = new Map<string, { lowerBinId: number; upperBinId: number }>();
+        for (let i = 0; i < headRows.length; i += 100) {
+          const chunk = headRows.slice(i, i + 100);
+          let response: Awaited<ReturnType<Connection["getMultipleAccountsInfoAndContext"]>> | null;
+          try {
+            response = await conn.getMultipleAccountsInfoAndContext(
+              chunk.map((row) => row.pubkey),
+              {
+                dataSlice: { ...POSITION_TAIL_SLICE },
+                minContextSlot: slot,
+              },
+            );
+          } catch (err) {
+            logger.warn("Position range tail unavailable; preserving identity without range", {
+              headSlot: slot,
+              err: String(err),
+            });
+            continue;
+          }
+          if (response.context.slot < slot) {
+            logger.warn("Position range tail is older than its head; preserving unknown range", {
+              headSlot: slot,
+              tailSlot: response.context.slot,
+            });
+            continue;
+          }
+          response.value.forEach((info, idx) => {
+            const row = chunk[idx];
+            if (info === null || row === undefined || !info.owner.equals(DLMM_PROGRAM_ID)) return;
+            // SAFETY: same base64+slice runtime shape as heads above.
+            const decoded = decodePositionTail(slicedBytes(info.data as Buffer));
+            if (decoded !== null) tails.set(row.pubkey.toBase58(), decoded);
+          });
+        }
+        return tails;
       }
 
       function fetchPositionSlices(
         walletAddress: string | null,
         lbPairAddress?: string,
       ): Effect.Effect<{ slot: number; rows: ReadonlyArray<PositionSliceRow> }, Error> {
-        return Effect.gen(function* () {
-          const { slot, rows: headRows } = yield* fetchPositionHeads(walletAddress, lbPairAddress);
-          const tails = new Map<string, { lowerBinId: number; upperBinId: number }>();
-          for (let i = 0; i < headRows.length; i += 100) {
-            const chunk = headRows.slice(i, i + 100);
-            const response = yield* rpcCall((conn) =>
-              conn.getMultipleAccountsInfoAndContext(
-                chunk.map((row) => row.pubkey),
-                {
-                  dataSlice: { ...POSITION_TAIL_SLICE },
-                  minContextSlot: slot,
-                },
-              ),
-            ).pipe(
-              Effect.catch((err) => {
-                logger.warn("Position range tail unavailable; preserving identity without range", {
-                  headSlot: slot,
-                  err: String(err),
-                });
-                return Effect.succeed(null);
-              }),
-            );
-            if (response === null || response.context.slot < slot) {
-              if (response !== null) {
-                logger.warn(
-                  "Position range tail is older than its head; preserving unknown range",
-                  {
-                    headSlot: slot,
-                    tailSlot: response.context.slot,
-                  },
-                );
-              }
-              continue;
-            }
-            response.value.forEach((info, idx) => {
-              const row = chunk[idx];
-              if (info === null || row === undefined || !info.owner.equals(DLMM_PROGRAM_ID)) return;
-              // SAFETY: same base64+slice runtime shape as heads above.
-              const decoded = decodePositionTail(slicedBytes(info.data as Buffer));
-              if (decoded !== null) tails.set(row.pubkey.toBase58(), decoded);
-            });
-          }
+        return rpcCall(async (conn) => {
+          const { slot, rows: headRows } = await fetchPositionHeadsOn(
+            conn,
+            walletAddress,
+            lbPairAddress,
+          );
+          const tails = await fetchPositionTailsOn(conn, slot, headRows);
           return {
             slot,
             rows: headRows.map((row) => {
@@ -5092,21 +5218,60 @@ export const makeAdapterLive = (
         );
       }
 
-      /** Fetch and validate entry-leg prices (single-sided-X skips the Y leg). */
+      function entryPriceMints(
+        tokenX: string,
+        tokenY: string,
+        forceSingleSided?: EntrySingleSidedSide,
+      ): string[] {
+        if (forceSingleSided === "x") return [tokenX];
+        if (forceSingleSided === "y") return [tokenY];
+        return [tokenX, tokenY];
+      }
+
+      function entryPricesUsable(
+        priceX: number,
+        priceY: number,
+        forceSingleSided?: EntrySingleSidedSide,
+      ): boolean {
+        const xOk = forceSingleSided === "y" || priceX > 0;
+        const yOk = forceSingleSided === "x" || priceY > 0;
+        return xOk && yOk;
+      }
+
+      function missingEntryPriceLabel(
+        tokenX: string,
+        tokenY: string,
+        priceX: number,
+        priceY: number,
+        forceSingleSided?: EntrySingleSidedSide,
+      ): string {
+        if (forceSingleSided === "x") return `${tokenX}=${priceX}`;
+        if (forceSingleSided === "y") return `${tokenY}=${priceY}`;
+        return `${tokenX}=${priceX}, ${tokenY}=${priceY}`;
+      }
+
+      /** Fetch and validate entry-leg prices (forced single-sided skips the unused leg). */
       function fetchEntryPrices(
         poolAddress: string,
         tokenX: string,
         tokenY: string,
-        forceSingleSidedX: boolean,
+        forceSingleSided?: EntrySingleSidedSide,
       ): Effect.Effect<{ priceX: number; priceY: number }, Error> {
         return Effect.gen(function* () {
-          const prices = yield* fetchTokenPrices(forceSingleSidedX ? [tokenX] : [tokenX, tokenY]);
-          const priceX = prices[tokenX] ?? 0;
-          const priceY = forceSingleSidedX ? 0 : (prices[tokenY] ?? 0);
-          if (!priceX || (!forceSingleSidedX && !priceY)) {
+          const prices = yield* fetchTokenPrices(entryPriceMints(tokenX, tokenY, forceSingleSided));
+          const priceX = forceSingleSided === "y" ? 0 : (prices[tokenX] ?? 0);
+          const priceY = forceSingleSided === "x" ? 0 : (prices[tokenY] ?? 0);
+          if (!entryPricesUsable(priceX, priceY, forceSingleSided)) {
+            const missing = missingEntryPriceLabel(
+              tokenX,
+              tokenY,
+              priceX,
+              priceY,
+              forceSingleSided,
+            );
             return yield* Effect.fail(
               new AdapterError({
-                message: `Could not fetch token prices for ${tokenX} and ${tokenY}`,
+                message: `Could not fetch token prices for ${tokenX} and ${tokenY} (${missing})`,
                 poolAddress,
               }),
             );
@@ -5119,52 +5284,60 @@ export const makeAdapterLive = (
       function readEntryBalances(
         tokenX: string,
         tokenY: string,
-        forceSingleSidedX: boolean,
+        forceSingleSided?: EntrySingleSidedSide,
       ): Effect.Effect<
         { balanceX: bigint; balanceY: bigint; nativeSolBalance: bigint | undefined },
         Error
       > {
         return Effect.gen(function* () {
-          const balanceX = yield* readTokenBalance(tokenX);
-          const balanceY = forceSingleSidedX ? 0n : yield* readTokenBalance(tokenY);
-          const nativeSolBalance =
-            tokenX === SOL_MINT || (!forceSingleSidedX && tokenY === SOL_MINT)
-              ? yield* readNativeSolBalance()
-              : undefined;
+          const balanceX = forceSingleSided === "y" ? 0n : yield* readTokenBalance(tokenX);
+          const balanceY = forceSingleSided === "x" ? 0n : yield* readTokenBalance(tokenY);
+          const needNativeSol =
+            (forceSingleSided !== "y" && tokenX === SOL_MINT) ||
+            (forceSingleSided !== "x" && tokenY === SOL_MINT);
+          const nativeSolBalance = needNativeSol ? yield* readNativeSolBalance() : undefined;
           return { balanceX, balanceY, nativeSolBalance };
         });
       }
 
       // capSolLegForGas lives at module scope (shared gas-reserve cap).
 
-      /** Resolve entry-leg decimals (single-sided-X skips the Y leg metadata). */
+      /** Resolve entry-leg decimals (forced single-sided skips the unused leg metadata). */
       function resolveEntryDecimals(
         tokenX: string,
         tokenY: string,
-        forceSingleSidedX: boolean,
+        forceSingleSided?: EntrySingleSidedSide,
       ): Effect.Effect<{ tokenXDecimals: number; tokenYDecimals: number }, Error> {
         return Effect.gen(function* () {
-          const tokenXDecimals = yield* getTokenMeta(tokenX).pipe(Effect.map((m) => m.decimals));
-          if (forceSingleSidedX) return { tokenXDecimals, tokenYDecimals: 0 };
-          const tokenYDecimals = yield* getTokenMeta(tokenY).pipe(Effect.map((m) => m.decimals));
+          const tokenXDecimals =
+            forceSingleSided === "y"
+              ? 0
+              : yield* getTokenMeta(tokenX).pipe(Effect.map((m) => m.decimals));
+          const tokenYDecimals =
+            forceSingleSided === "x"
+              ? 0
+              : yield* getTokenMeta(tokenY).pipe(Effect.map((m) => m.decimals));
           return { tokenXDecimals, tokenYDecimals };
         });
       }
 
-      /** Announce which deposit path the entry takes (runner/single-sided vs two-sided). */
+      /** Announce which deposit path the entry takes (forced single-sided vs two-sided). */
       function logEntryDepositMode(
         poolAddress: string,
         poolTokenX: string,
+        poolTokenY: string,
         depositMode: EntryDepositMode,
         depositXAtomic: bigint,
+        depositYAtomic: bigint,
         positionSizeUsd: number,
-        forceSingleSidedX: boolean,
+        forceSingleSided?: EntrySingleSidedSide,
       ): void {
-        if (forceSingleSidedX) {
-          logger.info("Runner single-sided entry: full size in the quote leg", {
+        if (forceSingleSided !== undefined) {
+          logger.info("Runner forced single-sided entry: full size in one leg", {
             pool: poolAddress,
-            mint: poolTokenX,
-            amountAtomic: depositXAtomic.toString(),
+            side: forceSingleSided,
+            mint: forceSingleSided === "x" ? poolTokenX : poolTokenY,
+            amountAtomic: (forceSingleSided === "x" ? depositXAtomic : depositYAtomic).toString(),
           });
         } else if (depositMode !== "two-sided") {
           logger.info("Single-sided entry: depositing the full size in the held leg", {
@@ -5241,13 +5414,17 @@ export const makeAdapterLive = (
         readonly amounts: FilledAmounts | null;
       }
 
+      type PositionRead =
+        | {
+            readonly position: MeteoraDlmmPosition;
+            readonly amounts: FilledAmounts;
+          }
+        | { readonly error: string };
+
       function readPositionOnce(
         dlmm: MeteoraDlmmClient,
         positionPubkey: PublicKey,
-      ): Effect.Effect<
-        { readonly position: MeteoraDlmmPosition; readonly amounts: FilledAmounts } | null,
-        never
-      > {
+      ): Effect.Effect<PositionRead, never> {
         return Effect.tryPromise(() => dlmm.getPosition(positionPubkey)).pipe(
           Effect.map((position) => ({
             position,
@@ -5256,10 +5433,14 @@ export const makeAdapterLive = (
               amountYAtomic: BigInt(position.positionData.totalYAmount.toString()),
             },
           })),
-          Effect.catch(() => Effect.succeed(null)),
+          Effect.catch((err) =>
+            Effect.succeed({
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          ),
           Effect.timeoutOrElse({
             duration: RPC_REQUEST_TIMEOUT_MS,
-            orElse: () => Effect.succeed(null),
+            orElse: () => Effect.succeed({ error: "position read timeout" }),
           }),
         );
       }
@@ -5267,10 +5448,14 @@ export const makeAdapterLive = (
       /**
        * Fresh-read fill proof after a confirmed entry/rebalance. A "filled"
        * verdict returns on the first good read; zero-fill / top-up-missing
-       * verdicts must repeat on every bounded attempt (RPC lag after confirm
-       * can still show pre-fill state); reads that never succeed return
-       * "unverified" and the caller proceeds fail-open with a warn — the
-       * mutation already landed on-chain and must not fail on RPC lag.
+       * verdicts repeat across the bounded attempts; reads that never succeed
+       * return "unverified" and the caller proceeds fail-open with a warn.
+       *
+       * Attempts are spaced with backoff (field incident 2026-12-15): three
+       * back-to-back reads inside ~100ms all hit the same post-confirm RPC
+       * visibility lag, returned null, and booked a phantom 0/0 position
+       * fail-open. Spacing the reads lets the freshly created account become
+       * readable so zero-fill is proven and reaped immediately instead.
        */
       function verifyFilledAmounts(args: {
         readonly dlmm: MeteoraDlmmClient;
@@ -5281,16 +5466,24 @@ export const makeAdapterLive = (
       }): Effect.Effect<FillVerification, never> {
         return Effect.gen(function* () {
           let last: FillVerification = { verdict: "unverified", position: null, amounts: null };
+          let lastError: string | null = null;
           for (let attempt = 0; attempt < FILL_VERIFY_MAX_READS; attempt += 1) {
             const read = yield* readPositionOnce(args.dlmm, args.positionPubkey);
-            if (read === null) continue;
-            const verdict = classifyFilledAmounts({
-              actual: read.amounts,
-              preAmounts: args.preAmounts,
-              topUp: args.topUp,
-            });
-            last = { verdict, position: read.position, amounts: read.amounts };
-            if (verdict === "filled") return last;
+            if ("error" in read) {
+              lastError = read.error;
+            } else {
+              const verdict = classifyFilledAmounts({
+                actual: read.amounts,
+                preAmounts: args.preAmounts,
+                topUp: args.topUp,
+              });
+              last = { verdict, position: read.position, amounts: read.amounts };
+              if (verdict === "filled") return last;
+            }
+            const delayMs = FILL_VERIFY_RETRY_DELAYS_MS[attempt];
+            if (delayMs !== undefined && attempt < FILL_VERIFY_MAX_READS - 1) {
+              yield* Effect.sleep(delayMs);
+            }
           }
           if (last.verdict === "unverified") {
             logger.warn(
@@ -5299,6 +5492,7 @@ export const makeAdapterLive = (
                 pool: args.poolAddress,
                 position: args.positionPubkey.toBase58(),
                 attempts: FILL_VERIFY_MAX_READS,
+                lastError: lastError ?? "unknown",
               },
             );
           }
@@ -6480,28 +6674,33 @@ export const makeAdapterLive = (
             yield* Effect.tryPromise(() => dlmm.refetchStates());
             const pool = yield* api.getPoolState(poolAddress);
 
-            const forceSingleSidedX = options?.forceSingleSidedX === true;
+            const forceSingleSided = forcedSideFromEntryOptions(options);
             const { priceX, priceY } = yield* fetchEntryPrices(
               poolAddress,
               pool.tokenX,
               pool.tokenY,
-              forceSingleSidedX,
+              forceSingleSided,
             );
 
-            const halfUsd = positionSizeUsd / 2;
             const { tokenXDecimals, tokenYDecimals } = yield* resolveEntryDecimals(
               pool.tokenX,
               pool.tokenY,
-              forceSingleSidedX,
+              forceSingleSided,
             );
 
-            const requestedXAmount = computeRequiredAtomic(halfUsd, priceX, tokenXDecimals);
-            const requestedYAmount = computeRequiredAtomic(halfUsd, priceY, tokenYDecimals);
+            const { requestedXAmount, requestedYAmount } = requestedEntryLegAmounts({
+              forceSingleSided,
+              positionSizeUsd,
+              priceX,
+              priceY,
+              tokenXDecimals,
+              tokenYDecimals,
+            });
 
             yield* requireNonZeroEntryLegs(
               requestedXAmount,
               requestedYAmount,
-              forceSingleSidedX,
+              forceSingleSided,
               poolAddress,
             );
 
@@ -6509,7 +6708,7 @@ export const makeAdapterLive = (
             const { balanceX, balanceY, nativeSolBalance } = yield* readEntryBalances(
               pool.tokenX,
               pool.tokenY,
-              forceSingleSidedX,
+              forceSingleSided,
             );
             const { maxX, maxY } = resolveEntryMaxBalances(
               balanceX,
@@ -6517,7 +6716,7 @@ export const makeAdapterLive = (
               nativeSolBalance,
               pool.tokenX,
               pool.tokenY,
-              forceSingleSidedX,
+              forceSingleSided,
             );
 
             // Funding classification: two-sided when both legs cover their half
@@ -6548,7 +6747,7 @@ export const makeAdapterLive = (
               yShort,
               shortageX,
               shortageY,
-              forceSingleSidedX,
+              forceSingleSided,
               stablecoinMints: config.stablecoinMints ?? new Set<string>(),
             });
             const {
@@ -6562,13 +6761,32 @@ export const makeAdapterLive = (
             logEntryDepositMode(
               poolAddress,
               pool.tokenX,
+              pool.tokenY,
               depositMode,
               depositXAtomic,
+              depositYAtomic,
               positionSizeUsd,
-              forceSingleSidedX,
+              forceSingleSided,
             );
 
             yield* requirePositiveDepositAmounts(depositXAtomic, depositYAtomic, poolAddress);
+
+            // On-chain zero-fill guard: a deposit leg can only land when the
+            // range has bins on its side of the active bin (bins above active
+            // hold X; bins below hold Y). Forced dip bands sit wholly below
+            // (single-sided-Y) or above (single-sided-X). The same guard
+            // derives the SDK active-bin slippage tolerance so a drifting
+            // active bin fails simulation instead of landing 0/partial.
+            const entrySlippage = yield* requireEntryRangeSlippage({
+              activeBinId: Number(dlmm.lbPair.activeId),
+              lowerBinId,
+              upperBinId,
+              depositXAtomic,
+              depositYAtomic,
+              forcedSide: forceSingleSided,
+              binStep: Number(dlmm.lbPair.binStep),
+              poolAddress,
+            });
 
             const totalXAmount = new BN(depositXAtomic.toString());
             const totalYAmount = new BN(depositYAtomic.toString());
@@ -6589,7 +6807,7 @@ export const makeAdapterLive = (
                 totalYAmount,
                 strategy,
                 user: wallet.publicKey,
-                slippage: 50,
+                slippage: entrySlippage,
               }),
             );
 

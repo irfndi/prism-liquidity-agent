@@ -42,7 +42,7 @@ function baseInput(overrides: Partial<ExitImpactProbeInput> = {}): ExitImpactPro
   return {
     lane: "hot-window",
     positionSizeUsd: 30,
-    singleSidedX: false,
+    singleSided: false,
     solFundedQuoteDeposit: false,
     tokenXMint: SOL_MINT,
     tokenYMint: MEME_MINT,
@@ -71,8 +71,8 @@ describe("resolveExitImpactProbe (lane + worst-case leg)", () => {
     expect(resolveExitImpactProbe(baseInput({ lane: undefined }))).toBeNull();
   });
 
-  it("probes a launch entry at 100% when single-sided-X", () => {
-    const probe = resolveExitImpactProbe(baseInput({ lane: "launch", singleSidedX: true }));
+  it("probes a launch entry at 100% when single-sided", () => {
+    const probe = resolveExitImpactProbe(baseInput({ lane: "launch", singleSided: true }));
     expect(probe?.sellAmountUsd).toBe(30);
   });
 

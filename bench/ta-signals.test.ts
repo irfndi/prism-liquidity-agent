@@ -211,7 +211,7 @@ describe("resolveTaEntryDip", () => {
     extendedTop: false,
   };
 
-  it("places a limit-proxy dip (wholly below market, single-sided X) at very low turnover", () => {
+  it("places a limit-proxy dip (wholly below market, single-sided Y quote) at very low turnover", () => {
     const dip = resolveTaEntryDip({
       signal: { ...atSupport },
       currentPrice: 100,
@@ -222,7 +222,7 @@ describe("resolveTaEntryDip", () => {
     });
     expect(dip).not.toBeNull();
     expect(dip!.kind).toBe("limit-proxy");
-    expect(dip!.singleSidedX).toBe(true);
+    expect(dip!.singleSided).toBe("y");
     expect(dip!.dipOffsetBins).toBeLessThan(-20);
   });
 
@@ -237,7 +237,7 @@ describe("resolveTaEntryDip", () => {
     });
     expect(dip).not.toBeNull();
     expect(dip!.kind).toBe("support-spot");
-    expect(dip!.singleSidedX).toBe(false);
+    expect(dip!.singleSided).toBeNull();
     expect(dip!.dipOffsetBins).toBeGreaterThanOrEqual(-18);
     expect(dip!.dipOffsetBins).toBeLessThan(0);
   });

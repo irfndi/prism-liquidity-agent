@@ -728,3 +728,65 @@ theorem reshape_at_trigger_out_of_range_quiet : (reshapeDue (4) (4) (false)) = f
 theorem reshape_above_trigger_in_range_concrete : (reshapeDue (5) (4) (true)) = true := by decide
 
 theorem reshape_below_trigger_concrete_quiet : (reshapeDue (3) (4) (true)) = false := by decide
+
+/-! ## Entry range/deposit side compatibility -/
+
+/-- Field incident 2026-12-15 (CALYPSO -269 active, range -282..-272):
+forced single-sided-X into that below-market band is rejected. -/
+theorem entry_range_incident_forced_x_below_band_blocks :
+    (entryRangeCompatible (2) (-269) (-282) (-272)) = false := by decide
+
+/-- The same below-market band funded single-sided in Y is compatible (the
+fix: below-market range holds quote Y, not X). -/
+theorem entry_range_incident_forced_y_below_band_ok :
+    (entryRangeCompatible (1) (-269) (-282) (-272)) = true := by decide
+
+/-- Any forced single-sided-X range wholly below the active bin is rejected. -/
+theorem entry_range_forced_x_below_band_blocks :
+    ∀ (active lower upper : Int), lower ≤ upper → upper < active →
+      (entryRangeCompatible (2) (active) (lower) (upper)) = false := by
+  intro active lower upper hrange hbelow
+  have hnot : ¬ (active < lower) := by omega
+  simp [entryRangeCompatible, hnot]
+
+/-- Any forced single-sided-Y range wholly below the active bin is accepted. -/
+theorem entry_range_forced_y_below_band_ok :
+    ∀ (active lower upper : Int), upper < active → (entryRangeCompatible (1) (active) (lower) (upper)) = true := by
+  intro active lower upper hbelow
+  simp [entryRangeCompatible, hbelow]
+
+/-- A forced single-sided-Y band that reaches/straddles the active bin is
+rejected (it would not be a below-market dip band). -/
+theorem entry_range_forced_y_at_or_above_active_blocks :
+    ∀ (active lower upper : Int), active ≤ upper → (entryRangeCompatible (1) (active) (lower) (upper)) = false := by
+  intro active lower upper hle
+  have hnot : ¬ (upper < active) := by omega
+  simp [entryRangeCompatible, hnot]
+
+/-- Two-sided entry requires the active bin strictly inside the range. -/
+theorem entry_range_two_sided_needs_strict_interior :
+    ∀ (active lower upper : Int), ¬ (lower < active ∧ active < upper) →
+      (entryRangeCompatible (0) (active) (lower) (upper)) = false := by
+  intro active lower upper hnot
+  by_cases hl : lower < active
+  · have hu : ¬ (active < upper) := fun h => hnot (And.intro hl h)
+    simp [entryRangeCompatible, hu]
+  · simp [entryRangeCompatible, hl]
+
+/-- Exhaustive relation table around a concrete range 4980..5020 with active
+bins below (4970), inside (5000), and above (5030) the range for every mode. -/
+def entry_range_cases : List (Nat × Int × Bool) :=
+  [(1, 4970, false), (1, 5000, false), (1, 5030, true),
+   (2, 4970, true), (2, 5000, false), (2, 5030, false),
+   (3, 4970, false), (3, 5000, true), (3, 5030, true),
+   (4, 4970, true), (4, 5000, true), (4, 5030, false),
+   (0, 4970, false), (0, 5000, true), (0, 5030, false)]
+
+theorem entry_range_table_exhaustive :
+    (entry_range_cases.all fun c =>
+      (entryRangeCompatible (c.1) (c.2.1) (4980) (5020)) == (c.2.2)) = true := by decide
+
+/-- Mutant control: swapping the forced-Y and forced-X rules flips the field
+incident case and must fail this check. -/
+theorem entry_range_incident_wrong_side_mutant :
+    ((entryRangeCompatible (1) (-269) (-282) (-272)) == false) = false := by decide

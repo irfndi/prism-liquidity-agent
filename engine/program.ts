@@ -74,7 +74,7 @@ import {
 } from "./market-runner.js";
 import { assessHerding, herdingBlocksEntry, type ReturnSeries } from "./regime-gate.js";
 import {
-  isProvablyUnfilledSingleSidedX,
+  isProvablyUnfilledSingleSidedY,
   planRunnerChaseUp,
   planRunnerRelistForFacts,
   RUNNER_CHASE_UP_EVERY_BINS,
@@ -286,6 +286,7 @@ import type {
   AgentProposal,
   AgentProposalMode,
   AgentCycle,
+  EntrySingleSidedSide,
   EntryStrategySpec,
   EntryStrategyType,
   PoolMetrics,
@@ -2247,6 +2248,8 @@ interface PaperPositionInput {
   readonly upperBinId: number;
   readonly entryStrategySpec: EntryStrategySpec;
   readonly entryDipOffsetBins?: number | undefined;
+  /** Forced single-sided leg for a below-market dip band (quote Y). */
+  readonly entrySingleSidedSide?: EntrySingleSidedSide | undefined;
   readonly signalTimestamp?: number | undefined;
   readonly signalSnapshotId?: number | undefined;
   readonly paperExitedAt?: number | null | undefined;
@@ -2259,13 +2262,17 @@ function orNull<T>(value: T | null | undefined): T | null {
   return value ?? null;
 }
 
-/** Entry-leg split USD: dip entries go single-sided X, otherwise 50/50. */
+/** Entry-leg split USD: a forced dip band goes single-sided in its leg (Y), otherwise 50/50. */
 interface PaperEntryLegUsd {
   readonly xUsd: number;
   readonly yUsd: number;
 }
-function paperEntryLegSplit(fullSizeUsd: number, dipEntry: boolean): PaperEntryLegUsd {
-  if (dipEntry) return { xUsd: fullSizeUsd, yUsd: 0 };
+function paperEntryLegSplit(
+  fullSizeUsd: number,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
+): PaperEntryLegUsd {
+  if (entrySingleSidedSide === "y") return { xUsd: 0, yUsd: fullSizeUsd };
+  if (entrySingleSidedSide === "x") return { xUsd: fullSizeUsd, yUsd: 0 };
   return { xUsd: fullSizeUsd / 2, yUsd: fullSizeUsd / 2 };
 }
 
@@ -2284,7 +2291,7 @@ function paperLaunchRunnerSeed(dipEntry: boolean, anchorPrice: number): PaperLau
 function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
   const { decision, pool } = input;
   const dipEntry = (input.entryDipOffsetBins ?? 0) !== 0;
-  const legs = paperEntryLegSplit(input.fullSizeUsd, dipEntry);
+  const legs = paperEntryLegSplit(input.fullSizeUsd, input.entrySingleSidedSide);
   const runnerSeed = paperLaunchRunnerSeed(dipEntry, pool.currentPrice);
   return {
     positionId: input.positionId,
@@ -2416,6 +2423,7 @@ function savePaperLadderLeg(
       upperBinId,
       entryStrategySpec,
       entryDipOffsetBins: deps.entryDipOffsetBins,
+      entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
       entrySolPriceUsd: deps.solPriceUsd ?? null,
@@ -2565,6 +2573,7 @@ function executePaperEnter(
       upperBinId: recommended.upperBinId,
       entryStrategySpec,
       entryDipOffsetBins: deps.entryDipOffsetBins,
+      entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
@@ -3063,6 +3072,8 @@ export function executePaper(
     maxOpenPositions?: number;
     maxPositionsPerPool?: number;
     entryDipOffsetBins?: number;
+    /** Forced single-sided leg for a below-market dip band (quote Y). */
+    entrySingleSidedSide?: EntrySingleSidedSide | undefined;
     /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
     rotationArmMs?: number;
     runnerMinFeeApr?: number;
@@ -3563,7 +3574,7 @@ function prepReceiptCostUsd(receipt: EntryPreparationReceipt): number | null {
 function prepareLiveEntryTokens(
   deps: LiveExecDeps,
   decision: AgentDecision,
-  runnerSingleSidedX: boolean | undefined,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
   entryOperation: ExecutionOperationRecord | null,
 ): Effect.Effect<
   {
@@ -3579,7 +3590,7 @@ function prepareLiveEntryTokens(
       .prepareEntryTokens(
         decision.poolAddress,
         prepSizeUsd,
-        runnerSingleSidedX === true ? { xOnly: true } : undefined,
+        entrySingleSidedSide !== undefined ? { onlySide: entrySingleSidedSide } : undefined,
       )
       .pipe(
         Effect.matchEffect({
@@ -3724,12 +3735,14 @@ function enterPositionAttempt(
   upperBinId: number,
   positionSizeUsd: number,
   entryStrategySpec: EntryStrategySpec,
-  runnerSingleSidedX: boolean | undefined,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
 ) {
   return adapter
     .enterPosition(poolAddress, lowerBinId, upperBinId, positionSizeUsd, {
       strategySpec: entryStrategySpec,
-      ...(runnerSingleSidedX === true ? { forceSingleSidedX: true } : undefined),
+      ...(entrySingleSidedSide !== undefined
+        ? { forceSingleSided: entrySingleSidedSide }
+        : undefined),
     })
     .pipe(
       Effect.tap((r) =>
@@ -3818,7 +3831,7 @@ function executeLiveEnterPosition(
   entryStrategySpec: EntryStrategySpec,
   entryRangeHalfWidth: number | undefined,
   entryDipOffsetBins: number | undefined,
-  runnerSingleSidedX: boolean | undefined,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
   signalTimestamp: number | undefined,
   signalSnapshotId: number | undefined,
   preparation: EntryPreparationOutcome | null,
@@ -3840,7 +3853,7 @@ function executeLiveEnterPosition(
       recommended.upperBinId,
       positionSizeUsd,
       entryStrategySpec,
-      runnerSingleSidedX,
+      entrySingleSidedSide,
     );
     if (!enterResult.result) {
       yield* rollbackFailedEnter(
@@ -6714,7 +6727,7 @@ function executeLiveEnterPipeline(
     const funded = yield* prepareLiveEntryTokens(
       deps,
       decision,
-      deps.runnerSingleSidedX,
+      deps.entrySingleSidedSide,
       planned.operation,
     );
     if (funded.fatalError) {
@@ -6727,7 +6740,7 @@ function executeLiveEnterPipeline(
       deps.entryStrategySpec,
       deps.entryRangeHalfWidth,
       deps.entryDipOffsetBins,
-      deps.runnerSingleSidedX,
+      deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
       funded.preparation,
@@ -6755,7 +6768,7 @@ export function executeLive(
     entryStrategySpec: EntryStrategySpec;
     entryRangeHalfWidth?: number;
     entryDipOffsetBins?: number;
-    runnerSingleSidedX?: boolean;
+    entrySingleSidedSide?: EntrySingleSidedSide | undefined;
     reconcileRequestedPools?: Set<string>;
     memory?: MemoryApi;
     unpricedExitWarnedPools?: Set<string>;
@@ -9158,7 +9171,7 @@ export const program = Effect.gen(function* () {
   interface RedeployExecutionPlan {
     readonly entryStrategySpec: EntryStrategySpec;
     readonly entryDipOffsetBins: number;
-    readonly entrySingleSidedX: boolean;
+    readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
     readonly effectiveEntryHalfWidth: number;
   }
 
@@ -9174,7 +9187,16 @@ export const program = Effect.gen(function* () {
     });
   }
 
-  function resolveRedeployDip(candidate: IdleRedeployCandidate, decision: AgentDecision) {
+  interface RedeployDipPlan {
+    readonly entryDipOffsetBins: number;
+    readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
+    readonly isRunnerLaunchEntry: boolean;
+  }
+
+  function resolveRedeployDip(
+    candidate: IdleRedeployCandidate,
+    decision: AgentDecision,
+  ): RedeployDipPlan {
     // Runner mode (Heart Attack): LAUNCH-lane entries anchor the range below
     // the active bin. Bear-lane TA dip (support shift / limit proxy) otherwise.
     const isRunnerLaunchEntry =
@@ -9184,12 +9206,18 @@ export const program = Effect.gen(function* () {
     if (!isRunnerLaunchEntry) {
       return {
         entryDipOffsetBins: candidate.taDip?.dipOffsetBins ?? 0,
-        entrySingleSidedX: candidate.taDip?.singleSidedX === true,
+        entrySingleSidedSide: candidate.taDip?.singleSided ?? undefined,
         isRunnerLaunchEntry: false,
       };
     }
     const dip = dipOffsetBinsForPct(candidate.pool.binStep, config.launchRunnerDipPct ?? 0.12);
-    return { entryDipOffsetBins: dip, entrySingleSidedX: dip !== 0, isRunnerLaunchEntry: true };
+    return {
+      entryDipOffsetBins: dip,
+      // A below-market dip band is funded single-sided in the quote leg (Y);
+      // forcing X lands 0/0 on-chain.
+      entrySingleSidedSide: dip !== 0 ? "y" : undefined,
+      isRunnerLaunchEntry: true,
+    };
   }
 
   /** Pure execution-plan resolution for a redeploy ENTER (shape + range + dip offset). */
@@ -9224,7 +9252,7 @@ export const program = Effect.gen(function* () {
     return {
       entryStrategySpec,
       entryDipOffsetBins: dipPlan.entryDipOffsetBins,
-      entrySingleSidedX: dipPlan.entrySingleSidedX,
+      entrySingleSidedSide: dipPlan.entrySingleSidedSide,
       effectiveEntryHalfWidth,
     };
   }
@@ -9261,6 +9289,7 @@ export const program = Effect.gen(function* () {
             entryStrategySpec: plan.entryStrategySpec,
             entryRangeHalfWidth: plan.effectiveEntryHalfWidth,
             entryDipOffsetBins: plan.entryDipOffsetBins,
+            entrySingleSidedSide: plan.entrySingleSidedSide,
             ladderEnabled: config.ladderEnabled ?? false,
             ladderTightMult: config.ladderTightMult ?? 0.6,
             ladderWideMult: config.ladderWideMult ?? 1.6,
@@ -9387,7 +9416,7 @@ export const program = Effect.gen(function* () {
                 entryStrategySpec: plan.entryStrategySpec,
                 entryRangeHalfWidth: plan.effectiveEntryHalfWidth,
                 entryDipOffsetBins: plan.entryDipOffsetBins,
-                runnerSingleSidedX: plan.entrySingleSidedX,
+                entrySingleSidedSide: plan.entrySingleSidedSide,
                 reconcileRequestedPools,
                 memory,
                 unpricedExitWarnedPools,
@@ -14608,7 +14637,7 @@ export const program = Effect.gen(function* () {
        * placement (runner branch runs before the generic interval gate and
        * the generic block excludes runners anyway). Fill proof is
        * fail-closed: paper requires zero booked fees/rewards; live requires
-       * zero claimable fees in the SDK simulation AND zero Y holdings
+       * zero claimable fees in the SDK simulation AND Y-only (quote) holdings
        * on-chain — any unknown fails closed. The fee-accrual gates (gas /
        * recovery / net-benefit) are deliberately NOT applied: an unfilled
        * position earns no fees by definition, so those gates could never
@@ -14752,7 +14781,7 @@ export const program = Effect.gen(function* () {
           });
           if (planned === null) return null;
           const proof = yield* proveLiveUnfilledForChase(pos, planned);
-          const unfilled = isProvablyUnfilledSingleSidedX({
+          const unfilled = isProvablyUnfilledSingleSidedY({
             entryAmountXUsd: pos.entryAmountXUsd,
             entryAmountYUsd: pos.entryAmountYUsd,
             cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
@@ -14782,14 +14811,11 @@ export const program = Effect.gen(function* () {
       }
 
       /**
-       * Runner relist-above (flag-gated, default OFF). A FILLED dip position
-       * whose price bounced back above the range relists its acquired token
-       * above market (paper lane: a REBALANCE of the tracked row). Live is
-       * BLOCKED on the current adapter — the acquired leg after a
-       * single-sided-X fill is Y, and `enterPosition` has no
-       * force-single-sided-Y path — so live verdicts log and fall through to
-       * the existing lifecycle (never a faked live relist). Dump verdicts
-       * likewise fall through: the launch/generic exits own the dump.
+       * Runner relist-above (flag-gated, default OFF). A FILLED below-market
+       * dip position (funded single-sided in quote Y) whose price bounced back
+       * above the range holds the acquired base token X; it relists that
+       * token above market as a REBALANCE of the tracked row. Dump verdicts
+       * fall through: the launch/generic exits own the dump.
        */
       function maybeRelistRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
         return Effect.gen(function* () {
@@ -14819,7 +14845,7 @@ export const program = Effect.gen(function* () {
           });
           if (plan.kind === "blocked-live") {
             logger.info(
-              "[runner-relist] live relist blocked — adapter cannot force-deposit the acquired leg",
+              "[runner-relist] live relist blocked — acquired leg cannot be force-deposited",
               { pool: poolAddress, position: pos.positionId, leg: plan.acquiredLeg },
             );
             return null;
@@ -14830,7 +14856,7 @@ export const program = Effect.gen(function* () {
             poolAddress,
             positionId: pos.positionId,
             confidence: 0.9,
-            reasoning: `[runner-relist] filled dip position relisted above market (paper lane; live acquired-leg deposit unsupported)`,
+            reasoning: `[runner-relist] filled dip position relisted above market`,
             rebalanceParams: {
               newLowerBinId: plan.range.newLowerBinId,
               newUpperBinId: plan.range.newUpperBinId,
@@ -16440,7 +16466,7 @@ export const program = Effect.gen(function* () {
             }
             if (poolTaDip !== null) {
               decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
-              decision.entrySingleSidedX = poolTaDip.singleSidedX;
+              decision.entrySingleSidedSide = poolTaDip.singleSided ?? undefined;
             }
             rawDecisions.push(decision);
           }
@@ -17539,7 +17565,7 @@ export const program = Effect.gen(function* () {
           const dispatchDerived = resolveDispatchDerived();
           const autonomousCandidateId = dispatchDerived.autonomousCandidateId;
           const entryDipOffsetBins = dispatchDerived.entryDipOffsetBins;
-          const entrySingleSidedX = dispatchDerived.entrySingleSidedX;
+          const entrySingleSidedSide = dispatchDerived.entrySingleSidedSide;
           const effectiveEntryHalfWidth = dispatchDerived.effectiveEntryHalfWidth;
 
           // Hybrid live EXIT for a paper-tracked position.
@@ -17560,7 +17586,7 @@ export const program = Effect.gen(function* () {
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
-                  runnerSingleSidedX: entrySingleSidedX,
+                  entrySingleSidedSide,
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
@@ -17603,6 +17629,7 @@ export const program = Effect.gen(function* () {
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
+                  entrySingleSidedSide,
                   ladderEnabled: config.ladderEnabled ?? false,
                   ladderTightMult: config.ladderTightMult ?? 0.6,
                   ladderWideMult: config.ladderWideMult ?? 1.6,
@@ -17638,7 +17665,7 @@ export const program = Effect.gen(function* () {
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
                   entryDipOffsetBins,
-                  runnerSingleSidedX: entrySingleSidedX,
+                  entrySingleSidedSide,
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
@@ -17689,9 +17716,13 @@ export const program = Effect.gen(function* () {
             const entryDipOffsetBins = runnerLaunchEntry
               ? resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct)
               : (decision.entryDipOffsetBins ?? 0);
-            const entrySingleSidedX = runnerLaunchEntry
+            const entrySingleSidedSide: EntrySingleSidedSide | undefined = runnerLaunchEntry
               ? entryDipOffsetBins !== 0
-              : decision.entrySingleSidedX === true;
+                ? "y"
+                : undefined
+              : decision.entrySingleSidedSide === "x" || decision.entrySingleSidedSide === "y"
+                ? decision.entrySingleSidedSide
+                : undefined;
             const effectiveEntryHalfWidth = runnerLaunchEntry
               ? clampRunnerHalfWidth(
                   entryDipOffsetBins,
@@ -17702,7 +17733,7 @@ export const program = Effect.gen(function* () {
             return {
               autonomousCandidateId,
               entryDipOffsetBins,
-              entrySingleSidedX,
+              entrySingleSidedSide,
               effectiveEntryHalfWidth,
             };
           }
@@ -17721,7 +17752,7 @@ export const program = Effect.gen(function* () {
               const probe = resolveExitImpactProbe({
                 lane: decision.positionMode,
                 positionSizeUsd: decision.positionSizeUsd,
-                singleSidedX: entrySingleSidedX,
+                singleSided: entrySingleSidedSide !== undefined,
                 solFundedQuoteDeposit: solFundedEntryMode && hasNativeSolLeg(pool),
                 tokenXMint: pool.tokenX,
                 tokenYMint: pool.tokenY,
