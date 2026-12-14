@@ -14,7 +14,7 @@ described a much smaller codebase and was retired in favor of pointers.
   - `native/bend/` + `native/tla/` — formal kernels/laws/models gating policy changes (`bun run verify`).
 - `ops/` — backtest/replay driver (`ops/backtest.ts`) making replay share the live decision/risk kernels.
 - `bench/` — vitest suites (engine tests live here; Bun required).
-- `mcp-server/` — standalone MCP server package (`@irfndi/prism-mcp`); separate from the opt-in in-engine MCP in `engine/mcp-server.ts`.
+- Harness control ships in-tree: `prism mcp` stdio server (`cli/mcp.ts`) plus the DB-backed proposal queue CLI (`cli/proposals.ts`); see `docs/agent-harness.md`.
 - `cloudflare/` — frozen workers (undeployed pending data-export decision; see AGENTS.md).
 - `native/rust/` — shadow `prismd` host (additive, isolated).
 

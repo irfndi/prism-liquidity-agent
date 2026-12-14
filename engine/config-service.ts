@@ -835,29 +835,31 @@ export interface AppConfig {
   /** Hermes base URL. Default https://hermes.pyth.network. */
   readonly pythBaseUrl?: string;
 
-  // ─── Jev shadow judgments (TypeSafe System One) ──────────────────────────
+  // ─── System One shadow judgments (Clef-2 decision model) ─────────────
   // Optional so standalone test fixtures that omit new fields keep compiling;
-  // loadConfig always sets all seven. SHADOW-ONLY: the consult runs alongside
-  // the deterministic gates and only logs Jev-vs-heuristic deltas — it never
-  // drives ENTER/EXIT. Guard contract: `jevEnabled === true` (default false;
-  // absent = disabled) AND a non-empty key, else the consult is skipped.
-  // Paper-only soft gate (JEV_STRESS_HALVE_*): when enabled, a normal-lane
-  // ENTER whose stress >= threshold halves its size — never vetoes, never
-  // touches runner/launch lanes, fail-open on !ok.
-  /** Master switch for the Jev shadow consult. Default false. */
-  readonly jevEnabled?: boolean;
-  /** TypeSafe API key (Authorization: Bearer). Empty = consult skipped. */
-  readonly jevApiKey?: string;
-  /** SystemOne base URL. Default https://api.typesafe.ai. */
-  readonly jevBaseUrl?: string;
-  /** Jev model. Default jev-latest. */
-  readonly jevModel?: string;
+  // loadConfig always sets all. SHADOW-ONLY: the consult runs alongside the
+  // deterministic gates and only logs SystemOne-vs-heuristic deltas — it never
+  // drives ENTER/EXIT. Guard contract: `systemOneEnabled === true` (default
+  // false; absent = disabled) AND Cloudflare account id + token, else skipped.
+  // The model's cadence is decoupled from the scan loop by the verdict cache
+  // TTL (`systemOneCacheTtlMs`): engine cycles do not multiply model calls.
+  // Paper-only soft gate (SYSTEMONE_STRESS_HALVE_*): when enabled, a
+  // normal-lane ENTER whose stress >= threshold halves its size — never
+  // vetoes, never touches runner/launch lanes, fail-open on !ok.
+  /** Master switch for the System One shadow consult. Default false. */
+  readonly systemOneEnabled?: boolean;
+  /** Cloudflare account id for the Workers AI REST endpoint. Empty = skipped. */
+  readonly cloudflareAccountId?: string;
+  /** Cloudflare API token (Workers AI Read/Edit). Empty = skipped. */
+  readonly cloudflareApiToken?: string;
   /** Per-attempt timeout (ms). Default 10000. */
-  readonly jevTimeoutMs?: number;
+  readonly systemOneTimeoutMs?: number;
+  /** Verdict cache TTL (ms) — the model's effective refresh cadence. Default 45 min. */
+  readonly systemOneCacheTtlMs?: number;
   /** Paper-only soft gate: halve normal ENTER size on stress. Default false. */
-  readonly jevStressHalveEnabled?: boolean;
+  readonly systemOneStressHalveEnabled?: boolean;
   /** Stress threshold for the halve. Default 0.35 (A-tune→B-validate). */
-  readonly jevStressHalveThreshold?: number;
+  readonly systemOneStressHalveThreshold?: number;
 
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
   /** Estimated SOL cost of a single rebalance tx (entry + close). */
@@ -990,86 +992,24 @@ export interface AppConfig {
    *  an inverted band falls back to defaults for both. Default 0.0005. */
   readonly feeDensityLowPct: number;
 
-  // ─── Agentic mode / agent runtime overlay ────────────────────────────
-  /** Enable non-deterministic agent reasoning overlay. Only active when Prism runs under an agent runtime (Hermes/OpenClaw). Default false. */
-  readonly agentiveMode: boolean;
-  /** Which agent runtime to use. `auto` detects Hermes or OpenClaw; `none` disables agent overlay. Default "auto". */
-  readonly agentRuntime: "auto" | "hermes" | "openclaw" | "none";
-  /** Command or binary name for the ACP agent runtime (Hermes). Default "hermes". */
-  readonly agentAcpCommand: string;
-  /** Arguments passed to the ACP command. Default ["acp"]. */
-  readonly agentAcpArgs: ReadonlyArray<string>;
-  /** OpenClaw Gateway WebSocket URL. Default "ws://127.0.0.1:18789". */
-  readonly agentGatewayUrl: string;
-  /** Auth token for OpenClaw Gateway. Empty string = no auth. Default "". */
-  readonly agentGatewayToken: string;
-  /** Timeout for agent prompt responses. Default 60000 ms. */
-  readonly agentPromptTimeoutMs: number;
-  /** Timeout for inline veto review. Defaults to agentPromptTimeoutMs; clamp [1s, 5min]. */
-  readonly agentVetoTimeoutMs: number;
-  /** Interval between periodic agent check-ins. Default 3600000 ms (1 hour). */
-  readonly agentCheckinIntervalMs: number;
-  /** Send check-ins on significant trade/position events. Default true. */
-  readonly agentCheckinOnEvents: boolean;
-  /** Include recent decision history in check-ins. Default true. */
-  readonly agentCheckinIncludeHistory: boolean;
-  /** Max positions to include in check-in summary. Default 10. */
-  readonly agentCheckinMaxPositions: number;
-  /** OpenClaw webhook URL for one-way agent alerts. Empty = disabled. Default "". */
-  readonly agentOpenclawWebhookUrl: string;
-  /** Bearer token for the OpenClaw webhook. Empty = no auth header. Default "". */
-  readonly agentOpenclawWebhookToken: string;
-  /** Hermes HTTP API URL for one-way agent alerts. Empty = disabled. Default "". */
-  readonly agentHermesApiUrl: string;
-  /** Bearer token (Hermes API_SERVER_KEY) for the Hermes HTTP API. Empty = no auth header. Default "". */
-  readonly agentHermesApiToken: string;
-  /** Port for the local agent HTTP status API. 0 = disabled. Default 0 (disabled unless explicitly enabled). */
+  // ─── External harness proposals (CLI/MCP queue) ──────────────────────
+  /** Port for the local read-only HTTP status API. 0 = disabled. Default 0. */
   readonly agentHttpPort: number;
-  /** Enable the MCP server for agent runtime tool discovery. Default false (enable only when stdout is isolated). */
-  readonly agentMcpEnabled: boolean;
-  // ─── Agent Proposals ───────────────────────────────────────────────────────
   /**
-   * Agent proposal mode. Default "veto".
-   *
-   * Authority matrix:
-   * - `veto` — legacy overlay only: may reduce confidence or force HOLD; never promotes action.
-   * - `suggest` — proposals are advisory logs only; never applied to execution.
+   * Proposal mode. Default "autonomous".
+   * - `autonomous` — deterministic chain alone; queued proposals never applied.
    * - `supervised` — ENTER/REBALANCE require a human-approved queued proposal
-   *   (`AGENT_APPROVAL_TOKEN`); deterministic EXIT remains free. No sync advisor apply.
-   * - `full` — validated proposals may change action (except non-ENTER→ENTER and
-   *   EXIT downgrades). HOLD→REBALANCE still passes min-interval/gas/recovery gates;
-   *   HOLD→EXIT is allowed when a position exists. Defaults keep this off
-   *   (`agentiveMode=false`, mode=`veto`).
+   *   (`prism approve`); deterministic EXIT remains free.
    */
   readonly agentProposalMode: AgentProposalMode;
-  /** Auth token for agent proposal enqueue (`/propose`). Empty = disabled. Default "". */
-  readonly agentProposalToken: string;
-  /**
-   * Auth token for `/approve` and MCP `prism_approve_proposals`. Required for
-   * supervised approvals; does not fall back to `agentProposalToken` (fail-closed).
-   * Default "".
-   */
-  readonly agentApprovalToken: string;
-  /** Timeout for agent proposal responses. Default 15000 ms. */
-  readonly agentProposalTimeoutMs: number;
-  /** Max proposals to queue in one batch. Default 10. */
-  readonly agentProposalMaxBatchSize: number;
-  /** Max pending proposals retained in the in-memory queue. Default 50. */
+  /** Max non-expired pending/approved proposals retained in the DB queue. Default 50. */
   readonly agentProposalMaxQueueSize: number;
-  /** How long a proposal is valid before considered stale. Default 300000 ms. */
+  /** How long a proposal stays valid for approval/application. Default 1800000 ms (30 min — a human approval loop needs longer than the old sync advisor's 5 min). */
   readonly agentProposalStaleMs: number;
-  /** Base backoff duration for bad proposals. Default 60000 ms. */
-  readonly agentProposalBackoffBaseMs: number;
-  /** Max backoff duration for bad proposals. Default 3600000 ms. */
-  readonly agentProposalBackoffMaxMs: number;
-  /** Max position size as percentage of portfolio. Default 0.4. */
+  /** Max position size as percentage of portfolio a proposal may request. Default 0.4. */
   readonly agentProposalMaxPositionSizePct: number;
   /** Minimum confidence for an agent proposal. Default 0.65. */
   readonly agentProposalMinConfidence: number;
-  /** Bad proposals before circuit breaker opens. Default 5. */
-  readonly agentProposalCircuitBreakerThreshold: number;
-  /** Cooldown before circuit breaker can close. Default 300000 ms. */
-  readonly agentProposalCircuitBreakerCooldownMs: number;
 
   // ─── Threshold evolution ─────────────────────────────────────────────
   /** How many closed positions between evolution rounds. Default 5. */
@@ -1237,38 +1177,13 @@ export class ConfigService extends Context.Service<ConfigService, AppConfig>()("
 // mechanically extracted from the Config.*/validated* call sites below
 // (sorted, deduped) — regenerate it from those call sites, never by hand.
 export const KNOWN_CONFIG_KEYS: readonly string[] = [
-  "AGENTIC_MODE",
-  "AGENT_ACP_ARGS",
-  "AGENT_ACP_COMMAND",
-  "AGENT_APPROVAL_TOKEN",
-  "AGENT_CHECKIN_INCLUDE_HISTORY",
-  "AGENT_CHECKIN_INTERVAL_MS",
-  "AGENT_CHECKIN_MAX_POSITIONS",
-  "AGENT_CHECKIN_ON_EVENTS",
-  "AGENT_GATEWAY_TOKEN",
-  "AGENT_GATEWAY_URL",
-  "AGENT_HERMES_API_TOKEN",
-  "AGENT_HERMES_API_URL",
   "AGENT_HTTP_PORT",
   "AGENT_INSTANCE_ID",
-  "AGENT_MCP_ENABLED",
-  "AGENT_OPENCLAW_WEBHOOK_TOKEN",
-  "AGENT_OPENCLAW_WEBHOOK_URL",
-  "AGENT_PROMPT_TIMEOUT_MS",
-  "AGENT_PROPOSAL_BACKOFF_BASE_MS",
-  "AGENT_PROPOSAL_BACKOFF_MAX_MS",
-  "AGENT_PROPOSAL_CIRCUIT_BREAKER_COOLDOWN_MS",
-  "AGENT_PROPOSAL_CIRCUIT_BREAKER_THRESHOLD",
-  "AGENT_PROPOSAL_MAX_BATCH_SIZE",
   "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
   "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
   "AGENT_PROPOSAL_MIN_CONFIDENCE",
   "AGENT_PROPOSAL_MODE",
   "AGENT_PROPOSAL_STALE_MS",
-  "AGENT_PROPOSAL_TIMEOUT_MS",
-  "AGENT_PROPOSAL_TOKEN",
-  "AGENT_RUNTIME",
-  "AGENT_VETO_TIMEOUT_MS",
   "ALERTS_ENABLED",
   "ALERT_COOLDOWN_MINUTES",
   "ALERT_FEE_MILESTONE_USD",
@@ -1284,6 +1199,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "CANDIDATE_MIN_POOL_AGE_MS",
   "CANDIDATE_SCAN_LIMIT",
   "CHURN_MAX_ENTRIES_PER_POOL_PER_DAY",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_TOKEN",
   "COINGECKO_API_KEY",
   "COMPOUND_GAS_BUFFER_USD",
   "CONFIDENCE_THRESHOLD",
@@ -1381,12 +1298,6 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "IL_DOMINANCE_EXIT_FACTOR",
   "IL_DOMINANCE_MIN_USD",
   "IL_PROTECTION_ENABLED",
-  "JEV_BASE_URL",
-  "JEV_ENABLED",
-  "JEV_MODEL",
-  "JEV_STRESS_HALVE_ENABLED",
-  "JEV_STRESS_HALVE_THRESHOLD",
-  "JEV_TIMEOUT_MS",
   "JUPITER_API_KEY",
   "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
   "JUPITER_TOKEN_RISK_ENABLED",
@@ -1483,7 +1394,6 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "MIN_REBALANCE_NET_BENEFIT_USD",
   "MIN_REENTRY_COOLDOWN_MS",
   "MIN_YIELD_EXIT_AGE_MS",
-  "NODE_ENV",
   "NORMAL_LANE_MAX_OPEN_POSITIONS",
   "OOR_COOLDOWN_MS",
   "OOR_GRACE_PERIOD_CYCLES",
@@ -1554,6 +1464,11 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SQLITE_DB_PATH",
   "STABLECOIN_MINTS",
   "STOP_LOSS_PCT",
+  "SYSTEMONE_CACHE_TTL_MS",
+  "SYSTEMONE_ENABLED",
+  "SYSTEMONE_STRESS_HALVE_ENABLED",
+  "SYSTEMONE_STRESS_HALVE_THRESHOLD",
+  "SYSTEMONE_TIMEOUT_MS",
   "TAKE_PROFIT_ENABLED",
   "TAKE_PROFIT_PCT",
   "TA_ATH_BIDASK_THRESHOLD",
@@ -1572,13 +1487,10 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TRAILING_STOP_CONFIRM_CYCLES",
   "TRAILING_STOP_PCT",
   "TVL_DROP_EXIT_PCT",
-  "TYPESAFEAI_API",
-  "TYPESAFE_API_KEY",
   "UPDATE_ALLOW_DIRTY",
   "UPDATE_CHANNEL",
   "UPDATE_CHECK_INTERVAL_MS",
   "UPDATE_GITHUB_REPO",
-  "VITEST",
   "VOLATILITY_ADAPTIVE_RANGES",
   "VOLATILITY_EXIT_STDDEV",
   "VOLATILITY_LOOKBACK_SNAPSHOTS",
@@ -1590,17 +1502,44 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "YIELD_REGRESSION_EXIT_PCT",
 ];
 
-/** Old key → canonical key, only where code proves a rename/alias. Currently
- *  the sole evidenced alias is the Jev/TypeSafe key: loadConfig and
- *  jev-service resolve TYPESAFEAI_API as the legacy spelling of
- *  TYPESAFE_API_KEY. No other renames exist in code — do not invent any. */
+/** Old key → canonical key for keys renamed by the v0.4.0 System One
+ *  redesign (Jev → System One/Clef-2, computed from the loader call-site
+ *  diff). Deleted keys (JEV_BASE_URL, JEV_MODEL, the TYPESAFE keys, and the
+ *  AGENT transport keys) have no successor: they are absent from
+ *  KNOWN_CONFIG_KEYS, so migration quarantines them instead of carrying them. */
 export interface LegacyConfigKeyMap {
   readonly [oldKey: string]: string;
 }
 
 export const LEGACY_CONFIG_KEY_MAP: LegacyConfigKeyMap = {
-  TYPESAFEAI_API: "TYPESAFE_API_KEY",
+  JEV_ENABLED: "SYSTEMONE_ENABLED",
+  JEV_TIMEOUT_MS: "SYSTEMONE_TIMEOUT_MS",
+  JEV_STRESS_HALVE_ENABLED: "SYSTEMONE_STRESS_HALVE_ENABLED",
+  JEV_STRESS_HALVE_THRESHOLD: "SYSTEMONE_STRESS_HALVE_THRESHOLD",
 };
+
+/** Old enum value → canonical value for keys whose literal set changed in
+ *  v0.4.0. AGENT_PROPOSAL_MODE collapsed veto/suggest/full onto
+ *  autonomous/supervised (full → supervised is authority-preserving: human
+ *  approval is still required before application). */
+export interface LegacyConfigValueMap {
+  readonly [key: string]: Readonly<Record<string, string>>;
+}
+
+export const LEGACY_CONFIG_VALUE_MAP: LegacyConfigValueMap = {
+  AGENT_PROPOSAL_MODE: {
+    veto: "autonomous",
+    suggest: "autonomous",
+    full: "supervised",
+    autonomous: "autonomous",
+    supervised: "supervised",
+  },
+};
+
+/** Map a legacy value through LEGACY_CONFIG_VALUE_MAP; identity when unmapped. */
+export function mapLegacyConfigValue(name: string, value: string): string {
+  return LEGACY_CONFIG_VALUE_MAP[name]?.[value] ?? value;
+}
 
 export type ConfigKeyMigrationClass =
   | "secret-env"
@@ -1612,7 +1551,12 @@ export type ConfigKeyMigrationClass =
 /** Env-only names that are not secret-shaped by isSecretConfigKey but must
  *  never land in config.yaml / the DB sidecar: credential-file and other
  *  filesystem paths, plus every *_URL / *_PATH slot (traffic redirects). */
-const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set(["PRISM_CREDENTIALS_FILE"]);
+const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set([
+  "PRISM_CREDENTIALS_FILE",
+  // Account-scoping identifier for the System One Workers AI endpoint:
+  // useless alone, but belongs with credentials in .env (0600), never yaml/DB.
+  "CLOUDFLARE_ACCOUNT_ID",
+]);
 
 function isEnvOnlyMigrationKey(name: string): boolean {
   return (
@@ -1649,8 +1593,7 @@ const EXPLICIT_CONFIG_DEFAULTS: ConfigDefaultsMap = {
   FEE_DESTINATION: "compound",
   UPDATE_CHANNEL: "stable",
   MARKET_SCAN_UNIVERSE_SORT: "tvl",
-  AGENT_RUNTIME: "auto",
-  AGENT_PROPOSAL_MODE: "veto",
+  AGENT_PROPOSAL_MODE: "autonomous",
   AUTONOMOUS_TOKEN_MODE: "off",
   SETTLEMENT_ASSET: "SOL",
 };
@@ -1821,19 +1764,6 @@ export function capAdvisoryTimeoutMs(configuredMs: number, scanIntervalMs: numbe
       ? scanIntervalMs / 4
       : Number.POSITIVE_INFINITY;
   return Math.max(floorMs, Math.min(bounded, cadenceCap));
-}
-
-/** Applies the advisory cap and warns when the configured budget was truncated. */
-function resolveAdvisoryTimeoutMs(configuredMs: number, scanIntervalMs: number): number {
-  const applied = capAdvisoryTimeoutMs(configuredMs, scanIntervalMs);
-  if (applied < configuredMs) {
-    logger.warn("Advisory veto budget exceeds a quarter of the scan interval; capping", {
-      configured: configuredMs,
-      applied,
-      scanIntervalMs,
-    });
-  }
-  return applied;
 }
 
 /** Defect when an env value that must be an integer is set to anything else. */
@@ -2022,54 +1952,62 @@ function applyDbOverridesIfPresent(cfg: AppConfig, isTest: boolean): AppConfig {
   return applyDbConfigOverrides(cfg, dbOverrides);
 }
 
-/** Owner contract for the Jev shadow-consult settings (see AppConfig). */
-interface JevSettings {
-  readonly jevEnabled: boolean;
-  readonly jevApiKey: string;
-  readonly jevBaseUrl: string;
-  readonly jevModel: string;
-  readonly jevTimeoutMs: number;
-  readonly jevStressHalveEnabled: boolean;
-  readonly jevStressHalveThreshold: number;
+/** Owner contract for the System One shadow-consult settings (see AppConfig). */
+interface SystemOneSettings {
+  readonly systemOneEnabled: boolean;
+  readonly cloudflareAccountId: string;
+  readonly cloudflareApiToken: string;
+  readonly systemOneTimeoutMs: number;
+  readonly systemOneCacheTtlMs: number;
+  readonly systemOneStressHalveEnabled: boolean;
+  readonly systemOneStressHalveThreshold: number;
 }
 
 /**
- * Load the Jev shadow-consult settings. Default OFF: shadow-only, needs a
- * TYPESAFE_API_KEY to do anything. Canonical key TYPESAFE_API_KEY; legacy
- * TYPESAFEAI_API alias honored. Soft gate default OFF, threshold 0.35
- * (A-tune→B-validate: kept PF 3.53 vs base 1.74 on split B).
+ * Load the System One shadow-consult settings. Default OFF: shadow-only,
+ * needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN to do anything (REST
+ * call from the local process — no Worker deployment). Soft gate default
+ * OFF, threshold 0.35 (A-tune→B-validate: kept PF 3.53 vs base 1.74 on split B).
  */
-function loadJevSettings(): Effect.Effect<JevSettings> {
+function loadSystemOneSettings(): Effect.Effect<SystemOneSettings> {
   return Effect.gen(function* () {
-    const jevEnabled = yield* validatedBoolean("JEV_ENABLED", false);
-    const jevApiKeyPrimary = yield* Config.String("TYPESAFE_API_KEY").pipe(
+    const systemOneEnabled = yield* validatedBoolean("SYSTEMONE_ENABLED", false);
+    const cloudflareAccountId = yield* Config.String("CLOUDFLARE_ACCOUNT_ID").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    const jevApiKeyLegacy = yield* Config.String("TYPESAFEAI_API").pipe(
+    const cloudflareApiToken = yield* Config.String("CLOUDFLARE_API_TOKEN").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    const jevBaseUrl = yield* Config.String("JEV_BASE_URL").pipe(
-      Effect.orElseSucceed(() => "https://api.typesafe.ai/v1/systemone"),
+    const systemOneTimeoutMs = yield* validatedNumber(
+      "SYSTEMONE_TIMEOUT_MS",
+      1_000,
+      10_000,
+      60_000,
     );
-    const jevModel = yield* Config.String("JEV_MODEL").pipe(
-      Effect.orElseSucceed(() => "jev-latest"),
+    const systemOneCacheTtlMs = yield* validatedNumber(
+      "SYSTEMONE_CACHE_TTL_MS",
+      60_000,
+      45 * 60_000,
+      24 * 60 * 60_000,
     );
-    const jevTimeoutMs = yield* validatedNumber("JEV_TIMEOUT_MS", 1_000, 10_000, 60_000);
-    const jevStressHalveEnabled = yield* validatedBoolean("JEV_STRESS_HALVE_ENABLED", false);
-    const jevStressHalveThreshold = yield* validatedNumber(
-      "JEV_STRESS_HALVE_THRESHOLD",
+    const systemOneStressHalveEnabled = yield* validatedBoolean(
+      "SYSTEMONE_STRESS_HALVE_ENABLED",
+      false,
+    );
+    const systemOneStressHalveThreshold = yield* validatedNumber(
+      "SYSTEMONE_STRESS_HALVE_THRESHOLD",
       0,
       0.35,
       1,
     );
     return {
-      jevEnabled,
-      jevApiKey: jevApiKeyPrimary.trim() || jevApiKeyLegacy.trim(),
-      jevBaseUrl,
-      jevModel,
-      jevTimeoutMs,
-      jevStressHalveEnabled,
-      jevStressHalveThreshold,
+      systemOneEnabled,
+      cloudflareAccountId: cloudflareAccountId.trim(),
+      cloudflareApiToken: cloudflareApiToken.trim(),
+      systemOneTimeoutMs,
+      systemOneCacheTtlMs,
+      systemOneStressHalveEnabled,
+      systemOneStressHalveThreshold,
     };
   });
 }
@@ -2284,16 +2222,16 @@ const loadConfig = Effect.gen(function* () {
   const defillamaCoinsApiUrl = yield* loadLayeredString("DEFILLAMA_COINS_API_URL");
   const rugcheckApiUrl = yield* loadLayeredString("RUGCHECK_API_URL");
 
-  // ─── Jev shadow judgments (TypeSafe System One) ──────────────────────────
+  // ─── System One shadow judgments (Clef-2) ────────────────────────────────
   const {
-    jevEnabled,
-    jevApiKey,
-    jevBaseUrl,
-    jevModel,
-    jevTimeoutMs,
-    jevStressHalveEnabled,
-    jevStressHalveThreshold,
-  } = yield* loadJevSettings();
+    systemOneEnabled,
+    cloudflareAccountId,
+    cloudflareApiToken,
+    systemOneTimeoutMs,
+    systemOneCacheTtlMs,
+    systemOneStressHalveEnabled,
+    systemOneStressHalveThreshold,
+  } = yield* loadSystemOneSettings();
 
   // ─── Pyth Hermes price feeds ──────────────────────────────────────────────
   // Default OFF: Pyth's public keyless Hermes access ends 2026-08-18 (a key is
@@ -2579,92 +2517,12 @@ const loadConfig = Effect.gen(function* () {
     ? DEFAULT_FEE_DENSITY_LOW_PCT
     : feeDensityLowPctRaw;
 
-  // ─── Agentic mode / agent runtime overlay ────────────────────────────
-  const agentiveMode = yield* validatedBoolean("AGENTIC_MODE", false);
-  const agentRuntime = yield* validatedEnum(
-    "AGENT_RUNTIME",
-    ["auto", "hermes", "openclaw", "none"] as const,
-    "auto",
-  );
-  const agentAcpCommand = yield* Config.String("AGENT_ACP_COMMAND").pipe(
-    Effect.orElseSucceed(() => "hermes"),
-  );
-  const agentAcpArgsRaw = yield* Config.String("AGENT_ACP_ARGS").pipe(
-    Effect.orElseSucceed(() => "acp"),
-  );
-  const agentAcpArgs = agentAcpArgsRaw
-    .split(" ")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const agentGatewayUrl = yield* Config.String("AGENT_GATEWAY_URL").pipe(
-    Effect.orElseSucceed(() => "ws://127.0.0.1:18789"),
-  );
-  const agentGatewayToken = yield* Config.String("AGENT_GATEWAY_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentPromptTimeoutMs = yield* validatedNumber(
-    "AGENT_PROMPT_TIMEOUT_MS",
-    1_000,
-    60_000,
-    300_000,
-  );
-  // Veto runs inline in the per-pool scan loop, so it gets its own latency budget.
-  // Defaults to AGENT_PROMPT_TIMEOUT_MS when unset; clamped to the [1s, 5min] band,
-  // then capped at a quarter of the scan interval so an advisory review can never
-  // outlast the cycle it sits inside (see capAdvisoryTimeoutMs).
-  const agentVetoTimeoutConfigured = yield* validatedNumber(
-    "AGENT_VETO_TIMEOUT_MS",
-    1_000,
-    agentPromptTimeoutMs,
-    300_000,
-  );
-  const agentVetoTimeoutMs = resolveAdvisoryTimeoutMs(agentVetoTimeoutConfigured, scanIntervalMs);
-  const agentCheckinIntervalMs = yield* validatedNumber(
-    "AGENT_CHECKIN_INTERVAL_MS",
-    0,
-    60 * 60 * 1000,
-  );
-  const agentCheckinOnEvents = yield* validatedBoolean("AGENT_CHECKIN_ON_EVENTS", true);
-  const agentCheckinIncludeHistory = yield* validatedBoolean("AGENT_CHECKIN_INCLUDE_HISTORY", true);
-  const agentCheckinMaxPositions = yield* validatedNumber("AGENT_CHECKIN_MAX_POSITIONS", 0, 10);
-  const agentOpenclawWebhookUrl = yield* Config.String("AGENT_OPENCLAW_WEBHOOK_URL").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentOpenclawWebhookToken = yield* Config.String("AGENT_OPENCLAW_WEBHOOK_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentHermesApiUrl = yield* Config.String("AGENT_HERMES_API_URL").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentHermesApiToken = yield* Config.String("AGENT_HERMES_API_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
+  // ─── External harness proposals (CLI/MCP queue) ──────────────────────
   const agentHttpPort = yield* validatedNumber("AGENT_HTTP_PORT", 0, 0, 65_535);
-  const agentMcpEnabled = yield* validatedBoolean("AGENT_MCP_ENABLED", false);
-
-  // ─── Agent Proposals ───────────────────────────────────────────────────────
   const agentProposalMode = yield* validatedEnum(
     "AGENT_PROPOSAL_MODE",
-    ["veto", "suggest", "supervised", "full"] as const,
-    "veto",
-  );
-  const agentProposalToken = yield* Config.String("AGENT_PROPOSAL_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentApprovalToken = yield* Config.String("AGENT_APPROVAL_TOKEN").pipe(
-    Effect.orElseSucceed(() => ""),
-  );
-  const agentProposalTimeoutMs = yield* validatedNumber(
-    "AGENT_PROPOSAL_TIMEOUT_MS",
-    1_000,
-    15_000,
-    60_000,
-  );
-  const agentProposalMaxBatchSize = yield* validatedNumber(
-    "AGENT_PROPOSAL_MAX_BATCH_SIZE",
-    1,
-    10,
-    100,
+    ["autonomous", "supervised"] as const,
+    "autonomous",
   );
   const agentProposalMaxQueueSize = yield* validatedNumber(
     "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
@@ -2675,18 +2533,8 @@ const loadConfig = Effect.gen(function* () {
   const agentProposalStaleMs = yield* validatedNumber(
     "AGENT_PROPOSAL_STALE_MS",
     10_000,
-    300_000,
     1_800_000,
-  );
-  const agentProposalBackoffBaseMs = yield* validatedNumber(
-    "AGENT_PROPOSAL_BACKOFF_BASE_MS",
-    1_000,
-    60_000,
-    3_600_000,
-  );
-  const agentProposalBackoffMaxMs = Math.max(
-    yield* validatedNumber("AGENT_PROPOSAL_BACKOFF_MAX_MS", 60_000, 3_600_000, 3_600_000),
-    agentProposalBackoffBaseMs,
+    1_800_000,
   );
   const agentProposalMaxPositionSizePct = yield* validatedNumber(
     "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
@@ -2699,18 +2547,6 @@ const loadConfig = Effect.gen(function* () {
     0,
     0.65,
     1.0,
-  );
-  const agentProposalCircuitBreakerThreshold = yield* validatedNumber(
-    "AGENT_PROPOSAL_CIRCUIT_BREAKER_THRESHOLD",
-    1,
-    5,
-    20,
-  );
-  const agentProposalCircuitBreakerCooldownMs = yield* validatedNumber(
-    "AGENT_PROPOSAL_CIRCUIT_BREAKER_COOLDOWN_MS",
-    60_000,
-    300_000,
-    1_800_000,
   );
 
   // ─── Threshold evolution ─────────────────────────────────────────────
@@ -3654,13 +3490,13 @@ const loadConfig = Effect.gen(function* () {
     defillamaCoinsApiUrl,
     rugcheckApiUrl,
 
-    jevEnabled,
-    jevApiKey,
-    jevBaseUrl,
-    jevModel,
-    jevTimeoutMs,
-    jevStressHalveEnabled,
-    jevStressHalveThreshold,
+    systemOneEnabled,
+    cloudflareAccountId,
+    cloudflareApiToken,
+    systemOneTimeoutMs,
+    systemOneCacheTtlMs,
+    systemOneStressHalveEnabled,
+    systemOneStressHalveThreshold,
 
     pythEnabled,
     pythApiKey,
@@ -3705,37 +3541,12 @@ const loadConfig = Effect.gen(function* () {
     feeDensityCooldownMinMs,
     feeDensityHighPct,
     feeDensityLowPct,
-    agentiveMode,
-    agentRuntime,
-    agentAcpCommand,
-    agentAcpArgs,
-    agentGatewayUrl,
-    agentGatewayToken,
-    agentPromptTimeoutMs,
-    agentVetoTimeoutMs,
-    agentCheckinIntervalMs,
-    agentCheckinOnEvents,
-    agentCheckinIncludeHistory,
-    agentCheckinMaxPositions,
-    agentOpenclawWebhookUrl,
-    agentOpenclawWebhookToken,
-    agentHermesApiUrl,
-    agentHermesApiToken,
     agentHttpPort,
-    agentMcpEnabled,
     agentProposalMode,
-    agentProposalToken,
-    agentApprovalToken,
-    agentProposalTimeoutMs,
-    agentProposalMaxBatchSize,
     agentProposalMaxQueueSize,
     agentProposalStaleMs,
-    agentProposalBackoffBaseMs,
-    agentProposalBackoffMaxMs,
     agentProposalMaxPositionSizePct,
     agentProposalMinConfidence,
-    agentProposalCircuitBreakerThreshold,
-    agentProposalCircuitBreakerCooldownMs,
     evolutionInterval,
     evolutionMaxChangePct,
     signalWeightWindowDays,
@@ -3806,7 +3617,7 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
         ConfigProvider.ConfigProvider,
         // v4 treats literal "" as a missing env value by default; the engine
         // contract says empty strings are meaningful (STABLECOIN_MINTS=""
-        // disables the allowlist, AGENT_GATEWAY_TOKEN="" disables a runtime).
+        // disables the allowlist, CLOUDFLARE_API_TOKEN="" disables System One).
         ConfigProvider.fromEnv({ preserveEmptyStrings: true }),
       ),
     );

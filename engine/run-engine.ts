@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { Effect } from "effect";
 import { program, buildLayer } from "./program.js";
-import { ConfigService, ConfigLive, parseConfigBoolean, type AppConfig } from "./config-service.js";
+import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
 import { createLogger } from "./logger.js";
 import { installWireMeter, setWireMeterEnabled } from "./wire-meter.js";
 import { errorReporter } from "./error-reporter.js";
@@ -68,10 +68,6 @@ function redirectStdoutStderrToFile(): void {
     );
   }
 
-  // AX P0-1: when the in-engine MCP server owns stdio (AGENT_MCP_ENABLED),
-  // stdout must carry ONLY JSON-RPC frames — mirroring engine logs there
-  // corrupts every MCP client's stream. Logs go to file only in that mode.
-  const mcpStdioMode = parseConfigBoolean(process.env.AGENT_MCP_ENABLED ?? "") === true;
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   process.stdout.write = function (
@@ -80,7 +76,7 @@ function redirectStdoutStderrToFile(): void {
     cb?: (error?: Error | null) => void,
   ): boolean {
     safeStreamWrite(chunk, encoding, cb);
-    return mcpStdioMode ? true : originalStdoutWrite(chunk, encoding, cb);
+    return originalStdoutWrite(chunk, encoding, cb);
   } as typeof process.stdout.write;
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.

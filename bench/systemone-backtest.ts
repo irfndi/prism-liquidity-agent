@@ -1,14 +1,14 @@
-/** Jev backtest: consult judgments on entry-state reconstruction, join to realized.
- * Usage: bun bench/jev-backtest.ts [--cohort growth|verify|both] [--split A|B|all]
- *   [--max N] [--out /tmp/jev_bt.json] [--dry-run]
- * Reads TSV from /tmp/jev_cohort_<name>.tsv (server export). Entry state:
+/** SystemOne backtest: consult judgments on entry-state reconstruction, join to realized.
+ * Usage: bun bench/systemOne-backtest.ts [--cohort growth|verify|both] [--split A|B|all]
+ *   [--max N] [--out /tmp/systemOne_bt.json] [--dry-run]
+ * Reads TSV from /tmp/systemOne_cohort_<name>.tsv (server export). Entry state:
  * snapshot row fields + recomputed metrics via DLMMStrategy + drift/vol from
  * bins12 ring (most-recent-first 12 active bins, reversed to chronological).
  * Split: A = entry_ts below median, B = at/above median (time-split, no peeking).
- * consultJevJudgments with live fetch; dry-run skips network (state build only).
+ * consultSystemOneJudgments with live fetch; dry-run skips network (state build only).
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { consultJevJudgments } from "../engine/jev-service.js";
+import { consultSystemOneJudgments } from "../engine/systemone-service.js";
 import { computeBinVolatilityStddev, DLMMStrategy } from "../engine/strategy-service.js";
 import type { BinArray, PoolState } from "../engine/types.js";
 import { hasMeasuredFees, hasMeasuredVolume } from "../engine/types.js";
@@ -83,7 +83,7 @@ function parseStatsSource(src: string): PoolState["statsSource"] {
   throw new Error(`unknown statsSource in cohort TSV: ${JSON.stringify(src)}`);
 }
 
-export function buildJevBacktestState(row: CohortRow) {
+export function buildSystemOneBacktestState(row: CohortRow) {
   const pool: PoolState = {
     address: row.pool,
     tokenX: "",
@@ -155,7 +155,7 @@ function parseArgs(args: string[]): CliOptions {
     cohort: opt("--cohort", "both"),
     split: opt("--split", "all"),
     max: Number(opt("--max", "1000000")),
-    out: opt("--out", "/tmp/jev_bt.json"),
+    out: opt("--out", "/tmp/systemOne_bt.json"),
     dryRun: args.includes("--dry-run"),
   };
 }
@@ -164,7 +164,7 @@ function parseArgs(args: string[]): CliOptions {
 function loadCohortRows(opts: Pick<CliOptions, "cohort" | "split" | "max">): CohortRow[] {
   const names = opts.cohort === "both" ? ["growth", "verify"] : [opts.cohort];
   let rows: CohortRow[] = [];
-  for (const n of names) rows.push(...parseTsv(`/tmp/jev_cohort_${n}.tsv`));
+  for (const n of names) rows.push(...parseTsv(`/tmp/systemOne_cohort_${n}.tsv`));
   rows = rows.filter((r) => Number.isFinite(r.pnl) && r.src === "datapi");
   rows.sort((a, b) => a.entryTs - b.entryTs);
   const med = rows[Math.floor(rows.length / 2)]!.entryTs;
@@ -186,18 +186,22 @@ interface JudgedRow {
   heuristicDeposit: string;
 }
 
-type BuiltRow = { row: CohortRow } & ReturnType<typeof buildJevBacktestState>;
+type BuiltRow = { row: CohortRow } & ReturnType<typeof buildSystemOneBacktestState>;
 
-/** Sequential Jev consult loop (rate-limited: 2.1s between calls). */
+/** Sequential SystemOne consult loop (rate-limited: 2.1s between calls). */
 async function consultAll(
   built: BuiltRow[],
-  apiKey: string,
+  credentials: { readonly accountId: string; readonly apiToken: string },
 ): Promise<{ ok: number; fail: number; judged: JudgedRow[] }> {
   let ok = 0;
   let fail = 0;
   const judged: JudgedRow[] = [];
   for (const b of built) {
-    const j = await consultJevJudgments(b.state, { jevEnabled: true, jevApiKey: apiKey });
+    const j = await consultSystemOneJudgments(b.state, {
+      systemOneEnabled: true,
+      cloudflareAccountId: credentials.accountId,
+      cloudflareApiToken: credentials.apiToken,
+    });
     if (j.ok) {
       ok++;
       judged.push({
@@ -221,7 +225,7 @@ async function consultAll(
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const cohortRows = loadCohortRows(opts);
-  const built = cohortRows.map((r) => ({ row: r, ...buildJevBacktestState(r) }));
+  const built = cohortRows.map((r) => ({ row: r, ...buildSystemOneBacktestState(r) }));
   if (opts.dryRun) {
     writeFileSync(
       opts.out,
@@ -234,9 +238,13 @@ async function main(): Promise<void> {
     console.log(`dry-run n=${built.length} baselinePF=${pf(cohortRows).toFixed(3)} -> ${opts.out}`);
     return;
   }
-  const apiKey = process.env.TYPESAFE_API_KEY ?? process.env.TYPESAFEAI_API ?? "";
-  if (!apiKey) throw new Error("need TYPESAFE_API_KEY or TYPESAFEAI_API");
-  const { ok, fail, judged } = await consultAll(built, apiKey);
+  const credentials = {
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
+    apiToken: process.env.CLOUDFLARE_API_TOKEN ?? "",
+  };
+  if (!credentials.accountId || !credentials.apiToken)
+    throw new Error("need CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
+  const { ok, fail, judged } = await consultAll(built, credentials);
   writeFileSync(opts.out, JSON.stringify({ n: built.length, ok, fail, judged }, null, 2));
   console.log(`consulted ok=${ok} fail=${fail} -> ${opts.out}`);
 }

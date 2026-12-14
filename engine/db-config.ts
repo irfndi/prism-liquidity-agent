@@ -556,6 +556,71 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "TA_LIMIT_PROXY_ENABLED", kind: "boolean", field: "taLimitProxyEnabled" },
   { envKey: "TA_EXHAUSTION_ENABLED", kind: "boolean", field: "taExhaustionEnabled" },
   { envKey: "AUTO_SWAP_ENTRY", kind: "boolean", field: "autoSwapEntry" },
+  // System One (Clef-2) non-secret knobs. Credentials
+  // (CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN) deliberately stay OUT of
+  // this allowlist — secrets live only in .env (0600), never DB rows.
+  { envKey: "SYSTEMONE_ENABLED", kind: "boolean", field: "systemOneEnabled" },
+  {
+    envKey: "SYSTEMONE_TIMEOUT_MS",
+    kind: "number",
+    field: "systemOneTimeoutMs",
+    min: 1_000,
+    max: 60_000,
+  },
+  {
+    envKey: "SYSTEMONE_CACHE_TTL_MS",
+    kind: "number",
+    field: "systemOneCacheTtlMs",
+    min: 60_000,
+    max: 86_400_000,
+  },
+  {
+    envKey: "SYSTEMONE_STRESS_HALVE_ENABLED",
+    kind: "boolean",
+    field: "systemOneStressHalveEnabled",
+  },
+  {
+    envKey: "SYSTEMONE_STRESS_HALVE_THRESHOLD",
+    kind: "number",
+    field: "systemOneStressHalveThreshold",
+    min: 0,
+    max: 1,
+  },
+  // Harness proposal knobs (mode is the supervised/autonomous switch).
+  {
+    envKey: "AGENT_PROPOSAL_MODE",
+    kind: "enum",
+    field: "agentProposalMode",
+    values: ["autonomous", "supervised"],
+  },
+  {
+    envKey: "AGENT_PROPOSAL_STALE_MS",
+    kind: "number",
+    field: "agentProposalStaleMs",
+    min: 10_000,
+    max: 1_800_000,
+  },
+  {
+    envKey: "AGENT_PROPOSAL_MAX_QUEUE_SIZE",
+    kind: "number",
+    field: "agentProposalMaxQueueSize",
+    min: 1,
+    max: 1000,
+  },
+  {
+    envKey: "AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT",
+    kind: "number",
+    field: "agentProposalMaxPositionSizePct",
+    min: 0,
+    max: 1,
+  },
+  {
+    envKey: "AGENT_PROPOSAL_MIN_CONFIDENCE",
+    kind: "number",
+    field: "agentProposalMinConfidence",
+    min: 0,
+    max: 1,
+  },
 ];
 
 /** DB_CONFIG_KEYS entries carry `name` (= envKey) for the CLI's benefit. */
@@ -674,7 +739,7 @@ export function parseDbConfigValue(
   }
   if (spec.kind === "boolean") return parseBooleanDbConfigValue(trimmed);
   if (spec.kind === "enum") {
-    return spec.values?.includes(trimmed) ? trimmed : null;
+    return (spec.values ?? []).includes(trimmed) ? trimmed : null;
   }
   if (spec.kind === "string") return trimmed;
   if (spec.kind === "pubkey-list") return parsePubkeyListDbConfigValue(trimmed);
@@ -755,6 +820,10 @@ function writeDbConfigValue(
   if (tag === "[object Boolean]" || tag === "[object Number]" || tag === "[object String]") {
     // SAFETY: parseDbConfigValue's kind dispatch establishes the primitive type.
     return { ...next, [spec.field]: value as string | number | boolean };
+  }
+  if (Object.prototype.toString.call(value) === "[object String]") {
+    // SAFETY: parseDbConfigValue only returns a string for kind "enum" after the allowed-values check, so the write lands on the enum-typed field.
+    return { ...next, [spec.field]: value as string };
   }
   return next;
 }

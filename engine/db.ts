@@ -213,6 +213,9 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
+  // CLI/MCP writers race the daemon on the proposals queue; wait briefly
+  // for locks instead of surfacing SQLITE_BUSY to the operator.
+  db.exec("PRAGMA busy_timeout = 5000;");
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
   runMigrations(db);
@@ -1252,6 +1255,36 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       ) {
         db.exec("ALTER TABLE positions ADD COLUMN settlement_close_sol_proceeds_usd REAL");
       }
+    },
+  },
+  {
+    // DB-backed external-harness proposal queue (replaces the in-memory
+    // queue): CLI/MCP enqueue, the daemon consumes next cycle.
+    version: 36,
+    name: "proposals",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS proposals (
+          proposal_id TEXT PRIMARY KEY,
+          source TEXT NOT NULL,
+          pool_address TEXT NOT NULL,
+          action TEXT NOT NULL,
+          confidence REAL NOT NULL,
+          position_size_usd REAL,
+          rebalance_lower_bin INTEGER,
+          rebalance_upper_bin INTEGER,
+          rebalance_slippage_bps INTEGER,
+          reasoning TEXT NOT NULL DEFAULT '',
+          original_action TEXT,
+          original_confidence REAL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          proposed_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          approved_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_proposals_pool_status
+          ON proposals (pool_address, status, proposed_at);
+      `);
     },
   },
 ];

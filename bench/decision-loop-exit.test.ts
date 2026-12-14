@@ -1,18 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { AgentNoOp } from "../engine/agent-service.js";
 import {
   AuditService,
   DbService,
-  type AgentApi,
   type MeteoraDatapiApi,
   type DiscoveredPool,
 } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { AppConfig } from "../engine/config-service.js";
-import type { AgentPositionState, AgentRuntimeContext } from "../engine/agent-transport.js";
 import {
   makePool,
   makeBinArray,
@@ -432,137 +429,6 @@ describe("pool snapshot retention (Wave 2)", () => {
 
     expect(oldRows, "30-day-old snapshot was not pruned").toHaveLength(0);
     expect(recentRows.length, "fresh per-cycle snapshot must be retained").toBeGreaterThan(0);
-  }, 15_000);
-});
-
-describe("veto deadline bounds the entire transport operation (P1)", () => {
-  const POOL = "PoolVetoDeadline111111111111111111111111";
-
-  it("interrupts a veto op stalled in connect within the veto budget and fails open", async () => {
-    // enhanceDecision models a disconnected transport whose reconnect/session
-    // never settles: it blocks for 60s (far past the 300ms veto deadline)
-    // instead of resolving. The deadline in the veto path must interrupt it so
-    // the deterministic decision proceeds — a stalled reconnect may never
-    // delay a capital-protecting EXIT past AGENT_VETO_TIMEOUT_MS.
-    let vetoCompleted = false;
-    const stalledAgent: AgentApi = {
-      ...AgentNoOp,
-      enhanceDecision: () =>
-        Effect.sleep(60_000).pipe(
-          Effect.map(() => {
-            vetoCompleted = true;
-            return null;
-          }),
-        ),
-    };
-    const recordedMemory: RecordedMemory[] = [];
-    const layer = makeTestLayer({
-      adapter: makeAdapter({ [POOL]: makePool({ address: POOL }) }),
-      memoryRecorded: recordedMemory,
-      agent: stalledAgent,
-      configOverrides: {
-        watchlistPools: [POOL],
-        agentiveMode: true,
-        agentProposalMode: "veto",
-        agentVetoTimeoutMs: 300,
-        scanIntervalMs: 350, // several veto failures inside the race window
-      },
-    });
-
-    const startedAt = Date.now();
-    const decisions = await runCycles(layer, 2_000);
-    const wallMs = Date.now() - startedAt;
-    const forPool = decisions.filter((d) => d.poolAddress === POOL);
-
-    // Without the outer deadline the stalled veto blocks pool evaluation for
-    // the whole window and NO decision is ever recorded (race kills program
-    // while it is still stuck inside enhanceDecision).
-    expect(forPool.length, "a stalled veto must not block the decision loop").toBeGreaterThan(0);
-    expect(
-      vetoCompleted,
-      "the veto deadline must interrupt the stalled op, not let it resolve",
-    ).toBe(false);
-    // Fail-open throttle intact: several veto failures in ONE warning window
-    // (agentProposalStaleMs = 300s) produce exactly ONE warning memory.
-    const vetoWarnings = recordedMemory.filter((m) =>
-      m.content.includes("Agent veto fetch failed"),
-    );
-    expect(vetoWarnings, "exactly one veto warning memory per window").toHaveLength(1);
-    expect(wallMs, "cycle cost is the veto budget (~300ms), not the 60s stall").toBeLessThan(
-      10_000,
-    );
-  }, 15_000);
-});
-
-// ─── Wave 20: agent position context wiring ──────────────────────────────────
-
-function requireAdvisorPosition(
-  capturedContext: AgentRuntimeContext | undefined,
-): AgentPositionState {
-  expect(capturedContext, "sync advisor must be consulted for the EXIT").toBeDefined();
-  const position = capturedContext?.position;
-  expect(position, "position state must reach the advisor").toBeDefined();
-  // SAFETY: The preceding expectation establishes that the advisor received position state before this value is consumed.
-  return position as AgentPositionState;
-}
-
-describe("agent position context wiring", () => {
-  const POOL = "PoolAgentPosCtx11111111111111111111111111111";
-
-  it("passes the targeted position state to the sync-proposal advisor", async () => {
-    let capturedContext: AgentRuntimeContext | undefined;
-    const layer = makeTestLayer({
-      adapter: makeAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) }),
-      configOverrides: {
-        watchlistPools: [POOL],
-        tvlDropExitPct: 0.3,
-        agentiveMode: true,
-        agentProposalMode: "full",
-        agentProposalTimeoutMs: 300,
-      },
-      agent: {
-        ...AgentNoOp,
-        getStatus: () =>
-          Effect.succeed({ connected: true, transport: "acp", lastPromptAt: null, errorCount: 0 }),
-        enhanceDecision: (_decision, context) => {
-          capturedContext = context;
-          return Effect.succeed(null);
-        },
-      },
-    });
-
-    const test = Effect.gen(function* () {
-      const db = yield* DbService;
-      yield* db.savePosition(
-        makePosition({ poolAddress: POOL, depositedUsd: 1_000, currentValueUsd: 1_000 }),
-      );
-      yield* db.saveSnapshot({
-        poolAddress: POOL,
-        timestamp: Date.now() - 600_000,
-        activeBinId: 5000,
-        tvlUsd: 100_000, // → -40% vs current 60k (threshold 30%)
-        volume24hUsd: 30_000,
-        fees24hUsd: 300,
-        apr: 60,
-        currentPrice: 150,
-        binStep: 10,
-        tokenXSymbol: "SOL",
-        tokenYSymbol: "USDC",
-        binArray: makeBinArray(),
-      });
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
-    });
-    await Effect.runPromise(
-      asOwner<Effect.Effect<unknown, Error, never>>(Effect.provide(test, layer)),
-    );
-
-    const position = requireAdvisorPosition(capturedContext);
-    expect(position.positionId).toBeDefined();
-    expect(position.depositedUsd).toBe(1_000);
-    expect(position.valueUsd).toBe(1_000);
-    // value + fees + rewards − deposited = 0
-    expect(position.unrealizedPnlUsd).toBe(0);
-    expect(position.hoursHeld).toBeGreaterThanOrEqual(0);
   }, 15_000);
 });
 

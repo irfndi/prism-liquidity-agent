@@ -406,7 +406,7 @@ function configServiceEnvNames(): Set<string> {
   if (!existsSync("engine/config-service.ts")) return names;
   const text = readFileSync("engine/config-service.ts", "utf8");
   const loader =
-    /(?:validatedNumber|validatedBoolean|validatedEnum|Config\.(?:Boolean|String|Number))\(\s*"([A-Z][A-Z0-9_]*)"/g;
+    /(?:validatedNumber|validatedBoolean|validatedEnum|loadLayeredString|Config\.(?:Boolean|String|Number))\(\s*"([A-Z][A-Z0-9_]*)"/g;
   for (const match of text.matchAll(loader)) names.add(match[1] ?? "");
   return names;
 }
@@ -647,12 +647,40 @@ function cliFiles(): CliFile[] {
     .map((path) => ({ path, text: readFileSync(path, "utf8") }));
 }
 
+/** Factory helpers (`function makeCmd(name, ...) { return new Command(name) }`). */
+function factoryFunctionNames(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const match of text.matchAll(/function\s+(\w+)\s*\(\s*(\w+)/g)) {
+    const start = match.index ?? 0;
+    const param = match[2] ?? "";
+    if (text.slice(start, start + 2000).includes(`new Command(${param})`)) {
+      names.add(match[1] ?? "");
+    }
+  }
+  return names;
+}
+
+function factoryCommandDeclarations(text: string): CommandDeclaration[] {
+  // Factory-built commands: `const approveCommand = makeCmd("approve", ...)`
+  // where makeCmd returns `new Command(name)` — resolve the literal name.
+  const factories = factoryFunctionNames(text);
+  if (factories.size === 0) return [];
+  const declarations: CommandDeclaration[] = [];
+  const call = /(?:^|\n)\s*(?:export\s+)?(?:const|let)\s+(\w+)\s*=\s*(\w+)\(\s*\n?\s*"([^"]+)"/g;
+  for (const match of text.matchAll(call)) {
+    if (!factories.has(match[2] ?? "")) continue;
+    declarations.push({ index: match.index ?? 0, variable: match[1] ?? "", name: match[3] ?? "" });
+  }
+  return declarations;
+}
+
 function commandDeclarations(text: string): CommandDeclaration[] {
   const declarations: CommandDeclaration[] = [];
   const decl = /(?:^|\n)\s*(?:export\s+)?(?:const|let)\s+(\w+)\s*=\s*new Command\(\s*"([^"]+)"/g;
   for (const match of text.matchAll(decl)) {
     declarations.push({ index: match.index ?? 0, variable: match[1] ?? "", name: match[2] ?? "" });
   }
+  declarations.push(...factoryCommandDeclarations(text));
   return declarations;
 }
 

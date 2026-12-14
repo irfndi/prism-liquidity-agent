@@ -21,11 +21,6 @@ import type {
   SettlementJobRecord,
   TokenCandidateRecord,
 } from "./types.js";
-import type {
-  AgentRuntimeContext,
-  AgentRuntimeCheckin,
-  AgentRuntimeAlert,
-} from "./agent-transport.js";
 import type { PrismStateSnapshot } from "./state-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
@@ -1497,6 +1492,33 @@ export interface DbApi {
     entries: ReadonlyArray<{ key: string; value: string }>,
   ) => Effect.Effect<void, Error>;
 
+  // ─── External-harness proposal queue (DB-backed; CLI/MCP write, daemon reads) ───
+  /** Enqueue with the same-pool rules: an approved proposal blocks re-propose
+   *  (`approved_exists`); a new pending proposal replaces older pending ones
+   *  for the pool; `maxQueueSize` caps non-expired pending+approved rows. */
+  readonly insertProposal: (
+    proposal: AgentProposal,
+    maxQueueSize: number,
+    staleMs?: number,
+  ) => Effect.Effect<EnqueueProposalResult, Error>;
+  readonly listProposals: (filter?: {
+    readonly poolAddress?: string;
+    readonly statuses?: ReadonlyArray<AgentProposal["status"]>;
+  }) => Effect.Effect<ReadonlyArray<AgentProposal>, Error>;
+  readonly getProposal: (proposalId: string) => Effect.Effect<AgentProposal | null, Error>;
+  /** Set status (+approved_at when approving). False when the id is unknown
+   *  or (with `fromStatuses`) no longer in an expected state. */
+  readonly setProposalStatus: (
+    proposalId: string,
+    status: "approved" | "rejected",
+    fromStatuses?: ReadonlyArray<AgentProposal["status"]>,
+  ) => Effect.Effect<boolean, Error>;
+  /** Consume an applied proposal (executed) — row is deleted. */
+  readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
+  /** Delete expired pending rows; approved rows past expiry are rejected (kept
+   *  visible in `prism proposals` history until consumed/deleted manually). */
+  readonly pruneProposals: (now: number, staleMs: number) => Effect.Effect<void, Error>;
+
   readonly saveFeeClaim: (claim: {
     id: string;
     poolAddress: string;
@@ -1687,40 +1709,13 @@ export class RevenueConfigService extends Context.Service<RevenueConfigService, 
   "RevenueConfigService",
 ) {}
 
-// ─── Agent Service (agentic-mode overlay) ──────────────────────────────────
+// ─── Agent State Service (live snapshot for the read-only HTTP API) ────────
 
-export interface AgentApi {
-  readonly enhanceDecision: (
-    decision: AgentDecision,
-    context: AgentRuntimeContext,
-  ) => Effect.Effect<AgentDecision | null, Error>;
-  /** True when the rolling proposal-latency window says sync prompts should
-   *  be skipped this cycle (fail-open: the caller skips WITHOUT arming
-   *  backoff or circuit failure). */
-  readonly shouldSkipSyncProposal: () => Effect.Effect<boolean, never>;
-  readonly getPolicy: () => Effect.Effect<AgentPolicySnapshot, Error>;
-  readonly sendCheckin: (checkin: AgentRuntimeCheckin) => Effect.Effect<void, Error>;
-  readonly sendAlert: (alert: AgentRuntimeAlert) => Effect.Effect<void, Error>;
-  readonly getStatus: () => Effect.Effect<
-    {
-      readonly connected: boolean;
-      readonly transport: string | null;
-      readonly lastPromptAt: number | null;
-      readonly errorCount: number;
-    },
-    Error
-  >;
-  readonly disconnect: () => Effect.Effect<void, Error>;
-}
-
-export class AgentService extends Context.Service<AgentService, AgentApi>()("AgentService") {}
-
-// ─── Agent State Service (shared mutable state for MCP/HTTP servers) ─────────
-
-/** Result of attempting to enqueue an agent proposal into the in-memory queue. */
+/** Result of attempting to enqueue an agent proposal into the DB queue. */
 export type EnqueueProposalResult =
   | { readonly status: "enqueued" }
   | { readonly status: "replaced"; readonly replacedIds: ReadonlyArray<string> }
+  | { readonly status: "exists" }
   | {
       readonly status: "rejected";
       readonly reason: "queue_full" | "approved_exists";
@@ -1730,12 +1725,6 @@ export interface AgentStateApi {
   readonly getSnapshot: () => Effect.Effect<PrismStateSnapshot, never>;
   readonly updateSnapshot: (patch: Partial<PrismStateSnapshot>) => Effect.Effect<void, never>;
   readonly setAgentPolicy: (patch: Partial<AgentPolicySnapshot>) => Effect.Effect<void, never>;
-  readonly enqueueProposal: (
-    proposal: AgentProposal,
-  ) => Effect.Effect<EnqueueProposalResult, never>;
-  readonly dequeueProposals: (proposalIds: ReadonlyArray<string>) => Effect.Effect<void, never>;
-  readonly approveProposal: (proposalId: string) => Effect.Effect<void, never>;
-  readonly rejectProposal: (proposalId: string) => Effect.Effect<void, never>;
 }
 
 export class AgentStateService extends Context.Service<AgentStateService, AgentStateApi>()(
@@ -1788,17 +1777,6 @@ export class AlertService extends Context.Service<AlertService, AlertApi>()("Ale
 
 export class CopySignalService extends Context.Service<CopySignalService, CopySignalApi>()(
   "CopySignalService",
-) {}
-
-// ─── MCP Server Service ──────────────────────────────────────────────────────
-
-export interface McpServerApi {
-  readonly start: () => Effect.Effect<void, Error>;
-  readonly stop: () => Effect.Effect<void, Error>;
-}
-
-export class McpServerService extends Context.Service<McpServerService, McpServerApi>()(
-  "McpServerService",
 ) {}
 
 // ─── HTTP Status Server Service ──────────────────────────────────────────────

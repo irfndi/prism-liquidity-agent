@@ -38,6 +38,7 @@ import {
   configDefaultFor,
   classifyConfigKeyForMigration,
   LEGACY_CONFIG_KEY_MAP,
+  mapLegacyConfigValue,
   INTENTIONAL_EMPTY_KEYS,
   CURRENT_CONFIG_VERSION,
   MIN_AUTO_MIGRATE_VERSION,
@@ -763,7 +764,7 @@ const setCommand = new Command("set")
   .argument("<KEY>", "env-style key, e.g. MIN_POOL_TVL_USD")
   .argument(
     "<VALUE>",
-    "value to persist (boolean: true/false/yes/no/on/off/1/0/y/n; number: numeric)",
+    "value to persist (boolean: true/false/yes/no/on/off/1/0/y/n; number: numeric; enum: one of the allowed values; string: raw text; pubkey-list: comma-separated public keys)",
   )
   .action((key: string, value: string) => {
     const spec = findDbConfigSpec(key);
@@ -779,9 +780,15 @@ const setCommand = new Command("set")
         ? (parseConfigBoolean(value.trim()) ?? parseDbConfigValue(spec, value))
         : parseDbConfigValue(spec, value);
     if (parsed === null) {
-      console.error(
-        `Invalid value for ${key}: "${value}" (expected ${kind === "boolean" ? "a boolean (true/false/yes/no/on/off/1/0)" : kind === "number" ? "a finite number" : `a valid ${kind} value`})`,
-      );
+      const expected =
+        spec.kind === "boolean"
+          ? "a boolean (true/false/yes/no/on/off/1/0/y/n)"
+          : spec.kind === "enum"
+            ? `one of: ${(spec.values ?? []).join(", ")}`
+            : spec.kind === "number"
+              ? "a finite number"
+              : `a valid ${kind} value`;
+      console.error(`Invalid value for ${key}: "${value}" (expected ${expected})`);
       process.exitCode = 1;
       return;
     }
@@ -848,6 +855,7 @@ export interface MigrateMove {
   readonly to: string;
   via?: string;
   renamedFrom?: string;
+  valueMappedFrom?: string;
 }
 
 export interface MigratePlan {
@@ -928,10 +936,12 @@ function makeMove(
   to: string,
   via?: string,
   renamedFrom?: string,
+  valueMappedFrom?: string,
 ): MigrateMove {
   const mv: MigrateMove = { key, from, to };
   if (via !== undefined) mv.via = via;
   if (renamedFrom !== undefined) mv.renamedFrom = renamedFrom;
+  if (valueMappedFrom !== undefined) mv.valueMappedFrom = valueMappedFrom;
   return mv;
 }
 
@@ -941,14 +951,16 @@ function placeMigrateKey(
   value: string,
   source: "env" | "yaml",
   renamedFrom?: string,
+  valueMappedFrom?: string,
 ): void {
   const cls = classifyForPlace(key);
   const to = cls === "secret-env" ? ".env" : "config.yaml";
   if (cls === "secret-env") acc.envOut.set(key, value);
   else acc.yamlOut.set(key, value);
   const via = cls === "db-settable" ? "db-settable" : undefined;
-  acc.move.push(makeMove(key, sourceLabel(source), to, via, renamedFrom));
-  if (sourceLabel(source) !== to || renamedFrom !== undefined) acc.changes++;
+  acc.move.push(makeMove(key, sourceLabel(source), to, via, renamedFrom, valueMappedFrom));
+  if (sourceLabel(source) !== to || renamedFrom !== undefined || valueMappedFrom !== undefined)
+    acc.changes++;
 }
 
 function handleDiscoveryKey(acc: MigrateAccum, entry: MigrateInventoryEntry): void {
@@ -1022,7 +1034,13 @@ function processMigrateEntry(acc: MigrateAccum, entry: MigrateInventoryEntry): v
     handleEmptyMigrateEntry(acc, entry, newKey, renamedFrom);
     return;
   }
-  handleClassifiedEntry(acc, entry, newKey, classified, renamedFrom);
+  // Legacy enum values (AGENT_PROPOSAL_MODE veto/full/…) map onto the
+  // canonical literals before classification side-effects see the value.
+  const mappedValue = mapLegacyConfigValue(newKey, entry.value.trim());
+  const valueMappedFrom = mappedValue !== entry.value.trim() ? entry.value.trim() : undefined;
+  const effectiveEntry: MigrateInventoryEntry =
+    valueMappedFrom !== undefined ? { ...entry, value: mappedValue } : entry;
+  handleClassifiedEntry(acc, effectiveEntry, newKey, classified, renamedFrom, valueMappedFrom);
 }
 
 function handleClassifiedEntry(
@@ -1031,6 +1049,7 @@ function handleClassifiedEntry(
   newKey: string,
   classified: string,
   renamedFrom: string | undefined,
+  valueMappedFrom?: string,
 ): void {
   if (classified === "unknown") {
     acc.quarantine.push({
@@ -1051,7 +1070,7 @@ function handleClassifiedEntry(
     acc.changes++;
     return;
   }
-  placeMigrateKey(acc, newKey, entry.value, entry.source, renamedFrom);
+  placeMigrateKey(acc, newKey, entry.value, entry.source, renamedFrom, valueMappedFrom);
 }
 
 function fallenAngelPlanWarning(planned: ReadonlyMap<string, string>): string | null {

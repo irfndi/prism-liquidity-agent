@@ -39,20 +39,11 @@ export const CONFIG_YAML_FILENAME = "config.yaml";
  *   (config-service: "An explicit empty value ... disables the allowlist").
  * - WALLET_PRIVATE_KEY: blank counts as absent and falls through to the
  *   keystore wallet (loadWalletPrivateKey) — setup writes it empty.
- * - AGENT_GATEWAY_TOKEN: `""` disables the OpenClaw gateway runtime
- *   (agent-service gates on a non-empty trimmed token).
- * - AGENT_OPENCLAW_WEBHOOK_URL / AGENT_HERMES_API_URL: `""` disables the
- *   webhook / Hermes HTTP transport (agent-service `if (url)` gates).
- * - AGENT_OPENCLAW_WEBHOOK_TOKEN: `""` is the unauthenticated webhook.
  * Every other key treats `""` as unset and falls through to the next layer.
  */
 export const INTENTIONAL_EMPTY_KEYS: ReadonlySet<string> = new Set([
   "STABLECOIN_MINTS",
   "WALLET_PRIVATE_KEY",
-  "AGENT_GATEWAY_TOKEN",
-  "AGENT_OPENCLAW_WEBHOOK_URL",
-  "AGENT_OPENCLAW_WEBHOOK_TOKEN",
-  "AGENT_HERMES_API_URL",
 ]);
 
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/;

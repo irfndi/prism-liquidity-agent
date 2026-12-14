@@ -9,9 +9,6 @@ const files = [
   "docs/agent-harness.md",
   // This is the independently maintained acpx install skill, not marketplace output.
   ".agents/skills/prism-install.md",
-  "marketplaces/opencode/SKILL.md",
-  "marketplaces/hermes/SKILL.md",
-  "marketplaces/openclaw/SKILL.md",
 ];
 
 const forbidden = [

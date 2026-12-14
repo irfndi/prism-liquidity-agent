@@ -18,8 +18,10 @@ import type {
   SettlementJobStatus,
   TokenCandidateRecord,
   TokenCandidateState,
+  ActionType,
+  AgentProposal,
 } from "./types.js";
-import { DbService, type DbApi } from "./services.js";
+import { DbService, type DbApi, type EnqueueProposalResult } from "./services.js";
 import { bigintReplacer } from "./bigint-json.js";
 import { randomUUID } from "crypto";
 import { PersistenceContractError } from "./errors.js";
@@ -269,6 +271,119 @@ function deserializeBinArray(json: string): BinArray {
   if (binStep !== undefined) result.binStep = binStep;
   if (reservesKnown !== undefined) result.reservesKnown = reservesKnown;
   return result;
+}
+
+interface ProposalRow {
+  proposal_id: string;
+  source: string;
+  pool_address: string;
+  action: string;
+  confidence: number;
+  position_size_usd: number | null;
+  rebalance_lower_bin: number | null;
+  rebalance_upper_bin: number | null;
+  rebalance_slippage_bps: number | null;
+  reasoning: string;
+  original_action: string | null;
+  original_confidence: number | null;
+  status: string;
+  proposed_at: number;
+  expires_at: number;
+}
+
+function narrowProposalStatus(status: string): AgentProposal["status"] {
+  return status === "approved" || status === "rejected" ? status : "pending";
+}
+
+function narrowProposalSource(source: string): AgentProposal["source"] {
+  return source === "mcp" ? "mcp" : "cli";
+}
+
+function narrowProposalAction(action: string): ActionType {
+  if (action === "ENTER" || action === "EXIT" || action === "REBALANCE") return action;
+  return "HOLD";
+}
+
+function proposalOptionalFields(
+  row: ProposalRow,
+): Pick<
+  AgentProposal,
+  "positionSizeUsd" | "rebalanceParams" | "originalAction" | "originalConfidence"
+> {
+  return {
+    ...(row.position_size_usd !== null && { positionSizeUsd: Number(row.position_size_usd) }),
+    ...(row.rebalance_lower_bin !== null &&
+      row.rebalance_upper_bin !== null && {
+        rebalanceParams: {
+          newLowerBinId: Number(row.rebalance_lower_bin),
+          newUpperBinId: Number(row.rebalance_upper_bin),
+          slippageBps: Number(row.rebalance_slippage_bps ?? 0),
+        },
+      }),
+    ...(row.original_action !== null && {
+      // SAFETY: stored actions are written only from the ActionType-validated proposal parser (engine/proposal-schema.ts); unknown values were already narrowed by narrowProposalAction at write time.
+      originalAction: row.original_action as ActionType,
+    }),
+    ...(row.original_confidence !== null && {
+      originalConfidence: Number(row.original_confidence),
+    }),
+  };
+}
+
+function rowToProposal(row: ProposalRow): AgentProposal {
+  return {
+    proposalId: row.proposal_id,
+    source: narrowProposalSource(row.source),
+    poolAddress: row.pool_address,
+    action: narrowProposalAction(row.action),
+    confidence: Number(row.confidence),
+    reasoning: row.reasoning ?? "",
+    proposedAt: Number(row.proposed_at),
+    expiresAt: Number(row.expires_at),
+    status: narrowProposalStatus(row.status),
+    ...proposalOptionalFields(row),
+  };
+}
+
+function countActiveProposals(db: Database, now: number, staleMs: number): number {
+  const row = queryOne<{ n: number }>(
+    db,
+    "SELECT COUNT(*) AS n FROM proposals WHERE status IN ('pending', 'approved') AND expires_at >= ? AND proposed_at + ? >= ?",
+    now,
+    staleMs,
+    now,
+  );
+  return Number(row?.n ?? 0);
+}
+
+function insertProposalRow(db: Database, proposal: AgentProposal, now: number): number {
+  const rp = proposal.rebalanceParams;
+  return runOne(
+    db,
+    `INSERT INTO proposals (
+      proposal_id, source, pool_address, action, confidence,
+      position_size_usd, rebalance_lower_bin, rebalance_upper_bin,
+      rebalance_slippage_bps, reasoning, original_action,
+      original_confidence, status, proposed_at, expires_at, approved_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(proposal_id) DO NOTHING`,
+    proposal.proposalId,
+    proposal.source,
+    proposal.poolAddress,
+    proposal.action,
+    proposal.confidence,
+    orNull(proposal.positionSizeUsd),
+    rp === undefined ? null : rp.newLowerBinId,
+    rp === undefined ? null : rp.newUpperBinId,
+    rp === undefined ? null : rp.slippageBps,
+    proposal.reasoning,
+    orNull(proposal.originalAction),
+    orNull(proposal.originalConfidence),
+    proposal.status,
+    proposal.proposedAt,
+    proposal.expiresAt,
+    proposal.status === "approved" ? now : null,
+  );
 }
 
 export const DbLive = (dbPath?: string) =>
@@ -1152,6 +1267,143 @@ export const DbLive = (dbPath?: string) =>
             },
             catch: (e) =>
               new Error(`setMetadataBatch failed: ${e instanceof Error ? e.message : String(e)}`),
+          }),
+
+        insertProposal: (proposal, maxQueueSize, staleMs = 1_800_000) =>
+          Effect.try({
+            try: (): EnqueueProposalResult => {
+              const now = proposal.proposedAt;
+              let result: EnqueueProposalResult = { status: "enqueued" };
+              db.transaction(() => {
+                // Idempotency race: a concurrent retry with the same client
+                // id may have landed between the caller's existence check
+                // and this insert — report the stored row, never defect.
+                const existing = queryOne<ProposalRow>(
+                  db,
+                  "SELECT * FROM proposals WHERE proposal_id = ?",
+                  proposal.proposalId,
+                );
+                if (existing !== null && existing !== undefined) {
+                  result = { status: "exists" };
+                  return;
+                }
+                // Expired pending rows (unified staleness predicate) never block.
+                runOne(
+                  db,
+                  "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
+                  now,
+                  staleMs,
+                  now,
+                );
+                const samePool = queryAll<ProposalRow>(
+                  db,
+                  "SELECT * FROM proposals WHERE pool_address = ? AND status IN ('pending', 'approved') AND expires_at >= ? AND proposed_at + ? >= ?",
+                  proposal.poolAddress,
+                  now,
+                  staleMs,
+                  now,
+                );
+                // Human-approved proposals are the supervised-mode boundary: a
+                // proposer must not silently cancel them by re-proposing.
+                if (samePool.some((p) => p.status === "approved")) {
+                  result = { status: "rejected", reason: "approved_exists" };
+                  return;
+                }
+                const replacedIds = samePool
+                  .filter((p) => p.status === "pending")
+                  .map((p) => p.proposal_id);
+                const otherCount = countActiveProposals(db, now, staleMs) - replacedIds.length;
+                if (otherCount >= maxQueueSize) {
+                  result = { status: "rejected", reason: "queue_full" };
+                  return;
+                }
+                for (const id of replacedIds) {
+                  runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", id);
+                }
+                const changes = insertProposalRow(db, proposal, now);
+                result =
+                  changes === 0
+                    ? { status: "exists" }
+                    : replacedIds.length > 0
+                      ? { status: "replaced", replacedIds }
+                      : { status: "enqueued" };
+              })();
+              return result;
+            },
+            catch: (e) =>
+              new Error(`insertProposal failed: ${e instanceof Error ? e.message : String(e)}`),
+          }),
+
+        listProposals: (filter) =>
+          Effect.sync(() => {
+            const clauses: string[] = [];
+            const params: SQLQueryBindings[] = [];
+            if (filter?.poolAddress !== undefined) {
+              clauses.push("pool_address = ?");
+              params.push(filter.poolAddress);
+            }
+            if (filter?.statuses !== undefined && filter.statuses.length > 0) {
+              clauses.push(`status IN (${filter.statuses.map(() => "?").join(", ")})`);
+              params.push(...filter.statuses);
+            }
+            const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+            return queryAll<ProposalRow>(
+              db,
+              `SELECT * FROM proposals${where} ORDER BY proposed_at ASC`,
+              ...params,
+            ).map(rowToProposal);
+          }),
+
+        getProposal: (proposalId) =>
+          Effect.sync(() => {
+            const row = queryOne<ProposalRow>(
+              db,
+              "SELECT * FROM proposals WHERE proposal_id = ?",
+              proposalId,
+            );
+            return row ? rowToProposal(row) : null;
+          }),
+
+        setProposalStatus: (proposalId, status, fromStatuses) =>
+          Effect.sync(() => {
+            // Optional from-guard closes the read-then-write race for the
+            // CLI approve/reject boundary (daemon may have consumed the row).
+            const guard =
+              fromStatuses !== undefined && fromStatuses.length > 0
+                ? ` AND status IN (${fromStatuses.map(() => "?").join(", ")})`
+                : "";
+            const changes = runOne(
+              db,
+              `UPDATE proposals SET status = ?, approved_at = ? WHERE proposal_id = ?${guard}`,
+              status,
+              status === "approved" ? Date.now() : null,
+              proposalId,
+              ...(fromStatuses ?? []),
+            );
+            return changes > 0;
+          }),
+
+        deleteProposal: (proposalId) =>
+          Effect.sync(() => {
+            runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", proposalId);
+          }),
+
+        pruneProposals: (now, staleMs) =>
+          Effect.sync(() => {
+            runOne(
+              db,
+              "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
+              now,
+              staleMs,
+              now,
+            );
+            runOne(
+              db,
+              "UPDATE proposals SET status = 'rejected' WHERE status = 'approved' AND (expires_at < ? OR proposed_at + ? < ?)",
+              now,
+              staleMs,
+              now,
+            );
           }),
 
         saveFeeClaim: (claim) =>

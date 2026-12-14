@@ -508,3 +508,17 @@ theorem size_gate_unchanged_adjusted_is_size : (size_gate_adjusted_c (true) (tru
 theorem size_gate_adjusted_is_headroom : (size_gate_adjusted_c (true) (true) (600000) (1000) (400000) (0)) = 400000 := by decide
 
 theorem size_gate_adjusted_at_floor_is_floor : (size_gate_adjusted_c (true) (true) (100000) (1000) (400000) (399000)) = 1000 := by decide
+
+/-! ## Supervised-proposal hold -/
+
+theorem supervised_hold_exit_never : ∀ (m : ProposalMode) (a : Bool), (supervisedHold (m) (a) (Action.EXIT)) = false := by intro m a; cases m <;> cases a <;> rfl
+
+theorem supervised_hold_hold_never : ∀ (m : ProposalMode) (a : Bool), (supervisedHold (m) (a) (Action.HOLD)) = false := by intro m a; cases m <;> cases a <;> rfl
+
+theorem supervised_hold_autonomous_never : ∀ (a : Bool) (act : Action), (supervisedHold (ProposalMode.autonomous) (a) (act)) = false := by intro a act; cases a <;> cases act <;> rfl
+
+theorem supervised_hold_enter_held_without_approval : (supervisedHold (ProposalMode.supervised) (false) (Action.ENTER)) = true := by decide
+
+theorem supervised_hold_rebalance_held_without_approval : (supervisedHold (ProposalMode.supervised) (false) (Action.REBALANCE)) = true := by decide
+
+theorem supervised_hold_supervised_approved_never : ∀ (act : Action), (supervisedHold (ProposalMode.supervised) (true) (act)) = false := by intro act; cases act <;> rfl

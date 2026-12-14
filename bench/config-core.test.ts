@@ -5,6 +5,7 @@ import {
   ConfigLive,
   KNOWN_CONFIG_KEYS,
   LEGACY_CONFIG_KEY_MAP,
+  mapLegacyConfigValue,
   INTENTIONAL_EMPTY_KEYS,
   classifyConfigKeyForMigration,
   configDefaultFor,
@@ -422,7 +423,8 @@ describe("migration classification + defaults", () => {
     expect(classifyConfigKeyForMigration("HELIUS_API_KEY")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("SOLANA_RPC_URL")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("GITHUB_TOKEN")).toBe("secret-env");
-    expect(classifyConfigKeyForMigration("TYPESAFEAI_API")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("CLOUDFLARE_API_TOKEN")).toBe("secret-env");
+    expect(classifyConfigKeyForMigration("CLOUDFLARE_ACCOUNT_ID")).toBe("secret-env");
     expect(classifyConfigKeyForMigration("PRISM_CREDENTIALS_FILE")).toBe("secret-env");
   });
 
@@ -442,18 +444,35 @@ describe("migration classification + defaults", () => {
   });
 
   it("legacy map values are all canonical known keys", () => {
-    expect(LEGACY_CONFIG_KEY_MAP.TYPESAFEAI_API).toBe("TYPESAFE_API_KEY");
+    expect(LEGACY_CONFIG_KEY_MAP.JEV_ENABLED).toBe("SYSTEMONE_ENABLED");
+    expect(LEGACY_CONFIG_KEY_MAP.JEV_TIMEOUT_MS).toBe("SYSTEMONE_TIMEOUT_MS");
+    expect(LEGACY_CONFIG_KEY_MAP.JEV_STRESS_HALVE_ENABLED).toBe("SYSTEMONE_STRESS_HALVE_ENABLED");
+    expect(LEGACY_CONFIG_KEY_MAP.JEV_STRESS_HALVE_THRESHOLD).toBe(
+      "SYSTEMONE_STRESS_HALVE_THRESHOLD",
+    );
     for (const target of Object.values(LEGACY_CONFIG_KEY_MAP)) {
       expect(KNOWN_CONFIG_KEYS).toContain(target);
     }
+    // Deleted v0.4.0 keys have no successor and classify unknown (quarantine).
+    expect(classifyConfigKeyForMigration("TYPESAFEAI_API")).toBe("unknown");
+    expect(classifyConfigKeyForMigration("JEV_BASE_URL")).toBe("unknown");
+    expect(classifyConfigKeyForMigration("AGENTIC_MODE")).toBe("unknown");
+  });
+
+  it("maps legacy proposal-mode values onto canonical literals", () => {
+    expect(mapLegacyConfigValue("AGENT_PROPOSAL_MODE", "veto")).toBe("autonomous");
+    expect(mapLegacyConfigValue("AGENT_PROPOSAL_MODE", "suggest")).toBe("autonomous");
+    expect(mapLegacyConfigValue("AGENT_PROPOSAL_MODE", "full")).toBe("supervised");
+    expect(mapLegacyConfigValue("AGENT_PROPOSAL_MODE", "supervised")).toBe("supervised");
+    expect(mapLegacyConfigValue("AGENT_PROPOSAL_MODE", "autonomous")).toBe("autonomous");
+    expect(mapLegacyConfigValue("PAPER_TRADING", "veto")).toBe("veto");
   });
 
   it("intentional-empty allowlist members classify sanely", () => {
     expect(INTENTIONAL_EMPTY_KEYS.has("STABLECOIN_MINTS")).toBe(true);
     expect(INTENTIONAL_EMPTY_KEYS.has("WALLET_PRIVATE_KEY")).toBe(true);
-    expect(INTENTIONAL_EMPTY_KEYS.has("AGENT_GATEWAY_TOKEN")).toBe(true);
+    expect(INTENTIONAL_EMPTY_KEYS.has("AGENT_GATEWAY_TOKEN")).toBe(false);
     expect(classifyConfigKeyForMigration("WALLET_PRIVATE_KEY")).toBe("secret-env");
-    expect(classifyConfigKeyForMigration("AGENT_GATEWAY_TOKEN")).toBe("secret-env");
   });
 
   it("configDefaultFor returns evidenced defaults, never guesses", async () => {

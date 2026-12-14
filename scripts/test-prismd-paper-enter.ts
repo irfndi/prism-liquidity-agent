@@ -31,9 +31,6 @@ const server = Bun.serve({
       });
     }
     if (path === "/datapi") return new Response("E2E stub outage", { status: 503 });
-    if (path === "/jev") {
-      return Response.json({ answers: { regime_stress: { noul: 0.72 } } });
-    }
     return new Response("not found", { status: 404 });
   },
 });
@@ -54,11 +51,14 @@ try {
       PRISMD_HOST_LEDGER: "1",
       WALLET_PUBKEY: "",
       LEAN_BIN: "false",
-      JEV_ENABLED: "true",
-      TYPESAFE_API_KEY: "e2e-secret",
-      JEV_BASE_URL: `${baseUrl}/jev`,
-      JEV_MODEL: "jev-latest",
-      JEV_TIMEOUT_MS: "1000",
+      // Dummy Cloudflare credentials: the consult derives the real Workers AI
+      // endpoint and fails open (401/offline → None) within the timeout.
+      // The successful-parse path is covered by the Rust unit tests
+      // (loopback stub via HttpSystemOne::with_endpoint).
+      SYSTEMONE_ENABLED: "true",
+      CLOUDFLARE_ACCOUNT_ID: "e2e-acct",
+      CLOUDFLARE_API_TOKEN: "e2e-secret",
+      SYSTEMONE_TIMEOUT_MS: "1000",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -79,7 +79,7 @@ try {
   const tick = stdout.split("\n").find((line) => line.includes("[prismd] tick="));
   const decision = stdout.split("\n").find((line) => line.includes("[prismd] decision"));
   if (tick === undefined) throw new Error("prismd did not emit a tick line");
-  if (!tick.includes("jev=Some(0.72)")) throw new Error(tick);
+  if (!tick.includes("systemone=None")) throw new Error(tick);
   if (decision === undefined) throw new Error("prismd did not emit a decision line");
   if (!decision.includes("paper_enter=blocked")) throw new Error(decision);
   if (!decision.includes("paper_reason=bin-utilization-unknown")) throw new Error(decision);

@@ -205,6 +205,67 @@ curl -H "Authorization: Bearer $COPY_SIGNALS_TOKEN" http://127.0.0.1:8787/health
 `/health` reports feed health, not process liveness: `ok: false` with
 `reason: "feed is empty …"` means the process is fine and nobody is publishing.
 
+## Harness Commands
+
+External-harness control: the harness owns its loop/scheduling and writes
+inert rows to the SQLite `proposals` queue. Nothing executes until a human
+approves (supervised mode) and the daemon re-validates next cycle. Full
+journeys and safety invariants: [`agent-harness.md`](agent-harness.md).
+
+### `prism propose`
+
+Enqueue a decision proposal (JSON from `--file <path>` or stdin). Stdout is
+always one JSON envelope; exit 0 = ok, 1 = failure with a `code` field.
+
+```bash
+prism propose --file proposal.json
+echo '{"action":"ENTER","poolAddress":"<pool>","confidence":0.8,"positionSizeUsd":50}' | prism propose --id my-intent-1
+prism propose --dry-run --file proposal.json   # validate only, no enqueue
+```
+
+Options:
+- `--file <path>` — read proposal JSON from a file (default: stdin)
+- `--id <proposalId>` — client-supplied idempotency key (retry-safe)
+- `--dry-run` — validate and report only; do not enqueue
+
+Proposal JSON: `action`, `poolAddress`, `confidence`, optional
+`positionSizeUsd` (required for ENTER), optional `rebalanceParams`
+(required for REBALANCE), optional `reasoning`. In `autonomous` mode
+(default) proposals are stored but never applied (the envelope says so);
+in `supervised` mode ENTER/REBALANCE need `prism approve` first.
+
+### `prism proposals`
+
+List queued proposals (pending/approved/rejected).
+
+```bash
+prism proposals
+prism proposals --pool <address> --status pending
+```
+
+### `prism approve <proposalId>...`
+
+Human approval boundary: mark queued proposal(s) approved for supervised
+execution on the next engine cycle. Refuses stale proposals (`stale`).
+There is deliberately no MCP approve tool.
+
+### `prism reject <proposalId>...`
+
+Reject queued proposal(s) so they never execute.
+
+### `prism mcp`
+
+Run the MCP server over stdio (official SDK, DB-backed), spawned by your
+agent harness. Tools: `prism_status`, `prism_positions`, `prism_decisions`,
+`prism_policy` (read-only), `prism_propose` (write, idempotent),
+`prism_pending_proposals`. No wallet key needed; works with the daemon
+stopped.
+
+### `prism close <positionId>`
+
+Close an open position: direct on-chain EXIT + ledger close, bypassing the
+proposal queue. The incident path — deterministic EXITs never need approval.
+
 ## Explorer Commands
 
 On-demand read-only chain reads — no indexer and nothing is stored. Detail

@@ -346,6 +346,17 @@ export function buildEnvContent(answers: SetupAnswers): string {
     "# SQLite",
     `SQLITE_DB_PATH=${escapeEnv(getPrismDbPath())}`,
     "",
+    "",
+    "# System One shadow judgments (optional Clef-2 decision model, default off)",
+    "# Uncomment to enable: SYSTEMONE_ENABLED=true plus your Cloudflare account id + token (Workers AI Read/Edit).",
+    "#SYSTEMONE_ENABLED=false",
+    "#CLOUDFLARE_ACCOUNT_ID=",
+    "#CLOUDFLARE_API_TOKEN=",
+    "#SYSTEMONE_CACHE_TTL_MS=2700000",
+    "",
+    "# External harness proposals (prism propose / prism mcp)",
+    "#AGENT_PROPOSAL_MODE=autonomous",
+    "",
     "# Pools",
     ...poolSourceEnvLines(answers),
   );
@@ -364,7 +375,7 @@ function writeEnvFile(envContent: string): void {
     console.warn(`⚠ Existing .env found. Backup created at: ${backupPath}`);
   }
   // MERGE, never replace: unknown user keys (WATCHLIST_POOLS, MARKET_SCAN_*,
-  // AGENTIC_MODE, custom comments) survive a re-run; managed keys get the
+  // AGENT_PROPOSAL_MODE, custom comments) survive a re-run; managed keys get the
   // fresh wizard values; new defaults are appended. An empty wizard value
   // never wipes a non-empty existing value.
   const mergedEnv = existingEnv === null ? envContent : mergeEnvContent(existingEnv, envContent);

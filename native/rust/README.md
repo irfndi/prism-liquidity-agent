@@ -32,8 +32,7 @@ Config: `.env` first, then optional profile env-file path arg (existing env wins
 Keys: `SQLITE_DB_PATH` (legacy `SQLITE_PATH` fallback; default `prism.db`),
 `SCAN_INTERVAL_MS` (default 600000, fail-closed outside [10000, 3600000]),
 `PAPER_PORTFOLIO_USD` (default 10000, fail-closed below 1),
-`JEV_ENABLED`, `JEV_BASE_URL` (default `https://api.typesafe.ai/v1/systemone`),
-`JEV_MODEL` (default `jev-latest`), `JEV_TIMEOUT_MS` (default 10000, range 1000–60000),
+`SYSTEMONE_ENABLED`, `SYSTEMONE_TIMEOUT_MS` (default 10000, range 1000–60000),
 `LEAN_BIN` (default `prism-kernels`), `SOLANA_RPC_URL` (explicit wins;
 blank + `HELIUS_API_KEY` set → derived Helius URL, the `resolvePrimaryRpcUrl`
 twin; else public mainnet-beta), `WALLET_PUBKEY` (empty = walletless), `SOL_PRICE_USD`
@@ -57,8 +56,9 @@ ticks) where TS sweeps daily.
 `x-api-key` on the primary price host; the
 keyless lite host is the fallback), `HELIUS_API_KEY` (passthrough AND the
 `SOLANA_RPC_URL` derivation source above — startup reports set/unset, never
-values), `TYPESAFE_API_KEY` (`TYPESAFEAI_API` alias) authenticates the fail-open
-Jev HTTP consult. Full-book, disabled, missing-key, HTTP, timeout, and invalid
+values), `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` authenticate the fail-open
+System One HTTP consult (Cloudflare Clef-2 Workers AI REST endpoint derived from
+the account id). Full-book, disabled, missing-credentials, HTTP, timeout, and invalid
 responses return no opinion. Garbage numbers exit 2, never guess.
 
 ## Test
@@ -72,7 +72,7 @@ fixture: envelope + pagination messages/arms, the seven row-shape checks, launch
 truthiness, created_at ms/seconds/absent branches, gate boundaries incl. the exact
 1.5 fee / 0.7 auth ties, top-10 fetch bound + fetch-fail pass-through, ±20 bin-window
 core + `slot_active` OR legs, config parsers + `should_discover`), fee-IL clamp bands `[0.3, 3.0]`, EXIT-always-approved,
-Jev-fail-open, config defaults, config fail-closed, Jev HTTP parse/status/disabled fail-open, real
+System-One-fail-open, config defaults, config fail-closed, System One HTTP parse/status/disabled fail-open, real
 SQLite shadow read, drift ring-cap, evolve live-floors-and-lift, loss-cap breach,
 CLI flags, `signal_lift` edges (empty/one-sided/non-finite→None), loss-cap
 tighter-cap monotone superset, open-count excludes-closed, per-pool groups-open-only, stop-loss veto guards, exposure sums-open-only, halt edges, drawdown guards, rebalance-range guards, gas-justified guards, recovery-hold guards, interval-paper guards, cooldown-free guards, compound-parked guards, vol-exit/stddev guards, entry-shape guards,
@@ -85,7 +85,7 @@ features — the first pulls `indexmap` transitively (so `describe()`'s key orde
 matches TS `JSON.parse` on the payload text), the second makes float parsing
 correctly-rounded like the engine (the wave-101 gold caught a 1-ulp default-parser
 divergence); Lean kernel calls shell the `prism-kernels`
-CLI via `std::process`; Jev uses the reqwest blocking client with rustls and
+CLI via `std::process`; System One uses the reqwest blocking client with rustls and
 returns only a soft regime-stress score.
 
 ## Lean kernel wiring (real, as of this wave)
@@ -195,7 +195,7 @@ kernel's contract stays covered by its bench parity vectors.
 2. Pass bar for the N-cycle compare: `decision open` == TS open count;
    `exit_shadow` ⊆ TS exits (shadow never fires alone); `capacity` /
    `pool-capacity` lines match the TS cap verdicts.
-3. Wire the Jev client keeping fail-open soft semantics; promote gates only
+3. Wire the System One client keeping fail-open soft semantics; promote gates only
    after verify-unit soak shows expectancy lift vs growth control.
 4. Cut over verify unit, then growth; live only after both prove parity.
 

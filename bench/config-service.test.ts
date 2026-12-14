@@ -98,36 +98,6 @@ describe("capAdvisoryTimeoutMs", () => {
   });
 });
 
-describe("ConfigService AGENT_VETO_TIMEOUT_MS (advisory budget vs cycle cadence)", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it("caps a budget larger than the cadence (live: 150s budget on a 120s interval)", async () => {
-    // The veto runs inline per pool, so a 150s review delays every later pool
-    // and any EXIT queued behind it. Live cycle stretched to 315s.
-    vi.stubEnv("SCAN_INTERVAL_MS", "120000");
-    vi.stubEnv("AGENT_PROMPT_TIMEOUT_MS", "150000");
-    vi.stubEnv("AGENT_VETO_TIMEOUT_MS", "150000");
-    const cfg = await loadConfig();
-    expect(cfg.agentVetoTimeoutMs).toBe(30_000);
-  });
-
-  it("inherits AGENT_PROMPT_TIMEOUT_MS and caps it too", async () => {
-    vi.stubEnv("SCAN_INTERVAL_MS", "120000");
-    vi.stubEnv("AGENT_PROMPT_TIMEOUT_MS", "150000");
-    const cfg = await loadConfig();
-    expect(cfg.agentVetoTimeoutMs).toBe(30_000);
-  });
-
-  it("keeps a budget already inside the cadence", async () => {
-    vi.stubEnv("SCAN_INTERVAL_MS", "600000");
-    vi.stubEnv("AGENT_VETO_TIMEOUT_MS", "20000");
-    const cfg = await loadConfig();
-    expect(cfg.agentVetoTimeoutMs).toBe(20_000);
-  });
-});
-
 describe("ConfigService DLMM_CACHE_TTL_MS (DLMM client cache)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -584,30 +554,6 @@ describe("ConfigService MAX_SWAP_SLIPPAGE_BPS integer validation", () => {
   });
 });
 
-describe("ConfigService agent runtime timeout", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it("defaults AGENT_PROMPT_TIMEOUT_MS to 60000 (slow-model first-token latency)", async () => {
-    // Explicit removal so a dev/CI export of the var can't silently bypass the
-    // default assertion; the shared afterEach(unstubAllEnvs) restores it.
-    vi.stubEnv("AGENT_PROMPT_TIMEOUT_MS", undefined);
-    const cfg = await loadConfig();
-    expect(cfg.agentPromptTimeoutMs).toBe(60_000);
-  });
-
-  it("honours AGENT_PROMPT_TIMEOUT_MS and clamps below the minimum of 1000", async () => {
-    vi.stubEnv("AGENT_PROMPT_TIMEOUT_MS", "120000");
-    const cfg = await loadConfig();
-    expect(cfg.agentPromptTimeoutMs).toBe(120_000);
-
-    vi.stubEnv("AGENT_PROMPT_TIMEOUT_MS", "10");
-    const clamped = await loadConfig();
-    expect(clamped.agentPromptTimeoutMs).toBe(1_000);
-  });
-});
-
 describe("resolveRpcFallbackUrl (public RPC fallback default)", () => {
   it("defaults an empty fallback to independent free providers against a paid primary", () => {
     expect(resolveRpcFallbackUrl("", "https://mainnet.helius-rpc.com/?api-key=k", false)).toBe(
@@ -726,29 +672,52 @@ describe("wallet key resolution (blank env falls through to keystore)", () => {
   });
 });
 
-describe("ConfigService JEV_STRESS_HALVE_* (paper-only soft gate)", () => {
+describe("ConfigService SYSTEMONE_* (System One shadow consult)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
   it("defaults OFF with 0.35 threshold when unset", async () => {
     const cfg = await loadConfig();
-    expect(cfg.jevStressHalveEnabled).toBe(false);
-    expect(cfg.jevStressHalveThreshold).toBe(0.35);
+    expect(cfg.systemOneStressHalveEnabled).toBe(false);
+    expect(cfg.systemOneStressHalveThreshold).toBe(0.35);
   });
 
   it("carries enabled + custom threshold", async () => {
-    vi.stubEnv("JEV_STRESS_HALVE_ENABLED", "true");
-    vi.stubEnv("JEV_STRESS_HALVE_THRESHOLD", "0.4");
+    vi.stubEnv("SYSTEMONE_STRESS_HALVE_ENABLED", "true");
+    vi.stubEnv("SYSTEMONE_STRESS_HALVE_THRESHOLD", "0.4");
     const cfg = await loadConfig();
-    expect(cfg.jevStressHalveEnabled).toBe(true);
-    expect(cfg.jevStressHalveThreshold).toBe(0.4);
+    expect(cfg.systemOneStressHalveEnabled).toBe(true);
+    expect(cfg.systemOneStressHalveThreshold).toBe(0.4);
   });
 
   it("clamps threshold to [0, 1]", async () => {
-    vi.stubEnv("JEV_STRESS_HALVE_THRESHOLD", "-1");
-    expect((await loadConfig()).jevStressHalveThreshold).toBe(0);
-    vi.stubEnv("JEV_STRESS_HALVE_THRESHOLD", "5");
-    expect((await loadConfig()).jevStressHalveThreshold).toBe(1);
+    vi.stubEnv("SYSTEMONE_STRESS_HALVE_THRESHOLD", "-1");
+    expect((await loadConfig()).systemOneStressHalveThreshold).toBe(0);
+    vi.stubEnv("SYSTEMONE_STRESS_HALVE_THRESHOLD", "5");
+    expect((await loadConfig()).systemOneStressHalveThreshold).toBe(1);
+  });
+
+  it("defaults System One OFF with 45-min verdict-cache TTL and empty Cloudflare credentials", async () => {
+    vi.stubEnv("SYSTEMONE_ENABLED", undefined);
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", undefined);
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", undefined);
+    const cfg = await loadConfig();
+    expect(cfg.systemOneEnabled).toBe(false);
+    expect(cfg.systemOneCacheTtlMs).toBe(45 * 60_000);
+    expect(cfg.cloudflareAccountId).toBe("");
+    expect(cfg.cloudflareApiToken).toBe("");
+  });
+
+  it("carries enabled + credentials + custom TTL (the cadence knob)", async () => {
+    vi.stubEnv("SYSTEMONE_ENABLED", "true");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct-1");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "tok-1");
+    vi.stubEnv("SYSTEMONE_CACHE_TTL_MS", "60000");
+    const cfg = await loadConfig();
+    expect(cfg.systemOneEnabled).toBe(true);
+    expect(cfg.cloudflareAccountId).toBe("acct-1");
+    expect(cfg.cloudflareApiToken).toBe("tok-1");
+    expect(cfg.systemOneCacheTtlMs).toBe(60_000);
   });
 });

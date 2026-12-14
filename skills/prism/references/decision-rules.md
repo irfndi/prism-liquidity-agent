@@ -13,10 +13,10 @@ For every pool in the watchlist:
 5. Evaluate EXIT conditions.
 6. Evaluate REBALANCE conditions.
 7. HOLD or ENTER.
-8. Apply agent-runtime overlay if `AGENTIC_MODE=true`.
+8. In `supervised` proposal mode, resolve the latest approved queued proposal for the pool and validate it (structural/confidence/sizing/range/targeting gates + hard floors).
 9. Run risk gates.
 10. Execute (paper or live).
-11. Record audit, snapshot, and agent check-in.
+11. Record audit and snapshot.
 
 ## EXIT conditions
 
@@ -47,11 +47,16 @@ Weighted entry score > `WEIGHTED_ENTRY_SCORE_THRESHOLD`.
 Per-pool allocation cap respected.
 Max open positions not exceeded.
 
-## Agent overlay rules
+## Supervised proposal rules
 
-The agent runtime may only:
+In `supervised` mode (`AGENT_PROPOSAL_MODE`), an approved queued proposal
+(human-approved via `prism approve`) may steer ENTER/REBALANCE within the
+deterministic envelope only. It may never:
 
-- Reduce confidence.
-- Change action to HOLD.
+- Downgrade a safety EXIT to a non-EXIT action.
+- Promote a non-ENTER action to ENTER.
+- Bypass the hard fee/IL or drift floors, sizing caps, confidence floor,
+  rebalance range gate, or the `risk.evaluate` chain.
 
-It may never increase confidence or promote a non-ENTER action to ENTER.
+Deterministic EXITs never require a proposal. See
+[agent-harness.md](agent-harness.md) for the full safety order.

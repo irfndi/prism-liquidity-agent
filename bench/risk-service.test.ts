@@ -5,19 +5,17 @@ import {
   evaluateAgentProposal,
   evaluateAgentRebalanceCapitalGates,
 } from "../engine/risk-service.js";
-import { buildProposalPrompt } from "../engine/agent-service.js";
-import { parseProposalResponse } from "../engine/proposal-schema.js";
+import { parseQueuedProposal } from "../engine/proposal-schema.js";
 import type { RiskContext } from "../engine/services.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import type { AgentDecision, AgentProposal, Position } from "../engine/types.js";
-import type { AgentRuntimeContext } from "../engine/agent-transport.js";
 
 function makeProposal(
   overrides: Partial<AgentProposal> & { action: AgentProposal["action"]; poolAddress: string },
 ): AgentProposal {
   return {
     proposalId: "p-1",
-    source: "sync-prompt",
+    source: "cli",
     confidence: 0.8,
     reasoning: "test",
     proposedAt: Date.now(),
@@ -110,37 +108,12 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     feeDensityCooldownMinMs: 60 * 60 * 1000,
     feeDensityHighPct: 0.005,
     feeDensityLowPct: 0.0005,
-    agentiveMode: false,
-    agentRuntime: "none",
-    agentAcpCommand: "hermes",
-    agentAcpArgs: ["acp"],
-    agentGatewayUrl: "",
-    agentGatewayToken: "",
-    agentPromptTimeoutMs: 15_000,
-    agentVetoTimeoutMs: 15_000,
-    agentCheckinIntervalMs: 3_600_000,
-    agentCheckinOnEvents: true,
-    agentCheckinIncludeHistory: true,
-    agentCheckinMaxPositions: 10,
-    agentOpenclawWebhookUrl: "",
-    agentHermesApiUrl: "",
-    agentOpenclawWebhookToken: "",
-    agentHermesApiToken: "",
     agentHttpPort: 0,
-    agentMcpEnabled: false,
-    agentProposalMode: "veto",
-    agentProposalToken: "",
-    agentApprovalToken: "",
-    agentProposalTimeoutMs: 15_000,
-    agentProposalMaxBatchSize: 10,
+    agentProposalMode: "autonomous",
     agentProposalMaxQueueSize: 50,
     agentProposalStaleMs: 300_000,
-    agentProposalBackoffBaseMs: 60_000,
-    agentProposalBackoffMaxMs: 3_600_000,
     agentProposalMaxPositionSizePct: 0.4,
     agentProposalMinConfidence: 0.65,
-    agentProposalCircuitBreakerThreshold: 5,
-    agentProposalCircuitBreakerCooldownMs: 300_000,
     evolutionInterval: 5,
     evolutionMaxChangePct: 0.2,
     signalWeightWindowDays: 30,
@@ -907,42 +880,33 @@ describe("evaluateAgentProposal", () => {
 });
 
 describe("proposal template echo end-to-end", () => {
-  const makePromptCtx = (decision: AgentDecision): AgentRuntimeContext =>
-    asOwner<AgentRuntimeContext>({
-      decision,
-      pool: {
-        address: decision.poolAddress,
-        tokenXSymbol: "SOL",
-        tokenYSymbol: "USDC",
-        tvlUsd: 100_000,
-        volume24hUsd: 50_000,
-        fees24hUsd: 500,
-        apr: 12,
-      },
-      metrics: {
-        feeIlRatio: 1.5,
-        volumeAuthenticity: 0.9,
-        binUtilization: 0.5,
-        tvlVelocity: 0.01,
-      },
-      warnings: [],
-      recentDecisions: [],
-      hasOpenPosition: decision.action === "REBALANCE" || decision.action === "EXIT",
-    });
-
-  // Simulate a faithful advisor: take the prompt's response template and
-  // substitute only the action and confidence it is proposing.
+  // Simulate a faithful harness advisor: echo the deterministic decision's
+  // executable fields back as a queued proposal JSON (what `prism propose`
+  // receives), then validate through the same parser the CLI/MCP path uses.
   const echoTemplate = (decision: AgentDecision): AgentProposal => {
-    const prompt = buildProposalPrompt(decision, makePromptCtx(decision));
-    const template = prompt.slice(prompt.indexOf('{"action"'), prompt.lastIndexOf("}") + 1);
-    const json = template.replace(/"action": "[^"]+"/, `"action": "${decision.action}"`);
-    return Effect.runSync(parseProposalResponse(json, decision.action));
+    const json = JSON.stringify({
+      action: decision.action,
+      poolAddress: decision.poolAddress,
+      confidence: decision.confidence,
+      ...(decision.positionSizeUsd !== undefined && {
+        positionSizeUsd: decision.positionSizeUsd,
+      }),
+      ...(decision.rebalanceParams !== undefined && {
+        rebalanceParams: {
+          lowerBinId: decision.rebalanceParams.newLowerBinId,
+          upperBinId: decision.rebalanceParams.newUpperBinId,
+        },
+      }),
+      reasoning: decision.reasoning,
+    });
+    const parsed = Effect.runSync(parseQueuedProposal(json, "echo-id", "mcp"));
+    return { ...parsed, originalAction: decision.action };
   };
 
   it("a faithful template echo of a low-confidence HOLD passes the waiver", () => {
     const decision: AgentDecision = {
       action: "HOLD",
-      poolAddress: "pool1",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
       reasoning: "deterministic",
     };
@@ -951,7 +915,7 @@ describe("proposal template echo end-to-end", () => {
     expect(proposal.rebalanceParams).toBeUndefined();
     const result = evaluateAgentProposal(
       proposal,
-      makeContext({ originalDecision: decision }),
+      makeContext({ poolAddress: decision.poolAddress, originalDecision: decision }),
       makeConfig(),
     );
     expect(result.valid).toBe(true);
@@ -960,7 +924,7 @@ describe("proposal template echo end-to-end", () => {
   it("a faithful template echo of a low-confidence ENTER preserves the size and passes the waiver", () => {
     const decision: AgentDecision = {
       action: "ENTER",
-      poolAddress: "pool1",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
       reasoning: "deterministic",
       positionSizeUsd: 2_500,
@@ -969,7 +933,7 @@ describe("proposal template echo end-to-end", () => {
     expect(proposal.positionSizeUsd).toBe(2_500);
     const result = evaluateAgentProposal(
       proposal,
-      makeContext({ originalDecision: decision }),
+      makeContext({ poolAddress: decision.poolAddress, originalDecision: decision }),
       makeConfig(),
     );
     expect(result.valid).toBe(true);
@@ -979,7 +943,7 @@ describe("proposal template echo end-to-end", () => {
   it("a faithful template echo of a low-confidence REBALANCE round-trips the bin range and passes the waiver", () => {
     const decision: AgentDecision = {
       action: "REBALANCE",
-      poolAddress: "pool1",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
       reasoning: "deterministic",
       rebalanceParams: { newLowerBinId: 500, newUpperBinId: 520, slippageBps: 50 },
@@ -990,10 +954,11 @@ describe("proposal template echo end-to-end", () => {
     const result = evaluateAgentProposal(
       proposal,
       makeContext({
+        poolAddress: decision.poolAddress,
         openPositions: [
           {
             id: "pos-1",
-            poolAddress: "pool1",
+            poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
             poolName: "SOL/USDC",
             lowerBinId: 490,
             upperBinId: 530,

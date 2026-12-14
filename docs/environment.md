@@ -204,19 +204,24 @@ that profile vs the mass features above).
 | `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS` | `POOL_PNL_KILL_SWITCH_COOLDOWN_MS` (48h)               | Cooldown duration for a consecutive-loss trip; defaults to the resolved trailing-sum cooldown unless overridden. |
 | `FARM_REWARDS_ENABLED`        | `true`                                                             | Master switch for periodic LM farm reward claims (live only). Scoring stays farm-aware regardless. See Farm rewards. |
 | `RECONCILE_ADOPT_EXTERNAL_POSITIONS` | `true`                                                      | Adopt wallet positions opened outside Prism (manual UI trades) into tracking during reconcile on ANY pool, not only scan-set pools. `false` restores scan-only adoption: unwatched external positions are skipped with a one-time warning per position. |
-| `AGENTIC_MODE`                | `false`                                                            | Enable agent runtime overlay.                                                                                      |
-| `AGENT_MCP_ENABLED`           | `false`                                                            | Expose stdio MCP server.                                                                                           |
-| `AGENT_HTTP_PORT`             | `0`                                                                | Local HTTP status port (`0` = disabled).                                                                           |
+| `AGENT_HTTP_PORT`             | `0`                                                                | Read-only local HTTP status port (GET-only: `/health` `/status` `/positions` `/decisions` `/config` `/agent-policy`; `0` = disabled). Writes go through the `prism propose` / `prism mcp` DB queue, never HTTP. |
 | `COPY_SIGNALS_ENABLED`        | `false`                                                            | Consume the copy-trading signal feed (advisory confidence boost, capped).                                          |
 | `COPY_SIGNALS_ENDPOINT`       | `""`                                                               | Feed URL served by `prism copy-feed` (e.g. `http://127.0.0.1:18793/signals`).                                       |
 | `COPY_SIGNALS_TOKEN`          | `""`                                                               | Bearer token. Must equal the `COPY_SIGNALS_TOKEN` of `prism copy-feed`, which requires it on every request (GET and POST). The engine sends `Authorization: Bearer <token>` when non-empty — but only over HTTPS or to a loopback HTTP endpoint (never cleartext to a remote host). If empty, the engine sends no header and a `prism copy-feed` server rejects the request with 401 (fail-open: no boost). |
 | `COPY_SIGNAL_WALLETS`         | `""`                                                               | Comma-separated wallet allowlist whose signals count.                                                              |
-| `AGENT_PROMPT_TIMEOUT_MS`     | `60000`                                                            | Prompt/check-in timeout (min 1000). 60s default because first-token latency for slow models can exceed 15s; raise for slower runtimes. |
-| `AGENT_VETO_TIMEOUT_MS`       | `AGENT_PROMPT_TIMEOUT_MS`                                         | Inline veto-review timeout (veto overlay only). Defaults to `AGENT_PROMPT_TIMEOUT_MS`; clamped to [1000, 300000], then capped at ¼ of `SCAN_INTERVAL_MS` (`capAdvisoryTimeoutMs`) — the veto runs inline per pool, so a budget larger than the cadence delays every later pool and any EXIT queued behind it. |
-| `AGENT_PROPOSAL_MODE`         | `veto`                                                             | `veto` \| `suggest` \| `supervised` \| `full` (see Agent runtime overlay).                                         |
-| `AGENT_PROPOSAL_TOKEN`        | `""`                                                               | Bearer token for `/propose` enqueue. Empty disables enqueue.                                                       |
-| `AGENT_APPROVAL_TOKEN`        | `""`                                                               | Bearer token for `/approve` / MCP approve. Required for supervised; no fallback to proposal token.                 |
-| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50`                                                             | Max pending proposals in the in-memory queue.                                                                      |
+| `AGENT_PROPOSAL_MODE`         | `autonomous`                                                       | External-harness proposal mode: `autonomous` (stored, never applied) \| `supervised` (`ENTER`/`REBALANCE` need a human-approved queued proposal via `prism approve`; deterministic `EXIT` free). Any other value falls back to `autonomous`. See Agent runtime overlay. |
+| `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50`                                                             | Max non-expired pending/approved proposals retained in the DB queue (enqueue beyond it is rejected `queue_full`). |
+| `AGENT_PROPOSAL_STALE_MS`     | `1800000`                                                          | How long a proposal stays valid for approval/application (30 min default — a human approval loop needs longer than the old sync advisor's 5 min; stale approvals are refused at the `prism approve` boundary). |
+| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4`                                                      | Max position size as a fraction of portfolio a proposal may request (further capped by per-pool allocation). |
+| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65`                                                           | Minimum confidence for an agent proposal (preserve/defensive-downgrade waivers apply on apply). |
+| `AGENT_INSTANCE_ID`           | `primary`                                                          | Autonomous-mode instance id (must not be blank); scopes autonomous identities, not harness control. |
+| `SYSTEMONE_ENABLED`           | `false`                                                            | System One (Clef-2) shadow consult. Shadow/advisory only — never drives `ENTER`/`EXIT`. Needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (Workers AI REST direct from the local process, no Worker deploy). |
+| `SYSTEMONE_TIMEOUT_MS`        | `10000`                                                            | Per-attempt System One timeout (ms, 1000–60000). |
+| `SYSTEMONE_CACHE_TTL_MS`      | `2700000` (45 min)                                                 | Verdict cache TTL — the model's effective cadence, decoupled from the scan loop. Lower = higher cadence/cost; never changes authority. |
+| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false`                                                          | Paper-only soft gate: halve a normal-lane `ENTER` when regime-stress ≥ threshold. Never vetoes, never touches runner/launch lanes, fail-open. |
+| `SYSTEMONE_STRESS_HALVE_THRESHOLD` | `0.35`                                                         | Regime-stress threshold for the paper halve (A-tune→B-validate). |
+| `CLOUDFLARE_ACCOUNT_ID`       | `""`                                                               | Cloudflare account id for the Workers AI System One endpoint. Empty = System One skipped. |
+| `CLOUDFLARE_API_TOKEN`        | `""`                                                               | Cloudflare API token (Workers AI). Empty = System One skipped. |
 | `AUTO_UPDATE`                 | `true`                                                             | Check for releases periodically.                                                                                   |
 | `UPDATE_CHANNEL`              | `stable`                                                           | `stable`, `beta`, `dev` or `canary`.                                                                               |
 | `PRISM_CONFIG_DIR`            | `~/.config/prism`                                                  | Override the shared credentials and config directory. Explicitly exporting it (and `PRISM_DATA_DIR`) wins over the source-checkout `.env` pin — this is the multi-profile isolation lever (see below). |
@@ -284,29 +289,19 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `AGENT_ACP_ARGS` | `acp` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_ACP_COMMAND` | `hermes` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_CHECKIN_INCLUDE_HISTORY` | `true` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_CHECKIN_INTERVAL_MS` | `3600000` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_CHECKIN_MAX_POSITIONS` | `10` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_CHECKIN_ON_EVENTS` | `true` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_GATEWAY_TOKEN` | `` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_GATEWAY_URL` | `ws://127.0.0.1:18789` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_HERMES_API_TOKEN` | `` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_HERMES_API_URL` | `` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_INSTANCE_ID` | `primary` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_OPENCLAW_WEBHOOK_TOKEN` | `` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_OPENCLAW_WEBHOOK_URL` | `` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_BACKOFF_BASE_MS` | `60000` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_BACKOFF_MAX_MS` | `3600000` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_CIRCUIT_BREAKER_COOLDOWN_MS` | `300000` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_CIRCUIT_BREAKER_THRESHOLD` | `5` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_MAX_BATCH_SIZE` | `10` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_STALE_MS` | `300000` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_PROPOSAL_TIMEOUT_MS` | `15000` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
-| `AGENT_RUNTIME` | `auto` | Agent runtime tuning; inert until AGENTIC_MODE=true. |
+| `AGENT_INSTANCE_ID` | `primary` | Autonomous-mode identity scope for harness proposals. |
+| `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4` | Harness proposal queue tuning (see docs/agent-harness.md). |
+| `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65` | Harness proposal queue tuning. |
+| `AGENT_PROPOSAL_STALE_MS` | `1800000` | Harness proposal queue tuning. |
+| `COINGECKO_API_KEY` | `` | Optional CoinGecko key for price fallback; empty = keyless. |
+| `DEFILLAMA_COINS_API_URL` | `` | Base-URL override for the DefiLlama coins API; empty = built-in default. |
+| `DEXSCREENER_API_URL` | `` | Base-URL override for the DexScreener API; empty = built-in default. |
+| `DEXSCREENER_TOKEN_API_URL` | `` | Base-URL override for the DexScreener token API; empty = built-in default. |
+| `JUPITER_API_KEY` | `` | Optional Jupiter API key (keyed/keyless pace identically in code). |
+| `PRISM_API_URL` | `` | Prism Cloud API base URL override (alerts/feedback); empty = built-in default. |
+| `PRISM_CREDENTIALS_FILE` | `` | Credentials file path override; empty = `<config-dir>/credentials.json`. |
+| `PRISM_VEC0_PATH` | `` | sqlite-vec extension path override; empty = bundled/embedded fallback. |
+| `RUGCHECK_API_URL` | `` | Base-URL override for the RugCheck API; empty = built-in default. |
 | `AUTO_COMPOUND_FEES` | `false` | See engine/config-service.ts for semantics; default from code. |
 | `CANDIDATE_MIN_HEALTHY_SCANS` | `6` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `CANDIDATE_MIN_OBSERVATION_MS` | `3600000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
