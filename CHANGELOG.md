@@ -4,6 +4,12 @@ All notable changes to Prism are documented here.
 
 ## [Unreleased]
 
+### Added (v0.4.0)
+
+- **CLI/MCP harness control + System One (Clef-2).** Jev renamed to System One (Cloudflare Workers AI REST direct from the local process, `SYSTEMONE_CACHE_TTL_MS` verdict-cache cadence, shadow-only + paper stress-halve soft gate). Sync ACP/OpenClaw/Hermes transports deleted; harness writes go through the `prism propose` → human `prism approve` DB queue (`proposals` table, migration v36) and the in-tree `prism mcp` stdio server (no approve tool). `AGENT_PROPOSAL_MODE` collapsed to `autonomous | supervised`; EXIT is never held.
+- **Layered config overhaul + versioned migration.** One boolean parser and warn-don't-silently-fallback validation (`validatedBoolean/Enum/Number` + warnings collector, surfaced by `prism doctor`), known-keys registry, band-inversion guards, empty-as-unset layering, DB specs for string/enum/pubkey-list knobs. Setup/postinstall no longer pin strategy defaults into `.env` (they shadowed profiles); blank watchlist defaults to market-scan; `prism dev` exits when no pool source is configured. New profiles: `paper-fallen-angel`, `paper-rotation`, `paper-autonomous-shadow` (lane classification in `docs/environment.md`).
+- **BREAKING (config v0 → v1): `prism config migrate`.** Existing boxes must migrate: secrets stay in `.env`, tuning moves to `config.yaml`, default-equal pins and empty keys drop, unknown keys are quarantined, `JEV_*` renames to `SYSTEMONE_*`, `AGENT_PROPOSAL_MODE` values map (`veto`/`suggest` → `autonomous`, `full` → `supervised`), deleted `AGENT_*`/transport/credential keys are quarantined. Below v1 the migrate gate refuses to apply (exit 2, no writes) until a human passes `--acknowledge-breaking` after reviewing `--dry-run`; `--rollback` restores timestamped backups. See `docs/environment.md` → "Migrating an existing box".
+
 ### Changed
 
 - **Measured cost model (fee-capture audit).** Entry-prep swap costs (slippage + Jupiter `meta.fee`) are now booked into `entry_overhead_usd` (prep settled before the adapter snapshot and previously never entered PnL); `REBALANCE_GAS_COST_SOL` default 0.01 → 0.00003 and harvest floor $1 → $0.02 (measured base-fee tx costs — the old phantom gas made compounding a no-op); harvest gate fails closed on unpriceable pending; claim polling negative-cached; accumulate-conversion shortfall debited; farm rewards booked net of Token-2022 transfer fees.
