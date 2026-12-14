@@ -928,6 +928,14 @@ export interface AppConfig {
    *  audited [min-ticket] decision — sizes are never raised to meet it.
    *  On-chain taxonomy: sub-$10 PF 0.58, $10–25 PF 0.77, $25–100 PF 1.03. */
   readonly minEntrySizeUsd?: number;
+  /** AX-X exit-impact probe master switch (default true). Hot-window and
+   *  runner/launch ENTERs quote a Jupiter sell of the worst-case exit leg;
+   *  a quote failure/unpriceable leg proceeds fail-open. */
+  readonly exitImpactEnabled?: boolean;
+  /** AX-X exit-impact ceiling as a fraction (default 0.05). A quoted sell
+   *  impact strictly above this skips the entry with an audited
+   *  [exit-impact] decision (capacity-style skip, no backoff). */
+  readonly exitImpactMaxPct?: number;
   /** SOL entry floor in lamports (default 180_000_000 = 0.18 SOL). */
   readonly solMinEntryLamports?: number;
   /** SOL kept unspendable as gas reserve, in lamports (default 20_000_000). */
@@ -1246,6 +1254,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "ENTRY_STRATEGY_TYPE",
   "EVOLUTION_INTERVAL",
   "EVOLUTION_MAX_CHANGE_PCT",
+  "EXIT_IMPACT_ENABLED",
+  "EXIT_IMPACT_MAX_PCT",
   "EXPECTED_PROFIT_HOLDING_MS",
   "EXPECTED_PROFIT_MIN_NET_USD",
   "FALLEN_ANGEL_ENABLED",
@@ -2375,6 +2385,9 @@ const loadConfig = Effect.gen(function* () {
   );
   // AX-X min ticket: 0 = disabled (preserves legacy behavior exactly).
   const minEntrySizeUsd = yield* validatedNumber("MIN_ENTRY_SIZE_USD", 0, 0, 100_000);
+  // AX-X exit-impact probe (hot-window/runner lanes): quote-only, fail-open.
+  const exitImpactEnabled = yield* validatedBoolean("EXIT_IMPACT_ENABLED", true);
+  const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
   const solMinEntryLamports = yield* validatedNumber(
     "SOL_MIN_ENTRY_LAMPORTS",
     0,
@@ -3565,6 +3578,8 @@ const loadConfig = Effect.gen(function* () {
     maxEntrySizeUsd,
     entrySizeFloorUsd,
     minEntrySizeUsd,
+    exitImpactEnabled,
+    exitImpactMaxPct,
     solMinEntryLamports,
     solGasReserveLamports,
     solWrapBufferLamports,

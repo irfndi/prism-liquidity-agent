@@ -294,6 +294,11 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     ilProtectionEnabled: false,
     ilDominanceExitFactor: 2,
     ilDominanceMinUsd: 5,
+    // Pinned false (production default true) so the exit-impact probe never
+    // spends a Jupiter quote in the existing program suites; feature tests
+    // enable it explicitly.
+    exitImpactEnabled: false,
+    exitImpactMaxPct: 0.05,
     dustExitUsd: 5,
     // Pinned false (production default is true) so the token-risk overlay never
     // fires for the existing ~80 test files; feature tests enable it explicitly.

@@ -107,6 +107,15 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 100000,
     default: 0,
   },
+  { envKey: "EXIT_IMPACT_ENABLED", kind: "boolean", field: "exitImpactEnabled" },
+  {
+    envKey: "EXIT_IMPACT_MAX_PCT",
+    kind: "number",
+    field: "exitImpactMaxPct",
+    min: 0,
+    max: 1,
+    default: 0.05,
+  },
   {
     envKey: "SOL_MIN_ENTRY_LAMPORTS",
     kind: "number",
