@@ -8,7 +8,7 @@
  * must not arm the core_data_unavailable safety pause).
  */
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { program } from "../engine/program.js";
 import { SOL_MINT } from "../engine/constants.js";
 import {
@@ -193,7 +193,18 @@ describe("SCAN_CYCLE_BUDGET_MS program loop integration", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(1_100));
+      const fiber = yield* Effect.forkChild(program);
+      const deadline = Date.now() + 5_000;
+      // Wait for the two completed cycles deterministically; coverage runs are
+      // slower than the 120ms scan interval and a fixed sleep flaked.
+      while (Date.now() < deadline) {
+        const completes = logs
+          .map(cycleCompletePayload)
+          .filter((payload): payload is CycleCompletePayload => payload !== null).length;
+        if (completes >= 2) break;
+        yield* Effect.sleep(25);
+      }
+      yield* Fiber.interrupt(fiber);
       const db = yield* DbService;
       const pause = yield* db
         .getSafetyPause(WALLET, "primary")
