@@ -1763,6 +1763,8 @@ export interface OrphanSettlementSweepInput {
   readonly settlementMaxPendingMs: number;
   readonly settlementDustUsd: number;
   readonly now: number;
+  /** Allowlisted stablecoins are direct cash (like SOL) and must not be sold by settlement jobs. */
+  readonly stablecoinMints?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -1834,10 +1836,22 @@ function isOrphanDust(
 }
 
 /**
+ * Direct-cash wallet mints are never swept into sell jobs: SOL (already native
+ * cash) and allowlisted stablecoins (swapping $1 cash into SOL only burns
+ * slippage). Mirrors program.ts positiveAttributions' direct-cash policy.
+ */
+function isDirectCashWalletMint(
+  mint: string,
+  stablecoinMints: ReadonlySet<string> | undefined,
+): boolean {
+  return mint === SOL_MINT || stablecoinMints?.has(mint) === true;
+}
+
+/**
  * Builds the sweep job for one wallet holding, or null when it must stay put
- * (SOL, empty, owned by an active job, position-backed without
- * stranded-terminal evidence, or dust). A stranded-terminal row is revived in
- * place, selling what the wallet actually holds now.
+ * (direct-cash SOL/stablecoin, empty, owned by an active job, position-backed
+ * without stranded-terminal evidence, or dust). A stranded-terminal row is
+ * revived in place, selling what the wallet actually holds now.
  */
 function nextOrphanSweepJob(
   mint: string,
@@ -1851,8 +1865,9 @@ function nextOrphanSweepJob(
   settlementDustUsd: number,
   settlementMaxPendingMs: number,
   now: number,
+  stablecoinMints: ReadonlySet<string> | undefined,
 ): SettlementJobRecord | null {
-  if (mint === SOL_MINT || holding.amountAtomic <= 0n) return null;
+  if (isDirectCashWalletMint(mint, stablecoinMints) || holding.amountAtomic <= 0n) return null;
   if (activeJobMints.has(mint)) return null;
   // A position-backed mint is still swept when a stranded-terminal job
   // exists for it (issue #201): the terminal job's unspent balance is
@@ -1971,7 +1986,8 @@ export function sweepOrphanSettlements(
         ),
       );
     const candidates = [...holdings.entries()].filter(
-      ([mint, holding]) => mint !== SOL_MINT && holding.amountAtomic > 0n,
+      ([mint, holding]) =>
+        !isDirectCashWalletMint(mint, input.stablecoinMints) && holding.amountAtomic > 0n,
     );
     if (candidates.length === 0) return [];
     const existingJobs = yield* input.db
@@ -2037,6 +2053,7 @@ export function sweepOrphanSettlements(
         input.settlementDustUsd,
         input.settlementMaxPendingMs,
         input.now,
+        input.stablecoinMints,
       );
       if (swept) jobs.push(swept);
     }

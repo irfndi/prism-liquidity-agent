@@ -19,7 +19,7 @@ import {
   persistSweptSettlementJobs,
   sweepOrphanSettlements,
 } from "../engine/autonomous-runtime.js";
-import { SOL_MINT } from "../engine/constants.js";
+import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { deriveRealizedUsd } from "../engine/pnl-audit.js";
 import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
 import type {
@@ -2788,6 +2788,44 @@ describe("issue #166 settlement recovery", () => {
       error: null,
       positionId: expect.stringMatching(/^orphan:/),
     });
+  });
+
+  it("excludes allowlisted stablecoin holdings from the orphan sweep (direct cash, never sold)", async () => {
+    // Given wallet holdings with both a stranded token and allowlisted USDC.
+    // USDC is direct cash (like SOL) and must never be submitted as a sell job.
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      ["stranded-1", { amountAtomic: 1_000_000n, decimals: 6 }],
+      [USDC_MINT, { amountAtomic: 5_000_000n, decimals: 6 }],
+    ]);
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletHoldings: () => Effect.succeed(holdings),
+        getPoolState: () => Effect.fail(new Error("pool unavailable")),
+        getTokenPrices: (mints: readonly string[]) =>
+          Effect.succeed(Object.fromEntries(mints.map((mint) => [mint, 1]))),
+      },
+    );
+    const db = makeDb({
+      listSettlementJobs: () => Effect.succeed([]),
+      getAllPositions: () => Effect.succeed([]),
+    });
+
+    const jobs = await Effect.runPromise(
+      sweepOrphanSettlements({
+        adapter,
+        db,
+        walletAddress: "wallet-1",
+        agentInstanceId: "primary",
+        settlementMaxPendingMs: 3_600_000,
+        settlementDustUsd: 0.1,
+        now: 10_000,
+        stablecoinMints: new Set([USDC_MINT]),
+      }),
+    );
+
+    expect(jobs.map((job) => job.tokenMint)).toEqual(["stranded-1"]);
   });
 
   it("revives a terminal job despite position backing — wallet-held excess wins (issue #201)", async () => {
