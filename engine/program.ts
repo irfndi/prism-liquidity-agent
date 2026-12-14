@@ -57,7 +57,12 @@ import { AuditLive } from "./audit-service.js";
 import { ScreenerLive, type ScreenerConfig } from "./screener-service.js";
 import { DbLive, PRICE_SCALE_MIGRATION_KEY } from "./db-service.js";
 import { RevenueConfigServiceLive } from "./revenue-config-service.js";
-import { AgentStateMutable, initialSnapshot, type PositionSnapshot } from "./state-service.js";
+import {
+  AgentStateMutable,
+  initialAgentPolicyFromConfig,
+  initialSnapshot,
+  type PositionSnapshot,
+} from "./state-service.js";
 import { HttpStatusServerLive } from "./http-status-server.js";
 import { EntryPrepLive } from "./entry-prep-service.js";
 import { shouldDiscoverPools } from "./pool-policy.js";
@@ -8431,6 +8436,12 @@ export const program = Effect.gen(function* () {
     .updateSnapshot({ positions: buildPositionSnapshots(trackedPositions.values()) })
     .pipe(Effect.catch(() => Effect.void));
 
+  // Seed the resolved policy BEFORE exposing the HTTP API so /agent-policy
+  // never reports initialSnapshot defaults on a non-default config.
+  yield* agentState
+    .setAgentPolicy(initialAgentPolicyFromConfig(config))
+    .pipe(Effect.catch(() => Effect.void));
+
   // Start the read-only HTTP status server (proposals go through the
   // DB queue via `prism propose|approve` / `prism mcp`, not HTTP).
   yield* httpStatusServer.start().pipe(Effect.catch(() => Effect.void));
@@ -8494,15 +8505,9 @@ export const program = Effect.gen(function* () {
         })),
         pendingProposals: queuedProposals,
         agentPolicy: {
-          mode: config.agentProposalMode,
+          ...initialAgentPolicyFromConfig(config),
           proposalsQueued: queuedProposals.length,
           lastProposalAt,
-          hardCaps: {
-            maxPositionSizePct: config.agentProposalMaxPositionSizePct,
-            maxRebalanceRangeBins: config.maxRebalanceRangeBins,
-            minProposalConfidence: config.agentProposalMinConfidence,
-            proposalStaleMs: config.agentProposalStaleMs,
-          },
         },
       });
     });
