@@ -92,5 +92,8 @@ export function mergeEnvContent(existing: string, managed: string): string {
   const managedByKey = managedEntriesByKey(managed);
   const out = mergeExistingLines(existing, managedByKey, envValues(existing));
   appendMissingManagedKeys(out, managed);
-  return `${out.join("\n")}\n`;
+  // A trailing newline parses as an empty raw line; adding the final newline
+  // unconditionally would grow the file by one blank line on every re-run.
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out.length === 0 ? "" : `${out.join("\n")}\n`;
 }
