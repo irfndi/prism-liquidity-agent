@@ -53,6 +53,14 @@ updates:
       - dependency-name: "@solana/web3.js"
         update-types:
           - "version-update:semver-major"
+      # @opentui/solid@0.9.17 peers solid-js ^1.9.12 and bundles Solid 1.x
+      # (babel-preset-solid 1.9.16). Solid 2.x breaks the TUI at runtime;
+      # check:toolchain enforces this, and major bumps should not open red PRs
+      # (PR #410 was closed for exactly this). Re-evaluate when OpenTUI ships
+      # a Solid 2-compatible release.
+      - dependency-name: "solid-js"
+        update-types:
+          - "version-update:semver-major"
 
   # Cloudflare subproject PAUSED (2026-12-13): workers are frozen/undeployed
   # (sunset 2026-09-18, no CI job covers /cloudflare), so weekly bumps only
