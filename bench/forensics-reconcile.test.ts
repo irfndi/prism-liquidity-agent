@@ -203,6 +203,15 @@ describe("withHeliusApiKeyForRpc (credential scoping)", () => {
     expect(withHeliusApiKeyForRpc(url, "secret-key")).toBe(url);
   });
 
+  it("rejects credential-bearing plaintext http Helius URLs instead of forwarding them", () => {
+    expect(() =>
+      withHeliusApiKeyForRpc("http://mainnet.helius-rpc.com/?api-key=old", "secret-key"),
+    ).toThrow(/https:\/\//);
+    expect(() =>
+      withHeliusApiKeyForRpc("http://mainnet.helius-rpc.com/?apiKey=old", "secret-key"),
+    ).toThrow(/https:\/\//);
+  });
+
   it("preserves existing query parameters on Helius URLs", () => {
     const out = new URL(
       withHeliusApiKeyForRpc("https://mainnet.helius-rpc.com/?foo=bar", "secret-key"),
