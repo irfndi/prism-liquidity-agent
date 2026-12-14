@@ -1390,7 +1390,8 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
     // Field incident 2026-12-13: the phantom mark was seeded into the daily
     // baseline at rollover; reaping it dropped portfolio value by the mark
     // and false-triggered the 10% daily_drawdown pause for the rest of the
-    // day. The reap must subtract the mark from the baseline instead.
+    // day. The reap must subtract the mark from the baseline instead. The
+    // position entered before today's seed instant, so its mark WAS seeded.
     const exitSpy = vi.fn(() =>
       Effect.succeed({
         txSignature: "empty-reap",
@@ -1430,6 +1431,9 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
           positionPubKey: "pos-phantom",
           depositedUsd: 1_000,
           currentValueUsd: 1_000,
+          // Entered an hour before today's UTC-midnight baseline seed, so
+          // the phantom mark was part of the seeded equity.
+          timestamp: Date.parse(`${today}T00:00:00.000Z`) - 3_600_000,
         }),
       );
       yield* Effect.raceFirst(program, Effect.sleep(2_000));

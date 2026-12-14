@@ -6591,7 +6591,7 @@ function fireEmptyReapBaselineHook(
   exitResultData: LiveExitResultData | null,
 ): Effect.Effect<void, never> {
   if (exitResultData?.isEmptyReap !== true || deps.onEmptyReap === undefined) return Effect.void;
-  return deps.onEmptyReap({ markUsd: pos.currentValueUsd });
+  return deps.onEmptyReap({ markUsd: pos.currentValueUsd, positionTimestampMs: pos.timestamp });
 }
 
 /** Live EXIT: rotation-arm gate, planned op, on-chain close, settlement/ledger paths. */
@@ -6628,7 +6628,9 @@ function executeLiveExit(
       };
     }
     // Phantom-mark exclusion: an empty reap proves the position held zero
-    // liquidity on-chain, so its last mark was never wallet equity. Correct
+    // liquidity on-chain, so its last mark was never wallet equity — but only
+    // if the position predates today's baseline seed was that mark ever in
+    // the baseline (the correction itself enforces the seed guard). Correct
     // the daily baseline now (before either close path settles) so the
     // mark's disappearance cannot false-trigger the daily drawdown pause.
     yield* fireEmptyReapBaselineHook(deps, pos, exitResultData);
@@ -6759,8 +6761,12 @@ export function executeLive(
     unpricedExitWarnedPools?: Set<string>;
     /** Fired once when a tracked position closes via the empty-reap path
      *  (zero withdrawn on-chain): the caller excludes the position's last
-     *  mark from the daily drawdown baseline. Absent → no correction. */
-    onEmptyReap?: (input: { readonly markUsd: number }) => Effect.Effect<void, never>;
+     *  mark from the daily drawdown baseline, only when the position
+     *  predates the baseline seed instant. Absent → no correction. */
+    onEmptyReap?: (input: {
+      readonly markUsd: number;
+      readonly positionTimestampMs: number;
+    }) => Effect.Effect<void, never>;
     autonomous?: AutonomousExecutionContext;
     candidateId?: string;
     /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
@@ -7310,9 +7316,16 @@ export const program = Effect.gen(function* () {
   // from today's baseline and persist immediately, but only when the reap
   // day matches the baseline day (a stale prior-day baseline is reseeded
   // from the post-reap portfolio at rollover, so touching it would
-  // double-subtract). Pure paper closes never reach the live executor's
-  // empty-reap path, so paper baselines are untouched by construction.
-  const correctDailyBaselineForEmptyReap = (markUsd: number): Effect.Effect<void, never> =>
+  // double-subtract) AND the position predates the baseline seed instant
+  // (start of the baseline UTC day) — a position entered/adopted after the
+  // seed was never in the seeded equity, so subtracting its mark would
+  // silently weaken drawdown protection. Pure paper closes never reach the
+  // live executor's empty-reap path, so paper baselines are untouched by
+  // construction.
+  const correctDailyBaselineForEmptyReap = (input: {
+    readonly markUsd: number;
+    readonly positionTimestampMs: number;
+  }): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       const reapDayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
       const reapDay = new Date(reapDayStart).toISOString().slice(0, 10);
@@ -7320,8 +7333,9 @@ export const program = Effect.gen(function* () {
         baselineDay: dailyBaselineDay,
         baselineEquityUsd: dailyBaselineEquityUsd,
         reapDay,
-        reapMarkUsd: markUsd,
+        reapMarkUsd: input.markUsd,
         isEmptyReap: true,
+        positionTimestampMs: input.positionTimestampMs,
       });
       if (!corrected.adjusted) return;
       dailyBaselineEquityUsd = corrected.equityUsd;
@@ -17550,7 +17564,8 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
-                  onEmptyReap: ({ markUsd }) => correctDailyBaselineForEmptyReap(markUsd),
+                  onEmptyReap: ({ markUsd, positionTimestampMs }) =>
+                    correctDailyBaselineForEmptyReap({ markUsd, positionTimestampMs }),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
@@ -17627,7 +17642,8 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
-                  onEmptyReap: ({ markUsd }) => correctDailyBaselineForEmptyReap(markUsd),
+                  onEmptyReap: ({ markUsd, positionTimestampMs }) =>
+                    correctDailyBaselineForEmptyReap({ markUsd, positionTimestampMs }),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
