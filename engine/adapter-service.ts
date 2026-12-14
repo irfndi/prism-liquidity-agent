@@ -2392,6 +2392,126 @@ function priceExitLegs(
   };
 }
 
+/** Native-SOL direct component: balance delta (SOL leg + rent refund − exit fees) at the exit SOL price. */
+function nativeDirectLegUsd(input: {
+  readonly beforeNativeSol: bigint | null;
+  readonly afterNativeSol: bigint | null;
+  readonly solSnapshotAtomic: string;
+  readonly solPriceUsd: number | undefined;
+}): number | null {
+  if (input.beforeNativeSol === null || input.afterNativeSol === null) return null;
+  const delta = input.afterNativeSol - input.beforeNativeSol;
+  if (delta < 0n) return null;
+  if (delta === 0n) return snapshotIsPositive(input.solSnapshotAtomic) ? null : 0;
+  const price = usablePrice(input.solPriceUsd);
+  if (price === null) return null;
+  const usd = atomicToUnits(delta, 9) * price;
+  return Number.isFinite(usd) && usd >= 0 ? usd : null;
+}
+
+/** USD of one withdrawn leg when it is direct cash (allowlisted stablecoin), else 0. Null when unpriceable. */
+function stableLegDirectUsd(input: {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  readonly decimals: number;
+  readonly priceUsd: number | undefined;
+  readonly stablecoinMints: ReadonlySet<string>;
+}): number | null {
+  if (input.mint === SOL_MINT || !input.stablecoinMints.has(input.mint)) return 0;
+  let amount: bigint;
+  try {
+    amount = BigInt(input.amountAtomic);
+  } catch {
+    return null;
+  }
+  if (amount === 0n) return 0;
+  if (amount < 0n) return null;
+  const price = usablePrice(input.priceUsd);
+  if (price === null) return null;
+  const usd = atomicToUnits(amount, input.decimals) * price;
+  return Number.isFinite(usd) && usd >= 0 ? usd : null;
+}
+
+/** USD of swept rewards that are direct cash (allowlisted stablecoin mints only; the rest settle via jobs). */
+function stableRewardDirectUsd(
+  sweptRewards: ReadonlyArray<{ readonly mint: string; readonly amountUsd: number | null }>,
+  stablecoinMints: ReadonlySet<string>,
+): number | null {
+  let total = 0;
+  for (const reward of sweptRewards) {
+    if (!stablecoinMints.has(reward.mint)) continue;
+    if (reward.amountUsd === null || !Number.isFinite(reward.amountUsd) || reward.amountUsd < 0) {
+      return null;
+    }
+    total += reward.amountUsd;
+  }
+  return Number.isFinite(total) ? total : null;
+}
+
+export interface DirectLegProceedsInput {
+  readonly beforeNativeSol: bigint | null;
+  readonly afterNativeSol: bigint | null;
+  /** SDK snapshot atomic of the SOL pool leg ("0" when the pool has no SOL leg). */
+  readonly solSnapshotAtomic: string;
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly withdrawnXAtomic: string;
+  readonly withdrawnYAtomic: string;
+  readonly decimalsX: number;
+  readonly decimalsY: number;
+  readonly priceX: number | undefined;
+  readonly priceY: number | undefined;
+  readonly solPriceUsd: number | undefined;
+  readonly stablecoinMints: ReadonlySet<string>;
+  readonly sweptRewards: ReadonlyArray<{
+    readonly mint: string;
+    readonly amountUsd: number | null;
+  }>;
+}
+
+/**
+ * Direct-leg cash proceeds returned by the close transaction that settlement
+ * jobs will NOT sell: the native SOL delta (SOL leg unwrap + position/bin
+ * rent refund − exit tx fees), every allowlisted-stablecoin withdrawn leg at
+ * exit pricing, and stablecoin swept rewards. Non-stable token legs and
+ * rewards are excluded — they are sold by settlement jobs whose post-swap
+ * outputs enter the settlement composition separately. Any unmeasurable or
+ * unpriceable direct component nulls the total (both-legs-or-NULL).
+ */
+export function computeDirectLegProceedsUsd(input: DirectLegProceedsInput): number | null {
+  const nativeUsd = nativeDirectLegUsd(input);
+  const legXUsd = stableLegDirectUsd({
+    mint: input.tokenXMint,
+    amountAtomic: input.withdrawnXAtomic,
+    decimals: input.decimalsX,
+    priceUsd: input.priceX,
+    stablecoinMints: input.stablecoinMints,
+  });
+  const legYUsd = stableLegDirectUsd({
+    mint: input.tokenYMint,
+    amountAtomic: input.withdrawnYAtomic,
+    decimals: input.decimalsY,
+    priceUsd: input.priceY,
+    stablecoinMints: input.stablecoinMints,
+  });
+  const rewardUsd = stableRewardDirectUsd(input.sweptRewards, input.stablecoinMints);
+  if (nativeUsd === null || legXUsd === null || legYUsd === null || rewardUsd === null) return null;
+  const totalUsd = nativeUsd + legXUsd + legYUsd + rewardUsd;
+  return Number.isFinite(totalUsd) && totalUsd >= 0 ? totalUsd : null;
+}
+
+/** SDK snapshot atomic of the SOL pool leg ("0" when neither leg is SOL). */
+function solSnapshotAtomicFor(input: {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly snapshotXAtomic: string;
+  readonly snapshotYAtomic: string;
+}): string {
+  if (input.tokenXMint === SOL_MINT) return input.snapshotXAtomic;
+  if (input.tokenYMint === SOL_MINT) return input.snapshotYAtomic;
+  return "0";
+}
+
 function requireEntryGas(
   actualSolBalance: bigint,
   requiredLamports: bigint,
@@ -5384,6 +5504,11 @@ export const makeAdapterLive = (
         withdrawnYAtomic: string,
         pendingFeeXAtomic: string,
         pendingFeeYAtomic: string,
+        directLeg: {
+          readonly beforeNativeSol: bigint | null;
+          readonly afterNativeSol: bigint | null;
+          readonly solSnapshotAtomic: string;
+        },
       ) {
         return Effect.gen(function* () {
           const decimalsX = dlmm.tokenX.mint.decimals;
@@ -5392,6 +5517,7 @@ export const makeAdapterLive = (
           const priceMints = [
             tokenXMint,
             tokenYMint,
+            SOL_MINT,
             ...rewardSlots.map((s) => s.mint).filter((m): m is string => m != null),
           ];
           // useFallback: false — the static stable-only fallback map must NOT pass
@@ -5414,10 +5540,27 @@ export const makeAdapterLive = (
             prices[tokenYMint],
           );
           const sweptRewards = yield* priceSweptRewards(rewardSlots, prices);
+          const directLegProceedsUsd = computeDirectLegProceedsUsd({
+            beforeNativeSol: directLeg.beforeNativeSol,
+            afterNativeSol: directLeg.afterNativeSol,
+            solSnapshotAtomic: directLeg.solSnapshotAtomic,
+            tokenXMint,
+            tokenYMint,
+            withdrawnXAtomic,
+            withdrawnYAtomic,
+            decimalsX,
+            decimalsY,
+            priceX: prices[tokenXMint],
+            priceY: prices[tokenYMint],
+            solPriceUsd: prices[SOL_MINT],
+            stablecoinMints: config.stablecoinMints ?? new Set<string>(),
+            sweptRewards,
+          });
           return {
             withdrawnUsd: legs.withdrawnUsd,
             pendingFeeUsd: legs.pendingFeeUsd,
             sweptRewards,
+            directLegProceedsUsd,
           };
         }).pipe(
           Effect.catch(() =>
@@ -5428,6 +5571,8 @@ export const makeAdapterLive = (
               pendingFeeUsd: null as number | null,
               // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
               sweptRewards: [] as ClaimedReward[],
+              // SAFETY: The preceding branch establishes pricing failed closed, so the direct-leg total is null.
+              directLegProceedsUsd: null as number | null,
             }),
           ),
         );
@@ -6697,6 +6842,12 @@ export const makeAdapterLive = (
             // it must never abort or delay removing bleeding liquidity. Any
             // failure resolves the USD legs to null (never 0, never the mark) so
             // the caller books a NULL realized PnL; atomics are always returned.
+            const solSnapshotAtomic = solSnapshotAtomicFor({
+              tokenXMint,
+              tokenYMint,
+              snapshotXAtomic: snapshotWithdrawnXAtomic,
+              snapshotYAtomic: snapshotWithdrawnYAtomic,
+            });
             const accounting = yield* priceExitAccounting(
               dlmm,
               tokenXMint,
@@ -6706,6 +6857,11 @@ export const makeAdapterLive = (
               withdrawnYAtomic,
               pendingFeeXAtomic,
               pendingFeeYAtomic,
+              {
+                beforeNativeSol,
+                afterNativeSol: afterSnapshot.nativeSol,
+                solSnapshotAtomic,
+              },
             );
 
             // Cash spent at entry beyond the deposit (rent + entry fee + wrap)
@@ -6740,6 +6896,7 @@ export const makeAdapterLive = (
               withdrawnUsd,
               grossWithdrawnUsd,
               entryOverheadUsd,
+              directLegProceedsUsd: accounting.directLegProceedsUsd,
               pendingFeeXAtomic,
               pendingFeeYAtomic,
               pendingFeeUsd: accounting.pendingFeeUsd,

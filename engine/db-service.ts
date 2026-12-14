@@ -121,6 +121,12 @@ export interface PositionRecord {
   entryOverheadUsd?: number | null | undefined;
   /** Direct SOL returned by the close transaction, kept separate from swap proceeds. */
   settlementCloseSolProceedsUsd?: number | null | undefined;
+  /**
+   * All direct-leg cash from the close tx (native SOL delta incl. rent refund
+   * + stablecoin legs), kept separate from swap proceeds. NULL on legacy
+   * rows → composition falls back to `settlementCloseSolProceedsUsd` (v35).
+   */
+  settlementDirectLegProceedsUsd?: number | null | undefined;
   /** Durable marker for a close whose chain outcome is not yet known. */
   closePendingVerificationAt?: number | null | undefined;
 }
@@ -597,8 +603,8 @@ export const DbLive = (dbPath?: string) =>
               valuation_anchor_price_usd, valuation_anchor_bin_id, valuation_anchor_value_usd,
               valuation_anchor_quote_price_usd,
               entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
-              settlement_close_sol_proceeds_usd
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -670,6 +676,10 @@ export const DbLive = (dbPath?: string) =>
               settlement_close_sol_proceeds_usd = COALESCE(
                 excluded.settlement_close_sol_proceeds_usd,
                 positions.settlement_close_sol_proceeds_usd
+              ),
+              settlement_direct_leg_proceeds_usd = COALESCE(
+                excluded.settlement_direct_leg_proceeds_usd,
+                positions.settlement_direct_leg_proceeds_usd
               )`,
               pos.positionId,
               pos.poolAddress,
@@ -712,6 +722,7 @@ export const DbLive = (dbPath?: string) =>
               orNull(pos.entrySolPriceUsd),
               orNull(pos.realizedPnlSol),
               orNull(pos.settlementCloseSolProceedsUsd),
+              orNull(pos.settlementDirectLegProceedsUsd),
             );
           }),
 
@@ -2694,6 +2705,7 @@ function rowToPosition(row: DbRow): PositionRecord {
     valuationAnchorQuotePriceUsd: nullableNumberColumn(row.valuation_anchor_quote_price_usd),
     entryOverheadUsd: nullableNumberColumn(row.entry_overhead_usd),
     settlementCloseSolProceedsUsd: nullableNumberColumn(row.settlement_close_sol_proceeds_usd),
+    settlementDirectLegProceedsUsd: nullableNumberColumn(row.settlement_direct_leg_proceeds_usd),
     closePendingVerificationAt: nullableNumberColumn(row.close_pending_verification_at),
     tpLadderJson: nullableTextColumn(row.tp_ladder_json),
     invalidationStopPrice: nullableNumberColumn(row.invalidation_stop_price),

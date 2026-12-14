@@ -445,6 +445,15 @@ export interface AdapterApi {
       withdrawnUsd?: number | null | undefined;
       /** The raw measured withdrawal before the entry-overhead subtraction. */
       grossWithdrawnUsd?: number | null | undefined;
+      /**
+       * Direct-leg cash proceeds returned by the close tx that settlement
+       * jobs will NOT sell: native SOL delta (SOL unwrap + rent refund −
+       * exit fees) valued at the exit SOL price, plus each allowlisted
+       * stablecoin withdrawn leg (and stablecoin swept reward) at exit
+       * pricing. `null` when any direct component is unmeasurable/unpriceable
+       * (both-legs-or-NULL); absent only on legacy mocks / empty reaps.
+       */
+      directLegProceedsUsd?: number | null | undefined;
       entryOverheadUsd?: number | undefined;
       pendingFeeXAtomic?: string | undefined;
       pendingFeeYAtomic?: string | undefined;
@@ -1090,6 +1099,7 @@ export interface DbApi {
     /** Cash spent beyond the deposit (rent + entry fee + wrap). */
     entryOverheadUsd?: number | null | undefined;
     settlementCloseSolProceedsUsd?: number | null | undefined;
+    settlementDirectLegProceedsUsd?: number | null | undefined;
   }) => Effect.Effect<void, Error>;
   readonly getPosition: (positionId: string) => Effect.Effect<
     {
@@ -1134,6 +1144,7 @@ export interface DbApi {
       valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     } | null,
     Error

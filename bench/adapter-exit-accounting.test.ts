@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { excludeSameMintRewards, measureWithdrawalDelta } from "../engine/adapter-service.js";
+import {
+  computeDirectLegProceedsUsd,
+  excludeSameMintRewards,
+  measureWithdrawalDelta,
+} from "../engine/adapter-service.js";
 import { SOL_MINT } from "../engine/constants.js";
 
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -208,5 +212,98 @@ describe("excludeSameMintRewards", () => {
       slots,
     );
     expect(result).toBe("0");
+  });
+});
+
+describe("computeDirectLegProceedsUsd", () => {
+  const CLAUDIA = "CLAUDIAMint111111111111111111111111111111";
+  const STABLES = new Set([USDC]);
+  // CLAUDIA/USDC field shape (2026-12-14): native delta = rent refund net of
+  // exit fees (0.012167 SOL at $100 = $1.2167), USDC leg $6.72724 at face,
+  // CLAUDIA leg job-sold (excluded from direct).
+  const claudiaInput = {
+    beforeNativeSol: 1_000_000_000n,
+    afterNativeSol: 1_000_000_000n + 12_167_000n,
+    solSnapshotAtomic: "0",
+    tokenXMint: CLAUDIA,
+    tokenYMint: USDC,
+    withdrawnXAtomic: "1411005892",
+    withdrawnYAtomic: "6727240",
+    decimalsX: 6,
+    decimalsY: 6,
+    priceX: 0.0122,
+    priceY: 1,
+    solPriceUsd: 100,
+    stablecoinMints: STABLES,
+    sweptRewards: [],
+  };
+
+  it("sums the native rent delta and the stablecoin leg, excluding the job-sold leg (CLAUDIA shape)", () => {
+    expect(computeDirectLegProceedsUsd(claudiaInput)).toBeCloseTo(6.72724 + 1.2167, 8);
+  });
+
+  it("counts the SOL leg once via the native delta on a SOL pool, plus the stable leg", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 1_000_000_000n + 480_000_000n,
+      solSnapshotAtomic: "480000000",
+      tokenXMint: SOL_MINT,
+      tokenYMint: USDC,
+      withdrawnXAtomic: "480000000",
+      withdrawnYAtomic: "5000000",
+      decimalsX: 9,
+      priceX: 100,
+    });
+    // 0.48 SOL × $100 native (incl. rent/fees net) + $5 USDC at face.
+    expect(result).toBeCloseTo(48 + 5, 8);
+  });
+
+  it("adds a priced stablecoin swept reward and ignores job-sold rewards", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      sweptRewards: [
+        { mint: USDC, amountUsd: 0.25 },
+        { mint: "FARM1", amountUsd: 9.99 },
+      ],
+    });
+    expect(result).toBeCloseTo(6.72724 + 1.2167 + 0.25, 8);
+  });
+
+  it("nulls the total when a positive stablecoin leg has no usable price", () => {
+    expect(computeDirectLegProceedsUsd({ ...claudiaInput, priceY: undefined })).toBeNull();
+  });
+
+  it("nulls the total when a stablecoin swept reward is unpriced", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      sweptRewards: [{ mint: USDC, amountUsd: null }],
+    });
+    expect(result).toBeNull();
+  });
+
+  it("nulls the total when the native snapshots are missing or the delta is negative", () => {
+    expect(computeDirectLegProceedsUsd({ ...claudiaInput, beforeNativeSol: null })).toBeNull();
+    expect(
+      computeDirectLegProceedsUsd({ ...claudiaInput, afterNativeSol: 999_000_000n }),
+    ).toBeNull();
+  });
+
+  it("nulls the total on a zero native delta against a positive SOL snapshot (stale cache)", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      afterNativeSol: 1_000_000_000n,
+      solSnapshotAtomic: "540000000",
+    });
+    expect(result).toBeNull();
+  });
+
+  it("prices a zero stablecoin leg at zero without a price", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      withdrawnYAtomic: "0",
+      priceY: undefined,
+    });
+    expect(result).toBeCloseTo(1.2167, 8);
   });
 });

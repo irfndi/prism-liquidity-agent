@@ -4298,19 +4298,26 @@ function warnSettlementMintMismatch(
  * Leg mints are the ADAPTER's lbPair mints (the mints the amounts were
  * measured against); callers gate on `settlementMintMismatch` first, so a
  * positive leg reaching here always carries a verified adapter mint.
+ * Allowlisted-stablecoin legs/rewards are direct cash (counted in the
+ * adapter's direct-leg proceeds), never sold through a settlement job —
+ * swapping already-$1 cash into SOL only pays slippage to lose it.
  */
-function positiveAttributions(exitResultData: LiveExitResultData) {
+function positiveAttributions(
+  exitResultData: LiveExitResultData,
+  stablecoinMints?: ReadonlySet<string>,
+) {
+  const isDirectCash = (mint: string) => mint === SOL_MINT || stablecoinMints?.has(mint) === true;
   const withdrawnLegs = [
     { mint: exitResultData.tokenXMint, amountAtomic: exitResultData.withdrawnXAtomic ?? "0" },
     { mint: exitResultData.tokenYMint, amountAtomic: exitResultData.withdrawnYAtomic ?? "0" },
   ].filter(
     (leg): leg is { mint: string; amountAtomic: string } =>
-      leg.mint !== undefined && leg.mint !== SOL_MINT,
+      leg.mint !== undefined && !isDirectCash(leg.mint),
   );
   return [
     ...withdrawnLegs,
     ...(exitResultData.sweptRewards ?? [])
-      .filter((reward) => reward.mint !== "unknown")
+      .filter((reward) => reward.mint !== "unknown" && stablecoinMints?.has(reward.mint) !== true)
       .map((reward) => ({ mint: reward.mint, amountAtomic: String(reward.amountAtomic) })),
   ].filter(({ amountAtomic }) => isPositiveAtomic(amountAtomic));
 }
@@ -4349,6 +4356,29 @@ function settlementCloseSolProceedsUsd(
   if (amount < 0n || !(exitSolPriceUsd > 0)) return null;
   const proceedsUsd = atomicToUnits(amount, 9) * exitSolPriceUsd;
   return Number.isFinite(proceedsUsd) ? proceedsUsd : null;
+}
+
+/**
+ * Settlement direct-leg stamps for an attributed exit. A real adapter
+ * result carrying `directLegProceedsUsd` wins: a priced total stamps both
+ * columns (close-SOL kept for v35 readers), an explicit null (direct leg
+ * unmeasurable/unpriceable) nulls both so the settlement group stays NULL
+ * instead of composing from the SOL-only leg. Legacy/mock results without
+ * the field keep the v35 stamp, mirrored into the direct column so the
+ * composition reads one value either way.
+ */
+function settlementDirectLegStamp(
+  exitResultData: LiveExitResultData,
+  closeSolProceedsUsd: number | null,
+) {
+  const adapterDirect = exitResultData.directLegProceedsUsd;
+  if (adapterDirect === undefined) {
+    return { directLegProceedsUsd: closeSolProceedsUsd, closeSolProceedsUsd };
+  }
+  if (adapterDirect === null || !Number.isFinite(adapterDirect) || adapterDirect < 0) {
+    return { directLegProceedsUsd: null, closeSolProceedsUsd: null };
+  }
+  return { directLegProceedsUsd: adapterDirect, closeSolProceedsUsd };
 }
 
 /** Persist one exit settlement job (true when stored). */
@@ -4507,13 +4537,13 @@ function settleLiveExitAttribution(
 ): Effect.Effect<{ readonly fatal: string | null }, never> {
   return Effect.gen(function* () {
     const now = Date.now();
-    pos.settlementCloseSolProceedsUsd = settlementCloseSolProceedsUsd(
+    const stamp = settlementDirectLegStamp(
       exitResultData,
-      tokenX,
-      tokenY,
-      liveCycleSolPriceUsd(deps),
+      settlementCloseSolProceedsUsd(exitResultData, tokenX, tokenY, liveCycleSolPriceUsd(deps)),
     );
-    const attributable = positiveAttributions(exitResultData);
+    pos.settlementCloseSolProceedsUsd = stamp.closeSolProceedsUsd;
+    pos.settlementDirectLegProceedsUsd = stamp.directLegProceedsUsd;
+    const attributable = positiveAttributions(exitResultData, deps.stablecoinMints);
     let settlementPersisted = true;
     for (const item of attributable) {
       settlementPersisted = yield* persistExitSettlement(
@@ -5110,6 +5140,14 @@ function unpricedPricing(overheadUnknown: boolean, isEmptyReap: boolean) {
   };
 }
 
+/** Direct-leg provenance field for EXIT metadata, present only when the adapter reported it. */
+function directLegMetadataField(exitResultData: LiveExitResultData | null) {
+  if (exitResultData?.directLegProceedsUsd !== undefined) {
+    return { directLegProceedsUsd: exitResultData.directLegProceedsUsd };
+  }
+  return {};
+}
+
 /** EXIT event metadata: full forensics when pricing is unresolved, PnL alone otherwise. */
 function buildExitMetadata(
   realizedPnlUsd: number | null,
@@ -5128,6 +5166,7 @@ function buildExitMetadata(
   const basis = {
     grossWithdrawnUsd: exitResultData?.grossWithdrawnUsd ?? null,
     entryOverheadUsd: exitResultData?.entryOverheadUsd ?? 0,
+    ...directLegMetadataField(exitResultData),
   };
   const tx = exitTxEvidence(exitResultData);
   const isEmptyReap = exitResultData?.isEmptyReap === true;

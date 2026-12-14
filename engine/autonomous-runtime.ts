@@ -1257,6 +1257,7 @@ interface EffectiveRealizedPosition {
   readonly realizedPnlSol?: number | null | undefined;
   readonly entrySolPriceUsd?: number | null | undefined;
   readonly settlementCloseSolProceedsUsd?: number | null | undefined;
+  readonly settlementDirectLegProceedsUsd?: number | null | undefined;
 }
 
 /**
@@ -1495,6 +1496,19 @@ function isPricedCloseSolProceeds(value: number | null | undefined): boolean {
   return value != null && Number.isFinite(value) && value >= 0;
 }
 
+/**
+ * Direct-leg component of settlement proceeds: the v39 direct-leg total
+ * (native SOL delta incl. rent refund + stablecoin legs) when present,
+ * else the legacy v35 close-SOL leg. Null when neither is priced — the
+ * group then stays NULL rather than fabricating the missing leg.
+ */
+function settlementDirectProceedsUsd(position: EffectiveRealizedPosition): number | null {
+  const directLegUsd = position.settlementDirectLegProceedsUsd;
+  if (directLegUsd != null) return isPricedCloseSolProceeds(directLegUsd) ? directLegUsd : null;
+  const closeSolUsd = position.settlementCloseSolProceedsUsd;
+  return isPricedCloseSolProceeds(closeSolUsd) ? (closeSolUsd ?? null) : null;
+}
+
 /** Every job's output and execution cost is finite, and positive-intent legs sold for positive output. */
 function settlementJobsFullyPriced(
   jobs: ReadonlyArray<SettlementJobRecord & { outputUsd: number; executionCostUsd: number }>,
@@ -1510,14 +1524,17 @@ function settlementJobsFullyPriced(
 /**
  * Settlement-derived realized PnL for a completed group, or null when any
  * component is unpriced. Job output is the post-swap SOL delta for non-SOL
- * legs; the close's direct SOL leg is stored on the position and added once,
- * its rent refund then removed with the measured entry overhead. Settlement
- * slippage already lives in `outputUsd` (the execution-cost terms cancel),
- * while gas, claims, and entry overhead debit proceeds. A priced gross below
- * the measured overhead stays null rather than booking the floored remainder.
- * Both-legs-or-NULL: a job that intended to sell a positive amount but
- * confirmed with $0/non-finite output valued that leg at $0 — filling from
- * the group total would book the missing leg as a loss.
+ * legs; the close's direct legs are stored on the position and added once:
+ * the v39 direct-leg total (native SOL delta incl. rent refund + stablecoin
+ * legs) when present, else the legacy v35 direct SOL leg. The rent refund
+ * inside the direct total is then removed with the measured entry overhead.
+ * Settlement slippage already lives in `outputUsd` (the execution-cost terms
+ * cancel), while gas, claims, and entry overhead debit proceeds. A priced
+ * gross below the measured overhead stays null rather than booking the
+ * floored remainder. Both-legs-or-NULL: a job that intended to sell a
+ * positive amount but confirmed with $0/non-finite output valued that leg
+ * at $0 — filling from the group total would book the missing leg as a loss,
+ * and a missing direct-leg component likewise nulls the group.
  */
 function settlementGroupRealizedUsd(input: {
   readonly position: EffectiveRealizedPosition & {
@@ -1532,9 +1549,9 @@ function settlementGroupRealizedUsd(input: {
   readonly executionCostUsd: number;
   readonly closeCostsUsd: number;
 }): number | null {
-  const closeSolProceedsUsd = input.position.settlementCloseSolProceedsUsd;
-  const closeSolPriced = isPricedCloseSolProceeds(closeSolProceedsUsd);
-  const settlementProceedsUsd = input.outputUsd + (closeSolPriced ? (closeSolProceedsUsd ?? 0) : 0);
+  const directProceedsUsd = settlementDirectProceedsUsd(input.position);
+  const directPriced = directProceedsUsd !== null;
+  const settlementProceedsUsd = input.outputUsd + (directProceedsUsd ?? 0);
   const entryOverheadUsd = hasMeasuredEntryOverhead(input.position.entryOverheadUsd)
     ? (input.position.entryOverheadUsd ?? 0)
     : 0;
@@ -1549,7 +1566,7 @@ function settlementGroupRealizedUsd(input: {
     executionCostUsd: input.closeCostsUsd + entryOverheadUsd,
   });
   const outputsFullyPriced =
-    settlementJobsFullyPriced(input.jobs) && closeSolPriced && overheadCovered;
+    settlementJobsFullyPriced(input.jobs) && directPriced && overheadCovered;
   return outputsFullyPriced ? realizedPnlUsd : null;
 }
 

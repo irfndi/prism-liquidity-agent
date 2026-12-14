@@ -2404,6 +2404,9 @@ describe("live lifecycle PnL accounting", () => {
     });
 
     expect(outcome.position?.settlementCloseSolProceedsUsd).toBe(150);
+    // Legacy mock without a direct-leg total: the v35 stamp mirrors into the
+    // direct column so composition reads one value either way.
+    expect(outcome.position?.settlementDirectLegProceedsUsd).toBe(150);
     expect(outcome.settlementJobs).toHaveLength(1);
     expect(outcome.settlementJobs[0]?.tokenMint).toBe(USDC_MINT);
   });
@@ -2866,6 +2869,232 @@ describe("live lifecycle PnL accounting", () => {
           e.event === "CLAIM" && JSON.parse(e.metadata ?? "{}").kind === "settlement_actualized",
       ),
     ).toHaveLength(0);
+  });
+
+  async function runUsdcDirectLegScenario() {
+    // CLAUDIA/USDC field shape (2026-12-14): direct USDC leg $6.72724 + rent
+    // refund $1.2167 arrive as cash from the close tx (adapter direct-leg
+    // total $7.94394, close-SOL component $0), the CLAUDIA leg sells via one
+    // settlement job for $17.2547. The v35 SOL-only composition booked
+    // −$8.99; the direct-leg composition actualizes to
+    // 7.94394 + 17.2547 − 1.4522 overhead − $25 deposit = −$1.25356.
+    const CLAUDIA_MINT = "CLAUDIAMint111111111111111111111111111111";
+    const DIRECT_LEG_USD = 6.72724 + 1.2167;
+    const JOB_OUTPUT_USD = 17.2547;
+    const DEPOSIT_USD = 25;
+    const OVERHEAD_USD = 1.4522;
+    const SOL_PRICE = 100;
+    const expectedUsd = DIRECT_LEG_USD + JOB_OUTPUT_USD - DEPOSIT_USD - OVERHEAD_USD;
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    let nativeLamports = 2_000_000_000n;
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "CLAUDIA",
+      tokenYSymbol: "USDC",
+      tokenX: CLAUDIA_MINT,
+      tokenY: USDC_MINT,
+      currentPrice: 100,
+    };
+    const adapter = makeLiveAdapter({
+      enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
+        Effect.succeed({
+          positionPubKey: "pos-1",
+          txSignature: "tx-enter",
+          depositMode: "two-sided" as const,
+          amountXUsd: size / 2,
+          amountYUsd: size / 2,
+          entryOverheadUsd: OVERHEAD_USD,
+        }),
+      exitPosition: () =>
+        Effect.succeed(
+          exitResult({
+            withdrawnXAtomic: "1411005892",
+            withdrawnYAtomic: "6727240",
+            tokenXMint: CLAUDIA_MINT,
+            tokenYMint: USDC_MINT,
+            withdrawnUsd: 17.5,
+            grossWithdrawnUsd: 17.5 + OVERHEAD_USD,
+            entryOverheadUsd: OVERHEAD_USD,
+            directLegProceedsUsd: DIRECT_LEG_USD,
+            pendingFeeUsd: 0,
+          }),
+        ),
+      getTokenPrices: () =>
+        Effect.succeed({
+          [SETTLE_SOL_MINT]: SOL_PRICE,
+          [CLAUDIA_MINT]: 0.0122,
+          [USDC_MINT]: 1,
+        }),
+      getTokenBalance: () => Effect.succeed(2_000_000_000n),
+      getTokenDecimals: () => Effect.succeed(6),
+      getNativeSolBalance: () => Effect.sync(() => nativeLamports),
+      quoteSwap: (request) =>
+        Effect.succeed({
+          request,
+          outAmountAtomic: 172_547_000n,
+          minimumOutAmountAtomic: 170_000_000n,
+          priceImpactBps: 50,
+          quotedAt: 1,
+          route: [{ inputMint: request.inputMint, outputMint: request.outputMint }],
+          rawQuote: {},
+        }),
+      prepareSwap: (quote) =>
+        Effect.succeed({
+          quote,
+          transactionBase64: "prepared",
+          transactionFormat: "versioned" as const,
+          preparedAt: 1,
+        }),
+      simulateSwap: () =>
+        Effect.succeed({ successful: true as const, logs: [], unitsConsumed: null }),
+      submitSwap: (_prepared, onBroadcast) =>
+        Effect.gen(function* () {
+          if (onBroadcast) yield* onBroadcast("settlement-tx");
+          nativeLamports += 172_547_000n;
+          return "settlement-tx";
+        }),
+    });
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const deps = {
+          adapter,
+          strategy: liveStrategy,
+          db,
+          revenueConfigSvc: liveRevenueConfig,
+          trackedPositions,
+          entryPrep: liveEntryPrep,
+          solPriceUsd: SOL_PRICE,
+          entryStrategySpec: "spot" as const,
+          cycleSolPriceUsd: SOL_PRICE,
+          stablecoinMints: new Set([USDC_MINT]),
+          autonomous: {
+            mode: "live" as const,
+            walletAddress: "Wallet111",
+            agentInstanceId: "agent-test",
+            settlementMaxPendingMs: 600_000,
+            settlementDustUsd: 0.1,
+          },
+        };
+        const enter = yield* executeLive(
+          deps,
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "two-sided entry",
+            positionSizeUsd: DEPOSIT_USD,
+          },
+          pool,
+        );
+        expect(enter.executed).toBe(true);
+        const exit = yield* executeLive(
+          deps,
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "close" },
+          pool,
+        );
+        expect(exit.executed).toBe(true);
+        const afterExitPosition = yield* db.getPosition("pos-1");
+        const jobsAfterExit = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        yield* processSettlementJobs({
+          adapter,
+          db,
+          jobs: jobsAfterExit,
+          mode: "live",
+          now: Date.now() + 5_000,
+          maxSwapSlippageBps: 50,
+          liveCloseTxCostUsd: 0,
+          solPriceUsd: SOL_PRICE,
+        });
+        const closed = yield* db.getClosedPositions();
+        const jobsFinal = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        const events = yield* db.getPositionEventsByPosition("pos-1");
+        return { afterExitPosition, jobsAfterExit, closed, jobsFinal, events };
+      }),
+      layer,
+    );
+    const closedRow = outcome.closed[0]!;
+    const exitEventRow = outcome.events.find((e) => e.event === "EXIT")!;
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const exitMetadataRow = JSON.parse(exitEventRow.metadata ?? "{}") as {
+      modeledCostsUsd?: number;
+      directLegProceedsUsd?: number;
+    };
+    const expectedResidualRow = 17.5 - DEPOSIT_USD - expectedUsd;
+    const sweepFeeUsdRow = outcome.events
+      .filter((e) => e.event === "CLAIM" && JSON.parse(e.metadata ?? "{}").kind === "exit_sweep")
+      .reduce((sum, e) => sum + (e.feesUsd ?? 0), 0);
+    const auditInputRow = {
+      positionId: closedRow.positionId,
+      closedAt: closedRow.closedAt,
+      positionPubKey: closedRow.positionPubKey,
+      depositedUsd: closedRow.depositedUsd,
+      realizedPnlUsd: closedRow.realizedPnlUsd,
+      entryOverheadUsd: closedRow.entryOverheadUsd ?? null,
+      withdrawnUsd: exitEventRow.valueUsd,
+      modeledCostsUsd: exitMetadataRow.modeledCostsUsd ?? null,
+      feesUsd: closedRow.cumulativeFeesClaimedUsd,
+      rewardsUsd: closedRow.cumulativeRewardsClaimedUsd,
+      sweepFeeUsd: sweepFeeUsdRow,
+    };
+    return {
+      ...outcome,
+      expectedUsd,
+      expectedResidual: expectedResidualRow,
+      DIRECT_LEG_USD,
+      JOB_OUTPUT_USD,
+      DEPOSIT_USD,
+      SOL_PRICE,
+      CLAUDIA_MINT,
+      exitMetadata: exitMetadataRow,
+      findingStatus: auditRow(auditInputRow).status,
+      derivedUsd: deriveRealizedUsd(auditInputRow),
+    };
+  }
+
+  it("actualizes a USDC-pool close from the direct USDC + rent legs and the asset-leg sale (DbLive)", async () => {
+    const outcome = await runUsdcDirectLegScenario();
+    const {
+      DIRECT_LEG_USD,
+      JOB_OUTPUT_USD,
+      expectedUsd,
+      expectedResidual,
+      DEPOSIT_USD,
+      SOL_PRICE,
+      CLAUDIA_MINT,
+    } = outcome;
+
+    // After the attributed EXIT: both direct stamps persist, the USDC leg is
+    // direct cash (no job), and exactly one CLAUDIA job is pending. Booked
+    // from spot pricing: $17.50 net − $25 = −$7.50.
+    expect(outcome.afterExitPosition?.settlementDirectLegProceedsUsd).toBeCloseTo(
+      DIRECT_LEG_USD,
+      8,
+    );
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBe(0);
+    expect(outcome.afterExitPosition?.realizedPnlUsd).toBeCloseTo(-7.5, 8);
+    expect(outcome.jobsAfterExit).toHaveLength(1);
+    expect(outcome.jobsAfterExit[0]?.tokenMint).toBe(CLAUDIA_MINT);
+
+    // After sale + finalize: direct legs + job output − overhead − deposit.
+    const closed = outcome.closed[0]!;
+    expect(closed.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+    expect(closed.realizedPnlSol).toBeCloseTo(
+      (expectedUsd + DEPOSIT_USD) / SOL_PRICE - DEPOSIT_USD / SOL_PRICE,
+      8,
+    );
+    expect(outcome.jobsFinal[0]?.outputUsd).toBeCloseTo(JOB_OUTPUT_USD, 8);
+    expect(outcome.jobsFinal[0]?.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+
+    // The EXIT event's modeled costs were rewritten to the (negative)
+    // residual 17.5 + 0 + 0 − 25 − actual, flagged by the audit as ok.
+    expect(outcome.exitMetadata.directLegProceedsUsd).toBeCloseTo(DIRECT_LEG_USD, 8);
+    expect(outcome.exitMetadata.modeledCostsUsd).toBeCloseTo(expectedResidual, 8);
+    expect(expectedResidual).toBeLessThan(-0.05);
+    expect(outcome.findingStatus).toBe("ok");
+    expect(outcome.derivedUsd).toBeCloseTo(expectedUsd, 8);
   });
 });
 
