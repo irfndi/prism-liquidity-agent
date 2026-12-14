@@ -558,6 +558,7 @@ try {
 } catch (err) {
   // Help/version display throws a CommanderError with exitCode 0 under
   // exitOverride — that is success, not a failure.
+  // SAFETY: CommanderError carries a numeric exitCode; any other error shape reads undefined and falls through to failure handling below.
   if ((err as { exitCode?: unknown }).exitCode === 0) process.exit(0);
   // Proposal-queue commands promise one JSON envelope on stdout even for
   // usage errors (missing args, unknown flags); other commands keep the
