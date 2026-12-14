@@ -1226,10 +1226,20 @@ export class MigrateRefusedError extends Error {
 }
 
 function backupFile(path: string, ts: number, backups: string[]): void {
-  const backupPath = `${path}.bak.${ts}`;
-  writeFileSync(backupPath, readFileSync(path, "utf8"), { mode: 0o600, flag: "wx" });
-  chmodSync(backupPath, 0o600);
-  backups.push(backupPath);
+  // Same-ms double backups (e.g. migrate + rollback in one tick) must not
+  // collide on the exclusive-create flag: suffix until a free name wins.
+  const basePath = `${path}.bak.${ts}`;
+  for (let attempt = 0; ; attempt += 1) {
+    const backupPath = attempt === 0 ? basePath : `${basePath}-${attempt}`;
+    try {
+      writeFileSync(backupPath, readFileSync(path, "utf8"), { mode: 0o600, flag: "wx" });
+      chmodSync(backupPath, 0o600);
+      backups.push(backupPath);
+      return;
+    } catch (err) {
+      if (!existsSync(backupPath) || attempt >= 100) throw err;
+    }
+  }
 }
 
 function writeFile0600(path: string, content: string): void {
