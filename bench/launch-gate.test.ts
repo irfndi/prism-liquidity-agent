@@ -21,6 +21,16 @@ describe("resolveLaunchUniverseFetchSize", () => {
   it("widens the default universe when top-K is larger", () => {
     expect(resolveLaunchUniverseFetchSize(undefined, 150)).toBe(150);
   });
+
+  it("caps an oversized universe at 3× top-K (minimum 100)", () => {
+    // Stale profile knob 500 must not defeat BR2 right-sizing.
+    expect(resolveLaunchUniverseFetchSize(500, 30)).toBe(100);
+    expect(resolveLaunchUniverseFetchSize(500, 40)).toBe(120);
+    expect(resolveLaunchUniverseFetchSize(500, undefined)).toBe(100);
+    // Explicit smaller universe stays respected; top-K floor still wins.
+    expect(resolveLaunchUniverseFetchSize(40, 30)).toBe(40);
+    expect(resolveLaunchUniverseFetchSize(40, 120)).toBe(120);
+  });
 });
 
 function makePool(overrides: Partial<DiscoveredPool> & { address: string }): DiscoveredPool {
