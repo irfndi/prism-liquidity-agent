@@ -21,7 +21,7 @@ import type {
   ActionType,
   AgentProposal,
 } from "./types.js";
-import { DbService, type DbApi, type EnqueueProposalResult } from "./services.js";
+import { DbService, type DbApi, type EnqueueProposalResult, type JsonValue } from "./services.js";
 import { bigintReplacer } from "./bigint-json.js";
 import { randomUUID } from "crypto";
 import { PersistenceContractError } from "./errors.js";
@@ -387,6 +387,186 @@ function insertProposalRow(db: Database, proposal: AgentProposal, now: number): 
     proposal.expiresAt,
     proposal.status === "approved" ? now : null,
   );
+}
+
+/** Settlement actualization payload (mirrors the DbApi finalize input). */
+interface SettlementActualizationDbInput {
+  readonly fromUsd: number;
+  readonly toUsd: number;
+  readonly fromSol: number | null;
+  readonly toSol: number | null;
+  readonly residualModeledCostsUsd: number;
+  readonly negativeResidual: boolean;
+}
+
+/** First EXIT event row for a position (audit-order: oldest created_at). */
+interface ExitEventDbRow {
+  readonly id: string;
+  readonly pool_address: string;
+  readonly position_pubkey: string | null;
+  readonly value_usd: number | null;
+  readonly price: number | null;
+  readonly metadata: string | null;
+}
+
+/** JSON object shape of a stored event metadata payload. */
+type JsonObject = { readonly [key: string]: JsonValue };
+
+/** Parse stored event metadata into a plain object (unreadable → empty). */
+function parseEventMetadata(raw: string | null): JsonObject {
+  if (raw === null) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return {};
+    // SAFETY: The preceding branch establishes a plain JSON object at this I/O boundary.
+    return parsed as JsonObject;
+  } catch {
+    return {};
+  }
+}
+
+/** EXIT metadata rewritten for an actualization (residual costs + provenance). */
+function actualizedExitMetadata(
+  exit: ExitEventDbRow,
+  actualization: SettlementActualizationDbInput,
+  finalizedAt: number,
+  deltaUsd: number,
+) {
+  return {
+    ...parseEventMetadata(exit.metadata),
+    modeledCostsUsd: actualization.residualModeledCostsUsd,
+    realizedPnlUsd: actualization.toUsd,
+    realizedPnlSol: actualization.toSol,
+    settlementActualized: {
+      from: actualization.fromUsd,
+      to: actualization.toUsd,
+      fromSol: actualization.fromSol,
+      toSol: actualization.toSol,
+      at: finalizedAt,
+      deltaUsd,
+      modeledCostsUsd: actualization.residualModeledCostsUsd,
+      negativeResidual: actualization.negativeResidual,
+    },
+  };
+}
+
+/** Event-row fields for the adjustment CLAIM (EXIT event wins, position row backs up). */
+function actualizedClaimEventFields(db: Database, positionId: string, exit: ExitEventDbRow | null) {
+  if (exit !== null && exit.position_pubkey !== null) {
+    return {
+      poolAddress: exit.pool_address,
+      positionPubKey: exit.position_pubkey,
+      price: exit.price,
+      withdrawnNetUsd: exit.value_usd,
+    };
+  }
+  const positionRow = queryOne<{ pool_address: string; position_pubkey: string | null }>(
+    db,
+    "SELECT pool_address, position_pubkey FROM positions WHERE position_id = ?",
+    positionId,
+  );
+  if (exit !== null) {
+    return {
+      poolAddress: exit.pool_address,
+      positionPubKey: positionRow?.position_pubkey ?? null,
+      price: exit.price,
+      withdrawnNetUsd: exit.value_usd,
+    };
+  }
+  return {
+    poolAddress: positionRow?.pool_address ?? "",
+    positionPubKey: positionRow?.position_pubkey ?? null,
+    price: null,
+    withdrawnNetUsd: null,
+  };
+}
+
+/** Append the CLAIM/`settlement_actualized` adjustment event for one revision. */
+function insertSettlementActualizedEvent(
+  db: Database,
+  input: {
+    readonly positionId: string;
+    readonly finalizedAt: number;
+    readonly jobIds: ReadonlyArray<string>;
+    readonly actualization: SettlementActualizationDbInput;
+    readonly deltaUsd: number;
+    readonly fields: ReturnType<typeof actualizedClaimEventFields>;
+  },
+): void {
+  const { actualization, fields } = input;
+  runOne(
+    db,
+    `INSERT INTO position_events (
+       id, pool_address, position_pubkey, position_id, event,
+       value_usd, fees_usd, price, metadata, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    randomUUID(),
+    fields.poolAddress,
+    fields.positionPubKey,
+    input.positionId,
+    "CLAIM",
+    input.deltaUsd,
+    null,
+    fields.price,
+    serializeJson({
+      kind: "settlement_actualized",
+      fromUsd: actualization.fromUsd,
+      toUsd: actualization.toUsd,
+      deltaUsd: input.deltaUsd,
+      fromSol: actualization.fromSol,
+      toSol: actualization.toSol,
+      jobIds: [...input.jobIds],
+      at: input.finalizedAt,
+      residualModeledCostsUsd: actualization.residualModeledCostsUsd,
+      negativeResidual: actualization.negativeResidual,
+      withdrawnNetUsd: fields.withdrawnNetUsd,
+    }),
+    input.finalizedAt,
+  );
+}
+
+/**
+ * Apply a settlement actualization inside the finalize transaction: rewrite
+ * the EXIT event's modeledCostsUsd to the residual that keeps the audit
+ * identity exact for the actual realized, stamp the actual figures +
+ * provenance, and append the CLAIM/`settlement_actualized` adjustment
+ * event. The position row itself is updated by the caller.
+ */
+function applySettlementActualization(
+  db: Database,
+  input: {
+    readonly positionId: string;
+    readonly finalizedAt: number;
+    readonly jobIds: ReadonlyArray<string>;
+    readonly actualization: SettlementActualizationDbInput;
+  },
+): void {
+  const deltaUsd = input.actualization.toUsd - input.actualization.fromUsd;
+  const exit = queryOne<ExitEventDbRow>(
+    db,
+    `SELECT id, pool_address, position_pubkey, value_usd, price, metadata
+       FROM position_events
+      WHERE position_id = ? AND event = 'EXIT'
+      ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+    input.positionId,
+  );
+  if (exit !== null) {
+    const metadata = actualizedExitMetadata(exit, input.actualization, input.finalizedAt, deltaUsd);
+    runOne(
+      db,
+      "UPDATE position_events SET metadata = ? WHERE id = ?",
+      serializeJson(metadata),
+      exit.id,
+    );
+  }
+  insertSettlementActualizedEvent(db, {
+    positionId: input.positionId,
+    finalizedAt: input.finalizedAt,
+    jobIds: input.jobIds,
+    actualization: input.actualization,
+    deltaUsd,
+    fields: actualizedClaimEventFields(db, input.positionId, exit),
+  });
 }
 
 export const DbLive = (dbPath?: string) =>
@@ -757,25 +937,58 @@ export const DbLive = (dbPath?: string) =>
           Effect.try({
             try: () => {
               db.transaction(() => {
-                runOne(
-                  db,
-                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
-                  input.finalizedAt,
-                  input.realizedPnlUsd,
-                  input.realizedPnlSol ?? null,
-                  input.positionId,
-                );
-                if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
-                  // First-writer wins (see recordSignalOutcome): settlement
-                  // finalization may re-book a snapshot an attributed close
-                  // already labelled — same value, never an overwrite.
+                const actualization = input.settlementActualization;
+                if (actualization) {
+                  // Actualization revises the booked figure in place: the
+                  // original close time stands (COALESCE), the EXIT event
+                  // residual + adjustment event are rewritten below.
                   runOne(
                     db,
-                    "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd IS NULL",
-                    input.realizedPnlUsd,
+                    "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
                     input.finalizedAt,
-                    input.signalSnapshotId,
+                    input.realizedPnlUsd,
+                    input.realizedPnlSol ?? null,
+                    input.positionId,
                   );
+                  if (input.signalSnapshotId !== null) {
+                    // Correct the training outcome only when it still holds
+                    // the booked (pre-actualization) figure.
+                    runOne(
+                      db,
+                      "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd = ?",
+                      actualization.toUsd,
+                      input.finalizedAt,
+                      input.signalSnapshotId,
+                      actualization.fromUsd,
+                    );
+                  }
+                  applySettlementActualization(db, {
+                    positionId: input.positionId,
+                    finalizedAt: input.finalizedAt,
+                    jobIds: input.jobIds,
+                    actualization,
+                  });
+                } else {
+                  runOne(
+                    db,
+                    "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                    input.finalizedAt,
+                    input.realizedPnlUsd,
+                    input.realizedPnlSol ?? null,
+                    input.positionId,
+                  );
+                  if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
+                    // First-writer wins (see recordSignalOutcome): settlement
+                    // finalization may re-book a snapshot an attributed close
+                    // already labelled — same value, never an overwrite.
+                    runOne(
+                      db,
+                      "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd IS NULL",
+                      input.realizedPnlUsd,
+                      input.finalizedAt,
+                      input.signalSnapshotId,
+                    );
+                  }
                 }
                 for (const jobId of input.jobIds) {
                   runOne(

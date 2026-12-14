@@ -35,8 +35,8 @@ import {
   paperClmmMarkUsd,
   solPriceOrNull,
 } from "../engine/pnl.js";
-import { makePosition } from "./helpers.js";
-import { auditRow } from "../engine/pnl-audit.js";
+import { makeMemory, makePosition, type RecordedMemory } from "./helpers.js";
+import { auditRow, deriveRealizedUsd } from "../engine/pnl-audit.js";
 import { PositionCloseError } from "../engine/errors.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1730,6 +1730,144 @@ describe("live lifecycle PnL accounting", () => {
     expect(rebalanceEvent.metadata).toContain("4990");
   });
 
+  it("stamps fillVerified=false on the ENTER event and records a warning when the fill read was unverified", async () => {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    const recorded: RecordedMemory[] = [];
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      currentPrice: 100,
+    };
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* executeLive(
+          {
+            adapter: makeLiveAdapter({
+              enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
+                Effect.succeed({
+                  positionPubKey: "pos-1",
+                  txSignature: "tx-enter",
+                  depositMode: "two-sided" as const,
+                  amountXUsd: size / 2,
+                  amountYUsd: size / 2,
+                  entryOverheadUsd: 3,
+                  fillVerified: false,
+                }),
+            }),
+            strategy: liveStrategy,
+            db,
+            revenueConfigSvc: liveRevenueConfig,
+            trackedPositions,
+            entryPrep: liveEntryPrep,
+            solPriceUsd: 150,
+            entryStrategySpec: "spot" as const,
+            memory: makeMemory({
+              upsert: (entry) =>
+                Effect.sync(() => {
+                  recorded.push({
+                    category: entry.category,
+                    content: entry.content,
+                    poolAddress: entry.poolAddress,
+                  });
+                }),
+            }),
+          },
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+        );
+        return yield* db.getPositionEvents("pool1");
+      }),
+      layer,
+    );
+
+    const enterEvent = outcome.find((e) => e.event === "ENTER")!;
+    const metadata = JSON.parse(enterEvent.metadata ?? "{}");
+    expect(metadata.fillVerified).toBe(false);
+    expect(
+      recorded.some(
+        (entry) => entry.category === "warning" && entry.content.includes("fillVerified=false"),
+      ),
+    ).toBe(true);
+  });
+
+  it("stamps fillVerified=true on the ENTER event with no warning when the fill was verified", async () => {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    const recorded: RecordedMemory[] = [];
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      currentPrice: 100,
+    };
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* executeLive(
+          {
+            adapter: makeLiveAdapter({
+              enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
+                Effect.succeed({
+                  positionPubKey: "pos-1",
+                  txSignature: "tx-enter",
+                  depositMode: "two-sided" as const,
+                  amountXUsd: size / 2,
+                  amountYUsd: size / 2,
+                  entryOverheadUsd: 3,
+                  fillVerified: true,
+                }),
+            }),
+            strategy: liveStrategy,
+            db,
+            revenueConfigSvc: liveRevenueConfig,
+            trackedPositions,
+            entryPrep: liveEntryPrep,
+            solPriceUsd: 150,
+            entryStrategySpec: "spot" as const,
+            memory: makeMemory({
+              upsert: (entry) =>
+                Effect.sync(() => {
+                  recorded.push({
+                    category: entry.category,
+                    content: entry.content,
+                    poolAddress: entry.poolAddress,
+                  });
+                }),
+            }),
+          },
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+        );
+        return yield* db.getPositionEvents("pool1");
+      }),
+      layer,
+    );
+
+    const enterEvent = outcome.find((e) => e.event === "ENTER")!;
+    const metadata = JSON.parse(enterEvent.metadata ?? "{}");
+    expect(metadata.fillVerified).toBe(true);
+    expect(recorded.filter((entry) => entry.category === "warning")).toHaveLength(0);
+  });
+
   // ── Exit-sweep realized-PnL accounting (Oracle-locked ordering) ─────────
   //
   // Each scenario ENTERs a live $1000 position (500/500 @ price 100, basis
@@ -2433,7 +2571,12 @@ describe("live lifecycle PnL accounting", () => {
   const SETTLE_TX_COST_USD = 0.25;
 
   async function runAttributedSettlementScenario(
-    mode: "confirm" | "swap-fails" | "unpriced-close-sol",
+    mode:
+      | "confirm"
+      | "swap-fails"
+      | "unpriced-close-sol"
+      | "confirm-priced"
+      | "confirm-priced-swap-fails",
   ) {
     const layer = DbLive(":memory:");
     const trackedPositions = new Map<string, PositionRecord>();
@@ -2467,7 +2610,10 @@ describe("live lifecycle PnL accounting", () => {
             withdrawnYAtomic: "100000000",
             tokenXMint: SETTLE_SOL_MINT,
             tokenYMint: SETTLE_MEME_MINT,
-            withdrawnUsd: null,
+            // Priced modes book realized at the EXIT from the spot net
+            // withdrawal (gross $80 − $3 overhead = $77 net): booked −$23,
+            // which the confirmed sale later actualizes to −$24.50.
+            withdrawnUsd: mode.startsWith("confirm-priced") ? 77 : null,
             grossWithdrawnUsd: 80,
             entryOverheadUsd: SETTLE_OVERHEAD_USD,
             pendingFeeUsd: null,
@@ -2482,7 +2628,7 @@ describe("live lifecycle PnL accounting", () => {
       getTokenDecimals: () => Effect.succeed(6),
       getNativeSolBalance: () => Effect.sync(() => nativeLamports),
       quoteSwap: (request) =>
-        mode === "swap-fails"
+        mode === "swap-fails" || mode === "confirm-priced-swap-fails"
           ? Effect.fail(new Error("quote unavailable"))
           : Effect.succeed({
               request,
@@ -2564,7 +2710,16 @@ describe("live lifecycle PnL accounting", () => {
         const closed = yield* db.getClosedPositions();
         const finalPosition = yield* db.getPosition("pos-1");
         const jobsFinal = yield* db.listSettlementJobs("Wallet111", "agent-test");
-        return { afterExitPosition, jobsAfterExit, processed, closed, finalPosition, jobsFinal };
+        const events = yield* db.getPositionEventsByPosition("pos-1");
+        return {
+          afterExitPosition,
+          jobsAfterExit,
+          processed,
+          closed,
+          finalPosition,
+          jobsFinal,
+          events,
+        };
       }),
       layer,
     );
@@ -2622,6 +2777,95 @@ describe("live lifecycle PnL accounting", () => {
     expect(outcome.closed[0]?.realizedPnlUsd).toBeNull();
     expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
     expect(outcome.finalPosition?.realizedPnlUsd).toBeNull();
+  });
+
+  /** EXIT/adjustment evidence + audit re-derivation for an actualized scenario. */
+  function settlementActualizationEvidence(
+    outcome: Awaited<ReturnType<typeof runAttributedSettlementScenario>>,
+  ) {
+    const closed = outcome.closed[0]!;
+    const exitEvent = outcome.events.find((e) => e.event === "EXIT")!;
+    const exitMetadata = JSON.parse(exitEvent.metadata ?? "{}");
+    const derived = deriveRealizedUsd({
+      positionId: closed.positionId,
+      closedAt: closed.closedAt,
+      positionPubKey: closed.positionPubKey,
+      depositedUsd: closed.depositedUsd,
+      realizedPnlUsd: closed.realizedPnlUsd,
+      entryOverheadUsd: closed.entryOverheadUsd ?? null,
+      withdrawnUsd: exitEvent.valueUsd,
+      grossWithdrawnUsd: exitMetadata.grossWithdrawnUsd ?? null,
+      modeledCostsUsd: exitMetadata.modeledCostsUsd ?? null,
+      feesUsd: closed.cumulativeFeesClaimedUsd,
+      rewardsUsd: closed.cumulativeRewardsClaimedUsd,
+      sweepFeeUsd: 0,
+    });
+    const adjustment = outcome.events.find(
+      (e) => e.event === "CLAIM" && JSON.parse(e.metadata ?? "{}").kind === "settlement_actualized",
+    );
+    return {
+      closed,
+      exitMetadata,
+      derived,
+      adjustment,
+      adjustmentMetadata: JSON.parse(adjustment?.metadata ?? "{}"),
+    };
+  }
+
+  it("actualizes a spot-booked realized from the confirmed sale proceeds (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("confirm-priced");
+
+    // Booked at the EXIT from spot pricing: $77 net + $0 fees − $100 − $0 costs.
+    expect(outcome.afterExitPosition?.realizedPnlUsd).toBeCloseTo(-23, 8);
+
+    // The confirmed sale reprices to −$24.50 (60 close SOL + 19 sale − 3
+    // overhead − 0.50 close tx − 100); the booked figure is revised.
+    const closed = outcome.closed[0]!;
+    expect(closed.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+    expect(closed.realizedPnlSol).toBeCloseTo(75.5 / 125 - 100 / 100, 8);
+
+    const evidence = settlementActualizationEvidence(outcome);
+    // Residual modeled costs: 77 + 0 + 0 − 100 − (−24.5) = 1.5.
+    expect(evidence.exitMetadata.modeledCostsUsd).toBeCloseTo(1.5, 8);
+    expect(evidence.exitMetadata.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+    expect(evidence.exitMetadata.settlementActualized.from).toBeCloseTo(-23, 8);
+    expect(evidence.exitMetadata.settlementActualized.to).toBeCloseTo(-24.5, 8);
+
+    // The audit identity holds exactly on the revised row.
+    expect(evidence.derived).toBeCloseTo(closed.realizedPnlUsd ?? Number.NaN, 8);
+
+    // One adjustment event records from/to/delta and the job ids.
+    expect(evidence.adjustment).toBeDefined();
+    expect(evidence.adjustment?.valueUsd).toBeCloseTo(-1.5, 8);
+    expect(evidence.adjustmentMetadata.fromUsd).toBeCloseTo(-23, 8);
+    expect(evidence.adjustmentMetadata.toUsd).toBeCloseTo(-24.5, 8);
+    expect(evidence.adjustmentMetadata.deltaUsd).toBeCloseTo(-1.5, 8);
+    expect(evidence.adjustmentMetadata.jobIds).toEqual([outcome.jobsFinal[0]?.id]);
+
+    // Settlement jobs carry the actualized figure too.
+    expect(outcome.jobsFinal[0]?.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+  });
+
+  it("keeps the spot-booked realized when the settlement swap never confirms (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("confirm-priced-swap-fails");
+
+    // Booked at the EXIT from spot pricing and never revised: the sale
+    // never confirmed, so no actualization (and no adjustment event).
+    expect(outcome.afterExitPosition?.realizedPnlUsd).toBeCloseTo(-23, 8);
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeCloseTo(-23, 8);
+    expect(outcome.jobsFinal[0]?.status).toBe("retryable");
+    expect(outcome.jobsFinal[0]?.finalizedAt).toBeNull();
+    const exitEvent = outcome.events.find((e) => e.event === "EXIT")!;
+    const exitMetadata = JSON.parse(exitEvent.metadata ?? "{}");
+    expect(exitMetadata.modeledCostsUsd).toBeCloseTo(0, 8);
+    expect(exitMetadata.realizedPnlUsd).toBeCloseTo(-23, 8);
+    expect(exitMetadata.settlementActualized).toBeUndefined();
+    expect(
+      outcome.events.filter(
+        (e) =>
+          e.event === "CLAIM" && JSON.parse(e.metadata ?? "{}").kind === "settlement_actualized",
+      ),
+    ).toHaveLength(0);
   });
 });
 

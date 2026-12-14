@@ -14,6 +14,7 @@ import {
 } from "@meteora-ag/dlmm";
 import bs58 from "bs58";
 import { BN } from "@coral-xyz/anchor";
+import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { AdapterService } from "../engine/services.js";
 import {
   makeAdapterLive,
@@ -109,6 +110,8 @@ const dlmmState = vi.hoisted(() => ({
   current: null as ReturnType<typeof makeFakeDlmm> | null,
   // Wallet balances per test: SPL token balances by mint, native SOL lamports.
   tokenBalances: new Map<string, bigint>(),
+  // Token-2022 holdings by mint (served only for the Token-2022 program filter).
+  token2022Balances: new Map<string, bigint>(),
   nativeLamports: 0n,
 }));
 
@@ -162,6 +165,7 @@ async function runEnter(
           amountXUsd: number;
           amountYUsd: number;
           entryOverheadUsd: number | null;
+          fillVerified?: boolean;
         },
         Error,
         never
@@ -190,6 +194,18 @@ function setupFakeDlmm() {
   return fake;
 }
 
+async function runGetTokenBalance(mintAddress: string): Promise<bigint> {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.getTokenBalance(mintAddress);
+      }),
+      makeAdapterLayer(),
+    ),
+  );
+}
+
 function mockRpcAndBalances() {
   vi.spyOn(Connection.prototype, "getLatestBlockhash").mockResolvedValue({
     blockhash: bs58.encode(new Uint8Array(32).fill(7)),
@@ -207,7 +223,14 @@ function mockRpcAndBalances() {
   vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation((_owner, filter) => {
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     const mint = (filter as { mint: PublicKey }).mint;
-    const amount = dlmmState.tokenBalances.get(mint.toBase58()) ?? 0n;
+    // Real RPC partitions accounts by owner program: the Token-2022 filter
+    // serves only Token-2022 holdings and vice versa. A bare mint filter
+    // (pre-fix production code) defaults to the legacy program.
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const programId = (filter as { programId?: PublicKey }).programId;
+    const isToken2022 = programId !== undefined && programId.equals(TOKEN_2022_PROGRAM_ID);
+    const source = isToken2022 ? dlmmState.token2022Balances : dlmmState.tokenBalances;
+    const amount = source.get(mint.toBase58()) ?? 0n;
     const value =
       amount === 0n
         ? []
@@ -224,7 +247,9 @@ function mockRpcAndBalances() {
                   data,
                   executable: false,
                   lamports: 2_039_280,
-                  owner: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+                  owner: isToken2022
+                    ? TOKEN_2022_PROGRAM_ID
+                    : new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
                   rentEpoch: 0,
                 },
               };
@@ -280,6 +305,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   dlmmState.current = null;
   dlmmState.tokenBalances = new Map();
+  dlmmState.token2022Balances = new Map();
   dlmmState.nativeLamports = 0n;
 });
 
@@ -654,6 +680,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       const result = await runEnter();
 
       expect(result.txSignature).toBe("mock-sig-1");
+      expect(result.fillVerified).toBe(true);
       // Static balance mocks leave no measurable spend beyond the deposit,
       // so the overhead path resolves to the same null as before fill proof.
       expect(result.entryOverheadUsd).toBeNull();
@@ -703,6 +730,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
 
       // The entry already landed on-chain: RPC lag must not fail it.
       expect(result.txSignature).toBe("mock-sig-1");
+      expect(result.fillVerified).toBe(false);
       expect(fake.getPosition).toHaveBeenCalledTimes(3);
       expect(fake.closePositionIfEmpty).not.toHaveBeenCalled();
       const warned = warnSpy.mock.calls.map((call) => String(call[0])).join("\n");
@@ -710,5 +738,27 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     } finally {
       restore();
     }
+  });
+
+  // ─── Token-2022 wallet balance reads (prep delta blind spot) ─────────────
+
+  it("reads Token-2022 holdings in getTokenBalance (legacy-only read returned zero)", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const mint = Keypair.generate().publicKey.toBase58();
+    dlmmState.token2022Balances = new Map([[mint, 949_067_288n]]);
+
+    await expect(runGetTokenBalance(mint)).resolves.toBe(949_067_288n);
+  });
+
+  it("sums legacy and Token-2022 holdings for one mint without double-counting", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const mint = Keypair.generate().publicKey.toBase58();
+    // CLAUDIA field shape: 2.754955 legacy + 946.312333 Token-2022 (@6dp).
+    dlmmState.tokenBalances = new Map([[mint, 2_754_955n]]);
+    dlmmState.token2022Balances = new Map([[mint, 946_312_333n]]);
+
+    await expect(runGetTokenBalance(mint)).resolves.toBe(949_067_288n);
   });
 });
