@@ -92,6 +92,29 @@ const MUTANTS: ReadonlyArray<Mutant> = [
     replace: "Math.max(0, row.feesUsd + row.sweepFeeUsd)",
     tests: ["bench/pnl-audit.test.ts"],
   },
+  {
+    name: "risk EXIT precedence: capital-protection EXIT gated on confidence",
+    file: "engine/risk-service.ts",
+    search: 'if (decision.action === "EXIT") {',
+    replace: 'if (decision.action === "EXIT" && decision.confidence > 2) {',
+    tests: ["bench/risk-exit-precedence.test.ts"],
+  },
+  {
+    name: "settlement actualization: residual identity adds realized instead of subtracting",
+    file: "engine/autonomous-runtime.ts",
+    search:
+      "input.withdrawnNetUsd +\n    input.priorFeesUsd +\n    input.rewardsUsd -\n    input.depositedUsd -\n    input.actualRealizedUsd",
+    replace:
+      "input.withdrawnNetUsd +\n    input.priorFeesUsd +\n    input.rewardsUsd -\n    input.depositedUsd +\n    input.actualRealizedUsd",
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
+  {
+    name: "settlement proceeds: v39 direct-leg total ignored (falls back to v35 SOL-only)",
+    file: "engine/autonomous-runtime.ts",
+    search: "const directLegUsd = position.settlementDirectLegProceedsUsd;",
+    replace: "const directLegUsd = null;",
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
 ];
 
 const BASELINE_TESTS: ReadonlyArray<string> = [
@@ -99,6 +122,8 @@ const BASELINE_TESTS: ReadonlyArray<string> = [
   "bench/pnl-audit.test.ts",
   "bench/fee-capture.test.ts",
   "bench/property-cooldown.test.ts",
+  "bench/risk-exit-precedence.test.ts",
+  "bench/program-autonomous-token.test.ts",
 ];
 
 interface RunOutcome {
