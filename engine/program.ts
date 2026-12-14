@@ -12968,12 +12968,8 @@ export const program = Effect.gen(function* () {
         };
       }
 
-      function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {
-        if (pos.positionMode !== "launch") return null;
-        // Profits lock before the loss-side lifecycle rules below.
-        const tpExit = evaluateLaunchTpExit(pos);
-        if (tpExit !== null) return tpExit;
-        const launchExitEval = launchPositionExit({
+      function launchExitEvaluation(pos: PositionRecord, fees: LaunchFees1h) {
+        return launchPositionExit({
           createdAtMs: pos.timestamp,
           now: Date.now(),
           timeboxHours: config.launchTimeboxHours ?? 6,
@@ -13000,6 +12996,14 @@ export const program = Effect.gen(function* () {
           // rule, mirroring the normal chain's feeIlRatioKnown guard.
           feeIlRatio: hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
         });
+      }
+
+      function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {
+        if (pos.positionMode !== "launch") return null;
+        // Profits lock before the loss-side lifecycle rules below.
+        const tpExit = evaluateLaunchTpExit(pos);
+        if (tpExit !== null) return tpExit;
+        const launchExitEval = launchExitEvaluation(pos, fees);
         if (!launchExitEval.exit) return null;
         // The drawdown leg prices the (possibly blind) mark — suppressed while
         // stale; timebox / volume-decay / fee-IL legs are mark-independent.
@@ -14899,6 +14903,16 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      /** Reposition is an add on a blind-marked position: blocked while stale. */
+      function maybeRunnerRepositionUnlessStale(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+      ): Effect.Effect<AgentDecision | null, never> {
+        return isStaleRead(pos)
+          ? Effect.succeed(null)
+          : maybeRunnerReposition(pos, isRunnerPosition);
+      }
+
       /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
       function decidePhase2Position(
         pos: PositionRecord,
@@ -14914,12 +14928,17 @@ export const program = Effect.gen(function* () {
         // the ladder before it fills. The launch lifecycle owns pre-fill
         // runner exits; the trailing stop stays as a generic safety net.
         const isRunnerPosition = pos.launchRunner === true && pos.positionMode === "launch";
+        /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
+        function runnerBleedUnlessStale() {
+          return isStaleRead(pos)
+            ? { bleed: false, reason: "" }
+            : evaluateRunnerNetBleed(pos, positionHalfWidth);
+        }
+
         return Effect.gen(function* () {
           // Net-bleed sizes off the mark — suppressed on a blind mark; the
           // volatility exit below prices pool drift only and still fires.
-          const bleed = isStaleRead(pos)
-            ? { bleed: false, reason: "" }
-            : evaluateRunnerNetBleed(pos, positionHalfWidth);
+          const bleed = runnerBleedUnlessStale();
           const exitDecision = yield* decidePhase2Exit(
             pos,
             isRunnerPosition,
@@ -14938,9 +14957,7 @@ export const program = Effect.gen(function* () {
           // never repositioned — and mutually exclusive by the fill proof.
           // Reposition/rebalance are adds on a blind-marked position: blocked
           // while stale (capacity-style — the position re-qualifies on recovery).
-          const runnerReposition = isStaleRead(pos)
-            ? null
-            : yield* maybeRunnerReposition(pos, isRunnerPosition);
+          const runnerReposition = yield* maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
           if (runnerReposition) return runnerReposition;
           // Redistribution (in-range) before range-moving rebalance:
           // while price is still inside the range, fixing the distribution
