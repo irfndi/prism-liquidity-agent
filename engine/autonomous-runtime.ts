@@ -8,7 +8,7 @@ import {
   computeRealizedPnlSol,
   hasMeasuredEntryOverhead,
 } from "./pnl.js";
-import type { AdapterApi, DbApi, JsonValue } from "./services.js";
+import type { AdapterApi, DbApi, JsonValue, SwapQuote } from "./services.js";
 import type {
   ActionType,
   AutonomousTokenMode,
@@ -344,6 +344,15 @@ export interface SettlementProcessorInput {
   readonly mode: AutonomousTokenMode;
   readonly now: number;
   readonly maxSwapSlippageBps: number;
+  /**
+   * Settlement sale-impact guard (AX-X): maximum tolerated quoted shortfall
+   * vs the token leg's spot value, in percent (default config 5). A quote
+   * shorting more than this sells only the largest probed prefix chunk
+   * within the cap (down to a 1/8 dust floor) and leaves the remainder as a
+   * fresh pending job. Absent = guard off (legacy callers keep the
+   * single-sale behavior); the program always passes the validated config.
+   */
+  readonly settlementMaxImpactPct?: number;
   readonly settlementDustUsd?: number;
   /** Live close cost: per-transaction gas, USD (entry + exit = 2 txs). */
   readonly liveCloseTxCostUsd?: number;
@@ -833,6 +842,257 @@ function buildConfirmedSettlement(
 }
 
 /**
+ * Quoted shortfall of a settlement sale vs the input leg's spot value, as a
+ * fraction (0.157 = the 2026-12-14 WEIGHTS field case: $29.73 spot quoted
+ * $25.06). Jupiter's own `priceImpactBps` is NOT this number — the adapter
+ * already caps reported impact at 100bps, yet the field sale shorted 15.7%
+ * vs the token-price spot (Jupiter's route mid ≠ price-API spot on thin
+ * books), so the guard compares quoted SOL out against spot directly.
+ * An unpriceable leg (spot ≤ 0) or degenerate inputs read 0 — the guard is
+ * blind there and the caller fails open to the plain full sale.
+ */
+export function settlementQuoteShortfallPct(input: {
+  readonly amountAtomic: bigint;
+  readonly decimals: number;
+  readonly inputPriceUsd: number;
+  readonly outAmountAtomic: bigint;
+  readonly solPriceUsd: number;
+}): number {
+  if (!(input.inputPriceUsd > 0) || !(input.solPriceUsd > 0)) return 0;
+  const spotUsd = atomicUsd(input.amountAtomic, input.decimals, input.inputPriceUsd);
+  if (!(spotUsd > 0) || !Number.isFinite(spotUsd)) return 0;
+  const quotedUsd = atomicUsd(input.outAmountAtomic, 9, input.solPriceUsd);
+  if (!Number.isFinite(quotedUsd)) return 0;
+  return Math.max(0, (spotUsd - quotedUsd) / spotUsd);
+}
+
+/** Probe divisors after the full quote: 1/2, 1/4, then the 1/8 dust floor. */
+const SETTLEMENT_IMPACT_PROBE_DIVISORS = [2, 4, 8] as const;
+
+/** Guard threshold in percent, or null when the guard is off for this caller. */
+function settlementImpactThresholdPct(input: SettlementProcessorInput): number | null {
+  const raw = input.settlementMaxImpactPct;
+  if (raw === undefined || !Number.isFinite(raw)) return null;
+  return Math.min(100, Math.max(0, raw));
+}
+
+interface SettlementSaleProbe {
+  readonly chunkAtomic: bigint;
+  readonly quote: SwapQuote;
+  readonly partial: boolean;
+}
+
+type QuoteAttempt = { readonly quote: SwapQuote } | { readonly error: Error };
+
+function trySettlementQuote(
+  ops: SettlementSwapOps,
+  job: SettlementJobRecord,
+  amountAtomic: bigint,
+  slippageBps: number,
+): Effect.Effect<QuoteAttempt, never> {
+  return ops
+    .quoteSwap({ inputMint: job.tokenMint, outputMint: SOL_MINT, amountAtomic, slippageBps })
+    .pipe(
+      Effect.map((quote): QuoteAttempt => ({ quote })),
+      Effect.catch((error): Effect.Effect<QuoteAttempt, never> =>
+        Effect.succeed({ error: error instanceof Error ? error : new Error(String(error)) }),
+      ),
+    );
+}
+
+/**
+ * Resolves WHICH amount of a settlement sale to submit this cycle. With the
+ * guard on and a priceable spot leg: quote the full amount; while its
+ * shortfall exceeds the cap, probe dyadic prefixes (½, ¼, ⅛ — at most three
+ * extra quotes) and take the largest within the cap. A probe whose quote
+ * FAILS (e.g. the adapter's reported-impact cap on the full size) counts as
+ * breaching and steps down. If even the ⅛ floor breaches, its quote is used
+ * anyway (dust floor: progress every cycle, bounded by the job expiry)
+ * rather than stranding the tokens. When every quote fails, the last error
+ * propagates (the caller maps it to the existing retryable semantics — a
+ * pinned fail-closed on unquotable sizes, amounts untouched).
+ */
+/** A dyadic probe chunk is usable only when it strictly shrinks the sale. */
+function isUsableProbeChunk(chunkAtomic: bigint, amountAtomic: bigint, previous: bigint): boolean {
+  return chunkAtomic > 0n && chunkAtomic < amountAtomic && chunkAtomic !== previous;
+}
+
+/**
+ * Full-size resolution: the sale settles at full amount when the guard is
+ * off, the spot leg is unpriceable (guard blind — fail open to today's
+ * sale), or the full quote is within the cap. Returns null when a full
+ * quote exists only as a breaching/failing attempt and dyadic probes must
+ * run; `initialError` carries the full attempt's error for that path.
+ */
+interface FullSizeProbeResolution {
+  readonly probe: SettlementSaleProbe | null;
+  readonly initialError: Error | null;
+  readonly mustFail: boolean;
+}
+
+function fullSizeSaleProbe(
+  threshold: number | null,
+  inputPriceUsd: number,
+  amountAtomic: bigint,
+  full: QuoteAttempt,
+  shortfallOf: (chunkAtomic: bigint, quote: SwapQuote) => number,
+  cap: number,
+): FullSizeProbeResolution {
+  if (threshold === null || threshold >= 100 || inputPriceUsd <= 0) {
+    if ("error" in full) return { probe: null, initialError: full.error, mustFail: true };
+    return {
+      probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
+      initialError: null,
+      mustFail: false,
+    };
+  }
+  if ("quote" in full && shortfallOf(amountAtomic, full.quote) <= cap) {
+    return {
+      probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
+      initialError: null,
+      mustFail: false,
+    };
+  }
+  return {
+    probe: null,
+    initialError: "error" in full ? full.error : null,
+    mustFail: false,
+  };
+}
+
+/** Dyadic prefix probes (½, ¼, ⅛): largest within-cap chunk, else the
+ *  smallest breaching-but-quotable probe as the dust floor, else fail. */
+function dyadicSaleProbe(
+  input: SettlementProcessorInput,
+  ops: SettlementSwapOps,
+  job: SettlementJobRecord,
+  amountAtomic: bigint,
+  cap: number,
+  initialError: Error | null,
+  shortfallOf: (chunkAtomic: bigint, quote: SwapQuote) => number,
+): Effect.Effect<SettlementSaleProbe, Error> {
+  return Effect.gen(function* () {
+    let lastError: Error | null = initialError;
+    let floorProbe: SettlementSaleProbe | null = null;
+    let previousChunk = amountAtomic;
+    for (const divisor of SETTLEMENT_IMPACT_PROBE_DIVISORS) {
+      const chunkAtomic = amountAtomic / BigInt(divisor);
+      if (!isUsableProbeChunk(chunkAtomic, amountAtomic, previousChunk)) continue;
+      previousChunk = chunkAtomic;
+      const attempt = yield* trySettlementQuote(ops, job, chunkAtomic, input.maxSwapSlippageBps);
+      if ("error" in attempt) {
+        lastError = attempt.error;
+        continue;
+      }
+      if (shortfallOf(chunkAtomic, attempt.quote) <= cap) {
+        return { chunkAtomic, quote: attempt.quote, partial: true };
+      }
+      // Breaching but quotable: remember the SMALLEST such probe as the
+      // dust-floor sale (chunk and quote stay paired by construction).
+      floorProbe = { chunkAtomic, quote: attempt.quote, partial: true };
+    }
+    if (floorProbe !== null) return floorProbe;
+    return yield* Effect.fail(lastError ?? new Error("Settlement sale quote failed"));
+  });
+}
+
+function resolveSettlementSaleChunk(
+  input: SettlementProcessorInput,
+  ops: SettlementSwapOps,
+  job: SettlementJobRecord,
+  amountAtomic: bigint,
+  solPriceUsd: number,
+  inputDecimals: number,
+  inputPriceUsd: number,
+): Effect.Effect<SettlementSaleProbe, Error> {
+  return Effect.gen(function* () {
+    const shortfallOf = (chunkAtomic: bigint, quote: SwapQuote): number =>
+      settlementQuoteShortfallPct({
+        amountAtomic: chunkAtomic,
+        decimals: inputDecimals,
+        inputPriceUsd,
+        outAmountAtomic: quote.outAmountAtomic,
+        solPriceUsd,
+      });
+    const threshold = settlementImpactThresholdPct(input);
+    const full = yield* trySettlementQuote(ops, job, amountAtomic, input.maxSwapSlippageBps);
+    const resolved = fullSizeSaleProbe(
+      threshold,
+      inputPriceUsd,
+      amountAtomic,
+      full,
+      shortfallOf,
+      (threshold ?? 0) / 100,
+    );
+    if (resolved.probe !== null) return resolved.probe;
+    if (resolved.mustFail) {
+      return yield* Effect.fail(resolved.initialError ?? new Error("Settlement sale quote failed"));
+    }
+    return yield* dyadicSaleProbe(
+      input,
+      ops,
+      job,
+      amountAtomic,
+      (threshold ?? 0) / 100,
+      resolved.initialError,
+      shortfallOf,
+    );
+  });
+}
+
+/**
+ * Queues the unsold remainder of a chunked impact-guarded sale as a fresh
+ * pending job on the same position/expiry, to be re-probed next cycle. Saved
+ * only AFTER the chunk's confirmed output delta is known, so a broadcast
+ * failure path never double-queues amounts. A persist failure is swallowed
+ * (the orphan sweep re-creates the sale from wallet holdings next cycle) —
+ * it must never fail the already-confirmed chunk.
+ */
+function queueSettlementChunkRemainder(
+  input: SettlementProcessorInput,
+  job: SettlementJobRecord,
+  amountAtomic: bigint,
+  sale: SettlementSaleProbe,
+): Effect.Effect<void, never> {
+  const remainderAtomic = amountAtomic - sale.chunkAtomic;
+  const remainder: SettlementJobRecord = {
+    ...job,
+    id: randomUUID(),
+    amountAtomic: remainderAtomic.toString(),
+    status: "pending",
+    attempts: job.attempts + 1,
+    nextRetryAt: input.now,
+    txSignature: null,
+    confirmedOutputAtomic: null,
+    outputUsd: null,
+    executionCostUsd: null,
+    finalizedAt: null,
+    realizedPnlUsd: null,
+    error: "settlement impact chunk sold; remainder pending",
+    updatedAt: input.now,
+  };
+  logger.info("[settlement-impact-chunk] partial sale within impact cap; remainder re-queued", {
+    jobId: job.id,
+    positionId: job.positionId,
+    chunkAtomic: sale.chunkAtomic.toString(),
+    remainderAtomic: remainderAtomic.toString(),
+  });
+  return input.db.saveSettlementJob(remainder).pipe(
+    Effect.catch((error) => {
+      logger.warn(
+        "[settlement-impact-chunk] remainder persist failed; orphan sweep will re-queue from wallet holdings",
+        {
+          jobId: job.id,
+          remainderJobId: remainder.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return Effect.void;
+    }),
+  );
+}
+
+/**
  * Fresh quote→simulate→submit path for one settlement job. Pre-submit failures
  * propagate as errors (the caller maps them to retryable); once the swap is
  * broadcast, failures map to reconciliation state carrying the signature.
@@ -847,12 +1107,16 @@ function quoteAndSubmitSettlement(
 ): Effect.Effect<SettlementJobRecord, Error> {
   return Effect.gen(function* () {
     const ops = yield* requireSettlementSwapOps(input.adapter);
-    const quote = yield* ops.quoteSwap({
-      inputMint: job.tokenMint,
-      outputMint: SOL_MINT,
+    const sale = yield* resolveSettlementSaleChunk(
+      input,
+      ops,
+      job,
       amountAtomic,
-      slippageBps: input.maxSwapSlippageBps,
-    });
+      solPriceUsd,
+      inputDecimals,
+      inputPriceUsd,
+    );
+    const quote = sale.quote;
     const prepared = yield* ops.prepareSwap(quote);
     yield* ops.simulateSwap(prepared);
     const nativeBefore = yield* input.adapter.getNativeSolBalance();
@@ -889,9 +1153,9 @@ function quoteAndSubmitSettlement(
       if (confirmedOutputAtomic <= 0n) {
         return yield* Effect.fail(new Error("Settlement output balance delta unavailable"));
       }
-      return buildConfirmedSettlement(
+      const confirmed = buildConfirmedSettlement(
         job,
-        amountAtomic,
+        sale.chunkAtomic,
         confirmedOutputAtomic,
         solPriceUsd,
         inputDecimals,
@@ -899,6 +1163,10 @@ function quoteAndSubmitSettlement(
         signature,
         input.now,
       );
+      if (sale.partial && sale.chunkAtomic < amountAtomic) {
+        yield* queueSettlementChunkRemainder(input, job, amountAtomic, sale);
+      }
+      return confirmed;
     }).pipe(
       Effect.catch((error) =>
         submitted
@@ -1337,6 +1605,33 @@ function resolveFinalizeRealized(
   });
 }
 
+/**
+ * True when a same-position settlement job exists in the DB outside this
+ * processed group without being confirmed — e.g. an impact-chunk remainder
+ * queued moments ago. Finalizing the processed subset would book a partial
+ * sale as the whole group, so the group waits for the sibling. A failed
+ * list read falls open to the processed-only view (legacy behavior).
+ */
+function hasUnconfirmedSettlementSibling(
+  input: SettlementProcessorInput,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<boolean, never> {
+  const first = jobs[0];
+  if (!first) return Effect.succeed(false);
+  const groupIds = new Set(jobs.map((job) => job.id));
+  return input.db.listSettlementJobs(first.walletAddress, first.agentInstanceId).pipe(
+    Effect.map((all) =>
+      all.some(
+        (job) =>
+          job.positionId === first.positionId &&
+          !groupIds.has(job.id) &&
+          job.status !== "confirmed",
+      ),
+    ),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+}
+
 /** Finalizes one position's settlement group when every job confirmed with money fields. */
 function finalizeOneSettlementGroup(
   input: SettlementProcessorInput,
@@ -1346,6 +1641,7 @@ function finalizeOneSettlementGroup(
   return Effect.gen(function* () {
     if (jobs.every((job) => job.finalizedAt !== null)) return;
     if (jobs.some((job) => job.status !== "confirmed")) return;
+    if (yield* hasUnconfirmedSettlementSibling(input, jobs)) return;
     const completeJobs = completeConfirmedJobs(jobs);
     if (completeJobs === null) return;
     const position = yield* input.db

@@ -261,6 +261,7 @@ that profile vs the mass features above).
 | `HOT_WINDOW_MIN_POOL_TVL_USD` | `500` | See `engine/config-service.ts` |
 | `HOT_WINDOW_MIN_SHARE_PCT` | `0.005` | See `engine/config-service.ts` |
 | `HOT_WINDOW_PRINTING_RATIO_1H` | `1` | See `engine/config-service.ts` |
+| `HOT_WINDOW_REENTRY_BLOCK_MS` | `3600000` | Hot re-entry block after a losing hot close on the same pool (actualized realized counts; 0 disables). |
 | `LAUNCH_EXECUTION_ENABLED` | `false` | See `engine/config-service.ts` |
 | `LAUNCH_EXIT_DRAWDOWN_PCT` | `0.25` | See `engine/config-service.ts` |
 | `LAUNCH_MAX_OPEN_POSITIONS` | `3` | See `engine/config-service.ts` |
@@ -382,6 +383,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `RUNNER_SWAP_COST_PCT` | `0.005` | Market-runner/rotation tuning; inert until the runner/rotation lanes are enabled. |
 | `SETTLEMENT_ASSET` | `SOL` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `SETTLEMENT_DUST_USD` | `0.1` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `SETTLEMENT_MAX_IMPACT_PCT` | `5` | Settlement sale-impact guard: max quoted shortfall vs spot (%); larger-impact sales chunk down (100 disables). |
 | `SETTLEMENT_MAX_PENDING_MS` | `3600000` | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `SIGNAL_WEIGHT_BOOST_FACTOR` | `1.05` | Signal-weight evolution tuning. |
 | `SIGNAL_WEIGHT_CEILING` | `2.5` | Signal-weight evolution tuning. |

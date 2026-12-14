@@ -69,6 +69,7 @@ export const AUTONOMOUS_TOKEN_CONFIG_DEFAULTS = {
   maxMarketDataAgeMs: 300_000,
   maxSwapSlippageBps: 50,
   maxSwapPriceImpactBps: 100,
+  settlementMaxImpactPct: 5,
   settlementDustUsd: 0.1,
   settlementMaxPendingMs: 3_600_000,
   maxDailyDrawdownPct: 5,
@@ -301,6 +302,10 @@ export interface AppConfig {
   readonly maxMarketDataAgeMs: number;
   readonly maxSwapSlippageBps: number;
   readonly maxSwapPriceImpactBps: number;
+  /** Settlement sale-impact guard cap (% of the token leg's spot value a
+   *  quoted sale may short before chunking). Default 5 (0..100); 100
+   *  effectively disables the guard. */
+  readonly settlementMaxImpactPct: number;
   readonly settlementDustUsd: number;
   readonly settlementMaxPendingMs: number;
   readonly maxDailyDrawdownPct: number;
@@ -663,6 +668,10 @@ export interface AppConfig {
   readonly hotWindowDailyLossHaltUsd?: number;
   /** Concurrent hot positions cap. Default 2. */
   readonly hotWindowMaxOpen?: number;
+  /** Hot re-entry block after a losing hot close on the same pool (ms).
+   *  Default 1h; 0 disables. Evaluated at ENTER from the closed row, so
+   *  settlement-actualized losses count. */
+  readonly hotWindowReentryBlockMs?: number;
   /** Volume-decay exit: exit when current 1h fees fall below this fraction
    *  of the position's observed peak. Default 0.1 (10%). */
   readonly launchVolumeDecayExitPct?: number;
@@ -1315,6 +1324,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "HOT_WINDOW_MIN_POOL_TVL_USD",
   "HOT_WINDOW_MIN_SHARE_PCT",
   "HOT_WINDOW_PRINTING_RATIO_1H",
+  "HOT_WINDOW_REENTRY_BLOCK_MS",
   "IDLE_REDEPLOY_ENABLED",
   "IDLE_REDEPLOY_MAX_SIZE_USD",
   "IDLE_REDEPLOY_THRESHOLD_USD",
@@ -1470,6 +1480,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SCAN_INTERVAL_MS",
   "SETTLEMENT_ASSET",
   "SETTLEMENT_DUST_USD",
+  "SETTLEMENT_MAX_IMPACT_PCT",
   "SETTLEMENT_MAX_PENDING_MS",
   "SIGNAL_WEIGHT_BOOST_FACTOR",
   "SIGNAL_WEIGHT_CEILING",
@@ -2142,6 +2153,12 @@ const loadConfig = Effect.gen(function* () {
     0,
     AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxSwapPriceImpactBps,
     10_000,
+  );
+  const settlementMaxImpactPct = yield* validatedNumber(
+    "SETTLEMENT_MAX_IMPACT_PCT",
+    0,
+    AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementMaxImpactPct,
+    100,
   );
   const settlementDustUsd = yield* validatedNumber(
     "SETTLEMENT_DUST_USD",
@@ -3320,6 +3337,12 @@ const loadConfig = Effect.gen(function* () {
     100,
   );
   const hotWindowMaxOpen = yield* validatedNumber("HOT_WINDOW_MAX_OPEN", 1, 2, 20);
+  const hotWindowReentryBlockMs = yield* validatedNumber(
+    "HOT_WINDOW_REENTRY_BLOCK_MS",
+    0,
+    3_600_000,
+    86_400_000,
+  );
 
   const cfg: AppConfig = {
     walletPrivateKey,
@@ -3340,6 +3363,7 @@ const loadConfig = Effect.gen(function* () {
     maxMarketDataAgeMs,
     maxSwapSlippageBps,
     maxSwapPriceImpactBps,
+    settlementMaxImpactPct,
     settlementDustUsd,
     settlementMaxPendingMs,
     maxDailyDrawdownPct,
@@ -3492,6 +3516,7 @@ const loadConfig = Effect.gen(function* () {
     hotWindowMaxTripsPerDay,
     hotWindowDailyLossHaltUsd,
     hotWindowMaxOpen,
+    hotWindowReentryBlockMs,
     deployerBlacklistPath,
     tokenBlacklistPath,
     sqliteDbPath,
