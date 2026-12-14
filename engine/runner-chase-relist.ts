@@ -14,9 +14,11 @@
  *     when drift continues down.
  *
  * Everything here is pure: facts in, verdict/range out. Wiring lives in
- * program.ts. Both behaviours are flag-gated default-OFF at the config layer
- * and the live relist leg is NOT forceable on the current adapter (only
- * `forceSingleSidedX` exists) — the policy says so instead of faking it.
+ * program.ts. Both behaviours are flag-gated default-OFF at the config layer.
+ * Dip bands wholly below the active bin are funded single-sided in the
+ * QUOTE leg (token Y = SOL/stable): a DLMM range below market holds Y, and a
+ * single-sided-X deposit into it lands 0/0 on-chain. A fill converts Y→X, so
+ * the acquired token is X (the base leg).
  *
  * Failure modes this module guards (enumerated before coding):
  *   - price dipped into the range and recovered between scans: the position
@@ -66,11 +68,11 @@ function finiteNonNegative(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
 }
 
-/** Entry legs prove a single-sided-X deposit (unknown legs fail closed). */
-function entryLegsSingleSidedX(facts: UnfilledSingleSidedFacts): boolean {
+/** Entry legs prove a single-sided quote (Y) dip deposit (unknown legs fail closed). */
+function entryLegsSingleSidedY(facts: UnfilledSingleSidedFacts): boolean {
   if (facts.entryAmountXUsd === null || facts.entryAmountYUsd === null) return false;
-  if (!Number.isFinite(facts.entryAmountXUsd) || facts.entryAmountXUsd <= 0) return false;
-  return facts.entryAmountYUsd === 0;
+  if (!Number.isFinite(facts.entryAmountYUsd) || facts.entryAmountYUsd <= 0) return false;
+  return facts.entryAmountXUsd === 0;
 }
 
 /** No fees/rewards ever booked: a fill trades, and trading books fees. */
@@ -83,28 +85,28 @@ function zeroBookings(facts: UnfilledSingleSidedFacts): boolean {
   );
 }
 
-/** Live holdings prove X-only: a fill would leave Y in the position. */
-function liveHoldingsXOnly(facts: UnfilledSingleSidedFacts): boolean {
+/** Live holdings prove quote-only: a fill converts Y→X and leaves X in the position. */
+function liveHoldingsQuoteOnly(facts: UnfilledSingleSidedFacts): boolean {
   const x = facts.liveAmountXAtomic;
   const y = facts.liveAmountYAtomic;
   if (x === null || x === undefined || y === null || y === undefined) return false;
-  return x > 0n && y === 0n;
+  return x === 0n && y > 0n;
 }
 
 /**
- * True only when the position is PROVABLY an unfilled single-sided-X deposit:
- * X-funded at entry, Y never deposited, no fees/rewards ever booked (a fill
- * trades, and trading earns fees — paper accrual and live claims both book
- * them), price still wholly above the range, and — live — the on-chain
- * position still holds X only (a fill leaves Y holdings in the position).
+ * True only when the position is PROVABLY an unfilled single-sided-Y dip
+ * deposit: quote-funded at entry, X never deposited, no fees/rewards ever
+ * booked (a fill trades, and trading earns fees — paper accrual and live
+ * claims both book them), price still wholly above the range, and — live —
+ * the on-chain position still holds Y only (a fill converts Y→X).
  */
-export function isProvablyUnfilledSingleSidedX(facts: UnfilledSingleSidedFacts): boolean {
-  if (!entryLegsSingleSidedX(facts)) return false;
+export function isProvablyUnfilledSingleSidedY(facts: UnfilledSingleSidedFacts): boolean {
+  if (!entryLegsSingleSidedY(facts)) return false;
   if (!Number.isFinite(facts.activeBinId) || !Number.isFinite(facts.upperBinId)) return false;
   if (facts.activeBinId <= facts.upperBinId) return false;
   if (!zeroBookings(facts)) return false;
   if (facts.paperTrading && facts.paperNeverInRange !== true) return false;
-  if (!facts.paperTrading && !liveHoldingsXOnly(facts)) return false;
+  if (!facts.paperTrading && !liveHoldingsQuoteOnly(facts)) return false;
   return true;
 }
 
@@ -157,14 +159,13 @@ export function planRelistRange(input: {
 }
 
 /**
- * Paper fill proof for a single-sided-X dip position: paper fee accrual only
+ * Paper fill proof for a single-sided-Y dip position: paper fee accrual only
  * books while the active bin is inside the range, so booked fees > 0 prove
  * the position traded (filled at least partially). Fee income is NOT the
  * only evidence — accrual requires datapi-measured fees, so a filled
  * position on an unmeasured source books zero; an observed in-range scan
  * (`inRangeObserved`, durable via the OOR-stint reset) proves the fill
- * independently. Live relist is never emitted today (see
- * {@link evaluateRunnerRelist}), so no live variant of this proof is needed.
+ * independently.
  */
 export function paperFillProvenByFees(facts: {
   readonly entryAmountXUsd: number | null;
@@ -173,8 +174,8 @@ export function paperFillProvenByFees(facts: {
   readonly inRangeObserved?: boolean | undefined;
 }): boolean {
   if (facts.entryAmountXUsd === null || facts.entryAmountYUsd === null) return false;
-  if (!Number.isFinite(facts.entryAmountXUsd) || facts.entryAmountXUsd <= 0) return false;
-  if (facts.entryAmountYUsd !== 0) return false;
+  if (!Number.isFinite(facts.entryAmountYUsd) || facts.entryAmountYUsd <= 0) return false;
+  if (facts.entryAmountXUsd !== 0) return false;
   if (Number.isFinite(facts.cumulativeFeesClaimedUsd) && facts.cumulativeFeesClaimedUsd > 0) {
     return true;
   }
@@ -187,17 +188,16 @@ export interface RelistLegResolution {
   readonly acquiredMint: string;
   /** SOL/stablecoin: relisting it as a token sale is meaningless. */
   readonly quoteLike: boolean;
-  /** The adapter can force this leg live today (only single-sided-X exists). */
+  /** The adapter can force-deposit this leg live (`forceSingleSided`). */
   readonly forceableLive: boolean;
 }
 
 /**
  * Resolve which leg a filled single-sided deposit acquired, and whether the
- * current adapter can force-deposit that leg live. A single-sided-X fill
- * converts X→Y, so the acquired leg is Y — and there is no
- * force-single-sided-Y entry path (`enterPosition` options carry only
- * `forceSingleSidedX`), so live relist is blocked by construction, not by
- * policy preference. Returns null on unusable mint inputs.
+ * adapter can force-deposit that leg live. A single-sided-Y (below-market
+ * dip) fill converts Y→X, so the acquired leg is X; a single-sided-X fill
+ * acquires Y. The adapter supports `forceSingleSided: "x" | "y"` for both
+ * orientations. Returns null on unusable mint inputs.
  */
 export function resolveRelistLeg(input: {
   readonly tokenXMint: string;
@@ -217,7 +217,7 @@ export function resolveRelistLeg(input: {
     acquiredLeg,
     acquiredMint,
     quoteLike: acquiredMint === input.solMint || input.stableMints.has(acquiredMint),
-    forceableLive: acquiredLeg === "x",
+    forceableLive: true,
   };
 }
 
@@ -321,6 +321,18 @@ export function planRunnerRelist(input: {
  * thin shell over this): paper fill proof, acquired-leg resolution, verdict,
  * above-market range. `isRunner`/`enabled` are the caller's gates.
  */
+/** Deposited single-sided leg inferred from recorded entry legs, or null. */
+function depositedSingleSidedLeg(
+  entryAmountXUsd: number | null,
+  entryAmountYUsd: number | null,
+): "x" | "y" | null {
+  if (entryAmountXUsd === null || entryAmountYUsd === null) return null;
+  if (!Number.isFinite(entryAmountXUsd) || !Number.isFinite(entryAmountYUsd)) return null;
+  if (entryAmountXUsd === 0 && entryAmountYUsd > 0) return "y";
+  if (entryAmountYUsd === 0 && entryAmountXUsd > 0) return "x";
+  return null;
+}
+
 export function planRunnerRelistForFacts(input: {
   readonly entryAmountXUsd: number | null;
   readonly entryAmountYUsd: number | null;
@@ -338,10 +350,11 @@ export function planRunnerRelistForFacts(input: {
    * independent of fee income). Ignored live. */
   readonly paperInRangeObserved?: boolean | undefined;
 }): RunnerRelistPlan {
+  const depositedLeg = depositedSingleSidedLeg(input.entryAmountXUsd, input.entryAmountYUsd) ?? "y";
   const leg = resolveRelistLeg({
     tokenXMint: input.tokenXMint,
     tokenYMint: input.tokenYMint,
-    depositedLeg: "x",
+    depositedLeg,
     solMint: input.solMint,
     stableMints: input.stableMints,
   });

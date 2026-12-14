@@ -257,7 +257,8 @@ export interface TaEntryDipConfig {
 
 export interface TaEntryDip {
   readonly dipOffsetBins: number;
-  readonly singleSidedX: boolean;
+  /** Forced single-sided leg: the below-market limit proxy deposits quote Y. */
+  readonly singleSided: "x" | "y" | null;
   readonly kind: "limit-proxy" | "support-spot";
 }
 
@@ -279,9 +280,12 @@ function limitProxyDip(args: {
   if (turnover >= config.maxTurnover) return null;
   if (!(config.limitDipPct > 0 && config.limitDipPct < 1)) return null;
   // Wholly below the active bin: upper edge must stay under the active bin.
+  // A below-market band in DLMM needs the quote leg (Y); depositing X into
+  // bins below the active bin allocates zero liquidity on-chain (2026-12-15
+  // zero-fill field incident).
   return {
     dipOffsetBins: Math.min(binsForPriceDrop(binStep, config.limitDipPct), -(halfWidthBins + 1)),
-    singleSidedX: true,
+    singleSided: "y",
     kind: "limit-proxy",
   };
 }
@@ -296,13 +300,13 @@ function supportSpotDip(
   if (!(dropFrac > 0) || dropFrac >= 1) return null;
   const bound = Math.max(0, halfWidthBins - 2);
   const dip = -Math.min(Math.abs(Math.round(binsForPriceDrop(binStep, dropFrac) / 2)), bound);
-  return dip === 0 ? null : { dipOffsetBins: dip, singleSidedX: false, kind: "support-spot" };
+  return dip === 0 ? null : { dipOffsetBins: dip, singleSided: null, kind: "support-spot" };
 }
 
 /**
  * Entry anchoring at support. Low turnover → limit proxy: range wholly below
- * market funded single-sided in X (fills on a dip, earns fees instead of
- * paying swap fees; NOT a W14 limit order). Normal turnover → two-sided
+ * market funded single-sided in Y (quote; fills on a dip, earns fees instead
+ * of paying swap fees; NOT a W14 limit order). Normal turnover → two-sided
  * spot range shifted halfway toward support, still overlapping the active bin.
  */
 export function resolveTaEntryDip(args: {

@@ -5,6 +5,7 @@ import type {
   AgentProposal,
   BinArray,
   EntryDepositMode,
+  EntrySingleSidedSide,
   EntryStrategySpec,
   MemoryCategory,
   MemoryEntry,
@@ -296,10 +297,11 @@ export interface AdapterApi {
   /**
    * Atomic X/Y holdings of a live on-chain position (principal only, gross
    * `totalXAmount`/`totalYAmount`). This is the FILL PROOF for single-sided
-   * positions: a filled single-sided-X deposit holds Y; an unfilled one
-   * holds X only. `null` on any read failure — consumers that need proof
-   * (runner chase-up) fail closed on null. Never fails the caller. Optional
-   * so loop test mocks that do not care compile unchanged.
+   * positions: a below-market single-sided-Y dip deposit holds Y (quote)
+   * while unfilled and converts to X on a fill. `null` on any read failure —
+   * consumers that need proof (runner chase-up) fail closed on null. Never
+   * fails the caller. Optional so loop test mocks that do not care compile
+   * unchanged.
    */
   readonly getPositionTokenAmounts?: (
     poolAddress: string,
@@ -354,9 +356,11 @@ export interface AdapterApi {
     positionSizeUsd: number,
     options?: {
       strategySpec?: EntryStrategySpec;
-      /** Runner mode: force the single-sided-X deposit (full size in the
-       *  quote leg) for dip-anchored ranges wholly below the active bin. */
-      forceSingleSidedX?: boolean;
+      /** Dip-band mode: force a full-size single-sided deposit in the given
+       *  leg. Below-market bands need "y" (quote); above-market sell bands
+       *  need "x". The adapter refuses a range whose active bin cannot fill
+       *  that leg (on-chain zero-fill). */
+      forceSingleSided?: EntrySingleSidedSide;
     },
   ) => Effect.Effect<
     {
@@ -675,7 +679,7 @@ export interface EntryPrepApi {
   readonly prepareEntryTokens: (
     poolAddress: string,
     positionSizeUsd: number,
-    opts?: { readonly xOnly?: boolean },
+    opts?: { readonly onlySide?: EntrySingleSidedSide },
   ) => Effect.Effect<EntryPreparationOutcome | undefined, EntryPrepError>;
 }
 

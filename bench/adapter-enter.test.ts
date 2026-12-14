@@ -569,13 +569,12 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     }
   });
 
-  it("fails closed when forceSingleSidedX is requested but the wallet holds none of that leg", async () => {
+  it("fails closed when forceSingleSided 'y' is requested but the wallet holds none of the quote leg", async () => {
     setupFakeDlmm();
     mockRpcAndBalances();
     const restore = mockTokenPrices();
-    // Simulates a launch/runner entry into a token the wallet has never held:
-    // zero SOL (token X in this fixture) and zero of the Y leg too.
-    dlmmState.nativeLamports = 0n;
+    // Below-market dip band wholly below the active bin, zero quote-Y balance.
+    dlmmState.nativeLamports = 2_000_000_000n;
     dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 0n]]);
 
     try {
@@ -585,8 +584,8 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
             Effect.gen(function* () {
               const adapter = yield* AdapterService;
               return yield* adapter
-                .enterPosition(POOL_ADDRESS, LOWER_BIN_ID, UPPER_BIN_ID, POSITION_SIZE_USD, {
-                  forceSingleSidedX: true,
+                .enterPosition(POOL_ADDRESS, 4970, 4978, POSITION_SIZE_USD, {
+                  forceSingleSided: "y",
                 })
                 .pipe(Effect.flip);
             }),
@@ -596,7 +595,94 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       );
 
       expect(err.message).toContain("Failed to enter position");
-      expect(err.message).toContain("Runner single-sided-X entry impossible");
+      expect(err.message).toContain("Forced single-sided-Y entry impossible");
+      expect(dlmmState.current!.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("forces full-size single-sided-Y below-market deposit with tight active-bin slippage", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]); // 200 USDC
+
+    try {
+      const result = await Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            {
+              positionPubKey: string;
+              txSignature: string;
+              depositMode: string;
+              amountXUsd: number;
+              amountYUsd: number;
+              entryOverheadUsd?: number | null | undefined;
+              fillVerified?: boolean | undefined;
+            },
+            Error,
+            never
+          >
+        >(
+          Effect.provide(
+            Effect.gen(function* () {
+              const adapter = yield* AdapterService;
+              return yield* adapter.enterPosition(POOL_ADDRESS, 4970, 4978, POSITION_SIZE_USD, {
+                forceSingleSided: "y",
+              });
+            }),
+            makeAdapterLayer(),
+          ),
+        ),
+      );
+
+      expect(result.depositMode).toBe("single-sided-y");
+      expect(result.amountXUsd).toBe(0);
+      expect(result.amountYUsd).toBe(POSITION_SIZE_USD);
+      const params = capturedStrategy();
+      expect(params.strategy.minBinId).toBe(4970);
+      expect(params.strategy.maxBinId).toBe(4978);
+      expect(params.strategy.singleSidedX).toBe(false);
+      expect(params.totalXAmount.toString()).toBe("0");
+      expect(params.totalYAmount.toString()).toBe(FULL_Y_ATOMIC);
+      // active 5000, lower 4970 -> 29 bins tolerance before Y compatibility
+      // breaks; the SDK slippage percent is derived from that, not 50.
+      // SAFETY: the SDK params carry the optional slippage percent field set by the adapter.
+      expect((params as { slippage?: number }).slippage).toBeCloseTo(2.89999, 5);
+    } finally {
+      restore();
+    }
+  });
+
+  it("refuses a forced single-sided-Y band that is not strictly below the active bin", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+
+    try {
+      const err = await Effect.runPromise(
+        asOwner<Effect.Effect<{ message: string }, Error, never>>(
+          Effect.provide(
+            Effect.gen(function* () {
+              const adapter = yield* AdapterService;
+              return yield* adapter
+                .enterPosition(POOL_ADDRESS, LOWER_BIN_ID, UPPER_BIN_ID, POSITION_SIZE_USD, {
+                  forceSingleSided: "y",
+                })
+                .pipe(Effect.flip);
+            }),
+            makeAdapterLayer(),
+          ),
+        ),
+      );
+
+      expect(err.message).toContain("Failed to enter position");
+      expect(err.message).toContain("[entry-range-guard]");
+      expect(err.message).toContain("strictly below active bin");
       expect(dlmmState.current!.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
     } finally {
       restore();
@@ -709,7 +795,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       // (proven zero-fill), the empty position was reaped, and no success
       // result (hence no ledger booking) was returned.
       expect(fake.initializePositionAndAddLiquidityByStrategy).toHaveBeenCalledTimes(1);
-      expect(fake.getPosition).toHaveBeenCalledTimes(3);
+      expect(fake.getPosition).toHaveBeenCalledTimes(6);
       expect(fake.closePositionIfEmpty).toHaveBeenCalledTimes(1);
     } finally {
       restore();
@@ -731,7 +817,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       // The entry already landed on-chain: RPC lag must not fail it.
       expect(result.txSignature).toBe("mock-sig-1");
       expect(result.fillVerified).toBe(false);
-      expect(fake.getPosition).toHaveBeenCalledTimes(3);
+      expect(fake.getPosition).toHaveBeenCalledTimes(6);
       expect(fake.closePositionIfEmpty).not.toHaveBeenCalled();
       const warned = warnSpy.mock.calls.map((call) => String(call[0])).join("\n");
       expect(warned).toContain("[fill-verify]");

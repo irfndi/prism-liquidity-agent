@@ -1647,12 +1647,10 @@ describe("EntryPrepService", () => {
     expect(swapSpy).not.toHaveBeenCalled();
   });
 
-  it("swaps SOL into the X leg for an xOnly (launch/runner) entry into a token never held", async () => {
-    // Reproduces the launch-mode entry: pool.tokenX is a brand-new memecoin
-    // the wallet has never held (0 balance), tokenY is SOL. xOnly funds the
-    // full position size in X only. In solFunded (live) mode this must
-    // actually swap SOL -> X before the adapter's forced single-sided
-    // deposit, not silently proceed with a zero X balance.
+  it("swaps SOL into the X leg for an onlySide=x forced single-sided entry into a token never held", async () => {
+    // Forced single-sided-X path (above-market sell band): pool.tokenX is a
+    // brand-new memecoin the wallet has never held (0 balance), tokenY is
+    // SOL. onlySide=x funds the full position size in X only.
     // $1000 at $0.0000429 with 6 decimals needs ~2.33e13 atomic units — the
     // quote's guaranteed output must clear that deficit.
     const SWAPPED_X_ATOMIC = 30_000_000_000_000n;
@@ -1709,7 +1707,7 @@ describe("EntryPrepService", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const prep = yield* EntryPrepService;
-        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 1_000, { xOnly: true });
+        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 1_000, { onlySide: "x" });
       }).pipe(Effect.provide(layer)),
     );
 
@@ -1719,6 +1717,74 @@ describe("EntryPrepService", () => {
     expect(request.outputMint).toBe(TOKEN_Y);
     expect(prepareSpy).toHaveBeenCalledTimes(1);
     expect(simulateSpy).toHaveBeenCalledTimes(1);
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("swaps SOL into the Y (quote) leg for an onlySide=y below-market dip entry", async () => {
+    // Below-market dip bands deposit quote Y. For a USDC-quoted pool the
+    // wallet holds 0 USDC: onlySide=y must fund the FULL size in USDC via
+    // one SOL->USDC swap (never acquire the memecoin X leg).
+    const USDC_LOCAL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const SWAPPED_Y_ATOMIC = 1_010_000_000n; // 1000 USDC + 1% entry buffer (6 decimals)
+    const tokenBalances: TokenBalanceMap = {};
+    const quoteSpy = vi.fn((request: SwapRequest) =>
+      Effect.succeed({
+        ...makeQuote(request),
+        outAmountAtomic: SWAPPED_Y_ATOMIC,
+        minimumOutAmountAtomic: SWAPPED_Y_ATOMIC,
+      }),
+    );
+    const prepareSpy = vi.fn((quote: SwapQuote) => Effect.succeed(makePrepared(quote)));
+    const simulateSpy = vi.fn(() =>
+      Effect.succeed({ successful: true as const, logs: [], unitsConsumed: 1 }),
+    );
+    const submitSpy = vi.fn((prepared: PreparedSwap) => {
+      tokenBalances[prepared.quote.request.outputMint] = SWAPPED_Y_ATOMIC;
+      return Effect.succeed("sig-y-leg");
+    });
+    const layer = buildLayer(
+      {
+        getPoolState: () =>
+          Effect.succeed({
+            address: POOL_ADDRESS,
+            tokenX: TOKEN_Y, // memecoin, must NOT be touched
+            tokenY: USDC_LOCAL,
+            tokenXSymbol: "NEWCOIN",
+            tokenYSymbol: "USDC",
+            tvlUsd: 100_000,
+            volume24hUsd: 30_000,
+            fees24hUsd: 300,
+            apr: 60,
+            activeBinId: 5000,
+            binStep: 10,
+            currentPrice: 1,
+            timestamp: Date.now(),
+          }),
+        getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
+        getTokenBalance: (mint: string) => Effect.succeed(tokenBalances[mint] ?? 0n),
+        getTokenPrices: () => Effect.succeed({ [TOKEN_Y]: 1, [USDC_LOCAL]: 1, [SOL_MINT]: 150 }),
+        getTokenDecimals: (mint: string) => Effect.succeed(mint === SOL_MINT ? 9 : 6),
+        quoteSwap: quoteSpy,
+        prepareSwap: prepareSpy,
+        simulateSwap: simulateSpy,
+        submitSwap: submitSpy,
+      },
+      false,
+      "live",
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const prep = yield* EntryPrepService;
+        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 1_000, { onlySide: "y" });
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(quoteSpy).toHaveBeenCalledTimes(1);
+    const [request] = quoteSpy.mock.calls[0]!;
+    expect(request.inputMint).toBe(SOL_MINT);
+    expect(request.outputMint).toBe(USDC_LOCAL);
+    expect(prepareSpy).toHaveBeenCalledTimes(1);
     expect(submitSpy).toHaveBeenCalledTimes(1);
   });
 

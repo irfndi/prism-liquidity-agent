@@ -682,6 +682,7 @@ describe("executePaper paper/live parity", () => {
           entryStrategySpec: "spot",
           entryRangeHalfWidth: 5,
           entryDipOffsetBins: -13,
+          entrySingleSidedSide: "y",
         },
         // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
         {
@@ -712,10 +713,10 @@ describe("executePaper paper/live parity", () => {
       | undefined;
     expect(pos?.lowerBinId).toBe(5000 - 5 - 13);
     expect(pos?.upperBinId).toBe(5000 + 5 - 13);
-    // Paper/live parity: the runner entry models the single-sided-X exposure —
-    // full size in X, zero in Y (live deposits the full size in the quote leg).
-    expect(pos?.entryAmountXUsd).toBe(1000);
-    expect(pos?.entryAmountYUsd).toBe(0);
+    // Paper/live parity: the below-market dip band is funded single-sided in
+    // quote Y (depositing X into bins below the active bin lands 0/0 on-chain).
+    expect(pos?.entryAmountXUsd).toBe(0);
+    expect(pos?.entryAmountYUsd).toBe(1000);
   });
 });
 

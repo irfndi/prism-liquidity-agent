@@ -446,8 +446,8 @@ describe("adapter.rebalancePosition (atomic via SDK rebalancePosition)", () => {
 
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     expect((err as { message: string }).message).toContain("zero-fill rebalance reaped");
-    // 1 pre-rebalance read + 3 proven-zero post reads; empty position reaped.
-    expect(fake.getPosition).toHaveBeenCalledTimes(4);
+    // 1 pre-rebalance read + 6 spaced proven-zero post reads; empty position reaped.
+    expect(fake.getPosition).toHaveBeenCalledTimes(7);
     expect(fake.closePositionIfEmpty).toHaveBeenCalledTimes(1);
   });
 
