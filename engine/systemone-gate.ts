@@ -70,7 +70,9 @@ function syntheticRateLimitedResponse(): Response {
   );
 }
 
-/** Escalate the cooldown on 429; a success after the cooldown clears the breaker (half-open). */
+/** Escalate the cooldown on 429. Any non-429 response (success or other
+ *  error class) breaks the consecutive-429 streak and clears the breaker,
+ *  so counts never survive long 5xx stretches into a stale escalation. */
 function recordSystemOneResponse(response: Response): void {
   if (response.status === 429) {
     breakerFailures += 1;
@@ -81,7 +83,7 @@ function recordSystemOneResponse(response: Response): void {
     breakerCooldownUntil = Date.now() + cooldownMs;
     return;
   }
-  if (response.ok && breakerFailures > 0) {
+  if (breakerFailures > 0) {
     breakerFailures = 0;
     breakerCooldownUntil = 0;
   }
@@ -120,15 +122,16 @@ export async function systemOneFetch(
   const claimed = claimSystemOneSlot();
   if (claimed.waitMs > 0) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, claimed.waitMs);
-      init?.signal?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
+      const signal = init?.signal;
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, claimed.waitMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
     if (Date.now() < breakerCooldownUntil) {
       return syntheticRateLimitedResponse();

@@ -19,13 +19,13 @@ function expectError(effect: Effect.Effect<unknown, ProposalParseError>): void {
 describe("parseQueuedProposal", () => {
   it("decodes a valid proposal wrapped in markdown", () => {
     const raw = `Here is my decision:
-    {"action":"ENTER","poolAddress":"Pool111111111111111111111111111111111111111","confidence":0.85,"positionSizeUsd":1000,"reasoning":"strong fee/IL ratio"}`;
+    {"action":"ENTER","poolAddress":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","confidence":0.85,"positionSizeUsd":1000,"reasoning":"strong fee/IL ratio"}`;
 
     const proposal = runSyncOrFail(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
 
     expect(proposal.action).toBe("ENTER");
     expect(proposal.originalAction).toBeUndefined();
-    expect(proposal.poolAddress).toBe("Pool111111111111111111111111111111111111111");
+    expect(proposal.poolAddress).toBe("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
     expect(proposal.confidence).toBe(0.85);
     expect(proposal.positionSizeUsd).toBe(1000);
     expect(proposal.reasoning).toBe("strong fee/IL ratio");
@@ -37,7 +37,7 @@ describe("parseQueuedProposal", () => {
   it("decodes a minimal proposal without optional fields", () => {
     const raw = JSON.stringify({
       action: "HOLD",
-      poolAddress: "Pool222222222222222222222222222222222222222",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
     });
 
@@ -52,8 +52,19 @@ describe("parseQueuedProposal", () => {
   it("rejects an invalid action", () => {
     const raw = JSON.stringify({
       action: "BUY",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.85,
+    });
+
+    expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
+  });
+
+  it("rejects a non-pubkey pool address", () => {
+    const raw = JSON.stringify({
+      action: "ENTER",
+      poolAddress: "pool1",
+      confidence: 0.85,
+      positionSizeUsd: 100,
     });
 
     expectError(parseQueuedProposal(raw, PROPOSAL_ID, "cli"));
@@ -72,7 +83,7 @@ describe("parseQueuedProposal", () => {
   it("rejects confidence outside [0,1]", () => {
     const raw = JSON.stringify({
       action: "ENTER",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 1.5,
     });
 
@@ -82,7 +93,7 @@ describe("parseQueuedProposal", () => {
   it("rejects a negative position size", () => {
     const raw = JSON.stringify({
       action: "ENTER",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.85,
       positionSizeUsd: -100,
     });
@@ -93,7 +104,7 @@ describe("parseQueuedProposal", () => {
   it("rejects invalid rebalance range", () => {
     const raw = JSON.stringify({
       action: "REBALANCE",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.85,
       rebalanceParams: { lowerBinId: 10, upperBinId: 5 },
     });
@@ -108,7 +119,7 @@ describe("parseQueuedProposal", () => {
   it("strips executable params that do not match the proposed action", () => {
     const raw = JSON.stringify({
       action: "HOLD",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.85,
       positionSizeUsd: 100,
       rebalanceParams: { lowerBinId: 100, upperBinId: 110 },
@@ -123,7 +134,7 @@ describe("parseQueuedProposal", () => {
   it("keeps positionSizeUsd but drops rebalanceParams for ENTER", () => {
     const raw = JSON.stringify({
       action: "ENTER",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.85,
       positionSizeUsd: 1000,
       rebalanceParams: { lowerBinId: 100, upperBinId: 110 },
@@ -138,7 +149,7 @@ describe("parseQueuedProposal", () => {
   it("keeps rebalanceParams but drops positionSizeUsd for REBALANCE", () => {
     const raw = JSON.stringify({
       action: "REBALANCE",
-      poolAddress: "Pool111111111111111111111111111111111111111",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.85,
       positionSizeUsd: 1000,
       rebalanceParams: { lowerBinId: 100, upperBinId: 110 },
@@ -156,7 +167,7 @@ describe("parseQueuedProposal (queue identity)", () => {
   it("uses the provided proposalId and source", () => {
     const raw = JSON.stringify({
       action: "EXIT",
-      poolAddress: "Pool333333333333333333333333333333333333333",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.9,
     });
 
@@ -171,7 +182,7 @@ describe("parseQueuedProposal (queue identity)", () => {
   it("respects a custom stale TTL", () => {
     const raw = JSON.stringify({
       action: "EXIT",
-      poolAddress: "Pool333333333333333333333333333333333333333",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.9,
     });
 

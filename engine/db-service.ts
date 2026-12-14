@@ -345,25 +345,28 @@ function rowToProposal(row: ProposalRow): AgentProposal {
   };
 }
 
-function countActiveProposals(db: Database, now: number): number {
+function countActiveProposals(db: Database, now: number, staleMs: number): number {
   const row = queryOne<{ n: number }>(
     db,
-    "SELECT COUNT(*) AS n FROM proposals WHERE status IN ('pending', 'approved') AND expires_at >= ?",
+    "SELECT COUNT(*) AS n FROM proposals WHERE status IN ('pending', 'approved') AND expires_at >= ? AND proposed_at + ? >= ?",
+    now,
+    staleMs,
     now,
   );
   return Number(row?.n ?? 0);
 }
 
-function insertProposalRow(db: Database, proposal: AgentProposal, now: number): void {
+function insertProposalRow(db: Database, proposal: AgentProposal, now: number): number {
   const rp = proposal.rebalanceParams;
-  runOne(
+  return runOne(
     db,
     `INSERT INTO proposals (
       proposal_id, source, pool_address, action, confidence,
       position_size_usd, rebalance_lower_bin, rebalance_upper_bin,
       rebalance_slippage_bps, reasoning, original_action,
       original_confidence, status, proposed_at, expires_at, approved_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(proposal_id) DO NOTHING`,
     proposal.proposalId,
     proposal.source,
     proposal.poolAddress,
@@ -1266,43 +1269,69 @@ export const DbLive = (dbPath?: string) =>
               new Error(`setMetadataBatch failed: ${e instanceof Error ? e.message : String(e)}`),
           }),
 
-        insertProposal: (proposal, maxQueueSize) =>
-          Effect.sync((): EnqueueProposalResult => {
-            const now = proposal.proposedAt;
-            let result: EnqueueProposalResult = { status: "enqueued" };
-            db.transaction(() => {
-              // Expired pending rows never block the queue.
-              runOne(db, "DELETE FROM proposals WHERE status = 'pending' AND expires_at < ?", now);
-              const samePool = queryAll<ProposalRow>(
-                db,
-                "SELECT * FROM proposals WHERE pool_address = ? AND status IN ('pending', 'approved') AND expires_at >= ?",
-                proposal.poolAddress,
-                now,
-              );
-              // Human-approved proposals are the supervised-mode boundary: a
-              // proposer must not silently cancel them by re-proposing.
-              if (samePool.some((p) => p.status === "approved")) {
-                result = { status: "rejected", reason: "approved_exists" };
-                return;
-              }
-              const replacedIds = samePool
-                .filter((p) => p.status === "pending")
-                .map((p) => p.proposal_id);
-              const otherCount = countActiveProposals(db, now) - replacedIds.length;
-              if (otherCount >= maxQueueSize) {
-                result = { status: "rejected", reason: "queue_full" };
-                return;
-              }
-              for (const id of replacedIds) {
-                runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", id);
-              }
-              insertProposalRow(db, proposal, now);
-              result =
-                replacedIds.length > 0
-                  ? { status: "replaced", replacedIds }
-                  : { status: "enqueued" };
-            })();
-            return result;
+        insertProposal: (proposal, maxQueueSize, staleMs = 1_800_000) =>
+          Effect.try({
+            try: (): EnqueueProposalResult => {
+              const now = proposal.proposedAt;
+              let result: EnqueueProposalResult = { status: "enqueued" };
+              db.transaction(() => {
+                // Idempotency race: a concurrent retry with the same client
+                // id may have landed between the caller's existence check
+                // and this insert — report the stored row, never defect.
+                const existing = queryOne<ProposalRow>(
+                  db,
+                  "SELECT * FROM proposals WHERE proposal_id = ?",
+                  proposal.proposalId,
+                );
+                if (existing !== null && existing !== undefined) {
+                  result = { status: "exists" };
+                  return;
+                }
+                // Expired pending rows (unified staleness predicate) never block.
+                runOne(
+                  db,
+                  "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
+                  now,
+                  staleMs,
+                  now,
+                );
+                const samePool = queryAll<ProposalRow>(
+                  db,
+                  "SELECT * FROM proposals WHERE pool_address = ? AND status IN ('pending', 'approved') AND expires_at >= ? AND proposed_at + ? >= ?",
+                  proposal.poolAddress,
+                  now,
+                  staleMs,
+                  now,
+                );
+                // Human-approved proposals are the supervised-mode boundary: a
+                // proposer must not silently cancel them by re-proposing.
+                if (samePool.some((p) => p.status === "approved")) {
+                  result = { status: "rejected", reason: "approved_exists" };
+                  return;
+                }
+                const replacedIds = samePool
+                  .filter((p) => p.status === "pending")
+                  .map((p) => p.proposal_id);
+                const otherCount = countActiveProposals(db, now, staleMs) - replacedIds.length;
+                if (otherCount >= maxQueueSize) {
+                  result = { status: "rejected", reason: "queue_full" };
+                  return;
+                }
+                for (const id of replacedIds) {
+                  runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", id);
+                }
+                const changes = insertProposalRow(db, proposal, now);
+                result =
+                  changes === 0
+                    ? { status: "exists" }
+                    : replacedIds.length > 0
+                      ? { status: "replaced", replacedIds }
+                      : { status: "enqueued" };
+              })();
+              return result;
+            },
+            catch: (e) =>
+              new Error(`insertProposal failed: ${e instanceof Error ? e.message : String(e)}`),
           }),
 
         listProposals: (filter) =>
@@ -1335,14 +1364,21 @@ export const DbLive = (dbPath?: string) =>
             return row ? rowToProposal(row) : null;
           }),
 
-        setProposalStatus: (proposalId, status) =>
+        setProposalStatus: (proposalId, status, fromStatuses) =>
           Effect.sync(() => {
+            // Optional from-guard closes the read-then-write race for the
+            // CLI approve/reject boundary (daemon may have consumed the row).
+            const guard =
+              fromStatuses !== undefined && fromStatuses.length > 0
+                ? ` AND status IN (${fromStatuses.map(() => "?").join(", ")})`
+                : "";
             const changes = runOne(
               db,
-              "UPDATE proposals SET status = ?, approved_at = ? WHERE proposal_id = ?",
+              `UPDATE proposals SET status = ?, approved_at = ? WHERE proposal_id = ?${guard}`,
               status,
               status === "approved" ? Date.now() : null,
               proposalId,
+              ...(fromStatuses ?? []),
             );
             return changes > 0;
           }),

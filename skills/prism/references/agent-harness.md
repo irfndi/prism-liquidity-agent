@@ -45,6 +45,22 @@ Write: `prism_propose` (idempotent via `proposalId`).
 **No approve tool** — approval is `prism approve` CLI only, so a loop
 cannot self-approve.
 
+Harness wiring (stdio command is always `prism mcp`; exclude
+`WALLET_PRIVATE_KEY` from the server env):
+
+```jsonc
+// opencode.json
+{ "mcp": { "prism": { "type": "local", "command": ["prism", "mcp"], "enabled": true } } }
+```
+
+```bash
+# Claude Code
+claude mcp add prism -- prism mcp
+```
+
+Any other MCP client: launch `prism mcp` as a stdio server with no special
+arguments; it reads the same SQLite DB the daemon uses.
+
 Read-only HTTP fallback (`AGENT_HTTP_PORT`, loopback, GET-only):
 `/health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy`.
 

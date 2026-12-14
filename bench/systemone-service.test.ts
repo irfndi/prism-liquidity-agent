@@ -195,6 +195,33 @@ describe("consultSystemOneJudgments", () => {
     expect(out.ok).toBe(false);
     expect(out.failure).toBe("error");
   });
+
+  it("times out when the response body stalls after headers (M1)", async () => {
+    // Headers arrive immediately; the body never emits a chunk. The abort
+    // timer must cover response.json(), not just the fetch promise.
+    const stallingFetch: FetchLike = async (_input, init) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")), {
+            once: true,
+          });
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const startedAt = Date.now();
+    const out = await consultSystemOneJudgments(
+      pool,
+      { ...config, systemOneTimeoutMs: 100 },
+      { fetchImpl: stallingFetch },
+    );
+    expect(out.ok).toBe(false);
+    expect(out.failure).toBe("timeout");
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
 });
 
 describe("systemOneStressHalvesSize (paper-only soft gate)", () => {

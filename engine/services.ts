@@ -1499,16 +1499,19 @@ export interface DbApi {
   readonly insertProposal: (
     proposal: AgentProposal,
     maxQueueSize: number,
+    staleMs?: number,
   ) => Effect.Effect<EnqueueProposalResult, Error>;
   readonly listProposals: (filter?: {
     readonly poolAddress?: string;
     readonly statuses?: ReadonlyArray<AgentProposal["status"]>;
   }) => Effect.Effect<ReadonlyArray<AgentProposal>, Error>;
   readonly getProposal: (proposalId: string) => Effect.Effect<AgentProposal | null, Error>;
-  /** Set status (+approved_at when approving). False when the id is unknown. */
+  /** Set status (+approved_at when approving). False when the id is unknown
+   *  or (with `fromStatuses`) no longer in an expected state. */
   readonly setProposalStatus: (
     proposalId: string,
     status: "approved" | "rejected",
+    fromStatuses?: ReadonlyArray<AgentProposal["status"]>,
   ) => Effect.Effect<boolean, Error>;
   /** Consume an applied proposal (executed) — row is deleted. */
   readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
@@ -1712,6 +1715,7 @@ export class RevenueConfigService extends Context.Service<RevenueConfigService, 
 export type EnqueueProposalResult =
   | { readonly status: "enqueued" }
   | { readonly status: "replaced"; readonly replacedIds: ReadonlyArray<string> }
+  | { readonly status: "exists" }
   | {
       readonly status: "rejected";
       readonly reason: "queue_full" | "approved_exists";

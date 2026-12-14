@@ -738,7 +738,7 @@ describe("program — idle-redeploy agent-overlay routing (P1)", () => {
     maxOpenPositions: 5,
   };
 
-  it("AGENTIC_MODE=false (default): overlay never consulted — redeploy dispatches unchanged", async () => {
+  it("autonomous mode (default): overlay never consulted — redeploy dispatches unchanged", async () => {
     const layer = makeProgramLayer({
       adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL }) }),
       datapi: { getPoolData: () => Effect.succeed(makeDatapiStats()) },

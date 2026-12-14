@@ -37,7 +37,11 @@ const RebalanceParamsSchema = Schema.Struct({
 
 const ProposalJsonSchema = Schema.Struct({
   action: ActionTypeSchema,
-  poolAddress: Schema.NonEmptyString,
+  // Pool addresses are Solana pubkeys (base58, 32-44 chars) — anything else
+  // can never name a managed pool and would only waste a queue slot.
+  poolAddress: Schema.NonEmptyString.pipe(
+    Schema.check(Schema.isPattern(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)),
+  ),
   confidence: Schema.Number.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
   positionSizeUsd: Schema.optional(
     Schema.Number.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0))),

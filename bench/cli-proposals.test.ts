@@ -120,6 +120,9 @@ describe("prism propose/approve CLI end-to-end", () => {
     const setTtl = runCliText(env, ["config", "set", "SYSTEMONE_CACHE_TTL_MS", "60000"]);
     expect(setTtl.exitCode).toBe(0);
     expect(setTtl.output).toContain("Set SYSTEMONE_CACHE_TTL_MS=60000 in DB.");
+    const usageErr = runCliText(env, ["approve"]);
+    expect(usageErr.exitCode).toBe(1);
+    expect(usageErr.output).toContain('"code":"usage"');
     const setBadMode = runCliText(env, ["config", "set", "AGENT_PROPOSAL_MODE", "veto"]);
     expect(setBadMode.exitCode).toBe(1);
     expect(setBadMode.output).toContain("one of: autonomous, supervised");

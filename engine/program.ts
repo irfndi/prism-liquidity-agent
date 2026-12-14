@@ -969,7 +969,7 @@ export const recordAppliedProposalRiskDenial = (
   appliedQueuedProposalId === undefined
     ? Effect.void
     : db
-        .setProposalStatus(appliedQueuedProposalId, "rejected")
+        .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved"])
         .pipe(Effect.catch(() => Effect.void));
 
 // ─── Position value estimation (fallback mark) ─────────────────
@@ -5584,13 +5584,18 @@ function resolveRebalanceGatePosition(
   return gatePosId !== undefined ? trackedPositions.get(gatePosId) : undefined;
 }
 
-/** Preserve the launch lane marker across an advisor echo/resize. */
+/** Carry the launch lane marker onto an adjusted ENTER (echo/resize);
+ *  a proposal that changes the action away from ENTER wins outright. */
 function preserveLaunchMarker(
   deterministic: AgentDecision,
   adjusted: AgentDecision,
 ): AgentDecision {
-  if (deterministic.positionMode !== undefined && deterministic.action === "ENTER") {
-    return { ...deterministic, positionMode: deterministic.positionMode };
+  if (
+    deterministic.positionMode !== undefined &&
+    deterministic.action === "ENTER" &&
+    adjusted.action === "ENTER"
+  ) {
+    return { ...adjusted, positionMode: deterministic.positionMode };
   }
   return adjusted;
 }
@@ -6816,6 +6821,10 @@ export const program = Effect.gen(function* () {
   // proves the spike passed.
   let executionFailuresThisCycle = 0;
   let coreDataFailuresThisCycle = 0;
+  // Proposal ids already applied THIS cycle (in-slot tail or redeploy):
+  // a retained-after-failure proposal must not re-apply to a second
+  // decision (e.g. another position on the same pool) in the same cycle.
+  let cycleAppliedProposalIds = new Set<string>();
   // Regime-gate verdict for the CURRENT cycle, recomputed at the top of
   // runScanCycle (module scope: the ENTER gate chain lives in a sibling
   // function). Advisory-only — see the runScanCycle block for semantics.
@@ -8179,13 +8188,15 @@ export const program = Effect.gen(function* () {
       const proposals = yield* db
         .listProposals({ poolAddress: overlayPoolAddress, statuses: ["approved"] })
         .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
-      const agentProposal =
+      const found =
         findPendingProposal(
           proposals,
           overlayPoolAddress,
           config.agentProposalStaleMs,
           Date.now(),
         ) ?? null;
+      const agentProposal =
+        found !== null && cycleAppliedProposalIds.has(found.proposalId) ? null : found;
       return { decision, agentProposal } as const;
     });
   }
@@ -8275,6 +8286,7 @@ export const program = Effect.gen(function* () {
             applied,
             config.confidenceThreshold,
           );
+          cycleAppliedProposalIds.add(agentProposal.proposalId);
           return {
             decision: applied,
             overlaySkip: false,
@@ -10061,6 +10073,7 @@ export const program = Effect.gen(function* () {
     let completedCycle: AgentCycle | null = null;
     return Effect.gen(function* () {
       coreDataFailuresThisCycle = 0;
+      cycleAppliedProposalIds = new Set<string>();
       // Prune APR observations older than the previous cycle: rotation
       // consumers may read an incumbent not yet re-scanned this cycle, so
       // last-cycle entries must survive — but entries from pools that left
@@ -15798,9 +15811,9 @@ export const program = Effect.gen(function* () {
           const proposals = yield* db
             .listProposals({ poolAddress, statuses: ["approved"] })
             .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
-          return (
-            findPendingProposal(proposals, poolAddress, config.agentProposalStaleMs, now) ?? null
-          );
+          const found =
+            findPendingProposal(proposals, poolAddress, config.agentProposalStaleMs, now) ?? null;
+          return found !== null && cycleAppliedProposalIds.has(found.proposalId) ? null : found;
         });
       }
 
@@ -15923,6 +15936,7 @@ export const program = Effect.gen(function* () {
               // Deterministic risk denials reject/drop the proposal earlier.
               // No-op echoes still set the id so the queue entry is consumed.
               appliedQueuedProposalId = agentProposal.proposalId;
+              cycleAppliedProposalIds.add(agentProposal.proposalId);
             });
           }
 

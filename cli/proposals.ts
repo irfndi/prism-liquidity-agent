@@ -71,6 +71,36 @@ async function readProposalInput(file: string | undefined): Promise<string> {
   return Bun.stdin.text();
 }
 
+function printInsertedOutcome(
+  proposal: AgentProposal,
+  inserted: EnqueueProposalResult,
+  mode: AppConfig["agentProposalMode"],
+): void {
+  if (inserted.status === "rejected") {
+    failEnvelope(inserted.reason, `Proposal rejected: ${inserted.reason}`);
+    return;
+  }
+  if (inserted.status === "exists") {
+    printEnvelope({
+      ok: true,
+      proposalId: proposal.proposalId,
+      status: "exists",
+      idempotent: true,
+    });
+    return;
+  }
+  printEnvelope({
+    ok: true,
+    proposalId: proposal.proposalId,
+    status: inserted.status,
+    ...(inserted.status === "replaced" && { replacedIds: inserted.replacedIds }),
+    ...(mode !== "supervised" && {
+      notice:
+        "AGENT_PROPOSAL_MODE is not supervised: proposal is stored but will not be applied. Set AGENT_PROPOSAL_MODE=supervised to enable approved-proposal execution.",
+    }),
+  });
+}
+
 export const proposeCommand = new Command("propose")
   .description("Enqueue a decision proposal for the engine (inert until approved + gated)")
   .option("--file <path>", "Read the proposal JSON from a file (default: stdin)")
@@ -81,6 +111,7 @@ export const proposeCommand = new Command("propose")
       const raw = await readProposalInput(options.file);
       type ProposeOutcome =
         | { readonly kind: "invalid"; readonly message: string }
+        | { readonly kind: "error"; readonly message: string }
         | { readonly kind: "existing"; readonly existing: AgentProposal }
         | { readonly kind: "dry"; readonly proposal: AgentProposal }
         | {
@@ -102,23 +133,34 @@ export const proposeCommand = new Command("propose")
           config.agentProposalStaleMs,
         );
         if (options.dryRun === true) return { kind: "dry", proposal } as const;
-        const inserted = yield* db.insertProposal(proposal, config.agentProposalMaxQueueSize);
+        const inserted = yield* db.insertProposal(
+          proposal,
+          config.agentProposalMaxQueueSize,
+          config.agentProposalStaleMs,
+        );
         return { kind: "inserted", proposal, inserted, mode: config.agentProposalMode } as const;
       }).pipe(Effect.provide(buildProgram()));
       // Resolve tagged errors as values so stdout stays one JSON envelope.
       const outcome: ProposeOutcome = await Effect.runPromise(
         program.pipe(
           Effect.match({
-            onFailure: (err) => ({
-              kind: "invalid" as const,
-              message: err instanceof ProposalParseError ? err.message : String(err),
-            }),
+            onFailure: (err) =>
+              err instanceof ProposalParseError
+                ? { kind: "invalid" as const, message: err.message }
+                : {
+                    kind: "error" as const,
+                    message: err instanceof Error ? err.message : String(err),
+                  },
             onSuccess: (v) => v,
           }),
         ),
       );
       if (outcome.kind === "invalid") {
         failEnvelope("invalid_proposal", outcome.message);
+        return;
+      }
+      if (outcome.kind === "error") {
+        failEnvelope("error", outcome.message);
         return;
       }
       if (outcome.kind === "existing") {
@@ -134,21 +176,7 @@ export const proposeCommand = new Command("propose")
         printEnvelope({ ok: true, dryRun: true, proposal: jsonOf(outcome.proposal) });
         return;
       }
-      const { inserted, proposal } = outcome;
-      if (inserted.status === "rejected") {
-        failEnvelope(inserted.reason, `Proposal rejected: ${inserted.reason}`);
-        return;
-      }
-      printEnvelope({
-        ok: true,
-        proposalId: proposal.proposalId,
-        status: inserted.status,
-        ...(inserted.status === "replaced" && { replacedIds: inserted.replacedIds }),
-        ...(outcome.mode !== "supervised" && {
-          notice:
-            "AGENT_PROPOSAL_MODE is not supervised: proposal is stored but will not be applied. Set AGENT_PROPOSAL_MODE=supervised to enable approved-proposal execution.",
-        }),
-      });
+      printInsertedOutcome(outcome.proposal, outcome.inserted, outcome.mode);
     } catch (err) {
       failEnvelope("error", err instanceof Error ? err.message : String(err));
     }
@@ -161,6 +189,18 @@ export const proposalsCommand = new Command("proposals")
   .option("--status <status>", "Filter by status: pending|approved|rejected")
   .action(async (options: { json?: boolean; pool?: string; status?: string }) => {
     try {
+      if (
+        options.status !== undefined &&
+        options.status !== "pending" &&
+        options.status !== "approved" &&
+        options.status !== "rejected"
+      ) {
+        failEnvelope(
+          "invalid_status",
+          `Unknown --status "${options.status}" (expected pending|approved|rejected)`,
+        );
+        return;
+      }
       const proposals = await runWithDb((db, config) =>
         Effect.gen(function* () {
           yield* db.pruneProposals(Date.now(), config.agentProposalStaleMs);
@@ -210,7 +250,11 @@ function approveOrRejectCommand(name: "approve" | "reject", description: string)
                 continue;
               }
               const next = name === "approve" ? "approved" : "rejected";
-              yield* db.setProposalStatus(proposalId, next);
+              const transitioned = yield* db.setProposalStatus(proposalId, next, ["pending"]);
+              if (!transitioned) {
+                results.push({ proposalId, status: proposal.status, code: "not_pending" });
+                continue;
+              }
               results.push({ proposalId, status: next });
             }
           }),

@@ -906,7 +906,7 @@ describe("proposal template echo end-to-end", () => {
   it("a faithful template echo of a low-confidence HOLD passes the waiver", () => {
     const decision: AgentDecision = {
       action: "HOLD",
-      poolAddress: "pool1",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
       reasoning: "deterministic",
     };
@@ -915,7 +915,7 @@ describe("proposal template echo end-to-end", () => {
     expect(proposal.rebalanceParams).toBeUndefined();
     const result = evaluateAgentProposal(
       proposal,
-      makeContext({ originalDecision: decision }),
+      makeContext({ poolAddress: decision.poolAddress, originalDecision: decision }),
       makeConfig(),
     );
     expect(result.valid).toBe(true);
@@ -924,7 +924,7 @@ describe("proposal template echo end-to-end", () => {
   it("a faithful template echo of a low-confidence ENTER preserves the size and passes the waiver", () => {
     const decision: AgentDecision = {
       action: "ENTER",
-      poolAddress: "pool1",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
       reasoning: "deterministic",
       positionSizeUsd: 2_500,
@@ -933,7 +933,7 @@ describe("proposal template echo end-to-end", () => {
     expect(proposal.positionSizeUsd).toBe(2_500);
     const result = evaluateAgentProposal(
       proposal,
-      makeContext({ originalDecision: decision }),
+      makeContext({ poolAddress: decision.poolAddress, originalDecision: decision }),
       makeConfig(),
     );
     expect(result.valid).toBe(true);
@@ -943,7 +943,7 @@ describe("proposal template echo end-to-end", () => {
   it("a faithful template echo of a low-confidence REBALANCE round-trips the bin range and passes the waiver", () => {
     const decision: AgentDecision = {
       action: "REBALANCE",
-      poolAddress: "pool1",
+      poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       confidence: 0.5,
       reasoning: "deterministic",
       rebalanceParams: { newLowerBinId: 500, newUpperBinId: 520, slippageBps: 50 },
@@ -954,10 +954,11 @@ describe("proposal template echo end-to-end", () => {
     const result = evaluateAgentProposal(
       proposal,
       makeContext({
+        poolAddress: decision.poolAddress,
         openPositions: [
           {
             id: "pos-1",
-            poolAddress: "pool1",
+            poolAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
             poolName: "SOL/USDC",
             lowerBinId: 490,
             upperBinId: 530,

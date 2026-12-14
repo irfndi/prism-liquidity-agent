@@ -150,8 +150,10 @@ function readFiniteOrNull<T>(value: T): number | null {
 function readDepositChoice<T>(answer: T): DepositChoice {
   if (!isObject(answer)) return { distribution: null, confidence: null };
   const choice = "choice" in answer ? answer.choice : null;
-  const confidence = "confidence" in answer ? answer.confidence : null;
-  return { distribution: depositFromChoice(choice), confidence: readFiniteOrNull(confidence) };
+  const rawConfidence = readFiniteOrNull("confidence" in answer ? answer.confidence : null);
+  const confidence =
+    rawConfidence !== null && rawConfidence >= 0 && rawConfidence <= 1 ? rawConfidence : null;
+  return { distribution: depositFromChoice(choice), confidence };
 }
 
 function readNoulAnswer<T>(answer: T): number | null {
@@ -235,20 +237,14 @@ async function postSystemOneRequest(
   url: string,
   apiToken: string,
   bodyText: string,
-  timeoutMs: number,
+  signal: AbortSignal,
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetchImpl(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: bodyText,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchImpl(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
+    signal,
+    body: bodyText,
+  });
 }
 
 function parseSystemOneAnswers(answers: UnknownRecord): SystemOneJudgments {
@@ -274,10 +270,16 @@ function failureForStatus(response: Response): SystemOneJudgments | null {
 function parseSystemOneBody<T>(body: T): SystemOneJudgments {
   if (!isObject(body)) return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
   // Workers AI REST wraps the model output in `result`; the binding returns
-  // it directly. Accept both envelopes.
+  // it directly. Accept both envelopes. An explicit success:false envelope
+  // is an API error, not a judgment.
+  if ("success" in body && body.success === false) {
+    return { ...SYSTEMONE_DISABLED, ok: false, failure: "error" };
+  }
   const result = "result" in body && isObject(body.result) ? body.result : body;
   const answers = "answers" in result ? result.answers : null;
-  if (!isObject(answers)) return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
+  if (!isObject(answers) || Array.isArray(answers)) {
+    return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
+  }
   return parseSystemOneAnswers(answers);
 }
 
@@ -294,20 +296,28 @@ async function executeSystemOneConsult(
   fetchImpl: FetchLike,
 ): Promise<SystemOneJudgments> {
   const bodyText = JSON.stringify(buildSystemOneBody(pool));
+  // The timeout covers the WHOLE operation — fetch promise AND body read:
+  // fetch resolves at headers, so clearing the timer there would let a
+  // trickling body stall the sequential scan loop indefinitely.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), endpoint.timeoutMs);
   try {
     const response = await postSystemOneRequest(
       fetchImpl,
       endpoint.url,
       apiToken,
       bodyText,
-      endpoint.timeoutMs,
+      controller.signal,
     );
     const failed = failureForStatus(response);
     if (failed !== null) return failed;
     return parseSystemOneBody(await response.json());
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === "AbortError";
+    const timedOut =
+      controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     return { ...SYSTEMONE_DISABLED, ok: false, failure: timedOut ? "timeout" : "error" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

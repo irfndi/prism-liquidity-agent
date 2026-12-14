@@ -96,4 +96,28 @@ program.addCommand(rejectCommand);
 program.addCommand(mcpCommand);
 registerCompletionCommand(program);
 
-await program.parseAsync();
+program.exitOverride();
+// Subcommands do not inherit exitOverride: proposal commands must throw
+// parse errors so the envelope catch below can format them as JSON.
+for (const cmd of [proposeCommand, proposalsCommand, approveCommand, rejectCommand]) {
+  cmd.exitOverride();
+}
+try {
+  await program.parseAsync();
+} catch (err) {
+  // Proposal-queue commands promise one JSON envelope on stdout even for
+  // usage errors (missing args, unknown flags); other commands keep the
+  // default commander stderr + exit-1 behavior (already printed).
+  const proposalCommands = ["propose", "proposals", "approve", "reject"];
+  const invoked = process.argv[2];
+  if (invoked !== undefined && proposalCommands.includes(invoked)) {
+    console.log(
+      JSON.stringify({
+        ok: false,
+        code: "usage",
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+  process.exit(1);
+}

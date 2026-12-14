@@ -127,6 +127,49 @@ describe("DbService proposals queue", () => {
     );
   });
 
+  it("concurrent same-id inserts resolve to enqueued + exists (no defect)", async () => {
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const results = yield* Effect.all(
+          [
+            db.insertProposal(makeProposal("p-dupe", "pool1"), 50, 1_800_000),
+            db.insertProposal(makeProposal("p-dupe", "pool1"), 50, 1_800_000),
+          ],
+          { concurrency: 2 },
+        );
+        const statuses = results.map((r) => r.status).sort();
+        expect(statuses).toEqual(["enqueued", "exists"]);
+        const listed = yield* db.listProposals();
+        expect(listed).toHaveLength(1);
+      }),
+    );
+  });
+
+  it("stale approved rows do not block same-pool inserts (unified predicate)", async () => {
+    const now = Date.now();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        // Approved long ago: expiresAt still future relative to the insert's
+        // clock, but proposedAt + staleMs already elapsed at insert time.
+        yield* db.insertProposal(
+          makeProposal("p-stale", "pool1", {
+            proposedAt: now - 3_600_000,
+            expiresAt: now + 3_600_000,
+          }),
+          50,
+          1_800_000,
+        );
+        yield* db.setProposalStatus("p-stale", "approved");
+        const result = yield* db.insertProposal(
+          makeProposal("p-fresh", "pool1", { proposedAt: now, expiresAt: now + 1_800_000 }),
+          50,
+          1_800_000,
+        );
+        expect(result.status).toBe("enqueued");
+      }),
+    );
+  });
+
   it("round-trips rebalance params", async () => {
     await withDb((db) =>
       Effect.gen(function* () {

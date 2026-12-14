@@ -138,7 +138,10 @@ around these gates — there is no flag, token, or endpoint that skips them.
 ## MCP server (`prism mcp`)
 
 Spawned by your harness over stdio (official SDK, DB-backed; works with the
-daemon stopped; no wallet key needed — proposals cannot sign or execute):
+daemon stopped; no wallet key needed — proposals cannot sign or execute.
+Configure the harness MCP env allowlist WITHOUT `WALLET_PRIVATE_KEY` — the
+server never reads it, and a compromised tool process should hold no signing
+material):
 
 | Tool | Kind | Purpose |
 |------|------|---------|

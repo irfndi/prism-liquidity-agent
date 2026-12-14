@@ -126,14 +126,12 @@ export class HttpStatusServer {
     return null;
   }
 
-  private async routeFetch(
-    request: Request,
-    url: URL,
-    snapshot: PrismStateSnapshot,
-  ): Promise<Response> {
+  private async routeFetch(request: Request, url: URL): Promise<Response> {
     if (request.method !== "GET") {
       return jsonErrorResponse(405, "method_not_allowed", "Method not allowed");
     }
+    // Snapshot loads lazily: 400/404/405 paths never touch engine state.
+    const snapshot: PrismStateSnapshot = await Effect.runPromise(this.state.getSnapshot());
     if (url.pathname === "/health") {
       return buildHealthResponse(snapshot);
     }
@@ -158,8 +156,7 @@ export class HttpStatusServer {
           if (url === null) {
             return jsonErrorResponse(400, "bad_request", "Bad request");
           }
-          const snapshot = await Effect.runPromise(this.state.getSnapshot());
-          return this.routeFetch(request, url, snapshot);
+          return this.routeFetch(request, url);
         },
       });
 

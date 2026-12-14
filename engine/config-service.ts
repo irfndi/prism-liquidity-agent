@@ -3029,7 +3029,7 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
         ConfigProvider.ConfigProvider,
         // v4 treats literal "" as a missing env value by default; the engine
         // contract says empty strings are meaningful (STABLECOIN_MINTS=""
-        // disables the allowlist, AGENT_GATEWAY_TOKEN="" disables a runtime).
+        // disables the allowlist, CLOUDFLARE_API_TOKEN="" disables System One).
         ConfigProvider.fromEnv({ preserveEmptyStrings: true }),
       ),
     );

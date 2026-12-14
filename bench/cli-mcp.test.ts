@@ -212,6 +212,12 @@ describe("prism mcp (stdio) end-to-end", () => {
 
       await exerciseTools(client);
 
+      // Stdout purity: every transcript line must be a JSON-RPC frame
+      // (engine log lines belong on stderr in stdio mode).
+      for (const line of client.transcript) {
+        expect(() => JSON.parse(line)).not.toThrow();
+      }
+
       fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
       const artifact = path.join(ARTIFACT_DIR, "cli-mcp-transcript.json");
       fs.writeFileSync(artifact, JSON.stringify(client.transcript, null, 2));

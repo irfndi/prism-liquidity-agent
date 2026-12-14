@@ -199,6 +199,9 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
+  // CLI/MCP writers race the daemon on the proposals queue; wait briefly
+  // for locks instead of surfacing SQLITE_BUSY to the operator.
+  db.exec("PRAGMA busy_timeout = 5000;");
   // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
   // metadata; on multi-user boxes they must not be world-readable (sqlite
   // creates them 644 under a default umask). Best-effort, never fatal.

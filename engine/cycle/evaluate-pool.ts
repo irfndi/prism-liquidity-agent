@@ -423,7 +423,7 @@ function prepareReplayEnter(
   );
   proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
   // AX-X min ticket on the allocation-capped (finalized) size — live order
-  // is the shared-tail gate after every cap; replay has no Jev halve, so
+  // is the shared-tail gate after every cap; replay has no System One halve, so
   // the allocation-capped size is the final one.
   if (isBelowMinTicket(proposedSizeUsd, input.minEntrySizeUsd)) {
     return {
@@ -436,7 +436,7 @@ function prepareReplayEnter(
     };
   }
   // Expected-profit on the allocation-capped size (live order: after
-  // allocation, before Jev halve). Lean frontier: expected_profit_blocks.
+  // allocation, before System One halve). Lean frontier: expected_profit_blocks.
   const profitReject = resolveExpectedProfitReject(input, proposedSizeUsd);
   if (profitReject !== null) {
     return { confidence, proposedSizeUsd, reject: profitReject };

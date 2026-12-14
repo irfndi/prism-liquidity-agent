@@ -99,8 +99,11 @@ async function proposeViaMcp(
     throw err;
   }
   const inserted = await runtime.runPromise(
-    db.insertProposal(proposal, config.agentProposalMaxQueueSize),
+    db.insertProposal(proposal, config.agentProposalMaxQueueSize, config.agentProposalStaleMs),
   );
+  if (inserted.status === "exists") {
+    return { ok: true, proposalId, status: "exists", idempotent: true };
+  }
   if (inserted.status === "rejected") {
     return { ok: false, code: inserted.reason, proposalId };
   }
@@ -123,6 +126,16 @@ function errorResult(message: string) {
 }
 
 async function main(): Promise<void> {
+  // Stdout carries ONLY JSON-RPC frames in stdio mode. Engine loggers emit
+  // info/debug via console.log (stdout), which would corrupt the stream on
+  // any log line (e.g. sqlite self-heal on an existing DB) — redirect
+  // log/info to stderr for this process (warn/error already go to stderr).
+  console.log = (...args: unknown[]) => {
+    console.error(...args);
+  };
+  console.info = (...args: unknown[]) => {
+    console.error(...args);
+  };
   const dbLayer = DbLive(process.env.SQLITE_DB_PATH ?? getPrismDbPath());
   const auditLayer = Layer.provide(AuditLive, dbLayer);
   const layer = Layer.mergeAll(dbLayer, auditLayer, ConfigLive);
@@ -151,6 +164,7 @@ async function main(): Promise<void> {
     async () => {
       try {
         const positions = await runtime.runPromise(db.getAllPositions());
+        await runtime.runPromise(db.pruneProposals(Date.now(), config.agentProposalStaleMs));
         const queued = await runtime.runPromise(
           db.listProposals({ statuses: ["pending", "approved"] }),
         );
@@ -213,10 +227,11 @@ async function main(): Promise<void> {
     },
     async ({ pool, limit }) => {
       try {
-        const decisions = await runtime.runPromise(audit.getRecentDecisions(limit ?? 20));
+        // Filter BEFORE limiting: fetch the audit cap, filter by pool, then slice.
+        const decisions = await runtime.runPromise(audit.getRecentDecisions(100));
         const filtered =
           pool !== undefined ? decisions.filter((d) => d.poolAddress === pool) : decisions;
-        return jsonResult({ decisions: jsonOf(filtered) });
+        return jsonResult({ decisions: jsonOf(filtered.slice(0, limit ?? 20)) });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -305,6 +320,13 @@ async function main(): Promise<void> {
   );
 
   await server.connect(new StdioServerTransport());
+  // Config is captured at spawn (ctx above): a long-lived server does not
+  // observe config changes — restart the MCP server to pick them up. The
+  // daemon owns its own boot config either way; proposal staleness is
+  // enforced there against the daemon's values on apply.
+  process.stdin.once("end", () => {
+    void runtime.dispose().finally(() => process.exit(0));
+  });
   process.stderr.write("prism mcp: stdio server ready\n");
 }
 
