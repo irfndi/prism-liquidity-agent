@@ -28,6 +28,7 @@ import {
   makePosition,
   asOwner,
   type RecordedMemory,
+  runProgramCycle,
 } from "./helpers.js";
 import type { AppConfig } from "../engine/config-service.js";
 
@@ -147,6 +148,10 @@ interface ScenarioOpts {
   positionAgeMs?: number;
   seedTaCloses?: boolean;
   config?: Partial<AppConfig>;
+  /** Stop as soon as the audit trail satisfies this predicate. */
+  done?: (rows: ReadonlyArray<StaleRow>) => boolean;
+  /** Completed-cycle boundary count for deterministic waits (instead of runMs). */
+  cycles?: number;
 }
 
 interface ScenarioResult {
@@ -221,8 +226,24 @@ async function runScenario(opts: ScenarioOpts): Promise<ScenarioResult> {
         entryAmountYUsd: 500,
       }),
     );
-    yield* Effect.raceFirst(program, Effect.sleep(opts.runMs));
     const audit = yield* AuditService;
+    if (opts.done) {
+      const done = opts.done;
+      const deadline = Date.now() + opts.runMs;
+      const waitForRows = Effect.gen(function* () {
+        while (Date.now() < deadline) {
+          const rows = asOwner<ReadonlyArray<StaleRow>>(yield* audit.getRecentDecisions(200));
+          if (done(rows)) return true;
+          yield* Effect.sleep(25);
+        }
+        return false;
+      });
+      yield* Effect.raceFirst(program, waitForRows);
+    } else if (opts.cycles !== undefined) {
+      yield* runProgramCycle(program, { cycles: opts.cycles, fallbackMs: opts.runMs });
+    } else {
+      yield* runProgramCycle(program, { fallbackMs: opts.runMs });
+    }
     return asOwner<ReadonlyArray<StaleRow>>(yield* audit.getRecentDecisions(200));
   });
   const rows = await Effect.runPromise(
@@ -246,6 +267,8 @@ describe("stale-read guard (program loop, live mode)", () => {
       staleExitMs: 60_000,
       runMs: 4_200,
       markAt: (elapsed) => (elapsed < 250 ? 1_000 : elapsed < 2_400 ? null : 800),
+      done: (rows) =>
+        rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[position-loss-cap]")),
     });
     const staleHolds = rows.filter(
       (r) => r.action === "HOLD" && r.reasoning.includes("[stale-read]"),
@@ -272,6 +295,7 @@ describe("stale-read guard (program loop, live mode)", () => {
       staleExitMs: 900,
       runMs: 3_500,
       markAt: (elapsed) => (elapsed < 250 ? 1_000 : null),
+      done: (rows) => rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]")),
     });
     const forced = rows.filter((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]"));
     expect(forced.length, "forced stale-read EXIT must fire past the hard limit").toBeGreaterThan(
@@ -294,6 +318,7 @@ describe("stale-read guard (program loop, live mode)", () => {
       staleMs: 200,
       staleExitMs: 60_000,
       runMs: 3_500,
+      cycles: 4,
       currentPrice: 90,
       maxPositionLossPct: 0.35,
       positionAgeMs: 1_000,

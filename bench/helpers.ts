@@ -1,4 +1,4 @@
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
 import { vi } from "vitest";
 import type { PoolState, BinArray, AgentDecision } from "../engine/types.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -395,6 +395,76 @@ export function run<T, E, R>(
 
 export async function runAsync<T, E>(effect: Effect.Effect<T, E, never>): Promise<T> {
   return Effect.runPromise(effect);
+}
+
+// ─── Program-loop test driver ────────────────────────────────────────────────
+
+export interface RunProgramCycleOptions {
+  /** Fallback budget when the cycle-complete signal never arrives (old fixed sleep). */
+  readonly fallbackMs?: number;
+  /** Number of completed scan cycles to wait for (default 1). */
+  readonly cycles?: number;
+  /** Grace period after the final cycle signal so fire-and-forget work settles. */
+  readonly settleMs?: number;
+  /** Optional stop predicate evaluated at each cycle-complete boundary. */
+  readonly until?: () => boolean;
+}
+
+/**
+ * Run the scan `program` until it finishes the requested number of scan
+ * cycles (observed through its "Scan cycle complete" log line), then interrupt
+ * the never-ending scheduler fiber. Falls back to the caller's original sleep
+ * budget if the signal never arrives, so slow CI keeps the old headroom.
+ */
+export function runProgramCycle<R, E>(
+  programEffect: Effect.Effect<void, E, R>,
+  options: RunProgramCycleOptions = {},
+): Effect.Effect<void, E, R> {
+  const fallbackMs = options.fallbackMs ?? 2_000;
+  const targetCycles = options.cycles ?? 1;
+  const settleMs = options.settleMs ?? 25;
+
+  return Effect.suspend(() => {
+    const originalInfo = console.info;
+    let cycleCount = 0;
+    let timedOut = false;
+    let resolveSignal: (() => void) | null = null;
+    const signal = new Promise<void>((resolve) => {
+      resolveSignal = resolve;
+    });
+    const wrappedInfo = (...args: Parameters<typeof console.info>) => {
+      if (args[0] === "Scan cycle complete") {
+        cycleCount += 1;
+        const done = options.until ? options.until() : cycleCount >= targetCycles;
+        if (done) resolveSignal?.();
+      }
+      return originalInfo.apply(console, args);
+    };
+    console.info = wrappedInfo;
+
+    const restoreConsole = Effect.sync(() => {
+      if (console.info === wrappedInfo) console.info = originalInfo;
+    });
+    const fallback = Effect.sleep(fallbackMs).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          timedOut = true;
+        }),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(programEffect);
+      yield* Effect.raceFirst(
+        Fiber.join(fiber),
+        Effect.raceFirst(
+          Effect.promise(() => signal),
+          fallback,
+        ),
+      ).pipe(Effect.ensuring(Fiber.interrupt(fiber)));
+      if (!timedOut && settleMs > 0) yield* Effect.sleep(settleMs);
+    }).pipe(Effect.ensuring(restoreConsole));
+  });
 }
 
 // ─── Fetch mock ──────────────────────────────────────────────────────────────

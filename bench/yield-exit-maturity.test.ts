@@ -6,7 +6,13 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { makeTestLayer, makeAdapter, makeDatapiStats, asOwner } from "./helpers.js";
+import {
+  makeTestLayer,
+  makeAdapter,
+  makeDatapiStats,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 import { makePool, makePosition } from "./helpers.js";
 import { AuditService, DbService } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";
@@ -192,7 +198,7 @@ describe("economic-exit maturity gate", () => {
           highestValueUsd: 1_500, // 33% drawdown
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(6_000)); // wide window: parallel-load flake guard (2 confirm cycles)
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 6_000 }); // wait for the second confirm cycle
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       return asOwner<ReadonlyArray<DecisionRow>>(decisions);
@@ -248,7 +254,7 @@ describe("economic-exit maturity gate", () => {
           cumulativeFeesClaimedUsd: 0,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(200);
     });

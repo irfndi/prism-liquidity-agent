@@ -4,7 +4,13 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { makeTestLayer, makeAdapter, makeDatapiStats, asOwner } from "./helpers.js";
+import {
+  makeTestLayer,
+  makeAdapter,
+  makeDatapiStats,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 import { makePool, makePosition } from "./helpers.js";
 import { AuditService, DbService } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";
@@ -74,7 +80,7 @@ async function runCycle(opts: {
         cumulativeFeesClaimedUsd: opts.cumulativeFeesClaimedUsd ?? 50,
       }),
     );
-    yield* Effect.raceFirst(program, Effect.sleep(2_500));
+    yield* runProgramCycle(program, { fallbackMs: 2_500 });
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(200);
   });

@@ -25,7 +25,14 @@ import {
   type MeteoraPoolStats,
   type EngineAlert,
 } from "../engine/services.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
 
 // ─── Task 3: IL protection (ENTER fee/IL floor + IL-dominance fast EXIT) ─────
@@ -192,7 +199,7 @@ function runWithSeed(
     for (const pos of positions) {
       yield* db.savePosition(pos);
     }
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(200);
   });

@@ -24,7 +24,14 @@ import {
   type MeteoraDatapiApi,
 } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 
 // ─── (iii) TVL-drop EXIT at the evaluatePool level ───────────────────────────
 
@@ -195,7 +202,7 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       yield* db.saveSnapshot(previousSnapshot);
       // program loops forever on the scheduler; race it against a timer so the
       // first (immediate) scan cycle runs and then we interrupt it.
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });

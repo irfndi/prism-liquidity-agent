@@ -33,7 +33,14 @@ import {
   type EngineAlert,
 } from "../engine/services.js";
 import type { PoolMetrics } from "../engine/types.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 
 // ─── Stats source pipeline: datapi > dexscreener > geckoterminal > heuristic ──
 // Fabricated (heuristic) stats must never pass a volume/fee gate. This file
@@ -215,7 +222,7 @@ function runWithSeed(
     for (const pos of positions) {
       yield* db.savePosition(pos);
     }
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(200);
   });
@@ -536,7 +543,7 @@ describe("paper notional-fee accrual respects the stats source", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(inRangePaperPosition());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const positions = yield* db.getAllPositions();
       // Match the seeded row by identity: a high-quality pool may also ENTER in
       // the same cycle and add a second (zero-fee) position on the pool.

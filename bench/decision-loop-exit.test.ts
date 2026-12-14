@@ -20,15 +20,16 @@ import {
   type DecisionRow,
   type RecordedMemory,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
 
 async function runCycles(
   layer: ReturnType<typeof makeTestLayer>,
-  sleepMs = 2_000,
+  options: { fallbackMs?: number; cycles?: number } = {},
 ): Promise<ReadonlyArray<DecisionRow>> {
   const test = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(sleepMs));
+    yield* runProgramCycle(program, options);
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(200);
   });
@@ -79,7 +80,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
           timestamp: Date.now() - 120_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -125,7 +126,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
             reason: "pool-pnl-kill-switch",
             consecutiveOorExits: 0,
           });
-        yield* Effect.raceFirst(program, Effect.sleep(2_000));
+        yield* runProgramCycle(program);
         const trips = yield* db.getMetadata(`hot_trips:${new Date().toISOString().slice(0, 10)}`);
         expect(Number(trips)).toBe(cooldown ? 0 : 1);
         const audit = yield* AuditService;
@@ -169,7 +170,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
       },
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -189,7 +190,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.saveSnapshot(previousSnapshot());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       const evolutionCount = yield* db
@@ -227,7 +228,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
         makePosition({ poolAddress: POOL, depositedUsd: 1_000, currentValueUsd: 1_000 }),
       );
       yield* db.saveSnapshot(previousSnapshot());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -250,7 +251,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
       const db = yield* DbService;
       yield* db.savePosition(makePosition({ poolAddress: POOL }));
       yield* db.saveSnapshot(previousSnapshot());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -271,7 +272,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       const db = yield* DbService;
@@ -332,7 +333,7 @@ describe("portfolio value math (Wave 2)", () => {
           upperBinId: 5020,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -366,7 +367,7 @@ describe("HOLD decisions skip risk evaluation (Wave 2)", () => {
       },
     });
 
-    const decisions = await runCycles(layer, 1_200);
+    const decisions = await runCycles(layer, { cycles: 3, fallbackMs: 1_200 });
     const forPool = decisions.filter((d) => d.poolAddress === POOL);
     expect(forPool.length, "expected at least one decision for the quiet pool").toBeGreaterThan(0);
 
@@ -412,7 +413,7 @@ describe("pool snapshot retention (Wave 2)", () => {
         tokenYSymbol: "USDC",
         binArray: makeBinArray(),
       });
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const oldRows = yield* db.getSnapshots(POOL, 0, now - 14 * 86_400_000);
       const recentRows = yield* db.getSnapshots(POOL, now - 14 * 86_400_000, now + 60_000);
       return { oldRows, recentRows };
@@ -485,7 +486,7 @@ describe("runner scale-in wiring (Heart Attack step 2)", () => {
         currentValueUsd: 1_000,
       });
       yield* db.savePosition(position);
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const saved = yield* db.getPosition(position.positionId);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
@@ -574,7 +575,7 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(position);
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const saved = yield* db.getPosition(position.positionId);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
@@ -664,7 +665,7 @@ describe("runner chase-up + relist wiring (flag-gated, default OFF)", () => {
         tokenYSymbol: "USDC",
         binArray: makeBinArray(),
       });
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -862,7 +863,7 @@ describe("launch pools never enter idle-redeploy (regression)", () => {
       );
       // EXIT_POOL's position ($1k) is below the dust threshold ($2k): the
       // deterministic dust-cleanup EXIT fires, freeing a portfolio slot.
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const positions = yield* db.getAllPositions();
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
@@ -995,7 +996,7 @@ describe("no exit-and-reenter in one pass (launch lane)", () => {
       yield* db.savePosition(
         makePosition({ poolAddress: POOL, depositedUsd: 1_000, currentValueUsd: 1_000 }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -1032,7 +1033,7 @@ describe("no exit-and-reenter in one pass (launch lane)", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -1080,7 +1081,7 @@ describe("no exit-and-reenter in one pass (launch lane)", () => {
           }),
         );
       }
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const cooldown = yield* db.getPoolCooldown(POOL);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
@@ -1165,7 +1166,7 @@ describe("runner scale-in never fires on an exiting position", () => {
           currentValueUsd: 1_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       return { decisions };
@@ -1231,7 +1232,7 @@ describe("launch wash-forensics ENTER gate", () => {
       },
     });
 
-    const decisions = await runCycles(layer, 2_000);
+    const decisions = await runCycles(layer);
     const forPool = decisions.filter((d) => d.poolAddress === POOL);
     const washRejection = forPool.find(
       (d) => d.action === "ENTER" && d.reasoning.includes("[wash-forensics]"),
@@ -1282,7 +1283,7 @@ describe("launch-cap boundary", () => {
           currentValueUsd: 1_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -1360,7 +1361,7 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
           currentValueUsd: 1_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const closed = yield* db.getClosedPositions();
       const rugBlock = yield* db
         .getMetadata(`token_rug_block:${FAKE_MINT}`)
@@ -1436,7 +1437,7 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
           timestamp: Date.parse(`${today}T00:00:00.000Z`) - 3_600_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const closed = yield* db.getClosedPositions();
       const day = yield* db
         .getMetadata("dailyBaseline:paper:primary:day")
@@ -1507,7 +1508,7 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
           currentValueUsd: 1_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const closed = yield* db.getClosedPositions();
       const equity = yield* db
         .getMetadata("dailyBaseline:paper:primary:equityUsd")
@@ -1577,7 +1578,7 @@ describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () =
         }),
       );
       yield* db.saveSnapshot(previousSnapshot());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       const cooldown = yield* db
@@ -1607,7 +1608,7 @@ describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () =
         makePosition({ poolAddress: POOL, depositedUsd: 1_000, currentValueUsd: 1_000 }),
       );
       yield* db.saveSnapshot(previousSnapshot());
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       const cooldown = yield* db
@@ -1741,11 +1742,31 @@ describe("hot-window timebox EXIT books both legs (FAUCAT/SOL program loop)", ()
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(8_000));
       const db = yield* DbService;
+      const audit = yield* AuditService;
+      // Wait for the aged position's timebox EXIT to be persisted end-to-end
+      // (closed row + EXIT event + audited decision) instead of sleeping the
+      // full 8s fallback window.
+      const waitForExit = Effect.gen(function* () {
+        for (let attempt = 0; attempt < 320; attempt += 1) {
+          const closedRows = yield* db.getClosedPositions();
+          if (closedRows.length > 0) {
+            const events = yield* db.getPositionEvents(POOL);
+            const decisions = yield* audit.getRecentDecisions(100);
+            if (
+              events.some((e) => e.event === "EXIT") &&
+              decisions.some((d) => d.action === "EXIT" && d.executed)
+            ) {
+              return true;
+            }
+          }
+          yield* Effect.sleep(25);
+        }
+        return false;
+      });
+      yield* Effect.raceFirst(program, waitForExit);
       const closed = yield* db.getClosedPositions();
       const events = yield* db.getPositionEvents(POOL);
-      const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(100);
       return { closed, events, decisions };
     });
@@ -1826,7 +1847,7 @@ describe("datapi symbol upgrade reaches snapshot and position rows (program loop
   async function runSymbolCycle(datapiSymbol: string | undefined) {
     const layer = symbolLayer(datapiSymbol);
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(3_000));
+      yield* runProgramCycle(program, { fallbackMs: 3_000 });
       const db = yield* DbService;
       const positions = yield* db.getAllPositions();
       const snapshots = yield* db.getSnapshots(POOL, 0, Date.now() + 60_000);

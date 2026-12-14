@@ -18,6 +18,7 @@ import {
   makePool,
   makePosition,
   makeTestLayer,
+  runProgramCycle,
 } from "./helpers.js";
 
 // ─── Settlement impact-guard rig ─────────────────────────────────────────────
@@ -502,7 +503,7 @@ describe("hot-window loss re-entry block (program)", () => {
           realizedPnlUsd: -4.9,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       const trips = yield* db.getMetadata(`hot_trips:${new Date().toISOString().slice(0, 10)}`);
@@ -549,7 +550,7 @@ describe("hot-window loss re-entry block (program)", () => {
           realizedPnlUsd: 3,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });

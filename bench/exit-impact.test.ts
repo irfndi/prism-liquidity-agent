@@ -31,6 +31,7 @@ import {
   makeTestLayer,
   asOwner,
   type DecisionRow,
+  runProgramCycle,
 } from "./helpers.js";
 import { SOL_MINT } from "../engine/constants.js";
 import type { AppConfig } from "../engine/config-service.js";
@@ -341,7 +342,7 @@ async function runOnce(
   layer: ReturnType<typeof makeTestLayer>,
 ): Promise<ReadonlyArray<DecisionRow>> {
   const test = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(50);
   });

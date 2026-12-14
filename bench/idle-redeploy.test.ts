@@ -38,7 +38,7 @@ import {
 } from "../engine/services.js";
 import type { PoolState } from "../engine/types.js";
 import { USDC_MINT } from "../engine/constants.js";
-import { defaultAppConfig, makePool, makeBinArray, asOwner } from "./helpers.js";
+import { defaultAppConfig, makePool, makeBinArray, asOwner, runProgramCycle } from "./helpers.js";
 
 // ─── Pure entry sizing ───────────────────────────────────────────────────────
 
@@ -369,7 +369,7 @@ function runOneCycle<E>(
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     yield* seed(db);
-    yield* Effect.raceFirst(program, Effect.sleep(1_500));
+    yield* runProgramCycle(program, { fallbackMs: 1_500 });
     const audit = yield* AuditService;
     const positions = yield* db.getAllPositions();
     const decisions = yield* audit.getRecentDecisions(200);
