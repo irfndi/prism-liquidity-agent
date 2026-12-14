@@ -119,6 +119,12 @@ import {
 } from "./market-gate.js";
 import { isPositionLossCapBreached, positionLossCapReasoning } from "./position-loss-cap.js";
 import {
+  staleReadForcedExitReasoning,
+  staleReadHoldReasoning,
+  StalePositionReadTracker,
+  type StalePositionReadThresholds,
+} from "./stale-position-read.js";
+import {
   isMaxPositionAgeBreached,
   maxPositionAgeReasoning,
   isFeeStarved,
@@ -7258,6 +7264,17 @@ export const program = Effect.gen(function* () {
   }
 
   const entryFailureBackoff = new Map<string, EntryFailureBackoff>();
+  // Stale-read guard (2026-12-14): last successful live position-value read
+  // per position, in-memory only. `refreshPositionValue` records every live
+  // chain read; evaluatePool derives the per-cycle stale set from it.
+  // In-memory by design: a restart re-anchors on its first observed failure,
+  // so a boot during an RPC outage gets the full grace instead of a mass
+  // forced exit on positions whose pre-restart reads were healthy.
+  const stalePositionReads = new StalePositionReadTracker();
+  const staleReadThresholds: StalePositionReadThresholds = {
+    staleMs: config.positionStaleReadMs ?? 300_000,
+    staleExitMs: config.positionStaleExitMs ?? 1_800_000,
+  };
   let activeSafetyPause =
     autonomousExecution === null
       ? null
@@ -12380,6 +12397,53 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      /**
+       * Record one live chain-read outcome with the stale-read tracker.
+       * Live chain reads only: paper marks are local computations (no-op in
+       * paper trading) and a missing adapter method (test mocks) attempts
+       * no read, so neither is tracked. The episode-crossing failure warns
+       * exactly once (tracker-gated) — no per-cycle spam.
+       */
+      function recordChainReadOutcome(
+        pos: PositionRecord,
+        realMark: number | null,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          if (
+            config.paperTrading ||
+            pos.positionPubKey == null ||
+            adapter.getPositionValueUsd == null
+          )
+            return;
+          if (realMark !== null) {
+            stalePositionReads.recordSuccess(pos.positionId, Date.now());
+            return;
+          }
+          const staleStatus = stalePositionReads.recordFailure(
+            pos.positionId,
+            Date.now(),
+            staleReadThresholds,
+          );
+          if (!staleStatus.episodeStarted) return;
+          logger.warn("[stale-read] position mark unreadable — blind-mark gates suppressed", {
+            pool: poolAddress,
+            position: pos.positionId,
+            sinceLastSuccessMs: staleStatus.sinceLastSuccessMs,
+          });
+          yield* memory
+            .upsert({
+              category: "warning",
+              content:
+                `Position ${pos.positionId} on ${poolAddress}: live mark read failing ` +
+                `(${Math.round(staleStatus.sinceLastSuccessMs / 60_000)}m since last success) — ` +
+                "mark-based EXIT gates suppressed and adds blocked until the read recovers " +
+                "or the forced-exit limit is reached.",
+              poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+        });
+      }
+
       // Value estimation per position (feeds the trailing stop and the
       // REBALANCE gas gate). PRIMARY mark: the real on-chain position value;
       // FALLBACK: the range-aware CLMM mark for paper positions (or cost basis
@@ -12397,6 +12461,7 @@ export const program = Effect.gen(function* () {
                   .getPositionValueUsd(poolAddress, pos.positionPubKey)
                   .pipe(Effect.catch(() => Effect.succeed(null)))
               : null;
+          yield* recordChainReadOutcome(pos, realMark);
           // Explicit null check (not `??`): the adapter contract returns null
           // when the mark is unavailable, never 0 — a genuine 0-valued position
           // is real data (dust) and must not silently fall back to the
@@ -12730,6 +12795,8 @@ export const program = Effect.gen(function* () {
       // fees by the configured factor and the USD floor.
       function computeIlDominance(pos: PositionRecord): IlDominanceSignal | null {
         if (
+          // Mark-projection gate (HODL − currentValue): never vote on a blind mark.
+          !isStaleRead(pos) &&
           config.ilProtectionEnabled === true &&
           pos.outOfRangeSince !== null &&
           pos.entryAmountXUsd != null &&
@@ -12901,12 +12968,8 @@ export const program = Effect.gen(function* () {
         };
       }
 
-      function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {
-        if (pos.positionMode !== "launch") return null;
-        // Profits lock before the loss-side lifecycle rules below.
-        const tpExit = evaluateLaunchTpExit(pos);
-        if (tpExit !== null) return tpExit;
-        const launchExitEval = launchPositionExit({
+      function launchExitEvaluation(pos: PositionRecord, fees: LaunchFees1h) {
+        return launchPositionExit({
           createdAtMs: pos.timestamp,
           now: Date.now(),
           timeboxHours: config.launchTimeboxHours ?? 6,
@@ -12933,7 +12996,18 @@ export const program = Effect.gen(function* () {
           // rule, mirroring the normal chain's feeIlRatioKnown guard.
           feeIlRatio: hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
         });
+      }
+
+      function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {
+        if (pos.positionMode !== "launch") return null;
+        // Profits lock before the loss-side lifecycle rules below.
+        const tpExit = evaluateLaunchTpExit(pos);
+        if (tpExit !== null) return tpExit;
+        const launchExitEval = launchExitEvaluation(pos, fees);
         if (!launchExitEval.exit) return null;
+        // The drawdown leg prices the (possibly blind) mark — suppressed while
+        // stale; timebox / volume-decay / fee-IL legs are mark-independent.
+        if (launchExitEval.reason === "drawdown" && isStaleRead(pos)) return null;
         // The peak is NOT deleted here: the exit decision may still be
         // blocked downstream — the peak stays until the position actually
         // closes (see the launchPeakFees1h prune in the close path).
@@ -13031,6 +13105,8 @@ export const program = Effect.gen(function* () {
         launchLifecycle: LifecycleExit | null,
       ): Effect.Effect<AgentDecision | null, never> {
         if (launchLifecycle !== null) return Effect.succeed(null);
+        // Scale-in is an add: blocked while the position's mark is blind.
+        if (isStaleRead(pos)) return Effect.succeed(null);
         if (!(
           pos.launchRunner === true &&
           (config.launchRunnerScaleInEnabled !== false ||
@@ -13314,6 +13390,8 @@ export const program = Effect.gen(function* () {
             position: PositionRecord,
           ): AgentDecision | null {
             if (config.taGateEnabled === false) return null;
+            // Profit-lock prices the mark: never lock (or claim) profit on a blind mark.
+            if (isStaleRead(position)) return null;
             const netPnlUsd =
               position.currentValueUsd +
               position.cumulativeFeesClaimedUsd +
@@ -13333,6 +13411,9 @@ export const program = Effect.gen(function* () {
             position: PositionRecord,
           ): Effect.Effect<AgentDecision | null, never> {
             return Effect.gen(function* () {
+              // TA-exhaustion projects realized P&L from the mark: a stale
+              // (blind fallback) mark must never trigger it (2026-12-14).
+              if (isStaleRead(position)) return null;
               const policy = taPolicy(position);
               const ageMs = Math.max(Date.now() - position.timestamp, 0);
               // Pure preflight: the per-position DB/SDK reads below only run
@@ -13416,6 +13497,9 @@ export const program = Effect.gen(function* () {
           // effects, so combining them doesn't change externally-observable
           // ordering vs the alerting exits (IL-dominance above, TVL-drop below).
           function checkLossCapOrDustExit(): AgentDecision | null {
+            // Both legs price the mark (loss cap + dust cleanup): a stale
+            // blind mark neither breaches the cap nor reads as dust.
+            if (isStaleRead(pos)) return null;
             const lossCapExit = maybePositionLossCapExit(pos);
             if (lossCapExit) return lossCapExit;
             if (!isDustExit(config.dustExitUsd, pos.currentValueUsd)) return null;
@@ -13650,6 +13734,12 @@ export const program = Effect.gen(function* () {
           // underwater by design pre-fill, and a 10-20% generic stop fired
           // before the ladder could fill.
           if (pos.positionMode === "launch") return null;
+          // Equity drawdown prices the mark: a stale cycle neither counts a
+          // breach nor fires — clear any prior count so recovery re-confirms.
+          if (isStaleRead(pos)) {
+            trailingStopBreachCount.delete(pos.positionId);
+            return null;
+          }
           const estimatedValue = pos.currentValueUsd;
           // Equity-based drawdown (mark + banked fees net of recompounded
           // vs the equity peak) — a fee-blind mark drawdown crystallized
@@ -13746,6 +13836,25 @@ export const program = Effect.gen(function* () {
       let poolPositions = positionsForPool(trackedPositions, poolAddress).sort(
         (a, b) => a.timestamp - b.timestamp || a.positionId.localeCompare(b.positionId),
       );
+
+      // Stale-read sets for this pool-cycle (populated after the value
+      // refresh loop below; the gate closures above read them at call time).
+      // A stale position's currentValueUsd is the blind fallback mark:
+      // mark-projection exits must not vote on it, adds on the pool are
+      // blocked, and past the hard limit the position is force-exited.
+      const stalePositionIds = new Set<string>();
+      const staleForcedExitIds = new Set<string>();
+      const staleSinceMsByPosition = new Map<string, number>();
+      const isStaleRead = (pos: PositionRecord): boolean => stalePositionIds.has(pos.positionId);
+      const poolHasStaleRead = (): boolean =>
+        poolPositions.some((p) => stalePositionIds.has(p.positionId));
+      const isManagedPoolForEnter = (): boolean =>
+        approvedPoolAddresses.includes(poolAddress) ||
+        autonomousCandidatePools.has(poolAddress) ||
+        marketScanPools.has(poolAddress) ||
+        // Launch Mode v2: launch-gated pools are managed pools once the
+        // execution lane is enabled (empty set on the default path).
+        launchScanPools.has(poolAddress);
 
       // OOR tracking must run before EXIT conditions so that out-of-range
       // cycle counts accumulate even when fee/IL triggers an EXIT.
@@ -13912,6 +14021,22 @@ export const program = Effect.gen(function* () {
       // and never fails — null falls through to the price-anchored mark.
       for (const pos of poolPositions) {
         yield* refreshPositionValue(pos, pool);
+      }
+      // Derive this cycle's stale set from the tracker (live mode only —
+      // paper marks are local, so the guard is a no-op in paper trading).
+      stalePositionReads.prune(new Set(trackedPositions.keys()));
+      if (!config.paperTrading) {
+        for (const pos of poolPositions) {
+          const staleStatus = stalePositionReads.status(
+            pos.positionId,
+            Date.now(),
+            staleReadThresholds,
+          );
+          if (!staleStatus.stale) continue;
+          stalePositionIds.add(pos.positionId);
+          staleSinceMsByPosition.set(pos.positionId, staleStatus.sinceLastSuccessMs);
+          if (staleStatus.forcedExit) staleForcedExitIds.add(pos.positionId);
+        }
       }
       // Hot-window exits must see the range/value state refreshed above. The
       // earlier gate pass only admits the lane; evaluating it before refresh
@@ -14437,6 +14562,17 @@ export const program = Effect.gen(function* () {
         pos: PositionRecord,
         decision: AgentDecision | null,
       ): AgentDecision | null {
+        // Stale-read HOLD: the mark is blind, so the only honest decision is
+        // a tagged HOLD (mark gates suppressed upstream, adds blocked).
+        if (decision === null && isStaleRead(pos)) {
+          return {
+            action: "HOLD",
+            poolAddress,
+            positionId: pos.positionId,
+            confidence: laneConfidenceFromMetrics(metrics, 0.5, 0.05, 0.9),
+            reasoning: staleReadHoldReasoning(staleSinceMsByPosition.get(pos.positionId) ?? 0),
+          };
+        }
         // HOLD — a held position with a healthy fee/IL and no recent warnings
         // stays put; anything else falls through to the pool's default HOLD.
         if (!decision && feeIlRatio > thresholdsFor(pos).minFeeIlRatio && !hasRecentWarning) {
@@ -14767,6 +14903,16 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      /** Reposition is an add on a blind-marked position: blocked while stale. */
+      function maybeRunnerRepositionUnlessStale(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+      ): Effect.Effect<AgentDecision | null, never> {
+        return isStaleRead(pos)
+          ? Effect.succeed(null)
+          : maybeRunnerReposition(pos, isRunnerPosition);
+      }
+
       /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
       function decidePhase2Position(
         pos: PositionRecord,
@@ -14782,8 +14928,17 @@ export const program = Effect.gen(function* () {
         // the ladder before it fills. The launch lifecycle owns pre-fill
         // runner exits; the trailing stop stays as a generic safety net.
         const isRunnerPosition = pos.launchRunner === true && pos.positionMode === "launch";
+        /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
+        function runnerBleedUnlessStale() {
+          return isStaleRead(pos)
+            ? { bleed: false, reason: "" }
+            : evaluateRunnerNetBleed(pos, positionHalfWidth);
+        }
+
         return Effect.gen(function* () {
-          const bleed = evaluateRunnerNetBleed(pos, positionHalfWidth);
+          // Net-bleed sizes off the mark — suppressed on a blind mark; the
+          // volatility exit below prices pool drift only and still fires.
+          const bleed = runnerBleedUnlessStale();
           const exitDecision = yield* decidePhase2Exit(
             pos,
             isRunnerPosition,
@@ -14800,7 +14955,9 @@ export const program = Effect.gen(function* () {
           // provably-filled one that bounced back above its range. Both run
           // AFTER every exit gate above — an EXIT-candidate position is
           // never repositioned — and mutually exclusive by the fill proof.
-          const runnerReposition = yield* maybeRunnerReposition(pos, isRunnerPosition);
+          // Reposition/rebalance are adds on a blind-marked position: blocked
+          // while stale (capacity-style — the position re-qualifies on recovery).
+          const runnerReposition = yield* maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
           if (runnerReposition) return runnerReposition;
           // Redistribution (in-range) before range-moving rebalance:
           // while price is still inside the range, fixing the distribution
@@ -14825,6 +14982,7 @@ export const program = Effect.gen(function* () {
             config.rebalanceGraceFloorMs ?? 3_600_000,
           );
           if (
+            !isStaleRead(pos) &&
             phase2RebalanceDue({
               isRunnerPosition,
               driftPct,
@@ -14877,6 +15035,8 @@ export const program = Effect.gen(function* () {
       // and re-reject verbatim), so no gate they guard can be bypassed.
       const evaluateIdleRedeployCandidate = (): IdleRedeployCandidate | null => {
         if (!entryEligible || hotLane !== null) return null;
+        // Idle redeploy is an add: blocked on a pool with a blind-marked position.
+        if (poolHasStaleRead()) return null;
         if (
           passesMeasuredCandidateGates(
             hasMeasuredFees(metrics),
@@ -14937,14 +15097,11 @@ export const program = Effect.gen(function* () {
           logger.warn("Skipping ENTER for unresolved pool", { pool: poolAddress });
           return false;
         }
-        if (
-          !approvedPoolAddresses.includes(poolAddress) &&
-          !autonomousCandidatePools.has(poolAddress) &&
-          !marketScanPools.has(poolAddress) &&
-          // Launch Mode v2: launch-gated pools are managed pools once the
-          // execution lane is enabled (empty set on the default path).
-          !launchScanPools.has(poolAddress)
-        ) {
+        // Stale-read add block: never stack new capital on a pool whose held
+        // position's mark is blind (capacity-style skip — re-qualifies on
+        // recovery; exits stay free).
+        if (poolHasStaleRead()) return false;
+        if (!isManagedPoolForEnter()) {
           logger.info("Skipping ENTER for unmanaged pool", { pool: poolAddress });
           return false;
         }
@@ -18207,6 +18364,19 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           for (const pos of poolPositions) {
             if (hotLane !== null && pos.positionMode === "hot-window") continue;
+            // Stale-read hard limit: reads have failed past the forced-exit
+            // threshold — exit at confidence 1 (the exit path re-reads fresh
+            // chain state; EXIT is never gated on approval or mark quality).
+            if (staleForcedExitIds.has(pos.positionId)) {
+              rawDecisions.push(
+                conf1PositionExit(
+                  pos,
+                  staleReadForcedExitReasoning(staleSinceMsByPosition.get(pos.positionId) ?? 0),
+                ),
+              );
+              poolExitFired = true;
+              continue;
+            }
             const ilDominance = computeIlDominance(pos);
             const faLifecycle = evaluateFallenAngelExit(pos);
             const launchFees = measureLaunchFees1h(pos);
@@ -18248,11 +18418,15 @@ export const program = Effect.gen(function* () {
       ): Effect.Effect<{ empty: boolean }, never> {
         return Effect.gen(function* () {
           if (rawDecisions.length === 0 && !enterGateRejected) {
+            const stalePos = poolPositions.find((p) => stalePositionIds.has(p.positionId));
             rawDecisions.push({
               action: "HOLD",
               poolAddress,
               confidence: 0.5,
-              reasoning: `No strong signal. Fee/IL: ${feeIlRatio.toFixed(2)}`,
+              reasoning:
+                stalePos !== undefined
+                  ? staleReadHoldReasoning(staleSinceMsByPosition.get(stalePos.positionId) ?? 0)
+                  : `No strong signal. Fee/IL: ${feeIlRatio.toFixed(2)}`,
             });
           }
           if (rawDecisions.length === 0) {

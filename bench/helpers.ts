@@ -273,6 +273,11 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeStarvationAgeMs: 259_200_000,
     feeStarvationMinFeesUsd: 1,
     maxPositionLossPct: 0.35,
+    // Pinned 0 (production defaults 300_000 / 1_800_000) so the existing
+    // program suites — which run live-identity positions against mocked
+    // null marks — stay byte-identical; stale-read tests opt in explicitly.
+    positionStaleReadMs: 0,
+    positionStaleExitMs: 0,
     deployerBlacklistPath: "",
     tokenBlacklistPath: "",
     sqliteDbPath: "",
