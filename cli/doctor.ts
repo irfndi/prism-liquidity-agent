@@ -36,7 +36,7 @@ import {
 } from "../engine/config-service.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
 import { shouldDiscoverPools } from "../engine/pool-policy.js";
-import { loadConfigYamlValues, parseDotEnvText } from "../engine/config-yaml.js";
+import { loadConfigTomlValues, parseDotEnvText } from "../engine/config-toml.js";
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
 import { getApiBaseUrl, prismApiPost, readCredentials } from "./api.js";
 import { readTelemetryPreference } from "../engine/telemetry-preference.js";
@@ -574,10 +574,10 @@ function checkUnknownConfigKeys(): DoctorCheck {
     const dotEnvKeys = existsSync(envPath)
       ? [...parseDotEnvText(readFileSync(envPath, "utf8")).keys()]
       : [];
-    const yamlKeys = [...loadConfigYamlValues(getPrismConfigDir()).values.keys()];
-    const unknown = findUnknownConfigKeys({ ".env": dotEnvKeys, "config.yaml": yamlKeys }, known);
+    const tomlKeys = [...loadConfigTomlValues(getPrismConfigDir()).values.keys()];
+    const unknown = findUnknownConfigKeys({ ".env": dotEnvKeys, "config.toml": tomlKeys }, known);
     if (unknown.length === 0) {
-      return check("config-unknown-keys", "pass", "No unknown config keys in .env/config.yaml");
+      return check("config-unknown-keys", "pass", "No unknown config keys in .env/config.toml");
     }
     const detail = unknown.map((u) => `${u.layer}: ${u.keys.join(", ")}`).join("; ");
     return check("config-unknown-keys", "warn", `Unknown keys (not read by engine): ${detail}`);

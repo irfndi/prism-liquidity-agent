@@ -89,7 +89,7 @@ native/tla/*_TTrace_*
 # same-named files in subdirs are unaffected). Configs are tracked in git;
 # secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not
 # wired in CI.
-/config.yaml
+/config.toml
 /credentials.json
 /wallet.json
 /install-id

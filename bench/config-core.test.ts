@@ -21,7 +21,7 @@ import {
   detectConfigVersion,
   isBreakingMigrationPath,
 } from "../engine/config-service.js";
-import { applyConfigYamlLayer } from "../engine/config-yaml.js";
+import { applyConfigTomlLayer } from "../engine/config-toml.js";
 import {
   DB_CONFIG_KEYS,
   DB_CONFIG_SPECS,
@@ -183,30 +183,30 @@ describe("band cross-checks", () => {
   });
 });
 
-describe("empty-string = unset (yaml layer)", () => {
-  it("skips empty yaml values for ordinary keys", () => {
+describe("empty-string = unset (toml layer)", () => {
+  it("skips empty toml values for ordinary keys", () => {
     const env: Record<string, string | undefined> = {};
-    const applied = applyConfigYamlLayer(new Map([["SCAN_INTERVAL_MS", ""]]), env);
+    const applied = applyConfigTomlLayer(new Map([["SCAN_INTERVAL_MS", ""]]), env);
     expect(applied).toEqual([]);
     expect(env.SCAN_INTERVAL_MS).toBeUndefined();
   });
 
-  it("lets yaml fill an empty env value for ordinary keys", () => {
+  it("lets toml fill an empty env value for ordinary keys", () => {
     const env = { SCAN_INTERVAL_MS: "" } satisfies Record<string, string | undefined>;
-    const applied = applyConfigYamlLayer(new Map([["SCAN_INTERVAL_MS", "60000"]]), env);
+    const applied = applyConfigTomlLayer(new Map([["SCAN_INTERVAL_MS", "60000"]]), env);
     expect(applied).toEqual(["SCAN_INTERVAL_MS"]);
     expect(env.SCAN_INTERVAL_MS).toBe("60000");
   });
 
   it("keeps intentional-empty keys meaningful in both directions", () => {
     const env = { STABLECOIN_MINTS: "" } satisfies Record<string, string | undefined>;
-    // env "" is the operator's value: yaml must not overwrite it.
-    const applied = applyConfigYamlLayer(new Map([["STABLECOIN_MINTS", USDC]]), env);
+    // env "" is the operator's value: toml must not overwrite it.
+    const applied = applyConfigTomlLayer(new Map([["STABLECOIN_MINTS", USDC]]), env);
     expect(applied).toEqual([]);
     expect(env.STABLECOIN_MINTS).toBe("");
-    // and an empty yaml value for an intentional key still applies.
+    // and an empty toml value for an intentional key still applies.
     const env2 = { STABLECOIN_MINTS: undefined } satisfies Record<string, string | undefined>;
-    expect(applyConfigYamlLayer(new Map([["STABLECOIN_MINTS", ""]]), env2)).toEqual([
+    expect(applyConfigTomlLayer(new Map([["STABLECOIN_MINTS", ""]]), env2)).toEqual([
       "STABLECOIN_MINTS",
     ]);
     expect(env2.STABLECOIN_MINTS).toBe("");
@@ -428,14 +428,14 @@ describe("migration classification + defaults", () => {
     expect(classifyConfigKeyForMigration("PRISM_CREDENTIALS_FILE")).toBe("secret-env");
   });
 
-  it("classifies DB specs db-settable and other known tuning tuning-yaml", () => {
+  it("classifies DB specs db-settable and other known tuning tuning-toml", () => {
     expect(classifyConfigKeyForMigration("MIN_POOL_TVL_USD")).toBe("db-settable");
     expect(classifyConfigKeyForMigration("TA_GATE_ENABLED")).toBe("db-settable");
     expect(classifyConfigKeyForMigration("STABLECOIN_MINTS")).toBe("db-settable");
-    expect(classifyConfigKeyForMigration("PAPER_TRADING")).toBe("tuning-yaml");
+    expect(classifyConfigKeyForMigration("PAPER_TRADING")).toBe("tuning-toml");
     // TOKEN in the middle is not a credential suffix.
     expect(classifyConfigKeyForMigration("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD")).toBe(
-      "tuning-yaml",
+      "tuning-toml",
     );
   });
 
@@ -486,17 +486,19 @@ describe("migration classification + defaults", () => {
 });
 
 describe("config versioning + migration steps", () => {
-  it("stamps and detects the marker (env wins over yaml)", () => {
+  it("stamps and detects the marker (env wins over toml)", () => {
     expect(CONFIG_VERSION_MARKER(1)).toBe("# prism-config-version: 1");
+    expect(CONFIG_VERSION_MARKER(2)).toBe("# prism-config-version: 2");
     expect(detectConfigVersion({ envText: "# prism-config-version: 1\nA=1" })).toBe(1);
-    expect(detectConfigVersion({ yamlText: "# prism-config-version=1\n" })).toBe(1);
+    expect(detectConfigVersion({ tomlText: "# prism-config-version=1\n" })).toBe(1);
+    expect(detectConfigVersion({ tomlText: CONFIG_VERSION_MARKER(2) })).toBe(2);
     expect(
       detectConfigVersion({
         envText: "# prism-config-version: 1",
-        yamlText: "# prism-config-version: 9",
+        tomlText: "# prism-config-version: 9",
       }),
     ).toBe(1);
-    expect(detectConfigVersion({ yamlText: CONFIG_VERSION_MARKER(1) })).toBe(1);
+    expect(detectConfigVersion({ tomlText: CONFIG_VERSION_MARKER(1) })).toBe(1);
   });
 
   it("returns 0 for absent or garbage markers", () => {
@@ -505,21 +507,32 @@ describe("config versioning + migration steps", () => {
     expect(detectConfigVersion({ envText: "# prism-config-version: abc" })).toBe(0);
   });
 
-  it("ships the single breaking 0→1 step", () => {
-    expect(CURRENT_CONFIG_VERSION).toBe(1);
-    expect(MIN_AUTO_MIGRATE_VERSION).toBe(1);
-    expect(CONFIG_MIGRATION_STEPS).toHaveLength(1);
+  it("ships the breaking 0→1 step and the breaking 1→2 TOML step", () => {
+    expect(CURRENT_CONFIG_VERSION).toBe(2);
+    expect(MIN_AUTO_MIGRATE_VERSION).toBe(2);
+    expect(CONFIG_MIGRATION_STEPS).toHaveLength(2);
     const step = CONFIG_MIGRATION_STEPS[0]!;
     expect(step.from).toBe(0);
     expect(step.to).toBe(1);
     expect(step.breaking).toBe(true);
     expect(step.title).toContain("Legacy .env layout");
     expect(step.breakingChanges.join(" ")).toContain("secrets never move to config.yaml");
+    const tomlStep = CONFIG_MIGRATION_STEPS[1]!;
+    expect(tomlStep.from).toBe(1);
+    expect(tomlStep.to).toBe(2);
+    expect(tomlStep.breaking).toBe(true);
+    expect(tomlStep.title).toBe("config.yaml → config.toml (TOML tuning layer)");
+    expect(tomlStep.breakingChanges).toEqual([
+      "config.yaml renamed to config.toml (rollback restores by extension)",
+      "values re-serialized as TOML (strings quoted; pubkey lists as arrays)",
+      "config show source label config.yaml → config.toml; _meta.configYamlPath → _meta.configTomlPath",
+    ]);
   });
 
-  it("isBreakingMigrationPath: 0 breaking, 1 clean, unknown future fail-safe", () => {
+  it("isBreakingMigrationPath: 0 and 1 breaking, 2 clean, unknown future fail-safe", () => {
     expect(isBreakingMigrationPath(0)).toBe(true);
-    expect(isBreakingMigrationPath(1)).toBe(false);
+    expect(isBreakingMigrationPath(1)).toBe(true);
+    expect(isBreakingMigrationPath(2)).toBe(false);
     expect(isBreakingMigrationPath(99)).toBe(true);
   });
 });

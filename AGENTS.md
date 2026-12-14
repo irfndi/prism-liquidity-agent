@@ -236,7 +236,7 @@ W14 remains blocked and is not implemented. The current Meteora SDK path provide
 
 ### Bear-market TA lane (AMA playbook)
 
-`engine/ta-signals.ts` (pure, fail-open) turns the Meteora AMA bear-market playbook into gates: Gecko daily OHLCV bars (ascending) feed Bollinger %B + Supertrend(10,3) + Fibonacci-retracement support + ATH proximity; measured snapshot closes are the fallback feed (ATH unknown). The `[ta-gate]` ENTER damper blocks normal-lane entries only on a known extended top (%B ≥ 1 with Supertrend down) or broken support (below the 0.786 Fib level) — runner/launch lanes keep their own drift floors. `ENTRY_STRATEGY_TYPE=auto` additionally flips to `bidask` near ATH and `spot` at support; at support the entry range shifts halfway toward the support level (two-sided), and at very low turnover (`TA_LIMIT_PROXY_MAX_TURNOVER`) it becomes a below-market single-sided-X dip entry — the sanctioned limit-order *proxy*, never a W14 limit order. `[ta-profit-lock]` closes only in-profit positions at an extended top, so TA alone never forces a loss close. The market gate gained an established-coin floor (`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, known mcap only, fail-open) beside the age/holder floors; `profiles/paper-bear.yaml` is the low-risk paper profile (all speculative lanes off, $250 cap), installed via `prism config profile`. Replay parity: `taEnterBlocked` input in `engine/cycle/evaluate-pool.ts`; Lean twin `ta_enter_blocked` (`native/lean/PrismFormal/Kernels.lean`).
+`engine/ta-signals.ts` (pure, fail-open) turns the Meteora AMA bear-market playbook into gates: Gecko daily OHLCV bars (ascending) feed Bollinger %B + Supertrend(10,3) + Fibonacci-retracement support + ATH proximity; measured snapshot closes are the fallback feed (ATH unknown). The `[ta-gate]` ENTER damper blocks normal-lane entries only on a known extended top (%B ≥ 1 with Supertrend down) or broken support (below the 0.786 Fib level) — runner/launch lanes keep their own drift floors. `ENTRY_STRATEGY_TYPE=auto` additionally flips to `bidask` near ATH and `spot` at support; at support the entry range shifts halfway toward the support level (two-sided), and at very low turnover (`TA_LIMIT_PROXY_MAX_TURNOVER`) it becomes a below-market single-sided-X dip entry — the sanctioned limit-order *proxy*, never a W14 limit order. `[ta-profit-lock]` closes only in-profit positions at an extended top, so TA alone never forces a loss close. The market gate gained an established-coin floor (`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, known mcap only, fail-open) beside the age/holder floors; `profiles/paper-bear.toml` is the low-risk paper profile (all speculative lanes off, $250 cap), installed via `prism config profile`. Replay parity: `taEnterBlocked` input in `engine/cycle/evaluate-pool.ts`; Lean twin `ta_enter_blocked` (`native/lean/PrismFormal/Kernels.lean`).
 
 ### Agent runtime overlay (external harness control)
 
@@ -363,24 +363,24 @@ variable and its default; `docs/environment.md` is the human reference. Do not
 restate the table here (it drifted silently for years).
 
 Configuration layers (highest wins): process env (systemd/shell) > `.env`
-file > `config.yaml` > DB sidecar (`prism config set`, allowlist) > code
+file > `config.toml` > DB sidecar (`prism config set`, allowlist) > code
 defaults. One config dir (`PRISM_CONFIG_DIR`) = one wallet/identity:
 secrets (keys, wallet, keyed RPC URLs) live only in `.env` (0600);
-strategy/profile config lives in `config.yaml` (`engine/config-yaml.ts`,
-Bun.YAML, flat ENV-key leaves under section headings) installed via
+strategy/profile config lives in `config.toml` (`engine/config-toml.ts`,
+Bun.TOML, flat ENV-key leaves under section headings) installed via
 `prism config profile <path>`; inspect/verify any layer with
 `prism config show` (redacted, per-layer attribution + shadow warnings) —
 never hand-edit overlapping drop-ins, where systemd silently wins over
 the `.env` file on duplicate keys. Existing boxes migrate with
 `prism config migrate` (see `docs/environment.md` → "Migrating an existing
-box"; below v1 the version gate refuses to apply until a human passes
-`--acknowledge-breaking`). Repo profiles are YAML:
-`profiles/paper-bear.yaml`, `profiles/paper-runner.yaml`,
-`profiles/paper-aggressive.yaml`, `profiles/paper-meme.yaml` (early-meme
+box"; below v2 the version gate refuses to apply until a human passes
+`--acknowledge-breaking`). Repo profiles are TOML:
+`profiles/paper-bear.toml`, `profiles/paper-runner.toml`,
+`profiles/paper-aggressive.toml`, `profiles/paper-meme.toml` (early-meme
 lane capital-curve experiment: $300 paper portfolio, $50 tickets, mint-runner
 exemption on, expected-profit priced over a 1h hold),
-`profiles/paper-fallen-angel.yaml`, `profiles/paper-rotation.yaml`,
-`profiles/paper-autonomous-shadow.yaml`, and `profiles/paper-recovery.yaml`
+`profiles/paper-fallen-angel.toml`, `profiles/paper-rotation.toml`,
+`profiles/paper-autonomous-shadow.toml`, and `profiles/paper-recovery.toml`
 (DRAFT — requires `prism config profile --force`).
 
 ## Common gotchas

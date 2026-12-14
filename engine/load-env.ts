@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { installBigintWarningFilter } from "./bigint-warning-filter.js";
-import { applyConfigYamlLayer, loadConfigYamlValues, parseDotEnvText } from "./config-yaml.js";
+import { applyConfigTomlLayer, loadConfigTomlValues, parseDotEnvText } from "./config-toml.js";
 import { ensurePrismConfigDir, getPrismConfigDir, getPrismEnvPath } from "./paths.js";
 
 // Installed here — load-env is the first module every entry point imports
@@ -51,11 +51,13 @@ export function loadEnvFileQuiet(
 
 loadEnvFileQuiet(getPrismEnvPath());
 
-// YAML profile layer (config.yaml in the config dir): fills keys the env /
-// .env layers left unset — precedence env > .env > config.yaml > DB >
-// defaults. Skipped in test mode (fixture determinism, mirrors db-config).
+// TOML profile layer (config.toml in the config dir): fills keys the env /
+// .env layers left unset — precedence env > .env > config.toml > DB >
+// defaults. The configDir-form apply emits the one-time legacy
+// config.yaml nag (its values are ignored until migrated). Skipped in test
+// mode (fixture determinism, mirrors db-config).
 if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
-  const yamlLayer = loadConfigYamlValues(getPrismConfigDir());
-  for (const warning of yamlLayer.warnings) console.warn(`[config-yaml] ${warning}`);
-  applyConfigYamlLayer(yamlLayer.values);
+  const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
+  for (const warning of tomlLayer.warnings) console.warn(`[config-toml] ${warning}`);
+  applyConfigTomlLayer(getPrismConfigDir());
 }

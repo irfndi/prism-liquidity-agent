@@ -26,7 +26,7 @@ export const EMPTY_SCAN_MESSAGE = [
   "  prism setup --non-interactive --pool-source=market-scan   # recommended (paper-first)",
   "  prism setup --non-interactive --pool-source=discovery",
   "  prism setup --non-interactive --watchlist=<POOL1,POOL2>   # explicit watchlist",
-  "or set MARKET_SCAN_ENABLED=true in your .env / config.yaml.",
+  "or set MARKET_SCAN_ENABLED=true in your .env / config.toml.",
   "Re-run with --allow-empty-scan to start anyway.",
 ].join("\n");
 
