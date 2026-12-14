@@ -245,10 +245,10 @@ jobs:
   canary-prepare:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Canary publishes only what the whole pipeline passed. `lint` and `test`
-    # are separate jobs now, and the formal gates are too: all of them are
-    # explicit prerequisites so a red suite or a broken proof blocks the
-    # publish instead of riding along.
-    needs: [lint, test, build, lean-proof, tla-proof]
+    # are separate jobs now, and the formal + Rust gates are too: all of them
+    # are explicit prerequisites so a red suite, broken proof, or failed host
+    # build blocks the publish instead of riding along.
+    needs: [lint, test, build, lean-proof, tla-proof, rust-host, prismd-binary]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Role-scoped group: prepare and publish must not share a group, or an
@@ -667,7 +667,11 @@ jobs:
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           (cd native/lean && lake build)
-          native/lean/.lake/build/bin/prism-kernels main | grep -qx 300
+          KERNEL_PIN="$(native/lean/.lake/build/bin/prism-kernels main)"
+          if [ "$KERNEL_PIN" != "300" ]; then
+            echo "::error::prism-kernels main returned '$KERNEL_PIN' (expected 300)"
+            exit 1
+          fi
           if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
             echo "::error::sorry found in Lean formal sources"
             exit 1
@@ -682,7 +686,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run Lean parity vectors against the built exe
-        run: LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels" bun run test -- bench/lean-parity.test.ts
+        # LEAN_PARITY_REQUIRED=1 makes a missing/mismatched prism-kernels fail
+        # closed instead of letting the suite skip silently.
+        run: LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels" LEAN_PARITY_REQUIRED=1 bun run test -- bench/lean-parity.test.ts
 
   # TLA+ gate: every fixed model must hold and every buggy model must FAIL —
   # the negative controls are the point. everystate is a lockfile-pinned

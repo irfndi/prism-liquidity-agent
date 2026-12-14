@@ -76,6 +76,114 @@ jobs:
       - name: Run lint
         run: bun run lint
 
+  # Formal gates: Lean proofs + parity vectors + TLA+ fixed/negative-control
+  # models. Releases must not ship an unproven commit.
+  formal-proof:
+    needs: version-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache Lean (elan)
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
+
+      - name: Install Lean (elan)
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+          fi
+
+      - name: Build kernels + prove laws (expect pin 300)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          (cd native/lean && lake build)
+          KERNEL_PIN="$(native/lean/.lake/build/bin/prism-kernels main)"
+          if [ "$KERNEL_PIN" != "300" ]; then
+            echo "::error::prism-kernels main returned '$KERNEL_PIN' (expected 300)"
+            exit 1
+          fi
+          if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
+            echo "::error::sorry found in Lean formal sources"
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun install artifacts
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run Lean parity vectors against the built exe
+        run: LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels" LEAN_PARITY_REQUIRED=1 bun run test -- bench/lean-parity.test.ts
+
+      - name: Run TLA+ models
+        run: bash scripts/tla-verify.sh
+
+  # Host-side Rust tests (rusqlite-backed store) on the stable toolchain,
+  # with prism-kernels built so the Lean subprocess-parity tests execute
+  # instead of skipping.
+  rust-host:
+    needs: version-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Cache Lean (elan)
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
+
+      - name: Install Lean (elan)
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+          fi
+
+      - name: Build prism-kernels (Lean probe surface)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          (cd native/lean && lake build)
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/rust
+
+      - name: Check formatting
+        run: cargo +stable fmt --check --manifest-path native/rust/Cargo.toml
+
+      - name: Run Rust tests
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
+          command -v lake
+          cargo +stable test --manifest-path native/rust/Cargo.toml
+
   test:
     needs: version-guard
     runs-on: ubuntu-latest
@@ -118,7 +226,7 @@ jobs:
         run: bun run test -- --shard=${{ matrix.shard }}/${{ matrix.total }}
 
   build-bundles:
-    needs: [version-guard, lint, test]
+    needs: [version-guard, lint, test, formal-proof, rust-host]
     env:
       VERSION: ${{ needs.version-guard.outputs.version }}
     strategy:
@@ -200,7 +308,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [version-guard, lint, test, build-bundles]
+    needs: [version-guard, lint, test, formal-proof, rust-host, build-bundles]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version-guard.outputs.version }}

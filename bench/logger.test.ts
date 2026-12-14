@@ -1,0 +1,128 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LoggableData } from "../engine/logger.js";
+
+const ORIGINAL_LOGS_DIR = process.env.PRISM_LOGS_DIR;
+const tmpDirs: string[] = [];
+
+function makeTmpDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-logger-test-"));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+async function loadLogger(logsDir: string) {
+  process.env.PRISM_LOGS_DIR = logsDir;
+  vi.resetModules();
+  return import("../engine/logger.js");
+}
+
+async function waitForFileContent(file: string, timeoutMs = 2_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(file)) {
+      const content = fs.readFileSync(file, "utf8");
+      if (content.length > 0) return content;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
+afterEach(() => {
+  if (ORIGINAL_LOGS_DIR === undefined) {
+    delete process.env.PRISM_LOGS_DIR;
+  } else {
+    process.env.PRISM_LOGS_DIR = ORIGINAL_LOGS_DIR;
+  }
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  vi.restoreAllMocks();
+});
+
+describe("logger fail-open hardening", () => {
+  it("does not throw when the audit sink cannot be opened/written", async () => {
+    const dir = makeTmpDir();
+    const blockingFile = path.join(dir, "blocked");
+    fs.writeFileSync(blockingFile, "not a directory");
+    const { createLogger } = await loadLogger(blockingFile);
+    const logger = createLogger("test");
+    expect(() => logger.info("must not throw", { value: 1 })).not.toThrow();
+    expect(() => logger.error("must not throw either", new Error("boom"))).not.toThrow();
+    expect(() => logger.warn("warn also safe")).not.toThrow();
+  });
+
+  it("serializes bigint and cyclic args without crashing", async () => {
+    const dir = makeTmpDir();
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { createLogger } = await loadLogger(dir);
+    const logger = createLogger("test");
+    // SAFETY: JSON.parse's reviver injects a runtime bigint despite the JSON contract; this proves serialization survives it.
+    const bigintData = JSON.parse('{"amount":42}', (_key, value) =>
+      value === 42 ? 42n : value,
+    ) as LoggableData;
+    type MutableLogRecord = { [key: string]: LoggableData | undefined };
+    const cyclic: MutableLogRecord = {};
+    cyclic["self"] = cyclic;
+    expect(() => logger.info("bigint arg", bigintData)).not.toThrow();
+    expect(() => logger.info("cyclic arg", cyclic)).not.toThrow();
+    const content = await waitForFileContent(path.join(dir, "audit-trail.jsonl"));
+    // SAFETY: every audit-trail line is a JSON object written by serializeEntry above.
+    const rows = content
+      .trim()
+      .split("\n")
+      .map(
+        (line) => JSON.parse(line) as { msg: string; data?: { amount?: string; self?: string } },
+      );
+    const bigintRow = rows.find((row) => row.msg === "bigint arg");
+    expect(bigintRow?.data?.amount).toBe("42");
+    const cyclicRow = rows.find((row) => row.msg === "cyclic arg");
+    expect(cyclicRow?.data?.self).toBe("[circular]");
+  });
+
+  it("redacts env secrets and URL credential query params from echo and audit trail", async () => {
+    const dir = makeTmpDir();
+    const secret = "SuperSecretWalletKey1234567890";
+    process.env.WALLET_PRIVATE_KEY = secret;
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const { createLogger } = await loadLogger(dir);
+      const logger = createLogger("test");
+      logger.info("rpc https://rpc.helius.xyz/?api-key=querySecret123&x=1", {
+        wallet: secret,
+        url: "https://rpc.helius.xyz/?api-key=querySecret123&x=1",
+      });
+      const content = await waitForFileContent(path.join(dir, "audit-trail.jsonl"));
+      expect(content).not.toContain(secret);
+      expect(content).not.toContain("querySecret123");
+      expect(content).toContain("[REDACTED]");
+      expect(content).toContain("x=1");
+      const echoed = consoleSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(echoed).not.toContain(secret);
+      expect(echoed).not.toContain("querySecret123");
+    } finally {
+      delete process.env.WALLET_PRIVATE_KEY;
+    }
+  });
+
+  it("rotates the audit trail to .1 and starts a fresh file after the byte cap", async () => {
+    const dir = makeTmpDir();
+    const { createLogger, AUDIT_TRAIL_MAX_BYTES } = await loadLogger(dir);
+    const logPath = path.join(dir, "audit-trail.jsonl");
+    // Sparse pre-sized file: cheap to create and proves the rotation branch.
+    fs.writeFileSync(logPath, "");
+    fs.truncateSync(logPath, AUDIT_TRAIL_MAX_BYTES);
+    const logger = createLogger("test");
+    logger.info("after rotation");
+    const content = await waitForFileContent(logPath);
+    expect(content).toContain("after rotation");
+    expect(content).not.toContain("\u0000");
+    const rotated = `${logPath}.1`;
+    expect(fs.existsSync(rotated)).toBe(true);
+    expect(fs.statSync(rotated).size).toBe(AUDIT_TRAIL_MAX_BYTES);
+  });
+});
