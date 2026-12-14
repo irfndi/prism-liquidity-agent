@@ -355,6 +355,7 @@ import {
   persistSweptSettlementJobs,
 } from "./autonomous-runtime.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
+import { probeExitImpactQuote, resolveExitImpactProbe } from "./exit-impact.js";
 import {
   effectiveSolPriceUsd,
   estimateEntrySolLamports,
@@ -6010,6 +6011,22 @@ function buildProposalToEvaluate(
       ? { originalConfidence: decisionConfidence }
       : undefined),
   };
+}
+
+/** Hybrid live EXIT for a paper-tracked position (PAPER_MODE_EXIT_LIVE). */
+function shouldPaperExitGoLive(input: {
+  readonly paperTrading: boolean;
+  readonly action: string;
+  readonly positionPubKey: string | null | undefined;
+  readonly paperModeExitLive: boolean;
+}): boolean {
+  return (
+    input.paperTrading &&
+    input.action === "EXIT" &&
+    input.positionPubKey != null &&
+    input.positionPubKey !== "" &&
+    input.paperModeExitLive
+  );
 }
 
 /** Runner-lane entry shape: dip-anchored below-market ladder for LAUNCH entries. */
@@ -17063,11 +17080,12 @@ export const program = Effect.gen(function* () {
               positionIds: [],
             };
 
-          const paperExitShouldGoLive =
-            config.paperTrading &&
-            decision.action === "EXIT" &&
-            pos?.positionPubKey &&
-            config.paperModeExitLive;
+          const paperExitShouldGoLive = shouldPaperExitGoLive({
+            paperTrading: config.paperTrading,
+            action: decision.action,
+            positionPubKey: pos?.positionPubKey,
+            paperModeExitLive: config.paperModeExitLive,
+          });
 
           // True when this decision ran through the live executor and therefore
           // may have moved funds wallet<->position; only then do we re-read the
@@ -17242,6 +17260,77 @@ export const program = Effect.gen(function* () {
             };
           }
 
+          // AX-X exit-impact probe: hot-window/runner-launch ENTERs only,
+          // sized final (post risk-cap, post SOL resize), pre-execution.
+          // The worst-case exit leg is quote-sold via Jupiter (never
+          // submitted); impact above EXIT_IMPACT_MAX_PCT skips the entry
+          // capacity-style (audited, no failure/backoff). Unavailable
+          // quotes fail OPEN with a warn + reasoning audit note.
+          function checkExitImpactGate(): Effect.Effect<{ done: boolean }, never> {
+            return Effect.gen(function* () {
+              if (decision.action !== "ENTER") return { done: false };
+              if (config.exitImpactEnabled === false) return { done: false };
+              if (config.autonomousTokenMode === "shadow") return { done: false };
+              const probe = resolveExitImpactProbe({
+                lane: decision.positionMode,
+                positionSizeUsd: decision.positionSizeUsd,
+                singleSidedX: entrySingleSidedX,
+                solFundedQuoteDeposit: solFundedEntryMode && hasNativeSolLeg(pool),
+                tokenXMint: pool.tokenX,
+                tokenYMint: pool.tokenY,
+                tokenXPriceUsd: pool.tokenXPriceUsd,
+                tokenYPriceUsd: pool.tokenYPriceUsd,
+                majorMints: new Set([SOL_MINT, ...(config.stablecoinMints ?? [])]),
+              });
+              if (probe === null) return { done: false };
+              const outcome = yield* probeExitImpactQuote(
+                {
+                  quoteSwap: adapter.quoteSwap,
+                  getTokenDecimals: adapter.getTokenDecimals,
+                  maxSwapSlippageBps: config.maxSwapSlippageBps,
+                },
+                probe,
+                config.exitImpactMaxPct,
+              );
+              if (outcome.status === "unavailable") {
+                logger.warn("[exit-impact] probe unavailable — proceeding fail-open", {
+                  pool: poolAddress,
+                  lane: decision.positionMode,
+                  reason: outcome.reason,
+                });
+                decision.reasoning += ` [exit-impact unavailable: ${outcome.reason} — proceeded fail-open]`;
+                return { done: false };
+              }
+              if (outcome.status === "within") return { done: false };
+              const maxPct = config.exitImpactMaxPct ?? 0.05;
+              const reason = `[exit-impact] quoted exit impact ${(outcome.impactPct * 100).toFixed(1)}% exceeds EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}% (sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}… quoted $${outcome.quotedOutputUsd.toFixed(2)}) — ENTER skipped (exit leg cannot be sold near spot)`;
+              yield* audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId,
+                  poolAddress,
+                  action: "ENTER",
+                  confidence: decision.confidence,
+                  reasoning: reason,
+                  metrics,
+                  riskResult: { approved: false, reason },
+                  executed: false,
+                  paperTrading: config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* memory
+                .upsert({
+                  category: "warning",
+                  content: `Entry skipped for ${poolAddress}: ${reason}`,
+                  poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* finalizeAppliedProposal(db, appliedQueuedProposalId, false, decision.action);
+              finalDecisions.push(decision);
+              return { done: true };
+            });
+          }
+
           function dispatchDecisionExecution(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
               if (paperExitShouldGoLive) {
@@ -17255,6 +17344,17 @@ export const program = Effect.gen(function* () {
               }
             });
           }
+
+          const exitImpactGate = yield* checkExitImpactGate();
+          if (exitImpactGate.done)
+            return {
+              done: true,
+              executed: false,
+              executionError: undefined,
+              executionSkipped: false,
+              movedLiveFunds: false,
+              positionIds: [],
+            };
 
           yield* dispatchDecisionExecution();
           if (decision.action === "EXIT" && executed && executionError === undefined) {

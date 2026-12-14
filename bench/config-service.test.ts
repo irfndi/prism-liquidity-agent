@@ -71,6 +71,33 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService EXIT_IMPACT (AX-X exit-impact probe)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults enabled with a 0.05 ceiling when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.exitImpactEnabled).toBe(true);
+    expect(cfg.exitImpactMaxPct).toBe(0.05);
+  });
+
+  it("carries custom values", async () => {
+    vi.stubEnv("EXIT_IMPACT_ENABLED", "false");
+    vi.stubEnv("EXIT_IMPACT_MAX_PCT", "0.12");
+    const cfg = await loadConfig();
+    expect(cfg.exitImpactEnabled).toBe(false);
+    expect(cfg.exitImpactMaxPct).toBe(0.12);
+  });
+
+  it("clamps the ceiling into [0, 1]", async () => {
+    vi.stubEnv("EXIT_IMPACT_MAX_PCT", "2");
+    expect((await loadConfig()).exitImpactMaxPct).toBe(1);
+    vi.stubEnv("EXIT_IMPACT_MAX_PCT", "-1");
+    expect((await loadConfig()).exitImpactMaxPct).toBe(0);
+  });
+});
+
 describe("ConfigService MARKET_SCAN_RUNNER_CONFIRM_CYCLES", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

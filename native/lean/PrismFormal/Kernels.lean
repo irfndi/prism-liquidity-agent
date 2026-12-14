@@ -194,6 +194,15 @@ zero-sized entries pass this particular predicate. -/
 def min_ticket_blocks (size_c min_c : Nat) : Bool :=
   decide (0 < size_c) && decide (0 < min_c) && decide (size_c < min_c)
 
+/-- AX-X exit-impact guard (`exceedsExitImpactPct`): on cent-quantized
+spot/quoted values, blocks when the impact `1 - quoted/spot` is strictly
+above `max_bps / 10000`. Cross-multiplied (`max_bps * spot_c <
+(spot_c - quoted_c) * 10000`) so the comparison is exact in Nat; a
+quoted value at or above spot saturates the subtraction to 0 and never
+blocks, and a zero spot never blocks (unknown fails open in TS). -/
+def exit_impact_blocks (spot_c quoted_c max_bps : Nat) : Bool :=
+  decide (0 < spot_c) && decide (max_bps * spot_c < (spot_c - quoted_c) * 10000)
+
 /-- AX-X scan-cycle budget: held pools are always evaluated; a zero budget is
 off; otherwise a new pool skips once elapsed time reaches the budget. -/
 def budget_skips (budget_ms elapsed_ms : Nat) (is_held : Bool) : Bool :=

@@ -69,6 +69,7 @@ import {
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
 import { isBelowMinTicket } from "../engine/entry-sizing.js";
+import { computeExitImpactPct, exceedsExitImpactPct } from "../engine/exit-impact.js";
 import {
   FALLING_KNIFE_DROP_PCT,
   isKnownFallingKnife,
@@ -608,6 +609,31 @@ describeIf("lean parity", () => {
       });
       expect(
         runLeanBool(`K.budget_skips(${budgetMs}n, ${elapsedMs}n, ${leanBool(isHeldPool)})`),
+      ).toBe(ts);
+    }
+  });
+
+  it("exit-impact kernel matches exceedsExitImpactPct (incl. boundaries + field vector)", () => {
+    // [spotUsd, quotedUsd, maxPct] — all exact hundredths so the cent
+    // quantization is exact; the 29.73/25.06 pair is the 2026-12-14
+    // WEIGHTS/SOL field loss (15.7% impact vs a 5% ceiling). Boundary
+    // vectors use binary-exact ratios (0.75): at a 0.95 ratio the TS
+    // float `1 - 95/100` lands 4e-17 above the ceiling while exact cents
+    // sit on it — the documented quantization band, not a kernel bug.
+    for (const [spotUsd, quotedUsd, maxPct] of [
+      [100, 84.3, 0.05],
+      [100, 75, 0.25],
+      [100, 74.99, 0.25],
+      [100, 100, 0.05],
+      [100, 120, 0.05],
+      [29.73, 25.06, 0.05],
+      [29.73, 28.5, 0.05],
+      [15, 0, 0.05],
+    ] as const) {
+      const ts = exceedsExitImpactPct(computeExitImpactPct(quotedUsd, spotUsd), maxPct, true);
+      const maxBps = `${Math.round(maxPct * 10_000)}n`;
+      expect(
+        runLeanBool(`K.exit_impact_blocks(${toNat(spotUsd)}, ${toNat(quotedUsd)}, ${maxBps})`),
       ).toBe(ts);
     }
   });

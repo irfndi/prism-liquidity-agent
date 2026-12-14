@@ -87,6 +87,11 @@ private def runKernel : String → List String → Option String
       let size ← parseNat a
       let minimum ← parseNat b
       return toString (min_ticket_blocks size minimum)
+  | "exit_impact_blocks", [a, b, c] => do
+      let spot ← parseNat a
+      let quoted ← parseNat b
+      let maxBps ← parseNat c
+      return toString (exit_impact_blocks spot quoted maxBps)
   | "budget_skips", [a, b, c] => do
       let budget ← parseNat a
       let elapsed ← parseNat b

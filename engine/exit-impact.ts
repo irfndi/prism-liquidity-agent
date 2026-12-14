@@ -1,0 +1,242 @@
+/**
+ * Quote-based exit-impact entry gate (AX-X) for the hot-window and
+ * runner/launch lanes.
+ *
+ * Field evidence (2026-12-14): WEIGHTS/SOL hot-window entries booked a
+ * -$0.39 mark loss while the actual Jupiter settlement sale of the
+ * converted WEIGHTS leg received 15.7% less than its spot value on a
+ * binStep-100 illiquid pool. Settlement actualization made the ledger
+ * truthful; this gate prevents entering at all when the worst-case exit
+ * leg cannot be sold near spot.
+ *
+ * The probe applies ONLY to `hot-window` and `launch` (runner) ENTERs —
+ * the normal lane is unchanged. Sizing is already finalized when the
+ * probe runs; the worst-case sellable amount is the token leg the entry
+ * could be holding at exit:
+ *   - single-sided shapes (forced single-sided-X, or a SOL-funded quote
+ *     deposit that entry-prep may deposit single-sided): up to 100% of
+ *     the deposit converts to / is held in the non-major leg;
+ *   - two-sided deposits: the non-major leg's entry share (half the
+ *     deposit at spot USD value).
+ * A Jupiter quote-only sell of that amount (the typed `quoteSwap` seam,
+ * never submitted) is compared against spot:
+ *   impact = 1 - quotedOutputUsd / spotValueUsd.
+ * Impact above `EXIT_IMPACT_MAX_PCT` skips the entry (capacity-style
+ * skip in program.ts). Every unavailable input — no quote seam, no
+ * price, no decimals, a failed quote — resolves to "unavailable" and
+ * the caller proceeds fail-open: an infra outage must not halt the lane.
+ */
+import { Effect } from "effect";
+import { positivePriceOrNull } from "./types.js";
+import { routeProbeAmountAtomic } from "./route-probe.js";
+import type { AdapterApi, SwapQuote } from "./services.js";
+
+/** Lanes the exit-impact probe applies to. Everything else never probes. */
+export type ExitImpactLane = "hot-window" | "launch";
+
+export interface ExitImpactProbeInput {
+  /** Decision lane (`AgentDecision.positionMode`). */
+  readonly lane: string | undefined;
+  /** Finalized entry size in USD (post risk-cap / allocation / SOL resize). */
+  readonly positionSizeUsd: number | undefined;
+  /** Forced single-sided-X entry shape (runner dip / TA limit proxy). */
+  readonly singleSidedX: boolean;
+  /**
+   * SOL-funded quote deposit: entry-prep may deposit the SOL leg
+   * single-sided (native deposit precedence), so the whole deposit is
+   * the worst-case sellable amount.
+   */
+  readonly solFundedQuoteDeposit: boolean;
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly tokenXPriceUsd: number | null | undefined;
+  readonly tokenYPriceUsd: number | null | undefined;
+  /** Major mints (SOL + stablecoins): legs in this set never need probing. */
+  readonly majorMints: ReadonlySet<string>;
+}
+
+export interface ExitImpactProbe {
+  /** Non-major leg to sell at exit. */
+  readonly sellMint: string;
+  /** Major leg the quoted sell converts into. */
+  readonly buyMint: string;
+  /** Worst-case sellable amount, spot USD value. */
+  readonly sellAmountUsd: number;
+  /** Spot USD price of the sell leg (PoolState token prices). */
+  readonly sellPriceUsd: number;
+  /** Spot USD price of the buy leg, or null when unknown (fail-open). */
+  readonly buyPriceUsd: number | null;
+}
+
+function isExitImpactLane(lane: string | undefined): lane is ExitImpactLane {
+  return lane === "hot-window" || lane === "launch";
+}
+
+function legPrice(
+  input: ExitImpactProbeInput,
+  leg: "x" | "y",
+): { mint: string; priceUsd: number | null } {
+  return leg === "x"
+    ? { mint: input.tokenXMint, priceUsd: positivePriceOrNull(input.tokenXPriceUsd) }
+    : { mint: input.tokenYMint, priceUsd: positivePriceOrNull(input.tokenYPriceUsd) };
+}
+
+/**
+ * Pick the leg an exit would have to sell: the non-major leg (tokenX
+ * first when both legs are non-major — mirroring the tokenX-leg rule).
+ * Both legs major (e.g. SOL/USDC) needs no probe: the exit leg is liquid
+ * by construction.
+ */
+function pickSellLeg(input: ExitImpactProbeInput): { sell: "x" | "y"; buy: "x" | "y" } | null {
+  const xMajor = input.majorMints.has(input.tokenXMint);
+  const yMajor = input.majorMints.has(input.tokenYMint);
+  if (!xMajor) return { sell: "x", buy: "y" };
+  if (!yMajor) return { sell: "y", buy: "x" };
+  return null;
+}
+
+function worstCaseSellUsd(input: ExitImpactProbeInput): number | null {
+  const size = input.positionSizeUsd;
+  if (size === undefined || !Number.isFinite(size) || size <= 0) return null;
+  return input.singleSidedX || input.solFundedQuoteDeposit ? size : size / 2;
+}
+
+/**
+ * Resolve the probe for an ENTER, or null when the gate does not apply
+ * (normal/fallen-angel lane, both legs major, unpriceable sell leg, or
+ * no positive finalized size). Null never means "blocked" — it means
+ * "no probe", and the entry proceeds untouched.
+ */
+export function resolveExitImpactProbe(input: ExitImpactProbeInput): ExitImpactProbe | null {
+  if (!isExitImpactLane(input.lane)) return null;
+  const legs = pickSellLeg(input);
+  if (legs === null) return null;
+  const sellLeg = legPrice(input, legs.sell);
+  if (sellLeg.priceUsd === null) return null;
+  const sellAmountUsd = worstCaseSellUsd(input);
+  if (sellAmountUsd === null || sellAmountUsd <= 0) return null;
+  const buyLeg = legPrice(input, legs.buy);
+  return {
+    sellMint: sellLeg.mint,
+    buyMint: buyLeg.mint,
+    sellAmountUsd,
+    sellPriceUsd: sellLeg.priceUsd,
+    buyPriceUsd: buyLeg.priceUsd,
+  };
+}
+
+/** Atomic token amount -> USD at a spot price; null when unpriceable. */
+export function atomicAmountToUsd(
+  amountAtomic: bigint,
+  decimals: number,
+  priceUsd: number | null,
+): number | null {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) return null;
+  if (priceUsd === null || !Number.isFinite(priceUsd) || priceUsd < 0) return null;
+  if (amountAtomic < 0n) return null;
+  const usd = (Number(amountAtomic) / 10 ** decimals) * priceUsd;
+  return Number.isFinite(usd) && usd >= 0 ? usd : null;
+}
+
+/**
+ * Estimated exit impact: `1 - quoted/spot`. Null (unknown) when either
+ * side is unpriceable — unknown NEVER blocks (fail-open); a quoted zero
+ * is a real priceable outcome and yields impact 1.
+ */
+export function computeExitImpactPct(
+  quotedOutputUsd: number | null,
+  spotValueUsd: number,
+): number | null {
+  if (quotedOutputUsd === null || !Number.isFinite(quotedOutputUsd) || quotedOutputUsd < 0) {
+    return null;
+  }
+  if (!Number.isFinite(spotValueUsd) || spotValueUsd <= 0) return null;
+  return 1 - quotedOutputUsd / spotValueUsd;
+}
+
+/**
+ * The comparison itself: blocks only a known impact strictly above a
+ * finite configured maximum while enabled. A missing/non-finite maximum
+ * (including an operator-set infinity) disables the gate; an unknown
+ * impact never blocks.
+ */
+export function exceedsExitImpactPct(
+  impactPct: number | null,
+  maxPct: number | undefined,
+  enabled: boolean | undefined,
+): boolean {
+  if (enabled === false) return false;
+  if (impactPct === null || !Number.isFinite(impactPct)) return false;
+  if (maxPct === undefined || !Number.isFinite(maxPct)) return false;
+  return impactPct > maxPct;
+}
+
+export interface ExitImpactQuoteDeps {
+  readonly quoteSwap: AdapterApi["quoteSwap"];
+  readonly getTokenDecimals: AdapterApi["getTokenDecimals"];
+  readonly maxSwapSlippageBps: number;
+}
+
+export type ExitImpactProbeOutcome =
+  | { readonly status: "exceeds"; readonly impactPct: number; readonly quotedOutputUsd: number }
+  | { readonly status: "within"; readonly impactPct: number; readonly quotedOutputUsd: number }
+  | { readonly status: "unavailable"; readonly reason: string };
+
+function unavailable(reason: string): ExitImpactProbeOutcome {
+  return { status: "unavailable", reason };
+}
+
+function describeCause(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** Typed null for catchCause recovery (avoids assertion widening). */
+function succeedNull<A>(): Effect.Effect<A | null, never> {
+  return Effect.succeed(null);
+}
+
+/** Quote the worst-case sell and classify it. Fails open on every error. */
+export function probeExitImpactQuote(
+  deps: ExitImpactQuoteDeps,
+  probe: ExitImpactProbe,
+  maxPct: number | undefined,
+): Effect.Effect<ExitImpactProbeOutcome, never> {
+  return Effect.gen(function* () {
+    if (deps.quoteSwap === undefined) return unavailable("no Jupiter quote seam on the adapter");
+    if (probe.buyPriceUsd === null) return unavailable("buy-leg spot price unknown");
+    const quoteSwap = deps.quoteSwap;
+    const sellDecimals = yield* deps
+      .getTokenDecimals(probe.sellMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (sellDecimals === null) return unavailable("sell-leg decimals unavailable");
+    const amountAtomic = routeProbeAmountAtomic(
+      probe.sellPriceUsd,
+      sellDecimals,
+      probe.sellAmountUsd,
+    );
+    if (amountAtomic <= 0n) return unavailable("worst-case sell amount rounds to zero atomic");
+    const quote: SwapQuote | null = yield* quoteSwap({
+      inputMint: probe.sellMint,
+      outputMint: probe.buyMint,
+      amountAtomic,
+      slippageBps: deps.maxSwapSlippageBps,
+    }).pipe(Effect.catchCause(() => succeedNull<SwapQuote>()));
+    if (quote === null) return unavailable("Jupiter sell quote failed");
+    const buyDecimals = yield* deps
+      .getTokenDecimals(probe.buyMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (buyDecimals === null) return unavailable("buy-leg decimals unavailable");
+    const quotedOutputUsd = atomicAmountToUsd(
+      quote.outAmountAtomic,
+      buyDecimals,
+      probe.buyPriceUsd,
+    );
+    const impactPct = computeExitImpactPct(quotedOutputUsd, probe.sellAmountUsd);
+    if (impactPct === null || quotedOutputUsd === null) {
+      return unavailable("quoted output unpriceable");
+    }
+    return exceedsExitImpactPct(impactPct, maxPct, true)
+      ? { status: "exceeds" as const, impactPct, quotedOutputUsd }
+      : { status: "within" as const, impactPct, quotedOutputUsd };
+  }).pipe(Effect.catchCause((cause) => Effect.succeed(unavailable(describeCause(cause)))));
+}

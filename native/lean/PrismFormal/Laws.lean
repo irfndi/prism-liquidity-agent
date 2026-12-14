@@ -101,6 +101,18 @@ theorem min_ticket_zero_size_passes : ∀ (minimum : Nat), (min_ticket_blocks (0
 
 theorem min_ticket_only_blocks_below_positive_minimum : ∀ (size minimum : Nat), (min_ticket_blocks (size) (minimum)) = (decide (0 < size) && decide (0 < minimum) && decide (size < minimum)) := by intro size minimum; rfl
 
+theorem exit_impact_zero_spot_never_blocks : ∀ (quoted max_bps : Nat), (exit_impact_blocks (0) (quoted) (max_bps)) = false := by intro quoted max_bps; simp [exit_impact_blocks]
+
+theorem exit_impact_quoted_at_or_above_spot_never_blocks : ∀ (spot quoted max_bps : Nat), spot ≤ quoted → (exit_impact_blocks (spot) (quoted) (max_bps)) = false := by intro spot quoted max_bps h; simp [exit_impact_blocks, Nat.sub_eq_zero_of_le h]
+
+theorem exit_impact_only_blocks_strictly_above_max : ∀ (spot quoted max_bps : Nat), (exit_impact_blocks (spot) (quoted) (max_bps)) = (decide (0 < spot) && decide (max_bps * spot < (spot - quoted) * 10000)) := by intro spot quoted max_bps; rfl
+
+theorem exit_impact_at_max_passes : (exit_impact_blocks (10000) (9500) (500)) = false := by decide
+
+theorem exit_impact_one_cent_below_max_blocks : (exit_impact_blocks (10000) (9499) (500)) = true := by decide
+
+theorem exit_impact_field_vector_blocks : (exit_impact_blocks (2973) (2506) (500)) = true := by decide
+
 theorem budget_held_never_skips : ∀ (budget elapsed : Nat), (budget_skips (budget) (elapsed) (true)) = false := by intro budget elapsed; rfl
 
 theorem budget_zero_is_off : ∀ (elapsed : Nat) (held : Bool), (budget_skips (0) (elapsed) (held)) = false := by intro elapsed held; simp [budget_skips]
