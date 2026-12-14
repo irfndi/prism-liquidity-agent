@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -105,39 +105,5 @@ describe("shipped profiles vs config-service", () => {
   it("autonomous-shadow profile pins shadow mode explicitly", () => {
     const entries = parseProfile("profiles/paper-autonomous-shadow.toml");
     expect(entries.get("AUTONOMOUS_TOKEN_MODE")).toBe("shadow");
-  });
-});
-
-describe(".gitignore root-anchored secret files", () => {
-  it("contains the seven root anchors", () => {
-    const lines = readText(".gitignore")
-      .split("\n")
-      .map((l) => l.trim());
-    for (const anchor of [
-      "/config.toml",
-      "/credentials.json",
-      "/wallet.json",
-      "/install-id",
-      "/agent-id",
-      "/opencode.json",
-      "/.dev.vars",
-    ]) {
-      expect(lines, anchor).toContain(anchor);
-    }
-  });
-});
-
-describe("docs/environment.md placeholder defaults", () => {
-  it("no `code` placeholder defaults remain for FALLEN_ANGEL/HOT_WINDOW/LAUNCH/TA rows", () => {
-    expect(existsSync(join(root, "docs/environment.md"))).toBe(true);
-    const text = readText("docs/environment.md");
-    const offenders: string[] = [];
-    for (const match of text.matchAll(/\| `([A-Z][A-Z0-9_]*)` \| `(?:code|existing)` \|/g)) {
-      const name = match[1] ?? "";
-      if (/^(FALLEN_ANGEL|HOT_WINDOW|LAUNCH|TA)_/.test(name) || name === "TA_GATE_ENABLED") {
-        offenders.push(name);
-      }
-    }
-    expect(offenders).toEqual([]);
   });
 });

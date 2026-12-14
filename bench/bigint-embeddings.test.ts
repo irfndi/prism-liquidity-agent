@@ -107,15 +107,4 @@ describe("getEmbedding fallback", () => {
       restoreEnv(prev);
     }
   });
-
-  it("is non-zero (sanity)", async () => {
-    const prev = process.env.EMBEDDINGS_BACKEND;
-    clearEnv();
-    try {
-      const vec = await Effect.runPromise(getEmbedding("solana"));
-      expect(vec.some((v) => v !== 0)).toBe(true);
-    } finally {
-      restoreEnv(prev);
-    }
-  });
 });

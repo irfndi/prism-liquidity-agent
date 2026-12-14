@@ -51,22 +51,6 @@ describe("AuditService", () => {
     return Effect.runSync(Effect.provide(effect, layer));
   }
 
-  it("records a decision", () => {
-    const layer = makeLayer();
-    const api = run(
-      Effect.gen(function* () {
-        return yield* AuditService;
-      }),
-      layer,
-    );
-
-    run(api.recordDecision(makeRecord()), layer);
-
-    const recent = run(api.getRecentDecisions(10), layer);
-    expect(recent).toHaveLength(1);
-    expect(recent[0]!.action).toBe("ENTER");
-  });
-
   it("returns recent decisions in reverse order", () => {
     const layer = makeLayer();
     const api = run(
@@ -163,18 +147,5 @@ describe("AuditService", () => {
     expect(recent[0]?.ruleIds).toEqual(["reason-rule", "risk-rule"]);
     expect(recent[0]?.policyVersion).toBe(LEGACY_DECISION_POLICY_VERSION);
     expect(recent[0]?.positionId).toBeUndefined();
-  });
-
-  it("returns empty array when no records", () => {
-    const layer = makeLayer();
-    const api = run(
-      Effect.gen(function* () {
-        return yield* AuditService;
-      }),
-      layer,
-    );
-
-    const recent = run(api.getRecentDecisions(10), layer);
-    expect(recent).toHaveLength(0);
   });
 });

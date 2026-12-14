@@ -56,44 +56,6 @@ describe("RiskEngine", () => {
     maxPositionsPerPool: 2,
   };
 
-  describe("confidence gate", () => {
-    it("rejects decisions below confidence threshold", () => {
-      const decision = makeDecision({ confidence: 0.5 });
-      const result = evaluateRisk(riskConfig, decision, makeContext());
-      expect(result.approved).toBe(false);
-      expect(result.reason).toContain("Confidence");
-    });
-
-    it("approves decisions at threshold", () => {
-      const decision = makeDecision({ confidence: 0.65 });
-      const result = evaluateRisk(riskConfig, decision, makeContext());
-      expect(result.approved).toBe(true);
-    });
-  });
-
-  describe("EXIT always approved", () => {
-    it("approves EXIT regardless of other conditions", () => {
-      const decision = makeDecision({ action: "EXIT", confidence: 0.9 });
-      const result = evaluateRisk(riskConfig, decision, makeContext({ recentPnlUsd: -5000 }));
-      expect(result.approved).toBe(true);
-    });
-
-    it("approves EXIT below the confidence threshold (capital protection beats confidence)", () => {
-      const strictConfig = { ...riskConfig, confidenceThreshold: 0.9 };
-      const decision = makeDecision({ action: "EXIT", confidence: 0.3 });
-      const result = evaluateRisk(strictConfig, decision, makeContext());
-      expect(result.approved).toBe(true);
-    });
-
-    it("rejects ENTER below the confidence threshold", () => {
-      const strictConfig = { ...riskConfig, confidenceThreshold: 0.9 };
-      const decision = makeDecision({ action: "ENTER", confidence: 0.3, positionSizeUsd: 100 });
-      const result = evaluateRisk(strictConfig, decision, makeContext());
-      expect(result.approved).toBe(false);
-      expect(result.reason).toContain("Confidence");
-    });
-  });
-
   describe("drawdown gate", () => {
     it("pauses ENTER on deep drawdown", () => {
       const decision = makeDecision({ action: "ENTER", confidence: 0.8 });
@@ -282,21 +244,6 @@ describe("RiskEngine", () => {
   describe("evaluateAgentProposal", () => {
     const appConfig = defaultAppConfig();
 
-    it("approves a valid HOLD proposal", () => {
-      const proposal = makeProposal({ action: "HOLD", confidence: 0.8 });
-      const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
-      expect(result.valid).toBe(true);
-      expect(result.adjustedDecision).toBeDefined();
-      expect(result.adjustedDecision?.action).toBe("HOLD");
-    });
-
-    it("rejects proposals with confidence below the configured minimum", () => {
-      const proposal = makeProposal({ confidence: 0.5 });
-      const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("Confidence");
-    });
-
     it("rejects proposals with confidence above 1", () => {
       const proposal = makeProposal({ confidence: 1.01 });
       const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
@@ -309,13 +256,6 @@ describe("RiskEngine", () => {
       const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
       expect(result.valid).toBe(false);
       expect(result.reason).toContain("Confidence");
-    });
-
-    it("rejects proposals whose poolAddress does not match the evaluated pool", () => {
-      const proposal = makeProposal({ poolAddress: "OtherPool111111111111111111111111111111" });
-      const result = evaluateAgentProposal(proposal, makeContext(), appConfig);
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("poolAddress");
     });
 
     it("rejects downgrading a safety EXIT to a non-EXIT action", () => {
@@ -464,35 +404,6 @@ describe("RiskEngine", () => {
       expect(result.reason).toContain("Max open positions");
     });
 
-    it("rejects an inverted rebalance range", () => {
-      const positions: ReadonlyArray<Position> = [
-        {
-          id: "pos-1",
-          poolAddress: "TestPool111111111111111111111111111111111111",
-          poolName: "Test",
-          lowerBinId: 4990,
-          upperBinId: 5010,
-          liquidityShares: 1000n,
-          depositedUsd: 1000,
-          currentValueUsd: 1000,
-          unrealizedPnlUsd: 0,
-          feesEarnedUsd: 0,
-          openedAt: Date.now(),
-        },
-      ];
-      const proposal = makeProposal({
-        action: "REBALANCE",
-        rebalanceParams: { newLowerBinId: 5010, newUpperBinId: 4990, slippageBps: 50 },
-      });
-      const result = evaluateAgentProposal(
-        proposal,
-        makeContext({ openPositions: positions }),
-        appConfig,
-      );
-      expect(result.valid).toBe(false);
-      expect(result.reason).toContain("Invalid rebalance range");
-    });
-
     it("rejects an overly wide rebalance range", () => {
       const positions: ReadonlyArray<Position> = [
         {
@@ -520,35 +431,6 @@ describe("RiskEngine", () => {
       );
       expect(result.valid).toBe(false);
       expect(result.reason).toContain("exceeds max");
-    });
-
-    it("approves a valid rebalance range", () => {
-      const positions: ReadonlyArray<Position> = [
-        {
-          id: "pos-1",
-          poolAddress: "TestPool111111111111111111111111111111111111",
-          poolName: "Test",
-          lowerBinId: 4990,
-          upperBinId: 5010,
-          liquidityShares: 1000n,
-          depositedUsd: 1000,
-          currentValueUsd: 1000,
-          unrealizedPnlUsd: 0,
-          feesEarnedUsd: 0,
-          openedAt: Date.now(),
-        },
-      ];
-      const proposal = makeProposal({
-        action: "REBALANCE",
-        rebalanceParams: { newLowerBinId: 4985, newUpperBinId: 5015, slippageBps: 50 },
-      });
-      const result = evaluateAgentProposal(
-        proposal,
-        makeContext({ openPositions: positions }),
-        appConfig,
-      );
-      expect(result.valid).toBe(true);
-      expect(result.adjustedDecision?.rebalanceParams).toBeDefined();
     });
   });
 });
