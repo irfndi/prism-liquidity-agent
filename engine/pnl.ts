@@ -1,3 +1,5 @@
+import { positivePriceOrNull } from "./types.js";
+
 // ─── Per-position PnL accounting (pure functions) ────────────────────────────
 //
 // Data model (Wave 4):
@@ -538,6 +540,35 @@ export interface PaperClmmMarkInput {
   readonly valuationAnchorPriceUsd?: number | null | undefined;
   readonly valuationAnchorBinId?: number | null | undefined;
   readonly valuationAnchorValueUsd?: number | null | undefined;
+  /**
+   * USD price of the quote token (token Y) at the valuation-anchor print
+   * (#325). Paired with `valuationAnchorPriceUsd`: only meaningful when that
+   * anchor is stamped. Null/absent = unknown quote price at the anchor.
+   */
+  readonly valuationAnchorQuotePriceUsd?: number | null | undefined;
+  /** Current USD price of the quote token (token Y); null/absent = unknown. */
+  readonly currentQuotePriceUsd?: number | null | undefined;
+}
+
+/**
+ * Convert a value computed in quote-token units to USD (#325): the legacy
+ * CLMM/HODL math treats stored USD legs as quote-denominated amounts (it
+ * assumes $1 = 1 quote unit, i.e. a stablecoin quote). When both the anchor
+ * and current quote USD prices are known, scaling by current/anchor reprices
+ * a quote-only move (SOL doubling with the pool price in quote terms flat
+ * doubles the USD mark) while a flat quote leaves the value untouched. When
+ * either price is unknown the value is returned EXACTLY as-is — the legacy
+ * fallback, bit-identical — never a fabricated $1 for a volatile quote.
+ */
+export function quoteAdjustedUsdValue(
+  value: number,
+  anchorQuotePriceUsd: number | null | undefined,
+  currentQuotePriceUsd: number | null | undefined,
+): number {
+  const anchorQuote = positivePriceOrNull(anchorQuotePriceUsd);
+  const currentQuote = positivePriceOrNull(currentQuotePriceUsd);
+  if (anchorQuote === null || currentQuote === null) return value;
+  return value * (currentQuote / anchorQuote);
 }
 
 function originalEntryLegsForMark(args: PaperClmmMarkInput, anchorValueUsd: number) {
@@ -557,6 +588,21 @@ function originalEntryLegsForMark(args: PaperClmmMarkInput, anchorValueUsd: numb
   }
   return { entryAmountXUsd: xUsd, entryAmountYUsd: yUsd };
 }
+/**
+ * Quote-USD conversion for a legacy CLMM mark (#325): only when the valuation
+ * anchor itself is stamped — its quote price is meaningless paired with the
+ * legacy entry-anchor fallback. Unknown quote price (either side) → the
+ * legacy mark exactly (see quoteAdjustedUsdValue).
+ */
+function quoteConvertedMarkUsd(lpValueUsd: number, args: PaperClmmMarkInput): number {
+  if (positivePriceOrNull(args.valuationAnchorPriceUsd) === null) return lpValueUsd;
+  return quoteAdjustedUsdValue(
+    lpValueUsd,
+    args.valuationAnchorQuotePriceUsd,
+    args.currentQuotePriceUsd,
+  );
+}
+
 export function paperClmmMarkUsd(args: PaperClmmMarkInput): number | null {
   const anchorPriceUsd = args.valuationAnchorPriceUsd ?? args.entryPriceUsd;
   const anchorBinId = args.valuationAnchorBinId ?? args.anchorBinId;
@@ -584,7 +630,12 @@ export function paperClmmMarkUsd(args: PaperClmmMarkInput): number | null {
     ...originalEntryLegs,
     binStep: args.binStep,
   });
-  return Number.isFinite(lpValueUsd) && lpValueUsd >= 0 ? lpValueUsd : null;
+  if (!(Number.isFinite(lpValueUsd) && lpValueUsd >= 0)) return null;
+  // The CLMM value above is denominated in quote units (stored legs/anchor
+  // value were USD at the anchor print, so dividing them by the anchor quote
+  // price gives quote amounts, and the homogeneous CLMM math scales
+  // identically) — convert it to USD at the current quote price.
+  return quoteConvertedMarkUsd(lpValueUsd, args);
 }
 
 /**

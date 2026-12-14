@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import {
+  applyEmptyReapBaselineCorrection,
   isActionAllowedDuringSafetyPause,
   isTransientSettlementError,
   loadDailyEquityBaseline,
@@ -663,6 +664,46 @@ describe("settlement job processing", () => {
     // Then
     expect(processed).toMatchObject({ status: "terminal", nextRetryAt: null });
     expect(savedJobs).toEqual([processed]);
+  });
+
+  it("warns with the job id and error when persisting a processed settlement fails", async () => {
+    // Given an expired job (terminalizes without any adapter swap calls) whose
+    // final persist fails: the job is skipped this cycle (retry semantics
+    // unchanged) but the failure must be observable, not silent.
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const job = settlementJob({ expiresAt: 9_999 });
+      const adapter = makeAdapter(
+        {},
+        {
+          getTokenPrices: () => Effect.fail(new Error("expired settlement")),
+        },
+      );
+
+      // When
+      const processed = await Effect.runPromise(
+        processSettlementJobs({
+          adapter,
+          db: makeDb({
+            saveSettlementJob: () => Effect.fail(new Error("disk full")),
+            getPosition: () => Effect.succeed(null),
+          }),
+          jobs: [job],
+          mode: "live",
+          now: 10_000,
+          maxSwapSlippageBps: 50,
+        }),
+      );
+
+      // Then
+      expect(processed).toEqual([]);
+      const rendered = warnSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+      expect(rendered).toContain("[settlement-persist-failed]");
+      expect(rendered).toContain("settlement-1");
+      expect(rendered).toContain("disk full");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("marks a due job retryable when generic swap operations are unavailable", async () => {
@@ -1630,6 +1671,74 @@ describe("settlement job processing", () => {
     expect(loaded).toEqual({ day: "2026-08-01", equityUsd: 50_000 });
     expect(metadata.get("dailyBaseline:wallet-1:primary:day")).toBe("2026-08-02");
     expect(metadata.get("dailyBaseline:wallet-1:primary:equityUsd")).toBe("49500");
+  });
+
+  it("excludes a reaped phantom mark from today's baseline (2026-12-13 poisoning)", () => {
+    // Given: baseline seeded with a $44.34 phantom mark (total $125.82, true
+    // equity ~$81.48); the position is reaped empty the same day.
+    const corrected = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-13",
+      baselineEquityUsd: 125.82,
+      reapDay: "2026-12-13",
+      reapMarkUsd: 44.34,
+      isEmptyReap: true,
+    });
+
+    // Then: baseline drops by exactly the phantom mark; drawdown vs the
+    // post-reap portfolio is zero, so no daily_drawdown pause can arm.
+    expect(corrected.adjusted).toBe(true);
+    expect(corrected.equityUsd).toBeCloseTo(81.48, 6);
+    const pct = ((corrected.equityUsd - 81.48) / corrected.equityUsd) * 100;
+    expect(pct).toBeCloseTo(0, 6);
+  });
+
+  it("leaves the baseline untouched on a funded close so genuine losses count", () => {
+    // Given: same seeded baseline, but the close withdrew real funds.
+    const result = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-13",
+      baselineEquityUsd: 125.82,
+      reapDay: "2026-12-13",
+      reapMarkUsd: 44.34,
+      isEmptyReap: false,
+    });
+
+    // Then: no correction; a portfolio now worth $81.48 still draws down.
+    expect(result).toEqual({ equityUsd: 125.82, adjusted: false });
+    const pct = ((125.82 - 81.48) / 125.82) * 100;
+    expect(pct).toBeGreaterThanOrEqual(10);
+  });
+
+  it("does not adjust today's baseline for a reap seeded on a prior day", () => {
+    // Given: baseline record still carries yesterday; rollover reseeds today
+    // from the post-reap portfolio, so subtracting again would double-count.
+    const result = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-12",
+      baselineEquityUsd: 125.82,
+      reapDay: "2026-12-13",
+      reapMarkUsd: 44.34,
+      isEmptyReap: true,
+    });
+    expect(result).toEqual({ equityUsd: 125.82, adjusted: false });
+  });
+
+  it("clamps the corrected baseline at zero and ignores non-positive marks", () => {
+    const clamped = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-13",
+      baselineEquityUsd: 10,
+      reapDay: "2026-12-13",
+      reapMarkUsd: 44.34,
+      isEmptyReap: true,
+    });
+    expect(clamped).toEqual({ equityUsd: 0, adjusted: true });
+
+    const zeroMark = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-13",
+      baselineEquityUsd: 125.82,
+      reapDay: "2026-12-13",
+      reapMarkUsd: 0,
+      isEmptyReap: true,
+    });
+    expect(zeroMark).toEqual({ equityUsd: 125.82, adjusted: false });
   });
 });
 

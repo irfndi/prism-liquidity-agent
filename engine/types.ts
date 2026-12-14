@@ -193,6 +193,25 @@ export interface PoolState {
    * unassessable, never zero.
    */
   feeYieldWindows?: Readonly<Record<string, number>> | undefined;
+  /**
+   * Per-token USD prices from the stats source (Data API `token_x/y.price`,
+   * or the secondary providers' base/quote prices). Null/undefined = unknown
+   * — never fabricated. The Y (quote) price (#325) converts paper CLMM marks
+   * from quote units to USD; an unknown quote price falls back to the legacy
+   * quote-as-$1 valuation.
+   */
+  tokenXPriceUsd?: number | null | undefined;
+  tokenYPriceUsd?: number | null | undefined;
+}
+
+/** A usable USD price is finite and positive; anything else is unknown (null). */
+export function positivePriceOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** Current USD price of the pool's quote token (token Y), or null when unknown. */
+export function poolQuotePriceUsd(pool: Pick<PoolState, "tokenYPriceUsd">): number | null {
+  return positivePriceOrNull(pool.tokenYPriceUsd);
 }
 
 /**

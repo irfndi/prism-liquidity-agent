@@ -164,6 +164,39 @@ function makeSolUsdcFakeDlmm(opts: { positionData: FakePositionData }) {
   } satisfies MeteoraDlmmClient;
 }
 
+// Field shape 2026-12-12: FAUCAT (tokenX, 6dp) / SOL (tokenY=wSOL, 9dp), a
+// hot-window single-sided SOL entry whose close unwraps wSOL to native SOL.
+const FAUCAT_MINT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+function makeFaucatSolFakeDlmm(opts: { positionData: FakePositionData }) {
+  const faucat = new PublicKey(FAUCAT_MINT);
+  const sol = new PublicKey(SOL_MINT);
+  return {
+    ...unsupportedDlmmMethods,
+    lbPair: {
+      activeId: 5000,
+      binStep: 10,
+      tokenXMint: faucat,
+      tokenYMint: sol,
+      reserveX: Keypair.generate().publicKey,
+      reserveY: Keypair.generate().publicKey,
+      concreteFunctionType: ConcreteFunctionType.LiquidityMining,
+      rewardInfos: [
+        { mint: NO_MINT, vault: Keypair.generate().publicKey },
+        { mint: NO_MINT, vault: Keypair.generate().publicKey },
+      ],
+    },
+    tokenX: { publicKey: faucat, mint: { decimals: 6 } },
+    tokenY: { publicKey: sol, mint: { decimals: 9 } },
+    getPosition: vi.fn(async (pubkey: PublicKey) => ({
+      publicKey: pubkey,
+      positionData: opts.positionData,
+    })),
+    removeLiquidity: vi.fn(async () => [makeTx()]),
+    claimSwapFee: vi.fn(async () => [makeTx()]),
+    closePositionIfEmpty: vi.fn(async () => null),
+  } satisfies MeteoraDlmmClient;
+}
+
 const dlmmState = vi.hoisted(() => ({
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   current: null as ReturnType<typeof makeFakeDlmm> | null,
@@ -299,6 +332,10 @@ describe("AdapterService.exitPosition accounting", () => {
       // withdrawn = principal + swept fees, in the *ExcludeTransferFee variants.
       expect(result.withdrawnXAtomic).toBe("2100000000"); // 2 + 0.1
       expect(result.withdrawnYAtomic).toBe("310000000"); // 300 + 10
+      // Authoritative lbPair mints ride along so settlement attribution keys
+      // jobs by the mints the amounts were measured against, not scan mints.
+      expect(result.tokenXMint).toBe(TOKEN_X.toBase58());
+      expect(result.tokenYMint).toBe(TOKEN_Y.toBase58());
       expect(result.pendingFeeXAtomic).toBe("100000000");
       expect(result.pendingFeeYAtomic).toBe("10000000");
       // 2.1 × 150 + 310 × 1 = 625 ; fees 0.1 × 150 + 10 × 1 = 25.
@@ -371,6 +408,8 @@ describe("AdapterService.exitPosition accounting", () => {
       // Rent reclaim attempted best-effort.
       expect(dlmmState.current.closePositionIfEmpty).toHaveBeenCalled();
       expect(result.isEmptyReap).toBe(true);
+      expect(result.tokenXMint).toBe(TOKEN_X.toBase58());
+      expect(result.tokenYMint).toBe(TOKEN_Y.toBase58());
       expect(result.withdrawnUsd).toBe(0);
       expect(result.withdrawnXAtomic).toBe("0");
       expect(result.withdrawnYAtomic).toBe("0");
@@ -470,6 +509,62 @@ describe("AdapterService.exitPosition accounting", () => {
       expect(result.withdrawnUsd).toBeNull();
       expect(result.withdrawnUsd).not.toBeCloseTo(630, 6);
       expect(result.pendingFeeUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("prices the SOL leg from the post-close native delta, not the pre-close cache (field FAUCAT/SOL)", async () => {
+    // Field case 2026-12-12: single-sided SOL entry $30, timebox close.
+    // Chain truth: FAUCAT credited 22,317,984,794 atomic (6.38K principal +
+    // 15.94K fees), native SOL +0.561076619 (0.540 SOL withdrawn unwrapped +
+    // 0.0212 rent refund − fees). DB booked gross $2.924 (FAUCAT legs only):
+    // the pre-close FORCED native read populated the 30s balance cache and
+    // the post-close read served that cached pre-close value, so the SOL
+    // leg measured an exact-zero delta. The getBalance mock flips its value
+    // when removeLiquidity runs, so only a genuinely fresh post-close read
+    // can observe the credit.
+    let closed = false;
+    dlmmState.current = makeFaucatSolFakeDlmm({
+      positionData: makePositionData({
+        totalXAmount: "6380000000",
+        totalXAmountExcludeTransferFee: new BN(6_380_000_000),
+        feeX: new BN(15_937_984_794),
+        feeXExcludeTransferFee: new BN(15_937_984_794),
+        totalYAmount: "507000000",
+        totalYAmountExcludeTransferFee: new BN(507_000_000),
+        feeY: new BN(33_000_000),
+        feeYExcludeTransferFee: new BN(33_000_000),
+      }),
+    });
+    dlmmState.current.removeLiquidity.mockImplementation(async () => {
+      closed = true;
+      return [makeTx()];
+    });
+    mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getBalance").mockImplementation(async () =>
+      closed ? 1_561_076_619 : 1_000_000_000,
+    );
+    const restore = mockPrices({
+      [FAUCAT_MINT]: 0.000132,
+      [SOL_MINT]: 57,
+    });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.exitPosition(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      // SOL leg = fresh native delta (principal + fees unwrapped + rent − tx fee).
+      expect(result.withdrawnYAtomic).toBe("561076619");
+      // FAUCAT leg falls back to the SDK snapshot (SPL reads unavailable here).
+      expect(result.withdrawnXAtomic).toBe("22317984794");
+      // 22317.984794 × $0.000132 + 0.561076619 × $57 ≈ $34.93 — NOT the $2.92
+      // FAUCAT-only gross the stale cache booked in the field.
+      expect(result.grossWithdrawnUsd).toBeCloseTo(34.9273, 3);
+      expect(result.grossWithdrawnUsd).toBeGreaterThan(30);
+      expect(result.withdrawnUsd).toBeCloseTo(34.9273, 3);
     } finally {
       restore();
     }

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   fetchTokenRisks,
   consultTokenRisks,
+  prefetchTokenRisks,
   clearTokenRiskCache,
   type FetchLike,
   type TokenRiskConfigLike,
@@ -25,6 +26,30 @@ function okFetch(entries: ReadonlyArray<unknown>): FetchLike {
 function failFetch(): FetchLike {
   return async () => {
     throw new Error("network down");
+  };
+}
+
+interface EchoCounter {
+  calls: number;
+  queries: string[];
+}
+
+/** Fetch fake that echoes one verified entry per queried mint and records
+ *  every request, so tests can assert batching by request count + contents. */
+function echoFetch(counter: EchoCounter, options: { readonly delayMs?: number } = {}): FetchLike {
+  return async (url) => {
+    counter.calls += 1;
+    // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+    const query = new URL(String(url as unknown)).searchParams.get("query") ?? "";
+    counter.queries.push(query);
+    if (options.delayMs !== undefined) {
+      await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+    }
+    const entries = query
+      .split(",")
+      .filter((mint) => mint.length > 0)
+      .map((address) => ({ address, isVerified: true }));
+    return new Response(JSON.stringify(entries), { status: 200 });
   };
 }
 
@@ -358,5 +383,137 @@ describe("token-risk-service", () => {
     expect(jupiterCalls).toBe(0);
     expect(result.get(USDC_MINT)?.goPlusHardRisk).toBe("non-transferable (honeypot risk)");
     expect(result.get(USDC_MINT)?.isSus).toBe(false);
+  });
+
+  it("(14) a cycle-start prefetch batches the scan-set union into ONE request; per-pool consults then cost zero fetches", async () => {
+    const counter: EchoCounter = { calls: 0, queries: [] };
+    const fetchImpl = echoFetch(counter);
+    // 30 pools × 2 legs = the rotating market universe's cold-cache shape.
+    const poolLegs = Array.from({ length: 30 }, (_, i) => [`Mint${i}A`, `Mint${i}B`] as const);
+    const union = poolLegs.flat();
+
+    await prefetchTokenRisks(union, ENABLED, { fetchImpl });
+    expect(counter.calls).toBe(1);
+
+    // The sequential per-pool loop (the production consult shape) is now
+    // pure cache hits: zero additional fetches, every leg served.
+    for (const [tokenX, tokenY] of poolLegs) {
+      const result = await consultTokenRisks([tokenX, tokenY], ENABLED, { fetchImpl });
+      expect(result.get(tokenX)?.isVerified).toBe(true);
+      expect(result.get(tokenY)?.isVerified).toBe(true);
+    }
+    expect(counter.calls).toBe(1);
+
+    // And the warmed cache serves even when the network is down.
+    const offline = await consultTokenRisks(poolLegs[0]!, ENABLED, { fetchImpl: failFetch() });
+    expect(offline.get(poolLegs[0]![0])?.isVerified).toBe(true);
+    expect(counter.calls).toBe(1);
+  });
+
+  it("(15) concurrent consults share ONE in-flight fetch per mint (no duplicate Jupiter slots)", async () => {
+    const counter: EchoCounter = { calls: 0, queries: [] };
+    const fetchImpl = echoFetch(counter, { delayMs: 20 });
+    const mintA = "SharedMintA111111111111111111111111111111";
+    const mintB = "SharedMintB111111111111111111111111111111";
+
+    const [first, second, third] = await Promise.all([
+      consultTokenRisks([mintA], ENABLED, { fetchImpl }),
+      consultTokenRisks([mintA], ENABLED, { fetchImpl }),
+      consultTokenRisks([mintA, mintB], ENABLED, { fetchImpl }),
+    ]);
+
+    expect(first.get(mintA)?.isVerified).toBe(true);
+    expect(second.get(mintA)?.isVerified).toBe(true);
+    expect(third.get(mintA)?.isVerified).toBe(true);
+    expect(third.get(mintB)?.isVerified).toBe(true);
+    // mintA fetched exactly once (first consult owns it, the other two
+    // share); mintB once (third consult's own chunk).
+    const requestsWithA = counter.queries.filter((q) => q.split(",").includes(mintA));
+    expect(requestsWithA).toHaveLength(1);
+    expect(counter.calls).toBe(2);
+  });
+
+  it("(16) waiters on a FAILED shared refresh fail open identically: stale isSus kept, verification downgraded, one fetch", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const t0 = Date.now();
+      await consultTokenRisks([USDC_MINT], ENABLED, {
+        fetchImpl: okFetch([{ address: USDC_MINT, isVerified: true, audit: { isSus: true } }]),
+      });
+      vi.setSystemTime(t0 + 31 * 60_000);
+
+      let calls = 0;
+      const countingFail: FetchLike = async () => {
+        calls += 1;
+        throw new Error("network down");
+      };
+      const [owner, waiter] = await Promise.all([
+        consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: countingFail }),
+        consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: countingFail }),
+      ]);
+
+      expect(calls).toBe(1);
+      for (const result of [owner, waiter]) {
+        expect(result.get(USDC_MINT)?.isSus).toBe(true);
+        expect(result.get(USDC_MINT)?.isVerified).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("(17) a shared refresh that OMITS the mint drops the waiter's stale copy (revoked verification stops exempting)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const t0 = Date.now();
+      await consultTokenRisks([USDC_MINT], ENABLED, {
+        fetchImpl: okFetch([{ address: USDC_MINT, isVerified: true }]),
+      });
+      vi.setSystemTime(t0 + 31 * 60_000);
+
+      let calls = 0;
+      const omitFetch: FetchLike = async () => {
+        calls += 1;
+        return new Response("[]", { status: 200 });
+      };
+      const [owner, waiter] = await Promise.all([
+        consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: omitFetch }),
+        consultTokenRisks([USDC_MINT], ENABLED, { fetchImpl: omitFetch }),
+      ]);
+
+      expect(calls).toBe(1);
+      expect(owner.has(USDC_MINT)).toBe(false);
+      expect(waiter.has(USDC_MINT)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("(18) prefetch is bounded: 250 cold mints cost exactly two 100-mint requests, never a burst", async () => {
+    const counter: EchoCounter = { calls: 0, queries: [] };
+    const mints = Array.from({ length: 250 }, (_, i) => `BoundMint${i}`);
+    await prefetchTokenRisks(mints, ENABLED, { fetchImpl: echoFetch(counter) });
+
+    expect(counter.calls).toBe(2);
+    expect(counter.queries.map((q) => q.split(",").length)).toEqual([100, 100]);
+    const fetched = counter.queries.flatMap((q) => q.split(","));
+    expect(fetched).toContain("BoundMint0");
+    expect(fetched).not.toContain("BoundMint249");
+  });
+
+  it("(19) prefetch with Jupiter disabled performs zero fetches and never throws", async () => {
+    let calls = 0;
+    const countingFetch: FetchLike = async () => {
+      calls += 1;
+      return new Response("[]", { status: 200 });
+    };
+    await prefetchTokenRisks(
+      [USDC_MINT],
+      { jupiterTokenRiskEnabled: false },
+      {
+        fetchImpl: countingFetch,
+      },
+    );
+    expect(calls).toBe(0);
   });
 });

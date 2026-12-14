@@ -286,6 +286,10 @@ const RPC_RETRY_OPTIONS = {
 } as const;
 const RPC_MIN_INTERVAL_MS = 50;
 const RPC_REQUEST_TIMEOUT_MS = 15_000;
+// Bounded post-mutation fill-proof reads: a proven-bad verdict must repeat
+// across every attempt before it fails the mutation (one lagging read must
+// never reap a funded position), and an unreadable position fails open.
+const FILL_VERIFY_MAX_READS = 3;
 const MAX_SWAP_QUOTE_AGE_MS = 30_000;
 const HARD_MAX_SWAP_SLIPPAGE_BPS = 50;
 const HARD_MAX_SWAP_PRICE_IMPACT_BPS = 100;
@@ -573,6 +577,14 @@ interface WithdrawalMeasure {
   readonly measured: boolean;
 }
 
+function snapshotIsPositive(snapshotAmount: string): boolean {
+  try {
+    return BigInt(snapshotAmount) > 0n;
+  } catch {
+    return false;
+  }
+}
+
 function measureSolWithdrawalDelta(
   beforeNativeSol: bigint | null,
   afterNativeSol: bigint | null,
@@ -583,6 +595,17 @@ function measureSolWithdrawalDelta(
   }
   const delta = afterNativeSol - beforeNativeSol;
   if (delta < 0n) return { amountAtomic: snapshotAmount, measured: false };
+  // An exact-zero native delta against a material SOL snapshot is the
+  // stale-cache signature (the post-close read served the balance cached by
+  // the pre-close forced read): a DLMM close unwraps wSOL to native SOL and
+  // refunds position rent, so the two reads cannot legitimately be equal
+  // when the snapshot leg is nonzero. Fall back to the snapshot instead of
+  // booking $0 for the SOL leg (field-verified 2026-12-12: FAUCAT/SOL close
+  // booked a −95% phantom loss). A zero snapshot (genuinely empty SOL leg)
+  // still measures as a true zero below.
+  if (delta === 0n && snapshotIsPositive(snapshotAmount)) {
+    return { amountAtomic: snapshotAmount, measured: false };
+  }
   return { amountAtomic: delta.toString(), measured: true };
 }
 
@@ -1301,6 +1324,17 @@ function applyPoolBaseFee(result: MutableDiscoveredPool, baseFeePct: number): vo
   result.baseFeePct = baseFeePct;
 }
 
+function applyPoolTokenPrices(
+  result: MutableDiscoveredPool,
+  tokenXPrice: number,
+  tokenYPrice: number,
+): void {
+  // #325: carry only a positive measured price; 0/garbage stays absent
+  // (unknown) so quote-price marks fall back to the legacy valuation.
+  if (Number.isFinite(tokenXPrice) && tokenXPrice > 0) result.tokenXPriceUsd = tokenXPrice;
+  if (Number.isFinite(tokenYPrice) && tokenYPrice > 0) result.tokenYPriceUsd = tokenYPrice;
+}
+
 function applyPoolMarketCaps(
   result: MutableDiscoveredPool,
   tokenXMarketCap: number,
@@ -1353,6 +1387,7 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   applyPoolWindowCurves(result, feeYieldWindows, volumeWindows);
   applyPoolBaseFee(result, p.pool_config.base_fee_pct);
   applyPoolMarketCaps(result, tokenX.market_cap, tokenY.market_cap);
+  applyPoolTokenPrices(result, tokenX.price, tokenY.price);
   return result;
 }
 
@@ -2034,6 +2069,48 @@ export function requirePositiveDepositAmounts(
   );
 }
 
+export interface FilledAmounts {
+  readonly amountXAtomic: bigint;
+  readonly amountYAtomic: bigint;
+}
+
+export type FillVerdict = "filled" | "zero-fill" | "top-up-missing" | "unverified";
+
+/**
+ * Classify a freshly read post-mutation position against what was requested.
+ * Field incident (CGYimoYQUVTpcQ8bpsag2nyHdUHEJnxvr2XDtyRb5SBN): a prep swap
+ * funded the wallet but the SDK deposit landed 0/0 on-chain while the ledger
+ * booked the requested basis — a phantom position. A both-legs-zero read
+ * against a positive request is therefore proven only across the caller's
+ * bounded retries, then reaped and failed. A `topUp` that left both legs
+ * exactly at their pre-rebalance amounts likewise never landed and must not
+ * be booked as new basis. `null` (unreadable) is unverified: fail open.
+ */
+function amountsEqual(a: FilledAmounts, b: FilledAmounts): boolean {
+  return a.amountXAtomic === b.amountXAtomic && a.amountYAtomic === b.amountYAtomic;
+}
+
+function hasPositiveLeg(amounts: FilledAmounts | undefined): boolean {
+  return amounts !== undefined && (amounts.amountXAtomic > 0n || amounts.amountYAtomic > 0n);
+}
+
+export function classifyFilledAmounts(args: {
+  readonly actual: FilledAmounts | null;
+  readonly preAmounts?: FilledAmounts | undefined;
+  readonly topUp?: FilledAmounts | undefined;
+}): FillVerdict {
+  if (args.actual === null) return "unverified";
+  if (!hasPositiveLeg(args.actual)) return "zero-fill";
+  if (
+    hasPositiveLeg(args.topUp) &&
+    args.preAmounts !== undefined &&
+    amountsEqual(args.actual, args.preAmounts)
+  ) {
+    return "top-up-missing";
+  }
+  return "filled";
+}
+
 function isEmptyExitPosition(positionData: MeteoraDlmmPositionData): boolean {
   return (
     positionData.totalXAmountExcludeTransferFee.isZero() &&
@@ -2461,7 +2538,7 @@ export const makeAdapterLive = (
           )
         : null;
 
-      const DLMM_CACHE_TTL_MS = 5 * 60 * 1000;
+      const DLMM_CACHE_TTL_MS = 30 * 60 * 1000;
       const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
       const rpcIntervalMs = config.rpcMinIntervalMs ?? RPC_MIN_INTERVAL_MS;
       let rpcRoundRobinCursor = 0;
@@ -2802,6 +2879,10 @@ export const makeAdapterLive = (
       // loaded). A SHORT TTL serves the within-cycle pair (ms apart) without
       // going stale across cycles (the active bin moves with every swap). The
       // DLMM instance itself is cached 5 min; this memo is strictly tighter.
+      // getBinArray additionally fetches bins-around FIRST (its verified
+      // snapshot carries the active bin + price), so a cold getBinArray no
+      // longer pays a separate active-bin fetch whose result it discarded;
+      // memoizedActiveBin runs there only on the bins-failure report path.
       const ACTIVE_BIN_MEMO_TTL_MS = 3_000;
       const activeBinMemo = new Map<string, ActiveBinMemo>();
 
@@ -2834,10 +2915,17 @@ export const makeAdapterLive = (
           if (active === null || active.binStep !== Number(dlmm.lbPair.binStep)) return null;
           const slot = yield* fetchSlicedBinSlot(poolPk, active.activeId, active.activeId);
           if (slot === null) return null;
-          // Consistency: the pool must not have moved between the lbPair
-          // slice and the slot slice (separate rpcCalls may span slots).
-          const verify = yield* readActiveSlice(poolPk);
-          if (verify === null || verify.activeId !== active.activeId) return null;
+          // No consistency re-read (RPC dedup): the returned pair cannot be
+          // torn. The slot is fetched for the FIXED id read above, and a
+          // bin's priceU128 is immutable for that binId (set when the bin
+          // array is initialized; swaps move amounts/supply, never price),
+          // so (activeId, slot.price) always describe the same bin. A
+          // re-read would only prove currency at return time — freshness
+          // the 3s memo already bounds more loosely (a hit may serve a
+          // pair up to TTL old). Worst case added here: the pair is stale
+          // by the slot-read duration (one RPC round-trip), still inside
+          // that same TTL bound. Compare fetchSlicedBinsAround, where
+          // reserves ARE mutable and the verify re-read stays load-bearing.
           const price = u128PriceToDecimalString(slot.priceU128);
           const priceNum = Number(price);
           if (!Number.isFinite(priceNum) || priceNum <= 0) return null;
@@ -2963,10 +3051,49 @@ export const makeAdapterLive = (
       ): Effect.Effect<MeteoraDlmmBinsAround | null, Error> {
         return Effect.gen(function* () {
           const poolPk = new PublicKey(poolAddress);
-          const active = yield* readActiveSlice(poolPk);
-          if (active === null || active.binStep !== Number(dlmm.lbPair.binStep)) return null;
-          const lo = active.activeId - halfRange;
-          const hi = active.activeId + halfRange;
+          const expectedBinStep = Number(dlmm.lbPair.binStep);
+          let active = yield* readActiveSlice(poolPk);
+          if (active === null || active.binStep !== expectedBinStep) return null;
+          // Bounded 2-attempt fetch. Consistency: the active bin must not
+          // have moved across the window reads (separate rpcCalls may span
+          // slots/endpoints) — mixed snapshots would mark reserves known
+          // from two different chain states. The verify slice proves that
+          // for the attempt that returns; on mismatch it also yields the
+          // NEW active id, so the one retry re-reads windows around it
+          // without paying a fresh initial slice. A second mismatch (or a
+          // null/short verify) returns null and the caller takes the SDK
+          // fallback exactly as before — torn reads are never served.
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const bins = yield* fetchSlicedBinsWindow(
+              poolPk,
+              active.activeId,
+              halfRange,
+              dlmm.tokenX.mint.decimals,
+              dlmm.tokenY.mint.decimals,
+            );
+            if (bins === null) return null;
+            const verify = yield* readActiveSlice(poolPk);
+            if (verify === null || verify.binStep !== expectedBinStep) return null;
+            if (verify.activeId === active.activeId) {
+              return { activeBin: active.activeId, bins };
+            }
+            active = verify;
+          }
+          return null;
+        });
+      }
+
+      /** One ±halfRange window sweep around `activeId`; null on any anomalous slice. */
+      function fetchSlicedBinsWindow(
+        poolPk: PublicKey,
+        activeId: number,
+        halfRange: number,
+        decimalsX: number,
+        decimalsY: number,
+      ): Effect.Effect<MeteoraDlmmBinsAround["bins"] | null, Error> {
+        return Effect.gen(function* () {
+          const lo = activeId - halfRange;
+          const hi = activeId + halfRange;
           const bins: MeteoraDlmmBinsAround["bins"] = [];
           for (
             let arrayIndex = binArrayIndexFor(lo);
@@ -2978,19 +3105,14 @@ export const makeAdapterLive = (
             const windowBins = yield* fetchSlicedArrayWindow(
               poolPk,
               window,
-              active.activeId,
-              dlmm.tokenX.mint.decimals,
-              dlmm.tokenY.mint.decimals,
+              activeId,
+              decimalsX,
+              decimalsY,
             );
             if (windowBins === null) return null;
             bins.push(...windowBins);
           }
-          // Consistency: active bin must not have moved across the reads
-          // (separate rpcCalls may span slots/endpoints) — mixed snapshots
-          // would mark reserves known from two different chain states.
-          const verify = yield* readActiveSlice(poolPk);
-          if (verify === null || verify.activeId !== active.activeId) return null;
-          return { activeBin: active.activeId, bins };
+          return bins;
         });
       }
 
@@ -3240,12 +3362,25 @@ export const makeAdapterLive = (
       // Persist a resolved token metadata to the in-memory cache (and, best
       // effort, to SQLite so the keyed Helius lookup is not repeated after a
       // restart). Fail-open: a persistence error never fails the lookup.
+      // AX-PERF: whole-map persistence is debounced to at most once per
+      // 60 s. Previously EVERY newly resolved mint serialized the entire
+      // cache map and rewrote the metadata row — O(N) write per mint,
+      // O(N²) over a market-scan lifetime with rotating universes. The
+      // cache is best-effort by design (review L5: there is no shutdown
+      // flush, so mints resolved inside the debounce window persist only
+      // when a later resolve triggers the next write — lost mints simply
+      // re-resolve after restart; runtime correctness never depends on it).
+      let lastTokenMetaPersistAt = 0;
+      const TOKEN_META_PERSIST_MIN_INTERVAL_MS = 60_000;
       function persistTokenMeta(mint: string, meta: TokenMeta): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           tokenMetaCache.set(mint, { meta, fetchedAt: Date.now() });
+          const now = Date.now();
+          if (now - lastTokenMetaPersistAt < TOKEN_META_PERSIST_MIN_INTERVAL_MS) return;
           yield* savePersistedCache(db, TOKEN_META_NAMESPACE, tokenMetaCache).pipe(
             Effect.catch(() => Effect.void),
           );
+          lastTokenMetaPersistAt = Date.now();
         });
       }
 
@@ -4969,6 +5104,77 @@ export const makeAdapterLive = (
         });
       }
 
+      interface FillVerification {
+        readonly verdict: FillVerdict;
+        readonly position: MeteoraDlmmPosition | null;
+        readonly amounts: FilledAmounts | null;
+      }
+
+      function readPositionOnce(
+        dlmm: MeteoraDlmmClient,
+        positionPubkey: PublicKey,
+      ): Effect.Effect<
+        { readonly position: MeteoraDlmmPosition; readonly amounts: FilledAmounts } | null,
+        never
+      > {
+        return Effect.tryPromise(() => dlmm.getPosition(positionPubkey)).pipe(
+          Effect.map((position) => ({
+            position,
+            amounts: {
+              amountXAtomic: BigInt(position.positionData.totalXAmount.toString()),
+              amountYAtomic: BigInt(position.positionData.totalYAmount.toString()),
+            },
+          })),
+          Effect.catch(() => Effect.succeed(null)),
+          Effect.timeoutOrElse({
+            duration: RPC_REQUEST_TIMEOUT_MS,
+            orElse: () => Effect.succeed(null),
+          }),
+        );
+      }
+
+      /**
+       * Fresh-read fill proof after a confirmed entry/rebalance. A "filled"
+       * verdict returns on the first good read; zero-fill / top-up-missing
+       * verdicts must repeat on every bounded attempt (RPC lag after confirm
+       * can still show pre-fill state); reads that never succeed return
+       * "unverified" and the caller proceeds fail-open with a warn — the
+       * mutation already landed on-chain and must not fail on RPC lag.
+       */
+      function verifyFilledAmounts(args: {
+        readonly dlmm: MeteoraDlmmClient;
+        readonly positionPubkey: PublicKey;
+        readonly poolAddress: string;
+        readonly preAmounts?: FilledAmounts | undefined;
+        readonly topUp?: FilledAmounts | undefined;
+      }): Effect.Effect<FillVerification, never> {
+        return Effect.gen(function* () {
+          let last: FillVerification = { verdict: "unverified", position: null, amounts: null };
+          for (let attempt = 0; attempt < FILL_VERIFY_MAX_READS; attempt += 1) {
+            const read = yield* readPositionOnce(args.dlmm, args.positionPubkey);
+            if (read === null) continue;
+            const verdict = classifyFilledAmounts({
+              actual: read.amounts,
+              preAmounts: args.preAmounts,
+              topUp: args.topUp,
+            });
+            last = { verdict, position: read.position, amounts: read.amounts };
+            if (verdict === "filled") return last;
+          }
+          if (last.verdict === "unverified") {
+            logger.warn(
+              "[fill-verify] post-mutation position read unverified after retries — proceeding fail-open",
+              {
+                pool: args.poolAddress,
+                position: args.positionPubkey.toBase58(),
+                attempts: FILL_VERIFY_MAX_READS,
+              },
+            );
+          }
+          return last;
+        });
+      }
+
       function readPreCloseSnapshot() {
         return Effect.all(
           {
@@ -4988,7 +5194,17 @@ export const makeAdapterLive = (
         return Effect.all(
           {
             held: readWalletHoldingsRaw().pipe(Effect.catch(() => Effect.succeed(null))),
-            nativeSol: readNativeSolBalance().pipe(Effect.catch(() => Effect.succeed(null))),
+            // FORCED: the pre-close snapshot's forced read populated the 30s
+            // native-balance cache with the PRE-close balance, so a cached
+            // post-close read returns that same value and the SOL withdrawal
+            // leg measures an exact-zero delta ($0 booked for the SOL leg —
+            // field-verified 2026-12-12 on a FAUCAT/SOL close). The entry
+            // path invalidates explicitly before measuring; here the read
+            // itself must bypass the cache. Entry-overhead measurement
+            // shares this reader and wants the same fresh post-mutation read.
+            nativeSol: readNativeSolBalance({ force: true }).pipe(
+              Effect.catch(() => Effect.succeed(null)),
+            ),
           },
           { concurrency: "unbounded" },
         ).pipe(
@@ -5681,16 +5897,23 @@ export const makeAdapterLive = (
         getBinArray: (poolAddress) =>
           Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
-            const activeBin = yield* memoizedActiveBin(poolAddress, dlmm);
             const halfRange = 20;
-            const lowerBinId = activeBin.binId - halfRange;
-            const upperBinId = activeBin.binId + halfRange;
             const binStep = Number(dlmm.lbPair.binStep);
 
             // Real per-bin reserves from the on-chain bin arrays. The SDK fills
             // uninitialized bins with zero-amount placeholders, which is the
             // truthful "empty bin" representation. Memoized with the active bin
             // so getPoolState + getBinArray share one fetch pair.
+            //
+            // Bins-around FIRST (RPC dedup): its verified snapshot carries the
+            // active bin id and the active slot's price, and the bounds/active
+            // below are derived from that snapshot anyway — a preceding
+            // memoizedActiveBin fetch (active slice + slot + re-read) was
+            // pure duplication on the success path, worst exactly when the
+            // memo had expired between getPoolState and here (cold path paid
+            // both fetches = 6-7 sliced reads). The active-bin fetch now runs
+            // only where its value is actually consumed: the failure report
+            // below, and the missing-snapshot-price fallback.
             const realBins = yield* memoizedBinsAround(poolAddress, dlmm, halfRange).pipe(
               Effect.catch((err) => {
                 logger.warn(
@@ -5702,12 +5925,13 @@ export const makeAdapterLive = (
             );
 
             if (realBins === null) {
+              const activeBin = yield* memoizedActiveBin(poolAddress, dlmm);
               // Explicit unknown state: metrics skip the auth/utilization gates
               // with a warning instead of consuming fabricated 1.0 values. The
               // local memo value is the best available fallback.
               return {
-                lowerBinId,
-                upperBinId,
+                lowerBinId: activeBin.binId - halfRange,
+                upperBinId: activeBin.binId + halfRange,
                 bins: [],
                 activeBinId: activeBin.binId,
                 binStep,
@@ -5727,10 +5951,14 @@ export const makeAdapterLive = (
             const snapshotActivePrice = realBins.bins.find(
               (b) => b.binId === snapshotActiveBinId,
             )?.price;
+            // Missing snapshot price (active bin absent from the window —
+            // not expected for ±20): fall back to the memoized active bin,
+            // which the bins fetch just populated from this same snapshot,
+            // so this is a memo hit, not another RPC.
             const basePrice =
               snapshotActivePrice !== undefined
                 ? Number(snapshotActivePrice)
-                : Number(activeBin.price);
+                : Number((yield* memoizedActiveBin(poolAddress, dlmm)).price);
             const bins: BinData[] = realBins.bins
               .filter((b) => b.binId >= snapshotLower && b.binId <= snapshotUpper)
               .map((b) => {
@@ -6081,6 +6309,12 @@ export const makeAdapterLive = (
             }
 
             const dlmm = yield* getDlmm(poolAddress);
+            // Fresh lbPair before building the deposit: the SDK builds it
+            // from lbPair.activeId with slippage tolerance, and the cached
+            // instance can be up to DLMM_CACHE_TTL_MS old — a fast pool
+            // moving past tolerance would fail preflight every cycle until
+            // TTL expiry (AX-PERF review H1). Mirrors the rebalance paths.
+            yield* Effect.tryPromise(() => dlmm.refetchStates());
             const pool = yield* api.getPoolState(poolAddress);
 
             const forceSingleSidedX = options?.forceSingleSidedX === true;
@@ -6227,15 +6461,40 @@ export const makeAdapterLive = (
             yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
             yield* invalidateBalanceCaches;
 
+            // Fill proof: the pre-broadcast guard keys on REQUESTED amounts,
+            // but the SDK can still land 0/0 on-chain (field incident: prep
+            // swap funded the wallet, deposit transferred nothing, ledger
+            // booked the requested basis — a phantom position). Re-read the
+            // confirmed position fresh (bounded retries); a proven zero-fill
+            // is reaped via the exit path's empty-position machinery and the
+            // entry FAILS so the caller books nothing. An unverified read
+            // fails OPEN (the entry already landed) with a structured warn.
+            const fill = yield* verifyFilledAmounts({
+              dlmm,
+              positionPubkey: positionKeypair.publicKey,
+              poolAddress,
+            });
+            if (fill.verdict === "zero-fill" && fill.position !== null) {
+              yield* reapEmptyPosition(dlmm, fill.position, positionKeypair.publicKey.toBase58());
+              return yield* Effect.fail(
+                new AdapterError({
+                  message:
+                    `zero-fill entry reaped: confirmed deposit landed 0/0 on-chain for pool ${poolAddress} ` +
+                    `(requested X=${depositXAtomic} Y=${depositYAtomic}); refusing to book phantom basis`,
+                  poolAddress,
+                }),
+              );
+            }
+
             // Measured entry cost basis: cash out (deposit + rent + fee + wrap)
             // minus the deposit. Stored on the position so the exit can keep
             // realized PnL deposit-only. A read failure fails OPEN (the entry
             // already landed) — realized PnL on that position then stays gross
             // of rent, which is the pre-fix behaviour, never a fabricated value.
-            // The deposit basis is the requested atomic amount: upstream no
-            // longer re-reads the confirmed position here, and an extra RPC per
-            // entry would buy only rounding. The rent leg (the actual defect)
-            // comes from the SOL wallet delta, not from these amounts.
+            // The deposit basis is the requested atomic amount, now backed by
+            // the fill proof above (positive on-chain, or unverified-but-
+            // landed). The rent leg comes from the SOL wallet delta, not from
+            // these amounts.
             const entryOverheadUsd = yield* measureEntryOverhead({
               before: preEntry,
               tokenXMint: pool.tokenX,
@@ -6282,6 +6541,10 @@ export const makeAdapterLive = (
 
             const positionPubkey = new PublicKey(positionPubKey);
             const dlmm = yield* getDlmm(poolAddress);
+            // Authoritative on-chain mints: every return below carries them so
+            // settlement attribution never has to trust scan-pool mints.
+            const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
+            const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
 
             const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
             const positionData = position.positionData;
@@ -6310,6 +6573,8 @@ export const makeAdapterLive = (
                 txSignature,
                 withdrawnXAtomic: "0",
                 withdrawnYAtomic: "0",
+                tokenXMint,
+                tokenYMint,
                 withdrawnUsd: 0,
                 pendingFeeXAtomic: "0",
                 pendingFeeYAtomic: "0",
@@ -6326,8 +6591,6 @@ export const makeAdapterLive = (
             // gross for plain SPL and are correct (net-of-fee) for token-2022.
             //
             // Issue #205: the SDK snapshot can understate the actual withdrawal
-            const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
-            const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
             const rewardOneAtomic = positionData.rewardOneExcludeTransferFee;
             const rewardTwoAtomic = positionData.rewardTwoExcludeTransferFee;
             // Reward slots (mint + pending atomic), resolved once and shared by
@@ -6462,6 +6725,8 @@ export const makeAdapterLive = (
               txSignatures,
               withdrawnXAtomic,
               withdrawnYAtomic,
+              tokenXMint,
+              tokenYMint,
               withdrawnUsd,
               grossWithdrawnUsd,
               entryOverheadUsd,
@@ -6500,6 +6765,13 @@ export const makeAdapterLive = (
             yield* Effect.tryPromise(() => dlmm.refetchStates());
             const position = yield* Effect.tryPromise(() => dlmm.getPosition(positionPubkey));
             const positionData = position.positionData;
+            // Pre-rebalance on-chain amounts (already read above — no extra
+            // RPC): the post-confirm fill proof compares against these to
+            // detect a topUp that never landed.
+            const preAmounts: FilledAmounts = {
+              amountXAtomic: BigInt(positionData.totalXAmount.toString()),
+              amountYAtomic: BigInt(positionData.totalYAmount.toString()),
+            };
 
             const plan = buildAtomicRebalancePlan({
               activeBinId: dlmm.lbPair.activeId,
@@ -6554,6 +6826,39 @@ export const makeAdapterLive = (
             }
             txSignatures.push(yield* sendInstructions(rebalancePositionInstruction));
             yield* invalidateBalanceCaches;
+
+            // Fill proof (same guard as entry): a rebalance that landed 0/0
+            // is reaped and failed; a topUp whose amounts are exactly the
+            // pre-rebalance amounts never landed and must not be booked as
+            // new basis by the caller. Unverified reads fail open.
+            const fill = yield* verifyFilledAmounts({
+              dlmm,
+              positionPubkey,
+              poolAddress,
+              preAmounts,
+              topUp,
+            });
+            if (fill.verdict === "zero-fill" && fill.position !== null) {
+              yield* reapEmptyPosition(dlmm, fill.position, positionPubKey);
+              return yield* Effect.fail(
+                new AdapterError({
+                  message:
+                    `zero-fill rebalance reaped: atomic rebalance landed 0/0 on-chain for position ${positionPubKey} ` +
+                    `in pool ${poolAddress}; refusing to book reshaped basis`,
+                  poolAddress,
+                }),
+              );
+            }
+            if (fill.verdict === "top-up-missing") {
+              return yield* Effect.fail(
+                new AdapterError({
+                  message:
+                    `[fill-verify] rebalance top-up did not land: amounts unchanged on-chain for position ${positionPubKey} ` +
+                    `in pool ${poolAddress}; refusing to book topUp basis`,
+                  poolAddress,
+                }),
+              );
+            }
 
             logger.info("atomic rebalance executed", {
               pool: poolAddress,

@@ -23,6 +23,13 @@ private def parseBool (s : String) : Option Bool :=
   | "false" => some false
   | _ => none
 
+private def parseNatList : List String → Option (List Nat)
+  | [] => some []
+  | a :: rest => do
+      let x ← parseNat a
+      let xs ← parseNatList rest
+      return x :: xs
+
 private def runN1 (f : Nat → Nat) : List String → Option String
   | [a] => do
       let x ← parseNat a
@@ -409,6 +416,35 @@ private def runKernel : String → List String → Option String
       let cap ← parseNat e
       let exp ← parseNat f
       return toString (size_gate_adjusted_c ap fin sz fl cap exp)
+  -- AX-X: winner/dip scale-in triggers + consecutive-loss breaker.
+  | "winner_scale_fires", [a, b, c, d, e, f, g, h, i] => do
+      let eq ← parseBool a
+      let ak ← parseBool b
+      let ck ← parseBool c
+      let s ← parseNat d
+      let ms ← parseNat e
+      let anc ← parseNat f
+      let cur ← parseNat g
+      let num ← parseNat h
+      let den ← parseNat i
+      return toString (winner_scale_fires eq ak ck s ms anc cur num den)
+  | "dip_scale_fires", [a, b, c, d, e, f, g, h] => do
+      let ak ← parseBool a
+      let ck ← parseBool b
+      let s ← parseNat c
+      let ms ← parseNat d
+      let anc ← parseNat e
+      let cur ← parseNat f
+      let num ← parseNat g
+      let den ← parseNat h
+      return toString (dip_scale_fires ak ck s ms anc cur num den)
+  | "consec_streak", args => do
+      let obs ← parseNatList args
+      return toString (consec_streak obs)
+  | "consec_trip", m :: rest => do
+      let mx ← parseNat m
+      let obs ← parseNatList rest
+      return toString (consec_trip mx obs)
   -- Realized-PnL family (all-Nat).
   | "realized_gain_c", [a, b, c, d, e] => do
       let g ← parseNat a

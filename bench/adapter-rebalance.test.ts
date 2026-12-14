@@ -105,6 +105,10 @@ const FORBIDDEN_CLOSE_REOPEN = {
 
 function makeFakeDlmm(opts: {
   positionData: FakePositionData;
+  // Amounts the post-rebalance fill-proof read observes (2nd+ getPosition
+  // call). Defaults to the pre-rebalance amounts — a range move keeps the
+  // same totals, but a funded entry/rebalance lands the grown amounts.
+  postPositionData?: FakePositionData;
   binArrayCount?: number;
   bitmapExtensionCost?: number;
   simulateError?: Error;
@@ -119,6 +123,7 @@ function makeFakeDlmm(opts: {
     binArrayExistence: new Set<string>(),
     bitmapExtensionCost: opts.bitmapExtensionCost ?? BITMAP_FEE_SOL,
   };
+  let getPositionCalls = 0;
   return {
     ...unsupportedDlmmMethods,
     lbPair: {
@@ -133,10 +138,13 @@ function makeFakeDlmm(opts: {
     tokenX: { publicKey: TOKEN_X, mint: { decimals: 9 } },
     tokenY: { publicKey: TOKEN_Y, mint: { decimals: 6 } },
     refetchStates: vi.fn(async () => {}),
-    getPosition: vi.fn(async (pubkey: PublicKey) => ({
-      publicKey: pubkey,
-      positionData: opts.positionData,
-    })),
+    closePositionIfEmpty: vi.fn(async () => null),
+    getPosition: vi.fn(async (pubkey: PublicKey) => {
+      getPositionCalls += 1;
+      const positionData =
+        getPositionCalls > 1 && opts.postPositionData ? opts.postPositionData : opts.positionData;
+      return { publicKey: pubkey, positionData };
+    }),
     simulateRebalancePosition: opts.simulateError
       ? vi.fn(
           async (
@@ -370,7 +378,16 @@ describe("adapter.rebalancePosition (atomic via SDK rebalancePosition)", () => {
 
   it("adds explicit top-up amounts to the reshaped liquidity (auto-compound)", async () => {
     const positionData = makePositionData();
-    const fake = makeFakeDlmm({ positionData });
+    const fake = makeFakeDlmm({
+      positionData,
+      // The fill-proof read observes the grown amounts (pre + topUp).
+      postPositionData: makePositionData({
+        totalXAmount: "3000000000",
+        totalYAmount: "350000000",
+        totalXAmountExcludeTransferFee: new BN(3_000_000_000),
+        totalYAmountExcludeTransferFee: new BN(350_000_000),
+      }),
+    });
     dlmmState.current = fake;
     mockRpcSendPipeline();
 
@@ -401,6 +418,89 @@ describe("adapter.rebalancePosition (atomic via SDK rebalancePosition)", () => {
     expect(deposits[0]!.y0.toString()).toBe(expected.y0.toString());
     expect(deposits[0]!.deltaX.toString()).toBe(expected.deltaX.toString());
     expect(deposits[0]!.deltaY.toString()).toBe(expected.deltaY.toString());
+  });
+
+  // ─── Post-rebalance fill proof (zero-fill / missing topUp guard) ──────────
+
+  it("reaps and fails a rebalance that landed 0/0, returning no state change", async () => {
+    const fake = makeFakeDlmm({
+      positionData: makePositionData(),
+      postPositionData: makePositionData({
+        totalXAmount: "0",
+        totalYAmount: "0",
+        totalXAmountExcludeTransferFee: new BN(0),
+        totalYAmountExcludeTransferFee: new BN(0),
+      }),
+    });
+    dlmmState.current = fake;
+    mockRpcSendPipeline();
+
+    const err = await runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter
+          .rebalancePosition(POOL_ADDRESS, POSITION_ADDRESS, 4990, 5030)
+          .pipe(Effect.flip);
+      }),
+    );
+
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    expect((err as { message: string }).message).toContain("zero-fill rebalance reaped");
+    // 1 pre-rebalance read + 3 proven-zero post reads; empty position reaped.
+    expect(fake.getPosition).toHaveBeenCalledTimes(4);
+    expect(fake.closePositionIfEmpty).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails when a topUp left both amounts exactly unchanged (topUp never landed)", async () => {
+    // No postPositionData: the fill-proof read still shows the pre amounts.
+    const fake = makeFakeDlmm({ positionData: makePositionData() });
+    dlmmState.current = fake;
+    mockRpcSendPipeline();
+
+    const err = await runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter
+          .rebalancePosition(POOL_ADDRESS, POSITION_ADDRESS, 4990, 5030, {
+            amountXAtomic: 1_000_000_000n,
+            amountYAtomic: 50_000_000n,
+          })
+          .pipe(Effect.flip);
+      }),
+    );
+
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    expect((err as { message: string }).message).toContain("top-up did not land");
+    // The position still holds its pre-rebalance funds — never reaped.
+    expect(fake.closePositionIfEmpty).not.toHaveBeenCalled();
+  });
+
+  it("succeeds when amounts grow by the topUp, preserving pubkey continuity", async () => {
+    const fake = makeFakeDlmm({
+      positionData: makePositionData(),
+      postPositionData: makePositionData({
+        totalXAmount: "3000000000",
+        totalYAmount: "350000000",
+        totalXAmountExcludeTransferFee: new BN(3_000_000_000),
+        totalYAmountExcludeTransferFee: new BN(350_000_000),
+      }),
+    });
+    dlmmState.current = fake;
+    mockRpcSendPipeline();
+
+    const result = await runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.rebalancePosition(POOL_ADDRESS, POSITION_ADDRESS, 4990, 5030, {
+          amountXAtomic: 1_000_000_000n,
+          amountYAtomic: 50_000_000n,
+        });
+      }),
+    );
+
+    expect(result.positionPubKey).toBe(POSITION_ADDRESS);
+    expect(result.txSignatures).toEqual(["mock-sig-1", "mock-sig-2"]);
+    expect(fake.closePositionIfEmpty).not.toHaveBeenCalled();
   });
 
   it("fails without sending any transaction when the SDK simulation throws", async () => {

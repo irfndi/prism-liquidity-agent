@@ -175,11 +175,19 @@ describe("getGeckoPoolStats", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("BR5: failures are not cached — a retry refetches", async () => {
+  it("AX-PERF: failures negative-cache 60s — an immediate retry does not refetch (no pacing slot paid)", async () => {
     const fetchImpl = vi.fn(() => Promise.resolve(new Response("{}", { status: 429 })));
-    await getGeckoPoolStats("CacheMissPoolBR5", { baseFeeRate: BASE_FEE_RATE, fetchImpl });
-    await getGeckoPoolStats("CacheMissPoolBR5", { baseFeeRate: BASE_FEE_RATE, fetchImpl });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const first = await getGeckoPoolStats("CacheMissPoolBR5", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    const second = await getGeckoPoolStats("CacheMissPoolBR5", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(first).toBeNull();
+    expect(second).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it.each([404, 429, 500, 503])("returns null on HTTP %i (fail-through)", async (status) => {
@@ -281,6 +289,9 @@ describe("enrichPoolFromGecko", () => {
     expect(enriched.volume24hUsd).toBeCloseTo(23_551_730.4205602);
     expect(enriched.fees24hUsd).toBeCloseTo(23_551_730.4205602 * BASE_FEE_RATE);
     expect(enriched.statsSource).toBe("geckoterminal");
+    // #325: secondary base/quote prices land on the pool token legs.
+    expect(enriched.tokenXPriceUsd).toBeCloseTo(77.59);
+    expect(enriched.tokenYPriceUsd).toBeCloseTo(1.0);
     // Data-API-exclusive signals are never sourced from gecko.
     expect(enriched.hasFarm).toBeNull();
     expect(enriched.farmAprPct).toBeNull();

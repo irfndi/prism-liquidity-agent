@@ -20,6 +20,16 @@ function redirectStdoutStderrToFile(): void {
   const logsDir = getPrismLogsDir();
   fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   const logPath = path.join(logsDir, "engine.log");
+  // AX-PERF/storage: engine.log was the only unbounded file (append forever,
+  // mirroring every logger line). Rotate once at startup past 256 MB to a
+  // single .1 backup, mirroring the audit-trail lifecycle.
+  try {
+    if (fs.statSync(logPath).size >= 256 * 1024 * 1024) {
+      fs.renameSync(logPath, `${logPath}.1`);
+    }
+  } catch {
+    // Absent on first run (or rotation unavailable) — append proceeds.
+  }
   const stream = fs.createWriteStream(logPath, { flags: "a" });
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.

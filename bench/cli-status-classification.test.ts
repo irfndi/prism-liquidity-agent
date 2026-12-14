@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { classifyStrandedSettlement, decimalsFailureState } from "../cli/status.js";
+import {
+  classifyStrandedSettlement,
+  decimalsFailureState,
+  isExpiredUnresolvedSettlement,
+} from "../cli/status.js";
 
 const base = {
   priceState: "ok" as const,
@@ -57,6 +61,38 @@ describe("classifyStrandedSettlement (issue #183 three-channel split)", () => {
     });
   });
 
+  it("classifies a terminal job whose wallet mint balance is 0 as recovered, not stranded", () => {
+    // Field forensic 2026-12-13: mis-minted phantom jobs reported $792 of
+    // stranded value for tokens the wallet did not hold. A known zero balance
+    // is definitive: nothing is stranded.
+    expect(classifyStrandedSettlement({ ...base, walletBalanceAtomic: 0n })).toEqual({
+      kind: "recovered",
+    });
+  });
+
+  it("a known zero wallet balance wins even when the price channel is unavailable", () => {
+    expect(
+      classifyStrandedSettlement({
+        ...base,
+        priceState: "unavailable",
+        priceUsd: 0,
+        walletBalanceAtomic: 0n,
+      }),
+    ).toEqual({ kind: "recovered" });
+  });
+
+  it("keeps the price classification when the wallet balance is positive or unknown", () => {
+    expect(classifyStrandedSettlement({ ...base, walletBalanceAtomic: 1_500_000n })).toEqual({
+      kind: "stranded",
+      valueUsd: 1.5,
+    });
+    expect(classifyStrandedSettlement({ ...base, walletBalanceAtomic: null })).toEqual({
+      kind: "stranded",
+      valueUsd: 1.5,
+    });
+    expect(classifyStrandedSettlement({ ...base })).toEqual({ kind: "stranded", valueUsd: 1.5 });
+  });
+
   it("prefers unavailable over unpriceable when both channels are broken", () => {
     // A provider outage must never be reported as worthless dust even if the
     // mint is also unquotable.
@@ -69,6 +105,31 @@ describe("classifyStrandedSettlement (issue #183 three-channel split)", () => {
         decimals: 0,
       }),
     ).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("isExpiredUnresolvedSettlement", () => {
+  const broadcastUnpriced = {
+    status: "terminal" as const,
+    txSignature: "sig-1",
+    outputUsd: null,
+    finalizedAt: null,
+  };
+
+  it("lists a terminal broadcast with no priced output and no finalization", () => {
+    expect(isExpiredUnresolvedSettlement(broadcastUnpriced)).toBe(true);
+  });
+
+  it("excludes a finalized row — finalization already reconciled it", () => {
+    expect(isExpiredUnresolvedSettlement({ ...broadcastUnpriced, finalizedAt: 123 })).toBe(false);
+  });
+
+  it("excludes rows with priced output, no broadcast, or a non-terminal status", () => {
+    expect(isExpiredUnresolvedSettlement({ ...broadcastUnpriced, outputUsd: 5 })).toBe(false);
+    expect(isExpiredUnresolvedSettlement({ ...broadcastUnpriced, txSignature: null })).toBe(false);
+    expect(isExpiredUnresolvedSettlement({ ...broadcastUnpriced, status: "confirmed" })).toBe(
+      false,
+    );
   });
 });
 

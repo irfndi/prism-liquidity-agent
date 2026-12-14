@@ -966,4 +966,107 @@ describe("reconcilePositions — integration", () => {
       dbLayer,
     );
   });
+
+  it("never adopts a scan-set external position in paper mode", () => {
+    const dbLayer = DbLive(":memory:");
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "external-pool",
+                positionPubKey: "paper-leak-pubkey",
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPoolState: () =>
+            Effect.succeed({
+              address: "external-pool",
+              tokenX: "SOL",
+              tokenY: "USDC",
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+              apr: 60,
+              activeBinId: 5000,
+              binStep: 10,
+              currentPrice: 150,
+              timestamp: Date.now(),
+            }),
+        });
+        const memory = makeMockMemory();
+        const trackedPositions = new Map<string, PositionRecord>();
+
+        // Scan-set pool + adoption on, but paperMode=true must block the leak.
+        yield* reconcilePositions(
+          adapter,
+          db,
+          memory,
+          trackedPositions,
+          ["external-pool"],
+          true,
+          true,
+        );
+
+        expect(trackedPositions.has("paper-leak-pubkey")).toBe(false);
+        expect(yield* db.getAllPositions()).toHaveLength(0);
+      }),
+      dbLayer,
+    );
+  });
+
+  it("rewrites a mint-prefix stored symbol from the pool's resolved symbol", () => {
+    const dbLayer = DbLive(":memory:");
+    const mintX = "6GmA11111111111111111111111111111111111111";
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const stored = { ...makePosition("pool1", "pubkey1"), tokenXSymbol: mintX.slice(0, 4) };
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "pool1",
+                positionPubKey: "pubkey1",
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPoolState: () =>
+            Effect.succeed({
+              address: "pool1",
+              tokenX: mintX,
+              tokenY: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+              tokenXSymbol: "STONK",
+              tokenYSymbol: "USDC",
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+              apr: 60,
+              activeBinId: 5000,
+              binStep: 10,
+              currentPrice: 150,
+              timestamp: Date.now(),
+            }),
+        });
+        const memory = makeMockMemory();
+        const trackedPositions = new Map<string, PositionRecord>([[stored.positionId, stored]]);
+        yield* db.savePosition(stored);
+
+        yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+
+        expect(trackedPositions.get("pubkey1")?.tokenXSymbol).toBe("STONK");
+        expect(trackedPositions.get("pubkey1")?.tokenYSymbol).toBe("USDC");
+        expect((yield* db.getPosition("pubkey1"))?.tokenXSymbol).toBe("STONK");
+      }),
+      dbLayer,
+    );
+  });
 });

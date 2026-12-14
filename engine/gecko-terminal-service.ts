@@ -1,7 +1,7 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { GeckoTerminalService } from "./services.js";
-import type { PoolState } from "./types.js";
+import { positivePriceOrNull, type PoolState } from "./types.js";
 
 /**
  * GeckoTerminal secondary pool-stats source. Sits between the Meteora Data API
@@ -56,13 +56,37 @@ const DEFAULT_REQUEST_INTERVAL_MS = 2_100;
 // BR5: response cache — this was the only HTTP client with none, so a
 // datapi+DexScreener outage refetched every pool every cycle (and paid the
 // 2.1 s pacing slot each time). Successes cache 5 min (stats are 24h-window
-// aggregates; modeled fees abstain downstream anyway). Failures are NOT
-// cached: the null fall-through + pacing backstop keep working as before.
+// aggregates; modeled fees abstain downstream anyway).
+// AX-PERF: failures now negative-cache for 60 s per pool. During a total
+// outage the old behavior paid a 2.1 s pacing slot PER POOL PER CYCLE
+// forever (80 pools ≈ 168 s of pure pacing serialized into every cycle);
+// a 60 s miss TTL cuts that ~30x at 60 s cadence while still retrying
+// every minute — fall-through semantics unchanged (null either way).
 const GECKO_STATS_CACHE_TTL_MS = 300_000;
+const GECKO_MISS_CACHE_TTL_MS = 60_000;
 const geckoStatsCache = new Map<
   string,
   { readonly stats: GeckoPoolStats; readonly fetchedAt: number }
 >();
+const geckoMissCache = new Map<string, number>();
+
+function isGeckoMissCached(cacheKey: string): boolean {
+  const at = geckoMissCache.get(cacheKey);
+  if (at === undefined) return false;
+  if (Date.now() - at >= GECKO_MISS_CACHE_TTL_MS) {
+    geckoMissCache.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+function rememberGeckoMiss(cacheKey: string): void {
+  const now = Date.now();
+  for (const [key, at] of geckoMissCache) {
+    if (now - at >= GECKO_MISS_CACHE_TTL_MS) geckoMissCache.delete(key);
+  }
+  geckoMissCache.set(cacheKey, now);
+}
 
 /** Drop every expired entry (write-path sweep; see readGeckoStatsCache). */
 function pruneGeckoStatsCache(now: number): void {
@@ -235,8 +259,8 @@ export function parseGeckoPoolStats<T>(raw: T, baseFeeRate: number): GeckoPoolSt
     tvlUsd: readUsableReserve(attrs.reserve_in_usd),
     volume24hUsd,
     fees24hUsd: volume24hUsd * effectiveFeeRate,
-    basePriceUsd: readFiniteNumber(attrs.base_token_price_usd),
-    quotePriceUsd: readFiniteNumber(attrs.quote_token_price_usd),
+    basePriceUsd: positivePriceOrNull(readFiniteNumber(attrs.base_token_price_usd)),
+    quotePriceUsd: positivePriceOrNull(readFiniteNumber(attrs.quote_token_price_usd)),
   };
 }
 
@@ -265,6 +289,14 @@ export function enrichPoolFromGecko(pool: PoolState, stats: GeckoPoolStats): Poo
     hasFarm: null,
     farmAprPct: null,
     statsSource: "geckoterminal",
+    // Token USD prices (#325): secondary base/quote prices fill the quote
+    // price when datapi was absent (program only enriches from one source
+    // per cycle, datapi first). A null secondary price keeps any price
+    // already on the pool, else null (unknown — legacy fallback downstream).
+    tokenXPriceUsd:
+      positivePriceOrNull(stats.basePriceUsd) ?? positivePriceOrNull(pool.tokenXPriceUsd),
+    tokenYPriceUsd:
+      positivePriceOrNull(stats.quotePriceUsd) ?? positivePriceOrNull(pool.tokenYPriceUsd),
   };
 }
 
@@ -298,6 +330,7 @@ export async function getGeckoPoolStats(
   const cacheKey = `${effectiveBase}|${poolAddress}|${options.baseFeeRate}`;
   const cachedStats = readGeckoStatsCache(cacheKey);
   if (cachedStats !== null) return cachedStats;
+  if (isGeckoMissCached(cacheKey)) return null;
 
   // Pace toward the 30 req/min keyless limit (see the pacing constants above).
   // JS is single-threaded: reserving the next slot is a synchronous
@@ -308,29 +341,54 @@ export async function getGeckoPoolStats(
     await sleep(delayMs);
   }
 
+  return fetchGeckoStatsOnce({
+    poolAddress,
+    cacheKey,
+    url,
+    timeoutMs,
+    fetchImpl,
+    baseFeeRate: options.baseFeeRate,
+  });
+}
+
+/** One paced fetch + parse + cache bookkeeping round (extracted to keep
+ *  `getGeckoPoolStats` under the complexity cap). Fail-through null on any
+ *  unusable outcome, recording the 60 s negative cache. */
+async function fetchGeckoStatsOnce(input: {
+  readonly poolAddress: string;
+  readonly cacheKey: string;
+  readonly url: string;
+  readonly timeoutMs: number;
+  readonly fetchImpl: FetchLike;
+  readonly baseFeeRate: number;
+}): Promise<GeckoPoolStats | null> {
+  const { poolAddress, cacheKey, url, timeoutMs, fetchImpl, baseFeeRate } = input;
+  const miss = (msg: string, data: Record<string, string | number>): null => {
+    logger.warn(msg, data);
+    rememberGeckoMiss(cacheKey);
+    return null;
+  };
   try {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
-      logger.warn("GeckoTerminal unavailable — falling through to next stats source", {
+      return miss("GeckoTerminal unavailable — falling through to next stats source", {
         pool: poolAddress,
         status: res.status,
       });
-      return null;
     }
     const body: unknown = await res.json();
-    const parsed = parseGeckoPoolStats(body, options.baseFeeRate);
+    const parsed = parseGeckoPoolStats(body, baseFeeRate);
     if (parsed === null) {
-      logger.warn("GeckoTerminal returned an unparseable pool payload", { pool: poolAddress });
-      return null;
+      return miss("GeckoTerminal returned an unparseable pool payload", { pool: poolAddress });
     }
     // A usable reserve is required to enrich TVL; without it the stats are too
     // partial to trust (volume alone mis-sizes TVL gates) — treat as unavailable.
     if (parsed.tvlUsd === null) {
-      logger.warn("GeckoTerminal pool has no reserve — treating stats as unavailable", {
+      return miss("GeckoTerminal pool has no reserve — treating stats as unavailable", {
         pool: poolAddress,
       });
-      return null;
     }
+    geckoMissCache.delete(cacheKey);
     // Sweep expired entries on write so pools that leave the scan set
     // cannot accumulate unboundedly (read-path eviction only covers keys
     // that are requested again).
@@ -339,11 +397,10 @@ export async function getGeckoPoolStats(
     geckoStatsCache.set(cacheKey, { stats: parsed, fetchedAt: writeNow });
     return parsed;
   } catch (err) {
-    logger.warn("GeckoTerminal fetch failed — falling through to next stats source", {
+    return miss("GeckoTerminal fetch failed — falling through to next stats source", {
       pool: poolAddress,
       error: err instanceof Error ? err.message : String(err),
     });
-    return null;
   }
 }
 

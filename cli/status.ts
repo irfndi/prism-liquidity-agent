@@ -34,8 +34,25 @@ type StrandedLookup = { state: StrandedLookupState; value: number };
 export type StrandedSettlementClassification =
   | { readonly kind: "stranded"; readonly valueUsd: number }
   | { readonly kind: "dust"; readonly valueUsd: number }
+  | { readonly kind: "recovered" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "unpriceable" };
+
+/**
+ * Expired-unresolved rows for the status report: broadcast (txSignature set)
+ * but never priced and never finalized. A finalized row was already
+ * reconciled by finalization, so listing it again double-reports it.
+ */
+export function isExpiredUnresolvedSettlement(
+  settlement: Pick<SettlementJobRecord, "status" | "txSignature" | "outputUsd" | "finalizedAt">,
+): boolean {
+  return (
+    settlement.status === "terminal" &&
+    settlement.txSignature !== null &&
+    settlement.outputUsd === null &&
+    settlement.finalizedAt === null
+  );
+}
 
 /**
  * Issue #183: classifies a typed `getTokenDecimals` failure. The adapter
@@ -53,7 +70,9 @@ export function decimalsFailureState(cause: unknown): StrandedLookupState {
 
 /**
  * Issue #183: pure classification of a stranded terminal settlement against
- * the sweep's dust policy. Priceable value at/above `dustUsd` is real
+ * the sweep's dust policy. A known zero wallet balance for the mint wins
+ * first: the job is recovered/phantom and no capital is stranded. Priceable
+ * value at/above `dustUsd` is real
  * stranded capital; below the cutoff it is dust (intentionally never
  * re-queued, excluded from the report); an unavailable lookup stays distinct
  * from a genuinely unpriceable token. Channel reality (adapter API): the
@@ -73,7 +92,18 @@ export function classifyStrandedSettlement(input: {
   readonly decimals: number;
   readonly amountAtomic: string;
   readonly dustUsd: number;
+  /**
+   * Known wallet holding of the job mint, when the balance lookup succeeded.
+   * A known ZERO holding means the terminal job is exhausted/phantom — no
+   * capital is stranded (field forensic 2026-12-13: mis-minted jobs reported
+   * $792 stranded for tokens the wallet did not hold). Null/absent = unknown
+   * (no wallet, or the lookup failed) and the price classification stands.
+   */
+  readonly walletBalanceAtomic?: bigint | null | undefined;
 }): StrandedSettlementClassification {
+  if (input.walletBalanceAtomic === 0n) {
+    return { kind: "recovered" };
+  }
   if (input.priceState === "unavailable" || input.decimalsState === "unavailable") {
     return { kind: "unavailable" };
   }
@@ -265,6 +295,18 @@ function strandedStatusLines(
     `  Stranded:    ${entries.length} terminal settlement(s) with unspent balance (${entries
       .map((entry) => `${formatTerminalMint(entry.settlement)} ($${entry.valueUsd.toFixed(2)})`)
       .join(", ")}) — see --json for details`,
+  ];
+}
+
+/** Recovered (zero wallet balance) terminal line for the human status output. */
+function recoveredStatusLines(
+  entries: ReadonlyArray<{ readonly settlement: SettlementJobRecord }>,
+): ReadonlyArray<string> {
+  if (entries.length === 0) return [];
+  return [
+    `  Recovered:   ${entries.length} terminal settlement(s) against a zero wallet balance — exhausted/phantom jobs, excluded from stranded capital (${entries
+      .map((entry) => formatTerminalMint(entry.settlement))
+      .join(", ")})`,
   ];
 }
 
@@ -569,6 +611,43 @@ network; with no stranded settlements it is fully offline.`,
           //   real stranded capital as worthless dust.
           const candidateMints = [...new Set(strandedCandidates.map((s) => s.tokenMint))];
 
+          // Wallet-holding channel: a terminal job whose mint balance is 0
+          // holds no stranded capital (recovered/phantom — field forensic
+          // 2026-12-13). Per-mint balance reads, NOT the aggregate snapshot:
+          // that one degrades to an empty map when SPL enumeration fails,
+          // which would phantom every mint. Only with a wallet; a failed
+          // read stays UNKNOWN (absent from the map) and the price
+          // classification below stands unchanged.
+          function lookupWalletBalances(
+            mints: ReadonlyArray<string>,
+          ): Effect.Effect<Map<string, bigint>> {
+            if (!adapter.hasWallet() || mints.length === 0) {
+              return Effect.succeed(new Map<string, bigint>());
+            }
+            return Effect.all(
+              mints.map((mint) =>
+                adapter.getTokenBalance(mint).pipe(
+                  Effect.map((balance) => ({ mint, balance })),
+                  Effect.catchCause(() => Effect.succeed(null)),
+                ),
+              ),
+              { concurrency: 4 },
+            ).pipe(
+              Effect.map((results) => {
+                const balances = new Map<string, bigint>();
+                for (const result of results) {
+                  if (result !== null) balances.set(result.mint, result.balance);
+                }
+                return balances;
+              }),
+            );
+          }
+          const walletBalanceLookup = yield* lookupWalletBalances(candidateMints);
+          // Known-zero mints classify as recovered without price/decimals work.
+          const priceableMints = candidateMints.filter(
+            (mint) => walletBalanceLookup.get(mint) !== 0n,
+          );
+
           // Price channel: fetchTokenPrices NEVER fails — every source
           // (Helius/Jupiter/CoinGecko) catches its own errors and returns {},
           // and unresolved mints come back as price 0 — so a total
@@ -582,7 +661,9 @@ network; with no stranded settlements it is fully offline.`,
           // a total outage, which would report stranded capital at
           // FABRICATED values (the wallet-reconciliation path avoids them
           // for the same reason).
-          function lookupStrandedPrices(): Effect.Effect<Map<string, StrandedLookup>> {
+          function lookupStrandedPrices(
+            mints: ReadonlyArray<string>,
+          ): Effect.Effect<Map<string, StrandedLookup>> {
             const resolvePriceForMint = (mint: string) =>
               adapter.getTokenPrices([mint], { useFallback: false }).pipe(
                 Effect.map((p) => {
@@ -598,9 +679,9 @@ network; with no stranded settlements it is fully offline.`,
                   Effect.succeed({ mint, state: "unpriceable" as const, value: 0 }),
                 ),
               );
-            return adapter.getTokenPrices(candidateMints, { useFallback: false }).pipe(
+            return adapter.getTokenPrices(mints, { useFallback: false }).pipe(
               Effect.map((fetched) => {
-                const entries = candidateMints.map((mint) => {
+                const entries = mints.map((mint) => {
                   const price = fetched[mint] ?? 0;
                   return [
                     mint,
@@ -617,13 +698,13 @@ network; with no stranded settlements it is fully offline.`,
               // Unpriceable — fall back to per-mint fetches, deduplicated (one
               // fetch per unique mint, not per settlement).
               Effect.catchCause(() =>
-                Effect.all(candidateMints.map(resolvePriceForMint), { concurrency: 4 }).pipe(
+                Effect.all(mints.map(resolvePriceForMint), { concurrency: 4 }).pipe(
                   Effect.map((results) => new Map(results.map((r) => [r.mint, r]))),
                 ),
               ),
             );
           }
-          const priceLookup = yield* lookupStrandedPrices();
+          const priceLookup = yield* lookupStrandedPrices(priceableMints);
 
           // Decimals channel: getTokenDecimals DOES fail typed, and the error
           // message distinguishes an RPC outage (→ Unavailable) from the
@@ -667,7 +748,7 @@ network; with no stranded settlements it is fully offline.`,
             });
           }
           const decimalsLookup = yield* lookupStrandedDecimals(
-            candidateMints.filter((mint) => priceLookup.get(mint)?.state === "ok"),
+            priceableMints.filter((mint) => priceLookup.get(mint)?.state === "ok"),
           );
 
           function classifySettlement(settlement: (typeof autonomous.settlements)[number]) {
@@ -688,6 +769,7 @@ network; with no stranded settlements it is fully offline.`,
                 decimals: decimals.value,
                 amountAtomic: settlement.amountAtomic,
                 dustUsd: config.settlementDustUsd,
+                walletBalanceAtomic: walletBalanceLookup.get(settlement.tokenMint) ?? null,
               }),
             };
           }
@@ -700,6 +782,9 @@ network; with no stranded settlements it is fully offline.`,
           );
           const unavailableStranded = strandedClassification.filter(
             (entry) => entry.kind === "unavailable",
+          );
+          const recoveredStranded = strandedClassification.filter(
+            (entry) => entry.kind === "recovered",
           );
 
           // Issue #196: settlements progressing per policy (retryable with a
@@ -724,12 +809,7 @@ network; with no stranded settlements it is fully offline.`,
           // swap's proceeds are unaccounted until an operator reconciles
           // them from chain. Surfaced regardless of output sentinels.
           const expiredUnresolvedSettlements = autonomous.settlements
-            .filter(
-              (settlement) =>
-                settlement.status === "terminal" &&
-                settlement.txSignature !== null &&
-                settlement.outputUsd === null,
-            )
+            .filter(isExpiredUnresolvedSettlement)
             .sort((a, b) => a.createdAt - b.createdAt);
 
           // Acceptance for issue #167: an active settlement_overdue pause
@@ -778,6 +858,7 @@ network; with no stranded settlements it is fully offline.`,
               `  Settlements: ${autonomous.settlements.length}`,
               ...overdueStatusLines(staleRetryingSettlements),
               ...strandedStatusLines(strandedSettlements),
+              ...recoveredStatusLines(recoveredStranded),
               ...unpriceableStatusLines(unpriceableStranded),
               ...unavailableStatusLines(unavailableStranded),
               ...expiredUnresolvedStatusLines(expiredUnresolvedSettlements),

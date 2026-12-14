@@ -133,7 +133,11 @@ function enterableDatapi(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
     tokenYVerified: null,
+    tokenXSymbol: null,
+    tokenYSymbol: null,
     ...overrides,
+    tokenXPriceUsd: overrides.tokenXPriceUsd ?? null,
+    tokenYPriceUsd: overrides.tokenYPriceUsd ?? null,
   };
 }
 

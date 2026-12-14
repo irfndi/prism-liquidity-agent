@@ -285,7 +285,7 @@ jobs:
       - name: Compute canary version and build dir
         id: meta
         run: |
-          NEXT=$(node -e "console.log(require('semver').inc(require('./package.json').version, 'patch'))")
+          NEXT=$(bun -e "const p = require('./package.json').version.split('.'); p[2] = String(parseInt(p[2], 10) + 1); console.log(p.join('.'))")
           TS=$(date -u +%Y%m%dT%H%M%S)
           SHA8=$(git rev-parse --short=8 HEAD)
           FULL_SHA=$(git rev-parse HEAD)

@@ -192,12 +192,13 @@ describe("sliced bin reads (BR4)", () => {
         return { pubkey: params[0], slice: params[1]?.dataSlice };
       });
       const pda71 = deriveBinArrayPda(new PublicKey(POOL), 71).toBase58();
+      // RPC dedup: getBinArray fetches bins-around ONLY (3 sliced reads).
+      // Its verified snapshot carries the active bin + price, so the old
+      // preceding memoizedActiveBin fetch (slice + slot + re-read) and the
+      // duplicate active read inside the bins fetch are gone. The bins
+      // verify re-read stays: reserves are mutable, so a torn window must
+      // still be detected (see adapter-rpc-dedupe.test.ts).
       expect(slices).toEqual([
-        // memoizedActiveBin: lbPair slice, active slot, consistency re-read
-        { pubkey: POOL, slice: { offset: 76, length: 6 } },
-        { pubkey: pda71, slice: { offset: 56 + 30 * BIN_SLOT_SIZE, length: BIN_SLOT_SIZE } },
-        { pubkey: POOL, slice: { offset: 76, length: 6 } },
-        // memoizedBinsAround: lbPair slice, ±20 window (slots 10..50), re-read
         { pubkey: POOL, slice: { offset: 76, length: 6 } },
         { pubkey: pda71, slice: { offset: 56 + 10 * BIN_SLOT_SIZE, length: 41 * BIN_SLOT_SIZE } },
         { pubkey: POOL, slice: { offset: 76, length: 6 } },

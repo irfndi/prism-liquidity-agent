@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# TLA+ verification with everystate (no Java): the ledger/halt model, the
-# EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, and the
-# TA-exhaustion gate model — each with the negative control that proves the
-# model still detects the defect it was written for. (Also called by
-# scripts/verify.sh and CI.)
+# TLA+ verification with everystate (no Java): the ledger/halt model (incl.
+# the v35 settlement-proceeds composition), the
+# EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, the
+# TA-exhaustion gate model, and the tx-history backfill watermark model —
+# each with the negative control that proves the model still detects the
+# defect it was written for. (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
@@ -64,6 +65,8 @@ run_must_fail() {
 run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities + rolling halt/override)"
 run_must_fail Ledger.tla LedgerBuggy.cfg "buggy ledger" HaltImpliesLoss
 run_must_fail Ledger.tla LedgerOverheadBuggy.cfg "buggy overhead ledger" LedgerMatchesTruePnl
+run_must_pass Ledger.tla LedgerSettlementFixed.cfg "LedgerSettlementFixed (v35 settlement composition)"
+run_must_fail Ledger.tla LedgerSettlementBuggy.cfg "buggy settlement composition" SettledMatchesComponents
 
 run_must_pass Policy.tla PolicyFixed.cfg "PolicyFixed (safety precedence, no positive-carry exit, rotation gating)"
 run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositiveCarry
@@ -75,3 +78,6 @@ run_must_fail TaExhaustion.tla TaExhaustionBuggy.cfg "buggy TA-exhaustion" NoLos
 
 run_must_pass Resilience.tla ResilienceFixed.cfg "ResilienceFixed (retry budget and circuit breaker)"
 run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDoesNotStrike
+
+run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
+run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure

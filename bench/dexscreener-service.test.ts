@@ -55,6 +55,18 @@ describe("parseDexscreenerPoolStats", () => {
     // prices the REAL volume into fees.
     expect(stats!.fees24hUsd).toBeCloseTo(4_204_820.6 * BASE_FEE_RATE);
     expect(stats!.basePriceUsd).toBeCloseTo(0.05429);
+    // #325: quote USD derived as base USD / priceNative (SOL ≈ $150.8 here).
+    expect(stats!.quotePriceUsd).toBeCloseTo(0.05429 / 0.00036);
+  });
+
+  it("nulls the derived quote price when priceNative is missing/invalid (#325)", () => {
+    const noNative = {
+      pairs: [{ ...LIVE_RESPONSE.pairs[0], priceNative: undefined }],
+    };
+    const stats = parseDexscreenerPoolStats(noNative, BASE_FEE_RATE);
+    expect(stats).not.toBeNull();
+    expect(stats!.quotePriceUsd).toBeNull();
+    expect(stats!.basePriceUsd).toBeCloseTo(0.05429);
   });
 
   it("returns null when pairs is null (the live not-found shape)", () => {
@@ -297,6 +309,9 @@ describe("DexScreener enrich path (delegates to enrichPoolFromGecko)", () => {
     expect(enriched.statsSource).toBe("geckoterminal");
     expect(enriched.hasFarm).toBeNull();
     expect(enriched.farmAprPct).toBeNull();
+    // #325: base price lands on token X; a null quote price stays unknown.
+    expect(enriched.tokenXPriceUsd).toBeCloseTo(0.05429);
+    expect(enriched.tokenYPriceUsd ?? null).toBeNull();
     expect(enriched.activeBinId).toBe(pool.activeBinId);
   });
 });

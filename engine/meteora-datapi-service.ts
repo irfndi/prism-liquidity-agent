@@ -6,9 +6,10 @@ import {
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
 } from "./services.js";
-import type { PoolState } from "./types.js";
+import { positivePriceOrNull, type PoolState } from "./types.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
+import { isMintPrefixSymbol } from "./token-metadata-cache.js";
 
 const logger = createLogger("meteora-datapi");
 
@@ -29,6 +30,8 @@ interface RawWindowMap {
 interface RawDatapiToken {
   readonly freeze_authority_disabled: unknown;
   readonly is_verified: unknown;
+  readonly symbol: unknown;
+  readonly price: unknown;
 }
 
 interface RawDatapiPoolConfig {
@@ -128,6 +131,19 @@ function readDatapiBaseFeePct(report: RawDatapiPool): number | null {
   return readNumber((config as RawDatapiPoolConfig).base_fee_pct);
 }
 
+/** Read a token symbol (trimmed), or null when absent/empty/whitespace-only. */
+function readTokenSymbol(token: RawDatapiToken | null): string | null {
+  if (token === null) return null;
+  const trimmed = (readString(token.symbol) ?? "").trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Read a token USD price (#325): finite-positive number only, else null. */
+function readTokenPrice(token: RawDatapiToken | null): number | null {
+  if (token === null) return null;
+  return positivePriceOrNull(readNumber(token.price));
+}
+
 /** Read one boolean token flag, or null when the token (or flag) is absent. */
 function readTokenFlag(
   token: RawDatapiToken | null,
@@ -177,6 +193,10 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     tokenYFreezeAuthorityDisabled: readTokenFlag(tokenY, "freeze_authority_disabled"),
     tokenXVerified: readTokenFlag(tokenX, "is_verified"),
     tokenYVerified: readTokenFlag(tokenY, "is_verified"),
+    tokenXSymbol: readTokenSymbol(tokenX),
+    tokenYSymbol: readTokenSymbol(tokenY),
+    tokenXPriceUsd: readTokenPrice(tokenX),
+    tokenYPriceUsd: readTokenPrice(tokenY),
   };
 }
 
@@ -195,6 +215,7 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
 export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats {
   const window = (label: "30m" | "1h" | "2h" | "4h" | "12h" | "24h"): number | null =>
     row.feeYieldWindows?.[label] ?? null;
+  const symbols = discoveredSymbols(row);
   return {
     address: row.address,
     name: "",
@@ -220,16 +241,44 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     tokenYFreezeAuthorityDisabled: row.tokenYFreezeDisabled ?? null,
     tokenXVerified: row.tokenXVerified ?? null,
     tokenYVerified: row.tokenYVerified ?? null,
+    tokenXSymbol: symbols.tokenXSymbol,
+    tokenYSymbol: symbols.tokenYSymbol,
+    tokenXPriceUsd: positivePriceOrNull(row.tokenXPriceUsd),
+    tokenYPriceUsd: positivePriceOrNull(row.tokenYPriceUsd),
+  };
+}
+
+function discoveredSymbols(row: DiscoveredPool) {
+  return {
+    tokenXSymbol: row.tokenXSymbol ?? null,
+    tokenYSymbol: row.tokenYSymbol ?? null,
   };
 }
 
 // ─── Pool enrichment ─────────────────────────────────────────────────────────
 
+/** Prefer the Data API symbol when the adapter's is still the mint-prefix fallback. */
+function upgradePrefixSymbol(
+  current: string,
+  mint: string,
+  datapiSymbol: string | null | undefined,
+): string {
+  // readString establishes the runtime contract: a non-string stats symbol
+  // (untyped payloads) is treated as absent instead of throwing on .trim()
+  // or leaking verbatim into PoolState.
+  const trimmed = (readString(datapiSymbol) ?? "").trim();
+  return trimmed.length > 0 && isMintPrefixSymbol(current, mint) ? trimmed : current;
+}
+
 /**
  * Replace heuristic tvl/volume/fees with real Data API values. On-chain
- * identity fields (mints, symbols, active bin, price, bin step) always come
- * from the adapter and are preserved. APR is recomputed into the engine's
- * annualized-percent convention (the API's `apr` is a daily fee/TVL rate).
+ * identity fields (mints, active bin, price, bin step) always come from the
+ * adapter and are preserved; symbols are upgraded from the Data API payload
+ * only when the adapter's symbol is still the mint-prefix fallback (brand-new
+ * tokens whose metadata had not resolved at adapter read time — the FAUCAT
+ * class: stored as "AUNQ" forever otherwise). APR is recomputed into the
+ * engine's annualized-percent convention (the API's `apr` is a daily
+ * fee/TVL rate).
  */
 export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): PoolState {
   const aprAnnualizedPct =
@@ -238,6 +287,8 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
       : pool.apr;
   return {
     ...pool,
+    tokenXSymbol: upgradePrefixSymbol(pool.tokenXSymbol, pool.tokenX, stats.tokenXSymbol),
+    tokenYSymbol: upgradePrefixSymbol(pool.tokenYSymbol, pool.tokenY, stats.tokenYSymbol),
     tvlUsd: stats.tvlUsd > 0 ? stats.tvlUsd : pool.tvlUsd,
     volume24hUsd: stats.volume24hUsd,
     fees24hUsd: stats.fees24hUsd,
@@ -253,6 +304,12 @@ export function enrichPoolWithDatapi(pool: PoolState, stats: MeteoraPoolStats): 
     // the generic binStep fee model overstates per-pool base fees ~4x.
     baseFeePct: stats.baseFeePct ?? null,
     feeYieldWindows: feeYieldWindowsFromStats(stats),
+    // Token USD prices (#325): datapi wins; a null datapi price keeps any
+    // price already on the pool (secondary enrichment upstream), else null.
+    tokenXPriceUsd:
+      positivePriceOrNull(stats.tokenXPriceUsd) ?? positivePriceOrNull(pool.tokenXPriceUsd),
+    tokenYPriceUsd:
+      positivePriceOrNull(stats.tokenYPriceUsd) ?? positivePriceOrNull(pool.tokenYPriceUsd),
   };
 }
 
@@ -292,11 +349,29 @@ export const MeteoraDatapiLive = Layer.effect(
       }
     }
 
+    // AX-PERF: outage breaker (mirrors the DexScreener client). Without it,
+    // a Data API outage made EVERY pool pay a 10 s-timeout fetch with 2
+    // retries, serialized into the scan cycle (minutes of pure waiting per
+    // cycle at 30 pools). After 3 consecutive failures the breaker opens
+    // for 30 s: calls fail through to the next stats source immediately.
+    // The counter is NOT reset on open (review M2): after expiry a single
+    // trial failure reopens immediately, instead of re-paying a full
+    // 3-failure stall sequence every cycle during a sustained outage.
+    // Only a success resets it. Per-pool HTTP 404s (delisted pool, not a
+    // provider outage) never count toward the breaker.
+    const BREAKER_FAILURE_THRESHOLD = 3;
+    const BREAKER_OPEN_MS = 30_000;
+    let consecutiveFailures = 0;
+    let breakerOpenUntilMs = 0;
+
     const getPoolData = (poolAddress: string): Effect.Effect<MeteoraPoolStats | null, never> => {
       prunePoolStatsCache();
       const cached = poolStatsCache.get(poolAddress);
       if (cached && Date.now() - cached.fetchedAt < POOL_STATS_CACHE_TTL_MS) {
         return Effect.succeed(cached.stats);
+      }
+      if (Date.now() < breakerOpenUntilMs) {
+        return Effect.succeed(null);
       }
       const url = `${baseUrl}/pools/${poolAddress}`;
       const fetchJson = retryEffectWithBackoff(
@@ -326,11 +401,20 @@ export const MeteoraDatapiLive = Layer.effect(
         }),
         Effect.tap((stats) =>
           Effect.sync(() => {
+            consecutiveFailures = 0;
+            breakerOpenUntilMs = 0;
             poolStatsCache.set(poolAddress, { stats, fetchedAt: Date.now() });
           }),
         ),
         Effect.catch((err) =>
           Effect.sync(() => {
+            const isPoolNotFound = err instanceof Error && err.message.includes("HTTP 404");
+            if (!isPoolNotFound) {
+              consecutiveFailures++;
+              if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+                breakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
+              }
+            }
             logger.warn("Meteora Data API unavailable — falling back to heuristic pool stats", {
               pool: poolAddress,
               error: String(err),

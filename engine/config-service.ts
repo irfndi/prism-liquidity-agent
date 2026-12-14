@@ -1101,6 +1101,19 @@ export interface AppConfig {
    *  fixtures that omit it keep compiling; absent = adopt. */
   readonly reconcileAdoptExternalPositions?: boolean;
 
+  /** TX-history backfill master switch (default false). When on (live only),
+   *  a periodic sweep replays wallet signatures to recover DLMM positions that
+   *  opened AND closed between reconciles (or during downtime) as closed rows
+   *  with NULL realized PnL. Optional so standalone fixtures keep compiling. */
+  readonly txHistoryReconcileEnabled?: boolean;
+  /** Backfill lookback window in days (default 30). */
+  readonly txHistoryLookbackDays?: number;
+  /** Minimum interval between backfill sweeps in ms (default 3600000). */
+  readonly txHistoryIntervalMs?: number;
+  /** Signature cap per sweep (default 5000); a capped sweep never advances
+   *  the watermark. */
+  readonly txHistoryMaxSigsPerSweep?: number;
+
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
   /** Master switch for proactive Telegram alerts. Default true; delivery only
    *  happens when the user registered and linked Telegram (server-side). */
@@ -1487,6 +1500,10 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TRAILING_STOP_CONFIRM_CYCLES",
   "TRAILING_STOP_PCT",
   "TVL_DROP_EXIT_PCT",
+  "TX_HISTORY_INTERVAL_MS",
+  "TX_HISTORY_LOOKBACK_DAYS",
+  "TX_HISTORY_MAX_SIGS_PER_SWEEP",
+  "TX_HISTORY_RECONCILE_ENABLED",
   "UPDATE_ALLOW_DIRTY",
   "UPDATE_CHANNEL",
   "UPDATE_CHECK_INTERVAL_MS",
@@ -2051,7 +2068,15 @@ const loadConfig = Effect.gen(function* () {
   const rpcMinIntervalMs = yield* validatedNumber("RPC_MIN_INTERVAL_MS", 0, 250, 10_000);
   // DLMM.create costs 1-2 Solana RPC reads per pool; the lbPair immutable
   // fields do not change, so a longer TTL skips re-creation on repeat cycles.
-  const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 300_000, 3_600_000);
+  // AX-PERF: default 300s → 1800s. The cached DLMM instance's consumed
+  // fields (mints, binStep, decimals) are immutable on-chain; dynamic
+  // values (active bin, bins, reserves, position values) are read fresh
+  // via the sliced-RPC paths and never served from this cache, and the
+  // tx-building paths (ENTER, both REBALANCEs) call refetchStates() on
+  // the cached instance before building instructions, so a stale
+  // lbPair.activeId can never reach a deposit/rebalance. A 30-min TTL
+  // cuts SDK create crawls ~6x on cold-pool rotations.
+  const dlmmCacheTtlMs = yield* validatedNumber("DLMM_CACHE_TTL_MS", 60_000, 1_800_000, 3_600_000);
   const paperTrading = yield* validatedBoolean("PAPER_TRADING", true);
   const wireMeterEnabled = yield* validatedBoolean("PRISM_WIRE_METER", true);
   const autonomousTokenModeRaw = yield* Config.String("AUTONOMOUS_TOKEN_MODE").pipe(
@@ -2596,6 +2621,20 @@ const loadConfig = Effect.gen(function* () {
   const reconcileAdoptExternalPositions = yield* validatedBoolean(
     "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
     true,
+  );
+  const txHistoryReconcileEnabled = yield* validatedBoolean("TX_HISTORY_RECONCILE_ENABLED", false);
+  const txHistoryLookbackDays = yield* validatedNumber("TX_HISTORY_LOOKBACK_DAYS", 1, 30, 365);
+  const txHistoryIntervalMs = yield* validatedNumber(
+    "TX_HISTORY_INTERVAL_MS",
+    60_000,
+    3_600_000,
+    86_400_000,
+  );
+  const txHistoryMaxSigsPerSweep = yield* validatedNumber(
+    "TX_HISTORY_MAX_SIGS_PER_SWEEP",
+    100,
+    5000,
+    50_000,
   );
   const copySignalsEnabled = yield* validatedBoolean("COPY_SIGNALS_ENABLED", false);
   const copySignalsEndpoint = yield* Config.String("COPY_SIGNALS_ENDPOINT").pipe(
@@ -3574,6 +3613,10 @@ const loadConfig = Effect.gen(function* () {
     poolPnlKillSwitchConsecCooldownMs,
     farmRewardsEnabled,
     reconcileAdoptExternalPositions,
+    txHistoryReconcileEnabled,
+    txHistoryLookbackDays,
+    txHistoryIntervalMs,
+    txHistoryMaxSigsPerSweep,
     alertsEnabled,
     alertCooldownMinutes,
     alertFeeMilestoneUsd,

@@ -98,8 +98,13 @@ import {
   liveCloseSwapComponentUsd,
   type LiveCloseCostsParams,
   paperCloseCostsUsd,
+  resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
+  stableDailyFeesUsd,
+  valueBinsUsd,
+  type PaperAccrualResolution,
+  type ValuedBinUsd,
 } from "./fee-capture.js";
 import { advanceScreenedCandidates } from "./candidate-discovery.js";
 import {
@@ -158,6 +163,7 @@ import {
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
   paperClmmMarkUsd,
+  quoteAdjustedUsdValue,
   solPriceOrNull,
 } from "./pnl.js";
 import {
@@ -226,6 +232,7 @@ import {
   type EntryPrepApi,
   type EntryPreparationOutcome,
   type EntryPreparationReceipt,
+  type JsonValue,
 } from "./services.js";
 import {
   MeteoraDatapiLive,
@@ -240,7 +247,11 @@ import {
   detectDepegAndLiquidityDrain,
   type DepegLiquiditySignals,
 } from "./depeg-liquidity-detector.js";
-import { consultTokenRisks, type TokenRiskSignal } from "./token-risk-service.js";
+import {
+  consultTokenRisks,
+  prefetchTokenRisks,
+  type TokenRiskSignal,
+} from "./token-risk-service.js";
 import { CopySignalLive, applyCopySignalBoost } from "./copy-trading-signals.js";
 import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
@@ -254,7 +265,7 @@ import {
   hotWindowDayKey,
   type VolumeSpikeResult,
 } from "./hot-window.js";
-import { evaluateChurnGuard, type ChurnEntry } from "./churn-guard.js";
+import { evaluateChurnGuard, utcDayStart, type ChurnEntry } from "./churn-guard.js";
 import {
   applyMintAuthorityRunnerCap,
   launchEntrySizeUsd,
@@ -282,7 +293,12 @@ import type {
   SettlementJobRecord,
   TokenCandidateRecord,
 } from "./types.js";
-import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import {
+  hasMeasuredFees,
+  hasMeasuredVolume,
+  poolQuotePriceUsd,
+  positivePriceOrNull,
+} from "./types.js";
 import { pnlAuditAlarmFindings } from "./pnl-audit.js";
 import {
   buildHotEnterReasoning,
@@ -322,6 +338,7 @@ import {
 } from "./entry-backoff.js";
 import { computeCooldownForExit, nextOorExitCount } from "./cooldown.js";
 import {
+  applyEmptyReapBaselineCorrection,
   loadDailyEquityBaseline,
   oldestActiveSettlementAgeMs,
   persistDailyEquityBaseline,
@@ -345,6 +362,14 @@ import {
   freeEntrySolLamports,
   hasNativeSolLeg,
 } from "./entry-sol-budget.js";
+import { isMintPrefixSymbol } from "./token-metadata-cache.js";
+import {
+  createHttpTxHistoryChain,
+  runTxHistorySweep,
+  shouldRunTxHistorySweep,
+  type TxHistoryDb,
+} from "./tx-history-reconcile.js";
+import { resolveHeliusEnhancedHost } from "./helius-host.js";
 
 const logger = createLogger("program");
 const idleRedeployLogger = createLogger("idle-redeploy");
@@ -1003,16 +1028,34 @@ function hasKnownEntryLegs(pos: PositionRecord, pool: PoolState): boolean {
   );
 }
 
+/**
+ * Reprice a legacy (quote-units) HODL figure into USD (#325) so it stays
+ * comparable to the quote-adjusted paper mark it is subtracted from (IL
+ * dominance) or returned as (fallback mark). Legacy rows without a stamped
+ * valuation anchor keep the exact legacy figure. After a rebalance the
+ * anchor quote is the rebalance print's, so the entry-leg HODL scales from
+ * there — the same approximation class as the entry-leg fallback itself.
+ */
+function quoteAdjustedHodlUsd(pos: PositionRecord, pool: PoolState, hodlLegacyUsd: number): number {
+  if (positivePriceOrNull(pos.valuationAnchorPriceUsd) === null) return hodlLegacyUsd;
+  return quoteAdjustedUsdValue(
+    hodlLegacyUsd,
+    pos.valuationAnchorQuotePriceUsd,
+    poolQuotePriceUsd(pool),
+  );
+}
+
 export function estimatePositionValue(pos: PositionRecord, pool: PoolState): number {
   if (!hasKnownEntryLegs(pos, pool)) return pos.depositedUsd;
   // SAFETY: hasKnownEntryLegs proved every leg non-null; the ?? 0 legs are dead
   // fallbacks that keep the typechecker honest without narrowing assertions.
-  const hodl = computeHodlValueUsd(
+  const hodlLegacy = computeHodlValueUsd(
     pos.entryAmountXUsd ?? 0,
     pos.entryAmountYUsd ?? 0,
     pos.entryPriceUsd ?? 0,
     pool.currentPrice,
   );
+  const hodl = hodlLegacy === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacy);
   if (hodl !== null && Number.isFinite(hodl) && hodl > 0) return hodl;
   return pos.depositedUsd;
 }
@@ -1025,22 +1068,25 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TA_PENDING_READ_TIMEOUT = "2 seconds";
 
 /**
- * Paper notional-fee accrual for one cycle (A4 paper/live parity). A paper
- * position never claims on-chain, so it accrues its concentration-aware share
- * of the pool's REAL 24h fees while the active bin sits in range — a narrow
- * $10 leg earns more per cycle than a wide $10 leg on the same pool, matching
- * live concentrated-liquidity behavior. Pure and guard-first: heuristic pools
- * (fees24h null/NaN/<=0) and dead TVL accrue 0 — never fabricate. The elapsed
- * window resolves to one scan interval on the first cycle for a position, and
- * is capped at 2× the scan interval afterwards so a long downtime cannot dump
- * a lump of fees into a single cycle. `inRange` is a binary gate (active bin
- * inside [lower, upper]), not a partial weight. Time out of range accrues
- * nothing; the separate churn/IL cost belongs to the position mark, not here.
- * Gross by design: conversion/harvest/round-trip costs are debited ONCE at
- * close (paperCloseCostsUsd) so floored per-cycle netting can never make
- * excess costs disappear — reported expectancy prices the full cost load.
+ * Paper notional-fee accrual for one cycle (A4 paper/live parity, #324
+ * measured share). A paper position never claims on-chain, so it accrues its
+ * share of the pool's REAL fees while the active bin sits in range. The share
+ * + fee base resolve down the chain in `resolvePaperAccrualShare`
+ * (fee-capture.ts): measured per-bin share × trailing-24h fees when bin
+ * reserves could be valued, else stable-window fees × capped concentration,
+ * else the legacy uncapped path unchanged. Pure and guard-first: no usable
+ * fee base (fees24h and stable both absent/invalid) or dead TVL on a
+ * TVL-divided tier accrues 0 — never fabricate. The elapsed window resolves
+ * to one scan interval on the first cycle for a position, and is capped at
+ * 2× the scan interval afterwards so a long downtime cannot dump a lump of
+ * fees into a single cycle. `inRange` is a binary gate (active bin inside
+ * [lower, upper]), not a partial weight. Time out of range accrues nothing;
+ * the separate churn/IL cost belongs to the position mark, not here. Gross by
+ * design: conversion/harvest/round-trip costs are debited ONCE at close
+ * (paperCloseCostsUsd) so floored per-cycle netting can never make excess
+ * costs disappear — reported expectancy prices the full cost load.
  */
-export function computePaperFeeAccrualUsd(input: {
+export interface PaperFeeAccrualInput {
   readonly fees24hUsd: number | null | undefined;
   readonly tvlUsd: number;
   readonly depositedUsd: number;
@@ -1054,22 +1100,75 @@ export function computePaperFeeAccrualUsd(input: {
   readonly rangeHalfWidthBins?: number | undefined;
   /** DLMM bin step in basis points. Absent → flat TVL slice (legacy). */
   readonly binStep?: number | undefined;
-}): number {
-  const fees24hUsd = input.fees24hUsd;
-  if (
-    fees24hUsd == null ||
-    !Number.isFinite(fees24hUsd) ||
-    fees24hUsd <= 0 ||
-    !(input.tvlUsd > 0) ||
-    !(input.depositedUsd > 0)
-  ) {
-    return 0;
-  }
+  /** Stable daily fee estimate (stableDailyFeesUsd); absent/null → legacy tier. */
+  readonly stableDailyFeesUsd?: number | null | undefined;
+  /**
+   * USD-valued bin reserves (valueBinsUsd). Null/absent when reserves were
+   * not fetched or could not be priced — the measured tier then falls back.
+   */
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+}
+
+/** CLAIM-event metadata recorded for every paper accrual (#324 auditability). */
+export interface PaperAccrualEventMetadata {
+  readonly [key: string]: JsonValue;
+  kind: string;
+  share: number;
+  baseFeesUsd: number;
+  source: string;
+  poolPerBinUsd: number | null;
+  rangeBinsUsd: number | null;
+  positionPerBinUsd: number;
+  concentration: number | null;
+  binsFallbackReason?: string;
+}
+
+export interface PaperFeeAccrualDetail {
+  readonly accrualUsd: number;
+  /** Share/base resolution behind the accrual (null when guarded out entirely). */
+  readonly resolution: PaperAccrualResolution | null;
+  readonly windowMs: number;
+}
+
+/** A usable daily fee base: finite and non-negative, else unknown (null). */
+function validDailyFeeBase(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function computePaperFeeAccrualDetailed(input: PaperFeeAccrualInput): PaperFeeAccrualDetail {
   const windowMs = resolvePaperAccrualWindowMs(input);
-  if (!(windowMs > 0)) return 0;
-  const share = resolvePaperFeeShare(input);
-  if (!(share > 0)) return 0;
-  return fees24hUsd * share * (windowMs / DAY_MS);
+  const feesBase = validDailyFeeBase(input.fees24hUsd);
+  const stableBase = validDailyFeeBase(input.stableDailyFeesUsd);
+  if (!(input.depositedUsd > 0) || !(windowMs > 0) || (feesBase === null && stableBase === null)) {
+    return { accrualUsd: 0, resolution: null, windowMs };
+  }
+  const resolution = resolvePaperAccrualShare({
+    fees24hUsd: feesBase ?? 0,
+    stableDailyFeesUsd: stableBase,
+    tvlUsd: input.tvlUsd,
+    positionSizeUsd: input.depositedUsd,
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    activeBinId: input.activeBinId,
+    rangeHalfWidthBins: input.rangeHalfWidthBins,
+    binStep: input.binStep,
+    valuedBins: input.valuedBins,
+  });
+  // Non-measured shares divide by TVL: dead TVL accrues nothing (legacy guard).
+  // The measured tier competes against bin reserves, so TVL is not consulted.
+  if (resolution.source !== "measured" && !(input.tvlUsd > 0)) {
+    return { accrualUsd: 0, resolution, windowMs };
+  }
+  const accrual = resolution.baseFeesUsd * resolution.share * (windowMs / DAY_MS);
+  return {
+    accrualUsd: Number.isFinite(accrual) && accrual > 0 ? accrual : 0,
+    resolution,
+    windowMs,
+  };
+}
+
+export function computePaperFeeAccrualUsd(input: PaperFeeAccrualInput): number {
+  return computePaperFeeAccrualDetailed(input).accrualUsd;
 }
 
 /** Accrual window: one scan interval on the first cycle, capped at 2× after (0 when invalid). */
@@ -1616,17 +1715,81 @@ function syncDriftedPositionRange(
   });
 }
 
+/** Stored symbol rewritten only when it is a mint-prefix fallback and the
+ *  resolved symbol is a real one (mirrors the CLI enrichment rule). */
+function resolvedSymbolOrStored(stored: string, resolved: string, mint: string): string {
+  if (!isMintPrefixSymbol(stored, mint)) return stored;
+  return isMintPrefixSymbol(resolved, mint) ? stored : resolved;
+}
+
+/** A mint-prefix fallback is exactly 4 chars (`mint.slice(0, 4)`). */
+function hasPotentialPrefixSymbol(pos: PositionRecord): boolean {
+  return pos.tokenXSymbol.length === 4 || pos.tokenYSymbol.length === 4;
+}
+
+/**
+ * Symbol rewrite for one tracked position: a symbol snapshotted at adoption
+ * time as a mint prefix (`6GmA…`) is never rewritten by range sync, so the
+ * row stays prefix-invisible forever. When either stored symbol could be a
+ * prefix, fetch the pool once (deduped per reconcile via `poolCache`), verify
+ * against the pool's mints, and persist the resolved symbols onto the current
+ * tracked record (preserving any range sync applied just before).
+ */
+function syncPrefixSymbols(
+  adapter: AdapterApi,
+  db: DbApi,
+  trackedPositions: Map<string, PositionRecord>,
+  tracked: PositionRecord,
+  poolCache: Map<string, PoolState | null>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    if (!hasPotentialPrefixSymbol(tracked)) return;
+    let pool = poolCache.get(tracked.poolAddress);
+    if (pool === undefined) {
+      pool = yield* adapter
+        .getPoolState(tracked.poolAddress)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      poolCache.set(tracked.poolAddress, pool);
+    }
+    if (pool === null) return;
+    const key = trackedPositions.has(tracked.positionId)
+      ? tracked.positionId
+      : (tracked.positionPubKey ?? tracked.positionId);
+    const current = trackedPositions.get(key) ?? tracked;
+    const tokenXSymbol = resolvedSymbolOrStored(
+      current.tokenXSymbol,
+      pool.tokenXSymbol,
+      pool.tokenX,
+    );
+    const tokenYSymbol = resolvedSymbolOrStored(
+      current.tokenYSymbol,
+      pool.tokenYSymbol,
+      pool.tokenY,
+    );
+    if (tokenXSymbol === current.tokenXSymbol && tokenYSymbol === current.tokenYSymbol) return;
+    console.warn(
+      `Reconciling: position ${current.positionId} on ${current.poolAddress} token symbols rewritten from mint-prefix (${current.tokenXSymbol}/${current.tokenYSymbol} → ${tokenXSymbol}/${tokenYSymbol})`,
+    );
+    const updated: PositionRecord = { ...current, tokenXSymbol, tokenYSymbol };
+    trackedPositions.set(key, updated);
+    yield* persist(`savePosition ${updated.positionId}`, db.savePosition(updated));
+  });
+}
+
 /** Pubkeys already warned about as unadopted external positions this process,
  *  so the adoption-disabled skip does not warn + memory-spam every cycle. */
 const unadoptedExternalWarnedPubkeys = new Set<string>();
 
 /** External-position adoption decision: any-pool adoption
- *  (`RECONCILE_ADOPT_EXTERNAL_POSITIONS`, default on) or a scan-set pool. */
+ *  (`RECONCILE_ADOPT_EXTERNAL_POSITIONS`, default on) or a scan-set pool —
+ *  but NEVER in paper mode, where a wallet key must not leak live chain
+ *  positions into the paper book even on scan-set pools. */
 function shouldAdoptExternalPosition(
   adoptExternalPositions: boolean,
   poolInScanSet: boolean,
+  paperMode = false,
 ): boolean {
-  return adoptExternalPositions || poolInScanSet;
+  return !paperMode && (adoptExternalPositions || poolInScanSet);
 }
 
 /** One-time-per-pubkey warning (+ memory entry) for an external position
@@ -1750,6 +1913,7 @@ function reconcileUntrackedPosition(
   watchedPoolSet: ReadonlySet<string>,
   adoptExternalPositions: boolean,
   onChainPos: ReconcilablePosition,
+  paperMode = false,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const lowerBinId = onChainPos.lowerBinId;
@@ -1767,7 +1931,7 @@ function reconcileUntrackedPosition(
       upperBinId,
     };
     const poolInScanSet = watchedPoolSet.has(onChainPos.poolAddress);
-    if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet)) {
+    if (shouldAdoptExternalPosition(adoptExternalPositions, poolInScanSet, paperMode)) {
       yield* discoverExternalPosition(
         adapter,
         db,
@@ -1790,6 +1954,7 @@ export function reconcilePositions(
   trackedPositions: Map<string, PositionRecord>,
   poolsToScan: ReadonlyArray<string>,
   adoptExternalPositions = true,
+  paperMode = false,
 ): Effect.Effect<PositionReconcileResult> {
   return Effect.gen(function* () {
     const walletAddress = resolveReconcileWallet(adapter);
@@ -1848,6 +2013,7 @@ export function reconcilePositions(
       yield* pruneExternallyClosedPositions(db, memory, trackedPositions, onChainByPubkey);
     }
 
+    const symbolPoolCache = new Map<string, PoolState | null>();
     for (const onChainPos of reconcilablePositions) {
       const tracked = trackedPositions.get(onChainPos.positionPubKey);
       if (tracked) {
@@ -1859,6 +2025,10 @@ export function reconcilePositions(
         // mutate a tracked position's range from a possibly-stale third-party
         // view — the chain read is the only authority that adjusts it.
         yield* syncDriftedPositionRange(db, memory, trackedPositions, tracked, onChainPos, source);
+        // Mint-prefix symbols snapshotted at adoption are rewritten from the
+        // pool's current mints/symbols (pool state is adapter-fetched, so this
+        // is safe on either reconcile source).
+        yield* syncPrefixSymbols(adapter, db, trackedPositions, tracked, symbolPoolCache);
         continue;
       }
       yield* reconcileUntrackedPosition(
@@ -1870,6 +2040,7 @@ export function reconcilePositions(
         watchedPoolSet,
         adoptExternalPositions,
         onChainPos,
+        paperMode,
       );
     }
 
@@ -2140,6 +2311,7 @@ function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
     valuationAnchorPriceUsd: pool.currentPrice,
     valuationAnchorBinId: input.activeBinId,
     valuationAnchorValueUsd: input.depositedUsd,
+    valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
   };
 }
 
@@ -2642,9 +2814,9 @@ function executePaperExit(
         error: `Skipping EXIT for live position in paper mode: ${pos.positionId}`,
       };
     }
-    const positionEvents = deps.db.getPositionEvents
+    const positionEvents = deps.db.getPositionEventsByPosition
       ? yield* deps.db
-          .getPositionEvents(decision.poolAddress)
+          .getPositionEventsByPosition(pos.positionId)
           .pipe(Effect.catch(() => Effect.succeed([])))
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
@@ -2759,6 +2931,7 @@ function buildPaperRebalancedPosition(
           valuationAnchorPriceUsd: pool.currentPrice,
           valuationAnchorBinId: pool.activeBinId,
           valuationAnchorValueUsd: scaled.currentValueUsd,
+          valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
         };
       }
       const edgePrice =
@@ -2769,12 +2942,14 @@ function buildPaperRebalancedPosition(
           valuationAnchorPriceUsd: pool.currentPrice,
           valuationAnchorBinId: pool.activeBinId,
           valuationAnchorValueUsd: scaled.currentValueUsd,
+          valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
         };
       }
       return {
         valuationAnchorPriceUsd: edgePrice,
         valuationAnchorBinId: params.newLowerBinId,
         valuationAnchorValueUsd: scaled.currentValueUsd,
+        valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
       };
     })(),
     lastRebalanceAt: Date.now(),
@@ -2903,6 +3078,8 @@ export function executePaper(
     tokenYSymbol: string;
     tokenX?: string;
     tokenY?: string;
+    /** Quote-token (token Y) USD price (#325); absent/null = unknown. */
+    tokenYPriceUsd?: number | null | undefined;
     currentPrice: number;
   },
   signalTimestamp?: number,
@@ -3500,6 +3677,7 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     valuationAnchorPriceUsd: pool.currentPrice,
     valuationAnchorBinId: pool.activeBinId,
     valuationAnchorValueUsd: input.depositedUsd,
+    valuationAnchorQuotePriceUsd: poolQuotePriceUsd(pool),
     entryOverheadUsd: input.entryOverheadUsd,
   };
 }
@@ -3895,6 +4073,25 @@ function preparePendingClose(
   });
 }
 
+/**
+ * Confirmed exit-operation row. The planned row keyed tokenX from the scan
+ * pool (adapter mints are only known after the close), so correct it to the
+ * authoritative lbPair mint the withdrawal was measured against when the
+ * adapter reported one.
+ */
+function confirmedExitOperation(
+  exitOperation: ExecutionOperationRecord,
+  result: LiveExitResultData,
+): ExecutionOperationRecord {
+  const confirmed: ExecutionOperationRecord = {
+    ...exitOperation,
+    status: "confirmed",
+    txSignature: result.txSignature,
+    updatedAt: Date.now(),
+  };
+  return result.tokenXMint ? { ...confirmed, tokenMint: result.tokenXMint } : confirmed;
+}
+
 /** Run the on-chain EXIT + confirm/fail bookkeeping for a live position row. */
 function runLiveExitPosition(
   deps: LiveExecDeps,
@@ -3941,12 +4138,7 @@ function runLiveExitPosition(
     const exitResultData = exitResult.result;
     if (exited) deps.trackedPositions.delete(pos.positionId);
     if (exitOperation && exitResult.result) {
-      const confirmedOperation = {
-        ...exitOperation,
-        status: "confirmed" as const,
-        txSignature: exitResult.result.txSignature,
-        updatedAt: Date.now(),
-      };
+      const confirmedOperation = confirmedExitOperation(exitOperation, exitResult.result);
       yield* deps.db
         .saveExecutionOperation(confirmedOperation)
         .pipe(Effect.catch(() => Effect.void));
@@ -4007,34 +4199,101 @@ function warnUnpricedExit(
     : Effect.void;
 }
 
-/** Positive exit attributions: withdrawn legs + known-mint rewards above zero. */
-function positiveAttributions(exitResultData: LiveExitResultData, tokenX: string, tokenY: string) {
+/** True for a parseable atomic amount strictly above zero. */
+function isPositiveAtomic(amountAtomic: string | undefined): boolean {
+  if (amountAtomic === undefined) return false;
+  try {
+    return BigInt(amountAtomic) > 0n;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when a POSITIVE withdrawn leg's adapter (lbPair) mint is absent or
+ * disagrees with the scan pool mint. Settlement attribution keys jobs by the
+ * adapter mints, so a disagreement must fail closed to the plain ledger
+ * close — never guess which mint a measured amount belongs to (field
+ * forensic 2026-12-13: scan-minted jobs substituted GM8Eys… for the
+ * withdrawn STONK/BP legs while the amounts were exact).
+ */
+function settlementMintMismatch(
+  exitResultData: LiveExitResultData,
+  tokenX: string,
+  tokenY: string,
+): boolean {
+  const legs = [
+    {
+      scanMint: tokenX,
+      adapterMint: exitResultData.tokenXMint,
+      amountAtomic: exitResultData.withdrawnXAtomic,
+    },
+    {
+      scanMint: tokenY,
+      adapterMint: exitResultData.tokenYMint,
+      amountAtomic: exitResultData.withdrawnYAtomic,
+    },
+  ];
+  return legs.some((leg) => isPositiveAtomic(leg.amountAtomic) && leg.adapterMint !== leg.scanMint);
+}
+
+/** Structured warn + warning-memory audit note for a mint-mismatch fallback. */
+function warnSettlementMintMismatch(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pos: PositionRecord,
+  attribution: LiveAttributionInputs,
+): Effect.Effect<void, never> {
+  const content = `EXIT on ${decision.poolAddress} closed with scan-pool mints disagreeing with the adapter lbPair mints for a positive withdrawn leg — settlement attribution skipped, ledger close booked`;
+  logger.warn(`[settlement-mint-mismatch] ${content}`, {
+    pool: decision.poolAddress,
+    position: pos.positionId,
+    scanTokenX: attribution.tokenX,
+    scanTokenY: attribution.tokenY,
+    adapterTokenX: attribution.exitResultData.tokenXMint ?? null,
+    adapterTokenY: attribution.exitResultData.tokenYMint ?? null,
+  });
+  return deps.memory
+    ? deps.memory
+        .upsert({ category: "warning", content, poolAddress: decision.poolAddress })
+        .pipe(Effect.catch(() => Effect.void))
+    : Effect.void;
+}
+
+/**
+ * Positive exit attributions: withdrawn legs + known-mint rewards above zero.
+ * Leg mints are the ADAPTER's lbPair mints (the mints the amounts were
+ * measured against); callers gate on `settlementMintMismatch` first, so a
+ * positive leg reaching here always carries a verified adapter mint.
+ */
+function positiveAttributions(exitResultData: LiveExitResultData) {
   const withdrawnLegs = [
-    { mint: tokenX, amountAtomic: exitResultData.withdrawnXAtomic ?? "0" },
-    { mint: tokenY, amountAtomic: exitResultData.withdrawnYAtomic ?? "0" },
-  ].filter(({ mint }) => mint !== SOL_MINT);
+    { mint: exitResultData.tokenXMint, amountAtomic: exitResultData.withdrawnXAtomic ?? "0" },
+    { mint: exitResultData.tokenYMint, amountAtomic: exitResultData.withdrawnYAtomic ?? "0" },
+  ].filter(
+    (leg): leg is { mint: string; amountAtomic: string } =>
+      leg.mint !== undefined && leg.mint !== SOL_MINT,
+  );
   return [
     ...withdrawnLegs,
     ...(exitResultData.sweptRewards ?? [])
       .filter((reward) => reward.mint !== "unknown")
       .map((reward) => ({ mint: reward.mint, amountAtomic: String(reward.amountAtomic) })),
-  ].filter(({ amountAtomic }) => {
-    try {
-      return BigInt(amountAtomic) > 0n;
-    } catch {
-      return false;
-    }
-  });
+  ].filter(({ amountAtomic }) => isPositiveAtomic(amountAtomic));
 }
 
-/** Withdrawn atomic of the SOL pool leg, or "0" when neither leg is SOL. */
+/**
+ * Withdrawn atomic of the SOL pool leg, or "0" when neither leg is SOL.
+ * Adapter lbPair mints win when present; the scan-mint fallback only decides
+ * zero legs (the mismatch gate owns positive legs before attribution runs).
+ */
 function withdrawnSolLegAtomic(
   exitResultData: LiveExitResultData,
   tokenX: string,
   tokenY: string,
 ): string | undefined {
-  if (tokenX === SOL_MINT) return exitResultData.withdrawnXAtomic;
-  if (tokenY === SOL_MINT) return exitResultData.withdrawnYAtomic;
+  if ((exitResultData.tokenXMint ?? tokenX) === SOL_MINT) return exitResultData.withdrawnXAtomic;
+  if ((exitResultData.tokenYMint ?? tokenY) === SOL_MINT) return exitResultData.withdrawnYAtomic;
   return "0";
 }
 
@@ -4221,7 +4480,7 @@ function settleLiveExitAttribution(
       tokenY,
       liveCycleSolPriceUsd(deps),
     );
-    const attributable = positiveAttributions(exitResultData, tokenX, tokenY);
+    const attributable = positiveAttributions(exitResultData);
     let settlementPersisted = true;
     for (const item of attributable) {
       settlementPersisted = yield* persistExitSettlement(
@@ -4761,6 +5020,53 @@ function recordSignalOutcomeIfKnown(
   return db
     .recordSignalOutcome(entrySignalSnapshotId, realizedPnlUsd)
     .pipe(Effect.catch(() => Effect.void));
+}
+
+/**
+ * AX-PERF: persist the signal snapshot for ENTER decisions only. Outcome
+ * labelling reaches a snapshot exclusively via an ENTER's
+ * entrySignalSnapshotId (recordSignalOutcomeIfKnown at close), and
+ * evolution trains on labelled outcomes — HOLD/REBALANCE/EXIT rows were
+ * written every cycle and never read back. Non-ENTER resolves null (the
+ * cancelled/held paths never consume an id).
+ */
+function saveSignalSnapshotForDecision(
+  db: DbApi,
+  input: {
+    readonly action: ActionType;
+    readonly poolAddress: string;
+    readonly timestamp: number;
+    readonly metrics: PoolMetrics;
+    readonly tvlUsd: number;
+    readonly volatilityStddev: number;
+    readonly binStep: number;
+    readonly confidence: number;
+    readonly positionMode: string | null;
+  },
+): Effect.Effect<number | null, never> {
+  if (input.action !== "ENTER") return Effect.succeed(null);
+  return db
+    .saveSignalSnapshot({
+      poolAddress: input.poolAddress,
+      timestamp: input.timestamp,
+      feeIlRatio: input.metrics.feeIlRatio,
+      volumeAuthenticity: input.metrics.volumeAuthenticity,
+      binUtilization: input.metrics.binUtilization,
+      tvlUsd: input.tvlUsd,
+      tvlVelocity: input.metrics.tvlVelocity,
+      volatilityStddev: input.volatilityStddev,
+      binStep: input.binStep,
+      action: input.action,
+      confidence: input.confidence,
+      positionMode: input.positionMode,
+      // Provenance known-flags (v34): evolution must not train on modeled
+      // values — fee/IL known only when datapi-measured, volume when the
+      // source is measured, bin util when stocked bins were observed.
+      feeIlKnown: hasMeasuredFees(input.metrics),
+      volumeAuthKnown: hasMeasuredVolume(input.metrics),
+      binUtilKnown: input.metrics.binUtilizationKnown,
+    })
+    .pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
 /** Pricing provenance for an unpriced exit (rent unknown vs value unknown). */
@@ -5937,6 +6243,7 @@ function buildRebalancedRecord(
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
   resultPubkey: string,
   activeBinId?: number,
+  valuationAnchorQuotePriceUsd?: number | null,
 ): PositionRecord {
   const topUpUsd = rebalanceParams.topUpUsd ?? 0;
   const scaled = applyCompoundToCostBasis({
@@ -5968,6 +6275,7 @@ function buildRebalancedRecord(
           valuationAnchorPriceUsd: currentPrice,
           valuationAnchorBinId: activeBinId,
           valuationAnchorValueUsd: scaled.currentValueUsd,
+          valuationAnchorQuotePriceUsd: valuationAnchorQuotePriceUsd ?? null,
         }
       : undefined),
     lastFeeClaimAt: Date.now(),
@@ -6051,6 +6359,7 @@ function executeLiveRebalance(
         rebalanceParams,
         rebalanceResult.result.positionPubKey,
         pool.activeBinId,
+        poolQuotePriceUsd(pool),
       );
       if (updated.positionId !== pos.positionId) {
         // Defensive re-key: the SDK preserves the account, but if the
@@ -6144,6 +6453,16 @@ function liveAttributionInputs(
   return { autonomous, pos, exitResultData, tokenX, tokenY };
 }
 
+/** Fire the empty-reap baseline correction hook when a close proved empty. */
+function fireEmptyReapBaselineHook(
+  deps: LiveExecDeps,
+  pos: PositionRecord,
+  exitResultData: LiveExitResultData | null,
+): Effect.Effect<void, never> {
+  if (exitResultData?.isEmptyReap !== true || deps.onEmptyReap === undefined) return Effect.void;
+  return deps.onEmptyReap({ markUsd: pos.currentValueUsd });
+}
+
 /** Live EXIT: rotation-arm gate, planned op, on-chain close, settlement/ledger paths. */
 function executeLiveExit(
   deps: LiveExecDeps,
@@ -6177,6 +6496,11 @@ function executeLiveExit(
         pendingVerification: pos.closePendingVerificationAt != null,
       };
     }
+    // Phantom-mark exclusion: an empty reap proves the position held zero
+    // liquidity on-chain, so its last mark was never wallet equity. Correct
+    // the daily baseline now (before either close path settles) so the
+    // mark's disappearance cannot false-trigger the daily drawdown pause.
+    yield* fireEmptyReapBaselineHook(deps, pos, exitResultData);
     const autonomous = deps.autonomous;
     const attribution = liveAttributionInputs(
       autonomous,
@@ -6186,20 +6510,30 @@ function executeLiveExit(
       pool.tokenY,
     );
     if (attribution) {
-      const settled = yield* settleLiveExitAttribution(
-        deps,
-        decision,
-        pool,
-        attribution.pos,
-        attribution.exitResultData,
-        attribution.tokenX,
-        attribution.tokenY,
-        attribution.autonomous,
-      );
-      if (settled.fatal) {
-        return { executed: false, error: settled.fatal };
+      // Fail closed on mint disagreement: jobs keyed by scan-pool mints once
+      // substituted a wrong mint for a measured withdrawal (2026-12-13). A
+      // mismatch falls through to the plain ledger close below — realized
+      // from the withdrawal only, no settlement group.
+      if (
+        settlementMintMismatch(attribution.exitResultData, attribution.tokenX, attribution.tokenY)
+      ) {
+        yield* warnSettlementMintMismatch(deps, decision, pos, attribution);
+      } else {
+        const settled = yield* settleLiveExitAttribution(
+          deps,
+          decision,
+          pool,
+          attribution.pos,
+          attribution.exitResultData,
+          attribution.tokenX,
+          attribution.tokenY,
+          attribution.autonomous,
+        );
+        if (settled.fatal) {
+          return { executed: false, error: settled.fatal };
+        }
+        return { executed: true, error: undefined };
       }
-      return { executed: true, error: undefined };
     }
     const computed = computeLedgerExitRealized(
       pos,
@@ -6292,6 +6626,10 @@ export function executeLive(
     reconcileRequestedPools?: Set<string>;
     memory?: MemoryApi;
     unpricedExitWarnedPools?: Set<string>;
+    /** Fired once when a tracked position closes via the empty-reap path
+     *  (zero withdrawn on-chain): the caller excludes the position's last
+     *  mark from the daily drawdown baseline. Absent → no correction. */
+    onEmptyReap?: (input: { readonly markUsd: number }) => Effect.Effect<void, never>;
     autonomous?: AutonomousExecutionContext;
     candidateId?: string;
     /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
@@ -6319,6 +6657,8 @@ export function executeLive(
     tokenYSymbol: string;
     tokenX?: string;
     tokenY?: string;
+    /** Quote-token (token Y) USD price (#325); absent/null = unknown. */
+    tokenYPriceUsd?: number | null | undefined;
     currentPrice: number;
   },
   signalTimestamp?: number,
@@ -6622,20 +6962,8 @@ interface PaperLedgerCapital {
   hasEntry: boolean;
 }
 
-function finiteValue(value: number | null | undefined): number | null {
-  return value !== null && value !== undefined && Number.isFinite(value) ? value : null;
-}
-
 function finiteNonNegativeValue(value: number | null | undefined): number | null {
   return value !== null && value !== undefined && finiteNonNegativeNumber(value) ? value : null;
-}
-
-function paperClosedRealizedUsd(positions: ReadonlyArray<PositionRecord>): number {
-  return positions.reduce(
-    (sum, pos) =>
-      pos.positionPubKey === null ? sum + (finiteValue(pos.realizedPnlUsd) ?? 0) : sum,
-    0,
-  );
 }
 
 function paperFreshScaleInUsd(
@@ -6712,9 +7040,11 @@ function loadPaperCashLedger(
   allPositions: ReadonlyArray<PositionRecord>,
 ): Effect.Effect<number, never, never> {
   return Effect.gen(function* () {
-    const closedPaperPositions = yield* db
-      .getClosedPositions()
-      .pipe(Effect.catch(() => Effect.succeed([])));
+    // AX-PERF: SQL SUM over closed paper rows (the JS reduce below only
+    // needed the total, not every closed row).
+    const closedPaperRealizedUsd = yield* db
+      .getPaperClosedRealizedSum()
+      .pipe(Effect.catch(() => Effect.succeed(0)));
     const openPaperPositions = allPositions.filter((pos) => pos.positionPubKey === null);
     const openPaperIds = new Set(openPaperPositions.map((pos) => pos.positionId));
     const openPaperById = new Map(openPaperPositions.map((pos) => [pos.positionId, pos]));
@@ -6734,10 +7064,7 @@ function loadPaperCashLedger(
       0,
     );
     return Math.max(
-      seedUsd +
-        paperClosedRealizedUsd(closedPaperPositions) -
-        openPaperCapitalUsd -
-        openPaperRebalanceCostsUsd,
+      seedUsd + closedPaperRealizedUsd - openPaperCapitalUsd - openPaperRebalanceCostsUsd,
       0,
     );
   });
@@ -6837,6 +7164,30 @@ export const program = Effect.gen(function* () {
   let dailyBaselineDay = dailyBaseline.day;
   let dailyBaselineEquityUsd = dailyBaseline.equityUsd;
   let dailyDrawdownPct = 0;
+  // Empty-reap baseline correction: subtract the reaped position's last mark
+  // from today's baseline and persist immediately, but only when the reap
+  // day matches the baseline day (a stale prior-day baseline is reseeded
+  // from the post-reap portfolio at rollover, so touching it would
+  // double-subtract). Pure paper closes never reach the live executor's
+  // empty-reap path, so paper baselines are untouched by construction.
+  const correctDailyBaselineForEmptyReap = (markUsd: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      const reapDayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
+      const reapDay = new Date(reapDayStart).toISOString().slice(0, 10);
+      const corrected = applyEmptyReapBaselineCorrection({
+        baselineDay: dailyBaselineDay,
+        baselineEquityUsd: dailyBaselineEquityUsd,
+        reapDay,
+        reapMarkUsd: markUsd,
+        isEmptyReap: true,
+      });
+      if (!corrected.adjusted) return;
+      dailyBaselineEquityUsd = corrected.equityUsd;
+      yield* persistDailyEquityBaseline(db, dailyBaselineScope, {
+        day: dailyBaselineDay,
+        equityUsd: dailyBaselineEquityUsd,
+      });
+    });
 
   let scanCount = 0;
   let lastWalletBalanceUsd = config.paperPortfolioUsd;
@@ -6921,6 +7272,18 @@ export const program = Effect.gen(function* () {
   // shutdown report bypasses the throttle (separate call site).
   let lastHeartbeatAtMs = 0;
   const HEARTBEAT_MIN_INTERVAL_MS = 900_000;
+  // AX-PERF: fallen-angel discovery previously fetched a fresh discovery
+  // page EVERY cycle (1,440 fetches/day at 60 s cadence, each followed by
+  // per-pool signal consults). A 30-min cadence matches the market
+  // universe refresh; qualified candidates persist in the scan set
+  // between refreshes. Page rotation uses its OWN ordinal advancing by 1
+  // per refresh (review M3): reusing scanOrdinal would sample every ~30th
+  // ordinal, aliasing forever to one page whenever pageCount divides the
+  // stride. The throttle stamps only on a successful (non-empty) fetch,
+  // so a discovery outage retries next cycle instead of burning 30 min.
+  let lastFallenAngelRefreshAtMs = 0;
+  let fallenAngelPageOrdinal = 0;
+  const FALLEN_ANGEL_REFRESH_INTERVAL_MS = 30 * 60_000;
   // Lower bound (epoch ms) of the next per-cycle PnL audit window. Advances
   // after every completed audit so closes from cycles that never reach
   // finalizeScanCycle (empty scan set after the settlement phase) are still
@@ -7411,6 +7774,9 @@ export const program = Effect.gen(function* () {
   // active set is rebuilt each cycle from these + eligible candidates + held
   // positions (exits must never stall).
   let marketRankedPools: ReadonlyArray<MarketPoolRank> = [];
+  // AX-PERF: address index over marketRankedPools, rebuilt at each refresh
+  // assignment — runnerExemptMintSet previously linear-scanned per pool.
+  let marketRankedByAddress = new Map<string, MarketPoolRank>();
   // BR7: universe-row stats cache for per-pool detail reuse (positionless
   // pools only — see resolvePoolStats). Rebuilt on each successful refresh;
   // entries carry the refresh timestamp so reuse is age-bounded and the
@@ -7539,13 +7905,11 @@ export const program = Effect.gen(function* () {
   // Bare marketScanPools membership evaluated equally-hot watchlist pools on
   // the normal lane, where [ta-gate] blocked them forever (field: PUNCH/SOL
   // measured APR ~8600%, [ta-gate] 161x, 0 executed).
-  const runnerAdmittedPoolSet = (): ReadonlySet<string> =>
-    new Set([
-      ...approvedPoolAddresses,
-      ...marketScanPools,
-      ...autonomousCandidatePools,
-      ...launchScanPools,
-    ]);
+  // AX-PERF: built once per rebuildPoolsToScan (all four source sets are
+  // mutated only by the cycle-start refreshes that precede the rebuild),
+  // instead of a fresh 4-set spread per pool evaluation.
+  let runnerAdmittedPoolsCache: ReadonlySet<string> = new Set(approvedPoolAddresses);
+  const runnerAdmittedPoolSet = (): ReadonlySet<string> => runnerAdmittedPoolsCache;
 
   // Rebuild the active scan set via the pure buildActiveScanSet helper
   // (engine/scan-set.ts): the approved (watchlist) snapshot, the market-scan
@@ -7568,6 +7932,12 @@ export const program = Effect.gen(function* () {
       launchScanPools,
       heldPoolAddresses: heldPools,
     });
+    runnerAdmittedPoolsCache = new Set([
+      ...approvedPoolAddresses,
+      ...marketScanPools,
+      ...autonomousCandidatePools,
+      ...launchScanPools,
+    ]);
   };
   const refreshPoolsToScan = (reconcileResult: PositionReconcileResult) => {
     unresolvedPoolAddresses = new Set(reconcileResult.unresolvedPoolAddresses);
@@ -7800,18 +8170,22 @@ export const program = Effect.gen(function* () {
   // fallenAngelMinTvlUsd) and feeds qualified pools into poolsToScan. RugCheck
   // reports use a bounded TTL cache; the gecko OHLCV fetch is shared with the
   // main stats path and bounded by the discovery page size.
-  const refreshFallenAngelCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
+  const refreshFallenAngelCandidates = (_scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.fallenAngelEnabled !== true || !shouldDiscoverPools(config)) return;
+      const refreshNow = Date.now();
+      if (refreshNow - lastFallenAngelRefreshAtMs < FALLEN_ANGEL_REFRESH_INTERVAL_MS) return;
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const discovered = yield* (
         adapter
-          .discoverPools(scanOrdinal)
+          .discoverPools(fallenAngelPageOrdinal)
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<DiscoveredPool>)))
       );
       if (discovered.length === 0) return;
+      lastFallenAngelRefreshAtMs = refreshNow;
+      fallenAngelPageOrdinal++;
 
       const fetchSignals = async (pool: {
         readonly address: string;
@@ -7886,10 +8260,11 @@ export const program = Effect.gen(function* () {
     memory,
     trackedPositions,
     [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
-    // Paper books never adopt chain positions: a paper profile that happens
-    // to carry a wallet key would otherwise book the live wallet's positions
-    // as $0-basis shadow rows (observed in field DBs, 2026-12-12).
-    config.paperTrading !== true && config.reconcileAdoptExternalPositions !== false,
+    config.reconcileAdoptExternalPositions !== false,
+    // Paper books never adopt chain positions (even scan-set pools): a paper
+    // profile that happens to carry a wallet key would otherwise book the
+    // live wallet's positions as $0-basis shadow rows (2026-12-12).
+    config.paperTrading === true,
   );
   refreshPoolsToScan(initialReconcileResult);
 
@@ -9195,6 +9570,7 @@ export const program = Effect.gen(function* () {
         resolveMarketScanConfig(config),
       );
       marketRankedPools = ranked;
+      marketRankedByAddress = new Map(ranked.map((r) => [r.pool.address, r]));
       const activeCount = resolveMarketActiveCount(config);
       marketScanPools.clear();
       for (const rank of ranked.slice(0, activeCount)) {
@@ -9337,12 +9713,13 @@ export const program = Effect.gen(function* () {
     Effect.Success<ReturnType<typeof db.getClosedPositions>>,
     never
   > {
-    // The closed ledger is newest-first. Reuse one per-cycle snapshot for
-    // both portfolio-wide and pool-local PnL guards. A read failure fails
-    // open here; it must not prevent existing positions from reaching EXIT
-    // evaluation.
+    // AX-PERF: the full closed ledger (unbounded history, ~40 cols/row) is
+    // fetched only for the pool-local PnL kill switches, which genuinely
+    // need per-pool history. The rolling halt reads its newest-window
+    // realizations directly in SQL (getRecentClosedRealizations). A read
+    // failure fails open here; it must not prevent existing positions from
+    // reaching EXIT evaluation.
     const needsClosedLedger =
-      (config.realizedPnLHaltEnabled ?? false) ||
       (config.poolPnlKillSwitchEnabled ?? false) ||
       (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
     if (!needsClosedLedger) return Effect.succeed([]);
@@ -9407,26 +9784,25 @@ export const program = Effect.gen(function* () {
   // deadlocked at 0 open positions (no new closes can net it back up) lifts
   // immediately and only fresh post-override losses can re-arm it. A missing
   // or unreadable baseline fails open to the legacy whole-ledger window.
-  function evaluateCycleRealizedPnlHalt(
-    closedPositionsForCycle: Effect.Success<ReturnType<typeof db.getClosedPositions>>,
-  ): Effect.Effect<boolean, never> {
+  function evaluateCycleRealizedPnlHalt(): Effect.Effect<boolean, never> {
     if (!(config.realizedPnLHaltEnabled ?? false)) return Effect.succeed(false);
     return Effect.gen(function* () {
       const rawOverride = yield* db
         .getMetadata(REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       const sinceClosedAtMs = parseRealizedPnlHaltOverrideBaseline(rawOverride);
-      const closesForHalt = closedPositionsForCycle.map((p) => ({
-        realizedPnlUsd: p.realizedPnlUsd,
-        realizedPnlSol: p.realizedPnlSol,
-        closedAt: p.closedAt ?? p.paperExitedAt,
-      }));
       // AX-R denomination switch: a negative SOL threshold sums SOL-denominated
       // closes instead of USD (SOL beta never trips/clears the halt); 0 keeps
       // the USD path byte-identical.
       const solThreshold = config.realizedPnLHaltThresholdSol ?? 0;
       const useSol = solThreshold < 0;
       const haltWindow = config.realizedPnLHaltWindow ?? 100;
+      // AX-PERF: newest-window known realizations from SQL (baseline +
+      // null/finite filtering SQL-side, identical ordering semantics);
+      // the JS rolling functions re-apply the same filters idempotently.
+      const closesForHalt = yield* db
+        .getRecentClosedRealizations({ limit: haltWindow, useSol, sinceClosedAtMs })
+        .pipe(Effect.catch(() => Effect.succeed([])));
       const halted = useSol
         ? rollingRealizedPnlHaltSignalSol(closesForHalt, haltWindow, solThreshold, {
             sinceClosedAtMs,
@@ -10005,13 +10381,15 @@ export const program = Effect.gen(function* () {
       }
       cycle.completedAt = Date.now();
       yield* auditCycleCloses();
-      // Prune expired memories after each cycle
-      yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
+      // AX-PERF: expired-memory pruning moved into the daily retention
+      // block below (was a full vec scan every cycle; recall already
+      // filters expired rows in JS, and TTLs are day-scale).
       // Prune pool_snapshots past the retention window (they grow every
       // cycle). Runs at most once per day; the first cycle prunes immediately.
       const nowForPrune = Date.now();
       if (nowForPrune - lastSnapshotPruneAt > SNAPSHOT_PRUNE_INTERVAL_MS) {
         lastSnapshotPruneAt = nowForPrune;
+        yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
         const cutoff = nowForPrune - config.snapshotRetentionDays * 86_400_000;
         const pruned = yield* db.pruneSnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
         if (pruned > 0) {
@@ -10068,6 +10446,36 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  // Token-risk prefetch: warm the overlay cache for the active scan set's
+  // market-pool legs in O(1) batched Jupiter requests (≤100 mints/chunk)
+  // instead of one paced slot per pool reaching a token-risk gate inside the
+  // sequential loop (~30 rotating pools ≈ 75s of pacing serialized into the
+  // cycle). Forked fire-and-forget so EXIT evaluation never waits on it; a
+  // gate consult racing it shares the in-flight refresh inside
+  // token-risk-service. Mints are known without extra RPC only for
+  // market-ranked pools — watchlist/launch/held legs are few and stable, so
+  // they keep consulting per-pool (status quo, cache-warm after cycle 1).
+  // Bounded + fail-open inside the service.
+  function forkScanSetTokenRiskPrefetch(): Effect.Effect<void, never> {
+    if (config.jupiterTokenRiskEnabled === false || marketRankedPools.length === 0) {
+      return Effect.void;
+    }
+    const activeScanSet = new Set(poolsToScan);
+    const prefetchMints: string[] = [];
+    for (const rank of marketRankedPools) {
+      if (!activeScanSet.has(rank.pool.address)) continue;
+      prefetchMints.push(rank.pool.tokenX, rank.pool.tokenY);
+    }
+    if (prefetchMints.length === 0) return Effect.void;
+    return Effect.forkChild(
+      Effect.promise(() => prefetchTokenRisks(prefetchMints, config)).pipe(
+        Effect.asVoid,
+        Effect.catchCause(() => Effect.void),
+      ),
+      { startImmediately: true },
+    ).pipe(Effect.asVoid);
+  }
+
   const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
@@ -10084,7 +10492,7 @@ export const program = Effect.gen(function* () {
       }
       assessCycleHerding();
       const closedPositionsForCycle = yield* readClosedLedgerForCycle();
-      const cycleRealizedPnlHalted = yield* evaluateCycleRealizedPnlHalt(closedPositionsForCycle);
+      const cycleRealizedPnlHalted = yield* evaluateCycleRealizedPnlHalt();
       yield* runPoolPnlKillSwitch(closedPositionsForCycle);
 
       const cycle: AgentCycle = {
@@ -10113,6 +10521,7 @@ export const program = Effect.gen(function* () {
       // The universe refresh may have rebuilt the market top-K — make the
       // fresh active set visible to the "no pools" check and the scan loop.
       rebuildPoolsToScan();
+      yield* forkScanSetTokenRiskPrefetch();
       const oldestSettlementAgeMs = yield* runCycleSettlementPhase();
 
       yield* resolveCycleExecutionFailuresPause();
@@ -10524,7 +10933,11 @@ export const program = Effect.gen(function* () {
       // SAFETY: The enclosing statement has validated or constructed the asserted contract before this value is consumed.
       const previousSnapshots = yield* (
         db
-          .getSnapshots(poolAddress, pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS, pool.timestamp)
+          .getLightSnapshots(
+            poolAddress,
+            pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
+            pool.timestamp,
+          )
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<PoolSnapshot>)))
@@ -10746,7 +11159,7 @@ export const program = Effect.gen(function* () {
       // come from the ranked universe row (PoolState/datapiStats carry none);
       // unknown holders fail closed inside the predicate.
       function runnerExemptMintSet(): ReadonlySet<string> {
-        const discovered = marketRankedPools.find((r) => r.pool.address === poolAddress)?.pool;
+        const discovered = marketRankedByAddress.get(poolAddress)?.pool;
         const holdersFor = (mint: string): number | undefined =>
           discovered === undefined
             ? undefined
@@ -11156,13 +11569,14 @@ export const program = Effect.gen(function* () {
           return null;
         }
       }
-      // Check memory for warnings
-      const warnings = yield* memory
-        .getRelevantContext(`warnings for pool ${poolAddress}`, 3, poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const hasRecentWarning = warnings.some(
-        (w) => w.category === "warning" && w.createdAt > Date.now() - 7 * 24 * 60 * 60 * 1000,
-      );
+      // Check memory for warnings. AX-PERF: the KNN recall (embedding +
+      // expanding-window vec0 queries) only fed the deleted sync agent
+      // prompt; the deterministic boolean is a SQL existence check and no
+      // recall runs. Fail-open to false either way.
+      const warnings: Array<{ category: string; createdAt: number }> = [];
+      const hasRecentWarning = yield* db
+        .hasRecentPoolWarning(poolAddress, Date.now() - 7 * 24 * 60 * 60 * 1000)
+        .pipe(Effect.catch(() => Effect.succeed(false)));
       return { metrics, warnings, hasRecentWarning, entryEligible };
     });
   }
@@ -11171,30 +11585,13 @@ export const program = Effect.gen(function* () {
   function readHotWindowDayState(nowMs: number, dailyLossHaltUsd: number) {
     return Effect.gen(function* () {
       // Daily loss halt: sum today's closed hot-window realized PnL.
+      // AX-PERF: SQL-side sum over today's hot-window closes (UTC day window
+      // == hotWindowDayKey equality) instead of the full closed ledger.
       let halted = false;
-      const closedHot = yield* db.getClosedPositions().pipe(
-        Effect.catch(() =>
-          Effect.succeed(
-            // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-            [] as ReadonlyArray<{
-              positionMode?: string | null;
-              closedAt: number | null;
-              paperExitedAt: number | null;
-              realizedPnlUsd: number | null;
-            }>,
-          ),
-        ),
-      );
-      const todayClosed: Array<{ at: number; realized: number }> = closedHot
-        .filter((r) => r.positionMode === "hot-window")
-        .map((r) => ({
-          at: r.closedAt ?? r.paperExitedAt ?? 0,
-          realized: r.realizedPnlUsd ?? 0,
-        }));
       const dayKey = hotWindowDayKey(nowMs);
-      let todaysRealizedHot = 0;
-      for (const r of todayClosed)
-        if (hotWindowDayKey(r.at) === dayKey) todaysRealizedHot += r.realized;
+      const todaysRealizedHot = yield* db
+        .getHotWindowRealizedSumSince(utcDayStart(nowMs))
+        .pipe(Effect.catch(() => Effect.succeed(0)));
       if (todaysRealizedHot < -dailyLossHaltUsd) halted = true;
       // Trip budget for today.
       const tripsRaw = yield* db
@@ -11290,12 +11687,14 @@ export const program = Effect.gen(function* () {
             30 * 60_000,
             (hotCfg.volumeSpike.baselineWindow + 3) * (config.scanIntervalMs ?? 600_000),
           );
-          const volSnaps = yield* db.getSnapshots(poolAddress, nowMs - volWindowMs, nowMs).pipe(
-            Effect.catch(() =>
-              // SAFETY: The fallback literal satisfies the declared readonly array type.
-              Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
-            ),
-          );
+          const volSnaps = yield* db
+            .getLightSnapshots(poolAddress, nowMs - volWindowMs, nowMs)
+            .pipe(
+              Effect.catch(() =>
+                // SAFETY: The fallback literal satisfies the declared readonly array type.
+                Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
+              ),
+            );
           const measuredVols = volSnaps
             .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
             .map((s) => s.volume24hUsd);
@@ -11694,6 +12093,10 @@ export const program = Effect.gen(function* () {
       const isMarketRunner = entryGates.isMarketRunner;
       const w15Signals = entryGates.w15Signals;
       const mintAuthorityRunnerExempt = entryGates.mintAuthorityRunnerExempt;
+      // Fetched this cycle for metrics; paper accrual (#324) values its bin
+      // reserves for the measured fee share — captured here because the
+      // gate-phase union only narrows at this site.
+      const cycleBinArray = entryGates.binArray;
 
       // Decision rules
       const feeIlRatio = metrics.feeIlRatio;
@@ -11865,6 +12268,8 @@ export const program = Effect.gen(function* () {
                   valuationAnchorPriceUsd: pos.valuationAnchorPriceUsd,
                   valuationAnchorBinId: pos.valuationAnchorBinId,
                   valuationAnchorValueUsd: pos.valuationAnchorValueUsd,
+                  valuationAnchorQuotePriceUsd: pos.valuationAnchorQuotePriceUsd,
+                  currentQuotePriceUsd: poolQuotePriceUsd(pool),
                 })
               : null;
           const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
@@ -11890,13 +12295,16 @@ export const program = Effect.gen(function* () {
           if (equityValueUsd > highest) {
             pos.highestValueUsd = equityValueUsd;
           }
-          // Paper notional-fee accrual (parity with live): a paper position
-          // never claims on-chain, so accrue its concentration-aware GROSS
-          // share of the pool's real 24h fees while the active bin sits in
-          // range. Costs debit once at close (paperCloseCostsUsd) — never
-          // netted per cycle, so excess costs cannot disappear into a floor.
-          // Do NOT touch currentValueUsd: unrealized PnL already sums claimed
-          // fees (pnl.ts), so crediting the value column too would double-add.
+          // Paper notional-fee accrual (parity with live, #324): a paper
+          // position never claims on-chain, so accrue its MEASURED share of
+          // the pool's real fees while the active bin sits in range — the
+          // position's per-bin liquidity against the pool's reserves at the
+          // active bin, falling back to stable-window fees × capped
+          // concentration, then the legacy path. Costs debit once at close
+          // (paperCloseCostsUsd) — never netted per cycle, so excess costs
+          // cannot disappear into a floor. Do NOT touch currentValueUsd:
+          // unrealized PnL already sums claimed fees (pnl.ts), so crediting
+          // the value column too would double-add.
           function accruePaperPositionFees(): Effect.Effect<void, never> {
             return Effect.gen(function* () {
               if (!(
@@ -11909,7 +12317,16 @@ export const program = Effect.gen(function* () {
               const now = Date.now();
               const lastAccrualAt = paperFeeAccrualAt.get(pos.positionId);
               paperFeeAccrualAt.set(pos.positionId, now);
-              const deltaFeesUsd = computePaperFeeAccrualUsd({
+              const inRange =
+                pool.activeBinId >= pos.lowerBinId && pool.activeBinId <= pos.upperBinId;
+              let valuedBins: ReadonlyArray<ValuedBinUsd> | null = null;
+              let binsFallbackReason: string | null = "out-of-range";
+              if (inRange) {
+                const resolved = yield* resolvePaperAccrualBins(pool);
+                valuedBins = resolved.valuedBins;
+                binsFallbackReason = resolved.binsFallbackReason;
+              }
+              const detail = computePaperFeeAccrualDetailed({
                 fees24hUsd: pool.fees24hUsd,
                 tvlUsd: pool.tvlUsd,
                 depositedUsd: pos.depositedUsd,
@@ -11921,9 +12338,26 @@ export const program = Effect.gen(function* () {
                 scanIntervalMs: config.scanIntervalMs,
                 rangeHalfWidthBins: Math.max((pos.upperBinId - pos.lowerBinId) / 2, 0),
                 binStep: pool.binStep,
+                stableDailyFeesUsd: stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd),
+                valuedBins,
               });
-              if (deltaFeesUsd <= 0) return;
+              const deltaFeesUsd = detail.accrualUsd;
+              if (deltaFeesUsd <= 0 || detail.resolution === null) return;
+              const resolution = detail.resolution;
               pos.cumulativeFeesClaimedUsd += deltaFeesUsd;
+              const accrualMetadata: PaperAccrualEventMetadata = {
+                kind: "paper_accrual",
+                share: resolution.share,
+                baseFeesUsd: resolution.baseFeesUsd,
+                source: resolution.source,
+                poolPerBinUsd: resolution.poolPerBinUsd,
+                rangeBinsUsd: resolution.rangeBinsUsd,
+                positionPerBinUsd: resolution.positionPerBinUsd,
+                concentration: resolution.concentration,
+              };
+              if (binsFallbackReason != null) {
+                accrualMetadata.binsFallbackReason = binsFallbackReason;
+              }
               yield* db
                 .savePositionEvent({
                   id: randomUUID(),
@@ -11934,15 +12368,73 @@ export const program = Effect.gen(function* () {
                   valueUsd: deltaFeesUsd,
                   feesUsd: deltaFeesUsd,
                   price: pool.currentPrice,
-                  metadata: { kind: "paper_accrual" },
+                  metadata: accrualMetadata,
                   createdAt: now,
                 })
                 .pipe(Effect.catch(() => Effect.void));
             });
           }
 
+          /**
+           * USD-valued bin reserves for the measured accrual share (#324):
+           * this cycle's fetched bins priced with the pool's per-leg token
+           * prices (#325 plumbing) and on-chain decimals. Every gap —
+           * reserves not fetched, a leg price unknown, decimals unavailable
+           * or unpriceable reserves — returns null + the reason, and the
+           * accrual falls back down the chain. Never fails the cycle.
+           */
+          function resolvePaperAccrualBins(
+            accrualPool: PoolState,
+          ): Effect.Effect<
+            { valuedBins: ReadonlyArray<ValuedBinUsd> | null; binsFallbackReason: string | null },
+            never
+          > {
+            return Effect.gen(function* () {
+              if (
+                cycleBinArray == null ||
+                cycleBinArray.reservesKnown === false ||
+                cycleBinArray.bins.length === 0
+              ) {
+                return { valuedBins: null, binsFallbackReason: "bins-unavailable" };
+              }
+              const priceX = positivePriceOrNull(accrualPool.tokenXPriceUsd);
+              const priceY = poolQuotePriceUsd(accrualPool);
+              if (priceX == null || priceY == null) {
+                return { valuedBins: null, binsFallbackReason: "token-prices-unavailable" };
+              }
+              const decX = yield* adapter
+                .getTokenDecimals(accrualPool.tokenX)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
+              const decY = yield* adapter
+                .getTokenDecimals(accrualPool.tokenY)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
+              const valuedBins = valueBinsUsd({
+                bins: cycleBinArray.bins,
+                tokenXPriceUsd: priceX,
+                tokenYPriceUsd: priceY,
+                tokenXDecimals: decX,
+                tokenYDecimals: decY,
+              });
+              return valuedBins == null
+                ? { valuedBins: null, binsFallbackReason: "bins-unpriceable" }
+                : { valuedBins, binsFallbackReason: null };
+            });
+          }
+
           yield* accruePaperPositionFees();
-          yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+          // AX-PERF: narrow cycle-state write (mark/peak/fees/OOR) instead
+          // of the 39-column savePosition upsert for every held position
+          // every cycle. Lifecycle transitions keep using savePosition.
+          yield* persist(
+            `updatePositionCycleState ${pos.positionId}`,
+            db.updatePositionCycleState(pos.positionId, {
+              currentValueUsd: pos.currentValueUsd,
+              highestValueUsd: pos.highestValueUsd,
+              cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+              outOfRangeSince: pos.outOfRangeSince,
+              oorCycleCount: pos.oorCycleCount,
+            }),
+          );
         });
       }
 
@@ -12023,12 +12515,16 @@ export const program = Effect.gen(function* () {
           // currentValueUsd is the heuristic estimatePositionValue mark
           // refreshed in the per-position value loop above, not an oracle
           // price; the HODL benchmark is the real on-chain entry legs.
-          const hodlValueUsd = computeHodlValueUsd(
+          const hodlLegacyUsd = computeHodlValueUsd(
             pos.entryAmountXUsd,
             pos.entryAmountYUsd,
             pos.entryPriceUsd,
             pool.currentPrice,
           );
+          // Same quote-USD repricing as the mark (#325): comparing a USD mark
+          // against a quote-units HODL would fabricate IL on a quote drop.
+          const hodlValueUsd =
+            hodlLegacyUsd === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacyUsd);
           if (hodlValueUsd !== null) {
             const ilUsd = hodlValueUsd - pos.currentValueUsd;
             const feesClaimedUsd = pos.cumulativeFeesClaimedUsd;
@@ -12434,7 +12930,7 @@ export const program = Effect.gen(function* () {
               TA_EXHAUSTION_MIN_POINTS * 2 * (config.scanIntervalMs ?? 600_000),
             );
             const taSnaps = yield* db
-              .getSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
+              .getLightSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
               .pipe(
                 Effect.catch(() =>
                   // SAFETY: The fallback literal satisfies the declared readonly array type.
@@ -12523,7 +13019,9 @@ export const program = Effect.gen(function* () {
           // charge them; a read failure matches the close path (caught → 0).
           function readTaRebalanceCosts(position: PositionRecord): Effect.Effect<number, never> {
             if (taLiveAccounting(position)) return Effect.succeed(0);
-            return db.getPositionEvents(poolAddress).pipe(
+            // AX-PERF: this position's events only (position_id index) —
+            // the pool-wide history read grew with every pool round-trip.
+            return db.getPositionEventsByPosition(position.positionId).pipe(
               Effect.map((events) => paperRebalanceCostsUsd(events, position.positionId)),
               Effect.catch(() => Effect.succeed(0)),
             );
@@ -13146,7 +13644,7 @@ export const program = Effect.gen(function* () {
             TA_EXHAUSTION_MIN_POINTS * 2 * (config.scanIntervalMs ?? 600_000),
           );
           const taSnaps = yield* db
-            .getSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
+            .getLightSnapshots(poolAddress, pool.timestamp - taWindowMs, pool.timestamp)
             .pipe(
               Effect.catch(() =>
                 // SAFETY: The fallback literal satisfies the declared readonly array type.
@@ -13330,18 +13828,11 @@ export const program = Effect.gen(function* () {
       );
       const dayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
       const dayKey = new Date(dayStart).toISOString().slice(0, 10);
-      const closedToday = yield* db
-        .getClosedPositions()
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      const realizedTodayUsd = closedToday.reduce(
-        (sum, position) =>
-          position.closedAt !== null &&
-          position.closedAt >= dayStart &&
-          position.realizedPnlUsd !== null
-            ? sum + position.realizedPnlUsd
-            : sum,
-        0,
-      );
+      // AX-PERF: SQL SUM over today's closes instead of materializing the
+      // whole closed ledger to sum one day.
+      const realizedTodayUsd = yield* db
+        .getDailyRealizedPnlSum(dayStart)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
       const drawdownOutcome = yield* evaluateDailyDrawdown();
       dailyDrawdownPct = drawdownOutcome.dailyDrawdownPct;
       const recentPnlUsd = openPositions.reduce((sum, pos) => sum + pos.unrealizedPnlUsd, 0);
@@ -13743,12 +14234,17 @@ export const program = Effect.gen(function* () {
       ): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           if (pos.lastRebalanceAt > 0) return false;
-          const snaps = yield* db
-            .getSnapshots(poolAddress, pos.timestamp, Date.now())
-            .pipe(Effect.catch(() => Effect.succeed([])));
-          return snaps.some(
-            (s) => s.activeBinId >= pos.lowerBinId && s.activeBinId <= pos.upperBinId,
-          );
+          // AX-PERF: SQL EXISTS over the position's lifetime instead of
+          // loading every snapshot since entry to run `.some` over them.
+          return yield* db
+            .existsSnapshotInBinRange(
+              poolAddress,
+              pos.timestamp,
+              Date.now(),
+              pos.lowerBinId,
+              pos.upperBinId,
+            )
+            .pipe(Effect.catch(() => Effect.succeed(false)));
         });
       }
 
@@ -14283,18 +14779,21 @@ export const program = Effect.gen(function* () {
           return Effect.succeed(false);
         }
         return Effect.gen(function* () {
-          const closedLedger = yield* db.getClosedPositions().pipe(
-            Effect.catch(() =>
-              // SAFETY: The fallback literal satisfies the declared readonly array type.
-              Effect.succeed([] as ReadonlyArray<PositionRecord>),
-            ),
-          );
+          // AX-PERF: today's closed-entry count from SQL (one pool, one day)
+          // instead of materializing the whole closed ledger per ENTER check.
+          // The guard only counts entries opened today, so closed rows are
+          // represented by their count at today's day-start.
+          const dayStartMs = utcDayStart(Date.now());
+          const closedTodayCount = yield* db
+            .countPoolClosedEntriesOpenedOnDay(poolAddress, dayStartMs)
+            .pipe(Effect.catch(() => Effect.succeed(0)));
           // Count BOTH closed rows and currently-open tracked positions on
           // this pool — an ENTER made earlier today that is still open must
           // consume the daily budget too.
-          const churnHistory: Array<ChurnEntry> = closedLedger
-            .filter((p) => p.poolAddress === poolAddress)
-            .map((p) => ({ openedAt: p.timestamp, closed: true }));
+          const churnHistory: Array<ChurnEntry> = Array.from({ length: closedTodayCount }, () => ({
+            openedAt: dayStartMs,
+            closed: true,
+          }));
           for (const p of trackedPositions.values()) {
             if (p.poolAddress === poolAddress && p.positionMode !== "hot-window") {
               churnHistory.push({ openedAt: p.timestamp, closed: false });
@@ -16503,29 +17002,17 @@ export const program = Effect.gen(function* () {
           }
 
           const signalTimestamp = Date.now();
-          const signalSnapshotId = yield* db
-            .saveSignalSnapshot({
-              poolAddress,
-              timestamp: signalTimestamp,
-              feeIlRatio: metrics.feeIlRatio,
-              volumeAuthenticity: metrics.volumeAuthenticity,
-              binUtilization: metrics.binUtilization,
-              tvlUsd: pool.tvlUsd,
-              tvlVelocity: metrics.tvlVelocity,
-              volatilityStddev,
-              binStep: pool.binStep,
-              action: decision.action,
-              confidence: decision.confidence,
-              positionMode: decision.positionMode ?? null,
-              // Provenance known-flags (v34): evolution must not train on
-              // modeled values — fee/IL known only when datapi-measured,
-              // volume when the source is measured, bin util when stocked
-              // bins were observed.
-              feeIlKnown: hasMeasuredFees(metrics),
-              volumeAuthKnown: hasMeasuredVolume(metrics),
-              binUtilKnown: metrics.binUtilizationKnown,
-            })
-            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const signalSnapshotId = yield* saveSignalSnapshotForDecision(db, {
+            action: decision.action,
+            poolAddress,
+            timestamp: signalTimestamp,
+            metrics,
+            tvlUsd: pool.tvlUsd,
+            volatilityStddev,
+            binStep: pool.binStep,
+            confidence: decision.confidence,
+            positionMode: decision.positionMode ?? null,
+          });
 
           // Execute
           let executed = false;
@@ -16583,6 +17070,7 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
+                  onEmptyReap: ({ markUsd }) => correctDailyBaselineForEmptyReap(markUsd),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
@@ -16659,6 +17147,7 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
+                  onEmptyReap: ({ markUsd }) => correctDailyBaselineForEmptyReap(markUsd),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
@@ -17841,6 +18330,84 @@ export const program = Effect.gen(function* () {
   yield* runScanCycle();
 
   let shuttingDown = false;
+
+  // ─── TX-history backfill (AX-X, opt-in) ────────────────────────────────────
+  // Fire-and-forget beside reconcile: a due sweep is forked as a child fiber
+  // and never blocks the scan cycle; failures are logged fail-open with the
+  // watermark retained (the sweep itself reports failed/partial, never throws
+  // on the happy path — the catch-all is belt-and-braces).
+  let lastTxHistorySweepAtMs = 0;
+  const txHistoryDb: TxHistoryDb = {
+    getPosition: (id) => Effect.runPromise(db.getPosition(id)),
+    getMetadata: (key) => Effect.runPromise(db.getMetadata(key)),
+    setMetadata: (key, value) => Effect.runPromise(db.setMetadata(key, value)),
+    savePosition: (pos) => Effect.runPromise(db.savePosition(pos)),
+    savePositionEvent: (event) => Effect.runPromise(db.savePositionEvent(event)),
+  };
+  const maybeScheduleTxHistoryBackfill = (scanSetPools: ReadonlySet<string>) =>
+    Effect.gen(function* () {
+      const sweepConfig = {
+        enabled: config.txHistoryReconcileEnabled === true,
+        lookbackDays: config.txHistoryLookbackDays ?? 30,
+        intervalMs: config.txHistoryIntervalMs ?? 3_600_000,
+        maxSigsPerSweep: config.txHistoryMaxSigsPerSweep ?? 5000,
+      };
+      const nowMs = Date.now();
+      if (
+        !shouldRunTxHistorySweep(
+          sweepConfig,
+          config.paperTrading === true,
+          lastTxHistorySweepAtMs,
+          nowMs,
+        )
+      ) {
+        return;
+      }
+      lastTxHistorySweepAtMs = nowMs;
+      const chain = createHttpTxHistoryChain({
+        rpcUrl: config.solanaRpcUrl,
+        enhancedHost: resolveHeliusEnhancedHost(config.solanaRpcUrl),
+        heliusApiKey: config.heliusApiKey,
+        resolvePool: async (poolAddress) => {
+          const pool = await Effect.runPromise(
+            adapter.getPoolState(poolAddress).pipe(Effect.catch(() => Effect.succeed(null))),
+          );
+          return pool === null
+            ? null
+            : {
+                tokenX: pool.tokenX,
+                tokenY: pool.tokenY,
+                tokenXSymbol: pool.tokenXSymbol,
+                tokenYSymbol: pool.tokenYSymbol,
+                activeBinId: pool.activeBinId,
+              };
+        },
+      });
+      const sweep = Effect.tryPromise(() =>
+        runTxHistorySweep({
+          config: sweepConfig,
+          walletAddress: adapter.getWalletAddress(),
+          paperTrading: config.paperTrading === true,
+          adoptExternalPositions: config.reconcileAdoptExternalPositions !== false,
+          scanSetPools,
+          db: txHistoryDb,
+          chain,
+        }),
+      ).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            logger.info("Tx-history backfill sweep finished", { ...result });
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            logger.warn("Tx-history backfill sweep failed (fail-open)", { error: String(cause) });
+          }),
+        ),
+      );
+      yield* Effect.forkChild(sweep);
+    });
+
   const runScheduledCycle = Effect.gen(function* () {
     if (shuttingDown) return;
     if (reconcileRequestedPools.size > 0) {
@@ -17848,24 +18415,27 @@ export const program = Effect.gen(function* () {
         pools: [...reconcileRequestedPools],
       });
     }
+    const reconcilePools = [
+      ...new Set([
+        ...approvedPoolAddresses,
+        ...marketScanPools,
+        ...autonomousCandidatePoolAddresses,
+        ...reconcileRequestedPools,
+      ]),
+    ];
     const reconcileResult = yield* reconcilePositions(
       adapter,
       db,
       memory,
       trackedPositions,
-      [
-        ...new Set([
-          ...approvedPoolAddresses,
-          ...marketScanPools,
-          ...autonomousCandidatePoolAddresses,
-          ...reconcileRequestedPools,
-        ]),
-      ],
+      reconcilePools,
+      config.reconcileAdoptExternalPositions !== false,
       // Paper books never adopt chain positions (see initial reconcile).
-      config.paperTrading !== true && config.reconcileAdoptExternalPositions !== false,
+      config.paperTrading === true,
     );
     reconcileRequestedPools.clear();
     refreshPoolsToScan(reconcileResult);
+    yield* maybeScheduleTxHistoryBackfill(new Set(reconcilePools));
     yield* claimAllFees();
     yield* checkForAutoUpdate(config, db);
     yield* runScanCycle();

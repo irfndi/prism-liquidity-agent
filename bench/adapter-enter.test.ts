@@ -13,8 +13,13 @@ import {
   type TInitializePositionAndAddLiquidityParamsByStrategy,
 } from "@meteora-ag/dlmm";
 import bs58 from "bs58";
+import { BN } from "@coral-xyz/anchor";
 import { AdapterService } from "../engine/services.js";
-import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";
+import {
+  makeAdapterLive,
+  type MeteoraDlmmClient,
+  type MeteoraDlmmPositionData,
+} from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -42,6 +47,26 @@ const HALF_Y_ATOMIC = "75000000"; // 75 USDC
 const FULL_X_ATOMIC = "1000000000"; // 1 SOL
 const FULL_Y_ATOMIC = "150000000"; // 150 USDC
 
+function makeEnterPositionData(amountX: string, amountY: string): MeteoraDlmmPositionData {
+  return {
+    totalXAmount: amountX,
+    totalYAmount: amountY,
+    totalXAmountExcludeTransferFee: new BN(amountX),
+    totalYAmountExcludeTransferFee: new BN(amountY),
+    lowerBinId: LOWER_BIN_ID,
+    upperBinId: UPPER_BIN_ID,
+    feeX: new BN(0),
+    feeY: new BN(0),
+    feeXExcludeTransferFee: new BN(0),
+    feeYExcludeTransferFee: new BN(0),
+    rewardOne: new BN(0),
+    rewardTwo: new BN(0),
+    rewardOneExcludeTransferFee: new BN(0),
+    rewardTwoExcludeTransferFee: new BN(0),
+    lastUpdatedAt: 0,
+  };
+}
+
 function makeFakeDlmm() {
   return {
     ...unsupportedDlmmMethods,
@@ -57,6 +82,12 @@ function makeFakeDlmm() {
     tokenX: { publicKey: TOKEN_X, mint: { decimals: 9 } },
     tokenY: { publicKey: TOKEN_Y, mint: { decimals: 6 } },
     getActiveBin: vi.fn(async () => ({ binId: ACTIVE_BIN_ID, price: "150" })),
+    // Post-entry fill-proof read: funded by default (the requested halves).
+    getPosition: vi.fn(async (pubkey: PublicKey) => ({
+      publicKey: pubkey,
+      positionData: makeEnterPositionData(HALF_X_ATOMIC, HALF_Y_ATOMIC),
+    })),
+    closePositionIfEmpty: vi.fn(async () => null),
     // The real initializePosition ix requires the new position's signature —
     // the adapter co-signs with the position keypair, so it must be a
     // required signer in the compiled message.
@@ -130,6 +161,7 @@ async function runEnter(
           depositMode: string;
           amountXUsd: number;
           amountYUsd: number;
+          entryOverheadUsd: number | null;
         },
         Error,
         never
@@ -234,6 +266,10 @@ function mockTokenPrices(): () => void {
 function capturedStrategy() {
   const fake = dlmmState.current!;
   expect(fake.initializePositionAndAddLiquidityByStrategy).toHaveBeenCalledTimes(1);
+  // Review H1: ENTER refetches the cached instance before building the
+  // deposit so a stale lbPair.activeId (long DLMM cache TTL) cannot fail
+  // preflight on fast pools.
+  expect(fake.refetchStates).toHaveBeenCalledTimes(1);
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   const params = fake.initializePositionAndAddLiquidityByStrategy.mock
     .calls[0]![0] as TInitializePositionAndAddLiquidityParamsByStrategy;
@@ -600,6 +636,77 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(err.message).toContain("Failed to enter position");
       expect(err.message).toContain("Could not fetch token prices");
       expect(dlmmState.current!.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  // ─── Post-entry fill proof (zero-fill phantom guard) ───────────────────────
+
+  it("succeeds on a funded fill: one verification read, overhead measured as before", async () => {
+    const fake = setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+
+    try {
+      const result = await runEnter();
+
+      expect(result.txSignature).toBe("mock-sig-1");
+      // Static balance mocks leave no measurable spend beyond the deposit,
+      // so the overhead path resolves to the same null as before fill proof.
+      expect(result.entryOverheadUsd).toBeNull();
+      // Funded on the first fresh read — no retry loop, no reap.
+      expect(fake.getPosition).toHaveBeenCalledTimes(1);
+      expect(fake.closePositionIfEmpty).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("reaps and fails a zero-fill entry so no phantom basis is booked", async () => {
+    const fake = setupFakeDlmm();
+    fake.getPosition.mockImplementation(async (pubkey: PublicKey) => ({
+      publicKey: pubkey,
+      positionData: makeEnterPositionData("0", "0"),
+    }));
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+
+    try {
+      await expect(runEnter()).rejects.toThrow(/zero-fill entry reaped/);
+      // The deposit broadcast happened; verification reads repeated 3x
+      // (proven zero-fill), the empty position was reaped, and no success
+      // result (hence no ledger booking) was returned.
+      expect(fake.initializePositionAndAddLiquidityByStrategy).toHaveBeenCalledTimes(1);
+      expect(fake.getPosition).toHaveBeenCalledTimes(3);
+      expect(fake.closePositionIfEmpty).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("fails open when the post-entry read keeps failing (warn, bounded retries)", async () => {
+    const fake = setupFakeDlmm();
+    fake.getPosition.mockRejectedValue(new Error("rpc down"));
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+
+    try {
+      const result = await runEnter();
+
+      // The entry already landed on-chain: RPC lag must not fail it.
+      expect(result.txSignature).toBe("mock-sig-1");
+      expect(fake.getPosition).toHaveBeenCalledTimes(3);
+      expect(fake.closePositionIfEmpty).not.toHaveBeenCalled();
+      const warned = warnSpy.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(warned).toContain("[fill-verify]");
     } finally {
       restore();
     }

@@ -94,6 +94,10 @@ export interface DiscoveredPool {
   readonly tokenYFreezeDisabled?: boolean;
   readonly tokenXHolders?: number;
   readonly tokenYHolders?: number;
+  /** Per-token USD prices from the list payload (`token_x/y.price`, #325).
+   *  Optional so legacy mappers/tests compile unchanged; absent = unknown. */
+  readonly tokenXPriceUsd?: number;
+  readonly tokenYPriceUsd?: number;
   /** Leg market caps (USD) from the Data API list payload. Optional so
    *  legacy mappers/tests compile unchanged; the market gate's established-
    *  coin floor (bear lane) reads them. Absent/zero fails open there. */
@@ -420,6 +424,16 @@ export interface AdapterApi {
       txSignatures?: ReadonlyArray<string> | undefined;
       withdrawnXAtomic?: string | undefined;
       withdrawnYAtomic?: string | undefined;
+      /**
+       * Authoritative on-chain lbPair mints the withdrawn atomics were
+       * measured against. Settlement attribution keys jobs by THESE mints and
+       * fails closed to the plain ledger close when a positive leg's adapter
+       * mint is absent or disagrees with the scan pool mint (field forensic
+       * 2026-12-13: scan-minted jobs substituted GM8Eys… for the withdrawn
+       * STONK/BP legs). Absent only in legacy mocks that return bare results.
+       */
+      tokenXMint?: string | undefined;
+      tokenYMint?: string | undefined;
       /** Deposit-only realized value: gross measured withdrawal − entry overhead. */
       withdrawnUsd?: number | null | undefined;
       /** The raw measured withdrawal before the entry-overhead subtraction. */
@@ -768,6 +782,17 @@ export interface MeteoraPoolStats {
    */
   readonly tokenXVerified: boolean | null;
   readonly tokenYVerified: boolean | null;
+  /** Data API token symbols (`token_x/y.symbol`); null when the payload
+   *  omits them. Used by enrichment to replace mint-prefix fallback symbols
+   *  on PoolState. Required: both production constructors always set them. */
+  readonly tokenXSymbol: string | null;
+  readonly tokenYSymbol: string | null;
+  /** Per-token USD prices (`token_x/y.price`, #325); null when the payload
+   *  omits them or they are not finite-positive. The Y price is the quote
+   *  price paper marks convert with. Required: both production constructors
+   *  (detail parse, discovered-row synthesis) always set them. */
+  readonly tokenXPriceUsd: number | null;
+  readonly tokenYPriceUsd: number | null;
 }
 
 export interface MeteoraDatapiApi {
@@ -1053,6 +1078,8 @@ export interface DbApi {
     valuationAnchorPriceUsd?: number | null;
     valuationAnchorBinId?: number | null;
     valuationAnchorValueUsd?: number | null;
+    /** Quote-token (token Y) USD price at the valuation-anchor print (#325). */
+    valuationAnchorQuotePriceUsd?: number | null;
     /** Cash spent beyond the deposit (rent + entry fee + wrap). */
     entryOverheadUsd?: number | null | undefined;
     settlementCloseSolProceedsUsd?: number | null | undefined;
@@ -1097,6 +1124,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       settlementCloseSolProceedsUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
@@ -1143,6 +1171,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
@@ -1188,6 +1217,7 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
@@ -1254,11 +1284,101 @@ export interface DbApi {
       valuationAnchorPriceUsd?: number | null;
       valuationAnchorBinId?: number | null;
       valuationAnchorValueUsd?: number | null;
+      valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
     Error
   >;
+  /**
+   * Newest-first realized-PnL entries for the rolling halt window (AX-PERF):
+   * SQL-side equivalent of filtering `getClosedPositions()` to known
+   * (finite, non-null) realizations for the active denomination, applying the
+   * override baseline (`COALESCE(closed_at, paper_exited_at) > since`), then
+   * taking the newest `limit`. Returns at most `limit` light entries instead
+   * of materializing the whole closed ledger (~40 columns/row, unbounded).
+   */
+  readonly getRecentClosedRealizations: (input: {
+    readonly limit: number;
+    readonly useSol: boolean;
+    readonly sinceClosedAtMs?: number | undefined;
+  }) => Effect.Effect<
+    ReadonlyArray<{
+      readonly realizedPnlUsd: number | null;
+      readonly realizedPnlSol: number | null;
+      readonly closedAt: number | null;
+    }>,
+    Error
+  >;
+  /** SUM(realized_pnl_usd) over rows with closed_at >= dayStartMs. */
+  readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
+  /** SUM(realized) over hot-window rows closed in [dayStartMs, +1d) (COALESCE
+   *  of closed_at/paper_exited_at; NULL realized counts 0, as SQL SUM does). */
+  readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;
+  /** Count of CLOSED rows for one pool opened in [dayStartMs, +1d) — the
+   *  closed half of the churn-guard daily entry count. */
+  readonly countPoolClosedEntriesOpenedOnDay: (
+    poolAddress: string,
+    dayStartMs: number,
+  ) => Effect.Effect<number, Error>;
+  /** SUM(realized_pnl_usd) over closed paper rows (position_pubkey IS NULL). */
+  readonly getPaperClosedRealizedSum: () => Effect.Effect<number, Error>;
+  /**
+   * Snapshot rows WITHOUT bin-array parsing (AX-PERF): same scalar columns as
+   * `getSnapshots`, but `binArray` is synthesized light (bins [], bounds =
+   * active bin). For consumers that read only scalars (TVL velocity, depeg
+   * drain, TA closes, drift anchors, volume spikes) — never for replay.
+   */
+  readonly getLightSnapshots: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+  /** True when any snapshot for the pool in [sinceMs, untilMs] has its
+   *  active bin inside [lowerBinId, upperBinId] (paper in-range observation). */
+  readonly existsSnapshotInBinRange: (
+    poolAddress: string,
+    sinceMs: number,
+    untilMs: number,
+    lowerBinId: number,
+    upperBinId: number,
+  ) => Effect.Effect<boolean, Error>;
+  /** Events for ONE position (position_id index), oldest first — the
+   *  per-position projection of `getPositionEvents`. */
+  readonly getPositionEventsByPosition: (positionId: string) => Effect.Effect<
+    ReadonlyArray<{
+      id: string;
+      poolAddress: string;
+      positionPubKey: string | null;
+      positionId: string | null;
+      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+      valueUsd: number | null;
+      feesUsd: number | null;
+      price: number | null;
+      metadata: string | null;
+      createdAt: number;
+    }>,
+    Error
+  >;
+  /** Narrow per-cycle position update (mark + accrued fees + OOR counters):
+   *  writes only the columns `refreshPositionValue`/`trackPositionRange`
+   *  mutate, instead of the 39-column `savePosition` upsert. */
+  readonly updatePositionCycleState: (
+    positionId: string,
+    state: {
+      readonly currentValueUsd: number;
+      readonly highestValueUsd: number | null;
+      readonly cumulativeFeesClaimedUsd: number;
+      readonly outOfRangeSince: number | null;
+      readonly oorCycleCount: number;
+    },
+  ) => Effect.Effect<void, Error>;
+  /** True when a warning memory for the pool exists since `sinceMs` —
+   *  SQL-side replacement for KNN-recalling warnings just to test existence. */
+  readonly hasRecentPoolWarning: (
+    poolAddress: string,
+    sinceMs: number,
+  ) => Effect.Effect<boolean, Error>;
   /**
    * Re-derive realized PnL for positions closed at/after `sinceMs` and report
    * ledger drift / missing rent provenance (the per-cycle runtime invariant;

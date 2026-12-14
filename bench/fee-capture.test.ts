@@ -2,19 +2,22 @@ import { describe, expect, it } from "vitest";
 import {
   activeShareEstimate,
   bandWidthPctFromBins,
+  cappedConcentrationShare,
   expectedIlCapturedPerExitUsd,
   expectedNetProfitUsd,
   liveCloseCostsUsd,
   liveCloseSwapComponentUsd,
+  measuredActiveShare,
   paperCloseCostsUsd,
   expectedOorExitsPerDay,
-  FEE_CAPTURE_REFERENCE_SPAN_PCT,
   netFeeVelocityUsd,
   netFeeVelocityUsdWithCosts,
   feeMomentumFactor,
+  resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
   stableDailyFeesUsd,
+  valueBinsUsd,
 } from "../engine/fee-capture.js";
 
 describe("activeShareEstimate", () => {
@@ -50,6 +53,7 @@ describe("activeShareEstimate", () => {
   });
 
   it("computes the reference-span concentration model by hand", () => {
+    // Rank-time/legacy model only (#324 accrual uses the measured share):
     // spanPct = 2 * 5 * 40 * 0.0001 = 0.04 -> concentration = 2 / 0.04 = 50
     // share = (1000 / 1_000_000) * 50 = 0.05
     expect(
@@ -112,7 +116,8 @@ describe("activeShareEstimate", () => {
       binStep: 40,
     });
     expect(narrow).toBeGreaterThan(wide);
-    expect(FEE_CAPTURE_REFERENCE_SPAN_PCT).toBe(2);
+    // #324: the REF_SPAN=2 pin is retired — this estimate now backs only
+    // rank-time gates and the legacy accrual fallback, never booked income.
   });
 });
 
@@ -518,6 +523,236 @@ describe("stableDailyFeesUsd", () => {
     expect(stableDailyFeesUsd({ "1h": Number.NaN }, 100_000)).toBeNull();
     expect(stableDailyFeesUsd({ "1h": -1 }, 100_000)).toBeNull();
     expect(stableDailyFeesUsd({ "24h": 0.3 }, 0)).toBeNull();
+  });
+});
+
+describe("valueBinsUsd (#324)", () => {
+  it("values atomic reserves per leg (decimals + price)", () => {
+    // X: 2_000_000_000 atomic / 10^9 = 2 tokens × $100 = $200
+    // Y: 500_000_000 atomic / 10^6 = 500 tokens × $1 = $500 → bin = $700
+    const valued = valueBinsUsd({
+      bins: [{ binId: 5000, reserveX: 2_000_000_000n, reserveY: 500_000_000n }],
+      tokenXPriceUsd: 100,
+      tokenYPriceUsd: 1,
+      tokenXDecimals: 9,
+      tokenYDecimals: 6,
+    });
+    expect(valued).toHaveLength(1);
+    expect(valued![0]!.usd).toBeCloseTo(700, 10);
+  });
+
+  it("returns null when a price or decimals are unavailable (never fabricates)", () => {
+    const bins = [{ binId: 5000, reserveX: 1n, reserveY: 1n }];
+    expect(
+      valueBinsUsd({
+        bins,
+        tokenXPriceUsd: null,
+        tokenYPriceUsd: 1,
+        tokenXDecimals: 9,
+        tokenYDecimals: 6,
+      }),
+    ).toBeNull();
+    expect(
+      valueBinsUsd({
+        bins,
+        tokenXPriceUsd: 100,
+        tokenYPriceUsd: 1,
+        tokenXDecimals: null,
+        tokenYDecimals: 6,
+      }),
+    ).toBeNull();
+    expect(
+      valueBinsUsd({
+        bins,
+        tokenXPriceUsd: 0,
+        tokenYPriceUsd: 1,
+        tokenXDecimals: 9,
+        tokenYDecimals: 6,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("measuredActiveShare (#324)", () => {
+  it("position per-bin = active-bin pool per-bin → share 0.5 (hand-derived)", () => {
+    // Single-bin range: positionPerBin = 100/1 = 100; active bin holds $100.
+    // share = 100 / (100 + 100) = 0.5.
+    const m = measuredActiveShare({
+      positionSizeUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      activeBinId: 5000,
+      valuedBins: [{ binId: 5000, usd: 100 }],
+    });
+    expect(m).not.toBeNull();
+    expect(m!.share).toBeCloseTo(0.5, 12);
+    expect(m!.poolPerBinSource).toBe("active-bin");
+  });
+
+  it("asymmetric case: position $100/bin vs pool $300/bin → share 0.25", () => {
+    // share = 100 / (100 + 300) = 0.25 (a swapped numerator would give 0.75).
+    const m = measuredActiveShare({
+      positionSizeUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      activeBinId: 5000,
+      valuedBins: [{ binId: 5000, usd: 300 }],
+    });
+    expect(m!.share).toBeCloseTo(0.25, 12);
+  });
+
+  it("tiny position in deep bins → small share", () => {
+    // $10 over 41 bins → 10/41 ≈ 0.2439/bin; active bin $10,000.
+    // share = 0.2439 / (0.2439 + 10000) ≈ 2.44e-5.
+    const m = measuredActiveShare({
+      positionSizeUsd: 10,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      activeBinId: 5000,
+      valuedBins: [{ binId: 5000, usd: 10_000 }],
+    });
+    expect(m!.positionPerBinUsd).toBeCloseTo(10 / 41, 12);
+    expect(m!.share).toBeCloseTo(10 / 41 / (10 / 41 + 10_000), 12);
+    expect(m!.share).toBeLessThan(0.0001);
+  });
+
+  it("active bin not fetched → range-mean pool per-bin", () => {
+    // Position $400 over 2 bins → 200/bin. Active bin present ($300):
+    // share = 200 / (200 + 300) = 0.4; rangeBinsUsd = 100 + 300 = 400.
+    const m = measuredActiveShare({
+      positionSizeUsd: 400,
+      lowerBinId: 5000,
+      upperBinId: 5001,
+      activeBinId: 5001,
+      valuedBins: [
+        { binId: 5000, usd: 100 },
+        { binId: 5001, usd: 300 },
+      ],
+    });
+    expect(m!.share).toBeCloseTo(0.4, 12);
+    expect(m!.rangeBinsUsd).toBeCloseTo(400, 12);
+    const ranged = measuredActiveShare({
+      positionSizeUsd: 400,
+      lowerBinId: 5000,
+      upperBinId: 5001,
+      activeBinId: 5001,
+      valuedBins: [{ binId: 5000, usd: 100 }],
+    });
+    // Only bin 5000 fetched → range-mean = 100; share = 200/300.
+    expect(ranged!.poolPerBinSource).toBe("range-mean");
+    expect(ranged!.share).toBeCloseTo(200 / 300, 12);
+  });
+
+  it("no bins in range → null (caller falls back)", () => {
+    expect(
+      measuredActiveShare({
+        positionSizeUsd: 100,
+        lowerBinId: 5000,
+        upperBinId: 5010,
+        activeBinId: 5005,
+        valuedBins: [{ binId: 6000, usd: 100 }],
+      }),
+    ).toBeNull();
+    expect(
+      measuredActiveShare({
+        positionSizeUsd: 100,
+        lowerBinId: 5000,
+        upperBinId: 5010,
+        activeBinId: 5005,
+        valuedBins: [],
+      }),
+    ).toBeNull();
+  });
+
+  it("fetched active bin with zero reserves → position alone → share 1", () => {
+    const m = measuredActiveShare({
+      positionSizeUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      activeBinId: 5000,
+      valuedBins: [{ binId: 5000, usd: 0 }],
+    });
+    expect(m!.share).toBe(1);
+  });
+});
+
+describe("resolvePaperAccrualShare fallback chain (#324)", () => {
+  const base = {
+    fees24hUsd: 300,
+    tvlUsd: 1_000_000,
+    positionSizeUsd: 1000,
+    lowerBinId: 4995,
+    upperBinId: 5005,
+    activeBinId: 5000,
+    rangeHalfWidthBins: 5,
+    binStep: 40,
+  };
+
+  it("measured tier: valued bins win over stable + legacy inputs", () => {
+    // Position per-bin = 1000/11 ≈ 90.9; active bin $90.9 → share 0.5.
+    // Base stays the trailing-24h print (300), NOT the stable estimate.
+    const r = resolvePaperAccrualShare({
+      ...base,
+      stableDailyFeesUsd: 120,
+      valuedBins: [{ binId: 5000, usd: 1000 / 11 }],
+    });
+    expect(r.source).toBe("measured");
+    expect(r.share).toBeCloseTo(0.5, 12);
+    expect(r.baseFeesUsd).toBe(300);
+    expect(r.poolPerBinUsd).toBeCloseTo(1000 / 11, 12);
+  });
+
+  it("stable-capped tier: concentration capped at 5 on the stable base", () => {
+    // Uncapped: span = 2×5×40×0.0001 = 0.04 → conc = 2/0.04 = 50.
+    // Capped: share = (1000/1e6) × 5 = 0.005. Base = stable 120 (not 300).
+    const r = resolvePaperAccrualShare({ ...base, stableDailyFeesUsd: 120, valuedBins: null });
+    expect(r.source).toBe("stable-capped");
+    expect(r.share).toBeCloseTo(0.005, 12);
+    expect(r.baseFeesUsd).toBe(120);
+    expect(r.concentration).toBeCloseTo(50, 12);
+    // cappedConcentrationShare direct: same hand arithmetic.
+    expect(
+      cappedConcentrationShare({
+        positionSizeUsd: 1000,
+        poolTvlUsd: 1_000_000,
+        rangeHalfWidthBins: 5,
+        binStep: 40,
+      }),
+    ).toBeCloseTo(0.005, 12);
+  });
+
+  it("legacy tier unchanged when bins and stable fees are both unavailable", () => {
+    // share = (1000/1e6) × 50 = 0.05 on the trailing-24h base (pre-#324 path).
+    const r = resolvePaperAccrualShare({ ...base, stableDailyFeesUsd: null, valuedBins: null });
+    expect(r.source).toBe("legacy");
+    expect(r.share).toBeCloseTo(0.05, 12);
+    expect(r.baseFeesUsd).toBe(300);
+  });
+
+  it("out of range → share 0 on every tier", () => {
+    const r = resolvePaperAccrualShare({
+      ...base,
+      activeBinId: 6000,
+      stableDailyFeesUsd: 120,
+      valuedBins: [{ binId: 6000, usd: 100 }],
+    });
+    expect(r.share).toBe(0);
+  });
+
+  it("stable tier without range info → flat slice on the stable base", () => {
+    const r = resolvePaperAccrualShare({
+      fees24hUsd: 300,
+      stableDailyFeesUsd: 120,
+      tvlUsd: 100_000,
+      positionSizeUsd: 800,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      activeBinId: 5000,
+      valuedBins: null,
+    });
+    expect(r.source).toBe("stable-capped");
+    expect(r.share).toBeCloseTo(0.008, 12);
+    expect(r.baseFeesUsd).toBe(120);
   });
 });
 

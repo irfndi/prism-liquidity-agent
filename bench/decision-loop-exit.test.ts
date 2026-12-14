@@ -1385,6 +1385,147 @@ describe("empty-position reap (zero-liquidity on-chain account)", () => {
     ).toBeNull();
     expect(rugBlock, "an empty reap must not rug-block the suspect token").toBeNull();
   }, 15_000);
+
+  it("corrects today's persisted drawdown baseline by the reaped phantom mark", async () => {
+    // Field incident 2026-12-13: the phantom mark was seeded into the daily
+    // baseline at rollover; reaping it dropped portfolio value by the mark
+    // and false-triggered the 10% daily_drawdown pause for the rest of the
+    // day. The reap must subtract the mark from the baseline instead.
+    const exitSpy = vi.fn(() =>
+      Effect.succeed({
+        txSignature: "empty-reap",
+        withdrawnXAtomic: "0",
+        withdrawnYAtomic: "0",
+        withdrawnUsd: 0,
+        pendingFeeXAtomic: "0",
+        pendingFeeYAtomic: "0",
+        pendingFeeUsd: 0,
+        sweptRewards: [],
+        isEmptyReap: true,
+      }),
+    );
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) },
+        { exitPosition: exitSpy, hasWallet: () => true },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        dustExitUsd: 2_000,
+      },
+    });
+    const today = new Date(new Date(Date.now()).setUTCHours(0, 0, 0, 0)).toISOString().slice(0, 10);
+    // Mock wallet is $10,000 with no wallet address → baseline scope is
+    // paper:primary. Seed includes the phantom $1,000 mark (total $11,000).
+    const seededEquityUsd = 11_000;
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata("dailyBaseline:paper:primary:day", today);
+      yield* db.setMetadata("dailyBaseline:paper:primary:equityUsd", String(seededEquityUsd));
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "pos-phantom",
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+        }),
+      );
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const closed = yield* db.getClosedPositions();
+      const day = yield* db
+        .getMetadata("dailyBaseline:paper:primary:day")
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const equity = yield* db
+        .getMetadata("dailyBaseline:paper:primary:equityUsd")
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { closed, day, equity };
+    });
+    const { closed, day, equity } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          { closed: PositionRecord[]; day: string | null; equity: string | null },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(exitSpy, "the EXIT for a held position must execute").toHaveBeenCalledTimes(1);
+    const reaped = closed.find((p) => p.positionPubKey === "pos-phantom");
+    expect(reaped, "the phantom row must close").toBeDefined();
+    expect(reaped!.currentValueUsd, "the phantom must carry a positive last mark").toBeGreaterThan(
+      0,
+    );
+    expect(day).toBe(today);
+    expect(
+      Number(equity),
+      "the persisted baseline must drop by exactly the reaped phantom mark",
+    ).toBeCloseTo(seededEquityUsd - reaped!.currentValueUsd, 4);
+  }, 15_000);
+
+  it("leaves today's baseline unchanged on a funded close", async () => {
+    const exitSpy = vi.fn(() =>
+      Effect.succeed({
+        txSignature: "funded-close",
+        withdrawnXAtomic: "900000",
+        withdrawnYAtomic: "0",
+        withdrawnUsd: 900,
+        pendingFeeUsd: 0,
+        sweptRewards: [],
+        isEmptyReap: false,
+      }),
+    );
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) },
+        { exitPosition: exitSpy, hasWallet: () => true },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        dustExitUsd: 2_000,
+      },
+    });
+    const today = new Date(new Date(Date.now()).setUTCHours(0, 0, 0, 0)).toISOString().slice(0, 10);
+    const seededEquityUsd = 11_000;
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.setMetadata("dailyBaseline:paper:primary:day", today);
+      yield* db.setMetadata("dailyBaseline:paper:primary:equityUsd", String(seededEquityUsd));
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "pos-funded",
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+        }),
+      );
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const closed = yield* db.getClosedPositions();
+      const equity = yield* db
+        .getMetadata("dailyBaseline:paper:primary:equityUsd")
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { closed, equity };
+    });
+    const { closed, equity } = await Effect.runPromise(
+      asOwner<Effect.Effect<{ closed: PositionRecord[]; equity: string | null }, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+
+    expect(exitSpy, "the EXIT for a held position must execute").toHaveBeenCalledTimes(1);
+    expect(
+      closed.find((p) => p.positionPubKey === "pos-funded"),
+      "the funded row must close",
+    ).toBeDefined();
+    expect(
+      Number(equity),
+      "a funded close keeps the baseline untouched so its loss still counts",
+    ).toBe(seededEquityUsd);
+  }, 15_000);
 });
 
 describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () => {
@@ -1481,5 +1622,241 @@ describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () =
       `paper EXIT must execute: ${stringifySafe(exits)}`,
     ).toBe(true);
     expect(cooldown, "confirmed close must still arm the re-entry cooldown").not.toBeNull();
+  }, 15_000);
+});
+
+// ─── Deep E2E: hot-window timebox EXIT books BOTH withdrawn legs ─────────────
+// Field shape 2026-12-12 (FAUCAT/SOL, adapter-exit-fees): a single-sided SOL
+// hot entry timebox-closed with the SOL leg measured as an exact-zero native
+// delta (stale 30s cache) — DB realized booked the FAUCAT leg ONLY (~$2.92
+// gross on a $30 deposit). The adapter unit test guards the adapter's gross
+// figure; this drives the REAL program loop (hot ENTER → age → timebox EXIT →
+// live ledger) with a mock adapter whose post-close native balance flips when
+// the close lands, and asserts the persisted DB row carries BOTH legs.
+describe("hot-window timebox EXIT books both legs (FAUCAT/SOL program loop)", () => {
+  const POOL = "HotFaucatPool111111111111111111111111111111";
+  const FAUCAT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+  const SOL = "So11111111111111111111111111111111111111112";
+
+  it("enters via the program loop, ages past the timebox, and realizes the SOL leg too", async () => {
+    const solPriceUsd = 57;
+    const faucatPriceUsd = 0.000132;
+    const entryOverheadUsd = 1.5;
+    const depositedUsd = 30;
+    const solDeltaLamports = 561_076_619n; // 0.540 SOL unwrapped + rent − fees
+    const faucatAtomic = 22_317_984_794n; // principal + swept fees (6dp)
+    const solLegUsd = (Number(solDeltaLamports) / 1e9) * solPriceUsd;
+    const faucatLegUsd = (Number(faucatAtomic) / 1e6) * faucatPriceUsd;
+    const grossUsd = solLegUsd + faucatLegUsd;
+    const netWithdrawnUsd = grossUsd - entryOverheadUsd;
+
+    let nativeLamports = 5_000_000_000n;
+    let exitCalls = 0;
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        {
+          [POOL]: makePool({
+            address: POOL,
+            tokenX: FAUCAT,
+            tokenXSymbol: "FAUCAT",
+            tokenY: SOL,
+            tokenYSymbol: "SOL",
+            tvlUsd: 100_000,
+          }),
+        },
+        {
+          hasWallet: () => true,
+          getNativeSolBalance: () => Effect.sync(() => nativeLamports),
+          getTokenPrices: () => Effect.succeed({ [SOL]: solPriceUsd, [FAUCAT]: faucatPriceUsd }),
+          enterPosition: () =>
+            Effect.succeed({
+              positionPubKey: "hot-faucat-pos",
+              txSignature: "enter-tx",
+              depositMode: "single-sided-y" as const,
+              amountXUsd: 0,
+              amountYUsd: depositedUsd,
+              entryOverheadUsd,
+            }),
+          // The mock adapter flips its native balance inside the close (the
+          // real adapter's post-close unwrap) and prices BOTH legs off the
+          // flip — the pre-fix stale-cache read would report a $0 SOL leg.
+          exitPosition: (
+            _pool: string,
+            _pos: string,
+            opts?: { entryOverheadUsd?: number | undefined },
+          ) =>
+            Effect.sync(() => {
+              exitCalls += 1;
+              nativeLamports += solDeltaLamports;
+              const overhead = opts?.entryOverheadUsd ?? entryOverheadUsd;
+              return {
+                txSignature: "hot-exit-tx",
+                txSignatures: ["hot-exit-tx"],
+                withdrawnXAtomic: faucatAtomic.toString(),
+                withdrawnYAtomic: solDeltaLamports.toString(),
+                grossWithdrawnUsd: grossUsd,
+                withdrawnUsd: grossUsd - overhead,
+                entryOverheadUsd: overhead,
+                pendingFeeXAtomic: "0",
+                pendingFeeYAtomic: "0",
+                pendingFeeUsd: 0,
+                sweptRewards: [],
+              };
+            }),
+        },
+      ),
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: POOL,
+              tvlUsd: 3_000,
+              feeTvlRatio1h: 2,
+              tokenXSymbol: "FAUCAT",
+              tokenYSymbol: "SOL",
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        hotWindowEnabled: true,
+        hotWindowEntrySizeUsd: depositedUsd,
+        hotWindowHoldMaxMs: 1_500,
+        // One trip only: after the timebox exit the lane must not re-enter
+        // (the mock pubkey would resurrect the closed row on upsert).
+        hotWindowMaxTripsPerDay: 1,
+        autoUpdate: false,
+        scanIntervalMs: 300,
+        minPoolTvlUsd: 50_000,
+        solPriceUsd,
+        runnerSwapCostPct: 0,
+        feeCaptureHarvestCostUsd: 0,
+        harvestTxCostUsdEst: 0,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(8_000));
+      const db = yield* DbService;
+      const closed = yield* db.getClosedPositions();
+      const events = yield* db.getPositionEvents(POOL);
+      const audit = yield* AuditService;
+      const decisions = yield* audit.getRecentDecisions(100);
+      return { closed, events, decisions };
+    });
+    const outcome = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            closed: PositionRecord[];
+            events: ReadonlyArray<{ event: string; valueUsd: number | null }>;
+            decisions: ReadonlyArray<DecisionRow>;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+
+    expect(exitCalls).toBe(1);
+    expect(
+      outcome.decisions.some(
+        (d) => d.action === "EXIT" && d.executed && d.reasoning.includes("[hot-window:timebox]"),
+      ),
+      "the timebox EXIT must fire for the aged hot position",
+    ).toBe(true);
+    expect(outcome.closed).toHaveLength(1);
+    const closed = outcome.closed[0]!;
+    expect(closed.positionMode).toBe("hot-window");
+    expect(closed.depositedUsd).toBeCloseTo(depositedUsd, 8);
+    expect(closed.entryOverheadUsd).toBeCloseTo(entryOverheadUsd, 8);
+    // Both legs: net withdrawal (FAUCAT $2.95 + SOL $31.98 − overhead) − basis.
+    expect(closed.realizedPnlUsd).toBeCloseTo(netWithdrawnUsd - depositedUsd, 6);
+    // The FAUCAT-only figure the stale-cache bug booked is ~$28 lower.
+    const faucatOnlyRealized = faucatLegUsd - entryOverheadUsd - depositedUsd;
+    expect((closed.realizedPnlUsd ?? 0) - faucatOnlyRealized).toBeCloseTo(solLegUsd, 6);
+    expect(closed.realizedPnlUsd).toBeGreaterThan(0);
+    // SOL twin: entry and exit both stamped at the $57 cycle price.
+    expect(closed.realizedPnlSol).toBeCloseTo((netWithdrawnUsd - depositedUsd) / solPriceUsd, 6);
+    const exitEvent = outcome.events.find((e) => e.event === "EXIT");
+    expect(exitEvent?.valueUsd).toBeCloseTo(netWithdrawnUsd, 6);
+  }, 25_000);
+});
+
+// ─── Deep E2E: datapi symbol upgrade reaches snapshot + position rows ────────
+// Adapter symbol resolution can only produce the mint prefix for a brand-new
+// token (FAUCAT class: "AUNQ"); the Data API payload carries the real symbol.
+// The pure enrich test guards the upgrade function — this drives the program
+// loop so the PERSISTED rows (pool_snapshots + positions) are asserted: the
+// rows operators actually read must carry "FAUCAT", never the prefix, and
+// must keep the prefix when the payload carries no symbol (no fabrication).
+describe("datapi symbol upgrade reaches snapshot and position rows (program loop)", () => {
+  const POOL = "SymbolChainPool111111111111111111111111111";
+  const FAUCAT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+  const SOL = "So11111111111111111111111111111111111111112";
+
+  function symbolLayer(datapiSymbol: string | undefined) {
+    return makeTestLayer({
+      adapter: makeAdapter({
+        [POOL]: makePool({
+          address: POOL,
+          tokenX: FAUCAT,
+          tokenXSymbol: FAUCAT.slice(0, 4),
+          tokenY: SOL,
+          tokenYSymbol: "SOL",
+        }),
+      }),
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            datapiSymbol === undefined
+              ? makeDatapiStats({ address: POOL })
+              : makeDatapiStats({ address: POOL, tokenXSymbol: datapiSymbol }),
+          ),
+      },
+      configOverrides: { watchlistPools: [POOL], autoUpdate: false },
+    });
+  }
+
+  async function runSymbolCycle(datapiSymbol: string | undefined) {
+    const layer = symbolLayer(datapiSymbol);
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(3_000));
+      const db = yield* DbService;
+      const positions = yield* db.getAllPositions();
+      const snapshots = yield* db.getSnapshots(POOL, 0, Date.now() + 60_000);
+      return { positions, snapshots };
+    });
+    return Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            positions: PositionRecord[];
+            snapshots: ReadonlyArray<{ tokenXSymbol: string; timestamp: number }>;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+  }
+
+  it("real datapi symbol upgrades the mint prefix in BOTH snapshot and position rows", async () => {
+    const { positions, snapshots } = await runSymbolCycle("FAUCAT");
+    expect(positions.length, "the strong pool must ENTER in paper mode").toBeGreaterThanOrEqual(1);
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
+    const latest = [...snapshots].sort((a, b) => b.timestamp - a.timestamp)[0]!;
+    expect(latest.tokenXSymbol).toBe("FAUCAT");
+    expect(positions.every((p) => p.tokenXSymbol === "FAUCAT")).toBe(true);
+  }, 15_000);
+
+  it("mint prefix persists in BOTH rows when the datapi payload carries no symbol", async () => {
+    const { positions, snapshots } = await runSymbolCycle(undefined);
+    expect(positions.length, "the strong pool must ENTER in paper mode").toBeGreaterThanOrEqual(1);
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
+    const latest = [...snapshots].sort((a, b) => b.timestamp - a.timestamp)[0]!;
+    expect(latest.tokenXSymbol).toBe(FAUCAT.slice(0, 4));
+    expect(positions.every((p) => p.tokenXSymbol === FAUCAT.slice(0, 4))).toBe(true);
   }, 15_000);
 });

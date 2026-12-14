@@ -14,3 +14,6 @@ paths-ignore:
   # ANTFUN) as live-verified API fixtures. Public token addresses, not secrets.
   - "bench/rugcheck.test.ts"
   - "bench/gecko-ohlcv.test.ts"
+  # perf-bench synthetic PoolState embeds public Solana mint addresses
+  # (wSOL/USDC pair legs) — public addresses, not secrets.
+  - "scripts/perf-bench.ts"

@@ -450,7 +450,11 @@ export function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): Mete
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
     tokenYVerified: null,
+    tokenXSymbol: null,
+    tokenYSymbol: null,
     ...overrides,
+    tokenXPriceUsd: overrides.tokenXPriceUsd ?? null,
+    tokenYPriceUsd: overrides.tokenYPriceUsd ?? null,
   };
 }
 
@@ -551,6 +555,16 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getPendingCloseVerificationPositions: () => Effect.succeed([]),
     finalizeSettlementGroup: () => unmocked("finalizeSettlementGroup"),
     getClosedPositions: () => unmocked("getClosedPositions"),
+    getRecentClosedRealizations: () => unmocked("getRecentClosedRealizations"),
+    getDailyRealizedPnlSum: () => unmocked("getDailyRealizedPnlSum"),
+    getHotWindowRealizedSumSince: () => unmocked("getHotWindowRealizedSumSince"),
+    countPoolClosedEntriesOpenedOnDay: () => unmocked("countPoolClosedEntriesOpenedOnDay"),
+    getPaperClosedRealizedSum: () => unmocked("getPaperClosedRealizedSum"),
+    getLightSnapshots: () => unmocked("getLightSnapshots"),
+    existsSnapshotInBinRange: () => unmocked("existsSnapshotInBinRange"),
+    getPositionEventsByPosition: () => unmocked("getPositionEventsByPosition"),
+    updatePositionCycleState: () => unmocked("updatePositionCycleState"),
+    hasRecentPoolWarning: () => unmocked("hasRecentPoolWarning"),
     savePositionEvent: () => unmocked("savePositionEvent"),
     getPositionEvents: () => unmocked("getPositionEvents"),
     getLatestSnapshotPrice: () => unmocked("getLatestSnapshotPrice"),

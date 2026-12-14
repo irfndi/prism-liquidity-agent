@@ -213,9 +213,21 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
-  // CLI/MCP writers race the daemon on the proposals queue; wait briefly
-  // for locks instead of surfacing SQLITE_BUSY to the operator.
+  // AX-PERF: explicit WAL tuning (previously only WAL was set, leaving
+  // SQLite defaults: FULL synchronous = one fsync per autocommit write —
+  // audit/snapshot/signal inserts measured ~1.25 ms each on APFS).
+  // NORMAL in WAL remains atomic and survives application crashes; the
+  // only loss window is OS crash/power loss of the most recent commits.
+  // cache_size -16000 = 16 MB page cache (default was 2 MB, thrashing on
+  // windowed snapshot/audit reads); mmap avoids read syscalls for scans;
+  // busy_timeout lets CLI readers/writers contend with the engine instead
+  // of failing SQLITE_BUSY; temp_store keeps sorts/prunes in RAM.
+  db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec("PRAGMA cache_size = -16000;");
+  db.exec("PRAGMA temp_store = MEMORY;");
+  db.exec("PRAGMA mmap_size = 268435456;");
+  db.exec("PRAGMA wal_autocheckpoint = 4000;");
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
   runMigrations(db);
@@ -1258,9 +1270,50 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     },
   },
   {
+    // AX-PERF: index hygiene. (pool_address,timestamp) existed twice
+    // (idx_snapshots_pool_time + uniq_snapshots_pool_time) — every snapshot
+    // insert maintained both. Drop the non-unique duplicate. Add
+    // timestamp-leading indexes so prune-by-age (pool_snapshots/audit) and
+    // getRecentAudit's global ORDER BY timestamp DESC stop full-scanning
+    // the largest tables.
+    version: 36,
+    name: "perf_index_hygiene",
+    up(db) {
+      db.exec("DROP INDEX IF EXISTS idx_snapshots_pool_time");
+      if (hasTable(db, "pool_snapshots")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_timestamp ON pool_snapshots(timestamp)");
+      }
+      if (hasTable(db, "audit")) {
+        db.exec("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit(timestamp)");
+      }
+    },
+  },
+  {
+    // Quote-token USD price at the valuation anchor (#325): paper CLMM marks
+    // were computed in quote units as if the quote were a $1 stablecoin, so a
+    // SOL/SPCX-quoted pool's mark ignored every quote-price move. Stamping
+    // the anchor quote price lets the mark reprice by current/anchor. Additive;
+    // legacy rows stay NULL (unknown) and keep the legacy valuation exactly —
+    // never backfilled from a guessed price. Fresh installs run every
+    // migration in order, so this guarded ALTER is also how a new database
+    // gains the column (same pattern as v33/v35).
+    version: 37,
+    name: "position_valuation_anchor_quote_price",
+    up(db) {
+      if (
+        hasTable(db, "positions") &&
+        !hasColumn(db, "positions", "valuation_anchor_quote_price_usd")
+      ) {
+        db.exec("ALTER TABLE positions ADD COLUMN valuation_anchor_quote_price_usd REAL");
+      }
+    },
+  },
+  {
     // DB-backed external-harness proposal queue (replaces the in-memory
     // queue): CLI/MCP enqueue, the daemon consumes next cycle.
-    version: 36,
+    // Renumbered 36 -> 38 at the v0.4.0 integration: origin/main AX-PERF
+    // took v36 (index hygiene) + v37 (valuation anchor quote price).
+    version: 38,
     name: "proposals",
     up(db) {
       db.exec(`

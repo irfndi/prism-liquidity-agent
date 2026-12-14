@@ -273,6 +273,7 @@ function setCacheEntry(mint: string, entry: CacheEntry): void {
 /** Test/observability hook: drop all cached signals (production never resets). */
 export function clearTokenRiskCache(): void {
   cache.clear();
+  inFlightRefreshes.clear();
 }
 
 /** Serve fresh cache hits into `result` and return the mints that need a
@@ -352,6 +353,76 @@ async function refreshTokens(
   }
 }
 
+/**
+ * In-flight refreshes keyed by mint. A mint has an entry from the moment its
+ * owning consult synchronously registers the refresh until the refresh
+ * settles; concurrent consults for the same mint await that shared promise
+ * and then serve from the cache instead of issuing a duplicate fetch. This
+ * is what lets a cycle-start prefetch (one batched request for the whole
+ * scan set) coalesce with the per-pool consults that race it: Jupiter slots
+ * are claimed only by the owner, never duplicated by waiters.
+ */
+const inFlightRefreshes = new Map<string, Promise<void>>();
+
+async function refreshTokensTracked(
+  toFetch: readonly string[],
+  request: FetchTokenRisksOptions,
+  result: Map<string, TokenRiskSignal>,
+): Promise<void> {
+  let resolveInFlight: () => void = () => undefined;
+  const inFlight = new Promise<void>((resolve) => {
+    resolveInFlight = resolve;
+  });
+  for (const mint of toFetch) inFlightRefreshes.set(mint, inFlight);
+  try {
+    await refreshTokens(toFetch, request, result);
+  } catch {
+    // refreshTokens already fail-opens fetch errors; this guards the
+    // never-throw contract (owner and waiters alike) against any unexpected
+    // throw — both proceed to serve whatever the cache holds.
+  } finally {
+    for (const mint of toFetch) {
+      if (inFlightRefreshes.get(mint) === inFlight) inFlightRefreshes.delete(mint);
+    }
+    resolveInFlight();
+  }
+}
+
+/** Await the in-flight refreshes owning `sharedMints`, then serve whatever
+ *  they cached into `result` — fresh signal, fresh negative (absent), or
+ *  stale-on-failure — without re-fetching. Clearing first makes a revoked
+ *  mint drop the stale copy collected before the await, mirroring
+ *  refreshTokens' result.delete on omission. */
+async function awaitSharedRefreshes(
+  sharedMints: readonly string[],
+  ttlMs: number,
+  result: Map<string, TokenRiskSignal>,
+): Promise<void> {
+  const sharedPromises = sharedMints.flatMap((mint) => {
+    const pending = inFlightRefreshes.get(mint);
+    return pending === undefined ? [] : [pending];
+  });
+  await Promise.allSettled(sharedPromises);
+  const staleCopies = new Map(
+    sharedMints.flatMap((mint) => {
+      const stale = result.get(mint);
+      return stale === undefined ? [] : [[mint, stale] as const];
+    }),
+  );
+  for (const mint of sharedMints) result.delete(mint);
+  collectCachedSignals(sharedMints, ttlMs, Date.now(), result);
+  // The owning consult prunes expired cache entries when it finishes, which
+  // can race this re-collect: failed refresh + pruned entry would lose the
+  // fail-open stale signal. Restore this consult's own stale copy only when
+  // the cache now holds NOTHING for the mint — a fresh negative entry must
+  // still win (revoked ≠ pruned).
+  for (const mint of sharedMints) {
+    if (result.has(mint) || cache.has(mint)) continue;
+    const stale = staleCopies.get(mint);
+    if (stale !== undefined) result.set(mint, stale);
+  }
+}
+
 /** Prune TTL-expired entries so the cache cannot grow without bound across
  *  scan cycles. Runs after the fetch/resolve pass so a stale signal served
  *  for this consult (fail-open) is not removed mid-flight. */
@@ -413,20 +484,64 @@ export async function consultTokenRisks(
   const now = Date.now();
 
   const result = new Map<string, TokenRiskSignal>();
+  const uniqueMints = [...new Set(mints)];
   if (jupiterEnabled) {
-    const toFetch = collectCachedSignals(mints, ttlMs, now, result);
+    const toFetch = collectCachedSignals(uniqueMints, ttlMs, now, result);
     if (toFetch.length > 0) {
-      await refreshTokens(toFetch, buildJupiterFetchOptions(options), result);
+      const ownMints = toFetch.filter((mint) => !inFlightRefreshes.has(mint));
+      const sharedMints = toFetch.filter((mint) => inFlightRefreshes.has(mint));
+      // Register (and start) our own refresh FIRST: refreshTokensTracked's
+      // synchronous prefix publishes its in-flight entries before its first
+      // await, so a concurrent consult shares instead of duplicating.
+      const ownRefreshPromise =
+        ownMints.length > 0
+          ? refreshTokensTracked(ownMints, buildJupiterFetchOptions(options), result)
+          : null;
+      if (sharedMints.length > 0) {
+        await awaitSharedRefreshes(sharedMints, ttlMs, result);
+      }
+      if (ownRefreshPromise !== null) await ownRefreshPromise;
     }
     pruneExpiredCacheEntries(ttlMs, now);
   }
 
   await mergeGoPlusHardRisk(
-    mints,
+    uniqueMints,
     config,
     options.goPlusFetchImpl === undefined ? {} : { fetchImpl: options.goPlusFetchImpl },
     result,
   );
 
   return result;
+}
+
+/** Hard bound on mints one prefetch may warm: the active scan set's leg union
+ *  is ≤ ~200 mints (2 per pool × TOP_K + held), so 200 caps a prefetch at two
+ *  Jupiter requests (100/chunk) — mints past the bound simply consult
+ *  per-pool later, exactly as before prefetch existed. */
+export const MAX_TOKEN_RISK_PREFETCH_MINTS = 200;
+
+/**
+ * Warm the cache for a union of mints (the cycle-start scan-set legs) in as
+ * few batched requests as the 100-mint Jupiter chunking allows, instead of
+ * one paced request per pool inside the sequential scan loop. Fire-and-forget
+ * by design: NEVER throws, fetches only uncached/expired mints, and preserves
+ * every consult semantic (TTLs, negative caching, stale-on-failure serving,
+ * GoPlus merge) by delegating to {@link consultTokenRisks}. Callers must not
+ * await it on any latency-sensitive path — fork it and let per-pool consults
+ * share the in-flight refresh.
+ */
+export async function prefetchTokenRisks(
+  mints: ReadonlyArray<string>,
+  config: TokenRiskConfigLike,
+  options: { readonly fetchImpl?: FetchLike; readonly goPlusFetchImpl?: FetchLike } = {},
+): Promise<void> {
+  const uniqueMints = [...new Set(mints)].slice(0, MAX_TOKEN_RISK_PREFETCH_MINTS);
+  if (uniqueMints.length === 0) return;
+  try {
+    await consultTokenRisks(uniqueMints, config, options);
+  } catch {
+    // Warming only: a prefetch failure must never surface anywhere. The
+    // per-pool consults remain the fail-open safety net.
+  }
 }

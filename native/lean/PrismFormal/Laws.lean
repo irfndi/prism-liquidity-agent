@@ -522,3 +522,92 @@ theorem supervised_hold_enter_held_without_approval : (supervisedHold (ProposalM
 theorem supervised_hold_rebalance_held_without_approval : (supervisedHold (ProposalMode.supervised) (false) (Action.REBALANCE)) = true := by decide
 
 theorem supervised_hold_supervised_approved_never : ∀ (act : Action), (supervisedHold (ProposalMode.supervised) (true) (act)) = false := by intro act; cases act <;> rfl
+/-! ## AX-X: winner/dip scale-in triggers + consecutive-loss breaker -/
+
+theorem winner_scale_requires_equity : ∀ (ak ck : Bool) (s ms a c n d : Nat), (winner_scale_fires (false) (ak) (ck) (s) (ms) (a) (c) (n) (d)) = false := by intro ak ck s ms a c n d; rfl
+
+theorem winner_scale_requires_anchor_known : ∀ (eq ck : Bool) (s ms a c n d : Nat), (winner_scale_fires (eq) (false) (ck) (s) (ms) (a) (c) (n) (d)) = false := by intro eq ck s ms a c n d; simp [winner_scale_fires]
+
+theorem winner_scale_requires_current_known : ∀ (eq ak : Bool) (s ms a c n d : Nat), (winner_scale_fires (eq) (ak) (false) (s) (ms) (a) (c) (n) (d)) = false := by intro eq ak s ms a c n d; simp [winner_scale_fires]
+
+theorem winner_scale_max_steps_blocks : ∀ (eq ak ck : Bool) (a c n d : Nat), (winner_scale_fires (eq) (ak) (ck) (3) (3) (a) (c) (n) (d)) = false := by intro eq ak ck a c n d; simp [winner_scale_fires]
+
+theorem winner_scale_bool_gate_exhaustive : ∀ (eq ak ck : Bool), (winner_scale_fires (eq) (ak) (ck) (0) (3) (100) (105) (5) (100)) = ((eq) && (ak) && (ck)) := by decide
+
+theorem winner_scale_at_step_fires : (winner_scale_fires (true) (true) (true) (0) (3) (100) (105) (5) (100)) = true := by decide
+
+theorem winner_scale_below_step_quiet : (winner_scale_fires (true) (true) (true) (0) (3) (100) (104) (5) (100)) = false := by decide
+
+theorem winner_scale_above_step_fires : (winner_scale_fires (true) (true) (true) (0) (3) (100) (106) (5) (100)) = true := by decide
+
+theorem winner_scale_last_allowed_step_fires : (winner_scale_fires (true) (true) (true) (2) (3) (100) (120) (5) (100)) = true := by decide
+
+theorem winner_scale_drop_never_fires : (winner_scale_fires (true) (true) (true) (0) (3) (100) (94) (5) (100)) = false := by decide
+
+theorem winner_scale_zero_step_at_anchor_fires : (winner_scale_fires (true) (true) (true) (0) (3) (100) (100) (0) (100)) = true := by decide
+
+theorem winner_scale_zero_step_below_anchor_quiet : (winner_scale_fires (true) (true) (true) (0) (3) (100) (99) (0) (100)) = false := by decide
+
+theorem dip_scale_requires_anchor_known : ∀ (ck : Bool) (s ms a c n d : Nat), (dip_scale_fires (false) (ck) (s) (ms) (a) (c) (n) (d)) = false := by intro ck s ms a c n d; rfl
+
+theorem dip_scale_requires_current_known : ∀ (ak : Bool) (s ms a c n d : Nat), (dip_scale_fires (ak) (false) (s) (ms) (a) (c) (n) (d)) = false := by intro ak s ms a c n d; simp [dip_scale_fires]
+
+theorem dip_scale_max_steps_blocks : ∀ (ak ck : Bool) (a c n d : Nat), (dip_scale_fires (ak) (ck) (3) (3) (a) (c) (n) (d)) = false := by intro ak ck a c n d; simp [dip_scale_fires]
+
+theorem dip_scale_bool_gate_exhaustive : ∀ (ak ck : Bool), (dip_scale_fires (ak) (ck) (0) (3) (100) (95) (5) (100)) = ((ak) && (ck)) := by decide
+
+theorem dip_scale_at_step_fires : (dip_scale_fires (true) (true) (0) (3) (100) (95) (5) (100)) = true := by decide
+
+theorem dip_scale_below_step_quiet : (dip_scale_fires (true) (true) (0) (3) (100) (96) (5) (100)) = false := by decide
+
+theorem dip_scale_rise_never_fires : (dip_scale_fires (true) (true) (0) (3) (100) (106) (5) (100)) = false := by decide
+
+theorem dip_scale_zero_step_at_anchor_fires : (dip_scale_fires (true) (true) (0) (3) (100) (100) (0) (100)) = true := by decide
+
+theorem dip_scale_zero_step_above_anchor_quiet : (dip_scale_fires (true) (true) (0) (3) (100) (101) (0) (100)) = false := by decide
+
+/-- Independent recursive reference streak: skip unknowns (0), count losses
+(1), stop at the first priced non-loss. Deliberately NOT the kernel's
+filter+takeWhile formulation, so the exhaustive check below cross-validates
+two implementations of the same TS semantics. -/
+def axx_ref_streak : List Nat → Nat
+  | [] => 0
+  | 0 :: r => axx_ref_streak r
+  | 1 :: r => axx_ref_streak r + 1
+  | _ :: _ => 0
+
+/-- All 27 length-3 observation sequences over {unknown, loss, non-loss}. -/
+def axx_all_seqs3 : List (List Nat) :=
+  [0, 1, 2].flatMap fun a => [0, 1, 2].flatMap fun b => [0, 1, 2].map fun c => [a, b, c]
+
+theorem consec_all_seqs3_count : (axx_all_seqs3.length) = 27 := by decide
+
+theorem consec_streak_matches_reference_exhaustive : (axx_all_seqs3.all fun s => decide ((consec_streak (s)) = (axx_ref_streak (s)))) = true := by decide
+
+theorem consec_trip_matches_reference_exhaustive : (axx_all_seqs3.all fun s => [0, 1, 2, 3, 4].all fun m => (consec_trip (m) (s)) == (decide (0 < m) && decide (m ≤ axx_ref_streak (s)))) = true := by decide
+
+theorem consec_unknown_neither_counts_nor_breaks : ∀ (r : List Nat), (consec_streak (0 :: r)) = (consec_streak (r)) := by intro r; rfl
+
+theorem consec_nonloss_resets_streak : ∀ (r : List Nat), (consec_streak (2 :: r)) = 0 := by intro r; simp [consec_streak]
+
+theorem consec_trip_off_at_zero : ∀ (obs : List Nat), (consec_trip (0) (obs)) = false := by intro obs; simp [consec_trip]
+
+theorem consec_trip_iff_streak_reaches_max : ∀ (m : Nat) (obs : List Nat), (consec_trip (m) (obs)) = (decide (0 < m) && decide (m ≤ consec_streak (obs))) := by intro m obs; rfl
+
+theorem consec_streak_nulls_interspersed : (consec_streak [1, 0, 1, 0, 1]) = 3 := by decide
+
+theorem consec_trip_nulls_interspersed : (consec_trip (3) [1, 0, 1, 0, 1]) = true := by decide
+
+theorem consec_win_resets_streak : (consec_streak [1, 2, 1, 1]) = 1 := by decide
+
+theorem consec_flat_resets_streak : (consec_streak [1, 1, 2, 1]) = 2 := by decide
+
+theorem consec_newest_win_zero_streak : (consec_streak [2, 1, 1, 1]) = 0 := by decide
+
+theorem consec_trip_at_exact_max : (consec_trip (3) [1, 1, 1]) = true := by decide
+
+theorem consec_trip_below_max_quiet : (consec_trip (3) [1, 1]) = false := by decide
+
+theorem consec_trip_empty_quiet : (consec_trip (1) []) = false := by decide
+
+theorem consec_streak_empty_zero : (consec_streak []) = 0 := by decide

@@ -54,15 +54,18 @@ updates:
         update-types:
           - "version-update:semver-major"
 
-  # Cloudflare subproject: separate bun.lock, separate manifest.
-  - package-ecosystem: "bun"
-    directory: "/cloudflare"
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: "chore(deps)"
+  # Cloudflare subproject PAUSED (2026-12-13): workers are frozen/undeployed
+  # (sunset 2026-09-18, no CI job covers /cloudflare), so weekly bumps only
+  # regenerated stale PRs (#260-#262 closed unmerged). Restore this entry
+  # together with a cloudflare CI job if the workers are ever revived.
+  # - package-ecosystem: "bun"
+  #   directory: "/cloudflare"
+  #   schedule:
+  #     interval: weekly
+  #     day: monday
+  #   open-pull-requests-limit: 3
+  #   commit-message:
+  #     prefix: "chore(deps)"
 
   - package-ecosystem: github-actions
     directory: "/"

@@ -17,6 +17,36 @@ interface RiskResult {
   adjustedSizeUsd?: number;
 }
 
+/**
+ * AX-PERF: persist a COMPACT projection of PoolMetrics for audit.
+ * The full metrics embed the entire bin array (~41 bins with bigint
+ * reserves ≈ 6 KB/row — 96% of metrics_json, and the audit table was the
+ * fastest-growing store at ~900 MB/15 d on live). No consumer reads bins
+ * back from audit: prompts/CLI use action/confidence/reasoning only, and
+ * evolution trains from `signal_snapshots` scalars. This mirrors the
+ * snapshot precedent (`pool_snapshots.bin_array_json` stores `bins: []`
+ * with full bins only under ENABLE_SNAPSHOT_CAPTURE): keep every scalar
+ * (fee/IL, authenticity, utilization, provenance, pool stats) and the
+ * bin-array bounds, drop only the per-bin rows. Readback type is unchanged
+ * (PoolMetrics with empty bins); pre-compaction rows still parse as-is.
+ */
+export function compactMetricsForAudit(metrics: PoolMetrics): PoolMetrics {
+  const binArray: PoolMetrics["binArray"] = {
+    lowerBinId: metrics.binArray.lowerBinId,
+    upperBinId: metrics.binArray.upperBinId,
+    activeBinId: metrics.binArray.activeBinId,
+    bins: [],
+  };
+  if (metrics.binArray.binStep !== undefined) binArray.binStep = metrics.binArray.binStep;
+  if (metrics.binArray.reservesKnown !== undefined) {
+    binArray.reservesKnown = metrics.binArray.reservesKnown;
+  }
+  if (metrics.binArray.binUtilizationOverride !== undefined) {
+    binArray.binUtilizationOverride = metrics.binArray.binUtilizationOverride;
+  }
+  return { ...metrics, binArray };
+}
+
 function unknownRiskResult(): RiskResult {
   return { approved: false, reason: "unknown" };
 }
@@ -81,7 +111,9 @@ export const AuditLive = Layer.effect(
             action: record.action,
             confidence: record.confidence,
             reasoning: record.reasoning,
-            metricsJson: record.metrics ? stringifySafe(record.metrics) : null,
+            metricsJson: record.metrics
+              ? stringifySafe(compactMetricsForAudit(record.metrics))
+              : null,
             riskResultJson: stringifySafe(record.riskResult),
             executed: record.executed,
             paperTrading: record.paperTrading,

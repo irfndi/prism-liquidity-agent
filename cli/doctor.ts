@@ -8,8 +8,8 @@ import {
   readFileSync,
   statSync,
 } from "fs";
-import { gte } from "semver";
 import { getCurrentVersion } from "../engine/version.js";
+import { compareVersions } from "../engine/semver-utils.js";
 import {
   getPrismConfigDir,
   getPrismDataDir,
@@ -144,7 +144,7 @@ async function checkRegistration(): Promise<DoctorCheck> {
   return check("registration", "pass", `Registered user ${credentials.userId}`);
 }
 
-function checkRuntime(): DoctorCheck {
+export function checkRuntime(): DoctorCheck {
   if (!globalThis.Bun) {
     return check(
       "runtime",
@@ -152,7 +152,7 @@ function checkRuntime(): DoctorCheck {
       `Bun runtime not detected (running under Node ${process.version})`,
     );
   }
-  return gte(Bun.version, "1.4.0")
+  return compareVersions(Bun.version, "1.4.0") >= 0
     ? check("runtime", "pass", `Bun ${Bun.version}`)
     : check("runtime", "fail", `Bun ${Bun.version} is below 1.4.0`);
 }
@@ -610,7 +610,7 @@ async function checkConfig(): Promise<DoctorCheck[]> {
     // MARKET_SCAN_* is forward-declared config that lands on AppConfig with
     // the market-scan feature branch; this base does not declare it. Report
     // the effective toggle with the engine's env > DB > default precedence:
-    // the env var (dotenv already loaded at CLI start) first, then the
+    // the env var (.env already loaded at CLI start) first, then the
     // DB-sidecar override ConfigLive applied onto the loaded config.
     const envRaw = process.env.MARKET_SCAN_ENABLED;
     // The market-scan toggle is forward-declared config on the base AppConfig;

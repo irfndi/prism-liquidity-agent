@@ -74,6 +74,8 @@ import {
   isKnownFallingKnife,
   shouldSkipNewPoolForCycleBudget,
 } from "../engine/scan-set.js";
+import { shouldScaleInRunner, shouldScaleInWinner } from "../engine/launch-position.js";
+import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
   isLeanAvailable,
   runLeanNat,
@@ -2310,6 +2312,313 @@ describeIf("lean parity AX-P risk gate 6 (position size)", () => {
   it("gate 6 verdicts match checkPositionSizeGate branch-for-branch", () => {
     for (const v of vectors) {
       axpCheckVector(v);
+    }
+  });
+});
+
+describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", () => {
+  const axxBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const AXX_POOL = "AxxPool11111111111111111111111111111111111111";
+  const AXX_PRICE_SCALE = 1_000_000;
+
+  // Host projection for the scale-in kernels: a price is known iff finite
+  // and positive (the TS guards in launch-position.ts); stepPct projects
+  // to millionths. Known prices project with a COMMON pair scale starting
+  // at AXX_PRICE_SCALE and escalating by decades (safe-integer capped) so
+  // the smaller known price still lands near AXX_PRICE_SCALE: tiny prices
+  // (1e-7 vs 9e-8) keep their relative movement instead of both rounding
+  // to 0 under a fixed scale. Decimal escalation keeps short-decimal
+  // prices exact, so exact-step boundaries are not perturbed by rounding.
+  function axxPricePair(anchorPrice: number, currentPrice: number) {
+    const isKnown = (price: number) => Number.isFinite(price) && price > 0;
+    const anchorKnown = isKnown(anchorPrice);
+    const currentKnown = isKnown(currentPrice);
+    const knownPrices = [
+      ...(anchorKnown ? [anchorPrice] : []),
+      ...(currentKnown ? [currentPrice] : []),
+    ];
+    const minKnown = knownPrices.length > 0 ? Math.min(...knownPrices) : 0;
+    const maxKnown = knownPrices.length > 0 ? Math.max(...knownPrices) : 0;
+    let scale = AXX_PRICE_SCALE;
+    while (minKnown > 0 && minKnown * scale < AXX_PRICE_SCALE && maxKnown * scale * 10 <= 9e15) {
+      scale *= 10;
+    }
+    return {
+      anchor: { known: anchorKnown, nat: anchorKnown ? Math.round(anchorPrice * scale) : 0 },
+      current: { known: currentKnown, nat: currentKnown ? Math.round(currentPrice * scale) : 0 },
+    };
+  }
+
+  interface AxxScaleVector {
+    readonly anchorPrice: number;
+    readonly currentPrice: number;
+    readonly stepPct: number;
+    readonly steps: number;
+    readonly maxSteps: number;
+    readonly equityPositive?: boolean;
+    readonly expected: boolean;
+  }
+
+  const axxWinnerVectors: AxxScaleVector[] = [
+    // Above / at / below the 5% step (boundary is inclusive in TS).
+    { anchorPrice: 100, currentPrice: 106, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 100, currentPrice: 105, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 100, currentPrice: 104, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    // No positive equity, no winner scale-in even on a big rise.
+    {
+      anchorPrice: 100,
+      currentPrice: 110,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      equityPositive: false,
+      expected: false,
+    },
+    // A drop never fires the winner trigger.
+    {
+      anchorPrice: 100,
+      currentPrice: 94,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    // Step counter: at max blocks, one below max still fires.
+    {
+      anchorPrice: 100,
+      currentPrice: 120,
+      stepPct: 0.05,
+      steps: 3,
+      maxSteps: 3,
+      expected: false,
+    },
+    {
+      anchorPrice: 100,
+      currentPrice: 120,
+      stepPct: 0.05,
+      steps: 2,
+      maxSteps: 3,
+      expected: true,
+    },
+    // Unknown prices never fire.
+    { anchorPrice: 0, currentPrice: 120, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    { anchorPrice: 100, currentPrice: 0, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    {
+      anchorPrice: Number.NaN,
+      currentPrice: 120,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    {
+      anchorPrice: 100,
+      currentPrice: Number.NaN,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    // Zero step: flat fires (rise 0 >= 0), any drop does not.
+    { anchorPrice: 100, currentPrice: 100, stepPct: 0, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 100, currentPrice: 99, stepPct: 0, steps: 0, maxSteps: 3, expected: false },
+    // Non-default anchor/step: 8% < 10% quiet, exactly 10% fires.
+    { anchorPrice: 50, currentPrice: 54, stepPct: 0.1, steps: 0, maxSteps: 3, expected: false },
+    { anchorPrice: 50, currentPrice: 55, stepPct: 0.1, steps: 0, maxSteps: 3, expected: true },
+    // Float boundary (CodeRabbit #396): 100 -> 120 at exactly 20% fired
+    // neither side under the old division form (120/100 - 1 = 0.19999…);
+    // TS now cross-multiplies, matching the kernel's exact comparison.
+    { anchorPrice: 100, currentPrice: 120, stepPct: 0.2, steps: 0, maxSteps: 3, expected: true },
+    // Tiny prices keep relative movement under pair scaling: a 10% DECLINE
+    // never fires winner, an 11% rise fires (fixed micro-scale rounded
+    // both to 0 and the kernel fired spuriously on 0 <= 0).
+    {
+      anchorPrice: 1e-7,
+      currentPrice: 9e-8,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    { anchorPrice: 9e-8, currentPrice: 1e-7, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
+  ];
+
+  it("winner scale-in kernel matches shouldScaleInWinner incl. step boundary", () => {
+    for (const v of axxWinnerVectors) {
+      const expected = shouldScaleInWinner({
+        anchorPrice: v.anchorPrice,
+        currentPrice: v.currentPrice,
+        stepPct: v.stepPct,
+        steps: v.steps,
+        maxSteps: v.maxSteps,
+        equityPositive: v.equityPositive ?? true,
+      }).scale;
+      expect(expected).toBe(v.expected);
+      const { anchor, current } = axxPricePair(v.anchorPrice, v.currentPrice);
+      const stepNum = Math.round(v.stepPct * AXX_PRICE_SCALE);
+      const lean = runLeanBool(
+        `K.winner_scale_fires(${axxBool(v.equityPositive ?? true)}, ${axxBool(anchor.known)}, ${axxBool(current.known)}, ${v.steps}n, ${v.maxSteps}n, ${anchor.nat}n, ${current.nat}n, ${stepNum}n, ${AXX_PRICE_SCALE}n)`,
+      );
+      expect(lean).toBe(expected);
+    }
+  });
+
+  const axxDipVectors: AxxScaleVector[] = [
+    // Below / at / above the 5% drop step (boundary inclusive).
+    { anchorPrice: 100, currentPrice: 94, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 100, currentPrice: 95, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 100, currentPrice: 96, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    // A rise never fires the dip trigger.
+    { anchorPrice: 100, currentPrice: 106, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    // Step counter: at max blocks, one below max still fires.
+    { anchorPrice: 100, currentPrice: 90, stepPct: 0.05, steps: 3, maxSteps: 3, expected: false },
+    { anchorPrice: 100, currentPrice: 90, stepPct: 0.05, steps: 2, maxSteps: 3, expected: true },
+    // Unknown prices never fire.
+    { anchorPrice: 0, currentPrice: 94, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    { anchorPrice: 100, currentPrice: 0, stepPct: 0.05, steps: 0, maxSteps: 3, expected: false },
+    {
+      anchorPrice: Number.NaN,
+      currentPrice: 94,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    // Zero step: flat fires (drop 0 >= 0), any rise does not.
+    { anchorPrice: 100, currentPrice: 100, stepPct: 0, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 100, currentPrice: 101, stepPct: 0, steps: 0, maxSteps: 3, expected: false },
+    // Non-default anchor/step: 44 is -12% (fires), 46 is -8% (quiet), and
+    // the exact 10% boundary 45/50 fires on both sides now that TS
+    // cross-multiplies (anchor - current >= stepPct * anchor) instead of
+    // comparing the rounded float 1 - 0.9 = 0.09999… < 0.1.
+    { anchorPrice: 50, currentPrice: 44, stepPct: 0.1, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 50, currentPrice: 45, stepPct: 0.1, steps: 0, maxSteps: 3, expected: true },
+    { anchorPrice: 50, currentPrice: 46, stepPct: 0.1, steps: 0, maxSteps: 3, expected: false },
+    // Tiny prices under pair scaling: 11% rise never fires dip, 10% drop does.
+    {
+      anchorPrice: 9e-8,
+      currentPrice: 1e-7,
+      stepPct: 0.05,
+      steps: 0,
+      maxSteps: 3,
+      expected: false,
+    },
+    { anchorPrice: 1e-7, currentPrice: 9e-8, stepPct: 0.05, steps: 0, maxSteps: 3, expected: true },
+  ];
+
+  it("dip scale-in kernel matches shouldScaleInRunner incl. step boundary", () => {
+    for (const v of axxDipVectors) {
+      const expected = shouldScaleInRunner({
+        anchorPrice: v.anchorPrice,
+        currentPrice: v.currentPrice,
+        stepPct: v.stepPct,
+        steps: v.steps,
+        maxSteps: v.maxSteps,
+      }).scale;
+      expect(expected).toBe(v.expected);
+      const { anchor, current } = axxPricePair(v.anchorPrice, v.currentPrice);
+      const stepNum = Math.round(v.stepPct * AXX_PRICE_SCALE);
+      const lean = runLeanBool(
+        `K.dip_scale_fires(${axxBool(anchor.known)}, ${axxBool(current.known)}, ${v.steps}n, ${v.maxSteps}n, ${anchor.nat}n, ${current.nat}n, ${stepNum}n, ${AXX_PRICE_SCALE}n)`,
+      );
+      expect(lean).toBe(expected);
+    }
+  });
+
+  // DOCUMENTED PARITY BAND (decision on CodeRabbit #396 thread, 2026-12-13):
+  // at stepPct=0.14 the TS float threshold 0.14*50 = 7.000000000000001
+  // exceeds the exact movement 7, so TS misses the exact-step trigger
+  // while the exact-integer kernel fires. This is the accepted residual
+  // divergence: the kernel encodes exact math (the spec), TS float
+  // rounding is not encoded as spec, and no production change is made for
+  // a band with no demonstrated trading impact (default stepPct=0.05 and
+  // the cross-multiplied boundaries above all agree). Pinned here so the
+  // divergence is explicit and bounded, not silent.
+  it("pins the documented float parity band at stepPct=0.14 (TS misses, kernel fires)", () => {
+    const dipTs = shouldScaleInRunner({
+      anchorPrice: 50,
+      currentPrice: 43,
+      stepPct: 0.14,
+      steps: 0,
+      maxSteps: 3,
+    }).scale;
+    const winnerTs = shouldScaleInWinner({
+      anchorPrice: 50,
+      currentPrice: 57,
+      stepPct: 0.14,
+      steps: 0,
+      maxSteps: 3,
+      equityPositive: true,
+    }).scale;
+    expect(dipTs).toBe(false);
+    expect(winnerTs).toBe(false);
+    const dipPair = axxPricePair(50, 43);
+    const dipLean = runLeanBool(
+      `K.dip_scale_fires(${axxBool(dipPair.anchor.known)}, ${axxBool(dipPair.current.known)}, 0n, 3n, ${dipPair.anchor.nat}n, ${dipPair.current.nat}n, ${Math.round(0.14 * AXX_PRICE_SCALE)}n, ${AXX_PRICE_SCALE}n)`,
+    );
+    expect(dipLean).toBe(true);
+    const winnerPair = axxPricePair(50, 57);
+    const winnerLean = runLeanBool(
+      `K.winner_scale_fires(${axxBool(true)}, ${axxBool(winnerPair.anchor.known)}, ${axxBool(winnerPair.current.known)}, 0n, 3n, ${winnerPair.anchor.nat}n, ${winnerPair.current.nat}n, ${Math.round(0.14 * AXX_PRICE_SCALE)}n, ${AXX_PRICE_SCALE}n)`,
+    );
+    expect(winnerLean).toBe(true);
+  });
+
+  interface AxxConsecVector {
+    readonly realized: readonly (number | null)[];
+    readonly maxConsecLosses: number;
+    readonly expectedStreak: number;
+    readonly expectedTrip: boolean;
+  }
+
+  // Newest-first realized values; expectedStreak is the hand-derived
+  // priced-loss prefix length (unknowns skipped, first priced >= 0 ends it).
+  const axxConsecVectors: AxxConsecVector[] = [
+    { realized: [-2, -2, -2], maxConsecLosses: 3, expectedStreak: 3, expectedTrip: true },
+    { realized: [-2, -2], maxConsecLosses: 3, expectedStreak: 2, expectedTrip: false },
+    { realized: [-2, null, -2, -2], maxConsecLosses: 3, expectedStreak: 3, expectedTrip: true },
+    { realized: [-2, null, -2], maxConsecLosses: 3, expectedStreak: 2, expectedTrip: false },
+    { realized: [-2, 1, -2, -2], maxConsecLosses: 3, expectedStreak: 1, expectedTrip: false },
+    { realized: [-2, 0, -2, -2], maxConsecLosses: 3, expectedStreak: 1, expectedTrip: false },
+    { realized: [1, -2, -2, -2], maxConsecLosses: 3, expectedStreak: 0, expectedTrip: false },
+    { realized: [-2, -2, -2, -2], maxConsecLosses: 3, expectedStreak: 4, expectedTrip: true },
+    { realized: [-2, -2, -2], maxConsecLosses: 0, expectedStreak: 3, expectedTrip: false },
+    { realized: [-2, -2, -2], maxConsecLosses: -2, expectedStreak: 3, expectedTrip: false },
+    {
+      realized: [-2, Number.NaN, -2, -2],
+      maxConsecLosses: 3,
+      expectedStreak: 3,
+      expectedTrip: true,
+    },
+    { realized: [null, null, -2, -2], maxConsecLosses: 2, expectedStreak: 2, expectedTrip: true },
+    { realized: [-2, -2, null], maxConsecLosses: 3, expectedStreak: 2, expectedTrip: false },
+    { realized: [], maxConsecLosses: 1, expectedStreak: 0, expectedTrip: false },
+    { realized: [-2, -2], maxConsecLosses: 2.9, expectedStreak: 2, expectedTrip: true },
+  ];
+
+  it("consecutive-loss kernel matches findConsecutiveLossTrips incl. NULL handling", () => {
+    for (const v of axxConsecVectors) {
+      const observations = v.realized.map((realizedPnlUsd, i) => ({
+        positionId: `axx-${i}`,
+        poolAddress: AXX_POOL,
+        realizedPnlUsd,
+      }));
+      const trips = findConsecutiveLossTrips(observations, {
+        maxConsecLosses: v.maxConsecLosses,
+      });
+      expect(trips.length > 0).toBe(v.expectedTrip);
+      if (trips[0] !== undefined) {
+        expect(trips[0].streakLength).toBe(v.expectedStreak);
+      }
+      // Host projection: 0 unknown (null/non-finite), 1 priced loss,
+      // 2 priced non-loss; max is floored by TS and <= 0 disables (Nat 0).
+      const codes = v.realized.map((r) => (r === null || !Number.isFinite(r) ? 0 : r < 0 ? 1 : 2));
+      const maxNat = v.maxConsecLosses > 0 ? Math.floor(v.maxConsecLosses) : 0;
+      const codeArgs = codes.map((c) => `, ${c}n`).join("");
+      expect(Number(runLeanNat(`K.consec_streak(${codes.map((c) => `${c}n`).join(", ")})`))).toBe(
+        v.expectedStreak,
+      );
+      expect(runLeanBool(`K.consec_trip(${maxNat}n${codeArgs})`)).toBe(v.expectedTrip);
     }
   });
 });

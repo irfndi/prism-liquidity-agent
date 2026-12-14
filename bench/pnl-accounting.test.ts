@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Database } from "bun:sqlite";
+import { USDC_MINT } from "../engine/constants.js";
 import { createDatabase } from "../engine/db.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import {
@@ -16,7 +17,13 @@ import {
   type RevenueConfigApi,
   type EntryPrepApi,
 } from "../engine/services.js";
-import { executePaper, executeLive, computePaperFeeAccrualUsd } from "../engine/program.js";
+import {
+  executePaper,
+  executeLive,
+  computePaperFeeAccrualUsd,
+  computePaperFeeAccrualDetailed,
+} from "../engine/program.js";
+import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import {
   applyCompoundToCostBasis,
   computeFeeAprPct,
@@ -509,7 +516,7 @@ describe("migration v16 — pnl_accounting", () => {
     );
     old.close();
 
-    // Opening via createDatabase must run migrations 16..25.
+    // Opening via createDatabase must run migrations 16..37.
     const db = createDatabase(dbPath);
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     const columns = (db.query("PRAGMA table_info(positions)").all() as Array<{ name: string }>).map(
@@ -519,13 +526,16 @@ describe("migration v16 — pnl_accounting", () => {
       "valuation_anchor_price_usd",
       "valuation_anchor_bin_id",
       "valuation_anchor_value_usd",
+      // #325: quote anchor column lands via migration v37 on this same
+      // pre-v16 → current upgrade path.
+      "valuation_anchor_quote_price_usd",
     ]) {
       expect(columns).toContain(col);
     }
     db.close();
 
     // Legacy row reads NULL anchors (entry-anchor fallback) and a stamped
-    // savePosition round-trips the anchor (validates the 36 placeholders).
+    // savePosition round-trips the anchor (validates the 41 placeholders).
     // Note: v18 re-keys legacy paper rows to `paper-<pool>` synthetic ids.
     const layer = DbLive(dbPath);
     const result = await runDb(
@@ -563,17 +573,54 @@ describe("migration v16 — pnl_accounting", () => {
           valuationAnchorPriceUsd: 100,
           valuationAnchorBinId: 5000,
           valuationAnchorValueUsd: 1000,
+          valuationAnchorQuotePriceUsd: 100,
         });
         return { legacy, reread: yield* svc.getPosition("paper-anchored") };
       }),
       layer,
     );
-    expect(result.legacy?.valuationAnchorPriceUsd).toBeNull();
-    expect(result.legacy?.valuationAnchorBinId).toBeNull();
-    expect(result.legacy?.valuationAnchorValueUsd).toBeNull();
-    expect(result.reread?.valuationAnchorPriceUsd).toBe(100);
-    expect(result.reread?.valuationAnchorBinId).toBe(5000);
-    expect(result.reread?.valuationAnchorValueUsd).toBe(1000);
+    expect(result.legacy).not.toBeNull();
+    expect(result.legacy!.valuationAnchorPriceUsd).toBeNull();
+    expect(result.legacy!.valuationAnchorBinId).toBeNull();
+    expect(result.legacy!.valuationAnchorValueUsd).toBeNull();
+    expect(result.legacy!.valuationAnchorQuotePriceUsd).toBeNull();
+    expect(result.reread).not.toBeNull();
+    expect(result.reread!.valuationAnchorPriceUsd).toBe(100);
+    expect(result.reread!.valuationAnchorBinId).toBe(5000);
+    expect(result.reread!.valuationAnchorValueUsd).toBe(1000);
+    expect(result.reread!.valuationAnchorQuotePriceUsd).toBe(100);
+  });
+
+  it("anchor quote follows the anchor-price stamp: re-stamp with unknown quote clears the stale quote (#325)", async () => {
+    const layer = DbLive(":memory:");
+    const stamped = makePosition({ positionId: "paper-quote-pairing" });
+    stamped.valuationAnchorPriceUsd = 100;
+    stamped.valuationAnchorBinId = 5000;
+    stamped.valuationAnchorValueUsd = 1000;
+    stamped.valuationAnchorQuotePriceUsd = 100;
+    const result = await runDb(
+      Effect.gen(function* () {
+        const svc = yield* DbService;
+        yield* svc.savePosition(stamped);
+        // Unstamped save (mark refresh shape): anchor + quote survive.
+        const refreshed = yield* svc.getPosition("paper-quote-pairing");
+        yield* svc.savePosition({ ...refreshed!, valuationAnchorPriceUsd: null });
+        const kept = yield* svc.getPosition("paper-quote-pairing");
+        // Rebalance re-stamp at a print where the quote price is unknown:
+        // the stale $100 quote must NOT survive against the new anchor.
+        yield* svc.savePosition({
+          ...kept!,
+          valuationAnchorPriceUsd: 110,
+          valuationAnchorValueUsd: 900,
+          valuationAnchorQuotePriceUsd: null,
+        });
+        return yield* svc.getPosition("paper-quote-pairing");
+      }),
+      layer,
+    );
+    expect(result).not.toBeNull();
+    expect(result!.valuationAnchorPriceUsd).toBe(110);
+    expect(result!.valuationAnchorQuotePriceUsd).toBeNull();
   });
 });
 
@@ -769,6 +816,63 @@ describe("paper lifecycle PnL accounting", () => {
     expect(outcome.events.map((e) => e.event)).toEqual(["ENTER"]);
     expect(outcome.events[0]!.valueUsd).toBe(1000);
     expect(outcome.events[0]!.price).toBe(100);
+  });
+
+  it("ENTER in a SOL-quoted pool stamps the quote anchor; a SOL double reprices the DB mark (#325)", async () => {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "SOL",
+      tokenYPriceUsd: 100,
+      currentPrice: 100,
+    };
+
+    const outcome = await runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* executePaper(
+          { db, trackedPositions, strategy: paperStrategy, entryStrategySpec: "spot" },
+          {
+            action: "ENTER",
+            poolAddress: "solQuotedPool",
+            confidence: 0.8,
+            reasoning: "test entry",
+            positionSizeUsd: 1000,
+          },
+          pool,
+        );
+        const tracked = [...trackedPositions.values()][0]!;
+        const entered = yield* db.getPosition(tracked.positionId);
+        // Next cycle: pool price in quote terms unchanged, SOL doubled.
+        // Mark from the PERSISTED row exactly as refreshPositionValue does.
+        const mark = paperClmmMarkUsd({
+          depositedUsd: entered!.depositedUsd,
+          entryPriceUsd: entered!.entryPriceUsd,
+          anchorBinId: entered!.activeBinId,
+          currentPrice: pool.currentPrice,
+          lowerBinId: entered!.lowerBinId,
+          upperBinId: entered!.upperBinId,
+          binStep: pool.binStep,
+          entryAmountXUsd: entered!.entryAmountXUsd,
+          entryAmountYUsd: entered!.entryAmountYUsd,
+          valuationAnchorPriceUsd: entered!.valuationAnchorPriceUsd,
+          valuationAnchorBinId: entered!.valuationAnchorBinId,
+          valuationAnchorValueUsd: entered!.valuationAnchorValueUsd,
+          valuationAnchorQuotePriceUsd: entered!.valuationAnchorQuotePriceUsd,
+          currentQuotePriceUsd: 200,
+        });
+        yield* db.savePosition({ ...entered!, currentValueUsd: mark! });
+        return { entered, mark, reread: yield* db.getPosition(tracked.positionId) };
+      }),
+      layer,
+    );
+
+    expect(outcome.entered!.valuationAnchorQuotePriceUsd).toBe(100);
+    expect(outcome.mark).toBeCloseTo(2000, 6);
+    expect(outcome.reread!.currentValueUsd).toBeCloseTo(2000, 6);
   });
 
   it("EXIT computes realized PnL (value + fees − basis), writes EXIT event, soft-closes", async () => {
@@ -2082,6 +2186,10 @@ describe("live lifecycle PnL accounting", () => {
       exit: exitResult({
         withdrawnUsd: 1000,
         withdrawnXAtomic: "5000000000",
+        // Adapter lbPair mints matching the scan pool (SOL/USDC) — attribution
+        // keys settlement jobs by these, never by scan-pool mints alone.
+        tokenXMint: "So11111111111111111111111111111111111111112",
+        tokenYMint: USDC_MINT,
         pendingFeeYAtomic: "4000000", // 4 USDC swept at close
         pendingFeeUsd: 3,
         sweptRewards: [{ mint: "RewardMint111", amountAtomic: 2_000_000, amountUsd: 1.5 }],
@@ -2151,15 +2259,68 @@ describe("live lifecycle PnL accounting", () => {
         withdrawnUsd: null,
         withdrawnXAtomic: "1000000000",
         withdrawnYAtomic: "5000000",
+        tokenXMint: "So11111111111111111111111111111111111111112",
+        tokenYMint: USDC_MINT,
         pendingFeeUsd: 0,
       }),
     });
 
     expect(outcome.position?.settlementCloseSolProceedsUsd).toBe(150);
     expect(outcome.settlementJobs).toHaveLength(1);
-    expect(outcome.settlementJobs[0]?.tokenMint).toBe(
-      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    );
+    expect(outcome.settlementJobs[0]?.tokenMint).toBe(USDC_MINT);
+  });
+
+  it("fails closed to the ledger close when a positive leg's adapter mint disagrees with the scan pool mint", async () => {
+    // Field forensic 2026-12-13: settlement jobs were minted from the SCAN
+    // pool object while amounts were measured against the on-chain lbPair —
+    // a stale scan mint silently substituted GM8Eys… for the withdrawn
+    // STONK/BP legs. Attribution must never guess: no job rows, ledger
+    // realized from the withdrawal only, structured warn emitted.
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const outcome = await runLiveExitScenario({
+        attributed: true,
+        exit: exitResult({
+          withdrawnUsd: 1000,
+          withdrawnXAtomic: "1000000000",
+          withdrawnYAtomic: "5000000",
+          tokenXMint: "So11111111111111111111111111111111111111112",
+          // Scan pool says USDC; the lbPair the adapter measured against
+          // says otherwise for the positive Y leg.
+          tokenYMint: "WrongMint111111111111111111111111111111111",
+          pendingFeeUsd: 0,
+        }),
+      });
+
+      expect(outcome.settlementJobs).toHaveLength(0);
+      const closed = outcome.closed[0]!;
+      expect(closed.closedAt).not.toBeNull();
+      // Plain ledger path: withdrawn 1000 − basis 1000 = 0, booked at exit.
+      expect(closed.realizedPnlUsd).toBeCloseTo(0, 8);
+      expect(outcome.position?.settlementCloseSolProceedsUsd).toBeNull();
+      const rendered = warnSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+      expect(rendered).toContain("[settlement-mint-mismatch]");
+      expect(rendered).toContain("WrongMint111111111111111111111111111111111");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("fails closed to the ledger close when the adapter result carries no lbPair mints for a positive leg", async () => {
+    // Absent adapter mints cannot prove agreement with the scan pool, so a
+    // positive withdrawn leg must not be attributed by guessing the scan mint.
+    const outcome = await runLiveExitScenario({
+      attributed: true,
+      exit: exitResult({
+        withdrawnUsd: 1000,
+        withdrawnXAtomic: "1000000000",
+        withdrawnYAtomic: "5000000",
+        pendingFeeUsd: 0,
+      }),
+    });
+
+    expect(outcome.settlementJobs).toHaveLength(0);
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeCloseTo(0, 8);
   });
 
   it("records NULL realized when exit pricing is unresolved, but still closes with raw amounts", async () => {
@@ -2251,6 +2412,217 @@ describe("live lifecycle PnL accounting", () => {
     expect(result.executed).toBe(false);
     expect(reconcileRequestedPools.has("pool1")).toBe(true);
   });
+
+  // ── Deep E2E: attributed settlement composition against real DbLive ──────
+  // Existing coverage splits the chain: pnl-accounting proves the attributed
+  // EXIT persists jobs + the close SOL leg; program-autonomous-token proves
+  // processSettlementJobs' composition math against a mock Db capturing
+  // finalize arguments. Nothing drove ENTER → attributed EXIT → swap →
+  // finalizeSettlementGroup into REAL rows. Chain identity (hand-computed):
+  //   close SOL leg 0.48 SOL × $125 = $60 (stored, NOT a settlement output)
+  //   meme leg swapped post-swap to 0.152 SOL × $125 = $19 outputUsd
+  //   execution cost $20 pre-swap − $19 post-swap = $1 (cancels in finalize)
+  //   realized = 60 + 19 + 0 fees − $3 overhead − 2×$0.25 tx − $100 basis
+  //            = −$24.50 ; SOL twin = 75.5/125 − 100/100 = −0.396 SOL.
+  const SETTLE_SOL_MINT = "So11111111111111111111111111111111111111112";
+  const SETTLE_MEME_MINT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+  const SETTLE_ENTRY_SOL_PRICE = 100;
+  const SETTLE_EXIT_SOL_PRICE = 125;
+  const SETTLE_DEPOSIT_USD = 100;
+  const SETTLE_OVERHEAD_USD = 3;
+  const SETTLE_TX_COST_USD = 0.25;
+
+  async function runAttributedSettlementScenario(
+    mode: "confirm" | "swap-fails" | "unpriced-close-sol",
+  ) {
+    const layer = DbLive(":memory:");
+    const trackedPositions = new Map<string, PositionRecord>();
+    let nativeLamports = 2_000_000_000n;
+    const pool = {
+      activeBinId: 5000,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "FAUCAT",
+      tokenX: SETTLE_SOL_MINT,
+      tokenY: SETTLE_MEME_MINT,
+      currentPrice: 100,
+    };
+    const adapter = makeLiveAdapter({
+      enterPosition: (_pool: string, _lower: number, _upper: number, size: number) =>
+        Effect.succeed({
+          positionPubKey: "pos-1",
+          txSignature: "tx-enter",
+          depositMode: "single-sided-x" as const,
+          amountXUsd: size,
+          amountYUsd: 0,
+          entryOverheadUsd: SETTLE_OVERHEAD_USD,
+        }),
+      exitPosition: () =>
+        Effect.succeed(
+          exitResult({
+            // 0.48 SOL direct + 100 meme (6dp); withdrawal USD unpriced at
+            // close (withdrawnUsd null) so ONLY the settlement finalize can
+            // fill realized — the composition under test.
+            withdrawnXAtomic: "480000000",
+            withdrawnYAtomic: "100000000",
+            tokenXMint: SETTLE_SOL_MINT,
+            tokenYMint: SETTLE_MEME_MINT,
+            withdrawnUsd: null,
+            grossWithdrawnUsd: 80,
+            entryOverheadUsd: SETTLE_OVERHEAD_USD,
+            pendingFeeUsd: null,
+          }),
+        ),
+      getTokenPrices: () =>
+        Effect.succeed({
+          [SETTLE_SOL_MINT]: SETTLE_EXIT_SOL_PRICE,
+          [SETTLE_MEME_MINT]: 0.2,
+        }),
+      getTokenBalance: () => Effect.succeed(1_000_000_000n),
+      getTokenDecimals: () => Effect.succeed(6),
+      getNativeSolBalance: () => Effect.sync(() => nativeLamports),
+      quoteSwap: (request) =>
+        mode === "swap-fails"
+          ? Effect.fail(new Error("quote unavailable"))
+          : Effect.succeed({
+              request,
+              outAmountAtomic: 152_000_000n,
+              minimumOutAmountAtomic: 150_000_000n,
+              priceImpactBps: 50,
+              quotedAt: 1,
+              route: [{ inputMint: request.inputMint, outputMint: request.outputMint }],
+              rawQuote: {},
+            }),
+      prepareSwap: (quote) =>
+        Effect.succeed({
+          quote,
+          transactionBase64: "prepared",
+          transactionFormat: "versioned" as const,
+          preparedAt: 1,
+        }),
+      simulateSwap: () =>
+        Effect.succeed({ successful: true as const, logs: [], unitsConsumed: null }),
+      submitSwap: (_prepared, onBroadcast) =>
+        Effect.gen(function* () {
+          if (onBroadcast) yield* onBroadcast("settlement-tx");
+          nativeLamports += 152_000_000n;
+          return "settlement-tx";
+        }),
+    });
+    return runDb(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const deps = {
+          adapter,
+          strategy: liveStrategy,
+          db,
+          revenueConfigSvc: liveRevenueConfig,
+          trackedPositions,
+          entryPrep: liveEntryPrep,
+          solPriceUsd: SETTLE_ENTRY_SOL_PRICE,
+          entryStrategySpec: "spot" as const,
+          cycleSolPriceUsd: SETTLE_ENTRY_SOL_PRICE,
+          autonomous: {
+            mode: "live" as const,
+            walletAddress: "Wallet111",
+            agentInstanceId: "agent-test",
+            settlementMaxPendingMs: 600_000,
+            settlementDustUsd: 0.1,
+          },
+        };
+        const enter = yield* executeLive(
+          deps,
+          {
+            action: "ENTER",
+            poolAddress: "pool1",
+            confidence: 0.8,
+            reasoning: "single-sided SOL entry",
+            positionSizeUsd: SETTLE_DEPOSIT_USD,
+          },
+          pool,
+        );
+        expect(enter.executed).toBe(true);
+        deps.cycleSolPriceUsd = mode === "unpriced-close-sol" ? 0 : SETTLE_EXIT_SOL_PRICE;
+        const exit = yield* executeLive(
+          deps,
+          { action: "EXIT", poolAddress: "pool1", confidence: 0.9, reasoning: "close" },
+          pool,
+        );
+        expect(exit.executed).toBe(true);
+        const afterExitPosition = yield* db.getPosition("pos-1");
+        const jobsAfterExit = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        const processed = yield* processSettlementJobs({
+          adapter,
+          db,
+          jobs: jobsAfterExit,
+          mode: "live",
+          now: Date.now() + 5_000,
+          maxSwapSlippageBps: 50,
+          liveCloseTxCostUsd: SETTLE_TX_COST_USD,
+          solPriceUsd: SETTLE_EXIT_SOL_PRICE,
+        });
+        const closed = yield* db.getClosedPositions();
+        const finalPosition = yield* db.getPosition("pos-1");
+        const jobsFinal = yield* db.listSettlementJobs("Wallet111", "agent-test");
+        return { afterExitPosition, jobsAfterExit, processed, closed, finalPosition, jobsFinal };
+      }),
+      layer,
+    );
+  }
+
+  it("composes close SOL + post-swap proceeds into realized USD and SOL exactly once (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("confirm");
+
+    // After the attributed EXIT (before settlement): the direct SOL leg is
+    // persisted on the row, realized is still NULL (unpriced withdrawal), and
+    // exactly one pending meme-leg job exists — the SOL leg is NOT a job.
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    expect(outcome.afterExitPosition?.realizedPnlUsd).toBeNull();
+    expect(outcome.afterExitPosition?.realizedPnlSol).toBeNull();
+    expect(outcome.afterExitPosition?.entryOverheadUsd).toBe(SETTLE_OVERHEAD_USD);
+    expect(outcome.afterExitPosition?.entrySolPriceUsd).toBe(SETTLE_ENTRY_SOL_PRICE);
+    expect(outcome.jobsAfterExit).toHaveLength(1);
+    expect(outcome.jobsAfterExit[0]?.tokenMint).toBe(SETTLE_MEME_MINT);
+    expect(outcome.jobsAfterExit[0]?.amountAtomic).toBe("100000000");
+
+    // After swap + finalize: 60 + 19 − 3 overhead − 0.50 close tx − 100 = −24.50.
+    expect(outcome.closed).toHaveLength(1);
+    const closed = outcome.closed[0]!;
+    expect(closed.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+    expect(closed.realizedPnlSol).toBeCloseTo(75.5 / 125 - 100 / 100, 8);
+    expect(outcome.finalPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    const job = outcome.jobsFinal[0]!;
+    expect(job.status).toBe("confirmed");
+    expect(job.outputUsd).toBeCloseTo(19, 8);
+    expect(job.executionCostUsd).toBeCloseTo(1, 8);
+    expect(job.finalizedAt).not.toBeNull();
+    expect(job.realizedPnlUsd).toBeCloseTo(-24.5, 8);
+  });
+
+  it("keeps realized NULL when the settlement swap fails — never a partial fill (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("swap-fails");
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    expect(outcome.closed).toHaveLength(1);
+    // The close happened, but the group never confirmed: no partial realized.
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeNull();
+    expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
+    const job = outcome.jobsFinal[0]!;
+    expect(job.status).toBe("retryable");
+    expect(job.finalizedAt).toBeNull();
+    expect(job.outputUsd).toBeNull();
+  });
+
+  it("keeps realized NULL when the close SOL leg is unpriced, even though the swap confirms (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("unpriced-close-sol");
+    // Exit SOL price 0 → the direct leg cannot be valued at close: stored null.
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeNull();
+    expect(outcome.jobsFinal[0]?.status).toBe("confirmed");
+    expect(outcome.jobsFinal[0]?.outputUsd).toBeCloseTo(19, 8);
+    // Both-legs-or-NULL: a confirmed swap must not fill from a partial group.
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeNull();
+    expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
+    expect(outcome.finalPosition?.realizedPnlUsd).toBeNull();
+  });
 });
 
 // ─── Paper notional-fee accrual (A4) — pure function ─────────────────────────
@@ -2329,5 +2701,95 @@ describe("computePaperFeeAccrualUsd", () => {
     const gross = computePaperFeeAccrualUsd({ ...base });
     expect(gross).toBeGreaterThan(0);
     expect(gross).toBeCloseTo(300 * 0.008 * (600_000 / 86_400_000), 12);
+  });
+
+  // ─── #324 measured-share accrual ──────────────────────────────────────────
+
+  it("measured tier: position = half the active bin accrues half the window's fees", () => {
+    // Single-bin range: positionPerBin = 100/1 = 100; active bin holds $100
+    // of pool reserves → share = 100/(100+100) = 0.5.
+    // Accrual = 300 × 0.5 × (600000/86400000) = 1.041666…
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      depositedUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      valuedBins: [{ binId: 5000, usd: 100 }],
+    });
+    expect(detail.resolution?.source).toBe("measured");
+    expect(detail.resolution?.share).toBeCloseTo(0.5, 12);
+    expect(detail.accrualUsd).toBeCloseTo(300 * 0.5 * (600_000 / 86_400_000), 12);
+  });
+
+  it("measured tier: tiny position in deep bins accrues a small share (not concentration-inflated)", () => {
+    // $10 over 41 bins (4980..5020) → 10/41 ≈ $0.2439/bin vs $10,000 active bin.
+    // share = 0.2439/(0.2439+10000) ≈ 2.44e-5 — vs the legacy uncapped path
+    // (span = 2×20×20×1e-4 = 0.08 → conc 25 → share 10/100000×25 = 0.0025) the
+    // measured accrual is ~100× smaller: that gap IS the #324 overstatement.
+    const measured = computePaperFeeAccrualDetailed({
+      ...base,
+      depositedUsd: 10,
+      rangeHalfWidthBins: 20,
+      binStep: 20,
+      valuedBins: [{ binId: 5000, usd: 10_000 }],
+    });
+    const legacy = computePaperFeeAccrualUsd({
+      ...base,
+      depositedUsd: 10,
+      rangeHalfWidthBins: 20,
+      binStep: 20,
+    });
+    expect(measured.resolution?.source).toBe("measured");
+    expect(measured.accrualUsd).toBeCloseTo(
+      300 * (10 / 41 / (10 / 41 + 10_000)) * (600_000 / 86_400_000),
+      12,
+    );
+    expect(legacy / measured.accrualUsd).toBeGreaterThan(50);
+  });
+
+  it("stable-capped tier: stable base × concentration capped at 5", () => {
+    // $1000 in $1M TVL, half-width 5 @ binStep 40: uncapped conc = 2/(2×5×40×1e-4)
+    // = 50 → capped share = 0.001 × 5 = 0.005. Base = stable 120 (not 300).
+    // Accrual = 120 × 0.005 × (600000/86400000) = 0.0041666…
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      tvlUsd: 1_000_000,
+      depositedUsd: 1000,
+      rangeHalfWidthBins: 5,
+      binStep: 40,
+      stableDailyFeesUsd: 120,
+      valuedBins: null,
+    });
+    expect(detail.resolution?.source).toBe("stable-capped");
+    expect(detail.resolution?.share).toBeCloseTo(0.005, 12);
+    expect(detail.resolution?.baseFeesUsd).toBe(120);
+    expect(detail.accrualUsd).toBeCloseTo(120 * 0.005 * (600_000 / 86_400_000), 12);
+  });
+
+  it("legacy tier unchanged when valued bins and stable fees are both unavailable", () => {
+    // Same inputs as the stable-capped case minus the stable base: uncapped
+    // conc 50 → share 0.05 on trailing-24h 300 → 300×0.05×(600000/86400000).
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      tvlUsd: 1_000_000,
+      depositedUsd: 1000,
+      rangeHalfWidthBins: 5,
+      binStep: 40,
+      valuedBins: null,
+    });
+    expect(detail.resolution?.source).toBe("legacy");
+    expect(detail.accrualUsd).toBeCloseTo(300 * 0.05 * (600_000 / 86_400_000), 12);
+  });
+
+  it("zero valued bins falls back (empty array never measures)", () => {
+    const detail = computePaperFeeAccrualDetailed({
+      ...base,
+      depositedUsd: 100,
+      lowerBinId: 5000,
+      upperBinId: 5000,
+      valuedBins: [],
+      stableDailyFeesUsd: 120,
+    });
+    expect(detail.resolution?.source).toBe("stable-capped");
   });
 });

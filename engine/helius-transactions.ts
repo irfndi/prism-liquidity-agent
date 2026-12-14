@@ -55,10 +55,16 @@ const NativeTransferJsonSchema = Schema.Struct({
 
 const TokenTransferJsonSchema = Schema.Struct({
   mint: Schema.String,
+  fromTokenAccount: Schema.optional(NullableStringSchema),
   fromUserAccount: NullableStringSchema,
+  toTokenAccount: Schema.optional(NullableStringSchema),
   toUserAccount: NullableStringSchema,
   tokenAmount: TokenAmountSchema,
-  decimals: Schema.Number,
+  tokenStandard: Schema.optional(NullableStringSchema),
+  // New-shape Helius enhanced payloads (field-verified 2026-12-13) omit
+  // `decimals` entirely; fetchEnhancedTransactions injects real decimals
+  // from a resolver before conversion and fails strict without one.
+  decimals: Schema.optional(Schema.Number),
 });
 
 const EnhancedTransactionJsonSchema = Schema.Struct({
@@ -89,9 +95,36 @@ function readDecimals(value: number): number | null {
   return Number.isSafeInteger(value) && value >= 0 && value <= 255 ? value : null;
 }
 
+/**
+ * Expand exponent notation ("7.6e-7", "1.5e3") to plain decimal digits.
+ * JS String(number) switches to exponent form below 1e-6 (and at ≥1e21),
+ * and Helius sends small amounts that way (field: tokenAmount 7.6e-7
+ * killed whole sweep batches). Expansion is digit-exact (string shifting
+ * only — no float arithmetic). Returns null for non-decimal text.
+ */
+function expandExponentDecimal(text: string): string | null {
+  if (/^-?\d+(?:\.\d+)?$/.test(text)) return text;
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(text);
+  if (match === null) return null;
+  const [, sign, wholePart = "", fractionPart = "", expText = "0"] = match;
+  const digits = `${wholePart}${fractionPart}`;
+  const point = wholePart.length + Number.parseInt(expText, 10);
+  // Bound expansion BEFORE allocating zeros: an absurd exponent
+  // ("1e-999999999") would otherwise repeat() ~1e9 chars. Legitimate token
+  // amounts sit far inside ±1024 (decimals ≤ 255 downstream), and anything
+  // beyond still fails the precision check — reject here instead.
+  if (point < -1024 || point - digits.length > 1024) return null;
+  let expanded: string;
+  if (point <= 0) expanded = `0.${"0".repeat(-point)}${digits}`;
+  else if (point >= digits.length) expanded = `${digits}${"0".repeat(point - digits.length)}`;
+  else expanded = `${digits.slice(0, point)}.${digits.slice(point)}`;
+  return `${sign}${expanded}`;
+}
+
 function decimalToAtomic(value: string | number, decimals: number): bigint | null {
-  const text = String(value);
-  if (!/^-?\d+(?:\.\d+)?$/.test(text)) return null;
+  const expanded = expandExponentDecimal(String(value));
+  if (expanded === null) return null;
+  const text = expanded;
   const negative = text.startsWith("-");
   const unsigned = negative ? text.slice(1) : text;
   const [whole = "", fraction = ""] = unsigned.split(".");
@@ -111,6 +144,7 @@ function toNativeTransfer(row: NativeTransferJson): NativeTransfer | null {
 }
 
 function toTokenTransfer(row: TokenTransferJson): TokenTransfer | null {
+  if (row.decimals === undefined) return null;
   const decimals = readDecimals(row.decimals);
   if (decimals === null) return null;
   const amountAtomic = decimalToAtomic(row.tokenAmount, decimals);
@@ -212,9 +246,50 @@ export function computeWalletTransactionDelta(
   };
 }
 
-function decodeTransactionRows<T>(body: T): EnhancedTransaction[] {
+export type ResolveTokenDecimals = (mint: string) => Promise<number | null>;
+
+async function withResolvedDecimals(
+  rows: readonly EnhancedTransactionJson[],
+  resolveDecimals: ResolveTokenDecimals | undefined,
+  cache: Map<string, number | null>,
+): Promise<EnhancedTransactionJson[]> {
+  if (resolveDecimals === undefined) return [...rows];
+  const missing = new Set<string>();
+  for (const transaction of rows) {
+    for (const transfer of transaction.tokenTransfers) {
+      if (transfer.decimals === undefined) missing.add(transfer.mint);
+    }
+  }
+  if (missing.size === 0) return [...rows];
+  for (const mint of missing) {
+    if (cache.has(mint)) continue;
+    let validated: number | null = null;
+    try {
+      const raw = await resolveDecimals(mint);
+      validated = raw === null ? null : readDecimals(raw);
+    } catch {
+      validated = null;
+    }
+    cache.set(mint, validated);
+  }
+  return rows.map((transaction) => ({
+    ...transaction,
+    tokenTransfers: transaction.tokenTransfers.map((transfer) => {
+      if (transfer.decimals !== undefined) return transfer;
+      const decimals = cache.get(transfer.mint);
+      return decimals === null || decimals === undefined ? transfer : { ...transfer, decimals };
+    }),
+  }));
+}
+
+async function decodeTransactionRows<T>(
+  body: T,
+  resolveDecimals: ResolveTokenDecimals | undefined,
+  cache: Map<string, number | null>,
+): Promise<EnhancedTransaction[]> {
   const decoded = Schema.decodeUnknownSync(Schema.Array(EnhancedTransactionJsonSchema))(body);
-  const rows = parseRows(decoded, toEnhancedTransaction);
+  const withDecimals = await withResolvedDecimals(decoded, resolveDecimals, cache);
+  const rows = parseRows(withDecimals, toEnhancedTransaction);
   if (rows === null) throw new Error("Helius transaction parse returned a malformed row");
   return rows;
 }
@@ -224,15 +299,20 @@ export async function fetchEnhancedTransactions(input: {
   readonly apiKey: string;
   readonly signatures: readonly string[];
   readonly fetchImpl?: FetchLike | undefined;
+  readonly resolveDecimals?: ResolveTokenDecimals | undefined;
 }): Promise<readonly EnhancedTransaction[]> {
   if (input.signatures.length === 0) return [];
   const fetchImpl = input.fetchImpl ?? fetch;
   const transactions = new Map<string, EnhancedTransaction>();
+  const resolvedDecimals = new Map<string, number | null>();
   const uniqueSignatures = [...new Set(input.signatures)];
 
   for (let offset = 0; offset < uniqueSignatures.length; offset += 100) {
     const batch = uniqueSignatures.slice(offset, offset + 100);
-    const url = `https://${input.enhancedHost}/v0/transactions/?api-key=${encodeURIComponent(input.apiKey)}`;
+    // No trailing slash before the query: Helius 404s /v0/transactions/
+    // (field-verified 2026-12-13 on both enhanced hosts; the sweep died
+    // hourly on it while unit fakes accepted any URL).
+    const url = `https://${input.enhancedHost}/v0/transactions?api-key=${encodeURIComponent(input.apiKey)}`;
     const response = await fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -242,7 +322,11 @@ export async function fetchEnhancedTransactions(input: {
       throw new Error(`Helius transaction parse failed with HTTP ${response.status}`);
     }
     const body: unknown = await response.json();
-    for (const transaction of decodeTransactionRows(body)) {
+    for (const transaction of await decodeTransactionRows(
+      body,
+      input.resolveDecimals,
+      resolvedDecimals,
+    )) {
       transactions.set(transaction.signature, transaction);
     }
   }

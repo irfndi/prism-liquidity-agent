@@ -15,12 +15,14 @@ const SAMPLE_POOL_RESPONSE = {
   token_x: {
     address: "So11111111111111111111111111111111111111112",
     symbol: "SOL",
+    price: 151.25,
     freeze_authority_disabled: true,
     is_verified: false,
   },
   token_y: {
     address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     symbol: "USDC",
+    price: 1,
     freeze_authority_disabled: false,
     is_verified: true,
   },
@@ -84,6 +86,8 @@ describe("MeteoraDatapiService", () => {
       expect(stats!.tokenYFreezeAuthorityDisabled).toBe(false);
       expect(stats!.tokenXVerified).toBe(false);
       expect(stats!.tokenYVerified).toBe(true);
+      expect(stats!.tokenXPriceUsd).toBeCloseTo(151.25);
+      expect(stats!.tokenYPriceUsd).toBe(1);
     } finally {
       restore();
     }
@@ -100,6 +104,24 @@ describe("MeteoraDatapiService", () => {
     const stats = parseMeteoraPoolStats(raw);
     expect(stats).not.toBeNull();
     expect(stats?.isBlacklisted).toBeNull();
+  });
+
+  it.each([
+    { name: "missing price", price: undefined },
+    { name: "negative price", price: -5 },
+    { name: "zero price", price: 0 },
+    { name: "string price", price: "150" },
+    { name: "NaN price", price: Number.NaN },
+    { name: "infinite price", price: Infinity },
+  ])("nulls an unusable token price without throwing ($name, #325)", ({ price }) => {
+    const stats = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_y: { ...SAMPLE_POOL_RESPONSE.token_y, price },
+    });
+    expect(stats).not.toBeNull();
+    expect(stats?.tokenYPriceUsd).toBeNull();
+    // The other leg is unaffected.
+    expect(stats?.tokenXPriceUsd).toBeCloseTo(151.25);
   });
 
   it("preserves an explicit true blacklist flag", () => {
@@ -161,6 +183,112 @@ describe("MeteoraDatapiService", () => {
   });
 });
 
+describe("MeteoraDatapiService outage breaker (AX-PERF review M2)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  // One gen per test: the layer (and its breaker state) is built once for
+  // the whole program, like prod. Separate runPromise calls would rebuild
+  // the layer and reset the breaker between calls.
+  function fetchPools(pools: readonly string[]) {
+    return Effect.gen(function* () {
+      const datapi = yield* MeteoraDatapiService;
+      const out: Array<unknown> = [];
+      for (const pool of pools) out.push(yield* datapi.getPoolData(pool));
+      return out;
+    }).pipe(Effect.provide(makeLayer()));
+  }
+
+  it("opens after 3 consecutive failures — later calls fetch nothing", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const seen: string[] = [];
+    const restore = mockFetch((input) => {
+      seen.push(String(input));
+      return Promise.reject(new TypeError("fetch failed"));
+    });
+    try {
+      const results = await Effect.runPromise(
+        fetchPools(["BreakerPool1", "BreakerPool2", "BreakerPool3", "BreakerPool4"]),
+      );
+      expect(results).toEqual([null, null, null, null]);
+      // 3 logical failures (retries included) then the breaker opens: the
+      // 4th pool never reaches fetch at all.
+      expect(seen.some((u) => u.includes("BreakerPool1"))).toBe(true);
+      expect(seen.some((u) => u.includes("BreakerPool3"))).toBe(true);
+      expect(seen.some((u) => u.includes("BreakerPool4"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("per-pool 404s never trip the breaker", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const seen: string[] = [];
+    const restore = mockFetch((input) => {
+      seen.push(String(input));
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    try {
+      const pools = ["Missing1", "Missing2", "Missing3", "Missing4", "Missing5"];
+      const results = await Effect.runPromise(fetchPools(pools));
+      expect(results).toEqual([null, null, null, null, null]);
+      // All 5 pools attempted — the breaker never opened on 404s.
+      for (const pool of pools) {
+        expect(seen.some((u) => u.includes(pool))).toBe(true);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("after expiry one failure reopens immediately; success resets", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let fetchCount = 0;
+    let failing = true;
+    const restore = mockFetch(() => {
+      fetchCount++;
+      return failing
+        ? Promise.reject(new TypeError("fetch failed"))
+        : Promise.resolve(new Response(JSON.stringify(SAMPLE_POOL_RESPONSE), { status: 200 }));
+    });
+    try {
+      const program = Effect.gen(function* () {
+        const datapi = yield* MeteoraDatapiService;
+        const counts: number[] = [];
+        for (const pool of ["TrialPool1", "TrialPool2", "TrialPool3"]) {
+          yield* datapi.getPoolData(pool);
+        }
+        counts.push(fetchCount);
+        yield* datapi.getPoolData("TrialPool4"); // breaker open: no fetch
+        counts.push(fetchCount);
+        yield* Effect.sync(() => vi.advanceTimersByTime(31_000));
+        yield* datapi.getPoolData("TrialPool5"); // trial fetch, fails, reopens
+        counts.push(fetchCount);
+        yield* datapi.getPoolData("TrialPool6"); // reopened: no fetch
+        counts.push(fetchCount);
+        yield* Effect.sync(() => {
+          vi.advanceTimersByTime(31_000);
+          failing = false;
+        });
+        const stats = yield* datapi.getPoolData("PoolABC111"); // success closes
+        return { counts, statsOk: stats !== null };
+      }).pipe(Effect.provide(makeLayer()));
+      const { counts, statsOk } = await Effect.runPromise(program);
+      expect(counts[0]!).toBeGreaterThan(0);
+      expect(counts[1]!).toBe(counts[0]!); // 4th logical call never fetched
+      expect(counts[2]!).toBeGreaterThan(counts[1]!); // trial after expiry fetched
+      expect(counts[3]!).toBe(counts[2]!); // single trial failure reopened
+      expect(statsOk).toBe(true);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("enrichPoolWithDatapi", () => {
   it("replaces heuristic volume/fees/tvl with real Data API values", () => {
     const pool = makePool({ tvlUsd: 50_000, volume24hUsd: 15_000, fees24hUsd: 150 });
@@ -189,13 +317,87 @@ describe("enrichPoolWithDatapi", () => {
       tokenYFreezeAuthorityDisabled: false,
       tokenXVerified: false,
       tokenYVerified: true,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      tokenXPriceUsd: 151.25,
+      tokenYPriceUsd: 1,
     });
     expect(enriched.tvlUsd).toBe(1_000_000);
     expect(enriched.volume24hUsd).toBeCloseTo(456_789.12);
     expect(enriched.fees24hUsd).toBeCloseTo(1_234.56);
     expect(enriched.statsSource).toBe("datapi");
+    expect(enriched.tokenXPriceUsd).toBeCloseTo(151.25);
+    expect(enriched.tokenYPriceUsd).toBe(1);
     // On-chain identity fields are preserved.
     expect(enriched.activeBinId).toBe(pool.activeBinId);
     expect(enriched.currentPrice).toBe(pool.currentPrice);
+  });
+
+  it("keeps an existing pool quote price when datapi omits it (datapi > secondary > null, #325)", () => {
+    const pool = makePool({ tokenYPriceUsd: 42 });
+    const stats = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_y: { address: SAMPLE_POOL_RESPONSE.token_y.address, symbol: "SOL" },
+    });
+    expect(stats?.tokenYPriceUsd).toBeNull();
+    const enriched = enrichPoolWithDatapi(pool, stats!);
+    expect(enriched.tokenYPriceUsd).toBe(42);
+    // A negative injected price never lands on PoolState either.
+    const bad = enrichPoolWithDatapi(makePool(), {
+      ...stats!,
+      tokenXPriceUsd: -1,
+      tokenYPriceUsd: -2,
+    });
+    expect(bad.tokenXPriceUsd).toBeNull();
+    expect(bad.tokenYPriceUsd).toBeNull();
+  });
+
+  it("upgrades mint-prefix symbols from Data API symbols (FAUCAT class)", () => {
+    const FAUCAT_MINT = "AUNQGCVWy4kXuaYmrpx9qgNibc3Ze2fS5oPnUTQiDBEo";
+    const stats = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT, symbol: "FAUCAT" },
+    });
+    expect(stats?.tokenXSymbol).toBe("FAUCAT");
+
+    // Adapter read lagged metadata and stored the mint prefix: upgraded.
+    const prefixPool = makePool({
+      tokenX: FAUCAT_MINT,
+      tokenXSymbol: "AUNQ",
+      tokenY: "So11111111111111111111111111111111111111112",
+      tokenYSymbol: "SOL",
+    });
+    expect(enrichPoolWithDatapi(prefixPool, stats!).tokenXSymbol).toBe("FAUCAT");
+
+    // Already-resolved symbols are never overwritten by the payload.
+    const resolvedPool = makePool({
+      tokenX: FAUCAT_MINT,
+      tokenXSymbol: "FAUCAT",
+      tokenY: "So11111111111111111111111111111111111111112",
+      tokenYSymbol: "SOL",
+    });
+    expect(enrichPoolWithDatapi(resolvedPool, stats!).tokenXSymbol).toBe("FAUCAT");
+
+    // Payload without a symbol leaves the prefix as-is (no fabrication).
+    const noSymbol = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT },
+    });
+    expect(enrichPoolWithDatapi(prefixPool, noSymbol!).tokenXSymbol).toBe("AUNQ");
+
+    // Whitespace-only payload symbols never clobber the readable prefix
+    // fallback (AX-V sweep F, #382 leftover): parser nulls them and the
+    // enrichment guard trims before upgrading.
+    const whitespace = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT, symbol: "   " },
+    });
+    expect(whitespace?.tokenXSymbol).toBeNull();
+    expect(enrichPoolWithDatapi(prefixPool, whitespace!).tokenXSymbol).toBe("AUNQ");
+    const padded = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { address: FAUCAT_MINT, symbol: "  FAUCAT " },
+    });
+    expect(padded?.tokenXSymbol).toBe("FAUCAT");
   });
 });

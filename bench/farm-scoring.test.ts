@@ -72,7 +72,11 @@ function makeStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPoolStats 
     tokenYFreezeAuthorityDisabled: null,
     tokenXVerified: null,
     tokenYVerified: null,
+    tokenXSymbol: null,
+    tokenYSymbol: null,
     ...overrides,
+    tokenXPriceUsd: overrides.tokenXPriceUsd ?? null,
+    tokenYPriceUsd: overrides.tokenYPriceUsd ?? null,
   };
 }
 
