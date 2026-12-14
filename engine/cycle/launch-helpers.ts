@@ -271,3 +271,50 @@ export function trailingEquityUsd(input: {
 export function computeUnrealizedPnlPct(depositedUsd: number, estimatedValue: number): number {
   return depositedUsd > 0 ? (estimatedValue - depositedUsd) / depositedUsd : 0;
 }
+
+/**
+ * Launch-lane equity take-profit (HawkFi Heart Attack TP, reduced to the
+ * kernel): fire when the position's equity proceeds — mark plus banked fees
+ * and rewards, the same stock the unrealized-PnL formula in engine/pnl.ts
+ * uses — reach `thresholdPct` above the deposited basis. Launch positions
+ * are exempt from the generic trailing stop, so without this a runner that
+ * pumps gives the whole gain back to the timebox/drawdown exits.
+ *
+ * Denomination "sol" strips SOL beta: proceeds and basis are converted at
+ * the exit and entry SOL prices respectively. Unknown/non-positive SOL
+ * prices disable the SOL trigger (never fabricate a conversion). Threshold
+ * 0 disables the gate entirely; a non-positive basis never triggers.
+ * Lean twin: `launchTpTriggered` in native/lean/PrismFormal/Kernels.lean.
+ */
+function isUsableSolPrice(price: number | null | undefined): boolean {
+  return price != null && Number.isFinite(price) && price > 0;
+}
+
+export function launchEquityTakeProfitTriggered(args: {
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly cumulativeRewardsClaimedUsd: number;
+  readonly depositedUsd: number;
+  readonly thresholdPct: number;
+  readonly denomination: "usd" | "sol";
+  readonly entrySolPriceUsd?: number | null;
+  readonly exitSolPriceUsd?: number | null;
+}): boolean {
+  const { thresholdPct, depositedUsd } = args;
+  if (!(thresholdPct > 0) || !(depositedUsd > 0)) return false;
+  if (!Number.isFinite(thresholdPct) || !Number.isFinite(depositedUsd)) return false;
+  const proceedsUsd =
+    args.currentValueUsd + args.cumulativeFeesClaimedUsd + args.cumulativeRewardsClaimedUsd;
+  if (!Number.isFinite(proceedsUsd)) return false;
+  if (args.denomination === "sol") {
+    if (!isUsableSolPrice(args.entrySolPriceUsd) || !isUsableSolPrice(args.exitSolPriceUsd)) {
+      return false;
+    }
+    // SAFETY: isUsableSolPrice above established the exit SOL price is a finite positive.
+    const proceedsSol = proceedsUsd / (args.exitSolPriceUsd as number);
+    // SAFETY: isUsableSolPrice above established the entry SOL price is a finite positive.
+    const basisSol = depositedUsd / (args.entrySolPriceUsd as number);
+    return proceedsSol >= basisSol * (1 + thresholdPct);
+  }
+  return proceedsUsd >= depositedUsd * (1 + thresholdPct);
+}

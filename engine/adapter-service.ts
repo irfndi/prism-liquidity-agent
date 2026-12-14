@@ -337,6 +337,10 @@ export function buildAtomicRebalancePlan(args: {
   newLowerBinId: number;
   newUpperBinId: number;
   topUp?: { amountXAtomic: bigint; amountYAtomic: bigint };
+  /** Deposit distribution for the redeposit. Defaults to Spot (legacy
+   *  behavior); callers pass the position's preserved entry shape so a
+   *  curve/bidask entry keeps its shape across rebalances/reshapes. */
+  strategySpec?: EntryStrategySpec | undefined;
 }): AtomicRebalancePlan | null {
   const activeId = new BN(args.activeBinId);
   const minDeltaId = new BN(args.newLowerBinId - args.activeBinId);
@@ -358,7 +362,7 @@ export function buildAtomicRebalancePlan(args: {
     new BN(args.binStep),
     false,
     activeId,
-    getLiquidityStrategyParameterBuilder(StrategyType.Spot),
+    getLiquidityStrategyParameterBuilder(toSdkStrategyType(args.strategySpec ?? "spot")),
   );
   return {
     deposits: [
@@ -6348,7 +6352,13 @@ export const makeAdapterLive = (
             ),
           ),
 
-        simulateRebalance: (poolAddress, positionPubKey, newLowerBinId, newUpperBinId) =>
+        simulateRebalance: (
+          poolAddress,
+          positionPubKey,
+          newLowerBinId,
+          newUpperBinId,
+          strategySpec,
+        ) =>
           Effect.gen(function* () {
             if (!wallet) {
               return yield* Effect.fail(
@@ -6386,6 +6396,7 @@ export const makeAdapterLive = (
               positionData,
               newLowerBinId,
               newUpperBinId,
+              strategySpec,
             });
             if (plan === null) {
               return yield* Effect.fail(
@@ -6917,7 +6928,14 @@ export const makeAdapterLive = (
             Effect.ensuring(invalidateBalanceCaches),
           ),
 
-        rebalancePosition: (poolAddress, positionPubKey, newLowerBinId, newUpperBinId, topUp) =>
+        rebalancePosition: (
+          poolAddress,
+          positionPubKey,
+          newLowerBinId,
+          newUpperBinId,
+          topUp,
+          strategySpec,
+        ) =>
           Effect.gen(function* () {
             if (!wallet) {
               return yield* Effect.fail(
@@ -6947,6 +6965,7 @@ export const makeAdapterLive = (
               newLowerBinId,
               newUpperBinId,
               ...(topUp ? { topUp } : undefined),
+              strategySpec,
             });
             if (plan === null) {
               return yield* Effect.fail(

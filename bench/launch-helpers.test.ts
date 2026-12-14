@@ -19,6 +19,7 @@ import {
   isHotBurstEntry,
   isIlDominant,
   isNetBleedCandidate,
+  launchEquityTakeProfitTriggered,
   measureCurrentLaunchFees1h,
   resolveHotWindowSizeBand,
   resolveLaunchDrawdownPct,
@@ -273,5 +274,86 @@ describe("runner APR persistence cadence", () => {
 
     expect(maxGapMs).toBe(3 * observationStepMs);
     expect(consecutiveAboveFloorObservations(observations, 500, now, maxGapMs)).toBe(4);
+  });
+});
+
+describe("launchEquityTakeProfitTriggered", () => {
+  const base = {
+    currentValueUsd: 100,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    depositedUsd: 100,
+    thresholdPct: 0.07,
+    denomination: "usd" as const,
+  };
+  it("fires at exactly the threshold (boundary inclusive)", () => {
+    expect(launchEquityTakeProfitTriggered({ ...base, currentValueUsd: 107 })).toBe(true);
+  });
+  it("stays quiet below the threshold", () => {
+    expect(launchEquityTakeProfitTriggered({ ...base, currentValueUsd: 106.99 })).toBe(false);
+  });
+  it("banked fees and rewards count toward equity", () => {
+    // Mark 102 + fees 4 + rewards 1 = 107 proceeds on a 100 basis.
+    expect(
+      launchEquityTakeProfitTriggered({
+        ...base,
+        currentValueUsd: 102,
+        cumulativeFeesClaimedUsd: 4,
+        cumulativeRewardsClaimedUsd: 1,
+      }),
+    ).toBe(true);
+  });
+  it("threshold 0 disables the gate entirely", () => {
+    expect(
+      launchEquityTakeProfitTriggered({ ...base, currentValueUsd: 1_000, thresholdPct: 0 }),
+    ).toBe(false);
+  });
+  it("never fires on a non-positive basis", () => {
+    expect(
+      launchEquityTakeProfitTriggered({ ...base, currentValueUsd: 100, depositedUsd: 0 }),
+    ).toBe(false);
+  });
+  it("sol denomination strips SOL beta: USD gain that is flat in SOL does not fire", () => {
+    // Basis 100 USD at entry SOL $100 = 1 SOL. Mark 110 USD at exit SOL $110
+    // is still 1 SOL — zero SOL-denominated gain despite +10% USD.
+    expect(
+      launchEquityTakeProfitTriggered({
+        ...base,
+        currentValueUsd: 110,
+        denomination: "sol",
+        entrySolPriceUsd: 100,
+        exitSolPriceUsd: 110,
+      }),
+    ).toBe(false);
+    // Same mark at a flat SOL price is a real +10% SOL gain → fires at 7%.
+    expect(
+      launchEquityTakeProfitTriggered({
+        ...base,
+        currentValueUsd: 110,
+        denomination: "sol",
+        entrySolPriceUsd: 100,
+        exitSolPriceUsd: 100,
+      }),
+    ).toBe(true);
+  });
+  it("sol denomination never fires with unknown SOL prices", () => {
+    expect(
+      launchEquityTakeProfitTriggered({
+        ...base,
+        currentValueUsd: 200,
+        denomination: "sol",
+        entrySolPriceUsd: null,
+        exitSolPriceUsd: 100,
+      }),
+    ).toBe(false);
+    expect(
+      launchEquityTakeProfitTriggered({
+        ...base,
+        currentValueUsd: 200,
+        denomination: "sol",
+        entrySolPriceUsd: 100,
+        exitSolPriceUsd: null,
+      }),
+    ).toBe(false);
   });
 });

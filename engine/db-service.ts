@@ -129,6 +129,15 @@ export interface PositionRecord {
   settlementDirectLegProceedsUsd?: number | null | undefined;
   /** Durable marker for a close whose chain outcome is not yet known. */
   closePendingVerificationAt?: number | null | undefined;
+  /** Deposit distribution the position was ENTERed with ("spot" | "curve" |
+   *  "bidask"), stamped at ENTER (migration v40). NULL on legacy/external
+   *  rows → rebalance falls back to Spot. Preserved through rebalances so a
+   *  curve/bidask entry does not silently become Spot at the first reshape. */
+  entryDistribution?: string | null | undefined;
+  /** Active bin at the last range-establishing event (ENTER/REBALANCE/
+   *  RESHAPE) — the Reshape-Liquidity drift anchor. NULL on legacy rows →
+   *  reshape falls back to the valuation anchor bin, then stays quiet. */
+  redistributionAnchorBinId?: number | null | undefined;
 }
 
 export type PositionEventType =
@@ -603,8 +612,9 @@ export const DbLive = (dbPath?: string) =>
               valuation_anchor_price_usd, valuation_anchor_bin_id, valuation_anchor_value_usd,
               valuation_anchor_quote_price_usd,
               entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
-              settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd,
+              entry_distribution, redistribution_anchor_bin_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -680,6 +690,14 @@ export const DbLive = (dbPath?: string) =>
               settlement_direct_leg_proceeds_usd = COALESCE(
                 excluded.settlement_direct_leg_proceeds_usd,
                 positions.settlement_direct_leg_proceeds_usd
+              ),
+              entry_distribution = COALESCE(
+                excluded.entry_distribution,
+                positions.entry_distribution
+              ),
+              redistribution_anchor_bin_id = COALESCE(
+                excluded.redistribution_anchor_bin_id,
+                positions.redistribution_anchor_bin_id
               )`,
               pos.positionId,
               pos.poolAddress,
@@ -723,6 +741,8 @@ export const DbLive = (dbPath?: string) =>
               orNull(pos.realizedPnlSol),
               orNull(pos.settlementCloseSolProceedsUsd),
               orNull(pos.settlementDirectLegProceedsUsd),
+              orNull(pos.entryDistribution),
+              orNull(pos.redistributionAnchorBinId),
             );
           }),
 
@@ -2709,6 +2729,8 @@ function rowToPosition(row: DbRow): PositionRecord {
     closePendingVerificationAt: nullableNumberColumn(row.close_pending_verification_at),
     tpLadderJson: nullableTextColumn(row.tp_ladder_json),
     invalidationStopPrice: nullableNumberColumn(row.invalidation_stop_price),
+    entryDistribution: nullableTextColumn(row.entry_distribution),
+    redistributionAnchorBinId: nullableNumberColumn(row.redistribution_anchor_bin_id),
   };
 }
 

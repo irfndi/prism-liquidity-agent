@@ -64,6 +64,35 @@ describe("DbService — paper-exit tracking", () => {
     expect(result!.paperExitedAt).toBeNull();
   });
 
+  it("round-trips entryDistribution/redistributionAnchorBinId and null upserts do not clobber them", () => {
+    const layer = DbLive(":memory:");
+    const pos = {
+      ...makePosition("PoolShape", null),
+      entryDistribution: "curve",
+      redistributionAnchorBinId: 5000,
+    };
+
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        // A later write carrying nulls (e.g. a legacy-shaped record) must
+        // not erase the stamped shape/anchor (COALESCE upsert contract).
+        yield* db.savePosition({
+          ...pos,
+          entryDistribution: null,
+          redistributionAnchorBinId: null,
+        });
+        return yield* db.getPosition(pos.positionId);
+      }),
+      layer,
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.entryDistribution).toBe("curve");
+    expect(result!.redistributionAnchorBinId).toBe(5000);
+  });
+
   it("markPaperExited sets paperExitedAt to a recent timestamp", () => {
     const layer = DbLive(":memory:");
     const pos = makePosition("PoolB", null);

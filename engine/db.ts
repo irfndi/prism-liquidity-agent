@@ -1358,6 +1358,27 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Redistribution persistence (migration v40): the deposit distribution
+    // the position was ENTERed with (so rebalances/redistribution preserve
+    // it instead of silently redepositing Spot) and the active bin at the
+    // last range-establishing event (the redistribution drift anchor).
+    // Additive; legacy rows stay NULL (distribution falls back to Spot,
+    // anchor falls back to the valuation anchor bin) and are never
+    // backfilled from guesses.
+    version: 40,
+    name: "position_entry_distribution_and_redistribution_anchor",
+    up(db) {
+      if (hasTable(db, "positions")) {
+        if (!hasColumn(db, "positions", "entry_distribution")) {
+          db.exec("ALTER TABLE positions ADD COLUMN entry_distribution TEXT");
+        }
+        if (!hasColumn(db, "positions", "redistribution_anchor_bin_id")) {
+          db.exec("ALTER TABLE positions ADD COLUMN redistribution_anchor_bin_id INTEGER");
+        }
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

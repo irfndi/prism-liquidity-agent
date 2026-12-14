@@ -81,3 +81,6 @@ run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDo
 
 run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
 run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure
+
+run_must_pass Reshape.tla ReshapeFixed.cfg "ReshapeFixed (trigger/in-range reshape guards)"
+run_must_fail Reshape.tla ReshapeBuggy.cfg "buggy reshape" ReshapeOnlyAtTrigger

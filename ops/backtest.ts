@@ -27,6 +27,7 @@ import { hasMeasuredVolume } from "../engine/types.js";
 import {
   binRangePrices,
   clmmPositionValue,
+  computeHodlValueUsd,
   type BinRangePrices,
   type ClmmPositionValue,
 } from "../engine/pnl.js";
@@ -319,7 +320,7 @@ function summarizeCounts(
   return entries.map(([k, v]) => `${k}:${fmt(v)}`).join(" ");
 }
 
-interface HistoryTick {
+export interface HistoryTick {
   pool: PoolState;
   binArray: BinArray;
 }
@@ -632,6 +633,12 @@ export interface BacktestConfig {
   weightedEntryScoreThreshold?: number | undefined;
   confidenceThreshold?: number | undefined;
   maxEntrySizeUsd?: number | undefined;
+  /**
+   * Deposit (USD) for the passive benchmarks (computePassiveBenchmarks):
+   * both lanes enter at the first tick with this size. Absent falls back to
+   * maxEntrySizeUsd, then to the replay proposed-size default ($2,000).
+   */
+  benchmarkDepositUsd?: number | undefined;
   entrySizeFloorUsd?: number | undefined;
   /** AX-X min ticket (0/absent = off), mirrored from MIN_ENTRY_SIZE_USD. */
   minEntrySizeUsd?: number | undefined;
@@ -674,7 +681,23 @@ export interface BacktestConfig {
 export interface NamedBacktestResult {
   readonly name: string;
   readonly result: BacktestResult;
+  /**
+   * Passive benchmarks (manualLp / pairHodl) for this result's pool(s),
+   * populated by runBacktestFromTicks call sites. Optional so hand-built
+   * fixtures and legacy constructors keep typechecking.
+   */
+  readonly passiveBenchmarks?: PassiveBenchmarksByPool;
 }
+
+/**
+ * BacktestResult as returned by runBacktestFromTicks: always carries the
+ * passive benchmarks beside the strategy result. The engine BacktestResult
+ * type is unchanged (this module cannot widen it), so the intersection is
+ * declared here; it stays assignable to BacktestResult for every consumer.
+ */
+export type BacktestResultWithPassiveBenchmarks = BacktestResult & {
+  readonly passiveBenchmarks: PassiveBenchmarksByPool;
+};
 
 export interface SeededBacktestResult extends NamedBacktestResult {
   readonly seed: number;
@@ -995,10 +1018,165 @@ function tagPreFilterRejection(
   return authKnown && authScore < authThreshold ? "[auth-gate]" : "[bin-util-gate]";
 }
 
+// ─── Passive benchmarks (manual LP vs pair HODL) ─────────────────────────────
+//
+// HawkFi-Laboratory-style value-only baselines beside the strategy result:
+// what a passive holder earned over the same tick strip, entered at the
+// FIRST tick and held to the last, at the configured deposit size.
+//
+// - `manualLp`: a static 69-bin Spot range (entry active bin ±34 bins)
+//   centered on the first tick, never rebalanced or exited; marked to
+//   market with the same CLMM math replay uses (`clmmPositionValue`).
+//   Fees are 0 BY DESIGN — this is a value-only benchmark with NO fee
+//   accrual modeling, so manualLp is deliberately pessimistic versus a
+//   real fee-earning LP and the comparison isolates price/IL movement.
+// - `pairHodl`: the deposit split 50/50 between the two legs at entry
+//   prices and held (X leg revalued by the price ratio, Y leg flat — the
+//   `computeHodlValueUsd` definition in engine/pnl.ts). Tick strips carry
+//   no funded-leg split for a passive hold, so 50/50 is the documented
+//   assumption; single-sided-aware splits are not derivable from ticks.
+
+/** Terminal mark of the static manual LP lane. `feesUsd` is pinned to 0 (value-only). */
+export interface ManualLpBenchmark {
+  readonly endValueUsd: number;
+  readonly pnlUsd: number;
+  /** Always 0: no fee accrual is modeled for the passive lane (see above). */
+  readonly feesUsd: 0;
+}
+
+/** Terminal mark of the 50/50 pair-HODL lane. */
+export interface PairHodlBenchmark {
+  readonly endValueUsd: number;
+  readonly pnlUsd: number;
+}
+
+/** Both passive lanes for one pool over one tick strip. */
+export interface PassiveBenchmarks {
+  readonly poolAddress: string;
+  readonly depositUsd: number;
+  readonly manualLp: ManualLpBenchmark;
+  readonly pairHodl: PairHodlBenchmark;
+}
+
+/** Passive benchmarks keyed by pool address (empty when no pool has ticks). */
+export type PassiveBenchmarksByPool = Readonly<Record<string, PassiveBenchmarks>>;
+
+/**
+ * Deposit resolution inputs for computePassiveBenchmarks. Precedence:
+ * depositUsd > benchmarkDepositUsd (the BacktestConfig field) >
+ * positionSizeUsd > maxEntrySizeUsd > the replay proposed-size default.
+ * A BacktestConfig satisfies this structurally.
+ */
+export interface PassiveBenchmarkConfig {
+  readonly depositUsd?: number | undefined;
+  readonly benchmarkDepositUsd?: number | undefined;
+  readonly positionSizeUsd?: number | undefined;
+  readonly maxEntrySizeUsd?: number | undefined;
+}
+
+/** 69-bin inclusive range: entry active bin ±34 (mirrors the replay range shape). */
+const MANUAL_LP_HALF_WIDTH_BINS = 34;
+/** Mirrors replay's proposedSize default: min($10k portfolio × 0.2, $2,000) = $2,000. */
+const DEFAULT_PASSIVE_BENCHMARK_DEPOSIT_USD = 2_000;
+
+/** First finite, nonnegative deposit candidate wins; an explicit 0 is honored. */
+function resolvePassiveBenchmarkDepositUsd(config: PassiveBenchmarkConfig): number {
+  const candidates = [
+    config.depositUsd,
+    config.benchmarkDepositUsd,
+    config.positionSizeUsd,
+    config.maxEntrySizeUsd,
+  ];
+  for (const candidate of candidates) {
+    if (candidate !== undefined && Number.isFinite(candidate) && candidate >= 0) {
+      return candidate;
+    }
+  }
+  return DEFAULT_PASSIVE_BENCHMARK_DEPOSIT_USD;
+}
+
+/** Benchmarks for one pool's strip (input order = replay order); null when empty. */
+function computePassiveBenchmarksForPool(
+  poolAddress: string,
+  ticks: ReadonlyArray<HistoryTick>,
+  depositUsd: number,
+): PassiveBenchmarks | null {
+  const first = ticks[0];
+  const last = ticks[ticks.length - 1];
+  if (first === undefined || last === undefined) return null;
+  const entryPriceUsd = first.pool.currentPrice;
+  const exitPriceUsd = last.pool.currentPrice;
+  const manualValue = clmmPositionValue({
+    sizeUsd: depositUsd,
+    anchorPrice: entryPriceUsd,
+    anchorBinId: first.pool.activeBinId,
+    currentPrice: exitPriceUsd,
+    lowerBinId: first.pool.activeBinId - MANUAL_LP_HALF_WIDTH_BINS,
+    upperBinId: first.pool.activeBinId + MANUAL_LP_HALF_WIDTH_BINS,
+    binStep: first.pool.binStep,
+  });
+  const halfDepositUsd = depositUsd / 2;
+  // computeHodlValueUsd is null only for a non-positive entry price, where
+  // the CLMM mark above also falls back to the deposit — flat is consistent.
+  const pairHodlEndValueUsd =
+    computeHodlValueUsd(halfDepositUsd, halfDepositUsd, entryPriceUsd, exitPriceUsd) ?? depositUsd;
+  return {
+    poolAddress,
+    depositUsd,
+    manualLp: {
+      endValueUsd: manualValue.lpValueUsd,
+      pnlUsd: manualValue.lpValueUsd - depositUsd,
+      feesUsd: 0,
+    },
+    pairHodl: {
+      endValueUsd: pairHodlEndValueUsd,
+      pnlUsd: pairHodlEndValueUsd - depositUsd,
+    },
+  };
+}
+
+/**
+ * Pure passive benchmarks over tick strips, per pool (manualLp + pairHodl).
+ * Accepts a flat tick array (grouped by pool address, strips in input
+ * order), a Map, or a Record keyed by pool address. Pools with no ticks
+ * are omitted, so empty input returns {} — unlike runBacktestFromTicks,
+ * which keeps its existing empty-history throw.
+ */
+export function computePassiveBenchmarks(
+  ticksOrTicksByPool:
+    | ReadonlyArray<HistoryTick>
+    | ReadonlyMap<string, ReadonlyArray<HistoryTick>>
+    | Readonly<Record<string, ReadonlyArray<HistoryTick>>>,
+  config: PassiveBenchmarkConfig = {},
+): PassiveBenchmarksByPool {
+  const depositUsd = resolvePassiveBenchmarkDepositUsd(config);
+  const byPool = new Map<string, PassiveBenchmarks>();
+  const addPool = (poolAddress: string, ticks: ReadonlyArray<HistoryTick>): void => {
+    const benchmarks = computePassiveBenchmarksForPool(poolAddress, ticks, depositUsd);
+    if (benchmarks !== null) byPool.set(poolAddress, benchmarks);
+  };
+  if (Array.isArray(ticksOrTicksByPool)) {
+    const grouped = new Map<string, HistoryTick[]>();
+    for (const tick of ticksOrTicksByPool) {
+      const poolTicks = grouped.get(tick.pool.address);
+      if (poolTicks !== undefined) poolTicks.push(tick);
+      else grouped.set(tick.pool.address, [tick]);
+    }
+    for (const [poolAddress, poolTicks] of grouped) addPool(poolAddress, poolTicks);
+  } else if (ticksOrTicksByPool instanceof Map) {
+    for (const [poolAddress, poolTicks] of ticksOrTicksByPool) addPool(poolAddress, poolTicks);
+  } else {
+    for (const [poolAddress, poolTicks] of Object.entries(ticksOrTicksByPool)) {
+      addPool(poolAddress, poolTicks);
+    }
+  }
+  return Object.fromEntries(byPool);
+}
+
 export function runBacktestFromTicks(
   ticks: ReadonlyArray<HistoryTick>,
   cfg: BacktestConfig,
-): BacktestResult {
+): BacktestResultWithPassiveBenchmarks {
   const strategy = DLMMStrategy;
   const initialValue = 10_000;
   let portfolioValue = initialValue;
@@ -2033,6 +2211,7 @@ export function runBacktestFromTicks(
     exitsByReason: exitCounts,
     winrateByExitReason,
     avgHoldHoursByExitReason,
+    passiveBenchmarks: computePassiveBenchmarks(ticks, cfg),
   };
 }
 
@@ -2294,13 +2473,12 @@ function runSeededSweep(
   const endMs = Date.UTC(2020, 0, 1);
   const seededResults = seeds.flatMap((seed) => {
     const ticks = generateMockHistory(poolAddress, days, 100_000, createSeededRandom(seed), endMs);
-    return configs.map(({ name, cfg }) => ({
-      name,
-      seed,
+    return configs.map(({ name, cfg }) => {
       // Synthetic fixtures accrue their modeled fees by design (see
       // accrueUnmeasuredFees) — parity rules apply to replay ticks only.
-      result: runBacktestFromTicks(ticks, { ...cfg, accrueUnmeasuredFees: true }),
-    }));
+      const result = runBacktestFromTicks(ticks, { ...cfg, accrueUnmeasuredFees: true });
+      return { name, seed, result, passiveBenchmarks: result.passiveBenchmarks };
+    });
   });
   const aggregates = aggregateBacktestResults(seededResults);
   const table = aggregates.map((summary) => ({
@@ -2363,13 +2541,13 @@ async function processBacktestPool(
   }
   const ticks = await loadBacktestTicks(poolAddress, source, days, dbPath, seed);
   if (ticks === null) return;
-  const results = configs.map(({ name, cfg }) => ({
-    name,
-    result: runBacktestFromTicks(
+  const results = configs.map(({ name, cfg }) => {
+    const result = runBacktestFromTicks(
       ticks,
       source === "synthetic" ? { ...cfg, accrueUnmeasuredFees: true } : cfg,
-    ),
-  }));
+    );
+    return { name, result, passiveBenchmarks: result.passiveBenchmarks };
+  });
   const table = results.map(({ name, result: r }) => ({
     Config: name,
     "Net PnL": `$${r.netPnlUsd.toFixed(0)}`,

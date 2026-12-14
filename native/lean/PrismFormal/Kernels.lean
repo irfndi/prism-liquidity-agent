@@ -661,3 +661,56 @@ def consec_trip (max_losses : Nat) (obs : List Nat) : Bool :=
 
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300
+
+/-! ## Rebalance crystallization debit, launch take-profit, directional +
+reshape gates
+
+Money in whole US CENTS (Nat), fractions in BPS (10000 = 100%). Nat division
+floors and subtraction saturates, matching the TS `Math.max(…, 0)` floors.
+Host projections: `crystallized` is `max(0, hodlValueUsd − currentValueUsd)`
+when entry legs are known, else 0 (cents); `factorBps` is clamped 0..20000
+by the host (10000 = 1× default). The recovery-force rebalance path bypasses
+the benefit gate entirely in TS — that exception is host-side and is
+deliberately NOT modeled in this kernel (like EXIT precedence in
+`capital_exit`, it cannot be blocked here). -/
+
+/-- Adjusted rebalance benefit: net minus the crystallization debit
+`factorBps × crystallized / 10000` (floored division, saturating
+subtraction — a debit at/above `net` floors the benefit at 0). -/
+def adjustedRebalanceBenefitCents (net factorBps crystallized : Nat) : Nat :=
+  net - (factorBps * crystallized) / 10000
+
+/-- Benefit gate: the rebalance is allowed iff the adjusted benefit is
+STRICTLY above `minBenefit`. -/
+def rebalanceBenefitOk (net factorBps crystallized minBenefit : Nat) : Bool :=
+  decide (minBenefit < adjustedRebalanceBenefitCents net factorBps crystallized)
+
+/-- Launch equity take-profit. TS: `equityUsd = currentValueUsd +
+cumulativeFeesUsd + cumulativeRewardsUsd − depositedUsd` fires iff
+`thresholdBps > 0 AND equityUsd × 10000 ≥ thresholdBps × depositedUsd`
+(deposited > 0 required). Adding the basis to both sides gives the exact
+Nat form below with `proceeds = current + fees + rewards` (cents, Nat —
+a negative equity is simply `proceeds < basis` and never fires): fires iff
+threshold and basis are positive AND
+`proceeds × 10000 ≥ basis × (10000 + threshold)`. The inclusive `≥` makes
+equity exactly at the threshold fire. -/
+def launchTpTriggered (proceeds basis thresholdBps : Nat) : Bool :=
+  decide (0 < thresholdBps) && decide (0 < basis) &&
+    decide (basis * (10000 + thresholdBps) ≤ proceeds * 10000)
+
+/-- Directional rebalance gate. `dir` is a Nat code (0 = both, 1 = up,
+2 = down — the host passes only these); `delta` is signed: recommended
+center minus position center, in bins. Both always passes; up needs
+`delta ≥ 0`; down needs `delta ≤ 0` (a centered reshape, delta = 0, passes
+every direction). Unknown codes fall through to the both case. -/
+def rebalanceDirectionOk (dir : Nat) (delta : Int) : Bool :=
+  match dir with
+  | 1 => decide (0 ≤ delta)
+  | 2 => decide (delta ≤ 0)
+  | _ => true
+
+/-- Reshape trigger: due iff the position is in range AND a positive
+trigger is configured (`triggerBins = 0` disables the reshape entirely)
+AND the drift from the anchor has reached the trigger (inclusive). -/
+def reshapeDue (driftBins triggerBins : Nat) (inRange : Bool) : Bool :=
+  inRange && decide (0 < triggerBins) && decide (triggerBins ≤ driftBins)
