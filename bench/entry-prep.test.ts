@@ -25,6 +25,7 @@ type TokenBalanceMap = Record<string, bigint>;
 import { SOL_MINT, USDC_MINT, SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../engine/constants.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { SwapQuoteError } from "../engine/errors.js";
+import { bookedPrepCostUsd } from "../engine/program.js";
 
 const TOKEN_X = SOL_MINT;
 const TOKEN_Y = "FakeToken1111111111111111111111111111111111";
@@ -344,6 +345,81 @@ describe("EntryPrepService", () => {
       expect(receipt.acquiredUsd ?? 0).toBeGreaterThan(0);
       expect(receipt.feeUsd).toBeCloseTo(0.0015, 6);
     }
+  });
+
+  it("books the acquired fill for a Token-2022 output mint (CLAUDIA field numbers)", async () => {
+    // Field evidence (2026-12-14): a SOL-funded prep for a Token-2022 mint
+    // acquired 946.312333 tokens (wallet 2.754955 → 949.067288 @6dp) for
+    // 0.217997203 SOL, but the receipt recorded acquired=0 because the
+    // wallet delta reader missed Token-2022 accounts. The adapter-level
+    // both-program read is covered in adapter-enter.test.ts; here the
+    // balance-delta receipt math consumes that reader's holdings.
+    const claudia = "ClaudiaToken20221111111111111111111111111111";
+    const balances = new Map<string, bigint>([
+      [claudia, 2_754_955n],
+      [USDC_MINT, 32_470_076n],
+    ]);
+    const claudiaPrice = 0.034212617706;
+    const layer = buildLayer(
+      {
+        getPoolState: () =>
+          Effect.succeed({
+            address: POOL_ADDRESS,
+            tokenX: claudia,
+            tokenY: USDC_MINT,
+            tokenXSymbol: "CLAUDIA",
+            tokenYSymbol: "USDC",
+            tvlUsd: 100_000,
+            volume24hUsd: 30_000,
+            fees24hUsd: 300,
+            apr: 60,
+            activeBinId: 5000,
+            binStep: 10,
+            currentPrice: 1,
+            timestamp: Date.now(),
+          }),
+        getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
+        getTokenBalance: (mint: string) => Effect.succeed(balances.get(mint) ?? 0n),
+        getTokenPrices: () =>
+          Effect.succeed({ [SOL_MINT]: 150, [claudia]: claudiaPrice, [USDC_MINT]: 1 }),
+        getTokenDecimals: (mint: string) => Effect.succeed(mint === SOL_MINT ? 9 : 6),
+        quoteSwap: (request: SwapRequest) => Effect.succeed(makeQuote(request)),
+        prepareSwap: (quote: SwapQuote) => Effect.succeed(makePrepared(quote)),
+        simulateSwap: () =>
+          Effect.succeed({ successful: true as const, logs: [], unitsConsumed: 1 }),
+        submitSwap: (prepared: PreparedSwap) => {
+          balances.set(prepared.quote.request.outputMint, 949_067_288n);
+          return Effect.succeed("5uYFQvMyPrepSig");
+        },
+        getConfirmedSwapOutput: () =>
+          Effect.succeed({ outputAtomic: 949_067_288n, feeAtomic: 10_000n }),
+      },
+      false,
+      "live",
+    );
+
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const prep = yield* EntryPrepService;
+        return yield* prep.prepareEntryTokens(POOL_ADDRESS, 64.94015260323);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(outcome?.status).toBe("complete");
+    expect(outcome?.receipts).toHaveLength(1);
+    const receipt = outcome?.receipts[0];
+    if (!receipt) throw new Error("expected exactly one prep receipt");
+    expect(receipt.outputMint).toBe(claudia);
+    expect(receipt.inputAmountAtomic).toBe(217_997_203n);
+    expect(receipt.acquiredAmountAtomic).toBe(946_312_333n);
+    expect(receipt.inputUsd).toBeCloseTo(0.217997203 * 150, 8);
+    expect(receipt.acquiredUsd).toBeCloseTo(946.312333 * claudiaPrice, 8);
+    expect(receipt.feeUsd).toBeCloseTo(0.0015, 8);
+    // Slippage + fee book a positive, non-null prep cost (entry overhead
+    // downstream must not poison to null for this entry shape).
+    const prepCostUsd = bookedPrepCostUsd(outcome);
+    expect(prepCostUsd).not.toBeNull();
+    expect(prepCostUsd ?? 0).toBeCloseTo(0.217997203 * 150 - 946.312333 * claudiaPrice + 0.0015, 8);
   });
 
   it("prices USDC-phase receipts on a non-SOL pool (SOL always in price mints)", async () => {

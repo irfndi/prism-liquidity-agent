@@ -3864,6 +3864,7 @@ function executeLiveEnterPosition(
           upperBinId: pos.upperBinId,
           txSignature: enterResult.result.txSignature,
           depositMode: enterResult.result.depositMode,
+          ...fillVerifiedMetadataField(enterResult.result.fillVerified),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
           entryOverheadUsd: pos.entryOverheadUsd ?? null,
@@ -3882,6 +3883,9 @@ function executeLiveEnterPosition(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
+    if (enterResult.result.fillVerified === false) {
+      yield* warnFillUnverified(deps, decision, pos, enterResult.result.txSignature);
+    }
     yield* confirmEnterOperation(
       deps.db,
       entryOperation,
@@ -4195,6 +4199,33 @@ function warnUnpricedExit(
           content: `EXIT on ${decision.poolAddress} closed without USD pricing (price feeds unresolved) — realized PnL recorded as n/a; raw amounts in event metadata`,
           poolAddress: decision.poolAddress,
         })
+        .pipe(Effect.catch(() => Effect.void))
+    : Effect.void;
+}
+
+/** ENTER metadata field for the adapter fill proof (absent when unmeasured). */
+function fillVerifiedMetadataField(
+  fillVerified: boolean | undefined,
+): { readonly fillVerified: boolean } | null {
+  return fillVerified === undefined ? null : { fillVerified };
+}
+
+/** Warn + memory-flag a live ENTER booked fail-open without fill verification. */
+function warnFillUnverified(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pos: PositionRecord,
+  txSignature: string,
+): Effect.Effect<void, never> {
+  const content = `ENTER on ${decision.poolAddress} landed without fill verification (post-mutation position read unverified after retries) — booked fail-open with fillVerified=false`;
+  logger.warn(`[fill-verify-unverified] ${content}`, {
+    pool: decision.poolAddress,
+    position: pos.positionId,
+    txSignature,
+  });
+  return deps.memory
+    ? deps.memory
+        .upsert({ category: "warning", content, poolAddress: decision.poolAddress })
         .pipe(Effect.catch(() => Effect.void))
     : Effect.void;
 }

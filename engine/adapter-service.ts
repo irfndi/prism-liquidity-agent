@@ -4011,20 +4011,27 @@ export const makeAdapterLive = (
           const mint = new PublicKey(mintAddress);
           // BR5: unparsed read + local unpack (165 B/account on the wire vs
           // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
-          const accounts = yield* rpcCall((conn) =>
-            conn.getTokenAccountsByOwner(activeWallet.publicKey, { mint }),
-          );
+          // BOTH token programs: a bare `{ mint }` filter defaults to the
+          // legacy Token Program, so Token-2022 holdings (e.g. a prep swap's
+          // output mint) read as zero — prep deltas then booked a $0 fill
+          // and poisoned entry overhead to null. Accounts partition by
+          // owner program, so summing both reads cannot double-count.
           let total = 0n;
-          for (const account of accounts.value) {
-            try {
-              const unpacked = unpackAccount(
-                account.pubkey,
-                account.account,
-                account.account.owner,
-              );
-              if (unpacked.mint.equals(mint)) total += unpacked.amount;
-            } catch {
-              // Foreign/corrupt account shape under this mint filter — skip.
+          for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+            const accounts = yield* rpcCall((conn) =>
+              conn.getTokenAccountsByOwner(activeWallet.publicKey, { mint, programId }),
+            );
+            for (const account of accounts.value) {
+              try {
+                const unpacked = unpackAccount(
+                  account.pubkey,
+                  account.account,
+                  account.account.owner,
+                );
+                if (unpacked.mint.equals(mint)) total += unpacked.amount;
+              } catch {
+                // Foreign/corrupt account shape under this mint filter — skip.
+              }
             }
           }
           tokenBalanceCache.set(mintAddress, {
@@ -6515,6 +6522,9 @@ export const makeAdapterLive = (
               amountXUsd,
               amountYUsd,
               entryOverheadUsd,
+              // Zero-fill already failed above; only a verified fill or the
+              // fail-open unverified verdict can reach this return.
+              fillVerified: fill.verdict === "filled",
             };
           }).pipe(
             Effect.catch((err) =>

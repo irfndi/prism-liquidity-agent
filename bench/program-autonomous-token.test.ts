@@ -952,10 +952,12 @@ describe("settlement job processing", () => {
     expect(outcome).toEqual({ snapshotId: 42, pnl: 7.04 });
   });
 
-  it("does not clobber a resolved exit realized PnL with a settlement-derived figure (issue #205)", async () => {
+  it("does not clobber a resolved exit realized PnL when no EXIT withdrawal evidence anchors an actualization (issue #205)", async () => {
     // Given a position whose EXIT already booked a resolved realized (+0.78)
     // and a confirmed settlement that recovered only PART of the withdrawal.
-    // The settlement-derived recompute would be -16.78 — it must NOT overwrite.
+    // The settlement-derived recompute would be -16.78 — it must NOT overwrite:
+    // actualization requires the EXIT event's withdrawn value to anchor the
+    // residual-cost identity, and this mock db provides no such evidence.
     const job = settlementJob({
       status: "confirmed",
       outputUsd: 24.35,
@@ -993,8 +995,231 @@ describe("settlement job processing", () => {
     );
 
     // Then the exit's resolved realized survives; the settlement only fills
-    // the NULL (unresolved) case.
+    // the NULL (unresolved) case when no actualization anchor exists.
     expect(finalizedPnl).toBe(0.78);
+  });
+
+  // AX-X settlement actualization: a fully priced group reprices a booked
+  // figure (spot withdrawal never saw sale slippage) when the EXIT event's
+  // withdrawn value anchors the residual-cost identity.
+  type SettlementCapture = {
+    realizedPnlUsd: number | null;
+    realizedPnlSol?: number | null | undefined;
+    settlementActualization?:
+      | {
+          fromUsd: number;
+          toUsd: number;
+          fromSol: number | null;
+          toSol: number | null;
+          residualModeledCostsUsd: number;
+          negativeResidual: boolean;
+        }
+      | undefined;
+  };
+
+  function emptySettlementCapture(): SettlementCapture {
+    return { realizedPnlUsd: null };
+  }
+
+  function actualizationDb(captured: SettlementCapture) {
+    return makeDb({
+      saveSettlementJob: () => Effect.void,
+      getPosition: () =>
+        Effect.succeed(
+          makePosition({
+            cumulativeFeesClaimedUsd: 0.51,
+            cumulativeRewardsClaimedUsd: 0,
+            depositedUsd: 41.63,
+            realizedPnlUsd: 0.78,
+            realizedPnlSol: 0.01,
+            entrySignalSnapshotId: null,
+            entryOverheadUsd: 2.96,
+            entrySolPriceUsd: 100,
+          }),
+        ),
+      getPositionEventsByPosition: () =>
+        Effect.succeed([
+          {
+            id: "exit-event-1",
+            poolAddress: "pool-1",
+            positionPubKey: null,
+            positionId: "position-1",
+            event: "EXIT" as const,
+            valueUsd: 44.59,
+            feesUsd: 0.51,
+            price: 1,
+            metadata: JSON.stringify({ modeledCostsUsd: 0, realizedPnlUsd: 0.78 }),
+            createdAt: 5_000,
+          },
+          {
+            id: "sweep-event-1",
+            poolAddress: "pool-1",
+            positionPubKey: null,
+            positionId: "position-1",
+            event: "CLAIM" as const,
+            valueUsd: null,
+            feesUsd: 0.51,
+            price: null,
+            metadata: JSON.stringify({ kind: "exit_sweep" }),
+            createdAt: 4_999,
+          },
+        ]),
+      finalizeSettlementGroup: (input: {
+        readonly realizedPnlUsd: number | null;
+        readonly realizedPnlSol?: number | null;
+        readonly settlementActualization?:
+          | {
+              fromUsd: number;
+              toUsd: number;
+              fromSol: number | null;
+              toSol: number | null;
+              residualModeledCostsUsd: number;
+              negativeResidual: boolean;
+            }
+          | undefined;
+      }) =>
+        Effect.sync(() => {
+          captured.realizedPnlUsd = input.realizedPnlUsd;
+          captured.realizedPnlSol = input.realizedPnlSol;
+          captured.settlementActualization = input.settlementActualization;
+        }),
+    });
+  }
+
+  it("actualizes a booked realized from confirmed sale proceeds and passes the residual costs to the db layer", async () => {
+    // Given booked +0.78 (spot) but the confirmed sale reprices to
+    // 41.91 + 0.51 − 41.63 − 2.96 overhead = −2.17.
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 41.91,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    const captured = emptySettlementCapture();
+
+    await Effect.runPromise(
+      processSettlementJobs({
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        adapter: {} as AdapterApi,
+        db: actualizationDb(captured),
+        jobs: [job],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+        solPriceUsd: 110,
+      }),
+    );
+
+    // Then the booked figure is revised to the sale-derived actual; the
+    // residual makes the audit identity exact:
+    // 44.59 withdrawn + 0 prior fees (0.51 lifetime − 0.51 sweep) + 0 rewards
+    // − 41.63 deposit − 5.13 residual = −2.17.
+    expect(captured.realizedPnlUsd).toBeCloseTo(-2.17, 8);
+    expect(captured.settlementActualization?.fromUsd).toBe(0.78);
+    expect(captured.settlementActualization?.toUsd).toBeCloseTo(-2.17, 8);
+    expect(captured.settlementActualization?.residualModeledCostsUsd).toBeCloseTo(5.13, 8);
+    expect(captured.settlementActualization?.negativeResidual).toBe(false);
+    expect(captured.settlementActualization?.fromSol).toBe(0.01);
+    expect(captured.settlementActualization?.toSol).toBeCloseTo(39.46 / 110 - 41.63 / 100, 8);
+    expect(captured.realizedPnlSol).toBeCloseTo(39.46 / 110 - 41.63 / 100, 8);
+  });
+
+  it("does not actualize when the settlement figure differs from booked by at most $0.05", async () => {
+    // Given booked −2.20 vs settlement-derived −2.17 (diff $0.03 ≤ epsilon).
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 41.91,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    const captured = emptySettlementCapture();
+    const db = actualizationDb(captured);
+    // Re-book at −2.20 (same group, small diff): override getPosition.
+    const smallDiffDb = makeDb({
+      ...db,
+      getPosition: () =>
+        Effect.succeed(
+          makePosition({
+            cumulativeFeesClaimedUsd: 0.51,
+            cumulativeRewardsClaimedUsd: 0,
+            depositedUsd: 41.63,
+            realizedPnlUsd: -2.2,
+            entrySignalSnapshotId: null,
+            entryOverheadUsd: 2.96,
+            entrySolPriceUsd: 100,
+          }),
+        ),
+    });
+
+    await Effect.runPromise(
+      processSettlementJobs({
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        adapter: {} as AdapterApi,
+        db: smallDiffDb,
+        jobs: [job],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+        solPriceUsd: 110,
+      }),
+    );
+
+    expect(captured.realizedPnlUsd).toBeCloseTo(-2.2, 8);
+    expect(captured.settlementActualization).toBeUndefined();
+  });
+
+  it("still actualizes when the residual modeled costs go negative, flagging the fiction with a warn", async () => {
+    // Given withdrawn-net $30 and no sweep event: residual =
+    // 30 + 0.51 prior fees − 41.63 − (−2.17) < 0.
+    const job = settlementJob({
+      status: "confirmed",
+      outputUsd: 41.91,
+      executionCostUsd: 0,
+      confirmedOutputAtomic: "1",
+    });
+    const captured = emptySettlementCapture();
+    const baseDb = actualizationDb(captured);
+    const db = makeDb({
+      ...baseDb,
+      getPositionEventsByPosition: () =>
+        Effect.succeed([
+          {
+            id: "exit-event-1",
+            poolAddress: "pool-1",
+            positionPubKey: null,
+            positionId: "position-1",
+            event: "EXIT" as const,
+            valueUsd: 30,
+            feesUsd: 0.51,
+            price: 1,
+            metadata: JSON.stringify({ modeledCostsUsd: 0, realizedPnlUsd: 0.78 }),
+            createdAt: 5_000,
+          },
+        ]),
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await Effect.runPromise(
+        processSettlementJobs({
+          // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+          adapter: {} as AdapterApi,
+          db,
+          jobs: [job],
+          mode: "live",
+          now: 10_000,
+          maxSwapSlippageBps: 50,
+          solPriceUsd: 110,
+        }),
+      );
+    } finally {
+      const rendered = warnSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
+      warnSpy.mockRestore();
+      expect(rendered).toContain("[settlement-actualized-negative-residual]");
+    }
+
+    expect(captured.realizedPnlUsd).toBeCloseTo(-2.17, 8);
+    expect(captured.settlementActualization?.negativeResidual).toBe(true);
+    expect(captured.settlementActualization?.residualModeledCostsUsd).toBeLessThan(-0.05);
   });
 
   it("fills the settlement-derived realized when the exit left it unresolved (null)", async () => {

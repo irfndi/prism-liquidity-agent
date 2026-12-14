@@ -370,6 +370,13 @@ export interface AdapterApi {
        */
       entryOverheadUsd?: number | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
+      /**
+       * Post-mutation fill proof: true only when a fresh position read
+       * verified the deposit landed; false when the read stayed unverified
+       * after bounded retries (fail-open — the entry already landed).
+       * Absent on legacy/paper mocks that never verify.
+       */
+      fillVerified?: boolean | undefined;
     },
     Error
   >;
@@ -1243,6 +1250,24 @@ export interface DbApi {
     readonly jobIds: ReadonlyArray<string>;
     readonly finalizedAt: number;
     readonly signalSnapshotId: number | null;
+    /**
+     * Settlement actualization: the fully-confirmed group repriced a
+     * non-null booked realized by more than the audit epsilon.
+     * `realizedPnlUsd`/`realizedPnlSol` carry the ACTUAL figures; the db
+     * layer rewrites the EXIT event's modeledCostsUsd to the residual that
+     * keeps the audit identity exact, stamps provenance, and appends a
+     * CLAIM/`settlement_actualized` adjustment event.
+     */
+    readonly settlementActualization?:
+      | {
+          readonly fromUsd: number;
+          readonly toUsd: number;
+          readonly fromSol: number | null;
+          readonly toSol: number | null;
+          readonly residualModeledCostsUsd: number;
+          readonly negativeResidual: boolean;
+        }
+      | undefined;
   }) => Effect.Effect<void, Error>;
   readonly getClosedPositions: () => Effect.Effect<
     ReadonlyArray<{
