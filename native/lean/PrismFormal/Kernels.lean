@@ -698,6 +698,22 @@ def launchTpTriggered (proceeds basis thresholdBps : Nat) : Bool :=
   decide (0 < thresholdBps) && decide (0 < basis) &&
     decide (basis * (10000 + thresholdBps) ≤ proceeds * 10000)
 
+/-- SOL-denominated daily-drawdown gate (bps quantization of the TS helper
+`solDailyDrawdownBreached` in engine/sol-equity.ts). `baseline`/`current`
+are SOL equity in milli-SOL (Nat); `thresholdBps` is the configured percent
+threshold × 100. Breached iff the gate is enabled AND the SOL figure is
+known AND the threshold is positive AND the baseline is positive AND the
+current value is below the baseline by at least the threshold share:
+`current < baseline` AND `(baseline − current) × 10000 ≥ baseline ×
+thresholdBps` (inclusive boundary, mirroring the TS `≥`). Unknown SOL
+equity (no live price / no seeded baseline) is `known = false` and never
+breaches; the USD gate is a separate predicate and is unaffected. -/
+def solDailyDrawdownBreached (baseline current thresholdBps : Nat)
+    (enabled known : Bool) : Bool :=
+  enabled && known && decide (0 < thresholdBps) && decide (0 < baseline) &&
+    decide (current < baseline) &&
+    decide (baseline * thresholdBps ≤ (baseline - current) * 10000)
+
 /-- Directional rebalance gate. `dir` is a Nat code (0 = both, 1 = up,
 2 = down — the host passes only these); `delta` is signed: recommended
 center minus position center, in bins. Both always passes; up needs

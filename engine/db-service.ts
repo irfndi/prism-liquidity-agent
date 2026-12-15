@@ -871,16 +871,35 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getDailyRealizedPnlSum: (dayStartMs) =>
-          Effect.sync(() => {
-            const row = queryOne<{ s: number }>(
-              db,
-              `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
-               WHERE closed_at IS NOT NULL AND closed_at >= ?
-                 AND realized_pnl_usd IS NOT NULL
-                 AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
-              dayStartMs,
-            );
-            return Number(row?.s ?? 0);
+          Effect.try({
+            try: () => {
+              const row = queryOne<{ s: number }>(
+                db,
+                `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                 WHERE closed_at IS NOT NULL AND closed_at >= ?
+                   AND realized_pnl_usd IS NOT NULL
+                   AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+                dayStartMs,
+              );
+              return Number(row?.s ?? 0);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getDailyRealizedPnlSumSol: (dayStartMs) =>
+          Effect.try({
+            try: () => {
+              const row = queryOne<{ s: number }>(
+                db,
+                `SELECT COALESCE(SUM(realized_pnl_sol), 0) AS s FROM positions
+                 WHERE closed_at IS NOT NULL AND closed_at >= ?
+                   AND realized_pnl_sol IS NOT NULL
+                   AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
+                dayStartMs,
+              );
+              return Number(row?.s ?? 0);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         getHotWindowRealizedSumSince: (dayStartMs) =>

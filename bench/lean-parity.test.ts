@@ -85,6 +85,7 @@ import {
   shouldSkipNewPoolForCycleBudget,
 } from "../engine/scan-set.js";
 import { shouldScaleInRunner, shouldScaleInWinner } from "../engine/launch-position.js";
+import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
   isLeanAvailable,
@@ -2757,6 +2758,41 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
         ", ",
       );
       expect(runLeanBool(`K.launchTpTriggered(${args})`)).toBe(ts);
+    }
+  });
+
+  it("SOL daily drawdown kernel matches solDailyDrawdownBreached (milli-SOL quantization)", () => {
+    // Vectors are exact at milli-SOL / bps precision so the quantized Lean
+    // kernel and the float TS helper must agree bit-for-bit.
+    const vectors = [
+      { baselineSol: 10, currentSol: 9, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 9.001, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 8, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 10, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 11, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 5, thresholdPct: 10, enabled: false, known: true },
+      { baselineSol: 10, currentSol: 5, thresholdPct: 10, enabled: true, known: false },
+      { baselineSol: 10, currentSol: 5, thresholdPct: 0, enabled: true, known: true },
+      { baselineSol: 0, currentSol: 0, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 2.5, currentSol: 2.25, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 2.5, currentSol: 2.251, thresholdPct: 10, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 9.5, thresholdPct: 5, enabled: true, known: true },
+      { baselineSol: 10, currentSol: 9.501, thresholdPct: 5, enabled: true, known: true },
+    ] as const;
+    for (const v of vectors) {
+      const ts = solDailyDrawdownBreached({
+        enabled: v.enabled,
+        drawdownPctSol: v.known ? drawdownPct(v.baselineSol, v.currentSol) : null,
+        maxDrawdownPctSol: v.thresholdPct,
+      });
+      const args = [
+        toMilli(v.baselineSol),
+        toMilli(v.currentSol),
+        `${Math.round(v.thresholdPct * 100)}n`,
+        hawkBool(v.enabled),
+        hawkBool(v.known),
+      ].join(", ");
+      expect(runLeanBool(`K.solDailyDrawdownBreached(${args})`)).toBe(ts);
     }
   });
 

@@ -682,6 +682,40 @@ theorem launch_tp_flat_position_quiet : (launchTpTriggered (10000) (10000) (1000
 
 /-! ## Directional rebalance -/
 
+/-! ## SOL-denominated daily drawdown gate -/
+
+theorem sol_dd_disabled_never : ∀ (b c t : Nat) (k : Bool), (solDailyDrawdownBreached (b) (c) (t) (false) (k)) = false := by
+  intro b c t k; simp [solDailyDrawdownBreached]
+
+theorem sol_dd_unknown_never : ∀ (b c t : Nat) (e : Bool), (solDailyDrawdownBreached (b) (c) (t) (e) (false)) = false := by
+  intro b c t e; simp [solDailyDrawdownBreached]
+
+theorem sol_dd_threshold_zero_never : ∀ (b c : Nat) (e k : Bool), (solDailyDrawdownBreached (b) (c) (0) (e) (k)) = false := by
+  intro b c e k; simp [solDailyDrawdownBreached]
+
+theorem sol_dd_baseline_zero_never : ∀ (c t : Nat) (e k : Bool), (solDailyDrawdownBreached (0) (c) (t) (e) (k)) = false := by
+  intro c t e k; simp [solDailyDrawdownBreached]
+
+theorem sol_dd_current_at_or_above_baseline_never : ∀ (b c t : Nat), b ≤ c → (solDailyDrawdownBreached (b) (c) (t) (true) (true)) = false := by
+  intro b c t hge
+  have hnot : ¬ (c < b) := by omega
+  simp [solDailyDrawdownBreached, hnot]
+
+theorem sol_dd_exact_boundary_breaches : ∀ (b c t : Nat), 0 < b → 0 < t → c < b → b * t = (b - c) * 10000 → (solDailyDrawdownBreached (b) (c) (t) (true) (true)) = true := by
+  intro b c t hb ht hlt heq
+  have hle : b * t ≤ (b - c) * 10000 := by omega
+  simp [solDailyDrawdownBreached, ht, hb, hlt, hle]
+
+theorem sol_dd_concrete_breach : (solDailyDrawdownBreached (10000) (9000) (1000) (true) (true)) = true := by decide
+
+theorem sol_dd_concrete_below_threshold_quiet : (solDailyDrawdownBreached (10000) (9500) (1000) (true) (true)) = false := by decide
+
+theorem sol_dd_concrete_disabled_quiet : (solDailyDrawdownBreached (10000) (5000) (1000) (false) (true)) = false := by decide
+
+theorem sol_dd_concrete_unknown_quiet : (solDailyDrawdownBreached (10000) (5000) (1000) (true) (false)) = false := by decide
+
+theorem sol_dd_concrete_flat_quiet : (solDailyDrawdownBreached (10000) (10000) (1000) (true) (true)) = false := by decide
+
 theorem rebalance_direction_both_always : ∀ (delta : Int), (rebalanceDirectionOk (0) (delta)) = true := by intro delta; rfl
 
 theorem rebalance_direction_up_negative_blocks : ∀ (delta : Int), delta < 0 → (rebalanceDirectionOk (1) (delta)) = false := by
