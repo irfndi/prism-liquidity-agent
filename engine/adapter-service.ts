@@ -1415,6 +1415,8 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
     fees24hUsd: p.fees["24h"],
     apr: p.apr,
     binStep: p.pool_config.bin_step,
+    poolKind: "dlmm",
+    spacingBps: p.pool_config.bin_step,
     tokenX: tokenX.address,
     tokenY: tokenY.address,
     tokenXSymbol: tokenX.symbol,
@@ -6639,6 +6641,8 @@ export const makeAdapterLive = (
               // USD-like price (it made SOL/USDC report ~0.0758 instead of ~$76).
               currentPrice: Number(activeBin.pricePerToken || activeBin.price),
               timestamp: Date.now(),
+              poolKind: "dlmm" as const,
+              spacingBps: lbPair.binStep,
               // tvl comes from on-chain reserves × price, but volume/fees are
               // modeled — see fetchPoolStats. The Meteora Data API overlay in
               // program.ts upgrades this to "datapi" when available.

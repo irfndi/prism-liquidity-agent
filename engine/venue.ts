@@ -16,6 +16,7 @@
 
 export type VenueId =
   | "meteora-dlmm"
+  | "meteora-dlmm-pro"
   | "meteora-damm-v2"
   | "raydium-amm-v4"
   | "raydium-cpmm"
@@ -81,6 +82,24 @@ const METEORA_DLMM: VenueCapabilities = {
   hasClaimableRewards: true,
   hasBinUtilization: true,
   safetySource: "meteora-datapi",
+};
+
+const METEORA_DLMM_PRO: VenueCapabilities = {
+  id: "meteora-dlmm-pro",
+  label: "Meteora DLMM Pro",
+  programId: "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+  pricingModel: "concentrated-ticks",
+  positionModel: "position-nft",
+  feeAccounting: "claimable-fees",
+  ranged: true,
+  // No atomic rebalance: repositioning is remove+add (composable in one tx,
+  // but the SDK exposes no atomic path) — absence must mean unsupported.
+  atomicRebalance: false,
+  // Per-slot permanent/vesting locks exist and can block full withdrawal.
+  supportsLockOrVesting: true,
+  hasClaimableRewards: true,
+  hasBinUtilization: false,
+  safetySource: "onchain-and-token-risk-only",
 };
 
 const RAYDIUM_AMM_V4: VenueCapabilities = {
@@ -161,6 +180,7 @@ const METEORA_DAMM_V2: VenueCapabilities = {
 /** All supported venues, in plan order (first ranged wedges, then passive LP). */
 export const VENUE_CAPABILITIES: ReadonlyArray<VenueCapabilities> = [
   METEORA_DLMM,
+  METEORA_DLMM_PRO,
   RAYDIUM_AMM_V4,
   RAYDIUM_CPMM,
   RAYDIUM_CLMM,
@@ -170,6 +190,7 @@ export const VENUE_CAPABILITIES: ReadonlyArray<VenueCapabilities> = [
 
 const BY_ID: Readonly<Record<VenueId, VenueCapabilities>> = {
   "meteora-dlmm": METEORA_DLMM,
+  "meteora-dlmm-pro": METEORA_DLMM_PRO,
   "raydium-amm-v4": RAYDIUM_AMM_V4,
   "raydium-cpmm": RAYDIUM_CPMM,
   "raydium-clmm": RAYDIUM_CLMM,

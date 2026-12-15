@@ -651,6 +651,7 @@ describe("sqrtPriceX64 conversion", () => {
 describe("venue range and capability helpers", () => {
   const expectedRangeKind: Readonly<Record<VenueId, VenueRange["kind"]>> = {
     "meteora-dlmm": "bins",
+    "meteora-dlmm-pro": "ticks",
     "raydium-amm-v4": "none",
     "raydium-cpmm": "none",
     "raydium-clmm": "ticks",
