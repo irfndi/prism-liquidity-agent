@@ -529,6 +529,74 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(changes.openedPositions).toHaveLength(0);
   });
 
+  it("timebox-closes an open position even when its pool observation is missing (no locked slot/cash)", () => {
+    const openedAt = OBSERVED_AT - 13 * 3_600_000;
+    const stale = makePosition({
+      openedAt,
+      lastAccruedAt: openedAt,
+      entryPriceNative: 100,
+      lowerPrice: 85,
+      upperPrice: 115,
+    });
+    const changes = evaluateRaydiumPaperLane({
+      now: OBSERVED_AT,
+      config: BASE_CONFIG,
+      positions: [stale],
+      observations: [],
+    });
+    expect(changes.activeUpdates).toHaveLength(0);
+    expect(changes.closedPositions).toHaveLength(1);
+    expect(changes.closed).toHaveLength(1);
+    expect(changes.closed[0]).toMatchObject({
+      positionId: stale.positionId,
+      reason: "timebox",
+    });
+    expect(Number.isFinite(changes.closed[0]!.realizedPnlUsd)).toBe(true);
+    expect(changes.closed[0]!.realizedPnlUsd).toBeLessThan(0); // close costs on a flat mark
+
+    // Still within the timebox: unchanged (existing untouched semantics hold).
+    const young = { ...stale, openedAt: OBSERVED_AT - 3_600_000 };
+    const early = evaluateRaydiumPaperLane({
+      now: OBSERVED_AT,
+      config: BASE_CONFIG,
+      positions: [young],
+      observations: [],
+    });
+    expect(early.closedPositions).toHaveLength(0);
+    expect(early.activeUpdates).toHaveLength(0);
+  });
+
+  it("dedupes duplicate observations so one pool cannot open twice in a call", () => {
+    const changes = evaluateRaydiumPaperLane({
+      now: OBSERVED_AT,
+      config: BASE_CONFIG,
+      positions: [],
+      observations: [rblxObservation(), rblxObservation()],
+      makePositionId: (pool) => `paper-${pool}`,
+    });
+    expect(changes.openedPositions).toHaveLength(1);
+  });
+
+  it("fails closed on non-finite pure config values instead of opening everything", () => {
+    const observations = [
+      rblxObservation({ feeAprPct: 900 }),
+      rblxObservation({ poolAddress: "PoolB", pairName: "AAA/SOL", feeAprPct: 800 }),
+    ];
+    for (const config of [
+      { ...BASE_CONFIG, maxOpenPositions: Number.NaN },
+      { ...BASE_CONFIG, portfolioUsd: Number.NaN },
+      { ...BASE_CONFIG, entrySizeUsd: Number.NaN },
+    ]) {
+      const changes = evaluateRaydiumPaperLane({
+        now: OBSERVED_AT,
+        config,
+        positions: [],
+        observations,
+      });
+      expect(changes.openedPositions).toHaveLength(0);
+    }
+  });
+
   it("summarizes open/closed book totals", () => {
     const positions = [
       makePosition({ currentValueUsd: 105, cumulativeFeesUsd: 2 }),

@@ -3357,7 +3357,7 @@ const loadConfig = Effect.gen(function* () {
     "RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT",
     0.01,
     0.15,
-    1,
+    0.99,
   );
   const raydiumPaperTakeProfitPct = yield* validatedNumber(
     "RAYDIUM_PAPER_TAKE_PROFIT_PCT",

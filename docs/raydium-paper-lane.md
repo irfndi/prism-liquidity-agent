@@ -58,14 +58,21 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   (`equity ≥ deposited × (1 + 10%)`), timebox (`age ≥ 12h`). On exit,
   `realizedPnlUsd = currentValue + fees − deposited − paperCloseCostsUsd`
   (round-trip swaps 0.5% each leg, daily harvest $0.01, 5% fee conversion
-  haircut, $0.001/tx — the existing paper close-cost model).
+  haircut, $0.001/tx — the existing paper close-cost model). A missing or
+  unpriced pool observation still evaluates exits at the stored mark/fees, so
+  a timebox exit fires on age alone and a dead pool cannot lock a slot/cash
+  forever.
 - **Persistence/restart:** the engine loads all rows from
   `raydium_paper_positions` each refresh; open rows are marked/accrued/exited,
   then candidates are opened within remaining slots and virtual cash
-  (`portfolioUsd + realizedPnl − openDeposited`). Refresh cadence defaults to
-  60s (`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, min 10s). A SQLite partial unique
-  index enforces at most one open position per pool. Write failures fail open
-  and never block the Meteora scan cycle.
+  (`portfolioUsd + realizedPnl − openDeposited`, signed losses included, and
+  non-finite config values fail closed). Refresh cadence defaults to 60s
+  (`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, min 10s). A SQLite partial unique
+  index enforces at most one open position per pool. A paper-book read failure
+  skips the refresh (never resets cash/cap to an empty book), duplicate
+  observations are deduped before opening, and row-write failures are logged
+  and excluded from the `Raydium paper` log/summary without blocking the
+  Meteora scan cycle.
 
 ## Configuration
 
@@ -80,7 +87,7 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
 | `RAYDIUM_PAPER_MIN_TVL_USD` | `20000` | Admission TVL floor (USD). |
 | `RAYDIUM_PAPER_MIN_FEE_APR_PCT` | `50` | Admission 24h fee APR floor (%). |
 | `RAYDIUM_PAPER_MIN_POOL_AGE_HOURS` | `24` | Admission pool-age floor (hours). |
-| `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated range half-width fraction (0.01–1). |
+| `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated range half-width fraction (0.01–0.99). |
 | `RAYDIUM_PAPER_TAKE_PROFIT_PCT` | `0.1` | Equity take-profit threshold fraction. |
 | `RAYDIUM_PAPER_STOP_LOSS_PCT` | `0.15` | Equity stop-loss threshold fraction (0.01–1). |
 | `RAYDIUM_PAPER_MAX_HOLD_HOURS` | `12` | Timebox exit (hours, 1–720). |

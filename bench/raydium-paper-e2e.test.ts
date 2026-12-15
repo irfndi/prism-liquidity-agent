@@ -373,6 +373,47 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
     expect(rows).toEqual([]);
   }, 15_000);
 
+  it("skips the lane when reading the paper book fails (never resets cash/cap to empty)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let topCalls = 0;
+    let saveCalls = 0;
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () =>
+        Effect.sync(() => {
+          topCalls += 1;
+          return [paperObservation()];
+        }),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      raydium,
+      configOverrides: {
+        watchlistPools: [],
+        ...PAPER_CONFIG_OVERRIDES,
+      },
+      wrapDb: () => ({
+        getRaydiumPaperPositions: () => Effect.fail(new Error("disk read failed")),
+        saveRaydiumPaperPosition: () =>
+          Effect.sync(() => {
+            saveCalls += 1;
+          }),
+      }),
+    });
+    await Effect.runPromise(
+      asOwner<Effect.Effect<void, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            yield* runProgramCycle(program, { fallbackMs: 5_000 });
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(topCalls).toBe(0);
+    expect(saveCalls).toBe(0);
+  }, 15_000);
+
   it("fails open when provider returns nothing or a paper row write fails", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const emptyProvider: RaydiumMarketApi = {

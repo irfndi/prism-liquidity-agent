@@ -10135,42 +10135,57 @@ export const program = Effect.gen(function* () {
 
   function persistRaydiumPaperRows(
     rows: ReadonlyArray<RaydiumPaperPositionRecord>,
-  ): Effect.Effect<void, never> {
+  ): Effect.Effect<ReadonlyArray<RaydiumPaperPositionRecord>, never> {
     return Effect.gen(function* () {
+      const saved: RaydiumPaperPositionRecord[] = [];
+      let failed = 0;
       for (const row of rows) {
-        yield* db.saveRaydiumPaperPosition(row).pipe(Effect.catch(() => Effect.void));
+        const result = yield* Effect.result(db.saveRaydiumPaperPosition(row));
+        if (result._tag === "Success") saved.push(row);
+        else failed += 1;
       }
+      if (failed > 0) {
+        logger.warn("Raydium paper lane: failed to persist paper rows", {
+          failed,
+          total: rows.length,
+        });
+      }
+      return saved;
     });
   }
 
   function logRaydiumPaperChanges(
     changes: ReturnType<typeof evaluateRaydiumPaperLane>,
-    rowsToSave: ReadonlyArray<RaydiumPaperPositionRecord>,
+    savedRows: ReadonlyArray<RaydiumPaperPositionRecord>,
     existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
   ): void {
-    const touchedIds = new Set(rowsToSave.map((row) => row.positionId));
+    const savedIds = new Set(savedRows.map((row) => row.positionId));
     const book = [
-      ...existingPositions.filter((position) => !touchedIds.has(position.positionId)),
-      ...rowsToSave,
+      ...existingPositions.filter((position) => !savedIds.has(position.positionId)),
+      ...savedRows,
     ];
     const summary = summarizeRaydiumPaperBook(book);
     logger.info("Raydium paper", {
-      opened: changes.openedPositions.map((position) => ({
-        positionId: position.positionId,
-        pool: position.poolAddress,
-        pair: position.pairName,
-        depositedUsd: position.depositedUsd,
-        entryPriceNative: position.entryPriceNative,
-        lowerPrice: position.lowerPrice,
-        upperPrice: position.upperPrice,
-      })),
-      closed: changes.closed.map((closed) => ({
-        positionId: closed.positionId,
-        pool: closed.poolAddress,
-        reason: closed.reason,
-        realizedPnlUsd: closed.realizedPnlUsd,
-        closeCostsUsd: closed.closeCostsUsd,
-      })),
+      opened: changes.openedPositions
+        .filter((position) => savedIds.has(position.positionId))
+        .map((position) => ({
+          positionId: position.positionId,
+          pool: position.poolAddress,
+          pair: position.pairName,
+          depositedUsd: position.depositedUsd,
+          entryPriceNative: position.entryPriceNative,
+          lowerPrice: position.lowerPrice,
+          upperPrice: position.upperPrice,
+        })),
+      closed: changes.closed
+        .filter((closed) => savedIds.has(closed.positionId))
+        .map((closed) => ({
+          positionId: closed.positionId,
+          pool: closed.poolAddress,
+          reason: closed.reason,
+          realizedPnlUsd: closed.realizedPnlUsd,
+          closeCostsUsd: closed.closeCostsUsd,
+        })),
       summary: {
         openPositions: summary.openPositions,
         openUnrealizedPnlUsd: summary.openUnrealizedPnlUsd,
@@ -10183,6 +10198,9 @@ export const program = Effect.gen(function* () {
   const refreshRaydiumPaperLane = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (config.raydiumPaperEnabled !== true) return;
+      const intervalMs = Math.max(config.raydiumPaperRefreshIntervalMs ?? 60_000, 10_000);
+      if (now - lastRaydiumPaperRefreshAt < intervalMs) return;
+      lastRaydiumPaperRefreshAt = now;
       if (config.paperTrading !== true) {
         logger.warn("Raydium paper lane skipped: PAPER_TRADING=false (paper-only prototype)");
         return;
@@ -10191,12 +10209,16 @@ export const program = Effect.gen(function* () {
         logger.warn("Raydium paper lane: service not provided — skipping");
         return;
       }
-      const intervalMs = Math.max(config.raydiumPaperRefreshIntervalMs ?? 60_000, 10_000);
-      if (now - lastRaydiumPaperRefreshAt < intervalMs) return;
-      lastRaydiumPaperRefreshAt = now;
-      const existingPositions = yield* db
-        .getRaydiumPaperPositions()
-        .pipe(Effect.catch(() => Effect.succeed([])));
+      const readResult = yield* Effect.result(db.getRaydiumPaperPositions());
+      if (readResult._tag === "Failure") {
+        // Never reset the book to empty on a read failure: that would restore
+        // full virtual cash and free slots while real rows still exist.
+        logger.warn("Raydium paper lane skipped: could not read paper book", {
+          error: String(readResult.failure),
+        });
+        return;
+      }
+      const existingPositions = readResult.success;
       const topK = Math.trunc(config.raydiumPaperTopK ?? 20);
       const observations = yield* resolveRaydiumPaperObservations(
         raydiumMarketOption.value,
@@ -10218,9 +10240,9 @@ export const program = Effect.gen(function* () {
         ...changes.closedPositions,
         ...changes.openedPositions,
       ];
-      yield* persistRaydiumPaperRows(rowsToSave);
-      if (rowsToSave.length > 0 || changes.closed.length > 0) {
-        logRaydiumPaperChanges(changes, rowsToSave, existingPositions);
+      const savedRows = yield* persistRaydiumPaperRows(rowsToSave);
+      if (savedRows.length > 0) {
+        logRaydiumPaperChanges(changes, savedRows, existingPositions);
       }
     });
 

@@ -316,7 +316,7 @@ that profile vs the mass features above).
 | `RAYDIUM_PAPER_MIN_TVL_USD` | `20000` | Paper entry admission floor: minimum pool TVL (USD). |
 | `RAYDIUM_PAPER_MIN_FEE_APR_PCT` | `50` | Paper entry admission floor: minimum Raydium 24h fee APR percent. |
 | `RAYDIUM_PAPER_MIN_POOL_AGE_HOURS` | `24` | Paper entry admission floor: minimum pool age (hours). |
-| `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated CLMM price range half-width as a fraction of entry price (0.01–1). |
+| `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated CLMM price range half-width as a fraction of entry price (0.01–0.99). |
 | `RAYDIUM_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
 | `RAYDIUM_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
 | `RAYDIUM_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |

@@ -360,15 +360,52 @@ interface UpdatedOpenPosition {
   readonly closedSummary?: RaydiumPaperClosedSummary;
 }
 
+function buildClosedOutcome(
+  position: RaydiumPaperPositionRecord,
+  exit: RaydiumPaperExitDecision,
+  now: number,
+): UpdatedOpenPosition {
+  const closed: RaydiumPaperPositionRecord = {
+    ...position,
+    closedAt: now,
+    closeReason: exit.reason,
+    realizedPnlUsd: exit.realizedPnlUsd,
+  };
+  return {
+    closed,
+    closedSummary: {
+      positionId: closed.positionId,
+      poolAddress: closed.poolAddress,
+      reason: exit.reason,
+      realizedPnlUsd: exit.realizedPnlUsd,
+      closeCostsUsd: exit.closeCostsUsd,
+    },
+  };
+}
+
+function closeIfDue(
+  position: RaydiumPaperPositionRecord,
+  now: number,
+  config: RaydiumPaperConfig,
+): UpdatedOpenPosition | null {
+  const exit = evaluateRaydiumPaperExit(position, now, config);
+  return exit === null ? null : buildClosedOutcome(position, exit, now);
+}
+
 function updateOpenPosition(
   position: RaydiumPaperPositionRecord,
   observation: RaydiumPoolObservation | undefined,
   now: number,
   config: RaydiumPaperConfig,
 ): UpdatedOpenPosition | null {
-  if (position.closedAt !== null || observation === undefined) return null;
-  const currentPrice = observation.priceNative;
-  if (!finitePositive(currentPrice)) return null;
+  if (position.closedAt !== null) return null;
+  const currentPrice = observation?.priceNative ?? null;
+  if (observation === undefined || !finitePositive(currentPrice)) {
+    // A missing/unpriced observation must not disable exits forever: a
+    // paper position still timebox-closes at its last stored mark/fees so
+    // it cannot lock a slot and virtual cash indefinitely.
+    return closeIfDue(position, now, config);
+  }
   const elapsedMs = Math.max(now - position.lastAccruedAt, 0);
   const accrualUsd = computeRaydiumPaperFeeAccrual({
     fees24hUsd: observation.fees24hUsd,
@@ -395,23 +432,7 @@ function updateOpenPosition(
     lastAccruedAt: now,
   };
   const exit = evaluateRaydiumPaperExit(updated, now, config);
-  if (exit === null) return { active: updated };
-  const closed: RaydiumPaperPositionRecord = {
-    ...updated,
-    closedAt: now,
-    closeReason: exit.reason,
-    realizedPnlUsd: exit.realizedPnlUsd,
-  };
-  return {
-    closed,
-    closedSummary: {
-      positionId: closed.positionId,
-      poolAddress: closed.poolAddress,
-      reason: exit.reason,
-      realizedPnlUsd: exit.realizedPnlUsd,
-      closeCostsUsd: exit.closeCostsUsd,
-    },
-  };
+  return exit === null ? { active: updated } : buildClosedOutcome(updated, exit, now);
 }
 
 function remainingOpenPositions(
@@ -557,9 +578,14 @@ function computePaperEntryCapacity(
   const realizedUsd =
     sumClosedRealized(positions) +
     book.closedPositions.reduce((sum, position) => sum + finiteSigned(position.realizedPnlUsd), 0);
+  const portfolioUsd = Math.max(0, finiteSigned(config.portfolioUsd));
+  const entrySizeUsd = finitePositive(config.entrySizeUsd) ? config.entrySizeUsd : 0;
+  const maxOpenPositions = Number.isFinite(config.maxOpenPositions)
+    ? Math.max(0, Math.trunc(config.maxOpenPositions))
+    : 0;
   return {
-    availableCashUsd: Math.max(0, config.portfolioUsd + realizedUsd - investedUsd),
-    slots: Math.max(0, Math.trunc(config.maxOpenPositions) - remainingOpen.length),
+    availableCashUsd: entrySizeUsd > 0 ? Math.max(0, portfolioUsd + realizedUsd - investedUsd) : 0,
+    slots: entrySizeUsd > 0 ? Math.max(0, maxOpenPositions - remainingOpen.length) : 0,
     openPools,
   };
 }
@@ -598,12 +624,13 @@ export function evaluateRaydiumPaperLane(
   const observationByPool = new Map<string, RaydiumPoolObservation>(
     observations.map((observation) => [observation.poolAddress, observation]),
   );
+  const uniqueObservations = [...observationByPool.values()];
   const book = advanceOpenPositionBook(positions, observationByPool, now, config);
   const capacity = computePaperEntryCapacity(positions, book, config);
   const excludedPools = new Set([...capacity.openPools, ...book.closedPools]);
   const makePositionId = input.makePositionId ?? defaultPositionId;
   const openedPositions = openPaperCandidates(
-    observations,
+    uniqueObservations,
     excludedPools,
     config,
     now,
