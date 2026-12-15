@@ -529,12 +529,16 @@ function clmmPositionComponents(args: {
   // The fee-free LP model must not mark above the value of holding the
   // funded legs. This also bounds the approximation for asymmetric/single-
   // sided deposits whose exact per-bin liquidity distribution is unavailable.
+  // Scale both legs by the same clamp factor so their sum equals the
+  // reported scalar mark and cannot exceed it.
+  const clampedLpValueUsd = Math.max(0, Math.min(lpValueUsd, hodlValueUsd));
+  const legScale = lpValueUsd > 0 ? clampedLpValueUsd / lpValueUsd : 0;
   return {
     kind: "ok",
-    lpValueUsd: Math.max(0, Math.min(lpValueUsd, hodlValueUsd)),
+    lpValueUsd: clampedLpValueUsd,
     hodlValueUsd,
-    xLegQuote,
-    yLegQuote: y,
+    xLegQuote: xLegQuote * legScale,
+    yLegQuote: y * legScale,
   };
 }
 

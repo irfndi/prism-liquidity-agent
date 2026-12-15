@@ -372,6 +372,27 @@ describe("paperClmmMarkUsd single-sided outside anchor (paper SOL deep-bid resea
     ).toBeNull();
   });
 
+  it("scales both leg values by the HODL clamp so they sum to the total mark", () => {
+    // Reviewer-vector: HODL clamp reduces the scalar mark; unclamped legs used
+    // to exceed the reported total.
+    const details = paperClmmMarkDetailsUsd({
+      depositedUsd: 1000,
+      entryPriceUsd: 1,
+      anchorBinId: 0,
+      currentPrice: 1.005,
+      lowerBinId: -1,
+      upperBinId: 2,
+      binStep: 100,
+      valuationAnchorPriceUsd: 1,
+      valuationAnchorBinId: 0,
+      valuationAnchorValueUsd: 1000,
+    });
+    expect(details).not.toBeNull();
+    expect(details!.totalUsd).toBeCloseTo(1002.5, 6);
+    expect(details!.xLegUsd + details!.yLegUsd).toBeCloseTo(details!.totalUsd, 6);
+    expect(details!.xLegUsd + details!.yLegUsd).toBeLessThan(details!.totalUsd + 1e-9);
+  });
+
   it("prices a single-sided X offer above market when anchored below its range", () => {
     const above = {
       depositedUsd: 1000,

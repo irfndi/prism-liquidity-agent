@@ -235,3 +235,34 @@ export function solBidPaperCloseCostsUsd(input: SolBidPaperCloseCostsInput): num
     conversionCostPct * grossFeesUsd;
   return Number.isFinite(total) ? Math.max(total, 0) : 0;
 }
+
+/** Metadata key holding the anchor-scoped paper fill marker for a position. */
+export function solBidFillMetadataKey(positionId: string): string {
+  return `solbidfill:${positionId}`;
+}
+
+export interface SolBidFillAnchor {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly lastRebalanceAt: number;
+  readonly valuationAnchorBinId?: number | null | undefined;
+}
+
+/**
+ * Anchor identity for a paper fill marker: bounds + rebalance stamp + anchor
+ * bin change whenever an authorized re-anchor creates a fresh bid. Storing the
+ * identity in the value lets readers reject a stale marker even if clearing
+ * the metadata write failed or the process restarted mid-cycle.
+ */
+export function solBidFillAnchorKey(anchor: SolBidFillAnchor): string {
+  const anchorBin = anchor.valuationAnchorBinId ?? "none";
+  return `${anchor.lowerBinId}:${anchor.upperBinId}:${anchor.lastRebalanceAt}:${anchorBin}`;
+}
+
+/** True only when the stored marker is a non-empty exact match for this anchor. */
+export function solBidFillMarkerMatches(
+  stored: string | null | undefined,
+  anchor: SolBidFillAnchor,
+): boolean {
+  return stored != null && stored.length > 0 && stored === solBidFillAnchorKey(anchor);
+}

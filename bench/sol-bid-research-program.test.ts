@@ -10,7 +10,11 @@ import {
 import type { AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import { paperClmmMarkDetailsUsd, paperClmmMarkUsd } from "../engine/pnl.js";
-import { resolveSolBidBand } from "../engine/sol-bid-research.js";
+import {
+  resolveSolBidBand,
+  solBidFillAnchorKey,
+  solBidFillMetadataKey,
+} from "../engine/sol-bid-research.js";
 import {
   asOwner,
   makeAdapter,
@@ -163,7 +167,11 @@ function launchDiscoveredPool(quoteMint: string, quoteSymbol: string): Discovere
   };
 }
 
-function launchDatapi(poolAddress: string, quoteSymbol: string): MeteoraDatapiApi {
+function launchDatapi(
+  poolAddress: string,
+  quoteSymbol: string,
+  feeTvlRatio1h = 0.05,
+): MeteoraDatapiApi {
   return {
     getPoolData: (addr: string) =>
       Effect.succeed(
@@ -174,7 +182,7 @@ function launchDatapi(poolAddress: string, quoteSymbol: string): MeteoraDatapiAp
               volume24hUsd: 900_000,
               fees24hUsd: 2_400,
               apr: 60,
-              feeTvlRatio1h: 0.05,
+              feeTvlRatio1h,
               tokenXSymbol: "MEME",
               tokenYSymbol: quoteSymbol,
               tokenXVerified: true,
@@ -192,6 +200,8 @@ function launchDatapi(poolAddress: string, quoteSymbol: string): MeteoraDatapiAp
 async function runLaunchEntry(
   quoteMint: string,
   quoteSymbol: string,
+  extraConfig: Partial<AppConfig> = {},
+  feeTvlRatio1h = 0.05,
 ): Promise<{ decisions: ReadonlyArray<DecisionRow>; positions: PositionRecord[] }> {
   const layer = makeTestLayer({
     adapter: makeAdapter(
@@ -213,7 +223,7 @@ async function runLaunchEntry(
       },
       { discoverHotPools: () => Effect.succeed([launchDiscoveredPool(quoteMint, quoteSymbol)]) },
     ),
-    datapi: launchDatapi(POOL, quoteSymbol),
+    datapi: launchDatapi(POOL, quoteSymbol, feeTvlRatio1h),
     configOverrides: {
       ...RESEARCH_CONFIG,
       paperPortfolioUsd: 300,
@@ -227,9 +237,47 @@ async function runLaunchEntry(
       entrySizeFloorUsd: 10,
       launchScanTopK: 10,
       launchScanUniverseSize: 10,
+      ...extraConfig,
     },
   });
   return runOnce(layer);
+}
+
+const TRIGGER_CLOSES: readonly number[] = [...Array<number>(39).fill(90), 90.9];
+
+async function runSeededResearchCycles(
+  layer: ReturnType<typeof makeTestLayer>,
+  seed: PositionRecord,
+  cycles = 1,
+): Promise<{
+  decisions: ReadonlyArray<DecisionRow>;
+  saved: PositionRecord | null;
+  marker: string | null;
+}> {
+  const test = Effect.gen(function* () {
+    const db = yield* DbService;
+    yield* db.savePosition(seed);
+    yield* runProgramCycle(program, { cycles, fallbackMs: 3_000 });
+    const audit = yield* AuditService;
+    return {
+      decisions: yield* audit.getRecentDecisions(200),
+      saved: yield* db.getPosition(seed.positionId),
+      marker: yield* db.getMetadata(solBidFillMetadataKey(seed.positionId)),
+    };
+  });
+  return Effect.runPromise(
+    asOwner<
+      Effect.Effect<
+        {
+          decisions: ReadonlyArray<DecisionRow>;
+          saved: PositionRecord | null;
+          marker: string | null;
+        },
+        Error,
+        never
+      >
+    >(Effect.provide(test, layer)),
+  );
 }
 
 describe("SOL deep-bid research lane — paper program E2E", () => {
@@ -431,5 +479,192 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
     expect(realizedCloseCostUsd).toBeCloseTo(0.1 * details.xLegUsd + 2 * 0.001, 1);
     expect(realizedCloseCostUsd).toBeGreaterThan(4);
     expect(realizedCloseCostUsd).toBeLessThan(6);
+  }, 15_000);
+
+  it("does not split a validated research bid into tight/wide ladder legs", async () => {
+    const { positions } = await runLaunchEntry(SOL, "SOL", {
+      ladderEnabled: true,
+      maxPositionsPerPool: 2,
+      maxOpenPositions: 3,
+    });
+    expect(positions).toHaveLength(1);
+    const band = resolveSolBidBand({ binStep: 100, depthPct: 0.71, maxWidthBins: 201 });
+    expect(band.feasible).toBe(true);
+    if (!band.feasible) return;
+    const pos = positions[0]!;
+    expect(pos.depositedUsd).toBe(100);
+    expect(pos.lowerBinId).toBe(5_000 - band.binCount);
+    expect(pos.upperBinId).toBe(4_999);
+    expect(pos.entryAmountXUsd).toBe(0);
+    expect(pos.entryAmountYUsd).toBe(100);
+  }, 15_000);
+
+  it("skips new hot admission in research mode so a hot-qualifying pool still enters research", async () => {
+    const { decisions, positions } = await runLaunchEntry(
+      SOL,
+      "SOL",
+      {
+        hotWindowEnabled: true,
+        hotWindowEntrySizeUsd: 100,
+        hotWindowMaxPoolTvlUsd: 500_000,
+        hotWindowMinPoolTvlUsd: 100,
+        hotWindowPrintingRatio1h: 1,
+        hotWindowMinSharePct: 0.0001,
+        hotWindowMaxSharePct: 0.5,
+      },
+      2,
+    );
+    expect(positions).toHaveLength(1);
+    expect(positions[0]!.positionMode).toBe("launch");
+    const enter = decisions.find(
+      (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
+    );
+    expect(enter?.reasoning).toContain("[sol-bid-research");
+    expect(decisions.some((d) => d.reasoning.includes("[hot-window"))).toBe(false);
+  }, 15_000);
+
+  it("persists gap-down fill evidence across recovery and never chases a filled bid", async () => {
+    const shallow = resolveSolBidBand({ binStep: 100, depthPct: 0.05, maxWidthBins: 201 });
+    expect(shallow.feasible).toBe(true);
+    if (!shallow.feasible) return;
+    const seed = researchPosition({
+      timestamp: Date.now() - 10 * 60_000,
+    });
+    seed.lowerBinId = 5_000 - shallow.binCount;
+    seed.upperBinId = 4_999;
+    seed.outOfRangeSince = seed.timestamp + 1_000;
+    const gapDownPrice = Math.pow(1.01, -8);
+    const recoveredPrice = 1.01;
+    let poolStateReads = 0;
+    const baseAdapter = makeAdapter({ [POOL]: seededPool() });
+    const adapter = {
+      ...baseAdapter,
+      getPoolState: (
+        poolAddress: string,
+        opts?: { readonly skipStats?: boolean },
+      ): ReturnType<typeof baseAdapter.getPoolState> => {
+        if (poolAddress !== POOL) return baseAdapter.getPoolState(poolAddress, opts);
+        const pool =
+          poolStateReads === 0
+            ? seededPool({
+                binStep: 100,
+                activeBinId: 4_992,
+                currentPrice: gapDownPrice,
+              })
+            : seededPool({
+                binStep: 100,
+                activeBinId: 5_001,
+                currentPrice: recoveredPrice,
+              });
+        poolStateReads += 1;
+        return Effect.succeed(pool);
+      },
+    };
+    const layer = makeTestLayer({
+      adapter,
+      configOverrides: {
+        ...RESEARCH_CONFIG,
+        solBidResearchDepthPct: 0.05,
+        scanIntervalMs: 200,
+      },
+    });
+    const { decisions, saved, marker } = await runSeededResearchCycles(layer, seed, 2);
+    expect(poolStateReads).toBeGreaterThanOrEqual(2);
+    expect(decisions.some((d) => d.action === "EXIT" && d.executed)).toBe(false);
+    expect(
+      decisions.some((d) => d.action === "REBALANCE" && d.reasoning.includes("[runner-chase-up]")),
+    ).toBe(false);
+    expect(saved).not.toBeNull();
+    expect(saved!.lowerBinId).toBe(seed.lowerBinId);
+    expect(saved!.upperBinId).toBe(seed.upperBinId);
+    expect(marker).toBe(solBidFillAnchorKey(seed));
+  }, 15_000);
+
+  it("uses the shared research X-leg close model in TA-exhaustion projection and settlement", async () => {
+    const now = Date.now();
+    const position = researchPosition({
+      positionId: "paper-ta-research-1",
+      positionMode: null,
+      launchRunner: null,
+      timestamp: now - 3_600_000,
+      cumulativeFeesClaimedUsd: 0.5,
+    });
+    position.entryPriceUsd = 100;
+    position.valuationAnchorPriceUsd = 100;
+    position.valuationAnchorValueUsd = 100;
+    position.lowerBinId = 4_875;
+    position.upperBinId = 4_999;
+    const layer = makeTestLayer({
+      adapter: makeAdapter({
+        [POOL]: makePool({
+          address: POOL,
+          tokenX: MEME,
+          tokenY: SOL,
+          tokenXSymbol: "MEME",
+          tokenYSymbol: "SOL",
+          binStep: 100,
+          activeBinId: 5_000,
+          currentPrice: 100,
+          tvlUsd: 100_000,
+          volume24hUsd: 30_000,
+          fees24hUsd: 300,
+          timestamp: now,
+        }),
+      }),
+      configOverrides: {
+        ...RESEARCH_CONFIG,
+        taExhaustionEnabled: true,
+        taExhaustionRequireNonnegativePnl: true,
+        taExhaustionMaturityFloor: false,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      for (const [index, close] of TRIGGER_CLOSES.entries()) {
+        yield* db.saveSnapshot({
+          poolAddress: POOL,
+          timestamp: now - (TRIGGER_CLOSES.length - index) * 30_000,
+          activeBinId: 5_000,
+          tvlUsd: 100_000,
+          volume24hUsd: 30_000,
+          fees24hUsd: 300,
+          apr: 30,
+          currentPrice: close,
+          binStep: 100,
+          tokenXSymbol: "MEME",
+          tokenYSymbol: "SOL",
+          binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+          statsSource: "datapi",
+        });
+      }
+      yield* db.savePosition(position);
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      return {
+        decisions: yield* audit.getRecentDecisions(100),
+        closed: yield* db.getPosition(position.positionId),
+      };
+    });
+    const { decisions, closed } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            decisions: ReadonlyArray<DecisionRow>;
+            closed: PositionRecord | null;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    const exit = decisions.find(
+      (d) => d.action === "EXIT" && d.executed && d.reasoning.includes("[ta-exhaustion]"),
+    );
+    expect(exit, "TA exhaustion must fire under the research close model").toBeDefined();
+    expect(exit!.reasoning).toContain("profit-exhaustion");
+    expect(closed).not.toBeNull();
+    expect(closed!.closedAt).not.toBeNull();
+    expect(closed!.realizedPnlUsd).not.toBeNull();
+    expect(closed!.realizedPnlUsd!).toBeGreaterThan(0);
   }, 15_000);
 });

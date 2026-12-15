@@ -5,6 +5,9 @@ import {
   SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,
   isSolBidOnchainFeasible,
   resolveSolBidBand,
+  solBidFillAnchorKey,
+  solBidFillMarkerMatches,
+  solBidFillMetadataKey,
   solBidObservationIsFilled,
   solBidPaperCloseCostsUsd,
   solBidResearchActive,
@@ -140,6 +143,28 @@ describe("solBidObservationIsFilled (paper fill evidence)", () => {
     expect(
       solBidObservationIsFilled({ ...base, cumulativeFeesClaimedUsd: Number.POSITIVE_INFINITY }),
     ).toBe(false);
+  });
+});
+
+describe("solBidFillMarker helpers (anchor-scoped paper fill evidence)", () => {
+  const anchor = {
+    lowerBinId: 4993,
+    upperBinId: 4999,
+    lastRebalanceAt: 0,
+    valuationAnchorBinId: 5_000,
+  };
+  it("keys metadata by position id", () => {
+    expect(solBidFillMetadataKey("paper-1")).toBe("solbidfill:paper-1");
+  });
+  it("matches only a non-empty exact anchor identity", () => {
+    const key = solBidFillAnchorKey(anchor);
+    expect(solBidFillMarkerMatches(key, anchor)).toBe(true);
+    expect(solBidFillMarkerMatches("", anchor)).toBe(false);
+    expect(solBidFillMarkerMatches(null, anchor)).toBe(false);
+    expect(solBidFillMarkerMatches(undefined, anchor)).toBe(false);
+    expect(solBidFillMarkerMatches(key, { ...anchor, lastRebalanceAt: 123 })).toBe(false);
+    expect(solBidFillMarkerMatches(key, { ...anchor, upperBinId: 5_001 })).toBe(false);
+    expect(solBidFillMarkerMatches(key, { ...anchor, valuationAnchorBinId: 5_001 })).toBe(false);
   });
 });
 
