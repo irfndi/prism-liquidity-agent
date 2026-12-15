@@ -247,12 +247,15 @@ function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): 
 /** Entry-size config-conflict warning over raw layer values (display only). */
 export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
   const minEntrySizeUsd = layerNumber("MIN_ENTRY_SIZE_USD", layers, 0);
-  if (minEntrySizeUsd <= 0) return null;
+  const minEntrySizePct = layerNumber("MIN_ENTRY_SIZE_PCT", layers, 0);
+  if (minEntrySizeUsd <= 0 && minEntrySizePct <= 0) return null;
   const paperTrading = layerBoolean("PAPER_TRADING", layers, true);
   const paperPortfolioUsd = layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000);
   const conflicts = diagnoseEntryCapConflicts({
     minEntrySizeUsd,
+    minEntrySizePct,
     maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 500),
+    maxEntrySizePct: layerNumber("MAX_ENTRY_SIZE_PCT", layers, 0),
     maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4),
     equityUsd: paperTrading ? paperPortfolioUsd : undefined,
     hotWindowEnabled: layerBoolean("HOT_WINDOW_ENABLED", layers, false),

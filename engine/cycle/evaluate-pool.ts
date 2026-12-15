@@ -8,7 +8,14 @@ import {
   passesMeasuredCandidateGates,
   weightedEntryScore,
 } from "../strategy-service.js";
-import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD, isBelowMinTicket } from "../entry-sizing.js";
+import {
+  computeEntrySizeUsd,
+  dynamicMaxEntrySizeUsd,
+  dynamicMinEntrySizeUsd,
+  ENTRY_SIZE_CAP_USD,
+  ENTRY_SIZE_FLOOR_USD,
+  isBelowMinTicket,
+} from "../entry-sizing.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -179,10 +186,13 @@ export interface ReplayEvaluationInput {
    */
   readonly walletBalanceUsd?: number | undefined;
   readonly maxEntrySizeUsd?: number | undefined;
+  readonly maxEntrySizePct?: number | undefined;
   readonly entrySizeFloorUsd?: number | undefined;
   /** AX-X min ticket (live default 0 = off): a positive finalized size below
    *  this is rejected, never raised. Mirrors the live tail gate. */
   readonly minEntrySizeUsd?: number | undefined;
+  /** Dynamic percentage floor/ceiling twins (0/absent = off). */
+  readonly minEntrySizePct?: number | undefined;
   readonly risk: RiskConfig;
   readonly proposedSizeUsd: number;
   /**
@@ -373,6 +383,68 @@ interface PreparedEnter {
   readonly reject: EnterGateReject | null;
 }
 
+function replayMaxEntrySizeUsd(input: ReplayEvaluationInput): number | undefined {
+  if (input.maxEntrySizeUsd === undefined && input.maxEntrySizePct === undefined) return undefined;
+  return dynamicMaxEntrySizeUsd({
+    equityUsd: input.portfolioValueUsd,
+    // The percentage cap must stay active when the explicit USD value is
+    // omitted; the default $500 remains the absolute safety ceiling.
+    maxEntrySizeUsd: input.maxEntrySizeUsd ?? ENTRY_SIZE_CAP_USD,
+    maxEntrySizePct: input.maxEntrySizePct,
+  });
+}
+
+interface ReplayEntrySize {
+  readonly sizeUsd: number;
+  readonly reject: EnterGateReject | null;
+}
+
+function replayEntrySize(input: ReplayEvaluationInput): ReplayEntrySize {
+  const rawSize =
+    input.walletBalanceUsd === undefined
+      ? input.proposedSizeUsd
+      : computeEntrySizeUsd({
+          walletBalanceUsd: input.walletBalanceUsd,
+          tvlUsd: input.metrics.pool.tvlUsd,
+          maxSizeUsd: replayMaxEntrySizeUsd(input),
+          floorUsd: input.entrySizeFloorUsd,
+        });
+  const maxUsd = replayMaxEntrySizeUsd(input);
+  const sizeUsd = maxUsd !== undefined ? Math.min(rawSize, maxUsd) : rawSize;
+  if (input.walletBalanceUsd !== undefined) {
+    // Live order (BR10 review): entry-size floor → per-pool allocation cap
+    // → expected-profit. The floor tags first on dust sizes (census parity).
+    const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
+    if (sizeUsd < floorUsd) {
+      return {
+        sizeUsd,
+        reject: {
+          tag: "[entry-size]",
+          reasoning: `[entry-size] proposed $${sizeUsd.toFixed(2)} < floor $${floorUsd}`,
+        },
+      };
+    }
+  }
+  return { sizeUsd, reject: null };
+}
+
+function replayMinTicketReject(
+  input: ReplayEvaluationInput,
+  proposedSizeUsd: number,
+): EnterGateReject | null {
+  const minEntrySizeUsd = dynamicMinEntrySizeUsd({
+    equityUsd: input.portfolioValueUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+  });
+  return isBelowMinTicket(proposedSizeUsd, minEntrySizeUsd)
+    ? {
+        tag: "[min-ticket]",
+        reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < minimum ticket $${minEntrySizeUsd.toFixed(2)} — skipped, not raised`,
+      }
+    : null;
+}
+
 /** Confidence + gate chain + cash sizing for a replay ENTER slot. */
 function prepareReplayEnter(
   input: ReplayEvaluationInput,
@@ -386,29 +458,9 @@ function prepareReplayEnter(
   if (gateReject !== null) {
     return { confidence, proposedSizeUsd: input.proposedSizeUsd, reject: gateReject };
   }
-  let proposedSizeUsd =
-    input.walletBalanceUsd === undefined
-      ? input.proposedSizeUsd
-      : computeEntrySizeUsd({
-          walletBalanceUsd: input.walletBalanceUsd,
-          tvlUsd: input.metrics.pool.tvlUsd,
-          maxSizeUsd: input.maxEntrySizeUsd,
-          floorUsd: input.entrySizeFloorUsd,
-        });
-  if (input.walletBalanceUsd !== undefined) {
-    // Live order (BR10 review): entry-size floor → per-pool allocation cap
-    // → expected-profit. The floor tags first on dust sizes (census parity).
-    const floorUsd = input.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD;
-    if (proposedSizeUsd < floorUsd) {
-      return {
-        confidence,
-        proposedSizeUsd,
-        reject: {
-          tag: "[entry-size]",
-          reasoning: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${floorUsd}`,
-        },
-      };
-    }
+  const sized = replayEntrySize(input);
+  if (sized.reject !== null) {
+    return { confidence, proposedSizeUsd: sized.sizeUsd, reject: sized.reject };
   }
   // Allocation basis (live evaluatePerPoolAllocation): expected-profit
   // prices the CAPPED deposit, not the pre-allocation proposal. Apply the
@@ -421,19 +473,13 @@ function prepareReplayEnter(
     input.portfolioValueUsd * input.risk.maxPerPoolAllocationPct - poolExposureUsd,
     0,
   );
-  proposedSizeUsd = Math.min(proposedSizeUsd, headroomUsd);
+  const proposedSizeUsd = Math.min(sized.sizeUsd, headroomUsd);
   // AX-X min ticket on the allocation-capped (finalized) size — live order
   // is the shared-tail gate after every cap; replay has no System One halve, so
   // the allocation-capped size is the final one.
-  if (isBelowMinTicket(proposedSizeUsd, input.minEntrySizeUsd)) {
-    return {
-      confidence,
-      proposedSizeUsd,
-      reject: {
-        tag: "[min-ticket]",
-        reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < MIN_ENTRY_SIZE_USD $${input.minEntrySizeUsd} — skipped, not raised`,
-      },
-    };
+  const minTicketReject = replayMinTicketReject(input, proposedSizeUsd);
+  if (minTicketReject !== null) {
+    return { confidence, proposedSizeUsd, reject: minTicketReject };
   }
   // Expected-profit on the allocation-capped size (live order: after
   // allocation, before System One halve). Lean frontier: expected_profit_blocks.

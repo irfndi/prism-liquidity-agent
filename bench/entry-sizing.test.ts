@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { effectiveMinEntrySizeUsd, isBelowMinTicket } from "../engine/entry-sizing.js";
+import {
+  dynamicMaxEntrySizeUsd,
+  dynamicMinEntrySizeUsd,
+  effectiveMinEntrySizeUsd,
+  isBelowMinTicket,
+} from "../engine/entry-sizing.js";
 import {
   diagnoseEntryCapConflicts,
   diagnoseMinTicketCap,
@@ -27,6 +32,45 @@ describe("isBelowMinTicket (AX-X min-ticket expectancy guard)", () => {
     expect(isBelowMinTicket(25, 25)).toBe(false);
     expect(isBelowMinTicket(25.01, 25)).toBe(false);
     expect(isBelowMinTicket(500, 25)).toBe(false);
+  });
+});
+
+describe("dynamic entry-ticket bounds", () => {
+  it("uses the larger of the static minimum and the equity percentage", () => {
+    expect(
+      dynamicMinEntrySizeUsd({ equityUsd: 60.39, minEntrySizeUsd: 10, minEntrySizePct: 0.1 }),
+    ).toBe(10);
+    expect(
+      dynamicMinEntrySizeUsd({ equityUsd: 1_000, minEntrySizeUsd: 10, minEntrySizePct: 0.1 }),
+    ).toBe(100);
+    expect(dynamicMinEntrySizeUsd({ equityUsd: 60.39, minEntrySizeUsd: 25 })).toBe(25);
+    expect(dynamicMinEntrySizeUsd({ equityUsd: 60.39 })).toBe(0);
+  });
+
+  it("caps the dynamic maximum by both the static ceiling and the equity percentage", () => {
+    expect(
+      dynamicMaxEntrySizeUsd({ equityUsd: 60.39, maxEntrySizeUsd: 500, maxEntrySizePct: 0.4 }),
+    ).toBeCloseTo(24.156, 6);
+    expect(
+      dynamicMaxEntrySizeUsd({ equityUsd: 1_000, maxEntrySizeUsd: 500, maxEntrySizePct: 0.4 }),
+    ).toBe(400);
+    expect(
+      dynamicMaxEntrySizeUsd({ equityUsd: 2_000, maxEntrySizeUsd: 500, maxEntrySizePct: 0.4 }),
+    ).toBe(500);
+    expect(dynamicMaxEntrySizeUsd({ equityUsd: 60.39, maxEntrySizeUsd: 25 })).toBe(25);
+  });
+
+  it("is silent for non-finite/zero equity and percentage inputs", () => {
+    expect(
+      dynamicMinEntrySizeUsd({ equityUsd: Number.NaN, minEntrySizeUsd: 10, minEntrySizePct: 0.1 }),
+    ).toBe(10);
+    expect(
+      dynamicMaxEntrySizeUsd({
+        equityUsd: Number.POSITIVE_INFINITY,
+        maxEntrySizeUsd: 500,
+        maxEntrySizePct: 0.4,
+      }),
+    ).toBe(500);
   });
 });
 
@@ -84,6 +128,35 @@ describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)"
         equityUsd: 100,
       }),
     ).toBeNull();
+  });
+
+  it("uses dynamic percentage bounds so a growing fund is not blocked by a static ticket", () => {
+    expect(
+      diagnoseMinTicketCap({
+        minEntrySizeUsd: 10,
+        minEntrySizePct: 0.1,
+        maxEntrySizeUsd: 500,
+        maxEntrySizePct: 0.4,
+        maxPerPoolAllocationPct: 0.4,
+        equityUsd: 60.39,
+      }),
+    ).toBeNull();
+  });
+
+  it("names the binding percentage settings in messages and remedies", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.4,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    expect(conflict!.message).toContain("MIN_ENTRY_SIZE_PCT 50.0%");
+    expect(conflict!.message).toContain("MAX_ENTRY_SIZE_PCT 40.0%");
+    expect(conflict!.recommendations.join(" ")).toContain("raise MAX_ENTRY_SIZE_PCT");
+    expect(conflict!.recommendations.join(" ")).toContain("lower MIN_ENTRY_SIZE_PCT");
   });
 
   it("flags MAX_ENTRY_SIZE_USD below the minimum even without equity", () => {
@@ -158,6 +231,23 @@ describe("diagnoseEntryCapConflicts (lane-specific config interactions)", () => 
       "min-ticket-hot-window",
     ]);
     expect(conflicts[1]!.message).toContain("$24.44");
+  });
+
+  it("uses percentage remedies for lane conflicts when the percentage floor binds", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.4,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+    });
+    const hot = conflicts.find((c) => c.code === "min-ticket-hot-window");
+    expect(hot).toBeDefined();
+    expect(hot!.message).toContain("MIN_ENTRY_SIZE_PCT");
+    expect(hot!.recommendations.join(" ")).toContain("lower MIN_ENTRY_SIZE_PCT");
   });
 
   it("flags launch max size and mint-authority runner cap below min ticket", () => {

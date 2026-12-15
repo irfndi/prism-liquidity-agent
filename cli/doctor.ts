@@ -554,7 +554,9 @@ export interface EntryCapDoctorConfig {
   readonly paperTrading: boolean;
   readonly paperPortfolioUsd: number;
   readonly minEntrySizeUsd?: number | undefined;
+  readonly minEntrySizePct?: number | undefined;
   readonly maxEntrySizeUsd: number;
+  readonly maxEntrySizePct?: number | undefined;
   readonly maxPerPoolAllocationPct: number;
   readonly hotWindowEnabled?: boolean | undefined;
   readonly hotWindowEntrySizeUsd?: number | undefined;
@@ -602,13 +604,16 @@ function entryCapPassCheck(
  */
 export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   const minTicket = config.minEntrySizeUsd ?? 0;
-  if (minTicket <= 0) {
-    return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD disabled (0)");
+  const minTicketPct = config.minEntrySizePct ?? 0;
+  if (minTicket <= 0 && minTicketPct <= 0) {
+    return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD / MIN_ENTRY_SIZE_PCT disabled (0)");
   }
   const equityUsd = config.paperTrading ? config.paperPortfolioUsd : undefined;
   const conflicts = diagnoseEntryCapConflicts({
     minEntrySizeUsd: minTicket,
+    minEntrySizePct: minTicketPct,
     maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxEntrySizePct: config.maxEntrySizePct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
     equityUsd,
     hotWindowEnabled: config.hotWindowEnabled,
@@ -715,7 +720,9 @@ async function checkConfig(): Promise<DoctorCheck[]> {
         paperTrading: config.paperTrading,
         paperPortfolioUsd: config.paperPortfolioUsd,
         minEntrySizeUsd: config.minEntrySizeUsd,
+        minEntrySizePct: config.minEntrySizePct,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
+        maxEntrySizePct: config.maxEntrySizePct,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
         hotWindowEnabled: config.hotWindowEnabled,
         hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,

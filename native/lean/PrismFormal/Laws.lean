@@ -101,6 +101,16 @@ theorem min_ticket_zero_size_passes : ∀ (minimum : Nat), (min_ticket_blocks (0
 
 theorem min_ticket_only_blocks_below_positive_minimum : ∀ (size minimum : Nat), (min_ticket_blocks (size) (minimum)) = (decide (0 < size) && decide (0 < minimum) && decide (size < minimum)) := by intro size minimum; rfl
 
+theorem dynamic_min_ticket_zero_pct_is_static : ∀ (static equity : Nat), dynamic_min_ticket_cents static equity 0 = static := by intro static equity; simp [dynamic_min_ticket_cents]
+
+theorem dynamic_min_ticket_ge_static : ∀ (static equity pct : Nat), static ≤ dynamic_min_ticket_cents static equity pct := by intro static equity pct; exact Nat.le_max_left _ _
+
+theorem dynamic_min_ticket_zero_equity_is_static : ∀ (static pct : Nat), dynamic_min_ticket_cents static 0 pct = static := by intro static pct; simp [dynamic_min_ticket_cents]
+
+theorem dynamic_max_ticket_le_static : ∀ (static equity pct : Nat), dynamic_max_ticket_cents static equity pct ≤ static := by intro static equity pct; exact Nat.min_le_left _ _
+
+theorem dynamic_max_ticket_zero_equity : ∀ (static pct : Nat), dynamic_max_ticket_cents static 0 pct = 0 := by intro static pct; simp [dynamic_max_ticket_cents]
+
 theorem exit_impact_zero_spot_never_blocks : ∀ (quoted max_bps : Nat), (exit_impact_blocks (0) (quoted) (max_bps)) = false := by intro quoted max_bps; simp [exit_impact_blocks]
 
 theorem exit_impact_quoted_at_or_above_spot_never_blocks : ∀ (spot quoted max_bps : Nat), spot ≤ quoted → (exit_impact_blocks (spot) (quoted) (max_bps)) = false := by intro spot quoted max_bps h; simp [exit_impact_blocks, Nat.sub_eq_zero_of_le h]
