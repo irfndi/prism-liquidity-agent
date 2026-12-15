@@ -243,6 +243,61 @@ function readOrcaRow<T>(body: T, pool: string, url: string): RawOrcaPool | null 
   return null;
 }
 
+/**
+ * Parse a pool-list response (`{ data: [PublicWhirlpool, ...] }`). Malformed
+ * rows are dropped individually; a malformed envelope returns null so the
+ * caller fails open to []. Each row is normalized by `parseOrcaPool`.
+ */
+export function parseOrcaPoolListResponse<T>(
+  raw: T,
+  source: string = "orca-api-v2",
+): ReadonlyArray<VenuePoolSnapshot> | null {
+  if (!isNonNullObject(raw)) return null;
+  // SAFETY: The object guard above establishes the envelope shape before field reads.
+  const envelope = raw as RawOrcaEnvelope;
+  if (!Array.isArray(envelope.data)) return null;
+  const rows: ReadonlyArray<unknown> = envelope.data;
+  const pools: VenuePoolSnapshot[] = [];
+  for (const entry of rows) {
+    const parsed = parseOrcaPool(entry, source);
+    if (parsed !== null) pools.push(parsed);
+  }
+  return pools;
+}
+
+/**
+ * Fetch Orca Whirlpools from the list endpoint (no `addresses` filter).
+ * Never throws; [] on any failure. The list contract is best-effort: the
+ * paper lane also supports explicit configured pools via `getOrcaPool`, and
+ * an unparseable list response simply yields no candidates (fail-open).
+ */
+export async function getOrcaTopPools(
+  limit: number,
+  options?: OrcaRequestOptions,
+): Promise<ReadonlyArray<VenuePoolSnapshot>> {
+  const bounded = Math.min(Math.max(Math.trunc(limit), 1), 1_000);
+  const baseUrl = resolveBaseUrl(options?.baseUrl, DEFAULT_BASE_URL);
+  try {
+    const url = `${baseUrl}/v2/solana/pools?stats=24h,7d`;
+    const result = await fetchReadonlyJson(url, options);
+    if (!result.ok) {
+      logger.warn("Orca list request failed", { url, error: result.error });
+      return [];
+    }
+    const pools = parseOrcaPoolListResponse(result.body, url);
+    if (pools === null) {
+      logger.warn("Orca API returned a malformed list payload", { url });
+      return [];
+    }
+    return pools.slice(0, bounded);
+  } catch (error) {
+    logger.warn("Orca top-pools fetch failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
 /** Fetch one Orca Whirlpool by pool address. Never throws; null on failure. */
 export async function getOrcaPool(
   poolAddress: string,

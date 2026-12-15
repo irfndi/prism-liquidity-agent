@@ -54,6 +54,7 @@ import { registerPnlAuditCommand } from "../cli/pnl-audit.js";
 import { registerScanDiagCommand } from "../cli/scan-diag.js";
 import { raydiumCommand } from "../cli/raydium.js";
 import { raydiumPaperCommand } from "../cli/raydium-paper.js";
+import { orcaPaperCommand } from "../cli/orca-paper.js";
 import { registerExplorerCommands } from "../cli/explorer.js";
 import { forensicsCommand } from "../cli/forensics.js";
 import { venueCommand } from "../cli/venue.js";
@@ -107,6 +108,7 @@ function buildFullProgram(): Command {
   registerScanDiagCommand(program);
   program.addCommand(raydiumCommand);
   program.addCommand(raydiumPaperCommand);
+  program.addCommand(orcaPaperCommand);
   registerExplorerCommands(program);
   program.addCommand(forensicsCommand);
   program.addCommand(venueCommand);

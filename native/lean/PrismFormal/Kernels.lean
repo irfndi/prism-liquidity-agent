@@ -866,6 +866,80 @@ of gain/loss is non-zero; a loss is never clamped away on this side. -/
 def raydium_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
   (close_c + deposit_c) - (value_c + fees_c)
 
+/-! ## Orca paper-only Whirlpool lane
+
+Ported from `engine/orca-paper-service.ts` (paper simulation only; this
+lane never signs or submits anything) plus its host gate in
+`engine/program.ts` (`scheduleOrcaPaperRefresh`) and the same close-cost model
+as the Raydium lane (`paperCloseCostsUsd`, constants in `CLOSE_COST_MODEL`).
+The bookkeeping is intentionally identical to the Raydium lane (paper-only
+gate, one-open-per-pool, slot cap, signed realized cash, close-cost
+identity, exit precedence); the Whirlpool-specific admission adds known
+decimals, positive active liquidity, and the Orca warning/blocked fail-closed
+flag. Quantization and projection conventions match the Raydium section. -/
+
+/-- Lane gate (`scheduleOrcaPaperRefresh` + `refreshOrcaPaperLane`, program.ts): the paper-only Orca lane
+runs iff it is enabled AND paper trading is on. -/
+def orca_paper_runs (enabled paper : Bool) : Bool := enabled && paper
+
+/-- Candidate admission (`isOrcaPaperCandidate` = `hasValidWhirlpoolAdmission
+&& meetsPaperMarketFloors`): Whirlpool venue AND positive price / tick
+spacing AND known current tick AND usable fee rate AND both decimals known
+AND positive active liquidity AND no Orca safety flag AND positive 24h
+volume AND known fee APR/age at or above their floors AND TVL at or above
+its floor. The host projects the TS guards to Bools (a null fee APR/age/
+tick/decimals or non-positive active liquidity projects to false). -/
+def orca_candidate_admitted
+    (is_whirlpool price_pos tick_pos tick_known fee_rate_pos decimals_known liq_pos safe
+      volume_pos fee_apr_known age_known : Bool)
+    (tvl fee_apr age tvl_floor fee_apr_floor age_floor : Nat) : Bool :=
+  is_whirlpool && price_pos && tick_pos && tick_known && fee_rate_pos && decimals_known &&
+    liq_pos && safe && volume_pos && fee_apr_known &&
+    age_known && decide (tvl_floor ≤ tvl) && decide (fee_apr_floor ≤ fee_apr) &&
+    decide (age_floor ≤ age)
+
+/-- Exit precedence (`evaluateOrcaPaperExit`): closed never exits (0);
+stop-loss (1) > take-profit (2) > timebox (3); no hit holds (0). -/
+def orca_exit_reason (closed sl_hit tp_hit time_hit : Bool) : Nat :=
+  match closed, sl_hit, tp_hit, time_hit with
+  | true, _, _, _ => 0
+  | false, true, _, _ => 1
+  | false, false, true, _ => 2
+  | false, false, false, true => 3
+  | false, false, false, false => 0
+
+/-- Stop-loss hit in cents/bps (inclusive), mirroring `raydium_sl_hit`. -/
+def orca_sl_hit (equity_c deposited_c stop_bps : Nat) : Bool :=
+  decide (stop_bps ≤ 10000) && decide (equity_c * 10000 ≤ deposited_c * (10000 - stop_bps))
+
+/-- Full paper exit (`evaluateOrcaPaperExit`) in cents/bps/ms. -/
+def orca_exit_c
+    (closed : Bool) (equity_c deposited_c stop_bps tp_bps age_ms max_hold_ms : Nat) : Nat :=
+  match decide (0 < deposited_c) with
+  | false => 0
+  | true =>
+      orca_exit_reason closed (orca_sl_hit equity_c deposited_c stop_bps)
+        (decide (deposited_c * (10000 + tp_bps) ≤ equity_c * 10000))
+        (decide (max_hold_ms ≤ age_ms))
+
+/-- Modeled close costs in cents (`paperCloseCostsUsd` with the lane's
+`CLOSE_COST_MODEL`), floored per term by Nat division. -/
+def orca_close_costs_c
+    (size_c fees_c age_hundredths harvest_c swap_bps conversion_bps tx_milli_c : Nat) : Nat :=
+  match size_c with
+  | 0 => 0
+  | _ + 1 =>
+      ((2 * swap_bps * size_c) / 10000 + (2 * tx_milli_c) / 1000) +
+        ((harvest_c * age_hundredths) / 100 + (conversion_bps * fees_c) / 10000)
+
+/-- Paper realized gain in cents (saturating): `value + fees − costs − deposit`. -/
+def orca_realized_gain_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
+  (value_c + fees_c) - (close_c + deposit_c)
+
+/-- Paper realized loss magnitude in cents: the mirror shortfall. -/
+def orca_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
+  (close_c + deposit_c) - (value_c + fees_c)
+
 /-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics
 
 Ported from the 2026-12-15 multi-venue expansion ADR invariants:

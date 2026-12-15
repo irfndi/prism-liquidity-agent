@@ -701,6 +701,28 @@ export interface AppConfig {
   readonly raydiumPaperStopLossPct?: number;
   readonly raydiumPaperMaxHoldHours?: number;
 
+  // ─── Orca paper-only Whirlpool lane (simulation; NO live execution) ──────
+  // Opt-in prototype. Runs ONLY when PAPER_TRADING=true and
+  // ORCA_PAPER_ENABLED=true; positions live in the isolated
+  // `orca_paper_positions` table. Never touches wallet, live execution,
+  // Meteora positions, or Meteora paper cash.
+  readonly orcaPaperEnabled?: boolean;
+  readonly orcaPaperPortfolioUsd?: number;
+  readonly orcaPaperEntrySizeUsd?: number;
+  readonly orcaPaperMaxOpenPositions?: number;
+  readonly orcaPaperTopK?: number;
+  readonly orcaPaperRefreshIntervalMs?: number;
+  readonly orcaPaperMinTvlUsd?: number;
+  readonly orcaPaperMinFeeAprPct?: number;
+  readonly orcaPaperMinPoolAgeHours?: number;
+  readonly orcaPaperRangeHalfWidthPct?: number;
+  readonly orcaPaperTakeProfitPct?: number;
+  readonly orcaPaperStopLossPct?: number;
+  readonly orcaPaperMaxHoldHours?: number;
+  /** Explicit Orca pools to observe (comma-separated pubkeys). Empty = top-pools list. */
+  readonly orcaPaperPools?: ReadonlyArray<string>;
+  readonly orcaApiUrl?: string;
+
   // ─── Launch Mode v2: execution lane ──────────────────────────────────────
   // Launch-gated pools flow through a separate time-boxed lane with
   // launch-specific exits. OFF by default — only effective when
@@ -1543,6 +1565,21 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD",
   "OOR_RECOVERY_HOLD_THRESHOLD",
   "OOR_RECOVERY_LOOKBACK_CYCLES",
+  "ORCA_API_URL",
+  "ORCA_PAPER_ENABLED",
+  "ORCA_PAPER_ENTRY_SIZE_USD",
+  "ORCA_PAPER_MAX_HOLD_HOURS",
+  "ORCA_PAPER_MAX_OPEN_POSITIONS",
+  "ORCA_PAPER_MIN_FEE_APR_PCT",
+  "ORCA_PAPER_MIN_POOL_AGE_HOURS",
+  "ORCA_PAPER_MIN_TVL_USD",
+  "ORCA_PAPER_POOLS",
+  "ORCA_PAPER_PORTFOLIO_USD",
+  "ORCA_PAPER_RANGE_HALF_WIDTH_PCT",
+  "ORCA_PAPER_REFRESH_INTERVAL_MS",
+  "ORCA_PAPER_STOP_LOSS_PCT",
+  "ORCA_PAPER_TAKE_PROFIT_PCT",
+  "ORCA_PAPER_TOP_K",
   "PAPER_MODE_EXIT_LIVE",
   "PAPER_PORTFOLIO_USD",
   "PAPER_TRADING",
@@ -1954,6 +1991,18 @@ export function capAdvisoryTimeoutMs(configuredMs: number, scanIntervalMs: numbe
       ? scanIntervalMs / 4
       : Number.POSITIVE_INFINITY;
   return Math.max(floorMs, Math.min(bounded, cadenceCap));
+}
+
+/** Defect when an env value must be a finite number (absent/blank is allowed). */
+function dieIfNonFiniteNumberEnv(name: string, raw: string): Effect.Effect<void> {
+  const trimmed = raw.trim();
+  if (trimmed === "" || Number.isFinite(Number(trimmed))) return Effect.void;
+  return Effect.die(
+    new ConfigError({
+      message: `${name} must be a finite number`,
+      issues: [{ path: name, message: `Expected finite number, got ${raw}` }],
+    }),
+  );
 }
 
 /** Defect when an env value that must be an integer is set to anything else. */
@@ -2456,6 +2505,7 @@ const loadConfig = Effect.gen(function* () {
   const prismVec0Path = yield* loadLayeredString("PRISM_VEC0_PATH");
   const geckoTerminalApiUrl = yield* loadLayeredString("GECKO_TERMINAL_API_URL");
   const raydiumApiUrl = yield* loadLayeredString("RAYDIUM_API_URL");
+  const orcaApiUrl = yield* loadLayeredString("ORCA_API_URL");
   const dexscreenerApiUrl = yield* loadLayeredString("DEXSCREENER_API_URL");
   const dexscreenerTokenApiUrl = yield* loadLayeredString("DEXSCREENER_TOKEN_API_URL");
   const defillamaCoinsApiUrl = yield* loadLayeredString("DEFILLAMA_COINS_API_URL");
@@ -3422,6 +3472,60 @@ const loadConfig = Effect.gen(function* () {
     12,
     720,
   );
+  const orcaPaperEnabled = yield* validatedBoolean("ORCA_PAPER_ENABLED", false);
+  for (const name of [
+    "ORCA_PAPER_PORTFOLIO_USD",
+    "ORCA_PAPER_ENTRY_SIZE_USD",
+    "ORCA_PAPER_MAX_OPEN_POSITIONS",
+  ] as const) {
+    const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    yield* dieIfNonFiniteNumberEnv(name, raw);
+  }
+  const orcaPaperPortfolioUsd = yield* validatedNumber(
+    "ORCA_PAPER_PORTFOLIO_USD",
+    10,
+    1000,
+    1_000_000,
+  );
+  const orcaPaperEntrySizeUsd = yield* validatedNumber(
+    "ORCA_PAPER_ENTRY_SIZE_USD",
+    10,
+    100,
+    100_000,
+  );
+  const orcaPaperMaxOpenPositions = yield* validatedNumber(
+    "ORCA_PAPER_MAX_OPEN_POSITIONS",
+    1,
+    3,
+    20,
+  );
+  const orcaPaperTopK = yield* validatedNumber("ORCA_PAPER_TOP_K", 1, 20, 100);
+  const orcaPaperRefreshIntervalMs = yield* validatedNumber(
+    "ORCA_PAPER_REFRESH_INTERVAL_MS",
+    10_000,
+    60_000,
+    86_400_000,
+  );
+  const orcaPaperMinTvlUsd = yield* validatedNumber("ORCA_PAPER_MIN_TVL_USD", 0, 20_000);
+  const orcaPaperMinFeeAprPct = yield* validatedNumber("ORCA_PAPER_MIN_FEE_APR_PCT", 0, 50);
+  const orcaPaperMinPoolAgeHours = yield* validatedNumber("ORCA_PAPER_MIN_POOL_AGE_HOURS", 0, 24);
+  const orcaPaperRangeHalfWidthPct = yield* validatedNumber(
+    "ORCA_PAPER_RANGE_HALF_WIDTH_PCT",
+    0.01,
+    0.15,
+    0.99,
+  );
+  const orcaPaperTakeProfitPct = yield* validatedNumber(
+    "ORCA_PAPER_TAKE_PROFIT_PCT",
+    0.01,
+    0.1,
+    10,
+  );
+  const orcaPaperStopLossPct = yield* validatedNumber("ORCA_PAPER_STOP_LOSS_PCT", 0.01, 0.15, 1);
+  const orcaPaperMaxHoldHours = yield* validatedNumber("ORCA_PAPER_MAX_HOLD_HOURS", 1, 12, 720);
+  const orcaPaperPoolsRaw = yield* Config.String("ORCA_PAPER_POOLS").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
 
   // ─── Launch Mode v2: execution lane ───────────────────────────────────────
   // Launch EXECUTION is opt-in on top of the launch radar; both switches must
@@ -3574,6 +3678,8 @@ const loadConfig = Effect.gen(function* () {
   );
 
   const watchlistPools = yield* parsePublicKeyList(watchlistPoolsRaw, "WATCHLIST_POOLS");
+
+  const orcaPaperPools = yield* parsePublicKeyList(orcaPaperPoolsRaw, "ORCA_PAPER_POOLS");
 
   const stablecoinMints = new Set(
     yield* parsePublicKeyList(stablecoinMintsRaw, "STABLECOIN_MINTS"),
@@ -3801,6 +3907,21 @@ const loadConfig = Effect.gen(function* () {
     raydiumPaperTakeProfitPct,
     raydiumPaperStopLossPct,
     raydiumPaperMaxHoldHours,
+    orcaPaperEnabled,
+    orcaPaperPortfolioUsd,
+    orcaPaperEntrySizeUsd,
+    orcaPaperMaxOpenPositions,
+    orcaPaperTopK,
+    orcaPaperRefreshIntervalMs,
+    orcaPaperMinTvlUsd,
+    orcaPaperMinFeeAprPct,
+    orcaPaperMinPoolAgeHours,
+    orcaPaperRangeHalfWidthPct,
+    orcaPaperTakeProfitPct,
+    orcaPaperStopLossPct,
+    orcaPaperMaxHoldHours,
+    orcaPaperPools,
+    orcaApiUrl,
     launchExecutionEnabled,
     launchMaxOpenPositions,
     launchPositionMaxSizeUsd,

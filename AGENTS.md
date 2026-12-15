@@ -312,6 +312,23 @@ isolated, read-only data path and are never added to `marketScanPools`,
   `bench/lean-parity.test.ts`; the project check skill is
   `.opencode/skills/verify-raydium-paper/SKILL.md`. See
   `docs/raydium-paper-lane.md`.
+- **Paper-only Orca Whirlpool prototype (no live execution)** —
+  `engine/orca-paper-service.ts` mirrors the Raydium lane for Orca: gated by
+  BOTH `ORCA_PAPER_ENABLED=true` and `PAPER_TRADING=true`, tick-derived native
+  prices, DexScreener-enriched pool age, admission fail-closed on unknown
+  decimals/active liquidity or Orca warning/blocked flags, and persistence
+  only in the isolated `orca_paper_positions` table (schema v44) under its own
+  virtual ledger (`ORCA_PAPER_PORTFOLIO_USD`) — never wallet keys, live
+  execution, Meteora positions/paper cash/audit, or the Raydium book.
+  Observations come from the read-only Orca API v2 provider
+  (`engine/orca-market-service.ts`): configured `ORCA_PAPER_POOLS` by address,
+  else the top-pools list. `prism orca-paper` is the read-only report. Formal
+  coverage mirrors Raydium: `native/tla/OrcaPaper.tla` (+ fixed/buggy configs),
+  Lean `orca_*` kernels/laws + `bench/lean-parity.test.ts`; check skill
+  `.opencode/skills/verify-orca-paper/SKILL.md`. See `docs/orca-paper-lane.md`
+  (including the approval-required live-adapter prerequisites: pinned SDK,
+  position-NFT identity, exact tick math, collect/close semantics, settlement,
+  reconcile/stale reads, loss-cap calibration).
 - **Follow-up (deliberately out of scope)** — live venue execution (Raydium
   CLMM/CPMM/AMM v4 position adapters, on-chain tick/NFT state, settlement/
   signing, risk model calibration) is separate work; no Raydium transaction
@@ -341,11 +358,13 @@ isolated, read-only data path and are never added to `marketScanPools`,
   everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
   `ReshapeTriggerZero`, `StaleReadFixed`, `VenueFixed`, `VenueClaimableFixed`, `RaydiumPaperFixed`,
-  `RaydiumPaperGateOff`, `RaydiumPaperDisabled`), and everystate on every buggy
+  `RaydiumPaperGateOff`, `RaydiumPaperDisabled`, `OrcaPaperFixed`,
+  `OrcaPaperGateOff`, `OrcaPaperDisabled`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
   `TaExhaustionHoldBuggy`, `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`, `StaleReadBuggy`,
   `StaleReadBootBuggy`, `StaleReadAddBuggy`, `VenueEmbeddedFeeBuggy`, `VenuePartialCloseBuggy`,
-  `RaydiumPaperBuggy`, `RaydiumPaperOmitCostsBuggy`, `RaydiumPaperGateBuggy`) which **must
+  `RaydiumPaperBuggy`, `RaydiumPaperOmitCostsBuggy`, `RaydiumPaperGateBuggy`, `OrcaPaperBuggy`,
+  `OrcaPaperOmitCostsBuggy`, `OrcaPaperGateBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
@@ -386,6 +405,13 @@ isolated, read-only data path and are never added to `marketScanPools`,
   `PaperOnlyGate`), and Lean `raydium_*` kernels (`raydium_paper_runs`, `raydium_candidate_admitted`,
   `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`, `raydium_realized_gain_c`/
   `raydium_realized_loss_c` + 52 laws) with TS parity vectors in `bench/lean-parity.test.ts`.
+  `OrcaPaper.tla` mirrors it for the paper-only Orca Whirlpool lane (same
+  invariants; fixed configs `OrcaPaperFixed`/`OrcaPaperGateOff`/`OrcaPaperDisabled`
+  pass, `OrcaPaperBuggy`/`OrcaPaperOmitCostsBuggy`/`OrcaPaperGateBuggy` fail exactly
+  `AvailableCashMatchesSignedBook`/`RealizedMatchesIdentity`/`PaperOnlyGate`), with Lean
+  `orca_*` kernels (`orca_paper_runs`, `orca_candidate_admitted` incl. decimals/liquidity/
+  safety projections, `orca_exit_reason`/`orca_exit_c`, `orca_close_costs_c`,
+  `orca_realized_gain_c`/`orca_realized_loss_c` + 54 laws) and TS parity blocks.
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.

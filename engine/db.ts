@@ -1524,6 +1524,59 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    // Paper-only Orca Whirlpool simulated positions, isolated from the
+    // Meteora `positions` table and the Raydium paper book. Nothing in live
+    // execution reads or writes this table; it exists solely for the opt-in
+    // paper observability/prototype lane (ORCA_PAPER_ENABLED + PAPER_TRADING).
+    version: 44,
+    name: "orca_paper_positions",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS orca_paper_positions (
+          position_id TEXT PRIMARY KEY,
+          pool_address TEXT NOT NULL,
+          venue TEXT NOT NULL,
+          pair_name TEXT NOT NULL,
+          token_x_mint TEXT NOT NULL,
+          token_x_symbol TEXT,
+          token_x_decimals INTEGER,
+          token_y_mint TEXT NOT NULL,
+          token_y_symbol TEXT,
+          token_y_decimals INTEGER,
+          entry_price_native REAL NOT NULL,
+          entry_quote_price_usd REAL,
+          entry_tick INTEGER,
+          lower_tick INTEGER,
+          upper_tick INTEGER,
+          tick_spacing INTEGER,
+          lower_price REAL NOT NULL,
+          upper_price REAL NOT NULL,
+          deposited_usd REAL NOT NULL,
+          current_value_usd REAL NOT NULL,
+          cumulative_fees_usd REAL NOT NULL,
+          entry_fee_apr_pct REAL,
+          entry_tvl_usd REAL NOT NULL,
+          entry_fee_rate_ppm INTEGER,
+          entry_pool_age_hours REAL,
+          opened_at INTEGER NOT NULL,
+          last_accrued_at INTEGER NOT NULL,
+          closed_at INTEGER,
+          close_reason TEXT,
+          realized_pnl_usd REAL
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_orca_paper_positions_open
+          ON orca_paper_positions(closed_at, opened_at);
+      `);
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_orca_paper_positions_pool_open
+          ON orca_paper_positions(pool_address)
+          WHERE closed_at IS NULL;
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {
