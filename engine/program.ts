@@ -89,6 +89,18 @@ import {
   type ChaseUpPlan,
 } from "./runner-chase-relist.js";
 import {
+  SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+  SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,
+  resolveSolBidBand,
+  solBidFillAnchorKey,
+  solBidFillMarkerMatches,
+  solBidFillMetadataKey,
+  solBidObservationIsFilled,
+  solBidPaperCloseCostsUsd,
+  solBidResearchActive,
+  type SolBidBandOk,
+} from "./sol-bid-research.js";
+import {
   consultSystemOneJudgments,
   type SystemOneJudgments,
   type SystemOnePoolState,
@@ -177,6 +189,7 @@ import {
   computeRealizedPnlSol,
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
+  paperClmmMarkDetailsUsd,
   paperClmmMarkUsd,
   quoteAdjustedUsdValue,
   solPriceOrNull,
@@ -2285,6 +2298,15 @@ type PaperExecPool = Parameters<typeof executePaper>[2];
 /** Minimal pool snapshot execution/bookkeeping needs (paper + live share the shape). */
 type DecisionExecPool = PaperExecPool;
 
+function clearSolBidFillMarkerIfResearch(
+  deps: PaperExecDeps,
+  positionId: string,
+): Effect.Effect<void, never> {
+  return deps.solBidResearch === true
+    ? persistMetadataIfSupported(deps.db, solBidFillMetadataKey(positionId), "")
+    : Effect.void;
+}
+
 /**
  * Execution pool for a decision. Cross-pool rotation EXITs are emitted while
  * evaluating the candidate pool, so they must resolve the incumbent pool's
@@ -2468,6 +2490,13 @@ function ladderCapacityOk(deps: PaperExecDeps, poolCount: number): boolean {
 }
 
 /** Ladder eligibility + derived halves: tight harvests fees, wide survives chop. */
+function paperLadderEligible(deps: PaperExecDeps): boolean {
+  if (deps.ladderEnabled !== true) return false;
+  // Research entries have a validated single deep-band geometry; splitting
+  // into tight/wide legs would change the hypothesis after validation.
+  return deps.solBidResearch !== true && deps.solBidResearchExitSwapCostPct === undefined;
+}
+
 function paperLadderPlan(
   deps: PaperExecDeps,
   decision: AgentDecision,
@@ -2475,7 +2504,12 @@ function paperLadderPlan(
 ): PaperLadderPlan | null {
   const sizeUsd = decision.positionSizeUsd ?? 0;
   const poolCount = positionsForPool(deps.trackedPositions, decision.poolAddress).length;
-  if (!deps.ladderEnabled || liveExited || sizeUsd < 20 || !ladderCapacityOk(deps, poolCount)) {
+  if (
+    !paperLadderEligible(deps) ||
+    liveExited ||
+    sizeUsd < 20 ||
+    !ladderCapacityOk(deps, poolCount)
+  ) {
     return null;
   }
   const halves = ladderRangeHalves(
@@ -2676,6 +2710,7 @@ function executePaperEnter(
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
     deps.debitPaperCash?.(positionSizeUsd);
     if (pos.positionMode !== "launch") {
       yield* persistMetadataIfSupported(
@@ -2856,17 +2891,74 @@ function paperLiquidFeesUsd(
   );
 }
 
+type PaperCloseCostDeps = Pick<
+  PaperExecDeps,
+  | "runnerSwapCostPct"
+  | "feeCaptureHarvestCostUsd"
+  | "feeCaptureConversionCostPct"
+  | "harvestTxCostUsdEst"
+  | "solPriceUsd"
+  | "solBidResearchExitSwapCostPct"
+>;
+
+function resolvePaperCloseCostsUsd(
+  pos: PositionRecord,
+  deps: PaperCloseCostDeps,
+  ageDays: number,
+  solBidXLegValueUsd: number,
+): number {
+  if (deps.solBidResearchExitSwapCostPct !== undefined) {
+    return solBidPaperCloseCostsUsd({
+      positionSizeUsd: pos.depositedUsd,
+      ageDays,
+      cumulativeGrossFeesUsd: pos.cumulativeFeesClaimedUsd,
+      exitSwapCostPct: deps.solBidResearchExitSwapCostPct,
+      xLegValueUsd: solBidXLegValueUsd,
+      harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0.01,
+      conversionCostPct: deps.feeCaptureConversionCostPct ?? 0.05,
+      txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
+    });
+  }
+  return paperCloseCostsUsd({
+    positionSizeUsd: pos.depositedUsd,
+    ageDays,
+    cumulativeGrossFeesUsd: pos.cumulativeFeesClaimedUsd,
+    swapCostPct: deps.runnerSwapCostPct ?? 0.005,
+    harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0.01,
+    conversionCostPct: deps.feeCaptureConversionCostPct ?? 0.05,
+    txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
+  });
+}
+
+function paperCloseCostDepsFromConfig(config: AppConfig): PaperCloseCostDeps {
+  return {
+    solPriceUsd: config.solPriceUsd,
+    ...(config.runnerSwapCostPct !== undefined
+      ? { runnerSwapCostPct: config.runnerSwapCostPct }
+      : undefined),
+    ...(config.feeCaptureHarvestCostUsd !== undefined
+      ? { feeCaptureHarvestCostUsd: config.feeCaptureHarvestCostUsd }
+      : undefined),
+    ...(config.feeCaptureConversionCostPct !== undefined
+      ? { feeCaptureConversionCostPct: config.feeCaptureConversionCostPct }
+      : undefined),
+    ...(config.harvestTxCostUsdEst !== undefined
+      ? { harvestTxCostUsdEst: config.harvestTxCostUsdEst }
+      : undefined),
+    ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
+      ? {
+          solBidResearchExitSwapCostPct:
+            config.solBidResearchExitSwapCostPct ?? SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,
+        }
+      : undefined),
+  };
+}
+
 function resolvePaperExitSettlement(
   pos: PositionRecord,
-  deps: Pick<
-    PaperExecDeps,
-    | "runnerSwapCostPct"
-    | "feeCaptureHarvestCostUsd"
-    | "feeCaptureConversionCostPct"
-    | "harvestTxCostUsdEst"
-    | "solPriceUsd"
-  >,
+  deps: PaperCloseCostDeps,
   rebalanceCostsUsd = 0,
+  solBidXLegValueUsd = 0,
 ): PaperExitSettlement {
   const grossRealizedPnlUsd = computeRealizedPnlUsd(
     pos.currentValueUsd,
@@ -2874,15 +2966,8 @@ function resolvePaperExitSettlement(
     pos.depositedUsd,
     pos.cumulativeRewardsClaimedUsd,
   );
-  const closeCostsUsd = paperCloseCostsUsd({
-    positionSizeUsd: pos.depositedUsd,
-    ageDays: Math.max(Date.now() - pos.timestamp, 0) / DAY_MS,
-    cumulativeGrossFeesUsd: pos.cumulativeFeesClaimedUsd,
-    swapCostPct: deps.runnerSwapCostPct ?? 0.005,
-    harvestCostUsd: deps.feeCaptureHarvestCostUsd ?? 0.01,
-    conversionCostPct: deps.feeCaptureConversionCostPct ?? 0.05,
-    txCostUsd: deps.harvestTxCostUsdEst ?? 0.001,
-  });
+  const ageDays = Math.max(Date.now() - pos.timestamp, 0) / DAY_MS;
+  const closeCostsUsd = resolvePaperCloseCostsUsd(pos, deps, ageDays, solBidXLegValueUsd);
   const modeledCostsUsd = closeCostsUsd + Math.max(rebalanceCostsUsd, 0);
   const realizedPnlUsd = grossRealizedPnlUsd - modeledCostsUsd;
   // SOL twin of the paper identity above: proceeds = currentValue + fees +
@@ -2902,6 +2987,41 @@ function resolvePaperExitSettlement(
     modeledCostsUsd,
     closeCostsUsd,
   };
+}
+
+function resolveSolBidCurrentXLegValueUsd(
+  pos: PositionRecord,
+  pool: Pick<PaperExecPool, "binStep" | "currentPrice" | "tokenYPriceUsd">,
+): number {
+  const markDetails = paperClmmMarkDetailsUsd({
+    depositedUsd: pos.depositedUsd,
+    entryPriceUsd: pos.entryPriceUsd,
+    anchorBinId: pos.activeBinId,
+    currentPrice: pool.currentPrice,
+    lowerBinId: pos.lowerBinId,
+    upperBinId: pos.upperBinId,
+    binStep: pool.binStep,
+    entryAmountXUsd: pos.entryAmountXUsd,
+    entryAmountYUsd: pos.entryAmountYUsd,
+    valuationAnchorPriceUsd: pos.valuationAnchorPriceUsd,
+    valuationAnchorBinId: pos.valuationAnchorBinId,
+    valuationAnchorValueUsd: pos.valuationAnchorValueUsd,
+    valuationAnchorQuotePriceUsd: pos.valuationAnchorQuotePriceUsd,
+    currentQuotePriceUsd: pool.tokenYPriceUsd ?? null,
+    allowSingleSidedOutsideAnchor: true,
+  });
+  // Conservative fallback when the mark cannot split legs: treat the whole
+  // withdrawal as token-X (never undercharge the Jupiter exit shortfall).
+  return markDetails !== null ? markDetails.xLegUsd : Math.max(pos.currentValueUsd, 0);
+}
+
+function resolveSolBidExitXLegValueUsd(
+  pos: PositionRecord,
+  pool: PaperExecPool,
+  deps: PaperExecDeps,
+): number {
+  if (deps.solBidResearchExitSwapCostPct === undefined) return 0;
+  return resolveSolBidCurrentXLegValueUsd(pos, pool);
 }
 
 /** Paper EXIT: rotation-arm gate, live-position guard, ledger close + rug arm. */
@@ -2943,7 +3063,8 @@ function executePaperExit(
           .pipe(Effect.catch(() => Effect.succeed([])))
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
-    const settlement = resolvePaperExitSettlement(pos, deps, rebalanceCostsUsd);
+    const solBidXLegValueUsd = resolveSolBidExitXLegValueUsd(pos, pool, deps);
+    const settlement = resolvePaperExitSettlement(pos, deps, rebalanceCostsUsd, solBidXLegValueUsd);
     const { realizedPnlUsd, realizedPnlSol, modeledCostsUsd } = settlement;
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
@@ -3114,6 +3235,9 @@ function executePaperRebalance(
     const updated = buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd);
     deps.trackedPositions.set(updated.positionId, updated);
     yield* persist(`savePosition ${updated.positionId}`, deps.db.savePosition(updated));
+    // Authorized re-anchor creates a fresh unfilled bid; drop any fill marker
+    // from the prior anchor (marker values are also anchor-scoped).
+    yield* clearSolBidFillMarkerIfResearch(deps, updated.positionId);
     if (isPaperRunnerScaleIn(current, params, topUpUsd)) {
       deps.debitPaperCash?.(topUpUsd);
     }
@@ -3195,6 +3319,12 @@ export function executePaper(
     rugExitLossPct?: number;
     rugTokenBlockMs?: number;
     stablecoinMints?: ReadonlySet<string>;
+    /** Paper-only SOL deep-bid research: single-exit-leg swap cost knob
+     *  (present only when the research lane is active for this process). */
+    solBidResearchExitSwapCostPct?: number | undefined;
+    /** Paper-only SOL deep-bid research lane active (disables ladder splitting
+     *  and clears anchor-scoped fill markers on re-anchor). */
+    solBidResearch?: boolean | undefined;
   },
   decision: AgentDecision,
   pool: {
@@ -6342,6 +6472,75 @@ function clampRunnerHalfWidth(
   );
 }
 
+type RunnerBandConfig = Pick<
+  AppConfig,
+  | "solBidResearchEnabled"
+  | "paperTrading"
+  | "solBidResearchDepthPct"
+  | "launchRunnerDipPct"
+  | "launchRunnerHalfWidthBins"
+  | "maxRebalanceRangeBins"
+>;
+
+type RunnerBandGeometryResult =
+  | {
+      readonly ok: true;
+      readonly dipOffsetBins: number;
+      readonly halfWidthBins: number;
+      readonly researchBand: SolBidBandOk | null;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly researchBand: null;
+    };
+
+/**
+ * Resolve the runner-lane band geometry. Inert by default: non-research
+ * configs keep the original dip-offset/tight-width math bit-identical. When
+ * the paper-only SOL deep-bid research lane is active, its flat deep band
+ * replaces the geometry (bounded by the configured MAX_REBALANCE_RANGE_BINS
+ * risk cap; infeasible depth/width fails closed so dispatch rejects the entry
+ * rather than silently shrinking the hypothesis).
+ */
+function resolveRunnerBandGeometry(
+  config: RunnerBandConfig,
+  binStep: number,
+): RunnerBandGeometryResult {
+  if (!solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)) {
+    const dipOffset = resolveRunnerDipOffset(binStep, config.launchRunnerDipPct);
+    return {
+      ok: true,
+      dipOffsetBins: dipOffset,
+      halfWidthBins: clampRunnerHalfWidth(
+        dipOffset,
+        config.launchRunnerHalfWidthBins,
+        config.maxRebalanceRangeBins,
+      ),
+      researchBand: null,
+    };
+  }
+  const depthPct = config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT;
+  const maxWidthBins = Math.max(3, Math.floor(config.maxRebalanceRangeBins ?? 200) + 1);
+  const band = resolveSolBidBand({ binStep, depthPct, maxWidthBins });
+  if (!band.feasible) {
+    return {
+      ok: false,
+      reason:
+        band.requiredBinCount === null
+          ? `[sol-bid-range] invalid band inputs (binStep=${binStep}, depthPct=${depthPct})`
+          : `[sol-bid-range] depth ${(depthPct * 100).toFixed(0)}% needs ${band.requiredBinCount} bins > cap ${band.maxWidthBins} (binStep=${binStep})`,
+      researchBand: null,
+    };
+  }
+  return {
+    ok: true,
+    dipOffsetBins: band.dipOffsetBins,
+    halfWidthBins: band.halfWidthBins,
+    researchBand: band,
+  };
+}
+
 /** SOL-funded ENTER failing on a funding condition: capacity, not an error. */
 function isCapacityExecutionFailure(
   action: ActionType,
@@ -8375,19 +8574,10 @@ export const program = Effect.gen(function* () {
   // Paper close-time cost wiring (paperCloseCostsUsd): the same cost knobs the
   // expected-profit ENTER gate assumes, so the ledger and the gate agree.
   const paperCostDispatchDeps = () => ({
-    // AX-R: config SOL price stamped at paper ENTER and used at paper close.
-    solPriceUsd: config.solPriceUsd,
-    ...(config.runnerSwapCostPct !== undefined
-      ? { runnerSwapCostPct: config.runnerSwapCostPct }
-      : undefined),
-    ...(config.feeCaptureHarvestCostUsd !== undefined
-      ? { feeCaptureHarvestCostUsd: config.feeCaptureHarvestCostUsd }
-      : undefined),
-    ...(config.feeCaptureConversionCostPct !== undefined
-      ? { feeCaptureConversionCostPct: config.feeCaptureConversionCostPct }
-      : undefined),
-    ...(config.harvestTxCostUsdEst !== undefined
-      ? { harvestTxCostUsdEst: config.harvestTxCostUsdEst }
+    // Shared selected paper close-cost wiring (same helper feeds TA projection).
+    ...paperCloseCostDepsFromConfig(config),
+    ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
+      ? { solBidResearch: true }
       : undefined),
     rebalanceCostUsd:
       config.rebalanceGasCostSol * effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
@@ -12938,10 +13128,19 @@ export const program = Effect.gen(function* () {
       }
 
       // Entry safety rejection blocks NEW entries only — held-position exit
-      // evaluation (timebox/OOR/daily-loss above) always runs.
-      const hotEnterState = suppressEnter
-        ? { hotEnter: null, hotSkipReason: "safety-rejected" }
-        : yield* resolveHotEnter(hotPositions, nonHotHeld, dayState, hotCfg, nowMs);
+      // evaluation (timebox/OOR/daily-loss above) always runs. Research mode
+      // also skips new hot admission so a qualifying hot pool cannot leave a
+      // non-null hotLane that blocks the research launch path; held hot exits
+      // still evaluate/return above.
+      const suppressReason = solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
+        ? "research-lane-active"
+        : suppressEnter
+          ? "safety-rejected"
+          : null;
+      const hotEnterState =
+        suppressReason !== null
+          ? { hotEnter: null, hotSkipReason: suppressReason }
+          : yield* resolveHotEnter(hotPositions, nonHotHeld, dayState, hotCfg, nowMs);
       const hotEnter = hotEnterState.hotEnter;
       const hotSkipReason = hotEnterState.hotSkipReason;
       // Funnel audit: every pool the lane does not enter gets one
@@ -13168,6 +13367,12 @@ export const program = Effect.gen(function* () {
     // oxlint-disable-next-line complexity -- decision-loop orchestration intentionally keeps all gates in one ordered effect.
     Effect.gen(function* () {
       const cycleId = cycle.cycleId;
+      // Defined before the gate-phase call: maintenance refresh closures below
+      // run when the gate phase throws (issue #232), before `entryGates` exists.
+      const solBidResearch = solBidResearchActive(
+        config.solBidResearchEnabled,
+        config.paperTrading,
+      );
       // Issue #232: position maintenance is independent of entry eligibility.
       // The gate phase (pool state + datapi metrics) throws for a pool whose
       // fetch fails — a delisted pool 404s on every cycle — and this generator
@@ -13415,6 +13620,7 @@ export const program = Effect.gen(function* () {
                   valuationAnchorValueUsd: pos.valuationAnchorValueUsd,
                   valuationAnchorQuotePriceUsd: pos.valuationAnchorQuotePriceUsd,
                   currentQuotePriceUsd: poolQuotePriceUsd(pool),
+                  allowSingleSidedOutsideAnchor: solBidResearch,
                 })
               : null;
           const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
@@ -14231,13 +14437,15 @@ export const program = Effect.gen(function* () {
             // paid certain round-trip costs for a noise-spike price leg.
             // A zero-fee position falls back to MIN_YIELD_EXIT_AGE_MS.
             const ageMs = Math.max(Date.now() - position.timestamp, 0);
-            const roundTripCostUsd = liveCloseCostsUsd({
-              positionSizeUsd: position.depositedUsd,
-              ageDays: ageMs / DAY_MS,
-              swapCostPct: config.runnerSwapCostPct ?? 0,
-              harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
-              txCostUsd: config.harvestTxCostUsdEst ?? 0,
-            });
+            const roundTripCostUsd =
+              researchTaCloseCostsUsd(position, ageMs) ??
+              liveCloseCostsUsd({
+                positionSizeUsd: position.depositedUsd,
+                ageDays: ageMs / DAY_MS,
+                swapCostPct: config.runnerSwapCostPct ?? 0,
+                harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0,
+                txCostUsd: config.harvestTxCostUsdEst ?? 0,
+              });
             // Composition (cliff guard included) lives in hold-policy so the
             // replay kernel binds the identical floor (BR8).
             const minHoldMs = resolveTaMaturityFloorMs({
@@ -14258,6 +14466,27 @@ export const program = Effect.gen(function* () {
             return (
               !config.paperTrading ||
               (config.paperModeExitLive === true && position.positionPubKey !== null)
+            );
+          }
+          /**
+           * Selected paper close cost for the TA projection when the SOL
+           * deep-bid research lane is active: the same shared helper the paper
+           * settlement uses (X-leg-only swap cost), so projection and close
+           * agree. Undefined preserves the generic paper/live calculation.
+           */
+          function researchTaCloseCostsUsd(
+            position: PositionRecord,
+            ageMs: number,
+          ): number | undefined {
+            if (taLiveAccounting(position)) return undefined;
+            if (!solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)) {
+              return undefined;
+            }
+            return resolvePaperCloseCostsUsd(
+              position,
+              paperCloseCostDepsFromConfig(config),
+              Math.max(ageMs, 0) / DAY_MS,
+              resolveSolBidCurrentXLegValueUsd(position, pool),
             );
           }
           // Paper settlement debits the modeled costs of every prior rebalance
@@ -14362,6 +14591,7 @@ export const program = Effect.gen(function* () {
                 ],
                 { concurrency: 3 },
               );
+              const researchCloseCostsUsd = researchTaCloseCostsUsd(position, ageMs);
               return maybeTaExhaustionExit({
                 poolAddress,
                 positionId: position.positionId,
@@ -14388,6 +14618,9 @@ export const program = Effect.gen(function* () {
                   harvestCostUsd: config.feeCaptureHarvestCostUsd,
                   conversionCostPct: config.feeCaptureConversionCostPct,
                   txCostUsd: config.harvestTxCostUsdEst,
+                  ...(researchCloseCostsUsd !== undefined
+                    ? { closeCostsUsd: researchCloseCostsUsd }
+                    : undefined),
                 }),
                 // Modeled fee/IL (gecko/heuristic) can never satisfy the gate's
                 // alternative leg — same known-flag split as every other consumer.
@@ -15589,6 +15822,54 @@ export const program = Effect.gen(function* () {
       }
 
       /**
+       * Paper fill evidence for the SOL deep-bid research lane. The band is
+       * opened wholly below market, so any later active bin at/below the upper
+       * edge (including a gap-down below the lower edge), positive accrued
+       * fees, or an in-range snapshot since the current anchor proves a fill.
+       * A fill observed at any scan is persisted as an anchor-scoped metadata
+       * marker so a gap-down that recovers above the band before the next
+       * in-range snapshot stays filled; authorized paper re-anchors clear the
+       * marker (and the stored anchor identity also rejects stale values).
+       * Snapshot queries start after the latest re-anchor so old-range prints
+       * can never be mistaken for a fill of the moved band.
+       */
+      function paperSolBidFilled(pos: PositionRecord): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          const markerKey = solBidFillMetadataKey(pos.positionId);
+          const storedMarker = yield* db
+            .getMetadata(markerKey)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (solBidFillMarkerMatches(storedMarker, pos)) return true;
+          const anchorStart = Math.max(
+            pos.timestamp,
+            pos.lastRebalanceAt > 0 ? pos.lastRebalanceAt + 1 : 0,
+          );
+          const inRangeObserved =
+            anchorStart > Date.now()
+              ? false
+              : yield* db
+                  .existsSnapshotInBinRange(
+                    poolAddress,
+                    anchorStart,
+                    Date.now(),
+                    pos.lowerBinId,
+                    pos.upperBinId,
+                  )
+                  .pipe(Effect.catch(() => Effect.succeed(false)));
+          const observed = solBidObservationIsFilled({
+            activeBinId: pool.activeBinId,
+            upperBinId: pos.upperBinId,
+            cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+            inRangeObservedSinceAnchor: inRangeObserved,
+          });
+          if (observed) {
+            yield* persistMetadataIfSupported(db, markerKey, solBidFillAnchorKey(pos));
+          }
+          return observed;
+        });
+      }
+
+      /**
        * Live fill proof for chase-up: the SDK simulation FIRST (it refetches
        * states and reads the position fresh; raw claimable-fee atomics come
        * from that same snapshot — the USD estimate is 0 for unpriceable
@@ -15658,20 +15939,24 @@ export const program = Effect.gen(function* () {
         );
       }
 
+      function researchChaseBlockedByFill(pos: PositionRecord): Effect.Effect<boolean, never> {
+        // A gap-down fill that recovered above the band proves filled via the
+        // persisted marker; never re-anchor/chase a filled research bid.
+        return solBidResearch ? paperSolBidFilled(pos) : Effect.succeed(false);
+      }
+
       function maybeChaseUpRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
         return Effect.gen(function* () {
           if (!chaseRunnerEligible(pos)) return null;
-          const dipOffset = resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct);
+          if (yield* researchChaseBlockedByFill(pos)) return null;
+          const band = resolveRunnerBandGeometry(config, pool.binStep);
+          if (!band.ok) return null;
           const planned = planRunnerChaseUp({
             anchorBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
             activeBinId: pool.activeBinId,
             everyBins: config.runnerChaseUpEveryBins ?? RUNNER_CHASE_UP_EVERY_BINS,
-            dipOffsetBins: dipOffset,
-            halfWidthBins: clampRunnerHalfWidth(
-              dipOffset,
-              config.launchRunnerHalfWidthBins,
-              config.maxRebalanceRangeBins,
-            ),
+            dipOffsetBins: band.dipOffsetBins,
+            halfWidthBins: band.halfWidthBins,
           });
           if (planned === null) return null;
           const proof = yield* proveLiveUnfilledForChase(pos, planned);
@@ -15711,12 +15996,21 @@ export const program = Effect.gen(function* () {
        * token above market as a REBALANCE of the tracked row. Dump verdicts
        * fall through: the launch/generic exits own the dump.
        */
+      function runnerRelistEligible(pos: PositionRecord): boolean {
+        return (
+          config.runnerRelistAboveEnabled === true &&
+          pos.launchRunner === true &&
+          pos.positionMode === "launch" &&
+          // Paper repositioning must never reshape a live-tracked row.
+          !(config.paperTrading && pos.positionPubKey !== null)
+        );
+      }
+
       function maybeRelistRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
         return Effect.gen(function* () {
-          if (config.runnerRelistAboveEnabled !== true) return null;
-          if (!(pos.launchRunner === true && pos.positionMode === "launch")) return null;
-          // Paper repositioning must never reshape a live-tracked row.
-          if (config.paperTrading && pos.positionPubKey !== null) return null;
+          if (!runnerRelistEligible(pos)) return null;
+          const relistBand = resolveRunnerBandGeometry(config, pool.binStep);
+          if (!relistBand.ok) return null;
           const paperInRangeObserved = yield* paperInRangeObservedFromSnapshots(pos);
           const plan = planRunnerRelistForFacts({
             entryAmountXUsd: pos.entryAmountXUsd,
@@ -15730,11 +16024,7 @@ export const program = Effect.gen(function* () {
             tokenYMint: pool.tokenY,
             solMint: SOL_MINT,
             stableMints: config.stablecoinMints ?? new Set<string>(),
-            halfWidthBins: clampRunnerHalfWidth(
-              resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct),
-              config.launchRunnerHalfWidthBins,
-              config.maxRebalanceRangeBins,
-            ),
+            halfWidthBins: relistBand.halfWidthBins,
             paperInRangeObserved,
           });
           if (plan.kind === "blocked-live") {
@@ -16336,8 +16626,20 @@ export const program = Effect.gen(function* () {
       // the allocation gate bounds their aggregate exposure.
       // The hot lane uses its own fee/depth admission, but must share wallet,
       // cooldown and token failure guards before it can reach execution.
+      function removeRawEnterDecisions(): void {
+        for (let i = rawDecisions.length - 1; i >= 0; i--) {
+          if (rawDecisions[i]?.action === "ENTER") rawDecisions.splice(i, 1);
+        }
+      }
+
       function gateHotWindowEntry(): Effect.Effect<void, never> {
         return Effect.gen(function* () {
+          // Research isolation: hot-window entries never mix into the SOL
+          // deep-bid research book.
+          if (solBidResearch) {
+            removeRawEnterDecisions();
+            return;
+          }
           if (!hotLane?.some((decision) => decision.action === "ENTER")) return;
           let rejected = !checkEnterPoolEligibility(true);
           rejected = yield* checkEnterWalletReadGate(rejected);
@@ -16346,11 +16648,7 @@ export const program = Effect.gen(function* () {
           rejected = yield* checkEnterBackoffGate(rejected);
           rejected = yield* checkEnterCooldownGate(rejected);
           rejected = yield* checkEnterWashGate(rejected);
-          if (rejected) {
-            for (let i = rawDecisions.length - 1; i >= 0; i--) {
-              if (rawDecisions[i]?.action === "ENTER") rawDecisions.splice(i, 1);
-            }
-          }
+          if (rejected) removeRawEnterDecisions();
         });
       }
       yield* gateHotWindowEntry();
@@ -16382,6 +16680,7 @@ export const program = Effect.gen(function* () {
           const faMaxPositions = config.fallenAngelMaxPositions ?? 2;
           if (
             config.fallenAngelEnabled !== true ||
+            solBidResearch ||
             faSignal === undefined ||
             openFaPositions >= faMaxPositions
           ) {
@@ -17033,8 +17332,62 @@ export const program = Effect.gen(function* () {
         }
 
         // Launch dispatch: sizing + allocation + net-gate + token-risk + ENTER push.
+        function recordSolBidResearchEntryReject(
+          reason: string,
+        ): Effect.Effect<{ readonly rejected: true; readonly tag: string }, never> {
+          return Effect.gen(function* () {
+            console.info(reason, { pool: poolAddress });
+            yield* audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId,
+                poolAddress,
+                action: "ENTER",
+                confidence: 0,
+                reasoning: reason,
+                metrics,
+                riskResult: { approved: false, reason },
+                executed: false,
+                paperTrading: config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return { rejected: true, tag: "" } as const;
+          });
+        }
+
+        function resolveSolBidResearchEntryGate(): Effect.Effect<
+          { readonly rejected: boolean; readonly tag: string },
+          never
+        > {
+          if (!solBidResearch) return Effect.succeed({ rejected: false, tag: "" });
+          if (pool.tokenY !== SOL_MINT) {
+            return recordSolBidResearchEntryReject(
+              `[sol-bid-research] ENTER skipped — quote leg ${pool.tokenYSymbol} (${pool.tokenY}) is not SOL; the deep-bid lane is SOL-quoted only`,
+            );
+          }
+          const band = resolveRunnerBandGeometry(config, pool.binStep);
+          if (!band.ok) {
+            return recordSolBidResearchEntryReject(
+              `[sol-bid-research] ENTER skipped — ${band.reason}`,
+            );
+          }
+          const researchBand = band.researchBand;
+          if (researchBand === null) return Effect.succeed({ rejected: false, tag: "" });
+          const depthPct = (
+            (config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT) * 100
+          ).toFixed(0);
+          const feasibility = researchBand.onchainFeasible ? "" : " live-infeasible>70";
+          return Effect.succeed({
+            rejected: false,
+            tag: ` [sol-bid-research depth=${depthPct}% width=${researchBand.binCount} bins${feasibility}]`,
+          });
+        }
+
         function dispatchLaunchEnter(): Effect.Effect<boolean, never> {
           return Effect.gen(function* () {
+            const solBidGate = yield* resolveSolBidResearchEntryGate();
+            if (solBidGate.rejected) return true;
+            const solBidReasonTag = solBidGate.tag;
             const rawLaunchSizeUsd = launchEntrySizeUsd({
               walletUsd: walletBalanceUsd,
               poolTvlUsd: pool.tvlUsd,
@@ -17250,20 +17603,22 @@ export const program = Effect.gen(function* () {
                   // vote), but provenance-aware: launch pools are datapi in
                   // practice, yet a modeled ratio must never vote here.
                   confidence: entryConfidenceForMetrics(metrics, { confBoost: 0 }),
-                  reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}${mintCapResult.tag}`,
+                  reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}${mintCapResult.tag}${solBidReasonTag}`,
                   positionSizeUsd: launchAllocation.adjustedDepositUsd,
                   positionMode: "launch",
                   // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
                   // defaulting to the global ENTRY_STRATEGY_TYPE): the
                   // execution tail honors per-decision specs, so launch
                   // runners can run a different curve than the normal lane
-                  // in the same process.
-                  entryStrategySpec: resolveEntryStrategySpec(
-                    config.launchEntryStrategyType ?? config.entryStrategyType,
-                    volatilityStddev,
-                    config.volatilityExitStddev,
-                    netDriftBins,
-                  ),
+                  // in the same process. Research lane forces flat spot.
+                  entryStrategySpec: solBidResearch
+                    ? "spot"
+                    : resolveEntryStrategySpec(
+                        config.launchEntryStrategyType ?? config.entryStrategyType,
+                        volatilityStddev,
+                        config.volatilityExitStddev,
+                        netDriftBins,
+                      ),
                 });
                 // Consume the ENTER slot: the launch branch pushed the
                 // decision, so the normal ENTER below must not duplicate.
@@ -17332,6 +17687,10 @@ export const program = Effect.gen(function* () {
 
         function evaluateNormalEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
           if (enterGateRejected) return Effect.succeed(true);
+          // Paper-only SOL deep-bid research profile: only the research
+          // launch/runner lane may open positions; the normal lane stays
+          // silent so the isolated research book never mixes strategies.
+          if (solBidResearch) return Effect.succeed(true);
           // Final normal ENTER push (sized + vetted): builds the decision in
           // statements so TA shape/dip fields attach only when present.
           function pushNormalEnterDecision(args: {
@@ -18629,39 +18988,66 @@ export const program = Effect.gen(function* () {
           }
 
           // Dispatch derived values: candidate id + runner-lane entry shape.
+          function researchRunnerLaunchEligible(): boolean {
+            return (
+              solBidResearchActive(config.solBidResearchEnabled, config.paperTrading) &&
+              decision.positionMode === "launch" &&
+              (launchScanPools.has(poolAddress) || isMarketRunner(poolAddress))
+            );
+          }
+
+          function resolveRunnerEntryDipOffset(
+            runnerLaunchEntry: boolean,
+            runnerBand: RunnerBandGeometryResult | null,
+          ): number {
+            if (!runnerLaunchEntry) return decision.entryDipOffsetBins ?? 0;
+            return runnerBand?.ok === true ? runnerBand.dipOffsetBins : 0;
+          }
+          function resolveRunnerEntrySingleSided(
+            runnerLaunchEntry: boolean,
+            entryDipOffsetBins: number,
+          ): EntrySingleSidedSide | undefined {
+            if (runnerLaunchEntry) return entryDipOffsetBins !== 0 ? "y" : undefined;
+            const side = decision.entrySingleSidedSide;
+            return side === "x" || side === "y" ? side : undefined;
+          }
+          function resolveRunnerEntryHalfWidth(
+            runnerLaunchEntry: boolean,
+            runnerBand: RunnerBandGeometryResult | null,
+          ): number {
+            return runnerLaunchEntry && runnerBand?.ok === true
+              ? runnerBand.halfWidthBins
+              : rangeHalfWidth;
+          }
           function resolveDispatchDerived() {
             const autonomousCandidateId = autonomousExecution
               ? findEligibleAutonomousCandidateId(autonomousCandidates, poolAddress)
               : undefined;
-
             // Runner mode (Heart Attack): LAUNCH-lane ENTERs anchor the range
             // below the active bin (a below-market bid ladder that fills on
             // shakeouts) with a tight half-width band, clamped to the same
             // full-range cap as the normal entry. Zero offset when off or the
             // decision is not a launch entry — the conservative lane is unchanged.
-            const runnerLaunchEntry = isRunnerLaunchEntry(
-              config.launchRunnerModeEnabled,
-              decision.positionMode,
-              launchScanPools.has(poolAddress),
-              isMarketRunner(poolAddress),
+            // Paper SOL deep-bid research: same lane, deep flat band geometry.
+            const runnerLaunchEntry =
+              isRunnerLaunchEntry(
+                config.launchRunnerModeEnabled,
+                decision.positionMode,
+                launchScanPools.has(poolAddress),
+                isMarketRunner(poolAddress),
+              ) || researchRunnerLaunchEligible();
+            const runnerBand = runnerLaunchEntry
+              ? resolveRunnerBandGeometry(config, pool.binStep)
+              : null;
+            const entryDipOffsetBins = resolveRunnerEntryDipOffset(runnerLaunchEntry, runnerBand);
+            const entrySingleSidedSide = resolveRunnerEntrySingleSided(
+              runnerLaunchEntry,
+              entryDipOffsetBins,
             );
-            const entryDipOffsetBins = runnerLaunchEntry
-              ? resolveRunnerDipOffset(pool.binStep, config.launchRunnerDipPct)
-              : (decision.entryDipOffsetBins ?? 0);
-            const entrySingleSidedSide: EntrySingleSidedSide | undefined = runnerLaunchEntry
-              ? entryDipOffsetBins !== 0
-                ? "y"
-                : undefined
-              : decision.entrySingleSidedSide === "x" || decision.entrySingleSidedSide === "y"
-                ? decision.entrySingleSidedSide
-                : undefined;
-            const effectiveEntryHalfWidth = runnerLaunchEntry
-              ? clampRunnerHalfWidth(
-                  entryDipOffsetBins,
-                  config.launchRunnerHalfWidthBins,
-                  config.maxRebalanceRangeBins,
-                )
-              : rangeHalfWidth;
+            const effectiveEntryHalfWidth = resolveRunnerEntryHalfWidth(
+              runnerLaunchEntry,
+              runnerBand,
+            );
             return {
               autonomousCandidateId,
               entryDipOffsetBins,
@@ -19216,6 +19602,9 @@ export const program = Effect.gen(function* () {
       // Idle-redeploy site: capture a vetted-but-capped pool + dispatch the pass.
       function runIdleRedeploySite(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
+          // Research isolation: idle redeploy is a normal-lane path; the
+          // SOL deep-bid research book only holds research lane positions.
+          if (solBidResearch) return;
           // Idle-redeploy capture: the per-pool position cap skipped the ENTER
           // slot entirely. A pool that still passes the candidate conditions +
           // score keeps the pass's ranking honest; dispatch is structurally
@@ -19392,6 +19781,26 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      /**
+       * Launch lifecycle dispatch for the research lane: an unfilled SOL deep
+       * bid only reprices upward (chase-up) — never exit/cancel on pool-fee
+       * decay before the bid fills. Once filled, the ex-ante launch lifecycle
+       * owns the exhaustion exit and its 1h-fee peak starts at the fill cycle
+       * (no lookahead, no stale pre-fill peak).
+       */
+      function evaluateLaunchLifecycleForPosition(
+        pos: PositionRecord,
+      ): Effect.Effect<LifecycleExit | null, never> {
+        if (!(solBidResearch && pos.positionMode === "launch")) {
+          return Effect.succeed(evaluateLaunchExit(pos, measureLaunchFees1h(pos)));
+        }
+        return Effect.gen(function* () {
+          const filled = yield* paperSolBidFilled(pos);
+          if (!filled) return null;
+          return evaluateLaunchExit(pos, measureLaunchFees1h(pos));
+        });
+      }
+
       // Phase 1: per-position EXIT evaluation.
       function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
@@ -19420,8 +19829,7 @@ export const program = Effect.gen(function* () {
             if (hotLane !== null && pos.positionMode === "hot-window") continue;
             const ilDominance = computeIlDominance(pos);
             const faLifecycle = evaluateFallenAngelExit(pos);
-            const launchFees = measureLaunchFees1h(pos);
-            const launchLifecycle = evaluateLaunchExit(pos, launchFees);
+            const launchLifecycle = yield* evaluateLaunchLifecycleForPosition(pos);
             const tpTargetLifecycle = evaluateTpTargetExit(pos);
             const decision = yield* decidePositionExit(
               pos,

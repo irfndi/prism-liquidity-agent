@@ -301,6 +301,13 @@ export interface TaExhaustionNetPnlInput {
   readonly harvestCostUsd?: number | undefined;
   readonly conversionCostPct?: number | undefined;
   readonly txCostUsd?: number | undefined;
+  /**
+   * Optional pre-resolved close cost from the same selected model the
+   * settlement path will debit (e.g. the paper SOL deep-bid single-exit-leg
+   * X-only model). When provided it replaces the generic paper/live close-cost
+   * calculation for this projection; undefined preserves generic behavior.
+   */
+  readonly closeCostsUsd?: number | undefined;
 }
 
 /**
@@ -331,7 +338,10 @@ export function taExhaustionNetPnlUsd(input: TaExhaustionNetPnlInput): number {
     input.depositedUsd -
     (input.rebalanceCostsUsd ?? 0);
   if (!Number.isFinite(gross)) return Number.NaN;
-  return gross - taCloseCostsUsd(input, taAgeDays(input.ageMs));
+  const ageDays = taAgeDays(input.ageMs);
+  const closeCostsUsd =
+    input.closeCostsUsd === undefined ? taCloseCostsUsd(input, ageDays) : input.closeCostsUsd;
+  return gross - closeCostsUsd;
 }
 
 function taAgeDays(ageMs: number): number {

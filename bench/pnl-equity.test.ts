@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   clmmPositionValue,
   computePortfolioEquity,
+  paperClmmMarkDetailsUsd,
   paperClmmMarkUsd,
   type PaperClmmMarkInput,
 } from "../engine/pnl.js";
@@ -288,5 +289,131 @@ describe("paperClmmMarkUsd", () => {
       valuationAnchorValueUsd: before!,
     });
     expect(after).toBeCloseTo(before!, 6);
+  });
+});
+
+describe("paperClmmMarkUsd single-sided outside anchor (paper SOL deep-bid research)", () => {
+  // Deep flat SOL bid: anchor at active bin 5000 above the band [4875, 4999]
+  // (binStep 100 = 1%/bin) funded 100% quote Y ($1,000).
+  const deepBid = {
+    depositedUsd: 1000,
+    entryPriceUsd: 1,
+    anchorBinId: 5000,
+    currentPrice: 1,
+    lowerBinId: 4875,
+    upperBinId: 4999,
+    binStep: 100,
+    entryAmountXUsd: 0,
+    entryAmountYUsd: 1000,
+    valuationAnchorPriceUsd: 1,
+    valuationAnchorBinId: 5000,
+    valuationAnchorValueUsd: 1000,
+    allowSingleSidedOutsideAnchor: true,
+  } satisfies PaperClmmMarkInput;
+
+  it("fails open (null) for an outside anchor unless the research flag is on", () => {
+    const { allowSingleSidedOutsideAnchor: _allow, ...withoutFlag } = deepBid;
+    expect(paperClmmMarkUsd(withoutFlag)).toBeNull();
+    expect(paperClmmMarkUsd(deepBid)).toBeCloseTo(1000, 6);
+  });
+
+  it("marks unfilled quote flat at the anchor and converts Y->X on a dip", () => {
+    const atEntry = paperClmmMarkDetailsUsd(deepBid);
+    expect(atEntry).not.toBeNull();
+    expect(atEntry!.totalUsd).toBeCloseTo(1000, 6);
+    expect(atEntry!.xLegUsd).toBeCloseTo(0, 6);
+    expect(atEntry!.yLegUsd).toBeCloseTo(1000, 6);
+
+    const shallow = paperClmmMarkDetailsUsd({ ...deepBid, currentPrice: 0.92 });
+    expect(shallow).not.toBeNull();
+    expect(shallow!.totalUsd).toBeLessThan(1000);
+    expect(shallow!.totalUsd).toBeGreaterThan(990);
+    expect(shallow!.xLegUsd).toBeGreaterThan(0);
+    expect(shallow!.yLegUsd).toBeGreaterThan(0);
+    expect(shallow!.xLegUsd + shallow!.yLegUsd).toBeCloseTo(shallow!.totalUsd, 6);
+
+    const deep = paperClmmMarkDetailsUsd({ ...deepBid, currentPrice: 0.2 });
+    expect(deep).not.toBeNull();
+    expect(deep!.totalUsd).toBeLessThan(shallow!.totalUsd);
+    expect(deep!.xLegUsd).toBeCloseTo(deep!.totalUsd, 6);
+    expect(deep!.yLegUsd).toBeCloseTo(0, 6);
+    expect(paperClmmMarkUsd({ ...deepBid, currentPrice: 0.2 })).toBeCloseTo(deep!.totalUsd, 6);
+  });
+
+  it("reprices the deep-bid mark and legs by the quote USD ratio", () => {
+    const base = paperClmmMarkDetailsUsd({
+      ...deepBid,
+      currentPrice: 0.92,
+      valuationAnchorQuotePriceUsd: 100,
+      currentQuotePriceUsd: 200,
+    });
+    const unaudited = paperClmmMarkDetailsUsd({ ...deepBid, currentPrice: 0.92 });
+    expect(base).not.toBeNull();
+    expect(unaudited).not.toBeNull();
+    expect(base!.totalUsd).toBeCloseTo(unaudited!.totalUsd * 2, 6);
+    expect(base!.xLegUsd).toBeCloseTo(unaudited!.xLegUsd * 2, 6);
+    expect(base!.yLegUsd).toBeCloseTo(unaudited!.yLegUsd * 2, 6);
+  });
+
+  it("fails closed on non-single-sided legs for an outside anchor", () => {
+    expect(
+      paperClmmMarkUsd({
+        ...deepBid,
+        entryAmountXUsd: 500,
+        entryAmountYUsd: 500,
+      }),
+    ).toBeNull();
+    expect(
+      paperClmmMarkUsd({
+        ...deepBid,
+        entryAmountXUsd: undefined,
+        entryAmountYUsd: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  it("scales both leg values by the HODL clamp so they sum to the total mark", () => {
+    // Reviewer-vector: HODL clamp reduces the scalar mark; unclamped legs used
+    // to exceed the reported total.
+    const details = paperClmmMarkDetailsUsd({
+      depositedUsd: 1000,
+      entryPriceUsd: 1,
+      anchorBinId: 0,
+      currentPrice: 1.005,
+      lowerBinId: -1,
+      upperBinId: 2,
+      binStep: 100,
+      valuationAnchorPriceUsd: 1,
+      valuationAnchorBinId: 0,
+      valuationAnchorValueUsd: 1000,
+    });
+    expect(details).not.toBeNull();
+    expect(details!.totalUsd).toBeCloseTo(1002.5, 6);
+    expect(details!.xLegUsd + details!.yLegUsd).toBeCloseTo(details!.totalUsd, 6);
+    expect(details!.xLegUsd + details!.yLegUsd).toBeLessThan(details!.totalUsd + 1e-9);
+  });
+
+  it("prices a single-sided X offer above market when anchored below its range", () => {
+    const above = {
+      depositedUsd: 1000,
+      entryPriceUsd: 1,
+      anchorBinId: 5000,
+      currentPrice: 1,
+      lowerBinId: 5001,
+      upperBinId: 5125,
+      binStep: 100,
+      entryAmountXUsd: 1000,
+      entryAmountYUsd: 0,
+      valuationAnchorPriceUsd: 1,
+      valuationAnchorBinId: 5000,
+      valuationAnchorValueUsd: 1000,
+      allowSingleSidedOutsideAnchor: true,
+    } satisfies PaperClmmMarkInput;
+    const atEntry = paperClmmMarkDetailsUsd(above);
+    expect(atEntry).not.toBeNull();
+    expect(atEntry!.totalUsd).toBeCloseTo(1000, 6);
+    expect(atEntry!.xLegUsd).toBeCloseTo(1000, 6);
+    expect(atEntry!.yLegUsd).toBeCloseTo(0, 6);
+    expect(paperClmmMarkUsd({ ...above, allowSingleSidedOutsideAnchor: false })).toBeNull();
   });
 });

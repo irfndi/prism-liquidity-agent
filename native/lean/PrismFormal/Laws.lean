@@ -1135,3 +1135,39 @@ theorem known_mark_trigger_fires_exit : (mark_exit_fires (true) (true)) = true :
 theorem known_mark_quiet_does_not_fire_exit : (mark_exit_fires (true) (false)) = false := by decide
 
 theorem mark_exit_iff_known_and_triggered : ∀ (metricKnown exitCondition : Bool), (mark_exit_fires (metricKnown) (exitCondition)) = (metricKnown && exitCondition) := by decide
+
+/-! ## Paper-only SOL deep-bid research lane -/
+
+theorem sol_bid_research_never_live : ∀ (enabled : Bool), (sol_bid_research_active (enabled) (false)) = false := by decide
+
+theorem sol_bid_research_requires_enabled : ∀ (paperTrading : Bool), (sol_bid_research_active (false) (paperTrading)) = false := by decide
+
+theorem sol_bid_research_active_paper : (sol_bid_research_active (true) (true)) = true := by decide
+
+theorem sol_bid_research_active_iff : ∀ (enabled paperTrading : Bool), (sol_bid_research_active (enabled) (paperTrading)) = (enabled && paperTrading) := by decide
+
+theorem sol_bid_width_zero_rejected : ∀ (maxWidth : Nat), (sol_bid_width_ok (0) (maxWidth)) = false := by intro maxWidth; rfl
+
+theorem sol_bid_width_at_cap_ok : (sol_bid_width_ok (63) (70)) = true := by decide
+
+theorem sol_bid_width_over_cap_rejected : (sol_bid_width_ok (71) (70)) = false := by decide
+
+theorem sol_bid_width_exact_required_only : ∀ (required maxWidth : Nat), (sol_bid_width_ok (required) (maxWidth)) = true → 0 < required ∧ required ≤ maxWidth := by intro required maxWidth h; simp [sol_bid_width_ok] at h; exact h
+
+theorem sol_bid_fill_in_band_proves : ∀ (fees observed : Bool), (sol_bid_fill_evidence (true) (fees) (observed)) = true := by decide
+
+theorem sol_bid_fill_fees_proves : ∀ (inBand observed : Bool), (sol_bid_fill_evidence (inBand) (true) (observed)) = true := by decide
+
+theorem sol_bid_fill_observed_proves : ∀ (inBand fees : Bool), (sol_bid_fill_evidence (inBand) (fees) (true)) = true := by decide
+
+theorem sol_bid_fill_no_evidence_unfilled : (sol_bid_fill_evidence (false) (false) (false)) = false := by decide
+
+theorem sol_bid_fill_evidence_iff : ∀ (inBand fees observed : Bool), (sol_bid_fill_evidence (inBand) (fees) (observed)) = (inBand || fees || observed) := by decide
+
+theorem sol_bid_close_cost_zero_size : ∀ (x f a h s cv tx : Nat), (sol_bid_close_cost_c (0) (x) (f) (a) (h) (s) (cv) (tx)) = 0 := by intro x f a h s cv tx; rfl
+
+theorem sol_bid_close_cost_model_vector : (sol_bid_close_cost_c (10000) (5000) (400) (200) (1) (300) (500) (500)) = 173 := by decide
+
+theorem sol_bid_close_cost_no_x_no_swap : (sol_bid_close_cost_c (10000) (0) (400) (200) (1) (300) (500) (0)) = 22 := by decide
+
+theorem sol_bid_close_cost_unfilled_quote_no_swap : (sol_bid_close_cost_c (10000) (0) (0) (0) (1) (1000) (0) (0)) = 0 := by decide

@@ -51,8 +51,8 @@ describe("shipped profiles vs config-service", () => {
   it("every profile key is read by config-service (no dead knobs)", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
-    // Non-vacuous: the eight shipped TOML profiles actually parse entries.
-    expect(profileFiles()).toHaveLength(8);
+    // Non-vacuous: the nine shipped TOML profiles actually parse entries.
+    expect(profileFiles()).toHaveLength(9);
     for (const rel of profileFiles()) {
       expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
     }
@@ -105,5 +105,27 @@ describe("shipped profiles vs config-service", () => {
   it("autonomous-shadow profile pins shadow mode explicitly", () => {
     const entries = parseProfile("profiles/paper-autonomous-shadow.toml");
     expect(entries.get("AUTONOMOUS_TOKEN_MODE")).toBe("shadow");
+  });
+
+  it("sol-bid research profile is paper-only and selects the deep-bid lane", () => {
+    const entries = parseProfile("profiles/paper-sol-bid.toml");
+    expect(entries.get("PAPER_TRADING")).toBe("true");
+    expect(entries.get("SOL_BID_RESEARCH_ENABLED")).toBe("true");
+    expect(entries.get("LAUNCH_RUNNER_MODE_ENABLED")).toBe("true");
+    expect(entries.get("LAUNCH_SCAN_ENABLED")).toBe("true");
+    expect(entries.get("LAUNCH_EXECUTION_ENABLED")).toBe("true");
+    expect(entries.get("MARKET_SCAN_RUNNER_ENABLED")).toBe("true");
+    expect(entries.get("RUNNER_CHASE_UP_ENABLED")).toBe("true");
+    expect(entries.get("RUNNER_RELIST_ABOVE_ENABLED")).toBe("false");
+    expect(entries.get("LAUNCH_RUNNER_SCALE_IN_ENABLED")).toBe("false");
+    expect(entries.get("LAUNCH_WINNER_SCALE_IN_ENABLED")).toBe("false");
+    expect(entries.get("HOT_WINDOW_ENABLED")).toBe("false");
+    expect(entries.get("FALLEN_ANGEL_ENABLED")).toBe("false");
+    expect(entries.get("MARKET_SCAN_ROTATION_ENABLED")).toBe("false");
+    expect(entries.get("IDLE_REDEPLOY_ENABLED")).toBe("false");
+    expect(entries.get("ENTRY_STRATEGY_TYPE")).toBe("spot");
+    expect(entries.get("LAUNCH_ENTRY_STRATEGY_TYPE")).toBe("spot");
+    expect(entries.get("ENABLE_SNAPSHOT_CAPTURE")).toBe("true");
+    expect(Number(entries.get("SOL_BID_RESEARCH_DEPTH_PCT"))).toBeGreaterThan(0);
   });
 });

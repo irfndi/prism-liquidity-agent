@@ -1013,3 +1013,36 @@ def enter_gate (metricKnown : Bool) (metricPasses : Bool) : Bool :=
 mark-based exit (unknown values must not drive exits). -/
 def mark_exit_fires (metricKnown : Bool) (exitCondition : Bool) : Bool :=
   metricKnown && exitCondition
+
+/-! ## Paper-only SOL deep-bid research lane
+
+`engine/sol-bid-research.ts`: paper-only gate, band width feasibility, fill
+evidence, and single-exit-leg close costs (quote SOL is never swapped). -/
+
+/-- Paper-only SOL deep-bid research lane: runs only when explicitly enabled
+AND the process is in paper trading. -/
+def sol_bid_research_active (enabled paperTrading : Bool) : Bool :=
+  enabled && paperTrading
+
+/-- A deep bid band is width-feasible only for a positive required bin count
+within the configured maximum. -/
+def sol_bid_width_ok (required maxWidth : Nat) : Bool :=
+  decide (0 < required) && decide (required ≤ maxWidth)
+
+/-- Paper fill evidence: band touched/gapped below the upper edge, positive
+booked fees, or a positive in-range snapshot since the current anchor. -/
+def sol_bid_fill_evidence (in_band feesPositive observed : Bool) : Bool :=
+  in_band || feesPositive || observed
+
+/-- SOL deep-bid paper close costs in cents: ONE exit swap leg on the acquired
+token-X value (quote SOL is never swapped) plus two txs, harvest over age, and
+conversion on gross fees. Zero/unmeasurable size costs 0. Mirrors
+`solBidPaperCloseCostsUsd` with cent quantization. -/
+def sol_bid_close_cost_c
+    (size_c x_leg_c fees_c age_hundredths harvest_c exit_swap_bps conversion_bps
+      tx_milli_c : Nat) : Nat :=
+  match size_c with
+  | 0 => 0
+  | _ + 1 =>
+      ((exit_swap_bps * x_leg_c) / 10000 + (2 * tx_milli_c) / 1000) +
+        ((harvest_c * age_hundredths) / 100 + (conversion_bps * fees_c) / 10000)

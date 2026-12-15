@@ -101,6 +101,26 @@ describe("TA-exhaustion projected P&L (net of modeled close costs)", () => {
     expect(net).toBeCloseTo(12 - (2 * 0.005 * 1_000 + 2 * 0.001 + 0.05 * 10), 6);
   });
 
+  it("uses a pre-resolved close-cost model override when supplied (research X-leg model)", () => {
+    const base = {
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      cumulativeFeesClaimedUsd: 0.5,
+      cumulativeRewardsClaimedUsd: 0,
+      ageMs: 3_600_000,
+      paperTrading: true,
+      swapCostPct: 0.005,
+    };
+    // Generic round-trip count would debit ~$1 > $0.50 fees; the supplied
+    // research close cost (unfilled quote bid, X-leg $0) keeps the close
+    // profitable by exactly the override.
+    const generic = taExhaustionNetPnlUsd(base);
+    expect(generic).toBeLessThan(0);
+    const withOverride = taExhaustionNetPnlUsd({ ...base, closeCostsUsd: 0.027 });
+    expect(withOverride).toBeCloseTo(0.5 - 0.027, 6);
+    expect(withOverride).toBeGreaterThan(0);
+  });
+
   it("adds pending live fees and rewards the close sweeps (unreadable → unknown)", () => {
     const base = {
       depositedUsd: 1_000,

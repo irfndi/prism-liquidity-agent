@@ -487,8 +487,10 @@ box"; below v2 the version gate refuses to apply until a human passes
 lane capital-curve experiment: $300 paper portfolio, $50 tickets, mint-runner
 exemption on, expected-profit priced over a 1h hold),
 `profiles/paper-fallen-angel.toml`, `profiles/paper-rotation.toml`,
-`profiles/paper-autonomous-shadow.toml`, and `profiles/paper-recovery.toml`
-(DRAFT — requires `prism config profile --force`).
+`profiles/paper-autonomous-shadow.toml`, `profiles/paper-recovery.toml`
+(DRAFT — requires `prism config profile --force`), and `profiles/paper-sol-bid.toml`
+(PAPER-ONLY SOL deep-bid research lane; config load dies outside
+`PAPER_TRADING=true`, isolated profile dir — engine `sol-bid-research.ts`).
 
 ## Common gotchas
 

@@ -798,6 +798,18 @@ export interface AppConfig {
   readonly toxicGapEnabled?: boolean;
   readonly toxicGapMaxReferenceAgeMs?: number;
   readonly toxicGapExcessThresholdBps?: number;
+  /**
+   * Paper-only SOL deep-bid research lane (decoded SOL-only bot playbook).
+   * Master switch; config load DIES when enabled outside PAPER_TRADING so a
+   * research profile can never run its lane live. Default false.
+   */
+  readonly solBidResearchEnabled?: boolean;
+  /** Lower-edge price drop from the active bin for the deep flat bid band
+   *  (fraction; default 0.71, bounded 0.05..0.95). */
+  readonly solBidResearchDepthPct?: number;
+  /** Modeled Jupiter exit shortfall on the acquired token-X leg only
+   *  (fraction; default 0.03, bounded 0..0.5). Paper research close cost. */
+  readonly solBidResearchExitSwapCostPct?: number;
   /** Runner mode (Heart Attack) knobs — launch entries anchored below market
    *  with shakeout-tolerant stops. OFF by default. */
   readonly launchRunnerModeEnabled?: boolean;
@@ -1670,6 +1682,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SNAPSHOT_RETENTION_DAYS",
   "SOLANA_RPC_FALLBACK_URL",
   "SOLANA_RPC_URL",
+  "SOL_BID_RESEARCH_DEPTH_PCT",
+  "SOL_BID_RESEARCH_ENABLED",
+  "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT",
   "SOL_DAILY_DRAWDOWN_ENABLED",
   "SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED",
   "SOL_GAS_RESERVE_LAMPORTS",
@@ -2259,6 +2274,26 @@ function loadSystemOneSettings(): Effect.Effect<SystemOneSettings> {
   });
 }
 
+/** Paper-only guard for the SOL deep-bid research lane (dies outside paper). */
+function assertSolBidResearchPaperOnly(
+  solBidResearchEnabled: boolean,
+  paperTrading: boolean,
+): Effect.Effect<void> {
+  if (!solBidResearchEnabled || paperTrading) return Effect.void;
+  return Effect.die(
+    new ConfigError({
+      message:
+        "SOL_BID_RESEARCH_ENABLED is paper-only and requires PAPER_TRADING=true (or disable the research lane)",
+      issues: [
+        {
+          path: "SOL_BID_RESEARCH_ENABLED",
+          message: "Research lane cannot run outside paper trading",
+        },
+      ],
+    }),
+  );
+}
+
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -2447,6 +2482,23 @@ const loadConfig = Effect.gen(function* () {
   const paperPortfolioUsd = yield* validatedNumber("PAPER_PORTFOLIO_USD", 1, 10_000);
   const minBinUtilization = yield* validatedNumber("MIN_BIN_UTILIZATION", 0, 0.3, 1);
   const maxRebalanceRangeBins = yield* validatedNumber("MAX_REBALANCE_RANGE_BINS", 1, 200, 200);
+  // Paper-only SOL deep-bid research lane (engine/sol-bid-research.ts). The
+  // hard paper-only guard dies at config load when the switch is on outside
+  // PAPER_TRADING — the research profile can never run a live strategy.
+  const solBidResearchEnabled = yield* validatedBoolean("SOL_BID_RESEARCH_ENABLED", false);
+  const solBidResearchDepthPct = yield* validatedNumber(
+    "SOL_BID_RESEARCH_DEPTH_PCT",
+    0.05,
+    0.71,
+    0.95,
+  );
+  const solBidResearchExitSwapCostPct = yield* validatedNumber(
+    "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT",
+    0,
+    0.03,
+    0.5,
+  );
+  yield* assertSolBidResearchPaperOnly(solBidResearchEnabled, paperTrading);
   const watchlistPoolsRaw = yield* Config.String("WATCHLIST_POOLS").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -3943,6 +3995,9 @@ const loadConfig = Effect.gen(function* () {
     toxicGapExcessThresholdBps,
     launchVolumeDecayExitPct,
     launchExitDrawdownPct,
+    solBidResearchEnabled,
+    solBidResearchDepthPct,
+    solBidResearchExitSwapCostPct,
     launchRunnerModeEnabled,
     launchRunnerDipPct,
     launchRunnerDrawdownPct,

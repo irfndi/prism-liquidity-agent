@@ -126,6 +126,12 @@ import {
   toMilli,
   toNat,
 } from "./lean-parity-harness.js";
+import {
+  solBidObservationIsFilled,
+  solBidPaperCloseCostsUsd,
+  solBidResearchActive,
+  solBidWidthFeasible,
+} from "../engine/sol-bid-research.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -3618,5 +3624,131 @@ describeIf("lean parity orca paper lane", () => {
     expect(runLeanNat("K.orca_close_costs_c(10000n, 400n, 200n, 1n, 50n, 500n, 100n)")).toBe(
       BigInt(Math.round(tsCosts * 100)),
     );
+  });
+});
+function solBidBoolLit(value: boolean): string {
+  return value ? "True{}" : "False{}";
+}
+
+describeIf("lean parity sol-bid research lane", () => {
+  const gateVectors = [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const;
+  const widthVectors = [
+    [0, 70],
+    [1, 70],
+    [63, 70],
+    [70, 70],
+    [71, 70],
+    [3, 2],
+  ] as const;
+  const fillVectors = [
+    [false, false, false],
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+    [true, true, true],
+  ] as const;
+  const closeCostVectors = [
+    {
+      sizeUsd: 100,
+      xLegUsd: 50,
+      feesUsd: 4,
+      ageDays: 2,
+      harvestCostUsd: 0.01,
+      exitSwapCostPct: 0.03,
+      conversionCostPct: 0.05,
+      txCostUsd: 0.005,
+    },
+    {
+      sizeUsd: 100,
+      xLegUsd: 0,
+      feesUsd: 0,
+      ageDays: 0,
+      harvestCostUsd: 0.01,
+      exitSwapCostPct: 0.03,
+      conversionCostPct: 0.05,
+      txCostUsd: 0.005,
+    },
+    {
+      sizeUsd: 100,
+      xLegUsd: 0,
+      feesUsd: 4,
+      ageDays: 2,
+      harvestCostUsd: 0.01,
+      exitSwapCostPct: 0.3,
+      conversionCostPct: 0.05,
+      txCostUsd: 0,
+    },
+    {
+      sizeUsd: 0,
+      xLegUsd: 50,
+      feesUsd: 4,
+      ageDays: 2,
+      harvestCostUsd: 0.01,
+      exitSwapCostPct: 0.03,
+      conversionCostPct: 0.05,
+      txCostUsd: 0.005,
+    },
+  ] as const;
+
+  it("paper-only gate matches TS", () => {
+    for (const [enabled, paper] of gateVectors) {
+      const args = `${solBidBoolLit(enabled)}, ${solBidBoolLit(paper)}`;
+      expect(runLeanBool(`K.sol_bid_research_active(${args})`)).toBe(
+        solBidResearchActive(enabled, paper),
+      );
+    }
+  });
+
+  it("width feasibility matches TS", () => {
+    for (const [required, maxWidth] of widthVectors) {
+      expect(runLeanBool(`K.sol_bid_width_ok(${required}n, ${maxWidth}n)`)).toBe(
+        solBidWidthFeasible(required, maxWidth),
+      );
+    }
+  });
+
+  it("fill evidence matches TS", () => {
+    for (const [inBand, fees, observed] of fillVectors) {
+      const args = [solBidBoolLit(inBand), solBidBoolLit(fees), solBidBoolLit(observed)].join(", ");
+      expect(runLeanBool(`K.sol_bid_fill_evidence(${args})`)).toBe(
+        solBidObservationIsFilled({
+          activeBinId: inBand ? 4_000 : 5_100,
+          upperBinId: 4_999,
+          cumulativeFeesClaimedUsd: fees ? 0.01 : 0,
+          inRangeObservedSinceAnchor: observed,
+        }),
+      );
+    }
+  });
+
+  it("single-exit-leg close-cost kernel matches solBidPaperCloseCostsUsd on exact-cent vectors", () => {
+    for (const v of closeCostVectors) {
+      const ts = solBidPaperCloseCostsUsd({
+        positionSizeUsd: v.sizeUsd,
+        ageDays: v.ageDays,
+        cumulativeGrossFeesUsd: v.feesUsd,
+        exitSwapCostPct: v.exitSwapCostPct,
+        xLegValueUsd: v.xLegUsd,
+        harvestCostUsd: v.harvestCostUsd,
+        conversionCostPct: v.conversionCostPct,
+        txCostUsd: v.txCostUsd,
+      });
+      const args = [
+        toNat(v.sizeUsd),
+        toNat(v.xLegUsd),
+        toNat(v.feesUsd),
+        `${Math.round(v.ageDays * 100)}n`,
+        `${Math.round(v.harvestCostUsd * 100)}n`,
+        `${Math.round(v.exitSwapCostPct * 10_000)}n`,
+        `${Math.round(v.conversionCostPct * 10_000)}n`,
+        `${Math.round(v.txCostUsd * 100_000)}n`,
+      ].join(", ");
+      expect(runLeanNat(`K.sol_bid_close_cost_c(${args})`)).toBe(BigInt(Math.round(ts * 100)));
+    }
   });
 });
