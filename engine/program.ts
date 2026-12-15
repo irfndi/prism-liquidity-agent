@@ -72,8 +72,10 @@ import {
   DEFAULT_ROTATION_APR_MULT,
   MAX_RUNNER_CONFIRM_CYCLES,
   consecutiveAboveFloorObservations,
+  isMarketRunnerAprQualified,
   isMarketRunnerPool,
   lowestAprHeldPosition,
+  runnerDriftGateRejects,
   resolveRotationRunnerSizeUsd,
   runnerObservationMaxGapMs,
   shouldRotate,
@@ -213,6 +215,7 @@ import {
   ENTRY_SIZE_FLOOR_USD,
   isBelowMinTicket,
 } from "./entry-sizing.js";
+import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "./config-conflicts.js";
 import {
   AdapterService,
   StrategyService,
@@ -5957,6 +5960,23 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
   return decision.action === "ENTER" || spendsFreshCapital(decision);
 }
 
+/** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by
+ * an unreachable configured entry cap at the current equity. Never mutates or
+ * loosens the gate. */
+function minTicketCapDetail(
+  config: Pick<AppConfig, "maxEntrySizeUsd" | "maxPerPoolAllocationPct">,
+  minEntrySizeUsd: number,
+  equityUsd: number,
+): string {
+  const conflict = diagnoseMinTicketCap({
+    minEntrySizeUsd,
+    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+    equityUsd,
+  });
+  return conflict === null ? "" : ` (${conflict.message})`;
+}
+
 /** Rotation comparison costs with operator defaults. */
 function resolveRotationCosts(
   harvestCostUsd: number | undefined,
@@ -7520,6 +7540,8 @@ export const program = Effect.gen(function* () {
 
   let scanCount = 0;
   let lastWalletBalanceUsd = config.paperPortfolioUsd;
+  // Latch for the once-per-distinct-state entry-cap config diagnostic.
+  let lastEntryCapWarningKey: string | null = null;
   // Paper-cash ledger: the single paper equity source. Seeded from
   // config.paperPortfolioUsd, then debited per paper ENTER and credited per
   // paper EXIT settlement via the executor hooks below. Sizing,
@@ -9248,10 +9270,11 @@ export const program = Effect.gen(function* () {
       // the effective minimum so a later shrink cannot re-break it).
       const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
+        const capDetail = minTicketCapDetail(config, minEntrySizeUsd, ctx.portfolioValueUsd);
         yield* recordRedeploySkip(
           candidate,
           ctx.cycleId,
-          `[min-ticket] [idle-redeploy] finalized size $${finalRedeploySizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — skipped (size not raised)`,
+          `[min-ticket] [idle-redeploy] finalized size $${finalRedeploySizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — skipped (size not raised)${capDetail}`,
           `[min-ticket] $${finalRedeploySizeUsd.toFixed(2)} < $${minEntrySizeUsd}`,
         );
         return { verdict: "next" } as const;
@@ -10436,6 +10459,37 @@ export const program = Effect.gen(function* () {
         lastWalletBalanceUsd = config.paperTrading
           ? Math.max(paperCashUsd, 0)
           : config.paperPortfolioUsd;
+      }
+      // Entry-cap diagnostic (config × live/paper equity): warn once per
+      // distinct conflict state when MIN_ENTRY_SIZE_USD is unreachable under
+      // the configured ceiling or per-pool allocation cap.
+      const openValueUsd = Array.from(trackedPositions.values()).reduce(
+        (sum, pos) => sum + pos.currentValueUsd,
+        0,
+      );
+      const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
+      const entryCapConflicts = diagnoseEntryCapConflicts({
+        minEntrySizeUsd: config.minEntrySizeUsd,
+        maxEntrySizeUsd: config.maxEntrySizeUsd,
+        maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+        equityUsd: cycleEquityUsd,
+        hotWindowEnabled: config.hotWindowEnabled,
+        hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+        launchScanEnabled: config.launchScanEnabled,
+        launchExecutionEnabled: config.launchExecutionEnabled,
+        launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+        mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
+        mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+      });
+      const entryCapWarningKey = entryCapConflicts.map((conflict) => conflict.code).join(",");
+      if (entryCapConflicts.length > 0 && entryCapWarningKey !== lastEntryCapWarningKey) {
+        lastEntryCapWarningKey = entryCapWarningKey;
+        for (const conflict of entryCapConflicts) {
+          logger.warn(`[entry-cap] ${conflict.message}`, {
+            code: conflict.code,
+            recommendations: conflict.recommendations.join("; "),
+          });
+        }
       }
       // Throughput-throttle surface: unpriced wallet tokens silently shrink
       // portfolioValueUsd (fail-closed), so every ENTER is sized smaller and
@@ -12471,6 +12525,7 @@ export const program = Effect.gen(function* () {
       const poolFeeAprPct = entryGates.poolFeeAprPct;
       const runnerAprOutlier = entryGates.runnerAprOutlier;
       const isMarketRunner = entryGates.isMarketRunner;
+      const isMarketRunnerCandidate = entryGates.isMarketRunnerCandidate;
       const w15Signals = entryGates.w15Signals;
       const mintAuthorityRunnerExempt = entryGates.mintAuthorityRunnerExempt;
       // Fetched this cycle for metrics; paper accrual (#324) values its bin
@@ -15771,10 +15826,14 @@ export const program = Effect.gen(function* () {
                 changePct: known24hPriceChangePct,
                 hasNonMajorLeg: poolHasNonMajorLeg,
               });
-              const driftBreached =
-                netDriftBins <
-                (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
-              if (!(isMarketRunner(poolAddress) && (driftBreached || knownKnife))) {
+              if (
+                !runnerDriftGateRejects({
+                  runnerCandidate: isMarketRunnerCandidate(poolAddress),
+                  netDriftBins,
+                  runnerMinDriftBins: config.marketScanRunnerMinDriftBins,
+                  knownKnife,
+                })
+              ) {
                 return false;
               }
               const knifeReason =
@@ -17477,7 +17536,8 @@ export const program = Effect.gen(function* () {
               const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
               if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
               const sizeUsd = decision.positionSizeUsd ?? 0;
-              const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)`;
+              const capDetail = minTicketCapDetail(config, minEntrySizeUsd, portfolioValueUsd);
+              const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;
               yield* audit
                 .recordDecision({
                   timestamp: Date.now(),
@@ -18535,6 +18595,17 @@ export const program = Effect.gen(function* () {
               runnerMinDriftBins: config.marketScanRunnerMinDriftBins,
             }) &&
             runnerConsecutiveCount >= (config.marketScanRunnerConfirmCycles ?? 2);
+          const isMarketRunnerCandidate = (addr: string): boolean =>
+            !runnerAprOutlier &&
+            isMarketRunnerAprQualified({
+              enabled: config.marketScanRunnerEnabled === true,
+              admittedPools,
+              poolAddress: addr,
+              statsSource: pool.statsSource,
+              feeAprPct: poolFeeAprPct,
+              runnerMinFeeApr: config.marketScanRunnerMinFeeApr,
+            }) &&
+            runnerConsecutiveCount >= (config.marketScanRunnerConfirmCycles ?? 2);
 
           const snap = yield* capturePoolSnapshot(poolAddress, pool, binArray);
           const { previousSnapshot, previousSnapshots, w15Signals } = snap;
@@ -18609,6 +18680,7 @@ export const program = Effect.gen(function* () {
             poolFeeAprPct,
             runnerAprOutlier,
             isMarketRunner,
+            isMarketRunnerCandidate,
             w15Signals,
             mintAuthorityRunnerExempt,
             known24hPriceChangePct,

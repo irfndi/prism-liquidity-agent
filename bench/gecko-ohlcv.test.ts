@@ -208,4 +208,16 @@ describe("getGeckoPoolOhlcv", () => {
     expect(second).toBeNull();
     expect(calls).toBe(1);
   });
+
+  it("opens a process-wide 429 cooldown so later pools fail fast", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response("{}", { status: 429 });
+    };
+    await getGeckoPoolOhlcv("first-429-pool", { fetchImpl });
+    const second = await getGeckoPoolOhlcv("second-after-429-pool", { fetchImpl });
+    expect(second).toBeNull();
+    expect(calls).toBe(1);
+  });
 });

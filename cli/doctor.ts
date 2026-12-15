@@ -35,6 +35,7 @@ import {
   ConfigLive,
 } from "../engine/config-service.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
+import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import { shouldDiscoverPools } from "../engine/pool-policy.js";
 import { loadConfigTomlValues, parseDotEnvText } from "../engine/config-toml.js";
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
@@ -549,6 +550,81 @@ export function checkConfigWarnings(
   );
 }
 
+export interface EntryCapDoctorConfig {
+  readonly paperTrading: boolean;
+  readonly paperPortfolioUsd: number;
+  readonly minEntrySizeUsd?: number | undefined;
+  readonly maxEntrySizeUsd: number;
+  readonly maxPerPoolAllocationPct: number;
+  readonly hotWindowEnabled?: boolean | undefined;
+  readonly hotWindowEntrySizeUsd?: number | undefined;
+  readonly launchScanEnabled?: boolean | undefined;
+  readonly launchExecutionEnabled?: boolean | undefined;
+  readonly launchPositionMaxSizeUsd?: number | undefined;
+  readonly marketScanAllowMintAuthorityRunner?: boolean | undefined;
+  readonly marketScanMintAuthorityRunnerMaxSizeUsd?: number | undefined;
+}
+
+function entryCapPassCheck(
+  config: EntryCapDoctorConfig,
+  minTicket: number,
+  equityUsd: number | undefined,
+): DoctorCheck {
+  const pct = config.maxPerPoolAllocationPct;
+  if (pct <= 0) {
+    return check(
+      "entry-cap",
+      "pass",
+      `MIN_ENTRY_SIZE_USD $${minTicket}: MAX_PER_POOL_ALLOCATION_PCT is 0 — allocation blocks every ENTER`,
+    );
+  }
+  const requiredEquity = minTicket / pct;
+  if (equityUsd !== undefined) {
+    const effectiveCap = Math.min(config.maxEntrySizeUsd, equityUsd * pct);
+    return check(
+      "entry-cap",
+      "pass",
+      `MIN_ENTRY_SIZE_USD $${minTicket}: effective cap $${effectiveCap.toFixed(2)} at configured paper equity $${equityUsd.toFixed(2)} (needs equity >= $${requiredEquity.toFixed(2)})`,
+    );
+  }
+  return check(
+    "entry-cap",
+    "pass",
+    `MIN_ENTRY_SIZE_USD $${minTicket}: needs live equity >= $${requiredEquity.toFixed(2)} at ${(pct * 100).toFixed(0)}% allocation; run 'prism status' to check current equity`,
+  );
+}
+
+/**
+ * Entry-sizing config conflict check (diagnostic only; never changes limits).
+ * Paper mode evaluates against PAPER_PORTFOLIO_USD. Live equity is not read by
+ * the offline doctor — `prism status` and startup/cycle warnings cover the
+ * live equity × allocation interaction.
+ */
+export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
+  const minTicket = config.minEntrySizeUsd ?? 0;
+  if (minTicket <= 0) {
+    return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD disabled (0)");
+  }
+  const equityUsd = config.paperTrading ? config.paperPortfolioUsd : undefined;
+  const conflicts = diagnoseEntryCapConflicts({
+    minEntrySizeUsd: minTicket,
+    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+    equityUsd,
+    hotWindowEnabled: config.hotWindowEnabled,
+    hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+    launchScanEnabled: config.launchScanEnabled,
+    launchExecutionEnabled: config.launchExecutionEnabled,
+    launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+    mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
+    mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+  });
+  if (conflicts.length > 0) {
+    return check("entry-cap", "warn", conflicts.map(formatEntryCapConflict).join(" | "));
+  }
+  return entryCapPassCheck(config, minTicket, equityUsd);
+}
+
 export interface UnknownKeysByLayer {
   readonly layer: string;
   readonly keys: ReadonlyArray<string>;
@@ -634,6 +710,20 @@ async function checkConfig(): Promise<DoctorCheck[]> {
         paperTrading: config.paperTrading,
         autonomousTokenMode: config.autonomousTokenMode,
         fallenAngelEnabled: fallenAngel,
+      }),
+      checkEntryCapConfig({
+        paperTrading: config.paperTrading,
+        paperPortfolioUsd: config.paperPortfolioUsd,
+        minEntrySizeUsd: config.minEntrySizeUsd,
+        maxEntrySizeUsd: config.maxEntrySizeUsd,
+        maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+        hotWindowEnabled: config.hotWindowEnabled,
+        hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+        launchScanEnabled: config.launchScanEnabled,
+        launchExecutionEnabled: config.launchExecutionEnabled,
+        launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+        marketScanAllowMintAuthorityRunner: config.marketScanAllowMintAuthorityRunner,
+        marketScanMintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
       }),
       checkConfigWarnings(),
     ];
