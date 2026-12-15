@@ -88,11 +88,11 @@ A check you have never seen fail proves nothing.
 | `engine/services.ts` | `RiskContext` |
 | `engine/types.ts` | `AgentDecision`, `Position` |
 
-Last confirmed in sync at commit: `b704096`.
+Last confirmed in sync at commit: `82f04a9`.
 
 Move that commit forward only after re-running the check **and** reading
 `evaluateRisk` to confirm the EXIT branch still precedes every gate. If the gate
 list changed, update `HOSTILE` first.
 
 For bringing this back in line after changes that did not recheck it, use the
-`/maintain-formal-verification-skill` skill.
+user-level `/maintain-formal-verification-skill` skill.

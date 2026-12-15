@@ -40,7 +40,11 @@ if ! command -v "$LAKE" >/dev/null 2>&1; then
   exit 1
 fi
 (cd native/lean && "$LAKE" build)
-native/lean/.lake/build/bin/prism-kernels main | grep -qx 300
+KERNEL_PIN="$(native/lean/.lake/build/bin/prism-kernels main)"
+if [ "$KERNEL_PIN" != "300" ]; then
+  echo "FAIL: prism-kernels main returned '$KERNEL_PIN' (expected 300)"
+  exit 1
+fi
 if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
   echo "FAIL: sorry found in Lean formal sources"
   exit 1
@@ -48,6 +52,15 @@ fi
 
 echo "== 3/5 tests =="
 bun run test
+
+echo "== 3/5 Rust host tests (when cargo is installed) =="
+if command -v cargo >/dev/null 2>&1; then
+  export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
+  cargo fmt --check --manifest-path native/rust/Cargo.toml
+  cargo test --manifest-path native/rust/Cargo.toml
+else
+  echo "skip: cargo not found (CI's rust-host job runs these with the stable toolchain)"
+fi
 
 echo "== 4-5/5 TLA+ models =="
 bash scripts/tla-verify.sh

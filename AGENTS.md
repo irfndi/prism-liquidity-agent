@@ -295,9 +295,9 @@ System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
-  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`), and everystate on every buggy
+  `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
-  `ResilienceBuggy`, `TxHistoryBuggy`) which **must
+  `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every

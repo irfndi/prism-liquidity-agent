@@ -46,8 +46,11 @@ Classification is by code default + shipped-profile evidence, not by flag name:
 - **Legacy discovery is superseded plumbing** — `ENABLE_POOL_DISCOVERY` +
   blank-watchlist discovery remains only as the fallen-angel prerequisite above
   and the migration conversion source; market-scan is the mass discovery path.
-- Also mass in every profile: IL protection (`IL_PROTECTION_ENABLED=true`) and
-  fee compounding (`FEE_DESTINATION=compound` default).
+- Also mass in every profile: IL protection (`IL_PROTECTION_ENABLED=true`). Fee
+  compounding is opt-in: `AUTO_COMPOUND_FEES=false` by default, so claimed fees
+  stay in the wallet even though `FEE_DESTINATION` defaults to `compound`. Set
+  `AUTO_COMPOUND_FEES=true` to redeposit live claims; `FEE_DESTINATION=accumulate-*`
+  converts the claim instead of leaving/compounding it.
 
 Profiles state their selected lanes in their headers (opt-in lanes selected by
 that profile vs the mass features above).

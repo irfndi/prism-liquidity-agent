@@ -1,8 +1,9 @@
 // Lean parity harness: spawns the `prism-kernels` CLI (compiled from
 // native/lean/Main.lean against PrismFormal/Kernels.lean) with kernel name +
 // argv args. Fixed-point mapping: TS floats x100 via Math.round (so 1.2 ->
-// 120), thousandths via toMilli. Skip (don't fail) when the exe is absent —
-// CI's lean-proof job builds it and runs these vectors for real.
+// 120), thousandths via toMilli. Skip (don't fail) when the exe is absent,
+// UNLESS LEAN_PARITY_REQUIRED=1 (set by the lean-proof / formal-proof jobs) —
+// then a missing/mismatched exe fails closed instead of silently skipping.
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -34,6 +35,11 @@ function resolveLeanBin(): string | undefined {
   return undefined;
 }
 
+/** True when the caller demanded a real Lean parity run (CI proof jobs). */
+function isLeanParityRequired(): boolean {
+  return process.env.LEAN_PARITY_REQUIRED === "1";
+}
+
 /** False when the `prism-kernels` exe is missing — callers must skip, not fail. */
 export function isLeanAvailable(): boolean {
   if (resolvedBin === null) {
@@ -46,6 +52,11 @@ export function isLeanAvailable(): boolean {
         resolvedBin = undefined;
       }
     }
+  }
+  if (resolvedBin === undefined && isLeanParityRequired()) {
+    throw new Error(
+      "LEAN_PARITY_REQUIRED=1 but prism-kernels is missing or did not answer 300 — build native/lean and set LEAN_BIN",
+    );
   }
   return resolvedBin !== undefined;
 }
