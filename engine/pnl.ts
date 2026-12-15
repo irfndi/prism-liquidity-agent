@@ -451,7 +451,17 @@ function resolveClmmFundedLegs(args: {
  * so IL grows without bound — the exact behavior the V2 2√r/(1+r) curve
  * wrongly asymptotes away.
  */
-export function clmmPositionValue(args: {
+interface ClmmComponents {
+  readonly kind: "invalid" | "no-liquidity" | "ok";
+  readonly lpValueUsd: number;
+  readonly hodlValueUsd: number;
+  /** Quote-token value of the X leg at the current print. */
+  readonly xLegQuote: number;
+  /** Quote-token value of the Y leg at the current print. */
+  readonly yLegQuote: number;
+}
+
+function clmmPositionComponents(args: {
   sizeUsd: number;
   anchorPrice: number;
   anchorBinId: number;
@@ -462,12 +472,18 @@ export function clmmPositionValue(args: {
   /** Actual USD value of each funded entry leg when known. */
   entryAmountXUsd?: number | null | undefined;
   entryAmountYUsd?: number | null | undefined;
-}): ClmmPositionValue {
+}): ClmmComponents {
   const { pa, pb } = binRangePrices(args);
   const p0 = args.anchorPrice;
   const p1 = args.currentPrice;
   if (!(p0 > 0) || !(p1 > 0) || !(pb > pa)) {
-    return { lpValueUsd: args.sizeUsd, hodlValueUsd: args.sizeUsd };
+    return {
+      kind: "invalid",
+      lpValueUsd: args.sizeUsd,
+      hodlValueUsd: args.sizeUsd,
+      xLegQuote: 0,
+      yLegQuote: 0,
+    };
   }
   const fundedLegs = resolveClmmFundedLegs(args);
   const x0 = fundedLegs.xUsd / p0;
@@ -485,7 +501,15 @@ export function clmmPositionValue(args: {
   const fundedUsd = fundedLegs.xUsd + fundedLegs.yUsd;
   const anchorPerL = markPerLiquidity(s0, a, b, p0);
   const L = anchorPerL > 0 && fundedUsd > 0 ? fundedUsd / anchorPerL : 0;
-  if (!(L > 0)) return { lpValueUsd: args.sizeUsd, hodlValueUsd: x0 * p1 + y0 };
+  if (!(L > 0)) {
+    return {
+      kind: "no-liquidity",
+      lpValueUsd: args.sizeUsd,
+      hodlValueUsd: x0 * p1 + y0,
+      xLegQuote: x0 * p1,
+      yLegQuote: y0,
+    };
+  }
   const sp = Math.sqrt(p1);
   let x: number;
   let y: number;
@@ -499,12 +523,41 @@ export function clmmPositionValue(args: {
     x = L * (1 / sp - 1 / b);
     y = L * (sp - a);
   }
-  const lpValueUsd = x * p1 + y;
+  const xLegQuote = x * p1;
+  const lpValueUsd = xLegQuote + y;
   const hodlValueUsd = x0 * p1 + y0;
   // The fee-free LP model must not mark above the value of holding the
   // funded legs. This also bounds the approximation for asymmetric/single-
   // sided deposits whose exact per-bin liquidity distribution is unavailable.
-  return { lpValueUsd: Math.max(0, Math.min(lpValueUsd, hodlValueUsd)), hodlValueUsd };
+  return {
+    kind: "ok",
+    lpValueUsd: Math.max(0, Math.min(lpValueUsd, hodlValueUsd)),
+    hodlValueUsd,
+    xLegQuote,
+    yLegQuote: y,
+  };
+}
+
+export function clmmPositionValue(args: {
+  sizeUsd: number;
+  anchorPrice: number;
+  anchorBinId: number;
+  currentPrice: number;
+  lowerBinId: number;
+  upperBinId: number;
+  binStep: number;
+  /** Actual USD value of each funded entry leg when known. */
+  entryAmountXUsd?: number | null | undefined;
+  entryAmountYUsd?: number | null | undefined;
+}): ClmmPositionValue {
+  const components = clmmPositionComponents(args);
+  if (components.kind === "invalid") {
+    return { lpValueUsd: args.sizeUsd, hodlValueUsd: args.sizeUsd };
+  }
+  if (components.kind === "no-liquidity") {
+    return { lpValueUsd: args.sizeUsd, hodlValueUsd: components.hodlValueUsd };
+  }
+  return { lpValueUsd: components.lpValueUsd, hodlValueUsd: components.hodlValueUsd };
 }
 
 /**
@@ -548,6 +601,22 @@ export interface PaperClmmMarkInput {
   readonly valuationAnchorQuotePriceUsd?: number | null | undefined;
   /** Current USD price of the quote token (token Y); null/absent = unknown. */
   readonly currentQuotePriceUsd?: number | null | undefined;
+  /**
+   * Paper-only SOL deep-bid research lane: price an anchor OUTSIDE the range
+   * when the recorded entry legs are decisively single-sided on the anchor
+   * side (anchor above range = quote-Y-only below-market bid; anchor below
+   * range = X-only upside offer). Default false preserves the historical
+   * fail-open-to-HODL behavior for every other lane.
+   */
+  readonly allowSingleSidedOutsideAnchor?: boolean | undefined;
+}
+
+/** Paper mark split into USD legs, so exits can charge conversion costs to
+ *  the token leg actually sold (quote-Y bids do not swap the SOL leg). */
+export interface PaperClmmMarkDetails {
+  readonly totalUsd: number;
+  readonly xLegUsd: number;
+  readonly yLegUsd: number;
 }
 
 /**
@@ -603,56 +672,92 @@ function quoteConvertedMarkUsd(lpValueUsd: number, args: PaperClmmMarkInput): nu
   );
 }
 
-export function paperClmmMarkUsd(args: PaperClmmMarkInput): number | null {
+function isPositiveFinitePrice(value: number | null | undefined): boolean {
+  return value != null && Number.isFinite(value) && value > 0;
+}
+
+/** Single-sided leg proof for an anchor outside the range, or null (fail closed). */
+function outsideSingleSidedSide(args: PaperClmmMarkInput, anchorBinId: number): "x" | "y" | null {
+  if (anchorBinId > args.upperBinId) {
+    // Band below market: anchor above the range holds quote Y; entry legs
+    // must prove a quote-only bid (X leg exactly zero, positive Y leg).
+    return args.entryAmountXUsd === 0 && isPositiveFinitePrice(args.entryAmountYUsd) ? "y" : null;
+  }
+  if (anchorBinId < args.lowerBinId) {
+    // Band above market: anchor below the range holds base X; entry legs
+    // must prove a base-only offer (Y leg exactly zero, positive X leg).
+    return args.entryAmountYUsd === 0 && isPositiveFinitePrice(args.entryAmountXUsd) ? "x" : null;
+  }
+  return null;
+}
+
+interface ResolvedPaperMarkAnchor {
+  readonly anchorPriceUsd: number;
+  readonly anchorBinId: number;
+  readonly anchorValueUsd: number;
+}
+
+function resolvePaperMarkAnchor(args: PaperClmmMarkInput): ResolvedPaperMarkAnchor | null {
   const anchorPriceUsd = args.valuationAnchorPriceUsd ?? args.entryPriceUsd;
   const anchorBinId = args.valuationAnchorBinId ?? args.anchorBinId;
   const anchorValueUsd = args.valuationAnchorValueUsd ?? args.depositedUsd;
-  const originalEntryLegs = originalEntryLegsForMark(args, anchorValueUsd);
   if (anchorPriceUsd == null || anchorBinId == null) return null;
-  if (
-    !hasClmmEntryAnchor({
-      entryPriceUsd: anchorPriceUsd,
-      anchorBinId,
-      lowerBinId: args.lowerBinId,
-      upperBinId: args.upperBinId,
-    }) ||
-    !isClmmMarketPriced({ ...args, depositedUsd: anchorValueUsd })
-  ) {
-    return null;
-  }
-  const { lpValueUsd } = clmmPositionValue({
-    sizeUsd: anchorValueUsd,
-    anchorPrice: anchorPriceUsd,
-    anchorBinId,
+  if (!isClmmMarketPriced({ ...args, depositedUsd: anchorValueUsd })) return null;
+  if (!isPositiveFinitePrice(anchorPriceUsd) || !Number.isFinite(anchorBinId)) return null;
+  return { anchorPriceUsd, anchorBinId, anchorValueUsd };
+}
+
+function resolvePaperMarkEntryLegs(
+  args: PaperClmmMarkInput,
+  anchor: ResolvedPaperMarkAnchor,
+  anchorInRange: boolean,
+): { entryAmountXUsd?: number; entryAmountYUsd?: number } | null {
+  if (anchorInRange) return originalEntryLegsForMark(args, anchor.anchorValueUsd);
+  if (args.allowSingleSidedOutsideAnchor !== true) return null;
+  const side = outsideSingleSidedSide(args, anchor.anchorBinId);
+  if (side === null) return null;
+  // Normalize the outside anchor to an all-Y (band below market) or all-X
+  // (band above market) position at the stamped anchor value; the CLMM
+  // normalization then converts/revalues the full position across the band
+  // without relying on the legacy 50/50 fallback.
+  return side === "y"
+    ? { entryAmountXUsd: 0, entryAmountYUsd: anchor.anchorValueUsd }
+    : { entryAmountXUsd: anchor.anchorValueUsd, entryAmountYUsd: 0 };
+}
+
+export function paperClmmMarkDetailsUsd(args: PaperClmmMarkInput): PaperClmmMarkDetails | null {
+  const anchor = resolvePaperMarkAnchor(args);
+  if (anchor === null) return null;
+  const anchorInRange =
+    anchor.anchorBinId >= args.lowerBinId && anchor.anchorBinId <= args.upperBinId;
+  const entryLegs = resolvePaperMarkEntryLegs(args, anchor, anchorInRange);
+  if (entryLegs === null) return null;
+  const components = clmmPositionComponents({
+    sizeUsd: anchor.anchorValueUsd,
+    anchorPrice: anchor.anchorPriceUsd,
+    anchorBinId: anchor.anchorBinId,
     lowerBinId: args.lowerBinId,
     upperBinId: args.upperBinId,
     currentPrice: args.currentPrice,
-    ...originalEntryLegs,
+    ...entryLegs,
     binStep: args.binStep,
   });
+  if (components.kind === "invalid") return null;
+  const lpValueUsd = components.lpValueUsd;
   if (!(Number.isFinite(lpValueUsd) && lpValueUsd >= 0)) return null;
   // The CLMM value above is denominated in quote units (stored legs/anchor
   // value were USD at the anchor print, so dividing them by the anchor quote
   // price gives quote amounts, and the homogeneous CLMM math scales
   // identically) — convert it to USD at the current quote price.
-  return quoteConvertedMarkUsd(lpValueUsd, args);
+  return {
+    totalUsd: quoteConvertedMarkUsd(lpValueUsd, args),
+    xLegUsd: quoteConvertedMarkUsd(components.xLegQuote, args),
+    yLegUsd: quoteConvertedMarkUsd(components.yLegQuote, args),
+  };
 }
 
-/**
- * Entry anchor usable for CLMM pricing: known price/bin with the anchor bin
- * inside the range. The recorded entry legs determine the HODL benchmark when
- * available; an outside anchor is a single-sided shape this model must not
- * price — fail open instead.
- */
-function hasClmmEntryAnchor(args: {
-  readonly entryPriceUsd: number | null;
-  readonly anchorBinId: number | null;
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-}): boolean {
-  if (args.entryPriceUsd == null || args.anchorBinId == null) return false;
-  if (!(args.entryPriceUsd > 0) || !Number.isFinite(args.anchorBinId)) return false;
-  return args.anchorBinId >= args.lowerBinId && args.anchorBinId <= args.upperBinId;
+export function paperClmmMarkUsd(args: PaperClmmMarkInput): number | null {
+  return paperClmmMarkDetailsUsd(args)?.totalUsd ?? null;
 }
 
 /** Live market inputs usable for CLMM pricing (positive size/price/step, ordered range). */

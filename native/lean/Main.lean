@@ -699,6 +699,32 @@ private def runKernel : String → List String → Option String
       let decreased ← parseBool a
       let closed ← parseBool b
       return toString (raydium_close_after_decrease decreased closed)
+  -- Paper-only SOL deep-bid research lane.
+  | "sol_bid_research_active", [a, b] => do
+      let enabled ← parseBool a
+      let paper ← parseBool b
+      return toString (sol_bid_research_active enabled paper)
+  | "sol_bid_width_ok", [a, b] => do
+      let required ← parseNat a
+      let maxWidth ← parseNat b
+      return toString (sol_bid_width_ok required maxWidth)
+  | "sol_bid_fill_evidence", [a, b, c] => do
+      let inBand ← parseBool a
+      let fees ← parseBool b
+      let observed ← parseBool c
+      return toString (sol_bid_fill_evidence inBand fees observed)
+  | "sol_bid_close_cost_c", [a, b, c, d, e, f, g, h] => do
+      let size ← parseNat a
+      let xLeg ← parseNat b
+      let fees ← parseNat c
+      let ageHundredths ← parseNat d
+      let harvest ← parseNat e
+      let exitSwapBps ← parseNat f
+      let conversionBps ← parseNat g
+      let txMilli ← parseNat h
+      return toString
+        (sol_bid_close_cost_c size xLeg fees ageHundredths harvest exitSwapBps conversionBps
+          txMilli)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
