@@ -366,6 +366,7 @@ describe("stale-read guard (program loop, live mode)", () => {
         hotWindowMaxTripsPerDay: 0,
       },
       markAt: (elapsed) => (elapsed < 250 ? 1_000 : null),
+      done: (rows) => rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]")),
     });
     const forced = rows.filter((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]"));
     expect(
@@ -389,6 +390,8 @@ describe("stale-read guard (program loop, live mode)", () => {
         hotWindowMaxTripsPerDay: 0,
       },
       markAt: (elapsed) => (elapsed < 250 ? 1_000 : null),
+      done: (rows) =>
+        rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[hot-window:timebox]")),
     });
     expect(
       rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[hot-window:timebox]")),
