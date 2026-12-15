@@ -9,7 +9,7 @@
  *
  * Scope: the v1 fixture reproduces the exact tables migration v1 creates and
  * marks only version 1 applied; createDatabase runs the real runner for
- * v2..v41. Legacy rows are seeded pre-upgrade.
+ * v2..v42. Legacy rows are seeded pre-upgrade.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -151,9 +151,9 @@ describe("migration chain v1 → latest", () => {
     try {
       const freshMax = fresh.query("SELECT MAX(version) AS version FROM _migrations").get();
       const migratedMax = migrated.query("SELECT MAX(version) AS version FROM _migrations").get();
-      expect(freshMax).toEqual({ version: 41 });
-      expect(migratedMax).toEqual({ version: 41 });
-      expect(migrated.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 41 });
+      expect(freshMax).toEqual({ version: 42 });
+      expect(migratedMax).toEqual({ version: 42 });
+      expect(migrated.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 42 });
 
       expect(databaseStructure(migrated)).toEqual(databaseStructure(fresh));
 
@@ -232,7 +232,7 @@ describe("migration chain v1 → latest", () => {
       expect(columnNames(first, "positions")).toContain("valuation_anchor_quote_price_usd");
 
       const updated = first.query("SELECT MAX(version) AS version FROM _migrations").get();
-      expect(updated).toEqual({ version: 41 });
+      expect(updated).toEqual({ version: 42 });
     } finally {
       first.close();
     }
@@ -242,9 +242,9 @@ describe("migration chain v1 → latest", () => {
     const reopened = createDatabase(dbPath);
     try {
       expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 41,
+        version: 42,
       });
-      expect(reopened.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 41 });
+      expect(reopened.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 42 });
       expect(reopened.query("SELECT COUNT(*) AS n FROM positions").get()).toEqual({ n: 1 });
       expect(
         reopened
@@ -261,7 +261,7 @@ describe("migration chain v1 → latest", () => {
     try {
       expect(databaseStructure(again)).toEqual(databaseStructure(fresh));
       expect(again.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 41,
+        version: 42,
       });
     } finally {
       again.close();

@@ -366,6 +366,16 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./forensics.js")).forensicsCommand]),
   },
   {
+    tokens: ["venue"],
+    stubs: [
+      {
+        name: "venue",
+        description: "Read-only multi-venue pool inspection (Raydium, Orca, Meteora DAMM v2)",
+      },
+    ],
+    load: exported(async () => [(await import("./venue.js")).venueCommand]),
+  },
+  {
     tokens: ["backup", "restore"],
     stubs: [
       {

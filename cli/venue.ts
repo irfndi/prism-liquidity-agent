@@ -1,0 +1,116 @@
+import { Command } from "commander";
+import { PublicKey } from "@solana/web3.js";
+import {
+  inspectVenuePool,
+  INSPECTABLE_VENUES,
+  type VenueInspectFound,
+  type VenueInspectNotFound,
+  type VenueInspectResult,
+} from "../engine/venue-inspect.js";
+import type { VenueId } from "../engine/venue.js";
+
+const SUPPORTED_VENUES: ReadonlyArray<VenueId> = [
+  "raydium-amm-v4",
+  "raydium-cpmm",
+  "raydium-clmm",
+  "orca-whirlpool",
+  "meteora-damm-v2",
+];
+
+function parsePubkey(value: string): string {
+  try {
+    return new PublicKey(value).toBase58();
+  } catch {
+    throw new Error(`Pool address is not a valid Solana address: ${value}`);
+  }
+}
+
+function parseVenue(value: string | undefined): VenueId | undefined {
+  if (value === undefined) return undefined;
+  const supported = SUPPORTED_VENUES.find((venue) => venue === value);
+  if (supported !== undefined) return supported;
+  throw new Error(
+    `Unsupported venue for read-only inspect: ${value}. Supported: ${SUPPORTED_VENUES.join(", ")} (DLMM: use prism pool)`,
+  );
+}
+
+function unknownOr(value: number | null, suffix = ""): string {
+  return value === null ? "unknown" : `${value.toFixed(4)}${suffix}`;
+}
+
+function formatWarningSection(label: string, warnings: ReadonlyArray<string>): string[] {
+  if (warnings.length === 0) return [];
+  return [label, ...warnings.map((warning) => `  - ${warning}`)];
+}
+
+function formatNotFound(result: VenueInspectNotFound): string {
+  const attempted = result.attempted.length > 0 ? result.attempted.join(", ") : "none";
+  return [
+    `No readable pool snapshot found for ${result.poolAddress || "(blank)"}`,
+    `attempted venues: ${attempted}`,
+    "Note: Meteora DLMM pools are inspected with `prism pool <address>`.",
+  ].join("\n");
+}
+
+function formatFound(result: VenueInspectFound): string {
+  const { snapshot, triage } = result;
+  const lines = [
+    `${triage.venueLabel} — ${snapshot.poolAddress}`,
+    `program: ${snapshot.programId}`,
+    `mechanics: pricing=${triage.mechanics.pricingModel} position=${triage.mechanics.positionModel} fees=${triage.mechanics.feeAccounting}`,
+    `capabilities: ranged=${triage.mechanics.ranged} atomicRebalance=${triage.mechanics.atomicRebalance} lockOrVesting=${triage.mechanics.supportsLockOrVesting}`,
+    `stats: source=${snapshot.statsSource} tvl=${unknownOr(snapshot.tvlUsd)} volume24h=${unknownOr(snapshot.volume24hUsd)} fees24h=${unknownOr(snapshot.fees24hUsd)} apr=${unknownOr(snapshot.aprPct, "%")}`,
+    `tokens: X=${snapshot.tokenX.symbol ?? "unknown"}(${snapshot.tokenX.mint}) Y=${snapshot.tokenY.symbol ?? "unknown"}(${snapshot.tokenY.mint})`,
+    `liquidity: ${triage.liquidityKind}`,
+    `safety metadata complete: ${triage.safetyMetadataComplete ? "yes" : "no"}`,
+    ...formatWarningSection("source warnings:", snapshot.warnings),
+    ...formatWarningSection("triage warnings:", triage.warnings),
+  ];
+  return lines.join("\n");
+}
+
+/** Pure formatter for the read-only inspect human output (testable). */
+export function formatVenueInspection(result: VenueInspectResult): string {
+  return result.found ? formatFound(result) : formatNotFound(result);
+}
+
+async function runInspect(
+  poolAddress: string,
+  options: { venue?: string; json?: boolean },
+): Promise<void> {
+  let address: string;
+  let venue: VenueId | undefined;
+  try {
+    address = parsePubkey(poolAddress);
+    venue = parseVenue(options.venue);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (options.json === true) {
+      console.log(JSON.stringify({ ok: false, error: "invalid_input", message }));
+    } else {
+      console.error(message);
+    }
+    process.exitCode = 1;
+    return;
+  }
+  const result = await inspectVenuePool(address, venue !== undefined ? { venue } : {});
+  if (options.json === true) {
+    console.log(JSON.stringify(result));
+  } else {
+    console.log(formatVenueInspection(result));
+  }
+  if (!result.found) process.exitCode = 1;
+}
+
+export const venueCommand = new Command("venue")
+  .description("Read-only multi-venue pool inspection (Raydium, Orca, Meteora DAMM v2)")
+  .addCommand(
+    new Command("inspect")
+      .description("Inspect one pool read-only through official venue APIs (no wallet, no tx)")
+      .argument("<address>", "Pool address")
+      .option("--venue <venue>", `Restrict to one venue (${INSPECTABLE_VENUES.join("|")})`)
+      .option("-j, --json", "Emit the result as JSON")
+      .action(async (address: string, options: { venue?: string; json?: boolean }) => {
+        await runInspect(address, options);
+      }),
+  );

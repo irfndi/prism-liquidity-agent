@@ -1,3 +1,5 @@
+import type { VenueId } from "./venue.js";
+
 export type AutonomousTokenMode = "off" | "shadow" | "canary" | "live";
 
 /**
@@ -261,6 +263,8 @@ export function withDerivedProvenance(metrics: PoolMetrics): PoolMetrics {
 
 export interface PoolSnapshot {
   poolAddress: string;
+  /** Venue identity (migration v41); absent/legacy rows read as meteora-dlmm. */
+  venue?: VenueId | undefined;
   timestamp: number;
   activeBinId: number;
   tvlUsd: number;
