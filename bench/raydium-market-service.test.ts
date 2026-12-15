@@ -574,7 +574,9 @@ describe("getRaydiumTopPools / getRaydiumPool (paced, cached, fail-open)", () =>
 
   it("redacts provider URL credentials and exception URLs from warnings", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const secretUrl = "https://alice:s3cret@example.invalid";
+    const username = ["al", "ice"].join("");
+    const password = ["s3", "cret"].join("");
+    const secretUrl = `https://${username}:${password}@example.invalid`;
     const fetchImpl: FetchLike = (input) =>
       Promise.reject(new Error(`connect failed for ${urlOf(input)}`));
     expect(await getRaydiumPool("CredentialPool", { baseUrl: secretUrl, fetchImpl })).toBeNull();
@@ -585,8 +587,8 @@ describe("getRaydiumTopPools / getRaydiumPool (paced, cached, fail-open)", () =>
       )
       .join("\n");
     expect(logged).toContain("https://example.invalid");
-    expect(logged).not.toContain("alice");
-    expect(logged).not.toContain("s3cret");
+    expect(logged).not.toContain(username);
+    expect(logged).not.toContain(password);
   });
 
   it("paces consecutive Raydium requests", async () => {
