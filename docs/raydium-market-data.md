@@ -81,8 +81,10 @@ prism raydium --stored --json          # latest snapshots persisted by the engin
 Flags: `--top <n>` (1–100, default 20), `--pool-type
 all|concentrated|standard`, `--sort
 default|liquidity|volume24h|fee24h|apr24h`, `--stored`, `--json`.
-`--stored` reads the local DB read-only (a missing DB returns an empty list
-without creating a file). Live mode never writes to the DB.
+`--stored` opens the local DB read-only (no migrations, WAL switch, or file
+mode changes; a missing DB or pre-v41 table returns an empty list without
+creating or altering the file) and queries a requested address directly. Live
+mode never writes to the DB.
 
 ### Engine radar: opt-in snapshot persistence
 
@@ -92,8 +94,12 @@ With `RAYDIUM_RADAR_ENABLED=true` the scan loop calls the injected
 `RAYDIUM_RADAR_TOP_K` (default 20, 1–100) pools, persists each normalized
 observation into `raydium_pool_snapshots` via
 `DbService.saveRaydiumSnapshot`, and logs one `Raydium radar` line with the top 5
-pools. If the service is not provided (older test layers) or returns no pools,
-the refresh is a warn-only no-op. No scan/launch/market set is modified.
+pools. The refresh runs after settlement, pool decisions, and finalization (or
+after the empty scan-set bookkeeping) so a slow provider call never delays
+trading work or counts against the new-pool scan-cycle budget. The daily
+snapshot/audit retention pass also runs on the empty-scan path. If the service
+is not provided (older test layers) or returns no pools, the refresh is a
+warn-only no-op. No scan/launch/market set is modified.
 
 ### Service wiring
 

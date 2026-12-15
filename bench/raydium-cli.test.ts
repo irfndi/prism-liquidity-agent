@@ -4,7 +4,8 @@
  * SQLite DB. Verifiable artifact: bench/tmp-e2e/raydium-cli.json.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -294,5 +295,56 @@ describe("prism raydium (read-only CLI E2E)", () => {
     });
     expect(empty.exitCode, empty.stderr).toBe(0);
     expect(parseJson(empty.stdout)).toMatchObject({ ok: true, stored: true, count: 0, pools: [] });
+  });
+
+  it("reads --stored without migrating, switching WAL, or chmodding an existing legacy DB", async () => {
+    const legacyPath = path.join(tempRoot, "legacy.db");
+    const raw = new Database(legacyPath);
+    raw.run("CREATE TABLE pool_snapshots (id INTEGER PRIMARY KEY, pool_address TEXT)");
+    raw.close();
+    chmodSync(legacyPath, 0o644);
+    const before = statSync(legacyPath);
+    const run = await runCli(["raydium", "--stored", "--json"], { SQLITE_DB_PATH: legacyPath });
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(parseJson(run.stdout)).toMatchObject({ ok: true, stored: true, count: 0, pools: [] });
+    const after = statSync(legacyPath);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.mode & 0o777).toBe(0o644);
+    const verify = new Database(legacyPath, { readonly: true });
+    const tables = verify
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+      )
+      .all();
+    verify.close();
+    expect(tables.map((table) => table.name)).toEqual(["pool_snapshots"]);
+  });
+
+  it("looks up a stored pool by address even when more than 100 newer snapshots exist", async () => {
+    const dbPath = path.join(tempRoot, "many-pools.db");
+    const baseSnapshot = toRaydiumPoolSnapshot(
+      parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!,
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveRaydiumSnapshot({ ...baseSnapshot, timestamp: FIXED_OBSERVED_AT });
+        for (let index = 0; index < 105; index += 1) {
+          yield* db.saveRaydiumSnapshot({
+            ...baseSnapshot,
+            poolAddress: `OtherPool${index}`,
+            timestamp: FIXED_OBSERVED_AT + 1_000 + index,
+          });
+        }
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const run = await runCli(["raydium", RBLX_SOL_CLMM_POOL.id, "--stored", "--json"], {
+      SQLITE_DB_PATH: dbPath,
+    });
+    expect(run.exitCode, run.stderr).toBe(0);
+    const payload = parseJson(run.stdout);
+    expect(payload).toMatchObject({ ok: true, stored: true, count: 1 });
+    expect(jsonRecord(payload.pool, "pool").poolAddress).toBe(RBLX_SOL_CLMM_POOL.id);
   });
 });

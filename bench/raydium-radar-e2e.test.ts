@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { program } from "../engine/program.js";
-import { parseRaydiumPool } from "../engine/raydium-market-service.js";
+import { parseRaydiumPool, toRaydiumPoolSnapshot } from "../engine/raydium-market-service.js";
 import { DbLive } from "../engine/db-service.js";
 import {
   AuditService,
   DbService,
   type AdapterApi,
+  type DbApi,
   type RaydiumMarketApi,
 } from "../engine/services.js";
 import type { RaydiumPoolSnapshot } from "../engine/types.js";
@@ -132,7 +137,11 @@ describe("read-only Raydium radar persistence (isolated table)", () => {
 });
 
 describe("engine Raydium radar (observability only — never into Meteora execution)", () => {
-  function makeLayerWithRaydium(raydium: RaydiumMarketApi, adapterCalls: string[]) {
+  function makeLayerWithRaydium(
+    raydium: RaydiumMarketApi,
+    adapterCalls: string[],
+    wrapDb?: (base: DbApi) => Partial<DbApi>,
+  ) {
     const baseAdapter = makeAdapter({
       [METEORA_POOL]: makePool({
         address: METEORA_POOL,
@@ -148,7 +157,7 @@ describe("engine Raydium radar (observability only — never into Meteora execut
         return baseAdapter.getPoolState(poolAddress, opts);
       },
     };
-    return makeTestLayer({
+    const layerOptions: Parameters<typeof makeTestLayer>[0] = {
       adapter,
       raydium,
       configOverrides: {
@@ -157,7 +166,9 @@ describe("engine Raydium radar (observability only — never into Meteora execut
         raydiumRadarTopK: 2,
         raydiumRadarRefreshIntervalMs: 10_000,
       },
-    });
+    };
+    if (wrapDb !== undefined) layerOptions.wrapDb = wrapDb;
+    return makeTestLayer(layerOptions);
   }
 
   it("writes normalized Raydium snapshots and never feeds the Raydium pool into scan/audit/positions/execution", async () => {
@@ -227,7 +238,99 @@ describe("engine Raydium radar (observability only — never into Meteora execut
     expect(result.meteoraSnapshots).toHaveLength(0);
     expect(result.raydiumAudit).toHaveLength(0);
     expect(result.positions).toHaveLength(0);
+    expect(adapterCalls).toContain(METEORA_POOL);
     expect(adapterCalls).not.toContain(RBLX_POOL);
+  });
+
+  it("runs due snapshot retention on the empty-scan path when radar is enabled", async () => {
+    const observation = parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!;
+    const oldObservation = parseRaydiumPool(
+      RBLX_SOL_CLMM_POOL,
+      FIXED_OBSERVED_AT - 30 * 86_400_000,
+    )!;
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () => Effect.succeed([observation]),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      raydium,
+      configOverrides: {
+        watchlistPools: [],
+        raydiumRadarEnabled: true,
+        raydiumRadarTopK: 2,
+        raydiumRadarRefreshIntervalMs: 10_000,
+      },
+    });
+    const rows = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.saveRaydiumSnapshot(toRaydiumPoolSnapshot(oldObservation));
+            yield* runProgramCycle(program, { fallbackMs: 5_000 });
+            return yield* db.getLatestRaydiumSnapshots(10);
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.timestamp).toBe(FIXED_OBSERVED_AT);
+  });
+
+  it("continues the Meteora scan when a radar snapshot write fails", async () => {
+    const observation = parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!;
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () => Effect.succeed([observation]),
+    };
+    const adapterCalls: string[] = [];
+    const layer = makeLayerWithRaydium(raydium, adapterCalls, () => ({
+      saveRaydiumSnapshot: () => Effect.fail(new Error("disk full")),
+    }));
+    const snapshots = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* runProgramCycle(program, { fallbackMs: 5_000 });
+            return yield* db.getLatestRaydiumSnapshots(10);
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(snapshots).toEqual([]);
+    expect(adapterCalls).toContain(METEORA_POOL);
+  });
+
+  it("returns typed Effect failures when the Raydium snapshot table is missing", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-raydium-db-error-"));
+    const dbPath = path.join(dir, "test.db");
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            const raw = new Database(dbPath);
+            raw.run("DROP TABLE raydium_pool_snapshots");
+            raw.close();
+            const snapshot = toRaydiumPoolSnapshot(
+              parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!,
+            );
+            const saved = yield* db.saveRaydiumSnapshot(snapshot).pipe(Effect.result);
+            const loaded = yield* db.getLatestRaydiumSnapshots(10).pipe(Effect.result);
+            const pruned = yield* db.pruneSnapshots(FIXED_OBSERVED_AT).pipe(Effect.result);
+            return { saved: saved._tag, loaded: loaded._tag, pruned: pruned._tag };
+          }),
+          DbLive(dbPath),
+        ),
+      );
+      expect(outcome).toEqual({ saved: "Failure", loaded: "Failure", pruned: "Failure" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("is a no-op when RAYDIUM_RADAR_ENABLED is false (default)", async () => {
@@ -267,16 +370,8 @@ describe("engine Raydium radar (observability only — never into Meteora execut
       getPool: () => Effect.succeed(null),
       getTopPools: () => Effect.succeed([]),
     };
-    const adapter = makeAdapter({ [METEORA_POOL]: makePool({ address: METEORA_POOL }) });
-    const layer = makeTestLayer({
-      adapter,
-      raydium,
-      configOverrides: {
-        watchlistPools: [METEORA_POOL],
-        raydiumRadarEnabled: true,
-        raydiumRadarRefreshIntervalMs: 10_000,
-      },
-    });
+    const adapterCalls: string[] = [];
+    const layer = makeLayerWithRaydium(raydium, adapterCalls);
     const snapshots = await Effect.runPromise(
       asOwner<Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error, never>>(
         Effect.provide(
@@ -290,5 +385,6 @@ describe("engine Raydium radar (observability only — never into Meteora execut
       ),
     );
     expect(snapshots).toEqual([]);
+    expect(adapterCalls).toContain(METEORA_POOL);
   });
 });
