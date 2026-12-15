@@ -5,7 +5,7 @@
  * asserted end-to-end.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, unpackAccount } from "@solana/spl-token";
 import bs58 from "bs58";
@@ -564,6 +564,26 @@ describe("BR17 wallet snapshot", () => {
               const params = call.params as [string, { readonly mint?: string }];
               expect(params[1].mint).toBe(USDC_MINT);
             }
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects a malformed mint even when a fresh wallet snapshot exists", async () => {
+    const fixture = baseFixture();
+    const restore = installRpcStub(fixture);
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.getWalletBalanceUsd();
+            const result = yield* Effect.exit(adapter.getTokenBalance("mint-2"));
+            expect(Exit.isFailure(result)).toBe(true);
           }),
           makeAdapterLayer(),
         ),

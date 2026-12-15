@@ -4345,6 +4345,10 @@ export const makeAdapterLive = (
         return Effect.gen(function* () {
           const activeWallet = wallet;
           if (!activeWallet) return 0n;
+          // Validate the mint before the snapshot shortcut: an absent mint in
+          // a fresh snapshot is a real zero balance only for a valid pubkey;
+          // malformed strings must still fail like the RPC path did.
+          const mint = new PublicKey(mintAddress);
           // BR17: a fresh, complete wallet holdings snapshot already contains
           // every positive SPL balance across both token programs (and an
           // absent mint means a zero balance), so serve it with zero RPCs.
@@ -4352,7 +4356,6 @@ export const makeAdapterLive = (
           if (fromSnapshot !== undefined) return fromSnapshot;
           const cached = tokenBalanceCache.get(mintAddress);
           if (cached && cached.expiresAt > Date.now()) return cached.value;
-          const mint = new PublicKey(mintAddress);
           // BR5: unparsed read + local unpack (165 B/account on the wire vs
           // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
           // BOTH token programs: a bare `{ mint }` filter defaults to the
