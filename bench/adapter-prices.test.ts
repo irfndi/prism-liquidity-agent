@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
-import { Connection, Keypair } from "@solana/web3.js";
-import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import bs58 from "bs58";
 import { AdapterService } from "../engine/services.js";
 import {
@@ -25,8 +25,9 @@ import {
   setDexscreenerRequestIntervalMsForTest,
 } from "../engine/dexscreener-service.js";
 
-const EXOTIC_MINT = "ExoticToken1111111111111111111111111111111111";
-const TOKEN_2022 = TOKEN_2022_PROGRAM_ID.toBase58();
+const EXOTIC_MINT = new PublicKey(new Uint8Array(32).fill(3)).toBase58();
+const UNKNOWN_MINT_ONE = new PublicKey(new Uint8Array(32).fill(4)).toBase58();
+const UNKNOWN_MINT_TWO = new PublicKey(new Uint8Array(32).fill(5)).toBase58();
 
 interface FakeTokenAccount {
   readonly mint: string;
@@ -34,30 +35,61 @@ interface FakeTokenAccount {
   readonly decimals: number;
 }
 
-function tokenAccount({ mint, amount, decimals }: FakeTokenAccount) {
+function tokenAccount(account: FakeTokenAccount, programId: PublicKey) {
+  const data = Buffer.alloc(165);
+  new PublicKey(account.mint).toBuffer().copy(data, 0);
+  Keypair.generate().publicKey.toBuffer().copy(data, 32);
+  data.writeBigUInt64LE(BigInt(account.amount), 64);
+  data.writeUInt8(1, 108);
   return {
     pubkey: Keypair.generate().publicKey,
     account: {
-      data: { parsed: { info: { mint, tokenAmount: { amount, decimals } } } },
+      data,
+      executable: false,
+      lamports: 2_039_280,
+      owner: programId,
+      rentEpoch: 0,
     },
   };
 }
 
-type TokenAccountsResult = Awaited<ReturnType<Connection["getParsedTokenAccountsByOwner"]>>;
+type TokenAccountsResult = Awaited<ReturnType<Connection["getTokenAccountsByOwner"]>>;
+type MultipleAccountsResult = Awaited<ReturnType<Connection["getMultipleAccountsInfo"]>>;
 
 function mockTokenAccountsByProgram(
   tokenProgram: ReadonlyArray<FakeTokenAccount>,
   token2022: ReadonlyArray<FakeTokenAccount> = [],
 ): void {
-  vi.spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(
+  const decimalsByMint = new Map<string, number>();
+  for (const account of [...tokenProgram, ...token2022]) {
+    decimalsByMint.set(account.mint, account.decimals);
+  }
+  vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation(
     async (_owner, filter) => {
-      const programId =
-        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-        (filter as { readonly programId?: { toBase58(): string } }).programId?.toBase58();
-      const accounts = programId === TOKEN_2022 ? token2022 : tokenProgram;
-      return asOwner<TokenAccountsResult>({ value: accounts.map(tokenAccount) });
+      // SAFETY: This test fixture passes the web3 token-account filter shape.
+      const programId = (filter as { readonly programId?: PublicKey }).programId;
+      const programKey = programId ?? TOKEN_PROGRAM_ID;
+      const accounts = programKey.equals(TOKEN_2022_PROGRAM_ID) ? token2022 : tokenProgram;
+      return asOwner<TokenAccountsResult>({
+        context: { slot: 1 },
+        value: accounts.map((entry) => tokenAccount(entry, programKey)),
+      });
     },
   );
+  vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(async (mints) => {
+    const rows = mints.map((mint) => {
+      const decimals = decimalsByMint.get(mint.toBase58());
+      if (decimals === undefined) return null;
+      return {
+        data: Buffer.from([decimals]),
+        executable: false,
+        lamports: 1,
+        owner: TOKEN_PROGRAM_ID,
+        rentEpoch: 0,
+      };
+    });
+    return asOwner<MultipleAccountsResult>(rows);
+  });
 }
 
 function mockJupiterPrices(prices: Record<string, number>): () => void {
@@ -155,8 +187,8 @@ describe("AdapterService wallet balance reconciliation", () => {
     const restore = mockJupiterPrices({});
     vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(0);
     mockTokenAccountsByProgram([
-      { mint: "UnknownMintOne111111111111111111111111111", amount: "1000000", decimals: 6 },
-      { mint: "UnknownMintTwo111111111111111111111111111", amount: "2000000", decimals: 6 },
+      { mint: UNKNOWN_MINT_ONE, amount: "1000000", decimals: 6 },
+      { mint: UNKNOWN_MINT_TWO, amount: "2000000", decimals: 6 },
     ]);
     try {
       await readWalletBalance();
@@ -419,12 +451,18 @@ describe("AdapterService wallet holdings seam (getWalletHoldings)", () => {
     const restore = mockJupiterPrices({ [USDC_MINT]: 1 });
     vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(0);
     let tokenAccountReads = 0;
-    vi.spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockImplementation(async () => {
-      tokenAccountReads += 1;
-      return asOwner<TokenAccountsResult>({
-        value: [tokenAccount({ mint: USDC_MINT, amount: "1000000", decimals: 6 })],
-      });
-    });
+    vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation(
+      async (_owner, filter) => {
+        tokenAccountReads += 1;
+        // SAFETY: This test fixture passes the web3 token-account filter shape.
+        const programId = (filter as { readonly programId?: PublicKey }).programId;
+        const programKey = programId ?? TOKEN_PROGRAM_ID;
+        return asOwner<TokenAccountsResult>({
+          context: { slot: 1 },
+          value: [tokenAccount({ mint: USDC_MINT, amount: "1000000", decimals: 6 }, programKey)],
+        });
+      },
+    );
 
     try {
       const layer = buildAdapterLayerWithWallet();

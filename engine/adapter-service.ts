@@ -6,6 +6,7 @@ import {
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
+  type AccountInfo,
 } from "@solana/web3.js";
 import {
   getAssociatedTokenAddress,
@@ -86,6 +87,11 @@ import {
   type BinSlot,
 } from "./bin-layout.js";
 import { getPrismUserConfigDir } from "./paths.js";
+import {
+  SPL_MINT_DECIMALS_OFFSET,
+  decodeMintDecimals,
+  decodeSplTokenAccount,
+} from "./wallet-account-layout.js";
 import type {
   BinData,
   EntryDepositMode,
@@ -1947,6 +1953,11 @@ interface HoldingRow {
   readonly mint: string;
   readonly amountAtomic: bigint;
   readonly decimals: number;
+}
+
+/** BR17: local decode/validation failure that may degrade to parsed accounts. */
+class WalletHoldingsDecodeError extends Error {
+  override readonly name = "WalletHoldingsDecodeError";
 }
 
 interface PriceProviderRequest {
@@ -4231,6 +4242,24 @@ export const makeAdapterLive = (
       const WALLET_BALANCE_CACHE_TTL_MS = 30_000;
       const tokenBalanceCache = new Map<string, { value: bigint; expiresAt: number }>();
       let nativeSolBalanceCache: { value: bigint; expiresAt: number } | undefined;
+      // BR17: wallet holdings snapshot marker for snapshot-backed
+      // readTokenBalance. Written only after a successful snapshot read whose
+      // SPL enumeration succeeded (`holdingsKnown`), cleared on invalidation.
+      let walletSnapshotMarker:
+        | {
+            readonly fetchedAt: number;
+            readonly holdingsKnown: boolean;
+            readonly held: ReadonlyMap<
+              string,
+              { readonly amountAtomic: bigint; readonly decimals: number }
+            >;
+          }
+        | undefined;
+      let walletSnapshotGeneration = 0;
+      let warnedUnparsedWalletFallback = false;
+      // Mint decimals are immutable; cache resolved decimals across snapshots
+      // so the base64 token-account path never repeats mint reads.
+      const walletMintDecimalsCache = new Map<string, number>();
 
       // Real position mark cache (getPositionValueUsd): short TTL so the
       // per-cycle value loop and the claim path share one position read.
@@ -4305,10 +4334,22 @@ export const makeAdapterLive = (
       }
       const datapiPositionCache = new PositionCrawlCache(90_000);
 
+      function freshSnapshotTokenBalance(mintAddress: string): bigint | undefined {
+        const snapshot = walletSnapshotMarker;
+        if (snapshot === undefined || !snapshot.holdingsKnown) return undefined;
+        if (Date.now() - snapshot.fetchedAt >= WALLET_BALANCE_CACHE_TTL_MS) return undefined;
+        return snapshot.held.get(mintAddress)?.amountAtomic ?? 0n;
+      }
+
       function readTokenBalance(mintAddress: string): Effect.Effect<bigint, Error> {
         return Effect.gen(function* () {
           const activeWallet = wallet;
           if (!activeWallet) return 0n;
+          // BR17: a fresh, complete wallet holdings snapshot already contains
+          // every positive SPL balance across both token programs (and an
+          // absent mint means a zero balance), so serve it with zero RPCs.
+          const fromSnapshot = freshSnapshotTokenBalance(mintAddress);
+          if (fromSnapshot !== undefined) return fromSnapshot;
           const cached = tokenBalanceCache.get(mintAddress);
           if (cached && cached.expiresAt > Date.now()) return cached.value;
           const mint = new PublicKey(mintAddress);
@@ -4366,24 +4407,35 @@ export const makeAdapterLive = (
         });
       }
 
-      /**
-       * Raw per-mint SPL holdings across Token Program + Token-2022, WITHOUT
-       * USD pricing. Two unfiltered reads capture all ATAs (pool residues,
-       * reward mints, wSOL); amounts accumulate per mint. Used by
-       * readWalletSnapshot (which adds pricing) and by the exit path's
-       * before/after withdrawal-delta measurement (issue #205 — the delta only
-       * needs amounts, and pricing must not delay broadcasting an exit).
-       */
-      function readWalletHoldingsRaw(): Effect.Effect<
-        ReadonlyMap<string, { readonly amountAtomic: bigint; readonly decimals: number }>,
+      function cachedMintDecimals(mint: string): number | undefined {
+        const known = KNOWN_MINT_DECIMALS.get(mint);
+        if (known !== undefined) return known.decimals;
+        const walletCached = walletMintDecimalsCache.get(mint);
+        if (walletCached !== undefined) return walletCached;
+        const metaDecimals = tokenMetaCache.get(mint)?.meta.decimals;
+        if (
+          metaDecimals !== undefined &&
+          Number.isInteger(metaDecimals) &&
+          metaDecimals >= 0 &&
+          metaDecimals <= 255
+        ) {
+          return metaDecimals;
+        }
+        return undefined;
+      }
+
+      /** Legacy parsed all-accounts reader: fallback only when base64 decode fails. */
+      function readWalletHoldingsParsed(): Effect.Effect<
+        Map<string, { amountAtomic: bigint; decimals: number }>,
         Error
       > {
         return Effect.gen(function* () {
           const held = new Map<string, { amountAtomic: bigint; decimals: number }>();
-          if (!wallet) return held;
+          const activeWallet = wallet;
+          if (!activeWallet) return held;
           for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
             const accounts = yield* rpcCall((conn) =>
-              conn.getParsedTokenAccountsByOwner(wallet.publicKey, { programId }),
+              conn.getParsedTokenAccountsByOwner(activeWallet.publicKey, { programId }),
             );
             for (const account of accounts.value) {
               const row = parseHoldingRow(account.account.data);
@@ -4393,6 +4445,162 @@ export const makeAdapterLive = (
           }
           return held;
         });
+      }
+
+      interface RawWalletHolding {
+        readonly mint: string;
+        readonly amountAtomic: bigint;
+      }
+
+      function decodeRawWalletHoldings(
+        accounts: ReadonlyArray<{
+          readonly pubkey: PublicKey;
+          readonly account: AccountInfo<Buffer>;
+        }>,
+        programId: PublicKey,
+      ): RawWalletHolding[] | null {
+        const rows: RawWalletHolding[] = [];
+        for (const account of accounts) {
+          const decoded = decodeSplTokenAccount(account.pubkey, account.account, programId);
+          if (decoded === null) return null;
+          if (decoded.amount <= 0n) continue; // skip empty / rent-only ATAs
+          rows.push({ mint: decoded.mint.toBase58(), amountAtomic: decoded.amount });
+        }
+        return rows;
+      }
+
+      function readMintDecimalsFromInfo(
+        info: AccountInfo<Buffer> | null | undefined,
+      ): number | null {
+        if (info === null || info === undefined) return null;
+        if (!info.owner.equals(TOKEN_PROGRAM_ID) && !info.owner.equals(TOKEN_2022_PROGRAM_ID)) {
+          return null;
+        }
+        return decodeMintDecimals(info.data);
+      }
+
+      function resolveMissingMintDecimals(
+        rawRows: ReadonlyArray<RawWalletHolding>,
+      ): Effect.Effect<void, Error> {
+        return Effect.gen(function* () {
+          const missingMints = [
+            ...new Set(
+              rawRows
+                .map((row) => row.mint)
+                .filter((mint) => cachedMintDecimals(mint) === undefined),
+            ),
+          ];
+          if (missingMints.length === 0) return;
+          const infos = yield* rpcCall((conn) =>
+            conn.getMultipleAccountsInfo(
+              missingMints.map((mint) => new PublicKey(mint)),
+              { dataSlice: { offset: SPL_MINT_DECIMALS_OFFSET, length: 1 } },
+            ),
+          );
+          if (infos.length !== missingMints.length) {
+            return yield* Effect.fail(
+              new WalletHoldingsDecodeError(
+                `Mint decimals batch returned ${infos.length} accounts for ${missingMints.length} mints`,
+              ),
+            );
+          }
+          for (let index = 0; index < missingMints.length; index += 1) {
+            const mint = missingMints[index]!;
+            const decimals = readMintDecimalsFromInfo(infos[index]);
+            if (decimals === null) {
+              return yield* Effect.fail(
+                new WalletHoldingsDecodeError(`Mint decimals unavailable for ${mint}`),
+              );
+            }
+            walletMintDecimalsCache.set(mint, decimals);
+            trimOldestCacheEntries(walletMintDecimalsCache, 5000);
+          }
+        });
+      }
+
+      /**
+       * BR17: unparsed base64 all-accounts reader + local SPL layout decode.
+       * Decimals are immutable so known/cached mints pay zero extra calls; any
+       * missing mint decimals are resolved in one batched `getMultipleAccounts`
+       * dataSlice (byte 44) read. Fails (triggering parsed fallback) on any
+       * malformed account, wrong program owner, uninitialized state, or
+       * unreadable mint decimals so malformed data can never corrupt balances.
+       */
+      function readWalletHoldingsUnparsed(): Effect.Effect<
+        Map<string, { amountAtomic: bigint; decimals: number }>,
+        Error
+      > {
+        return Effect.gen(function* () {
+          const held = new Map<string, { amountAtomic: bigint; decimals: number }>();
+          const activeWallet = wallet;
+          if (!activeWallet) return held;
+          const rawRows: RawWalletHolding[] = [];
+          for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+            const accounts = yield* rpcCall((conn) =>
+              conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
+            );
+            const rows = decodeRawWalletHoldings(accounts.value, programId);
+            if (rows === null) {
+              return yield* Effect.fail(
+                new WalletHoldingsDecodeError(
+                  `Malformed SPL token accounts for program ${programId.toBase58()}`,
+                ),
+              );
+            }
+            rawRows.push(...rows);
+          }
+          if (rawRows.length === 0) return held;
+          yield* resolveMissingMintDecimals(rawRows);
+
+          for (const row of rawRows) {
+            const decimals = cachedMintDecimals(row.mint);
+            if (decimals === undefined) {
+              return yield* Effect.fail(
+                new WalletHoldingsDecodeError(
+                  `Unresolved mint decimals for wallet holding ${row.mint}`,
+                ),
+              );
+            }
+            accumulateHoldingRow(held, {
+              mint: row.mint,
+              amountAtomic: row.amountAtomic,
+              decimals,
+            });
+          }
+          return held;
+        });
+      }
+
+      /**
+       * Raw per-mint SPL holdings across Token Program + Token-2022, WITHOUT
+       * USD pricing. Two unfiltered reads capture all ATAs (pool residues,
+       * reward mints, wSOL); amounts accumulate per mint. Used by
+       * readWalletSnapshot (which adds pricing) and by the exit path's
+       * before/after withdrawal-delta measurement (issue #205 — the delta only
+       * needs amounts, and pricing must not delay broadcasting an exit).
+       *
+       * BR17: base64 responses decoded locally; decoded-failure degrades to the
+       * legacy parsed reader so semantics/error surfaces stay unchanged.
+       */
+      function readWalletHoldingsRaw(): Effect.Effect<
+        ReadonlyMap<string, { readonly amountAtomic: bigint; readonly decimals: number }>,
+        Error
+      > {
+        return readWalletHoldingsUnparsed().pipe(
+          Effect.catch((err) => {
+            if (!(err instanceof WalletHoldingsDecodeError)) {
+              return Effect.fail(err);
+            }
+            if (!warnedUnparsedWalletFallback) {
+              warnedUnparsedWalletFallback = true;
+              logger.warn(
+                "Unparsed wallet holdings decode failed — falling back to parsed token accounts",
+                { error: underlyingErrorMessage(err) },
+              );
+            }
+            return readWalletHoldingsParsed();
+          }),
+        );
       }
 
       /**
@@ -4420,6 +4628,7 @@ export const makeAdapterLive = (
               held: new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
             };
           }
+          const startedGeneration = walletSnapshotGeneration;
 
           // Native SOL lamports — the system account, read separately from any
           // wrapped-SOL (wSOL) token accounts below. The two live in distinct
@@ -4437,8 +4646,10 @@ export const makeAdapterLive = (
           // because SPL enumeration is unavailable; a degraded (SOL-only)
           // balance still under-reports SPL holdings, but never fails the cycle
           // and never over-reports. Warn once per process.
+          let holdingsKnown = true;
           const held = yield* readWalletHoldingsRaw().pipe(
             Effect.catch((err) => {
+              holdingsKnown = false;
               if (!warnedSplEnumerationFailure) {
                 warnedSplEnumerationFailure = true;
                 logger.warn(
@@ -4507,6 +4718,9 @@ export const makeAdapterLive = (
           }
 
           recordUnpricedWalletSnapshot(unpricedWalletMints);
+          if (startedGeneration === walletSnapshotGeneration) {
+            walletSnapshotMarker = { fetchedAt: Date.now(), holdingsKnown, held };
+          }
           return { totalUsd, held };
         });
       }
@@ -4521,6 +4735,8 @@ export const makeAdapterLive = (
         binsAroundMemo.clear();
         binsAroundMemoGeneration += 1;
         tokenBalanceCache.clear();
+        walletSnapshotMarker = undefined;
+        walletSnapshotGeneration += 1;
         nativeSolBalanceCache = undefined;
         // Position marks read the same on-chain accounts a mutation rewrites:
         // a rebalance preserves positionPubKey, so without clearing this cache
