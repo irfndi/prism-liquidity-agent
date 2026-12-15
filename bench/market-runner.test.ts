@@ -6,8 +6,10 @@ import {
   consecutiveAboveFloorObservations,
   isMarketRunnerPool,
   lowestAprHeldPosition,
+  resolveRotationRunnerSizeUsd,
   shouldRotate,
 } from "../engine/market-runner.js";
+import { runnerNetAprPct } from "../engine/fee-capture.js";
 import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 
 const RUNNER = "runnerPool11111111111111111111111111111111111111";
@@ -187,10 +189,31 @@ describe("lowestAprHeldPosition (rotation target)", () => {
     });
   });
 
-  it("never rotates out of an unmeasured/zero-APR position (fail-closed)", () => {
+  it("never rotates out of an unmeasured position (fail-closed)", () => {
     const aprs = new Map([[FLAT, { feeAprPct: 25, tvlUsd: 1_000_000 }]]);
     expect(
       lowestAprHeldPosition([{ positionId: "runner-position", poolAddress: RUNNER }], aprs),
+    ).toBeNull();
+  });
+  it("selects a measured zero-APR position as the worst incumbent", () => {
+    const aprs = new Map([[FLAT, { feeAprPct: 0, tvlUsd: 1_000_000, measured: true }]]);
+    expect(
+      lowestAprHeldPosition([{ positionId: "zero-position", poolAddress: FLAT }], aprs),
+    ).toEqual({
+      positionId: "zero-position",
+      poolAddress: FLAT,
+      feeAprPct: 0,
+      tvlUsd: 1_000_000,
+    });
+  });
+  it("rejects negative or non-finite incumbent APR as unmeasured", () => {
+    const aprs = new Map([[FLAT, { feeAprPct: -1, tvlUsd: 1_000_000, measured: true }]]);
+    expect(
+      lowestAprHeldPosition([{ positionId: "neg-position", poolAddress: FLAT }], aprs),
+    ).toBeNull();
+    const nanAprs = new Map([[FLAT, { feeAprPct: Number.NaN, tvlUsd: 1_000_000 }]]);
+    expect(
+      lowestAprHeldPosition([{ positionId: "nan-position", poolAddress: FLAT }], nanAprs),
     ).toBeNull();
   });
   it("selects the lowest supplied net score, not the lowest gross pool APR", () => {
@@ -415,5 +438,57 @@ describe("shouldRotate (APR multiplier gate)", () => {
         undefined,
       ),
     ).toBe(false);
+  });
+});
+
+describe("resolveRotationRunnerSizeUsd (actual launch allocation size)", () => {
+  it("uses min(max, 0.5×wallet, 0.005×TVL) instead of the configured max", () => {
+    const size = resolveRotationRunnerSizeUsd({
+      walletBalanceUsd: 20,
+      poolTvlUsd: 1_000_000,
+      maxSizeUsd: 100,
+      portfolioValueUsd: 1_020,
+      poolExposureUsd: 0,
+      maxPerPoolAllocationPct: 0.4,
+    });
+    expect(size).toBe(10);
+    const incumbent = {
+      positionId: "incumbent",
+      poolAddress: FLAT,
+      feeAprPct: 25,
+      tvlUsd: 1_000_000,
+    };
+    const atMaxSize = runnerNetAprPct({
+      grossAprPct: 1_000,
+      poolTvlUsd: 1_000_000,
+      shareEstimate: 100 / 1_000_000,
+      harvestCostUsd: 1,
+      conversionCostPct: 0,
+      positionSizeUsd: 100,
+      timeInRangePct: 1,
+    });
+    const atActualSize = runnerNetAprPct({
+      grossAprPct: 1_000,
+      poolTvlUsd: 1_000_000,
+      shareEstimate: size / 1_000_000,
+      harvestCostUsd: 1,
+      conversionCostPct: 0,
+      positionSizeUsd: size,
+      timeInRangePct: 1,
+    });
+    expect(shouldRotate(atMaxSize, incumbent, 5)).toBe(true);
+    expect(shouldRotate(atActualSize, incumbent, 5)).toBe(false);
+  });
+  it("caps by per-pool allocation headroom and floors at 0", () => {
+    expect(
+      resolveRotationRunnerSizeUsd({
+        walletBalanceUsd: 1_000,
+        poolTvlUsd: 10_000_000,
+        maxSizeUsd: 100,
+        portfolioValueUsd: 200,
+        poolExposureUsd: 100,
+        maxPerPoolAllocationPct: 0.4,
+      }),
+    ).toBe(0);
   });
 });

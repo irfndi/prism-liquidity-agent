@@ -74,6 +74,7 @@ import {
   consecutiveAboveFloorObservations,
   isMarketRunnerPool,
   lowestAprHeldPosition,
+  resolveRotationRunnerSizeUsd,
   runnerObservationMaxGapMs,
   shouldRotate,
 } from "./market-runner.js";
@@ -136,7 +137,7 @@ import {
   isFeeStarved,
   feeStarvationReasoning,
 } from "./max-position-age.js";
-import { taggedExitReason } from "./exit-reason.js";
+import { exitReasonTag, taggedExitReason } from "./exit-reason.js";
 import {
   maybeTaExhaustionExit,
   resolveTaExhaustionPolicy,
@@ -2240,6 +2241,53 @@ function rugBlockMints(input: {
 /** Paper-execution dependency and pool shapes (mirrors executePaper's contract). */
 type PaperExecDeps = Parameters<typeof executePaper>[0];
 type PaperExecPool = Parameters<typeof executePaper>[2];
+/** Minimal pool snapshot execution/bookkeeping needs (paper + live share the shape). */
+type DecisionExecPool = PaperExecPool;
+
+/**
+ * Execution pool for a decision. Cross-pool rotation EXITs are emitted while
+ * evaluating the candidate pool, so they must resolve the incumbent pool's
+ * snapshot — never the candidate's mints/price — or settlement attribution and
+ * rug blocks target the wrong tokens. Same-pool decisions reuse the current
+ * pool; cross-pool EXIT fetches the incumbent snapshot and falls back to the
+ * tracked position's identity (no wrong-pool mints) on fetch failure.
+ */
+function resolveDecisionExecPool(
+  adapter: AdapterApi,
+  decision: AgentDecision,
+  pos: PositionRecord | undefined,
+  currentPool: DecisionExecPool,
+  currentPoolAddress: string,
+): Effect.Effect<DecisionExecPool, never> {
+  if (decision.action !== "EXIT" || decision.poolAddress === currentPoolAddress) {
+    return Effect.succeed(currentPool);
+  }
+  return adapter.getPoolState(decision.poolAddress, { skipStats: true }).pipe(
+    Effect.map((targetPool) => ({
+      activeBinId: targetPool.activeBinId,
+      binStep: targetPool.binStep,
+      tokenXSymbol: targetPool.tokenXSymbol,
+      tokenYSymbol: targetPool.tokenYSymbol,
+      tokenX: targetPool.tokenX,
+      tokenY: targetPool.tokenY,
+      tokenYPriceUsd: targetPool.tokenYPriceUsd,
+      currentPrice: targetPool.currentPrice,
+    })),
+    Effect.catch(() =>
+      Effect.succeed(
+        pos !== undefined
+          ? {
+              activeBinId: pos.activeBinId,
+              binStep: 0,
+              tokenXSymbol: pos.tokenXSymbol,
+              tokenYSymbol: pos.tokenYSymbol,
+              currentPrice: pos.entryPriceUsd ?? 0,
+            }
+          : currentPool,
+      ),
+    ),
+  );
+}
 
 /** Owner contract for the shared paper position-record builder. */
 interface PaperPositionInput {
@@ -5350,7 +5398,7 @@ function isExitRotationBlocked(
   deps: RotationArmDeps,
   decision: AgentDecision,
 ): Effect.Effect<boolean, never> {
-  if (!decision.reasoning.startsWith("Rotation:")) return Effect.succeed(false);
+  if (exitReasonTag(decision.reasoning) !== "rotation") return Effect.succeed(false);
   return checkRotationArm(deps, decision).pipe(Effect.map((armValid) => !armValid));
 }
 
@@ -5888,15 +5936,31 @@ function resolveLegRiskReason(
   return null;
 }
 
+/** A REBALANCE with a top-up injects fresh wallet capital into the position. */
+function spendsFreshCapital(decision: AgentDecision): boolean {
+  return decision.action === "REBALANCE" && decision.rebalanceParams?.topUp !== undefined;
+}
+
+/** Wallet USD must be re-read after any live decision that can move wallet capital. */
+function shouldRefreshWalletAfter(decision: AgentDecision, movedLiveFunds: boolean): boolean {
+  return (
+    movedLiveFunds &&
+    (decision.action === "ENTER" || decision.action === "EXIT" || spendsFreshCapital(decision))
+  );
+}
+
+/** A failed refresh after capital deployment must block further entries this cycle. */
+function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
+  return decision.action === "ENTER" || spendsFreshCapital(decision);
+}
+
 /** Rotation comparison costs with operator defaults. */
 function resolveRotationCosts(
-  launchPositionMaxSizeUsd: number | undefined,
   harvestCostUsd: number | undefined,
   conversionCostPct: number | undefined,
   minYieldExitAgeMs: number | undefined,
 ) {
   return {
-    runnerSizeUsd: launchPositionMaxSizeUsd ?? 100,
     harvestCostUsd: harvestCostUsd ?? 0.01,
     conversionCostPct: conversionCostPct ?? 0.05,
     minAgeMs: minYieldExitAgeMs ?? 43_200_000,
@@ -12182,7 +12246,7 @@ export const program = Effect.gen(function* () {
    */
   function processDecisionTail(
     rawDecisions: ReadonlyArray<AgentDecision>,
-    poolAddress: string,
+    _poolAddress: string,
     trackedPositions: Map<string, PositionRecord>,
     finalDecisions: Array<AgentDecision>,
     runDecisionPreRisk: (
@@ -12218,6 +12282,7 @@ export const program = Effect.gen(function* () {
         executionSkipped: boolean;
         movedLiveFunds: boolean;
         positionIds: readonly string[];
+        targetPool: DecisionExecPool;
       },
       Error
     >,
@@ -12230,6 +12295,7 @@ export const program = Effect.gen(function* () {
       executed: boolean,
       executionError: string | undefined,
       executionSkipped: boolean,
+      targetPool: DecisionExecPool,
     ) => Effect.Effect<void, Error>,
     updatePostExecutionBookkeeping: (
       decision: AgentDecision,
@@ -12239,6 +12305,7 @@ export const program = Effect.gen(function* () {
       appliedQueuedProposalId: string | undefined,
       riskResult: RiskResult,
       positionIds: readonly string[],
+      targetPool: DecisionExecPool,
     ) => Effect.Effect<void, Error>,
   ): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
@@ -12250,7 +12317,7 @@ export const program = Effect.gen(function* () {
         const { pos, hasOpenPosition } = resolveTailPosition(
           trackedPositions,
           decision,
-          poolAddress,
+          decision.poolAddress,
         );
         const preRisk = yield* runDecisionPreRisk(decision, pos, hasOpenPosition);
         decision = preRisk.decision;
@@ -12276,6 +12343,7 @@ export const program = Effect.gen(function* () {
           execResult.executed,
           execResult.executionError,
           execResult.executionSkipped,
+          execResult.targetPool,
         );
         yield* updatePostExecutionBookkeeping(
           decision,
@@ -12285,6 +12353,7 @@ export const program = Effect.gen(function* () {
           preRisk.appliedQueuedProposalId,
           riskResult,
           execResult.positionIds,
+          execResult.targetPool,
         );
         finalDecisions.push(decision);
       }
@@ -13177,19 +13246,21 @@ export const program = Effect.gen(function* () {
         function sizeRunnerTopUp(): number {
           // Per-pool allocation headroom: a scale-in ADDS new capital to
           // the pool's aggregate exposure — the same cap the risk tail
-          // applies to entries.
+          // applies to entries. Paper reads the live cash ledger, not the
+          // cycle-start wallet snapshot.
+          const cashUsd = config.paperTrading ? Math.max(paperCashUsd, 0) : lastWalletBalanceUsd;
           const poolExposureUsd = Array.from(trackedPositions.values())
             .filter((p) => p.poolAddress === poolAddress)
             .reduce((sum, p) => sum + p.currentValueUsd, 0);
           const portfolioValueUsd =
-            lastWalletBalanceUsd +
+            cashUsd +
             Array.from(trackedPositions.values()).reduce((sum, p) => sum + p.currentValueUsd, 0);
           const poolCapUsd = Math.max(
             0,
             (config.maxPerPoolAllocationPct ?? 0.4) * portfolioValueUsd - poolExposureUsd,
           );
           return scaleInTopUpUsd({
-            walletUsd: lastWalletBalanceUsd,
+            walletUsd: cashUsd,
             sizePct: config.launchRunnerScaleInSizePct ?? 0.25,
             poolCapUsd,
             maxTopUpUsd: config.launchPositionMaxSizeUsd ?? 100,
@@ -14128,6 +14199,13 @@ export const program = Effect.gen(function* () {
       const systemOneConsult = yield* runSystemOneShadowLog();
       const systemOneJudgments = systemOneConsult.judgments;
 
+      function resolveExitFeeDensity(
+        exitPool: PoolState,
+        targetPoolAddress: string,
+      ): number | null {
+        if (targetPoolAddress !== poolAddress) return null;
+        return resolveFeeDensityPerDay(exitPool.statsSource, exitPool.tvlUsd, exitPool.fees24hUsd);
+      }
       const resolveExitCooldown = (
         exitDecision: AgentDecision,
         position: PositionRecord | undefined,
@@ -14142,9 +14220,10 @@ export const program = Effect.gen(function* () {
       > =>
         Effect.gen(function* () {
           if (exitDecision.action !== "EXIT" || position === undefined) return null;
+          const targetPoolAddress = exitDecision.poolAddress;
 
           const existingCooldown = yield* db
-            .getPoolCooldown(poolAddress)
+            .getPoolCooldown(targetPoolAddress)
             .pipe(Effect.catch(() => Effect.succeed(null)));
           const existingOorCount = existingCooldown?.consecutiveOorExits ?? 0;
           const cooldownTrigger = classifyExitCooldownTrigger(
@@ -14164,10 +14243,10 @@ export const program = Effect.gen(function* () {
             const cooldownUntil = Date.now() + cooldownDuration;
             const hours = (cooldownDuration / 3_600_000).toFixed(1);
             console.info(
-              `[cooldown] Pool ${poolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
+              `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
             );
             return {
-              poolAddress,
+              poolAddress: targetPoolAddress,
               cooldownUntil,
               reason: `OOR exit (#${newOorCount})`,
               consecutiveOorExits: newOorCount,
@@ -14181,11 +14260,7 @@ export const program = Effect.gen(function* () {
             // datapi feeds the density scaling, everything else passes null
             // and keeps the static legacy duration. Deliberately NOT
             // isMeasuredStatsSource(), which would admit gecko.
-            const feeDensityPerDay = resolveFeeDensityPerDay(
-              pool.statsSource,
-              pool.tvlUsd,
-              pool.fees24hUsd,
-            );
+            const feeDensityPerDay = resolveExitFeeDensity(pool, targetPoolAddress);
             const cooldownDuration = computeCooldownForExit({
               trigger: "low-yield",
               consecutiveOorExits: existingOorCount,
@@ -14195,10 +14270,10 @@ export const program = Effect.gen(function* () {
             const cooldownUntil = Date.now() + cooldownDuration;
             const hours = (cooldownDuration / 3_600_000).toFixed(1);
             console.info(
-              `[cooldown] Pool ${poolAddress} on cooldown for ${hours}h — low yield exit`,
+              `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — low yield exit`,
             );
             return {
-              poolAddress,
+              poolAddress: targetPoolAddress,
               cooldownUntil,
               reason: `Low yield exit`,
               // Preserve the OOR escalation count (see nextOorExitCount).
@@ -14220,10 +14295,10 @@ export const program = Effect.gen(function* () {
             const cooldownUntil = Date.now() + minReentryMs;
             const hours = (minReentryMs / 3_600_000).toFixed(1);
             console.info(
-              `[cooldown] Pool ${poolAddress} on churn-throttle cooldown for ${hours}h — re-entry buffer after exit`,
+              `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — re-entry buffer after exit`,
             );
             return {
-              poolAddress,
+              poolAddress: targetPoolAddress,
               cooldownUntil,
               reason: "Re-entry cooldown after exit (churn throttle)",
               consecutiveOorExits: existingOorCount,
@@ -15930,12 +16005,22 @@ export const program = Effect.gen(function* () {
               isMarketRunner(poolAddress)
             ) {
               const rotationCosts = resolveRotationCosts(
-                config.launchPositionMaxSizeUsd,
                 config.feeCaptureHarvestCostUsd,
                 config.feeCaptureConversionCostPct,
                 config.minYieldExitAgeMs,
               );
-              const runnerSizeUsd = rotationCosts.runnerSizeUsd;
+              const runnerPoolExposureUsd = Array.from(trackedPositions.values())
+                .filter((p) => p.poolAddress === poolAddress)
+                .reduce((sum, p) => sum + p.currentValueUsd, 0);
+              const runnerSizeUsd = resolveRotationRunnerSizeUsd({
+                walletBalanceUsd,
+                poolTvlUsd: pool.tvlUsd,
+                maxSizeUsd: config.launchPositionMaxSizeUsd,
+                portfolioValueUsd,
+                poolExposureUsd: runnerPoolExposureUsd,
+                maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+              });
+              if (!(runnerSizeUsd > 0)) return;
               const harvestCostUsd = rotationCosts.harvestCostUsd;
               const conversionCostPct = rotationCosts.conversionCostPct;
               const shareFor = (sizeUsd: number, tvlUsd: number): number =>
@@ -17169,7 +17254,7 @@ export const program = Effect.gen(function* () {
             openPositions,
             portfolioValueUsd,
             recentPnlUsd,
-            poolAddress,
+            poolAddress: decision.poolAddress,
             activeBinId: pool.activeBinId,
             positionId: decision.positionId,
             rollingRealizedPnlHalted: cycle.rollingRealizedPnlHalted,
@@ -17203,7 +17288,7 @@ export const program = Effect.gen(function* () {
               type: "risk_rejection",
               severity: "warning",
               message: `Risk gate rejected ${decision.action} on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ${riskResult.reason}`,
-              poolAddress,
+              poolAddress: decision.poolAddress,
               ...(pos !== undefined ? { positionId: pos.positionId } : undefined),
               data: { action: decision.action, reason: riskResult.reason },
             });
@@ -17211,7 +17296,7 @@ export const program = Effect.gen(function* () {
               .recordDecision({
                 timestamp: Date.now(),
                 cycleId,
-                poolAddress,
+                poolAddress: decision.poolAddress,
                 action: decision.action,
                 confidence: decision.confidence,
                 reasoning: decision.reasoning,
@@ -17226,7 +17311,7 @@ export const program = Effect.gen(function* () {
               .upsert({
                 category: "warning",
                 content: `Decision rejected: ${riskResult.reason}. Action: ${decision.action}`,
-                poolAddress,
+                poolAddress: decision.poolAddress,
               })
               .pipe(Effect.catch(() => Effect.void));
 
@@ -17518,6 +17603,7 @@ export const program = Effect.gen(function* () {
           executionSkipped: boolean;
           movedLiveFunds: boolean;
           positionIds: readonly string[];
+          targetPool: DecisionExecPool;
         },
         Error
       > {
@@ -17538,9 +17624,17 @@ export const program = Effect.gen(function* () {
           }
 
           const signalTimestamp = Date.now();
+          const targetPool = yield* resolveDecisionExecPool(
+            adapter,
+            decision,
+            pos,
+            pool,
+            poolAddress,
+          );
+          const targetPoolAddress = decision.poolAddress;
           const signalSnapshotId = yield* saveSignalSnapshotForDecision(db, {
             action: decision.action,
-            poolAddress,
+            poolAddress: targetPoolAddress,
             timestamp: signalTimestamp,
             metrics,
             tvlUsd: pool.tvlUsd,
@@ -17566,6 +17660,7 @@ export const program = Effect.gen(function* () {
               executionSkipped: false,
               movedLiveFunds: false,
               positionIds: [],
+              targetPool,
             };
 
           const paperExitShouldGoLive = shouldPaperExitGoLive({
@@ -17589,7 +17684,7 @@ export const program = Effect.gen(function* () {
           function runPaperExitLive(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
               console.warn(
-                `[PAPER] PAPER_MODE_EXIT_LIVE is enabled — executing live EXIT for ${poolAddress}`,
+                `[PAPER] PAPER_MODE_EXIT_LIVE is enabled — executing live EXIT for ${targetPoolAddress}`,
               );
               const liveResult = yield* executeLive(
                 {
@@ -17619,7 +17714,7 @@ export const program = Effect.gen(function* () {
                   ...(autonomousExecution ? { autonomous: autonomousExecution } : undefined),
                 },
                 decision,
-                pool,
+                targetPool,
                 signalTimestamp,
                 signalSnapshotId ?? undefined,
               );
@@ -17636,7 +17731,7 @@ export const program = Effect.gen(function* () {
             return Effect.gen(function* () {
               console.info("[PAPER] Would execute", {
                 action: decision.action,
-                pool: poolAddress,
+                pool: targetPoolAddress,
               });
               const paperResult = yield* executePaper(
                 {
@@ -17657,7 +17752,7 @@ export const program = Effect.gen(function* () {
                   ...rugDispatchDeps(),
                 },
                 decision,
-                pool,
+                targetPool,
                 signalTimestamp,
                 signalSnapshotId ?? undefined,
               );
@@ -17698,7 +17793,7 @@ export const program = Effect.gen(function* () {
                   ...(autonomousExecution ? { autonomous: autonomousExecution } : undefined),
                 },
                 decision,
-                pool,
+                targetPool,
                 signalTimestamp,
                 signalSnapshotId ?? undefined,
               );
@@ -17849,6 +17944,7 @@ export const program = Effect.gen(function* () {
               executionSkipped: false,
               movedLiveFunds: false,
               positionIds: [],
+              targetPool,
             };
 
           yield* dispatchDecisionExecution();
@@ -17862,6 +17958,7 @@ export const program = Effect.gen(function* () {
             executionSkipped,
             movedLiveFunds,
             positionIds,
+            targetPool,
           };
         });
       }
@@ -17875,28 +17972,25 @@ export const program = Effect.gen(function* () {
           // After any live ENTER/EXIT attempt, funds may have moved even when the
           // result is unknown. Re-read the wallet so later pools do not combine a
           // stale balance with updated or pending exposure. The adapter invalidates
-          // its balance caches on every exit attempt. REBALANCE moves no NET funds.
+          // its balance caches on every exit attempt. A REBALANCE with a top-up
+          // spends fresh wallet capital (scale-in), so it must refresh too.
           // Paper cycles never refresh from chain — gated on !paperTrading so a
           // hybrid live EXIT (PAPER_MODE_EXIT_LIVE) cannot replace the paper
           // portfolio with real chain funds mid-cycle and size later paper pools
           // against an unrelated wallet balance.
-          if (
-            !config.paperTrading &&
-            movedLiveFunds &&
-            (decision.action === "ENTER" || decision.action === "EXIT")
-          ) {
+          if (!config.paperTrading && shouldRefreshWalletAfter(decision, movedLiveFunds)) {
             lastWalletBalanceUsd = yield* adapter.getWalletBalanceUsd().pipe(
               Effect.catch(() => {
-                // An ENTER-origin failure may have deployed capital while the
+                // An ENTER/scale-in failure may have deployed capital while the
                 // stale balance still counts it; block further entries so later
                 // pools cannot double-count and breach the allocation cap. An
                 // EXIT only returns cash, so an EXIT-origin failure leaves the
                 // cycle-top balance conservative (never overstates capacity);
                 // an unknown close is blocked separately by its pending marker.
-                if (decision.action === "ENTER") {
+                if (walletRefreshFailureBlocksEntries(decision)) {
                   liveEntriesBlockedRestOfCycle = true;
                   logger.warn(
-                    "Wallet balance refresh failed after a live entry — blocking further entries this cycle",
+                    "Wallet balance refresh failed after a live capital deployment — blocking further entries this cycle",
                     { pool: poolAddress },
                   );
                 } else {
@@ -17935,6 +18029,7 @@ export const program = Effect.gen(function* () {
         executed: boolean,
         executionError: string | undefined,
         executionSkipped: boolean,
+        targetPool: DecisionExecPool,
       ): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           function confirmEnteredCandidate(): Effect.Effect<void, Error> {
@@ -17964,12 +18059,15 @@ export const program = Effect.gen(function* () {
             return Effect.gen(function* () {
               if (decision.action !== "EXIT" || config.paperTrading) return;
               const expiresAt = Date.now() + (config.tokenFailureBlockMs ?? 3_600_000);
-              for (const mint of [pool.tokenX, pool.tokenY]) {
+              const mints = [targetPool.tokenX, targetPool.tokenY].filter(
+                (mint): mint is string => mint !== undefined && mint !== "",
+              );
+              for (const mint of mints) {
                 yield* db.setMetadata(`token_block:${mint}`, String(expiresAt)).pipe(
                   Effect.catch((err) =>
                     Effect.sync(() =>
                       logger.warn("Failed to record token execution-failure block", {
-                        pool: poolAddress,
+                        pool: decision.poolAddress,
                         mint,
                         error: String(err),
                       }),
@@ -18027,13 +18125,15 @@ export const program = Effect.gen(function* () {
         appliedQueuedProposalId: string | undefined,
         riskResult: RiskResult,
         positionIds: readonly string[],
+        targetPool: DecisionExecPool,
       ): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           function coolExitCandidate(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
               if (!(executed && decision.action === "EXIT")) return;
+              const targetPoolAddress = decision.poolAddress;
               const candidate = [...autonomousCandidates.values()].find(
-                (item) => item.poolAddress === poolAddress && item.state === "entered",
+                (item) => item.poolAddress === targetPoolAddress && item.state === "entered",
               );
               if (candidate) {
                 const coolingCandidate = transitionCandidate(
@@ -18056,12 +18156,12 @@ export const program = Effect.gen(function* () {
               // Follow-up 3655404926: record every executed EXIT (deterministic or
               // agent-adjusted) so the redeploy pass cannot re-enter this pool the
               // same cycle once the freed slot re-passes the position-count checks.
-              executedExitPools.add(poolAddress);
+              executedExitPools.add(targetPoolAddress);
               yield* alertSvc.sendAlert({
                 type: "exit_executed",
                 severity: "critical",
-                message: `EXIT executed on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ${decision.reasoning}`,
-                poolAddress,
+                message: `EXIT executed on ${targetPool.tokenXSymbol}/${targetPool.tokenYSymbol}: ${decision.reasoning}`,
+                poolAddress: targetPoolAddress,
                 ...(pos !== undefined ? { positionId: pos.positionId } : undefined),
                 data: { reasoning: decision.reasoning, paperTrading: config.paperTrading },
               });
@@ -18118,7 +18218,7 @@ export const program = Effect.gen(function* () {
               .recordDecision({
                 timestamp: Date.now(),
                 cycleId,
-                poolAddress,
+                poolAddress: decision.poolAddress,
                 action: decision.action,
                 confidence: decision.confidence,
                 reasoning: decision.reasoning,

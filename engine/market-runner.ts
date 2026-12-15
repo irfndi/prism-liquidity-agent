@@ -10,6 +10,8 @@
  * deterministic tests.
  */
 
+import { launchEntrySizeUsd } from "./launch-position.js";
+
 export const DEFAULT_RUNNER_MIN_FEE_APR = 500;
 export const DEFAULT_ROTATION_APR_MULT = 5;
 export const MAX_RUNNER_CONFIRM_CYCLES = 4;
@@ -129,7 +131,7 @@ function rotationPositionSkipped(
 }
 
 function rotationCandidateApr(feeAprPct: number | undefined): number | null {
-  if (feeAprPct === undefined || !Number.isFinite(feeAprPct) || feeAprPct <= 0) return null;
+  if (feeAprPct === undefined || !Number.isFinite(feeAprPct) || feeAprPct < 0) return null;
   return feeAprPct;
 }
 
@@ -228,6 +230,32 @@ function isNonNegativeFiniteApr(apr: number): boolean {
 /** Rotation multiplier must be finite and at least 1 (below 1 would rotate into worse pools). */
 function isValidRotationMultiplier(multiplier: number): boolean {
   return Number.isFinite(multiplier) && multiplier >= 1;
+}
+
+/**
+ * Actual runner size dispatchLaunchEnter can open: launch sizing
+ * (min(maxSize, 0.5×wallet, 0.005×TVL)) capped by the pool's per-pool
+ * allocation headroom. Rotation net-APR comparisons must use this size —
+ * the configured max size overstates capture share and understates the
+ * fixed harvest cost when wallet/TVL/allocation shrink the real entry.
+ */
+export function resolveRotationRunnerSizeUsd(input: {
+  readonly walletBalanceUsd: number;
+  readonly poolTvlUsd: number;
+  readonly maxSizeUsd: number | undefined;
+  readonly portfolioValueUsd: number;
+  readonly poolExposureUsd: number;
+  readonly maxPerPoolAllocationPct: number | undefined;
+}): number {
+  const rawSizeUsd = launchEntrySizeUsd({
+    walletUsd: input.walletBalanceUsd,
+    poolTvlUsd: input.poolTvlUsd,
+    maxSizeUsd: input.maxSizeUsd ?? 100,
+  });
+  if (!(rawSizeUsd > 0)) return 0;
+  const pct = input.maxPerPoolAllocationPct ?? 0.4;
+  const headroomUsd = Math.max(input.portfolioValueUsd * pct - input.poolExposureUsd, 0);
+  return Math.min(rawSizeUsd, headroomUsd);
 }
 
 /** Rotation fires when the candidate runner's APR >= the worst held APR times
