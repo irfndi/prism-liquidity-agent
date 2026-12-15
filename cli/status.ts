@@ -8,11 +8,14 @@ import { AdapterLive } from "../engine/adapter-service.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import {
   computeSummaryWithEquity,
+  readCliSolPriceUsd,
   readCliWalletBalance,
   readPositionsWithPending,
   toJsonOutput,
   type PortfolioSummary,
 } from "./portfolio.js";
+import { loadDailyEquityBaseline } from "../engine/autonomous-runtime.js";
+import { drawdownPct } from "../engine/sol-equity.js";
 import { createLogger } from "../engine/logger.js";
 import { readLockfile, isProcessAlive, findRunningEngineProcess } from "./lockfile.js";
 import { getPrismDbPath } from "../engine/paths.js";
@@ -129,6 +132,11 @@ export interface StatusJsonOutput {
     approved: number;
   };
   portfolio: PortfolioSummary;
+  /**
+   * SOL-denominated equity/drawdown twin (null fields = unknown: no live
+   * SOL price at query time, or no SOL baseline seeded for today).
+   */
+  solEquity: SolEquityStatusView;
   positions: ReturnType<typeof toJsonOutput>["positions"];
   recentDecisions: Array<{
     timestamp: string;
@@ -362,6 +370,60 @@ function formatSafetyPauseStatus(safetyPause: SafetyPauseRecord | null): string 
     : `resolved (${safetyPause.reason})`;
 }
 
+/** SOL-denominated equity/drawdown view for status output (null = unknown). */
+export interface SolEquityStatusView {
+  readonly priceUsd: number | null;
+  readonly equitySol: number | null;
+  readonly baselineDay: string | null;
+  readonly baselineSol: number | null;
+  readonly dailyDrawdownPctSol: number | null;
+  readonly gateEnabled: boolean;
+  readonly maxDailyDrawdownPctSol: number;
+}
+
+/**
+ * Build the SOL status view: today's persisted SOL baseline (a stale-day
+ * baseline is not comparable and reads as unknown) vs current SOL equity.
+ */
+export function buildSolEquityView(input: {
+  readonly solPriceUsd: number | null;
+  readonly totalEquitySol: number | null | undefined;
+  readonly baselineDay: string;
+  readonly baselineSol: number | null | undefined;
+  readonly todayUtc: string;
+  readonly gateEnabled: boolean | undefined;
+  readonly maxDailyDrawdownPctSol: number | undefined;
+}): SolEquityStatusView {
+  const isToday = input.baselineDay === input.todayUtc;
+  const baselineSol = isToday ? (input.baselineSol ?? null) : null;
+  const equitySol = input.totalEquitySol ?? null;
+  return {
+    priceUsd: input.solPriceUsd,
+    equitySol,
+    baselineDay: isToday ? input.baselineDay : null,
+    baselineSol,
+    dailyDrawdownPctSol: drawdownPct(baselineSol, equitySol),
+    gateEnabled: input.gateEnabled === true,
+    maxDailyDrawdownPctSol: input.maxDailyDrawdownPctSol ?? 0,
+  };
+}
+
+/** Human status lines for the SOL view (empty when nothing is known). */
+export function solDailyStatusLinesFor(view: SolEquityStatusView): string[] {
+  const lines: string[] = [];
+  if (view.equitySol !== null) {
+    lines.push(
+      `  Equity (SOL): ${view.equitySol.toFixed(4)} SOL @ $${(view.priceUsd ?? 0).toFixed(2)}`,
+    );
+  }
+  if (view.dailyDrawdownPctSol !== null) {
+    lines.push(
+      `  Daily SOL drawdown: ${view.dailyDrawdownPctSol.toFixed(2)}%${view.gateEnabled ? ` (gate ${view.maxDailyDrawdownPctSol}%)` : " (telemetry only)"}`,
+    );
+  }
+  return lines;
+}
+
 export const statusCommand = new Command("status")
   .description("Show current agent status for humans and agent runtimes")
   .option("-j, --json", "Output as JSON for agent consumption")
@@ -391,7 +453,8 @@ network; with no stranded settlements it is fully offline.`,
           const positions = yield* readPositionsWithPending(db);
           const recentAudit = yield* audit.getRecentDecisions(10);
           const walletBalanceUsd = yield* readCliWalletBalance();
-          const summary = computeSummaryWithEquity(positions, walletBalanceUsd);
+          const solPriceUsd = yield* readCliSolPriceUsd();
+          const summary = computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd);
           const equityForEntryCap = config.paperTrading
             ? config.paperPortfolioUsd
             : summary.walletKnown
@@ -428,6 +491,24 @@ network; with no stranded settlements it is fully offline.`,
             ),
             safetyPause: yield* db.getSafetyPause(autonomousWalletAddress, config.agentInstanceId),
           };
+
+          // SOL-denominated daily view: today's persisted SOL baseline (when
+          // the engine seeded one) vs current SOL equity at the live price.
+          // A stale-day baseline is not comparable and reads as unknown.
+          const solBaseline = yield* loadDailyEquityBaseline(db, {
+            walletAddress: autonomousWalletAddress,
+            agentInstanceId: config.agentInstanceId,
+          });
+          const solEquityView = buildSolEquityView({
+            solPriceUsd,
+            totalEquitySol: summary.totalEquitySol,
+            baselineDay: solBaseline.day,
+            baselineSol: solBaseline.equitySol,
+            todayUtc: new Date().toISOString().slice(0, 10),
+            gateEnabled: config.solDailyDrawdownEnabled,
+            maxDailyDrawdownPctSol: config.maxSolDailyDrawdownPct,
+          });
+          const solDailyStatusLines = solDailyStatusLinesFor(solEquityView);
 
           yield* db.pruneProposals(Date.now(), config.agentProposalStaleMs);
           const queuedProposals = yield* db.listProposals({
@@ -479,6 +560,7 @@ network; with no stranded settlements it is fully offline.`,
                 approved: approvedProposals,
               },
               portfolio: summary,
+              solEquity: solEquityView,
               positions: toJsonOutput(activePositions, prices).positions,
               recentDecisions: recentAudit.slice(0, 10).map((d) => ({
                 timestamp: new Date(d.timestamp).toISOString(),
@@ -895,6 +977,7 @@ network; with no stranded settlements it is fully offline.`,
                 config.autonomousTokenMode,
                 walletAddress,
               ),
+              ...solDailyStatusLines,
               ...walletErrorStatusLines(effectiveWallet),
               ...entryCapConflicts.map(
                 (conflict) => `  Entry cap:   WARNING — ${formatEntryCapConflict(conflict)}`,

@@ -6,6 +6,8 @@ import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import { computePositionAnalytics, computePortfolioEquity } from "../engine/pnl.js";
+import { SOL_MINT } from "../engine/constants.js";
+import { usdToSol } from "../engine/sol-equity.js";
 import { createLogger } from "../engine/logger.js";
 import {
   loadPersistedCache,
@@ -201,6 +203,25 @@ export function readCliWalletBalance(): Effect.Effect<number | null, never, Adap
     );
   });
 }
+/**
+ * Read a live SOL price for SOL-denominated display, fail-open like the
+ * wallet read: null when walletless, timed out, or unpriced. Never falls
+ * back to a hardcoded/config price — an absent SOL figure is unknown, not $150.
+ */
+export function readCliSolPriceUsd(): Effect.Effect<number | null, never, AdapterService> {
+  return Effect.gen(function* () {
+    const adapter = yield* AdapterService;
+    if (!adapter.hasWallet()) return null;
+    const prices = yield* adapter.getTokenPrices([SOL_MINT], { useFallback: false }).pipe(
+      Effect.timeout(15_000),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (prices === null) return null;
+    const price = prices[SOL_MINT];
+    return price != null && Number.isFinite(price) && price > 0 ? price : null;
+  });
+}
+
 export interface PortfolioSummary {
   totalDepositedUsd: number;
   totalCurrentValueUsd: number;
@@ -221,6 +242,14 @@ export interface PortfolioSummary {
    * stay unknown and are filtered, never booked as 0).
    */
   totalRealizedPnlSol?: number | null;
+  /**
+   * SOL-denominated equity twin (measured USD equity / live SOL price at
+   * query time). Present only when a live SOL price resolved; absent =
+   * unknown, never converted at a fallback/config price.
+   */
+  solPriceUsd?: number | null;
+  walletBalanceSol?: number | null;
+  totalEquitySol?: number | null;
 }
 
 export function computeSummary(positions: ReadonlyArray<PositionRecord>): PortfolioSummary {
@@ -235,6 +264,7 @@ export function computeSummary(positions: ReadonlyArray<PositionRecord>): Portfo
 export function computeSummaryWithEquity(
   positions: ReadonlyArray<PositionRecord>,
   walletBalanceUsd: number | null,
+  solPriceUsd?: number | null,
 ): PortfolioSummary {
   const equity = computePortfolioEquity({ walletBalanceUsd, positions });
   const totalUnrealizedPnlPct =
@@ -244,7 +274,7 @@ export function computeSummaryWithEquity(
     .filter((v): v is number => v != null && Number.isFinite(v));
   const totalRealizedPnlSol = knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null;
 
-  return {
+  const summary: PortfolioSummary = {
     totalDepositedUsd: equity.totalDepositedUsd,
     totalCurrentValueUsd: equity.positionsValueUsd,
     totalUnrealizedPnlUsd: equity.unrealizedPnlUsd,
@@ -260,6 +290,17 @@ export function computeSummaryWithEquity(
     walletKnown: equity.walletKnown,
     totalRealizedPnlSol,
   };
+  // SOL equity twin: added only when a live SOL price resolved (usdToSol
+  // fails closed to null otherwise, and the fields stay absent).
+  const totalEquitySol = usdToSol(equity.totalEquityUsd, solPriceUsd);
+  if (totalEquitySol !== null) {
+    summary.solPriceUsd = solPriceUsd ?? null;
+    summary.walletBalanceSol = equity.walletKnown
+      ? usdToSol(equity.walletBalanceUsd, solPriceUsd)
+      : null;
+    summary.totalEquitySol = totalEquitySol;
+  }
+  return summary;
 }
 
 function formatCurrency(value: number): string {
@@ -369,6 +410,11 @@ function formatSummary(summary: PortfolioSummary): string {
       : []),
     `  Total Current:    ${formatCurrency(summary.totalCurrentValueUsd)}`,
     `  Total Equity:     ${formatCurrency(summary.totalEquityUsd)}`,
+    ...(summary.totalEquitySol != null
+      ? [
+          `  Total Equity (SOL): ${formatSol(summary.totalEquitySol)} @ $${(summary.solPriceUsd ?? 0).toFixed(2)}/SOL`,
+        ]
+      : []),
     `  Fees Claimed:     ${formatCurrency(summary.totalFeesClaimedUsd)}`,
     ...(summary.totalRewardsClaimedUsd > 0
       ? [`  Rewards Claimed:  ${formatCurrency(summary.totalRewardsClaimedUsd)}`]
@@ -1262,7 +1308,7 @@ export interface PortfolioJsonOutput {
     age: string;
   }>;
   /** Wallet liquid balance read (null when unreadable). Issue #149. */
-  wallet: { balanceUsd: number | null; known: boolean };
+  wallet: { balanceUsd: number | null; balanceSol: number | null; known: boolean };
   /** True equity summary = positions + wallet. Issue #149. */
   equity: PortfolioSummary;
   /** Positions-only summary (kept for backward compatibility). */
@@ -1273,13 +1319,18 @@ export function toJsonOutput(
   positions: ReadonlyArray<PositionRecord>,
   prices: ReadonlyMap<string, number> = new Map(),
   walletBalanceUsd: number | null = null,
+  solPriceUsd: number | null = null,
 ): PortfolioJsonOutput {
   return {
     wallet: {
       balanceUsd: walletBalanceUsd,
+      balanceSol:
+        walletBalanceUsd !== null && Number.isFinite(walletBalanceUsd)
+          ? usdToSol(walletBalanceUsd, solPriceUsd)
+          : null,
       known: walletBalanceUsd !== null && Number.isFinite(walletBalanceUsd),
     },
-    equity: computeSummaryWithEquity(positions, walletBalanceUsd),
+    equity: computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd),
     positions: positions.map((pos) => {
       const analytics = computePositionAnalytics(
         {
@@ -1364,14 +1415,19 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
         const positions = yield* readPositionsWithPending(db);
         const prices = yield* latestPrices(db, positions);
         const walletBalanceUsd = yield* readCliWalletBalance();
+        const solPriceUsd = yield* readCliSolPriceUsd();
 
         if (isJson) {
-          console.log(JSON.stringify(toJsonOutput(positions, prices, walletBalanceUsd), null, 2));
+          console.log(
+            JSON.stringify(toJsonOutput(positions, prices, walletBalanceUsd, solPriceUsd), null, 2),
+          );
           return;
         }
 
         console.log(formatPositionsList(positions, prices));
-        console.log(formatSummary(computeSummaryWithEquity(positions, walletBalanceUsd)));
+        console.log(
+          formatSummary(computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd)),
+        );
       }).pipe(Effect.provide(program)),
     );
   });
@@ -1393,7 +1449,8 @@ portfolioCommand
           const db = yield* DbService;
           const positions = yield* readPositionsWithPending(db);
           const walletBalanceUsd = yield* readCliWalletBalance();
-          const summary = computeSummaryWithEquity(positions, walletBalanceUsd);
+          const solPriceUsd = yield* readCliSolPriceUsd();
+          const summary = computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd);
 
           if (isJson) {
             console.log(JSON.stringify({ summary }, null, 2));

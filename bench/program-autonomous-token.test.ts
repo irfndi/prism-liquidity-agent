@@ -2076,7 +2076,12 @@ describe("settlement job processing", () => {
     );
 
     // Then
-    expect(loaded).toEqual({ day: "2026-08-01", equityUsd: 50_000 });
+    expect(loaded).toEqual({
+      day: "2026-08-01",
+      equityUsd: 50_000,
+      equitySol: null,
+      solPriceUsd: null,
+    });
     expect(metadata.get("dailyBaseline:wallet-1:primary:day")).toBe("2026-08-02");
     expect(metadata.get("dailyBaseline:wallet-1:primary:equityUsd")).toBe("49500");
   });

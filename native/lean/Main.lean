@@ -554,6 +554,13 @@ private def runKernel : String → List String → Option String
       let dir ← parseNat a
       let delta ← parseSigned b
       return toString (rebalanceDirectionOk dir delta)
+  | "solDailyDrawdownBreached", [a, b, c, d, e] => do
+      let baseline ← parseNat a
+      let current ← parseNat b
+      let thresholdBps ← parseNat c
+      let enabled ← parseBool d
+      let known ← parseBool e
+      return toString (solDailyDrawdownBreached baseline current thresholdBps enabled known)
   | "reshapeDue", [a, b, c] => do
       let driftBins ← parseNat a
       let triggerBins ← parseNat b

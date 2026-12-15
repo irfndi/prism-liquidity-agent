@@ -1380,6 +1380,15 @@ export interface DbApi {
   >;
   /** SUM(realized_pnl_usd) over rows with closed_at >= dayStartMs. */
   readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
+  /**
+   * SUM(realized_pnl_sol) over rows with closed_at >= dayStartMs (SOL twin
+   * of getDailyRealizedPnlSum, for the SOL daily baseline seed). Optional so
+   * legacy mocks compile unchanged — an absent/failing read leaves the SOL
+   * baseline unknown that day (fail-closed for the SOL gate, USD unchanged).
+   */
+  readonly getDailyRealizedPnlSumSol?:
+    | ((dayStartMs: number) => Effect.Effect<number, Error>)
+    | undefined;
   /** SUM(realized) over hot-window rows closed in [dayStartMs, +1d) (COALESCE
    *  of closed_at/paper_exited_at; NULL realized counts 0, as SQL SUM does). */
   readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;

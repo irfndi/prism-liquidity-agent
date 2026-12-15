@@ -395,6 +395,7 @@ import {
   freeEntrySolLamports,
   hasNativeSolLeg,
 } from "./entry-sol-budget.js";
+import { drawdownPct, solDailyDrawdownBreached, usdToSol } from "./sol-equity.js";
 import { isMintPrefixSymbol } from "./token-metadata-cache.js";
 import {
   createHttpTxHistoryChain,
@@ -5454,6 +5455,11 @@ function harvestGateOverrides(deps: LiveExecDeps) {
   };
 }
 
+/** Persisted daily-baseline figure or null when unknown (absent/legacy). */
+function baselineFigureOrNull(value: number | null | undefined): number | null {
+  return value ?? null;
+}
+
 /** Daily drawdown pct vs the day baseline (0 when baseline unknown). */
 function computeDailyDrawdownPct(baselineEquityUsd: number, equityUsd: number): number {
   return baselineEquityUsd > 0 && equityUsd < baselineEquityUsd
@@ -7441,6 +7447,17 @@ export const program = Effect.gen(function* () {
   const loadedSeedContributions = yield* loadDailyBaselineSeedContributions(db, dailyBaselineScope);
   let dailyBaselineDay = dailyBaseline.day;
   let dailyBaselineEquityUsd = dailyBaseline.equityUsd;
+  // SOL-denominated twin baseline (docs/plan/2026-12-15-sol-denominated-
+  // drawdown-and-pnl.md): null = unknown that day (no live SOL price or no
+  // SOL realized sum at seed time); the SOL gate stays quiet while unknown
+  // and the USD baseline/drawdown above are completely unaffected.
+  let dailyBaselineEquitySol: number | null = baselineFigureOrNull(dailyBaseline.equitySol);
+  let dailyBaselineSolPriceUsd: number | null = baselineFigureOrNull(dailyBaseline.solPriceUsd);
+  let dailyDrawdownPctSol: number | null = null;
+  // Live SOL price resolved once per cycle for SOL-equity conversion (null
+  // = unknown this cycle). Only fetched when SOL telemetry or the SOL gate
+  // is enabled; the config SOL_PRICE_USD fallback is never used here.
+  let cycleSolPriceUsdForEquity: number | null = null;
   let dailyBaselineSeedContributions: DailyBaselineSeedContributions | null =
     loadedSeedContributions !== null && loadedSeedContributions.day === dailyBaseline.day
       ? loadedSeedContributions
@@ -7474,7 +7491,12 @@ export const program = Effect.gen(function* () {
   ): Effect.Effect<void, never> {
     return Effect.gen(function* () {
       pendingDailyBaselineWrite = {
-        baseline: { day: dailyBaselineDay, equityUsd: dailyBaselineEquityUsd },
+        baseline: {
+          day: dailyBaselineDay,
+          equityUsd: dailyBaselineEquityUsd,
+          equitySol: dailyBaselineEquitySol,
+          solPriceUsd: dailyBaselineSolPriceUsd,
+        },
         ...(seedContributions !== null ? { seedContributions } : undefined),
       };
       yield* flushPendingDailyBaselineWrite();
@@ -7489,6 +7511,32 @@ export const program = Effect.gen(function* () {
         Number.isFinite(pos.currentValueUsd) && pos.currentValueUsd > 0 ? pos.currentValueUsd : 0;
     }
     return { day, contributions };
+  }
+
+  /**
+   * SOL twin of the empty-reap baseline correction: the seeded USD
+   * contribution converted at the seed-time SOL price is the position's SOL
+   * baseline contribution. Returns the corrected SOL baseline, or null when
+   * the SOL side is unknown / no correction applies.
+   */
+  function solBaselineAfterEmptyReapCorrection(input: {
+    readonly seededContributionUsd: number | undefined;
+    readonly reapDay: string;
+    readonly positionTimestampMs: number;
+  }): number | null {
+    if (dailyBaselineEquitySol === null || input.seededContributionUsd === undefined) return null;
+    const solContribution = usdToSol(input.seededContributionUsd, dailyBaselineSolPriceUsd);
+    if (solContribution === null) return null;
+    const correctedSol = applyEmptyReapBaselineCorrection({
+      baselineDay: dailyBaselineDay,
+      baselineEquityUsd: dailyBaselineEquitySol,
+      reapDay: input.reapDay,
+      reapMarkUsd: solContribution,
+      isEmptyReap: true,
+      positionTimestampMs: input.positionTimestampMs,
+      seededContributionUsd: solContribution,
+    });
+    return correctedSol.adjusted ? correctedSol.equityUsd : null;
   }
 
   // Empty-reap baseline correction: subtract the position's SEED-TIME
@@ -7531,6 +7579,14 @@ export const program = Effect.gen(function* () {
           seededContributionUsd,
         });
         if (corrected.adjusted) dailyBaselineEquityUsd = corrected.equityUsd;
+        if (corrected.adjusted) {
+          const nextSolBaseline = solBaselineAfterEmptyReapCorrection({
+            seededContributionUsd,
+            reapDay,
+            positionTimestampMs: input.positionTimestampMs,
+          });
+          if (nextSolBaseline !== null) dailyBaselineEquitySol = nextSolBaseline;
+        }
         yield* queueDailyBaselinePersist(dailyBaselineSeedContributions);
         return;
       }
@@ -10504,6 +10560,32 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  /**
+   * SOL-denominated equity conversion price: one live read per cycle, only
+   * when SOL telemetry seeding or the SOL gate is enabled. The adapter price
+   * cache usually serves this from the wallet snapshot's batch (same chain,
+   * useFallback: false). Any failure/unknown leaves SOL equity unknown this
+   * cycle — USD handling is untouched and the config SOL_PRICE_USD fallback
+   * is never substituted.
+   */
+  function refreshCycleSolPriceForEquity(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      cycleSolPriceUsdForEquity = null;
+      if (
+        config.solDailyDrawdownTelemetryEnabled !== true &&
+        config.solDailyDrawdownEnabled !== true
+      ) {
+        return;
+      }
+      cycleSolPriceUsdForEquity = yield* adapter
+        .getTokenPrices([SOL_MINT], { useFallback: false })
+        .pipe(
+          Effect.map((prices) => solPriceOrNull(prices[SOL_MINT])),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+    });
+  }
+
   // Single chain reconciliation of the wallet value for this cycle. Read
   // ONCE here and reuse for every pool's risk/sizing context — a per-pool
   // read both wasted RPC and let a transient failure blank individual
@@ -10542,6 +10624,7 @@ export const program = Effect.gen(function* () {
           ? Math.max(paperCashUsd, 0)
           : config.paperPortfolioUsd;
       }
+      yield* refreshCycleSolPriceForEquity();
       // Entry-cap diagnostic (config × live/paper equity): warn once per
       // distinct conflict state when MIN_ENTRY_SIZE_USD is unreachable under
       // the configured ceiling or per-pool allocation cap.
@@ -10847,6 +10930,9 @@ export const program = Effect.gen(function* () {
         const pauseReason = shouldTriggerSafetyPause({
           dailyDrawdownPct,
           maxDailyDrawdownPct: config.maxDailyDrawdownPct,
+          solDailyDrawdownPct: dailyDrawdownPctSol,
+          maxSolDailyDrawdownPct: config.maxSolDailyDrawdownPct,
+          solDailyDrawdownEnabled: config.solDailyDrawdownEnabled,
           consecutiveCoreDataFailures,
           consecutiveExecutionFailures,
           maxConsecutiveExecutionFailures: config.maxConsecutiveExecutionFailures,
@@ -11067,6 +11153,11 @@ export const program = Effect.gen(function* () {
             },
             wireBytes: wireSnapshot.totals.totalBytes,
             wireRequests: wireSnapshot.totals.count,
+            // SOL twin telemetry (null = unknown this cycle/day; see
+            // docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md).
+            dailyDrawdownPctSol,
+            solPriceUsdForEquity: cycleSolPriceUsdForEquity,
+            dailyBaselineEquitySol,
           });
         }),
       ),
@@ -18511,12 +18602,34 @@ export const program = Effect.gen(function* () {
           if (dayRolledOver) {
             dailyBaselineDay = dayKey;
             dailyBaselineEquityUsd = portfolioValueUsd - realizedTodayUsd;
+            // SOL twin seed, mirroring the USD seed exactly:
+            // baselineSol = equitySol(now) − Σ realized_pnl_sol(closed today).
+            // Unknown price or unavailable SOL realized sum → SOL baseline
+            // unknown today (persisted as the empty sentinel); never seeded
+            // mid-day later, which would understate the day's drawdown.
+            const equitySolAtSeed = usdToSol(portfolioValueUsd, cycleSolPriceUsdForEquity);
+            let realizedTodaySol: number | null = null;
+            if (equitySolAtSeed !== null && db.getDailyRealizedPnlSumSol !== undefined) {
+              realizedTodaySol = yield* db
+                .getDailyRealizedPnlSumSol(dayStart)
+                .pipe(Effect.catch(() => Effect.succeed<number | null>(null)));
+            }
+            dailyBaselineEquitySol =
+              equitySolAtSeed !== null && realizedTodaySol !== null
+                ? equitySolAtSeed - realizedTodaySol
+                : null;
+            dailyBaselineSolPriceUsd =
+              dailyBaselineEquitySol !== null ? cycleSolPriceUsdForEquity : null;
             dailyBaselineSeedContributions = buildDailySeedContributions(dayKey);
             yield* queueDailyBaselinePersist(dailyBaselineSeedContributions);
           } else {
             yield* flushPendingDailyBaselineWrite();
           }
           dailyDrawdownPct = computeDailyDrawdownPct(dailyBaselineEquityUsd, portfolioValueUsd);
+          dailyDrawdownPctSol = drawdownPct(
+            dailyBaselineEquitySol,
+            usdToSol(portfolioValueUsd, cycleSolPriceUsdForEquity),
+          );
           // Issue #148: a latched daily_drawdown pause must not outlive the
           // condition that raised it. The daily baseline re-seeds on rollover but
           // the pause itself only cleared via `prism resume` — auto-resolve it
@@ -18535,6 +18648,9 @@ export const program = Effect.gen(function* () {
                   dailyDrawdownPct,
                   maxDailyDrawdownPct: config.maxDailyDrawdownPct,
                   dayRolledOver,
+                  solDailyDrawdownPct: dailyDrawdownPctSol,
+                  maxSolDailyDrawdownPct: config.maxSolDailyDrawdownPct,
+                  solDailyDrawdownEnabled: config.solDailyDrawdownEnabled,
                 })
               ) {
                 activeSafetyPause = { ...activeSafetyPause, resolvedAt: Date.now() };
@@ -18545,11 +18661,17 @@ export const program = Effect.gen(function* () {
 
           function armDailyDrawdownPause(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
+              const usdBreached =
+                config.maxDailyDrawdownPct > 0 && dailyDrawdownPct >= config.maxDailyDrawdownPct;
+              const solBreached = solDailyDrawdownBreached({
+                enabled: config.solDailyDrawdownEnabled,
+                drawdownPctSol: dailyDrawdownPctSol,
+                maxDrawdownPctSol: config.maxSolDailyDrawdownPct,
+              });
               if (!(
                 autonomousExecution &&
                 activeSafetyPause?.resolvedAt !== null &&
-                config.maxDailyDrawdownPct > 0 &&
-                dailyDrawdownPct >= config.maxDailyDrawdownPct
+                (usdBreached || solBreached)
               )) {
                 return;
               }
@@ -18864,6 +18986,10 @@ export const program = Effect.gen(function* () {
         postOpenPositions,
       );
       dailyDrawdownPct = computeDailyDrawdownPct(dailyBaselineEquityUsd, postPortfolioValueUsd);
+      dailyDrawdownPctSol = drawdownPct(
+        dailyBaselineEquitySol,
+        usdToSol(postPortfolioValueUsd, cycleSolPriceUsdForEquity),
+      );
       return finalDecisions;
     });
 

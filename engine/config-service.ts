@@ -310,6 +310,20 @@ export interface AppConfig {
   readonly settlementDustUsd: number;
   readonly settlementMaxPendingMs: number;
   readonly maxDailyDrawdownPct: number;
+  /**
+   * SOL-denominated daily-drawdown telemetry: seed/persist the SOL day
+   * baseline and compute SOL drawdown (observability only, never blocks).
+   * Default true in loadConfig; absent in standalone fixtures = off.
+   */
+  readonly solDailyDrawdownTelemetryEnabled?: boolean;
+  /**
+   * SOL daily-drawdown gate enforcement (default false). When on, a known
+   * SOL drawdown at/above `maxSolDailyDrawdownPct` arms the same
+   * `daily_drawdown` pause as the USD gate (additive union).
+   */
+  readonly solDailyDrawdownEnabled?: boolean;
+  /** SOL daily-drawdown threshold percent (0 = gate off). */
+  readonly maxSolDailyDrawdownPct?: number;
   readonly maxConsecutiveExecutionFailures: number;
   readonly agentInstanceId: string;
   readonly scanIntervalMs: number;
@@ -1476,6 +1490,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "MAX_POSITION_AGE_MS",
   "MAX_POSITION_LOSS_PCT",
   "MAX_REBALANCE_RANGE_BINS",
+  "MAX_SOL_DAILY_DRAWDOWN_PCT",
   "MAX_SWAP_PRICE_IMPACT_BPS",
   "MAX_SWAP_SLIPPAGE_BPS",
   "METEORA_DATA_API_URL",
@@ -1565,6 +1580,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SNAPSHOT_RETENTION_DAYS",
   "SOLANA_RPC_FALLBACK_URL",
   "SOLANA_RPC_URL",
+  "SOL_DAILY_DRAWDOWN_ENABLED",
+  "SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED",
   "SOL_GAS_RESERVE_LAMPORTS",
   "SOL_MIN_ENTRY_LAMPORTS",
   "SOL_PRICE_USD",
@@ -2266,6 +2283,17 @@ const loadConfig = Effect.gen(function* () {
     AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.maxDailyDrawdownPct,
     100,
   );
+  // SOL-denominated daily drawdown (docs/plan/2026-12-15-sol-denominated-
+  // drawdown-and-pnl.md): telemetry seeding defaults ON (observability
+  // only — persists a baseline, never blocks); gate enforcement defaults
+  // OFF and needs a positive MAX_SOL_DAILY_DRAWDOWN_PCT. USD behavior is
+  // unchanged unless the operator explicitly enables the SOL gate.
+  const solDailyDrawdownTelemetryEnabled = yield* validatedBoolean(
+    "SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED",
+    true,
+  );
+  const solDailyDrawdownEnabled = yield* validatedBoolean("SOL_DAILY_DRAWDOWN_ENABLED", false);
+  const maxSolDailyDrawdownPct = yield* validatedNumber("MAX_SOL_DAILY_DRAWDOWN_PCT", 0, 0, 100);
   const maxConsecutiveExecutionFailures = Math.floor(
     yield* validatedNumber(
       "MAX_CONSECUTIVE_EXECUTION_FAILURES",
@@ -3522,6 +3550,9 @@ const loadConfig = Effect.gen(function* () {
     settlementDustUsd,
     settlementMaxPendingMs,
     maxDailyDrawdownPct,
+    solDailyDrawdownTelemetryEnabled,
+    solDailyDrawdownEnabled,
+    maxSolDailyDrawdownPct,
     maxConsecutiveExecutionFailures,
     agentInstanceId,
     scanIntervalMs,

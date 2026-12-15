@@ -238,6 +238,12 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     settlementDustUsd: 0.1,
     settlementMaxPendingMs: 3_600_000,
     maxDailyDrawdownPct: 5,
+    // Pinned false (production loadConfig default is true, telemetry-only)
+    // so existing program suites never spend a SOL price read; SOL-equity
+    // feature tests opt in explicitly.
+    solDailyDrawdownTelemetryEnabled: false,
+    solDailyDrawdownEnabled: false,
+    maxSolDailyDrawdownPct: 0,
     maxConsecutiveExecutionFailures: 3,
     agentInstanceId: "primary",
     scanIntervalMs: 600_000,
@@ -647,6 +653,7 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getClosedPositions: () => unmocked("getClosedPositions"),
     getRecentClosedRealizations: () => unmocked("getRecentClosedRealizations"),
     getDailyRealizedPnlSum: () => unmocked("getDailyRealizedPnlSum"),
+    getDailyRealizedPnlSumSol: () => unmocked("getDailyRealizedPnlSumSol"),
     getHotWindowRealizedSumSince: () => unmocked("getHotWindowRealizedSumSince"),
     getLatestHotWindowLossCloseAt: () => unmocked("getLatestHotWindowLossCloseAt"),
     countPoolClosedEntriesOpenedOnDay: () => unmocked("countPoolClosedEntriesOpenedOnDay"),

@@ -831,6 +831,19 @@ export const DbLive = (dbPath?: string) =>
             return Number(row?.s ?? 0);
           }),
 
+        getDailyRealizedPnlSumSol: (dayStartMs) =>
+          Effect.sync(() => {
+            const row = queryOne<{ s: number }>(
+              db,
+              `SELECT COALESCE(SUM(realized_pnl_sol), 0) AS s FROM positions
+               WHERE closed_at IS NOT NULL AND closed_at >= ?
+                 AND realized_pnl_sol IS NOT NULL
+                 AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
+              dayStartMs,
+            );
+            return Number(row?.s ?? 0);
+          }),
+
         getHotWindowRealizedSumSince: (dayStartMs) =>
           Effect.sync(() => {
             const row = queryOne<{ s: number }>(

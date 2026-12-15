@@ -8,6 +8,7 @@ import {
   computeRealizedPnlSol,
   hasMeasuredEntryOverhead,
 } from "./pnl.js";
+import { solDailyDrawdownBreached } from "./sol-equity.js";
 import type { AdapterApi, DbApi, JsonValue, SwapQuote } from "./services.js";
 import type {
   ActionType,
@@ -43,6 +44,14 @@ export function safetyPauseBlockReason(
 export interface SafetyPauseThresholdInput {
   readonly dailyDrawdownPct: number;
   readonly maxDailyDrawdownPct: number;
+  /**
+   * SOL-denominated daily drawdown twin (optional; absent = legacy USD-only
+   * behavior). A known SOL breach arms the same `daily_drawdown` pause; an
+   * unknown SOL drawdown never arms (fail-closed quiet).
+   */
+  readonly solDailyDrawdownPct?: number | null | undefined;
+  readonly maxSolDailyDrawdownPct?: number | undefined;
+  readonly solDailyDrawdownEnabled?: boolean | undefined;
   readonly consecutiveCoreDataFailures: number;
   readonly consecutiveExecutionFailures: number;
   readonly maxConsecutiveExecutionFailures: number;
@@ -61,6 +70,15 @@ export function shouldTriggerSafetyPause(
   input: SafetyPauseThresholdInput,
 ): SafetyPauseReason | null {
   if (input.maxDailyDrawdownPct > 0 && input.dailyDrawdownPct >= input.maxDailyDrawdownPct) {
+    return "daily_drawdown";
+  }
+  if (
+    solDailyDrawdownBreached({
+      enabled: input.solDailyDrawdownEnabled,
+      drawdownPctSol: input.solDailyDrawdownPct,
+      maxDrawdownPctSol: input.maxSolDailyDrawdownPct,
+    })
+  ) {
     return "daily_drawdown";
   }
   if (input.consecutiveCoreDataFailures >= CORE_DATA_PAUSE_FAILURE_THRESHOLD) {
@@ -83,6 +101,15 @@ export interface DailyDrawdownAutoResolveInput {
   readonly dailyDrawdownPct: number;
   readonly maxDailyDrawdownPct: number;
   readonly dayRolledOver: boolean;
+  /**
+   * SOL-denominated twin (optional; absent = legacy USD-only resolution).
+   * When the SOL gate is enabled and the SOL drawdown is known-breaching,
+   * the latch holds even if the USD side recovered — resolution requires
+   * both denominations clear. Unknown SOL drawdown resolves on USD alone.
+   */
+  readonly solDailyDrawdownPct?: number | null | undefined;
+  readonly maxSolDailyDrawdownPct?: number | undefined;
+  readonly solDailyDrawdownEnabled?: boolean | undefined;
 }
 
 export interface CoreDataAutoResolveInput {
@@ -219,15 +246,22 @@ export function shouldAutoResolveExecutionFailuresPause(
  * Returns true when the caller should clear the active pause (`resolvedAt`).
  */
 export function shouldAutoResolveDailyDrawdownPause(input: DailyDrawdownAutoResolveInput): boolean {
-  if (input.maxDailyDrawdownPct <= 0) return true;
+  const solBreached = solDailyDrawdownBreached({
+    enabled: input.solDailyDrawdownEnabled,
+    drawdownPctSol: input.solDailyDrawdownPct,
+    maxDrawdownPctSol: input.maxSolDailyDrawdownPct,
+  });
+  if (input.maxDailyDrawdownPct <= 0) return !solBreached;
   switch (input.mode) {
     case "shadow":
-      return true;
+      return !solBreached;
     case "canary":
-      return input.dayRolledOver || input.dailyDrawdownPct < input.maxDailyDrawdownPct;
+      return (
+        (input.dayRolledOver || input.dailyDrawdownPct < input.maxDailyDrawdownPct) && !solBreached
+      );
     case "live":
     case "off":
-      return input.dailyDrawdownPct < input.maxDailyDrawdownPct;
+      return input.dailyDrawdownPct < input.maxDailyDrawdownPct && !solBreached;
     default:
       throw new Error(`Unhandled autonomous token mode: ${String(input.mode)}`);
   }
@@ -371,6 +405,15 @@ export interface DailyEquityBaselineScope {
 export interface DailyEquityBaseline {
   readonly day: string;
   readonly equityUsd: number;
+  /**
+   * SOL-denominated twin of `equityUsd` (measured equity / live SOL price at
+   * seed). Null/absent = unknown that day (no live SOL price or no SOL
+   * realized sum at seed time) — never converted at the config fallback
+   * price. Legacy persisted baselines load as null.
+   */
+  readonly equitySol?: number | null;
+  /** Live SOL price (USD/SOL) at seed time; null/absent = unknown. */
+  readonly solPriceUsd?: number | null;
 }
 
 /** Per-position USD contributions included in the baseline at seed time. */
@@ -383,6 +426,8 @@ export interface DailyBaselineSeedContributions {
 interface DailyBaselineKeys {
   readonly day: string;
   readonly equity: string;
+  readonly equitySol: string;
+  readonly solPriceUsd: string;
   readonly seedContributions: string;
 }
 
@@ -391,8 +436,18 @@ function dailyBaselineKeys(scope: DailyEquityBaselineScope): DailyBaselineKeys {
   return {
     day: `${prefix}:day`,
     equity: `${prefix}:equityUsd`,
+    equitySol: `${prefix}:equitySol`,
+    solPriceUsd: `${prefix}:solPriceUsd`,
     seedContributions: `${prefix}:seedContributions`,
   };
+}
+
+/** Parse a persisted SOL baseline figure; empty/invalid/non-positive = unknown. */
+function parseBaselineSolFigure(raw: string | null, requirePositive: boolean): number | null {
+  if (raw === null || raw === "") return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return null;
+  return requirePositive ? (value > 0 ? value : null) : value >= 0 ? value : null;
 }
 
 export function loadDailyEquityBaseline(
@@ -406,9 +461,17 @@ export function loadDailyEquityBaseline(
       .getMetadata(keys.equity)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     const equityUsd = equity === null ? 0 : Number(equity);
+    const equitySolRaw = yield* db
+      .getMetadata(keys.equitySol)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const solPriceRaw = yield* db
+      .getMetadata(keys.solPriceUsd)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
     return {
       day: day ?? "",
       equityUsd: Number.isFinite(equityUsd) && equityUsd >= 0 ? equityUsd : 0,
+      equitySol: parseBaselineSolFigure(equitySolRaw, false),
+      solPriceUsd: parseBaselineSolFigure(solPriceRaw, true),
     };
   });
 }
@@ -495,6 +558,25 @@ export function persistDailyEquityBaseline(
   const entries: Array<{ readonly key: string; readonly value: string }> = [
     { key: keys.day, value: baseline.day },
     { key: keys.equity, value: String(baseline.equityUsd) },
+    // SOL twin is ALWAYS written (empty sentinel when unknown) so a previous
+    // day's SOL baseline can never resurrect against a new day's USD
+    // baseline after a rollover seed that could not price SOL.
+    {
+      key: keys.equitySol,
+      value:
+        baseline.equitySol != null && Number.isFinite(baseline.equitySol) && baseline.equitySol >= 0
+          ? String(baseline.equitySol)
+          : "",
+    },
+    {
+      key: keys.solPriceUsd,
+      value:
+        baseline.solPriceUsd != null &&
+        Number.isFinite(baseline.solPriceUsd) &&
+        baseline.solPriceUsd > 0
+          ? String(baseline.solPriceUsd)
+          : "",
+    },
   ];
   if (seedContributions !== undefined) {
     entries.push({
