@@ -1,6 +1,7 @@
 /** Market-scan gate unit tests: ranking, IL-safety pre-filter, cadence. */
 import { describe, it, expect } from "vitest";
 import {
+  countUniversePageRequests,
   effectiveMarketMinFeeApr,
   gateAndRankMarketPools,
   isMajorPair,
@@ -812,7 +813,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
   });
 });
 
-describe("resolveUniversePageSize (BR1 wire reduction)", () => {
+describe("resolveUniversePageSize (BR1 + BR14 wire reduction)", () => {
   it("derives 150 at the default topK 30 and scales with the active set", () => {
     expect(resolveUniversePageSize(30, undefined)).toBe(150); // clamp floor
     expect(resolveUniversePageSize(30, 0)).toBe(150); // 0 = derived sentinel
@@ -821,9 +822,28 @@ describe("resolveUniversePageSize (BR1 wire reduction)", () => {
     expect(resolveUniversePageSize(500, undefined)).toBe(1000); // clamp ceiling
   });
 
+  it("divides the total row budget across the expected page requests (BR14)", () => {
+    // 3-page fee single-axis: budget 150 spread across 3 pages.
+    expect(resolveUniversePageSize(40, undefined, 3)).toBe(50);
+    // 3-page dual-axis + created axis = 7 requests; 150/7 → floor 25/page.
+    expect(resolveUniversePageSize(30, undefined, 7)).toBe(25);
+    expect(resolveUniversePageSize(40, undefined, 7)).toBe(25);
+    expect(resolveUniversePageSize(100, undefined, 7)).toBe(43);
+    expect(resolveUniversePageSize(200, undefined, 7)).toBe(86);
+  });
+
+  it("counts page requests from the same axis shape the adapter fetches", () => {
+    expect(countUniversePageRequests(3, "fee", true)).toBe(3);
+    expect(countUniversePageRequests(3, "tvl", false)).toBe(6);
+    expect(countUniversePageRequests(3, "tvl", true)).toBe(7);
+    expect(countUniversePageRequests(0, "tvl", true)).toBe(3); // clamped to >=1 page
+  });
+
   it("honors an explicit positive override verbatim (floored, capped)", () => {
     expect(resolveUniversePageSize(30, 250)).toBe(250);
     expect(resolveUniversePageSize(30, 250.9)).toBe(250);
     expect(resolveUniversePageSize(30, 5000)).toBe(1000);
+    // Explicit configured page size wins over the budget division.
+    expect(resolveUniversePageSize(30, 250, 7)).toBe(250);
   });
 });
