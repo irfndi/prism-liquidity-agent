@@ -167,7 +167,7 @@ function readOrcaIdentity(row: RawOrcaPool): OrcaIdentity | null {
 
 function readOrcaFeeTier(row: RawOrcaPool): number | null {
   const rawFeeRate = readInteger(row.feeRate);
-  return rawFeeRate !== null && rawFeeRate >= 0 ? rawFeeRate : null;
+  return rawFeeRate !== null && rawFeeRate >= 0 && rawFeeRate <= 1_000_000 ? rawFeeRate : null;
 }
 
 function readOrcaSafety(row: RawOrcaPool): VenuePoolSafety {
@@ -254,8 +254,9 @@ export async function getOrcaPool(
     return null;
   }
   const baseUrl = resolveBaseUrl(options?.baseUrl, DEFAULT_BASE_URL);
-  const url = `${baseUrl}/v2/solana/pools?addresses=${encodeURIComponent(address)}&stats=24h,7d`;
+  let url = baseUrl;
   try {
+    url = `${baseUrl}/v2/solana/pools?addresses=${encodeURIComponent(address)}&stats=24h,7d`;
     const result = await fetchReadonlyJson(url, options);
     if (!result.ok) {
       logger.warn("Orca API request failed", { pool: address, url, error: result.error });

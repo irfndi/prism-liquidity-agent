@@ -56,10 +56,6 @@ const MAX_SAFE_TICK = 1_000_000;
 const TICK_BASE = 1.0001;
 const LN_TICK_BASE = Math.log(TICK_BASE);
 
-/** Fallback scaling for LP share math when a bigint overflows Number. */
-const LP_SHARE_SCALE = 1n << 512n;
-const LP_SHARE_SCALE_NUMBER = 2 ** 512;
-
 const Q64_MASK = (1n << 64n) - 1n;
 const Q64_SCALE_NUMBER = 2 ** 64;
 
@@ -89,6 +85,32 @@ function capabilitiesForVenue(venue: VenueId): VenueCapabilities | null {
   return capabilities ?? null;
 }
 
+function bigintBitLength(value: bigint): number {
+  return value.toString(2).length;
+}
+
+/**
+ * Convert a positive bigint ratio (< 1) to a JS number with ~53 bits of
+ * precision. Scales the numerator adaptively to a ~64-bit quotient so very
+ * small or very large ratios keep their significant bits, then applies the
+ * scale in chunks that never overflow/underflow an intermediate double.
+ */
+function bigintRatioToNumber(numerator: bigint, denominator: bigint): number {
+  const bitsNumerator = bigintBitLength(numerator);
+  const bitsDenominator = bigintBitLength(denominator);
+  const shift = Math.max(0, 64 + bitsDenominator - bitsNumerator);
+  const scaled = (numerator << BigInt(shift)) / denominator;
+  let result = Number(scaled);
+  let remaining = shift;
+  while (remaining > 500) {
+    result *= 2 ** -500;
+    remaining -= 500;
+    if (result === 0) return 0;
+  }
+  if (remaining > 0) result *= 2 ** -remaining;
+  return result;
+}
+
 /**
  * Fraction of a constant-product pool owned by an LP amount, in [0, 1].
  * `lpAmountAtomic >= lpSupplyAtomic` clamps to 1. Zero/negative amounts or
@@ -104,8 +126,7 @@ export function constantProductLpShare(input: ConstantProductLpShareInput): numb
   if (Number.isFinite(lpNumber) && Number.isFinite(supplyNumber)) {
     share = lpNumber / supplyNumber;
   } else {
-    const scaled = (lpAmountAtomic * LP_SHARE_SCALE) / lpSupplyAtomic;
-    share = Number(scaled) / LP_SHARE_SCALE_NUMBER;
+    share = bigintRatioToNumber(lpAmountAtomic, lpSupplyAtomic);
   }
   if (!Number.isFinite(share) || share < 0 || share > 1) return null;
   return share;
@@ -296,7 +317,12 @@ export function validateTickRange(input: TickRangeInput): TickRangeValidation {
 export function roundTickToSpacing(tick: number, tickSpacing: number): number | null {
   if (!Number.isSafeInteger(tick)) return null;
   if (!Number.isSafeInteger(tickSpacing) || tickSpacing <= 0) return null;
-  const result = Math.round(tick / tickSpacing) * tickSpacing;
+  const tickBig = BigInt(tick);
+  const spacingBig = BigInt(tickSpacing);
+  const remainder = ((tickBig % spacingBig) + spacingBig) % spacingBig;
+  const floorMultiple = (tickBig - remainder) / spacingBig;
+  const roundedMultiple = floorMultiple + (remainder * 2n >= spacingBig ? 1n : 0n);
+  const result = Number(roundedMultiple * spacingBig);
   if (!Number.isSafeInteger(result)) return null;
   return normalizeZero(result);
 }

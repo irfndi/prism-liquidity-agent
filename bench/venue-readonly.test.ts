@@ -422,6 +422,28 @@ describe("raydium-readonly", () => {
     expect(calls).toEqual([]);
   });
 
+  it("rejects fee ppm above 100% and handles malformed URI addresses without throwing", async () => {
+    const overBound = parseRaydiumPool({
+      ...raydiumAmmRow,
+      feeRate: undefined,
+      config: { tradeFeeRate: 1_000_001 },
+    });
+    expect(overBound).not.toBeNull();
+    expect(overBound?.feeRatePpm).toBeNull();
+    const atBound = parseRaydiumPool({
+      ...raydiumAmmRow,
+      feeRate: undefined,
+      config: { tradeFeeRate: 1_000_000 },
+    });
+    expect(atBound?.feeRatePpm).toBe(1_000_000);
+
+    const { fetchImpl, calls } = capturingFetch(async () =>
+      jsonResponse({ success: true, data: [] }),
+    );
+    await expect(getRaydiumPool("\uD800", { fetchImpl })).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
   it("listRaydiumPoolsByTvl uses list-v2 cursor params and omits poolType=all", async () => {
     const body = {
       success: true,
@@ -720,6 +742,18 @@ describe("orca-readonly", () => {
     await expect(getOrcaPool("", { fetchImpl })).resolves.toBeNull();
     expect(calls).toEqual([]);
   });
+
+  it("rejects fee tiers above 100% and handles malformed URI addresses without throwing", async () => {
+    const overBound = parseOrcaPool({ ...orcaPoolRow, feeRate: 1_000_001 });
+    expect(overBound).not.toBeNull();
+    expect(overBound?.feeRatePpm).toBeNull();
+    const atBound = parseOrcaPool({ ...orcaPoolRow, feeRate: 1_000_000 });
+    expect(atBound?.feeRatePpm).toBe(1_000_000);
+
+    const { fetchImpl, calls } = capturingFetch(async () => jsonResponse({ data: [] }));
+    await expect(getOrcaPool("\uD800", { fetchImpl })).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
 });
 
 // ─── DAMM v2 fixtures ────────────────────────────────────────────────────────
@@ -962,6 +996,32 @@ describe("damm-v2-readonly", () => {
   it("does not fetch for an empty pool address", async () => {
     const { fetchImpl, calls } = capturingFetch(async () => jsonResponse(dammV2PoolFixture));
     await expect(getDammV2Pool(" ", { fetchImpl })).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("bounds base_fee_pct before conversion and keeps 0.01% valid", () => {
+    const huge = parseDammV2Pool({
+      ...dammV2PoolFixture,
+      pool_config: { ...dammV2PoolFixture.pool_config, base_fee_pct: "1e308" },
+    });
+    expect(huge).not.toBeNull();
+    expect(huge?.feeRatePpm).toBeNull();
+    if (huge?.liquidity.kind === "constant-product") {
+      expect(huge.liquidity.feeBps).toBeNull();
+    }
+    const small = parseDammV2Pool({
+      ...dammV2PoolFixture,
+      pool_config: { ...dammV2PoolFixture.pool_config, base_fee_pct: 0.01 },
+    });
+    expect(small?.feeRatePpm).toBe(100);
+    if (small?.liquidity.kind === "constant-product") {
+      expect(small.liquidity.feeBps).toBe(1);
+    }
+  });
+
+  it("handles malformed URI addresses without throwing", async () => {
+    const { fetchImpl, calls } = capturingFetch(async () => jsonResponse(dammV2PoolFixture));
+    await expect(getDammV2Pool("\uD800", { fetchImpl })).resolves.toBeNull();
     expect(calls).toEqual([]);
   });
 

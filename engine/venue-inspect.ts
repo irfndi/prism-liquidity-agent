@@ -82,7 +82,10 @@ async function probe(
     fetcher(poolAddress, options),
   );
   const results = await Promise.all(probes);
-  const snapshot = results.find((candidate): candidate is VenuePoolSnapshot => candidate !== null);
+  const snapshot = results.find(
+    (candidate): candidate is VenuePoolSnapshot =>
+      candidate !== null && venues.includes(candidate.venue),
+  );
   return { venues, snapshot: snapshot ?? null };
 }
 

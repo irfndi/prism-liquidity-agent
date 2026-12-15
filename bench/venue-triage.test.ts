@@ -207,6 +207,42 @@ describe("venue triage report", () => {
     );
   });
 
+  it("warns on explicit adverse safety flags even when metadata is complete", () => {
+    const report = buildVenueTriageReport(
+      snapshot({
+        venue: "meteora-damm-v2",
+        statsSource: "meteora-datapi",
+        safety: {
+          blacklisted: true,
+          verifiedX: false,
+          verifiedY: false,
+          freezeDisabledX: false,
+          freezeDisabledY: false,
+          hasWarning: false,
+        },
+        liquidity: {
+          kind: "constant-product",
+          reserveXAtomic: "10",
+          reserveYAtomic: "20",
+          lpSupplyAtomic: "100",
+          feeBps: 30,
+          status: null,
+          locked: false,
+        },
+      }),
+    );
+    expect(report.safetyMetadataComplete).toBe(true);
+    expect(report.warnings).toEqual(
+      expect.arrayContaining([
+        "venue data reports is_blacklisted=true — pool must not be admitted",
+        "token X reports is_verified=false — not verified",
+        "token Y reports is_verified=false — not verified",
+        "token X reports freeze_authority_disabled=false — freeze authority enabled",
+        "token Y reports freeze_authority_disabled=false — freeze authority enabled",
+      ]),
+    );
+  });
+
   it("preserves snapshot warnings and flags API pool warnings", () => {
     const report = buildVenueTriageReport(
       snapshot({

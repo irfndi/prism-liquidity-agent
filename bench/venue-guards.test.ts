@@ -51,6 +51,9 @@ describe("venue capability guards", () => {
     ).toEqual({ allowed: true });
     expect(
       validateVenueRange("meteora-dlmm", { kind: "bins", lowerBinId: 20, upperBinId: 20 }),
+    ).toEqual({ allowed: true });
+    expect(
+      validateVenueRange("meteora-dlmm", { kind: "bins", lowerBinId: 21, upperBinId: 20 }),
     ).toMatchObject({ allowed: false });
     expect(
       validateVenueRange("meteora-dlmm", { kind: "bins", lowerBinId: 1.5, upperBinId: 20 }),

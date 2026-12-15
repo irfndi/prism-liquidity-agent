@@ -58,8 +58,8 @@ function validateBinsRange(range: Extract<VenueRange, { kind: "bins" }>): VenueG
   if (!integer(range.lowerBinId) || !integer(range.upperBinId)) {
     return denied("bin range bounds must be integers");
   }
-  if (range.upperBinId <= range.lowerBinId) {
-    return denied("bin range must satisfy upperBinId > lowerBinId");
+  if (range.upperBinId < range.lowerBinId) {
+    return denied("bin range must satisfy upperBinId >= lowerBinId");
   }
   return allowed();
 }

@@ -148,7 +148,7 @@ function readDammV2FeeConfig(row: RawDammV2Pool): DammV2FeeConfig {
   // SAFETY: The object guard above establishes the pool_config shape before field reads.
   const config = row.pool_config as RawDammV2PoolConfig;
   const baseFeePct = readNonNegativeNumber(config.base_fee_pct);
-  if (baseFeePct === null) return { feeBps: null, feePpm: null };
+  if (baseFeePct === null || baseFeePct > 100) return { feeBps: null, feePpm: null };
   return {
     feeBps: baseFeePct * 100,
     feePpm: Math.round(baseFeePct * 10_000),
@@ -248,8 +248,9 @@ export async function getDammV2Pool(
     return null;
   }
   const baseUrl = resolveBaseUrl(options?.baseUrl, DEFAULT_BASE_URL);
-  const url = `${baseUrl}/pools/${encodeURIComponent(address)}`;
+  let url = baseUrl;
   try {
+    url = `${baseUrl}/pools/${encodeURIComponent(address)}`;
     const result = await fetchReadonlyJson(url, options);
     if (!result.ok) {
       logger.warn("DAMM v2 API request failed", { pool: address, url, error: result.error });

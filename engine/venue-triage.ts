@@ -91,8 +91,28 @@ function liquidityWarnings(liquidity: VenueLiquidityState): string[] {
   return constantProductWarnings(liquidity);
 }
 
-function safetyWarnings(snapshot: VenuePoolSnapshot, capabilities: VenueCapabilities): string[] {
+function adverseSafetyFlagWarnings(safety: VenuePoolSafety): string[] {
   const warnings: string[] = [];
+  if (safety.blacklisted === true) {
+    warnings.push("venue data reports is_blacklisted=true — pool must not be admitted");
+  }
+  if (safety.verifiedX === false) {
+    warnings.push("token X reports is_verified=false — not verified");
+  }
+  if (safety.verifiedY === false) {
+    warnings.push("token Y reports is_verified=false — not verified");
+  }
+  if (safety.freezeDisabledX === false) {
+    warnings.push("token X reports freeze_authority_disabled=false — freeze authority enabled");
+  }
+  if (safety.freezeDisabledY === false) {
+    warnings.push("token Y reports freeze_authority_disabled=false — freeze authority enabled");
+  }
+  return warnings;
+}
+
+function safetyWarnings(snapshot: VenuePoolSnapshot, capabilities: VenueCapabilities): string[] {
+  const warnings = adverseSafetyFlagWarnings(snapshot.safety);
   const safetyMissing = safetyFieldMissing(snapshot.safety);
   if (capabilities.safetySource !== "meteora-datapi" && safetyMissing) {
     warnings.push(

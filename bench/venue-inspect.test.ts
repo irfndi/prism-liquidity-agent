@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { INSPECTABLE_VENUES, inspectVenuePool, type FetchLike } from "../engine/venue-inspect.js";
+import { venueById } from "../engine/venue.js";
 
 const POOL = "PoolInspect111111111111111111111111111111111";
 
@@ -117,6 +118,33 @@ describe("read-only venue inspector", () => {
     });
     // One Raydium probe + Orca + DAMM v2 = 3 HTTP requests, not 5.
     expect(calls).toBe(3);
+  });
+
+  it("rejects a snapshot whose venue does not match an explicit Raydium selection", async () => {
+    const cpmmRow = {
+      id: POOL,
+      type: "Standard",
+      programId: venueById("raydium-cpmm").programId,
+      mintA: { address: "MintA", symbol: "A", decimals: 6 },
+      mintB: { address: "MintB", symbol: "B", decimals: 9 },
+      tvl: 1_000,
+      feeRate: 0.0025,
+      day: { volume: 10, volumeFee: 1 },
+    };
+    const fetchImpl: FetchLike = async () =>
+      jsonResponse(JSON.stringify({ success: true, data: [cpmmRow] }));
+    const mismatched = await inspectVenuePool(POOL, {
+      venue: "raydium-clmm",
+      fetchImpl,
+    });
+    expect(mismatched).toEqual({
+      found: false,
+      poolAddress: POOL,
+      attempted: ["raydium-clmm"],
+    });
+    const detected = await inspectVenuePool(POOL, { fetchImpl });
+    expect(detected.found).toBe(true);
+    if (detected.found) expect(detected.snapshot.venue).toBe("raydium-cpmm");
   });
 
   it("finds a DAMM v2 pool when requested", async () => {

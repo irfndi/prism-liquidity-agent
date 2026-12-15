@@ -328,7 +328,7 @@ Key shapes (proposed, not implemented):
 ```ts
 type LiquidityState =
   | { kind: "bins"; binArray: BinArray; activeBinId: number; binStep: number }
-  | { kind: "ticks"; currentTick: number; sqrtPriceX96: bigint; tickSpacing: number;
+  | { kind: "ticks"; currentTick: number; sqrtPriceX64: bigint; tickSpacing: number;
       activeLiquidity: bigint; feeTierPpm: number; adaptiveFee: boolean }
   | { kind: "constant-product"; reserveXAtomic: bigint; reserveYAtomic: bigint;
       lpSupplyAtomic: bigint; feeConfig: { ... }; status?: number; locked?: boolean }
@@ -586,7 +586,7 @@ type WalletPositionRef =
 ### 4.8 Testing, fuzzing, artifacts
 
 - **Unit/property/fuzz (vitest, `fast-check` already a devDependency):**
-  - Pure tick math (price↔tick, sqrtPriceX96, token amounts for range),
+  - Pure tick math (price↔tick, sqrtPriceX64, token amounts for range),
     liquidity↔token amounts, LP share math with bigint integer division
     (floor rounding, zero supply, dust, rounding never overstates
     withdrawable); property tests on random ranges/prices.

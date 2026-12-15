@@ -63,6 +63,25 @@ describe("constant-product LP share", () => {
     expect(share).toBeCloseTo(0.5, 12);
   });
 
+  it("preserves significant precision for very large and very small bigint ratios", () => {
+    const medium = constantProductLpShare({
+      lpAmountAtomic: 10n ** 155n,
+      lpSupplyAtomic: 10n ** 309n,
+    });
+    expect(medium).not.toBeNull();
+    if (medium === null) return;
+    expect(medium / 1e-154).toBeCloseTo(1, 12);
+
+    const tiny = constantProductLpShare({
+      lpAmountAtomic: 1n,
+      lpSupplyAtomic: 10n ** 309n,
+    });
+    expect(tiny).not.toBeNull();
+    if (tiny === null) return;
+    expect(tiny).toBeGreaterThan(0);
+    expect(tiny / 10 ** -309).toBeCloseTo(1, 5);
+  });
+
   it("property: share is always in [0, 1] or null with clamping", () => {
     fc.assert(
       fc.property(
@@ -476,6 +495,7 @@ describe("tick spacing rounding and alignment", () => {
     expect(roundTickToSpacing(13, Number.POSITIVE_INFINITY)).toBeNull();
     expect(roundTickToSpacing(1e20, 10)).toBeNull();
     expect(roundTickToSpacing(Number.MAX_SAFE_INTEGER, 2)).toBeNull();
+    expect(roundTickToSpacing(6755399441055745, 3)).toBe(6755399441055744);
   });
 
   it("property: rounded ticks are spacing multiples within half a spacing", () => {

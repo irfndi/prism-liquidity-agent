@@ -204,7 +204,7 @@ function readRaydiumFeePpm(row: RawRaydiumPoolRow): number | null {
   // SAFETY: The object guard above establishes the config object shape before field reads.
   const config = row.config as RawRaydiumConfig;
   const tradeFeeRate = readNonNegativeNumber(config.tradeFeeRate);
-  return tradeFeeRate === null ? null : Math.round(tradeFeeRate);
+  return tradeFeeRate === null || tradeFeeRate > 1_000_000 ? null : Math.round(tradeFeeRate);
 }
 
 function readRaydiumDay(row: RawRaydiumPoolRow): RaydiumDayMetrics {
@@ -331,8 +331,9 @@ export async function getRaydiumPool(
     return null;
   }
   const baseUrl = resolveBaseUrl(options?.baseUrl, DEFAULT_BASE_URL);
-  const url = `${baseUrl}/pools/info/ids?ids=${encodeURIComponent(address)}`;
+  let url = baseUrl;
   try {
+    url = `${baseUrl}/pools/info/ids?ids=${encodeURIComponent(address)}`;
     const result = await fetchReadonlyJson(url, options);
     if (!result.ok) {
       logger.warn("Raydium API request failed", { pool: address, url, error: result.error });
