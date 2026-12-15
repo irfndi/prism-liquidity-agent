@@ -60,8 +60,8 @@ const MUTANTS: ReadonlyArray<Mutant> = [
   {
     name: "fee-capture live costs: only one tx charged instead of entry+exit",
     file: "engine/fee-capture.ts",
-    search: "return Math.max(swap * params.positionSizeUsd + 2 * tx + harvestRate * ageDays, 0);",
-    replace: "return Math.max(swap * params.positionSizeUsd + 1 * tx + harvestRate * ageDays, 0);",
+    search: "return Math.max(swap + 2 * tx + harvestRate * ageDays, 0);",
+    replace: "return Math.max(swap + 1 * tx + harvestRate * ageDays, 0);",
     tests: ["bench/fee-capture.test.ts"],
   },
   {
@@ -92,6 +92,29 @@ const MUTANTS: ReadonlyArray<Mutant> = [
     replace: "Math.max(0, row.feesUsd + row.sweepFeeUsd)",
     tests: ["bench/pnl-audit.test.ts"],
   },
+  {
+    name: "risk EXIT precedence: capital-protection EXIT gated on confidence",
+    file: "engine/risk-service.ts",
+    search: 'if (decision.action === "EXIT") {',
+    replace: 'if (decision.action === "EXIT" && decision.confidence > 2) {',
+    tests: ["bench/risk-exit-precedence.test.ts"],
+  },
+  {
+    name: "settlement actualization: residual identity adds realized instead of subtracting",
+    file: "engine/autonomous-runtime.ts",
+    search:
+      "input.withdrawnNetUsd +\n    input.priorFeesUsd +\n    input.rewardsUsd -\n    input.depositedUsd -\n    input.actualRealizedUsd",
+    replace:
+      "input.withdrawnNetUsd +\n    input.priorFeesUsd +\n    input.rewardsUsd -\n    input.depositedUsd +\n    input.actualRealizedUsd",
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
+  {
+    name: "settlement proceeds: v39 direct-leg total ignored (falls back to v35 SOL-only)",
+    file: "engine/autonomous-runtime.ts",
+    search: "const directLegUsd = position.settlementDirectLegProceedsUsd;",
+    replace: "const directLegUsd = null;",
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
 ];
 
 const BASELINE_TESTS: ReadonlyArray<string> = [
@@ -99,6 +122,8 @@ const BASELINE_TESTS: ReadonlyArray<string> = [
   "bench/pnl-audit.test.ts",
   "bench/fee-capture.test.ts",
   "bench/property-cooldown.test.ts",
+  "bench/risk-exit-precedence.test.ts",
+  "bench/program-autonomous-token.test.ts",
 ];
 
 interface RunOutcome {
@@ -242,7 +267,7 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-  const survivors = await runAllMutants();
+  const { survivors, setupErrors } = await runAllMutants();
   restorePending();
   if (cancelledSignal !== null) {
     console.error(
@@ -255,29 +280,44 @@ async function main(): Promise<void> {
       `\nFAIL: ${survivors.length} mutant(s) survived — the targeted suites miss real regressions:`,
     );
     for (const name of survivors) console.error(`  - ${name}`);
-    process.exit(1);
   }
+  if (setupErrors.length > 0) {
+    console.error(
+      `\nFAIL: ${setupErrors.length} mutant(s) could not be applied or run — fix the harness before trusting a green:`,
+    );
+    for (const entry of setupErrors) console.error(`  - ${entry}`);
+  }
+  if (survivors.length > 0 || setupErrors.length > 0) process.exit(1);
   console.log(`\nOK: all ${MUTANTS.length} mutants killed.`);
 }
 
-/** Run every mutant in order until cancellation; returns surviving names. */
-async function runAllMutants(): Promise<string[]> {
+interface MutantRunResult {
+  readonly survivors: ReadonlyArray<string>;
+  readonly setupErrors: ReadonlyArray<string>;
+}
+
+/**
+ * Run every mutant in order until cancellation. A harness failure (stale
+ * search string, abnormal test-run exit) is a SETUP-ERROR, never reported as
+ * a survivor — the two diagnoses need different fixes.
+ */
+async function runAllMutants(): Promise<MutantRunResult> {
   const survivors: string[] = [];
+  const setupErrors: string[] = [];
   for (const mutant of MUTANTS) {
     if (cancelledSignal !== null) break;
-    let killed = false;
     try {
-      killed = await checkMutant(mutant);
+      const killed = await checkMutant(mutant);
+      if (cancelledSignal !== null) break;
+      console.log(`${killed ? "KILLED  " : "SURVIVED"}  ${mutant.name}`);
+      if (!killed) survivors.push(mutant.name);
     } catch (error) {
-      console.error(
-        `SETUP-ERROR ${mutant.name}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error(`SETUP-ERROR ${mutant.name}: ${detail}`);
+      setupErrors.push(`${mutant.name}: ${detail}`);
     }
-    if (cancelledSignal !== null) break;
-    console.log(`${killed ? "KILLED  " : "SURVIVED"}  ${mutant.name}`);
-    if (!killed) survivors.push(mutant.name);
   }
-  return survivors;
+  return { survivors, setupErrors };
 }
 
 main().catch((error) => {
