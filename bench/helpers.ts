@@ -13,6 +13,7 @@ import { ConfigService } from "../engine/config-service.js";
 import {
   AdapterService,
   BlacklistService,
+  DbService,
   ScreenerService,
   MemoryService,
   RevenueConfigService,
@@ -752,6 +753,8 @@ export function makeTestLayer(opts: {
   memoryRecorded?: RecordedMemory[];
   datapi?: MeteoraDatapiApi;
   configOverrides?: Partial<AppConfig>;
+  /** Optional test hook to wrap the in-memory DbApi (e.g. inject failures). */
+  wrapDb?: (base: DbApi) => Partial<DbApi>;
 }) {
   const config = defaultAppConfig({
     scanIntervalMs: 3_600_000,
@@ -759,7 +762,20 @@ export function makeTestLayer(opts: {
     agentHttpPort: 0,
     ...opts.configOverrides,
   });
-  const dbLayer = DbLive(":memory:");
+  const baseDbLayer = DbLive(":memory:");
+  const wrapDb = opts.wrapDb;
+  const dbLayer = wrapDb
+    ? Layer.provide(
+        Layer.effect(
+          DbService,
+          Effect.gen(function* () {
+            const base = yield* DbService;
+            return { ...base, ...wrapDb(base) } satisfies DbApi;
+          }),
+        ),
+        baseDbLayer,
+      )
+    : baseDbLayer;
   return Layer.mergeAll(
     Layer.succeed(ConfigService, config),
     Layer.succeed(AdapterService, opts.adapter),

@@ -373,15 +373,26 @@ export interface DailyEquityBaseline {
   readonly equityUsd: number;
 }
 
+/** Per-position USD contributions included in the baseline at seed time. */
+export interface DailyBaselineSeedContributions {
+  readonly day: string;
+  readonly contributions: Readonly<Record<string, number>>;
+}
+
 /** Owner contract for the metadata keys of a scope's daily equity baseline. */
 interface DailyBaselineKeys {
   readonly day: string;
   readonly equity: string;
+  readonly seedContributions: string;
 }
 
 function dailyBaselineKeys(scope: DailyEquityBaselineScope): DailyBaselineKeys {
   const prefix = `dailyBaseline:${encodeURIComponent(scope.walletAddress)}:${encodeURIComponent(scope.agentInstanceId)}`;
-  return { day: `${prefix}:day`, equity: `${prefix}:equityUsd` };
+  return {
+    day: `${prefix}:day`,
+    equity: `${prefix}:equityUsd`,
+    seedContributions: `${prefix}:seedContributions`,
+  };
 }
 
 export function loadDailyEquityBaseline(
@@ -402,18 +413,99 @@ export function loadDailyEquityBaseline(
   });
 }
 
+interface PersistedSeedContributionEntry {
+  readonly positionId: string;
+  readonly usd: number;
+}
+
+interface RawSeedContributionEntry {
+  readonly positionId?: unknown;
+  readonly usd?: unknown;
+}
+
+interface RawSeedContributionsRecord {
+  readonly day?: unknown;
+  readonly entries?: unknown;
+}
+
+function parseSeedContributionEntry(
+  item: RawSeedContributionEntry,
+): PersistedSeedContributionEntry | null {
+  const rawPositionId = item.positionId;
+  const rawUsd = item.usd;
+  if (Object.prototype.toString.call(rawPositionId) !== "[object String]") return null;
+  if (Object.prototype.toString.call(rawUsd) !== "[object Number]") return null;
+  // SAFETY: the [object String]/[object Number] guards above establish the primitive types.
+  const positionId = rawPositionId as string;
+  // SAFETY: the [object Number] guard above establishes a finite number after the checks below.
+  const usd = rawUsd as number;
+  if (!Number.isFinite(usd) || usd < 0) return null;
+  return { positionId, usd };
+}
+
+function parseSeedContributions(raw: string | null): DailyBaselineSeedContributions | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: the [object Object] guard above establishes a plain object shape.
+    const record = parsed as RawSeedContributionsRecord;
+    if (Object.prototype.toString.call(record.day) !== "[object String]") return null;
+    if (!Array.isArray(record.entries)) return null;
+    // SAFETY: the [object String] guard above establishes a string day.
+    const day = record.day as string;
+    const contributions: Record<string, number> = {};
+    for (const entry of record.entries) {
+      if (Object.prototype.toString.call(entry) !== "[object Object]") continue;
+      // SAFETY: the [object Object] guard above establishes a plain object shape.
+      const parsedEntry = parseSeedContributionEntry(entry as RawSeedContributionEntry);
+      if (parsedEntry !== null) contributions[parsedEntry.positionId] = parsedEntry.usd;
+    }
+    return { day, contributions };
+  } catch {
+    return null;
+  }
+}
+
+export function loadDailyBaselineSeedContributions(
+  db: Pick<DbApi, "getMetadata">,
+  scope: DailyEquityBaselineScope,
+): Effect.Effect<DailyBaselineSeedContributions | null, never> {
+  const keys = dailyBaselineKeys(scope);
+  return db.getMetadata(keys.seedContributions).pipe(
+    Effect.map((raw) => parseSeedContributions(raw)),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+}
+
+function serializeSeedContributions(seed: DailyBaselineSeedContributions): string {
+  const entries: PersistedSeedContributionEntry[] = Object.entries(seed.contributions).map(
+    ([positionId, usd]) => ({ positionId, usd }),
+  );
+  return JSON.stringify({ day: seed.day, entries });
+}
+
 export function persistDailyEquityBaseline(
   db: Pick<DbApi, "setMetadataBatch">,
   scope: DailyEquityBaselineScope,
   baseline: DailyEquityBaseline,
-): Effect.Effect<void, never> {
+  seedContributions?: DailyBaselineSeedContributions,
+): Effect.Effect<boolean, never> {
   const keys = dailyBaselineKeys(scope);
-  return db
-    .setMetadataBatch([
-      { key: keys.day, value: baseline.day },
-      { key: keys.equity, value: String(baseline.equityUsd) },
-    ])
-    .pipe(Effect.catch(() => Effect.void));
+  const entries: Array<{ readonly key: string; readonly value: string }> = [
+    { key: keys.day, value: baseline.day },
+    { key: keys.equity, value: String(baseline.equityUsd) },
+  ];
+  if (seedContributions !== undefined) {
+    entries.push({
+      key: keys.seedContributions,
+      value: serializeSeedContributions(seedContributions),
+    });
+  }
+  return db.setMetadataBatch(entries).pipe(
+    Effect.as(true),
+    Effect.catch(() => Effect.succeed(false)),
+  );
 }
 
 export interface EmptyReapBaselineCorrection {
@@ -458,15 +550,28 @@ export function applyEmptyReapBaselineCorrection(input: {
   readonly reapMarkUsd: number;
   readonly isEmptyReap: boolean;
   readonly positionTimestampMs: number;
+  /**
+   * Seed-time contribution from persisted seed contributions. When present,
+   * subtract this saved contribution instead of the latest reap mark (the
+   * fallback mark may have changed during the day). The timestamp guard only
+   * governs the legacy no-contribution fallback.
+   */
+  readonly seededContributionUsd?: number | undefined;
 }): EmptyReapBaselineCorrection {
   const unchanged: EmptyReapBaselineCorrection = {
     equityUsd: input.baselineEquityUsd,
     adjusted: false,
   };
   if (!input.isEmptyReap || input.baselineDay !== input.reapDay) return unchanged;
-  if (!wasPresentAtBaselineSeed(input.positionTimestampMs, input.baselineDay)) return unchanged;
-  const mark = input.reapMarkUsd;
-  if (!Number.isFinite(mark) || mark <= 0) return unchanged;
+  const hasSeededContribution = input.seededContributionUsd !== undefined;
+  if (
+    !hasSeededContribution &&
+    !wasPresentAtBaselineSeed(input.positionTimestampMs, input.baselineDay)
+  ) {
+    return unchanged;
+  }
+  const mark = hasSeededContribution ? input.seededContributionUsd : input.reapMarkUsd;
+  if (mark === undefined || !Number.isFinite(mark) || mark <= 0) return unchanged;
   const baseline = Number.isFinite(input.baselineEquityUsd)
     ? Math.max(input.baselineEquityUsd, 0)
     : 0;
