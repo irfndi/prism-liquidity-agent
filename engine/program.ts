@@ -182,6 +182,12 @@ import {
   solPriceOrNull,
 } from "./pnl.js";
 import {
+  loadPaperCashLedger,
+  parsePaperRebalanceMetadata,
+  type PaperPositionEvent,
+  type PaperRebalanceMetadata,
+} from "./paper-cash-ledger.js";
+import {
   parseRealizedPnlHaltOverrideBaseline,
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
   rollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltSignal,
@@ -215,7 +221,11 @@ import {
   ENTRY_SIZE_FLOOR_USD,
   isBelowMinTicket,
 } from "./entry-sizing.js";
-import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "./config-conflicts.js";
+import {
+  diagnoseEntryCapConflicts,
+  diagnoseMinTicketCap,
+  type EntryCapConflict,
+} from "./config-conflicts.js";
 import {
   AdapterService,
   StrategyService,
@@ -2738,29 +2748,6 @@ interface PaperExitSettlement {
   modeledCostsUsd: number;
   /** Close-only costs still due from paper cash at EXIT. */
   closeCostsUsd: number;
-}
-
-interface PaperRebalanceMetadata {
-  readonly modeledCostUsd?: number;
-  readonly topUpUsd?: number;
-  readonly compounded?: boolean;
-  readonly scaleIn?: boolean;
-}
-
-interface PaperPositionEvent {
-  readonly event: string;
-  readonly positionId: string | null;
-  readonly valueUsd?: number | null;
-  readonly metadata: string | null;
-}
-
-function parsePaperRebalanceMetadata(raw: string): PaperRebalanceMetadata | null {
-  try {
-    // SAFETY: Metadata is written by the paper executor; numeric consumers validate finite non-negative values before arithmetic.
-    return JSON.parse(raw) as PaperRebalanceMetadata;
-  } catch {
-    return null;
-  }
 }
 
 function paperRebalanceMetadataFor(
@@ -5960,6 +5947,56 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
   return decision.action === "ENTER" || spendsFreshCapital(decision);
 }
 
+interface EntryCapCeiling {
+  readonly usd: number;
+  readonly label: string;
+}
+
+/** Ceiling that actually applies to an ENTER execution lane. */
+function entryCapCeilingForLane(
+  config: Pick<AppConfig, "maxEntrySizeUsd" | "launchPositionMaxSizeUsd" | "hotWindowEntrySizeUsd">,
+  positionMode: AgentDecision["positionMode"],
+): EntryCapCeiling {
+  if (positionMode === "launch") {
+    return {
+      usd: config.launchPositionMaxSizeUsd ?? 100,
+      label: "LAUNCH_POSITION_MAX_SIZE_USD",
+    };
+  }
+  if (positionMode === "hot-window") {
+    return {
+      usd: config.hotWindowEntrySizeUsd ?? 30,
+      label: "HOT_WINDOW_ENTRY_SIZE_USD",
+    };
+  }
+  return { usd: config.maxEntrySizeUsd, label: "MAX_ENTRY_SIZE_USD" };
+}
+
+function entryCapEquityForDiagnostics(input: {
+  readonly paperTrading: boolean;
+  readonly walletEverReadSuccessfully: boolean;
+  readonly cycleEquityUsd: number;
+}): number | undefined {
+  if (input.paperTrading) return input.cycleEquityUsd;
+  return input.walletEverReadSuccessfully ? input.cycleEquityUsd : undefined;
+}
+
+function reportEntryCapConflictsOnce(
+  conflicts: ReadonlyArray<EntryCapConflict>,
+  lastWarningKey: string | null,
+): string | null {
+  if (conflicts.length === 0) return null;
+  const key = conflicts.map((conflict) => conflict.code).join(",");
+  if (key === lastWarningKey) return lastWarningKey;
+  for (const conflict of conflicts) {
+    logger.warn(`[entry-cap] ${conflict.message}`, {
+      code: conflict.code,
+      recommendations: conflict.recommendations.join("; "),
+    });
+  }
+  return key;
+}
+
 /** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by
  * an unreachable configured entry cap at the current equity. Never mutates or
  * loosens the gate. */
@@ -5967,12 +6004,14 @@ function minTicketCapDetail(
   config: Pick<AppConfig, "maxEntrySizeUsd" | "maxPerPoolAllocationPct">,
   minEntrySizeUsd: number,
   equityUsd: number,
+  ceiling?: EntryCapCeiling,
 ): string {
   const conflict = diagnoseMinTicketCap({
     minEntrySizeUsd,
-    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxEntrySizeUsd: ceiling?.usd ?? config.maxEntrySizeUsd,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
     equityUsd,
+    ceilingLabel: ceiling?.label,
   });
   return conflict === null ? "" : ` (${conflict.message})`;
 }
@@ -7209,121 +7248,6 @@ function refreshWashEvidence(
         washEvidenceByPool.set(topK[i]!.pool.address, evidence);
       }
     }
-  });
-}
-
-interface PaperLedgerCapital {
-  entryUsd: number;
-  scaleInUsd: number;
-  rebalanceCostUsd: number;
-  hasEntry: boolean;
-}
-
-function finiteNonNegativeValue(value: number | null | undefined): number | null {
-  return value !== null && value !== undefined && finiteNonNegativeNumber(value) ? value : null;
-}
-
-function paperFreshScaleInUsd(
-  metadata: PaperRebalanceMetadata | null,
-  position: PositionRecord | undefined,
-): number {
-  const topUpUsd = finiteNonNegativeValue(metadata?.topUpUsd);
-  return metadata?.scaleIn === true &&
-    metadata.compounded !== true &&
-    position?.launchRunner === true
-    ? (topUpUsd ?? 0)
-    : 0;
-}
-
-function applyPaperCapitalEvent(
-  capital: PaperLedgerCapital,
-  event: PaperPositionEvent,
-  position: PositionRecord | undefined,
-): void {
-  if (event.event === "ENTER") {
-    const entryUsd = finiteNonNegativeValue(event.valueUsd);
-    if (entryUsd !== null) {
-      capital.entryUsd += entryUsd;
-      capital.hasEntry = true;
-    }
-    return;
-  }
-  if (event.event !== "REBALANCE" || event.metadata === null) return;
-  const metadata = parsePaperRebalanceMetadata(event.metadata);
-  if (metadata === null) return;
-  const modeledCostUsd = finiteNonNegativeValue(metadata.modeledCostUsd);
-  if (modeledCostUsd !== null) capital.rebalanceCostUsd += modeledCostUsd;
-  capital.scaleInUsd += paperFreshScaleInUsd(metadata, position);
-}
-
-function replayPaperCapitalEvents(
-  events: ReadonlyArray<PaperPositionEvent>,
-  openPaperIds: ReadonlySet<string>,
-  openPaperById: ReadonlyMap<string, PositionRecord>,
-  capitalByPosition: Map<string, PaperLedgerCapital>,
-): void {
-  for (const event of events) {
-    const positionId = event.positionId;
-    if (positionId === null || !openPaperIds.has(positionId)) continue;
-    const capital = capitalByPosition.get(positionId) ?? {
-      entryUsd: 0,
-      scaleInUsd: 0,
-      rebalanceCostUsd: 0,
-      hasEntry: false,
-    };
-    applyPaperCapitalEvent(capital, event, openPaperById.get(positionId));
-    capitalByPosition.set(positionId, capital);
-  }
-}
-
-function committedPaperCapitalUsd(
-  position: PositionRecord,
-  capital: PaperLedgerCapital | undefined,
-): number {
-  if (!Number.isFinite(position.depositedUsd)) return 0;
-  const committedUsd =
-    capital?.hasEntry === true ? capital.entryUsd + capital.scaleInUsd : position.depositedUsd;
-  return Number.isFinite(committedUsd) ? committedUsd : position.depositedUsd;
-}
-
-function paperRebalanceCostForPosition(capital: PaperLedgerCapital | undefined): number {
-  const costUsd = capital?.rebalanceCostUsd ?? 0;
-  return finiteNonNegativeNumber(costUsd) ? costUsd : 0;
-}
-
-function loadPaperCashLedger(
-  db: DbApi,
-  seedUsd: number,
-  allPositions: ReadonlyArray<PositionRecord>,
-): Effect.Effect<number, never, never> {
-  return Effect.gen(function* () {
-    // AX-PERF: SQL SUM over closed paper rows (the JS reduce below only
-    // needed the total, not every closed row).
-    const closedPaperRealizedUsd = yield* db
-      .getPaperClosedRealizedSum()
-      .pipe(Effect.catch(() => Effect.succeed(0)));
-    const openPaperPositions = allPositions.filter((pos) => pos.positionPubKey === null);
-    const openPaperIds = new Set(openPaperPositions.map((pos) => pos.positionId));
-    const openPaperById = new Map(openPaperPositions.map((pos) => [pos.positionId, pos]));
-    const capitalByPosition = new Map<string, PaperLedgerCapital>();
-    for (const poolAddress of new Set(openPaperPositions.map((pos) => pos.poolAddress))) {
-      const events = yield* db
-        .getPositionEvents(poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      replayPaperCapitalEvents(events, openPaperIds, openPaperById, capitalByPosition);
-    }
-    const openPaperCapitalUsd = openPaperPositions.reduce(
-      (sum, pos) => sum + committedPaperCapitalUsd(pos, capitalByPosition.get(pos.positionId)),
-      0,
-    );
-    const openPaperRebalanceCostsUsd = openPaperPositions.reduce(
-      (sum, pos) => sum + paperRebalanceCostForPosition(capitalByPosition.get(pos.positionId)),
-      0,
-    );
-    return Math.max(
-      seedUsd + closedPaperRealizedUsd - openPaperCapitalUsd - openPaperRebalanceCostsUsd,
-      0,
-    );
   });
 }
 
@@ -9270,7 +9194,10 @@ export const program = Effect.gen(function* () {
       // the effective minimum so a later shrink cannot re-break it).
       const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
-        const capDetail = minTicketCapDetail(config, minEntrySizeUsd, ctx.portfolioValueUsd);
+        const capDetail = minTicketCapDetail(config, minEntrySizeUsd, ctx.portfolioValueUsd, {
+          usd: config.idleRedeployMaxSizeUsd,
+          label: "IDLE_REDEPLOY_MAX_SIZE_USD",
+        });
         yield* recordRedeploySkip(
           candidate,
           ctx.cycleId,
@@ -10468,11 +10395,18 @@ export const program = Effect.gen(function* () {
         0,
       );
       const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
+      // Live equity is only "known" after a successful chain read; before
+      // that lastWalletBalanceUsd still holds the fictional paper seed.
+      const equityForEntryCap = entryCapEquityForDiagnostics({
+        paperTrading: config.paperTrading,
+        walletEverReadSuccessfully,
+        cycleEquityUsd,
+      });
       const entryCapConflicts = diagnoseEntryCapConflicts({
         minEntrySizeUsd: config.minEntrySizeUsd,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
-        equityUsd: cycleEquityUsd,
+        equityUsd: equityForEntryCap,
         hotWindowEnabled: config.hotWindowEnabled,
         hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
         launchScanEnabled: config.launchScanEnabled,
@@ -10481,16 +10415,10 @@ export const program = Effect.gen(function* () {
         mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
         mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
       });
-      const entryCapWarningKey = entryCapConflicts.map((conflict) => conflict.code).join(",");
-      if (entryCapConflicts.length > 0 && entryCapWarningKey !== lastEntryCapWarningKey) {
-        lastEntryCapWarningKey = entryCapWarningKey;
-        for (const conflict of entryCapConflicts) {
-          logger.warn(`[entry-cap] ${conflict.message}`, {
-            code: conflict.code,
-            recommendations: conflict.recommendations.join("; "),
-          });
-        }
-      }
+      lastEntryCapWarningKey = reportEntryCapConflictsOnce(
+        entryCapConflicts,
+        lastEntryCapWarningKey,
+      );
       // Throughput-throttle surface: unpriced wallet tokens silently shrink
       // portfolioValueUsd (fail-closed), so every ENTER is sized smaller and
       // new entries appear to "pause" with no log. Surface it once per cycle
@@ -15831,6 +15759,8 @@ export const program = Effect.gen(function* () {
                   runnerCandidate: isMarketRunnerCandidate(poolAddress),
                   netDriftBins,
                   runnerMinDriftBins: config.marketScanRunnerMinDriftBins,
+                  normalMinDriftBins:
+                    config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
                   knownKnife,
                 })
               ) {
@@ -17536,7 +17466,12 @@ export const program = Effect.gen(function* () {
               const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
               if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
               const sizeUsd = decision.positionSizeUsd ?? 0;
-              const capDetail = minTicketCapDetail(config, minEntrySizeUsd, portfolioValueUsd);
+              const capDetail = minTicketCapDetail(
+                config,
+                minEntrySizeUsd,
+                portfolioValueUsd,
+                entryCapCeilingForLane(config, decision.positionMode),
+              );
               const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;
               yield* audit
                 .recordDecision({

@@ -370,6 +370,34 @@ describe("doctor checks", () => {
     });
     expect(hotConflict).toContain("HOT_WINDOW_ENTRY_SIZE_USD $30.00");
 
+    // Blank allocation value uses the ConfigLive default (0.4), not 0.
+    const blankAllocation = entryCapShowWarning({
+      rawEnv: {
+        MIN_ENTRY_SIZE_USD: "25",
+        MAX_ENTRY_SIZE_USD: "25",
+        PAPER_PORTFOLIO_USD: "60",
+        MAX_PER_POOL_ALLOCATION_PCT: "   ",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    });
+    expect(blankAllocation).toContain("$24.00");
+    // Out-of-range allocation is clamped to 1.0 like ConfigLive (no conflict here).
+    expect(
+      entryCapShowWarning({
+        rawEnv: {
+          MIN_ENTRY_SIZE_USD: "25",
+          MAX_ENTRY_SIZE_USD: "25",
+          PAPER_PORTFOLIO_USD: "60",
+          MAX_PER_POOL_ALLOCATION_PCT: "2",
+        },
+        dotEnv: new Map<string, string>(),
+        toml: new Map<string, string>(),
+        db: new Map<string, string>(),
+      }),
+    ).toBeNull();
+
     expect(
       entryCapShowWarning({
         rawEnv: { MIN_ENTRY_SIZE_USD: "0" },

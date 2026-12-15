@@ -270,6 +270,42 @@ describe("GeckoTerminal 429 handling", () => {
     expect(calls).toBeGreaterThan(2);
   });
 
+  it("preserves a Retry-After longer than maxBackoff by skipping remaining work", async () => {
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    const warnings: string[] = [];
+    let calls = 0;
+    const client = createRateLimitedClient({
+      name: "GeckoTerminal",
+      minIntervalMs: 0,
+      timeoutMs: 1_000,
+      maxAttempts: 3,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 5_000,
+      breakerThreshold: 10,
+      breakerCooldownMs: 5_000,
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response("{}", { status: 429, headers: { "retry-after": "300" } });
+      },
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+      warn: (message) => warnings.push(message),
+    });
+
+    const first = await client.get("https://gecko.test/a", "first");
+    expect(first?.status).toBe(429);
+    // No retry before the server deadline: one call, no wait, breaker skips the rest.
+    expect(calls).toBe(1);
+    expect(sleeps).toEqual([]);
+    expect(warnings[0]).toContain("pausing requests for 300s");
+    expect(await client.get("https://gecko.test/b", "second")).toBeNull();
+    expect(calls).toBe(1);
+  });
+
   it("uses capped exponential backoff when Retry-After is absent", async () => {
     let nowMs = 1_000_000;
     const sleeps: number[] = [];

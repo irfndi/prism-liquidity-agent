@@ -578,7 +578,7 @@ function entryCapPassCheck(
       `MIN_ENTRY_SIZE_USD $${minTicket}: MAX_PER_POOL_ALLOCATION_PCT is 0 — allocation blocks every ENTER`,
     );
   }
-  const requiredEquity = minTicket / pct;
+  const requiredEquity = Math.ceil((minTicket / pct) * 100 - 1e-9) / 100;
   if (equityUsd !== undefined) {
     const effectiveCap = Math.min(config.maxEntrySizeUsd, equityUsd * pct);
     return check(

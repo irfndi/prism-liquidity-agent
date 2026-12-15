@@ -238,16 +238,22 @@ export function createRateLimitedClient(options: RateLimitedClientOptions): Rate
   ): void {
     consecutive429 += 1;
     const retryAfterMs = parseRetryAfterMs(response.headers?.get("retry-after") ?? null, nowMs);
-    const backoffMs = Math.min(options.baseBackoffMs * 2 ** attempt, options.maxBackoffMs);
-    const delayMs = Math.min(Math.max(retryAfterMs ?? backoffMs, 0), options.maxBackoffMs);
+    const generatedBackoffMs = Math.min(options.baseBackoffMs * 2 ** attempt, options.maxBackoffMs);
+    // Keep the server's full Retry-After wait; only generated backoff is capped.
+    const delayMs = retryAfterMs !== null ? Math.max(retryAfterMs, 0) : generatedBackoffMs;
     cooldownUntilMs = Math.max(cooldownUntilMs, nowMs + delayMs);
-    if (consecutive429 < options.breakerThreshold) return;
-    breakerUntilMs = nowMs + options.breakerCooldownMs;
+    const serverDelayExceedsCap = retryAfterMs !== null && retryAfterMs > options.maxBackoffMs;
+    if (serverDelayExceedsCap) {
+      breakerUntilMs = Math.max(breakerUntilMs, nowMs + delayMs);
+    }
+    if (consecutive429 < options.breakerThreshold && !serverDelayExceedsCap) return;
+    const pauseMs = Math.max(options.breakerCooldownMs, delayMs);
+    breakerUntilMs = Math.max(breakerUntilMs, nowMs + pauseMs);
     if (breakerTripped) return;
     breakerTripped = true;
     warn(
       `[damm-recorder] ${label}: HTTP 429 on ${options.name} — pausing requests for ` +
-        `${Math.round(options.breakerCooldownMs / 1_000)}s (retry-after ${Math.round(delayMs / 1_000)}s)`,
+        `${Math.round(pauseMs / 1_000)}s (retry-after ${Math.round(delayMs / 1_000)}s)`,
     );
   }
 

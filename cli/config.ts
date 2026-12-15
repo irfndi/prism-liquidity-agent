@@ -36,6 +36,7 @@ import {
   type DbConfigSpec,
 } from "../engine/db-config.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
+import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
 import {
   parseConfigBoolean,
   KNOWN_CONFIG_KEYS,
@@ -231,11 +232,22 @@ function buildShowRows(
   return [...universe].sort().map((key) => showRowFor(key, layers));
 }
 
-function layerNumber(key: string, layers: ConfigLayerMaps, fallback: number): number {
+function layerNumber(
+  key: string,
+  layers: ConfigLayerMaps,
+  fallback: number,
+  min?: number,
+  max?: number,
+): number {
   const raw = resolveConfigKeySource(key, layers).value;
   if (raw === null) return fallback;
-  const parsed = Number(raw.trim());
-  return Number.isFinite(parsed) ? parsed : fallback;
+  const trimmed = raw.trim();
+  if (trimmed === "") return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  if (min !== undefined && parsed < min) return min;
+  if (max !== undefined && parsed > max) return max;
+  return parsed;
 }
 
 function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): boolean {
@@ -246,20 +258,20 @@ function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): 
 
 /** Entry-size config-conflict warning over raw layer values (display only). */
 export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
-  const minEntrySizeUsd = layerNumber("MIN_ENTRY_SIZE_USD", layers, 0);
+  const minEntrySizeUsd = layerNumber("MIN_ENTRY_SIZE_USD", layers, 0, 0, 100_000);
   if (minEntrySizeUsd <= 0) return null;
   const paperTrading = layerBoolean("PAPER_TRADING", layers, true);
-  const paperPortfolioUsd = layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000);
+  const paperPortfolioUsd = layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000, 1);
   const conflicts = diagnoseEntryCapConflicts({
     minEntrySizeUsd,
-    maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 500),
-    maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4),
+    maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 500, ENTRY_SIZE_FLOOR_USD),
+    maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4, 0, 1),
     equityUsd: paperTrading ? paperPortfolioUsd : undefined,
     hotWindowEnabled: layerBoolean("HOT_WINDOW_ENABLED", layers, false),
-    hotWindowEntrySizeUsd: layerNumber("HOT_WINDOW_ENTRY_SIZE_USD", layers, 30),
+    hotWindowEntrySizeUsd: layerNumber("HOT_WINDOW_ENTRY_SIZE_USD", layers, 30, 5, 500),
     launchScanEnabled: layerBoolean("LAUNCH_SCAN_ENABLED", layers, false),
     launchExecutionEnabled: layerBoolean("LAUNCH_EXECUTION_ENABLED", layers, false),
-    launchPositionMaxSizeUsd: layerNumber("LAUNCH_POSITION_MAX_SIZE_USD", layers, 100),
+    launchPositionMaxSizeUsd: layerNumber("LAUNCH_POSITION_MAX_SIZE_USD", layers, 100, 10),
     mintAuthorityRunnerEnabled: layerBoolean(
       "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
       layers,
@@ -269,6 +281,7 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
       "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
       layers,
       25,
+      0,
     ),
   });
   if (conflicts.length === 0) return null;

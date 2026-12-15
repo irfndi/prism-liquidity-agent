@@ -117,12 +117,44 @@ describe("isMarketRunnerAprQualified + runnerDriftGateRejects", () => {
         knownKnife: false,
       }),
     ).toBe(true);
+    // When the normal drift gate is looser than the runner floor, preserve the
+    // prior fall-through eligibility (normal gate admits); only attribute the
+    // rejection here when the normal gate would reject too.
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: candidate,
+        netDriftBins: -12,
+        runnerMinDriftBins: -8,
+        normalMinDriftBins: -20,
+        knownKnife: false,
+      }),
+    ).toBe(false);
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: candidate,
+        netDriftBins: -21,
+        runnerMinDriftBins: -8,
+        normalMinDriftBins: -20,
+        knownKnife: false,
+      }),
+    ).toBe(true);
+    // A stricter normal floor still leaves drift attribution to the normal gate.
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: candidate,
+        netDriftBins: -6,
+        runnerMinDriftBins: -8,
+        normalMinDriftBins: -5,
+        knownKnife: false,
+      }),
+    ).toBe(false);
     // Healthy drift passes the drift gate.
     expect(
       runnerDriftGateRejects({
         runnerCandidate: candidate,
         netDriftBins: -5,
         runnerMinDriftBins: -8,
+        normalMinDriftBins: -8,
         knownKnife: false,
       }),
     ).toBe(false);

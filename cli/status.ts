@@ -6,6 +6,7 @@ import { AuditLive } from "../engine/audit-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
+import { loadPaperCashLedger } from "../engine/paper-cash-ledger.js";
 import {
   computeSummaryWithEquity,
   readCliWalletBalance,
@@ -392,11 +393,25 @@ network; with no stranded settlements it is fully offline.`,
           const recentAudit = yield* audit.getRecentDecisions(10);
           const walletBalanceUsd = yield* readCliWalletBalance();
           const summary = computeSummaryWithEquity(positions, walletBalanceUsd);
-          const equityForEntryCap = config.paperTrading
-            ? config.paperPortfolioUsd
-            : summary.walletKnown
-              ? summary.totalEquityUsd
-              : undefined;
+          let equityForEntryCap: number | undefined = summary.walletKnown
+            ? summary.totalEquityUsd
+            : undefined;
+          if (config.paperTrading) {
+            const activePaperPositions = positions.filter(
+              (position) => position.closePendingVerificationAt == null,
+            );
+            const paperCashUsd = yield* loadPaperCashLedger(
+              db,
+              config.paperPortfolioUsd,
+              activePaperPositions,
+            );
+            const openMarksUsd = positions.reduce(
+              (sum, position) =>
+                Number.isFinite(position.currentValueUsd) ? sum + position.currentValueUsd : sum,
+              0,
+            );
+            equityForEntryCap = paperCashUsd + openMarksUsd;
+          }
           const entryCapConflicts = diagnoseEntryCapConflicts({
             minEntrySizeUsd: config.minEntrySizeUsd,
             maxEntrySizeUsd: config.maxEntrySizeUsd,

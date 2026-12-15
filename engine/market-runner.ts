@@ -95,18 +95,24 @@ export function isMarketRunnerPool(
   return true;
 }
 
-/** Runner drift gate verdict (true = reject): a qualified runner below the
- *  drift floor, or a cold-start runner with a known ~24h falling-knife drop. */
+/** Runner drift gate verdict (true = reject): a qualified runner below both
+ *  the runner drift floor and the normal drift gate (preserving the prior
+ *  lane-fallthrough eligibility when the two floors differ), or a cold-start
+ *  runner with a known ~24h falling-knife drop. */
 export function runnerDriftGateRejects(input: {
   readonly runnerCandidate: boolean;
   readonly netDriftBins: number;
   readonly runnerMinDriftBins?: number | undefined;
+  readonly normalMinDriftBins?: number | undefined;
   readonly knownKnife: boolean;
 }): boolean {
   if (!input.runnerCandidate) return false;
-  const driftBreached =
-    input.netDriftBins < (input.runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
-  return driftBreached || input.knownKnife;
+  if (input.knownKnife) return true;
+  const runnerFloor = input.runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
+  const normalFloor = input.normalMinDriftBins ?? runnerFloor;
+  const driftBreachedRunner = input.netDriftBins < runnerFloor;
+  const driftBreachedNormal = input.netDriftBins < normalFloor;
+  return driftBreachedRunner && driftBreachedNormal;
 }
 
 export interface HeldPositionApr {
