@@ -1,0 +1,49 @@
+name: Changeset gate
+
+on:
+  pull_request:
+    # Explicit activity types: the gate's inputs include PR metadata
+    # (labels, title), so it must re-run when a maintainer applies the
+    # skip-changeset label or edits the title — the default activity set
+    # (opened/synchronize/reopened) would leave a stale failure standing.
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+
+# Deliberately no path filters: a path-filtered check never reports on an
+# exempt PR, so the PR would sit "expected" forever (the same trap ci.yml
+# documents). This job always reports; scripts/check-changeset.ts decides
+# pass/skip/fail internally from the diff, labels, author, and branch.
+# Read-only token: the checker only reads the diff and the event payload.
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  changeset-gate:
+    name: Changeset present or exempt
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The checker diffs merge-base...HEAD; it needs the base branch
+          # history, not just the merge commit.
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      # No install step: scripts/check-changeset.ts imports only Node
+      # builtins, so the gate stays a seconds-long read-only check. The
+      # GitHub event payload (author, labels, head ref, title) is read
+      # from $GITHUB_EVENT_PATH by the script itself.
+      - name: Require a changeset (or an exemption)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bun run scripts/check-changeset.ts --base "origin/${BASE_REF}"

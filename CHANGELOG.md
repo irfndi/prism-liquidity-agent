@@ -1,8 +1,30 @@
 # Changelog
 
-All notable changes to Prism are documented here.
+<!-- Version headings in the generated `## X.Y.Z` format are owned by Changesets (.changeset/config.json): never hand-add a heading for an unreleased version — the generator inserts its own heading and a hand-added one becomes a duplicate. The bracketed headings below are the pre-Changesets history. See docs/versioning.md. -->
+
+## [0.6.1] — 2026-12-15
+
+### Added
+
+- **Paper-only Raydium CLMM simulation lane (#456).**
+- **Dynamic percentage-based entry ticket sizing (#460).**
+
+## [0.6.0] — 2026-12-15
+
+### Added
+
+- **SOL-denominated daily drawdown telemetry + opt-in gate (#458).**
+
+## [0.5.0] — 2026-12-15
+
+### Added
+
+- **Read-only Raydium market data observability (#455).**
+- **Multi-venue expansion ADR (#452)** — Raydium AMM v4/CPMM/CLMM, Orca Whirlpool, Meteora DAMM v2.
 
 ## [Unreleased]
+
+_Pre-Changesets accumulation from the 0.4.x line (there was never a v0.4.0 tag); kept verbatim below, not regenerated._
 
 ### Added (v0.4.0)
 

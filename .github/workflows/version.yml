@@ -1,0 +1,81 @@
+name: Version
+
+on:
+  push:
+    branches:
+      - main
+
+# Changesets owns the package.json + CHANGELOG.md bump only. This workflow
+# runs the root action with NO publish script configured (and GitHub
+# releases / git tags explicitly disabled below): it only opens or updates
+# the Version Packages PR. It never publishes to npm, never creates a tag
+# or a GitHub Release, and never deploys. Merging the Version Packages PR
+# hands off to the manual tag step that triggers
+# .github/workflows/release.yml (the sole publisher). See
+# docs/versioning.md.
+#
+# The root action (not the standalone version sub-action) is deliberate:
+# it checks changeset state first and exits cleanly when a push to main
+# carries no changesets, instead of running the version script.
+#
+# Prerequisite (repository settings, one-time): Actions > General must
+# allow GitHub Actions to create and approve pull requests, or the bot
+# cannot open the Version Packages PR.
+
+permissions: {}
+
+# Avoid concurrent version runs on the same branch; queue instead of
+# cancelling so a version commit is never dropped mid-flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to commit version changes (changesets/action)
+      pull-requests: write # to create or update the Version Packages PR
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # Full history: the changelog generator attributes each
+          # changeset file to the commit that introduced it.
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun install artifacts
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Version-only: bumps package.json, writes CHANGELOG.md, deletes the
+      # consumed .changeset files, and opens/updates the Version Packages
+      # PR on branch changeset-release/main. The version script is the
+      # package script, so local and CI versioning run the identical
+      # command. No publish-script input is set, and tag/release creation
+      # is explicitly off: this job structurally cannot publish.
+      - name: Version packages
+        uses: changesets/action@v2
+        with:
+          version-script: bun run changeset:version
+          commit-message: Version Packages
+          pr-title: Version Packages
+          create-github-releases: "false"
+          push-git-tags: "false"

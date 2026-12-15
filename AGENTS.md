@@ -57,6 +57,19 @@ Cloudflare is a separate Bun subproject with its own `package.json`;
 `cloudflare/README.md` covers it. The harness MCP server ships in-tree as
 `prism mcp` (`cli/mcp.ts`) — there is no standalone MCP subproject.
 
+### Versioning (Changesets)
+
+A PR that changes shipped code carries a changeset file under `.changeset/`
+(`bun run changeset`), or the `skip-changeset` label, or is docs/CI/test-only
+— enforced by `scripts/check-changeset.ts` in `.github/workflows/changeset-gate.yml`.
+Pushes to `main` open/update a Version Packages PR that bumps `package.json`
+and writes the generated `CHANGELOG.md` entry; a human then tags `vX.Y.Z`
+manually, which triggers `.github/workflows/release.yml` (the sole
+publisher). Nothing publishes to npm (the package is private and the version
+workflow cannot publish), creates tags, or deploys. Policy and procedure:
+`docs/versioning.md`. Never hand-add an unreleased version heading to
+`CHANGELOG.md` — the generator owns those headings.
+
 ## Runtime architecture
 
 ### Entry points
