@@ -839,6 +839,32 @@ describe("resolveUniversePageSize (BR1 + BR14 wire reduction)", () => {
     expect(countUniversePageRequests(0, "tvl", true)).toBe(3); // clamped to >=1 page
   });
 
+  it("rejects known non-dlmm pool kinds fail-closed (shadow-only, no venue adapter yet)", () => {
+    const pro = makePool({ address: "pro-pool", poolKind: "dlmm_pro", spacingBps: 100 });
+    const orca = makePool({ address: "orca-pool", poolKind: "orca_whirlpool", spacingBps: 64 });
+    const dlmm = makePool({
+      address: "dlmm-pool",
+      poolKind: "dlmm",
+      spacingBps: 25,
+      binStep: 25,
+    });
+    const unknownKind = makePool({ address: "legacy-pool" });
+    const result = gateAndRankMarketPools([pro, orca, dlmm, unknownKind], config);
+    expect(result.ranked.map((r) => r.pool.address).sort()).toEqual(["dlmm-pool", "legacy-pool"]);
+    expect(result.rejected).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          address: "pro-pool",
+          reason: expect.stringMatching(/pool-kind/),
+        }),
+        expect.objectContaining({
+          address: "orca-pool",
+          reason: expect.stringMatching(/shadow-only/),
+        }),
+      ]),
+    );
+  });
+
   it("honors an explicit positive override verbatim (floored, capped)", () => {
     expect(resolveUniversePageSize(30, 250)).toBe(250);
     expect(resolveUniversePageSize(30, 250.9)).toBe(250);

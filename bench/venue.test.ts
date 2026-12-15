@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { VENUE_CAPABILITIES, venueById, venueByProgramId } from "../engine/venue.js";
 
 describe("venue capability registry", () => {
-  it("registers exactly the six planned venues and three distinct program IDs", () => {
+  it("registers exactly the seven planned venues, each with a distinct program ID", () => {
     const ids = VENUE_CAPABILITIES.map((venue) => venue.id);
     expect(ids).toEqual([
       "meteora-dlmm",
+      "meteora-dlmm-pro",
       "raydium-amm-v4",
       "raydium-cpmm",
       "raydium-clmm",
@@ -55,7 +56,7 @@ describe("venue capability registry", () => {
   });
 
   it("distinguishes ranged NFT venues from DAMM v2 and lock capability", () => {
-    for (const id of ["raydium-clmm", "orca-whirlpool"] as const) {
+    for (const id of ["raydium-clmm", "orca-whirlpool", "meteora-dlmm-pro"] as const) {
       const venue = venueById(id);
       expect(venue.pricingModel).toBe("concentrated-ticks");
       expect(venue.positionModel).toBe("position-nft");
@@ -64,6 +65,7 @@ describe("venue capability registry", () => {
       expect(venue.hasClaimableRewards).toBe(true);
     }
     expect(venueById("meteora-dlmm").supportsLockOrVesting).toBe(true);
+    expect(venueById("meteora-dlmm-pro").supportsLockOrVesting).toBe(true);
     expect(venueById("orca-whirlpool").supportsLockOrVesting).toBe(true);
     expect(venueById("raydium-clmm").supportsLockOrVesting).toBe(false);
     const damm = venueById("meteora-damm-v2");

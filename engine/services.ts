@@ -37,6 +37,7 @@ import type { CopySignalApi } from "./copy-trading-signals.js";
 import type { WashEvidence } from "./wash-forensics.js";
 import type { PnlAudit } from "./pnl-audit.js";
 import type { ExplorerPositionDetail, PoolPositionSlice } from "./explorer-service.js";
+import type { PoolKind } from "./pool-kind.js";
 
 /**
  * A JSON-serializable value graph. Used where external/opaque JSON payloads
@@ -63,6 +64,12 @@ export interface DiscoveredPool {
   readonly fees24hUsd: number;
   readonly apr: number;
   readonly binStep: number;
+  /** Venue kind when the discovery source reports one. Absent = unknown;
+   *  the market gate rejects known non-dlmm rows fail-closed (shadow-only
+   *  until a venue adapter exists) instead of feeding them to bin math. */
+  readonly poolKind?: PoolKind | undefined;
+  /** Unified spacing in bps (binStep for dlmm, tickSpacing for CLMM venues). */
+  readonly spacingBps?: number | undefined;
   /** 1h fee/volume/ratio from the Data API list payload. Optional so legacy
    *  mappers/tests compile unchanged; the launch radar gate needs them. */
   readonly volume1hUsd?: number;

@@ -436,7 +436,20 @@ function marketBinStepRejectReason(pool: DiscoveredPool, config: MarketGateConfi
   return null;
 }
 
-function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): string | null {
+/**
+ * Multi-venue seam (engine/pool-kind.ts): a row KNOWN to be a non-dlmm venue
+ * (DLMM Pro, Orca, Raydium CLMM, …) must never enter binStep-based gates or
+ * the DLMM scan loop — shadow-only until a venue adapter exists. Absent
+ * kind = the legacy Data API dlmm universe, behaviour unchanged.
+ */
+function poolKindRejectReason(pool: DiscoveredPool): string | null {
+  if (pool.poolKind !== undefined && pool.poolKind !== "dlmm") {
+    return `[pool-kind] ${pool.poolKind} pool is shadow-only (no live venue adapter yet)`;
+  }
+  return null;
+}
+
+function marketScaleRejectReason(pool: DiscoveredPool, config: MarketGateConfig): string | null {
   if (isBelowMarketTvlFloor(pool, config)) {
     return `tvl ${pool.tvlUsd} < ${config.minTvlUsd}`;
   }
@@ -452,10 +465,10 @@ function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): 
   if (holderReason !== null) {
     return holderReason;
   }
-  const marketCapReason = marketThinMarketCapRejectReason(pool, config);
-  if (marketCapReason !== null) {
-    return marketCapReason;
-  }
+  return marketThinMarketCapRejectReason(pool, config);
+}
+
+function marketActivityRejectReason(pool: DiscoveredPool, config: MarketGateConfig): string | null {
   const feeReason = marketFeeRejectReason(pool, config);
   if (feeReason !== null) {
     return feeReason;
@@ -468,11 +481,15 @@ function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): 
   if (binStepReason !== null) {
     return binStepReason;
   }
-  const legReason = marketLegRejectReason(pool, config);
-  if (legReason !== null) {
-    return legReason;
-  }
-  return null;
+  return marketLegRejectReason(pool, config);
+}
+
+function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): string | null {
+  return (
+    poolKindRejectReason(pool) ??
+    marketScaleRejectReason(pool, config) ??
+    marketActivityRejectReason(pool, config)
+  );
 }
 
 function marketMaxTvlRejectReason(pool: DiscoveredPool, config: MarketGateConfig): string | null {

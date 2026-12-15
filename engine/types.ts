@@ -1,4 +1,5 @@
 import type { VenueId } from "./venue.js";
+import type { PoolKind } from "./pool-kind.js";
 
 export type AutonomousTokenMode = "off" | "shadow" | "canary" | "live";
 
@@ -158,6 +159,17 @@ export interface PoolState {
   binStep: number;
   currentPrice: number;
   timestamp: number;
+  /**
+   * Venue pool kind (multi-venue seam, engine/pool-kind.ts). Optional so
+   * legacy fixtures/mocks compile; absent means unknown, never assumed. The
+   * live adapter tags every pool it serves "dlmm" today.
+   */
+  poolKind?: PoolKind | undefined;
+  /**
+   * Unified spacing in basis points: DLMM binStep as-is, CLMM tickSpacing
+   * (1 tick = 1bp). Optional/unknown where the venue has no spacing.
+   */
+  spacingBps?: number | undefined;
   /**
    * Where tvl/volume/fees came from, in resolution order:
    * "datapi" > "geckoterminal" > "heuristic". The "geckoterminal" tag covers
