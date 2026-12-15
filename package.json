@@ -1,6 +1,6 @@
 {
   "name": "prism-liquidity-agent",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Autonomous liquidity agent for Solana pools (currently Meteora DLMM)",
   "keywords": [
     "ai-agent",
@@ -40,7 +40,7 @@
     "check:boundaries": "bun run scripts/check-import-boundaries.ts",
     "docs:audit": "bun run scripts/docs-audit.ts",
     "coverage": "bun --bun vitest run --coverage",
-    "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) — type-aware effect lint disabled\"",
+    "prepare": "effect-tsgo patch --oxlint || echo \"warning: effect-tsgo patch failed (unsupported platform or version mismatch) \u2014 type-aware effect lint disabled\"",
     "verify": "bash scripts/verify.sh",
     "verify:lean": "(cd native/lean && lake build)",
     "verify:tla": "bash scripts/tla-verify.sh",
