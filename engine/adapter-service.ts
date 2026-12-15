@@ -1910,12 +1910,12 @@ function bookNegativeCachePrice(
   provenanceOut.set(mint, "negative-cache");
 }
 
-function resolveMetadataPriceLayer(
+export function resolveMetadataPriceLayer(
   mint: string,
   metaEntry: CacheEntry | undefined,
   prices: Record<string, number>,
   tokenMetaCache: Map<string, CacheEntry>,
-  cachePrice: (mint: string, price: number) => void,
+  cachePrice: (mint: string, price: number, fetchedAt?: number) => void,
   priceCacheTtlMs: number,
 ): boolean {
   const metadataPrice = metaEntry?.meta.priceUsd;
@@ -1925,7 +1925,11 @@ function resolveMetadataPriceLayer(
     tokenMetaCache.delete(mint);
     return false;
   }
-  cachePrice(mint, metadataPrice);
+  // Keep the original observation timestamp through the promotion so the
+  // wallet last-known-price grace window measures from when the price was
+  // actually observed, not when it was promoted from metadata (which could
+  // otherwise extend the 1h grace by up to the metadata TTL).
+  cachePrice(mint, metadataPrice, metadataFetchedAt ?? Date.now());
   prices[mint] = metadataPrice;
   return true;
 }
@@ -3935,6 +3939,14 @@ export const makeAdapterLive = (
 
       const PRICE_CACHE_TTL_MS = 60_000;
       const PRICE_MISS_CACHE_TTL_MS = 10 * 60_000;
+      // Wallet valuation may bridge a transient provider miss with the last
+      // observed live price for up to 1h (field incident 2026-12-15: a token
+      // held in the wallet priced every cycle for 24m, then one miss across
+      // all providers dropped wallet equity ~40% and falsely armed the daily
+      // drawdown pause after an empty-reap). Beyond this window valuation
+      // stays fail-closed (excluded), and never-priced tokens are always
+      // excluded — there is still no hardcoded fallback price.
+      const LAST_KNOWN_WALLET_PRICE_MAX_AGE_MS = 60 * 60_000;
       const MAX_PRICE_CACHE_ENTRIES = 5000;
       const COINGECKO_BATCH_SIZE = 25;
       const COINGECKO_DELAY_MS = 1_200;
@@ -3945,6 +3957,7 @@ export const makeAdapterLive = (
       }
 
       const priceCache = new Map<string, PriceCacheEntry>();
+      const lastKnownPriceCache = new Map<string, PriceCacheEntry>();
       const negativePriceCache = new Map<string, number>();
 
       function getCachedPrice(mint: string): number | undefined {
@@ -3957,10 +3970,24 @@ export const makeAdapterLive = (
         return entry.price;
       }
 
-      function setCachedPrice(mint: string, price: number): void {
-        priceCache.set(mint, { price, fetchedAt: Date.now() });
+      function setCachedPrice(mint: string, price: number, fetchedAt = Date.now()): void {
+        const observedAt = Number.isFinite(fetchedAt)
+          ? Math.min(fetchedAt, Date.now())
+          : Date.now();
+        const entry = { price, fetchedAt: observedAt };
+        priceCache.set(mint, entry);
+        lastKnownPriceCache.set(mint, entry);
         trimOldestCacheEntries(priceCache, MAX_PRICE_CACHE_ENTRIES);
+        trimOldestCacheEntries(lastKnownPriceCache, MAX_PRICE_CACHE_ENTRIES);
         negativePriceCache.delete(mint);
+      }
+
+      /** Last live finite price for a mint within the wallet grace window. */
+      function lastKnownWalletPrice(mint: string, now: number): number | undefined {
+        const entry = lastKnownPriceCache.get(mint);
+        if (!entry) return undefined;
+        if (now - entry.fetchedAt > LAST_KNOWN_WALLET_PRICE_MAX_AGE_MS) return undefined;
+        return isQuotablePrice(entry.price) ? entry.price : undefined;
       }
 
       function fetchHeliusPrices(
@@ -4770,13 +4797,28 @@ export const makeAdapterLive = (
             useFallback: false,
             provenanceOut: priceProvenance,
           });
+          // Transient price-provider miss rescue: a mint this adapter saw
+          // with a live finite price within the last hour keeps that last
+          // observed price rather than collapsing to $0 for the snapshot (a
+          // one-cycle provider outage must not fabricate a drawdown). Never-
+          // priced mints and prices older than the grace window stay excluded.
+          const valuationNow = Date.now();
+          for (const mint of allMints) {
+            const livePrice = prices[mint];
+            if (livePrice !== undefined && Number.isFinite(livePrice) && livePrice > 0) continue;
+            const fallbackPrice = lastKnownWalletPrice(mint, valuationNow);
+            if (fallbackPrice === undefined) continue;
+            prices[mint] = fallbackPrice;
+            priceProvenance.set(mint, "last-known");
+          }
 
-          // FAIL-CLOSED valuation: there is deliberately NO fallback price here.
-          // The old path valued unresolved SOL at a hardcoded $165, which is how
-          // a SOL-heavy wallet over-reported by ~$27. A token with no finite
-          // USD valuation is skipped: shrinking the measured portfolio only
-          // pauses new entries — EXITs stay free, so capital is protected, and
-          // sizing keeps its own min floor.
+          // FAIL-CLOSED valuation: there is deliberately NO hardcoded fallback
+          // price here. The old path valued unresolved SOL at a hardcoded $165,
+          // which is how a SOL-heavy wallet over-reported by ~$27. A token with
+          // no finite USD valuation (including any whose last-known price is
+          // older than the grace window) is skipped: shrinking the measured
+          // portfolio only pauses new entries — EXITs stay free, so capital is
+          // protected, and sizing keeps its own min floor.
           let totalUsd = 0;
           const unpricedWalletMints = new Set<string>();
           const solAmountAtomic = BigInt(lamports);

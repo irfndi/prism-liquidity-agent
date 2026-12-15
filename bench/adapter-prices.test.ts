@@ -8,9 +8,11 @@ import {
   AdapterLive,
   parseMajorSpotPrices,
   priceMissTtlForMint,
+  resolveMetadataPriceLayer,
   MAJOR_PRICE_MISS_CACHE_TTL_MS,
   getUnpricedWalletMintCount,
 } from "../engine/adapter-service.js";
+import type { CacheEntry } from "../engine/token-metadata-cache.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -264,6 +266,88 @@ describe("AdapterService wallet balance reconciliation", () => {
 
     try {
       expect(await readWalletBalance()).toBeCloseTo(203, 5);
+    } finally {
+      restore();
+    }
+  });
+
+  it("preserves the original observation time when promoting a metadata price", () => {
+    // Promotion must not restamp fetchedAt=now: the wallet last-known grace
+    // window must measure from the live observation, not metadata promotion.
+    const observedAt = Date.now() - 59_000;
+    const entry: CacheEntry = {
+      meta: { symbol: "EXOTIC", decimals: 6, priceUsd: 5, priceFetchedAt: observedAt },
+      fetchedAt: observedAt,
+    };
+    const tokenMetaCache = new Map<string, CacheEntry>([[EXOTIC_MINT, entry]]);
+    const prices: Record<string, number> = {};
+    const promotions: Array<{ mint: string; price: number; fetchedAt: number | undefined }> = [];
+    const promoted = resolveMetadataPriceLayer(
+      EXOTIC_MINT,
+      entry,
+      prices,
+      tokenMetaCache,
+      (mint, price, fetchedAt) => promotions.push({ mint, price, fetchedAt }),
+      60_000,
+    );
+    expect(promoted).toBe(true);
+    expect(prices[EXOTIC_MINT]).toBe(5);
+    expect(promotions).toEqual([{ mint: EXOTIC_MINT, price: 5, fetchedAt: observedAt }]);
+  });
+
+  it("bridges a transient provider miss with the last known price, then fails closed after 1h", async () => {
+    // 2026-12-15 field incident: a wallet-held token priced every cycle for
+    // 24m then vanished from all providers for one cache refresh; equity fell
+    // ~40% and (after an empty-reap removed the position mark) falsely armed
+    // daily_drawdown. Within 1h the last observed live price keeps valuation;
+    // after 1h it stays fail-closed/excluded.
+    let phase = 1;
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: the value is intentionally opaque at this boundary and validated by the enclosing parser.
+      if (String(url as unknown).includes("api.jup.ag/price/v3")) {
+        const body: Record<string, { usdPrice: number }> =
+          phase === 1
+            ? { [SOL_MINT]: { usdPrice: 200 }, [EXOTIC_MINT]: { usdPrice: 5 } }
+            : { [SOL_MINT]: { usdPrice: 200 } };
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("provider unavailable", { status: 503 });
+    });
+    vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(1_000_000_000);
+    mockTokenAccountsByProgram([{ mint: EXOTIC_MINT, amount: "2000000", decimals: 6 }]);
+    const realNow = Date.now.bind(Date);
+    let fakeNow = realNow();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    try {
+      const layer = buildAdapterLayerWithWallet();
+      const result = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        const first = yield* adapter.getWalletBalanceUsd();
+        phase = 2;
+        fakeNow += 61_000; // expire price cache (60s) and snapshot TTL (30s)
+        const second = yield* adapter.getWalletBalanceUsd();
+        const secondUnpriced = getUnpricedWalletMintCount();
+        fakeNow += 3_600_001; // exceed the 1h last-known grace window
+        const third = yield* adapter.getWalletBalanceUsd();
+        const thirdUnpriced = getUnpricedWalletMintCount();
+        return { first, second, secondUnpriced, third, thirdUnpriced };
+      }).pipe(Effect.provide(layer));
+      const balances = await Effect.runPromise(result);
+
+      // 1 native SOL @ $200 + 2 exotic @ $5 = $210.
+      expect(balances.first).toBeCloseTo(210, 5);
+      // Provider miss (exotic absent, other providers 503) within grace:
+      // last-known $5 keeps equity at $210 and the mint is not "unpriced".
+      expect(balances.second).toBeCloseTo(210, 5);
+      expect(balances.secondUnpriced).toBe(0);
+      // Beyond 1h the stale price is refused: only SOL counts, exotic is
+      // excluded fail-closed and reported unpriced.
+      expect(balances.third).toBeCloseTo(200, 5);
+      expect(balances.thirdUnpriced).toBe(1);
     } finally {
       restore();
     }
