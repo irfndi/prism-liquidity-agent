@@ -500,7 +500,7 @@ function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
   // New-shape Helius enhanced payloads omit token decimals; resolve them
   // from chain (the default rpcUrl may lack the api-key query param).
   const effectiveRpcUrl = withHeliusApiKeyForRpc(rpcUrl, apiKey);
-  const resolveDecimals = createRpcTokenDecimalsResolver(effectiveRpcUrl, fetchImpl);
+  const resolveDecimals = createRpcTokenDecimalsResolver([effectiveRpcUrl], fetchImpl);
   const prices = createPythHistoricalPriceBook({
     apiKey: process.env.PYTH_API_KEY?.trim() ?? "",
     baseUrl: process.env.PYTH_BASE_URL,

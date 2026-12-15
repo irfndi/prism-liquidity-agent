@@ -8,6 +8,7 @@ import {
   type FetchLike,
 } from "./helius-transactions.js";
 import { DLMM_PROGRAM_ID } from "./position-layout.js";
+import { parseRpcPoolUrls } from "./config-service.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue } from "./services.js";
 import { createLogger } from "./logger.js";
@@ -16,10 +17,21 @@ import { createLogger } from "./logger.js";
  * TX-history backfill (AX-X): recover DLMM positions that opened AND closed
  * between point-in-time reconciles (or during downtime), which `reconcilePositions`
  * can never see. A periodic sweep pages the wallet's signatures from a
- * metadata watermark, keeps DLMM-touching transactions (Helius enhanced
- * hints), decodes their instructions (Anchor discriminators over the SDK IDL
- * instruction names — top-level and inner), and runs a per-pubkey state
+ * metadata watermark, keeps DLMM-touching transactions, decodes their
+ * instructions (Anchor discriminators over the SDK IDL instruction names —
+ * top-level and inner), and runs a per-pubkey state
  * machine: initialize/add → claims/activity → remove/close = a missed close.
+ *
+ * Two candidate/delta sources, same output shape: the Helius enhanced path
+ * (source/type hints + token transfers) when a Helius host + key are
+ * configured, and a keyless standard-RPC path (no key required) that
+ * candidate-detects by decoding DLMM instructions from `getTransaction`
+ * (jsonParsed) and computes wallet token deltas from
+ * `meta.preTokenBalances`/`postTokenBalances`. The sweep prefers enhanced
+ * and falls back to the keyless scan when enhanced is unconfigured or fails.
+ * The production HTTP chain rotates over the deduped multi-RPC pool
+ * (`parseRpcPoolUrls(primary, fallback)` — the same pool the adapter uses),
+ * parking rate-limited legs instead of retry-storming them.
  *
  * Closed-only MVP, deliberately honest about money: inserted rows mirror the
  * discovered-external shape with `closedAt` set and `realizedPnlUsd = NULL`
@@ -32,9 +44,13 @@ import { createLogger } from "./logger.js";
  * Invariants: never touches `trackedPositions`; skips pubkeys with an
  * existing DB row and `reaped_empty:`-tombstoned pubkeys; the watermark
  * (`tx_history_last_signature` + `tx_history_last_ts`) advances ONLY on a
- * complete sweep, so a partial/failed sweep replays idempotently next time
- * (dedupe by existing row). Hard-disabled in paper mode, and pool policy
- * mirrors reconcile adoption (adopt flag OR scan-set membership).
+ * complete sweep, and a sweep with any unread transaction in its window
+ * defers every write — a close folded from incomplete history could be
+ * provisional (the true earlier close may sit in the unread transaction)
+ * and committing it would be unrecoverable on replay. Deferral makes
+ * replay converge to the complete-pass result; insert-phase failures
+ * leave no row and retry safely. Hard-disabled in paper mode, and pool
+ * policy mirrors reconcile adoption (adopt flag OR scan-set membership).
  */
 
 const logger = createLogger("tx-history");
@@ -112,6 +128,33 @@ export interface RawWalletTransaction {
   readonly blockTimeSec: number | null;
   /** Top-level + inner instructions, flattened in execution order. */
   readonly instructions: readonly RawInstruction[];
+  /**
+   * Wallet token deltas computed from standard-RPC
+   * `meta.preTokenBalances`/`postTokenBalances` (keyless path). Present only
+   * when the chain knew the wallet and the RPC returned both balance lists;
+   * `undefined` means "unknown here" (the enhanced path supplies deltas
+   * separately) — never a fabricated empty list.
+   */
+  readonly tokenDeltas?: readonly SerializedTokenDelta[] | undefined;
+  /**
+   * True when the transaction failed on-chain (`meta.err` non-null in the
+   * standard-RPC response): its instructions executed nothing, so the sweep
+   * must not decode lifecycle events from it. Absent when unknown (fake
+   * chains, enhanced-only reads, or a null meta).
+   */
+  readonly failed?: boolean | undefined;
+}
+
+/** One `getSignaturesForAddress` page plus the endpoint that served it. */
+export interface SignaturePage {
+  readonly signatures: readonly SignatureRef[];
+  /**
+   * Identity of the serving RPC endpoint (pool index in the HTTP chain).
+   * Lets the sweep detect a mid-scan endpoint switch — different endpoints
+   * retain different history depths, so a switch restarts the window
+   * instead of trusting the new endpoint's end-of-history.
+   */
+  readonly endpointId?: string | undefined;
 }
 
 export interface SignatureRef {
@@ -123,9 +166,20 @@ export interface TxHistoryChain {
   getSignaturesForAddress: (
     wallet: string,
     opts: { readonly before?: string | undefined; readonly limit: number },
-  ) => Promise<readonly SignatureRef[]>;
-  fetchEnhanced: (signatures: readonly string[]) => Promise<readonly EnhancedTransaction[]>;
-  fetchRawTransaction: (signature: string) => Promise<RawWalletTransaction | null>;
+  ) => Promise<SignaturePage>;
+  /**
+   * Helius enhanced transactions. OPTIONAL: production chains omit it when
+   * no Helius host/key is configured (keyless operation), and the sweep
+   * falls back to the standard-RPC scan (`fetchRawTransaction`) whenever it
+   * is absent or throws.
+   */
+  fetchEnhanced?:
+    | ((signatures: readonly string[]) => Promise<readonly EnhancedTransaction[]>)
+    | undefined;
+  fetchRawTransaction: (
+    signature: string,
+    walletAddress?: string,
+  ) => Promise<RawWalletTransaction | null>;
   resolvePool: (poolAddress: string) => Promise<TxHistoryPoolInfo | null>;
 }
 
@@ -347,6 +401,113 @@ function rangeForInstruction(
   return parseInitializeRange(bytes);
 }
 
+/** One `meta.preTokenBalances`/`postTokenBalances` entry (jsonParsed shape). */
+export interface RawTokenBalanceEntry {
+  readonly accountIndex?: number | undefined;
+  readonly mint: string;
+  readonly owner?: string | undefined;
+  readonly uiTokenAmount: { readonly amount: string; readonly decimals: number } | null;
+}
+
+interface ParsedBalanceAmount {
+  readonly amount: bigint;
+  readonly decimals: number;
+}
+
+function readBalanceAmount(entry: RawTokenBalanceEntry): ParsedBalanceAmount {
+  if (entry.uiTokenAmount === null)
+    throw new Error("tx-history token balance has no uiTokenAmount (malformed meta)");
+  const { amount, decimals } = entry.uiTokenAmount;
+  if (!/^\d+$/.test(amount))
+    throw new Error("tx-history token balance amount is not an unsigned integer string");
+  if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 255)
+    throw new Error("tx-history token balance decimals out of range");
+  return { amount: BigInt(amount), decimals };
+}
+
+interface IndexedWalletBalance {
+  readonly mint: string;
+  readonly amount: bigint;
+  readonly decimals: number;
+}
+
+function indexWalletBalances(
+  entries: readonly RawTokenBalanceEntry[],
+  walletAddress: string,
+  side: "pre" | "post",
+): Map<number, IndexedWalletBalance> {
+  const byAccount = new Map<number, IndexedWalletBalance>();
+  for (const entry of entries) {
+    if (entry.mint === "")
+      throw new Error(`tx-history ${side}TokenBalances entry has an empty mint`);
+    if (entry.owner === undefined || entry.owner === "")
+      throw new Error("tx-history token balance entry is missing its owner (malformed meta)");
+    if (
+      entry.accountIndex === undefined ||
+      !Number.isSafeInteger(entry.accountIndex) ||
+      entry.accountIndex < 0
+    )
+      throw new Error("tx-history token balance entry is missing a valid accountIndex");
+    if (entry.owner !== walletAddress) continue;
+    if (byAccount.has(entry.accountIndex))
+      throw new Error("tx-history token balance lists one accountIndex twice on one side");
+    const { amount, decimals } = readBalanceAmount(entry);
+    byAccount.set(entry.accountIndex, { mint: entry.mint, amount, decimals });
+  }
+  return byAccount;
+}
+
+/**
+ * Keyless wallet token deltas from standard-RPC pre/post token balances —
+ * the `getTransaction` (jsonParsed) analogue of the Helius-enhanced
+ * `computeWalletTransactionDelta`. Accounts are paired by `accountIndex`;
+ * only entries whose `owner` is the wallet count (a missing owner throws —
+ * an unattributable entry must not silently read as a zero delta). Deltas
+ * aggregate per mint across all of the wallet's token accounts, zero
+ * deltas drop out, and the result sorts by mint. Throws on malformed meta
+ * (null/invalid amounts, decimals disagreement, duplicate accounts) so
+ * callers fail closed instead of booking a guessed delta.
+ */
+export function computeWalletTokenDeltasFromBalances(
+  preTokenBalances: readonly RawTokenBalanceEntry[],
+  postTokenBalances: readonly RawTokenBalanceEntry[],
+  walletAddress: string,
+): readonly SerializedTokenDelta[] {
+  const pre = indexWalletBalances(preTokenBalances, walletAddress, "pre");
+  const post = indexWalletBalances(postTokenBalances, walletAddress, "post");
+  const totals = new Map<string, { amountAtomic: bigint; decimals: number }>();
+  const applySide = (side: Map<number, IndexedWalletBalance>, sign: bigint): void => {
+    for (const [accountIndex, balance] of side) {
+      const other = (sign > 0n ? pre : post).get(accountIndex);
+      if (
+        other !== undefined &&
+        (other.mint !== balance.mint || other.decimals !== balance.decimals)
+      )
+        throw new Error("tx-history token balance mint/decimals disagree across pre/post");
+      const current = totals.get(balance.mint) ?? { amountAtomic: 0n, decimals: balance.decimals };
+      if (current.decimals !== balance.decimals)
+        throw new Error(`tx-history token decimals disagree for ${balance.mint}`);
+      current.amountAtomic += sign * balance.amount;
+      totals.set(balance.mint, current);
+    }
+  };
+  applySide(pre, -1n);
+  applySide(post, 1n);
+  return [...totals.entries()]
+    .filter(([, delta]) => delta.amountAtomic !== 0n)
+    .map(([mint, delta]) => ({
+      mint,
+      amountAtomic: delta.amountAtomic.toString(),
+      decimals: delta.decimals,
+    }))
+    .sort((a, b) => a.mint.localeCompare(b.mint));
+}
+
+/** True when the raw transaction contains any DLMM lifecycle instruction. */
+export function rawTransactionHasDlmmInstruction(raw: RawWalletTransaction): boolean {
+  return raw.instructions.some((ix) => decodeDlmmInstruction(ix) !== null);
+}
+
 /** Decode one raw instruction; null when it is not a DLMM lifecycle instruction. */
 export function decodeDlmmInstruction(ix: RawInstruction): DecodedDlmmInstruction | null {
   if (ix.programId !== dlmmProgramId()) return null;
@@ -377,7 +538,12 @@ export interface TxHistoryEvent {
   readonly incompleteTx: boolean;
   readonly lowerBinId: number | null;
   readonly upperBinId: number | null;
-  readonly tokenDeltas: readonly SerializedTokenDelta[];
+  /**
+   * Measured wallet token deltas, or null when the source could not measure
+   * them (keyless balances absent) — null is "unknown", `[]` is a measured
+   * zero change; the two must never collapse into each other downstream.
+   */
+  readonly tokenDeltas: readonly SerializedTokenDelta[] | null;
 }
 
 export interface ClosedMissedPosition {
@@ -390,8 +556,9 @@ export interface ClosedMissedPosition {
   readonly claimSignatures: readonly string[];
   readonly lowerBinId: number | null;
   readonly upperBinId: number | null;
-  readonly openTokenDeltas: readonly SerializedTokenDelta[];
-  readonly closeTokenDeltas: readonly SerializedTokenDelta[];
+  /** Null = deltas unmeasurable on that leg (see TxHistoryEvent). */
+  readonly openTokenDeltas: readonly SerializedTokenDelta[] | null;
+  readonly closeTokenDeltas: readonly SerializedTokenDelta[] | null;
   readonly incomplete: boolean;
 }
 
@@ -408,7 +575,7 @@ interface OpenPositionState {
   claimSignatures: string[];
   lowerBinId: number | null;
   upperBinId: number | null;
-  openTokenDeltas: readonly SerializedTokenDelta[];
+  openTokenDeltas: readonly SerializedTokenDelta[] | null;
   incomplete: boolean;
 }
 
@@ -502,6 +669,26 @@ function ingestSignaturePage(
   return hitCutoff;
 }
 
+/** Mid-scan endpoint switches tolerated via window restart before giving up. */
+const MAX_SIGNATURE_SCAN_RESTARTS = 3;
+
+type PageDisposition = "accept" | "restart" | "give-up";
+
+/**
+ * Decide a page's fate when endpoint identity is known: same endpoint (or
+ * either side unidentified) accepts; a switch restarts the window on the
+ * new endpoint, bounded by MAX_SIGNATURE_SCAN_RESTARTS.
+ */
+function pageDisposition(
+  scanEndpointId: string | undefined,
+  pageEndpointId: string | undefined,
+  restarts: number,
+): PageDisposition {
+  if (scanEndpointId === undefined || pageEndpointId === undefined) return "accept";
+  if (pageEndpointId === scanEndpointId) return "accept";
+  return restarts >= MAX_SIGNATURE_SCAN_RESTARTS ? "give-up" : "restart";
+}
+
 async function collectSignatures(
   chain: TxHistoryChain,
   wallet: string,
@@ -509,22 +696,69 @@ async function collectSignatures(
   cutoffMs: number,
   maxSigs: number,
 ): Promise<CollectedSignatures> {
-  const seen = new Set<string>();
-  const out: SignatureRef[] = [];
+  let seen = new Set<string>();
+  let out: SignatureRef[] = [];
   let before: string | undefined = watermark ?? undefined;
+  let scanEndpointId: string | undefined;
+  let restarts = 0;
   while (true) {
     const page = await chain.getSignaturesForAddress(wallet, {
       before,
       limit: SIGNATURE_PAGE_LIMIT,
     });
-    if (page.length === 0) return { signatures: out, complete: true };
-    if (ingestSignaturePage(page, seen, out, cutoffMs)) return { signatures: out, complete: true };
-    if (page.length < SIGNATURE_PAGE_LIMIT) return { signatures: out, complete: true };
-    if (out.length >= maxSigs) return { signatures: out.slice(0, maxSigs), complete: false };
-    const last = page[page.length - 1];
-    if (last === undefined) return { signatures: out, complete: true };
-    before = last.signature;
+    // Different endpoints retain different history depths: a page served by
+    // a new endpoint cannot vouch for the old endpoint's cursor (its empty
+    // end-of-history may just mean shorter retention). Restart the window
+    // from the watermark on the new endpoint instead of trusting it.
+    const pageEndpointId = page.endpointId;
+    const disposition = pageDisposition(scanEndpointId, pageEndpointId, restarts);
+    if (disposition === "give-up") return { signatures: out, complete: false };
+    if (disposition === "restart") {
+      restarts += 1;
+      seen = new Set<string>();
+      out = [];
+      before = watermark ?? undefined;
+      scanEndpointId = pageEndpointId;
+      continue;
+    }
+    if (pageEndpointId !== undefined) scanEndpointId = pageEndpointId;
+    const advanced = advanceSignatureScan({
+      signatures: page.signatures,
+      seen,
+      out,
+      cutoffMs,
+      maxSigs,
+    });
+    if ("done" in advanced) return advanced.done;
+    before = advanced.before;
   }
+}
+
+type SignatureScanStep = { readonly done: CollectedSignatures } | { readonly before: string };
+
+/**
+ * Ingest one accepted page and decide whether the scan ends (empty page,
+ * lookback cutoff, short final page, or the per-sweep cap) or continues
+ * from the page's last signature.
+ */
+function advanceSignatureScan(args: {
+  readonly signatures: readonly SignatureRef[];
+  readonly seen: Set<string>;
+  readonly out: SignatureRef[];
+  readonly cutoffMs: number;
+  readonly maxSigs: number;
+}): SignatureScanStep {
+  const { signatures, seen, out, cutoffMs, maxSigs } = args;
+  if (signatures.length === 0) return { done: { signatures: out, complete: true } };
+  if (ingestSignaturePage(signatures, seen, out, cutoffMs))
+    return { done: { signatures: out, complete: true } };
+  if (signatures.length < SIGNATURE_PAGE_LIMIT)
+    return { done: { signatures: out, complete: true } };
+  if (out.length >= maxSigs)
+    return { done: { signatures: out.slice(0, maxSigs), complete: false } };
+  const last = signatures[signatures.length - 1];
+  if (last === undefined) return { done: { signatures: out, complete: true } };
+  return { before: last.signature };
 }
 
 // ─── Sweep: enhanced filtering + raw decoding ────────────────────────────────
@@ -548,15 +782,23 @@ function serializeTokenDeltas(
 
 interface CandidateFetch {
   readonly candidates: readonly { readonly signature: string; readonly timestampMs: number }[];
-  readonly deltasBySignature: ReadonlyMap<string, readonly SerializedTokenDelta[]>;
+  /** Null value = deltas unmeasurable for that signature (never conflated with measured []). */
+  readonly deltasBySignature: ReadonlyMap<string, readonly SerializedTokenDelta[] | null>;
+  /** Raw transactions already fetched during keyless detection (no refetch). */
+  readonly rawBySignature: ReadonlyMap<string, RawWalletTransaction>;
+  /** Per-signature fetch/decode failures (keyless scan only; enhanced throws). */
+  readonly failures: number;
 }
 
-async function fetchCandidates(
+async function fetchEnhancedCandidates(
   chain: TxHistoryChain,
   signatures: readonly string[],
   wallet: string,
 ): Promise<CandidateFetch> {
-  const enhanced = await chain.fetchEnhanced(signatures);
+  const fetchEnhanced = chain.fetchEnhanced;
+  if (fetchEnhanced === undefined)
+    throw new Error("tx-history chain has no enhanced fetcher (keyless-only)");
+  const enhanced = await fetchEnhanced(signatures);
   if (enhanced.length !== new Set(signatures).size)
     throw new Error("Helius enhanced fetch returned fewer transactions than requested");
   const candidates: { signature: string; timestampMs: number }[] = [];
@@ -566,13 +808,104 @@ async function fetchCandidates(
     candidates.push({ signature: tx.signature, timestampMs: tx.timestampMs });
     deltasBySignature.set(tx.signature, serializeTokenDeltas(tx, wallet));
   }
-  return { candidates, deltasBySignature };
+  return { candidates, deltasBySignature, rawBySignature: new Map(), failures: 0 };
+}
+
+/**
+ * Keyless candidate detection over standard RPC: fetch every signature's
+ * raw transaction, keep the ones carrying a DLMM lifecycle instruction,
+ * and take token deltas from the raw transaction's pre/post balances.
+ * Per-signature failures (fetch throw, pruned/null transaction, unknown
+ * timestamp) count as `failures` instead of aborting the scan — the sweep
+ * then reports partial and retains the watermark, replaying next time.
+ */
+async function fetchKeylessCandidates(
+  chain: TxHistoryChain,
+  refs: readonly SignatureRef[],
+  wallet: string,
+): Promise<CandidateFetch> {
+  const candidates: { signature: string; timestampMs: number }[] = [];
+  const deltasBySignature = new Map<string, readonly SerializedTokenDelta[] | null>();
+  const rawBySignature = new Map<string, RawWalletTransaction>();
+  let failures = 0;
+  for (const ref of refs) {
+    const classified = await classifyKeylessRef(chain, ref, wallet);
+    if (classified === null) {
+      failures += 1;
+      continue;
+    }
+    if (classified === "skip") continue;
+    candidates.push({
+      signature: ref.signature,
+      timestampMs: classified.blockTimeSec * 1000,
+    });
+    deltasBySignature.set(ref.signature, classified.raw.tokenDeltas ?? null);
+    rawBySignature.set(ref.signature, classified.raw);
+  }
+  return { candidates, deltasBySignature, rawBySignature, failures };
+}
+
+interface KeylessCandidateRef {
+  readonly raw: RawWalletTransaction;
+  readonly blockTimeSec: number;
+}
+
+/**
+ * Classify one signature for the keyless scan: null = unreadable (counts
+ * as a failure), "skip" = read fine but not a candidate (non-DLMM or a
+ * known on-chain failure, which executed nothing), otherwise the timed
+ * candidate raw transaction. A DLMM candidate with no block time on
+ * either source is unreadable — never invent an event time.
+ */
+async function classifyKeylessRef(
+  chain: TxHistoryChain,
+  ref: SignatureRef,
+  wallet: string,
+): Promise<KeylessCandidateRef | "skip" | null> {
+  let raw: RawWalletTransaction | null;
+  try {
+    raw = await chain.fetchRawTransaction(ref.signature, wallet);
+  } catch {
+    return null;
+  }
+  if (raw?.failed === true) return "skip";
+  if (raw === null) return null;
+  if (!rawTransactionHasDlmmInstruction(raw)) return "skip";
+  const blockTimeSec = raw.blockTimeSec ?? ref.blockTimeSec;
+  return blockTimeSec === null ? null : { raw, blockTimeSec };
+}
+
+/**
+ * Enhanced hints when the chain offers them, keyless standard-RPC scan
+ * otherwise — and keyless again when the enhanced fetch fails (quota
+ * exhausted, malformed row, short response), so a dead/absent Helius
+ * enhanced API can never again wedge the sweep at a stale watermark.
+ */
+async function fetchCandidates(
+  chain: TxHistoryChain,
+  refs: readonly SignatureRef[],
+  wallet: string,
+): Promise<CandidateFetch> {
+  if (chain.fetchEnhanced !== undefined) {
+    try {
+      return await fetchEnhancedCandidates(
+        chain,
+        refs.map((ref) => ref.signature),
+        wallet,
+      );
+    } catch (err) {
+      logger.warn("tx-history enhanced fetch failed — falling back to keyless standard-RPC scan", {
+        error: String(err),
+      });
+    }
+  }
+  return fetchKeylessCandidates(chain, refs, wallet);
 }
 
 function eventsForRawTransaction(
   raw: RawWalletTransaction,
   timestampMs: number,
-  tokenDeltas: readonly SerializedTokenDelta[],
+  tokenDeltas: readonly SerializedTokenDelta[] | null,
 ): TxHistoryEvent[] {
   const decoded: DecodedDlmmInstruction[] = [];
   for (const ix of raw.instructions) {
@@ -606,20 +939,29 @@ async function buildEvents(
   chain: TxHistoryChain,
   candidates: CandidateFetch["candidates"],
   deltasBySignature: CandidateFetch["deltasBySignature"],
+  rawBySignature: CandidateFetch["rawBySignature"],
+  wallet: string,
 ): Promise<{ readonly events: readonly TxHistoryEvent[]; readonly failures: number }> {
   const events: TxHistoryEvent[] = [];
   let failures = 0;
   for (const candidate of candidates) {
-    const raw = await chain.fetchRawTransaction(candidate.signature);
+    // Keyless detection already fetched this raw transaction — reuse it
+    // instead of spending a second `getTransaction` per candidate.
+    const raw =
+      rawBySignature.get(candidate.signature) ??
+      (await chain.fetchRawTransaction(candidate.signature, wallet));
     if (raw === null) {
       failures += 1;
       continue;
     }
+    // Failed on-chain: its instructions executed nothing — no lifecycle
+    // events, and not an unreadable transaction either (we read it fine).
+    if (raw.failed === true) continue;
     events.push(
       ...eventsForRawTransaction(
         raw,
         candidate.timestampMs,
-        deltasBySignature.get(candidate.signature) ?? [],
+        deltasBySignature.get(candidate.signature) ?? raw.tokenDeltas ?? null,
       ),
     );
   }
@@ -680,7 +1022,8 @@ type BackfillEventMetadata = {
   kind: string;
   txSignature: string;
   claimSignatures: string[];
-  tokenDeltas: { mint: string; amountAtomic: string; decimals: number }[];
+  /** Null = deltas unmeasurable on this leg (distinct from a measured []). */
+  tokenDeltas: { mint: string; amountAtomic: string; decimals: number }[] | null;
   complete: boolean;
   pricing: string;
   binsKnown?: boolean;
@@ -691,14 +1034,16 @@ function backfillEvent(
   kind: "ENTER" | "EXIT",
 ): TxHistoryPositionEvent {
   const isEnter = kind === "ENTER";
+  const deltas = isEnter ? closed.openTokenDeltas : closed.closeTokenDeltas;
   const metadata: BackfillEventMetadata = {
     kind: "tx_history_backfill",
     txSignature: isEnter ? closed.openSignature : closed.closeSignature,
     claimSignatures: [...closed.claimSignatures],
-    tokenDeltas: (isEnter ? closed.openTokenDeltas : closed.closeTokenDeltas).map((delta) => ({
-      ...delta,
-    })),
-    complete: !closed.incomplete,
+    tokenDeltas: deltas === null ? null : deltas.map((delta) => ({ ...delta })),
+    // Complete means the whole lifecycle is honestly recorded: no
+    // multi-position tx and no unmeasurable delta leg on either side.
+    complete:
+      !closed.incomplete && closed.openTokenDeltas !== null && closed.closeTokenDeltas !== null,
     pricing: "unresolved",
   };
   if (isEnter) metadata.binsKnown = closed.lowerBinId !== null;
@@ -794,6 +1139,40 @@ export async function runTxHistorySweep(deps: TxHistorySweepDeps): Promise<TxHis
   return executeTxHistorySweep(deps, deps.walletAddress, deps.nowMs ?? Date.now());
 }
 
+/** Zero counters for a deferred-write sweep (see executeTxHistorySweep). */
+const DEFERRED_COUNTERS: InsertCounters = {
+  inserted: 0,
+  known: 0,
+  policy: 0,
+  tombstone: 0,
+  unresolved: 0,
+  failed: 0,
+};
+
+/** Insert closed rows, or defer every write when reads failed this sweep. */
+async function resolveSweepCounters(
+  deps: TxHistorySweepDeps,
+  closed: readonly ClosedMissedPosition[],
+  readFailures: number,
+): Promise<InsertCounters> {
+  return readFailures > 0 ? DEFERRED_COUNTERS : insertClosedPositions(deps, closed);
+}
+
+/**
+ * A sweep completes (and may advance the watermark) only with a complete
+ * window, clean reads, and no failed or unresolved writes. An unresolved
+ * pool (transient adapter read failure resolving to null) blocks: the
+ * close was not written, so advancing would lose it. Policy/tombstone/
+ * known skips are terminal classifications and do not block.
+ */
+function sweepCompletes(
+  completeWindow: boolean,
+  readFailures: number,
+  counters: InsertCounters,
+): boolean {
+  return completeWindow && readFailures === 0 && counters.failed === 0 && counters.unresolved === 0;
+}
+
 async function executeTxHistorySweep(
   deps: TxHistorySweepDeps,
   walletAddress: string,
@@ -811,19 +1190,30 @@ async function executeTxHistorySweep(
     );
     const refs = collected.signatures.slice(0, deps.config.maxSigsPerSweep);
     const completeWindow = collected.complete && refs.length === collected.signatures.length;
-    const fetched = await fetchCandidates(
+    const fetched = await fetchCandidates(deps.chain, refs, walletAddress);
+    const built = await buildEvents(
       deps.chain,
-      refs.map((ref) => ref.signature),
+      fetched.candidates,
+      fetched.deltasBySignature,
+      fetched.rawBySignature,
       walletAddress,
     );
-    const built = await buildEvents(deps.chain, fetched.candidates, fetched.deltasBySignature);
     const chronological = [...built.events].sort(
       (a, b) => a.timestampMs - b.timestampMs || a.signature.localeCompare(b.signature),
     );
     const state = applyTxHistoryEvents(chronological);
-    const counters = await insertClosedPositions(deps, state.closed);
+    // Defer ALL writes when any transaction in the window was unread: the
+    // fold may have picked a later close (e.g. close_position in C) while
+    // the true earlier close (remove_liquidity in unread B) was missing.
+    // Committing that provisional close would be unrecoverable — replay
+    // folds B as the close but the known-row skip keeps C's stored row.
+    // Retaining the watermark and writing nothing makes replay converge
+    // to the complete-pass result. Insert-phase failures are different:
+    // they leave no row, so retrying them next sweep is already safe.
+    const readFailures = fetched.failures + built.failures;
+    const counters = await resolveSweepCounters(deps, state.closed, readFailures);
     const newestSignature = refs[0]?.signature ?? null;
-    const complete = completeWindow && built.failures === 0 && counters.failed === 0;
+    const complete = sweepCompletes(completeWindow, readFailures, counters);
     if (complete) await advanceWatermark(deps.db, newestSignature, nowMs);
     return {
       status: complete ? "complete" : "partial",
@@ -875,17 +1265,29 @@ const RawInstructionJsonSchema = Schema.Struct({
 });
 type RawInstructionJson = Schema.Schema.Type<typeof RawInstructionJsonSchema>;
 
+const TokenBalanceJsonSchema = Schema.Struct({
+  accountIndex: Schema.optional(Schema.Number),
+  mint: Schema.String,
+  owner: Schema.optional(Schema.String),
+  uiTokenAmount: Schema.NullOr(Schema.Struct({ amount: Schema.String, decimals: Schema.Number })),
+});
+
 const RawTransactionJsonSchema = Schema.Struct({
   transaction: Schema.Struct({
     message: Schema.Struct({ instructions: Schema.Array(RawInstructionJsonSchema) }),
   }),
   meta: Schema.NullOr(
     Schema.Struct({
+      // Non-null when the transaction failed on-chain (instructions executed
+      // nothing). Carried as Unknown: only null-ness matters here.
+      err: Schema.optional(Schema.NullOr(Schema.Unknown)),
       innerInstructions: Schema.optional(
         Schema.NullOr(
           Schema.Array(Schema.Struct({ instructions: Schema.Array(RawInstructionJsonSchema) })),
         ),
       ),
+      preTokenBalances: Schema.optional(Schema.NullOr(Schema.Array(TokenBalanceJsonSchema))),
+      postTokenBalances: Schema.optional(Schema.NullOr(Schema.Array(TokenBalanceJsonSchema))),
     }),
   ),
   blockTime: Schema.NullOr(Schema.Number),
@@ -901,6 +1303,31 @@ const TokenSupplyEnvelopeSchema = Schema.Struct({
     value: Schema.Struct({ decimals: Schema.Number }),
   }),
 });
+
+const JsonRpcErrorEnvelopeSchema = Schema.Struct({
+  error: Schema.NullOr(
+    Schema.Struct({ code: Schema.Number, message: Schema.optional(Schema.String) }),
+  ),
+});
+
+/** Numeric JSON-RPC error code in a response body, or null when none parses. */
+function jsonRpcErrorCode<T>(body: T): number | null {
+  try {
+    return Schema.decodeUnknownSync(JsonRpcErrorEnvelopeSchema)(body).error?.code ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Transient node-level JSON-RPC errors (server-error range -32099..-32000,
+ * e.g. -32005 node unhealthy, plus -32603 internal error) rotate like a
+ * retryable HTTP status. Request-scoped codes (-32600/-32601/-32602,
+ * parse errors) fail every leg identically and throw immediately.
+ */
+function isTransientJsonRpcErrorCode(code: number): boolean {
+  return code === -32603 || (code <= -32000 && code >= -32099);
+}
 
 interface MutableRawInstruction {
   programId: string;
@@ -935,19 +1362,66 @@ function instructionsFromJson(list: readonly RawInstructionJson[]): RawInstructi
 }
 
 /**
+ * Wallet token deltas from a decoded transaction's pre/post balances.
+ * `undefined` when the wallet is unknown or the RPC returned neither list
+ * (enhanced-path callers supply deltas separately); a one-sided list or
+ * malformed wallet entries throw — fail-closed, never a guessed delta.
+ */
+function knownBalanceList(
+  list: readonly RawTokenBalanceEntry[] | null | undefined,
+): readonly RawTokenBalanceEntry[] | undefined {
+  return list ?? undefined;
+}
+
+function tokenDeltasFromMeta(
+  raw: RawTransactionJson,
+  walletAddress: string | undefined,
+): readonly SerializedTokenDelta[] | undefined {
+  if (walletAddress === undefined || walletAddress === "") return undefined;
+  const pre = knownBalanceList(raw.meta?.preTokenBalances);
+  const post = knownBalanceList(raw.meta?.postTokenBalances);
+  if (pre === undefined && post === undefined) return undefined;
+  if (pre === undefined || post === undefined)
+    throw new Error(
+      "tx-history RPC getTransaction returned only one of pre/postTokenBalances (malformed meta)",
+    );
+  return computeWalletTokenDeltasFromBalances(pre, post, walletAddress);
+}
+
+/**
  * Normalize a decoded `getTransaction` (jsonParsed) result into the leaf's
  * raw shape: top-level instructions plus every inner-instruction group,
  * flattened in order. Parsed-account objects contribute their `pubkey`.
+ * When the wallet is known, keyless token deltas ride along from
+ * `meta.preTokenBalances`/`postTokenBalances`.
  */
 function normalizeDecodedTransaction(
   raw: RawTransactionJson,
   signature: string,
+  walletAddress?: string,
 ): RawWalletTransaction {
   const instructions = instructionsFromJson(raw.transaction.message.instructions);
   for (const group of raw.meta?.innerInstructions ?? []) {
     instructions.push(...instructionsFromJson(group.instructions));
   }
-  return { signature, blockTimeSec: raw.blockTime, instructions };
+  const transaction: MutableRawWalletTransaction = {
+    signature,
+    blockTimeSec: raw.blockTime,
+    instructions,
+  };
+  const tokenDeltas = tokenDeltasFromMeta(raw, walletAddress);
+  if (tokenDeltas !== undefined) transaction.tokenDeltas = tokenDeltas;
+  const errValue = raw.meta?.err;
+  if (errValue !== undefined) transaction.failed = errValue !== null;
+  return transaction;
+}
+
+interface MutableRawWalletTransaction {
+  signature: string;
+  blockTimeSec: number | null;
+  instructions: readonly RawInstruction[];
+  tokenDeltas?: readonly SerializedTokenDelta[] | undefined;
+  failed?: boolean | undefined;
 }
 
 function decodeSignaturesEnvelope<T>(raw: T): readonly SignatureRef[] {
@@ -980,11 +1454,76 @@ export type TxHistoryRpcSleep = (ms: number) => Promise<void>;
 const defaultRpcSleep: TxHistoryRpcSleep = (ms) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Total attempts per logical RPC call (1 initial + up to 3 retries). */
+/**
+ * Retry rounds per logical RPC call (1 initial pass + up to 3 retries). A
+ * round tries each pool endpoint at most once, so a single-endpoint pool
+ * keeps the historic 4-attempt shape and a multi-endpoint pool attempts at
+ * most `TX_HISTORY_RPC_MAX_ATTEMPTS × endpoints` requests before throwing.
+ */
 export const TX_HISTORY_RPC_MAX_ATTEMPTS = 4;
 const TX_HISTORY_RPC_RETRY_AFTER_CAP_MS = 30_000;
-/** Exponential fallback delays for retries 1..3 when no Retry-After applies. */
+/** Exponential fallback delays for rounds 1..3 when no Retry-After applies. */
 const TX_HISTORY_RPC_BACKOFF_MS: readonly number[] = [250, 1_000, 4_000];
+
+interface RpcEndpointState {
+  readonly url: string;
+  /** Wall-clock ms until this leg is skipped again (429/5xx parking). */
+  parkedUntilMs: number;
+}
+
+interface RpcEndpointPool {
+  readonly endpoints: readonly RpcEndpointState[];
+  cursor: number;
+}
+
+/**
+ * Canonicalize an explicit RPC URL list through `parseRpcPoolUrls` — the
+ * same dedupe the adapter's pool uses (both Labs hostnames share one quota,
+ * Helius keys stay distinct; comma-joined entries split), so tx-history
+ * never double-legs one quota.
+ */
+export function resolveTxHistoryRpcUrls(urls: readonly string[]): readonly string[] {
+  return parseRpcPoolUrls(urls.join(","), "");
+}
+
+function createRpcEndpointPool(urls: readonly string[]): RpcEndpointPool {
+  return { endpoints: urls.map((url) => ({ url, parkedUntilMs: 0 })), cursor: 0 };
+}
+
+function pickRpcEndpoint(pool: RpcEndpointPool, nowMs: number): RpcEndpointState {
+  const { endpoints } = pool;
+  // Round-robin from the cursor over unparked legs first.
+  for (let offset = 0; offset < endpoints.length; offset += 1) {
+    const index = (pool.cursor + offset) % endpoints.length;
+    const endpoint = endpoints[index]!;
+    if (endpoint.parkedUntilMs <= nowMs) {
+      pool.cursor = index + 1;
+      return endpoint;
+    }
+  }
+  // Every leg parked: take the one that frees soonest, scanning in cursor
+  // order so every endpoint is compared and ties keep cursor order.
+  let best = endpoints[pool.cursor % endpoints.length]!;
+  let bestIndex = pool.cursor % endpoints.length;
+  for (let offset = 1; offset < endpoints.length; offset += 1) {
+    const index = (pool.cursor + offset) % endpoints.length;
+    const endpoint = endpoints[index]!;
+    if (endpoint.parkedUntilMs < best.parkedUntilMs) {
+      best = endpoint;
+      bestIndex = index;
+    }
+  }
+  pool.cursor = bestIndex + 1;
+  return best;
+}
+
+function hasUnparkedEndpoint(pool: RpcEndpointPool, nowMs: number): boolean {
+  return pool.endpoints.some((endpoint) => endpoint.parkedUntilMs <= nowMs);
+}
+
+function earliestParkedUntilMs(pool: RpcEndpointPool): number {
+  return Math.min(...pool.endpoints.map((endpoint) => endpoint.parkedUntilMs));
+}
 
 function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null || header.trim() === "") return undefined;
@@ -1007,114 +1546,344 @@ function isRetryableRpcStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
-/** Delay before the next attempt: capped Retry-After when present, else backoff. */
-function rpcRetryDelayMs(response: Response | null, attempt: number): number {
+/**
+ * Parking/sleep delay for one failed attempt: capped Retry-After when the
+ * response carries one, else the exponential backoff for this round
+ * (round 0 → 250ms, 1 → 1s, 2+ → 4s).
+ */
+function rpcRetryDelayMs(response: Response | null, round: number): number {
   if (response !== null) {
     const retryAfterMs = parseRetryAfterMs(rpcRetryAfterHeader(response));
     if (retryAfterMs !== undefined)
       return Math.min(retryAfterMs, TX_HISTORY_RPC_RETRY_AFTER_CAP_MS);
   }
-  return TX_HISTORY_RPC_BACKOFF_MS[attempt - 1] ?? 4_000;
+  return TX_HISTORY_RPC_BACKOFF_MS[round] ?? 4_000;
+}
+
+interface RpcFailureContext {
+  readonly status?: number;
+  readonly rpcErrorCode?: number;
+  readonly error?: string;
 }
 
 /**
- * One logical JSON-RPC call with bounded retry on transient failures only:
- * HTTP 429 / 5xx responses and network throws (fetch rejections) retry up to
- * `TX_HISTORY_RPC_MAX_ATTEMPTS` total attempts, sleeping the response's
- * `Retry-After` (seconds or HTTP-date, capped at 30s) when present, else the
- * exponential schedule 250ms → 1s → 4s. Non-retryable 4xx throw immediately;
- * after exhaustion the failure throws exactly as before (HTTP status error,
- * or the original network error), so the sweep still fails closed and the
- * watermark is retained — retry only absorbs bursts that clear in time.
+ * Park a failed leg until failure-time + delay, then either rotate to an
+ * unparked leg immediately (no sleep) or sleep until the soonest leg
+ * frees. Returns the (possibly advanced) virtual clock. Cooldowns count
+ * from failure time, not call start: a slow 429 must not appear
+ * already-expired when it lands. Logs the pool index only — RPC URLs can
+ * carry credentials in query or path and must never reach the logs.
+ */
+async function parkFailedEndpoint(args: {
+  readonly pool: RpcEndpointPool;
+  readonly failed: RpcEndpointState;
+  readonly delayMs: number;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly method: string;
+  readonly sleep: TxHistoryRpcSleep;
+  readonly virtualNowMs: number;
+  readonly context: RpcFailureContext;
+}): Promise<number> {
+  const virtualNowMs = Math.max(args.virtualNowMs, Date.now());
+  args.failed.parkedUntilMs = virtualNowMs + args.delayMs;
+  const endpointIndex = args.pool.endpoints.indexOf(args.failed);
+  if (hasUnparkedEndpoint(args.pool, virtualNowMs)) {
+    logger.warn("tx-history RPC endpoint failed, rotating to next", {
+      method: args.method,
+      endpointIndex,
+      attempt: args.attempt,
+      maxAttempts: args.maxAttempts,
+      delayMs: args.delayMs,
+      ...args.context,
+    });
+    return virtualNowMs;
+  }
+  const sleepMs = Math.max(0, earliestParkedUntilMs(args.pool) - virtualNowMs);
+  logger.warn("tx-history RPC all endpoints parked, retrying after backoff", {
+    method: args.method,
+    endpointIndex,
+    attempt: args.attempt,
+    maxAttempts: args.maxAttempts,
+    delayMs: sleepMs,
+    ...args.context,
+  });
+  await args.sleep(sleepMs);
+  return virtualNowMs + sleepMs;
+}
+
+/**
+ * Wait out parked legs before dispatching: when a logical call starts
+ * with every leg parked (parked by an earlier call), sleep until the
+ * soonest frees instead of sending immediately. Healthy legs dispatch
+ * with no wait. Returns the (possibly advanced) virtual clock.
+ */
+async function waitBeforeDispatch(args: {
+  readonly pool: RpcEndpointPool;
+  readonly virtualNowMs: number;
+  readonly sleep: TxHistoryRpcSleep;
+  readonly method: string;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+}): Promise<number> {
+  const virtualNowMs = Math.max(args.virtualNowMs, Date.now());
+  if (hasUnparkedEndpoint(args.pool, virtualNowMs)) return virtualNowMs;
+  const waitMs = Math.max(0, earliestParkedUntilMs(args.pool) - virtualNowMs);
+  if (waitMs === 0) return virtualNowMs;
+  logger.warn("tx-history RPC all endpoints parked, waiting before dispatch", {
+    method: args.method,
+    attempt: args.attempt,
+    maxAttempts: args.maxAttempts,
+    delayMs: waitMs,
+  });
+  await args.sleep(waitMs);
+  return virtualNowMs + waitMs;
+}
+
+/** Parse an HTTP 200 body as JSON; anything else is a malformed-body error. */
+async function readJsonBody(response: Response, method: string): Promise<JsonValue> {
+  try {
+    const parsed: JsonValue = await response.json();
+    return parsed;
+  } catch {
+    throw new Error(`tx-history RPC ${method} returned malformed JSON`);
+  }
+}
+
+/**
+ * Handle a JSON-RPC error envelope on HTTP 200: request-scoped codes throw
+ * immediately (every leg would fail identically); transient codes park the
+ * leg and rotate like a retryable HTTP status. Returns the possibly
+ * advanced virtual clock when the attempt was parked.
+ */
+async function handleJsonRpcErrorCode(args: {
+  readonly code: number;
+  readonly endpoint: RpcEndpointState;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly method: string;
+  readonly pool: RpcEndpointPool;
+  readonly sleep: TxHistoryRpcSleep;
+  readonly virtualNowMs: number;
+  readonly round: number;
+}): Promise<number> {
+  const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}`;
+  if (!isTransientJsonRpcErrorCode(args.code) || args.attempt >= args.maxAttempts)
+    throw new Error(message);
+  return parkFailedEndpoint({
+    pool: args.pool,
+    failed: args.endpoint,
+    delayMs: rpcRetryDelayMs(null, args.round),
+    attempt: args.attempt,
+    maxAttempts: args.maxAttempts,
+    method: args.method,
+    sleep: args.sleep,
+    virtualNowMs: args.virtualNowMs,
+    context: { rpcErrorCode: args.code },
+  });
+}
+
+interface JsonRpcCallResult {
+  readonly body: JsonValue;
+  /** Pool index of the endpoint that served the successful response. */
+  readonly endpointIndex: number;
+}
+
+/**
+ * One logical JSON-RPC call over the endpoint pool, with bounded retry on
+ * transient failures only (HTTP 429 / 5xx, network throws, and transient
+ * JSON-RPC error envelopes on HTTP 200 — server-error codes -32099..-32000
+ * and -32603; request-scoped codes throw immediately):
+ *
+ * - Endpoints rotate round-robin; a failed leg parks until the failure
+ *   time + delay (the response's `Retry-After`, seconds or HTTP-date,
+ *   capped at 30s, or the round's exponential backoff 250ms → 1s → 4s)
+ *   and the next attempt goes straight to an unparked leg — no sleep
+ *   while a healthy leg exists, so an exhausted primary (the field
+ *   failure: Helius free quota 429ing hourly) costs one parked attempt,
+ *   not a backoff stall. A leg's parking clears only after an HTTP 200
+ *   body also passes the error-envelope check.
+ * - Only when every leg is parked does the call sleep, until the soonest
+ *   leg frees — both after a failure and before dispatching a fresh
+ *   logical call, so a parked leg is never sent to early. Sleeps advance
+ *   a virtual clock (reconciled with wall time at every decision point)
+ *   so parking stays exact even when the injected sleep doesn't move
+ *   wall time (tests).
+ * - Budget: `TX_HISTORY_RPC_MAX_ATTEMPTS` rounds × pool size attempts.
+ *   Non-retryable 4xx and request-scoped JSON-RPC errors throw
+ *   immediately. On exhaustion the failure throws (HTTP status error,
+ *   JSON-RPC error, or the original network error), so the sweep still
+ *   fails closed and the watermark is retained.
+ * - Parking persists on the pool across logical calls, so a rate-limited
+ *   leg isn't re-hammered by every `getTransaction` in a keyless sweep.
+ *   Warnings log the pool index only — RPC URLs can carry credentials in
+ *   query or path and must never reach the logs.
  */
 async function postJsonRpc(
   fetchImpl: FetchLike,
-  rpcUrl: string,
+  pool: RpcEndpointPool,
   method: string,
   params: readonly JsonValue[],
   sleep: TxHistoryRpcSleep = defaultRpcSleep,
-): Promise<Response> {
+): Promise<JsonRpcCallResult> {
+  if (pool.endpoints.length === 0)
+    throw new Error(`tx-history RPC ${method} has no configured RPC endpoint`);
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const maxAttempts = TX_HISTORY_RPC_MAX_ATTEMPTS * pool.endpoints.length;
+  const roundFor = (attempt: number): number => Math.floor((attempt - 1) / pool.endpoints.length);
+  let virtualNowMs = Date.now();
   for (let attempt = 1; ; attempt++) {
+    virtualNowMs = await waitBeforeDispatch({
+      pool,
+      virtualNowMs,
+      sleep,
+      method,
+      attempt,
+      maxAttempts,
+    });
+    const endpoint = pickRpcEndpoint(pool, virtualNowMs);
     let response: Response;
     try {
-      response = await fetchImpl(rpcUrl, {
+      response = await fetchImpl(endpoint.url, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body,
       });
     } catch (err) {
-      if (attempt >= TX_HISTORY_RPC_MAX_ATTEMPTS) throw err;
-      const delayMs = rpcRetryDelayMs(null, attempt);
-      logger.warn("tx-history RPC network error, retrying after backoff", {
-        method,
+      if (attempt >= maxAttempts) throw err;
+      virtualNowMs = await parkFailedEndpoint({
+        pool,
+        failed: endpoint,
+        delayMs: rpcRetryDelayMs(null, roundFor(attempt)),
         attempt,
-        maxAttempts: TX_HISTORY_RPC_MAX_ATTEMPTS,
-        delayMs,
-        error: String(err),
+        maxAttempts,
+        method,
+        sleep,
+        virtualNowMs,
+        context: { error: String(err) },
       });
-      await sleep(delayMs);
       continue;
     }
-    if (response.ok) return response;
-    if (!isRetryableRpcStatus(response.status) || attempt >= TX_HISTORY_RPC_MAX_ATTEMPTS)
-      throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
-    const effectiveDelayMs = rpcRetryDelayMs(response, attempt);
-    logger.warn("tx-history RPC transient HTTP status, retrying", {
-      method,
-      status: response.status,
-      attempt,
-      maxAttempts: TX_HISTORY_RPC_MAX_ATTEMPTS,
-      delayMs: effectiveDelayMs,
-    });
-    await sleep(effectiveDelayMs);
+    if (!response.ok) {
+      if (!isRetryableRpcStatus(response.status) || attempt >= maxAttempts)
+        throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
+      virtualNowMs = await parkFailedEndpoint({
+        pool,
+        failed: endpoint,
+        delayMs: rpcRetryDelayMs(response, roundFor(attempt)),
+        attempt,
+        maxAttempts,
+        method,
+        sleep,
+        virtualNowMs,
+        context: { status: response.status },
+      });
+      continue;
+    }
+    const parsed = await readJsonBody(response, method);
+    const errorCode = jsonRpcErrorCode(parsed);
+    if (errorCode !== null) {
+      virtualNowMs = await handleJsonRpcErrorCode({
+        code: errorCode,
+        endpoint,
+        attempt,
+        maxAttempts,
+        method,
+        pool,
+        sleep,
+        virtualNowMs,
+        round: roundFor(attempt),
+      });
+      continue;
+    }
+    endpoint.parkedUntilMs = 0;
+    return { body: parsed, endpointIndex: pool.endpoints.indexOf(endpoint) };
   }
 }
 
 type SignaturePageOptions = { limit: number; before?: string };
 
+interface SignatureEndpointPin {
+  endpointIndex: number | undefined;
+}
+
 async function fetchSignaturesViaRpc(
+  pool: RpcEndpointPool,
+  pin: SignatureEndpointPin,
   input: HttpTxHistoryChainInput,
   fetchImpl: FetchLike,
   wallet: string,
   opts: { readonly before?: string | undefined; readonly limit: number },
-): Promise<readonly SignatureRef[]> {
+): Promise<SignaturePage> {
   const pageOptions: SignaturePageOptions = { limit: opts.limit };
   if (opts.before !== undefined) pageOptions.before = opts.before;
-  const response = await postJsonRpc(
+  // Pin pagination to the endpoint that served the previous page: endpoint
+  // history depths differ, so pages of one scan must not hop legs. If the
+  // pinned leg is parked/failing, rotation serves the page from another
+  // leg and the sweep restarts the window there (endpointId mismatch).
+  if (pin.endpointIndex !== undefined) pool.cursor = pin.endpointIndex;
+  const result = await postJsonRpc(
     fetchImpl,
-    input.rpcUrl,
+    pool,
     "getSignaturesForAddress",
     [wallet, pageOptions],
     input.sleep,
   );
-  const body: unknown = await response.json();
-  return decodeSignaturesEnvelope(body);
+  pin.endpointIndex = result.endpointIndex;
+  return {
+    signatures: decodeSignaturesEnvelope(result.body),
+    endpointId: String(result.endpointIndex),
+  };
 }
 
 async function fetchRawViaRpc(
+  pool: RpcEndpointPool,
   input: HttpTxHistoryChainInput,
   fetchImpl: FetchLike,
   signature: string,
+  walletAddress?: string,
 ): Promise<RawWalletTransaction | null> {
-  const response = await postJsonRpc(
-    fetchImpl,
-    input.rpcUrl,
-    "getTransaction",
-    [
-      signature,
-      { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
-    ],
-    input.sleep,
-  );
-  const body: unknown = await response.json();
-  const decoded = decodeTransactionEnvelope(body);
-  return decoded === null ? null : normalizeDecodedTransaction(decoded, signature);
+  // One leg's `result: null` (retention/pruning differs per endpoint) must
+  // not end the lookup while another leg may still hold the transaction:
+  // try each untried leg once before reporting the transaction missing.
+  // Transport/envelope failures inside postJsonRpc already rotate; a throw
+  // here means the pool budget is exhausted and propagates fail-closed.
+  for (let legsTried = 0; legsTried < pool.endpoints.length; legsTried++) {
+    const result = await postJsonRpc(
+      fetchImpl,
+      pool,
+      "getTransaction",
+      [
+        signature,
+        { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
+      ],
+      input.sleep,
+    );
+    const decoded = decodeTransactionEnvelope(result.body);
+    if (decoded !== null)
+      return normalizeDecodedTransaction(decoded, signature, walletAddress ?? input.walletAddress);
+    pool.cursor = result.endpointIndex + 1;
+  }
+  return null;
 }
 
 export interface HttpTxHistoryChainInput {
-  readonly rpcUrl: string;
+  /**
+   * The RPC pool as a URL list — a single endpoint is a one-element list
+   * (entries may themselves be comma-separated). Program wiring passes
+   * `parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl)`,
+   * the same deduped pool the adapter rotates over.
+   */
+  readonly rpcUrls: readonly string[];
+  /**
+   * Wallet whose token deltas the keyless path computes from
+   * pre/postTokenBalances. Callers may instead pass the wallet per
+   * `fetchRawTransaction` call (the sweep does); this is the fallback.
+   */
+  readonly walletAddress?: string | undefined;
+  /** Helius enhanced host, or null for keyless-only operation. */
   readonly enhancedHost: string | null;
+  /** Helius API key; empty string means enhanced is unavailable (keyless). */
   readonly heliusApiKey: string;
   readonly fetchImpl?: FetchLike | undefined;
   /** Retry sleep for the JSON-RPC helper (tests record delays); real timer by default. */
@@ -1123,32 +1892,28 @@ export interface HttpTxHistoryChainInput {
 }
 
 /**
- * Injectable production chain: plain JSON-RPC `getSignaturesForAddress` /
- * `getTransaction` (jsonParsed) over the configured Solana RPC, enhanced
- * transactions via the Helius batch helper, pool resolution injected by the
- * caller (the adapter's `getPoolState` in program wiring).
- */
-/**
  * Token-decimals resolver for new-shape Helius enhanced payloads (which
  * omit `decimals`): reads the immutable per-mint decimals via JSON-RPC
  * `getTokenSupply`, cached per resolver instance (successes and failures).
- * Any transport/protocol failure resolves to null (fail-closed: the caller
- * rejects the row rather than guessing).
+ * Takes the RPC pool as a URL list (deduped through `parseRpcPoolUrls`,
+ * rotated with the same parking/retry helper). Any transport/protocol
+ * failure resolves to null (fail-closed: the caller rejects the row
+ * rather than guessing).
  */
 export function createRpcTokenDecimalsResolver(
-  rpcUrl: string,
+  rpcUrls: readonly string[],
   fetchImpl: FetchLike = fetch,
   sleep?: TxHistoryRpcSleep,
 ): (mint: string) => Promise<number | null> {
+  const pool = createRpcEndpointPool(resolveTxHistoryRpcUrls(rpcUrls));
   const decimalsCache = new Map<string, number | null>();
   return async (mint: string): Promise<number | null> => {
     const cached = decimalsCache.get(mint);
     if (cached !== undefined) return cached;
     let decimals: number | null = null;
     try {
-      const response = await postJsonRpc(fetchImpl, rpcUrl, "getTokenSupply", [mint], sleep);
-      const body: unknown = await response.json();
-      decimals = decodeTokenSupplyDecimals(body);
+      const result = await postJsonRpc(fetchImpl, pool, "getTokenSupply", [mint], sleep);
+      decimals = decodeTokenSupplyDecimals(result.body);
     } catch {
       decimals = null;
     }
@@ -1157,26 +1922,41 @@ export function createRpcTokenDecimalsResolver(
   };
 }
 
+/**
+ * Injectable production chain: plain JSON-RPC `getSignaturesForAddress` /
+ * `getTransaction` (jsonParsed) rotating over the deduped `rpcUrls` pool,
+ * enhanced transactions via the Helius batch helper ONLY when a Helius
+ * host + key are configured (absent otherwise — the sweep then runs the
+ * keyless standard-RPC scan), pool resolution injected by the caller (the
+ * adapter's `getPoolState` in program wiring). Throws at construction
+ * when the pool resolves empty.
+ */
 export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHistoryChain {
   const fetchImpl = input.fetchImpl ?? fetch;
-  const resolveDecimals = createRpcTokenDecimalsResolver(input.rpcUrl, fetchImpl, input.sleep);
-  return {
+  const rpcUrls = resolveTxHistoryRpcUrls(input.rpcUrls);
+  if (rpcUrls.length === 0) throw new Error("tx-history RPC pool is empty (no rpcUrls configured)");
+  const pool = createRpcEndpointPool(rpcUrls);
+  const resolveDecimals = createRpcTokenDecimalsResolver(rpcUrls, fetchImpl, input.sleep);
+  const signaturePin: SignatureEndpointPin = { endpointIndex: undefined };
+  const enhancedEnabled = input.enhancedHost !== null && input.heliusApiKey !== "";
+  const chain: TxHistoryChain = {
     getSignaturesForAddress: (wallet, opts) =>
-      fetchSignaturesViaRpc(input, fetchImpl, wallet, opts),
-    fetchEnhanced: async (signatures) => {
-      if (input.enhancedHost === null || input.heliusApiKey === "")
-        throw new Error(
-          "tx-history backfill requires Helius enhanced transactions (Helius RPC host + key)",
-        );
-      return fetchEnhancedTransactions({
-        enhancedHost: input.enhancedHost,
-        apiKey: input.heliusApiKey,
+      fetchSignaturesViaRpc(pool, signaturePin, input, fetchImpl, wallet, opts),
+    fetchRawTransaction: (signature, walletAddress) =>
+      fetchRawViaRpc(pool, input, fetchImpl, signature, walletAddress),
+    resolvePool: input.resolvePool,
+  };
+  if (enhancedEnabled) {
+    const enhancedHost = input.enhancedHost;
+    const heliusApiKey = input.heliusApiKey;
+    chain.fetchEnhanced = (signatures) =>
+      fetchEnhancedTransactions({
+        enhancedHost,
+        apiKey: heliusApiKey,
         signatures,
         fetchImpl,
         resolveDecimals,
       });
-    },
-    fetchRawTransaction: (signature) => fetchRawViaRpc(input, fetchImpl, signature),
-    resolvePool: input.resolvePool,
-  };
+  }
+  return chain;
 }

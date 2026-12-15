@@ -1,5 +1,5 @@
 import { Effect, Fiber, Layer } from "effect";
-import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
+import { ConfigService, ConfigLive, parseRpcPoolUrls, type AppConfig } from "./config-service.js";
 import { AdapterLive, atomicToUnits, getUnpricedWalletMintCount } from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
 import {
@@ -20919,9 +20919,19 @@ export const program = Effect.gen(function* () {
         return;
       }
       lastTxHistorySweepAtMs = nowMs;
+      // Same deduped multi-RPC pool the adapter rotates over: an exhausted
+      // primary leg (e.g. Helius free-quota 429) parks and fails over to
+      // the keyless public legs instead of wedging every sweep. Enhanced
+      // transactions stay optional — with no Helius host/key on any leg the
+      // sweep runs the keyless standard-RPC scan.
+      const txHistoryRpcUrls = parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl);
       const chain = createHttpTxHistoryChain({
-        rpcUrl: config.solanaRpcUrl,
-        enhancedHost: resolveHeliusEnhancedHost(config.solanaRpcUrl),
+        rpcUrls: txHistoryRpcUrls,
+        walletAddress: adapter.getWalletAddress() ?? undefined,
+        enhancedHost:
+          txHistoryRpcUrls
+            .map((url) => resolveHeliusEnhancedHost(url))
+            .find((host) => host !== null) ?? null,
         heliusApiKey: config.heliusApiKey,
         resolvePool: async (poolAddress) => {
           const pool = await Effect.runPromise(

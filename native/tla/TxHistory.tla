@@ -17,15 +17,18 @@
 \*     with the watermark retained). Disabled/paper sweeps never touch the
 \*     watermark and are not modeled.
 \*   - `complete` in TS is `completeWindow && failures === 0 &&
-\*     counters.failed === 0`. The model folds every incompleteness source
-\*     into `sweepFailed`: a page fetch that throws aborts the sweep BEFORE
-\*     any decode/insert (FetchAbort jumps straight to the exhausted
-\*     inserting phase, exactly like the TS catch), a null raw fetch skips
-\*     that signature's decode (DecodeFail), and a failed row insert skips
-\*     that row (InsertFail). The maxSigs truncated-window incompleteness
-\*     (`completeWindow = FALSE`) is subsumed the same way: like the three
-\*     modeled sources it retains the watermark, and replaying the window
-\*     next sweep is the same reprocessing this model explores.
+\*     counters.failed === 0 && counters.unresolved === 0`. The model
+\*     folds every incompleteness source into `sweepFailed`: a page fetch
+\*     that throws aborts the sweep BEFORE any decode/insert (FetchAbort
+\*     jumps straight to the exhausted inserting phase, exactly like the
+\*     TS catch), a null raw fetch skips that signature's decode
+\*     (DecodeFail), a failed row insert skips that row (InsertFail), and
+\*     a transient unresolved pool write skips its row exactly like
+\*     InsertFail (no row is written, the sweep is not complete). The
+\*     maxSigs truncated-window incompleteness (`completeWindow = FALSE`)
+\*     is subsumed the same way: like the modeled sources it retains the
+\*     watermark, and replaying the window next sweep is the same
+\*     reprocessing this model explores.
 \*   - each signature stands for one closed-missed candidate row (the TS
 \*     row is keyed by position pubkey and needs its open+close pair
 \*     decoded; the model collapses the pair to its candidate signature).
@@ -34,11 +37,17 @@
 \*     `insertOneClosed` (`existing !== null -> "known"`) checkable.
 \*   - `decoded` is every candidate ever successfully decoded, and
 \*     `failedPending` the signatures whose latest fetch/decode outcome is
-\*     a failure (a later successful decode clears the mark). TS partial
-\*     sweeps DO insert the rows they decoded -- only the watermark is
-\*     retained -- so the insert contract is `inserted \subseteq decoded`
-\*     (decoded in SOME sweep), deliberately not "decoded in a COMPLETE
-\*     sweep": the stricter reading is false of the runtime.
+\*     a failure (a later successful decode clears the mark). When any
+\*     read fails this sweep (`readFailed`), the TS sweep DEFERS every
+\*     write (`counters` stay zero): with a transaction unread, the fold
+\*     may have picked a provisional close whose true earlier close sits
+\*     in the unread transaction, and committing it would be
+\*     unrecoverable on replay (the known-row skip would keep the wrong
+\*     row). Insert-phase failures are different (no row written, safe to
+\*     retry), so writes proceed whenever reads were clean. The insert
+\*     contract stays `inserted \subseteq decoded` (decoded in SOME
+\*     sweep), now strengthened: a row is inserted only by a sweep whose
+\*     reads all succeeded.
 \*
 \* The defect this model was written for is advancing the watermark on a
 \* partial/failed sweep: every signature past the failure is then never
@@ -81,11 +90,12 @@ VARIABLES
   phase,           \* "idle" | "fetching" | "decoding" | "inserting" | "done" | "failed"
   cursor,          \* next signature to process in the current phase
   sweepFailed,     \* any fetch/decode/insert failure or abort this sweep
+  readFailed,      \* a fetch/decode failure this sweep: all writes deferred
   failuresUsed     \* injected failures consumed so far
 
 vars == <<watermark, prevWatermark, inserted, insertCounts, decoded,
           failedPending, fetched, thisDecoded, phase, cursor, sweepFailed,
-          failuresUsed>>
+          readFailed, failuresUsed>>
 
 Sigs == 1..NumSigs
 
@@ -101,6 +111,7 @@ Init ==
   /\ phase = "idle"
   /\ cursor = 1
   /\ sweepFailed = FALSE
+  /\ readFailed = FALSE
   /\ failuresUsed = 0
 
 \* ── Sweep start ──────────────────────────────────────────────────────────────
@@ -110,6 +121,7 @@ StartSweep ==
   /\ phase' = "fetching"
   /\ cursor' = watermark + 1
   /\ sweepFailed' = FALSE
+  /\ readFailed' = FALSE
   /\ fetched' = {}
   /\ thisDecoded' = {}
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
@@ -123,7 +135,8 @@ FetchOk ==
   /\ fetched' = fetched \cup {cursor}
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 failedPending, thisDecoded, phase, sweepFailed, failuresUsed>>
+                 failedPending, thisDecoded, phase, sweepFailed, readFailed,
+                 failuresUsed>>
 
 \* A page fetch throws: `collectSignatures` propagates and the sweep catch
 \* returns "failed" before `fetchCandidates`/`buildEvents` ever run, so no
@@ -135,6 +148,7 @@ FetchAbort ==
   /\ failuresUsed < MaxFailures
   /\ failedPending' = failedPending \cup {cursor}
   /\ sweepFailed' = TRUE
+  /\ readFailed' = TRUE
   /\ failuresUsed' = failuresUsed + 1
   /\ phase' = "inserting"
   /\ cursor' = NumSigs + 1
@@ -147,7 +161,8 @@ FetchExhausted ==
   /\ phase' = "decoding"
   /\ cursor' = watermark + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 failedPending, fetched, thisDecoded, sweepFailed, failuresUsed>>
+                 failedPending, fetched, thisDecoded, sweepFailed, readFailed,
+                 failuresUsed>>
 
 \* ── Decoding: `fetchCandidates` filtering + `buildEvents` raw decode ────────
 
@@ -162,11 +177,12 @@ DecodeOk ==
   /\ failedPending' = failedPending \ {cursor}
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, fetched,
-                 phase, sweepFailed, failuresUsed>>
+                 phase, sweepFailed, readFailed, failuresUsed>>
 
 \* Raw fetch returns null (`buildEvents` failures++): the signature's decode
 \* is skipped this sweep and the sweep is marked failed, but processing of
-\* the remaining candidates continues (the TS partial-sweep shape).
+\* the remaining candidates continues. The sweep is read-failed, so the
+\* inserting phase defers every write (the TS defer-on-read-failure).
 DecodeFail ==
   /\ phase = "decoding"
   /\ cursor <= NumSigs
@@ -174,6 +190,7 @@ DecodeFail ==
   /\ failuresUsed < MaxFailures
   /\ failedPending' = failedPending \cup {cursor}
   /\ sweepFailed' = TRUE
+  /\ readFailed' = TRUE
   /\ failuresUsed' = failuresUsed + 1
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
@@ -186,7 +203,7 @@ DecodeSkipNotFetched ==
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, fetched, thisDecoded, phase, sweepFailed,
-                 failuresUsed>>
+                 readFailed, failuresUsed>>
 
 DecodeExhausted ==
   /\ phase = "decoding"
@@ -194,12 +211,14 @@ DecodeExhausted ==
   /\ phase' = "inserting"
   /\ cursor' = watermark + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 failedPending, fetched, thisDecoded, sweepFailed, failuresUsed>>
+                 failedPending, fetched, thisDecoded, sweepFailed, readFailed,
+                 failuresUsed>>
 
 \* ── Inserting: `insertClosedPositions` ──────────────────────────────────────
 
 InsertOk ==
   /\ phase = "inserting"
+  /\ ~readFailed
   /\ cursor <= NumSigs
   /\ cursor \in thisDecoded
   /\ cursor \notin inserted
@@ -207,13 +226,14 @@ InsertOk ==
   /\ insertCounts' = [insertCounts EXCEPT ![cursor] = @ + 1]
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, decoded, failedPending, fetched,
-                 thisDecoded, phase, sweepFailed, failuresUsed>>
+                 thisDecoded, phase, sweepFailed, readFailed, failuresUsed>>
 
 \* Row insert throws (`counters.failed++`): the row is not recorded and the
 \* sweep is marked failed, so the watermark is retained and the candidate
 \* is retried (re-decoded, then re-inserted) next sweep.
 InsertFail ==
   /\ phase = "inserting"
+  /\ ~readFailed
   /\ cursor <= NumSigs
   /\ cursor \in thisDecoded
   /\ cursor \notin inserted
@@ -222,19 +242,21 @@ InsertFail ==
   /\ failuresUsed' = failuresUsed + 1
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
-                 failedPending, fetched, thisDecoded, phase>>
+                 failedPending, fetched, thisDecoded, phase, readFailed>>
 
-\* Known-row skip (`insertOneClosed` returns "known") and never-decoded
-\* signatures: nothing to insert, cursor advances, no count changes. This
-\* action is the idempotence witness on a replayed partial sweep.
+\* Known-row skip (`insertOneClosed` returns "known"), never-decoded
+\* signatures, and deferred writes on a read-failed sweep (`readFailed`:
+\* the TS sweep writes nothing at all): nothing to insert, cursor
+\* advances, no count changes. This action is the idempotence witness on
+\* a replayed partial sweep.
 InsertSkip ==
   /\ phase = "inserting"
   /\ cursor <= NumSigs
-  /\ cursor \notin (thisDecoded \ inserted)
+  /\ (readFailed \/ cursor \notin (thisDecoded \ inserted))
   /\ cursor' = cursor + 1
   /\ UNCHANGED <<watermark, prevWatermark, inserted, insertCounts, decoded,
                  failedPending, fetched, thisDecoded, phase, sweepFailed,
-                 failuresUsed>>
+                 readFailed, failuresUsed>>
 
 \* ── Sweep end: the watermark decision ───────────────────────────────────────
 
@@ -251,7 +273,7 @@ EndSweep ==
         /\ prevWatermark' = watermark
         /\ phase' = IF complete THEN "done" ELSE "failed"
   /\ UNCHANGED <<inserted, insertCounts, decoded, failedPending, fetched,
-                 thisDecoded, cursor, sweepFailed, failuresUsed>>
+                 thisDecoded, cursor, sweepFailed, readFailed, failuresUsed>>
 
 Step == StartSweep \/ FetchOk \/ FetchAbort \/ FetchExhausted \/ DecodeOk
         \/ DecodeFail \/ DecodeSkipNotFetched \/ DecodeExhausted \/ InsertOk
@@ -272,6 +294,7 @@ TypeInvariant ==
   /\ phase \in {"idle", "fetching", "decoding", "inserting", "done", "failed"}
   /\ cursor \in 1..NumSigs + 1
   /\ sweepFailed \in BOOLEAN
+  /\ readFailed \in BOOLEAN
   /\ failuresUsed \in 0..MaxFailures
   /\ \A s \in Sigs: insertCounts[s] \in 0..NumSigs
 

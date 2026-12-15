@@ -7,15 +7,20 @@ import type { EnhancedTransaction, FetchLike } from "../engine/helius-transactio
 import {
   anchorDiscriminator,
   applyTxHistoryEvents,
+  computeWalletTokenDeltasFromBalances,
   createHttpTxHistoryChain,
   createRpcTokenDecimalsResolver,
   decodeDlmmInstruction,
   dlmmProgramId,
+  rawTransactionHasDlmmInstruction,
+  resolveTxHistoryRpcUrls,
   runTxHistorySweep,
   shouldRunTxHistorySweep,
   TX_HISTORY_LAST_SIGNATURE_KEY,
   TX_HISTORY_RPC_MAX_ATTEMPTS,
   type RawInstruction,
+  type RawTokenBalanceEntry,
+  type RawWalletTransaction,
   type SignatureRef,
   type TxHistoryChain,
   type TxHistoryDb,
@@ -151,7 +156,7 @@ function makeChain(options: FakeChainOptions = {}): TxHistoryChain {
     getSignaturesForAddress: (_wallet, opts) => {
       const start =
         opts.before === undefined ? 0 : refs.findIndex((r) => r.signature === opts.before) + 1;
-      return Promise.resolve(refs.slice(start, start + opts.limit));
+      return Promise.resolve({ signatures: refs.slice(start, start + opts.limit) });
     },
     fetchEnhanced: (signatures) =>
       Promise.resolve(
@@ -342,19 +347,24 @@ describe("createHttpTxHistoryChain", () => {
       });
     };
     const chain = createHttpTxHistoryChain({
-      rpcUrl: "https://rpc.example",
+      rpcUrls: ["https://rpc.example"],
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
       resolvePool: () => Promise.resolve(null),
     });
     const sigs = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
-    expect(sigs).toEqual([{ signature: CLOSE_SIG, blockTimeSec: 1_799_990 }]);
+    expect(sigs).toEqual({
+      signatures: [{ signature: CLOSE_SIG, blockTimeSec: 1_799_990 }],
+      endpointId: "0",
+    });
     const raw = await chain.fetchRawTransaction(CLOSE_SIG);
     expect(raw?.instructions).toHaveLength(2);
     expect(decodeDlmmInstruction(raw!.instructions[0]!)?.kind).toBe("close");
     expect(decodeDlmmInstruction(raw!.instructions[1]!)?.kind).toBe("open");
-    await expect(chain.fetchEnhanced([CLOSE_SIG])).rejects.toThrow("requires Helius");
+    // Keyless configuration: no enhanced fetcher at all (the sweep then
+    // runs the standard-RPC keyless scan instead of hard-requiring Helius).
+    expect(chain.fetchEnhanced).toBeUndefined();
   });
 
   it("fetchEnhanced resolves new-shape token decimals via getTokenSupply, cached per chain", async () => {
@@ -411,16 +421,16 @@ describe("createHttpTxHistoryChain", () => {
       );
     };
     const chain = createHttpTxHistoryChain({
-      rpcUrl: "https://rpc.example",
+      rpcUrls: ["https://rpc.example"],
       enhancedHost: "api-mainnet.helius-rpc.com",
       heliusApiKey: "secret-key",
       fetchImpl,
       resolvePool: () => Promise.resolve(null),
     });
     const sigs = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
-    expect(sigs).toEqual([{ signature: CLOSE_SIG, blockTimeSec: 1_799_990 }]);
+    expect(sigs.signatures).toEqual([{ signature: CLOSE_SIG, blockTimeSec: 1_799_990 }]);
 
-    const rows = await chain.fetchEnhanced([CLOSE_SIG]);
+    const rows = await chain.fetchEnhanced!([CLOSE_SIG]);
     expect(rows[0]?.tokenTransfers).toEqual([
       {
         mint: USDC,
@@ -433,7 +443,7 @@ describe("createHttpTxHistoryChain", () => {
     expect(tokenSupplyCalls).toEqual([USDC]);
 
     // Second fetch on the same chain instance reuses the per-chain cache.
-    const again = await chain.fetchEnhanced([CLOSE_SIG]);
+    const again = await chain.fetchEnhanced!([CLOSE_SIG]);
     expect(again[0]?.tokenTransfers[0]?.decimals).toBe(6);
     expect(tokenSupplyCalls).toEqual([USDC]);
   });
@@ -473,13 +483,13 @@ describe("createHttpTxHistoryChain", () => {
       );
     };
     const chain = createHttpTxHistoryChain({
-      rpcUrl: "https://rpc.example",
+      rpcUrls: ["https://rpc.example"],
       enhancedHost: "api-mainnet.helius-rpc.com",
       heliusApiKey: "secret-key",
       fetchImpl,
       resolvePool: () => Promise.resolve(null),
     });
-    await expect(chain.fetchEnhanced([CLOSE_SIG])).rejects.toThrow(
+    await expect(chain.fetchEnhanced!([CLOSE_SIG])).rejects.toThrow(
       "Helius transaction parse returned a malformed row",
     );
   });
@@ -521,7 +531,7 @@ describe("tx-history RPC retry (429 hardening)", () => {
 
   function chainFor(fetchImpl: FetchLike, sleep: (ms: number) => Promise<void>): TxHistoryChain {
     return createHttpTxHistoryChain({
-      rpcUrl: "https://rpc.example",
+      rpcUrls: ["https://rpc.example"],
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
@@ -647,7 +657,11 @@ describe("tx-history RPC retry (429 hardening)", () => {
         result: { value: { amount: "1", decimals: 9, uiAmount: 1, uiAmountString: "1" } },
       });
     };
-    const resolveDecimals = createRpcTokenDecimalsResolver("https://rpc.example", fetchImpl, sleep);
+    const resolveDecimals = createRpcTokenDecimalsResolver(
+      ["https://rpc.example"],
+      fetchImpl,
+      sleep,
+    );
     await expect(resolveDecimals(USDC)).resolves.toBe(9);
     expect(attempts).toBe(2);
     expect(sleeps).toEqual([2_000]);
@@ -860,5 +874,940 @@ describe("runTxHistorySweep", () => {
     const posExit = outcome.events.find((e) => e.event === "EXIT" && e.positionId === POS);
     expect(posExit?.metadata).toContain(CLAIM_SIG);
     expect(outcome.closed.every((p) => p.realizedPnlUsd === null)).toBe(true);
+  });
+});
+
+// ─── Keyless standard-RPC path (no Helius key/host required) ─────────────────
+
+function balanceEntry(
+  accountIndex: number,
+  mint: string,
+  owner: string,
+  amount: string,
+  decimals = 6,
+): RawTokenBalanceEntry {
+  return { accountIndex, mint, owner, uiTokenAmount: { amount, decimals } };
+}
+
+describe("computeWalletTokenDeltasFromBalances (keyless pre/post balances)", () => {
+  it("aggregates multiple wallet token accounts per mint and drops zero deltas", () => {
+    const deltas = computeWalletTokenDeltasFromBalances(
+      [
+        balanceEntry(2, USDC, WALLET, "100"),
+        balanceEntry(3, USDC, WALLET, "50"),
+        balanceEntry(4, "MintB", WALLET, "7"),
+      ],
+      [
+        balanceEntry(2, USDC, WALLET, "30"),
+        balanceEntry(3, USDC, WALLET, "50"),
+        balanceEntry(4, "MintB", WALLET, "7"),
+      ],
+      WALLET,
+    );
+    expect(deltas).toEqual([{ mint: USDC, amountAtomic: "-70", decimals: 6 }]);
+  });
+
+  it("handles account creation (post-only) and closure (pre-only), sorted by mint", () => {
+    const deltas = computeWalletTokenDeltasFromBalances(
+      [balanceEntry(5, "MintB", WALLET, "500")],
+      [balanceEntry(6, USDC, WALLET, "900")],
+      WALLET,
+    );
+    expect(deltas).toEqual([
+      { mint: USDC, amountAtomic: "900", decimals: 6 },
+      { mint: "MintB", amountAtomic: "-500", decimals: 6 },
+    ]);
+  });
+
+  it("excludes other owners' balances (owner mismatch never attributes)", () => {
+    const deltas = computeWalletTokenDeltasFromBalances(
+      [balanceEntry(2, USDC, "vault11111111111111111111111111111111111111", "100")],
+      [balanceEntry(2, USDC, "vault11111111111111111111111111111111111111", "0")],
+      WALLET,
+    );
+    expect(deltas).toEqual([]);
+  });
+
+  it("fails closed on malformed wallet meta instead of guessing a delta", () => {
+    const good = [balanceEntry(2, USDC, WALLET, "100")];
+    // Null uiTokenAmount on a wallet entry.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [{ accountIndex: 2, mint: USDC, owner: WALLET, uiTokenAmount: null }],
+        good,
+        WALLET,
+      ),
+    ).toThrow("no uiTokenAmount");
+    // Non-integer amount string.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances([balanceEntry(2, USDC, WALLET, "1.5")], good, WALLET),
+    ).toThrow("unsigned integer");
+    // Missing owner — unattributable, must not read as zero.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [{ accountIndex: 2, mint: USDC, uiTokenAmount: { amount: "1", decimals: 6 } }],
+        good,
+        WALLET,
+      ),
+    ).toThrow("missing its owner");
+    // Missing accountIndex — cannot pair pre/post.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [{ mint: USDC, owner: WALLET, uiTokenAmount: { amount: "1", decimals: 6 } }],
+        good,
+        WALLET,
+      ),
+    ).toThrow("accountIndex");
+    // Duplicate accountIndex on one side.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [balanceEntry(2, USDC, WALLET, "1"), balanceEntry(2, USDC, WALLET, "2")],
+        good,
+        WALLET,
+      ),
+    ).toThrow("twice");
+    // Decimals disagree across pre/post for one account.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [balanceEntry(2, USDC, WALLET, "100", 6)],
+        [balanceEntry(2, USDC, WALLET, "100", 9)],
+        WALLET,
+      ),
+    ).toThrow("disagree across pre/post");
+    // Mint changes under one accountIndex.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [balanceEntry(2, USDC, WALLET, "100")],
+        [balanceEntry(2, "OtherMint", WALLET, "100")],
+        WALLET,
+      ),
+    ).toThrow("disagree across pre/post");
+    // Decimals disagree across two wallet accounts of the same mint.
+    expect(() =>
+      computeWalletTokenDeltasFromBalances(
+        [balanceEntry(2, USDC, WALLET, "1", 6), balanceEntry(3, USDC, WALLET, "1", 9)],
+        [],
+        WALLET,
+      ),
+    ).toThrow("decimals disagree");
+  });
+
+  it("ignores malformed amounts on non-wallet entries (only wallet meta is load-bearing)", () => {
+    const deltas = computeWalletTokenDeltasFromBalances(
+      [{ accountIndex: 9, mint: USDC, owner: "vault", uiTokenAmount: null }],
+      [],
+      WALLET,
+    );
+    expect(deltas).toEqual([]);
+  });
+});
+
+function makeKeylessChain(
+  options: {
+    readonly throwOn?: ReadonlySet<string>;
+    readonly nullBlockTimes?: boolean;
+  } = {},
+): TxHistoryChain {
+  const t = (sec: number): number | null => (options.nullBlockTimes === true ? null : sec);
+  const refs: SignatureRef[] = [
+    { signature: CLOSE_SIG, blockTimeSec: t(1_799_990) },
+    { signature: OPEN2_SIG, blockTimeSec: t(1_799_985) },
+    { signature: CLAIM_SIG, blockTimeSec: t(1_799_980) },
+    { signature: OPEN_SIG, blockTimeSec: t(1_799_900) },
+  ];
+  const delta = (mint: string, amountAtomic: string) => [{ mint, amountAtomic, decimals: 6 }];
+  const raw = new Map<string, RawWalletTransaction>([
+    [
+      OPEN_SIG,
+      {
+        signature: OPEN_SIG,
+        blockTimeSec: t(1_799_900),
+        instructions: [initializeIx(), addIx()],
+        tokenDeltas: delta(USDC, "-10000000"),
+      },
+    ],
+    [
+      CLAIM_SIG,
+      {
+        signature: CLAIM_SIG,
+        blockTimeSec: t(1_799_980),
+        instructions: [claimIx()],
+        tokenDeltas: [],
+      },
+    ],
+    [
+      OPEN2_SIG,
+      {
+        signature: OPEN2_SIG,
+        blockTimeSec: t(1_799_985),
+        instructions: [addIx(POS2, POOL2), removeIx(POS2, POOL2)],
+        tokenDeltas: delta(USDC, "-10000000"),
+      },
+    ],
+    [
+      CLOSE_SIG,
+      {
+        signature: CLOSE_SIG,
+        blockTimeSec: t(1_799_990),
+        instructions: [removeIx(), addIx(POS, POOL)],
+        tokenDeltas: delta(USDC, "10000000"),
+      },
+    ],
+  ]);
+  return {
+    getSignaturesForAddress: (_wallet, opts) => {
+      const start =
+        opts.before === undefined ? 0 : refs.findIndex((r) => r.signature === opts.before) + 1;
+      return Promise.resolve({ signatures: refs.slice(start, start + opts.limit) });
+    },
+    fetchRawTransaction: (signature) => {
+      if (options.throwOn?.has(signature) === true)
+        return Promise.reject(new Error("standard RPC fetch failed"));
+      return Promise.resolve(raw.get(signature) ?? null);
+    },
+    resolvePool: (poolAddress) =>
+      Promise.resolve(
+        poolAddress === POOL || poolAddress === POOL2
+          ? {
+              tokenX: "So11111111111111111111111111111111111111112",
+              tokenY: USDC,
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              activeBinId: 5000,
+            }
+          : null,
+      ),
+  };
+}
+
+describe("keyless sweep (no enhanced fetcher)", () => {
+  it("detects DLMM candidates from raw instructions and books their raw token deltas", async () => {
+    const chain = makeKeylessChain();
+    expect(chain.fetchEnhanced).toBeUndefined();
+    expect(
+      rawTransactionHasDlmmInstruction({
+        signature: OPEN_SIG,
+        blockTimeSec: 1_799_900,
+        instructions: [initializeIx()],
+      }),
+    ).toBe(true);
+    expect(
+      rawTransactionHasDlmmInstruction({
+        signature: "sig-transfer",
+        blockTimeSec: 1_799_900,
+        instructions: [{ programId: "11111111111111111111111111111111", accounts: ["a", "b"] }],
+      }),
+    ).toBe(false);
+
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.candidates).toBe(4);
+    expect(result.inserted).toBe(2);
+    expect(result.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+    const enter = db.events.find((e) => e.event === "ENTER" && e.positionId === POS)!;
+    const exit = db.events.find((e) => e.event === "EXIT" && e.positionId === POS)!;
+    expect(enter.metadata.tokenDeltas).toEqual([
+      { mint: USDC, amountAtomic: "-10000000", decimals: 6 },
+    ]);
+    expect(exit.metadata.tokenDeltas).toEqual([
+      { mint: USDC, amountAtomic: "10000000", decimals: 6 },
+    ]);
+    expect(db.positions.get(POS)?.realizedPnlUsd).toBeNull();
+  });
+
+  it("a non-DLMM-only window completes (watermark advances, nothing inserted)", async () => {
+    const other: SignatureRef = { signature: "sig-transfer", blockTimeSec: 1_799_995 };
+    const chain: TxHistoryChain = {
+      getSignaturesForAddress: () => Promise.resolve({ signatures: [other] }),
+      fetchRawTransaction: () =>
+        Promise.resolve({
+          signature: other.signature,
+          blockTimeSec: other.blockTimeSec,
+          instructions: [{ programId: "11111111111111111111111111111111", accounts: ["a", "b"] }],
+        }),
+      resolvePool: () => Promise.resolve(null),
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.signaturesSeen).toBe(1);
+    expect(result.candidates).toBe(0);
+    expect(result.inserted).toBe(0);
+    expect(result.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe("sig-transfer");
+  });
+
+  it("per-signature raw failures defer ALL writes (partial, watermark retained, replay converges)", async () => {
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(
+      sweepDeps(db, makeKeylessChain({ throwOn: new Set([CLOSE_SIG]) })),
+    );
+    expect(result.status).toBe("partial");
+    expect(result.watermarkAdvanced).toBe(false);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBeUndefined();
+    // Even POS2 (whose own transaction read fine) is deferred: with CLOSE
+    // unread, the fold cannot prove any close in the window is final, and
+    // a provisional row would be unrecoverable on replay (known-row skip).
+    expect(result.inserted).toBe(0);
+    expect(db.positions.size).toBe(0);
+    expect(db.events).toHaveLength(0);
+    // Replay with the failure healed inserts exactly the complete-pass rows.
+    const healed = await runTxHistorySweep(sweepDeps(db, makeKeylessChain()));
+    expect(healed.status).toBe("complete");
+    expect(healed.inserted).toBe(2);
+    expect(db.positions.has(POS)).toBe(true);
+    expect(db.positions.has(POS2)).toBe(true);
+  });
+
+  it("unmeasurable token deltas persist as null metadata (unknown), never a measured []", async () => {
+    const base = makeKeylessChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchRawTransaction: async (signature, wallet) => {
+        const raw = await base.fetchRawTransaction(signature, wallet);
+        return raw === null ? null : { ...raw, tokenDeltas: undefined };
+      },
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.inserted).toBe(2);
+    const enter = db.events.find((e) => e.event === "ENTER" && e.positionId === POS)!;
+    const exit = db.events.find((e) => e.event === "EXIT" && e.positionId === POS)!;
+    expect(enter.metadata.tokenDeltas).toBeNull();
+    expect(exit.metadata.tokenDeltas).toBeNull();
+    expect(enter.metadata.complete).toBe(false);
+    expect(exit.metadata.complete).toBe(false);
+    expect(exit.metadata.pricing).toBe("unresolved");
+  });
+
+  it("an unresolved pool blocks completion (watermark retained, close not lost)", async () => {
+    const base = makeKeylessChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      resolvePool: (poolAddress) =>
+        poolAddress === POOL ? Promise.resolve(null) : base.resolvePool(poolAddress),
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("partial");
+    expect(result.unresolved).toBe(1);
+    expect(result.watermarkAdvanced).toBe(false);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBeUndefined();
+    expect(db.positions.has(POS)).toBe(false);
+    // POS2 resolved and inserted; replay with the pool readable inserts POS
+    // (known-row skip keeps POS2 single) and advances.
+    expect(db.positions.has(POS2)).toBe(true);
+    const healed = await runTxHistorySweep(sweepDeps(db, makeKeylessChain()));
+    expect(healed.status).toBe("complete");
+    expect(healed.inserted).toBe(1);
+    expect(db.positions.has(POS)).toBe(true);
+  });
+
+  it("failed on-chain transactions decode no lifecycle events and are not failures", async () => {
+    const base = makeKeylessChain();
+    const chain: TxHistoryChain = {
+      ...base,
+      fetchRawTransaction: async (signature, wallet) => {
+        const raw = await base.fetchRawTransaction(signature, wallet);
+        // The CLOSE transaction failed on-chain: its remove executed nothing.
+        return raw === null || signature !== CLOSE_SIG ? raw : { ...raw, failed: true };
+      },
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    // Not partial: the failed tx was read successfully, it just executed
+    // nothing. POS never closes (still open); POS2 closes normally.
+    expect(result.status).toBe("complete");
+    expect(result.inserted).toBe(1);
+    expect(db.positions.has(POS2)).toBe(true);
+    expect(db.positions.has(POS)).toBe(false);
+  });
+
+  it("unknown block times on both sources fail closed (no invented event time)", async () => {
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(
+      sweepDeps(db, makeKeylessChain({ nullBlockTimes: true })),
+    );
+    expect(result.status).toBe("partial");
+    expect(result.inserted).toBe(0);
+    expect(result.watermarkAdvanced).toBe(false);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBeUndefined();
+  });
+
+  it("is idempotent on replay with the watermark lost (known-row skip, no duplicate events)", async () => {
+    const db = new FakeDb();
+    const chain = makeKeylessChain();
+    const first = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(first.inserted).toBe(2);
+    const eventsAfterFirst = db.events.length;
+    db.metadata.delete(TX_HISTORY_LAST_SIGNATURE_KEY);
+    const replay = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(replay.inserted).toBe(0);
+    expect(replay.skippedKnown).toBe(2);
+    expect(db.events.length).toBe(eventsAfterFirst);
+    expect(db.positions.size).toBe(2);
+  });
+});
+
+interface JsonInstructionFixture {
+  readonly programId: string;
+  readonly accounts: readonly string[];
+  data?: string;
+}
+
+function jsonIx(raw: RawInstruction): JsonInstructionFixture {
+  const ix: JsonInstructionFixture = { programId: raw.programId, accounts: [...raw.accounts] };
+  if (raw.dataBase58 !== undefined) ix.data = raw.dataBase58;
+  return ix;
+}
+
+interface JsonInnerInstructionsFixture {
+  readonly index: number;
+  readonly instructions: readonly JsonInstructionFixture[];
+}
+
+interface JsonTxMetaFixture {
+  readonly err: unknown;
+  readonly innerInstructions: readonly JsonInnerInstructionsFixture[];
+  readonly preTokenBalances: readonly RawTokenBalanceEntry[];
+  postTokenBalances?: readonly RawTokenBalanceEntry[];
+}
+
+function fetchInputUrl(input: string | URL | Request): string {
+  if (input instanceof URL) return input.href;
+  if (input instanceof Request) return input.url;
+  return input;
+}
+
+function standardRpcTxResponse(args: {
+  readonly instructions: readonly RawInstruction[];
+  readonly preTokenBalances: readonly RawTokenBalanceEntry[];
+  readonly postTokenBalances: readonly RawTokenBalanceEntry[] | undefined;
+  readonly blockTime?: number | null;
+  readonly err?: unknown;
+}): Response {
+  const meta: JsonTxMetaFixture = {
+    err: args.err ?? null,
+    innerInstructions: [],
+    preTokenBalances: args.preTokenBalances,
+  };
+  if (args.postTokenBalances !== undefined) meta.postTokenBalances = args.postTokenBalances;
+  return Response.json({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      transaction: { message: { instructions: args.instructions.map(jsonIx) } },
+      meta,
+      blockTime: args.blockTime ?? 1_799_990,
+    },
+  });
+}
+
+function keylessSweepFetch(calls: string[]): FetchLike {
+  return async (input, init) => {
+    calls.push(fetchInputUrl(input));
+    // SAFETY: JSON-RPC bodies are written by postJsonRpc.
+    const body = JSON.parse(init?.body as string) as {
+      method?: string;
+      params?: unknown[];
+      transactions?: string[];
+    };
+    if (body.method === "getSignaturesForAddress") {
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: [
+          { signature: CLOSE_SIG, blockTime: 1_799_990 },
+          { signature: OPEN_SIG, blockTime: 1_799_900 },
+        ],
+      });
+    }
+    if (body.method === "getTransaction") {
+      // SAFETY: postJsonRpc sends getTransaction params as [signature, opts].
+      const signature = body.params?.[0] as string;
+      if (signature === OPEN_SIG) {
+        return standardRpcTxResponse({
+          instructions: [initializeIx(), addIx()],
+          preTokenBalances: [
+            balanceEntry(2, USDC, WALLET, "20000000"),
+            balanceEntry(3, USDC, "vault", "0"),
+          ],
+          postTokenBalances: [
+            balanceEntry(2, USDC, WALLET, "10000000"),
+            balanceEntry(3, USDC, "vault", "10000000"),
+          ],
+          blockTime: 1_799_900,
+        });
+      }
+      return standardRpcTxResponse({
+        instructions: [removeIx(), addIx()],
+        preTokenBalances: [
+          balanceEntry(2, USDC, WALLET, "10000000"),
+          balanceEntry(3, USDC, "vault", "10000000"),
+        ],
+        postTokenBalances: [
+          balanceEntry(2, USDC, WALLET, "20000000"),
+          balanceEntry(3, USDC, "vault", "0"),
+        ],
+        blockTime: 1_799_990,
+      });
+    }
+    // Any other body (Helius enhanced batch) — keyless fixtures never expect it.
+    return new Response(null, { status: 500 });
+  };
+}
+
+describe("keyless HTTP chain over standard RPC fixtures", () => {
+  const poolInfo = {
+    tokenX: "So11111111111111111111111111111111111111112",
+    tokenY: USDC,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    activeBinId: 5000,
+  };
+
+  it("runs a full sweep keyless: candidate detection + balance deltas + watermark", async () => {
+    const calls: string[] = [];
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://api.mainnet-beta.solana.com"],
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl: keylessSweepFetch(calls),
+      resolvePool: () => Promise.resolve(poolInfo),
+    });
+    expect(chain.fetchEnhanced).toBeUndefined();
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.signaturesSeen).toBe(2);
+    expect(result.candidates).toBe(2);
+    expect(result.inserted).toBe(1);
+    expect(result.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+    const row = db.positions.get(POS)!;
+    expect(row.closedAt).toBe(1_799_990_000);
+    expect(row.lowerBinId).toBe(100);
+    expect(row.realizedPnlUsd).toBeNull();
+    const enter = db.events.find((e) => e.event === "ENTER")!;
+    const exit = db.events.find((e) => e.event === "EXIT")!;
+    expect(enter.metadata.tokenDeltas).toEqual([
+      { mint: USDC, amountAtomic: "-10000000", decimals: 6 },
+    ]);
+    expect(exit.metadata.tokenDeltas).toEqual([
+      { mint: USDC, amountAtomic: "10000000", decimals: 6 },
+    ]);
+  });
+
+  it("enhanced failure (503) falls back to the keyless scan in the same sweep", async () => {
+    const calls: string[] = [];
+    let enhancedCalls = 0;
+    const base = keylessSweepFetch(calls);
+    const fetchImpl: FetchLike = async (input, init) => {
+      // SAFETY: enhanced batch bodies carry `transactions`, no `method`.
+      const body = JSON.parse(init?.body as string) as { transactions?: string[] };
+      if (body.transactions !== undefined) {
+        enhancedCalls += 1;
+        return new Response(null, { status: 503 });
+      }
+      return base(input, init);
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://mainnet.helius-rpc.com/?api-key=exhausted-key"],
+      enhancedHost: "api-mainnet.helius-rpc.com",
+      heliusApiKey: "exhausted-key",
+      fetchImpl,
+      resolvePool: () => Promise.resolve(poolInfo),
+    });
+    expect(chain.fetchEnhanced).toBeDefined();
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(enhancedCalls).toBe(1);
+    expect(result.status).toBe("complete");
+    expect(result.inserted).toBe(1);
+    expect(result.watermarkAdvanced).toBe(true);
+  });
+
+  it("computes raw token deltas from the per-call wallet, the configured wallet, or neither", async () => {
+    const calls: string[] = [];
+    const fetchImpl = keylessSweepFetch(calls);
+    const configured = createHttpTxHistoryChain({
+      rpcUrls: ["https://rpc.example"],
+      enhancedHost: null,
+      heliusApiKey: "",
+      walletAddress: WALLET,
+      fetchImpl,
+      resolvePool: () => Promise.resolve(null),
+    });
+    const viaInput = await configured.fetchRawTransaction(OPEN_SIG);
+    expect(viaInput?.tokenDeltas).toEqual([{ mint: USDC, amountAtomic: "-10000000", decimals: 6 }]);
+
+    const unconfigured = createHttpTxHistoryChain({
+      rpcUrls: ["https://rpc.example"],
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      resolvePool: () => Promise.resolve(null),
+    });
+    const viaCall = await unconfigured.fetchRawTransaction(OPEN_SIG, WALLET);
+    expect(viaCall?.tokenDeltas).toEqual([{ mint: USDC, amountAtomic: "-10000000", decimals: 6 }]);
+    const unknown = await unconfigured.fetchRawTransaction(OPEN_SIG);
+    expect(unknown?.tokenDeltas).toBeUndefined();
+  });
+
+  it("one-sided pre/post balances fail closed (malformed meta never guesses)", async () => {
+    const fetchImpl: FetchLike = async () =>
+      standardRpcTxResponse({
+        instructions: [removeIx()],
+        preTokenBalances: [balanceEntry(2, USDC, WALLET, "100")],
+        postTokenBalances: undefined,
+      });
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://rpc.example"],
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      resolvePool: () => Promise.resolve(null),
+    });
+    await expect(chain.fetchRawTransaction(CLOSE_SIG, WALLET)).rejects.toThrow(
+      "only one of pre/postTokenBalances",
+    );
+  });
+
+  it("carries meta.err through as failed=true (and null err as false)", async () => {
+    const chainWith = (failedTx: boolean) =>
+      createHttpTxHistoryChain({
+        rpcUrls: ["https://rpc.example"],
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl: async () =>
+          standardRpcTxResponse({
+            instructions: [removeIx()],
+            preTokenBalances: [],
+            postTokenBalances: [],
+            err: failedTx ? { InstructionError: [0, "Custom"] } : null,
+          }),
+        resolvePool: () => Promise.resolve(null),
+      });
+    const failed = await chainWith(true).fetchRawTransaction(CLOSE_SIG, WALLET);
+    expect(failed?.failed).toBe(true);
+    const ok = await chainWith(false).fetchRawTransaction(CLOSE_SIG, WALLET);
+    expect(ok?.failed).toBe(false);
+  });
+});
+
+describe("tx-history multi-RPC failover", () => {
+  const PRIMARY = "https://mainnet.helius-rpc.com/?api-key=exhausted";
+  const FALLBACK = "https://solana-rpc.publicnode.com";
+  const sleepsOf = () => {
+    const sleeps: number[] = [];
+    return { sleeps, sleep: (ms: number) => Promise.resolve(void sleeps.push(ms)) };
+  };
+  const signaturesOk = () =>
+    Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: [{ signature: CLOSE_SIG, blockTime: 1_799_990 }],
+    });
+
+  function poolChain(fetchImpl: FetchLike, sleep: (ms: number) => Promise<void>): TxHistoryChain {
+    return createHttpTxHistoryChain({
+      rpcUrls: [PRIMARY, FALLBACK],
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+  }
+
+  it("429 on the primary parks it and rotates to the fallback with no sleep; parking persists across calls", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    const callsByUrl = new Map<string, number>();
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+      if (url === PRIMARY)
+        return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+      return signaturesOk();
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).resolves.toEqual({
+      signatures: [{ signature: CLOSE_SIG, blockTimeSec: 1_799_990 }],
+      endpointId: "1",
+    });
+    expect(callsByUrl.get(PRIMARY)).toBe(1);
+    expect(callsByUrl.get(FALLBACK)).toBe(1);
+    expect(sleeps).toEqual([]);
+    // Second logical call: the exhausted primary stays parked, no re-hammer.
+    await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+    expect(callsByUrl.get(PRIMARY)).toBe(1);
+    expect(callsByUrl.get(FALLBACK)).toBe(2);
+  });
+
+  it("5xx and network failures on the primary rotate the same way", async () => {
+    for (const fail of [
+      async () => new Response(null, { status: 503 }),
+      async () => {
+        throw new TypeError("fetch failed");
+      },
+    ]) {
+      const { sleeps, sleep } = sleepsOf();
+      const fetchImpl: FetchLike = async (input) =>
+        fetchInputUrl(input) === PRIMARY ? fail() : signaturesOk();
+      const chain = poolChain(fetchImpl, sleep);
+      const page = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      expect(page.signatures).toHaveLength(1);
+      expect(page.endpointId).toBe("1");
+      expect(sleeps).toEqual([]);
+    }
+  });
+
+  it("all legs down: bounded at 4 rounds × pool size, sleeping only between rounds", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    const callsByUrl = new Map<string, number>();
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+      return new Response(null, { status: 429 });
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      "getSignaturesForAddress failed with HTTP 429",
+    );
+    expect(callsByUrl.get(PRIMARY)).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
+    expect(callsByUrl.get(FALLBACK)).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
+    expect(sleeps).toEqual([250, 1_000, 4_000]);
+  });
+
+  it("resolveTxHistoryRpcUrls dedupes like the adapter pool (shared quotas collapse)", () => {
+    expect(
+      resolveTxHistoryRpcUrls([
+        "https://api.mainnet-beta.solana.com",
+        "https://api.mainnet.solana.com/",
+        "https://solana-rpc.publicnode.com",
+        "https://solana-rpc.publicnode.com/",
+      ]),
+    ).toEqual(["https://api.mainnet-beta.solana.com", "https://solana-rpc.publicnode.com"]);
+    expect(
+      resolveTxHistoryRpcUrls([
+        "https://mainnet.helius-rpc.com/?api-key=K",
+        "https://api-mainnet.helius-rpc.com/?api-key=K",
+      ]),
+    ).toHaveLength(1);
+    expect(
+      resolveTxHistoryRpcUrls([
+        "https://mainnet.helius-rpc.com/?api-key=K1",
+        "https://mainnet.helius-rpc.com/?api-key=K2",
+      ]),
+    ).toHaveLength(2);
+    expect(resolveTxHistoryRpcUrls([""])).toEqual([]);
+    expect(resolveTxHistoryRpcUrls([])).toEqual([]);
+    expect(resolveTxHistoryRpcUrls(["https://a.example,https://b.example"])).toEqual([
+      "https://a.example",
+      "https://b.example",
+    ]);
+  });
+
+  it("empty pool fails fast at construction (fail-closed, no silent single-URL default)", () => {
+    expect(() =>
+      createHttpTxHistoryChain({
+        rpcUrls: [],
+        enhancedHost: null,
+        heliusApiKey: "",
+        resolvePool: () => Promise.resolve(null),
+      }),
+    ).toThrow("RPC pool is empty");
+  });
+
+  it("transient JSON-RPC error envelopes on HTTP 200 rotate like retryable statuses", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    const callsByUrl = new Map<string, number>();
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+      if (url === PRIMARY)
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32005, message: "node is unhealthy" },
+        });
+      return signaturesOk();
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    const page = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+    expect(page.endpointId).toBe("1");
+    expect(callsByUrl.get(PRIMARY)).toBe(1);
+    expect(sleeps).toEqual([]);
+    // Parked: the next logical call goes straight to the fallback.
+    await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+    expect(callsByUrl.get(PRIMARY)).toBe(1);
+  });
+
+  it("request-scoped JSON-RPC errors throw immediately without rotation", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        error: { code: -32602, message: "invalid params" },
+      });
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      "JSON-RPC error -32602",
+    );
+    expect(attempts).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("a null transaction on one leg retries the next leg for that signature", async () => {
+    const { sleep } = sleepsOf();
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      if (url === PRIMARY) return Response.json({ jsonrpc: "2.0", id: 1, result: null });
+      return standardRpcTxResponse({
+        instructions: [removeIx()],
+        preTokenBalances: [],
+        postTokenBalances: [],
+      });
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    const raw = await chain.fetchRawTransaction(CLOSE_SIG, WALLET);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(decodeDlmmInstruction(raw!.instructions[0]!)?.kind).toBe("close");
+  });
+
+  it("null on every leg still reports the transaction missing (partial semantics preserved)", async () => {
+    const { sleep } = sleepsOf();
+    const fetchImpl: FetchLike = async () => Response.json({ jsonrpc: "2.0", id: 1, result: null });
+    const chain = poolChain(fetchImpl, sleep);
+    await expect(chain.fetchRawTransaction(CLOSE_SIG, WALLET)).resolves.toBeNull();
+  });
+
+  it("parking deadlines count from failure time, not call start (slow 429)", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = sleepsOf();
+      const callsByUrl = new Map<string, number>();
+      const fetchImpl: FetchLike = async (input, init) => {
+        const url = fetchInputUrl(input);
+        callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+        if (url === PRIMARY) {
+          // The 429 lands 10s after the call started; Retry-After: 2 must
+          // park until start+12s, not start+2s.
+          vi.setSystemTime(fixedNow + 10_000);
+          return new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+        }
+        // SAFETY: postJsonRpc writes a JSON string body carrying the method.
+        const body = JSON.parse(init?.body as string) as { method?: string };
+        return body.method === "getTransaction"
+          ? standardRpcTxResponse({
+              instructions: [removeIx()],
+              preTokenBalances: [],
+              postTokenBalances: [],
+            })
+          : signaturesOk();
+      };
+      const chain = poolChain(fetchImpl, sleep);
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      expect(callsByUrl.get(PRIMARY)).toBe(1);
+      // At start+10s the primary must still be parked (deadline start+12s):
+      // an unpinned getTransaction dispatches straight to the fallback
+      // instead of re-hammering the primary whose cooldown "expired"
+      // under the old call-start arithmetic.
+      const raw = await chain.fetchRawTransaction(CLOSE_SIG, WALLET);
+      expect(raw?.instructions).toHaveLength(1);
+      expect(callsByUrl.get(PRIMARY)).toBe(1);
+      expect(sleeps).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits out parked legs before dispatching a new logical call", async () => {
+    const sleeps: number[] = [];
+    const fetchCallsAtSleep: number[] = [];
+    let fetchCalls = 0;
+    const sleep = (ms: number) => {
+      sleeps.push(ms);
+      fetchCallsAtSleep.push(fetchCalls);
+      return Promise.resolve();
+    };
+    const fetchImpl: FetchLike = async () => {
+      fetchCalls += 1;
+      return new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+    };
+    const chain = poolChain(fetchImpl, sleep);
+    // Exhaust the pool budget (8 attempts); both legs end parked.
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      "HTTP 429",
+    );
+    const callsAfterFirst = fetchCalls;
+    const sleepsAfterFirst = sleeps.length;
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      "HTTP 429",
+    );
+    // The second call's first sleep happened BEFORE any new dispatch:
+    // it waited out the still-parked legs instead of hammering them.
+    expect(fetchCallsAtSleep[sleepsAfterFirst]).toBe(callsAfterFirst);
+    expect(sleeps[sleepsAfterFirst]).toBeGreaterThan(0);
+  });
+});
+
+describe("signature pagination across endpoints", () => {
+  it("restarts the window when the serving endpoint switches mid-scan", async () => {
+    // A serves a short page, then the scan switches to B whose first
+    // response (with A's cursor) is empty. Trusting that empty page would
+    // truncate the window and lose the OPEN leg; the sweep must restart
+    // from the watermark on B instead.
+    const allRefs: SignatureRef[] = [
+      { signature: CLOSE_SIG, blockTimeSec: 1_799_990 },
+      { signature: OPEN2_SIG, blockTimeSec: 1_799_985 },
+      { signature: CLAIM_SIG, blockTimeSec: 1_799_980 },
+      { signature: OPEN_SIG, blockTimeSec: 1_799_900 },
+    ];
+    let calls = 0;
+    const base = makeKeylessChain();
+    // A full 1000-signature page ending at OPEN2 forces a second page
+    // request (a short page is legitimately end-of-history). Block times
+    // sit above the sweep cutoff so paging does not stop at lookback.
+    const freshSec = 1_799_991_000;
+    const fullFirstPage: SignatureRef[] = [
+      ...Array.from({ length: 998 }, (_, i) => ({
+        signature: `filler-${i}`,
+        blockTimeSec: freshSec,
+      })),
+      { ...allRefs[0]!, blockTimeSec: freshSec },
+      { ...allRefs[1]!, blockTimeSec: freshSec },
+    ];
+    const chain: TxHistoryChain = {
+      ...base,
+      getSignaturesForAddress: (_wallet, opts) => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve({ signatures: fullFirstPage, endpointId: "A" });
+        if (calls === 2) return Promise.resolve({ signatures: [], endpointId: "B" });
+        // Restarted window on B: full history from the top.
+        const start =
+          opts.before === undefined ? 0 : allRefs.findIndex((r) => r.signature === opts.before) + 1;
+        return Promise.resolve({
+          signatures: allRefs.slice(start, start + opts.limit),
+          endpointId: "B",
+        });
+      },
+    };
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(calls).toBe(3);
+    expect(result.signaturesSeen).toBe(4);
+    expect(result.inserted).toBe(2);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
   });
 });
