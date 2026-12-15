@@ -2,7 +2,9 @@
 # TLA+ verification with everystate (no Java): the ledger/halt model (incl.
 # the v35 settlement-proceeds composition), the
 # EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, the
-# TA-exhaustion gate model, and the tx-history backfill watermark model —
+# TA-exhaustion gate model (incl. the minimum-hold-floor control), the
+# tx-history backfill watermark model, the anchor-relative redistribution
+# (Reshape) model, and the stale-position-read guard (StaleRead) model —
 # each with the negative control that proves the model still detects the
 # defect it was written for. (Also called by scripts/verify.sh and CI.)
 #
@@ -54,12 +56,22 @@ run_must_fail() {
     tail -n 30 "$log"
     exit 1
   fi
-  if ! grep -q "Invariant $invariant is violated" "$log"; then
+  # Exactly one invariant-violation line, and it must name the expected
+  # invariant: a buggy config that also trips a different invariant would
+  # make the negative control prove the wrong thing.
+  local violations
+  violations="$(grep -cE 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true)"
+  if [ "$violations" -ne 1 ]; then
+    echo "FAIL: $label violated $violations invariants (expected exactly 1: $invariant)"
+    grep -E 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true
+    exit 1
+  fi
+  if ! grep -qE "Invariant $invariant is violated" "$log"; then
     echo "FAIL: $label did not violate $invariant"
     tail -n 30 "$log"
     exit 1
   fi
-  echo "ok: $label violates $invariant"
+  echo "ok: $label violates exactly $invariant"
 }
 
 run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities + rolling halt/override)"
@@ -75,6 +87,7 @@ run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"
 run_must_pass TaExhaustion.tla TaExhaustionToxic.cfg "TA-exhaustion measured fee/IL alternative"
 run_must_fail TaExhaustion.tla TaExhaustionBuggy.cfg "buggy TA-exhaustion" NoLossTaClose
+run_must_fail TaExhaustion.tla TaExhaustionHoldBuggy.cfg "buggy TA-exhaustion hold floor" NoImmatureTaClose
 
 run_must_pass Resilience.tla ResilienceFixed.cfg "ResilienceFixed (retry budget and circuit breaker)"
 run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDoesNotStrike
@@ -82,5 +95,11 @@ run_must_fail Resilience.tla ResilienceBuggy.cfg "buggy resilience" LocalErrorDo
 run_must_pass TxHistory.tla TxHistoryFixed.cfg "TxHistoryFixed (backfill watermark safety, idempotent replay)"
 run_must_fail TxHistory.tla TxHistoryBuggy.cfg "buggy tx-history watermark" WatermarkNeverPastFailure
 
-run_must_pass Reshape.tla ReshapeFixed.cfg "ReshapeFixed (trigger/in-range reshape guards)"
-run_must_fail Reshape.tla ReshapeBuggy.cfg "buggy reshape" ReshapeOnlyAtTrigger
+run_must_pass Reshape.tla ReshapeFixed.cfg "ReshapeFixed (anchor-relative redistribution guards)"
+run_must_pass Reshape.tla ReshapeTriggerZero.cfg "ReshapeTriggerZero (trigger 0 disables redistribution)"
+run_must_fail Reshape.tla ReshapeBuggy.cfg "buggy reshape (origin drift)" RedistributeOnlyAtTrigger
+
+run_must_pass StaleRead.tla StaleReadFixed.cfg "StaleReadFixed (stale/forced thresholds, suppression, adds blocked, boot grace)"
+run_must_fail StaleRead.tla StaleReadBuggy.cfg "buggy stale-read suppression" BlindMarkExitNeverFires
+run_must_fail StaleRead.tla StaleReadBootBuggy.cfg "buggy stale-read boot grace" BootGraceAnchorsAtFirstFailure
+run_must_fail StaleRead.tla StaleReadAddBuggy.cfg "buggy stale-read adds blocked" NoStaleAdds

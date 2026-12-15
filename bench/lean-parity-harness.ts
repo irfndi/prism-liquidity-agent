@@ -102,7 +102,9 @@ function parseProbeExpr(expr: string) {
   const args = splitArgs(m[2] ?? "").map((tok) => {
     if (tok === "True{}") return "true";
     if (tok === "False{}") return "false";
-    const digits = /^(\d+)n$/.exec(tok)?.[1] ?? (/^\d+$/.test(tok) ? tok : undefined);
+    // Signed integer literals (e.g. `-2n`) feed Int-valued kernels such as
+    // rebalanceDirectionOk; Nat probes still reject "-" on the Lean side.
+    const digits = /^(-?\d+)n$/.exec(tok)?.[1] ?? (/^-?\d+$/.test(tok) ? tok : undefined);
     if (digits !== undefined) return digits;
     throw new Error(`unsupported probe arg (literals only): ${JSON.stringify(tok)}`);
   });
