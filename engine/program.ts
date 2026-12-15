@@ -20926,7 +20926,6 @@ export const program = Effect.gen(function* () {
       // sweep runs the keyless standard-RPC scan.
       const txHistoryRpcUrls = parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl);
       const chain = createHttpTxHistoryChain({
-        rpcUrl: config.solanaRpcUrl,
         rpcUrls: txHistoryRpcUrls,
         walletAddress: adapter.getWalletAddress() ?? undefined,
         enhancedHost:
