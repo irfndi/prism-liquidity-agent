@@ -4,6 +4,7 @@
  * is mathematically unreachable at the current equity/caps, so operators can
  * choose the threshold change explicitly.
  */
+import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "./entry-sizing.js";
 
 export type EntryCapConflictCode =
   | "min-ticket-unreachable"
@@ -19,7 +20,9 @@ export interface EntryCapConflict {
 
 export interface MinTicketCapInput {
   readonly minEntrySizeUsd?: number | undefined;
+  readonly minEntrySizePct?: number | undefined;
   readonly maxEntrySizeUsd: number;
+  readonly maxEntrySizePct?: number | undefined;
   readonly maxPerPoolAllocationPct: number;
   readonly equityUsd?: number | null | undefined;
 }
@@ -138,19 +141,29 @@ function allocationCappedConflict(
  * is compared against the minimum ticket exactly as the final sizing gates do.
  */
 export function diagnoseMinTicketCap(input: MinTicketCapInput): EntryCapConflict | null {
-  if (!positiveFinite(input.minEntrySizeUsd)) return null;
   if (!positiveFinite(input.maxEntrySizeUsd)) return null;
   if (!Number.isFinite(input.maxPerPoolAllocationPct) || input.maxPerPoolAllocationPct < 0) {
     return null;
   }
-  if (input.maxEntrySizeUsd < input.minEntrySizeUsd) {
-    return maxEntryBelowMinimumConflict(input.maxEntrySizeUsd, input.minEntrySizeUsd);
+  const minTicket = dynamicMinEntrySizeUsd({
+    equityUsd: input.equityUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+  });
+  if (!positiveFinite(minTicket)) return null;
+  const maxEntry = dynamicMaxEntrySizeUsd({
+    equityUsd: input.equityUsd,
+    maxEntrySizeUsd: input.maxEntrySizeUsd,
+    maxEntrySizePct: input.maxEntrySizePct,
+  });
+  if (maxEntry < minTicket) {
+    return maxEntryBelowMinimumConflict(maxEntry, minTicket);
   }
   if (!nonNegativeFinite(input.equityUsd)) return null;
   return allocationCappedConflict({
     ...input,
-    minTicket: input.minEntrySizeUsd,
-    maxEntry: input.maxEntrySizeUsd,
+    minTicket,
+    maxEntry,
     equity: input.equityUsd,
   });
 }
@@ -227,8 +240,12 @@ function mintAuthorityRunnerConflict(
  * lane before/after allocation. All are diagnostics only.
  */
 export function diagnoseEntryCapConflicts(input: EntryCapConflictInput): EntryCapConflict[] {
-  if (!positiveFinite(input.minEntrySizeUsd)) return [];
-  const minTicket = input.minEntrySizeUsd;
+  const minTicket = dynamicMinEntrySizeUsd({
+    equityUsd: input.equityUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+  });
+  if (!positiveFinite(minTicket)) return [];
   const conflicts = [
     diagnoseMinTicketCap(input),
     hotWindowConflict(input, minTicket),

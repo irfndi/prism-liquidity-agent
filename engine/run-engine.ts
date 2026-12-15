@@ -151,7 +151,9 @@ export function runEngine(): Promise<void> {
   // checked once per process from the reconciled wallet inside program.ts).
   for (const conflict of diagnoseEntryCapConflicts({
     minEntrySizeUsd: config.minEntrySizeUsd,
+    minEntrySizePct: config.minEntrySizePct,
     maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxEntrySizePct: config.maxEntrySizePct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
     equityUsd: config.paperTrading ? config.paperPortfolioUsd : undefined,
     hotWindowEnabled: config.hotWindowEnabled,

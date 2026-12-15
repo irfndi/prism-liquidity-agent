@@ -51,7 +51,7 @@ import { resolveTaExhaustionPolicy } from "../engine/ta-exhaustion.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { exitReasonTag } from "../engine/exit-reason.js";
-import { isBelowMinTicket } from "../engine/entry-sizing.js";
+import { dynamicMinEntrySizeUsd, isBelowMinTicket } from "../engine/entry-sizing.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -633,6 +633,8 @@ export interface BacktestConfig {
   weightedEntryScoreThreshold?: number | undefined;
   confidenceThreshold?: number | undefined;
   maxEntrySizeUsd?: number | undefined;
+  /** Dynamic max ceiling as a fraction of equity (0/absent = off). */
+  maxEntrySizePct?: number | undefined;
   /**
    * Deposit (USD) for the passive benchmarks (computePassiveBenchmarks):
    * both lanes enter at the first tick with this size. Absent falls back to
@@ -642,6 +644,8 @@ export interface BacktestConfig {
   entrySizeFloorUsd?: number | undefined;
   /** AX-X min ticket (0/absent = off), mirrored from MIN_ENTRY_SIZE_USD. */
   minEntrySizeUsd?: number | undefined;
+  /** Dynamic min floor as a fraction of equity (0/absent = off). */
+  minEntrySizePct?: number | undefined;
   maxNegativeDriftBins?: number | undefined;
   minPoolTvlUsd?: number | undefined;
   momentumReferenceBins?: number | undefined;
@@ -1683,7 +1687,12 @@ export function runBacktestFromTicks(
     dayKey: string,
     portfolioValueUsd: number,
   ): number | null {
-    if (isBelowMinTicket(sizeUsd, cfg.minEntrySizeUsd)) return null;
+    const minTicketUsd = dynamicMinEntrySizeUsd({
+      equityUsd: portfolioValueUsd,
+      minEntrySizeUsd: cfg.minEntrySizeUsd,
+      minEntrySizePct: cfg.minEntrySizePct,
+    });
+    if (isBelowMinTicket(sizeUsd, minTicketUsd)) return null;
     hasPosition = true;
     positionMode = "hot-window";
     positionSizeUsd = sizeUsd;
@@ -1811,8 +1820,10 @@ export function runBacktestFromTicks(
       // so undeployed cash is derivable exactly).
       walletBalanceUsd: portfolioValueUsd - (hasPosition ? positionSizeUsd : 0),
       maxEntrySizeUsd: cfg.maxEntrySizeUsd,
+      maxEntrySizePct: cfg.maxEntrySizePct,
       entrySizeFloorUsd: cfg.entrySizeFloorUsd,
       minEntrySizeUsd: cfg.minEntrySizeUsd,
+      minEntrySizePct: cfg.minEntrySizePct,
       risk: {
         confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
         maxRebalanceRangeBins: effectiveHalfWidth * 2,

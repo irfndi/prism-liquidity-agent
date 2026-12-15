@@ -90,6 +90,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "PAPER_PORTFOLIO_USD", kind: "number", field: "paperPortfolioUsd", min: 1 },
   { envKey: "MAX_OPEN_POSITIONS", kind: "number", field: "maxOpenPositions", min: 1 },
   { envKey: "MAX_POSITIONS_PER_POOL", kind: "number", field: "maxPositionsPerPool", min: 1 },
+  {
+    envKey: "MAX_ENTRY_SIZE_PCT",
+    kind: "number",
+    field: "maxEntrySizePct",
+    min: 0,
+    max: 1,
+    default: 0,
+  },
   { envKey: "MAX_ENTRY_SIZE_USD", kind: "number", field: "maxEntrySizeUsd", min: 10 },
   {
     envKey: "ENTRY_SIZE_FLOOR_USD",
@@ -98,6 +106,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     max: 50,
     default: 10,
+  },
+  {
+    envKey: "MIN_ENTRY_SIZE_PCT",
+    kind: "number",
+    field: "minEntrySizePct",
+    min: 0,
+    max: 1,
+    default: 0,
   },
   {
     envKey: "MIN_ENTRY_SIZE_USD",

@@ -194,6 +194,19 @@ zero-sized entries pass this particular predicate. -/
 def min_ticket_blocks (size_c min_c : Nat) : Bool :=
   decide (0 < size_c) && decide (0 < min_c) && decide (size_c < min_c)
 
+/-- Dynamic ticket floor: max(static floor, equity × pct in basis points).
+The percentage term is floored in Nat cents; `pct_bps = 0` preserves the
+static floor exactly. This is the minimum fed to `min_ticket_blocks`. -/
+def dynamic_min_ticket_cents (static_min_c equity_c pct_bps : Nat) : Nat :=
+  max static_min_c ((equity_c * pct_bps) / 10000)
+
+/-- Dynamic ticket ceiling: min(static ceiling, equity × pct in basis
+points). The static ceiling remains the absolute safety cap; `pct_bps = 0`
+falls through to the ceiling via `min static_max (max equity_c ...)`-style
+callers, while this kernel keeps the percentage cap explicit. -/
+def dynamic_max_ticket_cents (static_max_c equity_c pct_bps : Nat) : Nat :=
+  min static_max_c ((equity_c * pct_bps) / 10000)
+
 /-- AX-X exit-impact guard (`exceedsExitImpactPct`): on cent-quantized
 spot/quoted values, blocks when the impact `1 - quoted/spot` is strictly
 above `max_bps / 10000`. Cross-multiplied (`max_bps * spot_c <

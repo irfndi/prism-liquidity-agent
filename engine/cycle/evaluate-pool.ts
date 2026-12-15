@@ -8,7 +8,13 @@ import {
   passesMeasuredCandidateGates,
   weightedEntryScore,
 } from "../strategy-service.js";
-import { computeEntrySizeUsd, ENTRY_SIZE_FLOOR_USD, isBelowMinTicket } from "../entry-sizing.js";
+import {
+  computeEntrySizeUsd,
+  dynamicMaxEntrySizeUsd,
+  dynamicMinEntrySizeUsd,
+  ENTRY_SIZE_FLOOR_USD,
+  isBelowMinTicket,
+} from "../entry-sizing.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -179,10 +185,13 @@ export interface ReplayEvaluationInput {
    */
   readonly walletBalanceUsd?: number | undefined;
   readonly maxEntrySizeUsd?: number | undefined;
+  readonly maxEntrySizePct?: number | undefined;
   readonly entrySizeFloorUsd?: number | undefined;
   /** AX-X min ticket (live default 0 = off): a positive finalized size below
    *  this is rejected, never raised. Mirrors the live tail gate. */
   readonly minEntrySizeUsd?: number | undefined;
+  /** Dynamic percentage floor/ceiling twins (0/absent = off). */
+  readonly minEntrySizePct?: number | undefined;
   readonly risk: RiskConfig;
   readonly proposedSizeUsd: number;
   /**
@@ -373,6 +382,15 @@ interface PreparedEnter {
   readonly reject: EnterGateReject | null;
 }
 
+function replayMaxEntrySizeUsd(input: ReplayEvaluationInput): number | undefined {
+  if (input.maxEntrySizeUsd === undefined) return undefined;
+  return dynamicMaxEntrySizeUsd({
+    equityUsd: input.portfolioValueUsd,
+    maxEntrySizeUsd: input.maxEntrySizeUsd,
+    maxEntrySizePct: input.maxEntrySizePct,
+  });
+}
+
 /** Confidence + gate chain + cash sizing for a replay ENTER slot. */
 function prepareReplayEnter(
   input: ReplayEvaluationInput,
@@ -392,7 +410,7 @@ function prepareReplayEnter(
       : computeEntrySizeUsd({
           walletBalanceUsd: input.walletBalanceUsd,
           tvlUsd: input.metrics.pool.tvlUsd,
-          maxSizeUsd: input.maxEntrySizeUsd,
+          maxSizeUsd: replayMaxEntrySizeUsd(input),
           floorUsd: input.entrySizeFloorUsd,
         });
   if (input.walletBalanceUsd !== undefined) {
@@ -425,13 +443,18 @@ function prepareReplayEnter(
   // AX-X min ticket on the allocation-capped (finalized) size — live order
   // is the shared-tail gate after every cap; replay has no System One halve, so
   // the allocation-capped size is the final one.
-  if (isBelowMinTicket(proposedSizeUsd, input.minEntrySizeUsd)) {
+  const minEntrySizeUsd = dynamicMinEntrySizeUsd({
+    equityUsd: input.portfolioValueUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+  });
+  if (isBelowMinTicket(proposedSizeUsd, minEntrySizeUsd)) {
     return {
       confidence,
       proposedSizeUsd,
       reject: {
         tag: "[min-ticket]",
-        reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < MIN_ENTRY_SIZE_USD $${input.minEntrySizeUsd} — skipped, not raised`,
+        reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < minimum ticket $${minEntrySizeUsd.toFixed(2)} — skipped, not raised`,
       },
     };
   }

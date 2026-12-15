@@ -211,6 +211,8 @@ import {
 import {
   computeEntrySizeUsd,
   computeIdleRedeploySizeUsd,
+  dynamicMaxEntrySizeUsd,
+  dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
   ENTRY_SIZE_FLOOR_USD,
   isBelowMinTicket,
@@ -5986,13 +5988,27 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
  * an unreachable configured entry cap at the current equity. Never mutates or
  * loosens the gate. */
 function minTicketCapDetail(
-  config: Pick<AppConfig, "maxEntrySizeUsd" | "maxPerPoolAllocationPct">,
-  minEntrySizeUsd: number,
+  config: Pick<
+    AppConfig,
+    | "maxEntrySizeUsd"
+    | "maxEntrySizePct"
+    | "maxPerPoolAllocationPct"
+    | "minEntrySizeUsd"
+    | "minEntrySizePct"
+  >,
   equityUsd: number,
 ): string {
   const conflict = diagnoseMinTicketCap({
-    minEntrySizeUsd,
-    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    minEntrySizeUsd: dynamicMinEntrySizeUsd({
+      equityUsd,
+      minEntrySizeUsd: config.minEntrySizeUsd,
+      minEntrySizePct: config.minEntrySizePct,
+    }),
+    maxEntrySizeUsd: dynamicMaxEntrySizeUsd({
+      equityUsd,
+      maxEntrySizeUsd: config.maxEntrySizeUsd,
+      maxEntrySizePct: config.maxEntrySizePct,
+    }),
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
     equityUsd,
   });
@@ -7358,11 +7374,24 @@ export const program = Effect.gen(function* () {
   const solWrapBufferLamports = microSol.wrapBufferLamports;
   const entrySizeFloorUsd = microSol.entrySizeFloorUsd;
   // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
-  // never raised. Effective floor also bounds SOL-budget resizes below.
-  const effectiveEntryMinSizeUsd = effectiveMinEntrySizeUsd(
-    entrySizeFloorUsd,
-    config.minEntrySizeUsd,
-  );
+  // never raised. The static floor can be raised dynamically by a percentage
+  // of current equity; the dust floor still wins. Effective floor also bounds
+  // SOL-budget resizes below.
+  const minEntrySizeUsdFor = (equityUsd: number): number =>
+    effectiveMinEntrySizeUsd(
+      entrySizeFloorUsd,
+      dynamicMinEntrySizeUsd({
+        equityUsd,
+        minEntrySizeUsd: config.minEntrySizeUsd,
+        minEntrySizePct: config.minEntrySizePct,
+      }),
+    );
+  const maxEntrySizeUsdFor = (equityUsd: number): number =>
+    dynamicMaxEntrySizeUsd({
+      equityUsd,
+      maxEntrySizeUsd: config.maxEntrySizeUsd,
+      maxEntrySizePct: config.maxEntrySizePct,
+    });
   const adapter = yield* AdapterService;
   const executionWalletAddress = adapter.getWalletAddress();
   const autonomousExecution: AutonomousExecutionContext | null = resolveAutonomousExecution(
@@ -9349,9 +9378,9 @@ export const program = Effect.gen(function* () {
       // AX-X min ticket on the post-risk finalized size (same policy skip as
       // the in-slot tail; the redeploy's SOL-resize floor is also raised to
       // the effective minimum so a later shrink cannot re-break it).
-      const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
+      const minEntrySizeUsd = minEntrySizeUsdFor(ctx.portfolioValueUsd);
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
-        const capDetail = minTicketCapDetail(config, minEntrySizeUsd, ctx.portfolioValueUsd);
+        const capDetail = minTicketCapDetail(config, ctx.portfolioValueUsd);
         yield* recordRedeploySkip(
           candidate,
           ctx.cycleId,
@@ -9633,7 +9662,7 @@ export const program = Effect.gen(function* () {
                 freeSolLamports: entrySolBudgetLamports,
                 solPriceUsd: entrySolPriceUsd,
                 poolHasSolLeg: hasNativeSolLeg(candidate.pool),
-                minSizeUsd: effectiveEntryMinSizeUsd,
+                minSizeUsd: minEntrySizeUsdFor(ctx.portfolioValueUsd),
                 minEntryLamports: solMinEntryLamports,
                 wrapBufferLamports: solWrapBufferLamports,
               });
@@ -10886,7 +10915,9 @@ export const program = Effect.gen(function* () {
       const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
         minEntrySizeUsd: config.minEntrySizeUsd,
+        minEntrySizePct: config.minEntrySizePct,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
+        maxEntrySizePct: config.maxEntrySizePct,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
         equityUsd: cycleEquityUsd,
         hotWindowEnabled: config.hotWindowEnabled,
@@ -15745,7 +15776,7 @@ export const program = Effect.gen(function* () {
               normalEntrySizeUsd: computeEntrySizeUsd({
                 walletBalanceUsd,
                 tvlUsd: pool.tvlUsd,
-                maxSizeUsd: config.maxEntrySizeUsd,
+                maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
                 floorUsd: entrySizeFloorUsd,
               }),
               volatilityStddev,
@@ -16139,7 +16170,7 @@ export const program = Effect.gen(function* () {
           const faProposedSizeUsd = computeEntrySizeUsd({
             walletBalanceUsd,
             tvlUsd: pool.tvlUsd,
-            maxSizeUsd: config.maxEntrySizeUsd,
+            maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
             floorUsd: entrySizeFloorUsd,
           });
           if (faProposedSizeUsd < entrySizeFloorUsd) {
@@ -17153,7 +17184,7 @@ export const program = Effect.gen(function* () {
             const proposedSizeUsd = computeEntrySizeUsd({
               walletBalanceUsd,
               tvlUsd: pool.tvlUsd,
-              maxSizeUsd: config.maxEntrySizeUsd,
+              maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
               floorUsd: entrySizeFloorUsd,
             });
             // Dust-floor early skip: sizing returned below the entry floor
@@ -17938,10 +17969,10 @@ export const program = Effect.gen(function* () {
           function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
             return Effect.gen(function* () {
               if (decision.action !== "ENTER") return null;
-              const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
+              const minEntrySizeUsd = minEntrySizeUsdFor(portfolioValueUsd);
               if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
               const sizeUsd = decision.positionSizeUsd ?? 0;
-              const capDetail = minTicketCapDetail(config, minEntrySizeUsd, portfolioValueUsd);
+              const capDetail = minTicketCapDetail(config, portfolioValueUsd);
               const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;
               yield* audit
                 .recordDecision({
@@ -18085,7 +18116,7 @@ export const program = Effect.gen(function* () {
                     freeSolLamports: entrySolBudgetLamports,
                     solPriceUsd: entrySolPriceUsd,
                     poolHasSolLeg: hasNativeSolLeg(pool),
-                    minSizeUsd: effectiveEntryMinSizeUsd,
+                    minSizeUsd: minEntrySizeUsdFor(portfolioValueUsd),
                     minEntryLamports: solMinEntryLamports,
                     wrapBufferLamports: solWrapBufferLamports,
                   })

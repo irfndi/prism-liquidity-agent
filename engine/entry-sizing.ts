@@ -50,6 +50,47 @@ export function effectiveMinEntrySizeUsd(
   return Math.max(base, min);
 }
 
+function nonNegativeFinite(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/**
+ * Effective min-ticket floor: max(static MIN_ENTRY_SIZE_USD, equity ×
+ * MIN_ENTRY_SIZE_PCT). The percentage term keeps the floor proportional to
+ * fund growth; 0/absent pct preserves the static behavior exactly.
+ */
+export function dynamicMinEntrySizeUsd(input: {
+  readonly equityUsd: number | null | undefined;
+  readonly minEntrySizeUsd?: number | null | undefined;
+  readonly minEntrySizePct?: number | null | undefined;
+}): number {
+  const staticMin = nonNegativeFinite(input.minEntrySizeUsd);
+  const pct = nonNegativeFinite(input.minEntrySizePct);
+  const equity = nonNegativeFinite(input.equityUsd);
+  const dynamicMin = pct > 0 && equity > 0 ? equity * pct : 0;
+  return Math.max(staticMin, dynamicMin);
+}
+
+/**
+ * Effective max-ticket ceiling: min(static MAX_ENTRY_SIZE_USD, equity ×
+ * MAX_ENTRY_SIZE_PCT). The static value remains an absolute safety ceiling;
+ * 0/absent pct preserves the static behavior exactly.
+ */
+export function dynamicMaxEntrySizeUsd(input: {
+  readonly equityUsd: number | null | undefined;
+  readonly maxEntrySizeUsd: number;
+  readonly maxEntrySizePct?: number | null | undefined;
+}): number {
+  const staticMax =
+    Number.isFinite(input.maxEntrySizeUsd) && input.maxEntrySizeUsd > 0
+      ? input.maxEntrySizeUsd
+      : ENTRY_SIZE_CAP_USD;
+  const pct = nonNegativeFinite(input.maxEntrySizePct);
+  const equity = nonNegativeFinite(input.equityUsd);
+  const dynamicMax = pct > 0 && equity > 0 ? equity * pct : Number.POSITIVE_INFINITY;
+  return Math.min(staticMax, dynamicMax);
+}
+
 export interface EntrySizeInput {
   readonly walletBalanceUsd: number;
   readonly tvlUsd: number;

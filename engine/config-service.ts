@@ -1031,6 +1031,16 @@ export interface AppConfig {
    *  audited [min-ticket] decision — sizes are never raised to meet it.
    *  On-chain taxonomy: sub-$10 PF 0.58, $10–25 PF 0.77, $25–100 PF 1.03. */
   readonly minEntrySizeUsd?: number;
+  /** Dynamic min-ticket floor as a fraction of current portfolio equity
+   *  (default 0 = off). Effective minimum is max(MIN_ENTRY_SIZE_USD,
+   *  MIN_ENTRY_SIZE_PCT × equity, dust floor), so sizing follows fund growth
+   *  instead of a static dollar ticket. */
+  readonly minEntrySizePct?: number;
+  /** Dynamic entry-size ceiling as a fraction of current portfolio equity
+   *  (default 0 = off). Effective ceiling is min(MAX_ENTRY_SIZE_USD,
+   *  MAX_ENTRY_SIZE_PCT × equity); the static value remains an absolute
+   *  safety ceiling. */
+  readonly maxEntrySizePct?: number;
   /** AX-X exit-impact probe master switch (default true). Hot-window and
    *  runner/launch ENTERs quote a Jupiter sell of the worst-case exit leg;
    *  a quote failure/unpriceable leg proceeds fail-open. */
@@ -1500,6 +1510,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
   "MAX_CONSECUTIVE_EXECUTION_FAILURES",
   "MAX_DAILY_DRAWDOWN_PCT",
+  "MAX_ENTRY_SIZE_PCT",
   "MAX_ENTRY_SIZE_USD",
   "MAX_MARKET_DATA_AGE_MS",
   "MAX_OOR_COOLDOWN_EXITS",
@@ -1516,6 +1527,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "METEORA_POOLS_URL",
   "MIN_BIN_UTILIZATION",
   "MIN_COMPOUND_FEES_USD",
+  "MIN_ENTRY_SIZE_PCT",
   "MIN_ENTRY_SIZE_USD",
   "MIN_FEE_IL_RATIO",
   "MIN_POOL_TVL_USD",
@@ -2576,6 +2588,10 @@ const loadConfig = Effect.gen(function* () {
   );
   // AX-X min ticket: 0 = disabled (preserves legacy behavior exactly).
   const minEntrySizeUsd = yield* validatedNumber("MIN_ENTRY_SIZE_USD", 0, 0, 100_000);
+  // Dynamic ticket bounds: fractions of current equity; 0 = off (static
+  // MIN_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_USD behavior unchanged).
+  const minEntrySizePct = yield* validatedNumber("MIN_ENTRY_SIZE_PCT", 0, 0, 1);
+  const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0, 1);
   // AX-X exit-impact probe (hot-window/runner lanes): quote-only, fail-open.
   const exitImpactEnabled = yield* validatedBoolean("EXIT_IMPACT_ENABLED", true);
   const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
@@ -3905,8 +3921,10 @@ const loadConfig = Effect.gen(function* () {
     normalLaneMaxOpenPositions,
     maxPositionsPerPool,
     maxEntrySizeUsd,
+    maxEntrySizePct,
     entrySizeFloorUsd,
     minEntrySizeUsd,
+    minEntrySizePct,
     exitImpactEnabled,
     exitImpactMaxPct,
     solMinEntryLamports,
