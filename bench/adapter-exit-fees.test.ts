@@ -17,7 +17,7 @@ import {
   atomicToUnits,
   type MeteoraDlmmClient,
 } from "../engine/adapter-service.js";
-import { ConfigService } from "../engine/config-service.js";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
@@ -213,7 +213,9 @@ const createFakeDlmm = async () => {
 const walletKeypair = Keypair.generate();
 const walletPrivateKey = bs58.encode(walletKeypair.secretKey);
 
-function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {
+function makeAdapterLayer(
+  overrides: Partial<AppConfig> = {},
+): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
     ConfigService,
     defaultAppConfig({
@@ -224,6 +226,7 @@ function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {
       autoUpdate: false,
       paperTrading: false,
       solPriceUsd: 150,
+      ...overrides,
     }),
   );
   const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
@@ -234,10 +237,13 @@ function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {
   ) as Layer.Layer<AdapterService, never, never>;
 }
 
-async function runWithAdapter<A, E>(effect: Effect.Effect<A, E, AdapterService>): Promise<A> {
+async function runWithAdapter<A, E>(
+  effect: Effect.Effect<A, E, AdapterService>,
+  overrides: Partial<AppConfig> = {},
+): Promise<A> {
   return Effect.runPromise(
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-    Effect.provide(effect, makeAdapterLayer()) as Effect.Effect<A, E, never>,
+    Effect.provide(effect, makeAdapterLayer(overrides)) as Effect.Effect<A, E, never>,
   );
 }
 
@@ -509,6 +515,97 @@ describe("AdapterService.exitPosition accounting", () => {
       expect(result.withdrawnUsd).toBeNull();
       expect(result.withdrawnUsd).not.toBeCloseTo(630, 6);
       expect(result.pendingFeeUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("nulls directLegProceedsUsd when the stablecoin leg is unmeasured while keeping withdrawal results (BR #423)", async () => {
+    let closed = false;
+    dlmmState.current = makeSolUsdcFakeDlmm({
+      positionData: makePositionData({
+        totalXAmount: "2000000000",
+        totalXAmountExcludeTransferFee: new BN(2_000_000_000),
+        totalYAmount: "300000000",
+        totalYAmountExcludeTransferFee: new BN(300_000_000),
+      }),
+    });
+    dlmmState.current.removeLiquidity.mockImplementation(async () => {
+      closed = true;
+      return [makeTx()];
+    });
+    mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getBalance").mockImplementation(async () =>
+      closed ? 3_000_000_000 : 1_000_000_000,
+    );
+    vi.spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockRejectedValue(
+      new Error("spl enumeration unavailable"),
+    );
+    const restore = mockPrices({
+      [SOL_MINT]: 100,
+      [USDC_MINT]: 1,
+    });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.exitPosition(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+        { stablecoinMints: new Set([USDC_MINT]) },
+      );
+      // Withdrawal atomics remain the existing snapshot fallback (unchanged).
+      expect(result.withdrawnXAtomic).toBe("2000000000");
+      expect(result.withdrawnYAtomic).toBe("300000000");
+      // But the stablecoin leg is unmeasured, so direct-leg proceeds fail closed.
+      expect(result.directLegProceedsUsd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("excludes a swept SOL reward from directLegProceedsUsd (no double count with its job)", async () => {
+    let closed = false;
+    const baseFake = makeFakeDlmm({
+      positionData: makePositionData({
+        rewardOneExcludeTransferFee: new BN(250_000_000),
+      }),
+    });
+    dlmmState.current = {
+      ...baseFake,
+      lbPair: {
+        ...baseFake.lbPair,
+        rewardInfos: [
+          { mint: new PublicKey(SOL_MINT), vault: Keypair.generate().publicKey },
+          baseFake.lbPair.rewardInfos[1]!,
+        ],
+      },
+    };
+    dlmmState.current.removeLiquidity.mockImplementation(async () => {
+      closed = true;
+      return [makeTx()];
+    });
+    mockRpcSendPipeline();
+    // Native delta = 0.012167 SOL rent refund + 0.25 SOL swept reward.
+    vi.spyOn(Connection.prototype, "getBalance").mockImplementation(async () =>
+      closed ? 1_000_000_000 + 12_167_000 + 250_000_000 : 1_000_000_000,
+    );
+    vi.spyOn(Connection.prototype, "getParsedTokenAccountsByOwner").mockRejectedValue(
+      new Error("spl enumeration unavailable"),
+    );
+    const restore = mockPrices({
+      [TOKEN_X.toBase58()]: 150,
+      [TOKEN_Y.toBase58()]: 1,
+      [SOL_MINT]: 100,
+    });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.exitPosition(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      expect(result.sweptRewards?.[0]?.mint).toBe(SOL_MINT);
+      expect(result.directLegProceedsUsd).toBeCloseTo(1.2167, 8);
     } finally {
       restore();
     }

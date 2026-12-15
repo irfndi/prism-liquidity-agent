@@ -306,4 +306,71 @@ describe("computeDirectLegProceedsUsd", () => {
     });
     expect(result).toBeCloseTo(1.2167, 8);
   });
+
+  it("nulls the total when a stablecoin leg is unmeasured (SDK snapshot fallback)", () => {
+    // SPL enumeration failed: the USDC leg came from the SDK snapshot and can
+    // understate the actual credit, so the direct-leg total must stay NULL.
+    expect(computeDirectLegProceedsUsd({ ...claudiaInput, withdrawnYMeasured: false })).toBeNull();
+  });
+
+  it("keeps measured results unchanged and ignores provenance on non-stable job-sold legs", () => {
+    expect(
+      computeDirectLegProceedsUsd({
+        ...claudiaInput,
+        withdrawnXMeasured: false,
+        withdrawnYMeasured: true,
+      }),
+    ).toBeCloseTo(6.72724 + 1.2167, 8);
+  });
+
+  it("excludes a same-mint swept SOL reward from the native delta (non-SOL-quoted pool)", () => {
+    // Native delta = $1.2167 rent refund + 0.5 SOL reward ($50). The SOL reward
+    // is settled by its own job, so it must not also ride the direct total.
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      afterNativeSol: 1_000_000_000n + 12_167_000n + 500_000_000n,
+      solRewardAtomic: "500000000",
+      sweptRewards: [{ mint: SOL_MINT, amountUsd: 50 }],
+    });
+    expect(result).toBeCloseTo(6.72724 + 1.2167, 8);
+  });
+
+  it("excludes a SOL reward on a SOL-quoted pool and counts the SOL leg + stable leg once", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 1_000_000_000n + 480_000_000n + 10_000_000n,
+      solSnapshotAtomic: "480000000",
+      tokenXMint: SOL_MINT,
+      tokenYMint: USDC,
+      withdrawnXAtomic: "480000000",
+      withdrawnYAtomic: "5000000",
+      decimalsX: 9,
+      priceX: 100,
+      solRewardAtomic: "10000000",
+      sweptRewards: [{ mint: SOL_MINT, amountUsd: 1 }],
+    });
+    // 0.48 SOL leg + $5 USDC; the 0.01 SOL reward is excluded (own job).
+    expect(result).toBeCloseTo(48 + 5, 8);
+  });
+
+  it("falls back to priced swept SOL rewards for legacy direct callers without solRewardAtomic", () => {
+    const result = computeDirectLegProceedsUsd({
+      ...claudiaInput,
+      afterNativeSol: 1_000_000_000n + 12_167_000n + 500_000_000n,
+      sweptRewards: [{ mint: SOL_MINT, amountUsd: 50 }],
+    });
+    expect(result).toBeCloseTo(6.72724 + 1.2167, 8);
+  });
+
+  it("nulls the total when the swept SOL reward exceeds the native delta", () => {
+    expect(
+      computeDirectLegProceedsUsd({
+        ...claudiaInput,
+        afterNativeSol: 1_000_000_000n + 12_167_000n,
+        solRewardAtomic: "500000000",
+        sweptRewards: [{ mint: SOL_MINT, amountUsd: 50 }],
+      }),
+    ).toBeNull();
+  });
 });

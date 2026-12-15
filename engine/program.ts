@@ -10160,6 +10160,7 @@ export const program = Effect.gen(function* () {
           settlementMaxPendingMs: autonomousExecution.settlementMaxPendingMs,
           settlementDustUsd: autonomousExecution.settlementDustUsd,
           now: settlementNow,
+          stablecoinMints: config.stablecoinMints,
         });
         const persistedOrphanJobs = yield* persistSweptSettlementJobs(db, orphanJobs);
         settlementJobs.push(...persistedOrphanJobs);
