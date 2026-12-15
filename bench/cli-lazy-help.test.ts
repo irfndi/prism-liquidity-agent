@@ -52,6 +52,7 @@ import { telemetryCommand } from "../cli/telemetry.js";
 import { configCommand } from "../cli/config.js";
 import { registerPnlAuditCommand } from "../cli/pnl-audit.js";
 import { registerScanDiagCommand } from "../cli/scan-diag.js";
+import { raydiumCommand } from "../cli/raydium.js";
 import { registerExplorerCommands } from "../cli/explorer.js";
 import { forensicsCommand } from "../cli/forensics.js";
 import { backupCommand, restoreCommand } from "../cli/backup.js";
@@ -102,6 +103,7 @@ function buildFullProgram(): Command {
   program.addCommand(configCommand);
   registerPnlAuditCommand(program);
   registerScanDiagCommand(program);
+  program.addCommand(raydiumCommand);
   registerExplorerCommands(program);
   program.addCommand(forensicsCommand);
   program.addCommand(backupCommand);

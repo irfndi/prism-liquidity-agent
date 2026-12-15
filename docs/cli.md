@@ -284,6 +284,22 @@ prism pool 5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6
 prism pool <address> --limit 25 --json
 ```
 
+### `prism raydium [address]`
+
+Read-only Raydium market data/discovery (no trading execution, no wallet):
+keyless Raydium API v3 provider with DexScreener age/USD-price enrichment,
+paced, cached, and fail-open. Lists the top Raydium pools or inspects one pool
+(venue/protocol, token mints/symbols/decimals, TVL, 24h volume/fees, APR,
+fee/tick basics, pool age). `--stored` reads the latest snapshots written by
+the opt-in engine radar (`RAYDIUM_RADAR_ENABLED=true`) from the isolated
+`raydium_pool_snapshots` table.
+
+```bash
+prism raydium --top 20
+prism raydium 7DF8soLq55dX77YJEbr2tAzHqNZ745Fo94zCtqfeYoRJ
+prism raydium --stored --json
+```
+
 ### `prism lp <address>`
 
 Any wallet's open DLMM positions: ranges, live USD marks (null when a leg

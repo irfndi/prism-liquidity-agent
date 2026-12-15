@@ -303,6 +303,10 @@ that profile vs the mass features above).
 | `LAUNCH_TIMEBOX_HOURS` | `6` | See `engine/config-service.ts` |
 | `LAUNCH_VOLUME_DECAY_EXIT_PCT` | `0.1` | See `engine/config-service.ts` |
 | `LAUNCH_WASH_FORENSICS_ENABLED` | `false` | See `engine/config-service.ts` |
+| `RAYDIUM_RADAR_ENABLED` | `false` | Opt-in read-only Raydium observability radar: periodically fetches top Raydium pools (Raydium API v3 + DexScreener age enrichment) and persists normalized observations in the isolated `raydium_pool_snapshots` table. Never adds Raydium pools to the scan set, risk gates, or execution paths; no Raydium trading exists. |
+| `RAYDIUM_RADAR_REFRESH_INTERVAL_MS` | `300000` | How often the read-only Raydium radar refreshes/persists snapshots (min 10000 ms). |
+| `RAYDIUM_RADAR_TOP_K` | `20` | Top Raydium pools fetched per read-only radar refresh (1–100). |
+| `RAYDIUM_API_URL` | `` | Base-URL override for the Raydium API v3 client (keyless read-only market data); empty = built-in default `https://api-v3.raydium.io`. |
 
 
 ### Remaining keys (grouped completeness table)

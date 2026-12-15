@@ -315,6 +315,19 @@ const GROUPS: readonly CommandGroup[] = [
     }),
   },
   {
+    tokens: ["raydium"],
+    stubs: [
+      {
+        name: "raydium",
+        args: "[address]",
+        options: true,
+        description:
+          "Read-only Raydium market data: top pools, one pool, or stored radar snapshots",
+      },
+    ],
+    load: exported(async () => [(await import("./raydium.js")).raydiumCommand]),
+  },
+  {
     tokens: ["pool", "lp", "share"],
     stubs: [
       {
