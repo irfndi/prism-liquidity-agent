@@ -361,6 +361,46 @@ export interface RaydiumPoolSnapshot {
   readonly statsSource: string;
 }
 
+/**
+ * Paper-only Orca Whirlpool simulated position (isolated ledger; never live).
+ * Symbols/decimals are nullable: the Orca API may omit them, and the lane
+ * fails closed (no admission) when decimals are unknown — a fabricated
+ * decimal assumption would silently rescale the native price.
+ */
+export interface OrcaPaperPositionRecord {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly venue: "orca-whirlpool";
+  readonly pairName: string;
+  readonly tokenXMint: string;
+  readonly tokenXSymbol: string | null;
+  readonly tokenXDecimals: number | null;
+  readonly tokenYMint: string;
+  readonly tokenYSymbol: string | null;
+  readonly tokenYDecimals: number | null;
+  readonly entryPriceNative: number;
+  /** Quote-token (tokenY) USD price captured at entry; null when unknown. */
+  readonly entryQuotePriceUsd: number | null;
+  readonly entryTick: number | null;
+  readonly lowerTick: number | null;
+  readonly upperTick: number | null;
+  readonly tickSpacing: number | null;
+  readonly lowerPrice: number;
+  readonly upperPrice: number;
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesUsd: number;
+  readonly entryFeeAprPct: number | null;
+  readonly entryTvlUsd: number;
+  readonly entryFeeRatePpm: number | null;
+  readonly entryPoolAgeHours: number | null;
+  readonly openedAt: number;
+  readonly lastAccruedAt: number;
+  readonly closedAt: number | null;
+  readonly closeReason: string | null;
+  readonly realizedPnlUsd: number | null;
+}
+
 /** Paper-only Raydium CLMM simulated position (isolated ledger; never live). */
 export interface RaydiumPaperPositionRecord {
   readonly positionId: string;

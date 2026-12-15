@@ -232,6 +232,7 @@ import {
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
+  OrcaMarketService,
   RaydiumMarketService,
   GeckoTerminalService,
   DexScreenerService,
@@ -242,6 +243,7 @@ import {
   type MeteoraPoolStats,
   type DbApi,
   type MemoryApi,
+  type OrcaMarketApi,
   type RaydiumMarketApi,
   type RiskResult,
   type ScreenedPool,
@@ -271,6 +273,12 @@ import {
   raydiumPaperConfigFrom,
   summarizeRaydiumPaperBook,
 } from "./raydium-paper-service.js";
+import { OrcaMarketLive, type OrcaPoolObservation } from "./orca-market-service.js";
+import {
+  evaluateOrcaPaperLane,
+  orcaPaperConfigFrom,
+  summarizeOrcaPaperBook,
+} from "./orca-paper-service.js";
 import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -316,6 +324,7 @@ import type {
   PoolMetrics,
   PoolSnapshot,
   PoolState,
+  OrcaPaperPositionRecord,
   Position,
   RaydiumPaperPositionRecord,
   RebalanceParams,
@@ -2115,6 +2124,7 @@ type AllServices =
   | GeckoTerminalService
   | DexScreenerService
   | RaydiumMarketService
+  | OrcaMarketService
   | PythPriceService
   | AlertService
   | CopySignalService;
@@ -2219,7 +2229,9 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged11d = Layer.merge(merged11c, DexScreenerLive);
   const raydiumMarket = Layer.provide(RaydiumMarketLive, configLayer);
   const merged11e = Layer.merge(merged11d, raydiumMarket);
-  const merged11f = Layer.merge(merged11e, pythPrice);
+  const orcaMarket = Layer.provide(OrcaMarketLive, configLayer);
+  const merged11e2 = Layer.merge(merged11e, orcaMarket);
+  const merged11f = Layer.merge(merged11e2, pythPrice);
 
   const agentStateLayer = buildAgentStateLayer();
 
@@ -7450,6 +7462,9 @@ export const program = Effect.gen(function* () {
   // existing test layers without it still run; when absent the opt-in
   // observability radar is a no-op. Never consumed by decision/risk code.
   const raydiumMarketOption = yield* Effect.serviceOption(RaydiumMarketService);
+  // Read-only Orca Whirlpool market surface: optional like Raydium; consumed
+  // ONLY by the opt-in paper-only Orca lane. Never decision/risk/execution.
+  const orcaMarketOption = yield* Effect.serviceOption(OrcaMarketService);
   const alertSvc = yield* AlertService;
   const copySignalsOption = yield* Effect.serviceOption(CopySignalService);
 
@@ -10412,6 +10427,180 @@ export const program = Effect.gen(function* () {
       yield* Effect.forkChild(refresh, { startImmediately: true });
     });
 
+  // ─── Orca paper-only Whirlpool lane (simulation; NO live execution) ─────
+  // Opt-in prototype guarded by BOTH ORCA_PAPER_ENABLED=true and
+  // PAPER_TRADING=true. Reads Orca observations via the read-only service,
+  // advances simulated positions in the isolated `orca_paper_positions`
+  // ledger, and never touches wallet, live adapter, Meteora positions,
+  // paper cash, risk gates, Meteora audit decisions, or the Raydium book.
+  function resolveOrcaPaperObservations(
+    orcaMarket: OrcaMarketApi,
+    existingPositions: ReadonlyArray<OrcaPaperPositionRecord>,
+    topK: number,
+  ): Effect.Effect<ReadonlyArray<OrcaPoolObservation>, never> {
+    return Effect.gen(function* () {
+      const observationsByPool = new Map<string, OrcaPoolObservation>();
+      const configuredPools = config.orcaPaperPools ?? [];
+      if (configuredPools.length > 0) {
+        for (const poolAddress of configuredPools) {
+          const fresh = yield* orcaMarket.getPool(poolAddress);
+          if (fresh !== null) observationsByPool.set(fresh.poolAddress, fresh);
+        }
+      } else {
+        const topPools = yield* orcaMarket.getTopPools(topK);
+        for (const pool of topPools) observationsByPool.set(pool.poolAddress, pool);
+      }
+      for (const position of existingPositions) {
+        if (position.closedAt !== null || observationsByPool.has(position.poolAddress)) continue;
+        const fresh = yield* orcaMarket.getPool(position.poolAddress);
+        if (fresh !== null) observationsByPool.set(fresh.poolAddress, fresh);
+      }
+      return [...observationsByPool.values()];
+    });
+  }
+
+  function persistOrcaPaperRows(
+    rows: ReadonlyArray<OrcaPaperPositionRecord>,
+  ): Effect.Effect<
+    { readonly saved: ReadonlyArray<OrcaPaperPositionRecord>; readonly failed: number },
+    never
+  > {
+    return Effect.gen(function* () {
+      const saved: OrcaPaperPositionRecord[] = [];
+      let failed = 0;
+      for (const row of rows) {
+        const result = yield* Effect.result(db.saveOrcaPaperPosition(row));
+        if (result._tag === "Success") saved.push(row);
+        else failed += 1;
+      }
+      if (failed > 0) {
+        logger.warn("Orca paper lane: failed to persist paper rows", {
+          failed,
+          total: rows.length,
+        });
+      }
+      return { saved, failed };
+    });
+  }
+
+  function logOrcaPaperChanges(
+    changes: ReturnType<typeof evaluateOrcaPaperLane>,
+    savedRows: ReadonlyArray<OrcaPaperPositionRecord>,
+    existingPositions: ReadonlyArray<OrcaPaperPositionRecord>,
+  ): void {
+    const savedIds = new Set(savedRows.map((row) => row.positionId));
+    const book = [
+      ...existingPositions.filter((position) => !savedIds.has(position.positionId)),
+      ...savedRows,
+    ];
+    const summary = summarizeOrcaPaperBook(book);
+    logger.info("Orca paper", {
+      opened: changes.openedPositions
+        .filter((position) => savedIds.has(position.positionId))
+        .map((position) => ({
+          positionId: position.positionId,
+          pool: position.poolAddress,
+          pair: position.pairName,
+          depositedUsd: position.depositedUsd,
+          entryPriceNative: position.entryPriceNative,
+        })),
+      closed: changes.closed
+        .filter((closed) => savedIds.has(closed.positionId))
+        .map((closed) => ({
+          positionId: closed.positionId,
+          pool: closed.poolAddress,
+          reason: closed.reason,
+          realizedPnlUsd: closed.realizedPnlUsd,
+          closeCostsUsd: closed.closeCostsUsd,
+        })),
+      summary: {
+        openPositions: summary.openPositions,
+        openUnrealizedPnlUsd: summary.openUnrealizedPnlUsd,
+        realizedPnlUsd: summary.realizedPnlUsd,
+      },
+    });
+  }
+
+  let lastOrcaPaperRefreshAt = 0;
+  let orcaPaperRefreshInFlight = false;
+  const refreshOrcaPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (orcaMarketOption._tag !== "Some") return;
+      const readResult = yield* Effect.result(db.getOrcaPaperPositions());
+      if (readResult._tag === "Failure") {
+        // Never reset the book to empty on a read failure: that would restore
+        // full virtual cash and free slots while real rows still exist.
+        logger.warn("Orca paper lane skipped: could not read paper book", {
+          error: String(readResult.failure),
+        });
+        return;
+      }
+      const existingPositions = readResult.success;
+      const topK = Math.trunc(config.orcaPaperTopK ?? 20);
+      const observations = yield* resolveOrcaPaperObservations(
+        orcaMarketOption.value,
+        existingPositions,
+        topK,
+      );
+      if (observations.length === 0) {
+        logger.warn(
+          "Orca paper lane: no observations returned — evaluating stored marks for exits only",
+        );
+      }
+      const changes = evaluateOrcaPaperLane({
+        now,
+        config: orcaPaperConfigFrom(config, intervalMs),
+        positions: existingPositions,
+        observations,
+      });
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      const activeSaved = yield* persistOrcaPaperRows(changes.activeUpdates);
+      const closedSaved = yield* persistOrcaPaperRows(changes.closedPositions);
+      let openedSaved: ReadonlyArray<OrcaPaperPositionRecord> = [];
+      if (closedSaved.failed > 0) {
+        if (changes.openedPositions.length > 0) {
+          logger.warn("Orca paper lane: skipping new entries because close persistence failed", {
+            failedCloses: closedSaved.failed,
+            skippedEntries: changes.openedPositions.length,
+          });
+        }
+      } else {
+        const result = yield* persistOrcaPaperRows(changes.openedPositions);
+        openedSaved = result.saved;
+      }
+      const savedRows = [...activeSaved.saved, ...closedSaved.saved, ...openedSaved];
+      if (savedRows.length > 0) {
+        logOrcaPaperChanges(changes, savedRows, existingPositions);
+      }
+    });
+  const scheduleOrcaPaperRefresh = (now: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (config.orcaPaperEnabled !== true) return;
+      if (orcaPaperRefreshInFlight) return;
+      const intervalMs = Math.max(config.orcaPaperRefreshIntervalMs ?? 60_000, 10_000);
+      if (now - lastOrcaPaperRefreshAt < intervalMs) return;
+      lastOrcaPaperRefreshAt = now;
+      if (config.paperTrading !== true) {
+        logger.warn("Orca paper lane skipped: PAPER_TRADING=false (paper-only prototype)");
+        return;
+      }
+      if (orcaMarketOption._tag !== "Some") {
+        logger.warn("Orca paper lane: service not provided — skipping");
+        return;
+      }
+      orcaPaperRefreshInFlight = true;
+      const refresh = refreshOrcaPaperLane(now, intervalMs).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            orcaPaperRefreshInFlight = false;
+          }),
+        ),
+      );
+      yield* Effect.forkChild(refresh, { startImmediately: true });
+    });
+
   // Daily retention block shared by finalizing cycles and the empty-scan
   // early return. Prunes expired memories, both snapshot tables (Meteora +
   // isolated Raydium), and old audit rows at most once per day.
@@ -11402,6 +11591,7 @@ export const program = Effect.gen(function* () {
         yield* runDueSnapshotRetention(Date.now());
         yield* refreshRaydiumRadar(Date.now());
         yield* scheduleRaydiumPaperRefresh(Date.now());
+        yield* scheduleOrcaPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         return;
       }
@@ -11441,6 +11631,7 @@ export const program = Effect.gen(function* () {
       // consume the new-pool scan-cycle budget.
       yield* refreshRaydiumRadar(Date.now());
       yield* scheduleRaydiumPaperRefresh(Date.now());
+      yield* scheduleOrcaPaperRefresh(Date.now());
     }).pipe(
       Effect.ensuring(
         Effect.promise(async () => {

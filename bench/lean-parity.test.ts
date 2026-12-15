@@ -36,6 +36,7 @@ import {
   type TaExhaustionPolicy,
 } from "../engine/ta-exhaustion.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
+import { USDC_MINT } from "../engine/constants.js";
 import { computeNetRealizedPnlUsd, hasMeasuredEntryOverhead } from "../engine/pnl.js";
 import { ledgerPricingUnresolved } from "../engine/program.js";
 import {
@@ -62,6 +63,7 @@ import {
   type ActionType,
   type AgentDecision,
   type PoolMetrics,
+  type OrcaPaperPositionRecord,
   type Position,
   type RaydiumPaperPositionRecord,
 } from "../engine/types.js";
@@ -91,6 +93,13 @@ import {
   type RaydiumPaperConfig,
 } from "../engine/raydium-paper-service.js";
 import { parseRaydiumPool, type RaydiumPoolObservation } from "../engine/raydium-market-service.js";
+import {
+  evaluateOrcaPaperExit,
+  hasPositiveActiveLiquidity,
+  isOrcaPaperCandidate,
+  type OrcaPaperConfig,
+} from "../engine/orca-paper-service.js";
+import type { OrcaPoolObservation } from "../engine/orca-market-service.js";
 import {
   ANTHROPIC_SKYNET_CPMM_POOL,
   RBLX_SOL_CLMM_POOL,
@@ -3247,5 +3256,285 @@ describeIf("lean parity raydium paper lane", () => {
       ].join(", ");
       expect(runLeanNat(`K.raydium_close_costs_c(${args})`)).toBe(BigInt(Math.round(ts * 100)));
     }
+  });
+});
+
+// ── Orca paper-only Whirlpool lane parity ────────────────────────────────────
+// Real TS sources of truth: isOrcaPaperCandidate / evaluateOrcaPaperExit
+// (engine/orca-paper-service.ts) against the orca_* kernels (gate, admission
+// incl. known-decimals/active-liquidity/safety projections, exit precedence,
+// close costs, realized gain/loss). The bookkeeping kernels deliberately
+// mirror the Raydium lane; gate e2e coverage lives in
+// bench/orca-paper-e2e.test.ts. Projections match the Raydium section.
+describeIf("lean parity orca paper lane", () => {
+  const orBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const ORCA_NOW = 2_000_000;
+  const orcaFloors: Pick<OrcaPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours"> = {
+    minTvlUsd: 20_000,
+    minFeeAprPct: 50,
+    minPoolAgeHours: 24,
+  };
+  const orcaExitConfig: Pick<OrcaPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs"> = {
+    takeProfitPct: 0.1,
+    stopLossPct: 0.15,
+    maxHoldMs: 43_200_000,
+  };
+
+  function orObs(overrides: Partial<OrcaPoolObservation> = {}): OrcaPoolObservation {
+    return {
+      protocol: "orca",
+      venue: "orca-whirlpool",
+      poolAddress: "OrcaParityPool111111111111111111111111111111",
+      pairName: "SOL/USDC",
+      tokenX: { mint: "So11111111111111111111111111111111111111112", symbol: "SOL", decimals: 9 },
+      tokenY: {
+        mint: USDC_MINT,
+        symbol: "USDC",
+        decimals: 6,
+      },
+      tvlUsd: 500_000,
+      volume24hUsd: 100_000,
+      fees24hUsd: 500,
+      feeAprPct: 800,
+      feeRatePpm: 400,
+      tickSpacing: 4,
+      currentTick: 0,
+      sqrtPriceX64: "18446744073709551616",
+      activeLiquidity: "253850031014081",
+      adaptiveFee: false,
+      hasWarning: false,
+      warnings: [],
+      priceNative: 100,
+      tokenXPriceUsd: 1,
+      tokenYPriceUsd: 100,
+      poolCreatedAtMs: null,
+      poolAgeHours: 96,
+      observedAt: ORCA_NOW,
+      statsSource: "orca-api-v2",
+      ...overrides,
+    };
+  }
+
+  function orPosition(overrides: Partial<OrcaPaperPositionRecord> = {}): OrcaPaperPositionRecord {
+    return {
+      positionId: "orca-paper-parity",
+      poolAddress: "OrcaParityPool111111111111111111111111111111",
+      venue: "orca-whirlpool",
+      pairName: "SOL/USDC",
+      tokenXMint: "So11111111111111111111111111111111111111112",
+      tokenXSymbol: "SOL",
+      tokenXDecimals: 9,
+      tokenYMint: USDC_MINT,
+      tokenYSymbol: "USDC",
+      tokenYDecimals: 6,
+      entryPriceNative: 100,
+      entryQuotePriceUsd: null,
+      entryTick: 0,
+      lowerTick: null,
+      upperTick: null,
+      tickSpacing: 4,
+      lowerPrice: 85,
+      upperPrice: 115,
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      cumulativeFeesUsd: 0,
+      entryFeeAprPct: 800,
+      entryTvlUsd: 500_000,
+      entryFeeRatePpm: 400,
+      entryPoolAgeHours: 96,
+      openedAt: 1_000_000,
+      lastAccruedAt: 1_000_000,
+      closedAt: null,
+      closeReason: null,
+      realizedPnlUsd: null,
+      ...overrides,
+    };
+  }
+
+  function orFinitePositive(value: number | null | undefined): boolean {
+    return value !== null && value !== undefined && Number.isFinite(value) && value > 0;
+  }
+
+  function orUsable(value: number | null): boolean {
+    return value !== null && Number.isFinite(value) && value >= 0;
+  }
+
+  function orIsSafe(observation: OrcaPoolObservation): boolean {
+    return (
+      observation.hasWarning !== true && !observation.warnings.some((w) => w.includes("blocked"))
+    );
+  }
+
+  function orTvlCents(observation: OrcaPoolObservation): number {
+    return observation.tvlUsd !== null && Number.isFinite(observation.tvlUsd)
+      ? Math.round(Math.max(0, observation.tvlUsd) * 100)
+      : 0;
+  }
+
+  function orFeeRateUsable(observation: OrcaPoolObservation): boolean {
+    return (
+      observation.feeRatePpm !== null &&
+      Number.isFinite(observation.feeRatePpm) &&
+      observation.feeRatePpm >= 0
+    );
+  }
+
+  function orCandidateLean(
+    observation: OrcaPoolObservation,
+    config: Pick<OrcaPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours">,
+  ): boolean {
+    const feeApr = observation.feeAprPct;
+    const feeAprKnown = orUsable(feeApr);
+    const age = observation.poolAgeHours;
+    const ageKnown = orUsable(age);
+    const args = [
+      orBool(observation.venue === "orca-whirlpool"),
+      orBool(orFinitePositive(observation.priceNative)),
+      orBool(orFinitePositive(observation.tickSpacing)),
+      orBool(observation.currentTick !== null && Number.isSafeInteger(observation.currentTick)),
+      orBool(orFeeRateUsable(observation)),
+      orBool(observation.tokenX.decimals !== null && observation.tokenY.decimals !== null),
+      orBool(hasPositiveActiveLiquidity(observation.activeLiquidity)),
+      orBool(orIsSafe(observation)),
+      orBool(observation.volume24hUsd !== null && observation.volume24hUsd > 0),
+      orBool(feeAprKnown),
+      orBool(ageKnown),
+      `${orTvlCents(observation)}n`,
+      `${feeAprKnown && feeApr !== null ? Math.round(feeApr * 100) : 0}n`,
+      `${ageKnown && age !== null ? Math.round(age * 100) : 0}n`,
+      `${Math.round(config.minTvlUsd * 100)}n`,
+      `${Math.round(config.minFeeAprPct * 100)}n`,
+      `${Math.round(config.minPoolAgeHours * 100)}n`,
+    ].join(", ");
+    return runLeanBool(`K.orca_candidate_admitted(${args})`);
+  }
+
+  it("lane gate runs iff enabled AND paper trading", () => {
+    const tsRuns = (enabled: boolean, paper: boolean): boolean =>
+      enabled === true && paper === true;
+    for (const [enabled, paper] of [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const) {
+      expect(runLeanBool(`K.orca_paper_runs(${orBool(enabled)}, ${orBool(paper)})`)).toBe(
+        tsRuns(enabled, paper),
+      );
+    }
+  });
+
+  it("candidate admission matches isOrcaPaperCandidate incl. Whirlpool guards", () => {
+    const vectors: ReadonlyArray<{
+      readonly observation: OrcaPoolObservation;
+      readonly expected: boolean;
+    }> = [
+      { observation: orObs(), expected: true },
+      { observation: orObs({ currentTick: 1.5 }), expected: false },
+      { observation: orObs({ tvlUsd: 19_999.99 }), expected: false },
+      { observation: orObs({ tvlUsd: 20_000 }), expected: true },
+      { observation: orObs({ feeAprPct: 49.99 }), expected: false },
+      { observation: orObs({ feeAprPct: null }), expected: false },
+      { observation: orObs({ poolAgeHours: 23.99 }), expected: false },
+      { observation: orObs({ poolAgeHours: null }), expected: false },
+      { observation: orObs({ volume24hUsd: 0 }), expected: false },
+      { observation: orObs({ priceNative: null }), expected: false },
+      { observation: orObs({ tickSpacing: null }), expected: false },
+      { observation: orObs({ currentTick: null }), expected: false },
+      { observation: orObs({ feeRatePpm: null }), expected: false },
+      {
+        observation: orObs({ tokenX: { mint: "X", symbol: "SOL", decimals: null } }),
+        expected: false,
+      },
+      { observation: orObs({ activeLiquidity: "0" }), expected: false },
+      { observation: orObs({ hasWarning: true }), expected: false },
+      {
+        observation: orObs({ warnings: ["orca-api-v2 reports blocked=true"] }),
+        expected: false,
+      },
+    ];
+    for (const v of vectors) {
+      const ts = isOrcaPaperCandidate(v.observation, orcaFloors);
+      expect(ts).toBe(v.expected);
+      expect(orCandidateLean(v.observation, orcaFloors)).toBe(ts);
+    }
+  });
+
+  it("exit precedence + realized identity match evaluateOrcaPaperExit", () => {
+    const reasonCode = (reason: string | null): number =>
+      reason === null ? 0 : reason === "stop-loss" ? 1 : reason === "take-profit" ? 2 : 3;
+    const cents = (value: number): number =>
+      Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
+    const vectors: ReadonlyArray<{
+      readonly position: OrcaPaperPositionRecord;
+      readonly maxHoldMs?: number;
+      readonly expectedReason: string | null;
+    }> = [
+      { position: orPosition(), expectedReason: null },
+      { position: orPosition({ currentValueUsd: 80 }), expectedReason: "stop-loss" },
+      { position: orPosition({ currentValueUsd: 85 }), expectedReason: "stop-loss" },
+      {
+        position: orPosition({ currentValueUsd: 80, cumulativeFeesUsd: 10 }),
+        expectedReason: null,
+      },
+      {
+        position: orPosition({ currentValueUsd: 110 }),
+        expectedReason: "take-profit",
+      },
+      {
+        position: orPosition({ currentValueUsd: 80 }),
+        maxHoldMs: 500_000,
+        expectedReason: "stop-loss",
+      },
+      { position: orPosition(), maxHoldMs: 500_000, expectedReason: "timebox" },
+      {
+        position: orPosition({ closedAt: ORCA_NOW, currentValueUsd: 10 }),
+        expectedReason: null,
+      },
+      { position: orPosition({ depositedUsd: 0, currentValueUsd: 0 }), expectedReason: null },
+    ];
+    for (const v of vectors) {
+      const config =
+        v.maxHoldMs === undefined ? orcaExitConfig : { ...orcaExitConfig, maxHoldMs: v.maxHoldMs };
+      const ts = evaluateOrcaPaperExit(v.position, ORCA_NOW, config);
+      expect(ts?.reason ?? null).toBe(v.expectedReason);
+      const valueC = cents(v.position.currentValueUsd);
+      const feesC = cents(v.position.cumulativeFeesUsd);
+      const depositC = cents(v.position.depositedUsd);
+      const ageMs = Math.max(ORCA_NOW - v.position.openedAt, 0);
+      const exitArgs = [
+        orBool(v.position.closedAt !== null),
+        `${valueC + feesC}n`,
+        `${depositC}n`,
+        `${Math.round(config.stopLossPct * 10_000)}n`,
+        `${Math.round(config.takeProfitPct * 10_000)}n`,
+        `${ageMs}n`,
+        `${config.maxHoldMs}n`,
+      ].join(", ");
+      expect(Number(runLeanNat(`K.orca_exit_c(${exitArgs})`))).toBe(reasonCode(ts?.reason ?? null));
+      if (ts !== null) {
+        const closeC = Math.round(ts.closeCostsUsd * 100);
+        const realizedArgs = `${valueC}n, ${feesC}n, ${closeC}n, ${depositC}n`;
+        expect(runLeanNat(`K.orca_realized_gain_c(${realizedArgs})`)).toBe(
+          BigInt(Math.max(0, Math.round(ts.realizedPnlUsd * 100))),
+        );
+        expect(runLeanNat(`K.orca_realized_loss_c(${realizedArgs})`)).toBe(
+          BigInt(Math.max(0, -Math.round(ts.realizedPnlUsd * 100))),
+        );
+      }
+    }
+    // Exact-cent close-cost vector (same CLOSE_COST_MODEL as the lane).
+    const tsCosts = paperCloseCostsUsd({
+      positionSizeUsd: 100,
+      ageDays: 2,
+      cumulativeGrossFeesUsd: 4,
+      swapCostPct: 0.005,
+      harvestCostUsd: 0.01,
+      conversionCostPct: 0.05,
+      txCostUsd: 0.001,
+    });
+    expect(runLeanNat("K.orca_close_costs_c(10000n, 400n, 200n, 1n, 50n, 500n, 100n)")).toBe(
+      BigInt(Math.round(tsCosts * 100)),
+    );
   });
 });

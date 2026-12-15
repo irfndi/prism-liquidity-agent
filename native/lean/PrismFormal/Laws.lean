@@ -941,6 +941,116 @@ theorem raydium_flat_trip_no_costs_no_gain : (raydium_realized_gain_c (10000) (0
 
 theorem raydium_flat_trip_no_costs_no_loss : (raydium_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
 
+/-! ## Orca paper-only Whirlpool lane -/
+
+theorem orca_disabled_never_runs : ∀ (p : Bool), (orca_paper_runs (false) (p)) = false := by intro p; rfl
+
+theorem orca_live_never_runs : ∀ (e : Bool), (orca_paper_runs (e) (false)) = false := by decide
+
+theorem orca_runs_iff_both : ∀ (e p : Bool), (orca_paper_runs (e) (p)) = ((e) && (p)) := by intro e p; rfl
+
+theorem orca_runs_when_enabled_paper : (orca_paper_runs (true) (true)) = true := by decide
+
+theorem orca_candidate_wrong_venue_rejects : ∀ (p t tk f d l s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (false) (p) (t) (tk) (f) (d) (l) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro p t tk f d l s v fk ak tvl apr age tf af agf; rfl
+
+theorem orca_candidate_price_not_positive_rejects : ∀ (c t tk f d l s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (false) (t) (tk) (f) (d) (l) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c t tk f d l s v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_tick_spacing_not_positive_rejects : ∀ (c p tk f d l s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (false) (tk) (f) (d) (l) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p tk f d l s v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_tick_unknown_rejects : ∀ (c p t f d l s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (false) (f) (d) (l) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t f d l s v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_fee_rate_unusable_rejects : ∀ (c p t tk d l s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (false) (d) (l) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk d l s v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_decimals_unknown_rejects : ∀ (c p t tk f l s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (f) (false) (l) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk f l s v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_no_active_liquidity_rejects : ∀ (c p t tk f d s v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (f) (d) (false) (s) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk f d s v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_safety_flag_rejects : ∀ (c p t tk f d l v fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (f) (d) (l) (false) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk f d l v fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_volume_not_positive_rejects : ∀ (c p t tk f d l s fk ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (f) (d) (l) (s) (false) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk f d l s fk ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_fee_apr_unknown_rejects : ∀ (c p t tk f d l s v ak : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (f) (d) (l) (s) (v) (false) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk f d l s v ak tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_age_unknown_rejects : ∀ (c p t tk f d l s v fk : Bool) (tvl apr age tf af agf : Nat), (orca_candidate_admitted (c) (p) (t) (tk) (f) (d) (l) (s) (v) (fk) (false) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t tk f d l s v fk tvl apr age tf af agf; simp [orca_candidate_admitted]
+
+theorem orca_candidate_tvl_below_floor_rejects : (orca_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (19999) (5000) (2400) (20000) (5000) (2400)) = false := by decide
+
+theorem orca_candidate_tvl_at_floor_admits : (orca_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (20000) (5000) (2400) (20000) (5000) (2400)) = true := by decide
+
+theorem orca_candidate_fee_apr_below_floor_rejects : (orca_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (20000) (4999) (2400) (20000) (5000) (2400)) = false := by decide
+
+theorem orca_candidate_age_below_floor_rejects : (orca_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (20000) (5000) (2399) (20000) (5000) (2400)) = false := by decide
+
+theorem orca_candidate_all_valid_admits : (orca_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (true) (30000) (9000) (9600) (20000) (5000) (2400)) = true := by decide
+
+theorem orca_exit_closed_holds : ∀ (s t tb : Bool), (orca_exit_reason (true) (s) (t) (tb)) = 0 := by decide
+
+theorem orca_exit_stop_loss_wins : ∀ (t tb : Bool), (orca_exit_reason (false) (true) (t) (tb)) = 1 := by decide
+
+theorem orca_exit_take_profit_wins_over_timebox : ∀ (tb : Bool), (orca_exit_reason (false) (false) (true) (tb)) = 2 := by decide
+
+theorem orca_exit_timebox_alone : (orca_exit_reason (false) (false) (false) (true)) = 3 := by decide
+
+theorem orca_exit_idle_holds : (orca_exit_reason (false) (false) (false) (false)) = 0 := by decide
+
+theorem orca_exit_zero_deposit_holds : ∀ (cl : Bool) (eq s t age mx : Nat), (orca_exit_c (cl) (eq) (0) (s) (t) (age) (mx)) = 0 := by intro cl eq s t age mx; rfl
+
+theorem orca_exit_closed_position_holds : (orca_exit_c (true) (8000) (10000) (1500) (1000) (999999) (1000)) = 0 := by decide
+
+theorem orca_exit_stop_loss_at_boundary : (orca_exit_c (false) (8500) (10000) (1500) (1000) (0) (100000)) = 1 := by decide
+
+theorem orca_exit_above_stop_loss_holds : (orca_exit_c (false) (8501) (10000) (1500) (1000) (0) (100000)) = 0 := by decide
+
+theorem orca_exit_take_profit_at_boundary : (orca_exit_c (false) (11000) (10000) (1500) (1000) (0) (100000)) = 2 := by decide
+
+theorem orca_exit_stop_loss_wins_over_timebox : (orca_exit_c (false) (8000) (10000) (1500) (1000) (100000) (100000)) = 1 := by decide
+
+theorem orca_exit_take_profit_wins_over_timebox_c : (orca_exit_c (false) (11000) (10000) (1500) (1000) (100000) (100000)) = 2 := by decide
+
+theorem orca_exit_timebox_at_max_hold : (orca_exit_c (false) (10000) (10000) (1500) (1000) (100000) (100000)) = 3 := by decide
+
+theorem orca_exit_below_max_hold_holds : (orca_exit_c (false) (10000) (10000) (1500) (1000) (99999) (100000)) = 0 := by decide
+
+theorem orca_exit_stop_above_100pct_never_fires : (orca_exit_c (false) (0) (10000) (15000) (1000) (0) (100000)) = 0 := by decide
+
+theorem orca_close_costs_zero_size : ∀ (f a h s cv tx : Nat), (orca_close_costs_c (0) (f) (a) (h) (s) (cv) (tx)) = 0 := by intro f a h s cv tx; rfl
+
+theorem orca_close_costs_model_vector : (orca_close_costs_c (10000) (400) (200) (1) (50) (500) (100)) = 122 := by decide
+
+theorem orca_close_costs_zero_rates : (orca_close_costs_c (10000) (400) (200) (0) (0) (0) (0)) = 0 := by decide
+
+theorem orca_close_costs_swap_round_trip : (orca_close_costs_c (10000) (0) (0) (0) (50) (0) (0)) = 100 := by decide
+
+theorem orca_close_costs_harvest_over_age : (orca_close_costs_c (10000) (0) (200) (1) (0) (0) (0)) = 2 := by decide
+
+theorem orca_close_costs_conversion_on_fees : (orca_close_costs_c (10000) (400) (0) (0) (0) (500) (0)) = 20 := by decide
+
+theorem orca_close_costs_two_txs : (orca_close_costs_c (10000) (0) (0) (0) (0) (0) (1000)) = 2 := by decide
+
+theorem orca_realized_gain_semantics : ∀ (v f c d : Nat), (orca_realized_gain_c (v) (f) (c) (d)) = ((v + f) - (c + d)) := by intro v f c d; rfl
+
+theorem orca_realized_loss_semantics : ∀ (v f c d : Nat), (orca_realized_loss_c (v) (f) (c) (d)) = ((c + d) - (v + f)) := by intro v f c d; rfl
+
+theorem orca_flat_trip_close_costs_are_loss : (orca_realized_loss_c (10000) (0) (25) (10000)) = 25 := by decide
+
+theorem orca_flat_trip_close_costs_no_gain : (orca_realized_gain_c (10000) (0) (25) (10000)) = 0 := by decide
+
+theorem orca_close_costs_reduce_gain : (orca_realized_gain_c (11200) (200) (110) (10000)) = 1290 := by decide
+
+theorem orca_close_costs_reduce_gain_from_gross : (orca_realized_gain_c (11200) (200) (0) (10000)) = 1400 := by decide
+
+theorem orca_fees_cover_close_costs : (orca_realized_gain_c (10000) (500) (126) (10000)) = 374 := by decide
+
+theorem orca_fees_cover_close_costs_no_loss : (orca_realized_loss_c (10000) (500) (126) (10000)) = 0 := by decide
+
+theorem orca_loss_not_clamped_away : (orca_realized_loss_c (8000) (0) (100) (10000)) = 2100 := by decide
+
+theorem orca_loss_is_not_a_gain : (orca_realized_gain_c (8000) (0) (100) (10000)) = 0 := by decide
+
+theorem orca_flat_trip_no_costs_no_gain : (orca_realized_gain_c (10000) (0) (0) (10000)) = 0 := by decide
+
+theorem orca_flat_trip_no_costs_no_loss : (orca_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
+
 /-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics -/
 
 theorem non_ranged_cannot_rebalance : ∀ (atomic : Bool), (venue_can_rebalance (false) (atomic)) = false := by decide

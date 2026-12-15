@@ -625,6 +625,69 @@ private def runKernel : String → List String → Option String
       let close ← parseNat c
       let deposit ← parseNat d
       return toString (raydium_realized_loss_c value fees close deposit)
+  -- Orca paper-only Whirlpool lane.
+  | "orca_paper_runs", [a, b] => do
+      let en ← parseBool a
+      let paper ← parseBool b
+      return toString (orca_paper_runs en paper)
+  | "orca_candidate_admitted", [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q] => do
+      let whirlpool ← parseBool a
+      let pricePos ← parseBool b
+      let tickPos ← parseBool c
+      let tickKnown ← parseBool d
+      let feeRatePos ← parseBool e
+      let decimalsKnown ← parseBool f
+      let liqPos ← parseBool g
+      let safe ← parseBool h
+      let volumePos ← parseBool i
+      let feeAprKnown ← parseBool j
+      let ageKnown ← parseBool k
+      let tvl ← parseNat l
+      let feeApr ← parseNat m
+      let age ← parseNat n
+      let tvlFloor ← parseNat o
+      let feeAprFloor ← parseNat p
+      let ageFloor ← parseNat q
+      return toString
+        (orca_candidate_admitted whirlpool pricePos tickPos tickKnown feeRatePos decimalsKnown
+          liqPos safe volumePos feeAprKnown ageKnown tvl feeApr age tvlFloor feeAprFloor ageFloor)
+  | "orca_exit_reason", [a, b, c, d] => do
+      let closed ← parseBool a
+      let slHit ← parseBool b
+      let tpHit ← parseBool c
+      let timeHit ← parseBool d
+      return toString (orca_exit_reason closed slHit tpHit timeHit)
+  | "orca_exit_c", [a, b, c, d, e, f, g] => do
+      let closed ← parseBool a
+      let equity ← parseNat b
+      let deposited ← parseNat c
+      let stopBps ← parseNat d
+      let tpBps ← parseNat e
+      let ageMs ← parseNat f
+      let maxHoldMs ← parseNat g
+      return toString (orca_exit_c closed equity deposited stopBps tpBps ageMs maxHoldMs)
+  | "orca_close_costs_c", [a, b, c, d, e, f, g] => do
+      let size ← parseNat a
+      let fees ← parseNat b
+      let ageHundredths ← parseNat c
+      let harvest ← parseNat d
+      let swapBps ← parseNat e
+      let conversionBps ← parseNat f
+      let txMilli ← parseNat g
+      return toString
+        (orca_close_costs_c size fees ageHundredths harvest swapBps conversionBps txMilli)
+  | "orca_realized_gain_c", [a, b, c, d] => do
+      let value ← parseNat a
+      let fees ← parseNat b
+      let close ← parseNat c
+      let deposit ← parseNat d
+      return toString (orca_realized_gain_c value fees close deposit)
+  | "orca_realized_loss_c", [a, b, c, d] => do
+      let value ← parseNat a
+      let fees ← parseNat b
+      let close ← parseNat c
+      let deposit ← parseNat d
+      return toString (orca_realized_loss_c value fees close deposit)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

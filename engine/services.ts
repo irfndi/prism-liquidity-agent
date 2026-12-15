@@ -12,6 +12,7 @@ import type {
   PoolCooldown,
   PoolMetrics,
   PoolSnapshot,
+  OrcaPaperPositionRecord,
   PoolState,
   RaydiumPaperPositionRecord,
   RaydiumPoolSnapshot,
@@ -28,6 +29,7 @@ import type { PrismStateSnapshot } from "./state-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
 import type { RaydiumPoolObservation, RaydiumPoolTypeFilter } from "./raydium-market-service.js";
+import type { OrcaPoolObservation } from "./orca-market-service.js";
 import type { EvolvableThresholds, LaneOutcomeRecord } from "./strategy-service.js";
 import type { ClaimedReward } from "./rewards.js";
 import type { DiscoverPoolsError, EntryPrepError } from "./errors.js";
@@ -916,6 +918,22 @@ export class RaydiumMarketService extends Context.Service<RaydiumMarketService, 
   "RaydiumMarketService",
 ) {}
 
+// ─── Orca Market Service (read-only) ─────────────────────────────────────────
+
+/**
+ * Read-only Orca Whirlpool market-data surface. Consumed ONLY by the opt-in
+ * paper-only Orca lane; never read by Meteora DLMM decision/risk/execution
+ * code. Both methods fail open to null/[] on any provider error.
+ */
+export interface OrcaMarketApi {
+  readonly getPool: (poolAddress: string) => Effect.Effect<OrcaPoolObservation | null, never>;
+  readonly getTopPools: (limit: number) => Effect.Effect<ReadonlyArray<OrcaPoolObservation>, never>;
+}
+
+export class OrcaMarketService extends Context.Service<OrcaMarketService, OrcaMarketApi>()(
+  "OrcaMarketService",
+) {}
+
 // ─── Pyth Price Service ──────────────────────────────────────────────────────
 
 export interface PythPriceApi {
@@ -1624,6 +1642,13 @@ export interface DbApi {
   /** All paper-only Raydium positions (open + closed), newest opened first. */
   readonly getRaydiumPaperPositions: () => Effect.Effect<
     ReadonlyArray<RaydiumPaperPositionRecord>,
+    Error
+  >;
+  /** Upsert one paper-only Orca Whirlpool position row (isolated ledger). */
+  readonly saveOrcaPaperPosition: (position: OrcaPaperPositionRecord) => Effect.Effect<void, Error>;
+  /** All paper-only Orca positions (open + closed), newest opened first. */
+  readonly getOrcaPaperPositions: () => Effect.Effect<
+    ReadonlyArray<OrcaPaperPositionRecord>,
     Error
   >;
   /**

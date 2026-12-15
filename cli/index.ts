@@ -339,6 +339,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./raydium-paper.js")).raydiumPaperCommand]),
   },
   {
+    tokens: ["orca-paper"],
+    stubs: [
+      {
+        name: "orca-paper",
+        options: true,
+        description: "Read-only report of the opt-in paper-only Orca Whirlpool book",
+      },
+    ],
+    load: exported(async () => [(await import("./orca-paper.js")).orcaPaperCommand]),
+  },
+  {
     tokens: ["pool", "lp", "share"],
     stubs: [
       {

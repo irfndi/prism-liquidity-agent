@@ -325,6 +325,21 @@ that profile vs the mass features above).
 | `RAYDIUM_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
 | `RAYDIUM_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
 | `RAYDIUM_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
+| `ORCA_API_URL` | `` | Base-URL override for the Orca API v2 client (keyless read-only market data); empty = built-in default `https://api.orca.so`. |
+| `ORCA_PAPER_ENABLED` | `false` | Opt-in paper-only Orca Whirlpool simulation lane. Requires `PAPER_TRADING=true`; persists simulated positions only in the isolated `orca_paper_positions` table and never touches wallets, live execution, Meteora positions, or Meteora paper cash. |
+| `ORCA_PAPER_PORTFOLIO_USD` | `1000` | Virtual starting portfolio (USD) for the paper-only Orca book (min 10). |
+| `ORCA_PAPER_ENTRY_SIZE_USD` | `100` | Simulated entry size (USD) per Orca paper position (min 10). |
+| `ORCA_PAPER_MAX_OPEN_POSITIONS` | `3` | Max simultaneous open paper-only Orca positions (1–20). |
+| `ORCA_PAPER_TOP_K` | `20` | Top Orca pools fetched/considered per paper lane refresh (1–100); ignored when `ORCA_PAPER_POOLS` is set. |
+| `ORCA_PAPER_REFRESH_INTERVAL_MS` | `60000` | Paper lane refresh interval in ms (min 10000). |
+| `ORCA_PAPER_MIN_TVL_USD` | `20000` | Paper entry admission floor: minimum pool TVL (USD). |
+| `ORCA_PAPER_MIN_FEE_APR_PCT` | `50` | Paper entry admission floor: minimum Orca 24h fee APR percent. |
+| `ORCA_PAPER_MIN_POOL_AGE_HOURS` | `24` | Paper entry admission floor: minimum pool age (hours, DexScreener-enriched; unknown age fails closed). |
+| `ORCA_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated Whirlpool price range half-width as a fraction of entry price (0.01–0.99). |
+| `ORCA_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
+| `ORCA_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
+| `ORCA_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
+| `ORCA_PAPER_POOLS` | `` | Optional comma-separated Orca Whirlpool pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the Orca API. |
 
 
 ### Remaining keys (grouped completeness table)
