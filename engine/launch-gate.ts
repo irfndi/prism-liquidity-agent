@@ -20,12 +20,18 @@ const HOUR_MS = 3_600_000;
 // clock is not rejected as "in the future" when the host clock lags.
 const CLOCK_SKEW_MS = 60_000;
 
-/** Fetch enough launch candidates to fill the configured top-K after gating. */
+/** Fetch enough launch candidates to fill the configured top-K after gating.
+ * The fetch is capped at 3× top-K (minimum 100) so a stale profile knob (the
+ * old 500-row launch universe) cannot override the BR2 right-sizing: pools
+ * ranked past ~3× top-K cannot survive gating into the kept set, and the
+ * oversized fetch just burned wire bytes every refresh. */
 export function resolveLaunchUniverseFetchSize(
   universeSize: number | undefined,
   topK: number | undefined,
 ): number {
-  return Math.max(universeSize ?? 100, topK ?? 30);
+  const k = topK ?? 30;
+  const desired = Math.max(universeSize ?? 100, k);
+  return Math.min(desired, Math.max(100, k * 3));
 }
 
 export interface LaunchGateConfig {
