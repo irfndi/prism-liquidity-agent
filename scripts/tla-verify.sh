@@ -117,6 +117,11 @@ run_must_pass OrcaPaper.tla OrcaPaperDisabled.cfg "OrcaPaperDisabled (ORCA_PAPER
 run_must_fail OrcaPaper.tla OrcaPaperBuggy.cfg "buggy orca-paper clamp-losses cash" AvailableCashMatchesSignedBook
 run_must_fail OrcaPaper.tla OrcaPaperOmitCostsBuggy.cfg "buggy orca-paper omit-close-costs" RealizedMatchesIdentity
 run_must_fail OrcaPaper.tla OrcaPaperGateBuggy.cfg "buggy orca-paper gate bypass" PaperOnlyGate
+run_must_pass RaydiumLive.tla RaydiumLiveFixed.cfg "RaydiumLiveFixed (live gate all preconditions, decrease-then-close, priced booking)"
+run_must_pass RaydiumLive.tla RaydiumLiveUnpricedFixed.cfg "RaydiumLiveUnpricedFixed (gate open but unpriced: realized never books)"
+run_must_fail RaydiumLive.tla RaydiumLiveGateBuggy.cfg "buggy raydium-live gate bypass" NoActionWithoutGate
+run_must_fail RaydiumLive.tla RaydiumLiveCloseBuggy.cfg "buggy raydium-live close-before-decrease" CloseOnlyAfterDecrease
+run_must_fail RaydiumLive.tla RaydiumLiveUnpricedBuggy.cfg "buggy raydium-live unpriced booking" RealizedOnlyWhenPriced
 run_must_pass Venue.tla VenueFixed.cfg "VenueFixed (embedded-fee no double count + locked/partial exit not closed)"
 run_must_pass Venue.tla VenueClaimableFixed.cfg "VenueClaimableFixed (claimable-fee mode credits claimed + accrued fees)"
 run_must_fail Venue.tla VenueEmbeddedFeeBuggy.cfg "buggy embedded-fee accounting" EmbeddedFeeNoDoubleCount

@@ -44,6 +44,14 @@ execution path wired:
   / `engine/db-service.ts`, `PoolSnapshot.venue` optional field in
   `engine/types.ts`; `bench/venue-schema.test.ts` + migration test version
   bumps.
+- **M4 live seam (disabled):** `engine/venue-execution.ts` venue-agnostic
+  live contract (fail-closed gate, both-legs-or-NULL realized, direct-leg
+  composition) + `engine/raydium-clmm-live.ts` Raydium CLMM adapter behind
+  an injected official-SDK-shaped port (production port fails closed until
+  the SDK is pinned; `RAYDIUM_LIVE_ENABLED` default false; not wired into
+  the scan loop). Lean `raydium_live_*`/`raydium_close_*` + TLA
+  `RaydiumLive.tla` (2 pass + 3 negative controls). See
+  `docs/raydium-live-clmm.md` for the approval-required enable checklist.
 - **Formal:** Lean kernels/laws for capability fail-closed, embedded-fee
   no-double-count, locked/partial-exit-not-closed, unknown-metric gating in
   `native/lean/PrismFormal/{Kernels,Laws}.lean`; `native/tla/Venue.tla` with

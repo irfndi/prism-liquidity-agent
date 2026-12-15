@@ -1050,6 +1050,25 @@ theorem orca_loss_is_not_a_gain : (orca_realized_gain_c (8000) (0) (100) (10000)
 theorem orca_flat_trip_no_costs_no_gain : (orca_realized_gain_c (10000) (0) (0) (10000)) = 0 := by decide
 
 theorem orca_flat_trip_no_costs_no_loss : (orca_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
+theorem raydium_live_disabled_never_runs : ∀ (p w pt : Bool), (raydium_live_runs (false) (p) (w) (pt)) = false := by decide
+
+theorem raydium_live_paper_never_runs : ∀ (e w pt : Bool), (raydium_live_runs (e) (true) (w) (pt)) = false := by decide
+
+theorem raydium_live_no_wallet_never_runs : ∀ (e p pt : Bool), (raydium_live_runs (e) (p) (false) (pt)) = false := by decide
+
+theorem raydium_live_no_port_never_runs : ∀ (e p w : Bool), (raydium_live_runs (e) (p) (w) (false)) = false := by decide
+
+theorem raydium_live_runs_when_all_preconditions : (raydium_live_runs (true) (false) (true) (true)) = true := by decide
+
+theorem raydium_live_runs_iff_all_preconditions : ∀ (e p w pt : Bool), (raydium_live_runs (e) (p) (w) (pt)) = ((e) && decide (p = false) && (w) && (pt)) := by decide
+
+theorem raydium_close_before_decrease_rejected : (raydium_close_after_decrease (false) (true)) = false := by decide
+
+theorem raydium_close_after_decrease_ok : (raydium_close_after_decrease (true) (true)) = true := by decide
+
+theorem raydium_no_close_attempt_always_sequenced : ∀ (d : Bool), (raydium_close_after_decrease (d) (false)) = true := by decide
+
+theorem raydium_close_requires_decrease : ∀ (d c : Bool), (raydium_close_after_decrease (d) (c)) = (decide (c = false) || d) := by decide
 
 /-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics -/
 

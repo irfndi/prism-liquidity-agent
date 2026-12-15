@@ -688,6 +688,17 @@ private def runKernel : String → List String → Option String
       let close ← parseNat c
       let deposit ← parseNat d
       return toString (orca_realized_loss_c value fees close deposit)
+  -- Raydium CLMM live-execution seam (gate + close sequencing).
+  | "raydium_live_runs", [a, b, c, d] => do
+      let enabled ← parseBool a
+      let paper ← parseBool b
+      let wallet ← parseBool c
+      let port ← parseBool d
+      return toString (raydium_live_runs enabled paper wallet port)
+  | "raydium_close_after_decrease", [a, b] => do
+      let decreased ← parseBool a
+      let closed ← parseBool b
+      return toString (raydium_close_after_decrease decreased closed)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

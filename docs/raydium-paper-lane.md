@@ -122,7 +122,9 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   must add venue selection/risk calibration, a Raydium CLMM execution adapter,
   on-chain position accounting/settlement, and its own safety/risk gates and
   formal invariants. Nothing here should be flipped live by removing the
-  `PAPER_TRADING` guard.
+  `PAPER_TRADING` guard. (A disabled-by-default live seam now exists —
+  `docs/raydium-live-clmm.md` — but it is not wired into the scan loop and
+  the SDK port is not pinned; see its approval-required enable checklist.)
 - **No panic-exit/MEV/OHLCV modeling**, no multi-position per pool (today one
   open per pool), and no compounding/scale-in. Fee-share and range models are
   approximations, not on-chain liquidity simulation.

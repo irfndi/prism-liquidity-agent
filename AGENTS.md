@@ -329,6 +329,16 @@ isolated, read-only data path and are never added to `marketScanPools`,
   (including the approval-required live-adapter prerequisites: pinned SDK,
   position-NFT identity, exact tick math, collect/close semantics, settlement,
   reconcile/stale reads, loss-cap calibration).
+- **Live seam (disabled, not wired)** — `engine/venue-execution.ts` (venue-
+  agnostic live contract: fail-closed gate, both-legs-or-NULL realized,
+  direct-leg composition) + `engine/raydium-clmm-live.ts` (Raydium CLMM
+  adapter behind an injected official-SDK-shaped port; the production port
+  fails closed until `@raydium-io/raydium-sdk-v2` is pinned in a follow-up).
+  `RAYDIUM_LIVE_ENABLED` defaults false and nothing is wired into the scan
+  loop, so no Raydium transaction can be built or submitted. Formal: Lean
+  `raydium_live_*`/`raydium_close_*` + `native/tla/RaydiumLive.tla`;
+  skill `.opencode/skills/verify-raydium-live/SKILL.md`. Enable steps are
+  approval-required — see `docs/raydium-live-clmm.md`.
 - **Follow-up (deliberately out of scope)** — live venue execution (Raydium
   CLMM/CPMM/AMM v4 position adapters, on-chain tick/NFT state, settlement/
   signing, risk model calibration) is separate work; no Raydium transaction
@@ -412,6 +422,14 @@ isolated, read-only data path and are never added to `marketScanPools`,
   `orca_*` kernels (`orca_paper_runs`, `orca_candidate_admitted` incl. decimals/liquidity/
   safety projections, `orca_exit_reason`/`orca_exit_c`, `orca_close_costs_c`,
   `orca_realized_gain_c`/`orca_realized_loss_c` + 54 laws) and TS parity blocks.
+
+  `RaydiumLive.tla` (live Raydium CLMM seam: all-preconditions gate,
+  decrease-then-close sequencing, both-legs-or-NULL booking; fixed configs
+  `RaydiumLiveFixed`/`RaydiumLiveUnpricedFixed` pass and
+  `RaydiumLiveGateBuggy`/`RaydiumLiveCloseBuggy`/`RaydiumLiveUnpricedBuggy`
+  fail exactly `NoActionWithoutGate`/`CloseOnlyAfterDecrease`/
+  `RealizedOnlyWhenPriced`), and Lean `raydium_live_runs`/
+  `raydium_close_after_decrease` kernels + laws with parity vectors.
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.
