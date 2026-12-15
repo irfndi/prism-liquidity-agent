@@ -119,16 +119,48 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   cohort; it is a shadow book, not part of the primary portfolio or status
   totals.
 
+## Formal verification
+
+The lane's bookkeeping/gate invariants are modeled in `native/tla/RaydiumPaper.tla`
+with `scripts/tla-verify.sh` entries:
+
+- **Fixed pass**: `RaydiumPaperFixed` (paper-only gate, one-open-per-pool,
+  slot cap, no same-cycle re-entry, signed-realized virtual cash book, realized
+  close-cost identity, exit precedence, entry cash guard), plus
+  `RaydiumPaperGateOff` and `RaydiumPaperDisabled` proving disabled/live modes
+  run no lane transitions.
+- **Negative controls (must fail exactly one invariant)**:
+  `RaydiumPaperBuggy` (`AvailableCashMatchesSignedBook` — clamping losses to 0),
+  `RaydiumPaperOmitCostsBuggy` (`RealizedMatchesIdentity` — omitting close costs),
+  `RaydiumPaperGateBuggy` (`PaperOnlyGate` — bypassing the paper-only gate).
+- The model bounds the universe to 2 pools with `MaxOpenPositions=1`, 2 cycles,
+  and abstracts the CLMM mark/fee math to finite choices; observation fetching,
+  stale-observation timebox, admission floors, fee-share math, and persistence
+  are not part of the TLA model (covered by the tests below).
+- **Lean kernels/laws**: `native/lean/PrismFormal/Kernels.lean` +
+  `Laws.lean` define `raydium_paper_runs`, `raydium_candidate_admitted`,
+  `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`,
+  `raydium_realized_gain_c`/`raydium_realized_loss_c` and 52 `raydium_*` laws;
+  `bench/lean-parity.test.ts` checks 54 parity vectors against the real TS
+  functions. LP mark/fee-share/accrual float math and stale-observation/read-failure
+  paths are covered by TS property/E2E tests, not kernelized.
+- Project check skill and coverage record:
+  `.opencode/skills/verify-raydium-paper/SKILL.md`. Run:
+  `bun run verify:tla && bun run verify:lean && bun run test -- bench/raydium-paper-service.test.ts bench/raydium-paper-e2e.test.ts bench/raydium-paper-cli.test.ts bench/lean-parity.test.ts`.
+
 ## Tests
 
 - `bench/raydium-paper-service.test.ts` — pure math/decision tests: LP mark
   invariants (entry = deposit, in/out-of-range), fee share cap, accrual guards,
-  exit precedence/costs, candidate ranking/filtering, virtual cash ledger, and
-  deterministic `fast-check` fuzzing.
+  exit precedence/costs, candidate ranking/filtering, virtual cash ledger,
+  duplicate-observation dedupe, non-finite-config fail-closed, stale-observation
+  timebox exit, and deterministic `fast-check` fuzzing.
 - `bench/raydium-paper-e2e.test.ts` — DB round-trip/read-only CLI helper,
   real program-cycle E2E proving paper entries persist in the isolated table
   while live adapter/wallet/Meteora positions/audit remain untouched, the
-  `PAPER_TRADING` guard, exit processing from a pre-seeded position, and
-  fail-open behavior on provider/DB errors.
+  `PAPER_TRADING` guard, exit processing from a pre-seeded position, paper-book
+  read-failure skip, and fail-open behavior on provider/write errors.
 - `bench/raydium-paper-cli.test.ts` — spawned `prism raydium-paper`
   subprocess report E2E (seeded book, missing DB, legacy DB untouched).
+- Formal: `native/tla/RaydiumPaper.tla` + 6 configs, `native/lean/PrismFormal/Kernels.lean`
+  / `Laws.lean` (`raydium_*`), `bench/lean-parity.test.ts` (54 vectors).

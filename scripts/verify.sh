@@ -10,8 +10,8 @@
 #                                    prism-kernels exe is built first so the
 #                                    parity vectors below run against it
 #   3. unit/property tests         — the accounting identities hold
-#   4. TLA+ (fixed models)         — ledger, policy, TA-exhaustion and RPC-resilience
-#                                    invariants/liveness hold
+#   4. TLA+ (fixed models)         — ledger, policy, TA-exhaustion, RPC-resilience,
+#                                    Raydium paper-lane and other invariants/liveness hold
 #   5. TLA+ (buggy models)         — MUST fail, proving each model detects its regression
 #
 # Step 5 is the negative control. A verification suite that cannot fail is

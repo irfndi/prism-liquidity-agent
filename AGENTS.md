@@ -305,7 +305,11 @@ isolated, read-only data path and are never added to `marketScanPools`,
   portfolio ledger (`RAYDIUM_PAPER_PORTFOLIO_USD`) — never wallet keys, live
   execution, `positions`, `position_events`, `trackedPositions`, Meteora
   paper cash, or audit decisions. `prism raydium-paper` is the read-only
-  report. See `docs/raydium-paper-lane.md`.
+  report. Formal coverage lives in `native/tla/RaydiumPaper.tla` (+ fixed/buggy
+  configs in `scripts/tla-verify.sh`) and the Lean `raydium_*` kernels/laws +
+  `bench/lean-parity.test.ts`; the project check skill is
+  `.opencode/skills/verify-raydium-paper/SKILL.md`. See
+  `docs/raydium-paper-lane.md`.
 - **Follow-up (deliberately out of scope)** — live venue execution (Raydium
   CLMM/CPMM/AMM v4 position adapters, on-chain tick/NFT state, settlement/
   signing, risk model calibration) is separate work; no Raydium transaction
@@ -334,10 +338,12 @@ isolated, read-only data path and are never added to `marketScanPools`,
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
-  `ReshapeTriggerZero`, `StaleReadFixed`), and everystate on every buggy
+  `ReshapeTriggerZero`, `StaleReadFixed`, `RaydiumPaperFixed`, `RaydiumPaperGateOff`,
+  `RaydiumPaperDisabled`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
   `TaExhaustionHoldBuggy`, `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`, `StaleReadBuggy`,
-  `StaleReadBootBuggy`, `StaleReadAddBuggy`) which **must
+  `StaleReadBootBuggy`, `StaleReadAddBuggy`, `RaydiumPaperBuggy`,
+  `RaydiumPaperOmitCostsBuggy`, `RaydiumPaperGateBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
@@ -368,6 +374,14 @@ isolated, read-only data path and are never added to `marketScanPools`,
   `LedgerSettlementBuggy.cfg`, which must violate `SettledMatchesComponents`. Lean's binary
   `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in
   `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits).
+  `RaydiumPaper.tla` (paper-only Raydium CLMM lane: paper-only gate, one-open-per-pool,
+  slot cap, no same-cycle re-entry, signed-realized virtual cash book, realized close-cost
+  identity, exit precedence; fixed configs `RaydiumPaperFixed`/`RaydiumPaperGateOff`/
+  `RaydiumPaperDisabled` pass and `RaydiumPaperBuggy`/`RaydiumPaperOmitCostsBuggy`/
+  `RaydiumPaperGateBuggy` fail exactly `AvailableCashMatchesSignedBook`/`RealizedMatchesIdentity`/
+  `PaperOnlyGate`), and Lean `raydium_*` kernels (`raydium_paper_runs`, `raydium_candidate_admitted`,
+  `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`, `raydium_realized_gain_c`/
+  `raydium_realized_loss_c` + 52 laws) with TS parity vectors in `bench/lean-parity.test.ts`.
 - Add a law/spec **before or with** a policy change, not after: the negative-control config is what
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.
