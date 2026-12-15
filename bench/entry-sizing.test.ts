@@ -143,6 +143,22 @@ describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)"
     ).toBeNull();
   });
 
+  it("names the binding percentage settings in messages and remedies", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.4,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    expect(conflict!.message).toContain("MIN_ENTRY_SIZE_PCT 50.0%");
+    expect(conflict!.message).toContain("MAX_ENTRY_SIZE_PCT 40.0%");
+    expect(conflict!.recommendations.join(" ")).toContain("raise MAX_ENTRY_SIZE_PCT");
+    expect(conflict!.recommendations.join(" ")).toContain("lower MIN_ENTRY_SIZE_PCT");
+  });
+
   it("flags MAX_ENTRY_SIZE_USD below the minimum even without equity", () => {
     const conflict = diagnoseMinTicketCap({
       minEntrySizeUsd: 25,
@@ -215,6 +231,23 @@ describe("diagnoseEntryCapConflicts (lane-specific config interactions)", () => 
       "min-ticket-hot-window",
     ]);
     expect(conflicts[1]!.message).toContain("$24.44");
+  });
+
+  it("uses percentage remedies for lane conflicts when the percentage floor binds", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.4,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+    });
+    const hot = conflicts.find((c) => c.code === "min-ticket-hot-window");
+    expect(hot).toBeDefined();
+    expect(hot!.message).toContain("MIN_ENTRY_SIZE_PCT");
+    expect(hot!.recommendations.join(" ")).toContain("lower MIN_ENTRY_SIZE_PCT");
   });
 
   it("flags launch max size and mint-authority runner cap below min ticket", () => {

@@ -5984,6 +5984,37 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
   return decision.action === "ENTER" || spendsFreshCapital(decision);
 }
 
+/** Cap a finalized ENTER to the dynamic equity-percentage ceiling. Never raises. */
+function capEntrySizeToDynamicMax(decision: AgentDecision, maxUsd: number): void {
+  if (decision.action !== "ENTER") return;
+  const sizeUsd = decision.positionSizeUsd;
+  if (sizeUsd === undefined || !Number.isFinite(sizeUsd) || sizeUsd <= maxUsd) return;
+  decision.positionSizeUsd = maxUsd;
+  decision.reasoning += ` (size capped to dynamic max $${maxUsd.toFixed(2)})`;
+}
+
+/**
+ * Global percentage ceiling for every ENTER lane. The static USD ceiling is
+ * conservative-lane-only (docs/environment.md); the percentage cap is the
+ * cross-lane growth control.
+ */
+function capEntrySizeToPercentageCeiling(
+  decision: AgentDecision,
+  equityUsd: number,
+  maxEntrySizePct: number | undefined,
+): void {
+  if (
+    maxEntrySizePct === undefined ||
+    !Number.isFinite(maxEntrySizePct) ||
+    maxEntrySizePct <= 0 ||
+    !Number.isFinite(equityUsd) ||
+    equityUsd <= 0
+  ) {
+    return;
+  }
+  capEntrySizeToDynamicMax(decision, equityUsd * maxEntrySizePct);
+}
+
 /** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by
  * an unreachable configured entry cap at the current equity. Never mutates or
  * loosens the gate. */
@@ -9371,13 +9402,13 @@ export const program = Effect.gen(function* () {
   > {
     const { candidate } = ctx;
     return Effect.gen(function* () {
+      // AX-X percentage ceiling is global for every ENTER lane; cap BEFORE the
+      // widened-size/min-ticket checks so later gates see the finalized size.
+      capEntrySizeToPercentageCeiling(decision, ctx.portfolioValueUsd, config.maxEntrySizePct);
       // P2 (3654054429, widened size): compare against the POST-CAP deposit the
       // redeploy would actually deploy, not the raw proposed figure. A
       // modeled/unknown size (undefined) fails closed to 0 → skip.
       const finalRedeploySizeUsd = decision.positionSizeUsd ?? 0;
-      // AX-X min ticket on the post-risk finalized size (same policy skip as
-      // the in-slot tail; the redeploy's SOL-resize floor is also raised to
-      // the effective minimum so a later shrink cannot re-break it).
       const minEntrySizeUsd = minEntrySizeUsdFor(ctx.portfolioValueUsd);
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
         const capDetail = minTicketCapDetail(config, ctx.portfolioValueUsd);
@@ -17966,6 +17997,11 @@ export const program = Effect.gen(function* () {
           // Capacity/policy skip, not a failure: audited + warning memory,
           // no entry-failure backoff; an applied queued proposal follows the
           // wallet-reserve contract (retained for retry next cycle).
+          // Percentage ceiling is a GLOBAL ENTER cap: normal, launch,
+          // hot-window, fallen-angel, and idle-redeploy all pass through here
+          // (idle redeploy caps in its own final-size check). The static USD
+          // ceiling remains conservative-lane-only.
+          capEntrySizeToPercentageCeiling(decision, portfolioValueUsd, config.maxEntrySizePct);
           function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
             return Effect.gen(function* () {
               if (decision.action !== "ENTER") return null;

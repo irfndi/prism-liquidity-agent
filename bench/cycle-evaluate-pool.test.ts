@@ -171,6 +171,18 @@ describe("evaluateReplayPool", () => {
     expect(result.adjustedSizeUsd).toBe(200);
   });
 
+  it("keeps the percentage cap active when maxEntrySizeUsd is omitted", () => {
+    const result = evaluateReplayPool({
+      ...base,
+      position: undefined,
+      openPositions: [],
+      walletBalanceUsd: 10_000,
+      maxEntrySizePct: 0.01,
+    });
+    expect(result.decision.action).toBe("ENTER");
+    expect(result.adjustedSizeUsd).toBe(100);
+  });
+
   it("rejects a below-minimum finalized size at the [min-ticket] gate (AX-X)", () => {
     // wallet $100 → conservative size $50 (above the $10 dust floor).
     const skipped = evaluateReplayPool({

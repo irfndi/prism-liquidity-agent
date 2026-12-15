@@ -1037,9 +1037,10 @@ export interface AppConfig {
    *  instead of a static dollar ticket. */
   readonly minEntrySizePct?: number;
   /** Dynamic entry-size ceiling as a fraction of current portfolio equity
-   *  (default 0 = off). Effective ceiling is min(MAX_ENTRY_SIZE_USD,
-   *  MAX_ENTRY_SIZE_PCT × equity); the static value remains an absolute
-   *  safety ceiling. */
+   *  (default 0 = off), applied globally to every ENTER lane (normal, launch,
+   *  hot-window, fallen-angel, idle-redeploy). Every finalized ENTER is capped
+   *  at equity × MAX_ENTRY_SIZE_PCT; conservative sizing additionally uses
+   *  min(MAX_ENTRY_SIZE_USD, that value), while lane maxima still apply. */
   readonly maxEntrySizePct?: number;
   /** AX-X exit-impact probe master switch (default true). Hot-window and
    *  runner/launch ENTERs quote a Jupiter sell of the worst-case exit leg;
