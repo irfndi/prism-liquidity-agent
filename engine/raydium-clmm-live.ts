@@ -286,6 +286,23 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
     return null;
   }
 
+  async function priceUsdOrNull(mint: string): Promise<number | null> {
+    try {
+      return await deps.priceUsd(mint);
+    } catch {
+      return null;
+    }
+  }
+
+  async function decimalsOrNull(mint: string): Promise<number | null> {
+    if (deps.decimalsOf === undefined) return null;
+    try {
+      return await deps.decimalsOf(mint);
+    } catch {
+      return null;
+    }
+  }
+
   async function priceReward(reward: {
     readonly mint: string;
     readonly amountAtomic: string;
@@ -294,11 +311,11 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
     if (atomic === 0n) {
       return { mint: reward.mint, amountAtomic: reward.amountAtomic, amountUsd: 0 };
     }
-    const decimals = deps.decimalsOf === undefined ? null : await deps.decimalsOf(reward.mint);
+    const decimals = await decimalsOrNull(reward.mint);
     const amountUsd =
       decimals === null
         ? null
-        : priceAtomicLegUsd(reward.amountAtomic, decimals, await deps.priceUsd(reward.mint));
+        : priceAtomicLegUsd(reward.amountAtomic, decimals, await priceUsdOrNull(reward.mint));
     return { mint: reward.mint, amountAtomic: reward.amountAtomic, amountUsd };
   }
 
@@ -326,8 +343,8 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
       amountYAtomic,
       decimalsX: info.mintA.decimals,
       decimalsY: info.mintB.decimals,
-      priceXUsd: await deps.priceUsd(info.mintA.address),
-      priceYUsd: await deps.priceUsd(info.mintB.address),
+      priceXUsd: await priceUsdOrNull(info.mintA.address),
+      priceYUsd: await priceUsdOrNull(info.mintB.address),
     });
   }
 
@@ -532,6 +549,18 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
     }
   }
 
+  function hasOwedFeesOrRewards(raw: RaydiumClmmRawPosition): boolean {
+    // Malformed (unparseable) counters are treated as possibly owed so the
+    // zero-liquidity sweep still runs before burning the NFT.
+    if (
+      parseAtomicOrNull(raw.tokenFeeOwedAAtomic) !== 0n ||
+      parseAtomicOrNull(raw.tokenFeeOwedBAtomic) !== 0n
+    ) {
+      return true;
+    }
+    return raw.rewardOwed.some((reward) => parseAtomicOrNull(reward.amountAtomic) !== 0n);
+  }
+
   async function runCloseTransactions(
     raw: RaydiumClmmRawPosition,
     liquidity: bigint,
@@ -539,14 +568,16 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
     amountMinY: string,
   ): Promise<string[]> {
     const txSignatures: string[] = [];
-    if (liquidity > 0n) {
+    const decreaseLiquidity = liquidity > 0n;
+    const zeroLiquiditySweep = !decreaseLiquidity && hasOwedFeesOrRewards(raw);
+    if (decreaseLiquidity || zeroLiquiditySweep) {
       const decreased = await port.decreaseLiquidity({
         poolId: raw.poolId,
         personalPosition: raw.personalPosition,
         nftMint: raw.nftMint,
-        liquidityAtomic: raw.liquidityAtomic,
-        amountMinAAtomic: amountMinX,
-        amountMinBAtomic: amountMinY,
+        liquidityAtomic: decreaseLiquidity ? raw.liquidityAtomic : "0",
+        amountMinAAtomic: decreaseLiquidity ? amountMinX : "0",
+        amountMinBAtomic: decreaseLiquidity ? amountMinY : "0",
       });
       txSignatures.push(decreased.txId);
     }
@@ -590,7 +621,9 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
     priceX: number | null,
     priceY: number | null,
   ): Array<number | null> {
-    if (info === null) return [];
+    // Pool metadata missing means we cannot rule out a withdrawn stablecoin
+    // leg; report an unknown component so direct proceeds resolve to null.
+    if (info === null) return [null];
     const legs: Array<{
       mint: string;
       withdrawn: string | null;
@@ -702,8 +735,8 @@ export function createRaydiumClmmLiveAdapter(deps: RaydiumClmmLiveDeps): VenueEx
     return {
       tokenXMint,
       tokenYMint,
-      priceX: tokenXMint === null ? null : await deps.priceUsd(tokenXMint),
-      priceY: tokenYMint === null ? null : await deps.priceUsd(tokenYMint),
+      priceX: tokenXMint === null ? null : await priceUsdOrNull(tokenXMint),
+      priceY: tokenYMint === null ? null : await priceUsdOrNull(tokenYMint),
     };
   }
 

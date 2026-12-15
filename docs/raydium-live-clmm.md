@@ -51,9 +51,12 @@ the bottom of this doc. Meteora DLMM remains the only live venue.
   liquidity 0 (principal untouched); nothing-owed is an idempotent no-op
   with no transaction.
 - **Close:** two-step — decrease ALL liquidity, then `closePosition`
-  burns the NFT and refunds rent. If the decrease lands but the NFT close
-  fails, the adapter throws a partial-close error naming the landed
-  decrease tx; the position stays open at zero liquidity for reconcile.
+  burns the NFT and refunds rent. A zero-liquidity position with owed
+  fees or rewards first runs `decreaseLiquidity(0)` to sweep them before
+  the burn; a zero-liquidity position with nothing owed takes the
+  burn-only path. If the decrease lands but the NFT close fails, the
+  adapter throws a partial-close error naming the landed decrease tx; the
+  position stays open at zero liquidity for reconcile.
 - **Reconcile:** `listWalletPositions` returns the chain-authoritative
   NFT ref set for the wallet; callers match rows by
   `(venue, personalPosition)` and chain absence closes rows (same rule as
@@ -63,8 +66,12 @@ the bottom of this doc. Meteora DLMM remains the only live venue.
   price all-or-nothing; net-of-overhead and realized stay NULL unless
   the entry overhead was like-measured. Direct-leg proceeds = native-SOL
   delta across the close plus each allowlisted-stablecoin withdrawn leg,
-  counted once; any unpriceable component nulls the total. Pricing never
-  blocks the close itself.
+  counted once; any unpriceable component nulls the total (unknown pool
+  metadata is an unknown component, never a native-SOL-only total).
+  Pricing failures never block or discard a landed close/claim: the
+  adapter catches rejected price/decimals lookups and still returns the
+  landed tx signatures and atomic amounts with the affected USD fields
+  null.
 
 ## Safety gates (unchanged, inherited)
 

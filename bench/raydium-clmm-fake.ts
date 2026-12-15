@@ -33,6 +33,7 @@ export interface FakeRaydiumClmmPortOptions {
   readonly closeRentLamports?: bigint;
   readonly failCompute?: boolean;
   readonly failClosePosition?: boolean;
+  readonly failPoolInfo?: boolean;
 }
 
 export interface FakeRaydiumClmmPort {
@@ -115,6 +116,7 @@ export function createFakeRaydiumClmmPort(
   const port: RaydiumClmmSdkPort = {
     async getPoolInfoFromRpc(poolId) {
       calls.push({ method: "getPoolInfoFromRpc", input: poolId });
+      if (options.failPoolInfo === true) throw new Error("fake port: pool info unavailable");
       return poolInfo;
     },
     async getRpcClmmPoolInfo(poolId) {

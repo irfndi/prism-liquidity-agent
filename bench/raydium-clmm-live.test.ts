@@ -480,6 +480,37 @@ describe("Raydium CLMM live adapter increase / decrease / claim", () => {
     expect(fake.positions[0]?.tokenFeeOwedAAtomic).toBe("0");
   });
 
+  it("claimFees returns landed tx and atomics when pricing rejects, with USD null", async () => {
+    const fake = seededFake();
+    fake.positions[0] = seedRawPosition({
+      rewardOwed: [{ mint: FAKE_MINT_A, amountAtomic: "1000" }],
+    });
+    const adapter = makeAdapter(
+      fake,
+      {},
+      {
+        priceUsd: async () => {
+          throw new Error("price provider unavailable");
+        },
+        decimalsOf: async () => {
+          throw new Error("decimals provider unavailable");
+        },
+      },
+    );
+    const result = await adapter.claimFees(REF);
+    expect(result.txSignatures).toHaveLength(1);
+    expect(result.feeXAtomic).toBe("100000000");
+    expect(result.feeYAtomic).toBe("2000000");
+    expect(result.feesUsd).toBeNull();
+    expect(result.rewards).toHaveLength(1);
+    expect(result.rewards[0]).toMatchObject({
+      mint: FAKE_MINT_A,
+      amountAtomic: "1000",
+      amountUsd: null,
+    });
+    expect(fake.callsTo("decreaseLiquidity")).toHaveLength(1);
+  });
+
   it("claimFees with nothing owed is an idempotent no-op (no tx)", async () => {
     const fake = createFakeRaydiumClmmPort();
     fake.positions.push(seedRawPosition({ tokenFeeOwedAAtomic: "0", tokenFeeOwedBAtomic: "0" }));
@@ -542,6 +573,53 @@ describe("Raydium CLMM live adapter close", () => {
     expect(fake.positions).toHaveLength(0);
   });
 
+  it("returns landed tx and atomics when pricing rejects, with USD fields null", async () => {
+    const fake = seededFake();
+    fake.positions[0] = seedRawPosition({
+      rewardOwed: [{ mint: FAKE_MINT_A, amountAtomic: "1000" }],
+    });
+    const adapter = makeAdapter(
+      fake,
+      {},
+      {
+        priceUsd: async () => {
+          throw new Error("price provider unavailable");
+        },
+        solPriceUsd: async () => {
+          throw new Error("SOL price provider unavailable");
+        },
+        decimalsOf: async () => {
+          throw new Error("decimals provider unavailable");
+        },
+      },
+    );
+    const result = await adapter.closePosition(CLOSE_REQUEST);
+    expect(result.txSignatures).toHaveLength(2);
+    expect(result.withdrawnXAtomic).toBe("1100000000");
+    expect(result.withdrawnYAtomic).toBe("52000000");
+    expect(result.grossWithdrawnUsd).toBeNull();
+    expect(result.withdrawnUsd).toBeNull();
+    expect(result.directLegProceedsUsd).toBeNull();
+    expect(result.realizedPnlUsd).toBeNull();
+    expect(result.pendingFeeUsd).toBeNull();
+    expect(result.sweptRewards[0]?.amountUsd).toBeNull();
+    expect(fake.positions).toHaveLength(0);
+  });
+
+  it("keeps direct-leg proceeds unknown when pool metadata is unavailable", async () => {
+    const fake = seededFake({ failPoolInfo: true });
+    const adapter = makeAdapter(fake);
+    const result = await adapter.closePosition(CLOSE_REQUEST);
+    expect(result.txSignatures).toHaveLength(2);
+    expect(result.tokenXMint).toBeNull();
+    expect(result.tokenYMint).toBeNull();
+    expect(result.grossWithdrawnUsd).toBeNull();
+    expect(result.withdrawnUsd).toBeNull();
+    expect(result.realizedPnlUsd).toBeNull();
+    expect(result.directLegProceedsUsd).toBeNull();
+    expect(fake.positions).toHaveLength(0);
+  });
+
   it("unmeasured entry overhead keeps realized NULL even when gross prices", async () => {
     const fake = seededFake();
     const adapter = makeAdapter(fake);
@@ -570,16 +648,65 @@ describe("Raydium CLMM live adapter close", () => {
     expect(fake.positions[0]?.liquidityAtomic).toBe("0");
   });
 
-  it("zero-liquidity close skips the decrease and withdraws only swept fees", async () => {
+  it("zero-liquidity close with owed fees sweeps them before burning the NFT", async () => {
     const fake = createFakeRaydiumClmmPort();
     fake.positions.push(seedRawPosition({ liquidityAtomic: "0" }));
+    const beforeX = fake.tokenAtomic.get(FAKE_MINT_A) ?? 0n;
+    const beforeY = fake.tokenAtomic.get(FAKE_MINT_B) ?? 0n;
     const adapter = makeAdapter(fake);
     const result = await adapter.closePosition(CLOSE_REQUEST);
-    expect(fake.callsTo("decreaseLiquidity")).toHaveLength(0);
-    expect(result.txSignatures).toHaveLength(1);
+    const decreases = fake.callsTo("decreaseLiquidity");
+    expect(decreases).toHaveLength(1);
+    expect(decreases[0]?.input).toMatchObject({
+      liquidityAtomic: "0",
+      amountMinAAtomic: "0",
+      amountMinBAtomic: "0",
+    });
+    const methods = fake.calls.map((c) => c.method);
+    expect(methods.indexOf("decreaseLiquidity")).toBeLessThan(methods.indexOf("closePosition"));
+    expect(result.txSignatures).toHaveLength(2);
     expect(result.withdrawnXAtomic).toBe("100000000");
     expect(result.withdrawnYAtomic).toBe("2000000");
     expect(result.grossWithdrawnUsd).toBeCloseTo(12);
+    expect((fake.tokenAtomic.get(FAKE_MINT_A) ?? 0n) - beforeX).toBe(100000000n);
+    expect((fake.tokenAtomic.get(FAKE_MINT_B) ?? 0n) - beforeY).toBe(2000000n);
+    expect(fake.positions).toHaveLength(0);
+  });
+
+  it("zero-liquidity close with owed rewards sweeps before burning; nothing owed burns only", async () => {
+    const rewardsOnly = createFakeRaydiumClmmPort();
+    rewardsOnly.positions.push(
+      seedRawPosition({
+        liquidityAtomic: "0",
+        tokenFeeOwedAAtomic: "0",
+        tokenFeeOwedBAtomic: "0",
+        rewardOwed: [{ mint: FAKE_MINT_B, amountAtomic: "1000000" }],
+      }),
+    );
+    const rewarded = await makeAdapter(rewardsOnly).closePosition(CLOSE_REQUEST);
+    expect(rewardsOnly.callsTo("decreaseLiquidity")).toHaveLength(1);
+    expect(rewardsOnly.callsTo("decreaseLiquidity")[0]?.input).toMatchObject({
+      liquidityAtomic: "0",
+    });
+    expect(rewarded.txSignatures).toHaveLength(2);
+    expect(rewarded.sweptRewards).toHaveLength(1);
+    expect(rewardsOnly.positions).toHaveLength(0);
+
+    const empty = createFakeRaydiumClmmPort();
+    empty.positions.push(
+      seedRawPosition({
+        liquidityAtomic: "0",
+        tokenFeeOwedAAtomic: "0",
+        tokenFeeOwedBAtomic: "0",
+      }),
+    );
+    const burnOnly = await makeAdapter(empty).closePosition(CLOSE_REQUEST);
+    expect(empty.callsTo("decreaseLiquidity")).toHaveLength(0);
+    expect(burnOnly.txSignatures).toHaveLength(1);
+    expect(burnOnly.withdrawnXAtomic).toBe("0");
+    expect(burnOnly.withdrawnYAtomic).toBe("0");
+    expect(burnOnly.grossWithdrawnUsd).toBeCloseTo(0);
+    expect(empty.positions).toHaveLength(0);
   });
 });
 
