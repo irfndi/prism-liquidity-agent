@@ -62,24 +62,51 @@ function passesRunnerDriftFloor(
   return netDriftBins >= (runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
 }
 
-export function isMarketRunnerPool(params: {
-  enabled: boolean;
-  admittedPools: ReadonlySet<string>;
-  poolAddress: string;
-  statsSource: string | undefined;
-  feeAprPct: number;
-  runnerMinFeeApr: number | undefined;
-  /** Net active-bin drift over the recent-bin window, or null when unknown. */
-  netDriftBins?: number | null;
-  runnerMinDriftBins?: number | undefined;
-}): boolean {
+export interface MarketRunnerAprParams {
+  readonly enabled: boolean;
+  readonly admittedPools: ReadonlySet<string>;
+  readonly poolAddress: string;
+  readonly statsSource: string | undefined;
+  readonly feeAprPct: number;
+  readonly runnerMinFeeApr: number | undefined;
+}
+
+/** APR/admission qualification ignoring the drift floor. Used by the
+ *  [runner-drift-gate] so a known-decliner runner is rejected with its own
+ *  attributable audit row instead of falling through to the normal lane. */
+export function isMarketRunnerAprQualified(params: MarketRunnerAprParams): boolean {
   if (!params.enabled) return false;
   if (!params.admittedPools.has(params.poolAddress)) return false;
   if (params.statsSource !== "datapi") return false;
   if (!Number.isFinite(params.feeAprPct) || params.feeAprPct <= 0) return false;
   if (params.feeAprPct < (params.runnerMinFeeApr ?? DEFAULT_RUNNER_MIN_FEE_APR)) return false;
+  return true;
+}
+
+export function isMarketRunnerPool(
+  params: MarketRunnerAprParams & {
+    /** Net active-bin drift over the recent-bin window, or null when unknown. */
+    netDriftBins?: number | null;
+    runnerMinDriftBins?: number | undefined;
+  },
+): boolean {
+  if (!isMarketRunnerAprQualified(params)) return false;
   if (!passesRunnerDriftFloor(params.netDriftBins, params.runnerMinDriftBins)) return false;
   return true;
+}
+
+/** Runner drift gate verdict (true = reject): a qualified runner below the
+ *  drift floor, or a cold-start runner with a known ~24h falling-knife drop. */
+export function runnerDriftGateRejects(input: {
+  readonly runnerCandidate: boolean;
+  readonly netDriftBins: number;
+  readonly runnerMinDriftBins?: number | undefined;
+  readonly knownKnife: boolean;
+}): boolean {
+  if (!input.runnerCandidate) return false;
+  const driftBreached =
+    input.netDriftBins < (input.runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
+  return driftBreached || input.knownKnife;
 }
 
 export interface HeldPositionApr {

@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RUNNER_MIN_DRIFT_BINS,
   consecutiveAboveFloorObservations,
+  isMarketRunnerAprQualified,
   isMarketRunnerPool,
   lowestAprHeldPosition,
   resolveRotationRunnerSizeUsd,
+  runnerDriftGateRejects,
   shouldRotate,
 } from "../engine/market-runner.js";
 import { runnerNetAprPct } from "../engine/fee-capture.js";
@@ -93,6 +95,70 @@ describe("isMarketRunnerPool (drift-aware admission)", () => {
 
   it("default floor matches the normal-lane drift gate", () => {
     expect(DEFAULT_RUNNER_MIN_DRIFT_BINS).toBe(-8);
+  });
+});
+
+describe("isMarketRunnerAprQualified + runnerDriftGateRejects", () => {
+  it("APR-qualified runner below the drift floor is still a gate candidate (own audit tag)", () => {
+    const candidate = isMarketRunnerAprQualified({
+      enabled: true,
+      admittedPools: pools,
+      poolAddress: RUNNER,
+      statsSource: "datapi",
+      feeAprPct: 5_000,
+      runnerMinFeeApr: 500,
+    });
+    expect(candidate).toBe(true);
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: candidate,
+        netDriftBins: -12,
+        runnerMinDriftBins: -8,
+        knownKnife: false,
+      }),
+    ).toBe(true);
+    // Healthy drift passes the drift gate.
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: candidate,
+        netDriftBins: -5,
+        runnerMinDriftBins: -8,
+        knownKnife: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("cold-start known falling knife rejects; non-runner never gets the runner tag", () => {
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: true,
+        netDriftBins: 0,
+        runnerMinDriftBins: -8,
+        knownKnife: true,
+      }),
+    ).toBe(true);
+    expect(
+      runnerDriftGateRejects({
+        runnerCandidate: false,
+        netDriftBins: -20,
+        runnerMinDriftBins: -8,
+        knownKnife: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("APR qualification still enforces measured-only / floor / admission", () => {
+    const base = {
+      enabled: true,
+      admittedPools: pools,
+      poolAddress: RUNNER,
+      statsSource: "datapi",
+      feeAprPct: 5_000,
+      runnerMinFeeApr: 500,
+    };
+    expect(isMarketRunnerAprQualified({ ...base, enabled: false })).toBe(false);
+    expect(isMarketRunnerAprQualified({ ...base, statsSource: "geckoterminal" })).toBe(false);
+    expect(isMarketRunnerAprQualified({ ...base, feeAprPct: 300 })).toBe(false);
   });
 });
 

@@ -48,6 +48,14 @@ const BACKOFF_MAX_MS = 60 * 60 * 1000;
 const MAX_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Hard size cap on both maps as an absolute bound regardless of age. */
 const MAX_CACHE_ENTRIES = 1000;
+/**
+ * Process-wide 429 cooldown: one rate-limited response pauses every OHLCV
+ * fetch for a minute so the scan cannot hammer GeckoTerminal pool-by-pool
+ * (and starve sibling Gecko clients on the same IP). Fail-open: affected
+ * pools fall back to last-good/unknown while the cooldown is open.
+ */
+const RATE_LIMIT_COOLDOWN_MS = 60_000;
+let geckoRateLimitCooldownUntilMs = 0;
 /** A single daily OHLCV bar. timestamps are unix seconds. */
 export interface GeckoOhlcvBar {
   readonly timestampSec: number;
@@ -273,6 +281,7 @@ const backoff = new Map<string, { readonly nextAttemptAt: number; readonly failu
 export function resetGeckoOhlcvCache(): void {
   lastGoodCache.clear();
   backoff.clear();
+  geckoRateLimitCooldownUntilMs = 0;
 }
 
 /**
@@ -352,6 +361,12 @@ async function fetchOhlcvBars(
   try {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
+      if (res.status === 429) {
+        geckoRateLimitCooldownUntilMs = Math.max(
+          geckoRateLimitCooldownUntilMs,
+          Date.now() + RATE_LIMIT_COOLDOWN_MS,
+        );
+      }
       logger.warn("GeckoTerminal OHLCV request failed", { pool: poolAddress, status: res.status });
       return null;
     }
@@ -405,6 +420,7 @@ export async function getGeckoPoolOhlcv(
   const fresh = readFreshOhlcvCache(poolAddress, options.cacheTtlMs ?? CACHE_TTL_MS, nowMs);
   if (fresh !== null) return fresh;
   if (isOhlcvBackedOff(poolAddress, nowMs)) return readOhlcvFallback(poolAddress);
+  if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(poolAddress);
 
   const bars = await fetchOhlcvBars(fetchImpl, url, timeoutMs, poolAddress);
   if (bars === null) return recordOhlcvFailure(poolAddress, Date.now());

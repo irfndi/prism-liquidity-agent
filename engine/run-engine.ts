@@ -4,6 +4,7 @@ import path from "path";
 import { Effect } from "effect";
 import { program, buildLayer } from "./program.js";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
+import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "./config-conflicts.js";
 import { createLogger } from "./logger.js";
 import { installWireMeter, setWireMeterEnabled } from "./wire-meter.js";
 import { errorReporter } from "./error-reporter.js";
@@ -144,6 +145,24 @@ export function runEngine(): Promise<void> {
         `Fix the offending value in ${getPrismEnvPath()} (or your environment), then run 'prism doctor'.`,
     );
     process.exit(1);
+  }
+
+  // Startup entry-cap diagnostic (config-only/paper-basis; live equity is
+  // checked once per process from the reconciled wallet inside program.ts).
+  for (const conflict of diagnoseEntryCapConflicts({
+    minEntrySizeUsd: config.minEntrySizeUsd,
+    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+    equityUsd: config.paperTrading ? config.paperPortfolioUsd : undefined,
+    hotWindowEnabled: config.hotWindowEnabled,
+    hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+    launchScanEnabled: config.launchScanEnabled,
+    launchExecutionEnabled: config.launchExecutionEnabled,
+    launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+    mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
+    mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+  })) {
+    logger.warn(`[entry-cap] ${formatEntryCapConflict(conflict)}`);
   }
 
   // Wire-byte meter (BR0): config controls the global fetch wrapper and the
