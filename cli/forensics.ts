@@ -467,16 +467,32 @@ function resolveReconcileHelius() {
  * carry a query string). Non-Helius, non-https, or unparseable URLs pass
  * through unchanged (downstream then fails closed without a key).
  */
+function hasCredentialQueryParam(url: URL): boolean {
+  for (const key of url.searchParams.keys()) {
+    const lower = key.toLowerCase();
+    if (lower === "api-key" || lower === "apikey") return true;
+  }
+  return false;
+}
+
 export function withHeliusApiKeyForRpc(rpcUrl: string, apiKey: string): string {
   if (resolveHeliusEnhancedHost(rpcUrl) === null) return rpcUrl;
+  let url: URL;
   try {
-    const url = new URL(rpcUrl);
-    if (url.protocol !== "https:") return rpcUrl;
-    url.searchParams.set("api-key", apiKey);
-    return url.toString();
+    url = new URL(rpcUrl);
   } catch {
     return rpcUrl;
   }
+  if (url.protocol !== "https:") {
+    // Never forward a configured credential over plaintext http: fail closed
+    // on a credential-bearing Helius URL instead of passing it downstream.
+    if (hasCredentialQueryParam(url)) {
+      throw new Error("Helius SOLANA_RPC_URL with credentials must use https://");
+    }
+    return rpcUrl;
+  }
+  url.searchParams.set("api-key", apiKey);
+  return url.toString();
 }
 
 function productionReconcileChain(fetchImpl?: FetchLike): ReconciliationChain {
