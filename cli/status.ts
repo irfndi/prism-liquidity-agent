@@ -5,6 +5,7 @@ import { DbService, AuditService, AdapterService } from "../engine/services.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { AdapterLive } from "../engine/adapter-service.js";
+import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import {
   computeSummaryWithEquity,
   readCliWalletBalance,
@@ -137,6 +138,11 @@ export interface StatusJsonOutput {
     reasoning: string;
     executed: boolean;
     paperTrading: boolean;
+  }>;
+  diagnostics: Array<{
+    code: string;
+    message: string;
+    recommendations: ReadonlyArray<string>;
   }>;
   autonomous: {
     mode: "off" | "shadow" | "canary" | "live";
@@ -386,6 +392,24 @@ network; with no stranded settlements it is fully offline.`,
           const recentAudit = yield* audit.getRecentDecisions(10);
           const walletBalanceUsd = yield* readCliWalletBalance();
           const summary = computeSummaryWithEquity(positions, walletBalanceUsd);
+          const equityForEntryCap = config.paperTrading
+            ? config.paperPortfolioUsd
+            : summary.walletKnown
+              ? summary.totalEquityUsd
+              : undefined;
+          const entryCapConflicts = diagnoseEntryCapConflicts({
+            minEntrySizeUsd: config.minEntrySizeUsd,
+            maxEntrySizeUsd: config.maxEntrySizeUsd,
+            maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+            equityUsd: equityForEntryCap,
+            hotWindowEnabled: config.hotWindowEnabled,
+            hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+            launchScanEnabled: config.launchScanEnabled,
+            launchExecutionEnabled: config.launchExecutionEnabled,
+            launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+            mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
+            mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+          });
           const effectiveWallet = resolveEffectivePubkey();
           const walletAddress = resolveStatusWalletAddress(effectiveWallet);
           const autonomousWalletAddress = walletAddress ?? "paper";
@@ -464,6 +488,11 @@ network; with no stranded settlements it is fully offline.`,
                 reasoning: d.reasoning,
                 executed: d.executed,
                 paperTrading: d.paperTrading,
+              })),
+              diagnostics: entryCapConflicts.map((conflict) => ({
+                code: conflict.code,
+                message: conflict.message,
+                recommendations: conflict.recommendations,
               })),
               autonomous: {
                 mode: config.autonomousTokenMode,
@@ -568,6 +597,9 @@ network; with no stranded settlements it is fully offline.`,
               "*Recent decisions*",
               ...decisionLines,
             ];
+            if (entryCapConflicts.length > 0) {
+              lines.push("", `⚠️ ${formatEntryCapConflict(entryCapConflicts[0]!)}`);
+            }
             if (config.agentProposalMode === "supervised") {
               lines.push("", "Proposals: supervised (prism proposals)");
             }
@@ -864,6 +896,9 @@ network; with no stranded settlements it is fully offline.`,
                 walletAddress,
               ),
               ...walletErrorStatusLines(effectiveWallet),
+              ...entryCapConflicts.map(
+                (conflict) => `  Entry cap:   WARNING — ${formatEntryCapConflict(conflict)}`,
+              ),
               `  Candidates:  ${autonomous.candidates.length}`,
               `  Operations:  ${autonomous.operations.length}`,
               `  Settlements: ${autonomous.settlements.length}`,

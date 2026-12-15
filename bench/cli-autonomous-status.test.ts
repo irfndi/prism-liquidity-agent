@@ -249,6 +249,36 @@ async function seedAutonomousState(
 }
 
 describe("autonomous CLI operator surface", () => {
+  it("surfaces the min-ticket × allocation config conflict in status text and JSON", () => {
+    testDirectory = mkdtempSync(join(tmpdir(), "prism-cli-entry-cap-status-"));
+    const dbPath = join(testDirectory, "prism.db");
+    const env = {
+      SQLITE_DB_PATH: dbPath,
+      PRISM_CONFIG_DIR: testDirectory,
+      PAPER_TRADING: "true",
+      PAPER_PORTFOLIO_USD: "61.09",
+      MIN_ENTRY_SIZE_USD: "25",
+      MAX_ENTRY_SIZE_USD: "25",
+      MAX_PER_POOL_ALLOCATION_PCT: "0.4",
+    };
+
+    const human = runCli(["status"], env);
+    expect(human.exitCode).toBe(0);
+    const text = decode(human.stdout);
+    expect(text).toContain("Entry cap:   WARNING");
+    expect(text).toContain("$24.44");
+    expect(text).toContain("needs user approval");
+
+    const json = runCli(["status", "--json"], env);
+    expect(json.exitCode).toBe(0);
+    const output = decodeJsonObject(json.stdout);
+    expect(output["diagnostics"]).toMatchObject([
+      {
+        code: "min-ticket-unreachable",
+      },
+    ]);
+  });
+
   it("shows current-wallet candidate, operation, settlement, and active pause state in JSON", async () => {
     // Given
     testDirectory = mkdtempSync(join(tmpdir(), "prism-cli-autonomous-status-"));

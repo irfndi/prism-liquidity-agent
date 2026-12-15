@@ -313,6 +313,54 @@ export interface PoolSnapshot {
   reservesKnown?: boolean | null | undefined;
 }
 
+// ─── Read-only Raydium market observations ───────────────────────────────────
+// Raydium pools are OBSERVABILITY ONLY in Prism: they are never added to the
+// Meteora DLMM scan set, risk gates, execution paths, or `pool_snapshots`
+// replay tables. These types and the dedicated `raydium_pool_snapshots` table
+// keep the two venues structurally separated.
+
+export type RaydiumVenue = "raydium-amm-v4" | "raydium-clmm" | "raydium-cpmm";
+
+export interface RaydiumSnapshotToken {
+  readonly mint: string;
+  readonly symbol: string;
+  readonly decimals: number;
+}
+
+export interface RaydiumPoolSnapshot {
+  readonly poolAddress: string;
+  readonly timestamp: number;
+  readonly protocol: "raydium";
+  readonly venue: RaydiumVenue;
+  readonly programId: string;
+  readonly poolType: string;
+  readonly pairName: string;
+  readonly tokenA: RaydiumSnapshotToken;
+  readonly tokenB: RaydiumSnapshotToken;
+  readonly tvlUsd: number;
+  readonly volume24hUsd: number;
+  readonly fees24hUsd: number;
+  readonly feeAprPct: number | null;
+  readonly aprPct: number | null;
+  readonly rewardAprPct: number | null;
+  readonly feeRate: number | null;
+  readonly tradeFeeRate: number | null;
+  readonly protocolFeeRate: number | null;
+  readonly fundFeeRate: number | null;
+  readonly tickSpacing: number | null;
+  readonly hasDynamicFee: boolean | null;
+  readonly feeOn: string | null;
+  readonly marketId: string | null;
+  readonly configId: string | null;
+  readonly priceNative: number | null;
+  readonly tokenAPriceUsd: number | null;
+  readonly tokenBPriceUsd: number | null;
+  readonly poolCreatedAtMs: number | null;
+  readonly poolAgeHours: number | null;
+  readonly poolAgeSource: string | null;
+  readonly statsSource: string;
+}
+
 export interface PoolMetrics {
   pool: PoolState;
   binArray: BinArray;

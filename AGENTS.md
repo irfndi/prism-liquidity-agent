@@ -273,6 +273,33 @@ System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker
 - The single soft gate: with `SYSTEMONE_STRESS_HALVE_ENABLED=true` (default `false`), a paper normal-lane ENTER whose regime-stress is at or above `SYSTEMONE_STRESS_HALVE_THRESHOLD` (default `0.35`) is halved in size — never vetoed, never applied to runner/launch lanes, fail-open when the judgment is unusable. `SYSTEMONE_TIMEOUT_MS` defaults to `10000`; `SYSTEMONE_ENABLED` defaults to `false`.
 - Clef-2 superiority over the deterministic heuristics is **not proven** — vendor benchmarks only. Deepening System One beyond shadow/half requires measured expectancy lift on Prism's own paper/live cohorts, never a benchmark claim.
 
+### Raydium read-only market data (no trading venue)
+
+Prism still trades ONLY Meteora DLMM. Raydium pools are observable through an
+isolated, read-only data path and are never added to `marketScanPools`,
+`launchScanPools`, `poolsToScan`, `trackedPositions`, risk gates, or execution:
+
+- **Provider** — `engine/raydium-market-service.ts` (RaydiumMarketService tag)
+  calls keyless Raydium API v3 `/pools/info/ids` and `/pools/info/list`,
+  normalizes venue (`raydium-amm-v4` / `raydium-clmm` / `raydium-cpmm` from
+  program id; unknown programs rejected), token mints/symbols/decimals, TVL,
+  24h volume/fees, fee APR/APR/reward APR, fee/tick basics, and pool age. Age
+  falls back to DexScreener `pairCreatedAt` when Raydium `openTime` is 0 (live
+  CLMM pools). Requests are paced, bounded-TTL cached, deduped, circuit-broken,
+  and fail-open (null/[]), no keys/secrets.
+- **Observability** — `prism raydium [address]` (`cli/raydium.ts`) is the
+  on-demand read-only surface; `prism raydium --stored` reads persisted
+  snapshots. The opt-in engine radar (`RAYDIUM_RADAR_ENABLED=true`, default
+  false) refreshes top pools every `RAYDIUM_RADAR_REFRESH_INTERVAL_MS` and
+  writes only the dedicated `raydium_pool_snapshots` table (schema v41; pruned
+  with snapshot retention). It is observability-only and logs `Raydium radar`;
+  `pool_snapshots` stays Meteora-only so replay/TA/metrics never see Raydium
+  data. See `docs/raydium-market-data.md`.
+- **Follow-up (deliberately out of scope)** — venue execution (Raydium
+  CLMM/CPMM/AMM v4 position adapters, range math, settlement/signing, risk
+  model calibration) is separate work; no Raydium transaction can be built or
+  submitted from this module.
+
 ### Proactive Telegram alerts
 
 `engine/alert-service.ts` (`AlertService`) maps engine events to alert types (`position_out_of_range`, `range_warning`, `exit_executed`, `risk_rejection`, `fee_milestone`) and POSTs them to `POST /v1/alerts` with the registered API key. The API worker stores each alert in the `alerts` D1 table and forwards it to the bot worker (`POST /internal/deliver-alert`, `BOT_API_SECRET`-authenticated) which pushes the Telegram message. Per-rule cooldowns and the fee-milestone accumulator persist in the SQLite `metadata` table (keys `alert_cooldown:*`, `alert_fee_total_usd`, `alert_fee_next_milestone_usd`) so restarts do not reset throttling. The service **fails open**: delivery errors are logged and swallowed, never blocking a scan cycle. Alerts are a user-requested utility, not telemetry — `PRISM_FEEDBACK_OPT_OUT` does not affect them. Opt-outs: `ALERTS_ENABLED=false` engine-side, `/alerts off` per-user bot-side (users `alerts_enabled` flag).

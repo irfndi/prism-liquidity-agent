@@ -39,7 +39,7 @@ execution path wired:
   guards), `engine/venue-paper.ts` (in-range, constant-product paper mark,
   fee-accounting mode). Tests: `bench/venue-math.test.ts`,
   `bench/venue-guards.test.ts`, `bench/venue-paper.test.ts`.
-- **M2 persistence seam:** migration v41 (positions/pool_snapshots `venue`
+- **M2 persistence seam:** migration v42 (positions/pool_snapshots `venue`
   default `meteora-dlmm` + venue-neutral descriptor columns) in `engine/db.ts`
   / `engine/db-service.ts`, `PoolSnapshot.venue` optional field in
   `engine/types.ts`; `bench/venue-schema.test.ts` + migration test version

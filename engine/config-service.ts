@@ -657,6 +657,17 @@ export interface AppConfig {
   /** Skip pools with bin step above this. Default 200. */
   readonly launchScanMaxBinStep?: number;
 
+  // ─── Raydium read-only observability radar (NO execution) ───────────────
+  // When enabled, the engine periodically fetches top Raydium pools (Raydium
+  // API v3 + DexScreener age enrichment) and persists them in the isolated
+  // `raydium_pool_snapshots` table. Never adds pools to the scan set or any
+  // Meteora DLMM decision/risk/execution path. Default false.
+  readonly raydiumRadarEnabled?: boolean;
+  /** Raydium radar refresh interval (ms). Default 300000; min 10000. */
+  readonly raydiumRadarRefreshIntervalMs?: number;
+  /** How many top Raydium pools to snapshot per refresh. Default 20 (1..100). */
+  readonly raydiumRadarTopK?: number;
+
   // ─── Launch Mode v2: execution lane ──────────────────────────────────────
   // Launch-gated pools flow through a separate time-boxed lane with
   // launch-specific exits. OFF by default — only effective when
@@ -866,6 +877,8 @@ export interface AppConfig {
   readonly prismVec0Path?: string;
   /** GeckoTerminal API base URL override. Empty = service default. */
   readonly geckoTerminalApiUrl?: string;
+  /** Raydium API v3 base URL override (read-only market data). Empty = default. */
+  readonly raydiumApiUrl?: string;
   /** DexScreener pool API base URL override. Empty = service default. */
   readonly dexscreenerApiUrl?: string;
   /** DexScreener token-prices API base URL override. Empty = default. */
@@ -1505,6 +1518,10 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "PYTH_BASE_URL",
   "PYTH_ENABLED",
   "PYTH_MAX_STALENESS_MS",
+  "RAYDIUM_API_URL",
+  "RAYDIUM_RADAR_ENABLED",
+  "RAYDIUM_RADAR_REFRESH_INTERVAL_MS",
+  "RAYDIUM_RADAR_TOP_K",
   "REALIZED_PNL_HALT_ENABLED",
   "REALIZED_PNL_HALT_SOL_THRESHOLD",
   "REALIZED_PNL_HALT_THRESHOLD_USD",
@@ -2365,6 +2382,7 @@ const loadConfig = Effect.gen(function* () {
   const prismCredentialsFile = yield* loadLayeredString("PRISM_CREDENTIALS_FILE");
   const prismVec0Path = yield* loadLayeredString("PRISM_VEC0_PATH");
   const geckoTerminalApiUrl = yield* loadLayeredString("GECKO_TERMINAL_API_URL");
+  const raydiumApiUrl = yield* loadLayeredString("RAYDIUM_API_URL");
   const dexscreenerApiUrl = yield* loadLayeredString("DEXSCREENER_API_URL");
   const dexscreenerTokenApiUrl = yield* loadLayeredString("DEXSCREENER_TOKEN_API_URL");
   const defillamaCoinsApiUrl = yield* loadLayeredString("DEFILLAMA_COINS_API_URL");
@@ -3262,6 +3280,14 @@ const loadConfig = Effect.gen(function* () {
   const launchScanMinBaseFeePct = yield* validatedNumber("LAUNCH_SCAN_MIN_BASE_FEE_PCT", 0, 1);
   const launchScanMinBinStep = yield* validatedNumber("LAUNCH_SCAN_MIN_BIN_STEP", 0, 50);
   const launchScanMaxBinStep = yield* validatedNumber("LAUNCH_SCAN_MAX_BIN_STEP", 1, 200);
+  const raydiumRadarEnabled = yield* validatedBoolean("RAYDIUM_RADAR_ENABLED", false);
+  const raydiumRadarRefreshIntervalMs = yield* validatedNumber(
+    "RAYDIUM_RADAR_REFRESH_INTERVAL_MS",
+    10_000,
+    300_000,
+    86_400_000,
+  );
+  const raydiumRadarTopK = yield* validatedNumber("RAYDIUM_RADAR_TOP_K", 1, 20, 100);
 
   // ─── Launch Mode v2: execution lane ───────────────────────────────────────
   // Launch EXECUTION is opt-in on top of the launch radar; both switches must
@@ -3622,6 +3648,9 @@ const loadConfig = Effect.gen(function* () {
     launchScanMinBaseFeePct,
     launchScanMinBinStep,
     launchScanMaxBinStep,
+    raydiumRadarEnabled,
+    raydiumRadarRefreshIntervalMs,
+    raydiumRadarTopK,
     launchExecutionEnabled,
     launchMaxOpenPositions,
     launchPositionMaxSizeUsd,
@@ -3703,6 +3732,7 @@ const loadConfig = Effect.gen(function* () {
     prismCredentialsFile,
     prismVec0Path,
     geckoTerminalApiUrl,
+    raydiumApiUrl,
     dexscreenerApiUrl,
     dexscreenerTokenApiUrl,
     defillamaCoinsApiUrl,

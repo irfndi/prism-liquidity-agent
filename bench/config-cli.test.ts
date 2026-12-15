@@ -26,6 +26,7 @@ import {
   isPaperTrading,
   fallenAngelPrereqCheck,
   checkConfigWarnings,
+  checkEntryCapConfig,
   findUnknownConfigKeys,
   checkHeliusApiKey,
   FALLEN_ANGEL_PREREQ_MESSAGE,
@@ -40,6 +41,7 @@ import {
   nearestKnownKey,
   runProfileInstall,
   diffProfileValues,
+  entryCapShowWarning,
 } from "../cli/config.js";
 import { findDbConfigSpec, parseDbConfigValue } from "../engine/db-config.js";
 
@@ -293,6 +295,89 @@ describe("doctor checks", () => {
       autonomousTokenMode: "off",
     });
     expect(laneOff.status).toBe("pass");
+  });
+
+  it("entry-cap check warns when paper equity × allocation is below MIN_ENTRY_SIZE_USD", () => {
+    const result = checkEntryCapConfig({
+      paperTrading: true,
+      paperPortfolioUsd: 61.09,
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 25,
+      maxPerPoolAllocationPct: 0.4,
+    });
+    expect(result.status).toBe("warn");
+    expect(result.message).toContain("$24.44");
+    expect(result.message).toContain("$62.50");
+    expect(result.message).toContain("needs user approval");
+  });
+
+  it("entry-cap check passes when min-ticket is disabled, reachable, or live-cost checks are deferred to status", () => {
+    expect(
+      checkEntryCapConfig({
+        paperTrading: true,
+        paperPortfolioUsd: 61.09,
+        minEntrySizeUsd: 0,
+        maxEntrySizeUsd: 25,
+        maxPerPoolAllocationPct: 0.4,
+      }).status,
+    ).toBe("pass");
+    expect(
+      checkEntryCapConfig({
+        paperTrading: true,
+        paperPortfolioUsd: 300,
+        minEntrySizeUsd: 25,
+        maxEntrySizeUsd: 25,
+        maxPerPoolAllocationPct: 0.4,
+      }).status,
+    ).toBe("pass");
+    const live = checkEntryCapConfig({
+      paperTrading: false,
+      paperPortfolioUsd: 10_000,
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 25,
+      maxPerPoolAllocationPct: 0.4,
+    });
+    expect(live.status).toBe("pass");
+    expect(live.message).toContain("$62.50");
+    expect(live.message).toContain("prism status");
+  });
+
+  it("entry-cap show warning flags paper config and static lane cap conflicts", () => {
+    const layers = {
+      rawEnv: {
+        MIN_ENTRY_SIZE_USD: "25",
+        MAX_ENTRY_SIZE_USD: "25",
+        MAX_PER_POOL_ALLOCATION_PCT: "0.4",
+        PAPER_PORTFOLIO_USD: "60",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    };
+    const warning = entryCapShowWarning(layers);
+    expect(warning).toContain("$24.00");
+    expect(warning).toContain("needs user approval");
+
+    const hotConflict = entryCapShowWarning({
+      rawEnv: {
+        MIN_ENTRY_SIZE_USD: "50",
+        HOT_WINDOW_ENABLED: "true",
+        HOT_WINDOW_ENTRY_SIZE_USD: "30",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    });
+    expect(hotConflict).toContain("HOT_WINDOW_ENTRY_SIZE_USD $30.00");
+
+    expect(
+      entryCapShowWarning({
+        rawEnv: { MIN_ENTRY_SIZE_USD: "0" },
+        dotEnv: new Map<string, string>(),
+        toml: new Map<string, string>(),
+        db: new Map<string, string>(),
+      }),
+    ).toBeNull();
   });
 
   it("config-warnings check surfaces collector entries", () => {

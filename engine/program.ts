@@ -72,8 +72,10 @@ import {
   DEFAULT_ROTATION_APR_MULT,
   MAX_RUNNER_CONFIRM_CYCLES,
   consecutiveAboveFloorObservations,
+  isMarketRunnerAprQualified,
   isMarketRunnerPool,
   lowestAprHeldPosition,
+  runnerDriftGateRejects,
   resolveRotationRunnerSizeUsd,
   runnerObservationMaxGapMs,
   shouldRotate,
@@ -213,6 +215,7 @@ import {
   ENTRY_SIZE_FLOOR_USD,
   isBelowMinTicket,
 } from "./entry-sizing.js";
+import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "./config-conflicts.js";
 import {
   AdapterService,
   StrategyService,
@@ -227,6 +230,7 @@ import {
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
+  RaydiumMarketService,
   GeckoTerminalService,
   DexScreenerService,
   PythPriceService,
@@ -254,6 +258,7 @@ import {
 } from "./meteora-datapi-service.js";
 import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
 import { DexScreenerLive } from "./dexscreener-service.js";
+import { RaydiumMarketLive, toRaydiumPoolSnapshot } from "./raydium-market-service.js";
 import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -2095,6 +2100,7 @@ type AllServices =
   | MeteoraDatapiService
   | GeckoTerminalService
   | DexScreenerService
+  | RaydiumMarketService
   | PythPriceService
   | AlertService
   | CopySignalService;
@@ -2197,13 +2203,15 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged11b = Layer.merge(merged11a, meteoraDatapi);
   const merged11c = Layer.merge(merged11b, GeckoTerminalLive);
   const merged11d = Layer.merge(merged11c, DexScreenerLive);
-  const merged11e = Layer.merge(merged11d, pythPrice);
+  const raydiumMarket = Layer.provide(RaydiumMarketLive, configLayer);
+  const merged11e = Layer.merge(merged11d, raydiumMarket);
+  const merged11f = Layer.merge(merged11e, pythPrice);
 
   const agentStateLayer = buildAgentStateLayer();
 
   const httpLayer = resolveHttpLayer(cfg, agentStateLayer);
 
-  const merged13 = Layer.merge(merged11e, agentStateLayer);
+  const merged13 = Layer.merge(merged11f, agentStateLayer);
   const merged15 = Layer.merge(merged13, httpLayer);
 
   const alertDeps = Layer.merge(dbLayer, configLayer);
@@ -5957,6 +5965,23 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
   return decision.action === "ENTER" || spendsFreshCapital(decision);
 }
 
+/** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by
+ * an unreachable configured entry cap at the current equity. Never mutates or
+ * loosens the gate. */
+function minTicketCapDetail(
+  config: Pick<AppConfig, "maxEntrySizeUsd" | "maxPerPoolAllocationPct">,
+  minEntrySizeUsd: number,
+  equityUsd: number,
+): string {
+  const conflict = diagnoseMinTicketCap({
+    minEntrySizeUsd,
+    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+    equityUsd,
+  });
+  return conflict === null ? "" : ` (${conflict.message})`;
+}
+
 /** Rotation comparison costs with operator defaults. */
 function resolveRotationCosts(
   harvestCostUsd: number | undefined,
@@ -7344,6 +7369,10 @@ export const program = Effect.gen(function* () {
   // still scan normally — the service handle is only used when a pool actually
   // needs the dexscreener fallback and the layer provided it.
   const dexscreenerOption = yield* Effect.serviceOption(DexScreenerService);
+  // Read-only Raydium market-data surface: optional like DexScreener so
+  // existing test layers without it still run; when absent the opt-in
+  // observability radar is a no-op. Never consumed by decision/risk code.
+  const raydiumMarketOption = yield* Effect.serviceOption(RaydiumMarketService);
   const alertSvc = yield* AlertService;
   const copySignalsOption = yield* Effect.serviceOption(CopySignalService);
 
@@ -7520,6 +7549,8 @@ export const program = Effect.gen(function* () {
 
   let scanCount = 0;
   let lastWalletBalanceUsd = config.paperPortfolioUsd;
+  // Latch for the once-per-distinct-state entry-cap config diagnostic.
+  let lastEntryCapWarningKey: string | null = null;
   // Paper-cash ledger: the single paper equity source. Seeded from
   // config.paperPortfolioUsd, then debited per paper ENTER and credited per
   // paper EXIT settlement via the executor hooks below. Sizing,
@@ -9248,10 +9279,11 @@ export const program = Effect.gen(function* () {
       // the effective minimum so a later shrink cannot re-break it).
       const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
       if (isBelowMinTicket(finalRedeploySizeUsd, minEntrySizeUsd)) {
+        const capDetail = minTicketCapDetail(config, minEntrySizeUsd, ctx.portfolioValueUsd);
         yield* recordRedeploySkip(
           candidate,
           ctx.cycleId,
-          `[min-ticket] [idle-redeploy] finalized size $${finalRedeploySizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — skipped (size not raised)`,
+          `[min-ticket] [idle-redeploy] finalized size $${finalRedeploySizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — skipped (size not raised)${capDetail}`,
           `[min-ticket] $${finalRedeploySizeUsd.toFixed(2)} < $${minEntrySizeUsd}`,
         );
         return { verdict: "next" } as const;
@@ -10046,6 +10078,79 @@ export const program = Effect.gen(function* () {
       });
     });
 
+  // ─── Raydium read-only observability radar ─────────────────────────────
+  // When RAYDIUM_RADAR_ENABLED=true, periodically fetch top Raydium pools and
+  // persist normalized observations in the isolated `raydium_pool_snapshots`
+  // table. This is OBSERVABILITY ONLY: it never touches marketScanPools,
+  // launchScanPools, poolsToScan, trackedPositions, risk, or execution.
+  let lastRaydiumRadarAt = 0;
+  const refreshRaydiumRadar = (now: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (config.raydiumRadarEnabled !== true) return;
+      if (raydiumMarketOption._tag !== "Some") {
+        logger.warn("Raydium radar: service not provided — skipping read-only refresh");
+        return;
+      }
+      const intervalMs = Math.max(config.raydiumRadarRefreshIntervalMs ?? 300_000, 10_000);
+      if (now - lastRaydiumRadarAt < intervalMs) return;
+      lastRaydiumRadarAt = now;
+      const topK = Math.trunc(config.raydiumRadarTopK ?? 20);
+      const pools = yield* raydiumMarketOption.value.getTopPools(topK, "all");
+      if (pools.length === 0) {
+        logger.warn("Raydium radar: no pools returned — keeping existing snapshots");
+        return;
+      }
+      for (const pool of pools) {
+        yield* db
+          .saveRaydiumSnapshot(toRaydiumPoolSnapshot(pool))
+          .pipe(Effect.catch(() => Effect.void));
+      }
+      logger.info("Raydium radar", {
+        universe: pools.length,
+        persisted: pools.length,
+        venue: "raydium",
+        top: pools.slice(0, 5).map((pool) => ({
+          pool: pool.poolAddress,
+          pair: pool.pairName,
+          venue: pool.venue,
+          tvlUsd: Math.round(pool.tvlUsd),
+          volume24hUsd: Math.round(pool.volume24hUsd),
+          fees24hUsd: Math.round(pool.fees24hUsd),
+          feeAprPct: pool.feeAprPct,
+          ageHours: pool.poolAgeHours,
+        })),
+      });
+    });
+
+  // Daily retention block shared by finalizing cycles and the empty-scan
+  // early return. Prunes expired memories, both snapshot tables (Meteora +
+  // isolated Raydium), and old audit rows at most once per day.
+  const runDueSnapshotRetention = (nowForPrune: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (nowForPrune - lastSnapshotPruneAt <= SNAPSHOT_PRUNE_INTERVAL_MS) return;
+      lastSnapshotPruneAt = nowForPrune;
+      yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
+      const cutoff = nowForPrune - config.snapshotRetentionDays * 86_400_000;
+      const pruned = yield* db.pruneSnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
+      if (pruned > 0) {
+        console.info("[snapshot-retention] Pruned old pool snapshots", {
+          pruned,
+          retentionDays: config.snapshotRetentionDays,
+        });
+      }
+      const auditRetentionDays = config.auditRetentionDays ?? 30;
+      const auditCutoff = nowForPrune - auditRetentionDays * 86_400_000;
+      const auditPruned = yield* db
+        .pruneAudit(auditCutoff)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
+      if (auditPruned > 0) {
+        console.info("[audit-retention] Pruned old audit decisions", {
+          pruned: auditPruned,
+          retentionDays: auditRetentionDays,
+        });
+      }
+    });
+
   // ─── Rotation metrics (session-scoped) ─────────────────────────────────
   // Counters since process start for the high-frequency-rotation profile:
   // ENTER/EXIT executions and the average age of tracked positions. Logged
@@ -10437,6 +10542,37 @@ export const program = Effect.gen(function* () {
           ? Math.max(paperCashUsd, 0)
           : config.paperPortfolioUsd;
       }
+      // Entry-cap diagnostic (config × live/paper equity): warn once per
+      // distinct conflict state when MIN_ENTRY_SIZE_USD is unreachable under
+      // the configured ceiling or per-pool allocation cap.
+      const openValueUsd = Array.from(trackedPositions.values()).reduce(
+        (sum, pos) => sum + pos.currentValueUsd,
+        0,
+      );
+      const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
+      const entryCapConflicts = diagnoseEntryCapConflicts({
+        minEntrySizeUsd: config.minEntrySizeUsd,
+        maxEntrySizeUsd: config.maxEntrySizeUsd,
+        maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+        equityUsd: cycleEquityUsd,
+        hotWindowEnabled: config.hotWindowEnabled,
+        hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+        launchScanEnabled: config.launchScanEnabled,
+        launchExecutionEnabled: config.launchExecutionEnabled,
+        launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+        mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
+        mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+      });
+      const entryCapWarningKey = entryCapConflicts.map((conflict) => conflict.code).join(",");
+      if (entryCapConflicts.length > 0 && entryCapWarningKey !== lastEntryCapWarningKey) {
+        lastEntryCapWarningKey = entryCapWarningKey;
+        for (const conflict of entryCapConflicts) {
+          logger.warn(`[entry-cap] ${conflict.message}`, {
+            code: conflict.code,
+            recommendations: conflict.recommendations.join("; "),
+          });
+        }
+      }
       // Throughput-throttle surface: unpriced wallet tokens silently shrink
       // portfolioValueUsd (fail-closed), so every ENTER is sized smaller and
       // new entries appear to "pause" with no log. Surface it once per cycle
@@ -10731,36 +10867,9 @@ export const program = Effect.gen(function* () {
       cycle.completedAt = Date.now();
       yield* auditCycleCloses();
       // AX-PERF: expired-memory pruning moved into the daily retention
-      // block below (was a full vec scan every cycle; recall already
-      // filters expired rows in JS, and TTLs are day-scale).
-      // Prune pool_snapshots past the retention window (they grow every
-      // cycle). Runs at most once per day; the first cycle prunes immediately.
-      const nowForPrune = Date.now();
-      if (nowForPrune - lastSnapshotPruneAt > SNAPSHOT_PRUNE_INTERVAL_MS) {
-        lastSnapshotPruneAt = nowForPrune;
-        yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
-        const cutoff = nowForPrune - config.snapshotRetentionDays * 86_400_000;
-        const pruned = yield* db.pruneSnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
-        if (pruned > 0) {
-          console.info("[snapshot-retention] Pruned old pool snapshots", {
-            pruned,
-            retentionDays: config.snapshotRetentionDays,
-          });
-        }
-        // Audit decisions grow faster than snapshots (every proposal per
-        // pool per cycle, with metrics JSON); same daily cadence bounds it.
-        const auditRetentionDays = config.auditRetentionDays ?? 30;
-        const auditCutoff = nowForPrune - auditRetentionDays * 86_400_000;
-        const auditPruned = yield* db
-          .pruneAudit(auditCutoff)
-          .pipe(Effect.catch(() => Effect.succeed(0)));
-        if (auditPruned > 0) {
-          console.info("[audit-retention] Pruned old audit decisions", {
-            pruned: auditPruned,
-            retentionDays: auditRetentionDays,
-          });
-        }
-      }
+      // helper (was a full vec scan every cycle; recall already filters
+      // expired rows in JS, and TTLs are day-scale).
+      yield* runDueSnapshotRetention(Date.now());
       // Report engine status to the Prism Cloud API, throttled to 15 min
       // (BR5 — per-cycle POSTs were ~99% handshake overhead). PnL is the
       // aggregate UNREALIZED figure across tracked positions and INCLUDES
@@ -10891,6 +11000,8 @@ export const program = Effect.gen(function* () {
         // this return skips finalizeScanCycle, so without this the
         // core_data_unavailable breaker could never see a discovery outage.
         yield* accountCoreDataAvailability(0, expectsPoolsToScan() ? 1 : 0);
+        yield* runDueSnapshotRetention(Date.now());
+        yield* refreshRaydiumRadar(Date.now());
         cycle.completedAt = Date.now();
         return;
       }
@@ -10925,6 +11036,10 @@ export const program = Effect.gen(function* () {
         executedExitPools,
         oldestSettlementAgeMs,
       );
+      // Observability-only refresh runs after settlement, pool decisions, and
+      // finalization so a slow Raydium request can never delay trading work or
+      // consume the new-pool scan-cycle budget.
+      yield* refreshRaydiumRadar(Date.now());
     }).pipe(
       Effect.ensuring(
         Effect.promise(async () => {
@@ -12471,6 +12586,7 @@ export const program = Effect.gen(function* () {
       const poolFeeAprPct = entryGates.poolFeeAprPct;
       const runnerAprOutlier = entryGates.runnerAprOutlier;
       const isMarketRunner = entryGates.isMarketRunner;
+      const isMarketRunnerCandidate = entryGates.isMarketRunnerCandidate;
       const w15Signals = entryGates.w15Signals;
       const mintAuthorityRunnerExempt = entryGates.mintAuthorityRunnerExempt;
       // Fetched this cycle for metrics; paper accrual (#324) values its bin
@@ -15771,10 +15887,14 @@ export const program = Effect.gen(function* () {
                 changePct: known24hPriceChangePct,
                 hasNonMajorLeg: poolHasNonMajorLeg,
               });
-              const driftBreached =
-                netDriftBins <
-                (config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
-              if (!(isMarketRunner(poolAddress) && (driftBreached || knownKnife))) {
+              if (
+                !runnerDriftGateRejects({
+                  runnerCandidate: isMarketRunnerCandidate(poolAddress),
+                  netDriftBins,
+                  runnerMinDriftBins: config.marketScanRunnerMinDriftBins,
+                  knownKnife,
+                })
+              ) {
                 return false;
               }
               const knifeReason =
@@ -17477,7 +17597,8 @@ export const program = Effect.gen(function* () {
               const minEntrySizeUsd = config.minEntrySizeUsd ?? 0;
               if (!isBelowMinTicket(decision.positionSizeUsd, minEntrySizeUsd)) return null;
               const sizeUsd = decision.positionSizeUsd ?? 0;
-              const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)`;
+              const capDetail = minTicketCapDetail(config, minEntrySizeUsd, portfolioValueUsd);
+              const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;
               yield* audit
                 .recordDecision({
                   timestamp: Date.now(),
@@ -18535,6 +18656,17 @@ export const program = Effect.gen(function* () {
               runnerMinDriftBins: config.marketScanRunnerMinDriftBins,
             }) &&
             runnerConsecutiveCount >= (config.marketScanRunnerConfirmCycles ?? 2);
+          const isMarketRunnerCandidate = (addr: string): boolean =>
+            !runnerAprOutlier &&
+            isMarketRunnerAprQualified({
+              enabled: config.marketScanRunnerEnabled === true,
+              admittedPools,
+              poolAddress: addr,
+              statsSource: pool.statsSource,
+              feeAprPct: poolFeeAprPct,
+              runnerMinFeeApr: config.marketScanRunnerMinFeeApr,
+            }) &&
+            runnerConsecutiveCount >= (config.marketScanRunnerConfirmCycles ?? 2);
 
           const snap = yield* capturePoolSnapshot(poolAddress, pool, binArray);
           const { previousSnapshot, previousSnapshots, w15Signals } = snap;
@@ -18609,6 +18741,7 @@ export const program = Effect.gen(function* () {
             poolFeeAprPct,
             runnerAprOutlier,
             isMarketRunner,
+            isMarketRunnerCandidate,
             w15Signals,
             mintAuthorityRunnerExempt,
             known24hPriceChangePct,

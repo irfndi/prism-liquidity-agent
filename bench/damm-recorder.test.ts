@@ -1,13 +1,16 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "vitest";
 import {
+  createRateLimitedClient,
   dedupeGeckoPools,
   initializeDatabase,
   parseDexPairs,
   parseGeckoPool,
   parseGeckoPoolPage,
   parseOhlcvBars,
+  parseRetryAfterMs,
   upsertDiscoveredPools,
+  type FetchLike,
 } from "../ops/damm-recorder.js";
 
 const GECKO_POOL = {
@@ -145,6 +148,157 @@ describe("parseDexPairs", () => {
     expect(parseDexPairs({ pairs: [{ chainId: "solana", pairAddress: "no-liquidity" }] })).toEqual(
       [],
     );
+  });
+});
+
+describe("GeckoTerminal 429 handling", () => {
+  it("parses Retry-After seconds and HTTP dates, rejecting unusable values", () => {
+    expect(parseRetryAfterMs("2")).toBe(2_000);
+    expect(parseRetryAfterMs("0")).toBe(0);
+    expect(parseRetryAfterMs("Wed, 21 Oct 2015 07:28:00 GMT", 0)).toBe(
+      Date.parse("Wed, 21 Oct 2015 07:28:00 GMT"),
+    );
+    expect(parseRetryAfterMs("", 0)).toBeNull();
+    expect(parseRetryAfterMs(null, 0)).toBeNull();
+    expect(parseRetryAfterMs("not-a-date", 0)).toBeNull();
+    expect(parseRetryAfterMs("-5", 0)).toBeNull();
+  });
+
+  it("honors Retry-After on 429 and succeeds on the retry", async () => {
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    let calls = 0;
+    const fetchImpl: FetchLike = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response("{}", { status: 429, headers: { "retry-after": "2" } });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    const client = createRateLimitedClient({
+      name: "GeckoTerminal",
+      minIntervalMs: 0,
+      timeoutMs: 1_000,
+      maxAttempts: 2,
+      baseBackoffMs: 100,
+      maxBackoffMs: 5_000,
+      breakerThreshold: 3,
+      breakerCooldownMs: 60_000,
+      fetchImpl,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+      warn: () => {},
+    });
+
+    const response = await client.get("https://gecko.test/pools", "test");
+    expect(response?.status).toBe(200);
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([2_000]);
+  });
+
+  it("paces successive requests start-to-start", async () => {
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    const client = createRateLimitedClient({
+      name: "GeckoTerminal",
+      minIntervalMs: 2_500,
+      timeoutMs: 1_000,
+      maxAttempts: 1,
+      baseBackoffMs: 100,
+      maxBackoffMs: 5_000,
+      breakerThreshold: 3,
+      breakerCooldownMs: 60_000,
+      fetchImpl: async () => new Response("{}", { status: 200 }),
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+      warn: () => {},
+    });
+
+    await client.get("https://gecko.test/a", "a");
+    await client.get("https://gecko.test/b", "b");
+    expect(sleeps).toEqual([2_500]);
+  });
+
+  it("trips the breaker after repeated 429s and fails fast without more network calls", async () => {
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    const warnings: string[] = [];
+    let calls = 0;
+    const client = createRateLimitedClient({
+      name: "GeckoTerminal",
+      minIntervalMs: 0,
+      timeoutMs: 1_000,
+      maxAttempts: 3,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 10_000,
+      breakerThreshold: 2,
+      breakerCooldownMs: 60_000,
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response("{}", { status: 429 });
+      },
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+      warn: (message) => warnings.push(message),
+    });
+
+    const first = await client.get("https://gecko.test/a", "first");
+    expect(first?.status).toBe(429);
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([1_000]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("pausing requests for 60s");
+
+    // Breaker is open: next call returns null immediately with no network traffic.
+    const skipped = await client.get("https://gecko.test/b", "second");
+    expect(skipped).toBeNull();
+    expect(calls).toBe(2);
+    expect(warnings).toHaveLength(1);
+
+    // Once the breaker cooldown expires, traffic resumes.
+    nowMs += 60_001;
+    await client.get("https://gecko.test/c", "third");
+    expect(calls).toBeGreaterThan(2);
+  });
+
+  it("uses capped exponential backoff when Retry-After is absent", async () => {
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    let calls = 0;
+    const client = createRateLimitedClient({
+      name: "GeckoTerminal",
+      minIntervalMs: 0,
+      timeoutMs: 1_000,
+      maxAttempts: 3,
+      baseBackoffMs: 15_000,
+      maxBackoffMs: 20_000,
+      breakerThreshold: 5,
+      breakerCooldownMs: 60_000,
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response("{}", { status: calls === 3 ? 200 : 429 });
+      },
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+      warn: () => {},
+    });
+
+    const response = await client.get("https://gecko.test/pools", "test");
+    expect(response?.status).toBe(200);
+    // attempt 0: 15s; attempt 1: min(30s, 20s cap) = 20s.
+    expect(sleeps).toEqual([15_000, 20_000]);
   });
 });
 

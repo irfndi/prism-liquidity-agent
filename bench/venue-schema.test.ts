@@ -32,7 +32,7 @@ function run<T, R>(effect: Effect.Effect<T, Error, R>, layer: Layer.Layer<R, nev
   return Effect.runSync(Effect.provide(effect, layer));
 }
 
-const POSITION_V41_COLUMNS = [
+const VENUE_POSITION_COLUMNS = [
   "venue",
   "position_kind",
   "nft_mint",
@@ -53,20 +53,20 @@ function columnNames(db: Database, table: string): string[] {
   );
 }
 
-function expectV41Columns(db: Database): void {
-  expect(columnNames(db, "positions")).toEqual(expect.arrayContaining([...POSITION_V41_COLUMNS]));
+function expectVenueColumns(db: Database): void {
+  expect(columnNames(db, "positions")).toEqual(expect.arrayContaining([...VENUE_POSITION_COLUMNS]));
   expect(columnNames(db, "pool_snapshots")).toContain("venue");
 }
 
-describe("venue-neutral position/pool schema (migration v41)", () => {
-  it("fresh database has the v41 columns and records migration 41", () => {
+describe("venue-neutral position/pool schema (migration v42)", () => {
+  it("fresh database has the v42 columns and records migration 42", () => {
     const db = createDatabase(":memory:");
     try {
-      expectV41Columns(db);
+      expectVenueColumns(db);
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 41,
+        version: 42,
       });
-      expect(db.query("SELECT name FROM _migrations WHERE version = 41").get()).toEqual({
+      expect(db.query("SELECT name FROM _migrations WHERE version = 42").get()).toEqual({
         name: "venue_neutral_position_pool_schema",
       });
     } finally {
@@ -75,7 +75,7 @@ describe("venue-neutral position/pool schema (migration v41)", () => {
   });
 
   it("upgrades a v40 positions/pool_snapshots schema and backfills venue to 'meteora-dlmm'", () => {
-    const dir = mkdtempSync(join(tmpdir(), "prism-venue-v41-"));
+    const dir = mkdtempSync(join(tmpdir(), "prism-venue-v42-"));
     const dbPath = join(dir, "prism.db");
     try {
       const old = new Database(dbPath);
@@ -100,9 +100,9 @@ describe("venue-neutral position/pool schema (migration v41)", () => {
 
       const db = createDatabase(dbPath);
       try {
-        expectV41Columns(db);
+        expectVenueColumns(db);
         expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 41,
+          version: 42,
         });
         expect(
           db.query("SELECT venue FROM positions WHERE position_id = 'legacy-position'").get(),
@@ -121,7 +121,7 @@ describe("venue-neutral position/pool schema (migration v41)", () => {
       const reopened = createDatabase(dbPath);
       try {
         expect(reopened.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-          version: 41,
+          version: 42,
         });
         expect(
           reopened.query("SELECT venue FROM positions WHERE position_id = 'legacy-position'").get(),

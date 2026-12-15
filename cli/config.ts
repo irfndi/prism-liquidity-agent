@@ -35,6 +35,7 @@ import {
   parseDbConfigValue,
   type DbConfigSpec,
 } from "../engine/db-config.js";
+import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import {
   parseConfigBoolean,
   KNOWN_CONFIG_KEYS,
@@ -230,6 +231,50 @@ function buildShowRows(
   return [...universe].sort().map((key) => showRowFor(key, layers));
 }
 
+function layerNumber(key: string, layers: ConfigLayerMaps, fallback: number): number {
+  const raw = resolveConfigKeySource(key, layers).value;
+  if (raw === null) return fallback;
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): boolean {
+  const raw = resolveConfigKeySource(key, layers).value;
+  if (raw === null) return fallback;
+  return parseConfigBoolean(raw) ?? fallback;
+}
+
+/** Entry-size config-conflict warning over raw layer values (display only). */
+export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
+  const minEntrySizeUsd = layerNumber("MIN_ENTRY_SIZE_USD", layers, 0);
+  if (minEntrySizeUsd <= 0) return null;
+  const paperTrading = layerBoolean("PAPER_TRADING", layers, true);
+  const paperPortfolioUsd = layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000);
+  const conflicts = diagnoseEntryCapConflicts({
+    minEntrySizeUsd,
+    maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 500),
+    maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4),
+    equityUsd: paperTrading ? paperPortfolioUsd : undefined,
+    hotWindowEnabled: layerBoolean("HOT_WINDOW_ENABLED", layers, false),
+    hotWindowEntrySizeUsd: layerNumber("HOT_WINDOW_ENTRY_SIZE_USD", layers, 30),
+    launchScanEnabled: layerBoolean("LAUNCH_SCAN_ENABLED", layers, false),
+    launchExecutionEnabled: layerBoolean("LAUNCH_EXECUTION_ENABLED", layers, false),
+    launchPositionMaxSizeUsd: layerNumber("LAUNCH_POSITION_MAX_SIZE_USD", layers, 100),
+    mintAuthorityRunnerEnabled: layerBoolean(
+      "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
+      layers,
+      false,
+    ),
+    mintAuthorityRunnerMaxSizeUsd: layerNumber(
+      "MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD",
+      layers,
+      25,
+    ),
+  });
+  if (conflicts.length === 0) return null;
+  return conflicts.map(formatEntryCapConflict).join(" | ");
+}
+
 /** Fallen-angel prerequisite warning over raw layer values (display only). */
 export function fallenAngelShowWarning(layers: ConfigLayerMaps): string | null {
   const fallen = resolveConfigKeySource("FALLEN_ANGEL_ENABLED", layers);
@@ -281,7 +326,7 @@ function printShowJson(rows: ReadonlyArray<ShowRow>, meta: ShowMeta): void {
 function printShowHuman(
   rows: ReadonlyArray<ShowRow>,
   meta: ShowMeta,
-  fallenWarning: string | null,
+  warnings: ReadonlyArray<string>,
 ): void {
   // Raw layer values are shown (not ConfigLive-typed mappings) with their
   // source, shadowed layers, and engine default where known.
@@ -290,7 +335,7 @@ function printShowHuman(
   console.log(`config.toml: ${meta.configTomlPath}`);
   console.log(`DB:          ${meta.dbPath}`);
   console.log("Precedence:  env > .env > config.toml > DB > defaults");
-  if (fallenWarning) console.log(`⚠️  ${fallenWarning}`);
+  for (const warning of warnings) console.log(`⚠️  ${warning}`);
   if (rows.length === 0) {
     console.log("No config keys set in any layer (env/.env/config.toml/DB all empty).");
     return;
@@ -315,13 +360,16 @@ const showCommand = new Command("show")
         const built = yield* buildLayerMaps();
         for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
         const rows = buildShowRows(built, opts.key);
-        const fallenWarning = fallenAngelShowWarning(layerMapsOf(built));
+        const warnings = [
+          fallenAngelShowWarning(layerMapsOf(built)),
+          entryCapShowWarning(layerMapsOf(built)),
+        ].filter((warning): warning is string => warning !== null);
         const meta: ShowMeta = {
           ...configMeta(),
-          warnings: fallenWarning ? [fallenWarning] : [],
+          warnings,
         };
         if (opts.json === true) printShowJson(rows, meta);
-        else printShowHuman(rows, meta, fallenWarning);
+        else printShowHuman(rows, meta, warnings);
       }).pipe(Effect.provide(buildLayer())),
     ).catch((err) => {
       console.error(`Failed to show config: ${err instanceof Error ? err.message : String(err)}`);
