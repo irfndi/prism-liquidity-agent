@@ -5,7 +5,7 @@
 \*     openPaperCandidates / evaluateRaydiumPaperExit /
 \*     buildPaperPosition / summarizeRaydiumPaperBook
 \*   engine/program.ts      refreshRaydiumPaperLane (the paper-only gate)
-\*   engine/db.ts (v42)     raydium_paper_positions, partial unique index
+\*   engine/db.ts (v43)     raydium_paper_positions, partial unique index
 \*                          idx_raydium_paper_positions_pool_open
 \*
 \* What is modeled (amounts are small integers, entry = 100; the modeled

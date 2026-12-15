@@ -29,6 +29,7 @@ import { bigintReplacer } from "./bigint-json.js";
 import { randomUUID } from "crypto";
 import { PersistenceContractError } from "./errors.js";
 import { auditRows, readClosedPositionsSince } from "./pnl-audit.js";
+import type { VenueId } from "./venue.js";
 
 /**
  * Metadata flag recording that the legacy raw-price → real-price backfill has
@@ -141,6 +142,28 @@ export interface PositionRecord {
    *  RESHAPE) — the Reshape-Liquidity drift anchor. NULL on legacy rows →
    *  reshape falls back to the valuation anchor bin, then stays quiet. */
   redistributionAnchorBinId?: number | null | undefined;
+  /**
+   * Venue identity (migration v41). Omitted or NULL on legacy rows persists
+   * and reads as "meteora-dlmm" (the historical sole venue).
+   */
+  venue?: VenueId | undefined;
+  /**
+   * Venue-neutral position descriptor (migration v41). NULL on legacy/external
+   * rows; existing DLMM bin columns remain authoritative for DLMM positions.
+   */
+  positionKind?: string | null | undefined;
+  nftMint?: string | null | undefined;
+  nftTokenAccount?: string | null | undefined;
+  lpMint?: string | null | undefined;
+  lowerTick?: number | null | undefined;
+  upperTick?: number | null | undefined;
+  tickSpacing?: number | null | undefined;
+  /** Position liquidity in atomic units, persisted as a decimal string (bigint). */
+  liquidityAtomic?: string | null | undefined;
+  /** Locked/vesting liquidity in atomic units (e.g. DAMM v2 locks). */
+  lockedLiquidityAtomic?: string | null | undefined;
+  /** Reason a full exit is currently blocked on-chain (e.g. vesting lock). */
+  exitBlockedReason?: string | null | undefined;
 }
 
 export type PositionEventType =
@@ -596,7 +619,11 @@ export const DbLive = (dbPath?: string) =>
       const api: DbApi = {
         db,
 
-        savePosition: (pos) =>
+        // Migration v41 venue identity + venue-neutral descriptor: venue is a
+        // full-replace identity field (omitted normalizes to 'meteora-dlmm'),
+        // and the nullable descriptor columns are full-replace so lock /
+        // exit-blocked state can be cleared back to NULL.
+        savePosition: (pos: PositionRecord) =>
           Effect.sync(() => {
             runOne(
               db,
@@ -616,8 +643,11 @@ export const DbLive = (dbPath?: string) =>
               valuation_anchor_quote_price_usd,
               entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
               settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd,
-              entry_distribution, redistribution_anchor_bin_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              entry_distribution, redistribution_anchor_bin_id,
+              venue, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
+              upper_tick, tick_spacing, liquidity_atomic, locked_liquidity_atomic,
+              exit_blocked_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -701,7 +731,18 @@ export const DbLive = (dbPath?: string) =>
               redistribution_anchor_bin_id = COALESCE(
                 excluded.redistribution_anchor_bin_id,
                 positions.redistribution_anchor_bin_id
-              )`,
+              ),
+              venue = excluded.venue,
+              position_kind = excluded.position_kind,
+              nft_mint = excluded.nft_mint,
+              nft_token_account = excluded.nft_token_account,
+              lp_mint = excluded.lp_mint,
+              lower_tick = excluded.lower_tick,
+              upper_tick = excluded.upper_tick,
+              tick_spacing = excluded.tick_spacing,
+              liquidity_atomic = excluded.liquidity_atomic,
+              locked_liquidity_atomic = excluded.locked_liquidity_atomic,
+              exit_blocked_reason = excluded.exit_blocked_reason`,
               pos.positionId,
               pos.poolAddress,
               pos.positionPubKey,
@@ -746,6 +787,17 @@ export const DbLive = (dbPath?: string) =>
               orNull(pos.settlementDirectLegProceedsUsd),
               orNull(pos.entryDistribution),
               orNull(pos.redistributionAnchorBinId),
+              pos.venue ?? "meteora-dlmm",
+              orNull(pos.positionKind),
+              orNull(pos.nftMint),
+              orNull(pos.nftTokenAccount),
+              orNull(pos.lpMint),
+              orNull(pos.lowerTick),
+              orNull(pos.upperTick),
+              orNull(pos.tickSpacing),
+              orNull(pos.liquidityAtomic),
+              orNull(pos.lockedLiquidityAtomic),
+              orNull(pos.exitBlockedReason),
             );
           }),
 
@@ -1466,8 +1518,8 @@ export const DbLive = (dbPath?: string) =>
               token_x_mint, token_y_mint, has_farm, farm_apr_pct,
               fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
               fee_tvl_ratio_12h, fee_tvl_ratio_24h,
-              base_fee_pct, bin_utilization, reserves_known
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              base_fee_pct, bin_utilization, reserves_known, venue
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               snapshot.poolAddress,
               snapshot.timestamp,
               snapshot.activeBinId,
@@ -1494,6 +1546,7 @@ export const DbLive = (dbPath?: string) =>
               orNull(snapshot.baseFeePct),
               orNull(snapshot.binUtilization),
               writeBooleanColumn(snapshot.reservesKnown),
+              snapshotVenueId(snapshot),
             );
           }),
 
@@ -1682,7 +1735,7 @@ export const DbLive = (dbPath?: string) =>
                       token_x_mint, token_y_mint, has_farm, farm_apr_pct,
                       fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
                       fee_tvl_ratio_12h, fee_tvl_ratio_24h,
-                      base_fee_pct, bin_utilization, reserves_known
+                      base_fee_pct, bin_utilization, reserves_known, venue
                FROM pool_snapshots
                WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
                ORDER BY timestamp ASC`,
@@ -2856,6 +2909,26 @@ function writeBooleanColumn(value: boolean | null | undefined): number | null {
   return value ? 1 : 0;
 }
 
+/**
+ * Narrow a stored venue id to the registry union. Absent/NULL/empty is a
+ * legacy row and reads as "meteora-dlmm" (the historical sole venue); any
+ * unrecognized stored value fails closed instead of pretending to be DLMM.
+ */
+function parseVenueId(value: SqlValue | undefined): VenueId {
+  if (value == null || value === "") return "meteora-dlmm";
+  switch (value) {
+    case "meteora-dlmm":
+    case "meteora-damm-v2":
+    case "raydium-amm-v4":
+    case "raydium-cpmm":
+    case "raydium-clmm":
+    case "orca-whirlpool":
+      return value;
+    default:
+      throw new Error(`Unknown venue id in database: ${String(value)}`);
+  }
+}
+
 function rowToPosition(row: DbRow): PositionRecord {
   return {
     positionId: String(row.position_id),
@@ -2903,6 +2976,17 @@ function rowToPosition(row: DbRow): PositionRecord {
     invalidationStopPrice: nullableNumberColumn(row.invalidation_stop_price),
     entryDistribution: nullableTextColumn(row.entry_distribution),
     redistributionAnchorBinId: nullableNumberColumn(row.redistribution_anchor_bin_id),
+    venue: parseVenueId(row.venue),
+    positionKind: nullableTextColumn(row.position_kind),
+    nftMint: nullableTextColumn(row.nft_mint),
+    nftTokenAccount: nullableTextColumn(row.nft_token_account),
+    lpMint: nullableTextColumn(row.lp_mint),
+    lowerTick: nullableNumberColumn(row.lower_tick),
+    upperTick: nullableNumberColumn(row.upper_tick),
+    tickSpacing: nullableNumberColumn(row.tick_spacing),
+    liquidityAtomic: nullableTextColumn(row.liquidity_atomic),
+    lockedLiquidityAtomic: nullableTextColumn(row.locked_liquidity_atomic),
+    exitBlockedReason: nullableTextColumn(row.exit_blocked_reason),
   };
 }
 
@@ -2932,6 +3016,11 @@ function rowToPositionEvent(row: DbRow): PositionEventRecord {
 function parseStatsSource(value: string): "datapi" | "geckoterminal" | "heuristic" {
   if (value === "datapi" || value === "geckoterminal" || value === "heuristic") return value;
   return "heuristic";
+}
+
+/** Snapshot venue identity (migration v42); omitted normalizes to DLMM. */
+function snapshotVenueId(snapshot: PoolSnapshot): VenueId {
+  return parseVenueId(snapshot.venue ?? undefined);
 }
 
 function parseRaydiumVenue(value: SqlValue | undefined): RaydiumVenue {
@@ -3129,6 +3218,7 @@ function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
     baseFeePct: nullableNumberColumn(row.base_fee_pct),
     binUtilization: nullableNumberColumn(row.bin_utilization),
     reservesKnown: nullableBooleanColumn(row.reserves_known),
+    venue: parseVenueId(row.venue),
   };
 }
 

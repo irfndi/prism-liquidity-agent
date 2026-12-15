@@ -56,6 +56,7 @@ import { raydiumCommand } from "../cli/raydium.js";
 import { raydiumPaperCommand } from "../cli/raydium-paper.js";
 import { registerExplorerCommands } from "../cli/explorer.js";
 import { forensicsCommand } from "../cli/forensics.js";
+import { venueCommand } from "../cli/venue.js";
 import { backupCommand, restoreCommand } from "../cli/backup.js";
 import { copyFeedCommand } from "../cli/copy-feed.js";
 import {
@@ -108,6 +109,7 @@ function buildFullProgram(): Command {
   program.addCommand(raydiumPaperCommand);
   registerExplorerCommands(program);
   program.addCommand(forensicsCommand);
+  program.addCommand(venueCommand);
   program.addCommand(backupCommand);
   program.addCommand(restoreCommand);
   program.addCommand(copyFeedCommand);

@@ -1131,6 +1131,13 @@ describe("program — AX-X min ticket", () => {
 
     expect(positions).toHaveLength(0);
     expect(decisions.some((d) => d.reasoning.includes("[min-ticket]") && !d.executed)).toBe(true);
+    expect(
+      decisions.some(
+        (d) =>
+          d.reasoning.includes("[min-ticket]") &&
+          d.reasoning.includes("MAX_ENTRY_SIZE_USD $500.00 < MIN_ENTRY_SIZE_USD $600.00"),
+      ),
+    ).toBe(true);
     expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
   }, 15_000);
 

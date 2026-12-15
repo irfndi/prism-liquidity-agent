@@ -896,3 +896,69 @@ theorem raydium_loss_is_not_a_gain : (raydium_realized_gain_c (8000) (0) (100) (
 theorem raydium_flat_trip_no_costs_no_gain : (raydium_realized_gain_c (10000) (0) (0) (10000)) = 0 := by decide
 
 theorem raydium_flat_trip_no_costs_no_loss : (raydium_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
+
+/-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics -/
+
+theorem non_ranged_cannot_rebalance : ∀ (atomic : Bool), (venue_can_rebalance (false) (atomic)) = false := by decide
+
+theorem non_ranged_cannot_select_range : (venue_can_select_range (false)) = false := by decide
+
+theorem ranged_non_atomic_cannot_rebalance : ∀ (ranged : Bool), (venue_can_rebalance (ranged) (false)) = false := by decide
+
+theorem rebalance_only_when_ranged_and_atomic : ∀ (ranged atomic : Bool), (venue_can_rebalance (ranged) (atomic)) = (ranged && atomic) := by decide
+
+theorem ranged_and_atomic_can_rebalance : (venue_can_rebalance (true) (true)) = true := by decide
+
+theorem ranged_can_select_range : (venue_can_select_range (true)) = true := by decide
+
+theorem unknown_venue_rebalance_fails_closed : ∀ (ranged atomic : Bool), (venue_capability_known (false) (venue_can_rebalance (ranged) (atomic))) = false := by decide
+
+theorem unknown_venue_range_fails_closed : ∀ (ranged : Bool), (venue_capability_known (false) (venue_can_select_range (ranged))) = false := by decide
+
+theorem no_capability_venue_rebalance_fails_closed : ∀ (known : Bool), (venue_capability_known (known) (venue_can_rebalance (false) (false))) = false := by decide
+
+theorem known_capability_admits : ∀ (capability : Bool), (venue_capability_known (true) (capability)) = capability := by decide
+
+theorem embedded_prior_fee_never_includes_embedded : ∀ (embeddedFees claimedFees : Nat), (prior_fee_credit (true) (embeddedFees) (claimedFees)) = claimedFees := by intro embeddedFees claimedFees; simp [prior_fee_credit]
+
+theorem nonembedded_prior_fee_credits_both : ∀ (embeddedFees claimedFees : Nat), (prior_fee_credit (false) (embeddedFees) (claimedFees)) = claimedFees + embeddedFees := by intro embeddedFees claimedFees; simp [prior_fee_credit]
+
+theorem embedded_withdrawal_does_not_double_count_concrete : (venue_realized_gain_c (true) (2288) (300) (300) (0) (0) (1988)) = 0 := by decide
+
+theorem embedded_mutant_double_count_credits_embedded : (venue_realized_gain_c (false) (2288) (300) (300) (0) (0) (1988)) = 300 := by decide
+
+theorem embedded_claimed_fees_still_credit : (venue_realized_gain_c (true) (2288) (300) (300) (500) (0) (1988)) = 500 := by decide
+
+theorem nonembedded_realized_credits_both_fee_sources : (venue_realized_gain_c (false) (2288) (300) (300) (500) (0) (1988)) = 800 := by decide
+
+theorem embedded_total_without_claims_adds_nothing : ∀ (withdrawal embeddedFees : Nat), withdrawal + (prior_fee_credit (true) (embeddedFees) (0)) = withdrawal := by intro withdrawal embeddedFees; simp [prior_fee_credit]
+
+theorem locked_position_cannot_book_closed : ∀ (liquidityRemaining : Bool), (booked_closed (true) (liquidityRemaining)) = false := by decide
+
+theorem remaining_liquidity_cannot_book_closed : ∀ (exitBlocked : Bool), (booked_closed (exitBlocked) (true)) = false := by decide
+
+theorem unlocked_zero_remaining_books_closed : (booked_closed (false) (false)) = true := by decide
+
+theorem booked_closed_iff_unblocked_and_empty : ∀ (exitBlocked liquidityRemaining : Bool), (booked_closed (exitBlocked) (liquidityRemaining)) = (!exitBlocked && !liquidityRemaining) := by decide
+
+theorem damm_v2_partial_withdrawal_not_closed : (booked_closed (false) (true)) = false := by decide
+
+theorem damm_v2_locked_with_zero_remaining_not_closed : (booked_closed (true) (false)) = false := by decide
+
+theorem damm_v2_locked_partial_withdrawal_not_closed : (booked_closed (true) (true)) = false := by decide
+
+theorem unknown_metric_never_admits_enter : ∀ (metricPasses : Bool), (enter_gate (false) (metricPasses)) = false := by decide
+
+theorem known_passing_metric_admits_enter : (enter_gate (true) (true)) = true := by decide
+
+theorem known_failing_metric_blocks_enter : ∀ (metricKnown : Bool), (enter_gate (metricKnown) (false)) = false := by decide
+
+theorem enter_gate_iff_known_and_passing : ∀ (metricKnown metricPasses : Bool), (enter_gate (metricKnown) (metricPasses)) = (metricKnown && metricPasses) := by decide
+
+theorem unknown_mark_never_fires_exit : ∀ (exitCondition : Bool), (mark_exit_fires (false) (exitCondition)) = false := by decide
+
+theorem known_mark_trigger_fires_exit : (mark_exit_fires (true) (true)) = true := by decide
+
+theorem known_mark_quiet_does_not_fire_exit : (mark_exit_fires (true) (false)) = false := by decide
+
+theorem mark_exit_iff_known_and_triggered : ∀ (metricKnown exitCondition : Bool), (mark_exit_fires (metricKnown) (exitCondition)) = (metricKnown && exitCondition) := by decide

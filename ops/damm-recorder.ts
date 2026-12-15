@@ -26,8 +26,15 @@ const GECKO_BASE = "https://api.geckoterminal.com/api/v2";
 const DEXSCREENER_BASE = "https://api.dexscreener.com/latest/dex/pairs/solana";
 const DAMM_V2_DEX_ID = "meteora-damm-v2";
 const GECKO_MIN_INTERVAL_MS = 2_500;
-const GECKO_429_BACKOFF_MS = 5_000;
+const GECKO_429_BACKOFF_BASE_MS = 15_000;
+const GECKO_429_BACKOFF_MAX_MS = 120_000;
+const GECKO_429_BREAKER_THRESHOLD = 3;
+const GECKO_429_BREAKER_COOLDOWN_MS = 10 * 60_000;
 const DEXSCREENER_MIN_INTERVAL_MS = 1_000;
+const DEXSCREENER_429_BACKOFF_BASE_MS = 2_000;
+const DEXSCREENER_429_BACKOFF_MAX_MS = 30_000;
+const DEXSCREENER_429_BREAKER_THRESHOLD = 3;
+const DEXSCREENER_429_BREAKER_COOLDOWN_MS = 2 * 60_000;
 const MAX_DISCOVERY_PAGES = 3;
 const MAX_OHLCV_PAGES = 3;
 const MAX_TRACKED_POOLS = 120;
@@ -143,8 +150,151 @@ interface DbCounts {
   readonly barCount: number;
 }
 
-let lastGeckoRequestCompletedAtMs = 0;
-let lastDexScreenerRequestCompletedAtMs = 0;
+export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Parse a Retry-After header (seconds or HTTP date) into a delay in ms.
+ * Returns null when the header is absent or unusable.
+ */
+export function parseRetryAfterMs(
+  headerValue: string | null,
+  nowMs: number = Date.now(),
+): number | null {
+  if (headerValue === null) return null;
+  const trimmed = headerValue.trim();
+  if (trimmed.length === 0) return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds)) return seconds >= 0 ? Math.ceil(seconds * 1_000) : null;
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs)) return null;
+  return Math.max(0, dateMs - nowMs);
+}
+
+export interface RateLimitedClientOptions {
+  readonly name: string;
+  readonly minIntervalMs: number;
+  readonly timeoutMs: number;
+  readonly maxAttempts: number;
+  readonly baseBackoffMs: number;
+  readonly maxBackoffMs: number;
+  readonly breakerThreshold: number;
+  readonly breakerCooldownMs: number;
+  readonly fetchImpl?: FetchLike | undefined;
+  readonly sleep?: ((durationMs: number) => Promise<void>) | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly warn?: ((message: string) => void) | undefined;
+}
+
+export interface RateLimitedClient {
+  get(url: string, label: string): Promise<Response | null>;
+}
+
+function sleep(durationMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, durationMs));
+}
+
+/**
+ * Paced HTTP GET client with 429 retry/backoff, Retry-After support, and a
+ * process-local circuit breaker. The breaker fails fast instead of hammering
+ * a rate-limited endpoint for every remaining pool in the sweep; the next
+ * hourly sweep starts with fresh state and catches up from stored bars.
+ */
+export function createRateLimitedClient(options: RateLimitedClientOptions): RateLimitedClient {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleepImpl = options.sleep ?? sleep;
+  const now = options.now ?? Date.now;
+  const warn = options.warn ?? ((message: string) => console.warn(message));
+  const maxAttempts = Math.max(1, options.maxAttempts);
+
+  // Next time a request may START (start-to-start pacing).
+  let nextRequestAtMs = 0;
+  // Shared cooldown after any 429; respected by every caller on this client.
+  let cooldownUntilMs = 0;
+  let breakerUntilMs = 0;
+  let breakerTripped = false;
+  let consecutive429 = 0;
+
+  function resetExpiredBreaker(nowMs: number): void {
+    if (breakerUntilMs > 0 && nowMs >= breakerUntilMs) {
+      breakerUntilMs = 0;
+      breakerTripped = false;
+      consecutive429 = 0;
+    }
+  }
+
+  async function waitForSlot(): Promise<void> {
+    const nowMs = now();
+    const scheduledAtMs = Math.max(nowMs, nextRequestAtMs, cooldownUntilMs);
+    nextRequestAtMs = scheduledAtMs + options.minIntervalMs;
+    const delayMs = scheduledAtMs - nowMs;
+    if (delayMs > 0) await sleepImpl(delayMs);
+  }
+
+  function enterRateLimitCooldown(
+    nowMs: number,
+    attempt: number,
+    label: string,
+    response: Response,
+  ): void {
+    consecutive429 += 1;
+    const retryAfterMs = parseRetryAfterMs(response.headers?.get("retry-after") ?? null, nowMs);
+    const backoffMs = Math.min(options.baseBackoffMs * 2 ** attempt, options.maxBackoffMs);
+    const delayMs = Math.min(Math.max(retryAfterMs ?? backoffMs, 0), options.maxBackoffMs);
+    cooldownUntilMs = Math.max(cooldownUntilMs, nowMs + delayMs);
+    if (consecutive429 < options.breakerThreshold) return;
+    breakerUntilMs = nowMs + options.breakerCooldownMs;
+    if (breakerTripped) return;
+    breakerTripped = true;
+    warn(
+      `[damm-recorder] ${label}: HTTP 429 on ${options.name} — pausing requests for ` +
+        `${Math.round(options.breakerCooldownMs / 1_000)}s (retry-after ${Math.round(delayMs / 1_000)}s)`,
+    );
+  }
+
+  return {
+    async get(url: string, label: string): Promise<Response | null> {
+      const initialNow = now();
+      resetExpiredBreaker(initialNow);
+      if (initialNow < breakerUntilMs) return null;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        await waitForSlot();
+        const response = await fetchImpl(url, {
+          signal: AbortSignal.timeout(options.timeoutMs),
+        });
+        if (response.status !== 429) {
+          consecutive429 = 0;
+          return response;
+        }
+        enterRateLimitCooldown(now(), attempt, label, response);
+        if (breakerUntilMs > 0 || attempt === maxAttempts - 1) return response;
+      }
+      return null;
+    },
+  };
+}
+
+const geckoClient = createRateLimitedClient({
+  name: "GeckoTerminal",
+  minIntervalMs: GECKO_MIN_INTERVAL_MS,
+  timeoutMs: 20_000,
+  maxAttempts: 3,
+  baseBackoffMs: GECKO_429_BACKOFF_BASE_MS,
+  maxBackoffMs: GECKO_429_BACKOFF_MAX_MS,
+  breakerThreshold: GECKO_429_BREAKER_THRESHOLD,
+  breakerCooldownMs: GECKO_429_BREAKER_COOLDOWN_MS,
+});
+
+const dexScreenerClient = createRateLimitedClient({
+  name: "DexScreener",
+  minIntervalMs: DEXSCREENER_MIN_INTERVAL_MS,
+  timeoutMs: 20_000,
+  maxAttempts: 2,
+  baseBackoffMs: DEXSCREENER_429_BACKOFF_BASE_MS,
+  maxBackoffMs: DEXSCREENER_429_BACKOFF_MAX_MS,
+  breakerThreshold: DEXSCREENER_429_BREAKER_THRESHOLD,
+  breakerCooldownMs: DEXSCREENER_429_BREAKER_COOLDOWN_MS,
+});
 
 function stringValue(value: string | undefined): string | null {
   const trimmed = value?.trim();
@@ -459,38 +609,14 @@ function parseArgs(argv: ReadonlyArray<string>): CliArgs {
   return { dbPath, statusOnly };
 }
 
-function sleep(durationMs: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, durationMs));
-}
-
-async function waitForGeckoSlot(): Promise<void> {
-  const elapsedMs = Date.now() - lastGeckoRequestCompletedAtMs;
-  const delayMs = Math.max(0, GECKO_MIN_INTERVAL_MS - elapsedMs);
-  if (delayMs > 0) await sleep(delayMs);
-}
-
-async function getGeckoResponse(url: string): Promise<Response> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await waitForGeckoSlot();
-    let response: Response;
-    try {
-      response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-    } finally {
-      lastGeckoRequestCompletedAtMs = Date.now();
-    }
-    if (response.status !== 429 || attempt === 1) return response;
-    await sleep(GECKO_429_BACKOFF_MS);
-  }
-  throw new Error("GeckoTerminal retry loop ended unexpectedly");
-}
-
 function errorMessage<T>(error: T): string {
   return error instanceof Error ? error.message : "non-Error failure";
 }
 
 async function fetchGeckoResponse(url: string, label: string): Promise<Response | null> {
   try {
-    const response = await getGeckoResponse(url);
+    const response = await geckoClient.get(url, label);
+    if (response === null) return null;
     if (!response.ok) {
       console.warn(`[damm-recorder] ${label}: HTTP ${response.status}`);
       return null;
@@ -629,25 +755,15 @@ function chunk<T>(values: ReadonlyArray<T>, size: number): T[][] {
   return chunks;
 }
 
-async function waitForDexScreenerSlot(): Promise<void> {
-  const elapsedMs = Date.now() - lastDexScreenerRequestCompletedAtMs;
-  const delayMs = Math.max(0, DEXSCREENER_MIN_INTERVAL_MS - elapsedMs);
-  if (delayMs > 0) await sleep(delayMs);
-}
-
 async function fetchDexScreenerBatch(
   addresses: ReadonlyArray<string>,
 ): Promise<DexPairObservation[]> {
   if (addresses.length === 0) return [];
-  await waitForDexScreenerSlot();
-  let response: Response;
-  try {
-    response = await fetch(`${DEXSCREENER_BASE}/${addresses.join(",")}`, {
-      signal: AbortSignal.timeout(20_000),
-    });
-  } finally {
-    lastDexScreenerRequestCompletedAtMs = Date.now();
-  }
+  const response = await dexScreenerClient.get(
+    `${DEXSCREENER_BASE}/${addresses.join(",")}`,
+    "DexScreener batch",
+  );
+  if (response === null) return [];
   if (!response.ok) {
     console.warn(`[damm-recorder] DexScreener batch: HTTP ${response.status}`);
     return [];

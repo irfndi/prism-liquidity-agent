@@ -1439,11 +1439,48 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     },
   },
   {
+    // Multi-venue persistence seam (milestone M2 of
+    // docs/plan/2026-12-15-multi-venue-expansion.md): explicit venue identity
+    // on positions and pool snapshots plus venue-neutral position descriptor
+    // columns. Additive; legacy positions and snapshots read venue
+    // 'meteora-dlmm' via the SQL default, and every descriptor column stays
+    // NULL (existing DLMM bin columns remain authoritative for DLMM rows).
+    version: 42,
+    name: "venue_neutral_position_pool_schema",
+    up(db) {
+      if (hasTable(db, "positions")) {
+        if (!hasColumn(db, "positions", "venue")) {
+          db.exec("ALTER TABLE positions ADD COLUMN venue TEXT NOT NULL DEFAULT 'meteora-dlmm'");
+        }
+        const positionColumns: ReadonlyArray<readonly [string, string]> = [
+          ["position_kind", "TEXT"],
+          ["nft_mint", "TEXT"],
+          ["nft_token_account", "TEXT"],
+          ["lp_mint", "TEXT"],
+          ["lower_tick", "INTEGER"],
+          ["upper_tick", "INTEGER"],
+          ["tick_spacing", "INTEGER"],
+          ["liquidity_atomic", "TEXT"],
+          ["locked_liquidity_atomic", "TEXT"],
+          ["exit_blocked_reason", "TEXT"],
+        ];
+        for (const [name, type] of positionColumns) {
+          if (!hasColumn(db, "positions", name)) {
+            db.exec(`ALTER TABLE positions ADD COLUMN ${name} ${type}`);
+          }
+        }
+      }
+      if (hasTable(db, "pool_snapshots") && !hasColumn(db, "pool_snapshots", "venue")) {
+        db.exec("ALTER TABLE pool_snapshots ADD COLUMN venue TEXT NOT NULL DEFAULT 'meteora-dlmm'");
+      }
+    },
+  },
+  {
     // Paper-only Raydium CLMM simulated positions, isolated from the
     // Meteora `positions` table and its paper cash/risk machinery. Nothing in
     // live execution reads or writes this table; it exists solely for the
     // opt-in paper observability/prototype lane.
-    version: 42,
+    version: 43,
     name: "raydium_paper_positions",
     up(db) {
       db.exec(`

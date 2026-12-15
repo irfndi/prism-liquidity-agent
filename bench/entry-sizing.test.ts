@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { effectiveMinEntrySizeUsd, isBelowMinTicket } from "../engine/entry-sizing.js";
+import {
+  diagnoseEntryCapConflicts,
+  diagnoseMinTicketCap,
+  formatEntryCapConflict,
+} from "../engine/config-conflicts.js";
 
 describe("isBelowMinTicket (AX-X min-ticket expectancy guard)", () => {
   it("is disabled at min 0/absent/non-finite (legacy behavior preserved)", () => {
@@ -40,5 +45,147 @@ describe("effectiveMinEntrySizeUsd", () => {
   it("ignores non-finite/negative inputs", () => {
     expect(effectiveMinEntrySizeUsd(Number.NaN, Number.NaN)).toBe(0);
     expect(effectiveMinEntrySizeUsd(-1, -5)).toBe(0);
+  });
+});
+
+describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)", () => {
+  it("flags the live-losing interaction: $61.09 equity × 40% = $24.44 < $25 min ticket", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 25,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 61.09,
+    });
+    expect(conflict).not.toBeNull();
+    expect(conflict!.code).toBe("min-ticket-unreachable");
+    expect(conflict!.message).toContain("$24.44");
+    expect(conflict!.message).toContain("$25.00");
+    expect(conflict!.message).toContain("MAX_PER_POOL_ALLOCATION_PCT");
+    expect(conflict!.message).toContain("$62.50");
+    expect(conflict!.message).toContain("needs operator approval");
+    expect(conflict!.recommendations.join(" ")).toContain("MAX_PER_POOL_ALLOCATION_PCT");
+    expect(conflict!.recommendations.join(" ")).toContain("MIN_ENTRY_SIZE_USD");
+  });
+
+  it("passes once equity × allocation reaches the minimum ticket", () => {
+    expect(
+      diagnoseMinTicketCap({
+        minEntrySizeUsd: 25,
+        maxEntrySizeUsd: 25,
+        maxPerPoolAllocationPct: 0.4,
+        equityUsd: 62.5,
+      }),
+    ).toBeNull();
+    expect(
+      diagnoseMinTicketCap({
+        minEntrySizeUsd: 25,
+        maxEntrySizeUsd: 25,
+        maxPerPoolAllocationPct: 0.4,
+        equityUsd: 100,
+      }),
+    ).toBeNull();
+  });
+
+  it("flags MAX_ENTRY_SIZE_USD below the minimum even without equity", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 20,
+      maxPerPoolAllocationPct: 0.4,
+    });
+    expect(conflict).not.toBeNull();
+    expect(conflict!.message).toContain("MAX_ENTRY_SIZE_USD $20.00");
+    expect(conflict!.recommendations.join(" ")).toContain("raise MAX_ENTRY_SIZE_USD");
+  });
+
+  it("is silent when the min-ticket guard is disabled or inputs are non-finite", () => {
+    expect(
+      diagnoseMinTicketCap({
+        minEntrySizeUsd: 0,
+        maxEntrySizeUsd: 25,
+        maxPerPoolAllocationPct: 0.4,
+        equityUsd: 10,
+      }),
+    ).toBeNull();
+    expect(
+      diagnoseMinTicketCap({
+        minEntrySizeUsd: 25,
+        maxEntrySizeUsd: 25,
+        maxPerPoolAllocationPct: 0.4,
+        equityUsd: Number.NaN,
+      }),
+    ).toBeNull();
+  });
+
+  it("handles a zero allocation cap without dividing by zero", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 25,
+      maxPerPoolAllocationPct: 0,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    expect(conflict!.message).toContain("MAX_PER_POOL_ALLOCATION_PCT is 0");
+    expect(conflict!.message).not.toContain("Infinity");
+  });
+});
+
+describe("diagnoseEntryCapConflicts (lane-specific config interactions)", () => {
+  it("flags hot-window entry size below min ticket and explains the ownership block", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 50,
+      maxEntrySizeUsd: 100,
+      maxPerPoolAllocationPct: 0.4,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+    });
+    const hot = conflicts.find((c) => c.code === "min-ticket-hot-window");
+    expect(hot).toBeDefined();
+    expect(hot!.message).toContain("HOT_WINDOW_ENTRY_SIZE_USD $30.00");
+    expect(hot!.message).toContain("blocking normal/launch selection");
+  });
+
+  it("flags hot-window allocation-capped size below min ticket at low equity", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 25,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 61.09,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+    });
+    expect(conflicts.map((c) => c.code)).toEqual([
+      "min-ticket-unreachable",
+      "min-ticket-hot-window",
+    ]);
+    expect(conflicts[1]!.message).toContain("$24.44");
+  });
+
+  it("flags launch max size and mint-authority runner cap below min ticket", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 50,
+      maxEntrySizeUsd: 100,
+      maxPerPoolAllocationPct: 0.4,
+      launchScanEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 25,
+      mintAuthorityRunnerEnabled: true,
+      mintAuthorityRunnerMaxSizeUsd: 25,
+    });
+    expect(conflicts.map((c) => c.code)).toEqual([
+      "min-ticket-launch",
+      "min-ticket-mint-authority-runner",
+    ]);
+  });
+
+  it("formats operator-approval options for each conflict", () => {
+    const [conflict] = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 25,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 61.09,
+    });
+    const formatted = formatEntryCapConflict(conflict!);
+    expect(formatted).toContain("needs user approval");
+    expect(formatted).toContain("MIN_ENTRY_SIZE_USD");
   });
 });

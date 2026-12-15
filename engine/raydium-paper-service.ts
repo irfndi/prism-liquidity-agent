@@ -15,7 +15,7 @@ import type { RaydiumPaperPositionRecord } from "./types.js";
  * This module is PURE simulation math + deterministic book transitions. It
  * never touches a wallet, signs a transaction, or writes to the Meteora
  * position/paper-cash ledgers. The engine persists its rows in the isolated
- * `raydium_paper_positions` table (schema v42) only when
+ * `raydium_paper_positions` table (schema v43) only when
  * `RAYDIUM_PAPER_ENABLED=true` AND `PAPER_TRADING=true`.
  *
  * Model assumptions (prototype, documented in docs/raydium-paper-lane.md):

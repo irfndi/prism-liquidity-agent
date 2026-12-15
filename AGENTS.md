@@ -301,7 +301,7 @@ isolated, read-only data path and are never added to `marketScanPools`,
   simulated Raydium CLMM positions, accrues bounded fee estimates from
   Raydium's measured 24h fees, models IL with a constant-liquidity
   concentrated-LP mark, debits modeled close costs, and persists only the
-  isolated `raydium_paper_positions` table (schema v42) using its own virtual
+  isolated `raydium_paper_positions` table (schema v43) using its own virtual
   portfolio ledger (`RAYDIUM_PAPER_PORTFOLIO_USD`) — never wallet keys, live
   execution, `positions`, `position_events`, `trackedPositions`, Meteora
   paper cash, or audit decisions. `prism raydium-paper` is the read-only
@@ -338,12 +338,12 @@ isolated, read-only data path and are never added to `marketScanPools`,
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
-  `ReshapeTriggerZero`, `StaleReadFixed`, `RaydiumPaperFixed`, `RaydiumPaperGateOff`,
-  `RaydiumPaperDisabled`), and everystate on every buggy
+  `ReshapeTriggerZero`, `StaleReadFixed`, `VenueFixed`, `VenueClaimableFixed`, `RaydiumPaperFixed`,
+  `RaydiumPaperGateOff`, `RaydiumPaperDisabled`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
   `TaExhaustionHoldBuggy`, `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`, `StaleReadBuggy`,
-  `StaleReadBootBuggy`, `StaleReadAddBuggy`, `RaydiumPaperBuggy`,
-  `RaydiumPaperOmitCostsBuggy`, `RaydiumPaperGateBuggy`) which **must
+  `StaleReadBootBuggy`, `StaleReadAddBuggy`, `VenueEmbeddedFeeBuggy`, `VenuePartialCloseBuggy`,
+  `RaydiumPaperBuggy`, `RaydiumPaperOmitCostsBuggy`, `RaydiumPaperGateBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
@@ -367,7 +367,9 @@ isolated, read-only data path and are never added to `marketScanPools`,
   anchor / interval / in-range guards, trigger 0 disables, edge flip re-anchors; the buggy config
   drops anchor-relative drift), and `StaleRead.tla` (stale position-read tracker: thresholds,
   boot grace anchors at first failure, mark-dependent exits suppressed while stale, adds blocked,
-  forced exit at the effective threshold; three negative controls). Each has a fixed config that
+  forced exit at the effective threshold; three negative controls), and `Venue.tla` (multi-venue
+  embedded-fee no-double-count + locked/partial exit never booked closed; fixed embedded and
+  claimable-fee configs pass, the double-count and partial-close buggy configs fail). Each has a fixed config that
   must pass and a buggy config that must fail — the buggy configs are the regression each model
   exists for. The ledger also
   includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`, and

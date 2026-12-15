@@ -11,7 +11,7 @@ is **not** a live trading venue and cannot sign or submit transactions.
   `RAYDIUM_PAPER_ENABLED=true` AND `PAPER_TRADING=true`. Live mode logs a skip
   warning and never opens/exits anything.
 - **Isolated ledger.** Simulated positions live in
-  `raydium_paper_positions` (schema v42), with their own virtual portfolio
+  `raydium_paper_positions` (schema v43), with their own virtual portfolio
   ledger. Nothing writes `positions`, `position_events`, `trackedPositions`,
   Meteora paper cash, or the Meteora `audit` table. Live adapter methods
   (`enterPosition`/`exitPosition`) and wallet keys are never touched.
