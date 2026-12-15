@@ -103,7 +103,7 @@ violation; it renders the shortest counterexample path in plain words.
 ## If it fails
 
 1. **Read the failing invariant or test name.**
-   - `PaperOnlyGate` → the paper-only gate in `refreshOrcaPaperLane` or TLA
+   - `PaperOnlyGate` → the paper-only gate in `scheduleOrcaPaperRefresh` or TLA
      `GateOpen`/buggy config drifted; live `PAPER_TRADING=false` must run no
      transitions.
    - `OpenCountWithinCap` / `NoSameCycleReentry` → entry capacity/slot/
@@ -135,8 +135,8 @@ violation; it renders the shortest counterexample path in plain words.
 The negative controls run on every `verify:tla`; a scratch break of the real
 code should be caught by the companion tests:
 
-- remove the `paperTrading !== true` guard in `refreshOrcaPaperLane` or the
-  TLA gate → gate test / `PaperOnlyGate` fails;
+- remove the `paperTrading !== true` guard in `scheduleOrcaPaperRefresh` or
+  the TLA gate → gate test / `PaperOnlyGate` fails;
 - clamp realized losses with `Math.max(0, realizedPnlUsd)` in
   `computePaperEntryCapacity` → signed-loss test fails (`OrcaPaperBuggy`
   models this class);

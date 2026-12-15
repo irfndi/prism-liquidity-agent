@@ -743,3 +743,38 @@ describe("ConfigService SYSTEMONE_* (System One shadow consult)", () => {
     expect(cfg.systemOneCacheTtlMs).toBe(60_000);
   });
 });
+
+describe("ConfigService ORCA_PAPER non-finite rejection", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["ORCA_PAPER_PORTFOLIO_USD", "NaN"],
+    ["ORCA_PAPER_PORTFOLIO_USD", "Infinity"],
+    ["ORCA_PAPER_ENTRY_SIZE_USD", "NaN"],
+    ["ORCA_PAPER_ENTRY_SIZE_USD", "-Infinity"],
+    ["ORCA_PAPER_MAX_OPEN_POSITIONS", "NaN"],
+  ])("rejects %s=%s with a configuration error naming the variable", async (name, value) => {
+    vi.stubEnv("ORCA_PAPER_ENABLED", "true");
+    vi.stubEnv("PAPER_TRADING", "true");
+    vi.stubEnv(name, value);
+    await expect(loadConfig()).rejects.toThrow(name);
+  });
+
+  it("preserves defaults for absent settings and accepts finite values", async () => {
+    vi.stubEnv("ORCA_PAPER_ENABLED", "true");
+    vi.stubEnv("PAPER_TRADING", "true");
+    const defaults = await loadConfig();
+    expect(defaults.orcaPaperPortfolioUsd).toBe(1000);
+    expect(defaults.orcaPaperEntrySizeUsd).toBe(100);
+    expect(defaults.orcaPaperMaxOpenPositions).toBe(3);
+    vi.stubEnv("ORCA_PAPER_PORTFOLIO_USD", "2500");
+    vi.stubEnv("ORCA_PAPER_ENTRY_SIZE_USD", "50");
+    vi.stubEnv("ORCA_PAPER_MAX_OPEN_POSITIONS", "5");
+    const configured = await loadConfig();
+    expect(configured.orcaPaperPortfolioUsd).toBe(2500);
+    expect(configured.orcaPaperEntrySizeUsd).toBe(50);
+    expect(configured.orcaPaperMaxOpenPositions).toBe(5);
+  });
+});

@@ -1993,6 +1993,18 @@ export function capAdvisoryTimeoutMs(configuredMs: number, scanIntervalMs: numbe
   return Math.max(floorMs, Math.min(bounded, cadenceCap));
 }
 
+/** Defect when an env value must be a finite number (absent/blank is allowed). */
+function dieIfNonFiniteNumberEnv(name: string, raw: string): Effect.Effect<void> {
+  const trimmed = raw.trim();
+  if (trimmed === "" || Number.isFinite(Number(trimmed))) return Effect.void;
+  return Effect.die(
+    new ConfigError({
+      message: `${name} must be a finite number`,
+      issues: [{ path: name, message: `Expected finite number, got ${raw}` }],
+    }),
+  );
+}
+
 /** Defect when an env value that must be an integer is set to anything else. */
 function dieIfNotIntegerEnv(name: string, raw: string): Effect.Effect<void> {
   if (raw === "" || Number.isInteger(Number(raw))) {
@@ -3461,6 +3473,14 @@ const loadConfig = Effect.gen(function* () {
     720,
   );
   const orcaPaperEnabled = yield* validatedBoolean("ORCA_PAPER_ENABLED", false);
+  for (const name of [
+    "ORCA_PAPER_PORTFOLIO_USD",
+    "ORCA_PAPER_ENTRY_SIZE_USD",
+    "ORCA_PAPER_MAX_OPEN_POSITIONS",
+  ] as const) {
+    const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    yield* dieIfNonFiniteNumberEnv(name, raw);
+  }
   const orcaPaperPortfolioUsd = yield* validatedNumber(
     "ORCA_PAPER_PORTFOLIO_USD",
     10,

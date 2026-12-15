@@ -488,7 +488,7 @@ describe("evaluateOrcaPaperLane", () => {
     expect(first.entryTick).toBe(0);
     expect(first.tickSpacing).toBe(4);
     expect(first.lowerTick).not.toBeNull();
-    expect(first.lowerTick! % 4).toBe(0);
+    expect(first.lowerTick! % 4 === 0).toBe(true);
   });
 
   it("respects virtual cash across refreshes; losses count signed against cash", () => {
@@ -555,6 +555,78 @@ describe("evaluateOrcaPaperLane", () => {
     });
     expect(timedOut.closed[0]?.reason).toBe("timebox");
     expect(Number.isFinite(timedOut.closed[0]!.realizedPnlUsd)).toBe(true);
+  });
+
+  it("derives persisted tick bounds from atomic prices (9/6 and equal decimals)", () => {
+    const solUsdc = evaluateOrcaPaperLane({
+      now: OBSERVED_AT,
+      config: { ...BASE_CONFIG, maxOpenPositions: 1 },
+      positions: [],
+      observations: [
+        whirlpoolObservation({
+          priceNative: 1000,
+          currentTick: 0,
+          tokenX: { mint: MINT_X, symbol: "SOL", decimals: 9 },
+          tokenY: { mint: MINT_Y, symbol: "USDC", decimals: 6 },
+        }),
+      ],
+      makePositionId: (pool) => `paper-${pool}`,
+    }).openedPositions[0]!;
+    // Human band [850, 1150] → atomic [0.85, 1.15] → ticks [-1628, 1400].
+    expect(solUsdc.lowerTick).toBe(-1628);
+    expect(solUsdc.upperTick).toBe(1400);
+    expect(solUsdc.lowerPrice).toBeCloseTo(850, 8);
+    expect(solUsdc.upperPrice).toBeCloseTo(1150, 8);
+
+    const equalDecimals = evaluateOrcaPaperLane({
+      now: OBSERVED_AT,
+      config: { ...BASE_CONFIG, maxOpenPositions: 1 },
+      positions: [],
+      observations: [
+        whirlpoolObservation({
+          priceNative: 100,
+          currentTick: 0,
+          tokenX: { mint: "TokenX6", symbol: "AAA", decimals: 6 },
+          tokenY: { mint: "TokenY6", symbol: "BBB", decimals: 6 },
+        }),
+      ],
+      makePositionId: (pool) => `paper-${pool}`,
+    }).openedPositions[0]!;
+    expect(equalDecimals.lowerTick).toBe(44428);
+    expect(equalDecimals.upperTick).toBe(47452);
+  });
+
+  it("fails closed on a non-finite portfolio even when closed gains exist", () => {
+    const closedGain = makePosition({
+      positionId: "closed-gain",
+      poolAddress: "OtherPool",
+      openedAt: OBSERVED_AT - 3_600_000,
+      closedAt: OBSERVED_AT - 1_000,
+      closeReason: "take-profit",
+      realizedPnlUsd: 200,
+    });
+    const filled = evaluateOrcaPaperLane({
+      now: OBSERVED_AT,
+      config: { ...BASE_CONFIG, portfolioUsd: 10, entrySizeUsd: 100, maxOpenPositions: 1 },
+      positions: [closedGain],
+      observations: [whirlpoolObservation({ feeAprPct: 900 })],
+      makePositionId: (pool) => `paper-${pool}`,
+    });
+    expect(filled.openedPositions).toHaveLength(1);
+
+    const filledNonFinite = evaluateOrcaPaperLane({
+      now: OBSERVED_AT,
+      config: {
+        ...BASE_CONFIG,
+        portfolioUsd: Number.NaN,
+        entrySizeUsd: 100,
+        maxOpenPositions: 1,
+      },
+      positions: [closedGain],
+      observations: [whirlpoolObservation({ feeAprPct: 900 })],
+      makePositionId: (pool) => `paper-${pool}`,
+    });
+    expect(filledNonFinite.openedPositions).toHaveLength(0);
   });
 
   it("dedupes duplicate observations and fails closed on non-finite config", () => {

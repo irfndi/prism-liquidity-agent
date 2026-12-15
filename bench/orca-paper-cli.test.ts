@@ -221,6 +221,14 @@ describe("prism orca-paper (read-only CLI report)", () => {
     expect(check.exitCode).not.toBe(0);
   });
 
+  it("prints a database error to stderr and exits nonzero for an invalid DB file", () => {
+    const invalidPath = path.join(tempRoot, "invalid.db");
+    writeFileSync(invalidPath, "this is not a sqlite database");
+    const run = runCli(["orca-paper", "--json"], { SQLITE_DB_PATH: invalidPath });
+    expect(run.exitCode).not.toBe(0);
+    expect(run.stderr.trim().length).toBeGreaterThan(0);
+  });
+
   it("leaves a legacy DB without the paper table untouched (no migration/chmod/WAL)", () => {
     const legacyPath = path.join(tempRoot, "legacy.db");
     const raw = new Database(legacyPath);

@@ -85,8 +85,11 @@ limitations of a data-only prototype (no on-chain Whirlpool position/NFT read):
   `orca_paper_positions` each refresh; open rows are marked/accrued/exited,
   then candidates are opened within remaining slots and virtual cash
   (`portfolioUsd + realizedPnl − openDeposited`, signed losses included, and
-  non-finite config values fail closed). Refresh cadence defaults to 60s
-  (`ORCA_PAPER_REFRESH_INTERVAL_MS`, min 10s). A SQLite partial unique index
+  non-finite config values fail closed). A lifecycle-owned background loop
+  refreshes at the configured Orca cadence (default 60s,
+  `ORCA_PAPER_REFRESH_INTERVAL_MS`, min 10s) independently of the Meteora
+  scan interval, preserving both gates, the single-flight guard, the 2×
+  anti-lump accrual cap, and shutdown interruption. A SQLite partial unique index
   enforces at most one open position per pool. Closes are persisted before
   entries, and a failed close write skips entries admitted on that released
   capacity. A paper-book read failure skips the refresh (never resets

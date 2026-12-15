@@ -93,7 +93,13 @@ export const orcaPaperCommand = new Command("orca-paper")
   .description(DESCRIPTION)
   .option("-j, --json", "Emit JSON")
   .action((options: { readonly json?: boolean }) => {
-    const positions = loadBook();
+    let positions: ReadonlyArray<OrcaPaperPositionRecord>;
+    try {
+      positions = loadBook();
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    }
     const summary = summarizeOrcaPaperBook(positions);
     if (options.json === true) {
       console.log(JSON.stringify({ ok: true, summary, positions }, null, 2));

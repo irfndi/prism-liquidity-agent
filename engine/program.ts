@@ -279,6 +279,10 @@ import {
   orcaPaperConfigFrom,
   summarizeOrcaPaperBook,
 } from "./orca-paper-service.js";
+import {
+  forkOrcaPaperRefreshLoop,
+  interruptOrcaPaperRefreshLoop,
+} from "./orca-paper-refresh-loop.js";
 import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -19965,10 +19969,20 @@ export const program = Effect.gen(function* () {
 
   yield* memory.initialize().pipe(Effect.catch(() => Effect.void));
 
+  let shuttingDown = false;
+  // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
+  // of the Meteora scan cadence. The callback still enforces both config gates,
+  // the in-flight guard, and the refresh interval; shutdown interrupts the loop.
+  const orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
+    enabled: config.orcaPaperEnabled === true,
+    paperTrading: config.paperTrading === true,
+    intervalMs: config.orcaPaperRefreshIntervalMs,
+    isShuttingDown: () => shuttingDown,
+    refresh: (nowMs) => scheduleOrcaPaperRefresh(nowMs),
+  });
+
   // Run first cycle
   yield* runScanCycle();
-
-  let shuttingDown = false;
 
   // ─── TX-history backfill (AX-X, opt-in) ────────────────────────────────────
   // Fire-and-forget beside reconcile: a due sweep is forked as a child fiber
@@ -20124,15 +20138,14 @@ export const program = Effect.gen(function* () {
     // per-cycle "running" report stays fire-and-forget.
     const pnl = computeCycleUnrealizedPnl(trackedPositions);
     Effect.runFork(
-      Fiber.interrupt(schedulerFiber).pipe(
-        Effect.andThen(
-          postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
-            Effect.timeout("4 seconds"),
-            Effect.catch(() => Effect.void),
-          ),
-        ),
-        Effect.ensuring(Effect.sync(() => process.exit(0))),
-      ),
+      Effect.gen(function* () {
+        yield* Fiber.interrupt(schedulerFiber);
+        yield* interruptOrcaPaperRefreshLoop(orcaPaperRefreshFiber);
+        yield* postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
+          Effect.timeout("4 seconds"),
+          Effect.catch(() => Effect.void),
+        );
+      }).pipe(Effect.ensuring(Effect.sync(() => process.exit(0)))),
     );
   };
 

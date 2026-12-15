@@ -528,6 +528,20 @@ function rankCandidates(
     );
 }
 
+function isValidTokenDecimals(decimals: number | null): decimals is number {
+  return decimals !== null && Number.isInteger(decimals) && decimals >= 0;
+}
+
+function atomicPriceScale(observation: OrcaPoolObservation): number | null {
+  const decimalsX = observation.tokenX.decimals;
+  const decimalsY = observation.tokenY.decimals;
+  if (!isValidTokenDecimals(decimalsX) || !isValidTokenDecimals(decimalsY)) return null;
+  // Human price = atomic price × 10^(decimalsX − decimalsY); tickFromPrice
+  // expects the atomic tokenY/tokenX ratio.
+  const scale = 10 ** (decimalsX - decimalsY);
+  return Number.isFinite(scale) && scale > 0 ? scale : null;
+}
+
 function alignedTickBounds(
   observation: OrcaPoolObservation,
   lowerPrice: number,
@@ -536,8 +550,10 @@ function alignedTickBounds(
   const none = { lowerTick: null, upperTick: null };
   const tickSpacing = observation.tickSpacing;
   if (!finitePositive(tickSpacing)) return none;
-  const lo = tickFromPrice(lowerPrice);
-  const hi = tickFromPrice(upperPrice);
+  const atomicScale = atomicPriceScale(observation);
+  if (atomicScale === null) return none;
+  const lo = tickFromPrice(lowerPrice / atomicScale);
+  const hi = tickFromPrice(upperPrice / atomicScale);
   if (lo === null || hi === null) return none;
   const aligned = alignTickRange({ tickSpacing, lowerTick: lo, upperTick: hi });
   if (aligned === null) return none;
@@ -680,14 +696,16 @@ function computePaperEntryCapacity(
   const realizedUsd =
     sumClosedRealized(positions) +
     book.closedPositions.reduce((sum, position) => sum + finiteSigned(position.realizedPnlUsd), 0);
-  const portfolioUsd = Math.max(0, finiteSigned(config.portfolioUsd));
+  const portfolioValid = Number.isFinite(config.portfolioUsd);
+  const portfolioUsd = portfolioValid ? Math.max(0, config.portfolioUsd) : 0;
   const entrySizeUsd = finitePositive(config.entrySizeUsd) ? config.entrySizeUsd : 0;
   const maxOpenPositions = Number.isFinite(config.maxOpenPositions)
     ? Math.max(0, Math.trunc(config.maxOpenPositions))
     : 0;
+  const canEnter = portfolioValid && entrySizeUsd > 0;
   return {
-    availableCashUsd: entrySizeUsd > 0 ? Math.max(0, portfolioUsd + realizedUsd - investedUsd) : 0,
-    slots: entrySizeUsd > 0 ? Math.max(0, maxOpenPositions - remainingOpen.length) : 0,
+    availableCashUsd: canEnter ? Math.max(0, portfolioUsd + realizedUsd - investedUsd) : 0,
+    slots: canEnter ? Math.max(0, maxOpenPositions - remainingOpen.length) : 0,
     openPools,
   };
 }

@@ -870,7 +870,7 @@ def raydium_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
 
 Ported from `engine/orca-paper-service.ts` (paper simulation only; this
 lane never signs or submits anything) plus its host gate in
-`engine/program.ts` (`refreshOrcaPaperLane`) and the same close-cost model
+`engine/program.ts` (`scheduleOrcaPaperRefresh`) and the same close-cost model
 as the Raydium lane (`paperCloseCostsUsd`, constants in `CLOSE_COST_MODEL`).
 The bookkeeping is intentionally identical to the Raydium lane (paper-only
 gate, one-open-per-pool, slot cap, signed realized cash, close-cost
@@ -878,7 +878,7 @@ identity, exit precedence); the Whirlpool-specific admission adds known
 decimals, positive active liquidity, and the Orca warning/blocked fail-closed
 flag. Quantization and projection conventions match the Raydium section. -/
 
-/-- Lane gate (`refreshOrcaPaperLane`, program.ts): the paper-only Orca lane
+/-- Lane gate (`scheduleOrcaPaperRefresh` + `refreshOrcaPaperLane`, program.ts): the paper-only Orca lane
 runs iff it is enabled AND paper trading is on. -/
 def orca_paper_runs (enabled paper : Bool) : Bool := enabled && paper
 

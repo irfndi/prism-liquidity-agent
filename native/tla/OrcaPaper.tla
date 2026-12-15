@@ -4,7 +4,7 @@
 \*     advanceOpenPositionBook / computePaperEntryCapacity /
 \*     openPaperCandidates / evaluateOrcaPaperExit /
 \*     buildPaperPosition / summarizeOrcaPaperBook
-\*   engine/program.ts      refreshOrcaPaperLane (the paper-only gate)
+\*   engine/program.ts      scheduleOrcaPaperRefresh (the paper-only gate)
 \*   engine/db.ts (v44)     orca_paper_positions, partial unique index
 \*                          idx_orca_paper_positions_pool_open
 \*
@@ -12,7 +12,7 @@
 \* universe is 2 pools with the book capped at MaxOpenPositions = 1 in
 \* every config, so the slot guard is exercised with a tiny state space):
 \*
-\*   Paper-only gate. `refreshOrcaPaperLane` returns before any lane
+\*   Paper-only gate. `scheduleOrcaPaperRefresh` returns before any lane
 \*   work unless ORCA_PAPER_ENABLED=true AND PAPER_TRADING=true
 \*   (program.ts: `orcaPaperEnabled !== true` -> return;
 \*   `paperTrading !== true` -> warn + return). Here GateOpen =
@@ -153,7 +153,7 @@ OpenDeposited == OpenCount * EntrySizeUsd
 \* sum; ClampLossesToZero reads per-close max(0, realized).
 AvailableCash == Max0(PortfolioUsd + capacityRealized - OpenDeposited)
 
-\* `refreshOrcaPaperLane`'s paper-only gate.
+\* `scheduleOrcaPaperRefresh`'s paper-only gate.
 GateOpen == IgnorePaperGate \/ (PaperEnabled /\ PaperTrading)
 
 \* `evaluateOrcaPaperExit` precedence: stop-loss -> take-profit ->
