@@ -31,12 +31,16 @@ const DEFAULT_BASE_URL = "https://api.geckoterminal.com/api/v2";
 const REQUEST_TIMEOUT_MS = 10_000;
 /** Default window of daily candles (raw limit, not a calendar span). */
 export const DEFAULT_OHLCV_LIMIT = 180;
+/** GeckoTerminal OHLCV timeframe path segment. */
+export type OhlcvTimeframe = "day" | "hour" | "minute";
 /**
  * How long a last-good OHLCV series is served without re-fetching (#154).
  * Daily candles move at most once a day, so 6h is a safe reuse window and it
  * slashes repeated fetches + failure warnings across discovery cycles.
+ * Intraday series (hour/minute) move every bar and use a short reuse window.
  */
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const INTRADAY_CACHE_TTL_MS = 5 * 60 * 1000;
 /** Exponential backoff for failing pools: base 5 min, cap 1 h. */
 const BACKOFF_BASE_MS = 5 * 60 * 1000;
 const BACKOFF_MAX_MS = 60 * 60 * 1000;
@@ -267,8 +271,51 @@ export function summarizeGeckoOhlcv(bars: ReadonlyArray<GeckoOhlcvBar>): GeckoOh
 }
 
 /**
+ * Aggregate ascending OHLCV bars into buckets of `bucketSec` seconds (e.g.
+ * 900 = 15m, 7200 = 2h). Open = first open, high = max, low = min, close =
+ * last close, volume = summed. Empty/invalid input returns [].
+ */
+function mergeOhlcvBucket(
+  timestampSec: number,
+  bucketBars: ReadonlyArray<GeckoOhlcvBar>,
+): GeckoOhlcvBar {
+  const first = bucketBars[0]!;
+  let high = first.high;
+  let low = first.low;
+  let close = first.close;
+  let volumeQuote = 0;
+  for (const bar of bucketBars) {
+    if (bar.high > high) high = bar.high;
+    if (bar.low < low) low = bar.low;
+    close = bar.close;
+    if (Number.isFinite(bar.volumeQuote)) volumeQuote += bar.volumeQuote;
+  }
+  return { timestampSec, open: first.open, high, low, close, volumeQuote };
+}
+
+export function aggregateGeckoOhlcvBars(
+  bars: ReadonlyArray<GeckoOhlcvBar>,
+  bucketSec: number,
+): GeckoOhlcvBar[] {
+  if (!Number.isFinite(bucketSec) || bucketSec <= 0) return [];
+  const ascending = [...bars].sort((a, b) => a.timestampSec - b.timestampSec);
+  const grouped = new Map<number, GeckoOhlcvBar[]>();
+  for (const bar of ascending) {
+    if (!Number.isFinite(bar.timestampSec) || bar.close <= 0) continue;
+    const bucket = Math.floor(bar.timestampSec / bucketSec) * bucketSec;
+    const group = grouped.get(bucket);
+    if (group) group.push(bar);
+    else grouped.set(bucket, [bar]);
+  }
+  return [...grouped.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucketStart, group]) => mergeOhlcvBucket(bucketStart, group));
+}
+
+/**
  * Last-good OHLCV per pool (issue #154): a transient GeckoTerminal outage
- * must not re-classify a pool that had data as "unknown".
+ * must not re-classify a pool that had data as "unknown". Intraday timeframes
+ * use a `:timeframe` suffix so day/hour/minute series never share a slot.
  */
 const lastGoodCache = new Map<
   string,
@@ -315,37 +362,37 @@ function resolveOhlcvBaseUrl(baseUrl: string | undefined, envUrl: string | undef
 
 /** Read a fresh last-good series, or null on miss/expiry. */
 function readFreshOhlcvCache(
-  poolAddress: string,
+  cacheKey: string,
   ttlMs: number,
   nowMs: number,
 ): GeckoOhlcvSignals | null {
-  const cached = lastGoodCache.get(poolAddress);
+  const cached = lastGoodCache.get(cacheKey);
   if (cached !== undefined && nowMs - cached.fetchedAt < ttlMs) return cached.signals;
   return null;
 }
 
 /** Read any last-good series regardless of age (backoff/failure cover). */
-function readOhlcvFallback(poolAddress: string): GeckoOhlcvSignals | null {
-  return lastGoodCache.get(poolAddress)?.signals ?? null;
+function readOhlcvFallback(cacheKey: string): GeckoOhlcvSignals | null {
+  return lastGoodCache.get(cacheKey)?.signals ?? null;
 }
 
 /** True when a failing pool is still inside its backoff window. */
-function isOhlcvBackedOff(poolAddress: string, nowMs: number): boolean {
-  const pending = backoff.get(poolAddress);
+function isOhlcvBackedOff(cacheKey: string, nowMs: number): boolean {
+  const pending = backoff.get(cacheKey);
   return pending !== undefined && nowMs < pending.nextAttemptAt;
 }
 
 /** Enter/extend backoff, serving the last-good series when one exists. */
-function recordOhlcvFailure(poolAddress: string, nowMs: number): GeckoOhlcvSignals | null {
-  const failures = (backoff.get(poolAddress)?.failures ?? 0) + 1;
-  backoff.set(poolAddress, {
+function recordOhlcvFailure(cacheKey: string, nowMs: number): GeckoOhlcvSignals | null {
+  const failures = (backoff.get(cacheKey)?.failures ?? 0) + 1;
+  backoff.set(cacheKey, {
     nextAttemptAt: nowMs + Math.min(BACKOFF_BASE_MS * 2 ** (failures - 1), BACKOFF_MAX_MS),
     failures,
   });
-  const cached = lastGoodCache.get(poolAddress);
+  const cached = lastGoodCache.get(cacheKey);
   if (cached === undefined) return null;
   logger.debug("GeckoTerminal OHLCV fetch failed — reusing last-good series", {
-    pool: poolAddress,
+    pool: cacheKey,
     ageMs: nowMs - cached.fetchedAt,
   });
   return cached.signals;
@@ -399,33 +446,57 @@ async function fetchOhlcvBars(
  * - during a failure or backoff window, the STALE last-good series is reused
  *   (debug) — only a pool with NO history is treated as unknown (warn).
  */
+interface OhlcvRequestOptions {
+  readonly limit?: number;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+  readonly cacheTtlMs?: number;
+  readonly fetchImpl?: FetchLike;
+  /** Candle timeframe path segment; defaults to "day" (legacy shape). */
+  readonly timeframe?: OhlcvTimeframe;
+}
+
+interface ResolvedOhlcvRequest {
+  readonly fetchImpl: FetchLike;
+  readonly timeoutMs: number;
+  readonly url: string;
+  readonly cacheKey: string;
+  readonly ttlMs: number;
+}
+
+function resolveOhlcvRequest(
+  poolAddress: string,
+  options: OhlcvRequestOptions,
+): ResolvedOhlcvRequest {
+  const timeframe = options.timeframe ?? "day";
+  const effectiveBase = resolveOhlcvBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
+  const limit = options.limit ?? DEFAULT_OHLCV_LIMIT;
+  return {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+    url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?limit=${limit}`,
+    cacheKey: timeframe === "day" ? poolAddress : `${poolAddress}:${timeframe}`,
+    ttlMs: options.cacheTtlMs ?? (timeframe === "day" ? CACHE_TTL_MS : INTRADAY_CACHE_TTL_MS),
+  };
+}
+
 export async function getGeckoPoolOhlcv(
   poolAddress: string,
-  options: {
-    readonly limit?: number;
-    readonly baseUrl?: string;
-    readonly timeoutMs?: number;
-    readonly cacheTtlMs?: number;
-    readonly fetchImpl?: FetchLike;
-  } = {},
+  options: OhlcvRequestOptions = {},
 ): Promise<GeckoOhlcvSignals | null> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const limit = options.limit ?? DEFAULT_OHLCV_LIMIT;
-  const effectiveBase = resolveOhlcvBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
-  const url = `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/day?limit=${limit}`;
+  const request = resolveOhlcvRequest(poolAddress, options);
   const nowMs = Date.now();
   pruneOhlcvState(nowMs);
 
-  const fresh = readFreshOhlcvCache(poolAddress, options.cacheTtlMs ?? CACHE_TTL_MS, nowMs);
+  const fresh = readFreshOhlcvCache(request.cacheKey, request.ttlMs, nowMs);
   if (fresh !== null) return fresh;
-  if (isOhlcvBackedOff(poolAddress, nowMs)) return readOhlcvFallback(poolAddress);
-  if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(poolAddress);
+  if (isOhlcvBackedOff(request.cacheKey, nowMs)) return readOhlcvFallback(request.cacheKey);
+  if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
 
-  const bars = await fetchOhlcvBars(fetchImpl, url, timeoutMs, poolAddress);
-  if (bars === null) return recordOhlcvFailure(poolAddress, Date.now());
+  const bars = await fetchOhlcvBars(request.fetchImpl, request.url, request.timeoutMs, poolAddress);
+  if (bars === null) return recordOhlcvFailure(request.cacheKey, Date.now());
   const signals = summarizeGeckoOhlcv(bars);
-  lastGoodCache.set(poolAddress, { signals, fetchedAt: Date.now() });
-  backoff.delete(poolAddress);
+  lastGoodCache.set(request.cacheKey, { signals, fetchedAt: Date.now() });
+  backoff.delete(request.cacheKey);
   return signals;
 }

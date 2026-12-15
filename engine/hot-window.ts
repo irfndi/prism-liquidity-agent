@@ -60,6 +60,93 @@ export interface HotWindowConfig {
    *  entry even while the 1h fee ratio lags below its floor — fees lag
    *  volume, so the spike is the EARLY signal. */
   volumeSpike?: HotWindowVolumeSpikeConfig | undefined;
+  /** Short-window absolute volume trigger (optional; absent = disabled):
+   *  both the ~1-minute and ~5-minute traded volume must clear their floors
+   *  (derived from rolling-24h snapshot deltas). This mirrors the manual
+   *  "vol/menit > 50k AND vol/5m > 200k" hot-runner rule. */
+  shortWindowVolume?: HotWindowShortWindowVolumeConfig | undefined;
+}
+
+export interface HotWindowShortWindowVolumeConfig {
+  readonly minVolume1mUsd: number;
+  readonly minVolume5mUsd: number;
+}
+
+/** One stored rolling-24h volume reading (tsMs = snapshot timestamp). */
+export interface ShortWindowVolumeReading {
+  readonly tsMs: number;
+  readonly volume24hUsd: number;
+}
+
+export interface ShortWindowVolumes {
+  readonly volume1mUsd: number | null;
+  readonly volume5mUsd: number | null;
+}
+
+/**
+ * Estimate traded volume over the last 1m and 5m from rolling-24h volume
+ * snapshots: the delta of the rolling figure across the window is the volume
+ * traded in that window. The baseline is linearly interpolated at
+ * now − window so irregular scan spacing does not fabricate a delta; missing
+ * history or stale readings fail closed (null).
+ */
+function interpolatedVolumeAt(
+  readings: readonly ShortWindowVolumeReading[],
+  targetMs: number,
+): number | null {
+  const first = readings[0]!;
+  const last = readings[readings.length - 1]!;
+  if (first.tsMs > targetMs || targetMs >= last.tsMs) return null;
+  for (let i = 1; i < readings.length; i++) {
+    const a = readings[i - 1]!;
+    const b = readings[i]!;
+    if (!(a.tsMs <= targetMs && targetMs <= b.tsMs)) continue;
+    const span = b.tsMs - a.tsMs;
+    const fraction = span > 0 ? (targetMs - a.tsMs) / span : 0;
+    return a.volume24hUsd + (b.volume24hUsd - a.volume24hUsd) * fraction;
+  }
+  return null;
+}
+
+function windowDelta(
+  readings: readonly ShortWindowVolumeReading[],
+  nowMs: number,
+  windowMs: number,
+): number | null {
+  const current = readings[readings.length - 1]!;
+  const baseline = interpolatedVolumeAt(readings, nowMs - windowMs);
+  if (baseline === null) return null;
+  const delta = current.volume24hUsd - baseline;
+  return Number.isFinite(delta) && delta >= 0 ? delta : null;
+}
+
+function isUsableVolumeReading(reading: ShortWindowVolumeReading, nowMs: number): boolean {
+  return (
+    Number.isFinite(reading.tsMs) &&
+    reading.tsMs <= nowMs &&
+    Number.isFinite(reading.volume24hUsd) &&
+    reading.volume24hUsd >= 0
+  );
+}
+
+export function computeShortWindowVolumes(input: {
+  readonly readings: readonly ShortWindowVolumeReading[];
+  readonly nowMs: number;
+  readonly maxStalenessMs?: number | undefined;
+}): ShortWindowVolumes {
+  const empty: ShortWindowVolumes = { volume1mUsd: null, volume5mUsd: null };
+  if (!Number.isFinite(input.nowMs)) return empty;
+  const finite = input.readings
+    .filter((r) => isUsableVolumeReading(r, input.nowMs))
+    .sort((a, b) => a.tsMs - b.tsMs);
+  if (finite.length < 2) return empty;
+  const current = finite[finite.length - 1]!;
+  const maxStalenessMs = input.maxStalenessMs ?? 5 * 60_000;
+  if (input.nowMs - current.tsMs > maxStalenessMs) return empty;
+  return {
+    volume1mUsd: windowDelta(finite, input.nowMs, 60_000),
+    volume5mUsd: windowDelta(finite, input.nowMs, 300_000),
+  };
 }
 
 export interface HotWindowVolumeSpikeConfig {
@@ -128,6 +215,10 @@ export interface HotWindowEnterInput {
   /** Current measured 24h volume (USD) — the absolute floor for the spike
    *  trigger. Null/unmeasured disables the spike path. */
   volume24hUsd?: number | null | undefined;
+  /** Estimated volume traded over the last minute (USD), null when unknown. */
+  volume1mUsd?: number | null | undefined;
+  /** Estimated volume traded over the last 5 minutes (USD), null when unknown. */
+  volume5mUsd?: number | null | undefined;
 }
 
 export interface HotWindowEnterResult {
@@ -169,6 +260,23 @@ function isVolumeBursting(input: HotWindowEnterInput): boolean {
   return volume24hUsd >= spikeConfig.minVolumeUsd;
 }
 
+function shortVolumeClears(value: number | null | undefined, floor: number): boolean {
+  if (value === null || value === undefined) return false;
+  return Number.isFinite(value) && value >= floor;
+}
+
+/** Trigger C: both short-window absolute volume floors cleared (fail-closed
+ *  on missing/stale readings or when either floor is unset/0). */
+function isShortWindowVolumeHot(input: HotWindowEnterInput): boolean {
+  const cfg = input.config.shortWindowVolume;
+  if (cfg === undefined) return false;
+  if (!(cfg.minVolume1mUsd > 0 && cfg.minVolume5mUsd > 0)) return false;
+  return (
+    shortVolumeClears(input.volume1mUsd, cfg.minVolume1mUsd) &&
+    shortVolumeClears(input.volume5mUsd, cfg.minVolume5mUsd)
+  );
+}
+
 /** Why no printing/burst signal qualifies: unmeasured vs below floor. */
 function describeMissingSignal(input: HotWindowEnterInput): string {
   if (!isKnownRatio(input.feeTvlRatio1h)) {
@@ -201,7 +309,11 @@ export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnt
     return { qualify: false, sizeUsd: 0, rejectReason: "hot-window disabled" };
   }
 
-  if (!isPrintingNow(input.feeTvlRatio1h, c.printingRatio1h) && !isVolumeBursting(input)) {
+  if (
+    !isPrintingNow(input.feeTvlRatio1h, c.printingRatio1h) &&
+    !isVolumeBursting(input) &&
+    !isShortWindowVolumeHot(input)
+  ) {
     return { qualify: false, sizeUsd: 0, rejectReason: describeMissingSignal(input) };
   }
   if (c.entrySizeUsd <= 0 || input.tvlUsd <= 0) {

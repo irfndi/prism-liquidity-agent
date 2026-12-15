@@ -311,9 +311,15 @@ import { CopySignalLive, applyCopySignalBoost } from "./copy-trading-signals.js"
 import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
 import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } from "./tp-ladder.js";
-import { getGeckoPoolOhlcv, type GeckoOhlcvSignals } from "./gecko-ohlcv-service.js";
+import {
+  aggregateGeckoOhlcvBars,
+  getGeckoPoolOhlcv,
+  type GeckoOhlcvBar,
+  type GeckoOhlcvSignals,
+} from "./gecko-ohlcv-service.js";
 import { getCachedRugCheckReport, type RugCheckReport } from "./rugcheck-service.js";
 import {
+  computeShortWindowVolumes,
   detectVolumeSpike,
   evaluateHotWindowEnter,
   evaluateHotWindowExit,
@@ -321,6 +327,14 @@ import {
   isHotLossReentryBlocked,
   type VolumeSpikeResult,
 } from "./hot-window.js";
+import { evaluateBidaskFlip, type BidaskFlipFacts } from "./bidask-flip.js";
+import {
+  evaluateBonusStage,
+  evaluateBonusStageSupport,
+  type BonusStageTimeframe,
+  type BonusStageVerdict,
+} from "./bonus-stage.js";
+import { planTpRearm } from "./tp-rearm.js";
 import { evaluateChurnGuard, utcDayStart, type ChurnEntry } from "./churn-guard.js";
 import {
   applyMintAuthorityRunnerCap,
@@ -6020,6 +6034,32 @@ function buildDustExitReasoning(currentValueUsd: number, dustExitUsd: number | u
     "dust-cleanup",
     `Position value $${currentValueUsd.toFixed(2)} below $${(dustExitUsd ?? 0).toFixed(2)} dust threshold — reclaiming slot`,
   );
+}
+
+function numberOrDefault(value: number | undefined, fallback: number): number {
+  return value ?? fallback;
+}
+
+function numberOrNull(value: number | null | undefined): number | null {
+  return value ?? null;
+}
+
+function stringOrNull(value: string | null | undefined): string | null {
+  return value ?? null;
+}
+
+function booleanOrNull(value: boolean | null | undefined): boolean | null {
+  return value ?? null;
+}
+
+function bonusStageIsActive(stage: BonusStageVerdict | null): boolean {
+  return stage !== null && stage.active;
+}
+
+function bonusStageExitReason(stage: BonusStageVerdict | null): string | null {
+  if (stage === null) return null;
+  if (stage.invalidated || stage.expired) return stage.reason;
+  return null;
 }
 
 /** Single-rung TP ladder for a normal ENTER (null when disabled). */
@@ -12880,6 +12920,12 @@ export const program = Effect.gen(function* () {
           readonly minVolumeUsd: number;
         }
       | undefined;
+    readonly shortWindowVolume:
+      | {
+          readonly minVolume1mUsd: number;
+          readonly minVolume5mUsd: number;
+        }
+      | undefined;
   }
 
   /** Exit lifecycle for held hot positions. */
@@ -12970,15 +13016,47 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      function readShortWindowVolumes(): Effect.Effect<
+        { readonly volume1mUsd: number | null; readonly volume5mUsd: number | null },
+        never
+      > {
+        if (hotCfg.shortWindowVolume === undefined) {
+          return Effect.succeed({ volume1mUsd: null, volume5mUsd: null });
+        }
+        if (pool.statsSource !== "datapi" && pool.statsSource !== "geckoterminal") {
+          return Effect.succeed({ volume1mUsd: null, volume5mUsd: null });
+        }
+        return Effect.gen(function* () {
+          const now = Date.now();
+          const snaps = yield* db.getLightSnapshots(poolAddress, now - 10 * 60_000, now).pipe(
+            Effect.catch(() =>
+              // SAFETY: The fallback literal satisfies the declared readonly array type.
+              Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
+            ),
+          );
+          const readings = snaps
+            .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
+            .map((s) => ({ tsMs: s.timestamp, volume24hUsd: s.volume24hUsd }));
+          return computeShortWindowVolumes({
+            readings,
+            nowMs: now,
+            maxStalenessMs: Math.max(5 * 60_000, 2 * (config.scanIntervalMs ?? 600_000)),
+          });
+        });
+      }
+
       const burst = yield* detectHotVolumeBurst();
       const volumeSpikeVerdict = burst.verdict;
       const measuredVolume24h = burst.measuredVolume24h;
+      const shortVolumes = yield* readShortWindowVolumes();
       const enterEval = evaluateHotWindowEnter({
         config: hotCfg,
         feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
         tvlUsd: pool.tvlUsd,
         volumeSpike: volumeSpikeVerdict,
         volume24hUsd: measuredVolume24h,
+        volume1mUsd: shortVolumes.volume1mUsd,
+        volume5mUsd: shortVolumes.volume5mUsd,
       });
       if (enterEval.qualify) {
         const burstEntry = isHotBurstEntry(
@@ -13002,6 +13080,7 @@ export const program = Effect.gen(function* () {
             ),
             positionSizeUsd: enterEval.sizeUsd,
             positionMode: "hot-window",
+            entryStrategySpec: config.hotWindowEntryStrategyType ?? "spot",
           } as const,
           hotSkipReason: "",
         };
@@ -13016,6 +13095,15 @@ export const program = Effect.gen(function* () {
   // share. It fully owns any pool it holds a hot position on or is about to
   // enter — the generic loop is skipped for owned pools (no double-entry).
   // Returns decisions to emit, or null to fall through to the generic loop.
+  function buildHotWindowShortWindowVolume():
+    | { readonly minVolume1mUsd: number; readonly minVolume5mUsd: number }
+    | undefined {
+    const minVolume1mUsd = numberOrDefault(config.hotWindowMinVolume1mUsd, 0);
+    const minVolume5mUsd = numberOrDefault(config.hotWindowMinVolume5mUsd, 0);
+    if (!(minVolume1mUsd > 0 && minVolume5mUsd > 0)) return undefined;
+    return { minVolume1mUsd, minVolume5mUsd };
+  }
+
   /** Build the hot-window config bundle from operator config (pure). */
   function buildHotWindowConfig(): HotWindowCycleConfig {
     return {
@@ -13039,6 +13127,7 @@ export const program = Effect.gen(function* () {
         config.flashMinSpikeRatio,
         config.flashMinVolumeUsd,
       ),
+      shortWindowVolume: buildHotWindowShortWindowVolume(),
     };
   }
 
@@ -14369,6 +14458,7 @@ export const program = Effect.gen(function* () {
         launchLifecycle: LifecycleExit | null,
         tpTargetLifecycle: LifecycleExit | null,
         ilDominance: IlDominanceSignal | null,
+        suppressEconomicExit = false,
       ): Effect.Effect<AgentDecision | null, Error> {
         function readTaCloses(): Effect.Effect<readonly number[], Error> {
           // A disabled gate needs no price-history read (TA_EXHAUSTION_ENABLED).
@@ -14409,7 +14499,13 @@ export const program = Effect.gen(function* () {
           // history. The reasoning is P&L-honest (projected realized net of
           // modeled close costs) and the rule is config-gated; defaults keep
           // the pre-#237 behavior. Fail-open null when cold/junk.
-          const taExit = yield* checkTaExhaustionExit(taCloses, pos);
+          function taExhaustionExitIfAllowed(
+            closes: readonly number[],
+          ): Effect.Effect<AgentDecision | null, never> {
+            if (suppressEconomicExit) return Effect.succeed(null);
+            return checkTaExhaustionExit(closes, pos);
+          }
+          const taExit = yield* taExhaustionExitIfAllowed(taCloses);
           if (taExit) return taExit;
           // Bear-lane TA profit-lock: extended top (BB %B ≥ 1 + Supertrend
           // down) closes only a position already in profit.
@@ -14685,7 +14781,7 @@ export const program = Effect.gen(function* () {
           function checkAgeExit(): AgentDecision | null {
             const maxAgeExit = maybeMaxPositionAgeExit(pos);
             if (maxAgeExit) return maxAgeExit;
-            return maybeFeeStarvationExit(pos);
+            return suppressEconomicExit ? null : maybeFeeStarvationExit(pos);
           }
           function checkTvlDropExit(): Effect.Effect<AgentDecision | null, Error> {
             return Effect.gen(function* () {
@@ -14942,26 +15038,39 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      // Bonus-stage verdicts computed in Phase 1 (keyed by positionId) and
+      // consumed in Phase 2 to hold the token side instead of repositioning.
+      const bonusStageByPosition = new Map<string, BonusStageVerdict>();
+
       // EXIT decision for one position: deterministic gates first (each may
       // still be suppressed by hold-bias), then the trailing stop. An EXIT
-      // from any gate wins over a scale-in REBALANCE.
+      // from any gate wins over a scale-in REBALANCE. A bonus-stage hold
+      // suppresses fee/trend exits, trailing stop and TA exhaustion; hard
+      // capital protection (loss cap, W15, TVL drop, TP) stays armed.
       function decidePositionExit(
         pos: PositionRecord,
         faLifecycle: LifecycleExit | null,
         launchLifecycle: LifecycleExit | null,
         tpTargetLifecycle: LifecycleExit | null,
         ilDominance: IlDominanceSignal | null,
+        bonusStage: BonusStageVerdict | null = null,
       ): Effect.Effect<AgentDecision | null, Error> {
         return Effect.gen(function* () {
-          const scaleIn = yield* maybeScaleInRunner(pos, launchLifecycle);
+          const forcedReason = bonusStageExitReason(bonusStage);
+          if (forcedReason !== null) return conf1PositionExit(pos, forcedReason);
+          const bonusActive = bonusStageIsActive(bonusStage);
+          const scaleIn = bonusActive ? null : yield* maybeScaleInRunner(pos, launchLifecycle);
+          const deterministicExit = yield* checkDeterministicExits(
+            pos,
+            faLifecycle,
+            launchLifecycle,
+            tpTargetLifecycle,
+            bonusActive ? null : ilDominance,
+            bonusActive,
+          );
+          if (deterministicExit !== null) return deterministicExit;
+          if (bonusActive) return null;
           const exitDecision =
-            (yield* checkDeterministicExits(
-              pos,
-              faLifecycle,
-              launchLifecycle,
-              tpTargetLifecycle,
-              ilDominance,
-            )) ??
             (yield* checkVolumeAuthExit(pos)) ??
             (yield* checkFeeIlExit(pos)) ??
             (yield* checkYieldRegressionExit(pos)) ??
@@ -15132,9 +15241,9 @@ export const program = Effect.gen(function* () {
         isStableOrSol(pool.tokenX, config.stablecoinMints ?? new Set<string>()) &&
         isStableOrSol(pool.tokenY, config.stablecoinMints ?? new Set<string>())
       );
-      function loadTaSignal(): Effect.Effect<TaSignal | null, never> {
+      function loadTaSignal(force = false): Effect.Effect<TaSignal | null, never> {
         return Effect.gen(function* () {
-          if (config.taGateEnabled === false) return null;
+          if (!force && config.taGateEnabled === false) return null;
           const ohlcv = yield* Effect.promise(() =>
             getGeckoPoolOhlcv(poolAddress).catch(() => null),
           );
@@ -15169,6 +15278,212 @@ export const program = Effect.gen(function* () {
               .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")
               .map((s) => s.currentPrice),
           });
+        });
+      }
+
+      // Bonus-stage support context (daily Fib support + 15m/1h/2h supertrend),
+      // loaded lazily for OOR-below bid-ask positions only and memoized per
+      // pool-cycle. Intraday OHLCV uses Gecko minute/hour endpoints (cached).
+      interface BonusStageSupportContext {
+        readonly support: ReturnType<typeof evaluateBonusStageSupport>;
+        readonly daily: TaSignal | null;
+      }
+      let bonusStageSupportCache: BonusStageSupportContext | null = null;
+
+      function barsOfSignal(signal: GeckoOhlcvSignals | null): ReadonlyArray<GeckoOhlcvBar> {
+        return signal === null ? [] : signal.bars;
+      }
+
+      function ascendingBars(bars: ReadonlyArray<GeckoOhlcvBar>): GeckoOhlcvBar[] {
+        return [...bars].sort((a, b) => a.timestampSec - b.timestampSec);
+      }
+
+      function timeframeFromBars(
+        label: string,
+        bars: ReadonlyArray<GeckoOhlcvBar>,
+      ): BonusStageTimeframe {
+        return {
+          label,
+          closes: bars.map((b) => b.close),
+          highs: bars.map((b) => b.high),
+          lows: bars.map((b) => b.low),
+        };
+      }
+
+      function buildBonusStageTimeframes(
+        hourlyBars: ReadonlyArray<GeckoOhlcvBar>,
+        minuteBars: ReadonlyArray<GeckoOhlcvBar>,
+      ): BonusStageTimeframe[] {
+        const timeframes: BonusStageTimeframe[] = [];
+        const twoHourBars = aggregateGeckoOhlcvBars(hourlyBars, 7_200);
+        const fifteenMinBars = aggregateGeckoOhlcvBars(minuteBars, 900);
+        if (hourlyBars.length >= 11)
+          timeframes.push(timeframeFromBars("supertrend-1h", hourlyBars));
+        if (twoHourBars.length >= 11)
+          timeframes.push(timeframeFromBars("supertrend-2h", twoHourBars));
+        if (fifteenMinBars.length >= 11) {
+          timeframes.push(timeframeFromBars("supertrend-15m", fifteenMinBars));
+        }
+        return timeframes;
+      }
+
+      function assembleBonusStageSupport(
+        daily: TaSignal | null,
+        hourlySignal: GeckoOhlcvSignals | null,
+        minuteSignal: GeckoOhlcvSignals | null,
+      ): BonusStageSupportContext {
+        const timeframes = buildBonusStageTimeframes(
+          ascendingBars(barsOfSignal(hourlySignal)),
+          ascendingBars(barsOfSignal(minuteSignal)),
+        );
+        const support = evaluateBonusStageSupport({
+          timeframes,
+          dailySupportPrice: numberOrNull(daily?.supportPrice),
+          dailyAtSupport: daily?.atSupport === true,
+          dailyBrokenSupport: daily?.brokenSupport === true,
+          currentPrice: pool.currentPrice,
+          tolerancePct: numberOrDefault(config.bonusStageSupportTolerancePct, 0.02),
+        });
+        return { support, daily };
+      }
+
+      function loadBonusStageSupport(): Effect.Effect<BonusStageSupportContext, never> {
+        return Effect.gen(function* () {
+          if (bonusStageSupportCache !== null) return bonusStageSupportCache;
+          const daily = yield* loadTaSignal(true);
+          const [hourly, minute] = yield* Effect.all(
+            [
+              Effect.promise(() =>
+                getGeckoPoolOhlcv(poolAddress, { timeframe: "hour", limit: 60 }).catch(() => null),
+              ),
+              Effect.promise(() =>
+                getGeckoPoolOhlcv(poolAddress, { timeframe: "minute", limit: 500 }).catch(
+                  () => null,
+                ),
+              ),
+            ],
+            { concurrency: 2 },
+          );
+          bonusStageSupportCache = assembleBonusStageSupport(daily, hourly, minute);
+          return bonusStageSupportCache;
+        });
+      }
+
+      function parsePositiveMetaNumber(metaRaw: string | null): number | null {
+        if (metaRaw === null || metaRaw === "") return null;
+        const parsed = Number(metaRaw);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      }
+
+      function bonusStageLevelKey(metaKey: string): string {
+        return `${metaKey}:level`;
+      }
+
+      function clearBonusStageMetadata(metaKey: string): Effect.Effect<void, never> {
+        return db
+          .setMetadataBatch([
+            { key: metaKey, value: "" },
+            { key: bonusStageLevelKey(metaKey), value: "" },
+          ])
+          .pipe(Effect.catch(() => Effect.void));
+      }
+
+      function clearBonusStageIfStored(metaKey: string): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const raw = yield* db.getMetadata(metaKey).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (raw !== null && raw !== "") yield* clearBonusStageMetadata(metaKey);
+        });
+      }
+
+      function updateBonusStageMetadata(
+        metaKey: string,
+        verdict: BonusStageVerdict,
+        nowMs: number,
+        stageStartedAtMs: number | null,
+        supportLevel: number | null,
+      ): Effect.Effect<void, never> {
+        if (verdict.startNow) {
+          return db
+            .setMetadataBatch([
+              { key: metaKey, value: String(nowMs) },
+              {
+                key: bonusStageLevelKey(metaKey),
+                value: supportLevel === null ? "" : String(supportLevel),
+              },
+            ])
+            .pipe(Effect.catch(() => Effect.void));
+        }
+        if (verdict.clearStage && stageStartedAtMs !== null) {
+          return clearBonusStageMetadata(metaKey);
+        }
+        return Effect.void;
+      }
+
+      function computeBonusStageVerdictForPosition(
+        pos: PositionRecord,
+        support: BonusStageSupportContext["support"],
+        stageStartedAtMs: number | null,
+        stageSupportLevel: number | null,
+        nowMs: number,
+      ): BonusStageVerdict {
+        return evaluateBonusStage({
+          enabled: true,
+          entryDistribution: pos.entryDistribution,
+          positionMode: stringOrNull(pos.positionMode),
+          launchRunner: booleanOrNull(pos.launchRunner),
+          activeBinId: pool.activeBinId,
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          currentPrice: pool.currentPrice,
+          outOfRangeSinceMs: pos.outOfRangeSince,
+          stageStartedAtMs,
+          stageSupportLevel,
+          nowMs,
+          maxHoldMs: numberOrDefault(config.bonusStageMaxHoldMs, 4 * 60 * 60 * 1000),
+          invalidationStopPct: numberOrDefault(config.bonusStageInvalidationStopPct, 0.08),
+          support,
+        });
+      }
+
+      function resolveBonusStageForPosition(
+        pos: PositionRecord,
+      ): Effect.Effect<BonusStageVerdict | null, never> {
+        if (config.bonusStageEnabled !== true) return Effect.succeed(null);
+        if (pos.entryDistribution !== "bidask") return Effect.succeed(null);
+        if (pos.positionMode === "launch" || pos.launchRunner === true) {
+          return Effect.succeed(null);
+        }
+        const metaKey = `bonus_stage:${pos.positionId}`;
+        return Effect.gen(function* () {
+          if (!(pool.activeBinId < pos.lowerBinId)) {
+            yield* clearBonusStageIfStored(metaKey);
+            return null;
+          }
+          const metaRaw = yield* db
+            .getMetadata(metaKey)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const levelRaw = yield* db
+            .getMetadata(bonusStageLevelKey(metaKey))
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const stageStartedAtMs = parsePositiveMetaNumber(metaRaw);
+          const stageSupportLevel = parsePositiveMetaNumber(levelRaw);
+          const { support } = yield* loadBonusStageSupport();
+          const nowMs = Date.now();
+          const verdict = computeBonusStageVerdictForPosition(
+            pos,
+            support,
+            stageStartedAtMs,
+            stageSupportLevel,
+            nowMs,
+          );
+          yield* updateBonusStageMetadata(
+            metaKey,
+            verdict,
+            nowMs,
+            stageStartedAtMs,
+            support.supportLevel,
+          );
+          return verdict;
         });
       }
 
@@ -15241,6 +15556,30 @@ export const program = Effect.gen(function* () {
         if (targetPoolAddress !== poolAddress) return null;
         return resolveFeeDensityPerDay(exitPool.statsSource, exitPool.tvlUsd, exitPool.fees24hUsd);
       }
+
+      function existingOorExitCount(
+        cooldown: { readonly consecutiveOorExits?: number | null } | null,
+      ): number {
+        return cooldown?.consecutiveOorExits ?? 0;
+      }
+
+      function maybeArmTpRearm(
+        exitDecision: AgentDecision,
+        targetPoolAddress: string,
+      ): Effect.Effect<boolean, never> {
+        if (config.tpRearmEnabled !== true) return Effect.succeed(false);
+        if (exitReasonTag(exitDecision.reasoning) !== "tp-target") return Effect.succeed(false);
+        return Effect.gen(function* () {
+          yield* db
+            .setMetadata(`tp_rearm:${targetPoolAddress}`, String(Date.now()))
+            .pipe(Effect.catch(() => Effect.void));
+          console.info(
+            `[tp-rearm] Pool ${targetPoolAddress} TP exit — cooldown skipped, below-market re-arm armed (${numberOrDefault(config.tpRearmWindowMs, 3_600_000)}ms)`,
+          );
+          return true;
+        });
+      }
+
       const resolveExitCooldown = (
         exitDecision: AgentDecision,
         position: PositionRecord | undefined,
@@ -15257,10 +15596,15 @@ export const program = Effect.gen(function* () {
           if (exitDecision.action !== "EXIT" || position === undefined) return null;
           const targetPoolAddress = exitDecision.poolAddress;
 
+          // TP re-arm ("repo bawah"): a take-profit exit stamps a short-lived
+          // re-arm window instead of arming the pool cooldown; the next normal
+          // ENTER on this pool becomes a below-market single-sided quote bid.
+          if (yield* maybeArmTpRearm(exitDecision, targetPoolAddress)) return null;
+
           const existingCooldown = yield* db
             .getPoolCooldown(targetPoolAddress)
             .pipe(Effect.catch(() => Effect.succeed(null)));
-          const existingOorCount = existingCooldown?.consecutiveOorExits ?? 0;
+          const existingOorCount = existingOorExitCount(existingCooldown);
           const cooldownTrigger = classifyExitCooldownTrigger(
             exitDecision.reasoning,
             position,
@@ -16137,6 +16481,142 @@ export const program = Effect.gen(function* () {
           : maybeRunnerReposition(pos, isRunnerPosition);
       }
 
+      function bidaskFlipHalfWidth(): number {
+        const maxHalf = Math.max(
+          1,
+          Math.floor(numberOrDefault(config.maxRebalanceRangeBins, 200) / 2),
+        );
+        const configuredHalf = numberOrDefault(config.bidaskFlipHalfWidthBins, 0);
+        if (configuredHalf > 0) return Math.min(Math.floor(configuredHalf), maxHalf);
+        return Math.min(Math.floor(rangeHalfWidth), maxHalf);
+      }
+
+      function buildBidaskFlipFacts(
+        pos: PositionRecord,
+        bonusStage: BonusStageVerdict | null,
+      ): BidaskFlipFacts {
+        return {
+          enabled: true,
+          entryDistribution: stringOrNull(pos.entryDistribution),
+          positionMode: stringOrNull(pos.positionMode),
+          launchRunner: booleanOrNull(pos.launchRunner),
+          paperTrading: config.paperTrading,
+          positionPubKey: pos.positionPubKey,
+          staleRead: isStaleRead(pos),
+          activeBinId: pool.activeBinId,
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          timeSinceRebalanceMs: Date.now() - pos.lastRebalanceAt,
+          cooldownMs: numberOrDefault(config.bidaskFlipCooldownMs, 1_800_000),
+          feeDensityPerDay: resolveFeeDensityPerDay(pool.statsSource, pool.tvlUsd, pool.fees24hUsd),
+          minFeeDensityPerDay: numberOrDefault(config.bidaskFlipMinFeeDensity, 0),
+          known24hPriceChangePct: numberOrNull(known24hPriceChangePct),
+          maxDrawdown24hPct: numberOrDefault(config.bidaskFlipMaxDrawdown24hPct, 0.25),
+          bonusStageActive: bonusStageIsActive(bonusStage),
+          halfWidthBins: bidaskFlipHalfWidth(),
+          gapBins: numberOrDefault(config.bidaskFlipGapBins, 1),
+        };
+      }
+
+      function bidaskFlipDecision(
+        pos: PositionRecord,
+        bonusStage: BonusStageVerdict | null,
+      ): AgentDecision | null {
+        const decision = evaluateBidaskFlip(buildBidaskFlipFacts(pos, bonusStage));
+        if (!decision.flip || decision.range === null) return null;
+        return {
+          action: "REBALANCE",
+          poolAddress,
+          positionId: pos.positionId,
+          confidence: 0.9,
+          reasoning: decision.reason,
+          rebalanceParams: {
+            newLowerBinId: decision.range.newLowerBinId,
+            newUpperBinId: decision.range.newUpperBinId,
+            slippageBps: numberOrDefault(config.maxSwapSlippageBps, 50),
+            allowOutsideActiveBin: true,
+            strategySpec: "bidask",
+          },
+        } as const;
+      }
+
+      /**
+       * Bid-ask flip-up: an OOR-below bid-ask position holding the base token
+       * is re-listed as a bid-ask ask ladder ABOVE market (a REBALANCE with
+       * allowOutsideActiveBin). Runs after every EXIT gate and is suppressed
+       * while the bonus stage owns the token-side hold.
+       */
+      function maybeBidaskFlip(
+        pos: PositionRecord,
+        bonusStage: BonusStageVerdict | null,
+      ): Effect.Effect<AgentDecision | null, never> {
+        if (config.bidaskFlipEnabled !== true) return Effect.succeed(null);
+        return Effect.succeed(bidaskFlipDecision(pos, bonusStage));
+      }
+
+      function maybeRunnerRepositionOrFlip(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+        bonusStage: BonusStageVerdict | null,
+      ): Effect.Effect<AgentDecision | null, never> {
+        return Effect.gen(function* () {
+          const runnerReposition = yield* maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
+          if (runnerReposition) return runnerReposition;
+          return yield* maybeBidaskFlip(pos, bonusStage);
+        });
+      }
+
+      function bonusStageForPosition(positionId: string): BonusStageVerdict | null {
+        const stage = bonusStageByPosition.get(positionId);
+        return stage === undefined ? null : stage;
+      }
+
+      function bonusStageHoldDecision(
+        pos: PositionRecord,
+        bonusStage: BonusStageVerdict | null,
+      ): AgentDecision | null {
+        if (!bonusStageIsActive(bonusStage) || bonusStage === null) return null;
+        return {
+          action: "HOLD",
+          poolAddress,
+          positionId: pos.positionId,
+          confidence: 0.5,
+          reasoning: bonusStage.reason,
+        };
+      }
+
+      function maybePhase2GenericRebalance(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+        timeSinceRebal: number,
+        oorGraceExpired: boolean,
+        driftPct: number,
+        positionCenter: number,
+      ): Effect.Effect<AgentDecision | null, Error> {
+        return Effect.gen(function* () {
+          const intervalSatisfied =
+            timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired;
+          const floorSatisfied = rebalanceFloorSatisfied(
+            oorGraceExpired,
+            timeSinceRebal,
+            numberOrDefault(config.rebalanceGraceFloorMs, 3_600_000),
+          );
+          if (
+            !isStaleRead(pos) &&
+            phase2RebalanceDue({
+              isRunnerPosition,
+              driftPct,
+              oorGraceExpired,
+              intervalSatisfied,
+              floorSatisfied,
+            })
+          ) {
+            return yield* runPhase2Rebalance(pos, driftPct, positionCenter);
+          }
+          return null;
+        });
+      }
+
       /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
       function decidePhase2Position(
         pos: PositionRecord,
@@ -16159,7 +16639,10 @@ export const program = Effect.gen(function* () {
             : evaluateRunnerNetBleed(pos, positionHalfWidth);
         }
 
+        const bonusStage = bonusStageForPosition(pos.positionId);
         return Effect.gen(function* () {
+          const bonusHold = bonusStageHoldDecision(pos, bonusStage);
+          if (bonusHold !== null) return bonusHold;
           // Net-bleed sizes off the mark — suppressed on a blind mark; the
           // volatility exit below prices pool drift only and still fires.
           const bleed = runnerBleedUnlessStale();
@@ -16174,15 +16657,11 @@ export const program = Effect.gen(function* () {
             bleed.reason,
           );
           if (exitDecision) return exitDecision;
-          // Runner chase-up / relist-above (flag-gated): chase only a
-          // provably-unfilled dip band (price rose away); relist only a
-          // provably-filled one that bounced back above its range. Both run
-          // AFTER every exit gate above — an EXIT-candidate position is
-          // never repositioned — and mutually exclusive by the fill proof.
-          // Reposition/rebalance are adds on a blind-marked position: blocked
-          // while stale (capacity-style — the position re-qualifies on recovery).
-          const runnerReposition = yield* maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
-          if (runnerReposition) return runnerReposition;
+          // Runner chase-up / relist-above then bid-ask flip-up (flag-gated):
+          // reposition lanes run AFTER every exit gate above and are blocked
+          // while the mark is stale (capacity-style re-qualifies on recovery).
+          const reposition = yield* maybeRunnerRepositionOrFlip(pos, isRunnerPosition, bonusStage);
+          if (reposition) return reposition;
           // Redistribution (in-range) before range-moving rebalance:
           // while price is still inside the range, fixing the distribution
           // is strictly less invasive than moving the bounds.
@@ -16192,32 +16671,15 @@ export const program = Effect.gen(function* () {
             timeSinceRebal,
           );
           if (redistributionDecision) return redistributionDecision;
-          // Grace expiry may bypass the drift condition and the configured
-          // interval — but never the hard floor: without it a trending pool
-          // rebalances every ~10-30 min (3 cycles to re-expire grace). The
-          // floor binds ONLY the grace bypass: satisfying the configured
-          // interval on its own terms (incl. interval=0 fast-churn profiles)
-          // is never throttled by it.
-          const intervalSatisfied =
-            timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired;
-          const floorSatisfied = rebalanceFloorSatisfied(
-            oorGraceExpired,
+          const rebalanced = yield* maybePhase2GenericRebalance(
+            pos,
+            isRunnerPosition,
             timeSinceRebal,
-            config.rebalanceGraceFloorMs ?? 3_600_000,
+            oorGraceExpired,
+            driftPct,
+            positionCenter,
           );
-          if (
-            !isStaleRead(pos) &&
-            phase2RebalanceDue({
-              isRunnerPosition,
-              driftPct,
-              oorGraceExpired,
-              intervalSatisfied,
-              floorSatisfied,
-            })
-          ) {
-            const rebalanced = yield* runPhase2Rebalance(pos, driftPct, positionCenter);
-            if (rebalanced) return rebalanced;
-          }
+          if (rebalanced) return rebalanced;
           return decidePhase2Hold(pos, null);
         });
       }
@@ -17685,12 +18147,36 @@ export const program = Effect.gen(function* () {
           });
         }
 
+        function parseTpRearmStamp(raw: string | null): number | null {
+          if (raw === null || raw === "") return null;
+          const parsed = Number(raw);
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+        }
+
+        function loadTpRearmPlan(): Effect.Effect<ReturnType<typeof planTpRearm>, never> {
+          if (config.tpRearmEnabled !== true) return Effect.succeed(null);
+          return Effect.gen(function* () {
+            const raw = yield* db
+              .getMetadata(`tp_rearm:${poolAddress}`)
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            return planTpRearm({
+              rearmAtMs: parseTpRearmStamp(raw),
+              nowMs: Date.now(),
+              windowMs: numberOrDefault(config.tpRearmWindowMs, 3_600_000),
+              binStep: pool.binStep,
+              dipPct: numberOrDefault(config.tpRearmDipPct, 0.03),
+              halfWidthBins: rangeHalfWidth,
+            });
+          });
+        }
+
         function evaluateNormalEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
           if (enterGateRejected) return Effect.succeed(true);
           // Paper-only SOL deep-bid research profile: only the research
           // launch/runner lane may open positions; the normal lane stays
           // silent so the isolated research book never mixes strategies.
           if (solBidResearch) return Effect.succeed(true);
+          let tpRearmPlan: ReturnType<typeof planTpRearm> = null;
           // Final normal ENTER push (sized + vetted): builds the decision in
           // statements so TA shape/dip fields attach only when present.
           function pushNormalEnterDecision(args: {
@@ -17700,6 +18186,7 @@ export const program = Effect.gen(function* () {
             readonly tpLadder: ReturnType<typeof resolveNormalEnterTpLadder>;
           }): void {
             const taReasonSuffix = poolTaDip !== null ? ` [ta-${poolTaDip.kind}]` : "";
+            const tpRearmSuffix = poolTaDip === null && tpRearmPlan !== null ? " [tp-rearm]" : "";
             const baseReasoning = args.halved
               ? `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)} [systemOne-stress-halve stress=${args.stress.toFixed(2)}]`
               : `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)}`;
@@ -17717,7 +18204,7 @@ export const program = Effect.gen(function* () {
                 config.entryMomentumReferenceBins,
                 config.entryMomentumConfBoost,
               ),
-              reasoning: baseReasoning + taReasonSuffix,
+              reasoning: baseReasoning + taReasonSuffix + tpRearmSuffix,
               positionSizeUsd: args.positionSizeUsd,
               ...resolveTpLadderSpread(args.tpLadder),
             };
@@ -17734,10 +18221,14 @@ export const program = Effect.gen(function* () {
             if (poolTaDip !== null) {
               decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
               decision.entrySingleSidedSide = poolTaDip.singleSided ?? undefined;
+            } else if (tpRearmPlan !== null) {
+              decision.entryDipOffsetBins = tpRearmPlan.dipOffsetBins;
+              decision.entrySingleSidedSide = tpRearmPlan.singleSidedSide;
             }
             rawDecisions.push(decision);
           }
           return Effect.gen(function* () {
+            tpRearmPlan = yield* loadTpRearmPlan();
             // Normal-lane sub-cap (AX-I, Lean lane_cap_allows): reserves
             // global slots for launch/fallen-angel/hot lanes. 0 = unlimited.
             const normalLaneCap = config.normalLaneMaxOpenPositions ?? 0;
@@ -19831,12 +20322,15 @@ export const program = Effect.gen(function* () {
             const faLifecycle = evaluateFallenAngelExit(pos);
             const launchLifecycle = yield* evaluateLaunchLifecycleForPosition(pos);
             const tpTargetLifecycle = evaluateTpTargetExit(pos);
+            const bonusStage = yield* resolveBonusStageForPosition(pos);
+            if (bonusStage !== null) bonusStageByPosition.set(pos.positionId, bonusStage);
             const decision = yield* decidePositionExit(
               pos,
               faLifecycle,
               launchLifecycle,
               tpTargetLifecycle,
               ilDominance,
+              bonusStage,
             );
             if (decision) {
               rawDecisions.push(decision);
