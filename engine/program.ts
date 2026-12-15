@@ -363,6 +363,7 @@ import {
 import { computeCooldownForExit, nextOorExitCount } from "./cooldown.js";
 import {
   applyEmptyReapBaselineCorrection,
+  loadDailyBaselineSeedContributions,
   loadDailyEquityBaseline,
   oldestActiveSettlementAgeMs,
   persistDailyEquityBaseline,
@@ -377,6 +378,8 @@ import {
   shouldTriggerSafetyPause,
   sweepOrphanSettlements,
   persistSweptSettlementJobs,
+  type DailyBaselineSeedContributions,
+  type DailyEquityBaseline,
 } from "./autonomous-runtime.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import { probeExitImpactQuote, resolveExitImpactProbe } from "./exit-impact.js";
@@ -6683,7 +6686,11 @@ function fireEmptyReapBaselineHook(
   exitResultData: LiveExitResultData | null,
 ): Effect.Effect<void, never> {
   if (exitResultData?.isEmptyReap !== true || deps.onEmptyReap === undefined) return Effect.void;
-  return deps.onEmptyReap({ markUsd: pos.currentValueUsd, positionTimestampMs: pos.timestamp });
+  return deps.onEmptyReap({
+    markUsd: pos.currentValueUsd,
+    positionTimestampMs: pos.timestamp,
+    positionId: pos.positionId,
+  });
 }
 
 /** Live EXIT: rotation-arm gate, planned op, on-chain close, settlement/ledger paths. */
@@ -6858,6 +6865,7 @@ export function executeLive(
     onEmptyReap?: (input: {
       readonly markUsd: number;
       readonly positionTimestampMs: number;
+      readonly positionId: string;
     }) => Effect.Effect<void, never>;
     autonomous?: AutonomousExecutionContext;
     candidateId?: string;
@@ -7401,26 +7409,102 @@ export const program = Effect.gen(function* () {
     agentInstanceId: config.agentInstanceId,
   };
   const dailyBaseline = yield* loadDailyEquityBaseline(db, dailyBaselineScope);
+  const loadedSeedContributions = yield* loadDailyBaselineSeedContributions(db, dailyBaselineScope);
   let dailyBaselineDay = dailyBaseline.day;
   let dailyBaselineEquityUsd = dailyBaseline.equityUsd;
+  let dailyBaselineSeedContributions: DailyBaselineSeedContributions | null =
+    loadedSeedContributions !== null && loadedSeedContributions.day === dailyBaseline.day
+      ? loadedSeedContributions
+      : null;
+  let pendingDailyBaselineWrite: {
+    readonly baseline: DailyEquityBaseline;
+    readonly seedContributions?: DailyBaselineSeedContributions | undefined;
+  } | null = null;
   let dailyDrawdownPct = 0;
-  // Empty-reap baseline correction: subtract the reaped position's last mark
-  // from today's baseline and persist immediately, but only when the reap
-  // day matches the baseline day (a stale prior-day baseline is reseeded
-  // from the post-reap portfolio at rollover, so touching it would
-  // double-subtract) AND the position predates the baseline seed instant
-  // (start of the baseline UTC day) — a position entered/adopted after the
-  // seed was never in the seeded equity, so subtracting its mark would
-  // silently weaken drawdown protection. Pure paper closes never reach the
-  // live executor's empty-reap path, so paper baselines are untouched by
-  // construction.
+
+  /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */
+  function flushPendingDailyBaselineWrite(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      const pending = pendingDailyBaselineWrite;
+      if (pending === null) return;
+      const persisted = yield* persistDailyEquityBaseline(
+        db,
+        dailyBaselineScope,
+        pending.baseline,
+        pending.seedContributions,
+      );
+      if (persisted && pendingDailyBaselineWrite === pending) {
+        pendingDailyBaselineWrite = null;
+      }
+    });
+  }
+
+  /** Queue the current in-memory baseline as the absolute write to persist/retry. */
+  function queueDailyBaselinePersist(
+    seedContributions: DailyBaselineSeedContributions | null,
+  ): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      pendingDailyBaselineWrite = {
+        baseline: { day: dailyBaselineDay, equityUsd: dailyBaselineEquityUsd },
+        ...(seedContributions !== null ? { seedContributions } : undefined),
+      };
+      yield* flushPendingDailyBaselineWrite();
+    });
+  }
+
+  /** Per-position marks included in the currently seeded baseline equity. */
+  function buildDailySeedContributions(day: string): DailyBaselineSeedContributions {
+    const contributions: Record<string, number> = {};
+    for (const pos of trackedPositions.values()) {
+      contributions[pos.positionId] =
+        Number.isFinite(pos.currentValueUsd) && pos.currentValueUsd > 0 ? pos.currentValueUsd : 0;
+    }
+    return { day, contributions };
+  }
+
+  // Empty-reap baseline correction: subtract the position's SEED-TIME
+  // contribution (persisted with the baseline) from today's baseline, once,
+  // on the matching baseline day. The position's latest fallback mark can
+  // change during the day, so subtracting it would over/under-correct the
+  // baseline. Legacy baselines without a persisted contribution map fall back
+  // to the previous mark + seed-instant timestamp guard. Metadata persistence
+  // failures retain the absolute in-memory snapshot and retry later without
+  // reapplying the subtraction.
   const correctDailyBaselineForEmptyReap = (input: {
     readonly markUsd: number;
     readonly positionTimestampMs: number;
+    readonly positionId: string;
   }): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       const reapDayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
       const reapDay = new Date(reapDayStart).toISOString().slice(0, 10);
+      if (reapDay !== dailyBaselineDay) return;
+      const seedState =
+        dailyBaselineSeedContributions !== null &&
+        dailyBaselineSeedContributions.day === dailyBaselineDay
+          ? dailyBaselineSeedContributions
+          : null;
+      if (seedState !== null) {
+        if (!Object.prototype.hasOwnProperty.call(seedState.contributions, input.positionId)) {
+          return;
+        }
+        const seededContributionUsd = seedState.contributions[input.positionId];
+        const nextContributions = { ...seedState.contributions };
+        delete nextContributions[input.positionId];
+        dailyBaselineSeedContributions = { day: seedState.day, contributions: nextContributions };
+        const corrected = applyEmptyReapBaselineCorrection({
+          baselineDay: dailyBaselineDay,
+          baselineEquityUsd: dailyBaselineEquityUsd,
+          reapDay,
+          reapMarkUsd: input.markUsd,
+          isEmptyReap: true,
+          positionTimestampMs: input.positionTimestampMs,
+          seededContributionUsd,
+        });
+        if (corrected.adjusted) dailyBaselineEquityUsd = corrected.equityUsd;
+        yield* queueDailyBaselinePersist(dailyBaselineSeedContributions);
+        return;
+      }
       const corrected = applyEmptyReapBaselineCorrection({
         baselineDay: dailyBaselineDay,
         baselineEquityUsd: dailyBaselineEquityUsd,
@@ -7431,10 +7515,7 @@ export const program = Effect.gen(function* () {
       });
       if (!corrected.adjusted) return;
       dailyBaselineEquityUsd = corrected.equityUsd;
-      yield* persistDailyEquityBaseline(db, dailyBaselineScope, {
-        day: dailyBaselineDay,
-        equityUsd: dailyBaselineEquityUsd,
-      });
+      yield* queueDailyBaselinePersist(null);
     });
 
   let scanCount = 0;
@@ -10750,6 +10831,7 @@ export const program = Effect.gen(function* () {
     return Effect.gen(function* () {
       coreDataFailuresThisCycle = 0;
       cycleAppliedProposalIds = new Set<string>();
+      yield* flushPendingDailyBaselineWrite();
       // Prune APR observations older than the previous cycle: rotation
       // consumers may read an incumbent not yet re-scanned this cycle, so
       // last-cycle entries must survive — but entries from pools that left
@@ -13119,8 +13201,10 @@ export const program = Effect.gen(function* () {
           currentValueUsd: trailingEquityUsd(pos),
           // Seed the drawdown peak from the deposit: highestValueUsd stays
           // null until the position appreciates, so an initial 25% loss
-          // would otherwise never trip the drawdown gate.
-          peakValueUsd: pos.highestValueUsd ?? pos.depositedUsd,
+          // would otherwise never trip the drawdown gate. A stale (blind)
+          // mark disables ONLY this mark-dependent rule so the remaining
+          // mark-independent rules (timebox, volume-decay, fee-IL) still run.
+          peakValueUsd: isStaleRead(pos) ? null : (pos.highestValueUsd ?? pos.depositedUsd),
           // Fee-purity: a modeled ratio (gecko/heuristic, feeIlRatioKnown
           // false) must never fire the launch fee-il exit — null skips the
           // rule, mirroring the normal chain's feeIlRatioKnown guard.
@@ -13133,11 +13217,10 @@ export const program = Effect.gen(function* () {
         // Profits lock before the loss-side lifecycle rules below.
         const tpExit = evaluateLaunchTpExit(pos);
         if (tpExit !== null) return tpExit;
+        // Stale marks disable only the drawdown input (peakValueUsd null);
+        // timebox / volume-decay / fee-IL are mark-independent and still vote.
         const launchExitEval = launchExitEvaluation(pos, fees);
         if (!launchExitEval.exit) return null;
-        // The drawdown leg prices the (possibly blind) mark — suppressed while
-        // stale; timebox / volume-decay / fee-IL legs are mark-independent.
-        if (launchExitEval.reason === "drawdown" && isStaleRead(pos)) return null;
         // The peak is NOT deleted here: the exit decision may still be
         // blocked downstream — the peak stays until the position actually
         // closes (see the launchPeakFees1h prune in the close path).
@@ -13235,8 +13318,9 @@ export const program = Effect.gen(function* () {
         launchLifecycle: LifecycleExit | null,
       ): Effect.Effect<AgentDecision | null, never> {
         if (launchLifecycle !== null) return Effect.succeed(null);
-        // Scale-in is an add: blocked while the position's mark is blind.
-        if (isStaleRead(pos)) return Effect.succeed(null);
+        // Scale-in is an add: blocked while the position's mark OR any sibling
+        // position on the pool is blind (sizing sums all pool positions).
+        if (poolHasStaleRead()) return Effect.succeed(null);
         if (!(
           pos.launchRunner === true &&
           (config.launchRunnerScaleInEnabled !== false ||
@@ -17703,8 +17787,12 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
-                  onEmptyReap: ({ markUsd, positionTimestampMs }) =>
-                    correctDailyBaselineForEmptyReap({ markUsd, positionTimestampMs }),
+                  onEmptyReap: ({ markUsd, positionTimestampMs, positionId }) =>
+                    correctDailyBaselineForEmptyReap({
+                      markUsd,
+                      positionTimestampMs,
+                      positionId,
+                    }),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
@@ -17782,8 +17870,12 @@ export const program = Effect.gen(function* () {
                   reconcileRequestedPools,
                   memory,
                   unpricedExitWarnedPools,
-                  onEmptyReap: ({ markUsd, positionTimestampMs }) =>
-                    correctDailyBaselineForEmptyReap({ markUsd, positionTimestampMs }),
+                  onEmptyReap: ({ markUsd, positionTimestampMs, positionId }) =>
+                    correctDailyBaselineForEmptyReap({
+                      markUsd,
+                      positionTimestampMs,
+                      positionId,
+                    }),
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...harvestDispatchDeps(),
                   ...liveCostDispatchDeps(),
@@ -18298,10 +18390,10 @@ export const program = Effect.gen(function* () {
           if (dayRolledOver) {
             dailyBaselineDay = dayKey;
             dailyBaselineEquityUsd = portfolioValueUsd - realizedTodayUsd;
-            yield* persistDailyEquityBaseline(db, dailyBaselineScope, {
-              day: dailyBaselineDay,
-              equityUsd: dailyBaselineEquityUsd,
-            });
+            dailyBaselineSeedContributions = buildDailySeedContributions(dayKey);
+            yield* queueDailyBaselinePersist(dailyBaselineSeedContributions);
+          } else {
+            yield* flushPendingDailyBaselineWrite();
           }
           dailyDrawdownPct = computeDailyDrawdownPct(dailyBaselineEquityUsd, portfolioValueUsd);
           // Issue #148: a latched daily_drawdown pause must not outlive the
@@ -18528,20 +18620,28 @@ export const program = Effect.gen(function* () {
       function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           for (const pos of poolPositions) {
-            if (hotLane !== null && pos.positionMode === "hot-window") continue;
             // Stale-read hard limit: reads have failed past the forced-exit
             // threshold — exit at confidence 1 (the exit path re-reads fresh
             // chain state; EXIT is never gated on approval or mark quality).
+            // Runs BEFORE the hot-window skip (hot-window marks are read on
+            // chain too) and avoids duplicating an EXIT the hot lane already
+            // emitted for this position this cycle.
             if (staleForcedExitIds.has(pos.positionId)) {
-              rawDecisions.push(
-                conf1PositionExit(
-                  pos,
-                  staleReadForcedExitReasoning(staleSinceMsByPosition.get(pos.positionId) ?? 0),
-                ),
+              const alreadyExiting = rawDecisions.some(
+                (decision) => decision.action === "EXIT" && decision.positionId === pos.positionId,
               );
-              poolExitFired = true;
+              if (!alreadyExiting) {
+                rawDecisions.push(
+                  conf1PositionExit(
+                    pos,
+                    staleReadForcedExitReasoning(staleSinceMsByPosition.get(pos.positionId) ?? 0),
+                  ),
+                );
+                poolExitFired = true;
+              }
               continue;
             }
+            if (hotLane !== null && pos.positionMode === "hot-window") continue;
             const ilDominance = computeIlDominance(pos);
             const faLifecycle = evaluateFallenAngelExit(pos);
             const launchFees = measureLaunchFees1h(pos);
@@ -18615,6 +18715,22 @@ export const program = Effect.gen(function* () {
         recordPostExecutionAudit,
         updatePostExecutionBookkeeping,
       );
+      // Stored drawdown must reflect post-execution equity: an empty-reap
+      // baseline correction or a live close can change both baseline and
+      // portfolio after the pre-dispatch computation, and the cycle-tail
+      // pause check reads dailyDrawdownPct.
+      const postOpenPositions = Array.from(trackedPositions.values()).map(toRiskPosition);
+      const postWalletBalanceUsd = config.paperTrading
+        ? Math.max(paperCashUsd, 0)
+        : lastWalletBalanceUsd;
+      const postPortfolioValueUsd = resolveRedeployPortfolioValueUsd(
+        config.paperTrading,
+        adapter.hasWallet(),
+        paperCashUsd,
+        postWalletBalanceUsd,
+        postOpenPositions,
+      );
+      dailyDrawdownPct = computeDailyDrawdownPct(dailyBaselineEquityUsd, postPortfolioValueUsd);
       return finalDecisions;
     });
 

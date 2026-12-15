@@ -147,6 +147,7 @@ interface ScenarioOpts {
   maxPositionLossPct?: number;
   positionAgeMs?: number;
   seedTaCloses?: boolean;
+  positionMode?: string;
   config?: Partial<AppConfig>;
   /** Stop as soon as the audit trail satisfies this predicate. */
   done?: (rows: ReadonlyArray<StaleRow>) => boolean;
@@ -218,6 +219,7 @@ async function runScenario(opts: ScenarioOpts): Promise<ScenarioResult> {
         poolAddress: POOL,
         positionId: POS_ID,
         positionPubKey: PUBKEY,
+        positionMode: opts.positionMode ?? null,
         timestamp: now - (opts.positionAgeMs ?? 3_600_000),
         depositedUsd: 1_000,
         currentValueUsd: 1_000,
@@ -349,5 +351,55 @@ describe("stale-read guard (program loop, live mode)", () => {
     ).toBe(true);
     expect(rows.some((r) => r.reasoning.includes("[stale-read]"))).toBe(false);
     expect(staleWarnings(memories)).toHaveLength(0);
+  }, 15_000);
+
+  it("forces a stale-read EXIT for a hot-window position past the hard limit", async () => {
+    const { rows, startMs } = await runScenario({
+      staleMs: 200,
+      staleExitMs: 900,
+      runMs: 3_000,
+      positionAgeMs: 60_000,
+      positionMode: "hot-window",
+      config: {
+        hotWindowEnabled: true,
+        hotWindowHoldMaxMs: 3_600_000,
+        hotWindowMaxTripsPerDay: 0,
+      },
+      markAt: (elapsed) => (elapsed < 250 ? 1_000 : null),
+      done: (rows) => rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]")),
+    });
+    const forced = rows.filter((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]"));
+    expect(
+      forced.length,
+      "hot-window position must still get the forced stale EXIT",
+    ).toBeGreaterThan(0);
+    expect(forced[0]?.confidence).toBe(1);
+    expect(Math.min(...forced.map((r) => r.timestamp))).toBeGreaterThanOrEqual(startMs + 900);
+  }, 15_000);
+
+  it("does not duplicate a hot-window EXIT already emitted by the hot lane", async () => {
+    const { rows } = await runScenario({
+      staleMs: 200,
+      staleExitMs: 900,
+      runMs: 3_000,
+      positionAgeMs: 3_600_000,
+      positionMode: "hot-window",
+      config: {
+        hotWindowEnabled: true,
+        hotWindowHoldMaxMs: 60_000,
+        hotWindowMaxTripsPerDay: 0,
+      },
+      markAt: (elapsed) => (elapsed < 250 ? 1_000 : null),
+      done: (rows) =>
+        rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[hot-window:timebox]")),
+    });
+    expect(
+      rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[hot-window:timebox]")),
+      "hot lane's timebox EXIT must remain",
+    ).toBe(true);
+    expect(
+      rows.filter((r) => r.action === "EXIT" && r.reasoning.includes("[stale-read]")),
+      "stale forced EXIT must not duplicate an EXIT already emitted for the hot position",
+    ).toHaveLength(0);
   }, 15_000);
 });

@@ -4,6 +4,7 @@ import {
   applyEmptyReapBaselineCorrection,
   isActionAllowedDuringSafetyPause,
   isTransientSettlementError,
+  loadDailyBaselineSeedContributions,
   loadDailyEquityBaseline,
   nextSettlementRetryAt,
   oldestActiveSettlementAgeMs,
@@ -2216,6 +2217,63 @@ describe("settlement job processing", () => {
       equityUsd: 78.21,
       adjusted: false,
     });
+  });
+
+  it("subtracts the seeded contribution, not a changed latest reap mark", () => {
+    // Seed included $100 contribution; fallback mark later rose to $200.
+    // Subtract only the $100 seeded contribution so the baseline keeps the
+    // other $100 as a genuine loss signal (old behavior subtracted $200).
+    const result = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-14",
+      baselineEquityUsd: 1_000,
+      reapDay: "2026-12-14",
+      reapMarkUsd: 200,
+      seededContributionUsd: 100,
+      isEmptyReap: true,
+      positionTimestampMs: Date.parse("2026-12-14T06:00:00.000Z"),
+    });
+    expect(result).toEqual({ equityUsd: 900, adjusted: true });
+    // Unchanged mark case: same result as the legacy fallback.
+    const unchanged = applyEmptyReapBaselineCorrection({
+      baselineDay: "2026-12-14",
+      baselineEquityUsd: 1_000,
+      reapDay: "2026-12-14",
+      reapMarkUsd: 100,
+      seededContributionUsd: 100,
+      isEmptyReap: true,
+      positionTimestampMs: Date.parse("2026-12-14T06:00:00.000Z"),
+    });
+    expect(unchanged).toEqual({ equityUsd: 900, adjusted: true });
+  });
+
+  it("persists seed contributions atomically and surfaces persistence success for retry", async () => {
+    const scope = { walletAddress: "wallet-1", agentInstanceId: "primary" };
+    const metadata = new Map<string, string>();
+    let failWrites = true;
+    const db = makeDb({
+      getMetadata: (key: string) => Effect.succeed(metadata.get(key) ?? null),
+      setMetadataBatch: (entries: ReadonlyArray<{ key: string; value: string }>) =>
+        failWrites
+          ? Effect.fail(new Error("sqlite busy"))
+          : Effect.sync(() => {
+              for (const entry of entries) metadata.set(entry.key, entry.value);
+            }),
+    });
+    const seed = {
+      day: "2026-12-14",
+      contributions: { "pos-a": 100, "pos-b": 0 },
+    };
+    const failed = await Effect.runPromise(
+      persistDailyEquityBaseline(db, scope, { day: "2026-12-14", equityUsd: 1_000 }, seed),
+    );
+    expect(failed).toBe(false);
+    expect(metadata.size).toBe(0);
+    failWrites = false;
+    const ok = await Effect.runPromise(
+      persistDailyEquityBaseline(db, scope, { day: "2026-12-14", equityUsd: 1_000 }, seed),
+    );
+    expect(ok).toBe(true);
+    expect(await Effect.runPromise(loadDailyBaselineSeedContributions(db, scope))).toEqual(seed);
   });
 });
 
