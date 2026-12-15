@@ -126,20 +126,23 @@ export class HttpStatusServer {
     return null;
   }
 
-  private async routeFetch(request: Request, url: URL): Promise<Response> {
+  private routeFetch(request: Request, url: URL): Effect.Effect<Response, never> {
     if (request.method !== "GET") {
-      return jsonErrorResponse(405, "method_not_allowed", "Method not allowed");
+      return Effect.succeed(jsonErrorResponse(405, "method_not_allowed", "Method not allowed"));
     }
     // Snapshot loads lazily: 400/404/405 paths never touch engine state.
-    const snapshot: PrismStateSnapshot = await Effect.runPromise(this.state.getSnapshot());
-    if (url.pathname === "/health") {
-      return buildHealthResponse(snapshot);
-    }
-    const readResponse = this.readEndpointResponse(url, snapshot);
-    if (readResponse !== null) {
-      return readResponse;
-    }
-    return jsonErrorResponse(404, "not_found", "Not found");
+    return this.state.getSnapshot().pipe(
+      Effect.map((snapshot: PrismStateSnapshot) => {
+        if (url.pathname === "/health") {
+          return buildHealthResponse(snapshot);
+        }
+        const readResponse = this.readEndpointResponse(url, snapshot);
+        if (readResponse !== null) {
+          return readResponse;
+        }
+        return jsonErrorResponse(404, "not_found", "Not found");
+      }),
+    );
   }
 
   start(): Effect.Effect<void, Error> {
@@ -151,12 +154,13 @@ export class HttpStatusServer {
       this.server = Bun.serve({
         port,
         hostname: "127.0.0.1",
-        fetch: async (request) => {
+        // Bun.serve is the runtime boundary: the Effect route handler runs once here.
+        fetch: (request) => {
           const url = parseRequestUrl(request.url);
           if (url === null) {
             return jsonErrorResponse(400, "bad_request", "Bad request");
           }
-          return this.routeFetch(request, url);
+          return Effect.runPromise(this.routeFetch(request, url));
         },
       });
 

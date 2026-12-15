@@ -46,29 +46,9 @@ export class SwapValidationError extends Data.TaggedError("SwapValidationError")
   readonly cause?: unknown;
 }> {}
 
-export class MemoryError extends Data.TaggedError("MemoryError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
-
-export class RiskError extends Data.TaggedError("RiskError")<{
-  readonly message: string;
-  readonly reason: string;
-}> {}
-
 export class BlacklistError extends Data.TaggedError("BlacklistError")<{
   readonly message: string;
   readonly poolAddress?: string;
-}> {}
-
-export class ScreenerError extends Data.TaggedError("ScreenerError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
-
-export class AuditError extends Data.TaggedError("AuditError")<{
-  readonly message: string;
-  readonly cause?: unknown;
 }> {}
 
 export class DiscoverPoolsError extends Data.TaggedError("DiscoverPoolsError")<{

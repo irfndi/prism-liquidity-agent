@@ -173,16 +173,13 @@ export function loadPersistedCache(
   db: TokenMetadataDb,
   namespace: string,
 ): Effect.Effect<Map<string, CacheEntry>, never> {
-  // Wrap the db read in Effect.try and drive it with runSync so BOTH a typed
-  // failure and a defect thrown inside the underlying Effect.sync (how
-  // DbLive.getMetadata is implemented) surface as a recoverable typed error.
-  // Effect.catch then swallows it fail-open.
-  return Effect.try({
-    try: () => Effect.runSync(db.getMetadata(metaCacheKey(namespace))),
-    catch: () => new Error("token metadata cache read failed"),
+  return Effect.gen(function* () {
+    const raw = yield* db.getMetadata(metaCacheKey(namespace));
+    return raw === null ? new Map<string, CacheEntry>() : deserializeCache(raw);
   }).pipe(
-    Effect.catch(() => Effect.succeed(null)),
-    Effect.map((raw) => (raw === null ? new Map() : deserializeCache(raw))),
+    // Fail-open: swallow both typed failures and defects thrown inside the
+    // underlying Effect.sync (how DbLive.getMetadata is implemented).
+    Effect.catchCause(() => Effect.succeed(new Map<string, CacheEntry>())),
   );
 }
 
@@ -195,8 +192,9 @@ export function savePersistedCache(
   namespace: string,
   map: Map<string, CacheEntry>,
 ): Effect.Effect<void, never> {
-  return Effect.try({
-    try: () => Effect.runSync(db.setMetadata(metaCacheKey(namespace), serializeCache(map))),
-    catch: () => new Error("token metadata cache write failed"),
-  }).pipe(Effect.catch(() => Effect.void));
+  return Effect.suspend(() => db.setMetadata(metaCacheKey(namespace), serializeCache(map))).pipe(
+    Effect.asVoid,
+    // Fail-open: swallow both typed failures and defects (see loadPersistedCache).
+    Effect.catchCause(() => Effect.void),
+  );
 }

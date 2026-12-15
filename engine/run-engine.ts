@@ -70,12 +70,11 @@ function redirectStdoutStderrToFile(): void {
     cb?: (error?: Error | null) => void,
   ): void {
     if (streamBroken) return;
-    Effect.runSync(
-      Effect.try({
-        try: () => streamWrite(chunk, encoding, cb),
-        catch: () => undefined,
-      }),
-    );
+    try {
+      streamWrite(chunk, encoding, cb);
+    } catch {
+      // A broken log stream must never break the engine's own output path.
+    }
   }
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
