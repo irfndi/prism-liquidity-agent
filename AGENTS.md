@@ -296,10 +296,10 @@ System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker
   (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
   everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
-  `ReshapeTriggerZero`, `StaleReadFixed`), and everystate on every buggy
+  `ReshapeTriggerZero`, `StaleReadFixed`, `VenueFixed`, `VenueClaimableFixed`), and everystate on every buggy
   config (`LedgerBuggy`, `LedgerOverheadBuggy`, `LedgerSettlementBuggy`, `PolicyBuggy`, `TaExhaustionBuggy`,
   `TaExhaustionHoldBuggy`, `ResilienceBuggy`, `TxHistoryBuggy`, `ReshapeBuggy`, `StaleReadBuggy`,
-  `StaleReadBootBuggy`, `StaleReadAddBuggy`) which **must
+  `StaleReadBootBuggy`, `StaleReadAddBuggy`, `VenueEmbeddedFeeBuggy`, `VenuePartialCloseBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
@@ -323,7 +323,9 @@ System One (model `clef-2`) is a shadow/advisory consult, never a decision-maker
   anchor / interval / in-range guards, trigger 0 disables, edge flip re-anchors; the buggy config
   drops anchor-relative drift), and `StaleRead.tla` (stale position-read tracker: thresholds,
   boot grace anchors at first failure, mark-dependent exits suppressed while stale, adds blocked,
-  forced exit at the effective threshold; three negative controls). Each has a fixed config that
+  forced exit at the effective threshold; three negative controls), and `Venue.tla` (multi-venue
+  embedded-fee no-double-count + locked/partial exit never booked closed; fixed embedded and
+  claimable-fee configs pass, the double-count and partial-close buggy configs fail). Each has a fixed config that
   must pass and a buggy config that must fail — the buggy configs are the regression each model
   exists for. The ledger also
   includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`, and

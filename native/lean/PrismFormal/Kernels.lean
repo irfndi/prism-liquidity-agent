@@ -731,3 +731,63 @@ def entryRangeCompatible (mode : Nat) (active lower upper : Int) : Bool :=
   | 3 => decide (lower < active)
   | 4 => decide (active < upper)
   | _ => decide (lower < active) && decide (active < upper)
+
+/-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics
+
+Ported from the 2026-12-15 multi-venue expansion ADR invariants:
+`engine/venue.ts` capability fail-closed behavior, embedded-fee LP-token
+accounting (fees inside withdrawal must not be credited twice), DAMM v2
+locked/partial exits never booked closed, and unknown metrics failing closed
+at ENTER gates while never driving mark-based exits. -/
+
+/-- Venue capability: atomic rebalance requires BOTH a ranged venue and an
+atomic-rebalance-capable venue. Constant-product venues project ranged=false
+and non-atomic venues project atomic=false, so both fail closed. -/
+def venue_can_rebalance (ranged : Bool) (atomic : Bool) : Bool :=
+  ranged && atomic
+
+/-- Venue capability: range selection is available only for ranged venues;
+constant-product venues have no range concept and fail closed. -/
+def venue_can_select_range (ranged : Bool) : Bool := ranged
+
+/-- Unknown/unregistered venue (no registry match) fails closed: capability
+admission requires the venue to be known and never defaults to DLMM. -/
+def venue_capability_known (known : Bool) (capability : Bool) : Bool :=
+  known && capability
+
+/-- Prior-fee credit by venue fee-accounting mode. Embedded-fee venues
+(fungible LP redemption) already carry accrued fees inside the withdrawal
+value, so only explicit claimed fees are credited; claimable-fee venues credit
+embedded-free accrual plus explicit claims. -/
+def prior_fee_credit (embedded : Bool) (embeddedFees : Nat) (claimedFees : Nat) : Nat :=
+  if embedded then claimedFees else claimedFees + embeddedFees
+
+/-- Realized gain under venue-aware fee accounting: embedded fees are never
+added again on top of a withdrawal that already includes them. -/
+def venue_realized_gain_c
+    (embedded : Bool) (gross_c overhead_c embedded_fees_c claimed_fees_c rewards_c
+      deposit_c : Nat) : Nat :=
+  realized_gain_c gross_c overhead_c
+    (prior_fee_credit embedded embedded_fees_c claimed_fees_c) rewards_c deposit_c
+
+/-- Close-booking gate: a position can be marked closed only when exit is not
+blocked (locked/vesting/permanent-locked) AND no liquidity remains. DAMM v2
+`removeAllLiquidity` leaves the position open when liquidity is locked or
+partial; `closePosition` requires zero liquidity. -/
+def position_closable (exitBlocked : Bool) (liquidityRemaining : Bool) : Bool :=
+  !exitBlocked && !liquidityRemaining
+
+/-- Booked-closed predicate: mirrors `position_closable`; locked or partially
+withdrawn positions are never booked closed. -/
+def booked_closed (exitBlocked : Bool) (liquidityRemaining : Bool) : Bool :=
+  position_closable exitBlocked liquidityRemaining
+
+/-- ENTER gate on an optional metric: unknown metrics fail closed (never admit
+ENTER); only a known metric that passes admits. -/
+def enter_gate (metricKnown : Bool) (metricPasses : Bool) : Bool :=
+  metricKnown && metricPasses
+
+/-- Mark-dependent EXIT trigger: an unknown metric/mark never fires a
+mark-based exit (unknown values must not drive exits). -/
+def mark_exit_fires (metricKnown : Bool) (exitCondition : Bool) : Bool :=
+  metricKnown && exitCondition
