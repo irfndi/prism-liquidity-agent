@@ -731,3 +731,109 @@ def entryRangeCompatible (mode : Nat) (active lower upper : Int) : Bool :=
   | 3 => decide (lower < active)
   | 4 => decide (active < upper)
   | _ => decide (lower < active) && decide (active < upper)
+
+/-! ## Raydium paper-only CLMM lane
+
+Ported from `engine/raydium-paper-service.ts` (paper simulation only; this
+lane never signs or submits anything) plus its host gate in
+`engine/program.ts` (`refreshRaydiumPaperLane`) and the close-cost model in
+`engine/fee-capture.ts` (`paperCloseCostsUsd`, constants in
+`CLOSE_COST_MODEL`). Money is whole US CENTS (Nat), fractions in BPS
+(10000 = 100%), ages in milliseconds (exit) or hundredths of a day (close
+costs). Host projections follow the existing kernels: a TS null / non-finite /
+negative numeric field projects to the corresponding `known`/`positive`
+Bool = false with Nat 0 (so a rejection in TS stays a rejection here for the
+non-negative configured floors), and the host rounds money/APR/age to the
+units above before probing.
+
+Quantization: the close-cost composition floors each term (Nat division),
+while TS sums unrounded floats and the parity harness rounds the total to
+cents — the kernels agree exactly on the parity vectors (chosen on exact
+divisions) and can differ by a cent or two off them; the realized identity
+below therefore takes `close_c` as the host's cent value (from the real
+`paperCloseCostsUsd` / `evaluateRaydiumPaperExit` figure in parity vectors).
+The exit thresholds cross-multiply exactly, so an equity exactly on the
+stop-loss / take-profit line fires in the kernel even where TS float
+multiplication (e.g. `100 * 1.1` landing above 110) misses it — the same
+documented band as the exit-impact kernel. -/
+
+/-- Lane gate (`refreshRaydiumPaperLane`, program.ts): the paper-only Raydium
+lane runs iff it is enabled AND paper trading is on. Disabled, or live mode,
+never runs — both flags are required. -/
+def raydium_paper_runs (enabled paper : Bool) : Bool := enabled && paper
+
+/-- Candidate admission (`isRaydiumPaperCandidate` =
+`hasValidClmmAdmission && meetsPaperMarketFloors`): CLMM venue AND positive
+price / tick spacing / fee rate AND positive 24h volume AND known fee APR at
+or above its floor AND known pool age at or above its floor AND TVL at or
+above its floor. Money in cents, fee APR in hundredths of a percent, age in
+hundredths of an hour; floors share the units of their value. The host
+projects each TS `finitePositive` guard to its Bool and a null fee APR / age
+to `fee_apr_known` / `age_known` = false. -/
+def raydium_candidate_admitted
+    (is_clmm price_pos tick_pos fee_rate_pos volume_pos fee_apr_known age_known : Bool)
+    (tvl fee_apr age tvl_floor fee_apr_floor age_floor : Nat) : Bool :=
+  is_clmm && price_pos && tick_pos && fee_rate_pos && volume_pos && fee_apr_known &&
+    age_known && decide (tvl_floor ≤ tvl) && decide (fee_apr_floor ≤ fee_apr) &&
+    decide (age_floor ≤ age)
+
+/-- Exit precedence (`evaluateRaydiumPaperExit`): a closed position never
+exits again (0 = hold/null); otherwise stop-loss (1) wins over take-profit
+(2), which wins over the timebox (3); no hit holds (0). The host projects the
+three TS float threshold comparisons to hit Bools for this kernel; the
+cent-exact thresholds live in `raydium_exit_c` below. -/
+def raydium_exit_reason (closed sl_hit tp_hit time_hit : Bool) : Nat :=
+  match closed, sl_hit, tp_hit, time_hit with
+  | true, _, _, _ => 0
+  | false, true, _, _ => 1
+  | false, false, true, _ => 2
+  | false, false, false, true => 3
+  | false, false, false, false => 0
+
+/-- Stop-loss hit in cents/bps: `equity ≤ deposited × (1 − stop)`, i.e.
+`equity × 10000 ≤ deposited × (10000 − stop_bps)` (inclusive). A stop above
+100% makes the TS threshold negative, which a non-negative equity can never
+reach, so it never fires here either. -/
+def raydium_sl_hit (equity_c deposited_c stop_bps : Nat) : Bool :=
+  decide (stop_bps ≤ 10000) && decide (equity_c * 10000 ≤ deposited_c * (10000 - stop_bps))
+
+/-- Full paper exit (`evaluateRaydiumPaperExit`) in cents/bps/ms: ineligible
+(zero deposit — TS `finitePositive(depositedUsd)` fails, or already closed)
+holds; otherwise the exact stop-loss / take-profit / timebox thresholds in
+TS order. `equity_c` is the host's `currentValue + cumulativeFees` (each
+already floored at 0 in TS), `age_ms` the host's `max(now − openedAt, 0)`. -/
+def raydium_exit_c
+    (closed : Bool) (equity_c deposited_c stop_bps tp_bps age_ms max_hold_ms : Nat) : Nat :=
+  match decide (0 < deposited_c) with
+  | false => 0
+  | true =>
+      raydium_exit_reason closed (raydium_sl_hit equity_c deposited_c stop_bps)
+        (decide (deposited_c * (10000 + tp_bps) ≤ equity_c * 10000))
+        (decide (max_hold_ms ≤ age_ms))
+
+/-- Modeled close costs in cents (`paperCloseCostsUsd` with the lane's
+`CLOSE_COST_MODEL`): a two-swap round trip on the size plus two txs, harvest
+cost over the holding period, and conversion on gross fees — each term
+floored by Nat division (see the quantization note above). A zero size is
+unmeasurable and costs 0 (TS returns 0; negative sizes project to 0).
+`age_hundredths` is age in hundredths of a day, `harvest_c` the per-day
+harvest cost in cents, `tx_milli_c` one tx cost in millicents (thousandths
+of a cent; the lane's $0.001 is 100). -/
+def raydium_close_costs_c
+    (size_c fees_c age_hundredths harvest_c swap_bps conversion_bps tx_milli_c : Nat) : Nat :=
+  match size_c with
+  | 0 => 0
+  | _ + 1 =>
+      ((2 * swap_bps * size_c) / 10000 + (2 * tx_milli_c) / 1000) +
+        ((harvest_c * age_hundredths) / 100 + (conversion_bps * fees_c) / 10000)
+
+/-- Paper realized gain in cents: `value + fees − deposited − closeCosts`
+(`computeRealizedPnlUsd` minus `paperCloseCostsUsd`, as in
+`evaluateRaydiumPaperExit`), floored at 0 by saturating subtraction. -/
+def raydium_realized_gain_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
+  (value_c + fees_c) - (close_c + deposit_c)
+
+/-- Paper realized loss magnitude in cents: the mirror shortfall. Exactly one
+of gain/loss is non-zero; a loss is never clamped away on this side. -/
+def raydium_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
+  (close_c + deposit_c) - (value_c + fees_c)
