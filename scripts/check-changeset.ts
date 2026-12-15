@@ -68,9 +68,19 @@ export interface GateResult {
   readonly reason: string;
 }
 
-/** A file Changesets will read as a changeset: directly under `.changeset/`, never the folder README. */
+/**
+ * Filenames `@changesets/read` ignores even directly under `.changeset/`
+ * (verified against @changesets/read 3.2.0): `README.md` case-insensitively
+ * plus these exact-case names. Dot-prefixed files are ignored too.
+ */
+const IGNORED_CHANGESET_NAMES = new Set(["AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
+
+/** A file Changesets will actually read as a changeset: directly under `.changeset/` and not ignored by the reader. */
 export function isChangesetFile(path: string): boolean {
-  return /^\.changeset\/[^/]+\.md$/.test(path) && path !== ".changeset/README.md";
+  if (!/^\.changeset\/[^/]+\.md$/.test(path)) return false;
+  const name = path.slice(".changeset/".length);
+  if (name.startsWith(".") || /^README\.md$/i.test(name)) return false;
+  return !IGNORED_CHANGESET_NAMES.has(name);
 }
 
 const SKIP_PREFIXES = ["docs/", ".github/", ".changeset/", "bench/"] as const;
@@ -127,7 +137,9 @@ export function evaluateChangesetGate(input: GateInput): GateResult {
   if (input.files.every((file) => isSkipPath(file.path))) {
     return { decision: "skip", reason: "documentation/CI/test-only change" };
   }
-  const offenders = live
+  // Deleted paths count as offenders too: a shipped file renamed or
+  // removed without a trace must still declare its release impact.
+  const offenders = input.files
     .filter((file) => !isSkipPath(file.path))
     .map((file) => file.path)
     .join(", ");
@@ -142,9 +154,21 @@ export function evaluateChangesetGate(input: GateInput): GateResult {
 }
 
 /**
- * Parse `git diff --name-status -z` output. Tokens alternate status/path;
- * rename/copy statuses consume two paths and keep the new one.
+ * Parse `git diff --name-status -z` output. Tokens alternate status/path.
+ * A rename emits the old path as a deletion plus the new path, so moving a
+ * shipped file somewhere documentation-only still trips the gate; a copy
+ * emits only the destination (its source was not deleted).
  */
+function emitMovedPath(
+  files: ChangedFile[],
+  status: string,
+  oldPath: string,
+  newPath: string,
+): void {
+  if (status === "R" && oldPath.length > 0) files.push({ path: oldPath, status: "D" });
+  if (newPath.length > 0) files.push({ path: newPath, status });
+}
+
 export function parseNameStatusZ(output: string): ChangedFile[] {
   const tokens = output.split("\0").filter((token) => token.length > 0);
   const files: ChangedFile[] = [];
@@ -153,12 +177,15 @@ export function parseNameStatusZ(output: string): ChangedFile[] {
     const statusToken = tokens[index] ?? "";
     const status = statusToken.charAt(0);
     index += 1;
-    if (status === "R" || status === "C") {
-      index += 1; // old path; the next token is the new path
-    }
-    const path = tokens[index] ?? "";
+    const firstPath = tokens[index] ?? "";
     index += 1;
-    if (path.length > 0) files.push({ path, status });
+    if (status === "R" || status === "C") {
+      const newPath = tokens[index] ?? "";
+      index += 1;
+      emitMovedPath(files, status, firstPath, newPath);
+      continue;
+    }
+    if (firstPath.length > 0) files.push({ path: firstPath, status });
   }
   return files;
 }
@@ -201,7 +228,10 @@ export function contextFromEvent(payloadText: string): EventContext {
   const pr = event?.pull_request;
   const labels = Array.isArray(pr?.labels)
     ? pr.labels.flatMap((label) => {
-        const name = nonEmpty(label.name);
+        // `?.` is load-bearing at runtime: a malformed payload can carry
+        // null label entries despite the declared shape, and those must
+        // degrade to "no label" instead of throwing outside the parse.
+        const name = nonEmpty(label?.name);
         return name === undefined ? [] : [name];
       })
     : [];

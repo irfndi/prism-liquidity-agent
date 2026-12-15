@@ -61,6 +61,30 @@ describe("evaluateChangesetGate", () => {
     ).toBe("fail");
   });
 
+  it("does not count filenames the Changesets reader ignores", () => {
+    for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "readme.md", ".hidden.md"]) {
+      expect(
+        gate({
+          files: [file("engine/program.ts"), file(`.changeset/${name}`, "A")],
+        }).decision,
+      ).toBe("fail");
+    }
+  });
+
+  it("fails when shipped code is renamed into a skip path (old path survives as a deletion)", () => {
+    const result = gate({
+      files: [file("engine/old-home.ts", "D"), file("docs/new-home.md", "R")],
+    });
+    expect(result.decision).toBe("fail");
+    expect(result.reason).toContain("engine/old-home.ts");
+  });
+
+  it("fails when documentation is renamed into shipped code", () => {
+    expect(gate({ files: [file("docs/x.md", "D"), file("engine/x.ts", "R")] }).decision).toBe(
+      "fail",
+    );
+  });
+
   it("does not count a nested markdown file under .changeset/", () => {
     expect(
       gate({
@@ -137,6 +161,11 @@ describe("isChangesetFile / isSkipPath", () => {
   it("recognizes direct .changeset markdown only", () => {
     expect(isChangesetFile(".changeset/witty-otters-dance.md")).toBe(true);
     expect(isChangesetFile(".changeset/README.md")).toBe(false);
+    expect(isChangesetFile(".changeset/readme.md")).toBe(false);
+    expect(isChangesetFile(".changeset/AGENTS.md")).toBe(false);
+    expect(isChangesetFile(".changeset/CLAUDE.md")).toBe(false);
+    expect(isChangesetFile(".changeset/GEMINI.md")).toBe(false);
+    expect(isChangesetFile(".changeset/.hidden.md")).toBe(false);
     expect(isChangesetFile(".changeset/pre.json")).toBe(false);
     expect(isChangesetFile(".changeset/config.json")).toBe(false);
     expect(isChangesetFile("docs/.changeset/x.md")).toBe(false);
@@ -164,9 +193,16 @@ describe("parseNameStatusZ", () => {
     ]);
   });
 
-  it("keeps the new path of a rename and ignores similarity scores", () => {
+  it("keeps the old path of a rename as a deletion and ignores similarity scores", () => {
     expect(parseNameStatusZ("R100\0old/name.ts\0new/name.ts\0")).toEqual([
+      { path: "old/name.ts", status: "D" },
       { path: "new/name.ts", status: "R" },
+    ]);
+  });
+
+  it("keeps only the destination of a copy (the source was not deleted)", () => {
+    expect(parseNameStatusZ("C75\0engine/a.ts\0engine/b.ts\0")).toEqual([
+      { path: "engine/b.ts", status: "C" },
     ]);
   });
 
@@ -201,5 +237,10 @@ describe("contextFromEvent", () => {
     expect(contextFromEvent(JSON.stringify({ pull_request: { labels: "nope" } })).labels).toEqual(
       [],
     );
+    // Null label entries must degrade to "no label", not throw.
+    const withNulls = {
+      pull_request: { labels: [null, { name: "kept" }, 42] },
+    };
+    expect(contextFromEvent(JSON.stringify(withNulls)).labels).toEqual(["kept"]);
   });
 });

@@ -2,6 +2,11 @@ name: Changeset gate
 
 on:
   pull_request:
+    # Explicit activity types: the gate's inputs include PR metadata
+    # (labels, title), so it must re-run when a maintainer applies the
+    # skip-changeset label or edits the title — the default activity set
+    # (opened/synchronize/reopened) would leave a stale failure standing.
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
 
 # Deliberately no path filters: a path-filtered check never reports on an
 # exempt PR, so the PR would sit "expected" forever (the same trap ci.yml
