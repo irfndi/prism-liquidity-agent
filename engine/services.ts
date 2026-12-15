@@ -13,6 +13,7 @@ import type {
   PoolMetrics,
   PoolSnapshot,
   PoolState,
+  RaydiumPaperPositionRecord,
   RaydiumPoolSnapshot,
   Position,
   PriceDriftContext,
@@ -1616,6 +1617,15 @@ export interface DbApi {
   readonly getLatestRaydiumSnapshots: (
     limit: number,
   ) => Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error>;
+  /** Upsert one paper-only Raydium CLMM position row (isolated ledger). */
+  readonly saveRaydiumPaperPosition: (
+    position: RaydiumPaperPositionRecord,
+  ) => Effect.Effect<void, Error>;
+  /** All paper-only Raydium positions (open + closed), newest opened first. */
+  readonly getRaydiumPaperPositions: () => Effect.Effect<
+    ReadonlyArray<RaydiumPaperPositionRecord>,
+    Error
+  >;
   /**
    * Delete pool snapshots (Meteora `pool_snapshots` AND isolated
    * `raydium_pool_snapshots`) older than the cutoff; returns total deleted.

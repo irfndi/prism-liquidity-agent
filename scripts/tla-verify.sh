@@ -4,7 +4,8 @@
 # EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, the
 # TA-exhaustion gate model (incl. the minimum-hold-floor control), the
 # tx-history backfill watermark model, the anchor-relative redistribution
-# (Reshape) model, and the stale-position-read guard (StaleRead) model —
+# (Reshape) model, the stale-position-read guard (StaleRead) model, and
+# the paper-only Raydium CLMM lane (RaydiumPaper) model —
 # each with the negative control that proves the model still detects the
 # defect it was written for. (Also called by scripts/verify.sh and CI.)
 #
@@ -104,6 +105,12 @@ run_must_fail StaleRead.tla StaleReadBuggy.cfg "buggy stale-read suppression" Bl
 run_must_fail StaleRead.tla StaleReadBootBuggy.cfg "buggy stale-read boot grace" BootGraceAnchorsAtFirstFailure
 run_must_fail StaleRead.tla StaleReadAddBuggy.cfg "buggy stale-read adds blocked" NoStaleAdds
 
+run_must_pass RaydiumPaper.tla RaydiumPaperFixed.cfg "RaydiumPaperFixed (paper-only gate, slots/signed-realized cash book, exit precedence)"
+run_must_pass RaydiumPaper.tla RaydiumPaperGateOff.cfg "RaydiumPaperGateOff (live PAPER_TRADING=false runs no lane transitions)"
+run_must_pass RaydiumPaper.tla RaydiumPaperDisabled.cfg "RaydiumPaperDisabled (RAYDIUM_PAPER_ENABLED=false runs no lane transitions)"
+run_must_fail RaydiumPaper.tla RaydiumPaperBuggy.cfg "buggy raydium-paper clamp-losses cash" AvailableCashMatchesSignedBook
+run_must_fail RaydiumPaper.tla RaydiumPaperOmitCostsBuggy.cfg "buggy raydium-paper omit-close-costs" RealizedMatchesIdentity
+run_must_fail RaydiumPaper.tla RaydiumPaperGateBuggy.cfg "buggy raydium-paper gate bypass" PaperOnlyGate
 run_must_pass Venue.tla VenueFixed.cfg "VenueFixed (embedded-fee no double count + locked/partial exit not closed)"
 run_must_pass Venue.tla VenueClaimableFixed.cfg "VenueClaimableFixed (claimable-fee mode credits claimed + accrued fees)"
 run_must_fail Venue.tla VenueEmbeddedFeeBuggy.cfg "buggy embedded-fee accounting" EmbeddedFeeNoDoubleCount

@@ -682,6 +682,25 @@ export interface AppConfig {
   /** How many top Raydium pools to snapshot per refresh. Default 20 (1..100). */
   readonly raydiumRadarTopK?: number;
 
+  // ─── Raydium paper-only CLMM lane (simulation; NO live execution) ───────
+  // Opt-in paper-first prototype. Runs ONLY when PAPER_TRADING=true and
+  // RAYDIUM_PAPER_ENABLED=true; positions live in the isolated
+  // `raydium_paper_positions` table. Never touches wallet, live execution,
+  // Meteora positions, or Meteora paper cash.
+  readonly raydiumPaperEnabled?: boolean;
+  readonly raydiumPaperPortfolioUsd?: number;
+  readonly raydiumPaperEntrySizeUsd?: number;
+  readonly raydiumPaperMaxOpenPositions?: number;
+  readonly raydiumPaperTopK?: number;
+  readonly raydiumPaperRefreshIntervalMs?: number;
+  readonly raydiumPaperMinTvlUsd?: number;
+  readonly raydiumPaperMinFeeAprPct?: number;
+  readonly raydiumPaperMinPoolAgeHours?: number;
+  readonly raydiumPaperRangeHalfWidthPct?: number;
+  readonly raydiumPaperTakeProfitPct?: number;
+  readonly raydiumPaperStopLossPct?: number;
+  readonly raydiumPaperMaxHoldHours?: number;
+
   // ─── Launch Mode v2: execution lane ──────────────────────────────────────
   // Launch-gated pools flow through a separate time-boxed lane with
   // launch-specific exits. OFF by default — only effective when
@@ -1534,6 +1553,19 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "PYTH_ENABLED",
   "PYTH_MAX_STALENESS_MS",
   "RAYDIUM_API_URL",
+  "RAYDIUM_PAPER_ENABLED",
+  "RAYDIUM_PAPER_ENTRY_SIZE_USD",
+  "RAYDIUM_PAPER_MAX_HOLD_HOURS",
+  "RAYDIUM_PAPER_MAX_OPEN_POSITIONS",
+  "RAYDIUM_PAPER_MIN_FEE_APR_PCT",
+  "RAYDIUM_PAPER_MIN_POOL_AGE_HOURS",
+  "RAYDIUM_PAPER_MIN_TVL_USD",
+  "RAYDIUM_PAPER_PORTFOLIO_USD",
+  "RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT",
+  "RAYDIUM_PAPER_REFRESH_INTERVAL_MS",
+  "RAYDIUM_PAPER_STOP_LOSS_PCT",
+  "RAYDIUM_PAPER_TAKE_PROFIT_PCT",
+  "RAYDIUM_PAPER_TOP_K",
   "RAYDIUM_RADAR_ENABLED",
   "RAYDIUM_RADAR_REFRESH_INTERVAL_MS",
   "RAYDIUM_RADAR_TOP_K",
@@ -3316,6 +3348,63 @@ const loadConfig = Effect.gen(function* () {
     86_400_000,
   );
   const raydiumRadarTopK = yield* validatedNumber("RAYDIUM_RADAR_TOP_K", 1, 20, 100);
+  const raydiumPaperEnabled = yield* validatedBoolean("RAYDIUM_PAPER_ENABLED", false);
+  const raydiumPaperPortfolioUsd = yield* validatedNumber(
+    "RAYDIUM_PAPER_PORTFOLIO_USD",
+    10,
+    1000,
+    1_000_000,
+  );
+  const raydiumPaperEntrySizeUsd = yield* validatedNumber(
+    "RAYDIUM_PAPER_ENTRY_SIZE_USD",
+    10,
+    100,
+    100_000,
+  );
+  const raydiumPaperMaxOpenPositions = yield* validatedNumber(
+    "RAYDIUM_PAPER_MAX_OPEN_POSITIONS",
+    1,
+    3,
+    20,
+  );
+  const raydiumPaperTopK = yield* validatedNumber("RAYDIUM_PAPER_TOP_K", 1, 20, 100);
+  const raydiumPaperRefreshIntervalMs = yield* validatedNumber(
+    "RAYDIUM_PAPER_REFRESH_INTERVAL_MS",
+    10_000,
+    60_000,
+    86_400_000,
+  );
+  const raydiumPaperMinTvlUsd = yield* validatedNumber("RAYDIUM_PAPER_MIN_TVL_USD", 0, 20_000);
+  const raydiumPaperMinFeeAprPct = yield* validatedNumber("RAYDIUM_PAPER_MIN_FEE_APR_PCT", 0, 50);
+  const raydiumPaperMinPoolAgeHours = yield* validatedNumber(
+    "RAYDIUM_PAPER_MIN_POOL_AGE_HOURS",
+    0,
+    24,
+  );
+  const raydiumPaperRangeHalfWidthPct = yield* validatedNumber(
+    "RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT",
+    0.01,
+    0.15,
+    0.99,
+  );
+  const raydiumPaperTakeProfitPct = yield* validatedNumber(
+    "RAYDIUM_PAPER_TAKE_PROFIT_PCT",
+    0.01,
+    0.1,
+    10,
+  );
+  const raydiumPaperStopLossPct = yield* validatedNumber(
+    "RAYDIUM_PAPER_STOP_LOSS_PCT",
+    0.01,
+    0.15,
+    1,
+  );
+  const raydiumPaperMaxHoldHours = yield* validatedNumber(
+    "RAYDIUM_PAPER_MAX_HOLD_HOURS",
+    1,
+    12,
+    720,
+  );
 
   // ─── Launch Mode v2: execution lane ───────────────────────────────────────
   // Launch EXECUTION is opt-in on top of the launch radar; both switches must
@@ -3682,6 +3771,19 @@ const loadConfig = Effect.gen(function* () {
     raydiumRadarEnabled,
     raydiumRadarRefreshIntervalMs,
     raydiumRadarTopK,
+    raydiumPaperEnabled,
+    raydiumPaperPortfolioUsd,
+    raydiumPaperEntrySizeUsd,
+    raydiumPaperMaxOpenPositions,
+    raydiumPaperTopK,
+    raydiumPaperRefreshIntervalMs,
+    raydiumPaperMinTvlUsd,
+    raydiumPaperMinFeeAprPct,
+    raydiumPaperMinPoolAgeHours,
+    raydiumPaperRangeHalfWidthPct,
+    raydiumPaperTakeProfitPct,
+    raydiumPaperStopLossPct,
+    raydiumPaperMaxHoldHours,
     launchExecutionEnabled,
     launchMaxOpenPositions,
     launchPositionMaxSizeUsd,

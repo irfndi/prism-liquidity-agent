@@ -63,6 +63,7 @@ import {
   type AgentDecision,
   type PoolMetrics,
   type Position,
+  type RaydiumPaperPositionRecord,
 } from "../engine/types.js";
 import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 import {
@@ -84,6 +85,17 @@ import {
   isKnownFallingKnife,
   shouldSkipNewPoolForCycleBudget,
 } from "../engine/scan-set.js";
+import {
+  evaluateRaydiumPaperExit,
+  isRaydiumPaperCandidate,
+  type RaydiumPaperConfig,
+} from "../engine/raydium-paper-service.js";
+import { parseRaydiumPool, type RaydiumPoolObservation } from "../engine/raydium-market-service.js";
+import {
+  ANTHROPIC_SKYNET_CPMM_POOL,
+  RBLX_SOL_CLMM_POOL,
+  SOL_USDC_AMM_V4_POOL,
+} from "./fixtures/raydium.js";
 import { shouldScaleInRunner, shouldScaleInWinner } from "../engine/launch-position.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
@@ -2862,5 +2874,378 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
         triggerBins: base.triggerBins,
       }),
     ).toBe(false);
+  });
+});
+
+// ── Raydium paper-only CLMM lane parity ──────────────────────────────────────
+// Real TS sources of truth: isRaydiumPaperCandidate / evaluateRaydiumPaperExit
+// (engine/raydium-paper-service.ts) and paperCloseCostsUsd
+// (engine/fee-capture.ts). The lane gate has no exported predicate —
+// program.ts refreshRaydiumPaperLane returns early unless
+// `config.raydiumPaperEnabled === true` and `config.paperTrading === true`
+// (10185-10189), mirrored below; the real gate is e2e-covered in
+// bench/raydium-paper-e2e.test.ts. Host projections (Kernels.lean header):
+// money in cents, fee APR in hundredths of a percent, age in hundredths of
+// an hour, exit fractions in bps; finitePositive guards project to bools and
+// a null / non-finite / negative fee APR or age projects to known=false
+// (rejection preserved for the non-negative floors used here).
+describeIf("lean parity raydium paper lane", () => {
+  const rayBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const RAY_OBSERVED_AT = Date.parse("2026-12-15T00:00:00Z");
+  const RAY_NOW = 2_000_000;
+  const rayFloors: Pick<RaydiumPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours"> = {
+    minTvlUsd: 20_000,
+    minFeeAprPct: 50,
+    minPoolAgeHours: 24,
+  };
+  const rayExitConfig: Pick<RaydiumPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs"> = {
+    takeProfitPct: 0.1,
+    stopLossPct: 0.15,
+    maxHoldMs: 43_200_000,
+  };
+
+  function rayFinitePositive(value: number | null | undefined): boolean {
+    return value !== null && value !== undefined && Number.isFinite(value) && value > 0;
+  }
+
+  function rayFiniteNonNegativeCents(value: number): number {
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
+  }
+
+  function rayParsed<T>(raw: T): RaydiumPoolObservation {
+    const parsed = parseRaydiumPool(raw, RAY_OBSERVED_AT);
+    if (parsed === null) throw new Error("raydium parity fixture must parse");
+    return parsed;
+  }
+
+  function rayObs(overrides: Partial<RaydiumPoolObservation> = {}): RaydiumPoolObservation {
+    const base = rayParsed(RBLX_SOL_CLMM_POOL);
+    // Mirror the enriched provider output (raydium-paper-service.test.ts):
+    // CLMM openTime is 0 so DexScreener supplies the age in production.
+    return { ...base, poolAgeHours: base.poolAgeHours ?? 96, ...overrides };
+  }
+
+  function rayPosition(
+    overrides: Partial<RaydiumPaperPositionRecord> = {},
+  ): RaydiumPaperPositionRecord {
+    return {
+      positionId: "raydium-paper-parity",
+      poolAddress: RBLX_SOL_CLMM_POOL.id,
+      venue: "raydium-clmm",
+      pairName: "RBLX/WSOL",
+      tokenAMint: RBLX_SOL_CLMM_POOL.mintA.address,
+      tokenASymbol: "RBLX",
+      tokenADecimals: 6,
+      tokenBMint: RBLX_SOL_CLMM_POOL.mintB.address,
+      tokenBSymbol: "WSOL",
+      tokenBDecimals: 9,
+      entryPriceNative: 100,
+      entryQuotePriceUsd: null,
+      lowerPrice: 85,
+      upperPrice: 115,
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      cumulativeFeesUsd: 0,
+      entryFeeAprPct: 800,
+      entryTvlUsd: 20_831.87,
+      entryFeeRate: 0.0015,
+      entryPoolAgeHours: 96,
+      openedAt: 1_000_000,
+      lastAccruedAt: 1_000_000,
+      closedAt: null,
+      closeReason: null,
+      realizedPnlUsd: null,
+      ...overrides,
+    };
+  }
+
+  function rayUsable(value: number | null): boolean {
+    return value !== null && Number.isFinite(value) && value >= 0;
+  }
+
+  function rayCents(value: number): number {
+    return Number.isFinite(value) ? Math.round(Math.max(0, value) * 100) : 0;
+  }
+
+  function rayFiniteNonNegativeUsd(value: number): number {
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  function rayReasonCode(reason: string | null): number {
+    return reason === null ? 0 : reason === "stop-loss" ? 1 : reason === "take-profit" ? 2 : 3;
+  }
+
+  function rayConfigFor(
+    maxHoldMs: number | undefined,
+  ): Pick<RaydiumPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs"> {
+    return maxHoldMs === undefined ? rayExitConfig : { ...rayExitConfig, maxHoldMs };
+  }
+
+  function rayCandidateLean(
+    observation: RaydiumPoolObservation,
+    config: Pick<RaydiumPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours">,
+  ): boolean {
+    const feeApr = observation.feeAprPct;
+    const feeAprKnown = rayUsable(feeApr);
+    const age = observation.poolAgeHours;
+    const ageKnown = rayUsable(age);
+    const args = [
+      rayBool(observation.venue === "raydium-clmm"),
+      rayBool(rayFinitePositive(observation.priceNative)),
+      rayBool(rayFinitePositive(observation.tickSpacing)),
+      rayBool(rayFinitePositive(observation.feeRate)),
+      rayBool(observation.volume24hUsd > 0),
+      rayBool(feeAprKnown),
+      rayBool(ageKnown),
+      `${rayCents(observation.tvlUsd)}n`,
+      `${feeAprKnown && feeApr !== null ? Math.round(feeApr * 100) : 0}n`,
+      `${ageKnown && age !== null ? Math.round(age * 100) : 0}n`,
+      `${Math.round(config.minTvlUsd * 100)}n`,
+      `${Math.round(config.minFeeAprPct * 100)}n`,
+      `${Math.round(config.minPoolAgeHours * 100)}n`,
+    ].join(", ");
+    return runLeanBool(`K.raydium_candidate_admitted(${args})`);
+  }
+
+  it("lane gate runs iff enabled AND paper trading (program.ts refreshRaydiumPaperLane)", () => {
+    const tsRuns = (enabled: boolean, paper: boolean): boolean =>
+      enabled === true && paper === true;
+    for (const [enabled, paper] of [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const) {
+      expect(runLeanBool(`K.raydium_paper_runs(${rayBool(enabled)}, ${rayBool(paper)})`)).toBe(
+        tsRuns(enabled, paper),
+      );
+    }
+  });
+
+  it("candidate admission matches isRaydiumPaperCandidate incl. every floor", () => {
+    const vectors: ReadonlyArray<{
+      readonly observation: RaydiumPoolObservation;
+      readonly expected: boolean;
+    }> = [
+      { observation: rayObs(), expected: true },
+      { observation: rayObs({ venue: "raydium-amm-v4" }), expected: false },
+      { observation: rayObs({ venue: "raydium-cpmm" }), expected: false },
+      { observation: rayObs({ tvlUsd: 10_000 }), expected: false },
+      { observation: rayObs({ tvlUsd: 19_999.99 }), expected: false },
+      { observation: rayObs({ tvlUsd: 20_000 }), expected: true },
+      { observation: rayObs({ feeAprPct: 10 }), expected: false },
+      { observation: rayObs({ feeAprPct: 49.99 }), expected: false },
+      { observation: rayObs({ feeAprPct: 50 }), expected: true },
+      { observation: rayObs({ feeAprPct: null }), expected: false },
+      { observation: rayObs({ poolAgeHours: 1 }), expected: false },
+      { observation: rayObs({ poolAgeHours: 23.99 }), expected: false },
+      { observation: rayObs({ poolAgeHours: 24 }), expected: true },
+      { observation: rayObs({ poolAgeHours: null }), expected: false },
+      { observation: rayObs({ volume24hUsd: 0 }), expected: false },
+      { observation: rayObs({ priceNative: null }), expected: false },
+      { observation: rayObs({ priceNative: 0 }), expected: false },
+      { observation: rayObs({ tickSpacing: null }), expected: false },
+      { observation: rayObs({ tickSpacing: 0 }), expected: false },
+      { observation: rayObs({ feeRate: null }), expected: false },
+      { observation: rayObs({ feeRate: 0 }), expected: false },
+      { observation: rayParsed(SOL_USDC_AMM_V4_POOL), expected: false },
+      { observation: rayParsed(ANTHROPIC_SKYNET_CPMM_POOL), expected: false },
+    ];
+    for (const v of vectors) {
+      const ts = isRaydiumPaperCandidate(v.observation, rayFloors);
+      expect(ts).toBe(v.expected);
+      expect(rayCandidateLean(v.observation, rayFloors)).toBe(ts);
+    }
+  });
+
+  it("exit precedence + thresholds + realized identity match evaluateRaydiumPaperExit", () => {
+    const vectors: ReadonlyArray<{
+      readonly position: RaydiumPaperPositionRecord;
+      readonly maxHoldMs?: number;
+      readonly expectedReason: string | null;
+    }> = [
+      // Idle hold: equity at deposit, young position.
+      { position: rayPosition(), expectedReason: null },
+      // Stop-loss, and its exact inclusive boundary (85 = 100 × (1 − 0.15)).
+      { position: rayPosition({ currentValueUsd: 80 }), expectedReason: "stop-loss" },
+      { position: rayPosition({ currentValueUsd: 85 }), expectedReason: "stop-loss" },
+      // Fees count toward equity: 80 + 10 = 90 clears the 85 stop line.
+      {
+        position: rayPosition({ currentValueUsd: 80, cumulativeFeesUsd: 10 }),
+        expectedReason: null,
+      },
+      // Negative marks clamp to 0 in TS (finiteNonNegative) — still a stop-loss.
+      { position: rayPosition({ currentValueUsd: -50 }), expectedReason: "stop-loss" },
+      // Take-profit on value + fees (112 + 2 = 114 ≥ 110) and its exact
+      // inclusive boundary (110 = 100 × (1 + 0.10)).
+      {
+        position: rayPosition({ currentValueUsd: 112, cumulativeFeesUsd: 2 }),
+        expectedReason: "take-profit",
+      },
+      { position: rayPosition({ currentValueUsd: 110 }), expectedReason: "take-profit" },
+      // Precedence: stop-loss and take-profit both win over an elapsed timebox.
+      {
+        position: rayPosition({ currentValueUsd: 80 }),
+        maxHoldMs: 500_000,
+        expectedReason: "stop-loss",
+      },
+      {
+        position: rayPosition({ currentValueUsd: 112 }),
+        maxHoldMs: 500_000,
+        expectedReason: "take-profit",
+      },
+      // Timebox alone: flat round trip (a realized loss once close costs
+      // debit) and flat-plus-fees (fees cover the close costs).
+      { position: rayPosition(), maxHoldMs: 500_000, expectedReason: "timebox" },
+      {
+        position: rayPosition({ cumulativeFeesUsd: 5 }),
+        maxHoldMs: 500_000,
+        expectedReason: "timebox",
+      },
+      // Closed and zero-deposit positions never exit.
+      {
+        position: rayPosition({ closedAt: RAY_NOW, currentValueUsd: 10 }),
+        expectedReason: null,
+      },
+      { position: rayPosition({ depositedUsd: 0, currentValueUsd: 0 }), expectedReason: null },
+    ];
+    for (const v of vectors) {
+      const config = rayConfigFor(v.maxHoldMs);
+      const ts = evaluateRaydiumPaperExit(v.position, RAY_NOW, config);
+      expect(ts?.reason ?? null).toBe(v.expectedReason);
+
+      const valueC = rayFiniteNonNegativeCents(v.position.currentValueUsd);
+      const feesC = rayFiniteNonNegativeCents(v.position.cumulativeFeesUsd);
+      const depositC = rayFiniteNonNegativeCents(v.position.depositedUsd);
+      const equityC = valueC + feesC;
+      const ageMs = Math.max(RAY_NOW - v.position.openedAt, 0);
+      const exitArgs = [
+        rayBool(v.position.closedAt !== null),
+        `${equityC}n`,
+        `${depositC}n`,
+        `${Math.round(config.stopLossPct * 10_000)}n`,
+        `${Math.round(config.takeProfitPct * 10_000)}n`,
+        `${ageMs}n`,
+        `${config.maxHoldMs}n`,
+      ].join(", ");
+      expect(Number(runLeanNat(`K.raydium_exit_c(${exitArgs})`))).toBe(
+        rayReasonCode(ts?.reason ?? null),
+      );
+
+      // Precedence decomposition: float hit projections mirror the TS
+      // comparisons. Skipped for never-eligible deposits, which the
+      // precedence kernel does not model (raydium_exit_c above covers them).
+      if (rayFinitePositive(v.position.depositedUsd)) {
+        const equityUsd =
+          rayFiniteNonNegativeUsd(v.position.currentValueUsd) +
+          rayFiniteNonNegativeUsd(v.position.cumulativeFeesUsd);
+        const toleranceUsd =
+          Number.EPSILON * 8 * Math.max(1, Math.abs(v.position.depositedUsd), Math.abs(equityUsd));
+        const slHit =
+          equityUsd <= v.position.depositedUsd * (1 - config.stopLossPct) + toleranceUsd;
+        const tpHit =
+          equityUsd >= v.position.depositedUsd * (1 + config.takeProfitPct) - toleranceUsd;
+        const timeHit = ageMs >= config.maxHoldMs;
+        expect(
+          Number(
+            runLeanNat(
+              `K.raydium_exit_reason(${rayBool(v.position.closedAt !== null)}, ${rayBool(slHit)}, ${rayBool(tpHit)}, ${rayBool(timeHit)})`,
+            ),
+          ),
+        ).toBe(rayReasonCode(ts?.reason ?? null));
+      }
+
+      // Realized identity in cents: value + fees − deposited − close costs,
+      // with close costs taken from the real exit decision (which debits
+      // paperCloseCostsUsd under the lane's CLOSE_COST_MODEL).
+      if (ts !== null) {
+        const closeC = Math.round(ts.closeCostsUsd * 100);
+        const realizedArgs = `${valueC}n, ${feesC}n, ${closeC}n, ${depositC}n`;
+        const expectedGainC = BigInt(Math.max(0, Math.round(ts.realizedPnlUsd * 100)));
+        const expectedLossC = BigInt(Math.max(0, -Math.round(ts.realizedPnlUsd * 100)));
+        expect(runLeanNat(`K.raydium_realized_gain_c(${realizedArgs})`)).toBe(expectedGainC);
+        expect(runLeanNat(`K.raydium_realized_loss_c(${realizedArgs})`)).toBe(expectedLossC);
+      }
+    }
+  });
+
+  // Precision-aware inclusive comparison in TS matches the exact
+  // cross-multiplied kernel at the take-profit boundary (and the stop-loss
+  // boundary above).
+  it("matches the exact inclusive take-profit boundary", () => {
+    expect(
+      evaluateRaydiumPaperExit(rayPosition({ currentValueUsd: 110 }), RAY_NOW, rayExitConfig)
+        ?.reason,
+    ).toBe("take-profit");
+    expect(
+      runLeanNat("K.raydium_exit_c(False{}, 11000n, 10000n, 1500n, 1000n, 1000000n, 43200000n)"),
+    ).toBe(2n);
+  });
+
+  it("close-cost composition matches paperCloseCostsUsd on exact-cent vectors", () => {
+    // Rate constants replicate the lane's private CLOSE_COST_MODEL
+    // (raydium-paper-service.ts) as in bench/raydium-paper-service.test.ts.
+    // Vectors sit on exact divisions so the kernel's per-term floor equals
+    // the TS float sum rounded to cents (documented quantization band).
+    const vectors = [
+      {
+        sizeUsd: 100,
+        feesUsd: 0,
+        ageDays: 0,
+        swap: 0.005,
+        harvest: 0.01,
+        conversion: 0.05,
+        tx: 0.001,
+      },
+      {
+        sizeUsd: 100,
+        feesUsd: 4,
+        ageDays: 2,
+        swap: 0.005,
+        harvest: 0.01,
+        conversion: 0.05,
+        tx: 0.001,
+      },
+      {
+        sizeUsd: 100,
+        feesUsd: 5,
+        ageDays: 1,
+        swap: 0.005,
+        harvest: 0.01,
+        conversion: 0.05,
+        tx: 0.001,
+      },
+      {
+        sizeUsd: 0,
+        feesUsd: 5,
+        ageDays: 1,
+        swap: 0.005,
+        harvest: 0.01,
+        conversion: 0.05,
+        tx: 0.001,
+      },
+      { sizeUsd: 100, feesUsd: 0, ageDays: 0, swap: 0, harvest: 0, conversion: 0, tx: 0.01 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = paperCloseCostsUsd({
+        positionSizeUsd: v.sizeUsd,
+        ageDays: v.ageDays,
+        cumulativeGrossFeesUsd: v.feesUsd,
+        swapCostPct: v.swap,
+        harvestCostUsd: v.harvest,
+        conversionCostPct: v.conversion,
+        txCostUsd: v.tx,
+      });
+      const args = [
+        toNat(v.sizeUsd),
+        toNat(v.feesUsd),
+        `${Math.round(v.ageDays * 100)}n`,
+        `${Math.round(v.harvest * 100)}n`,
+        `${Math.round(v.swap * 10_000)}n`,
+        `${Math.round(v.conversion * 10_000)}n`,
+        `${Math.round(v.tx * 100_000)}n`,
+      ].join(", ");
+      expect(runLeanNat(`K.raydium_close_costs_c(${args})`)).toBe(BigInt(Math.round(ts * 100)));
+    }
   });
 });

@@ -310,6 +310,19 @@ that profile vs the mass features above).
 | `RAYDIUM_RADAR_REFRESH_INTERVAL_MS` | `300000` | How often the read-only Raydium radar refreshes/persists snapshots (min 10000 ms). |
 | `RAYDIUM_RADAR_TOP_K` | `20` | Top Raydium pools fetched per read-only radar refresh (1–100). |
 | `RAYDIUM_API_URL` | `` | Base-URL override for the Raydium API v3 client (keyless read-only market data); empty = built-in default `https://api-v3.raydium.io`. |
+| `RAYDIUM_PAPER_ENABLED` | `false` | Opt-in paper-only Raydium CLMM simulation lane. Requires `PAPER_TRADING=true`; persists simulated positions only in the isolated `raydium_paper_positions` table and never touches wallets, live execution, Meteora positions, or Meteora paper cash. |
+| `RAYDIUM_PAPER_PORTFOLIO_USD` | `1000` | Virtual starting portfolio (USD) for the paper-only Raydium book (min 10). |
+| `RAYDIUM_PAPER_ENTRY_SIZE_USD` | `100` | Simulated entry size (USD) per Raydium paper position (min 10). |
+| `RAYDIUM_PAPER_MAX_OPEN_POSITIONS` | `3` | Max simultaneous open paper-only Raydium positions (1–20). |
+| `RAYDIUM_PAPER_TOP_K` | `20` | Top Raydium pools fetched/considered per paper lane refresh (1–100). |
+| `RAYDIUM_PAPER_REFRESH_INTERVAL_MS` | `60000` | Paper lane refresh interval in ms (min 10000). |
+| `RAYDIUM_PAPER_MIN_TVL_USD` | `20000` | Paper entry admission floor: minimum pool TVL (USD). |
+| `RAYDIUM_PAPER_MIN_FEE_APR_PCT` | `50` | Paper entry admission floor: minimum Raydium 24h fee APR percent. |
+| `RAYDIUM_PAPER_MIN_POOL_AGE_HOURS` | `24` | Paper entry admission floor: minimum pool age (hours). |
+| `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated CLMM price range half-width as a fraction of entry price (0.01–0.99). |
+| `RAYDIUM_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
+| `RAYDIUM_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
+| `RAYDIUM_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
 
 
 ### Remaining keys (grouped completeness table)

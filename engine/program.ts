@@ -240,6 +240,7 @@ import {
   type MeteoraPoolStats,
   type DbApi,
   type MemoryApi,
+  type RaydiumMarketApi,
   type RiskResult,
   type ScreenedPool,
   type ScreenerApi,
@@ -258,7 +259,16 @@ import {
 } from "./meteora-datapi-service.js";
 import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
 import { DexScreenerLive } from "./dexscreener-service.js";
-import { RaydiumMarketLive, toRaydiumPoolSnapshot } from "./raydium-market-service.js";
+import {
+  RaydiumMarketLive,
+  toRaydiumPoolSnapshot,
+  type RaydiumPoolObservation,
+} from "./raydium-market-service.js";
+import {
+  evaluateRaydiumPaperLane,
+  raydiumPaperConfigFrom,
+  summarizeRaydiumPaperBook,
+} from "./raydium-paper-service.js";
 import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -305,6 +315,7 @@ import type {
   PoolSnapshot,
   PoolState,
   Position,
+  RaydiumPaperPositionRecord,
   RebalanceParams,
   SignalWeights,
   ActionType,
@@ -10174,6 +10185,173 @@ export const program = Effect.gen(function* () {
       });
     });
 
+  // ─── Raydium paper-only CLMM lane (simulation; NO live execution) ──────
+  // Opt-in prototype guarded by BOTH RAYDIUM_PAPER_ENABLED=true and
+  // PAPER_TRADING=true. Reads Raydium observations via the read-only service,
+  // advances simulated positions in the isolated `raydium_paper_positions`
+  // ledger, and never touches wallet, live adapter, Meteora positions, paper
+  // cash, risk gates, or Meteora audit decisions.
+  function resolveRaydiumPaperObservations(
+    raydiumMarket: RaydiumMarketApi,
+    existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
+    topK: number,
+  ): Effect.Effect<ReadonlyArray<RaydiumPoolObservation>, never> {
+    return Effect.gen(function* () {
+      const topPools = yield* raydiumMarket.getTopPools(topK, "all");
+      const observationsByPool = new Map(topPools.map((pool) => [pool.poolAddress, pool]));
+      for (const position of existingPositions) {
+        if (position.closedAt !== null || observationsByPool.has(position.poolAddress)) continue;
+        const fresh = yield* raydiumMarket.getPool(position.poolAddress);
+        if (fresh !== null) observationsByPool.set(fresh.poolAddress, fresh);
+      }
+      return [...observationsByPool.values()];
+    });
+  }
+
+  function persistRaydiumPaperRows(
+    rows: ReadonlyArray<RaydiumPaperPositionRecord>,
+  ): Effect.Effect<
+    { readonly saved: ReadonlyArray<RaydiumPaperPositionRecord>; readonly failed: number },
+    never
+  > {
+    return Effect.gen(function* () {
+      const saved: RaydiumPaperPositionRecord[] = [];
+      let failed = 0;
+      for (const row of rows) {
+        const result = yield* Effect.result(db.saveRaydiumPaperPosition(row));
+        if (result._tag === "Success") saved.push(row);
+        else failed += 1;
+      }
+      if (failed > 0) {
+        logger.warn("Raydium paper lane: failed to persist paper rows", {
+          failed,
+          total: rows.length,
+        });
+      }
+      return { saved, failed };
+    });
+  }
+
+  function logRaydiumPaperChanges(
+    changes: ReturnType<typeof evaluateRaydiumPaperLane>,
+    savedRows: ReadonlyArray<RaydiumPaperPositionRecord>,
+    existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
+  ): void {
+    const savedIds = new Set(savedRows.map((row) => row.positionId));
+    const book = [
+      ...existingPositions.filter((position) => !savedIds.has(position.positionId)),
+      ...savedRows,
+    ];
+    const summary = summarizeRaydiumPaperBook(book);
+    logger.info("Raydium paper", {
+      opened: changes.openedPositions
+        .filter((position) => savedIds.has(position.positionId))
+        .map((position) => ({
+          positionId: position.positionId,
+          pool: position.poolAddress,
+          pair: position.pairName,
+          depositedUsd: position.depositedUsd,
+          entryPriceNative: position.entryPriceNative,
+          lowerPrice: position.lowerPrice,
+          upperPrice: position.upperPrice,
+        })),
+      closed: changes.closed
+        .filter((closed) => savedIds.has(closed.positionId))
+        .map((closed) => ({
+          positionId: closed.positionId,
+          pool: closed.poolAddress,
+          reason: closed.reason,
+          realizedPnlUsd: closed.realizedPnlUsd,
+          closeCostsUsd: closed.closeCostsUsd,
+        })),
+      summary: {
+        openPositions: summary.openPositions,
+        openUnrealizedPnlUsd: summary.openUnrealizedPnlUsd,
+        realizedPnlUsd: summary.realizedPnlUsd,
+      },
+    });
+  }
+
+  let lastRaydiumPaperRefreshAt = 0;
+  let raydiumPaperRefreshInFlight = false;
+  const refreshRaydiumPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (raydiumMarketOption._tag !== "Some") return;
+      const readResult = yield* Effect.result(db.getRaydiumPaperPositions());
+      if (readResult._tag === "Failure") {
+        // Never reset the book to empty on a read failure: that would restore
+        // full virtual cash and free slots while real rows still exist.
+        logger.warn("Raydium paper lane skipped: could not read paper book", {
+          error: String(readResult.failure),
+        });
+        return;
+      }
+      const existingPositions = readResult.success;
+      const topK = Math.trunc(config.raydiumPaperTopK ?? 20);
+      const observations = yield* resolveRaydiumPaperObservations(
+        raydiumMarketOption.value,
+        existingPositions,
+        topK,
+      );
+      if (observations.length === 0) {
+        logger.warn(
+          "Raydium paper lane: no observations returned — evaluating stored marks for exits only",
+        );
+      }
+      const changes = evaluateRaydiumPaperLane({
+        now,
+        config: raydiumPaperConfigFrom(config, intervalMs),
+        positions: existingPositions,
+        observations,
+      });
+      // Persist closes before spending their released capacity on entries.
+      // If any close write fails, the old open row still occupies a slot and
+      // cash in the DB, so do not persist entries admitted on that capacity.
+      const activeSaved = yield* persistRaydiumPaperRows(changes.activeUpdates);
+      const closedSaved = yield* persistRaydiumPaperRows(changes.closedPositions);
+      let openedSaved: ReadonlyArray<RaydiumPaperPositionRecord> = [];
+      if (closedSaved.failed > 0) {
+        if (changes.openedPositions.length > 0) {
+          logger.warn("Raydium paper lane: skipping new entries because close persistence failed", {
+            failedCloses: closedSaved.failed,
+            skippedEntries: changes.openedPositions.length,
+          });
+        }
+      } else {
+        const result = yield* persistRaydiumPaperRows(changes.openedPositions);
+        openedSaved = result.saved;
+      }
+      const savedRows = [...activeSaved.saved, ...closedSaved.saved, ...openedSaved];
+      if (savedRows.length > 0) {
+        logRaydiumPaperChanges(changes, savedRows, existingPositions);
+      }
+    });
+  const scheduleRaydiumPaperRefresh = (now: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (config.raydiumPaperEnabled !== true) return;
+      if (raydiumPaperRefreshInFlight) return;
+      const intervalMs = Math.max(config.raydiumPaperRefreshIntervalMs ?? 60_000, 10_000);
+      if (now - lastRaydiumPaperRefreshAt < intervalMs) return;
+      lastRaydiumPaperRefreshAt = now;
+      if (config.paperTrading !== true) {
+        logger.warn("Raydium paper lane skipped: PAPER_TRADING=false (paper-only prototype)");
+        return;
+      }
+      if (raydiumMarketOption._tag !== "Some") {
+        logger.warn("Raydium paper lane: service not provided — skipping");
+        return;
+      }
+      raydiumPaperRefreshInFlight = true;
+      const refresh = refreshRaydiumPaperLane(now, intervalMs).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            raydiumPaperRefreshInFlight = false;
+          }),
+        ),
+      );
+      yield* Effect.forkChild(refresh, { startImmediately: true });
+    });
+
   // Daily retention block shared by finalizing cycles and the empty-scan
   // early return. Prunes expired memories, both snapshot tables (Meteora +
   // isolated Raydium), and old audit rows at most once per day.
@@ -11161,6 +11339,7 @@ export const program = Effect.gen(function* () {
         yield* accountCoreDataAvailability(0, expectsPoolsToScan() ? 1 : 0);
         yield* runDueSnapshotRetention(Date.now());
         yield* refreshRaydiumRadar(Date.now());
+        yield* scheduleRaydiumPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         return;
       }
@@ -11199,6 +11378,7 @@ export const program = Effect.gen(function* () {
       // finalization so a slow Raydium request can never delay trading work or
       // consume the new-pool scan-cycle budget.
       yield* refreshRaydiumRadar(Date.now());
+      yield* scheduleRaydiumPaperRefresh(Date.now());
     }).pipe(
       Effect.ensuring(
         Effect.promise(async () => {

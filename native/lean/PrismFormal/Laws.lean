@@ -825,6 +825,112 @@ incident case and must fail this check. -/
 theorem entry_range_incident_wrong_side_mutant :
     ((entryRangeCompatible (1) (-269) (-282) (-272)) == false) = false := by decide
 
+/-! ## Raydium paper-only CLMM lane -/
+
+theorem raydium_disabled_never_runs : ∀ (p : Bool), (raydium_paper_runs (false) (p)) = false := by intro p; rfl
+
+theorem raydium_live_never_runs : ∀ (e : Bool), (raydium_paper_runs (e) (false)) = false := by decide
+
+theorem raydium_runs_iff_both : ∀ (e p : Bool), (raydium_paper_runs (e) (p)) = ((e) && (p)) := by intro e p; rfl
+
+theorem raydium_runs_when_enabled_paper : (raydium_paper_runs (true) (true)) = true := by decide
+
+theorem raydium_candidate_wrong_venue_rejects : ∀ (p t f v fk ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (false) (p) (t) (f) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro p t f v fk ak tvl apr age tf af agf; rfl
+
+theorem raydium_candidate_price_not_positive_rejects : ∀ (c t f v fk ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (false) (t) (f) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c t f v fk ak tvl apr age tf af agf; simp [raydium_candidate_admitted]
+
+theorem raydium_candidate_tick_not_positive_rejects : ∀ (c p f v fk ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (p) (false) (f) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p f v fk ak tvl apr age tf af agf; simp [raydium_candidate_admitted]
+
+theorem raydium_candidate_fee_rate_not_positive_rejects : ∀ (c p t v fk ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (p) (t) (false) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t v fk ak tvl apr age tf af agf; simp [raydium_candidate_admitted]
+
+theorem raydium_candidate_volume_not_positive_rejects : ∀ (c p t f fk ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (p) (t) (f) (false) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t f fk ak tvl apr age tf af agf; simp [raydium_candidate_admitted]
+
+theorem raydium_candidate_fee_apr_unknown_rejects : ∀ (c p t f v ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (p) (t) (f) (v) (false) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t f v ak tvl apr age tf af agf; simp [raydium_candidate_admitted]
+
+theorem raydium_candidate_age_unknown_rejects : ∀ (c p t f v fk : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (p) (t) (f) (v) (fk) (false) (tvl) (apr) (age) (tf) (af) (agf)) = false := by intro c p t f v fk tvl apr age tf af agf; simp [raydium_candidate_admitted]
+
+theorem raydium_candidate_semantics : ∀ (c p t f v fk ak : Bool) (tvl apr age tf af agf : Nat), (raydium_candidate_admitted (c) (p) (t) (f) (v) (fk) (ak) (tvl) (apr) (age) (tf) (af) (agf)) = (((((((c) && (p)) && (t)) && (f)) && (v)) && (fk)) && (ak) && decide (tf ≤ tvl) && decide (af ≤ apr) && decide (agf ≤ age)) := by intro c p t f v fk ak tvl apr age tf af agf; rfl
+
+theorem raydium_candidate_tvl_below_floor_rejects : (raydium_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (19999) (5000) (2400) (20000) (5000) (2400)) = false := by decide
+
+theorem raydium_candidate_tvl_at_floor_admits : (raydium_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (20000) (5000) (2400) (20000) (5000) (2400)) = true := by decide
+
+theorem raydium_candidate_fee_apr_below_floor_rejects : (raydium_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (20000) (4999) (2400) (20000) (5000) (2400)) = false := by decide
+
+theorem raydium_candidate_age_below_floor_rejects : (raydium_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (20000) (5000) (2399) (20000) (5000) (2400)) = false := by decide
+
+theorem raydium_candidate_all_valid_admits : (raydium_candidate_admitted (true) (true) (true) (true) (true) (true) (true) (30000) (9000) (9600) (20000) (5000) (2400)) = true := by decide
+
+theorem raydium_exit_closed_holds : ∀ (s t tb : Bool), (raydium_exit_reason (true) (s) (t) (tb)) = 0 := by decide
+
+theorem raydium_exit_stop_loss_wins : ∀ (t tb : Bool), (raydium_exit_reason (false) (true) (t) (tb)) = 1 := by decide
+
+theorem raydium_exit_take_profit_wins_over_timebox : ∀ (tb : Bool), (raydium_exit_reason (false) (false) (true) (tb)) = 2 := by decide
+
+theorem raydium_exit_timebox_alone : (raydium_exit_reason (false) (false) (false) (true)) = 3 := by decide
+
+theorem raydium_exit_idle_holds : (raydium_exit_reason (false) (false) (false) (false)) = 0 := by decide
+
+theorem raydium_exit_zero_deposit_holds : ∀ (cl : Bool) (eq s t age mx : Nat), (raydium_exit_c (cl) (eq) (0) (s) (t) (age) (mx)) = 0 := by intro cl eq s t age mx; rfl
+
+theorem raydium_exit_closed_position_holds : (raydium_exit_c (true) (8000) (10000) (1500) (1000) (999999) (1000)) = 0 := by decide
+
+theorem raydium_exit_stop_loss_at_boundary : (raydium_exit_c (false) (8500) (10000) (1500) (1000) (0) (100000)) = 1 := by decide
+
+theorem raydium_exit_stop_loss_below_boundary : (raydium_exit_c (false) (8499) (10000) (1500) (1000) (0) (100000)) = 1 := by decide
+
+theorem raydium_exit_above_stop_loss_holds : (raydium_exit_c (false) (8501) (10000) (1500) (1000) (0) (100000)) = 0 := by decide
+
+theorem raydium_exit_take_profit_at_boundary : (raydium_exit_c (false) (11000) (10000) (1500) (1000) (0) (100000)) = 2 := by decide
+
+theorem raydium_exit_stop_loss_wins_over_timebox : (raydium_exit_c (false) (8000) (10000) (1500) (1000) (100000) (100000)) = 1 := by decide
+
+theorem raydium_exit_take_profit_wins_over_timebox_c : (raydium_exit_c (false) (11000) (10000) (1500) (1000) (100000) (100000)) = 2 := by decide
+
+theorem raydium_exit_timebox_at_max_hold : (raydium_exit_c (false) (10000) (10000) (1500) (1000) (100000) (100000)) = 3 := by decide
+
+theorem raydium_exit_below_max_hold_holds : (raydium_exit_c (false) (10000) (10000) (1500) (1000) (99999) (100000)) = 0 := by decide
+
+theorem raydium_exit_stop_above_100pct_never_fires : (raydium_exit_c (false) (0) (10000) (15000) (1000) (0) (100000)) = 0 := by decide
+
+theorem raydium_close_costs_zero_size : ∀ (f a h s cv tx : Nat), (raydium_close_costs_c (0) (f) (a) (h) (s) (cv) (tx)) = 0 := by intro f a h s cv tx; rfl
+
+theorem raydium_close_costs_model_vector : (raydium_close_costs_c (10000) (400) (200) (1) (50) (500) (100)) = 122 := by decide
+
+theorem raydium_close_costs_zero_rates : (raydium_close_costs_c (10000) (400) (200) (0) (0) (0) (0)) = 0 := by decide
+
+theorem raydium_close_costs_swap_round_trip : (raydium_close_costs_c (10000) (0) (0) (0) (50) (0) (0)) = 100 := by decide
+
+theorem raydium_close_costs_harvest_over_age : (raydium_close_costs_c (10000) (0) (200) (1) (0) (0) (0)) = 2 := by decide
+
+theorem raydium_close_costs_conversion_on_fees : (raydium_close_costs_c (10000) (400) (0) (0) (0) (500) (0)) = 20 := by decide
+
+theorem raydium_close_costs_two_txs : (raydium_close_costs_c (10000) (0) (0) (0) (0) (0) (1000)) = 2 := by decide
+
+theorem raydium_realized_gain_semantics : ∀ (v f c d : Nat), (raydium_realized_gain_c (v) (f) (c) (d)) = ((v + f) - (c + d)) := by intro v f c d; rfl
+
+theorem raydium_realized_loss_semantics : ∀ (v f c d : Nat), (raydium_realized_loss_c (v) (f) (c) (d)) = ((c + d) - (v + f)) := by intro v f c d; rfl
+
+theorem raydium_flat_trip_close_costs_are_loss : (raydium_realized_loss_c (10000) (0) (25) (10000)) = 25 := by decide
+
+theorem raydium_flat_trip_close_costs_no_gain : (raydium_realized_gain_c (10000) (0) (25) (10000)) = 0 := by decide
+
+theorem raydium_close_costs_reduce_gain : (raydium_realized_gain_c (11200) (200) (110) (10000)) = 1290 := by decide
+
+theorem raydium_close_costs_reduce_gain_from_gross : (raydium_realized_gain_c (11200) (200) (0) (10000)) = 1400 := by decide
+
+theorem raydium_fees_cover_close_costs : (raydium_realized_gain_c (10000) (500) (126) (10000)) = 374 := by decide
+
+theorem raydium_fees_cover_close_costs_no_loss : (raydium_realized_loss_c (10000) (500) (126) (10000)) = 0 := by decide
+
+theorem raydium_loss_not_clamped_away : (raydium_realized_loss_c (8000) (0) (100) (10000)) = 2100 := by decide
+
+theorem raydium_loss_is_not_a_gain : (raydium_realized_gain_c (8000) (0) (100) (10000)) = 0 := by decide
+
+theorem raydium_flat_trip_no_costs_no_gain : (raydium_realized_gain_c (10000) (0) (0) (10000)) = 0 := by decide
+
+theorem raydium_flat_trip_no_costs_no_loss : (raydium_realized_loss_c (10000) (0) (0) (10000)) = 0 := by decide
+
 /-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics -/
 
 theorem non_ranged_cannot_rebalance : ∀ (atomic : Bool), (venue_can_rebalance (false) (atomic)) = false := by decide

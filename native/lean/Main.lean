@@ -566,6 +566,65 @@ private def runKernel : String → List String → Option String
       let triggerBins ← parseNat b
       let inRange ← parseBool c
       return toString (reshapeDue driftBins triggerBins inRange)
+  -- Raydium paper-only CLMM lane.
+  | "raydium_paper_runs", [a, b] => do
+      let en ← parseBool a
+      let paper ← parseBool b
+      return toString (raydium_paper_runs en paper)
+  | "raydium_candidate_admitted", [a, b, c, d, e, f, g, h, i, j, k, l, m] => do
+      let clmm ← parseBool a
+      let pricePos ← parseBool b
+      let tickPos ← parseBool c
+      let feeRatePos ← parseBool d
+      let volumePos ← parseBool e
+      let feeAprKnown ← parseBool f
+      let ageKnown ← parseBool g
+      let tvl ← parseNat h
+      let feeApr ← parseNat i
+      let age ← parseNat j
+      let tvlFloor ← parseNat k
+      let feeAprFloor ← parseNat l
+      let ageFloor ← parseNat m
+      return toString
+        (raydium_candidate_admitted clmm pricePos tickPos feeRatePos volumePos feeAprKnown
+          ageKnown tvl feeApr age tvlFloor feeAprFloor ageFloor)
+  | "raydium_exit_reason", [a, b, c, d] => do
+      let closed ← parseBool a
+      let slHit ← parseBool b
+      let tpHit ← parseBool c
+      let timeHit ← parseBool d
+      return toString (raydium_exit_reason closed slHit tpHit timeHit)
+  | "raydium_exit_c", [a, b, c, d, e, f, g] => do
+      let closed ← parseBool a
+      let equity ← parseNat b
+      let deposited ← parseNat c
+      let stopBps ← parseNat d
+      let tpBps ← parseNat e
+      let ageMs ← parseNat f
+      let maxHoldMs ← parseNat g
+      return toString (raydium_exit_c closed equity deposited stopBps tpBps ageMs maxHoldMs)
+  | "raydium_close_costs_c", [a, b, c, d, e, f, g] => do
+      let size ← parseNat a
+      let fees ← parseNat b
+      let ageHundredths ← parseNat c
+      let harvest ← parseNat d
+      let swapBps ← parseNat e
+      let conversionBps ← parseNat f
+      let txMilli ← parseNat g
+      return toString
+        (raydium_close_costs_c size fees ageHundredths harvest swapBps conversionBps txMilli)
+  | "raydium_realized_gain_c", [a, b, c, d] => do
+      let value ← parseNat a
+      let fees ← parseNat b
+      let close ← parseNat c
+      let deposit ← parseNat d
+      return toString (raydium_realized_gain_c value fees close deposit)
+  | "raydium_realized_loss_c", [a, b, c, d] => do
+      let value ← parseNat a
+      let fees ← parseNat b
+      let close ← parseNat c
+      let deposit ← parseNat d
+      return toString (raydium_realized_loss_c value fees close deposit)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

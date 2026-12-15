@@ -300,6 +300,19 @@ prism raydium 7DF8soLq55dX77YJEbr2tAzHqNZ745Fo94zCtqfeYoRJ
 prism raydium --stored --json
 ```
 
+### `prism raydium-paper`
+
+Read-only report of the opt-in paper-only Raydium CLMM simulation book
+(`RAYDIUM_PAPER_ENABLED=true` + `PAPER_TRADING=true`): open positions,
+range/entry/mark/fee accrual, unrealized PnL, closed history, and realized PnL
+including modeled close costs. It never writes, migrates, or creates the DB
+and never touches live/Meteora execution.
+
+```bash
+prism raydium-paper
+prism raydium-paper --json
+```
+
 ### `prism lp <address>`
 
 Any wallet's open DLMM positions: ranges, live USD marks (null when a leg

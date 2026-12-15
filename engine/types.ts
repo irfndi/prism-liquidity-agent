@@ -361,6 +361,37 @@ export interface RaydiumPoolSnapshot {
   readonly statsSource: string;
 }
 
+/** Paper-only Raydium CLMM simulated position (isolated ledger; never live). */
+export interface RaydiumPaperPositionRecord {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly venue: RaydiumVenue;
+  readonly pairName: string;
+  readonly tokenAMint: string;
+  readonly tokenASymbol: string;
+  readonly tokenADecimals: number;
+  readonly tokenBMint: string;
+  readonly tokenBSymbol: string;
+  readonly tokenBDecimals: number;
+  readonly entryPriceNative: number;
+  /** Quote-token (tokenB) USD price captured at entry; null when unknown. */
+  readonly entryQuotePriceUsd: number | null;
+  readonly lowerPrice: number;
+  readonly upperPrice: number;
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesUsd: number;
+  readonly entryFeeAprPct: number | null;
+  readonly entryTvlUsd: number;
+  readonly entryFeeRate: number | null;
+  readonly entryPoolAgeHours: number | null;
+  readonly openedAt: number;
+  readonly lastAccruedAt: number;
+  readonly closedAt: number | null;
+  readonly closeReason: string | null;
+  readonly realizedPnlUsd: number | null;
+}
+
 export interface PoolMetrics {
   pool: PoolState;
   binArray: BinArray;
