@@ -10099,6 +10099,35 @@ export const program = Effect.gen(function* () {
       });
     });
 
+  // Daily retention block shared by finalizing cycles and the empty-scan
+  // early return. Prunes expired memories, both snapshot tables (Meteora +
+  // isolated Raydium), and old audit rows at most once per day.
+  const runDueSnapshotRetention = (nowForPrune: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (nowForPrune - lastSnapshotPruneAt <= SNAPSHOT_PRUNE_INTERVAL_MS) return;
+      lastSnapshotPruneAt = nowForPrune;
+      yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
+      const cutoff = nowForPrune - config.snapshotRetentionDays * 86_400_000;
+      const pruned = yield* db.pruneSnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
+      if (pruned > 0) {
+        console.info("[snapshot-retention] Pruned old pool snapshots", {
+          pruned,
+          retentionDays: config.snapshotRetentionDays,
+        });
+      }
+      const auditRetentionDays = config.auditRetentionDays ?? 30;
+      const auditCutoff = nowForPrune - auditRetentionDays * 86_400_000;
+      const auditPruned = yield* db
+        .pruneAudit(auditCutoff)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
+      if (auditPruned > 0) {
+        console.info("[audit-retention] Pruned old audit decisions", {
+          pruned: auditPruned,
+          retentionDays: auditRetentionDays,
+        });
+      }
+    });
+
   // ─── Rotation metrics (session-scoped) ─────────────────────────────────
   // Counters since process start for the high-frequency-rotation profile:
   // ENTER/EXIT executions and the average age of tracked positions. Logged
@@ -10784,36 +10813,9 @@ export const program = Effect.gen(function* () {
       cycle.completedAt = Date.now();
       yield* auditCycleCloses();
       // AX-PERF: expired-memory pruning moved into the daily retention
-      // block below (was a full vec scan every cycle; recall already
-      // filters expired rows in JS, and TTLs are day-scale).
-      // Prune pool_snapshots past the retention window (they grow every
-      // cycle). Runs at most once per day; the first cycle prunes immediately.
-      const nowForPrune = Date.now();
-      if (nowForPrune - lastSnapshotPruneAt > SNAPSHOT_PRUNE_INTERVAL_MS) {
-        lastSnapshotPruneAt = nowForPrune;
-        yield* memory.pruneExpired().pipe(Effect.catch(() => Effect.void));
-        const cutoff = nowForPrune - config.snapshotRetentionDays * 86_400_000;
-        const pruned = yield* db.pruneSnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
-        if (pruned > 0) {
-          console.info("[snapshot-retention] Pruned old pool snapshots", {
-            pruned,
-            retentionDays: config.snapshotRetentionDays,
-          });
-        }
-        // Audit decisions grow faster than snapshots (every proposal per
-        // pool per cycle, with metrics JSON); same daily cadence bounds it.
-        const auditRetentionDays = config.auditRetentionDays ?? 30;
-        const auditCutoff = nowForPrune - auditRetentionDays * 86_400_000;
-        const auditPruned = yield* db
-          .pruneAudit(auditCutoff)
-          .pipe(Effect.catch(() => Effect.succeed(0)));
-        if (auditPruned > 0) {
-          console.info("[audit-retention] Pruned old audit decisions", {
-            pruned: auditPruned,
-            retentionDays: auditRetentionDays,
-          });
-        }
-      }
+      // helper (was a full vec scan every cycle; recall already filters
+      // expired rows in JS, and TTLs are day-scale).
+      yield* runDueSnapshotRetention(Date.now());
       // Report engine status to the Prism Cloud API, throttled to 15 min
       // (BR5 — per-cycle POSTs were ~99% handshake overhead). PnL is the
       // aggregate UNREALIZED figure across tracked positions and INCLUDES
@@ -10921,7 +10923,6 @@ export const program = Effect.gen(function* () {
       yield* refreshFallenAngelCandidates(scanCount);
       yield* refreshMarketUniverse(Date.now());
       yield* refreshLaunchScan(Date.now());
-      yield* refreshRaydiumRadar(Date.now());
       // The universe refresh may have rebuilt the market top-K — make the
       // fresh active set visible to the "no pools" check and the scan loop.
       rebuildPoolsToScan();
@@ -10945,6 +10946,8 @@ export const program = Effect.gen(function* () {
         // this return skips finalizeScanCycle, so without this the
         // core_data_unavailable breaker could never see a discovery outage.
         yield* accountCoreDataAvailability(0, expectsPoolsToScan() ? 1 : 0);
+        yield* runDueSnapshotRetention(Date.now());
+        yield* refreshRaydiumRadar(Date.now());
         cycle.completedAt = Date.now();
         return;
       }
@@ -10979,6 +10982,10 @@ export const program = Effect.gen(function* () {
         executedExitPools,
         oldestSettlementAgeMs,
       );
+      // Observability-only refresh runs after settlement, pool decisions, and
+      // finalization so a slow Raydium request can never delay trading work or
+      // consume the new-pool scan-cycle budget.
+      yield* refreshRaydiumRadar(Date.now());
     }).pipe(
       Effect.ensuring(
         Effect.promise(async () => {

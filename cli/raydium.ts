@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { Command } from "commander";
-import { Effect } from "effect";
-import { DbLive } from "../engine/db-service.js";
+import { readLatestRaydiumSnapshotsReadOnly } from "../engine/db-service.js";
 import { getPrismDbPath } from "../engine/paths.js";
 import {
   getRaydiumPool,
@@ -10,7 +9,6 @@ import {
   type RaydiumPoolTypeFilter,
   type RaydiumSortField,
 } from "../engine/raydium-market-service.js";
-import { DbService } from "../engine/services.js";
 import type { RaydiumPoolSnapshot, RaydiumVenue } from "../engine/types.js";
 
 /**
@@ -214,23 +212,15 @@ function fail(message: string, json: boolean): never {
   process.exit(1);
 }
 
-async function loadStoredSnapshots(limit: number): Promise<ReadonlyArray<RaydiumPoolSnapshot>> {
+async function loadStoredSnapshots(
+  limit: number,
+  address: string | undefined,
+): Promise<ReadonlyArray<RaydiumPoolSnapshot>> {
   const dbPath = process.env.SQLITE_DB_PATH ?? getPrismDbPath();
   if (!existsSync(dbPath)) return [];
-  const program = Effect.gen(function* () {
-    const db = yield* DbService;
-    return yield* db.getLatestRaydiumSnapshots(limit);
-  });
-  return Effect.runPromise(Effect.provide(program, DbLive(dbPath)));
-}
-
-function filterStoredByAddress(
-  snapshots: ReadonlyArray<RaydiumPoolSnapshot>,
-  address: string | undefined,
-): ReadonlyArray<RaydiumPoolSnapshot> {
-  if (address === undefined) return snapshots;
-  const normalized = address.trim();
-  return snapshots.filter((snapshot) => snapshot.poolAddress === normalized);
+  return address === undefined
+    ? readLatestRaydiumSnapshotsReadOnly(dbPath, { limit })
+    : readLatestRaydiumSnapshotsReadOnly(dbPath, { poolAddress: address.trim() });
 }
 
 async function runStored(
@@ -238,8 +228,7 @@ async function runStored(
   top: number,
   options: CliOptions,
 ): Promise<void> {
-  const limit = address === undefined ? top : 100;
-  const stored = filterStoredByAddress(await loadStoredSnapshots(limit), address);
+  const stored = await loadStoredSnapshots(top, address);
   if (address !== undefined && stored.length === 0) {
     fail(`no stored Raydium snapshot for ${address}`, options.json === true);
   }

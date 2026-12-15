@@ -1,5 +1,5 @@
 import { Effect, Layer } from "effect";
-import type { Database, SQLQueryBindings } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { createDatabase, hasVecMemoryTable } from "./db.js";
 import { getEmbedding } from "./embeddings.js";
 import type {
@@ -1511,76 +1511,82 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         saveRaydiumSnapshot: (snapshot) =>
-          Effect.sync(() => {
-            runOne(
-              db,
-              `INSERT OR REPLACE INTO raydium_pool_snapshots (
-                pool_address, timestamp, protocol, venue, program_id, pool_type, pair_name,
-                token_a_mint, token_a_symbol, token_a_decimals,
-                token_b_mint, token_b_symbol, token_b_decimals,
-                tvl_usd, volume_24h_usd, fees_24h_usd,
-                fee_apr_pct, apr_pct, reward_apr_pct,
-                fee_rate, trade_fee_rate, protocol_fee_rate, fund_fee_rate,
-                tick_spacing, has_dynamic_fee, fee_on, market_id, config_id,
-                price_native, token_a_price_usd, token_b_price_usd,
-                pool_created_at_ms, pool_age_hours, pool_age_source, stats_source
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              snapshot.poolAddress,
-              snapshot.timestamp,
-              snapshot.protocol,
-              snapshot.venue,
-              snapshot.programId,
-              snapshot.poolType,
-              snapshot.pairName,
-              snapshot.tokenA.mint,
-              snapshot.tokenA.symbol,
-              snapshot.tokenA.decimals,
-              snapshot.tokenB.mint,
-              snapshot.tokenB.symbol,
-              snapshot.tokenB.decimals,
-              snapshot.tvlUsd,
-              snapshot.volume24hUsd,
-              snapshot.fees24hUsd,
-              orNull(snapshot.feeAprPct),
-              orNull(snapshot.aprPct),
-              orNull(snapshot.rewardAprPct),
-              orNull(snapshot.feeRate),
-              orNull(snapshot.tradeFeeRate),
-              orNull(snapshot.protocolFeeRate),
-              orNull(snapshot.fundFeeRate),
-              orNull(snapshot.tickSpacing),
-              writeBooleanColumn(snapshot.hasDynamicFee),
-              orNull(snapshot.feeOn),
-              orNull(snapshot.marketId),
-              orNull(snapshot.configId),
-              orNull(snapshot.priceNative),
-              orNull(snapshot.tokenAPriceUsd),
-              orNull(snapshot.tokenBPriceUsd),
-              orNull(snapshot.poolCreatedAtMs),
-              orNull(snapshot.poolAgeHours),
-              orNull(snapshot.poolAgeSource),
-              snapshot.statsSource,
-            );
+          Effect.try({
+            try: () => {
+              runOne(
+                db,
+                `INSERT OR REPLACE INTO raydium_pool_snapshots (
+                  pool_address, timestamp, protocol, venue, program_id, pool_type, pair_name,
+                  token_a_mint, token_a_symbol, token_a_decimals,
+                  token_b_mint, token_b_symbol, token_b_decimals,
+                  tvl_usd, volume_24h_usd, fees_24h_usd,
+                  fee_apr_pct, apr_pct, reward_apr_pct,
+                  fee_rate, trade_fee_rate, protocol_fee_rate, fund_fee_rate,
+                  tick_spacing, has_dynamic_fee, fee_on, market_id, config_id,
+                  price_native, token_a_price_usd, token_b_price_usd,
+                  pool_created_at_ms, pool_age_hours, pool_age_source, stats_source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                snapshot.poolAddress,
+                snapshot.timestamp,
+                snapshot.protocol,
+                snapshot.venue,
+                snapshot.programId,
+                snapshot.poolType,
+                snapshot.pairName,
+                snapshot.tokenA.mint,
+                snapshot.tokenA.symbol,
+                snapshot.tokenA.decimals,
+                snapshot.tokenB.mint,
+                snapshot.tokenB.symbol,
+                snapshot.tokenB.decimals,
+                snapshot.tvlUsd,
+                snapshot.volume24hUsd,
+                snapshot.fees24hUsd,
+                orNull(snapshot.feeAprPct),
+                orNull(snapshot.aprPct),
+                orNull(snapshot.rewardAprPct),
+                orNull(snapshot.feeRate),
+                orNull(snapshot.tradeFeeRate),
+                orNull(snapshot.protocolFeeRate),
+                orNull(snapshot.fundFeeRate),
+                orNull(snapshot.tickSpacing),
+                writeBooleanColumn(snapshot.hasDynamicFee),
+                orNull(snapshot.feeOn),
+                orNull(snapshot.marketId),
+                orNull(snapshot.configId),
+                orNull(snapshot.priceNative),
+                orNull(snapshot.tokenAPriceUsd),
+                orNull(snapshot.tokenBPriceUsd),
+                orNull(snapshot.poolCreatedAtMs),
+                orNull(snapshot.poolAgeHours),
+                orNull(snapshot.poolAgeSource),
+                snapshot.statsSource,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         getLatestRaydiumSnapshots: (limit) =>
-          Effect.sync(() => {
-            const boundedLimit = Math.max(0, Math.trunc(limit));
-            if (boundedLimit === 0) return [];
-            const rows = queryAll<DbRow>(
-              db,
-              `SELECT r.* FROM raydium_pool_snapshots r
-               JOIN (
-                 SELECT pool_address, MAX(timestamp) AS max_ts
-                 FROM raydium_pool_snapshots
-                 GROUP BY pool_address
-               ) latest
-               ON r.pool_address = latest.pool_address AND r.timestamp = latest.max_ts
-               ORDER BY r.timestamp DESC, r.id DESC
-               LIMIT ?`,
-              boundedLimit,
-            );
-            return rows.map(rowToRaydiumSnapshot);
+          Effect.try({
+            try: () => {
+              const boundedLimit = Math.max(0, Math.trunc(limit));
+              if (boundedLimit === 0) return [];
+              const rows = queryAll<DbRow>(
+                db,
+                `SELECT r.* FROM raydium_pool_snapshots r
+                 JOIN (
+                   SELECT pool_address, MAX(timestamp) AS max_ts
+                   FROM raydium_pool_snapshots
+                   GROUP BY pool_address
+                 ) latest
+                 ON r.pool_address = latest.pool_address AND r.timestamp = latest.max_ts
+                 ORDER BY r.timestamp DESC, r.id DESC
+                 LIMIT ?`,
+                boundedLimit,
+              );
+              return rows.map(rowToRaydiumSnapshot);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         // AX-PERF: scalar projection — no bin_array_json column, no per-row
@@ -1644,18 +1650,21 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         pruneSnapshots: (olderThanMs) =>
-          Effect.sync(() => {
-            const poolChanges = runOne(
-              db,
-              "DELETE FROM pool_snapshots WHERE timestamp < ?",
-              olderThanMs,
-            );
-            const raydiumChanges = runOne(
-              db,
-              "DELETE FROM raydium_pool_snapshots WHERE timestamp < ?",
-              olderThanMs,
-            );
-            return poolChanges + raydiumChanges;
+          Effect.try({
+            try: () => {
+              const poolChanges = runOne(
+                db,
+                "DELETE FROM pool_snapshots WHERE timestamp < ?",
+                olderThanMs,
+              );
+              const raydiumChanges = runOne(
+                db,
+                "DELETE FROM raydium_pool_snapshots WHERE timestamp < ?",
+                olderThanMs,
+              );
+              return poolChanges + raydiumChanges;
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         pruneAudit: (olderThanMs) =>
@@ -2894,6 +2903,54 @@ function rowToRaydiumSnapshot(row: DbRow): RaydiumPoolSnapshot {
     poolAgeSource: nullableTextColumn(row.pool_age_source),
     statsSource: textColumn(row.stats_source, "raydium-api-v3"),
   };
+}
+
+/**
+ * Read persisted Raydium snapshots directly from an existing SQLite file
+ * WITHOUT migrations, WAL switching, chmod, or any write. Used by the CLI
+ * `--stored` path. A missing table (pre-v41 database) returns [].
+ */
+export function readLatestRaydiumSnapshotsReadOnly(
+  dbPath: string,
+  options: { readonly limit?: number; readonly poolAddress?: string } = {},
+): ReadonlyArray<RaydiumPoolSnapshot> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const table = queryOne<{ name: string }>(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'raydium_pool_snapshots'",
+    );
+    if (table === null) return [];
+    if (options.poolAddress !== undefined) {
+      const row = queryOne<DbRow>(
+        db,
+        `SELECT * FROM raydium_pool_snapshots
+         WHERE pool_address = ?
+         ORDER BY timestamp DESC, id DESC
+         LIMIT 1`,
+        options.poolAddress,
+      );
+      return row === null ? [] : [rowToRaydiumSnapshot(row)];
+    }
+    const boundedLimit = Math.max(0, Math.trunc(options.limit ?? 100));
+    if (boundedLimit === 0) return [];
+    const rows = queryAll<DbRow>(
+      db,
+      `SELECT r.* FROM raydium_pool_snapshots r
+       JOIN (
+         SELECT pool_address, MAX(timestamp) AS max_ts
+         FROM raydium_pool_snapshots
+         GROUP BY pool_address
+       ) latest
+       ON r.pool_address = latest.pool_address AND r.timestamp = latest.max_ts
+       ORDER BY r.timestamp DESC, r.id DESC
+       LIMIT ?`,
+      boundedLimit,
+    );
+    return rows.map(rowToRaydiumSnapshot);
+  } finally {
+    db.close();
+  }
 }
 
 function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {

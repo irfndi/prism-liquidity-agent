@@ -356,6 +356,32 @@ describe("DexScreener metadata enrichment", () => {
     expect(enriched.tokenBPriceUsd).toBeNull();
   });
 
+  it("requires both base and quote mints to match before assigning USD prices", () => {
+    const base = parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!;
+    const meta = parseDexscreenerPairsMetadata(
+      dexPairsEnvelope([
+        {
+          ...RBLX_SOL_DEX_PAIR,
+          baseToken: { address: RBLX_SOL_CLMM_POOL.mintA.address },
+          quoteToken: { address: "SomeOtherQuoteMint" },
+          priceUsd: "10",
+          priceNative: "2",
+        },
+      ]),
+    ).get(RBLX_SOL_CLMM_POOL.id)!;
+    const enriched = applyDexscreenerMetadata(base, meta);
+    expect(enriched.tokenAPriceUsd).toBeNull();
+    expect(enriched.tokenBPriceUsd).toBeNull();
+
+    const reverseMismatch = applyDexscreenerMetadata(base, {
+      ...meta,
+      baseMint: RBLX_SOL_CLMM_POOL.mintB.address,
+      quoteMint: "SomeOtherQuoteMint",
+    });
+    expect(reverseMismatch.tokenAPriceUsd).toBeNull();
+    expect(reverseMismatch.tokenBPriceUsd).toBeNull();
+  });
+
   it("maps an observation to the flat persisted snapshot shape", () => {
     const pool = parseRaydiumPool(RBLX_SOL_CLMM_POOL, FIXED_OBSERVED_AT)!;
     const snapshot = toRaydiumPoolSnapshot(pool);
@@ -509,6 +535,58 @@ describe("getRaydiumTopPools / getRaydiumPool (paced, cached, fail-open)", () =>
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(await getRaydiumPool("BreakerPool4", { fetchImpl })).toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("records logical envelope failures toward the 30s breaker and resets on a valid empty array", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-15T00:00:00Z"));
+      let mode: "fail" | "empty" = "fail";
+      const fetchImpl = vi.fn(() =>
+        Promise.resolve(
+          jsonResponse(mode === "empty" ? raydiumIdsEnvelope([]) : { success: false, msg: "bad" }),
+        ),
+      );
+      for (const address of ["EnvPool1", "EnvPool2"]) {
+        expect(await getRaydiumPool(address, { fetchImpl })).toBeNull();
+      }
+      mode = "empty";
+      expect(await getRaydiumPool("EnvPoolEmpty", { fetchImpl })).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      mode = "fail";
+      expect(await getRaydiumPool("EnvPool3", { fetchImpl })).toBeNull();
+      expect(await getRaydiumPool("EnvPool4", { fetchImpl })).toBeNull();
+      expect(await getRaydiumPool("EnvPool5", { fetchImpl })).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(6);
+      expect(await getRaydiumPool("EnvPool6", { fetchImpl })).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(6);
+      vi.setSystemTime(Date.now() + 29_999);
+      expect(await getRaydiumPool("EnvPool7", { fetchImpl })).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(6);
+      vi.setSystemTime(Date.now() + 2);
+      expect(await getRaydiumPool("EnvPool8", { fetchImpl })).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("redacts provider URL credentials and exception URLs from warnings", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const secretUrl = "https://alice:s3cret@example.invalid";
+    const fetchImpl: FetchLike = (input) =>
+      Promise.reject(new Error(`connect failed for ${urlOf(input)}`));
+    expect(await getRaydiumPool("CredentialPool", { baseUrl: secretUrl, fetchImpl })).toBeNull();
+    const logged = warn.mock.calls
+      .flat()
+      .map((part) =>
+        Object.prototype.toString.call(part) === "[object String]" ? part : JSON.stringify(part),
+      )
+      .join("\n");
+    expect(logged).toContain("https://example.invalid");
+    expect(logged).not.toContain("alice");
+    expect(logged).not.toContain("s3cret");
   });
 
   it("paces consecutive Raydium requests", async () => {

@@ -56,6 +56,8 @@ const REQUEST_CACHE_TTL_MS = 10_000;
 const MAX_OBSERVATION_CACHE_ENTRIES = 500;
 const MAX_LIST_CACHE_ENTRIES = 50;
 const DEXSCREENER_BATCH_SIZE = 30;
+const RAYDIUM_BREAKER_FAILURE_THRESHOLD = 3;
+const RAYDIUM_BREAKER_OPEN_MS = 30_000;
 const DEXSCREENER_BREAKER_FAILURE_THRESHOLD = 3;
 const DEXSCREENER_BREAKER_OPEN_MS = 60_000;
 
@@ -491,11 +493,18 @@ export function parseRaydiumPool<T>(
 }
 
 function parseRaydiumEnvelope<T>(raw: T): RawRaydiumEnvelope | null {
-  if (!isNonNullObject(raw)) return null;
+  if (!isNonNullObject(raw)) {
+    logger.warn("Raydium response envelope dropped: payload is not an object");
+    return null;
+  }
   // SAFETY: isNonNullObject established a record-shaped external envelope.
   const envelope = raw as RawRaydiumEnvelope;
   const success = readBoolean(envelope.success);
-  return success === true ? envelope : null;
+  if (success !== true) {
+    logger.warn("Raydium response envelope dropped: success is not true");
+    return null;
+  }
+  return envelope;
 }
 
 /**
@@ -509,7 +518,7 @@ export function parseRaydiumPoolIdsResponse<T>(
 ): ReadonlyArray<RaydiumPoolObservation> | null {
   const envelope = parseRaydiumEnvelope(raw);
   if (envelope === null) return null;
-  return parsePoolArrayAt(envelope.data, observedAtMs);
+  return parsePoolArrayAt(envelope.data, observedAtMs, "ids");
 }
 
 /**
@@ -522,22 +531,44 @@ export function parseRaydiumPoolListResponse<T>(
   observedAtMs: number = Date.now(),
 ): ReadonlyArray<RaydiumPoolObservation> | null {
   const envelope = parseRaydiumEnvelope(raw);
-  if (envelope === null || !isNonNullObject(envelope.data)) return null;
+  if (envelope === null) return null;
+  if (!isNonNullObject(envelope.data)) {
+    logger.warn("Raydium list response dropped: data is not an object");
+    return null;
+  }
   // SAFETY: isNonNullObject established the list data object; `data` is the
   // only field needed and is shape-checked by parsePoolArrayAt.
   const listData = envelope.data as RawRaydiumListData;
-  return parsePoolArrayAt(listData.data, observedAtMs);
+  return parsePoolArrayAt(listData.data, observedAtMs, "list");
 }
 
 function parsePoolArrayAt<T>(
   raw: T,
   observedAtMs: number,
+  source: "ids" | "list",
 ): ReadonlyArray<RaydiumPoolObservation> | null {
-  if (!Array.isArray(raw)) return null;
-  return raw.flatMap((entry) => {
+  if (!Array.isArray(raw)) {
+    logger.warn("Raydium response dropped: data rows are not an array", { source });
+    return null;
+  }
+  const pools: RaydiumPoolObservation[] = [];
+  let dropped = 0;
+  for (const entry of raw) {
     const parsed = parseRaydiumPool(entry, observedAtMs);
-    return parsed === null ? [] : [parsed];
-  });
+    if (parsed === null) {
+      dropped += 1;
+    } else {
+      pools.push(parsed);
+    }
+  }
+  if (dropped > 0) {
+    logger.warn("Raydium response dropped malformed pool rows", {
+      source,
+      dropped,
+      total: raw.length,
+    });
+  }
+  return pools;
 }
 
 // ─── DexScreener metadata (pool age + token USD prices) ─────────────────────
@@ -576,13 +607,30 @@ export function parseDexscreenerPairsMetadata<T>(
   raw: T,
 ): ReadonlyMap<string, DexscreenerPairMetadata> {
   const result = new Map<string, DexscreenerPairMetadata>();
-  if (!isNonNullObject(raw)) return result;
+  if (!isNonNullObject(raw)) {
+    logger.warn("DexScreener metadata dropped: payload is not an object");
+    return result;
+  }
   // SAFETY: isNonNullObject established a record-shaped DexScreener response.
   const response = raw as RawDexResponse;
-  if (!Array.isArray(response.pairs)) return result;
+  if (!Array.isArray(response.pairs)) {
+    logger.warn("DexScreener metadata dropped: pairs is not an array");
+    return result;
+  }
+  let dropped = 0;
   for (const entry of response.pairs) {
     const parsed = parseDexPair(entry);
-    if (parsed !== null) result.set(parsed.poolAddress, parsed);
+    if (parsed !== null) {
+      result.set(parsed.poolAddress, parsed);
+    } else {
+      dropped += 1;
+    }
+  }
+  if (dropped > 0) {
+    logger.warn("DexScreener metadata dropped malformed pairs", {
+      dropped,
+      total: response.pairs.length,
+    });
   }
   return result;
 }
@@ -593,10 +641,10 @@ function tokenUsdPrices(
 ): TokenUsdPrices {
   if (meta.priceUsd === null) return { tokenAPriceUsd: null, tokenBPriceUsd: null };
   const derivedQuote = meta.priceNative !== null ? meta.priceUsd / meta.priceNative : null;
-  if (meta.baseMint === observation.tokenA.mint) {
+  if (meta.baseMint === observation.tokenA.mint && meta.quoteMint === observation.tokenB.mint) {
     return { tokenAPriceUsd: meta.priceUsd, tokenBPriceUsd: derivedQuote };
   }
-  if (meta.baseMint === observation.tokenB.mint) {
+  if (meta.baseMint === observation.tokenB.mint && meta.quoteMint === observation.tokenA.mint) {
     return { tokenBPriceUsd: meta.priceUsd, tokenAPriceUsd: derivedQuote };
   }
   return { tokenAPriceUsd: null, tokenBPriceUsd: null };
@@ -674,7 +722,10 @@ function snapshotToken(token: RaydiumTokenInfo): RaydiumSnapshotToken {
 
 const raydiumPacer = new RequestPacer(DEFAULT_REQUEST_INTERVAL_MS);
 const dexPacer = new RequestPacer(DEX_REQUEST_INTERVAL_MS);
-const raydiumBreaker = new PublicProviderBreaker(3, 60_000);
+const raydiumBreaker = new PublicProviderBreaker(
+  RAYDIUM_BREAKER_FAILURE_THRESHOLD,
+  RAYDIUM_BREAKER_OPEN_MS,
+);
 const dexBreaker = new PublicProviderBreaker(
   DEXSCREENER_BREAKER_FAILURE_THRESHOLD,
   DEXSCREENER_BREAKER_OPEN_MS,
@@ -729,6 +780,27 @@ function resolveDexBaseUrl(configured: string | undefined): string {
 
 // ─── Fetch layer (fail-open) ─────────────────────────────────────────────────
 
+function sanitizeProviderOrigin(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return "unknown-provider";
+  }
+}
+
+function sanitizeErrorForLog<T>(err: T): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/(\/\/)[^/@\s]+@/g, "$1").slice(0, 300);
+}
+
+function hasDexPairsArray<T>(raw: T): boolean {
+  if (!isNonNullObject(raw)) return false;
+  // SAFETY: isNonNullObject established a record-shaped DexScreener payload.
+  const response = raw as RawDexResponse;
+  return Array.isArray(response.pairs);
+}
+
 async function requestRaydiumEnvelope(
   url: string,
   timeoutMs: number,
@@ -736,6 +808,7 @@ async function requestRaydiumEnvelope(
 ): Promise<RawRaydiumEnvelope | null> {
   if (!raydiumBreaker.canTry()) return null;
   await raydiumPacer.wait();
+  const origin = sanitizeProviderOrigin(url);
   try {
     const response = await fetchImpl(url, {
       signal: AbortSignal.timeout(timeoutMs),
@@ -744,7 +817,7 @@ async function requestRaydiumEnvelope(
     if (!response.ok) {
       raydiumBreaker.recordFailure();
       logger.warn("Raydium API unavailable — returning no market data", {
-        url,
+        origin,
         status: response.status,
       });
       return null;
@@ -752,18 +825,17 @@ async function requestRaydiumEnvelope(
     const body: unknown = await response.json();
     if (!isNonNullObject(body)) {
       raydiumBreaker.recordFailure();
-      logger.warn("Raydium API returned a non-object payload", { url });
+      logger.warn("Raydium API returned a non-object payload", { origin });
       return null;
     }
-    raydiumBreaker.recordSuccess();
     // SAFETY: the non-null object check above establishes the envelope shape;
-    // parseRaydiumEnvelope validates success/data fields defensively.
+    // the caller validates success/data and records breaker success/failure.
     return body as RawRaydiumEnvelope;
   } catch (err) {
     raydiumBreaker.recordFailure();
     logger.warn("Raydium API request failed — returning no market data", {
-      url,
-      error: err instanceof Error ? err.message : String(err),
+      origin,
+      error: sanitizeErrorForLog(err),
     });
     return null;
   }
@@ -789,12 +861,19 @@ async function requestDexPairs(
       return new Map();
     }
     const body: unknown = await response.json();
+    if (!hasDexPairsArray(body)) {
+      dexBreaker.recordFailure();
+      logger.warn(
+        "DexScreener metadata returned a malformed payload — keeping Raydium-only fields",
+      );
+      return new Map();
+    }
     dexBreaker.recordSuccess();
     return parseDexscreenerPairsMetadata(body);
   } catch (err) {
     dexBreaker.recordFailure();
     logger.warn("DexScreener metadata request failed — keeping Raydium-only fields", {
-      error: err instanceof Error ? err.message : String(err),
+      error: sanitizeErrorForLog(err),
     });
     return new Map();
   }
@@ -871,7 +950,12 @@ export async function getRaydiumPool(
     );
     if (envelope === null) return null;
     const parsed = parseRaydiumPoolIdsResponse(envelope, observedAtMs);
-    const pool = parsed?.[0] ?? null;
+    if (parsed === null) {
+      raydiumBreaker.recordFailure();
+      return null;
+    }
+    raydiumBreaker.recordSuccess();
+    const pool = parsed[0] ?? null;
     if (pool === null) return null;
     const [enriched] = await enrichObservations([pool], options);
     if (enriched === undefined) return null;
@@ -909,7 +993,11 @@ export async function getRaydiumTopPools(
     );
     if (envelope === null) return null;
     const parsed = parseRaydiumPoolListResponse(envelope, observedAtMs);
-    if (parsed === null) return null;
+    if (parsed === null) {
+      raydiumBreaker.recordFailure();
+      return null;
+    }
+    raydiumBreaker.recordSuccess();
     const enriched = await enrichObservations(parsed, options);
     listCache.set(cacheKey, enriched, OBSERVATION_CACHE_TTL_MS);
     return enriched;
