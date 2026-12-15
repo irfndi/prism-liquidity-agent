@@ -43,6 +43,14 @@ Classification is by code default + shipped-profile evidence, not by flag name:
 - **MARKET_SCAN_ROTATION — profile-selected via `profiles/paper-rotation.toml`**:
   wired in code but previously had no copyable profile; the rotation profile
   (runner chassis + `MARKET_SCAN_ROTATION_ENABLED=true`) is now the staged trial.
+- **Bid-ask live-lane toolkit — profile-selected via `profiles/live-bidask.toml`**:
+  bid-ask flip-up (`BIDASK_FLIP_*`), bonus-stage token-side hold (`BONUS_STAGE_*`),
+  TP re-arm (`TP_REARM_*`), the short-window volume hot trigger
+  (`HOT_WINDOW_MIN_VOLUME_1M_USD` / `HOT_WINDOW_MIN_VOLUME_5M_USD`), and the
+  per-lane hot entry shape (`HOT_WINDOW_ENTRY_STRATEGY_TYPE`). All ship OFF/default
+  except the hot entry shape (`spot`) so existing profiles keep their behavior;
+  the profile is paper-first (flip `PAPER_TRADING=false` in `.env` only after the
+  paper book is halt-green).
 - **Legacy discovery is superseded plumbing** — `ENABLE_POOL_DISCOVERY` +
   blank-watchlist discovery remains only as the fallen-angel prerequisite above
   and the migration conversion source; market-scan is the mass discovery path.
@@ -285,6 +293,22 @@ that profile vs the mass features above).
 | `HOT_WINDOW_MIN_SHARE_PCT` | `0.005` | See `engine/config-service.ts` |
 | `HOT_WINDOW_PRINTING_RATIO_1H` | `1` | See `engine/config-service.ts` |
 | `HOT_WINDOW_REENTRY_BLOCK_MS` | `3600000` | Hot re-entry block after a losing hot close on the same pool (actualized realized counts; 0 disables). |
+| `HOT_WINDOW_ENTRY_STRATEGY_TYPE` | `spot` | Deposit shape for hot-window entries (`spot` \| `curve` \| `bidask`). |
+| `HOT_WINDOW_MIN_VOLUME_1M_USD` | `0` | Absolute 1m traded-volume floor for the short-window hot trigger (USD; 0 disables; used with the 5m floor). |
+| `HOT_WINDOW_MIN_VOLUME_5M_USD` | `0` | Absolute 5m traded-volume floor for the short-window hot trigger (USD; 0 disables). |
+| `BIDASK_FLIP_ENABLED` | `false` | Bid-ask flip-up lane: on an OOR-below bid-ask position, withdraw the token bag and re-list bid-ask asks above market. |
+| `BIDASK_FLIP_HALF_WIDTH_BINS` | `0` | Override half-width (bins) for the flip range; 0 uses the resolved range half-width. |
+| `BIDASK_FLIP_GAP_BINS` | `1` | Bins cleared above the active bin for the flip ask ladder. |
+| `BIDASK_FLIP_MIN_FEE_DENSITY` | `0` | Minimum measured fee density per day (fees24h/tvl) required to flip; 0 disables. |
+| `BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT` | `0.25` | Block flips when known ~24h price change is at/below −this fraction; 0 disables. |
+| `BIDASK_FLIP_COOLDOWN_MS` | `1800000` | Minimum time between flips on a position (ms). |
+| `BONUS_STAGE_ENABLED` | `false` | Bonus-stage lane: hold the token side on an OOR-below bid-ask position touching supertrend/support (time-boxed + invalidation stop). |
+| `BONUS_STAGE_MAX_HOLD_MS` | `14400000` | Maximum bonus-stage hold from first trigger (ms). |
+| `BONUS_STAGE_INVALIDATION_STOP_PCT` | `0.08` | Invalidate the bonus stage when price falls this fraction below support. |
+| `BONUS_STAGE_SUPPORT_TOLERANCE_PCT` | `0.02` | Relative tolerance around supertrend/support considered touching. |
+| `TP_REARM_ENABLED` | `false` | TP re-arm: a take-profit exit skips the pool cooldown and arms a below-market single-sided quote bid ladder for the next ENTER. |
+| `TP_REARM_WINDOW_MS` | `3600000` | How long a TP re-arm stamp stays valid (ms). |
+| `TP_REARM_DIP_PCT` | `0.03` | Below-market dip fraction for the re-arm range. |
 | `LAUNCH_EXECUTION_ENABLED` | `false` | See `engine/config-service.ts` |
 | `LAUNCH_EXIT_DRAWDOWN_PCT` | `0.25` | See `engine/config-service.ts` |
 | `LAUNCH_MAX_OPEN_POSITIONS` | `3` | See `engine/config-service.ts` |

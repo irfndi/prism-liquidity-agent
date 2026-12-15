@@ -51,8 +51,8 @@ describe("shipped profiles vs config-service", () => {
   it("every profile key is read by config-service (no dead knobs)", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
-    // Non-vacuous: the nine shipped TOML profiles actually parse entries.
-    expect(profileFiles()).toHaveLength(9);
+    // Non-vacuous: the ten shipped TOML profiles actually parse entries.
+    expect(profileFiles()).toHaveLength(10);
     for (const rel of profileFiles()) {
       expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
     }
@@ -105,6 +105,22 @@ describe("shipped profiles vs config-service", () => {
   it("autonomous-shadow profile pins shadow mode explicitly", () => {
     const entries = parseProfile("profiles/paper-autonomous-shadow.toml");
     expect(entries.get("AUTONOMOUS_TOKEN_MODE")).toBe("shadow");
+  });
+
+  it("live-bidask profile selects the bid-ask + flip + bonus-stage + short-volume lanes", () => {
+    const entries = parseProfile("profiles/live-bidask.toml");
+    expect(entries.get("ENTRY_STRATEGY_TYPE")).toBe("bidask");
+    expect(entries.get("HOT_WINDOW_ENTRY_STRATEGY_TYPE")).toBe("spot");
+    expect(entries.get("BIDASK_FLIP_ENABLED")).toBe("true");
+    expect(entries.get("BONUS_STAGE_ENABLED")).toBe("true");
+    expect(entries.get("TP_REARM_ENABLED")).toBe("true");
+    expect(entries.get("HOT_WINDOW_ENABLED")).toBe("true");
+    expect(Number(entries.get("HOT_WINDOW_MIN_VOLUME_1M_USD"))).toBe(50_000);
+    expect(Number(entries.get("HOT_WINDOW_MIN_VOLUME_5M_USD"))).toBe(200_000);
+    expect(entries.get("LAUNCH_RUNNER_SCALE_IN_ENABLED")).toBe("false");
+    expect(entries.get("LAUNCH_WINNER_SCALE_IN_ENABLED")).toBe("false");
+    expect(entries.get("ENABLE_SNAPSHOT_CAPTURE")).toBe("true");
+    expect(entries.get("PAPER_TRADING")).toBeUndefined();
   });
 
   it("sol-bid research profile is paper-only and selects the deep-bid lane", () => {

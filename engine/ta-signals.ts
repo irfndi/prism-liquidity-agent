@@ -101,16 +101,22 @@ function ratchetSupertrendBands(
   };
 }
 
+export interface SupertrendState {
+  readonly direction: SupertrendDirection;
+  /** Active supertrend line: lower band when up (support), upper when down (resistance). */
+  readonly value: number;
+}
+
 /**
- * Supertrend direction at the last bar (Wilder ATR, ratcheting bands).
- * Highs/lows optional: with closes only, H=L=C and TR degrades to |Δclose|.
- * Null below warmup or on junk/mismatched lengths.
+ * Supertrend direction + active line at the last bar (Wilder ATR, ratcheting
+ * bands). Highs/lows optional: with closes only, H=L=C and TR degrades to
+ * |Δclose|. Null below warmup or on junk/mismatched lengths.
  */
-export function computeSupertrendDirection(
+export function computeSupertrendState(
   closes: readonly number[],
   highs?: readonly number[],
   lows?: readonly number[],
-): SupertrendDirection | null {
+): SupertrendState | null {
   const bars = resolveSupertrendBars(closes, highs, lows);
   if (bars === null) return null;
   const period = SUPER_TREND_PERIOD;
@@ -143,7 +149,22 @@ export function computeSupertrendDirection(
     else if (close < finalLower) direction = "down";
     // Inside the ratcheted bands: carry the prior direction.
   }
-  return direction;
+  const value = direction === "up" ? finalLower : finalUpper;
+  if (!Number.isFinite(value)) return null;
+  return { direction, value };
+}
+
+/**
+ * Supertrend direction at the last bar (Wilder ATR, ratcheting bands).
+ * Highs/lows optional: with closes only, H=L=C and TR degrades to |Δclose|.
+ * Null below warmup or on junk/mismatched lengths.
+ */
+export function computeSupertrendDirection(
+  closes: readonly number[],
+  highs?: readonly number[],
+  lows?: readonly number[],
+): SupertrendDirection | null {
+  return computeSupertrendState(closes, highs, lows)?.direction ?? null;
 }
 
 /**

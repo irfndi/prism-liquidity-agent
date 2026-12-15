@@ -779,6 +779,43 @@ export interface AppConfig {
    *  Default 1h; 0 disables. Evaluated at ENTER from the closed row, so
    *  settlement-actualized losses count. */
   readonly hotWindowReentryBlockMs?: number;
+  /** Deposit shape for hot-window entries (spot | curve | bidask). Default spot. */
+  readonly hotWindowEntryStrategyType?: "spot" | "curve" | "bidask";
+  /** Absolute 1m traded-volume floor for the short-window hot trigger (USD;
+   *  0 disables). Used with HOT_WINDOW_MIN_VOLUME_5M_USD. */
+  readonly hotWindowMinVolume1mUsd?: number;
+  /** Absolute 5m traded-volume floor for the short-window hot trigger (USD;
+   *  0 disables). */
+  readonly hotWindowMinVolume5mUsd?: number;
+  /** Bid-ask flip-up lane: on an OOR-below bid-ask position, withdraw the token
+   *  bag and re-list bid-ask asks above market. Default false. */
+  readonly bidaskFlipEnabled?: boolean;
+  /** Override half-width (bins) for the flip range; 0 = resolved range half-width. */
+  readonly bidaskFlipHalfWidthBins?: number;
+  /** Bins cleared above the active bin for the flip ask ladder. Default 1. */
+  readonly bidaskFlipGapBins?: number;
+  /** Minimum measured fee density per day (fees24h/tvl) required to flip; 0 = off. */
+  readonly bidaskFlipMinFeeDensity?: number;
+  /** Block flips when known ~24h price change is at/below −this fraction; 0 = off. */
+  readonly bidaskFlipMaxDrawdown24hPct?: number;
+  /** Minimum time between flips on a position (ms). Default 30 min. */
+  readonly bidaskFlipCooldownMs?: number;
+  /** Bonus-stage lane: hold the token side on an OOR-below bid-ask position
+   *  touching supertrend/support, with a time-box + invalidation stop. */
+  readonly bonusStageEnabled?: boolean;
+  /** Maximum bonus-stage hold from first trigger (ms). Default 4h. */
+  readonly bonusStageMaxHoldMs?: number;
+  /** Invalidate bonus stage when price falls this fraction below support. */
+  readonly bonusStageInvalidationStopPct?: number;
+  /** Relative tolerance around supertrend/support considered "touching". */
+  readonly bonusStageSupportTolerancePct?: number;
+  /** TP re-arm: after a take-profit EXIT, skip the pool cooldown and re-arm a
+   *  below-market single-sided quote bid ladder on the next ENTER. */
+  readonly tpRearmEnabled?: boolean;
+  /** How long a TP re-arm stamp stays valid (ms). Default 1h. */
+  readonly tpRearmWindowMs?: number;
+  /** Below-market dip fraction for the re-arm range. Default 0.03. */
+  readonly tpRearmDipPct?: number;
   /** Volume-decay exit: exit when current 1h fees fall below this fraction
    *  of the position's observed peak. Default 0.1 (10%). */
   readonly launchVolumeDecayExitPct?: number;
@@ -1370,6 +1407,16 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "AUTO_SWAP_ENTRY",
   "AUTO_UPDATE",
   "BACKTEST_TOLERATE_EMPTY_BINS",
+  "BIDASK_FLIP_COOLDOWN_MS",
+  "BIDASK_FLIP_ENABLED",
+  "BIDASK_FLIP_GAP_BINS",
+  "BIDASK_FLIP_HALF_WIDTH_BINS",
+  "BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT",
+  "BIDASK_FLIP_MIN_FEE_DENSITY",
+  "BONUS_STAGE_ENABLED",
+  "BONUS_STAGE_INVALIDATION_STOP_PCT",
+  "BONUS_STAGE_MAX_HOLD_MS",
+  "BONUS_STAGE_SUPPORT_TOLERANCE_PCT",
   "CANDIDATE_MIN_HEALTHY_SCANS",
   "CANDIDATE_MIN_OBSERVATION_MS",
   "CANDIDATE_MIN_POOL_AGE_MS",
@@ -1462,6 +1509,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "HOT_WINDOW_DAILY_LOSS_HALT_USD",
   "HOT_WINDOW_ENABLED",
   "HOT_WINDOW_ENTRY_SIZE_USD",
+  "HOT_WINDOW_ENTRY_STRATEGY_TYPE",
   "HOT_WINDOW_HOLD_MAX_MS",
   "HOT_WINDOW_MAX_OPEN",
   "HOT_WINDOW_MAX_POOL_TVL_USD",
@@ -1469,6 +1517,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "HOT_WINDOW_MAX_TRIPS_PER_DAY",
   "HOT_WINDOW_MIN_POOL_TVL_USD",
   "HOT_WINDOW_MIN_SHARE_PCT",
+  "HOT_WINDOW_MIN_VOLUME_1M_USD",
+  "HOT_WINDOW_MIN_VOLUME_5M_USD",
   "HOT_WINDOW_PRINTING_RATIO_1H",
   "HOT_WINDOW_REENTRY_BLOCK_MS",
   "IDLE_REDEPLOY_ENABLED",
@@ -1717,6 +1767,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TOXIC_GAP_ENABLED",
   "TOXIC_GAP_EXCESS_THRESHOLD_BPS",
   "TOXIC_GAP_MAX_REFERENCE_AGE_MS",
+  "TP_REARM_DIP_PCT",
+  "TP_REARM_ENABLED",
+  "TP_REARM_WINDOW_MS",
   "TRAILING_STOP_CONFIRM_CYCLES",
   "TRAILING_STOP_PCT",
   "TVL_DROP_EXIT_PCT",
@@ -3799,6 +3852,70 @@ const loadConfig = Effect.gen(function* () {
     3_600_000,
     86_400_000,
   );
+  const hotWindowEntryStrategyType = yield* validatedEnum(
+    "HOT_WINDOW_ENTRY_STRATEGY_TYPE",
+    ["spot", "curve", "bidask"] as const,
+    "spot",
+  );
+  const hotWindowMinVolume1mUsd = yield* validatedNumber(
+    "HOT_WINDOW_MIN_VOLUME_1M_USD",
+    0,
+    0,
+    10_000_000,
+  );
+  const hotWindowMinVolume5mUsd = yield* validatedNumber(
+    "HOT_WINDOW_MIN_VOLUME_5M_USD",
+    0,
+    0,
+    100_000_000,
+  );
+
+  // ── Bid-ask flip-up / bonus-stage / TP re-arm lanes ─────────────────────
+  const bidaskFlipEnabled = yield* validatedBoolean("BIDASK_FLIP_ENABLED", false);
+  const bidaskFlipHalfWidthBins = Math.floor(
+    yield* validatedNumber("BIDASK_FLIP_HALF_WIDTH_BINS", 0, 0, 100),
+  );
+  const bidaskFlipGapBins = Math.floor(yield* validatedNumber("BIDASK_FLIP_GAP_BINS", 1, 1, 50));
+  const bidaskFlipMinFeeDensity = yield* validatedNumber("BIDASK_FLIP_MIN_FEE_DENSITY", 0, 0, 1);
+  const bidaskFlipMaxDrawdown24hPct = yield* validatedNumber(
+    "BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT",
+    0,
+    0.25,
+    1,
+  );
+  const bidaskFlipCooldownMs = yield* validatedNumber(
+    "BIDASK_FLIP_COOLDOWN_MS",
+    0,
+    1_800_000,
+    86_400_000,
+  );
+  const bonusStageEnabled = yield* validatedBoolean("BONUS_STAGE_ENABLED", false);
+  const bonusStageMaxHoldMs = yield* validatedNumber(
+    "BONUS_STAGE_MAX_HOLD_MS",
+    60_000,
+    4 * 60 * 60 * 1000,
+    7 * 86_400_000,
+  );
+  const bonusStageInvalidationStopPct = yield* validatedNumber(
+    "BONUS_STAGE_INVALIDATION_STOP_PCT",
+    0,
+    0.08,
+    0.5,
+  );
+  const bonusStageSupportTolerancePct = yield* validatedNumber(
+    "BONUS_STAGE_SUPPORT_TOLERANCE_PCT",
+    0,
+    0.02,
+    0.2,
+  );
+  const tpRearmEnabled = yield* validatedBoolean("TP_REARM_ENABLED", false);
+  const tpRearmWindowMs = yield* validatedNumber(
+    "TP_REARM_WINDOW_MS",
+    60_000,
+    3_600_000,
+    86_400_000,
+  );
+  const tpRearmDipPct = yield* validatedNumber("TP_REARM_DIP_PCT", 0.001, 0.03, 0.5);
 
   const cfg: AppConfig = {
     walletPrivateKey,
@@ -4023,6 +4140,22 @@ const loadConfig = Effect.gen(function* () {
     hotWindowDailyLossHaltUsd,
     hotWindowMaxOpen,
     hotWindowReentryBlockMs,
+    hotWindowEntryStrategyType,
+    hotWindowMinVolume1mUsd,
+    hotWindowMinVolume5mUsd,
+    bidaskFlipEnabled,
+    bidaskFlipHalfWidthBins,
+    bidaskFlipGapBins,
+    bidaskFlipMinFeeDensity,
+    bidaskFlipMaxDrawdown24hPct,
+    bidaskFlipCooldownMs,
+    bonusStageEnabled,
+    bonusStageMaxHoldMs,
+    bonusStageInvalidationStopPct,
+    bonusStageSupportTolerancePct,
+    tpRearmEnabled,
+    tpRearmWindowMs,
+    tpRearmDipPct,
     deployerBlacklistPath,
     tokenBlacklistPath,
     sqliteDbPath,
