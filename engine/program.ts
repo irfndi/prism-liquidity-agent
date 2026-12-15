@@ -227,6 +227,7 @@ import {
   HttpStatusServerService,
   EntryPrepService,
   MeteoraDatapiService,
+  RaydiumMarketService,
   GeckoTerminalService,
   DexScreenerService,
   PythPriceService,
@@ -254,6 +255,7 @@ import {
 } from "./meteora-datapi-service.js";
 import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
 import { DexScreenerLive } from "./dexscreener-service.js";
+import { RaydiumMarketLive, toRaydiumPoolSnapshot } from "./raydium-market-service.js";
 import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -2095,6 +2097,7 @@ type AllServices =
   | MeteoraDatapiService
   | GeckoTerminalService
   | DexScreenerService
+  | RaydiumMarketService
   | PythPriceService
   | AlertService
   | CopySignalService;
@@ -2197,13 +2200,15 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   const merged11b = Layer.merge(merged11a, meteoraDatapi);
   const merged11c = Layer.merge(merged11b, GeckoTerminalLive);
   const merged11d = Layer.merge(merged11c, DexScreenerLive);
-  const merged11e = Layer.merge(merged11d, pythPrice);
+  const raydiumMarket = Layer.provide(RaydiumMarketLive, configLayer);
+  const merged11e = Layer.merge(merged11d, raydiumMarket);
+  const merged11f = Layer.merge(merged11e, pythPrice);
 
   const agentStateLayer = buildAgentStateLayer();
 
   const httpLayer = resolveHttpLayer(cfg, agentStateLayer);
 
-  const merged13 = Layer.merge(merged11e, agentStateLayer);
+  const merged13 = Layer.merge(merged11f, agentStateLayer);
   const merged15 = Layer.merge(merged13, httpLayer);
 
   const alertDeps = Layer.merge(dbLayer, configLayer);
@@ -7344,6 +7349,10 @@ export const program = Effect.gen(function* () {
   // still scan normally — the service handle is only used when a pool actually
   // needs the dexscreener fallback and the layer provided it.
   const dexscreenerOption = yield* Effect.serviceOption(DexScreenerService);
+  // Read-only Raydium market-data surface: optional like DexScreener so
+  // existing test layers without it still run; when absent the opt-in
+  // observability radar is a no-op. Never consumed by decision/risk code.
+  const raydiumMarketOption = yield* Effect.serviceOption(RaydiumMarketService);
   const alertSvc = yield* AlertService;
   const copySignalsOption = yield* Effect.serviceOption(CopySignalService);
 
@@ -10046,6 +10055,50 @@ export const program = Effect.gen(function* () {
       });
     });
 
+  // ─── Raydium read-only observability radar ─────────────────────────────
+  // When RAYDIUM_RADAR_ENABLED=true, periodically fetch top Raydium pools and
+  // persist normalized observations in the isolated `raydium_pool_snapshots`
+  // table. This is OBSERVABILITY ONLY: it never touches marketScanPools,
+  // launchScanPools, poolsToScan, trackedPositions, risk, or execution.
+  let lastRaydiumRadarAt = 0;
+  const refreshRaydiumRadar = (now: number): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      if (config.raydiumRadarEnabled !== true) return;
+      if (raydiumMarketOption._tag !== "Some") {
+        logger.warn("Raydium radar: service not provided — skipping read-only refresh");
+        return;
+      }
+      const intervalMs = Math.max(config.raydiumRadarRefreshIntervalMs ?? 300_000, 10_000);
+      if (now - lastRaydiumRadarAt < intervalMs) return;
+      lastRaydiumRadarAt = now;
+      const topK = Math.trunc(config.raydiumRadarTopK ?? 20);
+      const pools = yield* raydiumMarketOption.value.getTopPools(topK, "all");
+      if (pools.length === 0) {
+        logger.warn("Raydium radar: no pools returned — keeping existing snapshots");
+        return;
+      }
+      for (const pool of pools) {
+        yield* db
+          .saveRaydiumSnapshot(toRaydiumPoolSnapshot(pool))
+          .pipe(Effect.catch(() => Effect.void));
+      }
+      logger.info("Raydium radar", {
+        universe: pools.length,
+        persisted: pools.length,
+        venue: "raydium",
+        top: pools.slice(0, 5).map((pool) => ({
+          pool: pool.poolAddress,
+          pair: pool.pairName,
+          venue: pool.venue,
+          tvlUsd: Math.round(pool.tvlUsd),
+          volume24hUsd: Math.round(pool.volume24hUsd),
+          fees24hUsd: Math.round(pool.fees24hUsd),
+          feeAprPct: pool.feeAprPct,
+          ageHours: pool.poolAgeHours,
+        })),
+      });
+    });
+
   // ─── Rotation metrics (session-scoped) ─────────────────────────────────
   // Counters since process start for the high-frequency-rotation profile:
   // ENTER/EXIT executions and the average age of tracked positions. Logged
@@ -10868,6 +10921,7 @@ export const program = Effect.gen(function* () {
       yield* refreshFallenAngelCandidates(scanCount);
       yield* refreshMarketUniverse(Date.now());
       yield* refreshLaunchScan(Date.now());
+      yield* refreshRaydiumRadar(Date.now());
       // The universe refresh may have rebuilt the market top-K — make the
       // fresh active set visible to the "no pools" check and the scan loop.
       rebuildPoolsToScan();

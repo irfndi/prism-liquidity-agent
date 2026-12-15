@@ -6,6 +6,8 @@ import type {
   MemoryEntry,
   MemoryCategory,
   PoolSnapshot,
+  RaydiumPoolSnapshot,
+  RaydiumVenue,
   BinArray,
   SignalSnapshot,
   SignalWeights,
@@ -1508,6 +1510,79 @@ export const DbLive = (dbPath?: string) =>
             return rows.map((r) => rowToSnapshot(r));
           }),
 
+        saveRaydiumSnapshot: (snapshot) =>
+          Effect.sync(() => {
+            runOne(
+              db,
+              `INSERT OR REPLACE INTO raydium_pool_snapshots (
+                pool_address, timestamp, protocol, venue, program_id, pool_type, pair_name,
+                token_a_mint, token_a_symbol, token_a_decimals,
+                token_b_mint, token_b_symbol, token_b_decimals,
+                tvl_usd, volume_24h_usd, fees_24h_usd,
+                fee_apr_pct, apr_pct, reward_apr_pct,
+                fee_rate, trade_fee_rate, protocol_fee_rate, fund_fee_rate,
+                tick_spacing, has_dynamic_fee, fee_on, market_id, config_id,
+                price_native, token_a_price_usd, token_b_price_usd,
+                pool_created_at_ms, pool_age_hours, pool_age_source, stats_source
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              snapshot.poolAddress,
+              snapshot.timestamp,
+              snapshot.protocol,
+              snapshot.venue,
+              snapshot.programId,
+              snapshot.poolType,
+              snapshot.pairName,
+              snapshot.tokenA.mint,
+              snapshot.tokenA.symbol,
+              snapshot.tokenA.decimals,
+              snapshot.tokenB.mint,
+              snapshot.tokenB.symbol,
+              snapshot.tokenB.decimals,
+              snapshot.tvlUsd,
+              snapshot.volume24hUsd,
+              snapshot.fees24hUsd,
+              orNull(snapshot.feeAprPct),
+              orNull(snapshot.aprPct),
+              orNull(snapshot.rewardAprPct),
+              orNull(snapshot.feeRate),
+              orNull(snapshot.tradeFeeRate),
+              orNull(snapshot.protocolFeeRate),
+              orNull(snapshot.fundFeeRate),
+              orNull(snapshot.tickSpacing),
+              writeBooleanColumn(snapshot.hasDynamicFee),
+              orNull(snapshot.feeOn),
+              orNull(snapshot.marketId),
+              orNull(snapshot.configId),
+              orNull(snapshot.priceNative),
+              orNull(snapshot.tokenAPriceUsd),
+              orNull(snapshot.tokenBPriceUsd),
+              orNull(snapshot.poolCreatedAtMs),
+              orNull(snapshot.poolAgeHours),
+              orNull(snapshot.poolAgeSource),
+              snapshot.statsSource,
+            );
+          }),
+
+        getLatestRaydiumSnapshots: (limit) =>
+          Effect.sync(() => {
+            const boundedLimit = Math.max(0, Math.trunc(limit));
+            if (boundedLimit === 0) return [];
+            const rows = queryAll<DbRow>(
+              db,
+              `SELECT r.* FROM raydium_pool_snapshots r
+               JOIN (
+                 SELECT pool_address, MAX(timestamp) AS max_ts
+                 FROM raydium_pool_snapshots
+                 GROUP BY pool_address
+               ) latest
+               ON r.pool_address = latest.pool_address AND r.timestamp = latest.max_ts
+               ORDER BY r.timestamp DESC, r.id DESC
+               LIMIT ?`,
+              boundedLimit,
+            );
+            return rows.map(rowToRaydiumSnapshot);
+          }),
+
         // AX-PERF: scalar projection — no bin_array_json column, no per-row
         // JSON/BigInt bin parsing. binArray is synthesized light (see
         // DbApi.getLightSnapshots contract).
@@ -1570,9 +1645,17 @@ export const DbLive = (dbPath?: string) =>
 
         pruneSnapshots: (olderThanMs) =>
           Effect.sync(() => {
-            runOne(db, "DELETE FROM pool_snapshots WHERE timestamp < ?", olderThanMs);
-            const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
-            return row?.n ?? 0;
+            const poolChanges = runOne(
+              db,
+              "DELETE FROM pool_snapshots WHERE timestamp < ?",
+              olderThanMs,
+            );
+            const raydiumChanges = runOne(
+              db,
+              "DELETE FROM raydium_pool_snapshots WHERE timestamp < ?",
+              olderThanMs,
+            );
+            return poolChanges + raydiumChanges;
           }),
 
         pruneAudit: (olderThanMs) =>
@@ -2760,6 +2843,57 @@ function rowToPositionEvent(row: DbRow): PositionEventRecord {
 function parseStatsSource(value: string): "datapi" | "geckoterminal" | "heuristic" {
   if (value === "datapi" || value === "geckoterminal" || value === "heuristic") return value;
   return "heuristic";
+}
+
+function parseRaydiumVenue(value: SqlValue | undefined): RaydiumVenue {
+  // SAFETY: every row is written from a validated RaydiumPoolSnapshot venue;
+  // legacy/malformed values cannot reach this dedicated table.
+  return String(value ?? "raydium-clmm") as RaydiumVenue;
+}
+
+function rowToRaydiumSnapshot(row: DbRow): RaydiumPoolSnapshot {
+  return {
+    poolAddress: textColumn(row.pool_address, ""),
+    timestamp: numberColumn(row.timestamp, 0),
+    // SAFETY: the dedicated table is only written with protocol "raydium".
+    protocol: String(row.protocol ?? "raydium") as "raydium",
+    venue: parseRaydiumVenue(row.venue),
+    programId: textColumn(row.program_id, ""),
+    poolType: textColumn(row.pool_type, ""),
+    pairName: textColumn(row.pair_name, ""),
+    tokenA: {
+      mint: textColumn(row.token_a_mint, ""),
+      symbol: textColumn(row.token_a_symbol, ""),
+      decimals: numberColumn(row.token_a_decimals, 0),
+    },
+    tokenB: {
+      mint: textColumn(row.token_b_mint, ""),
+      symbol: textColumn(row.token_b_symbol, ""),
+      decimals: numberColumn(row.token_b_decimals, 0),
+    },
+    tvlUsd: numberColumn(row.tvl_usd, 0),
+    volume24hUsd: numberColumn(row.volume_24h_usd, 0),
+    fees24hUsd: numberColumn(row.fees_24h_usd, 0),
+    feeAprPct: nullableNumberColumn(row.fee_apr_pct),
+    aprPct: nullableNumberColumn(row.apr_pct),
+    rewardAprPct: nullableNumberColumn(row.reward_apr_pct),
+    feeRate: nullableNumberColumn(row.fee_rate),
+    tradeFeeRate: nullableNumberColumn(row.trade_fee_rate),
+    protocolFeeRate: nullableNumberColumn(row.protocol_fee_rate),
+    fundFeeRate: nullableNumberColumn(row.fund_fee_rate),
+    tickSpacing: nullableNumberColumn(row.tick_spacing),
+    hasDynamicFee: nullableBooleanColumn(row.has_dynamic_fee),
+    feeOn: nullableTextColumn(row.fee_on),
+    marketId: nullableTextColumn(row.market_id),
+    configId: nullableTextColumn(row.config_id),
+    priceNative: nullableNumberColumn(row.price_native),
+    tokenAPriceUsd: nullableNumberColumn(row.token_a_price_usd),
+    tokenBPriceUsd: nullableNumberColumn(row.token_b_price_usd),
+    poolCreatedAtMs: nullableNumberColumn(row.pool_created_at_ms),
+    poolAgeHours: nullableNumberColumn(row.pool_age_hours),
+    poolAgeSource: nullableTextColumn(row.pool_age_source),
+    statsSource: textColumn(row.stats_source, "raydium-api-v3"),
+  };
 }
 
 function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {

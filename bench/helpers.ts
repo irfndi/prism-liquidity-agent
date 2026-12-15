@@ -21,12 +21,14 @@ import {
   EntryPrepService,
   MeteoraDatapiService,
   GeckoTerminalService,
+  RaydiumMarketService,
   AlertService,
   type AdapterApi,
   type DbApi,
   type MemoryApi,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
+  type RaydiumMarketApi,
 } from "../engine/services.js";
 
 // ─── Pool & Bin ──────────────────────────────────────────────────────────────
@@ -669,6 +671,8 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getSnapshots: () => unmocked("getSnapshots"),
     getSnapshotPools: () => unmocked("getSnapshotPools"),
     getSnapshotCount: () => unmocked("getSnapshotCount"),
+    saveRaydiumSnapshot: () => unmocked("saveRaydiumSnapshot"),
+    getLatestRaydiumSnapshots: () => unmocked("getLatestRaydiumSnapshots"),
     pruneSnapshots: () => unmocked("pruneSnapshots"),
     pruneAudit: () => unmocked("pruneAudit"),
     saveFeedback: () => unmocked("saveFeedback"),
@@ -752,6 +756,7 @@ export function makeTestLayer(opts: {
   adapter: AdapterApi;
   memoryRecorded?: RecordedMemory[];
   datapi?: MeteoraDatapiApi;
+  raydium?: RaydiumMarketApi;
   configOverrides?: Partial<AppConfig>;
   /** Optional test hook to wrap the in-memory DbApi (e.g. inject failures). */
   wrapDb?: (base: DbApi) => Partial<DbApi>;
@@ -821,6 +826,13 @@ export function makeTestLayer(opts: {
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),
     Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
+    Layer.succeed(
+      RaydiumMarketService,
+      opts.raydium ?? {
+        getPool: () => Effect.succeed(null),
+        getTopPools: () => Effect.succeed([]),
+      },
+    ),
     Layer.succeed(AlertService, {
       sendAlert: () => Effect.void,
       recordFeeClaim: () => Effect.void,

@@ -13,6 +13,7 @@ import type {
   PoolMetrics,
   PoolSnapshot,
   PoolState,
+  RaydiumPoolSnapshot,
   Position,
   PriceDriftContext,
   SignalSnapshot,
@@ -25,6 +26,7 @@ import type {
 import type { PrismStateSnapshot } from "./state-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
+import type { RaydiumPoolObservation, RaydiumPoolTypeFilter } from "./raydium-market-service.js";
 import type { EvolvableThresholds, LaneOutcomeRecord } from "./strategy-service.js";
 import type { ClaimedReward } from "./rewards.js";
 import type { DiscoverPoolsError, EntryPrepError } from "./errors.js";
@@ -876,6 +878,26 @@ export class DexScreenerService extends Context.Service<DexScreenerService, DexS
   "DexScreenerService",
 ) {}
 
+// ─── Raydium Market Service (read-only) ──────────────────────────────────────
+
+/**
+ * Read-only Raydium market-data surface. Consumed ONLY by the opt-in
+ * observability radar (snapshot persistence) and `prism raydium`; never read
+ * by Meteora DLMM decision/risk/execution code. Both methods fail open to
+ * null/[] on any network/parse/provider error.
+ */
+export interface RaydiumMarketApi {
+  readonly getPool: (poolAddress: string) => Effect.Effect<RaydiumPoolObservation | null, never>;
+  readonly getTopPools: (
+    limit: number,
+    poolType?: RaydiumPoolTypeFilter,
+  ) => Effect.Effect<ReadonlyArray<RaydiumPoolObservation>, never>;
+}
+
+export class RaydiumMarketService extends Context.Service<RaydiumMarketService, RaydiumMarketApi>()(
+  "RaydiumMarketService",
+) {}
+
 // ─── Pyth Price Service ──────────────────────────────────────────────────────
 
 export interface PythPriceApi {
@@ -1558,6 +1580,20 @@ export interface DbApi {
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
   readonly getSnapshotPools: () => Effect.Effect<ReadonlyArray<string>, Error>;
   readonly getSnapshotCount: (poolAddress: string) => Effect.Effect<number, Error>;
+  /**
+   * Persist one read-only Raydium observation in the isolated
+   * `raydium_pool_snapshots` table (never `pool_snapshots`, which feeds
+   * Meteora replay/strategy). Keys on (pool_address, timestamp).
+   */
+  readonly saveRaydiumSnapshot: (snapshot: RaydiumPoolSnapshot) => Effect.Effect<void, Error>;
+  /** Latest persisted Raydium snapshot per pool, newest first (bounded by limit). */
+  readonly getLatestRaydiumSnapshots: (
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error>;
+  /**
+   * Delete pool snapshots (Meteora `pool_snapshots` AND isolated
+   * `raydium_pool_snapshots`) older than the cutoff; returns total deleted.
+   */
   readonly pruneSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
   /** Delete audit decision rows older than the cutoff (storage lifecycle). */
   readonly pruneAudit: (olderThanMs: number) => Effect.Effect<number, Error>;

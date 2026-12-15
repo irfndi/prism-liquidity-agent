@@ -1379,6 +1379,65 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // Read-only Raydium observability snapshots kept strictly separate from
+    // Meteora `pool_snapshots`: nothing in the Meteora DLMM decision, replay,
+    // or execution paths reads this table, so a Raydium pool can never enter
+    // the trading loop through snapshot history. Additive table only.
+    version: 41,
+    name: "raydium_pool_snapshots",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS raydium_pool_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pool_address TEXT NOT NULL,
+          timestamp INTEGER NOT NULL,
+          protocol TEXT NOT NULL,
+          venue TEXT NOT NULL,
+          program_id TEXT NOT NULL,
+          pool_type TEXT NOT NULL,
+          pair_name TEXT NOT NULL,
+          token_a_mint TEXT NOT NULL,
+          token_a_symbol TEXT NOT NULL,
+          token_a_decimals INTEGER NOT NULL,
+          token_b_mint TEXT NOT NULL,
+          token_b_symbol TEXT NOT NULL,
+          token_b_decimals INTEGER NOT NULL,
+          tvl_usd REAL NOT NULL,
+          volume_24h_usd REAL NOT NULL,
+          fees_24h_usd REAL NOT NULL,
+          fee_apr_pct REAL,
+          apr_pct REAL,
+          reward_apr_pct REAL,
+          fee_rate REAL,
+          trade_fee_rate REAL,
+          protocol_fee_rate REAL,
+          fund_fee_rate REAL,
+          tick_spacing INTEGER,
+          has_dynamic_fee INTEGER,
+          fee_on TEXT,
+          market_id TEXT,
+          config_id TEXT,
+          price_native REAL,
+          token_a_price_usd REAL,
+          token_b_price_usd REAL,
+          pool_created_at_ms INTEGER,
+          pool_age_hours REAL,
+          pool_age_source TEXT,
+          stats_source TEXT NOT NULL,
+          UNIQUE(pool_address, timestamp)
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_raydium_snapshots_pool_time
+          ON raydium_pool_snapshots(pool_address, timestamp);
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_raydium_snapshots_timestamp
+          ON raydium_pool_snapshots(timestamp);
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {
