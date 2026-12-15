@@ -1438,6 +1438,54 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    // Paper-only Raydium CLMM simulated positions, isolated from the
+    // Meteora `positions` table and its paper cash/risk machinery. Nothing in
+    // live execution reads or writes this table; it exists solely for the
+    // opt-in paper observability/prototype lane.
+    version: 42,
+    name: "raydium_paper_positions",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS raydium_paper_positions (
+          position_id TEXT PRIMARY KEY,
+          pool_address TEXT NOT NULL,
+          venue TEXT NOT NULL,
+          pair_name TEXT NOT NULL,
+          token_a_mint TEXT NOT NULL,
+          token_a_symbol TEXT NOT NULL,
+          token_a_decimals INTEGER NOT NULL,
+          token_b_mint TEXT NOT NULL,
+          token_b_symbol TEXT NOT NULL,
+          token_b_decimals INTEGER NOT NULL,
+          entry_price_native REAL NOT NULL,
+          lower_price REAL NOT NULL,
+          upper_price REAL NOT NULL,
+          deposited_usd REAL NOT NULL,
+          current_value_usd REAL NOT NULL,
+          cumulative_fees_usd REAL NOT NULL,
+          entry_fee_apr_pct REAL,
+          entry_tvl_usd REAL NOT NULL,
+          entry_fee_rate REAL,
+          entry_pool_age_hours REAL,
+          opened_at INTEGER NOT NULL,
+          last_accrued_at INTEGER NOT NULL,
+          closed_at INTEGER,
+          close_reason TEXT,
+          realized_pnl_usd REAL
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_raydium_paper_positions_open
+          ON raydium_paper_positions(closed_at, opened_at);
+      `);
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_raydium_paper_positions_pool_open
+          ON raydium_paper_positions(pool_address)
+          WHERE closed_at IS NULL;
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

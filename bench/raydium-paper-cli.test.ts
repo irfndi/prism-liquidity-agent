@@ -1,0 +1,195 @@
+/**
+ * E2E: `prism raydium-paper` read-only report subprocess against a seeded
+ * paper book DB, missing DB, and a legacy DB. Artifact:
+ * bench/tmp-e2e/raydium-paper-cli.json.
+ */
+import { afterAll, describe, expect, it } from "vitest";
+import { Database } from "bun:sqlite";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Effect } from "effect";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
+import type { RaydiumPaperPositionRecord } from "../engine/types.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(__dirname, "..", "cli", "index.ts");
+const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
+const ARTIFACT_PATH = path.join(ARTIFACT_DIR, "raydium-paper-cli.json");
+const tempRoot = mkdtempSync(path.join(tmpdir(), "prism-raydium-paper-cli-"));
+const cases: Array<{
+  readonly args: ReadonlyArray<string>;
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}> = [];
+
+afterAll(() => {
+  rmSync(tempRoot, { recursive: true, force: true });
+  mkdirSync(ARTIFACT_DIR, { recursive: true });
+  writeFileSync(ARTIFACT_PATH, JSON.stringify({ command: "prism raydium-paper", cases }, null, 2));
+});
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+type JsonRecord = { [key: string]: JsonValue };
+
+function jsonRecord(value: JsonValue | undefined, label: string): JsonRecord {
+  if (
+    value === null ||
+    value === undefined ||
+    Object.prototype.toString.call(value) !== "[object Object]"
+  ) {
+    throw new Error(`${label} must be a JSON object`);
+  }
+  // SAFETY: the runtime Object tag check above establishes a plain JSON record.
+  return value as JsonRecord;
+}
+
+interface CliRun {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function runCli(
+  args: ReadonlyArray<string>,
+  extraEnv: Readonly<Record<string, string>> = {},
+): CliRun {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value;
+  }
+  const observed = Bun.spawnSync([process.execPath, CLI, ...args], {
+    env: { ...env, NO_COLOR: "1", ...extraEnv },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 60_000,
+  });
+  const result = {
+    exitCode: observed.exitCode ?? -1,
+    stdout: new TextDecoder().decode(observed.stdout),
+    stderr: new TextDecoder().decode(observed.stderr),
+  };
+  cases.push({ args, ...result });
+  return result;
+}
+
+function makePosition(
+  overrides: Partial<RaydiumPaperPositionRecord> = {},
+): RaydiumPaperPositionRecord {
+  return {
+    positionId: "raydium-paper-open",
+    poolAddress: "PaperPool111",
+    venue: "raydium-clmm",
+    pairName: "RBLX/WSOL",
+    tokenAMint: "RBLXmint",
+    tokenASymbol: "RBLX",
+    tokenADecimals: 6,
+    tokenBMint: "SOLmint",
+    tokenBSymbol: "WSOL",
+    tokenBDecimals: 9,
+    entryPriceNative: 1.2,
+    lowerPrice: 1.02,
+    upperPrice: 1.38,
+    depositedUsd: 100,
+    currentValueUsd: 103,
+    cumulativeFeesUsd: 1.5,
+    entryFeeAprPct: 820,
+    entryTvlUsd: 20_729,
+    entryFeeRate: 0.0015,
+    entryPoolAgeHours: 96,
+    openedAt: Date.parse("2026-12-15T00:00:00Z"),
+    lastAccruedAt: Date.parse("2026-12-15T00:05:00Z"),
+    closedAt: null,
+    closeReason: null,
+    realizedPnlUsd: null,
+    ...overrides,
+  };
+}
+
+describe("prism raydium-paper (read-only CLI report)", () => {
+  it("reports a seeded paper book (JSON + text) with summary and open/closed rows", async () => {
+    const dbPath = path.join(tempRoot, "seeded.db");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveRaydiumPaperPosition(makePosition());
+        yield* db.saveRaydiumPaperPosition(
+          makePosition({
+            positionId: "raydium-paper-closed",
+            poolAddress: "PaperPool222",
+            pairName: "TEST/SOL",
+            closedAt: Date.parse("2026-12-15T01:00:00Z"),
+            closeReason: "take-profit",
+            realizedPnlUsd: 2.75,
+          }),
+        );
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const jsonRun = runCli(["raydium-paper", "--json"], { SQLITE_DB_PATH: dbPath });
+    expect(jsonRun.exitCode, jsonRun.stderr).toBe(0);
+    const parsed: JsonValue = JSON.parse(jsonRun.stdout);
+    const payload = jsonRecord(parsed, "payload");
+    expect(payload.ok).toBe(true);
+    expect(jsonRecord(payload.summary, "summary")).toMatchObject({
+      openPositions: 1,
+      closedPositions: 1,
+      openDepositedUsd: 100,
+      openValueUsd: 103,
+      openFeesUsd: 1.5,
+      openUnrealizedPnlUsd: 4.5,
+      realizedPnlUsd: 2.75,
+    });
+    expect(payload.positions).toHaveLength(2);
+
+    const textRun = runCli(["raydium-paper"], { SQLITE_DB_PATH: dbPath });
+    expect(textRun.exitCode, textRun.stderr).toBe(0);
+    expect(textRun.stdout).toContain("Raydium paper book (read-only)");
+    expect(textRun.stdout).toContain("RBLX/WSOL");
+    expect(textRun.stdout).toContain("TEST/SOL");
+    expect(textRun.stdout).toContain("take-profit");
+  });
+
+  it("reports an empty book for a missing DB without creating the file", () => {
+    const missingPath = path.join(tempRoot, "missing.db");
+    const run = runCli(["raydium-paper", "--json"], { SQLITE_DB_PATH: missingPath });
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(jsonRecord(JSON.parse(run.stdout), "payload")).toMatchObject({
+      ok: true,
+      summary: { openPositions: 0, closedPositions: 0 },
+      positions: [],
+    });
+    const check = Bun.spawnSync(["test", "-e", missingPath]);
+    expect(check.exitCode).not.toBe(0);
+  });
+
+  it("leaves a legacy DB without the paper table untouched (no migration/chmod/WAL)", () => {
+    const legacyPath = path.join(tempRoot, "legacy.db");
+    const raw = new Database(legacyPath);
+    raw.run("CREATE TABLE pool_snapshots (id INTEGER PRIMARY KEY, pool_address TEXT)");
+    raw.close();
+    chmodSync(legacyPath, 0o644);
+    const before = statSync(legacyPath);
+    const run = runCli(["raydium-paper", "--json"], { SQLITE_DB_PATH: legacyPath });
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(jsonRecord(JSON.parse(run.stdout), "payload")).toMatchObject({
+      ok: true,
+      positions: [],
+    });
+    const after = statSync(legacyPath);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.mode & 0o777).toBe(0o644);
+    const verify = new Database(legacyPath, { readonly: true });
+    const tables = verify
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+      )
+      .all();
+    verify.close();
+    expect(tables.map((table) => table.name)).toEqual(["pool_snapshots"]);
+  });
+});

@@ -295,10 +295,21 @@ isolated, read-only data path and are never added to `marketScanPools`,
   with snapshot retention). It is observability-only and logs `Raydium radar`;
   `pool_snapshots` stays Meteora-only so replay/TA/metrics never see Raydium
   data. See `docs/raydium-market-data.md`.
-- **Follow-up (deliberately out of scope)** — venue execution (Raydium
-  CLMM/CPMM/AMM v4 position adapters, range math, settlement/signing, risk
-  model calibration) is separate work; no Raydium transaction can be built or
-  submitted from this module.
+- **Paper-only CLMM prototype (no live execution)** —
+  `engine/raydium-paper-service.ts` is a pure paper simulation lane gated by
+  BOTH `RAYDIUM_PAPER_ENABLED=true` and `PAPER_TRADING=true`. It opens/exits
+  simulated Raydium CLMM positions, accrues bounded fee estimates from
+  Raydium's measured 24h fees, models IL with a constant-liquidity
+  concentrated-LP mark, debits modeled close costs, and persists only the
+  isolated `raydium_paper_positions` table (schema v42) using its own virtual
+  portfolio ledger (`RAYDIUM_PAPER_PORTFOLIO_USD`) — never wallet keys, live
+  execution, `positions`, `position_events`, `trackedPositions`, Meteora
+  paper cash, or audit decisions. `prism raydium-paper` is the read-only
+  report. See `docs/raydium-paper-lane.md`.
+- **Follow-up (deliberately out of scope)** — live venue execution (Raydium
+  CLMM/CPMM/AMM v4 position adapters, on-chain tick/NFT state, settlement/
+  signing, risk model calibration) is separate work; no Raydium transaction
+  can be built or submitted from this module or the paper lane.
 
 ### Proactive Telegram alerts
 

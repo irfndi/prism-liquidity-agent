@@ -328,6 +328,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./raydium.js")).raydiumCommand]),
   },
   {
+    tokens: ["raydium-paper"],
+    stubs: [
+      {
+        name: "raydium-paper",
+        options: true,
+        description: "Read-only report of the opt-in paper-only Raydium CLMM book",
+      },
+    ],
+    load: exported(async () => [(await import("./raydium-paper.js")).raydiumPaperCommand]),
+  },
+  {
     tokens: ["pool", "lp", "share"],
     stubs: [
       {

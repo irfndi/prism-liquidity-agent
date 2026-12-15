@@ -143,11 +143,15 @@ enrichment base URL override.
   retention prune; a single row per pool per radar refresh when enabled.
 - **Upstream schema drift** is fail-open: a malformed envelope/row is dropped
   and logged, never partially fabricated.
-- **Suggested follow-up (separate work):** if Raydium trading is ever desired,
-  it needs explicit venue selection/config, a Raydium execution adapter
-  (CLMM/CPMM/AMM v4), position accounting/settlement, risk-model calibration,
-  and its own tests/formal invariants. None of that is enabled or implied by
-  this read-only integration.
+- **Paper-only follow-up (separate module):** `docs/raydium-paper-lane.md`
+  documents the opt-in paper-only Raydium CLMM simulation lane
+  (`engine/raydium-paper-service.ts`, isolated `raydium_paper_positions`
+  table, `prism raydium-paper` report) — still no live Raydium execution.
+- **Suggested live follow-up (separate work):** if Raydium trading is ever
+  desired, it needs explicit venue selection/config, a Raydium execution
+  adapter (CLMM/CPMM/AMM v4), on-chain position accounting/settlement,
+  risk-model calibration, and its own tests/formal invariants. None of that is
+  enabled or implied by this read-only integration or the paper lane.
 
 ## Tests and evidence
 

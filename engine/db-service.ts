@@ -6,6 +6,7 @@ import type {
   MemoryEntry,
   MemoryCategory,
   PoolSnapshot,
+  RaydiumPaperPositionRecord,
   RaydiumPoolSnapshot,
   RaydiumVenue,
   BinArray,
@@ -1589,6 +1590,85 @@ export const DbLive = (dbPath?: string) =>
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
+        saveRaydiumPaperPosition: (position) =>
+          Effect.try({
+            try: () => {
+              runOne(
+                db,
+                `INSERT INTO raydium_paper_positions (
+                  position_id, pool_address, venue, pair_name,
+                  token_a_mint, token_a_symbol, token_a_decimals,
+                  token_b_mint, token_b_symbol, token_b_decimals,
+                  entry_price_native, lower_price, upper_price,
+                  deposited_usd, current_value_usd, cumulative_fees_usd,
+                  entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate, entry_pool_age_hours,
+                  opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(position_id) DO UPDATE SET
+                  pool_address = excluded.pool_address,
+                  venue = excluded.venue,
+                  pair_name = excluded.pair_name,
+                  token_a_mint = excluded.token_a_mint,
+                  token_a_symbol = excluded.token_a_symbol,
+                  token_a_decimals = excluded.token_a_decimals,
+                  token_b_mint = excluded.token_b_mint,
+                  token_b_symbol = excluded.token_b_symbol,
+                  token_b_decimals = excluded.token_b_decimals,
+                  entry_price_native = excluded.entry_price_native,
+                  lower_price = excluded.lower_price,
+                  upper_price = excluded.upper_price,
+                  deposited_usd = excluded.deposited_usd,
+                  current_value_usd = excluded.current_value_usd,
+                  cumulative_fees_usd = excluded.cumulative_fees_usd,
+                  entry_fee_apr_pct = excluded.entry_fee_apr_pct,
+                  entry_tvl_usd = excluded.entry_tvl_usd,
+                  entry_fee_rate = excluded.entry_fee_rate,
+                  entry_pool_age_hours = excluded.entry_pool_age_hours,
+                  opened_at = excluded.opened_at,
+                  last_accrued_at = excluded.last_accrued_at,
+                  closed_at = excluded.closed_at,
+                  close_reason = excluded.close_reason,
+                  realized_pnl_usd = excluded.realized_pnl_usd`,
+                position.positionId,
+                position.poolAddress,
+                position.venue,
+                position.pairName,
+                position.tokenAMint,
+                position.tokenASymbol,
+                position.tokenADecimals,
+                position.tokenBMint,
+                position.tokenBSymbol,
+                position.tokenBDecimals,
+                position.entryPriceNative,
+                position.lowerPrice,
+                position.upperPrice,
+                position.depositedUsd,
+                position.currentValueUsd,
+                position.cumulativeFeesUsd,
+                orNull(position.entryFeeAprPct),
+                position.entryTvlUsd,
+                orNull(position.entryFeeRate),
+                orNull(position.entryPoolAgeHours),
+                position.openedAt,
+                position.lastAccruedAt,
+                orNull(position.closedAt),
+                orNull(position.closeReason),
+                orNull(position.realizedPnlUsd),
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getRaydiumPaperPositions: () =>
+          Effect.try({
+            try: () =>
+              queryAll<DbRow>(
+                db,
+                "SELECT * FROM raydium_paper_positions ORDER BY opened_at DESC, position_id ASC",
+              ).map(rowToRaydiumPaperPosition),
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
         // AX-PERF: scalar projection — no bin_array_json column, no per-row
         // JSON/BigInt bin parsing. binArray is synthesized light (see
         // DbApi.getLightSnapshots contract).
@@ -2948,6 +3028,61 @@ export function readLatestRaydiumSnapshotsReadOnly(
       boundedLimit,
     );
     return rows.map(rowToRaydiumSnapshot);
+  } finally {
+    db.close();
+  }
+}
+
+function rowToRaydiumPaperPosition(row: DbRow): RaydiumPaperPositionRecord {
+  return {
+    positionId: textColumn(row.position_id, ""),
+    poolAddress: textColumn(row.pool_address, ""),
+    venue: parseRaydiumVenue(row.venue),
+    pairName: textColumn(row.pair_name, ""),
+    tokenAMint: textColumn(row.token_a_mint, ""),
+    tokenASymbol: textColumn(row.token_a_symbol, ""),
+    tokenADecimals: numberColumn(row.token_a_decimals, 0),
+    tokenBMint: textColumn(row.token_b_mint, ""),
+    tokenBSymbol: textColumn(row.token_b_symbol, ""),
+    tokenBDecimals: numberColumn(row.token_b_decimals, 0),
+    entryPriceNative: numberColumn(row.entry_price_native, 0),
+    lowerPrice: numberColumn(row.lower_price, 0),
+    upperPrice: numberColumn(row.upper_price, 0),
+    depositedUsd: numberColumn(row.deposited_usd, 0),
+    currentValueUsd: numberColumn(row.current_value_usd, 0),
+    cumulativeFeesUsd: numberColumn(row.cumulative_fees_usd, 0),
+    entryFeeAprPct: nullableNumberColumn(row.entry_fee_apr_pct),
+    entryTvlUsd: numberColumn(row.entry_tvl_usd, 0),
+    entryFeeRate: nullableNumberColumn(row.entry_fee_rate),
+    entryPoolAgeHours: nullableNumberColumn(row.entry_pool_age_hours),
+    openedAt: numberColumn(row.opened_at, 0),
+    lastAccruedAt: numberColumn(row.last_accrued_at, 0),
+    closedAt: nullableNumberColumn(row.closed_at),
+    closeReason: nullableTextColumn(row.close_reason),
+    realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+  };
+}
+
+/**
+ * Read the paper-only Raydium book directly from an existing SQLite file
+ * WITHOUT migrations, WAL switching, chmod, or any write. A missing table
+ * (pre-v42 database) returns [].
+ */
+export function readRaydiumPaperBookReadOnly(
+  dbPath: string,
+): ReadonlyArray<RaydiumPaperPositionRecord> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const table = queryOne<{ name: string }>(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'raydium_paper_positions'",
+    );
+    if (table === null) return [];
+    const rows = queryAll<DbRow>(
+      db,
+      "SELECT * FROM raydium_paper_positions ORDER BY opened_at DESC, position_id ASC",
+    );
+    return rows.map(rowToRaydiumPaperPosition);
   } finally {
     db.close();
   }

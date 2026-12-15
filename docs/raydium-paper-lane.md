@@ -1,0 +1,127 @@
+# Raydium paper-only CLMM lane (prototype)
+
+Opt-in simulation lane that paper-trades Raydium CLMM pools using the read-only
+market data provider (`engine/raydium-market-service.ts`). It is a prototype
+to observe whether Raydium opportunities would have been worth entering — it
+is **not** a live trading venue and cannot sign or submit transactions.
+
+## Safety boundary
+
+- **Paper only.** The lane refuses to run unless BOTH
+  `RAYDIUM_PAPER_ENABLED=true` AND `PAPER_TRADING=true`. Live mode logs a skip
+  warning and never opens/exits anything.
+- **Isolated ledger.** Simulated positions live in
+  `raydium_paper_positions` (schema v42), with their own virtual portfolio
+  ledger. Nothing writes `positions`, `position_events`, `trackedPositions`,
+  Meteora paper cash, or the Meteora `audit` table. Live adapter methods
+  (`enterPosition`/`exitPosition`) and wallet keys are never touched.
+- **Read-only data.** Observations come from the existing keyless Raydium API
+  v3 provider (paced/cached/fail-open); the paper lane never makes a wallet
+  RPC write or a swap quote.
+- **Separate from Meteora paper trading.** The Meteora paper portfolio and
+  paper cash are unchanged; Raydium paper entries use
+  `RAYDIUM_PAPER_PORTFOLIO_USD` (default $1000) and
+  `RAYDIUM_PAPER_ENTRY_SIZE_USD` (default $100). The lane runs after Meteora
+  scan finalization (or on the empty-scan path) so it cannot delay or alter
+  Meteora decisions.
+
+## Simulation model
+
+The model is deliberately small and conservative; documented assumptions are
+the honest limitations of a data-only prototype (no on-chain tick/NFT read):
+
+- **Range:** entry constructs a percentage price band around the observed
+  native price: `[entry × (1 − halfWidth), entry × (1 + halfWidth)]`, default
+  ±15% (`RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT`). Venue must be `raydium-clmm`
+  with a positive tick spacing/fee rate; tick spacing is an admission check,
+  not an on-chain range calculation.
+- **Mark value:** constant-liquidity concentrated-LP value formula for
+  `[lower, upper]` normalized so the entry price values the position exactly
+  at `depositedUsd` (standard IL/token-exposure shape; fees tracked
+  separately). Invalid prices fall back to the deposited basis, never NaN.
+- **Fee accrual:** while `currentPrice` is inside the range, accrue
+  `fees24hUsd × share × elapsed / 24h`, where
+  `share = clamp((deposited / tvl) × concentration, 0, 1)`,
+  `concentration = clamp(2 / rangeSpanFraction, 1, 5)`, and elapsed is capped
+  at `2 × refreshIntervalMs` (same anti-lump guard as Meteora paper accrual).
+  Out-of-range, zero-fee, zero-TVL, and invalid windows accrue exactly 0 —
+  never fabricated. This is an estimated share (no on-chain liquidity
+  distribution), so treat fee numbers as a prototype estimate, not measured
+  capture.
+- **Admission filters (defaults):** venue `raydium-clmm`, TVL ≥ $20,000, 24h
+  fee APR ≥ 50%, pool age ≥ 24h, positive volume, fee rate, tick spacing, and
+  native price; ranked by fee APR desc (TVL desc, pool address asc tiebreak);
+  one open position per pool; max 3 open positions; entries stop when virtual
+  cash is exhausted.
+- **Exit rules:** evaluated on equity (`currentValueUsd + cumulativeFeesUsd`)
+  in priority order: stop-loss (`equity ≤ deposited × (1 − 15%)`), take-profit
+  (`equity ≥ deposited × (1 + 10%)`), timebox (`age ≥ 12h`). On exit,
+  `realizedPnlUsd = currentValue + fees − deposited − paperCloseCostsUsd`
+  (round-trip swaps 0.5% each leg, daily harvest $0.01, 5% fee conversion
+  haircut, $0.001/tx — the existing paper close-cost model).
+- **Persistence/restart:** the engine loads all rows from
+  `raydium_paper_positions` each refresh; open rows are marked/accrued/exited,
+  then candidates are opened within remaining slots and virtual cash
+  (`portfolioUsd + realizedPnl − openDeposited`). Refresh cadence defaults to
+  60s (`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, min 10s). A SQLite partial unique
+  index enforces at most one open position per pool. Write failures fail open
+  and never block the Meteora scan cycle.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RAYDIUM_PAPER_ENABLED` | `false` | Opt-in paper-only Raydium CLMM lane (also requires `PAPER_TRADING=true`). |
+| `RAYDIUM_PAPER_PORTFOLIO_USD` | `1000` | Virtual starting portfolio (USD). |
+| `RAYDIUM_PAPER_ENTRY_SIZE_USD` | `100` | Simulated entry size (USD). |
+| `RAYDIUM_PAPER_MAX_OPEN_POSITIONS` | `3` | Max simultaneous open paper positions (1–20). |
+| `RAYDIUM_PAPER_TOP_K` | `20` | Top Raydium pools fetched/considered per refresh (1–100). |
+| `RAYDIUM_PAPER_REFRESH_INTERVAL_MS` | `60000` | Refresh interval (min 10000 ms). |
+| `RAYDIUM_PAPER_MIN_TVL_USD` | `20000` | Admission TVL floor (USD). |
+| `RAYDIUM_PAPER_MIN_FEE_APR_PCT` | `50` | Admission 24h fee APR floor (%). |
+| `RAYDIUM_PAPER_MIN_POOL_AGE_HOURS` | `24` | Admission pool-age floor (hours). |
+| `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated range half-width fraction (0.01–1). |
+| `RAYDIUM_PAPER_TAKE_PROFIT_PCT` | `0.1` | Equity take-profit threshold fraction. |
+| `RAYDIUM_PAPER_STOP_LOSS_PCT` | `0.15` | Equity stop-loss threshold fraction (0.01–1). |
+| `RAYDIUM_PAPER_MAX_HOLD_HOURS` | `12` | Timebox exit (hours, 1–720). |
+
+## Observability
+
+- Engine log line `Raydium paper` reports opened positions, closed positions
+  (reason + realized PnL), and a book summary.
+- `prism raydium-paper` prints a read-only text report; `--json` emits
+  `{ ok, summary, positions }`. It reads `raydium_paper_positions` directly
+  from the SQLite file in readonly mode (no migrations, WAL switch, chmod, or
+  DB creation); a missing DB/table yields an empty book.
+- Table rows carry entry price/range, deposited/current value, cumulative
+  fees, entry fee APR/TVL/fee rate/age, timestamps, close reason, and realized
+  PnL for offline analysis.
+
+## Explicit non-goals / live follow-up
+
+- **No Raydium execution.** No position NFTs, on-chain ticks, swaps, fee
+  claims, settlement, or signing. Live execution is a separate design that
+  must add venue selection/risk calibration, a Raydium CLMM execution adapter,
+  on-chain position accounting/settlement, and its own safety/risk gates and
+  formal invariants. Nothing here should be flipped live by removing the
+  `PAPER_TRADING` guard.
+- **No panic-exit/MEV/OHLCV modeling**, no multi-position per pool (today one
+  open per pool), and no compounding/scale-in. Fee-share and range models are
+  approximations, not on-chain liquidity simulation.
+- **Not comparable to Meteora PnL** until the paper lane accumulates its own
+  cohort; it is a shadow book, not part of the primary portfolio or status
+  totals.
+
+## Tests
+
+- `bench/raydium-paper-service.test.ts` — pure math/decision tests: LP mark
+  invariants (entry = deposit, in/out-of-range), fee share cap, accrual guards,
+  exit precedence/costs, candidate ranking/filtering, virtual cash ledger, and
+  deterministic `fast-check` fuzzing.
+- `bench/raydium-paper-e2e.test.ts` — DB round-trip/read-only CLI helper,
+  real program-cycle E2E proving paper entries persist in the isolated table
+  while live adapter/wallet/Meteora positions/audit remain untouched, the
+  `PAPER_TRADING` guard, exit processing from a pre-seeded position, and
+  fail-open behavior on provider/DB errors.
+- `bench/raydium-paper-cli.test.ts` — spawned `prism raydium-paper`
+  subprocess report E2E (seeded book, missing DB, legacy DB untouched).
