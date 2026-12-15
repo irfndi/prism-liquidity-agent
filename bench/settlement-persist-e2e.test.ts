@@ -1,0 +1,315 @@
+/**
+ * Real-DbLive settlement group finalization: sibling-pending gate and
+ * actualization residual event.
+ *
+ * Catches: (1) finalizing a processed subset while an unconfirmed sibling job
+ * for the same position still sits in the DB (booking a partial sale as the
+ * whole group), and (2) dropping or corrupting the EXIT metadata rewrite /
+ * CLAIM `settlement_actualized` provenance event when a multi-job group
+ * revises a spot-booked realized figure (including the negative-residual flag).
+ */
+import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { DbLive } from "../engine/db-service.js";
+import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";
+import type { SettlementJobRecord } from "../engine/types.js";
+import { processSettlementJobs } from "../engine/autonomous-runtime.js";
+import { makeAdapter, makePosition, asOwner } from "./helpers.js";
+
+const POSITION_ID = "pos-sibling";
+const POOL = "PoolSettlementSibling1111111111111111111111";
+const WALLET = "WalletSibling1111111111111111111111111111111";
+const AGENT = "primary";
+const MEME_MINT = "MemeSiblingMint11111111111111111111111111111";
+
+function settlementJob(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
+  return {
+    id: "job-sib-a",
+    walletAddress: WALLET,
+    agentInstanceId: AGENT,
+    positionId: POSITION_ID,
+    poolAddress: POOL,
+    tokenMint: MEME_MINT,
+    amountAtomic: "100000000",
+    destinationAsset: "SOL",
+    status: "confirmed",
+    attempts: 1,
+    nextRetryAt: null,
+    txSignature: "sig-a",
+    confirmedOutputAtomic: "152000000",
+    outputUsd: 19,
+    executionCostUsd: 1,
+    finalizedAt: null,
+    realizedPnlUsd: null,
+    expiresAt: 9_999_999,
+    error: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+}
+
+function settlementPosition(overrides: Parameters<typeof makePosition>[0] = {}) {
+  return makePosition({
+    positionId: POSITION_ID,
+    positionPubKey: "pos-sib-pubkey",
+    poolAddress: POOL,
+    depositedUsd: 100,
+    currentValueUsd: 100,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    entryOverheadUsd: 3,
+    entrySolPriceUsd: 100,
+    settlementCloseSolProceedsUsd: 60,
+    settlementDirectLegProceedsUsd: 60,
+    timestamp: 1_000,
+    ...overrides,
+  });
+}
+
+const adapter: AdapterApi = makeAdapter({});
+
+async function withDb<T>(fn: (db: DbApi) => Effect.Effect<T, Error, never>): Promise<T> {
+  return Effect.runPromise(
+    asOwner<Effect.Effect<T, Error, never>>(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        return yield* fn(db);
+      }).pipe(Effect.provide(DbLive(":memory:"))),
+    ),
+  );
+}
+
+function processJobs(
+  db: DbApi,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+  now: number,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never, never> {
+  return processSettlementJobs({
+    adapter,
+    db,
+    jobs,
+    mode: "live",
+    now,
+    maxSwapSlippageBps: 50,
+    liveCloseTxCostUsd: 0,
+    liveClaimTxCostUsd: 0,
+    solPriceUsd: 125,
+  });
+}
+
+type PositionEventRow = Effect.Success<ReturnType<DbApi["getPositionEvents"]>>[number];
+
+interface ExitMetadata {
+  readonly modeledCostsUsd: number;
+  readonly realizedPnlUsd: number;
+  readonly realizedPnlSol: number;
+  readonly settlementActualized: {
+    readonly from: number;
+    readonly to: number;
+    readonly fromSol: number | null;
+    readonly toSol: number | null;
+    readonly deltaUsd: number;
+    readonly modeledCostsUsd: number;
+    readonly negativeResidual: boolean;
+    readonly at: number;
+  };
+}
+
+interface AdjustmentMetadata {
+  readonly kind?: string;
+  readonly fromUsd?: number;
+  readonly toUsd?: number;
+  readonly deltaUsd?: number;
+  readonly jobIds?: ReadonlyArray<string>;
+  readonly residualModeledCostsUsd?: number;
+  readonly negativeResidual?: boolean;
+  readonly withdrawnNetUsd?: number;
+}
+
+function requireMetadataText(event: PositionEventRow | undefined): string {
+  if (!event || event.metadata === null) {
+    throw new Error(`expected event metadata for ${event?.id ?? "missing"}`);
+  }
+  return event.metadata;
+}
+
+function exitMetadataOf(event: PositionEventRow | undefined): ExitMetadata {
+  const text = requireMetadataText(event);
+  // SAFETY: the EXIT event metadata is written by DbLive as an ExitMetadata JSON object.
+  return JSON.parse(text) as ExitMetadata;
+}
+
+function adjustmentMetadataOf(event: PositionEventRow): AdjustmentMetadata | null {
+  if (event.event !== "CLAIM" || event.metadata === null) return null;
+  // SAFETY: CLAIM event metadata serialized by DbLive is a plain metadata object.
+  const meta = JSON.parse(event.metadata) as AdjustmentMetadata;
+  return meta.kind === "settlement_actualized" ? meta : null;
+}
+
+function actualizationAdjustments(events: ReadonlyArray<PositionEventRow>): AdjustmentMetadata[] {
+  return events
+    .map((event) => adjustmentMetadataOf(event))
+    .filter((meta): meta is AdjustmentMetadata => meta !== null);
+}
+
+describe("settlement group finalization with real DbLive", () => {
+  it("waits for an unconfirmed sibling job in the DB before finalizing the group", async () => {
+    const now = 10_000;
+    const result = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.savePosition(settlementPosition({ realizedPnlUsd: null }));
+        yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+        const jobA = settlementJob();
+        const jobB = settlementJob({
+          id: "job-sib-b",
+          status: "pending",
+          txSignature: null,
+          confirmedOutputAtomic: null,
+          outputUsd: null,
+          executionCostUsd: null,
+          nextRetryAt: now + 60_000,
+        });
+        yield* db.saveSettlementJob(jobA);
+        yield* db.saveSettlementJob(jobB);
+
+        // First pass processes only jobA (jobB is not in the input slice and
+        // is still pending in the DB). Finalization must NOT book a partial.
+        yield* processJobs(db, [jobA], now);
+        const afterPartial = {
+          position: yield* db.getPosition(POSITION_ID),
+          jobs: yield* db.listSettlementJobs(WALLET, AGENT),
+        };
+
+        // Sibling confirms later (output $11, execution cost $0.50); the next
+        // pass processes both confirmed jobs and finalizes the whole group.
+        yield* db.saveSettlementJob({
+          ...jobB,
+          status: "confirmed",
+          txSignature: "sig-b",
+          confirmedOutputAtomic: "110000000",
+          outputUsd: 11,
+          executionCostUsd: 0.5,
+          nextRetryAt: null,
+        });
+        const jobBConfirmed = yield* db.getSettlementJob(jobB.id);
+        if (!jobBConfirmed) throw new Error("expected confirmed sibling job");
+        yield* processJobs(db, [jobA, jobBConfirmed], now + 1_000);
+        const afterComplete = {
+          position: yield* db.getPosition(POSITION_ID),
+          jobs: yield* db.listSettlementJobs(WALLET, AGENT),
+        };
+        return { afterPartial, afterComplete };
+      }),
+    );
+
+    // Partial group: no realized fill, no close, marker retained, job open.
+    const partialPosition = result.afterPartial.position;
+    expect(partialPosition).not.toBeNull();
+    expect(partialPosition!.realizedPnlUsd).toBeNull();
+    expect(partialPosition!.closedAt).toBeNull();
+    expect(partialPosition!.closePendingVerificationAt).toBe(5_000);
+    expect(partialPosition!.realizedPnlSol).toBeNull();
+    expect(result.afterPartial.jobs.map((job) => job.finalizedAt)).toEqual([null, null]);
+
+    // Complete group: direct 60 + outputs 30 − overhead 3 − deposit 100 = −13.
+    const pos = result.afterComplete.position;
+    expect(pos).not.toBeNull();
+    expect(pos!.realizedPnlUsd).toBeCloseTo(-13, 8);
+    expect(pos!.realizedPnlSol).toBeCloseTo(87 / 125 - 1, 8);
+    expect(pos!.closedAt).toBe(now + 1_000);
+    expect(pos!.closePendingVerificationAt ?? null).toBeNull();
+    expect(result.afterComplete.jobs.map((job) => job.finalizedAt)).toEqual([
+      now + 1_000,
+      now + 1_000,
+    ]);
+    expect(result.afterComplete.jobs[0]!.realizedPnlUsd).toBeCloseTo(-13, 8);
+    expect(result.afterComplete.jobs[1]!.realizedPnlUsd).toBeCloseTo(-13, 8);
+  });
+
+  it("rewrites the EXIT residual and appends the adjustment event on a two-job actualization", async () => {
+    const now = 20_000;
+    const finalizedAt = now + 2_000;
+    const result = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.savePosition(settlementPosition({ realizedPnlUsd: -23, realizedPnlSol: -0.2 }));
+        yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+        yield* db.savePositionEvent({
+          id: "exit-sib",
+          poolAddress: POOL,
+          positionPubKey: "pos-sib-pubkey",
+          positionId: POSITION_ID,
+          event: "EXIT",
+          valueUsd: 77,
+          feesUsd: 0,
+          price: 100,
+          metadata: { modeledCostsUsd: 0, realizedPnlUsd: -23 },
+          createdAt: 1_500,
+        });
+        const jobA = settlementJob();
+        const jobB = settlementJob({
+          id: "job-sib-b",
+          txSignature: "sig-b",
+          confirmedOutputAtomic: "110000000",
+          outputUsd: 11,
+          executionCostUsd: 0.5,
+        });
+        yield* db.saveSettlementJob(jobA);
+        yield* db.saveSettlementJob(jobB);
+
+        yield* processJobs(db, [jobA, jobB], finalizedAt);
+        return {
+          position: yield* db.getPosition(POSITION_ID),
+          jobs: yield* db.listSettlementJobs(WALLET, AGENT),
+          events: yield* db.getPositionEventsByPosition(POSITION_ID),
+        };
+      }),
+    );
+
+    const expectedUsd = -13;
+    const expectedResidual = 77 - 100 - expectedUsd; // −10 (sale beat spot booking)
+    const expectedSol = 87 / 125 - 1;
+    const pos = result.position;
+    expect(pos).not.toBeNull();
+    expect(pos!.closedAt).toBe(finalizedAt);
+    expect(pos!.closePendingVerificationAt ?? null).toBeNull();
+    expect(pos!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+    expect(pos!.realizedPnlSol).toBeCloseTo(expectedSol, 8);
+
+    // EXIT event metadata carries the rewritten residual + provenance.
+    const exitMeta = exitMetadataOf(result.events.find((event) => event.id === "exit-sib"));
+    expect(exitMeta.modeledCostsUsd).toBeCloseTo(expectedResidual, 8);
+    expect(exitMeta.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+    expect(exitMeta.realizedPnlSol).toBeCloseTo(expectedSol, 8);
+    const provenance = exitMeta.settlementActualized;
+    expect(provenance.from).toBeCloseTo(-23, 8);
+    expect(provenance.to).toBeCloseTo(expectedUsd, 8);
+    expect(provenance.fromSol).toBeCloseTo(-0.2, 8);
+    expect(provenance.toSol).toBeCloseTo(expectedSol, 8);
+    expect(provenance.deltaUsd).toBeCloseTo(10, 8);
+    expect(provenance.modeledCostsUsd).toBeCloseTo(expectedResidual, 8);
+    expect(provenance.negativeResidual).toBe(true);
+    expect(provenance.at).toBe(finalizedAt);
+
+    // One CLAIM adjustment event records the revision and both job ids.
+    const adjustments = actualizationAdjustments(result.events);
+    expect(adjustments).toHaveLength(1);
+    const adjustmentMeta = adjustments[0]!;
+    expect(adjustmentMeta.fromUsd).toBeCloseTo(-23, 8);
+    expect(adjustmentMeta.toUsd).toBeCloseTo(expectedUsd, 8);
+    expect(adjustmentMeta.deltaUsd).toBeCloseTo(10, 8);
+    expect(adjustmentMeta.jobIds).toEqual(["job-sib-a", "job-sib-b"]);
+    expect(adjustmentMeta.residualModeledCostsUsd).toBeCloseTo(expectedResidual, 8);
+    expect(adjustmentMeta.negativeResidual).toBe(true);
+    expect(adjustmentMeta.withdrawnNetUsd).toBeCloseTo(77, 8);
+
+    const adjustmentEvent = result.events.find((event) => adjustmentMetadataOf(event) !== null);
+    expect(adjustmentEvent?.valueUsd).toBeCloseTo(10, 8);
+    expect(adjustmentEvent?.poolAddress).toBe(POOL);
+    expect(adjustmentEvent?.positionId).toBe(POSITION_ID);
+
+    expect(result.jobs.map((job) => job.finalizedAt)).toEqual([finalizedAt, finalizedAt]);
+    expect(result.jobs[0]!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+    expect(result.jobs[1]!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
+  });
+});
