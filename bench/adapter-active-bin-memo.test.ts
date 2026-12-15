@@ -199,7 +199,7 @@ describe("active-bin memoization (RPC dedup)", () => {
     expect(dlmm.getActiveBin).toHaveBeenCalledTimes(2);
   });
 
-  it("expires the bins memo half too (getBinArray refetches past the TTL)", async () => {
+  it("expires the bins-around memo at its scan-derived TTL (BR15), not the 3s active-bin TTL", async () => {
     const layer = makeAdapterLayer();
     const dlmm = dlmmState.current!;
     const realNow = Date.now.bind(Date);
@@ -211,10 +211,13 @@ describe("active-bin memoization (RPC dedup)", () => {
         Effect.gen(function* () {
           const adapter = yield* AdapterService;
           yield* adapter.getBinArray(POOL_ADDRESS);
+          // Still inside the longer bins window (default test scan interval
+          // 600s clamps to 180s), even well past the 3s active-bin TTL.
+          fakeNow += 5_000;
           yield* adapter.getBinArray(POOL_ADDRESS);
           expect(dlmm.getBinsAroundActiveBin).toHaveBeenCalledTimes(1);
 
-          fakeNow += 5_000;
+          fakeNow += 180_000;
           yield* adapter.getBinArray(POOL_ADDRESS);
         }),
         layer,
