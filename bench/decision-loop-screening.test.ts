@@ -37,6 +37,7 @@ import {
   makePosition,
   mockFetch,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
 import { clearTokenRiskCache } from "../engine/token-risk-service.js";
@@ -259,7 +260,7 @@ async function runOneCycle(layer: ReturnType<typeof makeTestLayer>) {
   const test = Effect.gen(function* () {
     // program loops forever on the scheduler; race it against a timer so the
     // first (immediate) scan cycle runs and then we interrupt it.
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(50);
   });
@@ -442,7 +443,7 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
           timestamp: Date.now() - 86_400_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -529,7 +530,7 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
           timestamp: Date.now() - 86_400_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       return binArrayCalls;
     });
     const calls = await Effect.runPromise(

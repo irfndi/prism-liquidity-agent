@@ -29,7 +29,14 @@ import {
   type MeteoraDatapiApi,
 } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
 import { buildAtomicRebalancePlan } from "../engine/adapter-service.js";
 
@@ -650,7 +657,7 @@ describe("rebalance gate consumes the SDK simulation (live loop)", () => {
           Effect.gen(function* () {
             const db = yield* DbService;
             yield* db.savePosition(seedGatePosition());
-            yield* Effect.raceFirst(program, Effect.sleep(2_000));
+            yield* runProgramCycle(program);
             const audit = yield* AuditService;
             const decisions = yield* audit.getRecentDecisions(50);
             const positions = yield* db.getAllPositions();
@@ -728,7 +735,7 @@ describe("rebalance gate consumes the SDK simulation (live loop)", () => {
           Effect.gen(function* () {
             const db = yield* DbService;
             yield* db.savePosition(seedGatePosition());
-            yield* Effect.raceFirst(program, Effect.sleep(2_000));
+            yield* runProgramCycle(program);
             const audit = yield* AuditService;
             return yield* audit.getRecentDecisions(50);
           }),

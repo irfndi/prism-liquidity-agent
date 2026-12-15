@@ -22,7 +22,13 @@ import {
   type AdapterApi,
   type MeteoraDatapiApi,
 } from "../engine/services.js";
-import { defaultAppConfig, makePool, makePosition, makeBinArray } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makePosition,
+  makeBinArray,
+  runProgramCycle,
+} from "./helpers.js";
 
 // Issue #232: paper positions freeze at entry values when a pool's gate phase
 // throws. The gate phase resolves stats (datapi first) and a pool that fails
@@ -192,7 +198,7 @@ describe("issue #232 — held positions stay marked when the gate phase fails", 
       );
 
       // Given the gate phase fails every cycle (the delisted-pool case).
-      yield* Effect.raceFirst(program, Effect.sleep(3_000));
+      yield* runProgramCycle(program, { fallbackMs: 3_000 });
 
       return yield* db.getAllPositions();
     });

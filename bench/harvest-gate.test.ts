@@ -21,6 +21,7 @@ import {
   makeAdapter,
   makeDatapiStats,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 import { DbService } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -149,7 +150,7 @@ describe("claim wiring (cadence-block gate)", () => {
           currentValueUsd: 1_000,
         }),
       );
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 2_500 });
       const saved = yield* db.getPosition(POS_ID);
       return saved;
     });

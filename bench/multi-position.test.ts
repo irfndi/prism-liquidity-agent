@@ -39,7 +39,15 @@ import {
 } from "../engine/services.js";
 import type { AgentDecision, PoolState, Position } from "../engine/types.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
-import { defaultAppConfig, makePool, makeBinArray, mockFetch, run, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  mockFetch,
+  run,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 
 interface PositionSqlRow {
   position_id: string;
@@ -1544,7 +1552,7 @@ describe("program — multiple positions per pool", () => {
 
     const test = Effect.gen(function* () {
       // ~3 scan cycles: ENTER A (cycle 1), ENTER B (cycle 2), capped (cycle 3).
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { cycles: 3, fallbackMs: 2_500 });
       const db = yield* DbService;
       const audit = yield* AuditService;
       const positions = yield* db.getAllPositions();
@@ -1596,7 +1604,7 @@ describe("program — multiple positions per pool", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 2_500 });
       const db = yield* DbService;
       const audit = yield* AuditService;
       const positions = yield* db.getAllPositions();
@@ -1643,7 +1651,7 @@ describe("program — multiple positions per pool", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program, { fallbackMs: 2_000 });
       const db = yield* DbService;
       const positions = yield* db.getAllPositions();
       return positions;
@@ -1705,7 +1713,7 @@ describe("program — multiple positions per pool", () => {
       const db = yield* DbService;
       yield* db.savePosition(seededA);
       yield* db.savePosition(seededB);
-      yield* Effect.raceFirst(program, Effect.sleep(1_500));
+      yield* runProgramCycle(program, { fallbackMs: 1_500 });
       const active = yield* db.getAllPositions();
       const closed = yield* db.getClosedPositions();
       const events = yield* db.getPositionEvents(POOL);
@@ -1817,7 +1825,7 @@ describe("program — multiple positions per pool", () => {
       const db = yield* DbService;
       yield* db.savePosition(seededA);
       yield* db.savePosition(seededB);
-      yield* Effect.raceFirst(program, Effect.sleep(1_500));
+      yield* runProgramCycle(program, { fallbackMs: 1_500 });
       const active = yield* db.getAllPositions();
       const closed = yield* db.getClosedPositions();
       const audit = yield* AuditService;
@@ -1880,7 +1888,7 @@ describe("program — multiple positions per pool", () => {
       yield* db.savePosition(seededB);
       // Default 1s scan interval: the persisted breach (A stays out of range
       // with the active bin fixed at 5000) spans 2+ cycles, so EXIT fires.
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 2_500 });
       const active = yield* db.getAllPositions();
       const closed = yield* db.getClosedPositions();
       return { active, closed };
@@ -1945,7 +1953,7 @@ describe("program — multiple positions per pool", () => {
       const db = yield* DbService;
       yield* db.savePosition(dustPos);
       yield* db.savePosition(healthyPos);
-      yield* Effect.raceFirst(program, Effect.sleep(1_500));
+      yield* runProgramCycle(program, { fallbackMs: 1_500 });
       const active = yield* db.getAllPositions();
       const closed = yield* db.getClosedPositions();
       const audit = yield* AuditService;
@@ -2005,7 +2013,7 @@ describe("program — multiple positions per pool", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(seeded);
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const persisted = yield* db.getPosition("zero-mark-live");
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
@@ -2115,7 +2123,7 @@ describe("program — multiple positions per pool", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       return decisions;
@@ -2209,7 +2217,7 @@ describe("Data API blacklist cache refresh", () => {
       },
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(100);
     });
@@ -2285,7 +2293,7 @@ describe("Data API blacklist cache refresh", () => {
       },
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(100);
     });
@@ -2420,7 +2428,7 @@ describe("AX-R: size-capped mint-authority runner exemption (e2e)", () => {
       },
     });
     const test = Effect.gen(function* () {
-      yield* Effect.raceFirst(program, Effect.sleep(3_500));
+      yield* runProgramCycle(program, { fallbackMs: 3_500 });
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(300);
     });
@@ -2569,7 +2577,7 @@ describe("runner classification via non-market admission (watchlist hot pool)", 
           `aprob:${WATCH_POOL}`,
           JSON.stringify([{ at: Date.now() - 60_000, apr: 1825 }]),
         );
-        yield* Effect.raceFirst(program, Effect.sleep(3_500));
+        yield* runProgramCycle(program, { fallbackMs: 3_500 });
         const audit = yield* AuditService;
         const decisions = yield* audit.getRecentDecisions(300);
         const positions = yield* db.getAllPositions();
@@ -2647,7 +2655,7 @@ describe("A4 paper fee accrual requires datapi-MEASURED fees", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* db.savePosition(makePos({ positionId: POS_ID, lowerBinId: 4980, upperBinId: 5020 }));
-      yield* Effect.raceFirst(program, Effect.sleep(1_500));
+      yield* runProgramCycle(program, { fallbackMs: 1_500 });
       const events = yield* db.getPositionEvents(POOL);
       const pos = yield* db.getPosition(POS_ID);
       const accruals = events

@@ -10,6 +10,7 @@ import {
   makeAdapter,
   makeDatapiStats,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 
 const POOL = "QuotePool1111111111111111111111111111111111111";
@@ -66,7 +67,7 @@ async function runOneCycle(currentQuotePriceUsd: number | null): Promise<Positio
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     yield* db.savePosition(position);
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     return yield* db.getPosition(position.positionId);
   });
   return Effect.runPromise(

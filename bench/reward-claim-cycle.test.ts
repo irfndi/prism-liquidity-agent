@@ -21,7 +21,14 @@ import {
   AlertService,
   type AdapterApi,
 } from "../engine/services.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 
 // ─── Wave 8: periodic LM reward claim cycle (full engine loop) ───────────────
 // A farm position with pending rewards must see exactly ONE reward CLAIM event
@@ -190,7 +197,7 @@ describe("periodic reward claim cycle", () => {
               lastFeeClaimAt: 0,
             }),
           );
-          yield* Effect.raceFirst(program, Effect.sleep(1_500));
+          yield* runProgramCycle(program, { cycles: 4, fallbackMs: 1_500 });
           const positions = yield* db.getAllPositions();
           const events = yield* db.getPositionEvents(FARM_POOL);
           return { positions, events };
@@ -252,7 +259,7 @@ describe("periodic reward claim cycle", () => {
               lastFeeClaimAt: 0,
             }),
           );
-          yield* Effect.raceFirst(program, Effect.sleep(2_000));
+          yield* runProgramCycle(program, { cycles: 8, fallbackMs: 2_000 });
           const positions = yield* db.getAllPositions();
           const events = yield* db.getPositionEvents(FARM_POOL);
           return { positions, events };
@@ -302,7 +309,7 @@ describe("periodic reward claim cycle", () => {
               lastFeeClaimAt: 0,
             }),
           );
-          yield* Effect.raceFirst(program, Effect.sleep(400));
+          yield* runProgramCycle(program, { cycles: 3, fallbackMs: 400 });
         }),
         layer,
       ) as Effect.Effect<never, Error, never>,

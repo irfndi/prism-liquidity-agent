@@ -27,7 +27,14 @@ import {
 } from "../engine/services.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
 import type { PoolSnapshot } from "../engine/types.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 
 // Wallet value is reconciled ONCE per cycle at the top of runScanCycle, reused
 // by every pool, degrades to the stale value on a live read failure (never
@@ -209,7 +216,7 @@ interface CycleResult {
 
 function runOneCycle<R>(layer: Layer.Layer<R, never, never>): Promise<CycleResult> {
   const test = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     const state = yield* AgentStateService;
     const decisions = yield* audit.getRecentDecisions(50);
@@ -354,7 +361,7 @@ describe("mid-cycle position close excludes the row from the portfolio sum", () 
         }),
       );
       yield* db.saveSnapshot(previousSnapshot);
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const state = yield* AgentStateService;
       const decisions = yield* audit.getRecentDecisions(50);
@@ -405,7 +412,7 @@ describe("live wallet-read entry gate", () => {
   }
 
   const cycleFullEffect = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(50);
     return { decisions: asOwner<FullDecision[]>(decisions) };
@@ -536,7 +543,7 @@ describe("live wallet-read entry gate", () => {
         }),
       );
       yield* db.saveSnapshot(previousSnapshot);
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(50);
       return { decisions: asOwner<FullDecision[]>(decisions) };
@@ -630,7 +637,7 @@ describe("intra-cycle wallet re-capture after a live mutation", () => {
     const db = yield* DbService;
     // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
     yield* seedExitingPosition(db as never);
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     const state = yield* AgentStateService;
     const decisions = yield* audit.getRecentDecisions(50);
@@ -747,7 +754,7 @@ describe("post-ENTER wallet-refresh failure blocks further entries (fail-closed)
   };
 
   const cycleEffect = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(2_000));
+    yield* runProgramCycle(program);
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(100);
     return { decisions: asOwner<FullDecision[]>(decisions) };
@@ -897,7 +904,7 @@ describe("post-ENTER wallet-refresh failure blocks further entries (fail-closed)
         tokenYSymbol: "USDC",
         binArray: makeBinArray(),
       });
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(100);
       return { decisions: asOwner<FullDecision[]>(decisions) };
@@ -1004,7 +1011,7 @@ describe("hybrid live EXIT keeps paper sizing paper-pure", () => {
         tokenYSymbol: "USDC",
         binArray: makeBinArray(),
       });
-      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      yield* runProgramCycle(program);
       const audit = yield* AuditService;
       const state = yield* AgentStateService;
       const decisions = yield* audit.getRecentDecisions(100);

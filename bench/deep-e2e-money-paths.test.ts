@@ -35,6 +35,8 @@ import {
   makePool,
   makePosition,
   asOwner,
+  runProgramCycle,
+  type RunProgramCycleOptions,
 } from "./helpers.js";
 
 // Deep E2E for three live money paths whose program-loop coverage was missing
@@ -146,12 +148,17 @@ function runProgramWindow(
     readonly windowMs: number;
     readonly seed?: (db: DbApi) => Effect.Effect<void, Error>;
     readonly safetyPauseWallet?: string;
+    readonly cycles?: number;
+    readonly until?: () => boolean;
   },
 ): Promise<CycleOutcome> {
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     if (opts.seed) yield* opts.seed(db);
-    yield* Effect.raceFirst(program, Effect.sleep(opts.windowMs));
+    let cycleOptions: RunProgramCycleOptions = { fallbackMs: opts.windowMs };
+    if (opts.cycles !== undefined) cycleOptions = { ...cycleOptions, cycles: opts.cycles };
+    if (opts.until !== undefined) cycleOptions = { ...cycleOptions, until: opts.until };
+    yield* runProgramCycle(program, cycleOptions);
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(300);
     const positions = yield* db.getAllPositions();
@@ -365,6 +372,7 @@ describe("atomic rebalance — full program loop (live)", () => {
     const outcome = await runProgramWindow(layer, {
       poolAddress: REBALANCE_POOL,
       windowMs: 5_000,
+      cycles: 2,
       seed: (db) => db.savePosition(seedOorPosition()),
     });
 
@@ -461,6 +469,7 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
     const outcome = await runProgramWindow(layer, {
       poolAddress: RESERVE_POOL,
       windowMs: 6_500,
+      until: () => enterCalls.length >= 1,
       safetyPauseWallet: RESERVE_WALLET,
     });
 

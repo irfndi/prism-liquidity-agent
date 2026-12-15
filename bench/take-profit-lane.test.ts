@@ -14,6 +14,7 @@ import {
   makeAdapter,
   makeDatapiStats,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 
 // Normal-lane take-profit (winrate fix): a normal ENTER carries a single-rung
@@ -42,7 +43,7 @@ async function runCycle(
   sleepMs = 1_500,
 ): Promise<{ positions: ReadonlyArray<PositionRecord>; decisions: ReadonlyArray<TpDecisionRow> }> {
   const test = Effect.gen(function* () {
-    yield* Effect.raceFirst(program, Effect.sleep(sleepMs));
+    yield* runProgramCycle(program, { fallbackMs: sleepMs });
     const db = yield* DbService;
     const audit = yield* AuditService;
     const positions = yield* db.getAllPositions();
@@ -84,7 +85,7 @@ async function runWithSeededPosition(
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     yield* db.savePosition(position);
-    yield* Effect.raceFirst(program, Effect.sleep(1_500));
+    yield* runProgramCycle(program, { fallbackMs: 1_500 });
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(200);
   });

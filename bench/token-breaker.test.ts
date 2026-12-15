@@ -28,7 +28,14 @@ import {
   type MeteoraPoolStats,
 } from "../engine/services.js";
 import type { PoolState } from "../engine/types.js";
-import { defaultAppConfig, makePool, makeBinArray, makePosition, asOwner } from "./helpers.js";
+import {
+  defaultAppConfig,
+  makePool,
+  makeBinArray,
+  makePosition,
+  asOwner,
+  runProgramCycle,
+} from "./helpers.js";
 
 // ─── Token-level execution-failure breaker (Robinhood rule 12) ──────────────
 // A genuine live EXIT failure on a pool arms `token_block:<mint>` for BOTH
@@ -350,7 +357,7 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* seedFailingExit(db);
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       const blocks = yield* readTokenBlocks(db);
@@ -420,7 +427,7 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
       // Cycle 1: the failed EXIT arms the block and the shared-leg ENTER is
       // rejected while it is active.
       yield* seedFailingExit(db);
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions1 = yield* audit.getRecentDecisions(200);
 
@@ -428,7 +435,7 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
       // EXIT re-arms it, then run a fresh cycle on the same DB.
       yield* closeExitPosition(db);
       yield* Effect.sleep(150);
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const decisions2 = yield* audit.getRecentDecisions(200);
       return { decisions1, decisions2 };
     });
@@ -579,7 +586,7 @@ describe("rug-token breaker (catastrophic realized loss)", () => {
     const test = Effect.gen(function* () {
       const db = yield* DbService;
       yield* seedRugExit(db);
-      yield* Effect.raceFirst(program, Effect.sleep(2_500));
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const audit = yield* AuditService;
       const decisions = yield* audit.getRecentDecisions(200);
       const blocks = yield* readRugBlocks(db);
