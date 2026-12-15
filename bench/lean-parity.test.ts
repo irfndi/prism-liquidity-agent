@@ -68,6 +68,16 @@ import {
   type RaydiumPaperPositionRecord,
 } from "../engine/types.js";
 import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
+import { evaluateVenueLiveGate } from "../engine/venue-execution.js";
+import { createRaydiumClmmLiveAdapter } from "../engine/raydium-clmm-live.js";
+import {
+  FAKE_MINT_A,
+  FAKE_MINT_B,
+  FAKE_OWNER,
+  FAKE_POOL_ID,
+  createFakeRaydiumClmmPort,
+  seedRawPosition,
+} from "./raydium-clmm-fake.js";
 import {
   isMarketRunnerPool,
   DEFAULT_RUNNER_MIN_FEE_APR,
@@ -3029,6 +3039,78 @@ describeIf("lean parity raydium paper lane", () => {
         tsRuns(enabled, paper),
       );
     }
+  });
+
+  it("live gate runs iff enabled AND NOT paper AND wallet AND port (venue-execution.ts)", () => {
+    for (const enabled of [true, false]) {
+      for (const paper of [true, false]) {
+        for (const wallet of [true, false]) {
+          for (const port of [true, false]) {
+            const ts = evaluateVenueLiveGate("raydium-clmm", {
+              enabled,
+              paperTrading: paper,
+              hasWallet: wallet,
+              executionPortAvailable: port,
+            }).allowed;
+            expect(
+              runLeanBool(
+                `K.raydium_live_runs(${rayBool(enabled)}, ${rayBool(paper)}, ${rayBool(wallet)}, ${rayBool(port)})`,
+              ),
+            ).toBe(ts);
+          }
+        }
+      }
+    }
+  });
+
+  it("close sequencing projects the real adapter order (decrease landed before NFT close)", async () => {
+    const prices = new Map<string, number>([
+      [FAKE_MINT_A, 100],
+      [FAKE_MINT_B, 1],
+    ]);
+    const makeDeps = (fake: ReturnType<typeof createFakeRaydiumClmmPort>) => ({
+      port: fake.port,
+      gate: {
+        enabled: true,
+        paperTrading: false,
+        hasWallet: true,
+        executionPortAvailable: true,
+      },
+      ownerAddress: FAKE_OWNER,
+      priceUsd: async (mint: string) => prices.get(mint) ?? null,
+      solPriceUsd: async () => 100,
+      stablecoinMints: new Set([FAKE_MINT_B]),
+    });
+    const reference = {
+      kind: "position-nft",
+      venue: "raydium-clmm",
+      poolAddress: FAKE_POOL_ID,
+      positionPubKey: "FakePersonalPos11111111111111111111111111111",
+      nftMint: "FakeNftMint11111111111111111111111111111111111",
+      nftTokenAccount: "FakeNftTokenAcct1111111111111111111111111111",
+    } as const;
+
+    // Happy close: decrease lands, then NFT close — sequenced kernel holds.
+    const happyFake = createFakeRaydiumClmmPort();
+    happyFake.positions.push(seedRawPosition());
+    const happy = await createRaydiumClmmLiveAdapter(makeDeps(happyFake)).closePosition({
+      reference,
+      depositedUsd: 150,
+      priorFeesUsd: 0,
+      entryOverheadUsd: 12,
+    });
+    expect(happy.txSignatures).toHaveLength(2);
+    expect(runLeanBool(`K.raydium_close_after_decrease(${rayBool(true)}, ${rayBool(true)})`)).toBe(
+      true,
+    );
+
+    // Close without a landed decrease is the rejected projection.
+    expect(runLeanBool(`K.raydium_close_after_decrease(${rayBool(false)}, ${rayBool(true)})`)).toBe(
+      false,
+    );
+    expect(
+      runLeanBool(`K.raydium_close_after_decrease(${rayBool(false)}, ${rayBool(false)})`),
+    ).toBe(true);
   });
 
   it("candidate admission matches isRaydiumPaperCandidate incl. every floor", () => {

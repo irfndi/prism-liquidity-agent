@@ -939,6 +939,20 @@ def orca_realized_gain_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
 /-- Paper realized loss magnitude in cents: the mirror shortfall. -/
 def orca_realized_loss_c (value_c fees_c close_c deposit_c : Nat) : Nat :=
   (close_c + deposit_c) - (value_c + fees_c)
+/-- Live-execution gate (`evaluateVenueLiveGate` in engine/venue-execution.ts,
+as wired by `raydiumLiveGateFromConfig`): a live Raydium CLMM action runs
+iff the operator flag is on AND paper trading is off AND a wallet is present
+AND an SDK execution port is available. Every precondition is required;
+any failure refuses before any venue call. -/
+def raydium_live_runs (enabled paper wallet port : Bool) : Bool :=
+  enabled && decide (paper = false) && wallet && port
+
+/-- Close sequencing (adapter `closePosition`): the NFT close (burn) is
+sequenced only after the liquidity decrease has landed. Projected bools:
+`decreased` = full-liquidity decrease confirmed, `closed` = NFT close
+attempted/booked. -/
+def raydium_close_after_decrease (decreased closed : Bool) : Bool :=
+  decide (closed = false) || decreased
 
 /-! ## Multi-venue capability, embedded-fee accounting, exit locks, unknown metrics
 

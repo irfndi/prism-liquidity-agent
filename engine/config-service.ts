@@ -722,6 +722,13 @@ export interface AppConfig {
   /** Explicit Orca pools to observe (comma-separated pubkeys). Empty = top-pools list. */
   readonly orcaPaperPools?: ReadonlyArray<string>;
   readonly orcaApiUrl?: string;
+  // ─── Raydium CLMM live execution (DEFAULT OFF; adapter not wired) ────────
+  // Explicit operator opt-in for the Raydium CLMM live adapter seam
+  // (engine/raydium-clmm-live.ts). Default false; even when true, live
+  // actions additionally require PAPER_TRADING=false, a wallet key, and
+  // an injected SDK execution port (engine/venue-execution.ts gate).
+  // Nothing flips live by this flag alone — see docs/raydium-live-clmm.md.
+  readonly raydiumLiveEnabled?: boolean;
 
   // ─── Launch Mode v2: execution lane ──────────────────────────────────────
   // Launch-gated pools flow through a separate time-boxed lane with
@@ -1603,6 +1610,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "PYTH_ENABLED",
   "PYTH_MAX_STALENESS_MS",
   "RAYDIUM_API_URL",
+  "RAYDIUM_LIVE_ENABLED",
   "RAYDIUM_PAPER_ENABLED",
   "RAYDIUM_PAPER_ENTRY_SIZE_USD",
   "RAYDIUM_PAPER_MAX_HOLD_HOURS",
@@ -3526,6 +3534,7 @@ const loadConfig = Effect.gen(function* () {
   const orcaPaperPoolsRaw = yield* Config.String("ORCA_PAPER_POOLS").pipe(
     Effect.orElseSucceed(() => ""),
   );
+  const raydiumLiveEnabled = yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false);
 
   // ─── Launch Mode v2: execution lane ───────────────────────────────────────
   // Launch EXECUTION is opt-in on top of the launch radar; both switches must
@@ -3922,6 +3931,7 @@ const loadConfig = Effect.gen(function* () {
     orcaPaperMaxHoldHours,
     orcaPaperPools,
     orcaApiUrl,
+    raydiumLiveEnabled,
     launchExecutionEnabled,
     launchMaxOpenPositions,
     launchPositionMaxSizeUsd,
