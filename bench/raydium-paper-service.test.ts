@@ -52,6 +52,7 @@ function makePosition(
     tokenBSymbol: "WSOL",
     tokenBDecimals: 9,
     entryPriceNative: 100,
+    entryQuotePriceUsd: null,
     lowerPrice: 85,
     upperPrice: 115,
     depositedUsd: 100,
@@ -129,6 +130,53 @@ describe("computeRaydiumClmmLpValueUsd", () => {
         currentPrice: 100,
       }),
     ).toBe(0);
+  });
+
+  it("scales by quote-token USD movement and uses ratio 1 when either quote price is unknown", () => {
+    const base = {
+      depositedUsd: 100,
+      entryPrice: 100,
+      lowerPrice: 85,
+      upperPrice: 115,
+      currentPrice: 100,
+    };
+    const native = computeRaydiumClmmLpValueUsd(base);
+    expect(native).toBeCloseTo(100, 10);
+    expect(
+      computeRaydiumClmmLpValueUsd({
+        ...base,
+        entryQuotePriceUsd: 150,
+        currentQuotePriceUsd: 150,
+      }),
+    ).toBeCloseTo(native, 10);
+    expect(
+      computeRaydiumClmmLpValueUsd({
+        ...base,
+        entryQuotePriceUsd: 150,
+        currentQuotePriceUsd: 300,
+      }),
+    ).toBeCloseTo(native * 2, 10);
+    expect(
+      computeRaydiumClmmLpValueUsd({
+        ...base,
+        entryQuotePriceUsd: 150,
+        currentQuotePriceUsd: 75,
+      }),
+    ).toBeCloseTo(native * 0.5, 10);
+    expect(
+      computeRaydiumClmmLpValueUsd({
+        ...base,
+        entryQuotePriceUsd: 150,
+        currentQuotePriceUsd: null,
+      }),
+    ).toBeCloseTo(native, 10);
+    expect(
+      computeRaydiumClmmLpValueUsd({
+        ...base,
+        entryQuotePriceUsd: null,
+        currentQuotePriceUsd: 300,
+      }),
+    ).toBeCloseTo(native, 10);
   });
 
   it("satisfies monotonicity/non-negativity/finite invariants across random valid ranges", () => {
@@ -315,6 +363,29 @@ describe("candidate admission + exit rules", () => {
     expect(isRaydiumPaperCandidate(amm, BASE_CONFIG)).toBe(false);
   });
 
+  it("preserves inclusive exit boundaries with precision-aware comparisons", () => {
+    const now = 2_000_000;
+    const hold = { ...BASE_CONFIG, maxHoldMs: 10_000_000 };
+    expect(
+      evaluateRaydiumPaperExit(makePosition({ currentValueUsd: 110 }), now, hold)?.reason,
+    ).toBe("take-profit");
+    expect(
+      evaluateRaydiumPaperExit(makePosition({ currentValueUsd: 44 }), now, {
+        ...hold,
+        stopLossPct: 0.56,
+      })?.reason,
+    ).toBe("stop-loss");
+    expect(
+      evaluateRaydiumPaperExit(makePosition({ currentValueUsd: 109.99 }), now, hold),
+    ).toBeNull();
+    expect(
+      evaluateRaydiumPaperExit(makePosition({ currentValueUsd: 44.01 }), now, {
+        ...hold,
+        stopLossPct: 0.56,
+      }),
+    ).toBeNull();
+  });
+
   it("evaluates exit precedence and subtracts modeled close costs from realized PnL", () => {
     const now = 2_000_000;
     const hold = { ...BASE_CONFIG, maxHoldMs: 10_000_000 };
@@ -461,6 +532,65 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(untouched.activeUpdates).toHaveLength(0);
     expect(untouched.closedPositions).toHaveLength(0);
     expect(untouched.openedPositions).toHaveLength(0);
+  });
+
+  it("scales an open position mark by quote-only USD movement and falls back to ratio 1 when quote USD is missing", () => {
+    const base = makePosition({
+      openedAt: OBSERVED_AT,
+      lastAccruedAt: OBSERVED_AT,
+      entryPriceNative: 100,
+      lowerPrice: 85,
+      upperPrice: 115,
+      entryQuotePriceUsd: 100,
+    });
+    const moved = evaluateRaydiumPaperLane({
+      now: OBSERVED_AT + 60_000,
+      config: BASE_CONFIG,
+      positions: [base],
+      observations: [
+        rblxObservation({
+          priceNative: 100,
+          tokenBPriceUsd: 95,
+          fees24hUsd: 0,
+          feeAprPct: 900,
+        }),
+      ],
+    });
+    expect(moved.activeUpdates).toHaveLength(1);
+    expect(moved.activeUpdates[0]!.currentValueUsd).toBeCloseTo(95, 8);
+
+    const unknownCurrent = evaluateRaydiumPaperLane({
+      now: OBSERVED_AT + 60_000,
+      config: BASE_CONFIG,
+      positions: [base],
+      observations: [
+        rblxObservation({
+          priceNative: 100,
+          tokenBPriceUsd: null,
+          fees24hUsd: 0,
+          feeAprPct: 900,
+        }),
+      ],
+    });
+    expect(unknownCurrent.activeUpdates).toHaveLength(1);
+    expect(unknownCurrent.activeUpdates[0]!.currentValueUsd).toBeCloseTo(100, 8);
+
+    const halvedQuote = evaluateRaydiumPaperLane({
+      now: OBSERVED_AT + 60_000,
+      config: BASE_CONFIG,
+      positions: [base],
+      observations: [
+        rblxObservation({
+          priceNative: 100,
+          tokenBPriceUsd: 50,
+          fees24hUsd: 0,
+          feeAprPct: 900,
+        }),
+      ],
+    });
+    expect(halvedQuote.closed).toHaveLength(1);
+    expect(halvedQuote.closed[0]?.reason).toBe("stop-loss");
+    expect(halvedQuote.closed[0]!.realizedPnlUsd).toBeLessThan(0);
   });
 
   it("closes take-profit/stop-loss positions with realized PnL and excludes the pool from same-cycle re-entry", () => {

@@ -56,6 +56,7 @@ function makePaperPosition(
     tokenBSymbol: "WSOL",
     tokenBDecimals: 9,
     entryPriceNative: 100,
+    entryQuotePriceUsd: null,
     lowerPrice: 85,
     upperPrice: 115,
     depositedUsd: 100,
@@ -99,7 +100,7 @@ describe("Raydium paper ledger DB + read-only report helper", () => {
         Effect.provide(
           Effect.gen(function* () {
             const db = yield* DbService;
-            const open = makePaperPosition();
+            const open = makePaperPosition({ entryQuotePriceUsd: 150 });
             const closed = makePaperPosition({
               positionId: "raydium-paper-closed",
               poolAddress: "OtherPool",
@@ -124,6 +125,7 @@ describe("Raydium paper ledger DB + read-only report helper", () => {
         venue: "raydium-clmm",
         pairName: "RBLX/WSOL",
         entryPriceNative: 100,
+        entryQuotePriceUsd: 150,
         lowerPrice: 85,
         upperPrice: 115,
         depositedUsd: 100,
@@ -308,6 +310,141 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
     expect(rows[0]!.closedAt).not.toBeNull();
     expect(rows[0]!.realizedPnlUsd).toBeGreaterThan(0);
     expect(adapterCalls).toEqual([]);
+  }, 15_000);
+
+  it("timebox-closes an overdue position when all observations are missing", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () => Effect.succeed([]),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      raydium,
+      configOverrides: {
+        watchlistPools: [],
+        ...PAPER_CONFIG_OVERRIDES,
+      },
+    });
+    const rows = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<RaydiumPaperPositionRecord>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            const now = Date.now();
+            yield* db.saveRaydiumPaperPosition(
+              makePaperPosition({
+                positionId: "raydium-paper-overdue",
+                openedAt: now - 13 * 3_600_000,
+                lastAccruedAt: now - 60_000,
+              }),
+            );
+            yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            return yield* db.getRaydiumPaperPositions();
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      positionId: "raydium-paper-overdue",
+      closeReason: "timebox",
+    });
+    expect(rows[0]!.closedAt).not.toBeNull();
+    expect(Number.isFinite(rows[0]!.realizedPnlUsd)).toBe(true);
+  }, 15_000);
+
+  it("does not spend capacity released by a close whose persistence failed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const now = Date.now();
+    const secondPool = "RaydiumPaperSecondPool111111111111111111111";
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.succeed(null),
+      getTopPools: () =>
+        Effect.succeed([
+          paperObservation({ price: 130 }),
+          paperObservation({
+            poolAddress: secondPool,
+            pairName: "SECOND/SOL",
+            price: 10,
+          }),
+        ]),
+    };
+    const closedSaveAttempts: string[] = [];
+    const openedSaveAttempts: string[] = [];
+    let seededId = "";
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      raydium,
+      configOverrides: {
+        watchlistPools: [],
+        ...PAPER_CONFIG_OVERRIDES,
+        raydiumPaperPortfolioUsd: 100,
+        raydiumPaperEntrySizeUsd: 100,
+        raydiumPaperMaxOpenPositions: 1,
+        raydiumPaperTakeProfitPct: 0.02,
+      },
+      wrapDb: (base) => ({
+        saveRaydiumPaperPosition: (position) => {
+          if (position.closedAt !== null) closedSaveAttempts.push(position.positionId);
+          else if (position.positionId !== seededId) openedSaveAttempts.push(position.positionId);
+          if (position.closedAt !== null) return Effect.fail(new Error("close write failed"));
+          return base.saveRaydiumPaperPosition(position);
+        },
+      }),
+    });
+    const rows = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<RaydiumPaperPositionRecord>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            const seeded = makePaperPosition({
+              positionId: "raydium-paper-close-fails",
+              openedAt: now - 60_000,
+              lastAccruedAt: now - 60_000,
+            });
+            seededId = seeded.positionId;
+            yield* db.saveRaydiumPaperPosition(seeded);
+            yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            return yield* db.getRaydiumPaperPositions();
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(closedSaveAttempts).toEqual(["raydium-paper-close-fails"]);
+    expect(openedSaveAttempts).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      positionId: "raydium-paper-close-fails",
+      closedAt: null,
+    });
+    expect(rows.some((row) => row.poolAddress === secondPool)).toBe(false);
+  }, 15_000);
+
+  it("never lets a slow Raydium paper refresh delay the Meteora scan cycle", async () => {
+    const raydium: RaydiumMarketApi = {
+      getPool: () => Effect.never,
+      getTopPools: () => Effect.never,
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({}),
+      raydium,
+      configOverrides: { watchlistPools: [], ...PAPER_CONFIG_OVERRIDES },
+    });
+    const startedAt = Date.now();
+    await Effect.runPromise(
+      asOwner<Effect.Effect<void, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 0 });
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(Date.now() - startedAt).toBeLessThan(2_500);
   }, 15_000);
 
   it("does not run when PAPER_TRADING=false even if RAYDIUM_PAPER_ENABLED=true", async () => {

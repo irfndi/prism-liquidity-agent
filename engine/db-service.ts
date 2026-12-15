@@ -1652,11 +1652,11 @@ export const DbLive = (dbPath?: string) =>
                   position_id, pool_address, venue, pair_name,
                   token_a_mint, token_a_symbol, token_a_decimals,
                   token_b_mint, token_b_symbol, token_b_decimals,
-                  entry_price_native, lower_price, upper_price,
+                  entry_price_native, entry_quote_price_usd, lower_price, upper_price,
                   deposited_usd, current_value_usd, cumulative_fees_usd,
                   entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate, entry_pool_age_hours,
                   opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(position_id) DO UPDATE SET
                   pool_address = excluded.pool_address,
                   venue = excluded.venue,
@@ -1668,6 +1668,7 @@ export const DbLive = (dbPath?: string) =>
                   token_b_symbol = excluded.token_b_symbol,
                   token_b_decimals = excluded.token_b_decimals,
                   entry_price_native = excluded.entry_price_native,
+                  entry_quote_price_usd = excluded.entry_quote_price_usd,
                   lower_price = excluded.lower_price,
                   upper_price = excluded.upper_price,
                   deposited_usd = excluded.deposited_usd,
@@ -1693,6 +1694,7 @@ export const DbLive = (dbPath?: string) =>
                 position.tokenBSymbol,
                 position.tokenBDecimals,
                 position.entryPriceNative,
+                orNull(position.entryQuotePriceUsd),
                 position.lowerPrice,
                 position.upperPrice,
                 position.depositedUsd,
@@ -3135,6 +3137,7 @@ function rowToRaydiumPaperPosition(row: DbRow): RaydiumPaperPositionRecord {
     tokenBSymbol: textColumn(row.token_b_symbol, ""),
     tokenBDecimals: numberColumn(row.token_b_decimals, 0),
     entryPriceNative: numberColumn(row.entry_price_native, 0),
+    entryQuotePriceUsd: nullableNumberColumn(row.entry_quote_price_usd),
     lowerPrice: numberColumn(row.lower_price, 0),
     upperPrice: numberColumn(row.upper_price, 0),
     depositedUsd: numberColumn(row.deposited_usd, 0),
@@ -3155,7 +3158,7 @@ function rowToRaydiumPaperPosition(row: DbRow): RaydiumPaperPositionRecord {
 /**
  * Read the paper-only Raydium book directly from an existing SQLite file
  * WITHOUT migrations, WAL switching, chmod, or any write. A missing table
- * (pre-v42 database) returns [].
+ * (pre-v43 database) returns [].
  */
 export function readRaydiumPaperBookReadOnly(
   dbPath: string,

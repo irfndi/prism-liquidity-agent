@@ -44,11 +44,12 @@ overstates returns and poisons promotion decisions.
   `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`,
   `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`,
   `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook`.
-- `engine/program.ts` — `refreshRaydiumPaperLane` and its helpers
-  (`resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`,
-  `logRaydiumPaperChanges`): gate/throttle, read-failure skip, write result
-  filtering.
-- `engine/db.ts` migration v42 + `engine/db-service.ts`:
+- `engine/program.ts` — `refreshRaydiumPaperLane` / `scheduleRaydiumPaperRefresh`
+  and helpers (`resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`,
+  `logRaydiumPaperChanges`): background fire-and-forget scheduling off the
+  scan scheduler, gate/throttle, read-failure skip, close-before-entry
+  persistence ordering, write result filtering.
+- `engine/db.ts` migration v43 + `engine/db-service.ts`:
   `raydium_paper_positions` table, partial unique open-per-pool index,
   `saveRaydiumPaperPosition` (`ON CONFLICT(position_id) DO UPDATE`),
   `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly`.
@@ -90,8 +91,9 @@ Pass:
   prints `300`;
 - `bench/lean-parity.test.ts` passes 54 tests with 0 skipped (build Lean first
   or set `LEAN_PARITY_REQUIRED=1` to fail closed on a missing binary);
-- the three Raydium paper test files pass (29 tests: pure math/decision/fuzz,
-  program/DB isolation, spawned CLI report).
+- the three Raydium paper test files pass (pure math/decision/fuzz, program/DB
+  isolation including failed-close capacity skip and missing-observation
+  timebox, spawned CLI report).
 
 Read every TLA+ result with the pstack `/statechart` skill when diagnosing a
 violation; it renders the shortest counterexample path in plain words.
@@ -102,9 +104,11 @@ violation; it renders the shortest counterexample path in plain words.
    - `PaperOnlyGate` → the paper-only gate in `refreshRaydiumPaperLane` or TLA
      `GateOpen`/buggy config drifted; live `PAPER_TRADING=false` must run no
      transitions.
-   - `OneOpenPerPool` / `OpenCountWithinCap` / `NoSameCycleReentry` → entry
-     capacity/slot/closed-pool exclusion or the v42 partial unique index/
-     upsert contract drifted.
+   - `OpenCountWithinCap` / `NoSameCycleReentry` → entry capacity/slot/
+     closed-pool exclusion drifted. `OneOpenPerPool` is structural in the TLA
+     model (`OpenCount <= 2` with one Boolean slot per pool) and cannot detect
+     duplicates: check the v43 partial unique index / upsert contract and
+     duplicate-position tests in `bench/raydium-paper-e2e.test.ts` directly.
    - `AvailableCashMatchesSignedBook` / `EntryCashGuardRespected` → signed
      realized sum or virtual cash formula drifted (loss clamping!).
    - `RealizedMatchesIdentity` / `raydium_realized_*` parity → close-cost
@@ -151,13 +155,18 @@ Revert scratch breaks and re-run the command above.
   invariants; mark/fee accrual abstracted to finite choices and constant
   close cost; observation fetching, stale-observation timebox, admission
   floors, fee-share math, multi-slot books, and persistence are out of the
-  TLA model (covered by TS tests).
+  TLA model (covered by TS tests). **Structural limitation:** each modeled
+  pool is a single Boolean slot and `OneOpenPerPool` is checked as
+  `OpenCount <= 2`; it cannot detect duplicate positions or persistence/
+  unique-index/upsert drift. Direct duplicate-position and persistence checks
+  live in `bench/raydium-paper-e2e.test.ts` (DB round-trip + partial unique
+  index rejection), not in the TLA model.
 - **Modeled (Lean)**: gate, admission predicate, exit precedence/threshold
   cents kernels, close-cost composition cents kernel, realized gain/loss
-  cents kernels; 52 laws; 54 parity vectors. Close-cost kernel floors each term
+  cents kernels; 52 laws; parity vectors. Close-cost kernel floors each term
   in Nat while TS sums floats (parity exact on exact-division vectors, ±cents
-  off), and exit boundaries are exact cross-multiplied math (documented
-  boundary band test).
+  off), and exit thresholds use precision-aware inclusive comparisons in TS
+  that match the exact cross-multiplied kernel (boundary tested).
 - **Not kernelized**: float sqrt LP mark, fee-share/concentration/accrual
   math, and stale-observation/read-failure/duplicate/dedupe/config validation
   paths — covered by `bench/raydium-paper-service.test.ts` /
@@ -168,16 +177,16 @@ Revert scratch breaks and re-run the command above.
 
 ## Coverage record
 
-| Covered files | Covered symbols |
-| --- | --- |
-| `engine/raydium-paper-service.ts` | `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook` |
-| `engine/program.ts` | `refreshRaydiumPaperLane`, `resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`, `logRaydiumPaperChanges` |
-| `engine/db.ts`, `engine/db-service.ts` | migration v42 `raydium_paper_positions` + partial unique index; `saveRaydiumPaperPosition`, `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly` |
-| `engine/config-service.ts` | `RAYDIUM_PAPER_*` loaders/defaults/bounds |
-| `native/tla/RaydiumPaper.tla` + configs | 9 invariants, 3 pass + 3 negative-control configs |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `raydium_*` kernels, 52 laws, 54 parity vectors |
-| `bench/raydium-paper-service.test.ts`, `bench/raydium-paper-e2e.test.ts`, `bench/raydium-paper-cli.test.ts` | real-code companion tests (29 tests) |
+| Covered files                                                                                               | Covered symbols                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `engine/raydium-paper-service.ts`                                                                           | `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook` |
+| `engine/program.ts`                                                                                         | `refreshRaydiumPaperLane`, `resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`, `logRaydiumPaperChanges`                                                                                                                                                                                            |
+| `engine/db.ts`, `engine/db-service.ts`                                                                      | migration v43 `raydium_paper_positions` + partial unique index; `saveRaydiumPaperPosition`, `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly`                                                                                                                                                       |
+| `engine/config-service.ts`                                                                                  | `RAYDIUM_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
+| `native/tla/RaydiumPaper.tla` + configs                                                                     | 9 invariants, 3 pass + 3 negative-control configs                                                                                                                                                                                                                                                            |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `raydium_*` kernels, 52 laws, 54 parity vectors                                                                                                                                                                                                                                                              |
+| `bench/raydium-paper-service.test.ts`, `bench/raydium-paper-e2e.test.ts`, `bench/raydium-paper-cli.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, CLI formatting)                                                                                                                                                                                  |
 
-Last confirmed in sync at commit: `c4905e5`. Move that commit forward only
-after re-running the check and reading the cited code/TLA/Lean sources to
-confirm the models still describe them.
+Last confirmed in sync after the PR #456 review-fix pass. Move that marker
+forward only after re-running the check and reading the cited code/TLA/Lean
+sources to confirm the models still describe them.

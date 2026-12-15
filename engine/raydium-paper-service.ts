@@ -63,6 +63,15 @@ export interface RaydiumClmmLpValueParams {
   readonly lowerPrice: number;
   readonly upperPrice: number;
   readonly currentPrice: number;
+  /**
+   * Quote-token (tokenB) USD price at entry/now. When both are finite positive,
+   * the native-price mark is scaled by current/entry so quote-token USD moves
+   * are reflected; when either is missing/invalid the scale is 1 (the native
+   * mark stands, never a fabricated quote move). Legacy rows without a stored
+   * entry quote price use the same ratio-1 fallback.
+   */
+  readonly entryQuotePriceUsd?: number | null | undefined;
+  readonly currentQuotePriceUsd?: number | null | undefined;
 }
 
 export interface RaydiumClmmFeeShareParams {
@@ -203,6 +212,15 @@ function hasValidLpValueInputs(params: RaydiumClmmLpValueParams): boolean {
   );
 }
 
+function quoteUsdScale(
+  entryQuotePriceUsd: number | null | undefined,
+  currentQuotePriceUsd: number | null | undefined,
+): number {
+  if (!finitePositive(entryQuotePriceUsd) || !finitePositive(currentQuotePriceUsd)) return 1;
+  const ratio = currentQuotePriceUsd / entryQuotePriceUsd;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+}
+
 export function computeRaydiumClmmLpValueUsd(params: RaydiumClmmLpValueParams): number {
   const { depositedUsd, entryPrice, lowerPrice, upperPrice, currentPrice } = params;
   if (!hasValidLpValueInputs(params)) return finiteNonNegative(depositedUsd);
@@ -211,7 +229,10 @@ export function computeRaydiumClmmLpValueUsd(params: RaydiumClmmLpValueParams): 
   if (!finitePositive(entryValue) || !(currentValue > 0) || !Number.isFinite(currentValue)) {
     return depositedUsd;
   }
-  const value = depositedUsd * (currentValue / entryValue);
+  const value =
+    depositedUsd *
+    (currentValue / entryValue) *
+    quoteUsdScale(params.entryQuotePriceUsd, params.currentQuotePriceUsd);
   return Number.isFinite(value) && value >= 0 ? value : depositedUsd;
 }
 
@@ -327,10 +348,14 @@ export function evaluateRaydiumPaperExit(
     finiteNonNegative(position.currentValueUsd) + finiteNonNegative(position.cumulativeFeesUsd);
   const depositedUsd = position.depositedUsd;
   const ageMs = Math.max(now - position.openedAt, 0);
+  const toleranceUsd =
+    Number.EPSILON * 8 * Math.max(1, Math.abs(depositedUsd), Math.abs(equityUsd));
+  const stopLossThreshold = depositedUsd * (1 - config.stopLossPct);
+  const takeProfitThreshold = depositedUsd * (1 + config.takeProfitPct);
   const reason: RaydiumPaperExitDecision["reason"] | null =
-    equityUsd <= depositedUsd * (1 - config.stopLossPct)
+    equityUsd <= stopLossThreshold + toleranceUsd
       ? "stop-loss"
-      : equityUsd >= depositedUsd * (1 + config.takeProfitPct)
+      : equityUsd >= takeProfitThreshold - toleranceUsd
         ? "take-profit"
         : ageMs >= config.maxHoldMs
           ? "timebox"
@@ -424,6 +449,8 @@ function updateOpenPosition(
     lowerPrice: position.lowerPrice,
     upperPrice: position.upperPrice,
     currentPrice,
+    entryQuotePriceUsd: position.entryQuotePriceUsd,
+    currentQuotePriceUsd: observation.tokenBPriceUsd,
   });
   const updated: RaydiumPaperPositionRecord = {
     ...position,
@@ -487,6 +514,9 @@ function buildPaperPosition(
     tokenBSymbol: observation.tokenB.symbol,
     tokenBDecimals: observation.tokenB.decimals,
     entryPriceNative: price,
+    entryQuotePriceUsd: finitePositive(observation.tokenBPriceUsd)
+      ? observation.tokenBPriceUsd
+      : null,
     lowerPrice,
     upperPrice,
     depositedUsd: config.entrySizeUsd,

@@ -374,6 +374,8 @@ export interface RaydiumPaperPositionRecord {
   readonly tokenBSymbol: string;
   readonly tokenBDecimals: number;
   readonly entryPriceNative: number;
+  /** Quote-token (tokenB) USD price captured at entry; null when unknown. */
+  readonly entryQuotePriceUsd: number | null;
   readonly lowerPrice: number;
   readonly upperPrice: number;
   readonly depositedUsd: number;

@@ -34,7 +34,9 @@ function formatPct(value: number | null): string {
 
 function formatPrice(value: number): string {
   if (!Number.isFinite(value)) return "—";
-  return value.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  if (value === 0) return "0";
+  if (Math.abs(value) < 1e-4 || Math.abs(value) >= 1e9) return value.toExponential(6);
+  return value.toLocaleString("en-US", { maximumSignificantDigits: 8, useGrouping: false });
 }
 
 function loadBook(): ReadonlyArray<RaydiumPaperPositionRecord> {
@@ -63,10 +65,13 @@ function formatClosedPosition(position: RaydiumPaperPositionRecord): string {
   );
 }
 
-function formatSummaryText(positions: ReadonlyArray<RaydiumPaperPositionRecord>): string {
+export function formatSummaryText(positions: ReadonlyArray<RaydiumPaperPositionRecord>): string {
   const summary = summarizeRaydiumPaperBook(positions);
   const open = positions.filter((position) => position.closedAt === null);
-  const closed = positions.filter((position) => position.closedAt !== null).slice(0, 10);
+  const closed = positions
+    .filter((position) => position.closedAt !== null)
+    .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
+    .slice(0, 10);
   const lines = [
     "Raydium paper book (read-only)",
     `  open ${summary.openPositions}  closed ${summary.closedPositions}  ` +

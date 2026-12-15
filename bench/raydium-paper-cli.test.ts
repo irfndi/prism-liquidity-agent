@@ -92,6 +92,7 @@ function makePosition(
     tokenBSymbol: "WSOL",
     tokenBDecimals: 9,
     entryPriceNative: 1.2,
+    entryQuotePriceUsd: 150,
     lowerPrice: 1.02,
     upperPrice: 1.38,
     depositedUsd: 100,
@@ -151,6 +152,57 @@ describe("prism raydium-paper (read-only CLI report)", () => {
     expect(textRun.stdout).toContain("RBLX/WSOL");
     expect(textRun.stdout).toContain("TEST/SOL");
     expect(textRun.stdout).toContain("take-profit");
+  });
+
+  it("preserves tiny price digits and sorts recent closed positions by closing time", async () => {
+    const dbPath = path.join(tempRoot, "formatting.db");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveRaydiumPaperPosition(
+          makePosition({
+            positionId: "raydium-paper-tiny",
+            pairName: "TINY/SOL",
+            entryPriceNative: 1e-8,
+            lowerPrice: 8.5e-9,
+            upperPrice: 1.15e-8,
+          }),
+        );
+        // The DB reader orders by opened_at DESC, so OLDER (opened 04:00)
+        // precedes LATEST (opened 01:00) before the CLI sorts by closed_at.
+        yield* db.saveRaydiumPaperPosition(
+          makePosition({
+            positionId: "raydium-paper-older",
+            poolAddress: "PaperPoolOlder",
+            pairName: "OLDER/SOL",
+            openedAt: Date.parse("2026-12-15T04:00:00Z"),
+            closedAt: Date.parse("2026-12-15T04:30:00Z"),
+            closeReason: "timebox",
+            realizedPnlUsd: 1,
+          }),
+        );
+        yield* db.saveRaydiumPaperPosition(
+          makePosition({
+            positionId: "raydium-paper-latest",
+            poolAddress: "PaperPoolLatest",
+            pairName: "LATEST/SOL",
+            openedAt: Date.parse("2026-12-15T01:00:00Z"),
+            closedAt: Date.parse("2026-12-15T05:00:00Z"),
+            closeReason: "take-profit",
+            realizedPnlUsd: 5,
+          }),
+        );
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const run = runCli(["raydium-paper"], { SQLITE_DB_PATH: dbPath });
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(run.stdout).toContain("8.500000e-9");
+    expect(run.stdout).toContain("1.150000e-8");
+    expect(run.stdout).not.toContain("range 0 .. 0");
+    const latestIndex = run.stdout.indexOf("LATEST/SOL");
+    const olderIndex = run.stdout.indexOf("OLDER/SOL");
+    expect(latestIndex).toBeGreaterThanOrEqual(0);
+    expect(olderIndex).toBeGreaterThan(latestIndex);
   });
 
   it("reports an empty book for a missing DB without creating the file", () => {

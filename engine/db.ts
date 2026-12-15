@@ -1496,6 +1496,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
           token_b_symbol TEXT NOT NULL,
           token_b_decimals INTEGER NOT NULL,
           entry_price_native REAL NOT NULL,
+          entry_quote_price_usd REAL,
           lower_price REAL NOT NULL,
           upper_price REAL NOT NULL,
           deposited_usd REAL NOT NULL,

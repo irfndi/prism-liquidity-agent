@@ -752,10 +752,9 @@ cents — the kernels agree exactly on the parity vectors (chosen on exact
 divisions) and can differ by a cent or two off them; the realized identity
 below therefore takes `close_c` as the host's cent value (from the real
 `paperCloseCostsUsd` / `evaluateRaydiumPaperExit` figure in parity vectors).
-The exit thresholds cross-multiply exactly, so an equity exactly on the
-stop-loss / take-profit line fires in the kernel even where TS float
-multiplication (e.g. `100 * 1.1` landing above 110) misses it — the same
-documented band as the exit-impact kernel. -/
+The exit thresholds cross-multiply exactly, and TS applies the same
+precision-aware inclusive comparison (an equity exactly on the stop-loss /
+take-profit line fires in both), pinned by the boundary parity vectors. -/
 
 /-- Lane gate (`refreshRaydiumPaperLane`, program.ts): the paper-only Raydium
 lane runs iff it is enabled AND paper trading is on. Disabled, or live mode,

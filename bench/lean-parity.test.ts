@@ -2904,6 +2904,7 @@ describeIf("lean parity raydium paper lane", () => {
       tokenBSymbol: "WSOL",
       tokenBDecimals: 9,
       entryPriceNative: 100,
+      entryQuotePriceUsd: null,
       lowerPrice: 85,
       upperPrice: 115,
       depositedUsd: 100,
@@ -3039,11 +3040,13 @@ describeIf("lean parity raydium paper lane", () => {
       },
       // Negative marks clamp to 0 in TS (finiteNonNegative) — still a stop-loss.
       { position: rayPosition({ currentValueUsd: -50 }), expectedReason: "stop-loss" },
-      // Take-profit on value + fees (112 + 2 = 114 ≥ 110).
+      // Take-profit on value + fees (112 + 2 = 114 ≥ 110) and its exact
+      // inclusive boundary (110 = 100 × (1 + 0.10)).
       {
         position: rayPosition({ currentValueUsd: 112, cumulativeFeesUsd: 2 }),
         expectedReason: "take-profit",
       },
+      { position: rayPosition({ currentValueUsd: 110 }), expectedReason: "take-profit" },
       // Precedence: stop-loss and take-profit both win over an elapsed timebox.
       {
         position: rayPosition({ currentValueUsd: 80 }),
@@ -3100,8 +3103,12 @@ describeIf("lean parity raydium paper lane", () => {
         const equityUsd =
           rayFiniteNonNegativeUsd(v.position.currentValueUsd) +
           rayFiniteNonNegativeUsd(v.position.cumulativeFeesUsd);
-        const slHit = equityUsd <= v.position.depositedUsd * (1 - config.stopLossPct);
-        const tpHit = equityUsd >= v.position.depositedUsd * (1 + config.takeProfitPct);
+        const toleranceUsd =
+          Number.EPSILON * 8 * Math.max(1, Math.abs(v.position.depositedUsd), Math.abs(equityUsd));
+        const slHit =
+          equityUsd <= v.position.depositedUsd * (1 - config.stopLossPct) + toleranceUsd;
+        const tpHit =
+          equityUsd >= v.position.depositedUsd * (1 + config.takeProfitPct) - toleranceUsd;
         const timeHit = ageMs >= config.maxHoldMs;
         expect(
           Number(
@@ -3126,14 +3133,14 @@ describeIf("lean parity raydium paper lane", () => {
     }
   });
 
-  // DOCUMENTED PARITY BAND (Kernels.lean header): at an exactly-110 equity
-  // the TS float threshold `100 * 1.1` lands above 110, so TS holds while the
-  // exact cross-multiplied kernel fires take-profit. Pinned so the band can
-  // never silently widen; the stop-loss boundary above agrees on both sides.
-  it("pins the documented float parity band at the take-profit boundary", () => {
+  // Precision-aware inclusive comparison in TS matches the exact
+  // cross-multiplied kernel at the take-profit boundary (and the stop-loss
+  // boundary above).
+  it("matches the exact inclusive take-profit boundary", () => {
     expect(
-      evaluateRaydiumPaperExit(rayPosition({ currentValueUsd: 110 }), RAY_NOW, rayExitConfig),
-    ).toBeNull();
+      evaluateRaydiumPaperExit(rayPosition({ currentValueUsd: 110 }), RAY_NOW, rayExitConfig)
+        ?.reason,
+    ).toBe("take-profit");
     expect(
       runLeanNat("K.raydium_exit_c(False{}, 11000n, 10000n, 1500n, 1000n, 1000000n, 43200000n)"),
     ).toBe(2n);

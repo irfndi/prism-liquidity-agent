@@ -38,7 +38,12 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
 - **Mark value:** constant-liquidity concentrated-LP value formula for
   `[lower, upper]` normalized so the entry price values the position exactly
   at `depositedUsd` (standard IL/token-exposure shape; fees tracked
-  separately). Invalid prices fall back to the deposited basis, never NaN.
+  separately). The position stores the entry quote-token (tokenB) USD price;
+  when both entry and current quote-token USD prices are finite positive, the
+  mark is scaled by `currentQuoteUsd / entryQuoteUsd` so quote-token USD moves
+  are reflected. If either quote-USD price is null/invalid (including legacy
+  rows), the scale is 1 and the native-price mark stands. Invalid native
+  prices fall back to the deposited basis, never NaN.
 - **Fee accrual:** while `currentPrice` is inside the range, accrue
   `fees24hUsd × share × elapsed / 24h`, where
   `share = clamp((deposited / tvl) × concentration, 0, 1)`,
@@ -55,7 +60,9 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   cash is exhausted.
 - **Exit rules:** evaluated on equity (`currentValueUsd + cumulativeFeesUsd`)
   in priority order: stop-loss (`equity ≤ deposited × (1 − 15%)`), take-profit
-  (`equity ≥ deposited × (1 + 10%)`), timebox (`age ≥ 12h`). On exit,
+  (`equity ≥ deposited × (1 + 10%)`), timebox (`age ≥ 12h`). Thresholds are
+  inclusive with precision-aware comparisons so exact boundary equities (e.g.
+  $110 on a $100 deposit at 10% TP) fire reliably. On exit,
   `realizedPnlUsd = currentValue + fees − deposited − paperCloseCostsUsd`
   (round-trip swaps 0.5% each leg, daily harvest $0.01, 5% fee conversion
   haircut, $0.001/tx — the existing paper close-cost model). A missing or
@@ -68,11 +75,15 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   (`portfolioUsd + realizedPnl − openDeposited`, signed losses included, and
   non-finite config values fail closed). Refresh cadence defaults to 60s
   (`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, min 10s). A SQLite partial unique
-  index enforces at most one open position per pool. A paper-book read failure
-  skips the refresh (never resets cash/cap to an empty book), duplicate
-  observations are deduped before opening, and row-write failures are logged
-  and excluded from the `Raydium paper` log/summary without blocking the
-  Meteora scan cycle.
+  index enforces at most one open position per pool, and each row stores the
+  entry quote-token USD price used for quote-movement mark scaling. The
+  refresh is scheduled fire-and-forget off the scan scheduler with a single
+  in-flight guard, so a slow Raydium request never delays the Meteora cycle;
+  closes are persisted before entries and a failed close write skips entries
+  admitted on that released capacity. A paper-book read failure skips the
+  refresh (never resets cash/cap to an empty book), duplicate observations are
+  deduped before opening, and row-write failures are logged and excluded from
+  the `Raydium paper` log/summary without blocking the Meteora scan cycle.
 
 ## Configuration
 
@@ -136,14 +147,19 @@ with `scripts/tla-verify.sh` entries:
 - The model bounds the universe to 2 pools with `MaxOpenPositions=1`, 2 cycles,
   and abstracts the CLMM mark/fee math to finite choices; observation fetching,
   stale-observation timebox, admission floors, fee-share math, and persistence
-  are not part of the TLA model (covered by the tests below).
+  are not part of the TLA model (covered by the tests below). Each modeled
+  pool is one Boolean slot, so `OneOpenPerPool` is checked as `OpenCount <= 2`
+  and is structural only; duplicate/unique-index/upsert enforcement is covered
+  by the DB tests below.
 - **Lean kernels/laws**: `native/lean/PrismFormal/Kernels.lean` +
   `Laws.lean` define `raydium_paper_runs`, `raydium_candidate_admitted`,
   `raydium_exit_reason`/`raydium_exit_c`, `raydium_close_costs_c`,
   `raydium_realized_gain_c`/`raydium_realized_loss_c` and 52 `raydium_*` laws;
   `bench/lean-parity.test.ts` checks 54 parity vectors against the real TS
-  functions. LP mark/fee-share/accrual float math and stale-observation/read-failure
-  paths are covered by TS property/E2E tests, not kernelized.
+  functions (including the inclusive take-profit/stop-loss boundaries). LP
+  mark (including quote-USD scaling)/fee-share/accrual float math and
+  stale-observation/read-failure paths are covered by TS property/E2E tests,
+  not kernelized.
 - Project check skill and coverage record:
   `.opencode/skills/verify-raydium-paper/SKILL.md`. Run:
   `bun run verify:tla && bun run verify:lean && bun run test -- bench/raydium-paper-service.test.ts bench/raydium-paper-e2e.test.ts bench/raydium-paper-cli.test.ts bench/lean-parity.test.ts`.
@@ -151,16 +167,19 @@ with `scripts/tla-verify.sh` entries:
 ## Tests
 
 - `bench/raydium-paper-service.test.ts` — pure math/decision tests: LP mark
-  invariants (entry = deposit, in/out-of-range), fee share cap, accrual guards,
-  exit precedence/costs, candidate ranking/filtering, virtual cash ledger,
-  duplicate-observation dedupe, non-finite-config fail-closed, stale-observation
-  timebox exit, and deterministic `fast-check` fuzzing.
+  invariants (entry = deposit, in/out-of-range, quote-USD scaling/ratio-1
+  fallback), fee share cap, accrual guards, inclusive exit boundaries/costs,
+  candidate ranking/filtering, virtual cash ledger, duplicate-observation
+  dedupe, non-finite-config fail-closed, stale-observation timebox exit, and
+  deterministic `fast-check` fuzzing.
 - `bench/raydium-paper-e2e.test.ts` — DB round-trip/read-only CLI helper,
   real program-cycle E2E proving paper entries persist in the isolated table
   while live adapter/wallet/Meteora positions/audit remain untouched, the
-  `PAPER_TRADING` guard, exit processing from a pre-seeded position, paper-book
-  read-failure skip, and fail-open behavior on provider/write errors.
+  `PAPER_TRADING` guard, exit processing from a pre-seeded position, timebox
+  close with missing observations, close-persistence-failed entries skipped,
+  paper-book read-failure skip, and fail-open behavior on provider/write errors.
 - `bench/raydium-paper-cli.test.ts` — spawned `prism raydium-paper`
-  subprocess report E2E (seeded book, missing DB, legacy DB untouched).
+  subprocess report E2E (seeded book, tiny-price formatting, closed-order
+  sorting, missing DB, legacy DB untouched).
 - Formal: `native/tla/RaydiumPaper.tla` + 6 configs, `native/lean/PrismFormal/Kernels.lean`
   / `Laws.lean` (`raydium_*`), `bench/lean-parity.test.ts` (54 vectors).
