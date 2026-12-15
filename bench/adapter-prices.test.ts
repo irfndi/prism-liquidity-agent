@@ -8,9 +8,11 @@ import {
   AdapterLive,
   parseMajorSpotPrices,
   priceMissTtlForMint,
+  resolveMetadataPriceLayer,
   MAJOR_PRICE_MISS_CACHE_TTL_MS,
   getUnpricedWalletMintCount,
 } from "../engine/adapter-service.js";
+import type { CacheEntry } from "../engine/token-metadata-cache.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -267,6 +269,30 @@ describe("AdapterService wallet balance reconciliation", () => {
     } finally {
       restore();
     }
+  });
+
+  it("preserves the original observation time when promoting a metadata price", () => {
+    // Promotion must not restamp fetchedAt=now: the wallet last-known grace
+    // window must measure from the live observation, not metadata promotion.
+    const observedAt = Date.now() - 59_000;
+    const entry: CacheEntry = {
+      meta: { symbol: "EXOTIC", decimals: 6, priceUsd: 5, priceFetchedAt: observedAt },
+      fetchedAt: observedAt,
+    };
+    const tokenMetaCache = new Map<string, CacheEntry>([[EXOTIC_MINT, entry]]);
+    const prices: Record<string, number> = {};
+    const promotions: Array<{ mint: string; price: number; fetchedAt: number | undefined }> = [];
+    const promoted = resolveMetadataPriceLayer(
+      EXOTIC_MINT,
+      entry,
+      prices,
+      tokenMetaCache,
+      (mint, price, fetchedAt) => promotions.push({ mint, price, fetchedAt }),
+      60_000,
+    );
+    expect(promoted).toBe(true);
+    expect(prices[EXOTIC_MINT]).toBe(5);
+    expect(promotions).toEqual([{ mint: EXOTIC_MINT, price: 5, fetchedAt: observedAt }]);
   });
 
   it("bridges a transient provider miss with the last known price, then fails closed after 1h", async () => {

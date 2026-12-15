@@ -1910,12 +1910,12 @@ function bookNegativeCachePrice(
   provenanceOut.set(mint, "negative-cache");
 }
 
-function resolveMetadataPriceLayer(
+export function resolveMetadataPriceLayer(
   mint: string,
   metaEntry: CacheEntry | undefined,
   prices: Record<string, number>,
   tokenMetaCache: Map<string, CacheEntry>,
-  cachePrice: (mint: string, price: number) => void,
+  cachePrice: (mint: string, price: number, fetchedAt?: number) => void,
   priceCacheTtlMs: number,
 ): boolean {
   const metadataPrice = metaEntry?.meta.priceUsd;
@@ -1925,7 +1925,11 @@ function resolveMetadataPriceLayer(
     tokenMetaCache.delete(mint);
     return false;
   }
-  cachePrice(mint, metadataPrice);
+  // Keep the original observation timestamp through the promotion so the
+  // wallet last-known-price grace window measures from when the price was
+  // actually observed, not when it was promoted from metadata (which could
+  // otherwise extend the 1h grace by up to the metadata TTL).
+  cachePrice(mint, metadataPrice, metadataFetchedAt ?? Date.now());
   prices[mint] = metadataPrice;
   return true;
 }
@@ -3966,8 +3970,11 @@ export const makeAdapterLive = (
         return entry.price;
       }
 
-      function setCachedPrice(mint: string, price: number): void {
-        const entry = { price, fetchedAt: Date.now() };
+      function setCachedPrice(mint: string, price: number, fetchedAt = Date.now()): void {
+        const observedAt = Number.isFinite(fetchedAt)
+          ? Math.min(fetchedAt, Date.now())
+          : Date.now();
+        const entry = { price, fetchedAt: observedAt };
         priceCache.set(mint, entry);
         lastKnownPriceCache.set(mint, entry);
         trimOldestCacheEntries(priceCache, MAX_PRICE_CACHE_ENTRIES);
