@@ -28,20 +28,43 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function solAdapter(input: { solPrice: number | null }): AdapterApi {
+function solAdapter(input: {
+  solPrice: number | null;
+  walletReadFails?: boolean | undefined;
+  coherentValuation?:
+    | {
+        readonly walletBalanceUsd: number;
+        readonly solPriceUsd: number | null;
+      }
+    | undefined;
+  tokenSolPrice?: number | null | undefined;
+}): AdapterApi {
+  const independentPrice = input.tokenSolPrice !== undefined ? input.tokenSolPrice : input.solPrice;
   return makeAdapter(
     { [POOL]: makePool({ address: POOL, tvlUsd: 60_000, currentPrice: 42 }) },
     {
       hasWallet: () => true,
       getWalletAddress: () => WALLET,
-      getWalletBalanceUsd: () => Effect.succeed(800),
+      getWalletBalanceUsd: () =>
+        input.walletReadFails === true
+          ? Effect.fail(new Error("wallet RPC down"))
+          : Effect.succeed(800),
+      getWalletValuation: () => {
+        if (input.walletReadFails === true) {
+          return Effect.fail(new Error("wallet RPC down"));
+        }
+        if (input.coherentValuation !== undefined) {
+          return Effect.succeed(input.coherentValuation);
+        }
+        return Effect.succeed({ walletBalanceUsd: 800, solPriceUsd: independentPrice });
+      },
       getWalletHoldings: () => Effect.succeed(new Map()),
       getNativeSolBalance: () => Effect.succeed(5_000_000_000n),
       getTokenPrices: () =>
         Effect.succeed(
-          input.solPrice === null
+          independentPrice === null
             ? { [USDC_MINT]: 1, FakeToken: 1 }
-            : { [SOL_MINT]: input.solPrice, [USDC_MINT]: 1, FakeToken: 1 },
+            : { [SOL_MINT]: independentPrice, [USDC_MINT]: 1, FakeToken: 1 },
         ),
       getTokenDecimals: () => Effect.succeed(6),
       getPositionValueUsd: () => Effect.succeed(200),
@@ -74,13 +97,26 @@ async function runScenario(input: {
   solPrice: number | null;
   solGateEnabled: boolean;
   seedSolBaseline: boolean;
+  walletReadFails?: boolean | undefined;
+  coherentValuation?:
+    | {
+        readonly walletBalanceUsd: number;
+        readonly solPriceUsd: number | null;
+      }
+    | undefined;
+  tokenSolPrice?: number | null | undefined;
 }): Promise<{
   pause: { reason: string; resolvedAt: number | null } | null;
   equitySolMeta: string | null;
   solPriceMeta: string | null;
 }> {
   const layer = makeTestLayer({
-    adapter: solAdapter({ solPrice: input.solPrice }),
+    adapter: solAdapter({
+      solPrice: input.solPrice,
+      walletReadFails: input.walletReadFails,
+      coherentValuation: input.coherentValuation,
+      tokenSolPrice: input.tokenSolPrice,
+    }),
     configOverrides: {
       watchlistPools: [POOL],
       paperTrading: false,
@@ -164,6 +200,32 @@ describe("SOL daily drawdown gate (program E2E)", () => {
     // $1000 measured equity at $200/SOL, no closes today -> 5 SOL baseline.
     expect(Number(outcome.equitySolMeta)).toBeCloseTo(5, 9);
     expect(Number(outcome.solPriceMeta)).toBe(200);
+    expect(outcome.pause).toBeNull();
+  }, 20_000);
+
+  it("uses the wallet valuation's coherent SOL price, not a newer independent price", async () => {
+    // Cached wallet snapshot: $800 wallet + $200 mark = $1000 at the snapshot's
+    // $100/SOL = 10 SOL (matches the seeded baseline). An independent price
+    // read 20s later says $110/SOL (would fabricate 9.09% SOL drawdown > 5%).
+    const outcome = await runScenario({
+      solPrice: 110,
+      solGateEnabled: true,
+      seedSolBaseline: true,
+      coherentValuation: { walletBalanceUsd: 800, solPriceUsd: 100 },
+      tokenSolPrice: 110,
+    });
+    expect(outcome.pause).toBeNull();
+  }, 20_000);
+
+  it("leaves the SOL baseline unknown when the live wallet read fails (no config fallback)", async () => {
+    const outcome = await runScenario({
+      solPrice: 200,
+      solGateEnabled: true,
+      seedSolBaseline: false,
+      walletReadFails: true,
+    });
+    expect(outcome.equitySolMeta).toBe("");
+    expect(outcome.solPriceMeta).toBe("");
     expect(outcome.pause).toBeNull();
   }, 20_000);
 });

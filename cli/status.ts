@@ -388,6 +388,7 @@ export interface SolEquityStatusView {
 export function buildSolEquityView(input: {
   readonly solPriceUsd: number | null;
   readonly totalEquitySol: number | null | undefined;
+  readonly walletKnown?: boolean | undefined;
   readonly baselineDay: string;
   readonly baselineSol: number | null | undefined;
   readonly todayUtc: string;
@@ -397,12 +398,16 @@ export function buildSolEquityView(input: {
   const isToday = input.baselineDay === input.todayUtc;
   const baselineSol = isToday ? (input.baselineSol ?? null) : null;
   const equitySol = input.totalEquitySol ?? null;
+  // The persisted baseline includes the liquid wallet; comparing it against
+  // positions-only equity (wallet read failed) would fabricate a huge
+  // drawdown. Keep the equity display, but daily drawdown stays unknown.
+  const drawdownEquitySol = input.walletKnown === false ? null : equitySol;
   return {
     priceUsd: input.solPriceUsd,
     equitySol,
     baselineDay: isToday ? input.baselineDay : null,
     baselineSol,
-    dailyDrawdownPctSol: drawdownPct(baselineSol, equitySol),
+    dailyDrawdownPctSol: drawdownPct(baselineSol, drawdownEquitySol),
     gateEnabled: input.gateEnabled === true,
     maxDailyDrawdownPctSol: input.maxDailyDrawdownPctSol ?? 0,
   };
@@ -502,6 +507,7 @@ network; with no stranded settlements it is fully offline.`,
           const solEquityView = buildSolEquityView({
             solPriceUsd,
             totalEquitySol: summary.totalEquitySol,
+            walletKnown: summary.walletKnown,
             baselineDay: solBaseline.day,
             baselineSol: solBaseline.equitySol,
             todayUtc: new Date().toISOString().slice(0, 10),

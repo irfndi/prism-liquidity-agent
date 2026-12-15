@@ -103,9 +103,10 @@ export interface DailyDrawdownAutoResolveInput {
   readonly dayRolledOver: boolean;
   /**
    * SOL-denominated twin (optional; absent = legacy USD-only resolution).
-   * When the SOL gate is enabled and the SOL drawdown is known-breaching,
-   * the latch holds even if the USD side recovered — resolution requires
-   * both denominations clear. Unknown SOL drawdown resolves on USD alone.
+   * When the SOL gate is enabled and the SOL drawdown is known-breaching, the
+   * latch holds even if the USD side recovered — resolution requires both
+   * denominations clear. Unknown SOL drawdown also holds the latch while SOL
+   * enforcement is enabled (unknown is not proof of recovery).
    */
   readonly solDailyDrawdownPct?: number | null | undefined;
   readonly maxSolDailyDrawdownPct?: number | undefined;
@@ -245,26 +246,51 @@ export function shouldAutoResolveExecutionFailuresPause(
  *
  * Returns true when the caller should clear the active pause (`resolvedAt`).
  */
+function solDailyDrawdownEnforced(input: {
+  readonly solDailyDrawdownEnabled?: boolean | undefined;
+  readonly maxSolDailyDrawdownPct?: number | undefined;
+}): boolean {
+  return (
+    input.solDailyDrawdownEnabled === true &&
+    input.maxSolDailyDrawdownPct != null &&
+    Number.isFinite(input.maxSolDailyDrawdownPct) &&
+    input.maxSolDailyDrawdownPct > 0
+  );
+}
+
+function solResolutionBlockedByUnknown(input: DailyDrawdownAutoResolveInput): boolean {
+  return (
+    solDailyDrawdownEnforced(input) &&
+    (input.solDailyDrawdownPct == null || !Number.isFinite(input.solDailyDrawdownPct))
+  );
+}
+
+function usdDailyDrawdownResolved(input: DailyDrawdownAutoResolveInput): boolean {
+  switch (input.mode) {
+    case "shadow":
+      return true;
+    case "canary":
+      return input.dayRolledOver || input.dailyDrawdownPct < input.maxDailyDrawdownPct;
+    case "live":
+    case "off":
+      return input.dailyDrawdownPct < input.maxDailyDrawdownPct;
+    default:
+      throw new Error(`Unhandled autonomous token mode: ${String(input.mode)}`);
+  }
+}
+
 export function shouldAutoResolveDailyDrawdownPause(input: DailyDrawdownAutoResolveInput): boolean {
   const solBreached = solDailyDrawdownBreached({
     enabled: input.solDailyDrawdownEnabled,
     drawdownPctSol: input.solDailyDrawdownPct,
     maxDrawdownPctSol: input.maxSolDailyDrawdownPct,
   });
+  // While SOL enforcement is on, an unknown SOL drawdown is not proof that the
+  // SOL side recovered — hold the latch until a known SOL drawdown is below
+  // its limit (USD alone must not clear it).
+  if (solResolutionBlockedByUnknown(input)) return false;
   if (input.maxDailyDrawdownPct <= 0) return !solBreached;
-  switch (input.mode) {
-    case "shadow":
-      return !solBreached;
-    case "canary":
-      return (
-        (input.dayRolledOver || input.dailyDrawdownPct < input.maxDailyDrawdownPct) && !solBreached
-      );
-    case "live":
-    case "off":
-      return input.dailyDrawdownPct < input.maxDailyDrawdownPct && !solBreached;
-    default:
-      throw new Error(`Unhandled autonomous token mode: ${String(input.mode)}`);
-  }
+  return usdDailyDrawdownResolved(input) && !solBreached;
 }
 
 /** Computes the bounded retry timestamp for a settlement attempt. */

@@ -12,6 +12,10 @@
  *   differently in the two denominations (the masking/beta scenarios)
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   computeUnrealizedPnlSol,
   drawdownPct,
@@ -39,6 +43,8 @@ import {
   persistDailyEquityBaseline,
 } from "../engine/autonomous-runtime.js";
 import { Effect } from "effect";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
 import { makeDb, makePosition } from "./helpers.js";
 import { computeSummaryWithEquity } from "../cli/portfolio.js";
 import { buildSolEquityView, solDailyStatusLinesFor } from "../cli/status.js";
@@ -349,6 +355,30 @@ describe("daily SOL baseline persistence (metadata)", () => {
     expect(loaded.equitySol).toBeNull();
     expect(loaded.solPriceUsd).toBeNull();
   });
+
+  it("surfaces daily realized-sum SQL errors as typed failures", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-sol-sum-"));
+    const dbPath = path.join(dir, "test.db");
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            const raw = new Database(dbPath);
+            raw.run("DROP TABLE positions");
+            raw.close();
+            const usd = yield* db.getDailyRealizedPnlSum(0).pipe(Effect.result);
+            const sol = yield* db.getDailyRealizedPnlSumSol!(0).pipe(Effect.result);
+            return { usd: usd._tag, sol: sol._tag };
+          }),
+          DbLive(dbPath),
+        ),
+      );
+      expect(outcome).toEqual({ usd: "Failure", sol: "Failure" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("CLI SOL equity display", () => {
@@ -395,6 +425,19 @@ describe("CLI SOL equity display", () => {
     expect(lines[0]).toContain("5.0000 SOL");
     expect(lines[1]).toContain("telemetry only");
     expect(solDailyStatusLinesFor(stale)).toHaveLength(1);
+
+    const walletFailed = buildSolEquityView({
+      solPriceUsd: 200,
+      totalEquitySol: 5,
+      walletKnown: false,
+      baselineDay: "2026-12-15",
+      baselineSol: 10,
+      todayUtc: "2026-12-15",
+      gateEnabled: true,
+      maxDailyDrawdownPctSol: 8,
+    });
+    expect(walletFailed.equitySol).toBe(5);
+    expect(walletFailed.dailyDrawdownPctSol).toBeNull();
   });
 });
 

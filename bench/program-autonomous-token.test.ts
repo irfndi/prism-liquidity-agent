@@ -262,6 +262,53 @@ describe("autonomous token runtime policy", () => {
     ).toBe(false);
   });
 
+  it("holds a daily_drawdown pause while SOL enforcement is on and SOL drawdown is unknown", () => {
+    expect(
+      shouldAutoResolveDailyDrawdownPause({
+        mode: "live",
+        dailyDrawdownPct: 0,
+        maxDailyDrawdownPct: 5,
+        dayRolledOver: false,
+        solDailyDrawdownEnabled: true,
+        maxSolDailyDrawdownPct: 5,
+        solDailyDrawdownPct: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoResolveDailyDrawdownPause({
+        mode: "live",
+        dailyDrawdownPct: 99,
+        maxDailyDrawdownPct: 0,
+        dayRolledOver: true,
+        solDailyDrawdownEnabled: true,
+        maxSolDailyDrawdownPct: 5,
+        solDailyDrawdownPct: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoResolveDailyDrawdownPause({
+        mode: "live",
+        dailyDrawdownPct: 0,
+        maxDailyDrawdownPct: 5,
+        dayRolledOver: false,
+        solDailyDrawdownEnabled: true,
+        maxSolDailyDrawdownPct: 5,
+        solDailyDrawdownPct: 0,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoResolveDailyDrawdownPause({
+        mode: "live",
+        dailyDrawdownPct: 0,
+        maxDailyDrawdownPct: 5,
+        dayRolledOver: false,
+        solDailyDrawdownEnabled: false,
+        maxSolDailyDrawdownPct: 5,
+        solDailyDrawdownPct: null,
+      }),
+    ).toBe(true);
+  });
+
   it("auto-resolves a latched execution_failures pause per the mode table (issue #182)", () => {
     // Given a disabled threshold (breaker off) — a leftover pause never latches.
     expect(

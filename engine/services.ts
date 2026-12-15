@@ -159,10 +159,27 @@ export interface TokenPriceEvidence {
   readonly fallbackUsed: false;
 }
 
+export interface WalletValuationSnapshot {
+  readonly walletBalanceUsd: number;
+  /**
+   * Live SOL price (USD/SOL) from the SAME cached wallet snapshot observation
+   * as walletBalanceUsd (never the config fallback, never the 1h last-known
+   * wallet grace price); null when SOL was not live-priced in that snapshot.
+   */
+  readonly solPriceUsd: number | null;
+}
+
 export interface AdapterApi {
   readonly hasWallet: () => boolean;
   readonly getWalletAddress: () => string | null;
   readonly getWalletBalanceUsd: () => Effect.Effect<number, Error>;
+  /**
+   * Coherent wallet valuation: USD balance and live SOL price from one cached
+   * wallet snapshot observation. SOL-equity conversion uses this pair so the
+   * numerator and denominator can never come from different cache ages.
+   * Optional so legacy test doubles stay valid; the live adapter implements it.
+   */
+  readonly getWalletValuation?: () => Effect.Effect<WalletValuationSnapshot, Error>;
   /**
    * Per-mint SPL holdings the wallet-balance read already scans (Token
    * Program + Token-2022, zero-amount ATAs skipped). Served from the SAME

@@ -17,7 +17,7 @@ observe (persist a baseline, log, display) — it never blocks, sizes, or exits.
 | Per-position realized PnL | **Dual** (USD primary, SOL twin) | `entry_sol_price_usd` + `realized_pnl_sol` (migration v33), `computeRealizedPnlSol` in `engine/pnl.ts`. SOL is `proceeds/exitPrice − basis/entryPrice`, so SOL beta between entry and exit is stripped. NULL exactly when USD is NULL or a SOL price is missing. |
 | Rolling realized-PnL halt | USD default, SOL opt-in | `REALIZED_PNL_HALT_SOL_THRESHOLD` (< 0 enables) sums `realized_pnl_sol`; nulls filtered, never zeroed (`engine/pnl-halt.ts`). |
 | Daily drawdown pause | **USD only** | `MAX_DAILY_DRAWDOWN_PCT` (default 5) vs a persisted USD day baseline (`dailyBaseline:<wallet>:<instance>:equityUsd` metadata, seeded at rollover as `portfolioValueUsd − realizedTodayUsd`, empty-reap corrected via persisted seed contributions). Arming/resolution live in `engine/autonomous-runtime.ts` (`shouldTriggerSafetyPause`, `shouldAutoResolveDailyDrawdownPause`) and `evaluateDailyDrawdown` in `engine/program.ts`; reason `daily_drawdown`. |
-| Risk gate 4 (drawdown) | USD only | `|recentPnlUsd| / portfolioValueUsd > 10%` blocks ENTER (`engine/risk-service.ts`). |
+| Risk gate 4 (drawdown) | USD only | `\|recentPnlUsd\| / portfolioValueUsd > 10%` blocks ENTER (`engine/risk-service.ts`). |
 | Trailing stop / launch drawdown / position loss cap | USD only | Equity stock is `trailingEquityUsd` (mark + banked fees/rewards − recompounded) vs the USD peak `highestValueUsd` (`engine/cycle/launch-helpers.ts`); launch drawdown reads the same USD peak. |
 | Sizing / allocation / min-ticket | USD only | `MAX_ENTRY_SIZE_USD`, per-pool allocation, lane caps, `MIN_ENTRY_SIZE_USD` are all USD tickets. The SOL-funded batch gate converts the USD ticket to lamports at the live SOL price (`engine/entry-sol-budget.ts`) — affordability in SOL, intent in USD. A fixed USD ticket buys fewer SOL after a SOL rally. |
 | Wallet valuation | USD, fail-closed | One batched `fetchTokenPrices(useFallback: false)`; unpriced mints excluded (never a hardcoded SOL price); a last-observed live price bridges a transient miss for up to 1h **inside the wallet snapshot only**. `walletBalanceUsd` is read once per cycle (`reconcileCycleWallet`). |
@@ -141,8 +141,13 @@ answers are actionable.
   retained — same documented approximation as `computeRealizedPnlSol`).
   `feesClaimedSol` in `engine/sol-equity.ts` provides the conversion;
   fee-APR percentages are unit-free and unchanged.
-- **Display:** `prism status` and `prism portfolio` now show SOL equity and,
-  when a SOL baseline is seeded, the SOL daily drawdown beside USD.
+- **Display:** `prism status` shows SOL equity and, when a SOL baseline is
+  seeded and the live SOL price is known, today's SOL daily drawdown beside
+  USD; `prism portfolio` shows SOL equity and realized SOL totals (it does not
+  load the daily baseline or emit daily SOL drawdown). Status JSON always
+  includes the `solEquity` object, with `equitySol: null` and
+  `dailyDrawdownPctSol: null` when SOL equity/drawdown are unknown; human
+  output omits unavailable lines.
 
 ### Replay parity
 
@@ -170,9 +175,11 @@ SOL-price column (separate approval), replay consumes the identical helpers.
   (default `true`, observability only), `SOL_DAILY_DRAWDOWN_ENABLED`
   (default `false`), `MAX_SOL_DAILY_DRAWDOWN_PCT` (default `0`, clamped
   0–100). **All defaults preserve current USD behavior exactly.**
-- `cli/status.ts`, `cli/portfolio.ts` — SOL equity + daily SOL drawdown
-  display (JSON + human), fetched fail-open; unknown price → fields absent,
-  never fabricated.
+- `cli/status.ts` — SOL equity + daily SOL drawdown view (JSON + human),
+  fetched fail-open; unknown values stay explicit `null` fields in the
+  `solEquity` JSON object and are omitted from human output, never
+  fabricated. `cli/portfolio.ts` — SOL equity in the portfolio summary/format
+  (no daily SOL drawdown view).
 - Lean kernel `solDailyDrawdownBreached` + laws in
   `native/lean/PrismFormal/Kernels.lean` / `Laws.lean` (disabled/unknown/
   zero-threshold never breach; exact-boundary breaches). No new TLA model:

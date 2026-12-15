@@ -7458,6 +7458,11 @@ export const program = Effect.gen(function* () {
   // = unknown this cycle). Only fetched when SOL telemetry or the SOL gate
   // is enabled; the config SOL_PRICE_USD fallback is never used here.
   let cycleSolPriceUsdForEquity: number | null = null;
+  // True only when this cycle's liquid wallet value came from a successful
+  // measurement (live chain read or paper cash ledger) whose SOL price was
+  // captured in the same coherent observation. Unmeasured fallbacks never seed
+  // or compute the SOL baseline/drawdown.
+  let cycleWalletValuationMeasured = false;
   let dailyBaselineSeedContributions: DailyBaselineSeedContributions | null =
     loadedSeedContributions !== null && loadedSeedContributions.day === dailyBaseline.day
       ? loadedSeedContributions
@@ -9686,16 +9691,7 @@ export const program = Effect.gen(function* () {
             // of the engine sees the post-transaction balance (mirrors the in-slot
             // tail). A failed re-read blocks further entries this cycle.
             if (executed) {
-              lastWalletBalanceUsd = yield* adapter.getWalletBalanceUsd().pipe(
-                Effect.catch(() => {
-                  liveEntriesBlockedRestOfCycle = true;
-                  idleRedeployLogger.warn(
-                    "Wallet balance refresh failed after live idle-redeploy entry — blocking further entries this cycle",
-                    { pool: candidate.poolAddress },
-                  );
-                  return Effect.succeed(lastWalletBalanceUsd);
-                }),
-              );
+              yield* refreshWalletAfterIdleRedeployEntry(candidate.poolAddress);
             }
             // Issue #170: refresh the batch SOL budget after the live redeploy
             // attempt (executed or failed — a partial prep swap may have spent
@@ -10560,29 +10556,135 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  function solEquityTracksEnabled(): boolean {
+    return (
+      config.solDailyDrawdownTelemetryEnabled === true || config.solDailyDrawdownEnabled === true
+    );
+  }
+
+  function effectiveSolPriceForEquity(): number | null {
+    return cycleWalletValuationMeasured ? cycleSolPriceUsdForEquity : null;
+  }
+
+  function readLiveSolPriceForEquity(): Effect.Effect<number | null, never> {
+    return adapter.getTokenPrices([SOL_MINT], { useFallback: false }).pipe(
+      Effect.map((prices) => solPriceOrNull(prices[SOL_MINT])),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+  }
+
   /**
-   * SOL-denominated equity conversion price: one live read per cycle, only
-   * when SOL telemetry seeding or the SOL gate is enabled. The adapter price
-   * cache usually serves this from the wallet snapshot's batch (same chain,
-   * useFallback: false). Any failure/unknown leaves SOL equity unknown this
-   * cycle — USD handling is untouched and the config SOL_PRICE_USD fallback
-   * is never substituted.
+   * One coherent wallet valuation for SOL conversion: USD wallet balance and
+   * live SOL price from the same cached wallet snapshot observation. The live
+   * adapter provides getWalletValuation; legacy test doubles fall back to the
+   * two reads (never production).
    */
-  function refreshCycleSolPriceForEquity(): Effect.Effect<void, never> {
+  function readCoherentLiveWalletValuation(): Effect.Effect<
+    { readonly walletBalanceUsd: number; readonly solPriceUsd: number | null },
+    Error
+  > {
+    if (adapter.getWalletValuation !== undefined) return adapter.getWalletValuation();
     return Effect.gen(function* () {
-      cycleSolPriceUsdForEquity = null;
-      if (
-        config.solDailyDrawdownTelemetryEnabled !== true &&
-        config.solDailyDrawdownEnabled !== true
-      ) {
+      const walletBalanceUsd = yield* adapter.getWalletBalanceUsd();
+      const solPriceUsd = solEquityTracksEnabled() ? yield* readLiveSolPriceForEquity() : null;
+      return { walletBalanceUsd, solPriceUsd };
+    });
+  }
+
+  function markWalletValuationMeasured(walletBalanceUsd: number, solPriceUsd: number | null): void {
+    lastWalletBalanceUsd = walletBalanceUsd;
+    cycleWalletValuationMeasured = true;
+    cycleSolPriceUsdForEquity = solEquityTracksEnabled() ? solPriceUsd : null;
+  }
+
+  function markWalletValuationUnmeasured(): void {
+    cycleWalletValuationMeasured = false;
+    cycleSolPriceUsdForEquity = null;
+  }
+
+  function readLiveCycleWalletValuation(): Effect.Effect<
+    {
+      readonly walletBalanceUsd: number;
+      readonly solPriceUsd: number | null;
+      readonly measured: boolean;
+    },
+    never
+  > {
+    let walletDegradationWarned = false;
+    return readCoherentLiveWalletValuation().pipe(
+      Effect.map((value) => ({ ...value, measured: true as const })),
+      Effect.catch((err) => {
+        // Live degradation only: a transient wallet read must never fail a pool
+        // or blank a cycle's screening. Reuse the last known value (stale) and
+        // warn once for this cycle; the SOL side stays unknown because an
+        // unmeasured/stale balance must never seed or move the SOL baseline.
+        if (!walletDegradationWarned) {
+          walletDegradationWarned = true;
+          console.error("Live wallet balance unavailable; reusing last known value", {
+            error: String(err),
+          });
+        }
+        return Effect.succeed({
+          walletBalanceUsd: lastWalletBalanceUsd,
+          solPriceUsd: null,
+          measured: false as const,
+        });
+      }),
+    );
+  }
+
+  function reconcileCycleWalletBalance(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      markWalletValuationUnmeasured();
+      if (adapter.hasWallet() && !config.paperTrading) {
+        const valuation = yield* readLiveCycleWalletValuation();
+        if (valuation.measured) {
+          walletEverReadSuccessfully = true;
+          markWalletValuationMeasured(valuation.walletBalanceUsd, valuation.solPriceUsd);
+        }
         return;
       }
-      cycleSolPriceUsdForEquity = yield* adapter
-        .getTokenPrices([SOL_MINT], { useFallback: false })
-        .pipe(
-          Effect.map((prices) => solPriceOrNull(prices[SOL_MINT])),
-          Effect.catch(() => Effect.succeed(null)),
-        );
+      lastWalletBalanceUsd = config.paperTrading
+        ? Math.max(paperCashUsd, 0)
+        : config.paperPortfolioUsd;
+      if (!config.paperTrading) return;
+      cycleWalletValuationMeasured = true;
+      cycleSolPriceUsdForEquity = solEquityTracksEnabled()
+        ? yield* readLiveSolPriceForEquity()
+        : null;
+    });
+  }
+
+  function applyRefreshedWalletValuation(refreshed: {
+    readonly walletBalanceUsd: number;
+    readonly solPriceUsd: number | null;
+    readonly measured: boolean;
+  }): void {
+    if (refreshed.measured) {
+      markWalletValuationMeasured(refreshed.walletBalanceUsd, refreshed.solPriceUsd);
+    } else {
+      markWalletValuationUnmeasured();
+    }
+  }
+
+  function refreshWalletAfterIdleRedeployEntry(poolAddress: string): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      const refreshed = yield* readCoherentLiveWalletValuation().pipe(
+        Effect.map((value) => ({ ...value, measured: true as const })),
+        Effect.catch(() => {
+          liveEntriesBlockedRestOfCycle = true;
+          idleRedeployLogger.warn(
+            "Wallet balance refresh failed after live idle-redeploy entry — blocking further entries this cycle",
+            { pool: poolAddress },
+          );
+          return Effect.succeed({
+            walletBalanceUsd: lastWalletBalanceUsd,
+            solPriceUsd: null,
+            measured: false as const,
+          });
+        }),
+      );
+      applyRefreshedWalletValuation(refreshed);
     });
   }
 
@@ -10593,38 +10695,9 @@ export const program = Effect.gen(function* () {
   // portfolio as the single source of truth.
   function reconcileCycleWallet(): Effect.Effect<void, never> {
     return Effect.gen(function* () {
-      let walletDegradationWarned = false;
       // Fresh cycle: a previous cycle's blocked-entry state must not leak in.
       liveEntriesBlockedRestOfCycle = false;
-      if (adapter.hasWallet() && !config.paperTrading) {
-        lastWalletBalanceUsd = yield* adapter.getWalletBalanceUsd().pipe(
-          // Runs only on the success channel: a failed read skips this and the
-          // catch below reuses the (possibly fictional) stale value, so the
-          // ENTER gate stays fail-closed until a real balance is observed.
-          Effect.tap(() =>
-            Effect.sync(() => {
-              walletEverReadSuccessfully = true;
-            }),
-          ),
-          Effect.catch((err) => {
-            // Live degradation only: a transient wallet read must never fail a
-            // pool or blank a cycle's screening. Reuse the last known value
-            // (stale) and warn once for this cycle, then keep evaluating.
-            if (!walletDegradationWarned) {
-              walletDegradationWarned = true;
-              console.error("Live wallet balance unavailable; reusing last known value", {
-                error: String(err),
-              });
-            }
-            return Effect.succeed(lastWalletBalanceUsd);
-          }),
-        );
-      } else {
-        lastWalletBalanceUsd = config.paperTrading
-          ? Math.max(paperCashUsd, 0)
-          : config.paperPortfolioUsd;
-      }
-      yield* refreshCycleSolPriceForEquity();
+      yield* reconcileCycleWalletBalance();
       // Entry-cap diagnostic (config × live/paper equity): warn once per
       // distinct conflict state when MIN_ENTRY_SIZE_USD is unreachable under
       // the configured ceiling or per-pool allocation cap.
@@ -11156,7 +11229,7 @@ export const program = Effect.gen(function* () {
             // SOL twin telemetry (null = unknown this cycle/day; see
             // docs/plan/2026-12-15-sol-denominated-drawdown-and-pnl.md).
             dailyDrawdownPctSol,
-            solPriceUsdForEquity: cycleSolPriceUsdForEquity,
+            solPriceUsdForEquity: effectiveSolPriceForEquity(),
             dailyBaselineEquitySol,
           });
         }),
@@ -18284,7 +18357,8 @@ export const program = Effect.gen(function* () {
           // portfolio with real chain funds mid-cycle and size later paper pools
           // against an unrelated wallet balance.
           if (!config.paperTrading && shouldRefreshWalletAfter(decision, movedLiveFunds)) {
-            lastWalletBalanceUsd = yield* adapter.getWalletBalanceUsd().pipe(
+            const refreshed = yield* readCoherentLiveWalletValuation().pipe(
+              Effect.map((value) => ({ ...value, measured: true as const })),
               Effect.catch(() => {
                 // An ENTER/scale-in failure may have deployed capital while the
                 // stale balance still counts it; block further entries so later
@@ -18306,9 +18380,14 @@ export const program = Effect.gen(function* () {
                     },
                   );
                 }
-                return Effect.succeed(lastWalletBalanceUsd);
+                return Effect.succeed({
+                  walletBalanceUsd: lastWalletBalanceUsd,
+                  solPriceUsd: null,
+                  measured: false as const,
+                });
               }),
             );
+            applyRefreshedWalletValuation(refreshed);
           }
 
           // Issue #170: refresh the batch SOL budget from chain after ANY live
@@ -18607,7 +18686,8 @@ export const program = Effect.gen(function* () {
             // Unknown price or unavailable SOL realized sum → SOL baseline
             // unknown today (persisted as the empty sentinel); never seeded
             // mid-day later, which would understate the day's drawdown.
-            const equitySolAtSeed = usdToSol(portfolioValueUsd, cycleSolPriceUsdForEquity);
+            const solPriceForSeed = effectiveSolPriceForEquity();
+            const equitySolAtSeed = usdToSol(portfolioValueUsd, solPriceForSeed);
             let realizedTodaySol: number | null = null;
             if (equitySolAtSeed !== null && db.getDailyRealizedPnlSumSol !== undefined) {
               realizedTodaySol = yield* db
@@ -18618,8 +18698,7 @@ export const program = Effect.gen(function* () {
               equitySolAtSeed !== null && realizedTodaySol !== null
                 ? equitySolAtSeed - realizedTodaySol
                 : null;
-            dailyBaselineSolPriceUsd =
-              dailyBaselineEquitySol !== null ? cycleSolPriceUsdForEquity : null;
+            dailyBaselineSolPriceUsd = dailyBaselineEquitySol !== null ? solPriceForSeed : null;
             dailyBaselineSeedContributions = buildDailySeedContributions(dayKey);
             yield* queueDailyBaselinePersist(dailyBaselineSeedContributions);
           } else {
@@ -18628,7 +18707,7 @@ export const program = Effect.gen(function* () {
           dailyDrawdownPct = computeDailyDrawdownPct(dailyBaselineEquityUsd, portfolioValueUsd);
           dailyDrawdownPctSol = drawdownPct(
             dailyBaselineEquitySol,
-            usdToSol(portfolioValueUsd, cycleSolPriceUsdForEquity),
+            usdToSol(portfolioValueUsd, effectiveSolPriceForEquity()),
           );
           // Issue #148: a latched daily_drawdown pause must not outlive the
           // condition that raised it. The daily baseline re-seeds on rollover but
@@ -18988,7 +19067,7 @@ export const program = Effect.gen(function* () {
       dailyDrawdownPct = computeDailyDrawdownPct(dailyBaselineEquityUsd, postPortfolioValueUsd);
       dailyDrawdownPctSol = drawdownPct(
         dailyBaselineEquitySol,
-        usdToSol(postPortfolioValueUsd, cycleSolPriceUsdForEquity),
+        usdToSol(postPortfolioValueUsd, effectiveSolPriceForEquity()),
       );
       return finalDecisions;
     });

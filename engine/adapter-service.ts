@@ -4738,10 +4738,16 @@ export const makeAdapterLive = (
        * the balance semantics); consumers of getWalletHoldings degrade
        * fail-open (treat it as "no idle capital" for the cycle).
        */
+      function liveSolPriceFromSnapshotPrices(prices: Record<string, number>): number | null {
+        const price = prices[SOL_MINT];
+        return price !== undefined && Number.isFinite(price) && price > 0 ? price : null;
+      }
+
       function readWalletSnapshot(): Effect.Effect<
         {
           totalUsd: number;
           held: ReadonlyMap<string, { readonly amountAtomic: bigint; readonly decimals: number }>;
+          solPriceUsd: number | null;
         },
         Error
       > {
@@ -4751,6 +4757,7 @@ export const makeAdapterLive = (
             return {
               totalUsd: 0,
               held: new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
+              solPriceUsd: null,
             };
           }
           const startedGeneration = walletSnapshotGeneration;
@@ -4797,6 +4804,11 @@ export const makeAdapterLive = (
             useFallback: false,
             provenanceOut: priceProvenance,
           });
+          // Coherent SOL-equity denominator: capture the live SOL price from
+          // this snapshot's price batch BEFORE the 1h last-known rescue below
+          // (the rescue is valid for wallet USD marks but must never feed SOL
+          // conversion — a stale denominator would fabricate SOL drawdown).
+          const liveSolPriceUsd = liveSolPriceFromSnapshotPrices(prices);
           // Transient price-provider miss rescue: a mint this adapter saw
           // with a live finite price within the last hour keeps that last
           // observed price rather than collapsing to $0 for the snapshot (a
@@ -4861,13 +4873,17 @@ export const makeAdapterLive = (
           if (startedGeneration === walletSnapshotGeneration) {
             walletSnapshotMarker = { fetchedAt: Date.now(), holdingsKnown, held };
           }
-          return { totalUsd, held };
+          return { totalUsd, held, solPriceUsd: liveSolPriceUsd };
         });
       }
 
       const [cachedWalletSnapshot, invalidateWalletSnapshot] =
         yield* Effect.cachedInvalidateWithTTL(readWalletSnapshot(), WALLET_BALANCE_CACHE_TTL_MS);
       const cachedWalletBalance = Effect.map(cachedWalletSnapshot, (snapshot) => snapshot.totalUsd);
+      const cachedWalletValuation = Effect.map(cachedWalletSnapshot, (snapshot) => ({
+        walletBalanceUsd: snapshot.totalUsd,
+        solPriceUsd: snapshot.solPriceUsd,
+      }));
       const cachedWalletHoldings = Effect.map(cachedWalletSnapshot, (snapshot) => snapshot.held);
 
       const invalidateBalanceCaches = Effect.sync(() => {
@@ -6481,6 +6497,8 @@ export const makeAdapterLive = (
         getWalletAddress: () => wallet?.publicKey.toBase58() ?? null,
 
         getWalletBalanceUsd: () => cachedWalletBalance,
+
+        getWalletValuation: () => cachedWalletValuation,
 
         getWalletHoldings: () => cachedWalletHoldings,
 
