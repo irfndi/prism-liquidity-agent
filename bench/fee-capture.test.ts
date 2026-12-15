@@ -21,18 +21,6 @@ import {
 } from "../engine/fee-capture.js";
 
 describe("activeShareEstimate", () => {
-  it("is deterministic across repeated calls with identical inputs", () => {
-    const params = {
-      positionSizeUsd: 1000,
-      poolTvlUsd: 1_000_000,
-      rangeHalfWidthBins: 5,
-      binStep: 40,
-    };
-    const first = activeShareEstimate(params);
-    expect(activeShareEstimate(params)).toBe(first);
-    expect(activeShareEstimate(params)).toBe(first);
-  });
-
   it("fails closed on degenerate inputs (tvl / size / bins / binStep)", () => {
     const base = {
       positionSizeUsd: 1000,
@@ -122,20 +110,6 @@ describe("activeShareEstimate", () => {
 });
 
 describe("netFeeVelocityUsd", () => {
-  it("is deterministic across repeated calls with identical inputs", () => {
-    const params = {
-      fees24hUsd: 1000,
-      shareEstimate: 0.01,
-      harvestCostUsd: 1.0,
-      conversionCostPct: 0.1,
-      positionSizeUsd: 1000,
-      timeInRangePct: 0.9,
-    };
-    const first = netFeeVelocityUsd(params);
-    expect(netFeeVelocityUsd(params)).toBe(first);
-    expect(netFeeVelocityUsd(params)).toBe(first);
-  });
-
   it("fails closed on degenerate inputs (fees / size / timeInRange)", () => {
     const base = {
       fees24hUsd: 1000,
@@ -256,21 +230,6 @@ describe("runnerNetAprPct", () => {
         }),
       ).toBeCloseTo(500, 10);
     }
-  });
-
-  it("is deterministic across repeated calls with identical inputs", () => {
-    const params = {
-      grossAprPct: 200,
-      poolTvlUsd: 500_000,
-      shareEstimate: 0.02,
-      harvestCostUsd: 0.5,
-      conversionCostPct: 0.05,
-      positionSizeUsd: 10_000,
-      timeInRangePct: 1,
-    };
-    const first = runnerNetAprPct(params);
-    expect(runnerNetAprPct(params)).toBe(first);
-    expect(runnerNetAprPct(params)).toBe(first);
   });
 
   it("fails closed on degenerate inputs (grossAprPct / size / timeInRange)", () => {

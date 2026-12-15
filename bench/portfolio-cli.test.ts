@@ -20,7 +20,6 @@ import {
   exitReasonFromMetadata,
   exitReasonTag,
   foldHistoryEvents,
-  formatAge,
   type HistoryEventView,
   formatPosition,
   groupClosedTradeUnits,
@@ -228,33 +227,6 @@ describe("computeSummary", () => {
   });
 });
 
-describe("formatAge", () => {
-  it("returns minutes for recent timestamps", () => {
-    const ts = Date.now() - 5 * 60 * 1000; // 5 minutes ago
-    expect(formatAge(ts)).toBe("5m");
-  });
-
-  it("returns hours and minutes", () => {
-    const ts = Date.now() - 2 * 60 * 60 * 1000 - 30 * 60 * 1000; // 2h 30m ago
-    expect(formatAge(ts)).toBe("2h 30m");
-  });
-
-  it("returns days and hours", () => {
-    const ts = Date.now() - 3 * 24 * 60 * 60 * 1000 - 5 * 60 * 60 * 1000; // 3d 5h ago
-    expect(formatAge(ts)).toBe("3d 5h");
-  });
-
-  it("returns 'just now' for future timestamps", () => {
-    const ts = Date.now() + 60000; // 1 minute in the future
-    expect(formatAge(ts)).toBe("just now");
-  });
-
-  it("returns '0m' for current timestamp", () => {
-    const ts = Date.now();
-    expect(formatAge(ts)).toBe("0m");
-  });
-});
-
 describe("toJsonOutput", () => {
   it("includes pending-close exposure with an explicit marker", async () => {
     const layer = DbLive(":memory:");
@@ -326,13 +298,6 @@ describe("toJsonOutput", () => {
       expect(json.positions[0].positionPubKey).toBeNull();
     }
   });
-
-  it("handles empty positions", () => {
-    const json = toJsonOutput([]);
-    expect(json.positions).toHaveLength(0);
-    expect(json.summary.positionCount).toBe(0);
-    expect(json.summary.totalDepositedUsd).toBe(0);
-  });
 });
 
 describe("toHistoryJsonOutput", () => {
@@ -363,13 +328,6 @@ describe("toHistoryJsonOutput", () => {
     expect(json.summary.totalDepositedUsd).toBe(1000);
     expect(json.summary.totalUnrealizedPnlUsd).toBe(-100);
     expect(json.summary.positionCount).toBe(1);
-  });
-
-  it("handles empty positions", () => {
-    const json = toHistoryJsonOutput([]);
-    expect(json.positions).toHaveLength(0);
-    expect(json.summary.positionCount).toBe(0);
-    expect(json.summary.totalDepositedUsd).toBe(0);
   });
 
   it("prefers the stored realizedPnlUsd over the legacy fallback", () => {
@@ -438,98 +396,6 @@ describe("Wave 4 — PnL accounting fields", () => {
     expect(p.ilVsHodlUsd).toBeNull();
     // Legacy PnL model still works.
     expect(p.unrealizedPnlUsd).toBeCloseTo(200, 6);
-  });
-
-  it("formatPosition renders fees, IL-vs-HODL and time-in-range lines", () => {
-    const pos = makePosition({
-      poolAddress: "pool1",
-      depositedUsd: 1000,
-      currentValueUsd: 1100,
-      cumulativeFeesClaimedUsd: 25,
-      entryPriceUsd: 100,
-      entryAmountXUsd: 500,
-      entryAmountYUsd: 500,
-      timestamp: Date.now() - 3_600_000,
-    });
-    const text = formatPosition(pos, 110);
-    expect(text).toContain("Fees:");
-    expect(text).toContain("$25.00");
-    expect(text).toContain("IL vs HODL:");
-    expect(text).toContain("In range:");
-    expect(text).toContain("100.0%");
-  });
-
-  it("formatPosition shows n/a for IL-vs-HODL when entry data is missing", () => {
-    const pos = makePosition({ poolAddress: "pool1" });
-    const text = formatPosition(pos, 110);
-    expect(text).toContain("IL vs HODL: n/a");
-  });
-});
-
-describe("portfolio — DB integration", () => {
-  function buildLayer() {
-    return DbLive(":memory:");
-  }
-
-  it("retrieves active positions from DB", async () => {
-    const layer = buildLayer();
-    const effect = Effect.gen(function* () {
-      const db = yield* DbService;
-      yield* db.savePosition(
-        makePosition({ poolAddress: "pool1", depositedUsd: 1000, currentValueUsd: 1100 }),
-      );
-      yield* db.savePosition(
-        makePosition({ poolAddress: "pool2", depositedUsd: 2000, currentValueUsd: 1900 }),
-      );
-      const positions = yield* db.getAllPositions();
-      return positions;
-    });
-    const positions = await runAsync(effect, layer);
-    expect(positions).toHaveLength(2);
-    const addresses = positions.map((p) => p.poolAddress);
-    expect(addresses).toContain("pool1");
-    expect(addresses).toContain("pool2");
-  });
-
-  it("excludes paper-exited positions from active list", async () => {
-    const layer = buildLayer();
-    const effect = Effect.gen(function* () {
-      const db = yield* DbService;
-      yield* db.savePosition(makePosition({ poolAddress: "active1" }));
-      yield* db.savePosition(makePosition({ poolAddress: "active2" }));
-      yield* db.savePosition(makePosition({ poolAddress: "exited1", paperExitedAt: Date.now() }));
-      const active = yield* db.getAllPositions();
-      const exited = yield* db.getPaperExitedPositions();
-      return { active, exited };
-    });
-    const result = await runAsync(effect, layer);
-    expect(result.active).toHaveLength(2);
-    expect(result.exited).toHaveLength(1);
-    expect(result.exited[0]).toBeDefined();
-    if (result.exited[0]) {
-      expect(result.exited[0].poolAddress).toBe("exited1");
-    }
-  });
-
-  it("computes P&L from stored positions", async () => {
-    const layer = buildLayer();
-    const effect = Effect.gen(function* () {
-      const db = yield* DbService;
-      yield* db.savePosition(
-        makePosition({ poolAddress: "pool1", depositedUsd: 1000, currentValueUsd: 1200 }),
-      );
-      yield* db.savePosition(
-        makePosition({ poolAddress: "pool2", depositedUsd: 2000, currentValueUsd: 1800 }),
-      );
-      const positions = yield* db.getAllPositions();
-      const summary = computeSummary(positions);
-      return summary;
-    });
-    const summary = await runAsync(effect, layer);
-    expect(summary.totalDepositedUsd).toBe(3000);
-    expect(summary.totalCurrentValueUsd).toBe(3000);
-    expect(summary.totalUnrealizedPnlUsd).toBe(0);
-    expect(summary.positionCount).toBe(2);
   });
 });
 

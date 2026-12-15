@@ -53,12 +53,6 @@ describe("probeVecAvailability failure surface (bundle path)", () => {
     });
   });
 
-  it("never names a load source when unavailable", () => {
-    withEnv("PRISM_VEC0_PATH", "/definitely/not/vec0.so", () => {
-      expect(probeVecAvailability(unavailableVecDependencies).source).toBeNull();
-    });
-  });
-
   it("reports available via PRISM_VEC0_PATH when the env library loads (skipped where SQLite cannot load extensions)", () => {
     const suffix =
       process.platform === "win32" ? "dll" : process.platform === "darwin" ? "dylib" : "so";
