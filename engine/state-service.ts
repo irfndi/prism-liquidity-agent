@@ -1,7 +1,7 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
 import { AgentStateService } from "./services.js";
-import type { AgentPolicySnapshot, AgentProposal } from "./types.js";
+import type { AgentPolicySnapshot, AgentProposal, AgentProposalMode } from "./types.js";
 
 const logger = createLogger("AgentStateService");
 
@@ -70,14 +70,43 @@ export const initialSnapshot: PrismStateSnapshot = {
     proposalsQueued: 0,
     lastProposalAt: null,
     hardCaps: {
+      // Config-service defaults; the program seeds resolved config values via
+      // initialAgentPolicyFromConfig before the HTTP status server starts.
       maxPositionSizePct: 0.4,
-      maxRebalanceRangeBins: 50,
+      maxRebalanceRangeBins: 200,
       minProposalConfidence: 0.65,
-      proposalStaleMs: 300_000,
+      proposalStaleMs: 1_800_000,
     },
   },
   pendingProposals: [],
 };
+
+/** Config fields the initial /agent-policy snapshot reports. */
+export interface AgentPolicyConfigSource {
+  readonly agentProposalMode: AgentProposalMode;
+  readonly agentProposalMaxPositionSizePct: number;
+  readonly maxRebalanceRangeBins: number;
+  readonly agentProposalMinConfidence: number;
+  readonly agentProposalStaleMs: number;
+}
+
+/**
+ * Build the /agent-policy snapshot from resolved config so the first HTTP
+ * request reports real caps instead of initialSnapshot's defaults.
+ */
+export function initialAgentPolicyFromConfig(config: AgentPolicyConfigSource): AgentPolicySnapshot {
+  return {
+    mode: config.agentProposalMode,
+    proposalsQueued: 0,
+    lastProposalAt: null,
+    hardCaps: {
+      maxPositionSizePct: config.agentProposalMaxPositionSizePct,
+      maxRebalanceRangeBins: config.maxRebalanceRangeBins,
+      minProposalConfidence: config.agentProposalMinConfidence,
+      proposalStaleMs: config.agentProposalStaleMs,
+    },
+  };
+}
 
 /**
  * Live in-memory snapshot for the read-only HTTP status API. The proposal
