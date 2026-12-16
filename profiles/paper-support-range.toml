@@ -1,0 +1,125 @@
+# paper-support-range — PAPER-ONLY support-anchored asymmetric range A/B profile.
+# Apply via: prism config profile profiles/paper-support-range.toml  (secrets stay in .env)
+# Install in an ISOLATED profile dir (e.g. PRISM_CONFIG_DIR=~/.config/prism-paper-support-range
+# + PRISM_DATA_DIR=~/.local/share/prism-paper-support-range and, if desired,
+# SQLITE_DB_PATH="$PRISM_DATA_DIR/prism.db") so the A/B book never mixes with
+# live, the SOL deep-bid research book, or other paper strategies. PRISM_CONFIG_DIR
+# alone does NOT isolate the DB/logs.
+#
+# Hypothesis under test: entering normal-lane LP ranges with a support-anchored
+# lower band (default −50% below active, widened up to −70% at an extreme TA
+# peak / far-below support) and a modest upper band (~+5%) improves fee density
+# and avoids lower-bound OOR after corrections vs the standard symmetric
+# ±adaptive range, at a 50:50 quote/base USD allocation target.
+#
+# The lane is paper-only BY CODE: SUPPORT_RANGE_ENABLED + PAPER_TRADING=false
+# dies at config load. Portfolio basis: $300 PAPER_PORTFOLIO_USD with $100
+# tickets x 3 slots so allocation/cost drag binds like a small live account.
+# RPC pacing: RPC_MIN_INTERVAL_MS=250 public-safe; paid Helius belongs in .env.
+# Promotion gate: never promote from this profile as-is. Needs ≥30-50 paper
+# closes over >7 days (and ≥100 if halting live book), green realized-PnL halt,
+# PF / IL / OOR comparison vs the symmetric-range paper baseline — see
+# docs/support-range-lane.md. No live profile or deployment is changed here.
+
+PAPER_TRADING = true
+PAPER_PORTFOLIO_USD = 300
+
+# ── Support-range lane (normal lane only) ───────────────────────────────────
+SUPPORT_RANGE_ENABLED = true
+SUPPORT_RANGE_DEFAULT_LOWER_PCT = 0.50
+SUPPORT_RANGE_EXTENDED_LOWER_PCT = 0.70
+SUPPORT_RANGE_UPPER_PCT = 0.05
+SUPPORT_RANGE_ATH_EXTREME_PROXIMITY = 0.95
+# Explicit support invalidation + paper A/B timebox:
+SUPPORT_RANGE_INVALIDATION_STOP_PCT = 0.08
+SUPPORT_RANGE_MAX_HOLD_MS = 259200000
+
+# Normal-lane shape: spot distribution + two-sided 50:50 base/quote target.
+ENTRY_STRATEGY_TYPE = "spot"
+ENTRY_RANGE_HALF_WIDTH_BINS = 0
+VOLATILITY_ADAPTIVE_RANGES = true
+MIN_RANGE_HALF_WIDTH_PCT = 5
+MAX_REBALANCE_RANGE_BINS = 200
+
+# ── Market scan + universe ──────────────────────────────────────────────────
+# Min binStep 100 is the market gate's validated ceiling and the coarsest
+# legal floor for trading -50% bands near the 70-bin single-position on-chain
+# width cap; per-pool plans clamp and record widthClamped explicitly.
+SCAN_INTERVAL_MS = 300000
+MARKET_SCAN_ENABLED = true
+MARKET_SCAN_REFRESH_INTERVAL_MS = 600000
+MARKET_SCAN_UNIVERSE_PAGES = 3
+MARKET_SCAN_UNIVERSE_SORT = "fee"
+MARKET_SCAN_MIN_TVL_USD = 50000
+MARKET_SCAN_MIN_FEE_APR = 100
+MARKET_SCAN_TOP_K = 30
+MARKET_SCAN_MAX_POOLS = 60
+MARKET_SCAN_MIN_HOLDERS = 1000
+MARKET_SCAN_REQUIRE_RENOUNCED_MINT = true
+MARKET_SCAN_MIN_POOL_AGE_HOURS = 24
+MARKET_SCAN_MIN_BIN_STEP = 100
+MARKET_SCAN_MAX_BIN_STEP = 200
+MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS = -8
+
+# Speculative lanes stay OFF (isolate the normal-lane range hypothesis).
+MARKET_SCAN_RUNNER_ENABLED = false
+MARKET_SCAN_ROTATION_ENABLED = false
+LAUNCH_SCAN_ENABLED = false
+LAUNCH_EXECUTION_ENABLED = false
+HOT_WINDOW_ENABLED = false
+FALLEN_ANGEL_ENABLED = false
+IDLE_REDEPLOY_ENABLED = false
+BONUS_STAGE_ENABLED = false
+BIDASK_FLIP_ENABLED = false
+TP_REARM_ENABLED = false
+
+# ── Safety gates (kept ON; support-range mode never disables them) ──────────
+TA_GATE_ENABLED = true
+# Limit proxy can force a below-market single-sided entry; disabled so the
+# support-range entry stays two-sided around the active bin with the 50:50
+# target (wallet funding fallback still applies when one leg is short).
+TA_LIMIT_PROXY_ENABLED = false
+TA_LIMIT_DIP_PCT = 0.03
+TA_ATH_BIDASK_THRESHOLD = 0.95
+TA_EXHAUSTION_ENABLED = true
+IL_PROTECTION_ENABLED = true
+MIN_FEE_IL_RATIO = 1.2
+VOLUME_AUTH_THRESHOLD = 0.70
+CONFIDENCE_THRESHOLD = 0.65
+EXIT_IMPACT_ENABLED = true
+EXIT_IMPACT_MAX_PCT = 0.05
+
+# ── Sizing + exits (risk caps stay conservative on $300 paper capital) ─────
+MAX_OPEN_POSITIONS = 3
+MAX_POSITIONS_PER_POOL = 1
+MAX_PER_POOL_ALLOCATION_PCT = 0.4
+MAX_ENTRY_SIZE_USD = 100
+MAX_ENTRY_SIZE_PCT = 0.4
+ENTRY_SIZE_FLOOR_USD = 10
+MIN_ENTRY_SIZE_USD = 10
+TAKE_PROFIT_ENABLED = true
+TAKE_PROFIT_PCT = 0.15
+TRAILING_STOP_PCT = 0.15
+TRAILING_STOP_CONFIRM_CYCLES = 2
+MAX_POSITION_LOSS_PCT = 0.25
+
+# ── Capital protection / churn guards ───────────────────────────────────────
+MIN_REENTRY_COOLDOWN_MS = 7200000
+OOR_COOLDOWN_MS = 14400000
+REPEAT_OOR_COOLDOWN_MS = 43200000
+MAX_OOR_COOLDOWN_EXITS = 3
+FEE_DENSITY_COOLDOWNS = true
+FEE_DENSITY_COOLDOWN_MIN_MS = 3600000
+FEE_DENSITY_HIGH_PCT = 0.005
+FEE_DENSITY_LOW_PCT = 0.0005
+REALIZED_PNL_HALT_ENABLED = true
+REALIZED_PNL_HALT_WINDOW = 100
+REALIZED_PNL_HALT_THRESHOLD_USD = -20
+POOL_PNL_KILL_SWITCH_ENABLED = true
+POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS = 10
+POOL_PNL_KILL_SWITCH_THRESHOLD_USD = -15
+POOL_PNL_KILL_SWITCH_COOLDOWN_MS = 172800000
+ENABLE_POOL_DISCOVERY = false
+ENABLE_SNAPSHOT_CAPTURE = true
+# Public-safe pacing (code default 250); paid Helius override belongs in .env.
+RPC_MIN_INTERVAL_MS = 250

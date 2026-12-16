@@ -1,5 +1,6 @@
 import type { VenueId } from "./venue.js";
 import type { PoolKind } from "./pool-kind.js";
+import type { SupportRangePlan } from "./support-range.js";
 
 export type AutonomousTokenMode = "off" | "shadow" | "canary" | "live";
 
@@ -618,6 +619,10 @@ export interface AgentDecision {
   tpLadderJson?: string | undefined;
   /** Invalidation stop price for FA positions. */
   invalidationStopPrice?: number | undefined;
+  /** Normal-lane support-anchored asymmetric range plan (SUPPORT_RANGE_ENABLED).
+   *  Carries the explicit bin bounds, support anchor and 50:50 allocation
+   *  target recorded on ENTER + used for support-invalidation/timebox exits. */
+  entrySupportRange?: SupportRangePlan | undefined;
 }
 
 // ─── Agent Proposals ───────────────────────────────────────────────────────────

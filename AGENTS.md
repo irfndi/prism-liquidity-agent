@@ -501,9 +501,13 @@ lane capital-curve experiment: $300 paper portfolio, $50 tickets, mint-runner
 exemption on, expected-profit priced over a 1h hold),
 `profiles/paper-fallen-angel.toml`, `profiles/paper-rotation.toml`,
 `profiles/paper-autonomous-shadow.toml`, `profiles/paper-recovery.toml`
-(DRAFT — requires `prism config profile --force`), and `profiles/paper-sol-bid.toml`
+(DRAFT — requires `prism config profile --force`), `profiles/paper-sol-bid.toml`
 (PAPER-ONLY SOL deep-bid research lane; config load dies outside
-`PAPER_TRADING=true`, isolated profile dir — engine `sol-bid-research.ts`).
+`PAPER_TRADING=true`, isolated profile dir — engine `sol-bid-research.ts`), and
+`profiles/paper-support-range.toml` (PAPER-ONLY support-anchored asymmetric
+normal-lane range A/B on $300 paper capital; `SUPPORT_RANGE_ENABLED` dies
+outside `PAPER_TRADING=true`; support-invalidation/timebox exits; see
+`docs/support-range-lane.md` + `engine/support-range.ts`).
 
 ## Common gotchas
 

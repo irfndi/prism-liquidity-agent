@@ -1171,3 +1171,43 @@ theorem sol_bid_close_cost_model_vector : (sol_bid_close_cost_c (10000) (5000) (
 theorem sol_bid_close_cost_no_x_no_swap : (sol_bid_close_cost_c (10000) (0) (400) (200) (1) (300) (500) (0)) = 22 := by decide
 
 theorem sol_bid_close_cost_unfilled_quote_no_swap : (sol_bid_close_cost_c (10000) (0) (0) (0) (1) (1000) (0) (0)) = 0 := by decide
+
+/-! ## Support-anchored asymmetric range lane (paper-first) -/
+
+theorem support_range_never_live : ∀ (enabled : Bool), (support_range_active (enabled) (false)) = false := by decide
+
+theorem support_range_requires_enabled : ∀ (paper : Bool), (support_range_active (false) (paper)) = false := by decide
+
+theorem support_range_active_paper : (support_range_active (true) (true)) = true := by decide
+
+theorem support_range_active_iff : ∀ (e p : Bool), (support_range_active (e) (p)) = (e && p) := by decide
+
+theorem support_range_widen_disabled_quiet : ∀ (k p f : Bool), (support_range_widen (false) (k) (p) (f)) = false := by decide
+
+theorem support_range_widen_unknown_peak_without_far_quiet : ∀ (e : Bool), (support_range_widen (e) (false) (true) (false)) = false := by decide
+
+theorem support_range_widen_known_peak_fires : ∀ (f : Bool), (support_range_widen (true) (true) (true) (f)) = true := by decide
+
+theorem support_range_widen_far_below_fires : ∀ (k p : Bool), (support_range_widen (true) (k) (p) (true)) = true := by decide
+
+theorem support_range_widen_iff : ∀ (e k p f : Bool), (support_range_widen (e) (k) (p) (f)) = (e && ((k && p) || f)) := by decide
+
+theorem support_range_exit_disabled_quiet : ∀ (m i t : Bool), (support_range_exit (false) (m) (i) (t)) = false := by decide
+
+theorem support_range_exit_unknown_meta_quiet : ∀ (e i t : Bool), (support_range_exit (e) (false) (i) (t)) = false := by decide
+
+theorem support_range_exit_healthy_quiet : ∀ (e m : Bool), (support_range_exit (e) (m) (false) (false)) = false := by decide
+
+theorem support_range_exit_invalidated_fires : ∀ (t : Bool), (support_range_exit (true) (true) (true) (t)) = true := by decide
+
+theorem support_range_exit_timebox_fires : ∀ (i : Bool), (support_range_exit (true) (true) (i) (true)) = true := by decide
+
+theorem support_range_exit_iff : ∀ (e m i t : Bool), (support_range_exit (e) (m) (i) (t)) = (e && (m && (i || t))) := by decide
+
+theorem support_range_width_min_ok : (support_range_width_ok (2) (2) (5)) = true := by decide
+
+theorem support_range_width_too_narrow_rejected : (support_range_width_ok (2) (2) (4)) = false := by decide
+
+theorem support_range_width_one_side_rejected : (support_range_width_ok (1) (2) (5)) = false := by decide
+
+theorem support_range_width_iff : ∀ (l u m : Nat), (support_range_width_ok (l) (u) (m)) = (decide (2 ≤ l) && decide (2 ≤ u) && decide (l + u + 1 ≤ m)) := by intro l u m; rfl

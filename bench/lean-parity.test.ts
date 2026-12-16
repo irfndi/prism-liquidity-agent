@@ -132,6 +132,15 @@ import {
   solBidResearchActive,
   solBidWidthFeasible,
 } from "../engine/sol-bid-research.js";
+import {
+  buildSupportRangeEntryMeta,
+  evaluateSupportRangeLifecycleExit,
+  resolveSupportRangePlan,
+  resolveSupportRangeTarget,
+  selectNearestCredibleSupport,
+  supportRangeActive,
+  supportRangeWidthOk,
+} from "../engine/support-range.js";
 
 const LEAN = isLeanAvailable();
 const describeIf = LEAN ? describe : describe.skip;
@@ -3749,6 +3758,150 @@ describeIf("lean parity sol-bid research lane", () => {
         `${Math.round(v.txCostUsd * 100_000)}n`,
       ].join(", ");
       expect(runLeanNat(`K.sol_bid_close_cost_c(${args})`)).toBe(BigInt(Math.round(ts * 100)));
+    }
+  });
+});
+
+describeIf("lean parity support-anchored asymmetric range lane", () => {
+  const srBool = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  const gateVectors = [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const;
+
+  const widthVectors = [
+    [2, 2, 5],
+    [2, 2, 4],
+    [1, 2, 5],
+    [2, 1, 5],
+    [20, 20, 41],
+    [20, 20, 40],
+    [67, 2, 70],
+    [68, 2, 70],
+  ] as const;
+
+  const targetConfig = {
+    defaultLowerPct: 0.5,
+    extendedLowerPct: 0.7,
+    athExtremeProximity: 0.95,
+  };
+
+  const widenVectors = [
+    { enabled: true, signalKnown: true, taPeak: false, supportLevel: null },
+    { enabled: true, signalKnown: true, taPeak: true, supportLevel: null },
+    { enabled: true, signalKnown: false, taPeak: true, supportLevel: null },
+    { enabled: false, signalKnown: true, taPeak: true, supportLevel: null },
+    { enabled: true, signalKnown: true, taPeak: false, supportLevel: 65 },
+    { enabled: true, signalKnown: true, taPeak: false, supportLevel: 40 },
+    { enabled: true, signalKnown: true, taPeak: false, supportLevel: 20 },
+    { enabled: true, signalKnown: false, taPeak: false, supportLevel: 40 },
+    { enabled: false, signalKnown: true, taPeak: false, supportLevel: 20 },
+  ] as const;
+
+  it("paper-only gate matches TS supportRangeActive", () => {
+    for (const [enabled, paper] of gateVectors) {
+      const args = `${srBool(enabled)}, ${srBool(paper)}`;
+      expect(runLeanBool(`K.support_range_active(${args})`)).toBe(
+        supportRangeActive(enabled, paper),
+      );
+    }
+  });
+
+  it("inclusive width invariant matches TS supportRangeWidthOk", () => {
+    for (const [lower, upper, maxWidth] of widthVectors) {
+      expect(runLeanBool(`K.support_range_width_ok(${lower}n, ${upper}n, ${maxWidth}n)`)).toBe(
+        supportRangeWidthOk(lower, upper, maxWidth),
+      );
+    }
+  });
+
+  it("extended-band widening matches TS target resolution (fail-closed on unknown TA)", () => {
+    for (const v of widenVectors) {
+      const taSignal: TaSignal | null = v.signalKnown
+        ? {
+            percentB: v.taPeak ? 1.05 : 0.5,
+            supertrendDirection: v.taPeak ? "down" : "up",
+            supportPrice: null,
+            brokenSupport: false,
+            atSupport: false,
+            athProximity: null,
+            extendedTop: v.taPeak,
+          }
+        : null;
+      const support =
+        v.supportLevel === null ? null : { level: v.supportLevel, source: "daily-fib" };
+      const decision = resolveSupportRangeTarget({
+        currentPrice: 100,
+        support,
+        taSignal,
+        config: targetConfig,
+      });
+      const supportFarBelow = v.supportLevel !== null && v.supportLevel < 50;
+      const expected = v.enabled && (decision?.widened ?? false);
+      const args = [
+        srBool(v.enabled),
+        srBool(v.signalKnown),
+        srBool(v.taPeak),
+        srBool(supportFarBelow),
+      ].join(", ");
+      expect(runLeanBool(`K.support_range_widen(${args})`)).toBe(expected);
+    }
+  });
+
+  it("support-range invalidation/timebox lifecycle gate matches TS", () => {
+    const plan = resolveSupportRangePlan({
+      activeBinId: 5_000,
+      binStep: 200,
+      currentPrice: 100,
+      support: selectNearestCredibleSupport({
+        currentPrice: 100,
+        dailySignal: {
+          percentB: 0.5,
+          supertrendDirection: "up",
+          supportPrice: 70,
+          brokenSupport: false,
+          atSupport: false,
+          athProximity: null,
+          extendedTop: false,
+        },
+      }),
+      taSignal: null,
+      config: { ...targetConfig, upperPct: 0.05, maxWidthBins: 70 },
+    });
+    expect(plan).not.toBeNull();
+    const meta = buildSupportRangeEntryMeta(plan!, 100, 1_000);
+    const scenarios = [
+      { label: "healthy", currentPrice: 80, maxHoldMs: 0, nowMs: 2_000 },
+      { label: "invalidated", currentPrice: 60, maxHoldMs: 0, nowMs: 2_000 },
+      { label: "timeboxed", currentPrice: 80, maxHoldMs: 500, nowMs: 2_000 },
+      { label: "both", currentPrice: 60, maxHoldMs: 500, nowMs: 2_000 },
+    ] as const;
+    for (const enabled of [true, false]) {
+      for (const metaKnown of [true, false]) {
+        for (const s of scenarios) {
+          const invalidated = metaKnown && s.currentPrice < meta.supportLevel! * (1 - 0.08);
+          const timeboxed = metaKnown && s.maxHoldMs > 0 && s.nowMs - 1_000 >= s.maxHoldMs;
+          const verdict = evaluateSupportRangeLifecycleExit({
+            enabled,
+            meta: metaKnown ? meta : null,
+            positionTimestampMs: 1_000,
+            currentPrice: s.currentPrice,
+            nowMs: s.nowMs,
+            invalidationStopPct: 0.08,
+            maxHoldMs: s.maxHoldMs,
+          });
+          const args = [
+            srBool(enabled),
+            srBool(metaKnown),
+            srBool(invalidated),
+            srBool(timeboxed),
+          ].join(", ");
+          expect(runLeanBool(`K.support_range_exit(${args})`)).toBe(verdict.exit);
+        }
+      }
     }
   });
 });

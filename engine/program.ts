@@ -229,7 +229,21 @@ import {
   effectiveMinEntrySizeUsd,
   ENTRY_SIZE_FLOOR_USD,
   isBelowMinTicket,
+  splitTwoSidedEntryLegsUsd,
 } from "./entry-sizing.js";
+import {
+  buildSupportRangeEntryMeta,
+  evaluateSupportRangeLifecycleExit,
+  parseSupportRangeEntryMeta,
+  resolveSupportRangePlan,
+  selectNearestCredibleSupport,
+  serializeSupportRangeEntryMeta,
+  supportRangeActive,
+  supportRangeBoundsUsable,
+  supportRangeMaxWidthBins,
+  supportRangeMetaKey,
+  type SupportRangePlan,
+} from "./support-range.js";
 import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "./config-conflicts.js";
 import {
   AdapterService,
@@ -314,8 +328,10 @@ import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } fro
 import {
   aggregateGeckoOhlcvBars,
   getGeckoPoolOhlcv,
+  normalizeGeckoOhlcvToPoolPrice,
   type GeckoOhlcvBar,
   type GeckoOhlcvSignals,
+  type OhlcvRequestOptions,
 } from "./gecko-ohlcv-service.js";
 import { getCachedRugCheckReport, type RugCheckReport } from "./rugcheck-service.js";
 import {
@@ -2404,7 +2420,7 @@ function paperEntryLegSplit(
 ): PaperEntryLegUsd {
   if (entrySingleSidedSide === "y") return { xUsd: 0, yUsd: fullSizeUsd };
   if (entrySingleSidedSide === "x") return { xUsd: fullSizeUsd, yUsd: 0 };
-  return { xUsd: fullSizeUsd / 2, yUsd: fullSizeUsd / 2 };
+  return splitTwoSidedEntryLegsUsd(fullSizeUsd);
 }
 
 /** Launch-runner seed fields: set together on dip entries, null otherwise. */
@@ -2416,6 +2432,160 @@ interface PaperLaunchRunnerSeed {
 function paperLaunchRunnerSeed(dipEntry: boolean, anchorPrice: number): PaperLaunchRunnerSeed {
   if (!dipEntry) return { runner: null, steps: null, anchorPrice: null };
   return { runner: true, steps: 0, anchorPrice };
+}
+
+function supportRangePlanMetadata(plan: SupportRangePlan): JsonValue {
+  return {
+    lowerBinId: plan.lowerBinId,
+    upperBinId: plan.upperBinId,
+    reason: plan.reason,
+    targetLowerPct: plan.targetLowerPct,
+    actualLowerDropPct: plan.actualLowerDropPct,
+    actualUpperRisePct: plan.actualUpperRisePct,
+    supportLevel: plan.supportLevel,
+    supportSource: plan.supportSource,
+    widened: plan.widened,
+    extendedPeak: plan.extendedPeak,
+    widthClamped: plan.widthClamped,
+    widthBins: plan.widthBins,
+    allocation: {
+      basePct: plan.allocation.basePct,
+      quotePct: plan.allocation.quotePct,
+    },
+  };
+}
+
+interface SupportRangeEventFields {
+  readonly supportRange?: JsonValue;
+}
+
+function supportRangeEventFields(decision: AgentDecision): SupportRangeEventFields {
+  if (decision.entrySupportRange === undefined) return {};
+  return { supportRange: supportRangePlanMetadata(decision.entrySupportRange) };
+}
+
+interface SupportRangeMetadataWriteOutcome {
+  readonly ok: boolean;
+  readonly error: string | undefined;
+}
+
+/**
+ * Strict metadata-first write for a paper support-range ENTER: durable before
+ * the position row/cash mutation, and any write failure ABORTS the entry
+ * (never leave a position without its lifecycle metadata). Metadata has no FK
+ * and startup restores only position rows, so metadata-first is safe on crash.
+ */
+function persistSupportRangeEntryMetadataStrict(
+  db: DbApi,
+  decision: AgentDecision,
+  positionId: string,
+  entryPriceUsd: number,
+): Effect.Effect<SupportRangeMetadataWriteOutcome, never> {
+  if (decision.entrySupportRange === undefined) {
+    return Effect.succeed({ ok: true, error: undefined });
+  }
+  if (db.setMetadata == null) {
+    return Effect.succeed({
+      ok: false,
+      error: "[support-range] metadata writer unavailable — paper ENTER aborted",
+    });
+  }
+  const key = supportRangeMetaKey(positionId);
+  const value = serializeSupportRangeEntryMeta(
+    buildSupportRangeEntryMeta(decision.entrySupportRange, entryPriceUsd),
+  );
+  return db.setMetadata(key, value).pipe(
+    Effect.as({ ok: true, error: undefined } as const),
+    Effect.catch((err) =>
+      Effect.succeed({
+        ok: false,
+        error: `[support-range] metadata persist failed for ${positionId}: ${err instanceof Error ? err.message : String(err)} — paper ENTER aborted`,
+      }),
+    ),
+  );
+}
+
+function persistSupportRangeEntryMetadata(
+  db: DbApi,
+  decision: AgentDecision,
+  positionId: string,
+  entryPriceUsd: number,
+): Effect.Effect<void, never> {
+  if (decision.entrySupportRange === undefined) return Effect.void;
+  return persistMetadataIfSupported(
+    db,
+    supportRangeMetaKey(positionId),
+    serializeSupportRangeEntryMeta(
+      buildSupportRangeEntryMeta(decision.entrySupportRange, entryPriceUsd),
+    ),
+  );
+}
+
+function expectedProfitRangeHalfWidth(
+  supportRangePlan: SupportRangePlan | null,
+  symmetricHalfWidth: number,
+): number {
+  if (supportRangePlan === null) return symmetricHalfWidth;
+  return (supportRangePlan.upperBinId - supportRangePlan.lowerBinId) / 2;
+}
+
+interface EntryExecutionBounds {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+}
+
+function resolveEntryRangeForExecution(
+  strategy: StrategyApi,
+  entryRangeBounds: EntryExecutionBounds | undefined,
+  activeBinId: number,
+  binStep: number,
+  entryRangeHalfWidth: number | undefined,
+  entryDipOffsetBins: number | undefined,
+): EntryExecutionBounds {
+  if (entryRangeBounds !== undefined) return entryRangeBounds;
+  return strategy.recommendBinRange(activeBinId, binStep, entryRangeHalfWidth, entryDipOffsetBins);
+}
+
+function supportRangeReasonSuffix(plan: SupportRangePlan): string {
+  const support =
+    plan.supportLevel === null
+      ? ""
+      : ` support=${plan.supportSource ?? "support"}:${plan.supportLevel.toFixed(6)}`;
+  const peak = plan.extendedPeak ? " extended-peak" : "";
+  const clamped = plan.widthClamped ? " width-capped" : "";
+  return ` [support-range:${plan.reason} lower=-${(plan.actualLowerDropPct * 100).toFixed(1)}% upper=+${(plan.actualUpperRisePct * 100).toFixed(1)}%${support}${peak}${clamped}]`;
+}
+
+function normalEntryRangeReasonSuffix(
+  supportRangePlan: SupportRangePlan | null,
+  poolTaDip: TaEntryDip | null,
+  tpRearmPlan: ReturnType<typeof planTpRearm> | null,
+): string {
+  if (supportRangePlan !== null) return supportRangeReasonSuffix(supportRangePlan);
+  const taSuffix = poolTaDip !== null ? ` [ta-${poolTaDip.kind}]` : "";
+  const tpSuffix = poolTaDip === null && tpRearmPlan !== null ? " [tp-rearm]" : "";
+  return taSuffix + tpSuffix;
+}
+
+function applyNormalEntryRangeFields(
+  decision: AgentDecision,
+  supportRangePlan: SupportRangePlan | null,
+  poolTaDip: TaEntryDip | null,
+  tpRearmPlan: ReturnType<typeof planTpRearm> | null,
+): void {
+  if (supportRangePlan !== null) {
+    decision.entrySupportRange = supportRangePlan;
+    return;
+  }
+  if (poolTaDip !== null) {
+    decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
+    decision.entrySingleSidedSide = poolTaDip.singleSided ?? undefined;
+    return;
+  }
+  if (tpRearmPlan !== null) {
+    decision.entryDipOffsetBins = tpRearmPlan.dipOffsetBins;
+    decision.entrySingleSidedSide = tpRearmPlan.singleSidedSide;
+  }
 }
 
 /** Build a paper PositionRecord (single + ladder legs share every dip/shape rule). */
@@ -2506,8 +2676,10 @@ function ladderCapacityOk(deps: PaperExecDeps, poolCount: number): boolean {
 /** Ladder eligibility + derived halves: tight harvests fees, wide survives chop. */
 function paperLadderEligible(deps: PaperExecDeps): boolean {
   if (deps.ladderEnabled !== true) return false;
-  // Research entries have a validated single deep-band geometry; splitting
-  // into tight/wide legs would change the hypothesis after validation.
+  // Research entries (and support-range entries with explicit asym bounds)
+  // have validated single-band geometry; splitting into tight/wide legs would
+  // change the hypothesis after validation.
+  if (deps.entryRangeBounds !== undefined) return false;
   return deps.solBidResearch !== true && deps.solBidResearchExitSwapCostPct === undefined;
 }
 
@@ -2663,6 +2835,82 @@ function executePaperLadderEnter(
   });
 }
 
+function supportRangeMetadataError(outcome: SupportRangeMetadataWriteOutcome): string {
+  return outcome.error ?? "[support-range] metadata persist failed";
+}
+
+interface FinalizePaperEnterArgs {
+  readonly deps: PaperExecDeps;
+  readonly decision: AgentDecision;
+  readonly pool: PaperExecPool;
+  readonly entryStrategySpec: EntryStrategySpec;
+  readonly signalTimestamp: number | undefined;
+  readonly signalSnapshotId: number | undefined;
+  readonly liveExited: PositionRecord | undefined;
+  readonly recommended: EntryExecutionBounds;
+  readonly positionSizeUsd: number;
+  readonly paperPositionId: string;
+}
+
+function finalizePaperEnterPosition(
+  args: FinalizePaperEnterArgs,
+): Effect.Effect<DecisionExecutionResult, never> {
+  const { deps, decision, pool, entryStrategySpec, liveExited, recommended } = args;
+  return Effect.gen(function* () {
+    const pos = makePaperPositionRecord({
+      decision,
+      pool,
+      positionId: args.paperPositionId,
+      positionPubKey: liveExited ? liveExited.positionPubKey : null,
+      depositedUsd: args.positionSizeUsd,
+      fullSizeUsd: args.positionSizeUsd,
+      activeBinId: pool.activeBinId,
+      lowerBinId: recommended.lowerBinId,
+      upperBinId: recommended.upperBinId,
+      entryStrategySpec,
+      entryDipOffsetBins: deps.entryDipOffsetBins,
+      entrySingleSidedSide: deps.entrySingleSidedSide,
+      signalTimestamp: args.signalTimestamp,
+      signalSnapshotId: args.signalSnapshotId,
+      paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
+      entrySolPriceUsd: deps.solPriceUsd ?? null,
+    });
+    deps.trackedPositions.set(pos.positionId, pos);
+    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
+    deps.debitPaperCash?.(args.positionSizeUsd);
+    if (pos.positionMode !== "launch") {
+      yield* persistMetadataIfSupported(
+        deps.db,
+        `yieldbase:${pos.positionId}`,
+        JSON.stringify({ entryAprPct: deps.entryAprPct ?? 0, at: Date.now() }),
+      );
+    }
+    yield* deps.db
+      .savePositionEvent({
+        id: randomUUID(),
+        poolAddress: decision.poolAddress,
+        positionPubKey: pos.positionPubKey,
+        positionId: pos.positionId,
+        event: "ENTER",
+        valueUsd: args.positionSizeUsd,
+        feesUsd: null,
+        price: pool.currentPrice,
+        metadata: {
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          strategySpec: entryStrategySpec,
+          strategyId: strategyIdOf(pos),
+          pairId: pos.positionId,
+          ...supportRangeEventFields(decision),
+        },
+        createdAt: Date.now(),
+      })
+      .pipe(Effect.catch(() => Effect.void));
+    return { executed: true, error: undefined, positionIds: [pos.positionId] };
+  });
+}
+
 /** Paper ENTER: laddered tight+wide pair or a single position (paper/live parity range). */
 function executePaperEnter(
   deps: PaperExecDeps,
@@ -2695,65 +2943,42 @@ function executePaperEnter(
     }
     // Paper/live parity: the simulated range comes from the same
     // recommendBinRange live entries use, so paper validates real behavior.
-    const recommended = deps.strategy.recommendBinRange(
+    // Support-range entries carry explicit asym bounds from the decision.
+    const recommended = resolveEntryRangeForExecution(
+      deps.strategy,
+      deps.entryRangeBounds,
       pool.activeBinId,
       pool.binStep,
       deps.entryRangeHalfWidth,
       deps.entryDipOffsetBins,
     );
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const pos = makePaperPositionRecord({
+    const paperPositionId = liveExited
+      ? liveExited.positionPubKey!
+      : `paper-${decision.poolAddress}-${randomUUID()}`;
+    // Durable metadata-first: support-range lifecycle relies on this row, so
+    // write it BEFORE the position/cash/event mutations and abort on failure.
+    const supportRangeMetadata = yield* persistSupportRangeEntryMetadataStrict(
+      deps.db,
+      decision,
+      paperPositionId,
+      pool.currentPrice,
+    );
+    if (!supportRangeMetadata.ok) {
+      return { executed: false, error: supportRangeMetadataError(supportRangeMetadata) };
+    }
+    return yield* finalizePaperEnterPosition({
+      deps,
       decision,
       pool,
-      positionId: liveExited
-        ? liveExited.positionPubKey!
-        : `paper-${decision.poolAddress}-${randomUUID()}`,
-      positionPubKey: liveExited ? liveExited.positionPubKey : null,
-      depositedUsd: positionSizeUsd,
-      fullSizeUsd: positionSizeUsd,
-      activeBinId: pool.activeBinId,
-      lowerBinId: recommended.lowerBinId,
-      upperBinId: recommended.upperBinId,
       entryStrategySpec,
-      entryDipOffsetBins: deps.entryDipOffsetBins,
-      entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
-      paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-      entrySolPriceUsd: deps.solPriceUsd ?? null,
+      liveExited,
+      recommended,
+      positionSizeUsd,
+      paperPositionId,
     });
-    deps.trackedPositions.set(pos.positionId, pos);
-    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
-    yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
-    deps.debitPaperCash?.(positionSizeUsd);
-    if (pos.positionMode !== "launch") {
-      yield* persistMetadataIfSupported(
-        deps.db,
-        `yieldbase:${pos.positionId}`,
-        JSON.stringify({ entryAprPct: deps.entryAprPct ?? 0, at: Date.now() }),
-      );
-    }
-    yield* deps.db
-      .savePositionEvent({
-        id: randomUUID(),
-        poolAddress: decision.poolAddress,
-        positionPubKey: pos.positionPubKey,
-        positionId: pos.positionId,
-        event: "ENTER",
-        valueUsd: positionSizeUsd,
-        feesUsd: null,
-        price: pool.currentPrice,
-        metadata: {
-          lowerBinId: pos.lowerBinId,
-          upperBinId: pos.upperBinId,
-          strategySpec: entryStrategySpec,
-          strategyId: strategyIdOf(pos),
-          pairId: pos.positionId,
-        },
-        createdAt: Date.now(),
-      })
-      .pipe(Effect.catch(() => Effect.void));
-    return { executed: true, error: undefined, positionIds: [pos.positionId] };
   });
 }
 
@@ -3038,6 +3263,29 @@ function resolveSolBidExitXLegValueUsd(
   return resolveSolBidCurrentXLegValueUsd(pos, pool);
 }
 
+/** Paper EXIT event price. A finite positive scan mark is recorded as-is. */
+interface PaperExitEventPrice {
+  readonly price: number | null;
+  readonly markInvalid: boolean;
+}
+
+/**
+ * Paper EXIT settlement-price policy for an invalid scan mark:
+ * - invalidation already skips non-positive/non-finite marks (mark-dependent),
+ *   while the age-based timebox still fires;
+ * - `refreshPositionValue` falls back to `estimatePositionValue` → cost basis
+ *   (`depositedUsd`) when the mark is invalid, so the close books no guessed
+ *   market move;
+ * - the EXIT event records `price: null` plus `markInvalid` and
+ *   `settlementMarkSource: "cost-basis"` metadata instead of writing 0/NaN.
+ */
+function resolvePaperExitEventPrice(poolPrice: number): PaperExitEventPrice {
+  const validPrice = positivePriceOrNull(poolPrice);
+  return validPrice === null
+    ? { price: null, markInvalid: true }
+    : { price: validPrice, markInvalid: false };
+}
+
 /** Paper EXIT: rotation-arm gate, live-position guard, ledger close + rug arm. */
 function executePaperExit(
   deps: PaperExecDeps,
@@ -3083,6 +3331,7 @@ function executePaperExit(
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
+    const exitPrice = resolvePaperExitEventPrice(pool.currentPrice);
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -3092,12 +3341,15 @@ function executePaperExit(
         event: "EXIT",
         valueUsd: pos.currentValueUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
-        price: pool.currentPrice,
+        price: exitPrice.price,
         metadata: {
           realizedPnlUsd,
           realizedPnlSol,
           modeledCostsUsd,
           exitReason: decision.reasoning,
+          ...(exitPrice.markInvalid
+            ? { markInvalid: true, settlementMarkSource: "cost-basis" }
+            : undefined),
         },
         createdAt: Date.now(),
       })
@@ -3295,6 +3547,8 @@ export function executePaper(
     strategy: StrategyApi;
     entryStrategySpec: EntryStrategySpec;
     entryRangeHalfWidth?: number;
+    /** Explicit asymmetric bin bounds (support-range lane); overrides symmetric resolution. */
+    entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
     /** SOL price (USD/SOL) stamped at ENTER and used at paper close for
      *  SOL-denominated realized PnL. Absent/0 → entry stamp null, SOL close null. */
     solPriceUsd?: number;
@@ -4069,6 +4323,7 @@ function executeLiveEnterPosition(
   pool: LiveExecPool,
   entryStrategySpec: EntryStrategySpec,
   entryRangeHalfWidth: number | undefined,
+  entryRangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined,
   entryDipOffsetBins: number | undefined,
   entrySingleSidedSide: EntrySingleSidedSide | undefined,
   signalTimestamp: number | undefined,
@@ -4079,7 +4334,9 @@ function executeLiveEnterPosition(
   const autonomous = deps.autonomous;
   return Effect.gen(function* () {
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const recommended = deps.strategy.recommendBinRange(
+    const recommended = resolveEntryRangeForExecution(
+      deps.strategy,
+      entryRangeBounds,
       pool.activeBinId,
       pool.binStep,
       entryRangeHalfWidth,
@@ -4151,6 +4408,7 @@ function executeLiveEnterPosition(
           ...fillVerifiedMetadataField(enterResult.result.fillVerified),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
+          ...supportRangeEventFields(decision),
           entryOverheadUsd: pos.entryOverheadUsd ?? null,
           prepCostUsd,
           prepReceipts: (preparation?.receipts ?? []).map((r) => ({
@@ -4167,6 +4425,7 @@ function executeLiveEnterPosition(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
+    yield* persistSupportRangeEntryMetadata(deps.db, decision, pos.positionId, pool.currentPrice);
     if (enterResult.result.fillVerified === false) {
       yield* warnFillUnverified(deps, decision, pos, enterResult.result.txSignature);
     }
@@ -7169,6 +7428,7 @@ function executeLiveEnterPipeline(
       pool,
       deps.entryStrategySpec,
       deps.entryRangeHalfWidth,
+      deps.entryRangeBounds,
       deps.entryDipOffsetBins,
       deps.entrySingleSidedSide,
       signalTimestamp,
@@ -7197,6 +7457,8 @@ export function executeLive(
     cycleSolPriceUsd?: number;
     entryStrategySpec: EntryStrategySpec;
     entryRangeHalfWidth?: number;
+    /** Explicit asymmetric bin bounds (support-range lane); overrides symmetric resolution. */
+    entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
     entryDipOffsetBins?: number;
     entrySingleSidedSide?: EntrySingleSidedSide | undefined;
     reconcileRequestedPools?: Set<string>;
@@ -12296,12 +12558,24 @@ export const program = Effect.gen(function* () {
                 },
         };
       }
-      yield* db.saveSnapshot(buildPersistedSnapshot()).pipe(
-        Effect.catch((err) => {
-          console.warn("Snapshot save failed", { pool: poolAddress, err });
-          return Effect.void;
-        }),
-      );
+      // Never persist an invalid mark into price history (NaN fails the NOT
+      // NULL constraint as a synchronous SQLite defect; 0/negative would
+      // poison drift/volatility feeds). Snapshot writes are auxiliary and
+      // fail open for both typed errors and synchronous driver defects.
+      const snapshotPrice = positivePriceOrNull(pool.currentPrice);
+      if (snapshotPrice === null) {
+        console.warn("Snapshot skipped: invalid pool price", {
+          pool: poolAddress,
+          currentPrice: pool.currentPrice,
+        });
+      } else {
+        yield* db.saveSnapshot({ ...buildPersistedSnapshot(), currentPrice: snapshotPrice }).pipe(
+          Effect.catchCause((err) => {
+            console.warn("Snapshot save failed", { pool: poolAddress, err });
+            return Effect.void;
+          }),
+        );
+      }
       return { previousSnapshot, previousSnapshots, w15Signals };
     });
   }
@@ -14459,6 +14733,7 @@ export const program = Effect.gen(function* () {
         tpTargetLifecycle: LifecycleExit | null,
         ilDominance: IlDominanceSignal | null,
         suppressEconomicExit = false,
+        supportRangeLifecycle: LifecycleExit | null = null,
       ): Effect.Effect<AgentDecision | null, Error> {
         function readTaCloses(): Effect.Effect<readonly number[], Error> {
           // A disabled gate needs no price-history read (TA_EXHAUSTION_ENABLED).
@@ -14489,6 +14764,9 @@ export const program = Effect.gen(function* () {
           if (faLifecycle) return conf1PositionExit(pos, faLifecycle.reasoning);
           if (launchLifecycle) return conf1PositionExit(pos, launchLifecycle.reasoning);
           if (tpTargetLifecycle) return conf1PositionExit(pos, tpTargetLifecycle.reasoning);
+          if (supportRangeLifecycle) {
+            return conf1PositionExit(pos, supportRangeLifecycle.reasoning);
+          }
           return null;
         }
         return Effect.gen(function* () {
@@ -15054,6 +15332,7 @@ export const program = Effect.gen(function* () {
         tpTargetLifecycle: LifecycleExit | null,
         ilDominance: IlDominanceSignal | null,
         bonusStage: BonusStageVerdict | null = null,
+        supportRangeLifecycle: LifecycleExit | null = null,
       ): Effect.Effect<AgentDecision | null, Error> {
         return Effect.gen(function* () {
           const forcedReason = bonusStageExitReason(bonusStage);
@@ -15067,6 +15346,7 @@ export const program = Effect.gen(function* () {
             tpTargetLifecycle,
             bonusActive ? null : ilDominance,
             bonusActive,
+            supportRangeLifecycle,
           );
           if (deterministicExit !== null) return deterministicExit;
           if (bonusActive) return null;
@@ -15241,12 +15521,24 @@ export const program = Effect.gen(function* () {
         isStableOrSol(pool.tokenX, config.stablecoinMints ?? new Set<string>()) &&
         isStableOrSol(pool.tokenY, config.stablecoinMints ?? new Set<string>())
       );
+      // TA/support OHLCV must be tokenY-per-tokenX (same orientation as
+      // pool.currentPrice), not Gecko's default USD: request quote-token
+      // candles and validate returned base/quote mints against the adapter
+      // pool tokens; mismatch/unknown meta → null (support unknown, fail-closed).
+      function loadPoolPriceOhlcv(
+        options: Pick<OhlcvRequestOptions, "timeframe" | "limit"> = {},
+      ): Promise<GeckoOhlcvSignals | null> {
+        return getGeckoPoolOhlcv(poolAddress, { ...options, currency: "token" })
+          .then((raw) =>
+            raw === null ? null : normalizeGeckoOhlcvToPoolPrice(raw, pool.tokenX, pool.tokenY),
+          )
+          .catch(() => null);
+      }
+
       function loadTaSignal(force = false): Effect.Effect<TaSignal | null, never> {
         return Effect.gen(function* () {
           if (!force && config.taGateEnabled === false) return null;
-          const ohlcv = yield* Effect.promise(() =>
-            getGeckoPoolOhlcv(poolAddress).catch(() => null),
-          );
+          const ohlcv = yield* Effect.promise(() => loadPoolPriceOhlcv());
           if (ohlcv !== null) {
             // Gecko signals carry bars newest-first; assess in ascending time.
             const bars = [...ohlcv.bars].sort((a, b) => a.timestampSec - b.timestampSec);
@@ -15353,19 +15645,100 @@ export const program = Effect.gen(function* () {
           const daily = yield* loadTaSignal(true);
           const [hourly, minute] = yield* Effect.all(
             [
-              Effect.promise(() =>
-                getGeckoPoolOhlcv(poolAddress, { timeframe: "hour", limit: 60 }).catch(() => null),
-              ),
-              Effect.promise(() =>
-                getGeckoPoolOhlcv(poolAddress, { timeframe: "minute", limit: 500 }).catch(
-                  () => null,
-                ),
-              ),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "hour", limit: 60 })),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "minute", limit: 500 })),
             ],
             { concurrency: 2 },
           );
           bonusStageSupportCache = assembleBonusStageSupport(daily, hourly, minute);
           return bonusStageSupportCache;
+        });
+      }
+
+      // Opt-in support-range lane (paper-first): share the daily TA signal +
+      // intraday Supertrend lines for nearest-support selection, resolved only
+      // when a normal ENTER reaches the decision push. Unknown/junk history
+      // yields no support and the pure resolver falls back to the default
+      // lower band — never a guessed support level.
+      interface SupportRangeTaContext {
+        readonly dailySignal: TaSignal | null;
+        readonly timeframes: ReadonlyArray<BonusStageTimeframe>;
+      }
+      let supportRangeTaCache: SupportRangeTaContext | null = null;
+
+      function loadSupportRangeTaContext(): Effect.Effect<SupportRangeTaContext, never> {
+        return Effect.gen(function* () {
+          if (supportRangeTaCache !== null) return supportRangeTaCache;
+          const dailySignal = yield* loadTaSignal(true);
+          const [hourly, minute] = yield* Effect.all(
+            [
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "hour", limit: 60 })),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "minute", limit: 500 })),
+            ],
+            { concurrency: 2 },
+          );
+          const timeframes = buildBonusStageTimeframes(
+            ascendingBars(barsOfSignal(hourly)),
+            ascendingBars(barsOfSignal(minute)),
+          );
+          supportRangeTaCache = { dailySignal, timeframes };
+          return supportRangeTaCache;
+        });
+      }
+
+      function resolveSupportRangePlanForPool(): Effect.Effect<SupportRangePlan | null, never> {
+        if (!supportRangeActive(config.supportRangeEnabled, config.paperTrading)) {
+          return Effect.succeed(null);
+        }
+        return Effect.gen(function* () {
+          const maxWidthBins = supportRangeMaxWidthBins(config.maxRebalanceRangeBins);
+          if (maxWidthBins < 5) return null;
+          const ta = yield* loadSupportRangeTaContext();
+          const support = selectNearestCredibleSupport({
+            currentPrice: pool.currentPrice,
+            dailySignal: ta.dailySignal,
+            timeframes: ta.timeframes,
+          });
+          return resolveSupportRangePlan({
+            activeBinId: pool.activeBinId,
+            binStep: pool.binStep,
+            currentPrice: pool.currentPrice,
+            support,
+            taSignal: ta.dailySignal,
+            config: {
+              defaultLowerPct: numberOrDefault(config.supportRangeDefaultLowerPct, 0.5),
+              extendedLowerPct: numberOrDefault(config.supportRangeExtendedLowerPct, 0.7),
+              upperPct: numberOrDefault(config.supportRangeUpperPct, 0.05),
+              athExtremeProximity: numberOrDefault(config.supportRangeAthExtremeProximity, 0.95),
+              maxWidthBins,
+            },
+          });
+        });
+      }
+
+      function resolveSupportRangeLifecycleExitForPosition(
+        pos: PositionRecord,
+      ): Effect.Effect<LifecycleExit | null, never> {
+        if (!supportRangeActive(config.supportRangeEnabled, config.paperTrading)) {
+          return Effect.succeed(null);
+        }
+        return Effect.gen(function* () {
+          const raw = yield* db
+            .getMetadata(supportRangeMetaKey(pos.positionId))
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const meta = parseSupportRangeEntryMeta(raw);
+          const verdict = evaluateSupportRangeLifecycleExit({
+            enabled: true,
+            meta,
+            positionTimestampMs: pos.timestamp,
+            currentPrice: pool.currentPrice,
+            nowMs: Date.now(),
+            invalidationStopPct: numberOrDefault(config.supportRangeInvalidationStopPct, 0.08),
+            maxHoldMs: numberOrDefault(config.supportRangeMaxHoldMs, 0),
+          });
+          return verdict.exit && verdict.reasoning !== null
+            ? { reasoning: verdict.reasoning }
+            : null;
         });
       }
 
@@ -18184,12 +18557,15 @@ export const program = Effect.gen(function* () {
             readonly halved: boolean;
             readonly stress: number;
             readonly tpLadder: ReturnType<typeof resolveNormalEnterTpLadder>;
+            readonly supportRangePlan: SupportRangePlan | null;
           }): void {
-            const taReasonSuffix = poolTaDip !== null ? ` [ta-${poolTaDip.kind}]` : "";
-            const tpRearmSuffix = poolTaDip === null && tpRearmPlan !== null ? " [tp-rearm]" : "";
+            const supportRangePlan = args.supportRangePlan;
             const baseReasoning = args.halved
               ? `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)} [systemOne-stress-halve stress=${args.stress.toFixed(2)}]`
               : `Strong pool: Fee/IL ${feeIlRatio.toFixed(2)}, auth ${volumeAuth.toFixed(2)}, TVL ${pool.tvlUsd.toFixed(0)}`;
+            const reasoning =
+              baseReasoning +
+              normalEntryRangeReasonSuffix(supportRangePlan, poolTaDip, tpRearmPlan);
             const decision: AgentDecision = {
               action: "ENTER",
               poolAddress,
@@ -18204,7 +18580,7 @@ export const program = Effect.gen(function* () {
                 config.entryMomentumReferenceBins,
                 config.entryMomentumConfBoost,
               ),
-              reasoning: baseReasoning + taReasonSuffix + tpRearmSuffix,
+              reasoning,
               positionSizeUsd: args.positionSizeUsd,
               ...resolveTpLadderSpread(args.tpLadder),
             };
@@ -18218,13 +18594,7 @@ export const program = Effect.gen(function* () {
                 config.taAthBidaskThreshold,
               );
             }
-            if (poolTaDip !== null) {
-              decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
-              decision.entrySingleSidedSide = poolTaDip.singleSided ?? undefined;
-            } else if (tpRearmPlan !== null) {
-              decision.entryDipOffsetBins = tpRearmPlan.dipOffsetBins;
-              decision.entrySingleSidedSide = tpRearmPlan.singleSidedSide;
-            }
+            applyNormalEntryRangeFields(decision, supportRangePlan, poolTaDip, tpRearmPlan);
             rawDecisions.push(decision);
           }
           return Effect.gen(function* () {
@@ -18382,6 +18752,31 @@ export const program = Effect.gen(function* () {
                 });
               }
               if (yield* checkNormalEnterTokenRisk()) return true;
+              // Resolve the support-range geometry BEFORE expected-profit so
+              // that gate prices the range that will actually be submitted
+              // (wider/anchored bands dilute fee share and change churn math);
+              // null plan keeps the symmetric rangeHalfWidth fallback.
+              const supportRangePlan = yield* resolveSupportRangePlanForPool();
+              const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
+                supportRangePlan,
+                rangeHalfWidth,
+              );
+              if (supportRangePlan !== null) {
+                logger.info("[support-range] resolved asymmetric entry range", {
+                  pool: poolAddress,
+                  lowerBinId: supportRangePlan.lowerBinId,
+                  upperBinId: supportRangePlan.upperBinId,
+                  reason: supportRangePlan.reason,
+                  targetLowerPct: supportRangePlan.targetLowerPct,
+                  actualLowerDropPct: supportRangePlan.actualLowerDropPct,
+                  actualUpperRisePct: supportRangePlan.actualUpperRisePct,
+                  supportLevel: supportRangePlan.supportLevel,
+                  supportSource: supportRangePlan.supportSource,
+                  extendedPeak: supportRangePlan.extendedPeak,
+                  widthClamped: supportRangePlan.widthClamped,
+                  allocation: supportRangePlan.allocation,
+                });
+              }
               // [expected-profit] normal-lane ENTER must cover a full round
               // trip (entry + exit swaps and txs) over the intended holding
               // period out of STABLE fees — the minimum across Data API
@@ -18421,7 +18816,7 @@ export const program = Effect.gen(function* () {
                     dailyFeesUsd,
                     positionSizeUsd,
                     poolTvlUsd: pool.tvlUsd,
-                    rangeHalfWidthBins: rangeHalfWidth,
+                    rangeHalfWidthBins: expectedProfitHalfWidthBins,
                     binStep: pool.binStep,
                     volatilityStddev,
                     holdingDays,
@@ -18505,6 +18900,7 @@ export const program = Effect.gen(function* () {
                 halved: enterSize.halved,
                 stress: enterSize.stress,
                 tpLadder,
+                supportRangePlan,
               });
               // Idle-redeploy capture: the pool passed every in-slot gate
               // (conditions, score, allocation, token-risk), so it is a
@@ -19341,6 +19737,7 @@ export const program = Effect.gen(function* () {
           const entryDipOffsetBins = dispatchDerived.entryDipOffsetBins;
           const entrySingleSidedSide = dispatchDerived.entrySingleSidedSide;
           const effectiveEntryHalfWidth = dispatchDerived.effectiveEntryHalfWidth;
+          const entryRangeBounds = dispatchDerived.entryRangeBounds;
 
           // Hybrid live EXIT for a paper-tracked position.
           function runPaperExitLive(): Effect.Effect<void, Error> {
@@ -19359,6 +19756,7 @@ export const program = Effect.gen(function* () {
                   solPriceUsd: config.solPriceUsd,
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
+                  entryRangeBounds,
                   entryDipOffsetBins,
                   entrySingleSidedSide,
                   reconcileRequestedPools,
@@ -19406,6 +19804,7 @@ export const program = Effect.gen(function* () {
                   strategy,
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
+                  entryRangeBounds,
                   entryDipOffsetBins,
                   entrySingleSidedSide,
                   ladderEnabled: config.ladderEnabled ?? false,
@@ -19442,6 +19841,7 @@ export const program = Effect.gen(function* () {
                   solPriceUsd: config.solPriceUsd,
                   entryStrategySpec: decision.entryStrategySpec ?? entryStrategySpec,
                   entryRangeHalfWidth: effectiveEntryHalfWidth,
+                  entryRangeBounds,
                   entryDipOffsetBins,
                   entrySingleSidedSide,
                   reconcileRequestedPools,
@@ -19539,11 +19939,34 @@ export const program = Effect.gen(function* () {
               runnerLaunchEntry,
               runnerBand,
             );
+            const supportRangePlan = decision.entrySupportRange;
+            const supportRangeEligible =
+              decision.positionMode === undefined &&
+              config.supportRangeEnabled === true &&
+              supportRangePlan !== undefined &&
+              supportRangeBoundsUsable(
+                supportRangePlan,
+                pool.activeBinId,
+                supportRangeMaxWidthBins(config.maxRebalanceRangeBins),
+              );
+            if (supportRangeEligible) {
+              return {
+                autonomousCandidateId,
+                entryDipOffsetBins: 0,
+                entrySingleSidedSide: undefined,
+                effectiveEntryHalfWidth,
+                entryRangeBounds: {
+                  lowerBinId: supportRangePlan.lowerBinId,
+                  upperBinId: supportRangePlan.upperBinId,
+                },
+              };
+            }
             return {
               autonomousCandidateId,
               entryDipOffsetBins,
               entrySingleSidedSide,
               effectiveEntryHalfWidth,
+              entryRangeBounds: undefined,
             };
           }
 
@@ -20322,6 +20745,7 @@ export const program = Effect.gen(function* () {
             const faLifecycle = evaluateFallenAngelExit(pos);
             const launchLifecycle = yield* evaluateLaunchLifecycleForPosition(pos);
             const tpTargetLifecycle = evaluateTpTargetExit(pos);
+            const supportRangeLifecycle = yield* resolveSupportRangeLifecycleExitForPosition(pos);
             const bonusStage = yield* resolveBonusStageForPosition(pos);
             if (bonusStage !== null) bonusStageByPosition.set(pos.positionId, bonusStage);
             const decision = yield* decidePositionExit(
@@ -20331,6 +20755,7 @@ export const program = Effect.gen(function* () {
               tpTargetLifecycle,
               ilDominance,
               bonusStage,
+              supportRangeLifecycle,
             );
             if (decision) {
               rawDecisions.push(decision);

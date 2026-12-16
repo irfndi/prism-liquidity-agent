@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   parseGeckoOhlcv,
+  parseGeckoOhlcvMeta,
   summarizeGeckoOhlcv,
+  normalizeGeckoOhlcvToPoolPrice,
   getGeckoPoolOhlcv,
   resetGeckoOhlcvCache,
   type GeckoOhlcvBar,
+  type GeckoOhlcvSignals,
 } from "../engine/gecko-ohlcv-service.js";
 
 beforeEach(() => resetGeckoOhlcvCache());
@@ -80,6 +83,90 @@ describe("parseGeckoOhlcv", () => {
     expect(parseGeckoOhlcv({ data: { attributes: {} } })).toEqual([]);
     expect(parseGeckoOhlcv({ data: { attributes: { ohlcv_list: "nope" } } })).toEqual([]);
     expect(parseGeckoOhlcv({ data: { attributes: { ohlcv_list: [] } } })).toEqual([]);
+  });
+
+  it("parses response meta base/quote mint addresses (null when absent)", () => {
+    expect(parseGeckoOhlcvMeta(LIVE_OHLCV)).toEqual({
+      baseTokenAddress: null,
+      quoteTokenAddress: null,
+    });
+    const withMints = {
+      ...LIVE_OHLCV,
+      meta: {
+        base: { symbol: "ANTFUN", address: "BaseMint111" },
+        quote: { symbol: "USDT", address: "QuoteMint111" },
+      },
+    };
+    expect(parseGeckoOhlcvMeta(withMints)).toEqual({
+      baseTokenAddress: "BaseMint111",
+      quoteTokenAddress: "QuoteMint111",
+    });
+    expect(parseGeckoOhlcvMeta(null)).toEqual({
+      baseTokenAddress: null,
+      quoteTokenAddress: null,
+    });
+  });
+
+  it("normalizes token-denominated bars to tokenY-per-tokenX orientation", () => {
+    const baseSignals: GeckoOhlcvSignals = {
+      ...summarizeGeckoOhlcv([
+        { timestampSec: 1, open: 2, high: 5, low: 1, close: 4, volumeQuote: 10 },
+        { timestampSec: 2, open: 4, high: 8, low: 2, close: 4, volumeQuote: 20 },
+      ]),
+      baseTokenAddress: "TOKEN_X",
+      quoteTokenAddress: "TOKEN_Y",
+    };
+    expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "TOKEN_X", "TOKEN_Y")).toBe(baseSignals);
+
+    const reversed: GeckoOhlcvSignals = {
+      bars: [
+        { timestampSec: 1, open: 0.5, high: 1, low: 0.2, close: 0.25, volumeQuote: 10 },
+        { timestampSec: 2, open: 0.25, high: 0.5, low: 0.125, close: 0.25, volumeQuote: 20 },
+      ],
+      atlHigh: 1,
+      latestClose: 0.25,
+      drawdownFromAth: 0.75,
+      dailyReturnStddev: 0,
+      totalVolumeQuote: 30,
+      barCount: 2,
+      baseTokenAddress: "TOKEN_Y",
+      quoteTokenAddress: "TOKEN_X",
+    };
+    const normalized = normalizeGeckoOhlcvToPoolPrice(reversed, "TOKEN_X", "TOKEN_Y");
+    expect(normalized).not.toBeNull();
+    expect(normalized!.baseTokenAddress).toBe("TOKEN_X");
+    expect(normalized!.quoteTokenAddress).toBe("TOKEN_Y");
+    // Inverse of 0.25 is 4; inverted high 1/0.125 = 8, low 1/0.5 = 2,
+    // open 1/0.5 = 2; latest close = 4.
+    expect(normalized!.latestClose).toBeCloseTo(4, 10);
+    expect(normalized!.atlHigh).toBeCloseTo(8, 10);
+    expect(normalized!.bars[0]).toMatchObject({
+      timestampSec: 1,
+      close: 4,
+      high: 5,
+      low: 1,
+    });
+    expect(normalized!.bars[0]!.open).toBeCloseTo(2, 10);
+  });
+
+  it("treats mismatched or missing returned mints as unknown (fail-closed)", () => {
+    const baseSignals: GeckoOhlcvSignals = {
+      ...summarizeGeckoOhlcv([
+        { timestampSec: 1, open: 2, high: 5, low: 1, close: 4, volumeQuote: 10 },
+      ]),
+      baseTokenAddress: "TOKEN_X",
+      quoteTokenAddress: "OTHER",
+    };
+    expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "TOKEN_X", "TOKEN_Y")).toBeNull();
+    expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "TOKEN_Y", "TOKEN_X")).toBeNull();
+    const noMeta: GeckoOhlcvSignals = {
+      ...summarizeGeckoOhlcv([
+        { timestampSec: 1, open: 2, high: 5, low: 1, close: 4, volumeQuote: 10 },
+      ]),
+    };
+    expect(normalizeGeckoOhlcvToPoolPrice(noMeta, "TOKEN_X", "TOKEN_Y")).toBeNull();
+    expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "", "TOKEN_Y")).toBeNull();
+    expect(normalizeGeckoOhlcvToPoolPrice(baseSignals, "TOKEN_X", "TOKEN_X")).toBeNull();
   });
 
   it("drops bars with non-positive close", () => {
@@ -171,6 +258,46 @@ describe("getGeckoPoolOhlcv", () => {
     };
     await getGeckoPoolOhlcv("abc", { fetchImpl, baseUrl: "https://x.example/api/v2", limit: 60 });
     expect(calledUrl).toContain("/networks/solana/pools/abc/ohlcv/day?limit=60");
+  });
+
+  it("requests token-denominated candles with currency=token and carries mint meta", async () => {
+    const urls: string[] = [];
+    const payload = {
+      data: { attributes: { ohlcv_list: [[1, 1, 2, 0.5, 1.5, 10]] } },
+      meta: {
+        base: { address: "TOKEN_X_MINT" },
+        quote: { address: "TOKEN_Y_MINT" },
+      },
+    };
+    const fetchImpl = async (input: string | URL | Request) => {
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      urls.push(String(input as unknown));
+      return new Response(JSON.stringify(payload), { status: 200 });
+    };
+    const result = await getGeckoPoolOhlcv("pool-meta", {
+      fetchImpl,
+      baseUrl: "https://x.example/api/v2",
+      timeframe: "hour",
+      limit: 60,
+      currency: "token",
+    });
+    expect(result).not.toBeNull();
+    expect(result!.baseTokenAddress).toBe("TOKEN_X_MINT");
+    expect(result!.quoteTokenAddress).toBe("TOKEN_Y_MINT");
+    expect(urls[0]).toContain("/ohlcv/hour?limit=60&currency=token");
+  });
+
+  it("keeps USD and token-denominated cache entries separate", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response(JSON.stringify(LIVE_OHLCV), { status: 200 });
+    };
+    await getGeckoPoolOhlcv("mixed-cache-pool", { fetchImpl });
+    await getGeckoPoolOhlcv("mixed-cache-pool", { fetchImpl, currency: "token" });
+    await getGeckoPoolOhlcv("mixed-cache-pool", { fetchImpl });
+    await getGeckoPoolOhlcv("mixed-cache-pool", { fetchImpl, currency: "token" });
+    expect(calls).toBe(2);
   });
 
   it("serves a fresh last-good series from cache without re-fetching", async () => {
