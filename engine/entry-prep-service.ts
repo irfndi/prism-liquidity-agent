@@ -364,28 +364,35 @@ function atomicUsdOrNull(
   return (Number(amount) / 10 ** decimals) * priceUsd;
 }
 
+const PREP_FEE_EVIDENCE_RETRY_DELAYS_MS = [150, 300, 600] as const;
+
 /**
  * On-chain tx fee (meta.fee — base + any Jupiter priority fee) in USD for a
- * submitted prep swap, via the adapter's confirmed-output evidence. Null
- * when the evidence read is unavailable/fails or SOL is unpriceable — the
- * caller books prep cost as unknown rather than guessing.
+ * submitted prep swap, via the adapter's fee evidence. Uses
+ * `getConfirmedSwapFee`, NOT `getConfirmedSwapOutput`: every prep swap buys
+ * pool tokens, so the wallet's native-SOL delta is non-positive (input
+ * and/or fee) and the output helper rejects it as null — which made every
+ * prep receipt feeUsd null and poisoned entry overhead to NULL. Null when
+ * the evidence read is unavailable/fails or SOL is unpriceable — the caller
+ * books prep cost as unknown rather than guessing.
  */
 function swapFeeUsd(
   adapter: AdapterApi,
   signature: string,
   solPriceUsd: number,
 ): Effect.Effect<number | null, never> {
-  const getOutput = adapter.getConfirmedSwapOutput;
-  if (!getOutput || !(solPriceUsd > 0)) return Effect.succeed(null);
+  const getFee = adapter.getConfirmedSwapFee;
+  if (!getFee || !(solPriceUsd > 0)) return Effect.succeed(null);
   // The swap already confirmed before this read, so a null evidence is RPC
-  // visibility lag, not a missing fee — retry briefly before concluding
+  // visibility lag, not a missing fee — retry with backoff before concluding
   // unknown (a single miss otherwise permanently NULLs the position's
   // realized derivation for a ~$0.001 fee).
   return Effect.gen(function* () {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const evidence = yield* getOutput(signature).pipe(Effect.catch(() => Effect.succeed(null)));
+    for (let attempt = 0; attempt <= PREP_FEE_EVIDENCE_RETRY_DELAYS_MS.length; attempt++) {
+      const evidence = yield* getFee(signature).pipe(Effect.catch(() => Effect.succeed(null)));
       if (evidence) return (Number(evidence.feeAtomic) / 1e9) * solPriceUsd;
-      if (attempt < 2) yield* Effect.sleep(150);
+      const delayMs = PREP_FEE_EVIDENCE_RETRY_DELAYS_MS[attempt];
+      if (delayMs !== undefined) yield* Effect.sleep(delayMs);
     }
     return null;
   });

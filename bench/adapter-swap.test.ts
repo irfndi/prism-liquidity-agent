@@ -766,6 +766,66 @@ describe("AdapterService generic Jupiter swaps", () => {
     expect(result).toBeNull();
   });
 
+  it("returns the confirmed tx fee even when native SOL decreased (prep swap)", async () => {
+    // Entry-prep swaps buy pool tokens: native SOL always drops (input and/or
+    // fee), so getConfirmedSwapOutput returns null. The fee-only reader must
+    // still surface meta.fee or every prep receipt feeUsd is null.
+    const response: VersionedTransactionResponse = {
+      slot: 1,
+      transaction: {
+        message: new TransactionMessage({
+          payerKey: walletKeypair.publicKey,
+          recentBlockhash: "11111111111111111111111111111111",
+          instructions: [],
+        }).compileToV0Message(),
+        signatures: [],
+      },
+      blockTime: null,
+      meta: {
+        fee: 7_500,
+        preBalances: [2_000_000_000],
+        postBalances: [1_500_000_000],
+        err: null,
+        innerInstructions: null,
+        logMessages: null,
+        preTokenBalances: null,
+        postTokenBalances: null,
+      },
+    };
+    vi.spyOn(Connection.prototype, "getTransaction").mockResolvedValue(response);
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (!adapter.getConfirmedSwapFee) {
+          return yield* Effect.fail(new Error("swap fee API unavailable"));
+        }
+        const output = adapter.getConfirmedSwapOutput
+          ? yield* adapter.getConfirmedSwapOutput("mock-sig")
+          : "missing";
+        const fee = yield* adapter.getConfirmedSwapFee("mock-sig");
+        return { output, fee };
+      }).pipe(Effect.provide(buildLayer())),
+    );
+
+    expect(result.output).toBeNull();
+    expect(result.fee).toEqual({ feeAtomic: 7_500n });
+  });
+
+  it("returns null fee when the confirmed transaction is unavailable", async () => {
+    vi.spyOn(Connection.prototype, "getTransaction").mockResolvedValue(null);
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (!adapter.getConfirmedSwapFee) {
+          return yield* Effect.fail(new Error("swap fee API unavailable"));
+        }
+        return yield* adapter.getConfirmedSwapFee("mock-sig");
+      }).pipe(Effect.provide(buildLayer())),
+    );
+    expect(result).toBeNull();
+  });
+
   it("invalidates balance caches when confirmation reports an on-chain failure", async () => {
     const outputMint = Keypair.generate().publicKey.toBase58();
     const amountAtomic = 1_000_000n;

@@ -488,7 +488,8 @@ export interface AdapterApi {
        * (both-legs-or-NULL); absent only on legacy mocks / empty reaps.
        */
       directLegProceedsUsd?: number | null | undefined;
-      entryOverheadUsd?: number | undefined;
+      /** Measured entry overhead subtracted, or null/undefined when unknown. */
+      entryOverheadUsd?: number | null | undefined;
       pendingFeeXAtomic?: string | undefined;
       pendingFeeYAtomic?: string | undefined;
       pendingFeeUsd?: number | null | undefined;
@@ -696,6 +697,15 @@ export interface AdapterApi {
   readonly getConfirmedSwapOutput?: (
     signature: string,
   ) => Effect.Effect<{ outputAtomic: bigint; feeAtomic: bigint } | null, Error>;
+  /**
+   * On-chain tx fee (`meta.fee`, incl. priority fee) for a confirmed swap,
+   * independent of the wallet's native-SOL delta. Required for swaps whose
+   * output is NOT SOL (e.g. entry-prep buys pool tokens), where the native
+   * delta is non-positive and `getConfirmedSwapOutput` returns null.
+   */
+  readonly getConfirmedSwapFee?: (
+    signature: string,
+  ) => Effect.Effect<{ feeAtomic: bigint } | null, Error>;
 }
 
 export class AdapterService extends Context.Service<AdapterService, AdapterApi>()(

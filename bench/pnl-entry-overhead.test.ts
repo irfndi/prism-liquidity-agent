@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import fc from "fast-check";
 import { Effect } from "effect";
 import {
   computeEntryOverheadUsd,
@@ -150,6 +151,149 @@ describe("computeEntryOverheadUsd", () => {
     // Both legs measured zero -> spent 0 against a positive deposit -> the
     // snapshot failed to measure the entry at all -> null (unknown), never 0.
     expect(computeEntryOverheadUsd(input)).toBeNull();
+  });
+
+  it("measures native SOL rent + tx fee on a non-SOL pool (CLAUDIA/USDC shape)", () => {
+    // Neither pool leg is SOL, so the SPL deltas equal the deposit exactly —
+    // the rent + entry fee is only visible in the native SOL delta. Ignoring
+    // it made every non-SOL-pool entry resolve to a zero gap -> NULL overhead.
+    const input = {
+      beforeHeld: heldOf([
+        [MEME, 250_000_000n, 6],
+        [USDC, 150_000_000n, 6],
+      ]),
+      afterHeld: heldOf([
+        [MEME, 150_000_000n, 6],
+        [USDC, 100_000_000n, 6],
+      ]),
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 996_000_000n, // 0.004 SOL rent + fee
+      tokenXMint: MEME,
+      tokenYMint: USDC,
+      decimalsX: 6,
+      decimalsY: 6,
+      priceX: 0.5,
+      priceY: 1,
+      solPriceUsd: SOL_PRICE,
+      depositXAtomic: "100000000", // 100 MEME = $50
+      depositYAtomic: "50000000", // 50 USDC = $50
+    };
+    expect(computeEntryOverheadUsd(input)).toBeCloseTo(0.004 * SOL_PRICE, 6);
+  });
+
+  it("measures native SOL overhead on a single-sided non-SOL pool", () => {
+    const input = {
+      beforeHeld: heldOf([[USDC, 200_000_000n, 6]]),
+      afterHeld: heldOf([[USDC, 150_000_000n, 6]]),
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 999_000_000n, // 0.001 SOL rent + fee
+      tokenXMint: MEME,
+      tokenYMint: USDC,
+      decimalsX: 6,
+      decimalsY: 6,
+      priceX: 0.5,
+      priceY: 1,
+      solPriceUsd: SOL_PRICE,
+      depositXAtomic: "0",
+      depositYAtomic: "50000000",
+    };
+    expect(computeEntryOverheadUsd(input)).toBeCloseTo(0.001 * SOL_PRICE, 6);
+  });
+
+  it("returns null (never 0) for a non-SOL pool when SOL price or native snapshots are missing", () => {
+    const base = {
+      beforeHeld: heldOf([[USDC, 200_000_000n, 6]]),
+      afterHeld: heldOf([[USDC, 150_000_000n, 6]]),
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 996_000_000n,
+      tokenXMint: MEME,
+      tokenYMint: USDC,
+      decimalsX: 6,
+      decimalsY: 6,
+      priceX: 0.5,
+      priceY: 1,
+      solPriceUsd: SOL_PRICE,
+      depositXAtomic: "0",
+      depositYAtomic: "50000000",
+    };
+    expect(computeEntryOverheadUsd({ ...base, solPriceUsd: undefined })).toBeNull();
+    expect(computeEntryOverheadUsd({ ...base, solPriceUsd: 0 })).toBeNull();
+    expect(computeEntryOverheadUsd({ ...base, beforeNativeSol: null })).toBeNull();
+    expect(computeEntryOverheadUsd({ ...base, afterNativeSol: null })).toBeNull();
+    // Funded entry always pays a fee: a zero native delta means the snapshot
+    // failed, so a positive deposit stays NULL rather than becoming 0.
+    expect(
+      computeEntryOverheadUsd({
+        ...base,
+        beforeNativeSol: 1_000_000_000n,
+        afterNativeSol: 1_000_000_000n,
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null (never 0) when a USED deposit leg has no price", () => {
+    const base = {
+      beforeHeld: heldOf([[USDC, 200_000_000n, 6]]),
+      afterHeld: heldOf([[USDC, 150_000_000n, 6]]),
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 999_000_000n,
+      tokenXMint: MEME,
+      tokenYMint: USDC,
+      decimalsX: 6,
+      decimalsY: 6,
+      priceX: 0.5,
+      priceY: 1,
+      solPriceUsd: SOL_PRICE,
+      depositXAtomic: "0",
+      depositYAtomic: "50000000",
+    };
+    // Used Y leg has a missing price: even a measured native-SOL gap cannot
+    // price the deposit gap -> NULL, never a fabricated 0 or native-only sum.
+    expect(computeEntryOverheadUsd({ ...base, priceY: undefined })).toBeNull();
+    expect(computeEntryOverheadUsd({ ...base, priceY: 0 })).toBeNull();
+  });
+});
+
+describe("property: computeEntryOverheadUsd", () => {
+  it("equals the token overspend plus native SOL spend and is never a fabricated 0", () => {
+    const arb = fc.record({
+      solPriceUsd: fc.double({ min: 1, max: 1000, noNaN: true, noDefaultInfinity: true }),
+      nativeSpendLamports: fc.integer({ min: 1, max: 20_000_000 }),
+      depositTokens: fc.integer({ min: 1_000, max: 10_000_000 }),
+      beforeTokens: fc.integer({ min: 20_000_000, max: 100_000_000 }),
+      extraTokenSpend: fc.integer({ min: 0, max: 500_000 }),
+    });
+    fc.assert(
+      fc.property(
+        arb,
+        ({ solPriceUsd, nativeSpendLamports, depositTokens, beforeTokens, extraTokenSpend }) => {
+          // Stay inside the 3x-deposit mis-decoded-mint cap (measured spend ≤ 3× deposit).
+          const extraSpend = extraTokenSpend % (depositTokens * 2 + 1);
+          const usdcBefore = BigInt(beforeTokens);
+          const usdcAfter = usdcBefore - BigInt(depositTokens + extraSpend);
+          const overhead = computeEntryOverheadUsd({
+            beforeHeld: heldOf([[USDC, usdcBefore, 6]]),
+            afterHeld: heldOf([[USDC, usdcAfter, 6]]),
+            beforeNativeSol: 2_000_000_000n,
+            afterNativeSol: 2_000_000_000n - BigInt(nativeSpendLamports),
+            tokenXMint: MEME,
+            tokenYMint: USDC,
+            decimalsX: 6,
+            decimalsY: 6,
+            priceX: 0.5,
+            priceY: 1,
+            solPriceUsd,
+            depositXAtomic: "0",
+            depositYAtomic: depositTokens.toString(),
+          });
+          const expected = extraSpend / 1e6 + (nativeSpendLamports / 1e9) * solPriceUsd;
+          expect(overhead).not.toBeNull();
+          expect(overhead ?? 0).toBeGreaterThan(0);
+          expect(overhead ?? 0).toBeCloseTo(expected, 9);
+        },
+      ),
+      { numRuns: 200 },
+    );
   });
 });
 

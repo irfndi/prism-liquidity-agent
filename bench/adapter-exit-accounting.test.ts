@@ -3,8 +3,12 @@ import {
   computeDirectLegProceedsUsd,
   excludeSameMintRewards,
   measureWithdrawalDelta,
+  nonSolNativeExitExtraUsd,
+  priceExitLegs,
 } from "../engine/adapter-service.js";
 import { SOL_MINT } from "../engine/constants.js";
+
+const OTHER = "OtherMint111111111111111111111111111111111";
 
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
@@ -372,5 +376,85 @@ describe("computeDirectLegProceedsUsd", () => {
         sweptRewards: [{ mint: SOL_MINT, amountUsd: 50 }],
       }),
     ).toBeNull();
+  });
+});
+
+describe("nonSolNativeExitExtraUsd", () => {
+  it("prices the native rent refund on a non-SOL pool", () => {
+    expect(
+      nonSolNativeExitExtraUsd({
+        tokenXMint: OTHER,
+        tokenYMint: USDC,
+        beforeNativeSol: 1_000_000_000n,
+        afterNativeSol: 1_012_000_000n,
+        solSnapshotAtomic: "0",
+        solPriceUsd: 100,
+      }),
+    ).toBeCloseTo(1.2, 8);
+  });
+
+  it("is null when native snapshots are missing, price is missing, or delta is negative", () => {
+    const base = {
+      tokenXMint: OTHER,
+      tokenYMint: USDC,
+      beforeNativeSol: 1_000_000_000n,
+      afterNativeSol: 1_012_000_000n,
+      solSnapshotAtomic: "0",
+      solPriceUsd: 100,
+    };
+    expect(nonSolNativeExitExtraUsd({ ...base, beforeNativeSol: null })).toBeNull();
+    expect(nonSolNativeExitExtraUsd({ ...base, afterNativeSol: null })).toBeNull();
+    expect(nonSolNativeExitExtraUsd({ ...base, solPriceUsd: undefined })).toBeNull();
+    expect(nonSolNativeExitExtraUsd({ ...base, afterNativeSol: 999_000_000n })).toBeNull();
+  });
+
+  it("adds nothing when a pool leg already is SOL (native delta lives in that leg)", () => {
+    expect(
+      nonSolNativeExitExtraUsd({
+        tokenXMint: OTHER,
+        tokenYMint: SOL_MINT,
+        beforeNativeSol: 1_000_000_000n,
+        afterNativeSol: 1_500_000_000n,
+        solSnapshotAtomic: "500000000",
+        solPriceUsd: 100,
+      }),
+    ).toBe(0);
+  });
+
+  it("excludes same-mint swept SOL rewards", () => {
+    expect(
+      nonSolNativeExitExtraUsd({
+        tokenXMint: OTHER,
+        tokenYMint: USDC,
+        beforeNativeSol: 1_000_000_000n,
+        afterNativeSol: 1_512_000_000n,
+        solSnapshotAtomic: "0",
+        solPriceUsd: 100,
+        solRewardAtomic: "500000000",
+      }),
+    ).toBeCloseTo(1.2, 8);
+  });
+});
+
+describe("priceExitLegs", () => {
+  it("is null when any leg price is unresolved (all-or-nothing)", () => {
+    expect(priceExitLegs("1000000", "2000000", "0", "0", 6, 6, undefined, 1)).toEqual({
+      withdrawnUsd: null,
+      pendingFeeUsd: null,
+    });
+    expect(priceExitLegs("1000000", "2000000", "0", "0", 6, 6, 1, 0)).toEqual({
+      withdrawnUsd: null,
+      pendingFeeUsd: null,
+    });
+    expect(priceExitLegs("1000000", "2000000", "0", "0", 6, 6, Number.NaN, 1)).toEqual({
+      withdrawnUsd: null,
+      pendingFeeUsd: null,
+    });
+  });
+
+  it("prices both totals only when both prices are usable", () => {
+    const result = priceExitLegs("1000000", "2000000", "500000", "1000000", 6, 6, 2, 1);
+    expect(result.withdrawnUsd).toBeCloseTo(2 + 2, 8);
+    expect(result.pendingFeeUsd).toBeCloseTo(1 + 1, 8);
   });
 });
