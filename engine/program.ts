@@ -3263,6 +3263,29 @@ function resolveSolBidExitXLegValueUsd(
   return resolveSolBidCurrentXLegValueUsd(pos, pool);
 }
 
+/** Paper EXIT event price. A finite positive scan mark is recorded as-is. */
+interface PaperExitEventPrice {
+  readonly price: number | null;
+  readonly markInvalid: boolean;
+}
+
+/**
+ * Paper EXIT settlement-price policy for an invalid scan mark:
+ * - invalidation already skips non-positive/non-finite marks (mark-dependent),
+ *   while the age-based timebox still fires;
+ * - `refreshPositionValue` falls back to `estimatePositionValue` → cost basis
+ *   (`depositedUsd`) when the mark is invalid, so the close books no guessed
+ *   market move;
+ * - the EXIT event records `price: null` plus `markInvalid` and
+ *   `settlementMarkSource: "cost-basis"` metadata instead of writing 0/NaN.
+ */
+function resolvePaperExitEventPrice(poolPrice: number): PaperExitEventPrice {
+  const validPrice = positivePriceOrNull(poolPrice);
+  return validPrice === null
+    ? { price: null, markInvalid: true }
+    : { price: validPrice, markInvalid: false };
+}
+
 /** Paper EXIT: rotation-arm gate, live-position guard, ledger close + rug arm. */
 function executePaperExit(
   deps: PaperExecDeps,
@@ -3308,6 +3331,7 @@ function executePaperExit(
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
+    const exitPrice = resolvePaperExitEventPrice(pool.currentPrice);
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -3317,12 +3341,15 @@ function executePaperExit(
         event: "EXIT",
         valueUsd: pos.currentValueUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
-        price: pool.currentPrice,
+        price: exitPrice.price,
         metadata: {
           realizedPnlUsd,
           realizedPnlSol,
           modeledCostsUsd,
           exitReason: decision.reasoning,
+          ...(exitPrice.markInvalid
+            ? { markInvalid: true, settlementMarkSource: "cost-basis" }
+            : undefined),
         },
         createdAt: Date.now(),
       })
@@ -12531,12 +12558,24 @@ export const program = Effect.gen(function* () {
                 },
         };
       }
-      yield* db.saveSnapshot(buildPersistedSnapshot()).pipe(
-        Effect.catch((err) => {
-          console.warn("Snapshot save failed", { pool: poolAddress, err });
-          return Effect.void;
-        }),
-      );
+      // Never persist an invalid mark into price history (NaN fails the NOT
+      // NULL constraint as a synchronous SQLite defect; 0/negative would
+      // poison drift/volatility feeds). Snapshot writes are auxiliary and
+      // fail open for both typed errors and synchronous driver defects.
+      const snapshotPrice = positivePriceOrNull(pool.currentPrice);
+      if (snapshotPrice === null) {
+        console.warn("Snapshot skipped: invalid pool price", {
+          pool: poolAddress,
+          currentPrice: pool.currentPrice,
+        });
+      } else {
+        yield* db.saveSnapshot({ ...buildPersistedSnapshot(), currentPrice: snapshotPrice }).pipe(
+          Effect.catchCause((err) => {
+            console.warn("Snapshot save failed", { pool: poolAddress, err });
+            return Effect.void;
+          }),
+        );
+      }
       return { previousSnapshot, previousSnapshots, w15Signals };
     });
   }

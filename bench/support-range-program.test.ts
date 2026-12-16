@@ -168,10 +168,20 @@ function supportDatapi() {
   };
 }
 
+interface PositionEventRow {
+  readonly id: string;
+  readonly event: string;
+  readonly price: number | null;
+  readonly metadata: string | null;
+  readonly positionId: string | null;
+  readonly valueUsd: number | null;
+}
+
 interface CycleResult {
   readonly decisions: ReadonlyArray<DecisionRow>;
   readonly positions: ReadonlyArray<PositionRecord>;
   readonly supportRangeMetaByPosition: Readonly<Record<string, string | null>>;
+  readonly positionEvents: ReadonlyArray<PositionEventRow>;
 }
 
 function runCycle(opts: {
@@ -202,7 +212,8 @@ function runCycle(opts: {
         .getMetadata(supportRangeMetaKey(pos.positionId))
         .pipe(Effect.catch(() => Effect.succeed(null)));
     }
-    return { decisions, positions, supportRangeMetaByPosition };
+    const positionEvents = yield* db.getPositionEvents(POOL, 50);
+    return { decisions, positions, supportRangeMetaByPosition, positionEvents };
   });
   return Effect.runPromise(
     asOwner<Effect.Effect<CycleResult, Error, never>>(Effect.provide(test, layer)),
@@ -437,6 +448,63 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       ),
     ).toBe(false);
   });
+
+  it.each([0, Number.NaN])(
+    "emits the age-based paper timebox at cost basis when the mark is %s",
+    async (currentPrice) => {
+      resetGeckoOhlcvCache();
+      const expected = supportExpectedPlan();
+      const entryMeta = buildSupportRangeEntryMeta(expected, POOL_PRICE, 1_000);
+      const positionId = `paper-support-range-timebox-invalid-${String(currentPrice)}`;
+      const seeded = makePosition({
+        positionId,
+        poolAddress: POOL,
+        depositedUsd: 100,
+        currentValueUsd: 100,
+        lowerBinId: expected.lowerBinId,
+        upperBinId: expected.upperBinId,
+        entryPriceUsd: 190,
+        entryAmountXUsd: 50,
+        entryAmountYUsd: 50,
+        timestamp: Date.now() - 2 * 3_600_000,
+        activeBinId: ACTIVE_BIN,
+      });
+      const result = await runCycle({
+        bars: SUPPORT_FOUND_BARS,
+        poolOverrides: { currentPrice },
+        config: {
+          supportRangeEnabled: true,
+          supportRangeMaxHoldMs: 3_600_000,
+          maxPositionLossPct: 0,
+          trailingStopPct: 0.99,
+        },
+        seed: (db) =>
+          Effect.gen(function* () {
+            yield* db.savePosition(seeded);
+            yield* db.setMetadata(
+              supportRangeMetaKey(seeded.positionId),
+              serializeSupportRangeEntryMeta(entryMeta),
+            );
+          }),
+      });
+      const exit = result.decisions.find(
+        (d) => d.poolAddress === POOL && d.action === "EXIT" && d.executed,
+      );
+      expect(exit, JSON.stringify(result.decisions)).toBeDefined();
+      expect(exit!.reasoning).toContain("[support-range-timebox]");
+      const exitEvents = result.positionEvents.filter(
+        (e) => e.event === "EXIT" && e.positionId === positionId,
+      );
+      expect(exitEvents).toHaveLength(1);
+      // Invalid mark never fabricates a settlement price or books a phantom
+      // market move: price is NULL, value settles at cost basis (deposited).
+      expect(exitEvents[0]!.price).toBeNull();
+      expect(exitEvents[0]!.valueUsd).toBe(100);
+      const metadata = JSON.parse(exitEvents[0]!.metadata ?? "{}");
+      expect(metadata.markInvalid).toBe(true);
+      expect(metadata.settlementMarkSource).toBe("cost-basis");
+    },
+  );
 
   it("keeps the TA ENTER safety gate intact for an extended top", async () => {
     resetGeckoOhlcvCache();

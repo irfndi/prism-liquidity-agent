@@ -135,6 +135,13 @@ metadata:
 - **`[support-range-timebox]`** EXIT (confidence 1) when position age reaches
   `SUPPORT_RANGE_MAX_HOLD_MS` (default `0` = off; profile sets 72h) to bound
   the A/B comparison window.
+- **Invalid mark policy**: support invalidation is mark-dependent and is
+  skipped when `currentPrice` is zero, negative, or non-finite; the age-based
+  timebox still fires. A paper close then settles at the existing cost-basis
+  fallback (`depositedUsd`, so no guessed market move is booked) and records
+  `price: null` plus `markInvalid: true` / `settlementMarkSource: "cost-basis"`
+  in the EXIT event metadata — never a `0`/`NaN` price. Invalid marks are not
+  persisted into snapshots.
 - Persisted metadata malformed/missing → fail-closed no support-range exit
   (other risk/OOR/trailing exits still run).
 
