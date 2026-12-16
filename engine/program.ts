@@ -328,8 +328,10 @@ import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } fro
 import {
   aggregateGeckoOhlcvBars,
   getGeckoPoolOhlcv,
+  normalizeGeckoOhlcvToPoolPrice,
   type GeckoOhlcvBar,
   type GeckoOhlcvSignals,
+  type OhlcvRequestOptions,
 } from "./gecko-ohlcv-service.js";
 import { getCachedRugCheckReport, type RugCheckReport } from "./rugcheck-service.js";
 import {
@@ -2462,6 +2464,47 @@ function supportRangeEventFields(decision: AgentDecision): SupportRangeEventFiel
   return { supportRange: supportRangePlanMetadata(decision.entrySupportRange) };
 }
 
+interface SupportRangeMetadataWriteOutcome {
+  readonly ok: boolean;
+  readonly error: string | undefined;
+}
+
+/**
+ * Strict metadata-first write for a paper support-range ENTER: durable before
+ * the position row/cash mutation, and any write failure ABORTS the entry
+ * (never leave a position without its lifecycle metadata). Metadata has no FK
+ * and startup restores only position rows, so metadata-first is safe on crash.
+ */
+function persistSupportRangeEntryMetadataStrict(
+  db: DbApi,
+  decision: AgentDecision,
+  positionId: string,
+  entryPriceUsd: number,
+): Effect.Effect<SupportRangeMetadataWriteOutcome, never> {
+  if (decision.entrySupportRange === undefined) {
+    return Effect.succeed({ ok: true, error: undefined });
+  }
+  if (db.setMetadata == null) {
+    return Effect.succeed({
+      ok: false,
+      error: "[support-range] metadata writer unavailable — paper ENTER aborted",
+    });
+  }
+  const key = supportRangeMetaKey(positionId);
+  const value = serializeSupportRangeEntryMeta(
+    buildSupportRangeEntryMeta(decision.entrySupportRange, entryPriceUsd),
+  );
+  return db.setMetadata(key, value).pipe(
+    Effect.as({ ok: true, error: undefined } as const),
+    Effect.catch((err) =>
+      Effect.succeed({
+        ok: false,
+        error: `[support-range] metadata persist failed for ${positionId}: ${err instanceof Error ? err.message : String(err)} — paper ENTER aborted`,
+      }),
+    ),
+  );
+}
+
 function persistSupportRangeEntryMetadata(
   db: DbApi,
   decision: AgentDecision,
@@ -2476,6 +2519,14 @@ function persistSupportRangeEntryMetadata(
       buildSupportRangeEntryMeta(decision.entrySupportRange, entryPriceUsd),
     ),
   );
+}
+
+function expectedProfitRangeHalfWidth(
+  supportRangePlan: SupportRangePlan | null,
+  symmetricHalfWidth: number,
+): number {
+  if (supportRangePlan === null) return symmetricHalfWidth;
+  return (supportRangePlan.upperBinId - supportRangePlan.lowerBinId) / 2;
 }
 
 interface EntryExecutionBounds {
@@ -2784,6 +2835,82 @@ function executePaperLadderEnter(
   });
 }
 
+function supportRangeMetadataError(outcome: SupportRangeMetadataWriteOutcome): string {
+  return outcome.error ?? "[support-range] metadata persist failed";
+}
+
+interface FinalizePaperEnterArgs {
+  readonly deps: PaperExecDeps;
+  readonly decision: AgentDecision;
+  readonly pool: PaperExecPool;
+  readonly entryStrategySpec: EntryStrategySpec;
+  readonly signalTimestamp: number | undefined;
+  readonly signalSnapshotId: number | undefined;
+  readonly liveExited: PositionRecord | undefined;
+  readonly recommended: EntryExecutionBounds;
+  readonly positionSizeUsd: number;
+  readonly paperPositionId: string;
+}
+
+function finalizePaperEnterPosition(
+  args: FinalizePaperEnterArgs,
+): Effect.Effect<DecisionExecutionResult, never> {
+  const { deps, decision, pool, entryStrategySpec, liveExited, recommended } = args;
+  return Effect.gen(function* () {
+    const pos = makePaperPositionRecord({
+      decision,
+      pool,
+      positionId: args.paperPositionId,
+      positionPubKey: liveExited ? liveExited.positionPubKey : null,
+      depositedUsd: args.positionSizeUsd,
+      fullSizeUsd: args.positionSizeUsd,
+      activeBinId: pool.activeBinId,
+      lowerBinId: recommended.lowerBinId,
+      upperBinId: recommended.upperBinId,
+      entryStrategySpec,
+      entryDipOffsetBins: deps.entryDipOffsetBins,
+      entrySingleSidedSide: deps.entrySingleSidedSide,
+      signalTimestamp: args.signalTimestamp,
+      signalSnapshotId: args.signalSnapshotId,
+      paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
+      entrySolPriceUsd: deps.solPriceUsd ?? null,
+    });
+    deps.trackedPositions.set(pos.positionId, pos);
+    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
+    deps.debitPaperCash?.(args.positionSizeUsd);
+    if (pos.positionMode !== "launch") {
+      yield* persistMetadataIfSupported(
+        deps.db,
+        `yieldbase:${pos.positionId}`,
+        JSON.stringify({ entryAprPct: deps.entryAprPct ?? 0, at: Date.now() }),
+      );
+    }
+    yield* deps.db
+      .savePositionEvent({
+        id: randomUUID(),
+        poolAddress: decision.poolAddress,
+        positionPubKey: pos.positionPubKey,
+        positionId: pos.positionId,
+        event: "ENTER",
+        valueUsd: args.positionSizeUsd,
+        feesUsd: null,
+        price: pool.currentPrice,
+        metadata: {
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          strategySpec: entryStrategySpec,
+          strategyId: strategyIdOf(pos),
+          pairId: pos.positionId,
+          ...supportRangeEventFields(decision),
+        },
+        createdAt: Date.now(),
+      })
+      .pipe(Effect.catch(() => Effect.void));
+    return { executed: true, error: undefined, positionIds: [pos.positionId] };
+  });
+}
+
 /** Paper ENTER: laddered tight+wide pair or a single position (paper/live parity range). */
 function executePaperEnter(
   deps: PaperExecDeps,
@@ -2826,60 +2953,32 @@ function executePaperEnter(
       deps.entryDipOffsetBins,
     );
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const pos = makePaperPositionRecord({
+    const paperPositionId = liveExited
+      ? liveExited.positionPubKey!
+      : `paper-${decision.poolAddress}-${randomUUID()}`;
+    // Durable metadata-first: support-range lifecycle relies on this row, so
+    // write it BEFORE the position/cash/event mutations and abort on failure.
+    const supportRangeMetadata = yield* persistSupportRangeEntryMetadataStrict(
+      deps.db,
+      decision,
+      paperPositionId,
+      pool.currentPrice,
+    );
+    if (!supportRangeMetadata.ok) {
+      return { executed: false, error: supportRangeMetadataError(supportRangeMetadata) };
+    }
+    return yield* finalizePaperEnterPosition({
+      deps,
       decision,
       pool,
-      positionId: liveExited
-        ? liveExited.positionPubKey!
-        : `paper-${decision.poolAddress}-${randomUUID()}`,
-      positionPubKey: liveExited ? liveExited.positionPubKey : null,
-      depositedUsd: positionSizeUsd,
-      fullSizeUsd: positionSizeUsd,
-      activeBinId: pool.activeBinId,
-      lowerBinId: recommended.lowerBinId,
-      upperBinId: recommended.upperBinId,
       entryStrategySpec,
-      entryDipOffsetBins: deps.entryDipOffsetBins,
-      entrySingleSidedSide: deps.entrySingleSidedSide,
       signalTimestamp,
       signalSnapshotId,
-      paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-      entrySolPriceUsd: deps.solPriceUsd ?? null,
+      liveExited,
+      recommended,
+      positionSizeUsd,
+      paperPositionId,
     });
-    deps.trackedPositions.set(pos.positionId, pos);
-    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
-    yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
-    deps.debitPaperCash?.(positionSizeUsd);
-    if (pos.positionMode !== "launch") {
-      yield* persistMetadataIfSupported(
-        deps.db,
-        `yieldbase:${pos.positionId}`,
-        JSON.stringify({ entryAprPct: deps.entryAprPct ?? 0, at: Date.now() }),
-      );
-    }
-    yield* deps.db
-      .savePositionEvent({
-        id: randomUUID(),
-        poolAddress: decision.poolAddress,
-        positionPubKey: pos.positionPubKey,
-        positionId: pos.positionId,
-        event: "ENTER",
-        valueUsd: positionSizeUsd,
-        feesUsd: null,
-        price: pool.currentPrice,
-        metadata: {
-          lowerBinId: pos.lowerBinId,
-          upperBinId: pos.upperBinId,
-          strategySpec: entryStrategySpec,
-          strategyId: strategyIdOf(pos),
-          pairId: pos.positionId,
-          ...supportRangeEventFields(decision),
-        },
-        createdAt: Date.now(),
-      })
-      .pipe(Effect.catch(() => Effect.void));
-    yield* persistSupportRangeEntryMetadata(deps.db, decision, pos.positionId, pool.currentPrice);
-    return { executed: true, error: undefined, positionIds: [pos.positionId] };
   });
 }
 
@@ -15383,12 +15482,24 @@ export const program = Effect.gen(function* () {
         isStableOrSol(pool.tokenX, config.stablecoinMints ?? new Set<string>()) &&
         isStableOrSol(pool.tokenY, config.stablecoinMints ?? new Set<string>())
       );
+      // TA/support OHLCV must be tokenY-per-tokenX (same orientation as
+      // pool.currentPrice), not Gecko's default USD: request quote-token
+      // candles and validate returned base/quote mints against the adapter
+      // pool tokens; mismatch/unknown meta → null (support unknown, fail-closed).
+      function loadPoolPriceOhlcv(
+        options: Pick<OhlcvRequestOptions, "timeframe" | "limit"> = {},
+      ): Promise<GeckoOhlcvSignals | null> {
+        return getGeckoPoolOhlcv(poolAddress, { ...options, currency: "token" })
+          .then((raw) =>
+            raw === null ? null : normalizeGeckoOhlcvToPoolPrice(raw, pool.tokenX, pool.tokenY),
+          )
+          .catch(() => null);
+      }
+
       function loadTaSignal(force = false): Effect.Effect<TaSignal | null, never> {
         return Effect.gen(function* () {
           if (!force && config.taGateEnabled === false) return null;
-          const ohlcv = yield* Effect.promise(() =>
-            getGeckoPoolOhlcv(poolAddress).catch(() => null),
-          );
+          const ohlcv = yield* Effect.promise(() => loadPoolPriceOhlcv());
           if (ohlcv !== null) {
             // Gecko signals carry bars newest-first; assess in ascending time.
             const bars = [...ohlcv.bars].sort((a, b) => a.timestampSec - b.timestampSec);
@@ -15495,14 +15606,8 @@ export const program = Effect.gen(function* () {
           const daily = yield* loadTaSignal(true);
           const [hourly, minute] = yield* Effect.all(
             [
-              Effect.promise(() =>
-                getGeckoPoolOhlcv(poolAddress, { timeframe: "hour", limit: 60 }).catch(() => null),
-              ),
-              Effect.promise(() =>
-                getGeckoPoolOhlcv(poolAddress, { timeframe: "minute", limit: 500 }).catch(
-                  () => null,
-                ),
-              ),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "hour", limit: 60 })),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "minute", limit: 500 })),
             ],
             { concurrency: 2 },
           );
@@ -15528,14 +15633,8 @@ export const program = Effect.gen(function* () {
           const dailySignal = yield* loadTaSignal(true);
           const [hourly, minute] = yield* Effect.all(
             [
-              Effect.promise(() =>
-                getGeckoPoolOhlcv(poolAddress, { timeframe: "hour", limit: 60 }).catch(() => null),
-              ),
-              Effect.promise(() =>
-                getGeckoPoolOhlcv(poolAddress, { timeframe: "minute", limit: 500 }).catch(
-                  () => null,
-                ),
-              ),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "hour", limit: 60 })),
+              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "minute", limit: 500 })),
             ],
             { concurrency: 2 },
           );
@@ -18614,6 +18713,31 @@ export const program = Effect.gen(function* () {
                 });
               }
               if (yield* checkNormalEnterTokenRisk()) return true;
+              // Resolve the support-range geometry BEFORE expected-profit so
+              // that gate prices the range that will actually be submitted
+              // (wider/anchored bands dilute fee share and change churn math);
+              // null plan keeps the symmetric rangeHalfWidth fallback.
+              const supportRangePlan = yield* resolveSupportRangePlanForPool();
+              const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
+                supportRangePlan,
+                rangeHalfWidth,
+              );
+              if (supportRangePlan !== null) {
+                logger.info("[support-range] resolved asymmetric entry range", {
+                  pool: poolAddress,
+                  lowerBinId: supportRangePlan.lowerBinId,
+                  upperBinId: supportRangePlan.upperBinId,
+                  reason: supportRangePlan.reason,
+                  targetLowerPct: supportRangePlan.targetLowerPct,
+                  actualLowerDropPct: supportRangePlan.actualLowerDropPct,
+                  actualUpperRisePct: supportRangePlan.actualUpperRisePct,
+                  supportLevel: supportRangePlan.supportLevel,
+                  supportSource: supportRangePlan.supportSource,
+                  extendedPeak: supportRangePlan.extendedPeak,
+                  widthClamped: supportRangePlan.widthClamped,
+                  allocation: supportRangePlan.allocation,
+                });
+              }
               // [expected-profit] normal-lane ENTER must cover a full round
               // trip (entry + exit swaps and txs) over the intended holding
               // period out of STABLE fees — the minimum across Data API
@@ -18653,7 +18777,7 @@ export const program = Effect.gen(function* () {
                     dailyFeesUsd,
                     positionSizeUsd,
                     poolTvlUsd: pool.tvlUsd,
-                    rangeHalfWidthBins: rangeHalfWidth,
+                    rangeHalfWidthBins: expectedProfitHalfWidthBins,
                     binStep: pool.binStep,
                     volatilityStddev,
                     holdingDays,
@@ -18732,23 +18856,6 @@ export const program = Effect.gen(function* () {
                 config.takeProfitPct,
                 config.trailingStopPct,
               );
-              const supportRangePlan = yield* resolveSupportRangePlanForPool();
-              if (supportRangePlan !== null) {
-                logger.info("[support-range] resolved asymmetric entry range", {
-                  pool: poolAddress,
-                  lowerBinId: supportRangePlan.lowerBinId,
-                  upperBinId: supportRangePlan.upperBinId,
-                  reason: supportRangePlan.reason,
-                  targetLowerPct: supportRangePlan.targetLowerPct,
-                  actualLowerDropPct: supportRangePlan.actualLowerDropPct,
-                  actualUpperRisePct: supportRangePlan.actualUpperRisePct,
-                  supportLevel: supportRangePlan.supportLevel,
-                  supportSource: supportRangePlan.supportSource,
-                  extendedPeak: supportRangePlan.extendedPeak,
-                  widthClamped: supportRangePlan.widthClamped,
-                  allocation: supportRangePlan.allocation,
-                });
-              }
               pushNormalEnterDecision({
                 positionSizeUsd,
                 halved: enterSize.halved,

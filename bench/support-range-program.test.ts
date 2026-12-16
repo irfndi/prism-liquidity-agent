@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { AuditService, DbService } from "../engine/services.js";
+import { AuditService, DbService, type DbApi } from "../engine/services.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { assessTaSignal } from "../engine/ta-signals.js";
+import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import {
   buildSupportRangeEntryMeta,
   parseSupportRangeEntryMeta,
@@ -27,6 +28,8 @@ import {
 } from "./helpers.js";
 
 const POOL = "SupportRangePool11111111111111111111111111111";
+const TOKEN_X = "So11111111111111111111111111111111111111112";
+const TOKEN_Y = "SupportRangeQuoteMint111111111111111111111";
 const ACTIVE_BIN = 5000;
 const BIN_STEP = 200;
 const POOL_PRICE = 190;
@@ -88,12 +91,41 @@ function ohlcvRows(bars: DailyBars): ReadonlyArray<ReadonlyArray<number>> {
   return [...ascending].reverse();
 }
 
-function mockGeckoDaily(bars: DailyBars | null): () => void {
+interface MockMeta {
+  readonly base: string;
+  readonly quote: string;
+}
+
+interface MockOhlcvResponse {
+  readonly data: {
+    readonly attributes: {
+      readonly ohlcv_list: ReadonlyArray<ReadonlyArray<number>>;
+    };
+  };
+  readonly meta?: {
+    readonly base: { readonly address: string };
+    readonly quote: { readonly address: string };
+  };
+}
+
+function mockOhlcvBody(bars: DailyBars, meta: MockMeta | null): MockOhlcvResponse {
+  const data = { attributes: { ohlcv_list: ohlcvRows(bars) } };
+  if (meta === null) return { data };
+  return {
+    data,
+    meta: { base: { address: meta.base }, quote: { address: meta.quote } },
+  };
+}
+
+function mockGeckoDaily(
+  bars: DailyBars | null,
+  meta: MockMeta | null = { base: TOKEN_X, quote: TOKEN_Y },
+): () => void {
   return mockFetch((url: string | URL | Request) => {
     const href = url instanceof URL ? url.href : url instanceof Request ? url.url : url;
     if (bars !== null && href.includes("/ohlcv/day")) {
       return Promise.resolve(
-        new Response(JSON.stringify({ data: { attributes: { ohlcv_list: ohlcvRows(bars) } } }), {
+        new Response(JSON.stringify(mockOhlcvBody(bars, meta)), {
           status: 200,
           headers: { "content-type": "application/json" },
         }),
@@ -106,6 +138,8 @@ function mockGeckoDaily(bars: DailyBars | null): () => void {
 function supportPool(overrides: Partial<ReturnType<typeof makePool>> = {}) {
   return makePool({
     address: POOL,
+    tokenX: TOKEN_X,
+    tokenY: TOKEN_Y,
     binStep: BIN_STEP,
     activeBinId: ACTIVE_BIN,
     currentPrice: POOL_PRICE,
@@ -142,15 +176,18 @@ interface CycleResult {
 
 function runCycle(opts: {
   readonly bars: DailyBars | null;
+  readonly meta?: MockMeta | null;
   readonly config?: Partial<AppConfig>;
   readonly seed?: (db: Effect.Success<typeof DbService>) => Effect.Effect<void, Error>;
   readonly poolOverrides?: Partial<ReturnType<typeof makePool>>;
+  readonly wrapDb?: (base: DbApi) => Partial<DbApi>;
 }): Promise<CycleResult> {
-  const restore = mockGeckoDaily(opts.bars);
+  const restore = mockGeckoDaily(opts.bars, opts.meta === undefined ? undefined : opts.meta);
   const layer = makeTestLayer({
     adapter: makeAdapter({ [POOL]: supportPool(opts.poolOverrides) }),
     datapi: supportDatapi(),
     configOverrides: { ...BASE_CONFIG, ...opts.config },
+    ...(opts.wrapDb !== undefined ? { wrapDb: opts.wrapDb } : undefined),
   });
   const test = Effect.gen(function* () {
     const db = yield* DbService;
@@ -502,5 +539,135 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     expect(
       decisions.some((d) => d.poolAddress === POOL && d.reasoning.includes("[support-range")),
     ).toBe(false);
+  });
+
+  it("aborts paper ENTER when support-range metadata persistence fails (metadata-first durability)", async () => {
+    resetGeckoOhlcvCache();
+    const { decisions, positions } = await runCycle({
+      bars: SUPPORT_FOUND_BARS,
+      config: { supportRangeEnabled: true },
+      wrapDb: (base) => ({
+        setMetadata: (key, value) =>
+          key.startsWith("support_range:")
+            ? Effect.fail(new Error("simulated metadata write failure"))
+            : base.setMetadata(key, value),
+      }),
+    });
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    expect(positions).toHaveLength(0);
+  });
+
+  it("treats mismatched OHLCV base/quote mints as unknown support (fail-closed default)", async () => {
+    resetGeckoOhlcvCache();
+    const { decisions, positions } = await runCycle({
+      bars: SUPPORT_FOUND_BARS,
+      meta: { base: TOKEN_Y, quote: "OtherMint111111111111111111111111111111111" },
+      config: { supportRangeEnabled: true },
+    });
+    const entered = decisions.find(
+      (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
+    );
+    expect(entered, JSON.stringify(decisions)).toBeDefined();
+    expect(entered!.reasoning).toContain("[support-range:default");
+    expect(positions).toHaveLength(1);
+    const expectedDefault = resolveSupportRangePlan({
+      activeBinId: ACTIVE_BIN,
+      binStep: BIN_STEP,
+      currentPrice: POOL_PRICE,
+      support: null,
+      taSignal: null,
+      config: {
+        defaultLowerPct: 0.5,
+        extendedLowerPct: 0.7,
+        upperPct: 0.05,
+        athExtremeProximity: 0.95,
+        maxWidthBins: 70,
+      },
+    });
+    expect(expectedDefault).not.toBeNull();
+    expect(positions[0]!.lowerBinId).toBe(expectedDefault!.lowerBinId);
+    expect(positions[0]!.upperBinId).toBe(expectedDefault!.upperBinId);
+  });
+
+  it("prices expected-profit on the support-range geometry, keeping symmetric fallback when plan is null", async () => {
+    resetGeckoOhlcvCache();
+    const testBinStep = 20;
+    const supportPlan = resolveSupportRangePlan({
+      activeBinId: ACTIVE_BIN,
+      binStep: testBinStep,
+      currentPrice: POOL_PRICE,
+      support: null,
+      taSignal: null,
+      config: {
+        defaultLowerPct: 0.5,
+        extendedLowerPct: 0.7,
+        upperPct: 0.05,
+        athExtremeProximity: 0.95,
+        maxWidthBins: 70,
+      },
+    });
+    expect(supportPlan).not.toBeNull();
+    expect(supportPlan!.widthClamped).toBe(true);
+    const profitParams = {
+      dailyFeesUsd: 15_000,
+      positionSizeUsd: 100,
+      poolTvlUsd: 200_000,
+      binStep: testBinStep,
+      volatilityStddev: 0,
+      holdingDays: 1,
+      swapCostPct: undefined,
+      harvestCostUsd: undefined,
+      conversionCostPct: undefined,
+      txCostUsd: undefined,
+    };
+    const symmetricExpected = expectedEnterProfitUsd({
+      ...profitParams,
+      rangeHalfWidthBins: 20, // binStep tier baseline for 20
+    });
+    const supportRangeExpected = expectedEnterProfitUsd({
+      ...profitParams,
+      rangeHalfWidthBins: (supportPlan!.upperBinId - supportPlan!.lowerBinId) / 2,
+    });
+    expect(symmetricExpected).not.toBeNull();
+    expect(supportRangeExpected).not.toBeNull();
+    expect(symmetricExpected!).toBeGreaterThan(supportRangeExpected!);
+    const threshold = (symmetricExpected! + supportRangeExpected!) / 2;
+
+    const blocked = await runCycle({
+      bars: null,
+      poolOverrides: { binStep: testBinStep },
+      config: {
+        supportRangeEnabled: true,
+        expectedProfitMinNetUsd: threshold,
+      },
+    });
+    expect(blocked.positions).toHaveLength(0);
+    expect(
+      blocked.decisions.some(
+        (d) =>
+          d.poolAddress === POOL &&
+          d.action === "ENTER" &&
+          !d.executed &&
+          d.reasoning.includes("[expected-profit]"),
+      ),
+    ).toBe(true);
+    expect(blocked.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+
+    resetGeckoOhlcvCache();
+    const symmetricControl = await runCycle({
+      bars: null,
+      poolOverrides: { binStep: testBinStep },
+      config: {
+        supportRangeEnabled: false,
+        expectedProfitMinNetUsd: threshold,
+      },
+    });
+    expect(
+      symmetricControl.decisions.some((d) => d.action === "ENTER" && d.executed),
+      JSON.stringify(symmetricControl.decisions),
+    ).toBe(true);
+    expect(symmetricControl.positions).toHaveLength(1);
+    expect(symmetricControl.positions[0]!.lowerBinId).toBe(ACTIVE_BIN - 20);
+    expect(symmetricControl.positions[0]!.upperBinId).toBe(ACTIVE_BIN + 20);
   });
 });

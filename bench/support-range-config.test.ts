@@ -19,8 +19,22 @@ async function loadConfig() {
   );
 }
 
+const SUPPORT_RANGE_ENV_KEYS = [
+  "SUPPORT_RANGE_ENABLED",
+  "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
+  "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
+  "SUPPORT_RANGE_UPPER_PCT",
+  "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
+  "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
+  "SUPPORT_RANGE_MAX_HOLD_MS",
+] as const;
+
 beforeEach(() => {
   clearConfigWarnings();
+  // Isolate from any inherited shell/.env SUPPORT_RANGE_* or PAPER_TRADING;
+  // individual tests override what they exercise.
+  for (const key of SUPPORT_RANGE_ENV_KEYS) vi.stubEnv(key, undefined);
+  vi.stubEnv("PAPER_TRADING", "true");
 });
 
 afterEach(() => {

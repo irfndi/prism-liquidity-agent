@@ -1,8 +1,10 @@
 # paper-support-range — PAPER-ONLY support-anchored asymmetric range A/B profile.
 # Apply via: prism config profile profiles/paper-support-range.toml  (secrets stay in .env)
 # Install in an ISOLATED profile dir (e.g. PRISM_CONFIG_DIR=~/.config/prism-paper-support-range
-# + its own SQLITE_DB_PATH/logs/service) so the A/B book never mixes with live,
-# the SOL deep-bid research book, or other paper strategies.
+# + PRISM_DATA_DIR=~/.local/share/prism-paper-support-range and, if desired,
+# SQLITE_DB_PATH="$PRISM_DATA_DIR/prism.db") so the A/B book never mixes with
+# live, the SOL deep-bid research book, or other paper strategies. PRISM_CONFIG_DIR
+# alone does NOT isolate the DB/logs.
 #
 # Hypothesis under test: entering normal-lane LP ranges with a support-anchored
 # lower band (default −50% below active, widened up to −70% at an extreme TA

@@ -85,6 +85,18 @@ export interface GeckoOhlcvSignals {
   readonly totalVolumeQuote: number;
   /** Number of usable bars (excludes bars with non-positive close). */
   readonly barCount: number;
+  /** Chart base-token mint address from response meta (null when absent). */
+  readonly baseTokenAddress?: string | null | undefined;
+  /** Chart quote-token mint address from response meta (null when absent). */
+  readonly quoteTokenAddress?: string | null | undefined;
+}
+
+/** OHLCV price denomination requested from GeckoTerminal. */
+export type OhlcvPriceCurrency = "usd" | "token";
+
+export interface GeckoOhlcvTokenMeta {
+  readonly baseTokenAddress: string | null;
+  readonly quoteTokenAddress: string | null;
 }
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -97,8 +109,18 @@ interface RawOhlcvData {
   readonly attributes: RawOhlcvAttrs;
 }
 
+interface RawOhlcvTokenMeta {
+  readonly address?: string;
+}
+
+interface RawOhlcvMeta {
+  readonly base?: RawOhlcvTokenMeta | null;
+  readonly quote?: RawOhlcvTokenMeta | null;
+}
+
 interface RawOhlcvResponse {
   readonly data: RawOhlcvData;
+  readonly meta?: RawOhlcvMeta | null;
 }
 
 function isNonNullObject<T>(value: T): boolean {
@@ -170,17 +192,42 @@ function parseOhlcvRow<T>(entry: T): GeckoOhlcvBar | null {
   };
 }
 
-/**
- * Parse a raw `ohlcv_list` into bars. Returns [] when the payload is not a
- * usable ohlcv_list (malformed, missing, or empty). Bars with a non-positive
- * close are dropped (dead/corrupt candle — a positive close is required to
- * compute log returns and drawdown).
- */
-export function parseGeckoOhlcv<T>(raw: T): ReadonlyArray<GeckoOhlcvBar> {
+function readTokenAddress(token: RawOhlcvTokenMeta | null | undefined): string | null {
+  if (token == null || !isNonNullObject(token)) return null;
+  // SAFETY: the non-null-object check above establishes the raw token object contract; address is tag-checked next.
+  const address = (token as RawOhlcvTokenMeta).address;
+  if (Object.prototype.toString.call(address) !== "[object String]") return null;
+  // SAFETY: the String tag check above establishes a runtime string.
+  const trimmed = (address as string).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readOhlcvMeta<T>(raw: T): GeckoOhlcvTokenMeta {
+  if (!isNonNullObject(raw)) return { baseTokenAddress: null, quoteTokenAddress: null };
+  // SAFETY: the non-null-object check above establishes the response envelope; meta is optional and checked below.
+  const meta = (raw as RawOhlcvResponse).meta;
+  if (meta == null || !isNonNullObject(meta)) {
+    return { baseTokenAddress: null, quoteTokenAddress: null };
+  }
+  // SAFETY: the non-null-object check above establishes the raw meta object contract.
+  const typed = meta as RawOhlcvMeta;
+  return {
+    baseTokenAddress: readTokenAddress(typed.base),
+    quoteTokenAddress: readTokenAddress(typed.quote),
+  };
+}
+
+interface ParsedOhlcvEnvelope {
+  readonly bars: ReadonlyArray<GeckoOhlcvBar>;
+  readonly meta: GeckoOhlcvTokenMeta;
+}
+
+function parseOhlcvEnvelope<T>(raw: T): ParsedOhlcvEnvelope {
   const attrs = readOhlcvAttributes(raw);
-  if (attrs === null) return [];
+  const meta = readOhlcvMeta(raw);
+  if (attrs === null) return { bars: [], meta };
   const list = attrs.ohlcv_list;
-  if (!Array.isArray(list)) return [];
+  if (!Array.isArray(list)) return { bars: [], meta };
 
   const bars: GeckoOhlcvBar[] = [];
   for (const entry of list) {
@@ -188,7 +235,22 @@ export function parseGeckoOhlcv<T>(raw: T): ReadonlyArray<GeckoOhlcvBar> {
     if (bar === null) continue;
     bars.push(bar);
   }
-  return bars;
+  return { bars, meta };
+}
+
+/**
+ * Parse a raw `ohlcv_list` into bars. Returns [] when the payload is not a
+ * usable ohlcv_list (malformed, missing, or empty). Bars with a non-positive
+ * close are dropped (dead/corrupt candle — a positive close is required to
+ * compute log returns and drawdown).
+ */
+export function parseGeckoOhlcv<T>(raw: T): ReadonlyArray<GeckoOhlcvBar> {
+  return parseOhlcvEnvelope(raw).bars;
+}
+
+/** Parse response meta base/quote mint addresses (null when absent/malformed). */
+export function parseGeckoOhlcvMeta<T>(raw: T): GeckoOhlcvTokenMeta {
+  return parseOhlcvEnvelope(raw).meta;
 }
 
 /** Empty-signal shape for a bar-less window. */
@@ -268,6 +330,79 @@ export function summarizeGeckoOhlcv(bars: ReadonlyArray<GeckoOhlcvBar>): GeckoOh
     totalVolumeQuote: sumQuoteVolume(ascending),
     barCount: bars.length,
   };
+}
+
+/**
+ * Invert one OHLCV bar (price reciprocal): open=1/open, high=1/low,
+ * low=1/high, close=1/close. Null when any price is non-positive/non-finite.
+ */
+function invertOhlcvBar(bar: GeckoOhlcvBar): GeckoOhlcvBar | null {
+  const { open, high, low, close } = bar;
+  if (
+    !Number.isFinite(open) ||
+    !Number.isFinite(high) ||
+    !Number.isFinite(low) ||
+    !Number.isFinite(close) ||
+    open <= 0 ||
+    high <= 0 ||
+    low <= 0 ||
+    close <= 0
+  ) {
+    return null;
+  }
+  return {
+    timestampSec: bar.timestampSec,
+    open: 1 / open,
+    high: 1 / low,
+    low: 1 / high,
+    close: 1 / close,
+    volumeQuote: bar.volumeQuote,
+  };
+}
+
+/**
+ * Normalize a token-denominated OHLCV series to the pool's tokenY-per-tokenX
+ * price orientation. Both returned meta mint addresses must match the adapter
+ * pool tokens:
+ * - base=tokenX, quote=tokenY → already quote/base (tokenY per tokenX);
+ * - base=tokenY, quote=tokenX → reciprocal bars + swapped meta;
+ * - missing/mismatched metadata → null (support is unknown, fail-closed).
+ */
+function poolPriceTokensValid(poolTokenX: string, poolTokenY: string): boolean {
+  if (poolTokenX.length === 0 || poolTokenY.length === 0) return false;
+  return poolTokenX !== poolTokenY;
+}
+
+function invertedPoolPriceSignals(
+  signals: GeckoOhlcvSignals,
+  poolTokenX: string,
+  poolTokenY: string,
+): GeckoOhlcvSignals | null {
+  const invertedBars: GeckoOhlcvBar[] = [];
+  for (const bar of signals.bars) {
+    const inverted = invertOhlcvBar(bar);
+    if (inverted === null) return null;
+    invertedBars.push(inverted);
+  }
+  return {
+    ...summarizeGeckoOhlcv(invertedBars),
+    baseTokenAddress: poolTokenX,
+    quoteTokenAddress: poolTokenY,
+  };
+}
+
+export function normalizeGeckoOhlcvToPoolPrice(
+  signals: GeckoOhlcvSignals,
+  poolTokenX: string,
+  poolTokenY: string,
+): GeckoOhlcvSignals | null {
+  if (!poolPriceTokensValid(poolTokenX, poolTokenY)) return null;
+  const base = signals.baseTokenAddress ?? null;
+  const quote = signals.quoteTokenAddress ?? null;
+  if (base === null || quote === null) return null;
+  if (base === poolTokenX && quote === poolTokenY) return signals;
+  if (base !== poolTokenY || quote !== poolTokenX) return null;
+  return invertedPoolPriceSignals(signals, poolTokenX, poolTokenY);
 }
 
 /**
@@ -399,12 +534,12 @@ function recordOhlcvFailure(cacheKey: string, nowMs: number): GeckoOhlcvSignals 
 }
 
 /** Fetch + decode one OHLCV page; null on any HTTP/parse/transport failure. */
-async function fetchOhlcvBars(
+async function fetchOhlcvPage(
   fetchImpl: FetchLike,
   url: string,
   timeoutMs: number,
   poolAddress: string,
-): Promise<ReadonlyArray<GeckoOhlcvBar> | null> {
+): Promise<ParsedOhlcvEnvelope | null> {
   try {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
@@ -418,12 +553,12 @@ async function fetchOhlcvBars(
       return null;
     }
     const body: unknown = await res.json();
-    const bars = parseGeckoOhlcv(body);
-    if (bars.length === 0) {
+    const parsed = parseOhlcvEnvelope(body);
+    if (parsed.bars.length === 0) {
       logger.warn("GeckoTerminal OHLCV returned no usable bars", { pool: poolAddress });
       return null;
     }
-    return bars;
+    return parsed;
   } catch (err) {
     logger.warn("GeckoTerminal OHLCV fetch threw", {
       pool: poolAddress,
@@ -446,7 +581,7 @@ async function fetchOhlcvBars(
  * - during a failure or backoff window, the STALE last-good series is reused
  *   (debug) — only a pool with NO history is treated as unknown (warn).
  */
-interface OhlcvRequestOptions {
+export interface OhlcvRequestOptions {
   readonly limit?: number;
   readonly baseUrl?: string;
   readonly timeoutMs?: number;
@@ -454,6 +589,9 @@ interface OhlcvRequestOptions {
   readonly fetchImpl?: FetchLike;
   /** Candle timeframe path segment; defaults to "day" (legacy shape). */
   readonly timeframe?: OhlcvTimeframe;
+  /** Price denomination: "usd" (default, fallen-angel) or "token" (quote token
+   *  per base token — pool-price orientation when meta matches adapter mints). */
+  readonly currency?: OhlcvPriceCurrency;
 }
 
 interface ResolvedOhlcvRequest {
@@ -464,18 +602,29 @@ interface ResolvedOhlcvRequest {
   readonly ttlMs: number;
 }
 
+function ohlcvCacheKey(
+  poolAddress: string,
+  timeframe: OhlcvTimeframe,
+  currency: OhlcvPriceCurrency,
+): string {
+  const base = timeframe === "day" ? poolAddress : `${poolAddress}:${timeframe}`;
+  return currency === "token" ? `${base}:token` : base;
+}
+
 function resolveOhlcvRequest(
   poolAddress: string,
   options: OhlcvRequestOptions,
 ): ResolvedOhlcvRequest {
   const timeframe = options.timeframe ?? "day";
+  const currency = options.currency ?? "usd";
   const effectiveBase = resolveOhlcvBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
   const limit = options.limit ?? DEFAULT_OHLCV_LIMIT;
+  const currencyParam = currency === "token" ? "&currency=token" : "";
   return {
     fetchImpl: options.fetchImpl ?? fetch,
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
-    url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?limit=${limit}`,
-    cacheKey: timeframe === "day" ? poolAddress : `${poolAddress}:${timeframe}`,
+    url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?limit=${limit}${currencyParam}`,
+    cacheKey: ohlcvCacheKey(poolAddress, timeframe, currency),
     ttlMs: options.cacheTtlMs ?? (timeframe === "day" ? CACHE_TTL_MS : INTRADAY_CACHE_TTL_MS),
   };
 }
@@ -493,9 +642,18 @@ export async function getGeckoPoolOhlcv(
   if (isOhlcvBackedOff(request.cacheKey, nowMs)) return readOhlcvFallback(request.cacheKey);
   if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
 
-  const bars = await fetchOhlcvBars(request.fetchImpl, request.url, request.timeoutMs, poolAddress);
-  if (bars === null) return recordOhlcvFailure(request.cacheKey, Date.now());
-  const signals = summarizeGeckoOhlcv(bars);
+  const fetched = await fetchOhlcvPage(
+    request.fetchImpl,
+    request.url,
+    request.timeoutMs,
+    poolAddress,
+  );
+  if (fetched === null) return recordOhlcvFailure(request.cacheKey, Date.now());
+  const signals: GeckoOhlcvSignals = {
+    ...summarizeGeckoOhlcv(fetched.bars),
+    baseTokenAddress: fetched.meta.baseTokenAddress,
+    quoteTokenAddress: fetched.meta.quoteTokenAddress,
+  };
   lastGoodCache.set(request.cacheKey, { signals, fetchedAt: Date.now() });
   backoff.delete(request.cacheKey);
   return signals;

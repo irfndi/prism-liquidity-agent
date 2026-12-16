@@ -245,6 +245,15 @@ describe("resolveSupportRangeTarget", () => {
     expect(result!.widened).toBe(true);
   });
 
+  it("terminal boundary: support drop equal to default band records support-far-below without widening", () => {
+    const result = target({ support: { level: 50, source: "daily-fib" } });
+    expect(result).not.toBeNull();
+    expect(result!.targetLowerPct).toBeCloseTo(0.5, 10);
+    expect(result!.reason).toBe("support-far-below");
+    expect(result!.widened).toBe(false);
+    expect(result!.support?.level).toBe(50);
+  });
+
   it("caps far-below support at the extended band", () => {
     const result = target({ support: { level: 20, source: "daily-fib" } });
     expect(result).not.toBeNull();
@@ -413,6 +422,28 @@ describe("support-range metadata persistence + lifecycle exits", () => {
     expect(roundTrip).toEqual(meta);
   });
 
+  it("accepts an upper rise above 100% on coarse binStep metadata (e.g. 1.25)", () => {
+    const highStepPlan = planOrThrow({
+      binStep: 5_000,
+      config: { ...BASE_CONFIG, upperPct: 0 },
+    });
+    expect(highStepPlan.actualUpperRisePct).toBeCloseTo(1.25, 10);
+    const highMeta = buildSupportRangeEntryMeta(highStepPlan, 100, 1_000);
+    const parsed = parseSupportRangeEntryMeta(serializeSupportRangeEntryMeta(highMeta));
+    expect(parsed).not.toBeNull();
+    expect(parsed!.actualUpperRisePct).toBeCloseTo(1.25, 10);
+    expect(parsed!.actualLowerDropPct).toBeLessThan(1);
+    expect(
+      parseSupportRangeEntryMeta(JSON.stringify({ ...highMeta, actualUpperRisePct: 0 })),
+    ).toBeNull();
+    expect(
+      parseSupportRangeEntryMeta(JSON.stringify({ ...highMeta, actualUpperRisePct: -0.1 })),
+    ).toBeNull();
+    expect(
+      parseSupportRangeEntryMeta(JSON.stringify({ ...highMeta, actualLowerDropPct: 1.25 })),
+    ).toBeNull();
+  });
+
   it("rejects malformed/incomplete metadata fail-closed", () => {
     expect(parseSupportRangeEntryMeta(null)).toBeNull();
     expect(parseSupportRangeEntryMeta("")).toBeNull();
@@ -494,6 +525,44 @@ describe("support-range metadata persistence + lifecycle exits", () => {
       currentPrice: 10,
     });
     expect(both.reason).toBe("support-invalidated");
+  });
+
+  it("timeboxes on age even when the current price mark is 0 or NaN (timebox is age-based)", () => {
+    for (const currentPrice of [0, Number.NaN]) {
+      const verdict = evaluateSupportRangeLifecycleExit({
+        ...baseFacts,
+        currentPrice,
+        positionTimestampMs: 1_000,
+        nowMs: 3_000,
+        maxHoldMs: 2_000,
+      });
+      expect(verdict.exit).toBe(true);
+      expect(verdict.reason).toBe("timebox");
+      expect(verdict.reasoning).toContain("[support-range-timebox]");
+    }
+    const underTimebox = evaluateSupportRangeLifecycleExit({
+      ...baseFacts,
+      currentPrice: 0,
+      positionTimestampMs: 1_000,
+      nowMs: 2_999,
+      maxHoldMs: 2_000,
+    });
+    expect(underTimebox.exit).toBe(false);
+    // Non-positive/NaN mark never fakes a support invalidation without timebox.
+    expect(
+      evaluateSupportRangeLifecycleExit({
+        ...baseFacts,
+        currentPrice: 0,
+        maxHoldMs: 0,
+      }).exit,
+    ).toBe(false);
+    expect(
+      evaluateSupportRangeLifecycleExit({
+        ...baseFacts,
+        currentPrice: Number.NaN,
+        maxHoldMs: 0,
+      }).exit,
+    ).toBe(false);
   });
 
   it("fails closed when disabled, unanchored, or inputs are unusable", () => {

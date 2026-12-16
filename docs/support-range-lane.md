@@ -31,7 +31,9 @@ footprint and lower fee density?
 - **Opt-in + paper-only**: `SUPPORT_RANGE_ENABLED` defaults `false`; config
   load **dies** if it is `true` outside `PAPER_TRADING=true` (same discipline as
   `SOL_BID_RESEARCH_ENABLED`), so a live `.env` cannot accidentally run it.
-  Use an isolated `PRISM_CONFIG_DIR` + DB/logs for the A/B book.
+  Use isolated `PRISM_CONFIG_DIR` + `PRISM_DATA_DIR` (DB + logs; set
+  `SQLITE_DB_PATH` if you want the DB file explicit) for the A/B book — the
+  config dir alone does NOT isolate the DB/logs.
 - **No weakened gates**: risk sizing/allocation, blacklist/freeze/token-risk,
   volume authenticity, fee/IL floor, TA ENTER damper (including
   extended-top/broken-support), exit-impact probe, single-sided-meme guard,
@@ -186,19 +188,40 @@ approval + a separate PR/config change after:
 
 ## Post-merge evaluation steps
 
-1. Create an isolated paper dir and install the profile:
+1. Create an isolated paper dir and install the profile. **Set BOTH
+   `PRISM_CONFIG_DIR` and `PRISM_DATA_DIR`** (and `SQLITE_DB_PATH`/`PRISM_LOGS_DIR`
+   if you want them explicit) on every invocation — config/profile, `prism dev`,
+   `prism status`, and `prism portfolio history`; `PRISM_CONFIG_DIR` alone does
+   NOT isolate the paper DB/logs:
    ```bash
-   PRISM_CONFIG_DIR=~/.config/prism-paper-support-range \
-     prism config profile profiles/paper-support-range.toml
-   PRISM_CONFIG_DIR=~/.config/prism-paper-support-range prism dev
+   export PRISM_CONFIG_DIR="$HOME/.config/prism-paper-support-range"
+   export PRISM_DATA_DIR="$HOME/.local/share/prism-paper-support-range"
+   export SQLITE_DB_PATH="$PRISM_DATA_DIR/prism.db"
+   prism config profile profiles/paper-support-range.toml
+   prism dev
    ```
-   (Keep secrets in that dir's `.env`; never copy the profile into a live dir.)
-2. Run the symmetric-range baseline in a second isolated paper dir over the
-   same window/cohort.
+   (Keep secrets in that config dir's `.env`; never copy the profile into a
+   live dir. Use the same exports in every shell/command for this run:)
+   ```bash
+   prism status
+   prism portfolio history
+   ```
+2. Run the symmetric-range baseline in a second fully isolated paper data dir
+   over the same window/cohort (fresh config/data dirs, same exports):
+   ```bash
+   export PRISM_CONFIG_DIR="$HOME/.config/prism-paper-symmetric-baseline"
+   export PRISM_DATA_DIR="$HOME/.local/share/prism-paper-symmetric-baseline"
+   export SQLITE_DB_PATH="$PRISM_DATA_DIR/prism.db"
+   prism config profile profiles/paper-aggressive.toml
+   prism dev
+   ```
+   Invoke `prism status` and `prism portfolio history` for the baseline with that
+   same baseline `PRISM_CONFIG_DIR`/`PRISM_DATA_DIR`/`SQLITE_DB_PATH` exported.
 3. Verify each executed ENTER carries the `[support-range:...]` reasoning tag
    and `supportRange` metadata (lower/upper bins, reason, clamped flag), and
    that `support_range:<positionId>` metadata is present.
 4. Compare cohorts with `prism portfolio history` / `prism status` and the
-   paper SQLite rows: closes, PF, net PnL, IL vs HODL, OOR counts, support
-   invalidation/timebox exits, and close costs. Require the promotion evidence
-   above before opening any live-change PR.
+   paper SQLite rows (from each run's isolated `SQLITE_DB_PATH`): closes, PF,
+   net PnL, IL vs HODL, OOR counts, support invalidation/timebox exits, and
+   close costs. Require the promotion evidence above before opening any
+   live-change PR.

@@ -203,10 +203,16 @@ function targetFromSupport(
       widened: extendedLowerPct > defaultLowerPct,
     };
   }
-  if (support.dropPct > defaultLowerPct) {
-    return { targetLowerPct: support.dropPct, reason: "support-far-below", widened: true };
+  if (support.dropPct < defaultLowerPct) {
+    return { targetLowerPct: support.dropPct, reason: "support", widened: false };
   }
-  return { targetLowerPct: support.dropPct, reason: "support", widened: false };
+  return {
+    targetLowerPct: support.dropPct,
+    reason: "support-far-below",
+    // At the exact default-band boundary the reason is far-below while the
+    // band is not widened beyond the default.
+    widened: support.dropPct > defaultLowerPct,
+  };
 }
 
 /**
@@ -540,7 +546,9 @@ function parseMetaCore(record: RawSupportRangeEntryMeta): ParsedMetaCore | null 
   if (!finitePositive(entryPriceUsd)) return null;
   if (!validFraction(targetLowerPct)) return null;
   if (!validFraction(actualLowerDropPct)) return null;
-  if (!validFraction(actualUpperRisePct)) return null;
+  // Upper price rise can exceed 100% on coarse binStep pools (e.g. binStep
+  // 5000 with the 2-bin minimum margin → 1.25); require finite positive only.
+  if (!finitePositive(actualUpperRisePct)) return null;
   if (!finiteInteger(widthBins) || widthBins < SUPPORT_RANGE_MIN_SIDE_BINS * 2 + 1) return null;
   if (!finitePositive(recordedAtMs)) return null;
   return {
@@ -662,7 +670,6 @@ const NO_SUPPORT_RANGE_EXIT: SupportRangeLifecycleVerdict = {
 };
 
 function lifecycleInputsValid(facts: SupportRangeLifecycleFacts): boolean {
-  if (!finitePositive(facts.currentPrice)) return false;
   if (!finitePositive(facts.positionTimestampMs)) return false;
   return finitePositive(facts.nowMs);
 }
@@ -672,6 +679,9 @@ function supportInvalidated(
   currentPrice: number,
   invalidationStopPct: number,
 ): boolean {
+  // Invalidation is mark-dependent: unknown/non-positive price never fires
+  // it (timebox below is age-based and still evaluates independently).
+  if (!finitePositive(currentPrice)) return false;
   if (meta.supportLevel === null || !finitePositive(meta.supportLevel)) return false;
   if (!finitePositive(invalidationStopPct) || invalidationStopPct >= 1) return false;
   return currentPrice < meta.supportLevel * (1 - invalidationStopPct);
