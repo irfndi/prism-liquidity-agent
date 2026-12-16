@@ -1046,3 +1046,31 @@ def sol_bid_close_cost_c
   | _ + 1 =>
       ((exit_swap_bps * x_leg_c) / 10000 + (2 * tx_milli_c) / 1000) +
         ((harvest_c * age_hundredths) / 100 + (conversion_bps * fees_c) / 10000)
+
+/-! ## Support-anchored asymmetric range lane (paper-first)
+
+`engine/support-range.ts`: paper-only gate, fail-closed widening predicate,
+support-invalidation/timebox lifecycle exit, and the inclusive width invariant
+(two-bin active margin on each side). -/
+
+/-- Paper-first support-range lane: runs only when explicitly enabled AND the
+process is in paper trading (config load refuses the enabled+live combo). -/
+def support_range_active (enabled paperTrading : Bool) : Bool :=
+  enabled && paperTrading
+
+/-- Extended-band widening: disabled never widens; a known extreme-peak TA
+signal widens; tiny support values are ignored by the caller. -/
+def support_range_widen
+    (enabled signal_known ta_extended_peak support_far_below : Bool) : Bool :=
+  enabled && ((signal_known && ta_extended_peak) || support_far_below)
+
+/-- Support-range lifecycle EXIT: only for an enabled lane with parsed entry
+metadata; fires on anchored-support invalidation OR the paper A/B timebox. -/
+def support_range_exit
+    (enabled meta_known invalidated timeboxed : Bool) : Bool :=
+  enabled && (meta_known && (invalidated || timeboxed))
+
+/-- Inclusive width invariant: at least 2 bins on each side of the active bin
+(SDK entry-range-guard margin) and `lower + upper + 1 ≤ maxWidth`. -/
+def support_range_width_ok (lower upper maxWidth : Nat) : Bool :=
+  decide (2 ≤ lower) && decide (2 ≤ upper) && decide (lower + upper + 1 ≤ maxWidth)

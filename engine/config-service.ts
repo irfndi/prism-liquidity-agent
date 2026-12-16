@@ -1066,6 +1066,25 @@ export interface AppConfig {
   /** Price-coverage floor for the range half-width (percent each side). 0 = off. */
   readonly minRangeHalfWidthPct: number;
 
+  // ─── Opt-in support-anchored asymmetric range (paper-first) ───────────────
+  /** Support-range lane master switch (default false). Config load dies when
+   *  enabled outside PAPER_TRADING; paper-first A/B only. */
+  readonly supportRangeEnabled?: boolean | undefined;
+  /** Default lower band as a fraction below active (default 0.50). */
+  readonly supportRangeDefaultLowerPct?: number | undefined;
+  /** Widened lower band when TA signals an extreme peak/rally or support sits
+   *  far below the default band (default 0.70; never below the default). */
+  readonly supportRangeExtendedLowerPct?: number | undefined;
+  /** Modest upper band as a fraction above active (default 0.05). */
+  readonly supportRangeUpperPct?: number | undefined;
+  /** TA athProximity at/above which an extreme rally counts as a peak (default 0.95). */
+  readonly supportRangeAthExtremeProximity?: number | undefined;
+  /** Invalidate a support-range position when price falls this fraction below
+   *  its anchored support (default 0.08; 0 disables). */
+  readonly supportRangeInvalidationStopPct?: number | undefined;
+  /** Timebox (ms) for support-range positions in paper A/B (default 0 = off). */
+  readonly supportRangeMaxHoldMs?: number | undefined;
+
   // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
   /** Master switch for auto-reinvest of accrued fees. */
   readonly autoCompoundFees: boolean;
@@ -1744,6 +1763,13 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SQLITE_DB_PATH",
   "STABLECOIN_MINTS",
   "STOP_LOSS_PCT",
+  "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
+  "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
+  "SUPPORT_RANGE_ENABLED",
+  "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
+  "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
+  "SUPPORT_RANGE_MAX_HOLD_MS",
+  "SUPPORT_RANGE_UPPER_PCT",
   "SYSTEMONE_CACHE_TTL_MS",
   "SYSTEMONE_ENABLED",
   "SYSTEMONE_STRESS_HALVE_ENABLED",
@@ -2347,6 +2373,33 @@ function assertSolBidResearchPaperOnly(
   );
 }
 
+/** Widened band can never be narrower than the default lower band. */
+function resolveSupportRangeExtendedLowerPct(raw: number, defaultLowerPct: number): number {
+  if (raw >= defaultLowerPct) return raw;
+  recordConfigWarning("SUPPORT_RANGE_EXTENDED_LOWER_PCT", String(raw), String(defaultLowerPct));
+  return defaultLowerPct;
+}
+
+/** Paper-only guard for the opt-in support-range lane (dies outside paper). */
+function assertSupportRangePaperOnly(
+  supportRangeEnabled: boolean,
+  paperTrading: boolean,
+): Effect.Effect<void> {
+  if (!supportRangeEnabled || paperTrading) return Effect.void;
+  return Effect.die(
+    new ConfigError({
+      message:
+        "SUPPORT_RANGE_ENABLED is paper-only and requires PAPER_TRADING=true (or disable the support-range lane)",
+      issues: [
+        {
+          path: "SUPPORT_RANGE_ENABLED",
+          message: "Support-range lane cannot run outside paper trading",
+        },
+      ],
+    }),
+  );
+}
+
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -2696,6 +2749,46 @@ const loadConfig = Effect.gen(function* () {
   // is bounded by the MAX_REBALANCE_RANGE_BINS half-cap, and clamps to [0,50].
   // 0 disables the floor (pre-Wave flat bin-count behavior).
   const minRangeHalfWidthPct = yield* validatedNumber("MIN_RANGE_HALF_WIDTH_PCT", 0, 5, 50);
+
+  // ─── Opt-in support-anchored asymmetric range (paper-first A/B) ───────────
+  const supportRangeEnabled = yield* validatedBoolean("SUPPORT_RANGE_ENABLED", false);
+  const supportRangeDefaultLowerPct = yield* validatedNumber(
+    "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
+    0.05,
+    0.5,
+    0.95,
+  );
+  const supportRangeExtendedLowerPctRaw = yield* validatedNumber(
+    "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
+    0.05,
+    0.7,
+    0.95,
+  );
+  // Fail-closed band: the widened band can never be narrower than the default.
+  const supportRangeExtendedLowerPct = resolveSupportRangeExtendedLowerPct(
+    supportRangeExtendedLowerPctRaw,
+    supportRangeDefaultLowerPct,
+  );
+  const supportRangeUpperPct = yield* validatedNumber("SUPPORT_RANGE_UPPER_PCT", 0, 0.05, 0.5);
+  const supportRangeAthExtremeProximity = yield* validatedNumber(
+    "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
+    0.5,
+    0.95,
+    1,
+  );
+  const supportRangeInvalidationStopPct = yield* validatedNumber(
+    "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
+    0,
+    0.08,
+    0.5,
+  );
+  const supportRangeMaxHoldMs = yield* validatedNumber(
+    "SUPPORT_RANGE_MAX_HOLD_MS",
+    0,
+    0,
+    30 * 24 * 60 * 60 * 1000,
+  );
+  yield* assertSupportRangePaperOnly(supportRangeEnabled, paperTrading);
 
   // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
   const autoCompoundFees = yield* validatedBoolean("AUTO_COMPOUND_FEES", false);
@@ -4229,6 +4322,13 @@ const loadConfig = Effect.gen(function* () {
     entryRangeHalfWidthBins,
     volatilityAdaptiveRanges,
     minRangeHalfWidthPct,
+    supportRangeEnabled,
+    supportRangeDefaultLowerPct,
+    supportRangeExtendedLowerPct,
+    supportRangeUpperPct,
+    supportRangeAthExtremeProximity,
+    supportRangeInvalidationStopPct,
+    supportRangeMaxHoldMs,
     autoCompoundFees,
     minCompoundFeesUsd,
     compoundGasBufferUsd,

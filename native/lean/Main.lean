@@ -725,6 +725,28 @@ private def runKernel : String → List String → Option String
       return toString
         (sol_bid_close_cost_c size xLeg fees ageHundredths harvest exitSwapBps conversionBps
           txMilli)
+  -- Support-anchored asymmetric range lane (paper-first).
+  | "support_range_active", [a, b] => do
+      let enabled ← parseBool a
+      let paper ← parseBool b
+      return toString (support_range_active enabled paper)
+  | "support_range_widen", [a, b, c, d] => do
+      let enabled ← parseBool a
+      let known ← parseBool b
+      let peak ← parseBool c
+      let far ← parseBool d
+      return toString (support_range_widen enabled known peak far)
+  | "support_range_exit", [a, b, c, d] => do
+      let enabled ← parseBool a
+      let metaKnown ← parseBool b
+      let invalidated ← parseBool c
+      let timeboxed ← parseBool d
+      return toString (support_range_exit enabled metaKnown invalidated timeboxed)
+  | "support_range_width_ok", [a, b, c] => do
+      let lower ← parseNat a
+      let upper ← parseNat b
+      let maxWidth ← parseNat c
+      return toString (support_range_width_ok lower upper maxWidth)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

@@ -51,8 +51,8 @@ describe("shipped profiles vs config-service", () => {
   it("every profile key is read by config-service (no dead knobs)", () => {
     const envNames = configServiceEnvNames();
     expect(envNames.size).toBeGreaterThan(100);
-    // Non-vacuous: the ten shipped TOML profiles actually parse entries.
-    expect(profileFiles()).toHaveLength(10);
+    // Non-vacuous: the shipped TOML profiles actually parse entries.
+    expect(profileFiles()).toHaveLength(11);
     for (const rel of profileFiles()) {
       expect(parseProfile(rel).size, rel).toBeGreaterThan(0);
     }
@@ -143,5 +143,35 @@ describe("shipped profiles vs config-service", () => {
     expect(entries.get("LAUNCH_ENTRY_STRATEGY_TYPE")).toBe("spot");
     expect(entries.get("ENABLE_SNAPSHOT_CAPTURE")).toBe("true");
     expect(Number(entries.get("SOL_BID_RESEARCH_DEPTH_PCT"))).toBeGreaterThan(0);
+  });
+
+  it("paper-support-range profile is paper-only, $300-capital and selects support-range settings", () => {
+    const entries = parseProfile("profiles/paper-support-range.toml");
+    expect(entries.get("PAPER_TRADING")).toBe("true");
+    expect(entries.get("PAPER_PORTFOLIO_USD")).toBe("300");
+    expect(entries.get("SUPPORT_RANGE_ENABLED")).toBe("true");
+    expect(Number(entries.get("SUPPORT_RANGE_DEFAULT_LOWER_PCT"))).toBe(0.5);
+    expect(Number(entries.get("SUPPORT_RANGE_EXTENDED_LOWER_PCT"))).toBe(0.7);
+    expect(Number(entries.get("SUPPORT_RANGE_UPPER_PCT"))).toBe(0.05);
+    expect(Number(entries.get("SUPPORT_RANGE_ATH_EXTREME_PROXIMITY"))).toBe(0.95);
+    expect(Number(entries.get("SUPPORT_RANGE_INVALIDATION_STOP_PCT"))).toBe(0.08);
+    expect(entries.get("SUPPORT_RANGE_MAX_HOLD_MS")).toBe("259200000");
+    expect(entries.get("ENTRY_STRATEGY_TYPE")).toBe("spot");
+    expect(entries.get("TA_GATE_ENABLED")).toBe("true");
+    expect(entries.get("TA_LIMIT_PROXY_ENABLED")).toBe("false");
+    expect(entries.get("IL_PROTECTION_ENABLED")).toBe("true");
+    expect(entries.get("EXIT_IMPACT_ENABLED")).toBe("true");
+    expect(entries.get("MARKET_SCAN_RUNNER_ENABLED")).toBe("false");
+    expect(entries.get("LAUNCH_SCAN_ENABLED")).toBe("false");
+    expect(entries.get("LAUNCH_EXECUTION_ENABLED")).toBe("false");
+    expect(entries.get("HOT_WINDOW_ENABLED")).toBe("false");
+    expect(entries.get("FALLEN_ANGEL_ENABLED")).toBe("false");
+    expect(entries.get("MARKET_SCAN_ROTATION_ENABLED")).toBe("false");
+    expect(entries.get("IDLE_REDEPLOY_ENABLED")).toBe("false");
+    expect(entries.get("BONUS_STAGE_ENABLED")).toBe("false");
+    expect(entries.get("BIDASK_FLIP_ENABLED")).toBe("false");
+    expect(entries.get("TP_REARM_ENABLED")).toBe("false");
+    expect(entries.get("ENABLE_POOL_DISCOVERY")).toBe("false");
+    expect(entries.get("ENABLE_SNAPSHOT_CAPTURE")).toBe("true");
   });
 });

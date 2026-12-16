@@ -40,6 +40,7 @@ import {
   type SwapStatus,
 } from "./services.js";
 import { ConfigService, parseRpcPoolUrls } from "./config-service.js";
+import { splitTwoSidedEntryLegsUsd } from "./entry-sizing.js";
 import { DbService } from "./services.js";
 import {
   loadPersistedCache,
@@ -575,7 +576,6 @@ function resolveHeldLegSingleSided(
 function resolveEntryDeposit(
   input: EntryDepositInput,
 ): Effect.Effect<EntryDepositPlan, AdapterError> {
-  const halfUsd = input.positionSizeUsd / 2;
   if (input.forceSingleSided === "x") return resolveForcedSingleSidedX(input);
   if (input.forceSingleSided === "y") return resolveForcedSingleSidedY(input);
   if (input.xShort && input.yShort) {
@@ -587,12 +587,13 @@ function resolveEntryDeposit(
     );
   }
   if (input.xShort || input.yShort) return resolveHeldLegSingleSided(input, input.yShort);
+  const split = splitTwoSidedEntryLegsUsd(input.positionSizeUsd);
   return Effect.succeed({
     depositXAtomic: input.requestedXAmount,
     depositYAtomic: input.requestedYAmount,
     depositMode: "two-sided",
-    amountXUsd: halfUsd,
-    amountYUsd: halfUsd,
+    amountXUsd: split.xUsd,
+    amountYUsd: split.yUsd,
   });
 }
 
@@ -2135,16 +2136,16 @@ function requestedEntryLegAmounts(input: {
   readonly tokenXDecimals: number;
   readonly tokenYDecimals: number;
 }): RequestedEntryLegAmounts {
-  const halfUsd = input.positionSizeUsd / 2;
+  const split = splitTwoSidedEntryLegsUsd(input.positionSizeUsd);
   return {
     requestedXAmount:
       input.forceSingleSided === "y"
         ? 0n
-        : computeRequiredAtomic(halfUsd, input.priceX, input.tokenXDecimals),
+        : computeRequiredAtomic(split.xUsd, input.priceX, input.tokenXDecimals),
     requestedYAmount:
       input.forceSingleSided === "x"
         ? 0n
-        : computeRequiredAtomic(halfUsd, input.priceY, input.tokenYDecimals),
+        : computeRequiredAtomic(split.yUsd, input.priceY, input.tokenYDecimals),
   };
 }
 

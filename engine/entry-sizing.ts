@@ -6,6 +6,28 @@
 
 /** Fraction of the wallet balance the conservative entry size may use. */
 export const ENTRY_SIZE_WALLET_FRACTION = 0.5;
+/** Target USD split for two-sided entries: 50% base token X, 50% quote token Y. */
+export const TWO_SIDED_ENTRY_LEG_SPLIT_PCT = 0.5;
+
+/**
+ * 50:50 spot/base (quote/base) allocation target for two-sided entries.
+ * Used by both the live adapter (requested leg atomics + reported USD legs)
+ * and the paper executor (recorded entry legs), so the target stays identical
+ * across execution paths. Single-sided funding fallback is resolved BEFORE
+ * this split (one leg missing → full size in the held leg) and is untouched.
+ */
+export interface TwoSidedEntryLegSplit {
+  readonly xUsd: number;
+  readonly yUsd: number;
+}
+
+export function splitTwoSidedEntryLegsUsd(positionSizeUsd: number): TwoSidedEntryLegSplit {
+  if (!Number.isFinite(positionSizeUsd) || positionSizeUsd <= 0) {
+    return { xUsd: 0, yUsd: 0 };
+  }
+  const xUsd = positionSizeUsd * TWO_SIDED_ENTRY_LEG_SPLIT_PCT;
+  return { xUsd, yUsd: positionSizeUsd - xUsd };
+}
 /** Fraction of pool TVL the conservative entry size may use. */
 export const ENTRY_SIZE_TVL_FRACTION = 0.005;
 /** Hard dollar ceiling on a normal (conservative) entry. */
