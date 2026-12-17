@@ -14,14 +14,19 @@ type Act =
 
 type Reply = { op: "evaluate"; decision: BidaskFlipDecision } | { op: "set" };
 
+interface FlipEvaluation {
+  readonly facts: BidaskFlipFacts;
+  readonly decision: BidaskFlipDecision;
+}
+
 interface FlipApp {
   facts: BidaskFlipFacts;
-  decision: BidaskFlipDecision | null;
+  evaluation: FlipEvaluation | null;
 }
 
 interface Snap {
   readonly facts: BidaskFlipFacts;
-  readonly decision: BidaskFlipDecision | null;
+  readonly evaluation: FlipEvaluation | null;
 }
 
 const BASE: BidaskFlipFacts = {
@@ -47,11 +52,11 @@ const BASE: BidaskFlipFacts = {
 };
 
 const flipHost = host<FlipApp, Act, Reply, Snap>({
-  open: () => ({ facts: BASE, decision: null }),
+  open: () => ({ facts: BASE, evaluation: null }),
   act: (app, action) => {
     if (action.op === "evaluate") {
       const decision = evaluateBidaskFlip(app.facts);
-      app.decision = decision;
+      app.evaluation = { facts: app.facts, decision };
       return { op: "evaluate", decision };
     }
     if (action.op === "setActiveBin") {
@@ -63,9 +68,10 @@ const flipHost = host<FlipApp, Act, Reply, Snap>({
     } else {
       app.facts = { ...app.facts, timeSinceRebalanceMs: action.ageMs };
     }
+    app.evaluation = null;
     return { op: "set" };
   },
-  observe: (app) => ({ facts: app.facts, decision: app.decision }),
+  observe: (app) => ({ facts: app.facts, evaluation: app.evaluation }),
 });
 
 export default test<Act, undefined, { flip: typeof flipHost }>({
@@ -91,8 +97,9 @@ export default test<Act, undefined, { flip: typeof flipHost }>({
     w.hosts.flip.send(action);
   },
   check(w) {
-    const { facts, decision } = w.snapshots.flip;
-    if (decision === null || !decision.flip) return;
+    const { evaluation } = w.snapshots.flip;
+    if (evaluation === null || !evaluation.decision.flip) return;
+    const { facts } = evaluation;
     if (facts.maxDrawdown24hPct > 0) {
       assert(
         facts.known24hPriceChangePct !== null &&

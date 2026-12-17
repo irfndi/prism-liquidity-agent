@@ -28,6 +28,7 @@ interface Snap {
   readonly now: number;
   readonly observations: readonly { readonly observedAt: number }[];
   readonly lastHealth: HealthVerdict | null;
+  readonly lastActionPruned: boolean;
 }
 
 interface FeedApp {
@@ -35,6 +36,7 @@ interface FeedApp {
   readonly options: FeedOptions;
   now: number;
   lastHealth: HealthVerdict | null;
+  lastActionPruned: boolean;
 }
 
 const feedHost = host<FeedApp, Act, Reply, Snap>({
@@ -43,6 +45,7 @@ const feedHost = host<FeedApp, Act, Reply, Snap>({
       state: { observations: [] },
       now: 10_000_000,
       lastHealth: null,
+      lastActionPruned: false,
       options: {
         token: "test-token",
         retentionMs: RETENTION_MS,
@@ -56,8 +59,10 @@ const feedHost = host<FeedApp, Act, Reply, Snap>({
   act: (app, action) => {
     if (action.op === "advance") {
       app.now += action.byMs;
+      app.lastActionPruned = false;
       return { op: "advance", now: app.now };
     }
+    app.lastActionPruned = true;
     if (action.op === "publish") {
       const observedAt =
         app.now +
@@ -91,6 +96,7 @@ const feedHost = host<FeedApp, Act, Reply, Snap>({
       observedAt: observation.observedAt,
     })),
     lastHealth: app.lastHealth,
+    lastActionPruned: app.lastActionPruned,
   }),
 });
 
@@ -113,18 +119,20 @@ export default test<Act, undefined, { feed: typeof feedHost }>({
     w.hosts.feed.send(action);
   },
   check(w) {
-    const { now, observations, lastHealth } = w.snapshots.feed;
+    const { now, observations, lastHealth, lastActionPruned } = w.snapshots.feed;
     for (const observation of observations) {
       assert(
         observation.observedAt <= now,
         "retained-observation-not-future-dated",
         `retained observedAt=${observation.observedAt} while now=${now}`,
       );
-      assert(
-        now - observation.observedAt <= RETENTION_MS,
-        "retained-observation-within-retention",
-        `retained observation age ${now - observation.observedAt}ms exceeds retention ${RETENTION_MS}ms`,
-      );
+      if (lastActionPruned) {
+        assert(
+          now - observation.observedAt <= RETENTION_MS,
+          "retained-observation-within-retention",
+          `retained observation age ${now - observation.observedAt}ms exceeds retention ${RETENTION_MS}ms`,
+        );
+      }
     }
     if (lastHealth !== null && lastHealth.ageMs !== null) {
       assert(
