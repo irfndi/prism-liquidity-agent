@@ -34,7 +34,7 @@
     "backtest": "bun cli/index.ts backtest",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
-    "test:tear": "tear test bench/bidask-flip.tear.ts bench/copy-signal-feed.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts --runs 200",
+    "test:tear": "tear test bench/bidask-flip.tear.ts bench/copy-signal-feed.tear.ts bench/dexscreener-cache.tear.ts bench/hot-window-enter.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts --runs 200",
     "lint": "tsc --noEmit && oxlint engine ops bench cli scripts",
     "format": "oxfmt --write engine ops bench cli scripts",
     "format:check": "oxfmt --check engine ops bench cli scripts",

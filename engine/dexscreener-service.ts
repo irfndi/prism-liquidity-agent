@@ -318,9 +318,10 @@ export async function getDexscreenerTokenPrices(
 function cachePoolStats(
   poolAddress: string,
   baseFeeRate: number,
+  baseUrl: string,
   stats: DexscreenerPoolStats,
 ): void {
-  poolStatsCache.set(`${poolAddress}|${baseFeeRate}`, stats, POOL_STATS_CACHE_TTL_MS);
+  poolStatsCache.set(`${poolAddress}|${baseFeeRate}|${baseUrl}`, stats, POOL_STATS_CACHE_TTL_MS);
 }
 
 /**
@@ -379,7 +380,7 @@ async function fetchDexscreenerPoolStatsUncached(
       });
       return null;
     }
-    cachePoolStats(poolAddress, options.baseFeeRate, parsed);
+    cachePoolStats(poolAddress, options.baseFeeRate, effectiveBase, parsed);
     return parsed;
   } catch (err) {
     providerBreaker.recordFailure();
@@ -400,10 +401,11 @@ export async function getDexscreenerPoolStats(
     readonly fetchImpl?: FetchLike;
   },
 ): Promise<DexscreenerPoolStats | null> {
-  const cacheKey = `${poolAddress}|${options.baseFeeRate}`;
+  const effectiveBase = resolveDexBaseUrl(options.baseUrl, process.env.DEXSCREENER_API_URL);
+  const cacheKey = `${poolAddress}|${options.baseFeeRate}|${effectiveBase}`;
   const cached = poolStatsCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const requestKey = `${cacheKey}|${options.baseUrl ?? process.env.DEXSCREENER_API_URL ?? ""}|${options.timeoutMs ?? REQUEST_TIMEOUT_MS}`;
+  const requestKey = `${cacheKey}|${options.timeoutMs ?? REQUEST_TIMEOUT_MS}`;
   return poolRequestCache.getOrFetch(requestKey, POOL_MISS_CACHE_TTL_MS, () =>
     fetchDexscreenerPoolStatsUncached(poolAddress, options),
   );

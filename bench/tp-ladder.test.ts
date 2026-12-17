@@ -36,6 +36,24 @@ describe("buildTpLadder", () => {
     expect(buildTpLadder(-1, CONFIG)).toBeNull();
     expect(buildTpLadder(100, { rungs: [], fractions: [], invalidationStopPct: 0.25 })).toBeNull();
   });
+
+  it("rejects malformed rung/fraction/invalidation configs fail-closed", () => {
+    expect(
+      buildTpLadder(100, { rungs: [-1.5, 0.2], fractions: [0.5, 0.5], invalidationStopPct: 0.1 }),
+    ).toBeNull();
+    expect(
+      buildTpLadder(100, { rungs: [0.15, 0.3], fractions: [-0.5, 0.5], invalidationStopPct: 0.1 }),
+    ).toBeNull();
+    expect(
+      buildTpLadder(100, { rungs: [Number.NaN], fractions: [0.5], invalidationStopPct: 0.1 }),
+    ).toBeNull();
+    expect(
+      buildTpLadder(100, { rungs: [0.2], fractions: [0.5], invalidationStopPct: 0 }),
+    ).toBeNull();
+    expect(
+      buildTpLadder(100, { rungs: [0.2], fractions: [0.5], invalidationStopPct: 1 }),
+    ).toBeNull();
+  });
 });
 
 describe("evaluateTpLadder", () => {
@@ -106,5 +124,28 @@ describe("serialize / parse", () => {
     )!;
     expect(parsed.rungs.length).toBe(1);
     expect(parsed.rungs[0]!.targetPrice).toBeCloseTo(115, 6);
+  });
+
+  it("normalizes persisted ladders: ascending targets and unit-bounded fractions", () => {
+    const descending = parseTpLadder(
+      JSON.stringify({
+        rungs: [
+          { targetPrice: 150, fraction: 0.3 },
+          { targetPrice: 115, fraction: 0.4 },
+          { targetPrice: 130, fraction: 0.3 },
+        ],
+      }),
+    )!;
+    expect(descending.rungs.map((r) => r.targetPrice)).toEqual([115, 130, 150]);
+    const oversum = parseTpLadder(
+      JSON.stringify({
+        rungs: [
+          { targetPrice: 115, fraction: 0.7 },
+          { targetPrice: 130, fraction: 0.6 },
+        ],
+      }),
+    )!;
+    expect(oversum.totalFraction).toBeCloseTo(1, 6);
+    expect(oversum.rungs.every((r) => r.fraction > 0 && r.fraction <= 1)).toBe(true);
   });
 });

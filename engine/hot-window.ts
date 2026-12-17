@@ -303,21 +303,40 @@ function findDepthRejection(config: HotWindowConfig, tvl: number): string | null
   return null;
 }
 
+function isPositiveFinite(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
+}
+
+function hasEntrySignal(input: HotWindowEnterInput): boolean {
+  return (
+    isPrintingNow(input.feeTvlRatio1h, input.config.printingRatio1h) ||
+    isVolumeBursting(input) ||
+    isShortWindowVolumeHot(input)
+  );
+}
+
+function areDepthConfigFieldsValid(config: HotWindowConfig): boolean {
+  return (
+    Number.isFinite(config.minPoolTvlUsd) &&
+    Number.isFinite(config.maxPoolTvlUsd) &&
+    isPositiveFinite(config.minSharePct) &&
+    isPositiveFinite(config.maxSharePct)
+  );
+}
+
 export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnterResult {
   const c = input.config;
   if (!c.enabled) {
     return { qualify: false, sizeUsd: 0, rejectReason: "hot-window disabled" };
   }
-
-  if (
-    !isPrintingNow(input.feeTvlRatio1h, c.printingRatio1h) &&
-    !isVolumeBursting(input) &&
-    !isShortWindowVolumeHot(input)
-  ) {
+  if (!hasEntrySignal(input)) {
     return { qualify: false, sizeUsd: 0, rejectReason: describeMissingSignal(input) };
   }
-  if (c.entrySizeUsd <= 0 || input.tvlUsd <= 0) {
+  if (!isPositiveFinite(c.entrySizeUsd) || !isPositiveFinite(input.tvlUsd)) {
     return { qualify: false, sizeUsd: 0, rejectReason: "non-positive tvl or entry size" };
+  }
+  if (!areDepthConfigFieldsValid(c)) {
+    return { qualify: false, sizeUsd: 0, rejectReason: "invalid hot-window depth config" };
   }
   const depthRejection = findDepthRejection(c, input.tvlUsd);
   if (depthRejection !== null) {

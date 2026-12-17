@@ -90,6 +90,27 @@ describe("evaluateHotWindowEnter", () => {
     expect((r.rejectReason ?? "").toLowerCase()).toContain("exceed");
   });
 
+  it("fails closed on non-finite TVL or entry size", () => {
+    const nanTvl = evaluateHotWindowEnter({
+      config: baseCfg,
+      feeTvlRatio1h: 2.0,
+      tvlUsd: Number.NaN,
+    });
+    expect(nanTvl.qualify).toBe(false);
+    const infTvl = evaluateHotWindowEnter({
+      config: baseCfg,
+      feeTvlRatio1h: 2.0,
+      tvlUsd: Number.POSITIVE_INFINITY,
+    });
+    expect(infTvl.qualify).toBe(false);
+    const nanSize = evaluateHotWindowEnter({
+      config: { ...baseCfg, entrySizeUsd: Number.NaN },
+      feeTvlRatio1h: 2.0,
+      tvlUsd: 3000,
+    });
+    expect(nanSize.qualify).toBe(false);
+  });
+
   it("respects a tighter operator depth cap", () => {
     const r = evaluateHotWindowEnter({
       config: { ...baseCfg, maxPoolTvlUsd: 1000 },

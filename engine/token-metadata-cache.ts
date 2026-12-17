@@ -47,11 +47,13 @@ export interface TokenMetadataDb {
 
 /** True when the entry is older than the soft-refresh threshold. */
 export function shouldRefresh(fetchedAt: number, now: number): boolean {
+  if (!Number.isFinite(fetchedAt) || !Number.isFinite(now)) return true;
   return now - fetchedAt > TOKEN_META_SOFT_REFRESH_MS;
 }
 
 /** True when the entry is older than the hard TTL and unfit for reuse. */
 export function isStale(fetchedAt: number, now: number): boolean {
+  if (!Number.isFinite(fetchedAt) || !Number.isFinite(now)) return true;
   return now - fetchedAt > TOKEN_META_HARD_TTL_MS;
 }
 
@@ -100,7 +102,29 @@ function readString<T>(value: T): string | null {
 
 function readNumber<T>(value: T): number | null {
   // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-  return Object.prototype.toString.call(value) === "[object Number]" ? (value as number) : null;
+  return Object.prototype.toString.call(value) === "[object Number]" &&
+    Number.isFinite(value as number)
+    ? (value as number)
+    : null;
+}
+
+function readNonNegativeFiniteNumber<T>(value: T): number | null {
+  const num = readNumber(value);
+  return num !== null && num >= 0 ? num : null;
+}
+
+function applyOptionalPriceFields(record: RawTokenMeta, meta: TokenMeta): TokenMeta | null {
+  if (record.priceUsd !== undefined) {
+    const priceUsd = readNonNegativeFiniteNumber(record.priceUsd);
+    if (priceUsd === null) return null;
+    meta.priceUsd = priceUsd;
+  }
+  if (record.priceFetchedAt !== undefined) {
+    const priceFetchedAt = readNonNegativeFiniteNumber(record.priceFetchedAt);
+    if (priceFetchedAt === null) return null;
+    meta.priceFetchedAt = priceFetchedAt;
+  }
+  return meta;
 }
 
 function parseTokenMeta<T>(value: T): TokenMeta | null {
@@ -110,19 +134,19 @@ function parseTokenMeta<T>(value: T): TokenMeta | null {
   const symbol = readString(record.symbol);
   if (symbol === null) return null;
   const decimals = readNumber(record.decimals);
-  if (decimals === null) return null;
-  const meta: TokenMeta = { symbol, decimals };
-  if (record.priceUsd !== undefined) {
-    const priceUsd = readNumber(record.priceUsd);
-    if (priceUsd === null) return null;
-    meta.priceUsd = priceUsd;
-  }
-  if (record.priceFetchedAt !== undefined) {
-    const priceFetchedAt = readNumber(record.priceFetchedAt);
-    if (priceFetchedAt === null) return null;
-    meta.priceFetchedAt = priceFetchedAt;
-  }
-  return meta;
+  if (decimals === null || !Number.isInteger(decimals) || decimals < 0) return null;
+  return applyOptionalPriceFields(record, { symbol, decimals });
+}
+
+function parseCacheEntry<T>(value: T): CacheEntry | null {
+  if (!isNonNullObject(value)) return null;
+  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+  const record = value as RawCacheEntry;
+  const fetchedAt = readNonNegativeFiniteNumber(record.fetchedAt);
+  if (fetchedAt === null) return null;
+  const meta = parseTokenMeta(record.meta);
+  if (meta === null) return null;
+  return { meta, fetchedAt };
 }
 
 /**
@@ -152,15 +176,9 @@ export function deserializeCache(json: string): Map<string, CacheEntry> {
     if (!Array.isArray(item) || item.length < 2) continue;
     const mint = readString(item[0]);
     if (mint === null) continue;
-    const entry = item[1];
-    if (!isNonNullObject(entry)) continue;
-    // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    const record = entry as RawCacheEntry;
-    const fetchedAt = readNumber(record.fetchedAt);
-    if (fetchedAt === null) continue;
-    const meta = parseTokenMeta(record.meta);
-    if (meta === null) continue;
-    result.set(mint, { meta, fetchedAt });
+    const entry = parseCacheEntry(item[1]);
+    if (entry === null) continue;
+    result.set(mint, entry);
   }
   return result;
 }

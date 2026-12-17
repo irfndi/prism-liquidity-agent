@@ -59,6 +59,11 @@ describe("shouldRefresh / isStale", () => {
   it("isStale is true after the hard TTL", () => {
     expect(isStale(fetchedAt, fetchedAt + TOKEN_META_HARD_TTL_MS + 1)).toBe(true);
   });
+
+  it("treats non-finite timestamps as stale and refreshable", () => {
+    expect(isStale(Number.POSITIVE_INFINITY, Date.now())).toBe(true);
+    expect(shouldRefresh(Number.NaN, Date.now())).toBe(true);
+  });
 });
 
 describe("serialize / deserialize", () => {
@@ -98,6 +103,15 @@ describe("serialize / deserialize", () => {
     )}, {"meta": "nope", "fetchedAt": 1}]]`;
     const restored = deserializeCache(json);
     expect(restored).toEqual(new Map([[MINT_A, valid]]));
+  });
+
+  it("rejects non-finite or malformed numeric fields from persisted JSON", () => {
+    const json =
+      '[["mintA",{"fetchedAt":1e999,"meta":{"symbol":"AAA","decimals":6}}],' +
+      '["mintB",{"fetchedAt":1000,"meta":{"symbol":"BBB","decimals":1e999}}],' +
+      '["mintC",{"fetchedAt":1000,"meta":{"symbol":"CCC","decimals":6,"priceUsd":1e999}}],' +
+      '["mintD",{"fetchedAt":1000,"meta":{"symbol":"DDD","decimals":-1}}]]';
+    expect(deserializeCache(json)).toEqual(new Map());
   });
 });
 
