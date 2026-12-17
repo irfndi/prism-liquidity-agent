@@ -8,8 +8,11 @@
  * CLAIM `settlement_actualized` provenance event when a multi-job group
  * revises a spot-booked realized figure (including the negative-residual flag).
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { Effect } from "effect";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
@@ -21,6 +24,9 @@ const POOL = "PoolSettlementSibling1111111111111111111111";
 const WALLET = "WalletSibling1111111111111111111111111111111";
 const AGENT = "primary";
 const MEME_MINT = "MemeSiblingMint11111111111111111111111111111";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
+const ARTIFACT_PATH = path.join(ARTIFACT_DIR, "settlement-finalization.json");
 
 function settlementJob(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
   return {
@@ -63,6 +69,7 @@ function settlementPosition(overrides: Parameters<typeof makePosition>[0] = {}) 
     settlementCloseSolProceedsUsd: 60,
     settlementDirectLegProceedsUsd: 60,
     timestamp: 1_000,
+    lastFeeClaimAt: 0,
     ...overrides,
   });
 }
@@ -99,6 +106,38 @@ function processJobs(
 }
 
 type PositionEventRow = Effect.Success<ReturnType<DbApi["getPositionEvents"]>>[number];
+type FinalPositionRow = Effect.Success<ReturnType<DbApi["getPosition"]>>;
+
+interface SettlementArtifactCase {
+  readonly finalPosition: FinalPositionRow;
+  readonly settlementJobs: ReadonlyArray<SettlementJobRecord>;
+  readonly events: ReadonlyArray<PositionEventRow>;
+}
+
+const settlementArtifactOrder = [
+  "fee",
+  "reward",
+  "reward-actualization",
+  "partial-reward",
+] as const;
+const settlementArtifacts: Partial<Record<string, SettlementArtifactCase>> = {};
+
+function recordSettlementArtifact(name: string, artifact: SettlementArtifactCase): void {
+  // DbLive appends a random-UUID CLAIM event on actualization; normalize the
+  // event ids so the exported artifact is byte-deterministic across runs.
+  settlementArtifacts[name] = {
+    ...artifact,
+    events: artifact.events.map((event, index) => ({ ...event, id: `event-${index}` })),
+  };
+}
+
+afterAll(() => {
+  const cases: Record<string, SettlementArtifactCase | null> = {};
+  for (const name of settlementArtifactOrder) cases[name] = settlementArtifacts[name] ?? null;
+  fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
+  fs.writeFileSync(ARTIFACT_PATH, `${JSON.stringify({ cases }, null, 2)}\n`);
+  expect(fs.existsSync(ARTIFACT_PATH), `missing artifact ${ARTIFACT_PATH}`).toBe(true);
+});
 
 interface ExitMetadata {
   readonly modeledCostsUsd: number;
@@ -265,6 +304,11 @@ describe("settlement group finalization with real DbLive", () => {
         };
       }),
     );
+    recordSettlementArtifact("reward-actualization", {
+      finalPosition: result.position,
+      settlementJobs: result.jobs,
+      events: result.events,
+    });
 
     const expectedUsd = -13;
     const expectedResidual = 77 - 100 - expectedUsd; // −10 (sale beat spot booking)
@@ -390,9 +434,18 @@ describe("settlement group finalization with real DbLive", () => {
             liveClaimTxCostUsd: 0,
             solPriceUsd: 100,
           });
-          return { position: yield* db.getPosition(POSITION_ID) };
+          return {
+            position: yield* db.getPosition(POSITION_ID),
+            jobs: yield* db.listSettlementJobs(WALLET, AGENT),
+            events: yield* db.getPositionEventsByPosition(POSITION_ID),
+          };
         }),
       );
+      recordSettlementArtifact(sweep, {
+        finalPosition: result.position,
+        settlementJobs: result.jobs,
+        events: result.events,
+      });
 
       expect(result.position?.realizedPnlUsd).toBeCloseTo(-12, 8);
       expect(result.position?.closedAt).toBe(now);
@@ -473,5 +526,103 @@ describe("settlement group finalization with real DbLive", () => {
     const exitMeta = exitMetadataOf(result.events.find((event) => event.id === "exit-reward"));
     expect(exitMeta.modeledCostsUsd).toBeCloseTo(5, 8);
     expect(exitMeta.settlementActualized.negativeResidual).toBe(false);
+  });
+
+  it("subtracts the credited partial reward sweep when another reward was unpriced", async () => {
+    // $100 deposit, $2 overhead, token sale $80, priced reward sale $10, and
+    // the unpriced reward later sold for $5 (total $95 → realized −$7). The
+    // exit credited only the priced $10 into cumulativeRewardsClaimedUsd and
+    // the exit_sweep_reward event records that same $10; prior rewards must
+    // therefore be 0, not $10.
+    const now = 50_000;
+    const result = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.savePosition(
+          settlementPosition({
+            depositedUsd: 100,
+            cumulativeFeesClaimedUsd: 0,
+            cumulativeRewardsClaimedUsd: 10,
+            entryOverheadUsd: 2,
+            entrySolPriceUsd: 100,
+            settlementCloseSolProceedsUsd: 0,
+            settlementDirectLegProceedsUsd: 0,
+            realizedPnlUsd: null,
+            realizedPnlSol: null,
+          }),
+        );
+        yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+        yield* db.savePositionEvent({
+          id: "exit-partial",
+          poolAddress: POOL,
+          positionPubKey: "pos-sib-pubkey",
+          positionId: POSITION_ID,
+          event: "EXIT",
+          valueUsd: 78,
+          feesUsd: 0,
+          price: 100,
+          metadata: { modeledCostsUsd: 0, realizedPnlUsd: null },
+          createdAt: 1_500,
+        });
+        yield* db.savePositionEvent({
+          id: "claim-partial",
+          poolAddress: POOL,
+          positionPubKey: "pos-sib-pubkey",
+          positionId: POSITION_ID,
+          event: "CLAIM",
+          valueUsd: 10,
+          feesUsd: null,
+          price: null,
+          metadata: { kind: "exit_sweep_reward" },
+          createdAt: 1_600,
+        });
+        const jobs = [
+          settlementJob({
+            id: "job-partial-token",
+            outputUsd: 80,
+            executionCostUsd: 0,
+            confirmedOutputAtomic: "1",
+          }),
+          settlementJob({
+            id: "job-partial-reward",
+            txSignature: "sig-partial-reward",
+            outputUsd: 10,
+            executionCostUsd: 0,
+            confirmedOutputAtomic: "1",
+          }),
+          settlementJob({
+            id: "job-partial-unpriced",
+            txSignature: "sig-partial-unpriced",
+            outputUsd: 5,
+            executionCostUsd: 0,
+            confirmedOutputAtomic: "1",
+          }),
+        ];
+        for (const job of jobs) yield* db.saveSettlementJob(job);
+        yield* processSettlementJobs({
+          adapter,
+          db,
+          jobs,
+          mode: "live",
+          now,
+          maxSwapSlippageBps: 50,
+          liveCloseTxCostUsd: 0,
+          liveClaimTxCostUsd: 0,
+          solPriceUsd: 100,
+        });
+        return {
+          position: yield* db.getPosition(POSITION_ID),
+          jobs: yield* db.listSettlementJobs(WALLET, AGENT),
+          events: yield* db.getPositionEventsByPosition(POSITION_ID),
+        };
+      }),
+    );
+    recordSettlementArtifact("partial-reward", {
+      finalPosition: result.position,
+      settlementJobs: result.jobs,
+      events: result.events,
+    });
+
+    expect(result.position?.realizedPnlUsd).toBeCloseTo(-7, 8);
+    expect(result.position?.closedAt).toBe(now);
   });
 });

@@ -53,7 +53,10 @@ function isPositiveFinite(value: number): boolean {
 }
 
 function isValidInvalidationStopPct(pct: number): boolean {
-  return isPositiveFinite(pct) && pct < 1;
+  // Accepted config boundaries: 0 (stop at entry) and 1 (no positive-price
+  // invalidation) are valid — normal-lane TP must survive TRAILING_STOP_PCT
+  // 0/1. Negative or >1 percentages would put the stop above entry / below 0.
+  return Number.isFinite(pct) && pct >= 0 && pct <= 1;
 }
 
 function normalizeRungs(rawRungs: ReadonlyArray<RawRung>): TpLadder | null {

@@ -5054,7 +5054,9 @@ function recordExitSweepEvents(
       });
     }
     if ((exitResultData.sweptRewards ?? []).length > 0) {
-      const rewardUsd = sumPricedRewards(exitResultData.sweptRewards);
+      // Record the SAME priced partial sum `creditSweptRewards` added to the
+      // cumulative (even when another reward was unpriced), so settlement
+      // prior-reward reconstruction subtracts exactly the credited sweep.
       yield* deps.db
         .savePositionEvent({
           id: randomUUID(),
@@ -5062,7 +5064,7 @@ function recordExitSweepEvents(
           positionPubKey: pos.positionPubKey,
           positionId: pos.positionId,
           event: "CLAIM",
-          valueUsd: rewardUsd !== null && rewardUsd > 0 ? rewardUsd : null,
+          valueUsd: credit.sweptRewardUsd > 0 ? credit.sweptRewardUsd : null,
           feesUsd: null,
           price: pool.currentPrice,
           metadata: { kind: "exit_sweep_reward" },

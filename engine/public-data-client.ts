@@ -36,6 +36,7 @@ export class BoundedTtlCache<T> {
     ttlMs: number,
     fetchValue: () => Promise<T>,
     nowMs: number = Date.now(),
+    shouldCache: (value: T) => boolean = () => true,
   ): Promise<T> {
     const cached = this.get(key, nowMs);
     if (cached !== undefined) return Promise.resolve(cached);
@@ -44,7 +45,7 @@ export class BoundedTtlCache<T> {
     const generation = this.generation;
     const pending = fetchValue()
       .then((value) => {
-        if (this.generation === generation) this.set(key, value, ttlMs);
+        if (this.generation === generation && shouldCache(value)) this.set(key, value, ttlMs);
         return value;
       })
       .finally(() => {

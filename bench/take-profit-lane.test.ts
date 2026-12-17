@@ -186,6 +186,30 @@ describe("normal-lane take-profit (winrate fix)", () => {
     ).toHaveLength(0);
   }, 15_000);
 
+  it.each([0, 1])(
+    "(c2) keeps the normal-lane TP ladder when TRAILING_STOP_PCT=%s",
+    async (trailingStopPct) => {
+      const layer = enterLayer({
+        watchlistPools: [POOL],
+        takeProfitEnabled: true,
+        takeProfitPct: 0.2,
+        trailingStopPct,
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 5,
+      });
+      const { positions } = await runCycle(layer);
+
+      const entered = positions.filter((p) => p.poolAddress === POOL);
+      expect(entered).toHaveLength(1);
+      const pos = entered[0]!;
+      expect(pos.tpLadderJson).not.toBeNull();
+      const ladder = parseTpLadder(pos.tpLadderJson);
+      expect(ladder?.rungs[0]?.targetPrice).toBeCloseTo(180, 6);
+      expect(pos.invalidationStopPrice).toBeCloseTo(trailingStopPct === 1 ? 0 : 150, 6);
+    },
+    15_000,
+  );
+
   it("(d) TAKE_PROFIT_ENABLED=false builds no ladder and emits no TP exit", async () => {
     // (1) A normal ENTER with the feature off persists no ladder.
     const enterOffLayer = enterLayer({

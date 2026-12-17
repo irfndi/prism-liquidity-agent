@@ -48,11 +48,28 @@ describe("buildTpLadder", () => {
       buildTpLadder(100, { rungs: [Number.NaN], fractions: [0.5], invalidationStopPct: 0.1 }),
     ).toBeNull();
     expect(
-      buildTpLadder(100, { rungs: [0.2], fractions: [0.5], invalidationStopPct: 0 }),
+      buildTpLadder(100, { rungs: [0.2], fractions: [0.5], invalidationStopPct: -0.1 }),
     ).toBeNull();
     expect(
-      buildTpLadder(100, { rungs: [0.2], fractions: [0.5], invalidationStopPct: 1 }),
+      buildTpLadder(100, { rungs: [0.2], fractions: [0.5], invalidationStopPct: 1.5 }),
     ).toBeNull();
+  });
+
+  it("preserves the TP ladder at accepted invalidation-stop boundaries 0 and 1", () => {
+    const atZero = buildTpLadder(100, {
+      rungs: [0.2],
+      fractions: [1],
+      invalidationStopPct: 0,
+    })!;
+    expect(atZero.invalidationPrice).toBe(100);
+    expect(atZero.ladder.rungs[0]!.targetPrice).toBeCloseTo(120, 6);
+    const atOne = buildTpLadder(100, {
+      rungs: [0.2],
+      fractions: [1],
+      invalidationStopPct: 1,
+    })!;
+    expect(atOne.invalidationPrice).toBe(0);
+    expect(atOne.ladder.rungs[0]!.targetPrice).toBeCloseTo(120, 6);
   });
 });
 
