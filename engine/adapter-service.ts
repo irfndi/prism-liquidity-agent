@@ -613,9 +613,10 @@ export function atomicToUnits(amountAtomic: bigint, decimals: number): number {
  * batch is the on-chain truth. Prefer it per leg; fall back to the SDK
  * snapshot when the delta is genuinely unmeasurable (reads timed out /
  * failed) or negative (a SOL leg whose tx fees ate the credit, or a leg whose
- * balance moved DOWN during the window). An observed ZERO delta is a measured
- * zero — the empty leg of a single-sided position is routine, not a fallback.
- * `measured: true` marks a delta-based result — a measured amount may include
+ * balance moved DOWN during the window). An exact-zero delta against a
+ * positive SDK snapshot is the stale post-close read signature and falls back
+ * to the snapshot (a genuine empty leg has snapshot 0 and still measures as
+ * zero). `measured: true` marks a delta-based result — a measured amount may include
  * swept LM rewards (shouldClaimAndClose) that the exit books separately, so
  * the caller can exclude same-mint rewards; the snapshot amount never
  * includes them.
@@ -676,6 +677,16 @@ function measureSplWithdrawalDelta(
   const after = afterHeld.get(mint)?.amountAtomic ?? 0n;
   const delta = after - before;
   if (delta < 0n) return { amountAtomic: snapshotAmount, measured: false };
+  // Mirror the native-SOL stale-read guard: a DLMM close transfers the
+  // withdrawn mint in the same confirmed transaction, so an exact-zero SPL
+  // delta against a positive position snapshot means the post-close holdings
+  // read returned the pre-close state (field-verified 2026-12-17 SOL/HYPE:
+  // 0.197 HYPE omitted from gross withdrawal, booking a phantom −$13 loss and
+  // never attributing the token leg for settlement). A genuinely empty leg
+  // carries a zero snapshot and still measures as a true zero below.
+  if (delta === 0n && snapshotIsPositive(snapshotAmount)) {
+    return { amountAtomic: snapshotAmount, measured: false };
+  }
   return { amountAtomic: delta.toString(), measured: true };
 }
 

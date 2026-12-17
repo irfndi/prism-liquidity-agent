@@ -35,7 +35,11 @@ describe("measureWithdrawalDelta", () => {
     expect(result).toEqual({ amountAtomic: "41913604", measured: true });
   });
 
-  it("measures a zero SPL delta as zero when the leg was observed unchanged", () => {
+  it("falls back when an SPL leg shows zero delta against a material snapshot (stale post-close read)", () => {
+    // Field case 2026-12-17 (SOL/HYPE): the post-close holdings read served
+    // the pre-close HYPE balance, so the token leg measured an exact-zero
+    // delta against a positive position snapshot, omitted ~0.197 HYPE from
+    // gross withdrawal, booked a phantom -$13 loss, and skipped settlement.
     const before = held([[USDC, 44_352_396n]]);
     const after = held([[USDC, 44_352_396n]]);
     const result = measureWithdrawalDelta({
@@ -46,7 +50,7 @@ describe("measureWithdrawalDelta", () => {
       mint: USDC,
       snapshotAmount: "24377718",
     });
-    expect(result).toEqual({ amountAtomic: "0", measured: true });
+    expect(result).toEqual({ amountAtomic: "24377718", measured: false });
   });
 
   it("measures a zero delta for the empty leg of a single-sided exit (routine, not a fallback)", () => {
