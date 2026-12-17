@@ -221,13 +221,10 @@ private def runKernel : String → List String → Option String
       let k ← parseBool a
       let loss ← parseNat b
       return toString (ta_nonnegative k loss)
-  | "ta_pnl_gate", [a, b, c, d, e] => do
-      let req ← parseBool a
-      let nn ← parseBool b
-      let rk ← parseBool c
-      let r ← parseNat d
-      let f ← parseNat e
-      return toString (ta_pnl_gate req nn rk r f)
+  | "ta_pnl_gate", [a, b] => do
+      let known ← parseBool a
+      let loss ← parseNat b
+      return toString (ta_pnl_gate known loss)
   | "ta_vote", [a, b, c, d] => do
       let w ← parseBool a
       let x ← parseBool b

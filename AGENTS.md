@@ -399,9 +399,9 @@ isolated, read-only data path and are never added to `marketScanPools`,
   Lean 4 with no Mathlib dependency — `decide` for closed/Bool-quantified laws, definitional
   reduction for Nat laws; a wrong constant makes `lake build` exit 1) and `native/tla/`: `Ledger.tla` (accounting + rolling halt + v35 settlement-proceeds composition: the close-SOL leg added once to confirmed job outputs less overhead/close costs, NULL unless every positive-intent job confirmed with positive output; the settlement buggy config double-counts the close-SOL leg), `Policy.tla`
   (EXIT/HOLD/ROTATE decision table, 10,648 observations), `TaExhaustion.tla` (the TA gate's temporal
-  contract: no unqualified loss close — a measured fee/IL above the floor is the only exception and
-  the gate defaults off — plus the hold floor, honest-gate liveness, and a must-fail pre-#237
-  control), and `Resilience.tla` (the RPC retry budget + circuit breaker, matching the runtime's two
+  contract: profit-only — a losing or unknown projected P&L can never be closed by the TA path,
+  measured fee/IL is not an exception — plus the hold floor, honest-gate liveness, and a must-fail
+  pre-#237 control), and `Resilience.tla` (the RPC retry budget + circuit breaker, matching the runtime's two
   classifiers: `isRpcNetworkError` strikes on rate limits, HTTP 4xx/5xx and transport failures,
   `isRetriableError` retries the rate-limited class only, a caller-side error does neither, and a
   refused call never opens the breaker), and `TxHistory.tla` (the tx-history backfill sweep: the

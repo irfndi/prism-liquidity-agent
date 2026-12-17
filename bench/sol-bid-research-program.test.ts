@@ -614,7 +614,6 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
       configOverrides: {
         ...RESEARCH_CONFIG,
         taExhaustionEnabled: true,
-        taExhaustionRequireNonnegativePnl: true,
         taExhaustionMaturityFloor: false,
       },
     });

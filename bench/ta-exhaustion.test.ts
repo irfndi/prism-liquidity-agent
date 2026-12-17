@@ -15,6 +15,7 @@ import {
   maybeTaExhaustionExit,
   resolveTaExhaustionPolicy,
   taExhaustionNetPnlUsd,
+  taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
   taExhaustionSignals,
   taExhaustionVote,
@@ -33,7 +34,6 @@ function exitInput(overrides: Partial<TaExhaustionExitInput> = {}): TaExhaustion
     closes: TRIGGER_CLOSES,
     ageMs: 3_600_000,
     netPnlUsd: 5,
-    feeIlRatio: null,
     ...overrides,
   };
 }
@@ -313,13 +313,18 @@ describe("TA-exhaustion policy gates", () => {
     expect(taExhaustionVote({ closes: [90, 90.9], ageMs: 0 })).toBeNull();
   });
 
-  it("fires on the confluence with behavior-preserving defaults", () => {
-    const decision = maybeTaExhaustionExit(exitInput({ netPnlUsd: -1 }));
+  it("fires a profit-exhaustion exit by default when projected P&L is non-negative", () => {
+    const decision = maybeTaExhaustionExit(exitInput({ netPnlUsd: 2.5 }));
     expect(decision).not.toBeNull();
     expect(decision?.action).toBe("EXIT");
     expect(decision?.confidence).toBe(1);
     expect(decision?.reasoning.startsWith("[ta-exhaustion]")).toBe(true);
-    expect(decision?.reasoning).toContain("losing position");
+    expect(decision?.reasoning).toContain("profit-exhaustion");
+  });
+
+  it("suppresses a losing or unknown projected P&L by default", () => {
+    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36 }))).toBeNull();
+    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN }))).toBeNull();
   });
 
   it("TA_EXHAUSTION_ENABLED=false disables the gate", () => {
@@ -346,38 +351,15 @@ describe("TA-exhaustion policy gates", () => {
     expect(at100).toBeNull();
   });
 
-  it("TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL suppresses a losing exit when the ratio is unknown", () => {
-    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, requireNonnegativePnl: true };
-    expect(
-      maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36, feeIlRatio: null, policy })),
-    ).toBeNull();
-  });
-
-  it("...admits a losing exit when the MEASURED fee/IL clears the floor", () => {
-    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, requireNonnegativePnl: true };
-    expect(
-      maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36, feeIlRatio: 1.2, policy })),
-    ).not.toBeNull();
-    expect(
-      maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36, feeIlRatio: 1.19, policy })),
-    ).toBeNull();
-  });
-
-  it("...always admits a non-negative P&L regardless of fee/IL", () => {
-    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, requireNonnegativePnl: true };
-    expect(
-      maybeTaExhaustionExit(exitInput({ netPnlUsd: 0, feeIlRatio: null, policy })),
-    ).not.toBeNull();
-  });
-
-  it("...fails closed on an unknown projected P&L", () => {
-    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, requireNonnegativePnl: true };
-    expect(
-      maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN, feeIlRatio: 20, policy })),
-    ).not.toBeNull(); // the ratio alternative still applies
-    expect(
-      maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN, feeIlRatio: null, policy })),
-    ).toBeNull();
+  it("the P&L gate is profit-only: finite and non-negative passes, loss or unknown fails", () => {
+    expect(taExhaustionPnlGateSatisfied(0)).toBe(true);
+    expect(taExhaustionPnlGateSatisfied(2.5)).toBe(true);
+    expect(taExhaustionPnlGateSatisfied(-0.01)).toBe(false);
+    expect(taExhaustionPnlGateSatisfied(Number.NaN)).toBe(false);
+    expect(taExhaustionPnlGateSatisfied(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36 }))).toBeNull();
+    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN }))).toBeNull();
+    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: 0 }))).not.toBeNull();
   });
 
   it("still fails open (no vote) when the price history is cold", () => {
@@ -391,26 +373,20 @@ describe("resolveTaExhaustionPolicy", () => {
       enabled: undefined,
       rsiThreshold: Number.NaN,
       minHoldMs: Number.NaN,
-      requireNonnegativePnl: undefined,
-      minFeeIlRatio: Number.NaN,
     });
     expect(policy).toEqual(TA_EXHAUSTION_DEFAULT_POLICY);
   });
 
-  it("keeps an explicit disable and a negative hold floor clamps to 0", () => {
+  it("keeps an explicit disable and clamps a negative hold floor to 0", () => {
     const policy = resolveTaExhaustionPolicy({
       enabled: false,
       rsiThreshold: 95,
       minHoldMs: -1,
-      requireNonnegativePnl: true,
-      minFeeIlRatio: 2,
     });
     expect(policy).toEqual({
       enabled: false,
       rsiThreshold: 95,
       minHoldMs: 0,
-      requireNonnegativePnl: true,
-      minFeeIlRatio: 2,
     });
   });
 });
@@ -454,12 +430,11 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
     );
   });
 
-  it("a loss is never labeled profit; a gain always is (gate off)", () => {
+  it("a loss never exits and a gain always exits through the TA path", () => {
     fc.assert(
       fc.property(fc.double({ min: 0.01, max: 1e6, noNaN: true }), (magnitude) => {
         const loss = maybeTaExhaustionExit(exitInput({ netPnlUsd: -magnitude }));
-        expect(loss?.reasoning).not.toContain("profit-exhaustion");
-        expect(loss?.reasoning).toContain("losing position");
+        expect(loss).toBeNull();
         const gain = maybeTaExhaustionExit(exitInput({ netPnlUsd: magnitude }));
         expect(gain?.reasoning).toContain("profit-exhaustion");
       }),
@@ -467,13 +442,10 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
     );
   });
 
-  it("the P&L gate with no measured ratio passes exactly when net >= 0", () => {
-    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, requireNonnegativePnl: true };
+  it("the profit-only P&L gate passes exactly when net >= 0", () => {
     fc.assert(
       fc.property(fc.double({ min: -1e6, max: 1e6, noNaN: true }), (net) => {
-        const decision = maybeTaExhaustionExit(
-          exitInput({ netPnlUsd: net, feeIlRatio: null, policy }),
-        );
+        const decision = maybeTaExhaustionExit(exitInput({ netPnlUsd: net }));
         expect(decision !== null).toBe(net >= 0);
       }),
       { numRuns: 100 },

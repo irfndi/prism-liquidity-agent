@@ -540,14 +540,12 @@ export interface BacktestConfig {
   /**
    * TA-exhaustion EXIT knobs mirroring live config defaults (all optional;
    * absent = live defaults: enabled, RSI>90, no static hold, maturity floor
-   * on with 12h fallback, no P&L gate, round-trip costs swap 0.005 /
-   * harvest $0.01 / tx $0.001 as config-service populates them).
+   * on with 12h fallback, profit-only P&L gate, round-trip costs swap 0.005
+   * / harvest $0.01 / tx $0.001 as config-service populates them).
    */
   taExhaustionEnabled?: boolean;
   taRsiThreshold?: number;
   taMinHoldMs?: number;
-  taRequireNonnegativePnl?: boolean;
-  taMinFeeIlRatio?: number;
   taMaturityFloor?: boolean;
   minYieldExitAgeMs?: number | undefined;
   taRoundTripSwapCostPct?: number;
@@ -1576,8 +1574,6 @@ export function runBacktestFromTicks(
       enabled: cfg.taExhaustionEnabled,
       rsiThreshold: cfg.taRsiThreshold,
       minHoldMs: cfg.taMinHoldMs,
-      requireNonnegativePnl: cfg.taRequireNonnegativePnl,
-      minFeeIlRatio: cfg.taMinFeeIlRatio,
     });
     // Defaults mirror the LIVE populated config values (config-service
     // always populates them): swap 0.005, harvest 0.01, tx 0.001. Defaulting

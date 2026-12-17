@@ -191,15 +191,15 @@ theorem ta_nonnegative_zero_loss : (ta_nonnegative (true) (0)) = true := by deci
 
 theorem ta_loss_is_never_nonnegative : ∀ (k : Bool), (ta_nonnegative (k) (25)) = false := by decide
 
-theorem ta_gate_off_never_blocks : ∀ (r : Bool), (ta_pnl_gate (false) (false) (r) (2000) (120)) = true := by decide
+theorem ta_gate_profit_passes : (ta_pnl_gate (true) (0)) = true := by decide
 
-theorem ta_gate_nonnegative_passes_without_ratio : (ta_pnl_gate (true) (true) (false) (0) (120)) = true := by decide
+theorem ta_gate_loss_fails : ∀ (m : Nat), (ta_pnl_gate (true) (m + 1)) = false := by
+  intro m
+  rfl
 
-theorem ta_gate_loss_ratio_at_floor_passes : (ta_pnl_gate (true) (false) (true) (120) (120)) = true := by decide
-
-theorem ta_gate_loss_ratio_below_floor_fails : (ta_pnl_gate (true) (false) (true) (119) (120)) = false := by decide
-
-theorem ta_gate_unknown_ratio_equals_nonnegative : ∀ (n : Bool), (ta_pnl_gate (true) (n) (false) (2000) (120)) = n := by decide
+theorem ta_gate_unknown_fails : ∀ (loss : Nat), (ta_pnl_gate (false) (loss)) = false := by
+  intro loss
+  rfl
 
 theorem ta_hold_disabled_passes : (ta_hold_ok (0) (0)) = true := by decide
 

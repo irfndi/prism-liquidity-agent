@@ -2,12 +2,11 @@
 \* Formal model of the TA-exhaustion EXIT gate over repeated scan cycles (#237).
 \*
 \* Purpose: prove the TEMPORAL contract the pure kernels cannot state:
-\*   - a losing (or unknown) projected P&L can never be closed by the TA path
-\*     while the P&L gate is enabled, unless a measured fee/IL clears the floor;
+\*   - a losing (or unknown) projected P&L can NEVER be closed by the TA path
+\*     (the exit is profit-only; measured fee/IL is not an alternative);
 \*   - the minimum-hold floor is never bypassed;
-\*   - an honest gate does not block a legitimate exit (a nonnegative projection,
-\*     or a loss whose measured fee/IL clears the floor, eventually closes under
-\*     weak fairness).
+\*   - an honest gate does not block a legitimate exit (a known nonnegative
+\*     projection eventually closes under weak fairness).
 \*
 \* The 2026-11 regression (#237) was the OLD behavior: the TA path fired on the
 \* price confluence alone, ignoring position P&L, so a losing position could be
@@ -27,10 +26,7 @@ CONSTANTS
   HoldFloor,        \* TA_EXHAUSTION_MIN_HOLD_MS, in cycles
   TaPresent,        \* the RSI/BB/MACD confluence is present this run
   Nonnegative,      \* the projected realized P&L (net of modeled costs) >= 0
-  FeeIlRatioKnown,  \* a MEASURED (datapi) fee/IL ratio is available
-  FeeIlRatio,       \* the measured ratio, hundredths
-  MinFeeIlRatio,    \* TA_EXHAUSTION_MIN_FEE_IL_RATIO, hundredths
-  HonestGate,       \* TRUE = the #237 P&L gate; FALSE = the old always-fire path
+  HonestGate,       \* TRUE = the profit-only P&L gate; FALSE = the old always-fire path
   HonestHold,       \* TRUE = the minimum-hold floor; FALSE = the old no-floor path
   OtherExits        \* loss-side stops can also close the position
 
@@ -41,9 +37,8 @@ VARIABLES
 
 vars == <<age, closed, closedByTa>>
 
-\* The opt-in gate's pass condition: nonnegative P&L OR a measured ratio at or
-\* above the floor. An unknown ratio can never satisfy the alternative leg.
-PnlOk == Nonnegative \/ (FeeIlRatioKnown /\ FeeIlRatio >= MinFeeIlRatio)
+\* The profit-only gate's pass condition: a known nonnegative projected P&L.
+PnlOk == Nonnegative
 
 \* The confluence votes only when enabled + mature + the P&L gate passes. The
 \* two Honest* switches select the fixed build or the old regression.
@@ -91,8 +86,8 @@ TypeInvariant ==
   /\ closedByTa \in BOOLEAN
 
 \* The #237 safety property: a TA close is only permitted when the projection
-\* was nonnegative or a measured fee/IL cleared the floor. The buggy build
-\* (HonestGate = FALSE) closes a losing position and violates this.
+\* was nonnegative. The buggy build (HonestGate = FALSE) closes a losing
+\* position and violates this.
 NoLossTaClose == closedByTa => PnlOk
 
 \* The minimum-hold floor is part of the close transition, not a later check.

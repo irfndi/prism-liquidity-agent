@@ -599,7 +599,7 @@ function resolveHotWindowReason(
  * TA-exhaustion EXIT (BR8, live parity): pure vote preflight, then the
  * P&L-honest projection (paper accounting: accruals already booked in
  * cumulativeFeesClaimedUsd, pending = 0 exactly like live paper) and the
- * optional P&L gate. Confidence 1.0 via maybeTaExhaustionExit semantics.
+ * profit-only P&L gate. Confidence 1.0 via maybeTaExhaustionExit semantics.
  * Returns the live-shaped `[ta-exhaustion]` reasoning or null.
  */
 function resolveTaExitReason(
@@ -619,13 +619,7 @@ function resolveTaExitReason(
   const vote = taExhaustionVote({ closes: input.taCloses, ageMs, policy: input.taPolicy });
   if (vote === null) return null;
   const netPnlUsd = replayTaNetPnlUsd(position, input, ageMs);
-  if (
-    !taExhaustionPnlGateSatisfied({
-      netPnlUsd,
-      feeIlRatio: hasMeasuredFees(input.metrics) ? input.metrics.feeIlRatio : null,
-      policy: input.taPolicy,
-    })
-  ) {
+  if (!taExhaustionPnlGateSatisfied(netPnlUsd)) {
     return null;
   }
   return taExhaustionReasoning(vote, netPnlUsd);

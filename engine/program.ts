@@ -6616,6 +6616,23 @@ function rebalanceFloorSatisfied(
   return !oorGraceExpired || timeSinceRebalMs >= floorMs;
 }
 
+/**
+ * Timestamp of the last range-establishing event: position open (`timestamp`)
+ * or a later REBALANCE/compound (`lastRebalanceAt`). Rows created at ENTER
+ * store `lastRebalanceAt = 0` (never rebalanced), so interval, grace-floor,
+ * redistribution and flip-cooldown gates must anchor here — using the raw 0
+ * makes a fresh position look infinitely old and bypasses every gate.
+ */
+export function positionRangeChangedOrOpenedAt(pos: {
+  readonly timestamp: number;
+  readonly lastRebalanceAt: number;
+}): number {
+  const last =
+    Number.isFinite(pos.lastRebalanceAt) && pos.lastRebalanceAt > 0 ? pos.lastRebalanceAt : 0;
+  const opened = Number.isFinite(pos.timestamp) && pos.timestamp > 0 ? pos.timestamp : 0;
+  return Math.max(last, opened);
+}
+
 /** Tracked position targeted by a REBALANCE capital-gate re-check. */
 function resolveRebalanceGatePosition(
   adjustedPositionId: string | undefined,
@@ -14779,9 +14796,10 @@ export const program = Effect.gen(function* () {
           const lifecycleExit = checkLifecycleExit();
           if (lifecycleExit) return lifecycleExit;
           // TA-exhaustion EXIT (#237): RSI(2) confluence over current_price
-          // history. The reasoning is P&L-honest (projected realized net of
-          // modeled close costs) and the rule is config-gated; defaults keep
-          // the pre-#237 behavior. Fail-open null when cold/junk.
+          // history. Profit-only: exits only when projected realized P&L (net
+          // of modeled close costs) is known and non-negative; losing or
+          // unknown positions fall through to loss-side capital protection.
+          // Fail-open null when cold/junk.
           function taExhaustionExitIfAllowed(
             closes: readonly number[],
           ): Effect.Effect<AgentDecision | null, never> {
@@ -14805,8 +14823,6 @@ export const program = Effect.gen(function* () {
               enabled: config.taExhaustionEnabled,
               rsiThreshold: config.taExhaustionRsiThreshold,
               minHoldMs: config.taExhaustionMinHoldMs,
-              requireNonnegativePnl: config.taExhaustionRequireNonnegativePnl,
-              minFeeIlRatio: config.taExhaustionMinFeeIlRatio,
             });
             // Dynamic maturity floor (TA_EXHAUSTION_MATURITY_FLOOR, default
             // on): the TA exit may not fire before this position's realized
@@ -15001,9 +15017,6 @@ export const program = Effect.gen(function* () {
                     ? { closeCostsUsd: researchCloseCostsUsd }
                     : undefined),
                 }),
-                // Modeled fee/IL (gecko/heuristic) can never satisfy the gate's
-                // alternative leg — same known-flag split as every other consumer.
-                feeIlRatio: hasMeasuredFees(metrics) ? feeIlRatio : null,
                 policy,
               });
             });
@@ -16884,7 +16897,7 @@ export const program = Effect.gen(function* () {
           activeBinId: pool.activeBinId,
           lowerBinId: pos.lowerBinId,
           upperBinId: pos.upperBinId,
-          timeSinceRebalanceMs: Date.now() - pos.lastRebalanceAt,
+          timeSinceRebalanceMs: Date.now() - positionRangeChangedOrOpenedAt(pos),
           cooldownMs: numberOrDefault(config.bidaskFlipCooldownMs, 1_800_000),
           feeDensityPerDay: resolveFeeDensityPerDay(pool.statsSource, pool.tvlUsd, pool.fees24hUsd),
           minFeeDensityPerDay: numberOrDefault(config.bidaskFlipMinFeeDensity, 0),
@@ -17002,7 +17015,7 @@ export const program = Effect.gen(function* () {
         const positionCenter = (pos.lowerBinId + pos.upperBinId) / 2;
         const positionHalfWidth = (pos.upperBinId - pos.lowerBinId) / 2;
         const driftPct = Math.abs(pool.activeBinId - positionCenter) / (positionHalfWidth || 1);
-        const timeSinceRebal = Date.now() - pos.lastRebalanceAt;
+        const timeSinceRebal = Date.now() - positionRangeChangedOrOpenedAt(pos);
         const oorGraceExpired = pos.oorCycleCount >= config.oorGracePeriodCycles;
         // Runner (Heart Attack): the dip band is deliberately below market —
         // the generic OOR/vol/rebalance machinery would see the position as
@@ -19177,7 +19190,7 @@ export const program = Effect.gen(function* () {
               });
               const capitalGate = evaluateAgentRebalanceCapitalGates({
                 now,
-                lastRebalanceAt: gatePos.lastRebalanceAt ?? 0,
+                lastRebalanceAt: positionRangeChangedOrOpenedAt(gatePos),
                 minRebalanceIntervalMs: config.minRebalanceIntervalMs,
                 oorGraceExpired,
                 minIntervalFloorMs: config.rebalanceGraceFloorMs ?? 3_600_000,
