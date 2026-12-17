@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2
+
+### Patch Changes
+
+- 354c0e4: Preserve normal-lane TP ladders at the accepted `TRAILING_STOP_PCT` boundaries `0` and `1` (invalid stops still fail closed), keep breaker-denied DefiLlama chunks out of the request cache so a concurrently closed breaker can serve later requests, and record the credited priced partial reward sum on autonomous exit sweeps so settlement prior-reward subtraction matches the cumulative credit even when another swept reward was unpriced.
+- 2cfeb23: Settlement finalization no longer double-counts exit-swept fees or LM rewards: sale-derived realized PnL and actualization residuals now use pre-sweep cumulative fees/rewards because the sweep proceeds are already inside the settlement withdrawal/sale total. Held-position pools also count as managed pools for the ENTER guard, so a second position up to `MAX_POSITIONS_PER_POOL` is no longer skipped as unmanaged.
+- 6833787: Fix four engine validation/cache bugs surfaced by a Tear scan: TP-ladder configs reject negative/non-finite rungs, fractions, and invalid invalidation stops (persisted ladders normalize ascending targets and unit-bounded fractions); token-metadata cache deserialization rejects non-finite/malformed numeric fields and treats non-finite timestamps as stale; DexScreener normalized cache keys include the resolved endpoint so alternate base URLs never cross-serve pool stats; hot-window ENTER fails closed on non-finite TVL/entry size or invalid depth config.
+- 16a5449: Fix four stateful guard bugs surfaced by Tear models: stale in-flight fetches no longer repopulate `BoundedTtlCache` or evict newer fetches after `clear()`, future-dated copy-signal observations are pruned instead of bypassing retention, bid-ask flips fail closed when the 24h price change is unknown, and `PublicProviderBreaker` admits only one concurrent half-open trial.
+- 477974c: Corroborate Data API TVL-drop exits against on-chain reserve TVL: a transient Data API TVL glitch while pool reserves are intact (observed as a $103.6k → $57.6k → $103.6k bounce with unchanged price/bins in paper A/B) no longer triggers a capital-protection EXIT. A failed or unusable on-chain corroboration read fails open to the existing exit, and genuine on-chain drains still exit.
+
 ## 0.7.1
 
 ### Patch Changes
