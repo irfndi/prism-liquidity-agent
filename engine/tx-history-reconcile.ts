@@ -8,7 +8,7 @@ import {
   type FetchLike,
 } from "./helius-transactions.js";
 import { DLMM_PROGRAM_ID } from "./position-layout.js";
-import { parseRpcPoolUrls } from "./config-service.js";
+import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "./config-service.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue } from "./services.js";
 import { createLogger } from "./logger.js";
@@ -30,8 +30,11 @@ import { createLogger } from "./logger.js";
  * `meta.preTokenBalances`/`postTokenBalances`. The sweep prefers enhanced
  * and falls back to the keyless scan when enhanced is unconfigured or fails.
  * The production HTTP chain rotates over the deduped multi-RPC pool
- * (`parseRpcPoolUrls(primary, fallback)` — the same pool the adapter uses),
- * parking rate-limited legs instead of retry-storming them.
+ * (`parseRpcPoolUrls(primary, fallback)` — the adapter's pool by default, or
+ * the dedicated `TX_HISTORY_RPC_URL`/`TX_HISTORY_RPC_FALLBACK_URL` pool when
+ * configured), parking rate-limited legs instead of retry-storming them and
+ * pacing pool-wide requests (`TX_HISTORY_RPC_MIN_INTERVAL_MS`) so keyless
+ * sweeps cannot burst a public endpoint or starve the adapter's wallet reads.
  *
  * Closed-only MVP, deliberately honest about money: inserted rows mirror the
  * discovered-external shape with `closedAt` set and `realizedPnlUsd = NULL`
@@ -1474,6 +1477,12 @@ interface RpcEndpointState {
 interface RpcEndpointPool {
   readonly endpoints: readonly RpcEndpointState[];
   cursor: number;
+  /** Pool-wide minimum start-to-start interval between RPC requests (ms). */
+  readonly minIntervalMs: number;
+  /** Virtual-clock earliest next dispatch (pacing). */
+  nextRequestAtMs: number;
+  /** Serializes logical RPC calls on this pool so requests never overlap. */
+  requestTail: Promise<void>;
 }
 
 /**
@@ -1486,8 +1495,21 @@ export function resolveTxHistoryRpcUrls(urls: readonly string[]): readonly strin
   return parseRpcPoolUrls(urls.join(","), "");
 }
 
-function createRpcEndpointPool(urls: readonly string[]): RpcEndpointPool {
-  return { endpoints: urls.map((url) => ({ url, parkedUntilMs: 0 })), cursor: 0 };
+function resolveTxHistoryRpcMinIntervalMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS;
+  }
+  return Math.max(0, value);
+}
+
+function createRpcEndpointPool(urls: readonly string[], minIntervalMs = 0): RpcEndpointPool {
+  return {
+    endpoints: urls.map((url) => ({ url, parkedUntilMs: 0 })),
+    cursor: 0,
+    minIntervalMs: Number.isFinite(minIntervalMs) ? Math.max(0, minIntervalMs) : 0,
+    nextRequestAtMs: 0,
+    requestTail: Promise.resolve(),
+  };
 }
 
 function pickRpcEndpoint(pool: RpcEndpointPool, nowMs: number): RpcEndpointState {
@@ -1613,10 +1635,12 @@ async function parkFailedEndpoint(args: {
 }
 
 /**
- * Wait out parked legs before dispatching: when a logical call starts
- * with every leg parked (parked by an earlier call), sleep until the
- * soonest frees instead of sending immediately. Healthy legs dispatch
- * with no wait. Returns the (possibly advanced) virtual clock.
+ * Wait out parked legs and the pool pacing slot before dispatching: when
+ * every leg is parked (parked by an earlier attempt/call), sleep until the
+ * soonest frees; independently, enforce the pool-wide minimum start-to-start
+ * interval (`nextRequestAtMs`) so a sweep cannot burst a public endpoint.
+ * Healthy, already-paced requests dispatch with no wait. Returns the
+ * (possibly advanced) virtual clock.
  */
 async function waitBeforeDispatch(args: {
   readonly pool: RpcEndpointPool;
@@ -1626,18 +1650,43 @@ async function waitBeforeDispatch(args: {
   readonly attempt: number;
   readonly maxAttempts: number;
 }): Promise<number> {
-  const virtualNowMs = Math.max(args.virtualNowMs, Date.now());
-  if (hasUnparkedEndpoint(args.pool, virtualNowMs)) return virtualNowMs;
-  const waitMs = Math.max(0, earliestParkedUntilMs(args.pool) - virtualNowMs);
-  if (waitMs === 0) return virtualNowMs;
-  logger.warn("tx-history RPC all endpoints parked, waiting before dispatch", {
-    method: args.method,
-    attempt: args.attempt,
-    maxAttempts: args.maxAttempts,
-    delayMs: waitMs,
-  });
+  const nowMs = Math.max(args.virtualNowMs, Date.now());
+  const allParked = !hasUnparkedEndpoint(args.pool, nowMs);
+  const parkingWaitMs = allParked ? Math.max(0, earliestParkedUntilMs(args.pool) - nowMs) : 0;
+  const pacingWaitMs =
+    args.pool.minIntervalMs > 0 ? Math.max(0, args.pool.nextRequestAtMs - nowMs) : 0;
+  const waitMs = Math.max(parkingWaitMs, pacingWaitMs);
+  if (waitMs === 0) return nowMs;
+  if (allParked && parkingWaitMs > 0) {
+    logger.warn("tx-history RPC all endpoints parked, waiting before dispatch", {
+      method: args.method,
+      attempt: args.attempt,
+      maxAttempts: args.maxAttempts,
+      delayMs: waitMs,
+    });
+  }
   await args.sleep(waitMs);
-  return virtualNowMs + waitMs;
+  return nowMs + waitMs;
+}
+
+/**
+ * Serialize logical JSON-RPC calls on one pool: pacing/backoff sleeps and the
+ * fetch itself run inside the lock, so concurrent callers can never overlap
+ * requests or bypass the pacing slot.
+ */
+async function withPoolRequestLock<T>(pool: RpcEndpointPool, fn: () => Promise<T>): Promise<T> {
+  const previous = pool.requestTail;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  pool.requestTail = previous.then(() => gate);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 /** Parse an HTTP 200 body as JSON; anything else is a malformed-body error. */
@@ -1716,6 +1765,9 @@ interface JsonRpcCallResult {
  *   fails closed and the watermark is retained.
  * - Parking persists on the pool across logical calls, so a rate-limited
  *   leg isn't re-hammered by every `getTransaction` in a keyless sweep.
+ * - Pacing (`minIntervalMs`) is enforced pool-wide between request start
+ *   times (including retry/rotation attempts) and calls are serialized on
+ *   the pool, so concurrent callers cannot burst or overlap requests.
  *   Warnings log the pool index only — RPC URLs can carry credentials in
  *   query or path and must never reach the logs.
  */
@@ -1728,6 +1780,16 @@ async function postJsonRpc(
 ): Promise<JsonRpcCallResult> {
   if (pool.endpoints.length === 0)
     throw new Error(`tx-history RPC ${method} has no configured RPC endpoint`);
+  return withPoolRequestLock(pool, () => postJsonRpcLocked(fetchImpl, pool, method, params, sleep));
+}
+
+async function postJsonRpcLocked(
+  fetchImpl: FetchLike,
+  pool: RpcEndpointPool,
+  method: string,
+  params: readonly JsonValue[],
+  sleep: TxHistoryRpcSleep,
+): Promise<JsonRpcCallResult> {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
   const maxAttempts = TX_HISTORY_RPC_MAX_ATTEMPTS * pool.endpoints.length;
   const roundFor = (attempt: number): number => Math.floor((attempt - 1) / pool.endpoints.length);
@@ -1741,6 +1803,9 @@ async function postJsonRpc(
       attempt,
       maxAttempts,
     });
+    if (pool.minIntervalMs > 0) {
+      pool.nextRequestAtMs = virtualNowMs + pool.minIntervalMs;
+    }
     const endpoint = pickRpcEndpoint(pool, virtualNowMs);
     let response: Response;
     try {
@@ -1870,11 +1935,18 @@ async function fetchRawViaRpc(
 export interface HttpTxHistoryChainInput {
   /**
    * The RPC pool as a URL list — a single endpoint is a one-element list
-   * (entries may themselves be comma-separated). Program wiring passes
-   * `parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl)`,
-   * the same deduped pool the adapter rotates over.
+   * (entries may themselves be comma-separated). Program wiring passes the
+   * deduped dedicated tx-history pool (`parseRpcPoolUrls(config.txHistoryRpcUrl,
+   * config.txHistoryRpcFallbackUrl)`), which defaults to the adapter pool when
+   * the dedicated env vars are unset/empty.
    */
   readonly rpcUrls: readonly string[];
+  /**
+   * Pool-wide minimum start-to-start interval between JSON-RPC requests (ms).
+   * Defaults to `DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS` (250ms); 0 disables
+   * pacing (fast deterministic tests). Applies only to this chain.
+   */
+  readonly rpcMinIntervalMs?: number | undefined;
   /**
    * Wallet whose token deltas the keyless path computes from
    * pre/postTokenBalances. Callers may instead pass the wallet per
@@ -1900,12 +1972,11 @@ export interface HttpTxHistoryChainInput {
  * failure resolves to null (fail-closed: the caller rejects the row
  * rather than guessing).
  */
-export function createRpcTokenDecimalsResolver(
-  rpcUrls: readonly string[],
-  fetchImpl: FetchLike = fetch,
+function createRpcTokenDecimalsResolverForPool(
+  pool: RpcEndpointPool,
+  fetchImpl: FetchLike,
   sleep?: TxHistoryRpcSleep,
 ): (mint: string) => Promise<number | null> {
-  const pool = createRpcEndpointPool(resolveTxHistoryRpcUrls(rpcUrls));
   const decimalsCache = new Map<string, number | null>();
   return async (mint: string): Promise<number | null> => {
     const cached = decimalsCache.get(mint);
@@ -1922,6 +1993,19 @@ export function createRpcTokenDecimalsResolver(
   };
 }
 
+export function createRpcTokenDecimalsResolver(
+  rpcUrls: readonly string[],
+  fetchImpl: FetchLike = fetch,
+  sleep?: TxHistoryRpcSleep,
+  rpcMinIntervalMs?: number,
+): (mint: string) => Promise<number | null> {
+  const pool = createRpcEndpointPool(
+    resolveTxHistoryRpcUrls(rpcUrls),
+    resolveTxHistoryRpcMinIntervalMs(rpcMinIntervalMs),
+  );
+  return createRpcTokenDecimalsResolverForPool(pool, fetchImpl, sleep);
+}
+
 /**
  * Injectable production chain: plain JSON-RPC `getSignaturesForAddress` /
  * `getTransaction` (jsonParsed) rotating over the deduped `rpcUrls` pool,
@@ -1935,8 +2019,11 @@ export function createHttpTxHistoryChain(input: HttpTxHistoryChainInput): TxHist
   const fetchImpl = input.fetchImpl ?? fetch;
   const rpcUrls = resolveTxHistoryRpcUrls(input.rpcUrls);
   if (rpcUrls.length === 0) throw new Error("tx-history RPC pool is empty (no rpcUrls configured)");
-  const pool = createRpcEndpointPool(rpcUrls);
-  const resolveDecimals = createRpcTokenDecimalsResolver(rpcUrls, fetchImpl, input.sleep);
+  const minIntervalMs = resolveTxHistoryRpcMinIntervalMs(input.rpcMinIntervalMs);
+  const pool = createRpcEndpointPool(rpcUrls, minIntervalMs);
+  // Share the chain's pool so enhanced decimals lookups obey the same pacing
+  // and endpoint parking state as the keyless scan.
+  const resolveDecimals = createRpcTokenDecimalsResolverForPool(pool, fetchImpl, input.sleep);
   const signaturePin: SignatureEndpointPin = { endpointIndex: undefined };
   const enhancedEnabled = input.enhancedHost !== null && input.heliusApiKey !== "";
   const chain: TxHistoryChain = {

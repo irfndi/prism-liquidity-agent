@@ -2,6 +2,11 @@ import { describe, it, expect, vi } from "vitest";
 import { Effect } from "effect";
 import bs58 from "bs58";
 import { DbService } from "../engine/services.js";
+import {
+  DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS,
+  POCKET_SOLANA_RPC_URL,
+  PUBLICNODE_SOLANA_RPC_URL,
+} from "../engine/config-service.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import type { EnhancedTransaction, FetchLike } from "../engine/helius-transactions.js";
 import {
@@ -348,6 +353,7 @@ describe("createHttpTxHistoryChain", () => {
     };
     const chain = createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
@@ -422,6 +428,7 @@ describe("createHttpTxHistoryChain", () => {
     };
     const chain = createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: "api-mainnet.helius-rpc.com",
       heliusApiKey: "secret-key",
       fetchImpl,
@@ -484,6 +491,7 @@ describe("createHttpTxHistoryChain", () => {
     };
     const chain = createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: "api-mainnet.helius-rpc.com",
       heliusApiKey: "secret-key",
       fetchImpl,
@@ -532,6 +540,7 @@ describe("tx-history RPC retry (429 hardening)", () => {
   function chainFor(fetchImpl: FetchLike, sleep: (ms: number) => Promise<void>): TxHistoryChain {
     return createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
@@ -661,6 +670,7 @@ describe("tx-history RPC retry (429 hardening)", () => {
       ["https://rpc.example"],
       fetchImpl,
       sleep,
+      0,
     );
     await expect(resolveDecimals(USDC)).resolves.toBe(9);
     expect(attempts).toBe(2);
@@ -1373,6 +1383,7 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
     const calls: string[] = [];
     const chain = createHttpTxHistoryChain({
       rpcUrls: ["https://api.mainnet-beta.solana.com"],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl: keylessSweepFetch(calls),
@@ -1401,6 +1412,53 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
     ]);
   });
 
+  it("runs a full keyless sweep over a dedicated publicnode-style pool with pacing", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const calls: string[] = [];
+      const sleeps: number[] = [];
+      let nowMs = fixedNow;
+      const sleep = (ms: number) => {
+        sleeps.push(ms);
+        nowMs += ms;
+        vi.setSystemTime(nowMs);
+        return Promise.resolve();
+      };
+      const startedAt: number[] = [];
+      const baseFetch = keylessSweepFetch(calls);
+      const fetchImpl: FetchLike = async (input, init) => {
+        startedAt.push(Date.now());
+        return baseFetch(input, init);
+      };
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PUBLICNODE_SOLANA_RPC_URL, POCKET_SOLANA_RPC_URL],
+        rpcMinIntervalMs: 250,
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl,
+        sleep,
+        resolvePool: () => Promise.resolve(poolInfo),
+      });
+      const db = new FakeDb();
+      const result = await runTxHistorySweep(sweepDeps(db, chain));
+      expect(result.status).toBe("complete");
+      expect(result.signaturesSeen).toBe(2);
+      expect(result.inserted).toBe(1);
+      expect(result.watermarkAdvanced).toBe(true);
+      expect(calls).toHaveLength(3);
+      expect(
+        calls.every((url) => url === PUBLICNODE_SOLANA_RPC_URL || url === POCKET_SOLANA_RPC_URL),
+      ).toBe(true);
+      expect(calls).not.toContain("https://api.mainnet-beta.solana.com");
+      expect(sleeps).toEqual([250, 250]);
+      expect(startedAt).toEqual([fixedNow, fixedNow + 250, fixedNow + 500]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("enhanced failure (503) falls back to the keyless scan in the same sweep", async () => {
     const calls: string[] = [];
     let enhancedCalls = 0;
@@ -1416,6 +1474,7 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
     };
     const chain = createHttpTxHistoryChain({
       rpcUrls: ["https://mainnet.helius-rpc.com/?api-key=exhausted-key"],
+      rpcMinIntervalMs: 0,
       enhancedHost: "api-mainnet.helius-rpc.com",
       heliusApiKey: "exhausted-key",
       fetchImpl,
@@ -1435,6 +1494,7 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
     const fetchImpl = keylessSweepFetch(calls);
     const configured = createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       walletAddress: WALLET,
@@ -1446,6 +1506,7 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
 
     const unconfigured = createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
@@ -1466,6 +1527,7 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
       });
     const chain = createHttpTxHistoryChain({
       rpcUrls: ["https://rpc.example"],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
@@ -1480,6 +1542,7 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
     const chainWith = (failedTx: boolean) =>
       createHttpTxHistoryChain({
         rpcUrls: ["https://rpc.example"],
+        rpcMinIntervalMs: 0,
         enhancedHost: null,
         heliusApiKey: "",
         fetchImpl: async () =>
@@ -1515,6 +1578,7 @@ describe("tx-history multi-RPC failover", () => {
   function poolChain(fetchImpl: FetchLike, sleep: (ms: number) => Promise<void>): TxHistoryChain {
     return createHttpTxHistoryChain({
       rpcUrls: [PRIMARY, FALLBACK],
+      rpcMinIntervalMs: 0,
       enhancedHost: null,
       heliusApiKey: "",
       fetchImpl,
@@ -1624,6 +1688,7 @@ describe("tx-history multi-RPC failover", () => {
     expect(() =>
       createHttpTxHistoryChain({
         rpcUrls: [],
+        rpcMinIntervalMs: 0,
         enhancedHost: null,
         heliusApiKey: "",
         resolvePool: () => Promise.resolve(null),
@@ -1767,6 +1832,232 @@ describe("tx-history multi-RPC failover", () => {
     // it waited out the still-parked legs instead of hammering them.
     expect(fetchCallsAtSleep[sleepsAfterFirst]).toBe(callsAfterFirst);
     expect(sleeps[sleepsAfterFirst]).toBeGreaterThan(0);
+  });
+});
+
+describe("tx-history RPC pacing", () => {
+  const signaturesOk = () =>
+    Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: [{ signature: CLOSE_SIG, blockTime: 1_799_990 }],
+    });
+
+  function virtualSleepHarness(startMs: number) {
+    const sleeps: number[] = [];
+    let nowMs = startMs;
+    return {
+      sleeps,
+      sleep: (ms: number) => {
+        sleeps.push(ms);
+        nowMs += ms;
+        vi.setSystemTime(nowMs);
+        return Promise.resolve();
+      },
+    };
+  }
+
+  it("defaults to 250ms pool pacing and spaces concurrent requests without overlap", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = virtualSleepHarness(fixedNow);
+      const startedAt: number[] = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const fetchImpl: FetchLike = async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        startedAt.push(Date.now());
+        await Promise.resolve();
+        inFlight -= 1;
+        return signaturesOk();
+      };
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PUBLICNODE_SOLANA_RPC_URL],
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl,
+        sleep,
+        resolvePool: () => Promise.resolve(null),
+      });
+      await Promise.all([
+        chain.getSignaturesForAddress(WALLET, { limit: 1000 }),
+        chain.getSignaturesForAddress(WALLET, { limit: 1000 }),
+        chain.getSignaturesForAddress(WALLET, { limit: 1000 }),
+      ]);
+      const interval = DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS;
+      expect(interval).toBe(250);
+      expect(sleeps).toEqual([interval, interval]);
+      expect(startedAt).toEqual([fixedNow, fixedNow + interval, fixedNow + 2 * interval]);
+      expect(maxInFlight).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pacing 0 disables waits on healthy requests", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = virtualSleepHarness(fixedNow);
+      const startedAt: number[] = [];
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PUBLICNODE_SOLANA_RPC_URL],
+        rpcMinIntervalMs: 0,
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl: async () => {
+          startedAt.push(Date.now());
+          return signaturesOk();
+        },
+        sleep,
+        resolvePool: () => Promise.resolve(null),
+      });
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      expect(sleeps).toEqual([]);
+      expect(startedAt).toEqual([fixedNow, fixedNow]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("429 parking still fails over while rotation respects the pacing slot", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    const PRIMARY = PUBLICNODE_SOLANA_RPC_URL;
+    const FALLBACK = POCKET_SOLANA_RPC_URL;
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = virtualSleepHarness(fixedNow);
+      const callsByUrl = new Map<string, number>();
+      const startedAt: number[] = [];
+      const fetchImpl: FetchLike = async (input) => {
+        const url = fetchInputUrl(input);
+        callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+        startedAt.push(Date.now());
+        if (url === PRIMARY) {
+          return new Response(null, { status: 429, headers: { "Retry-After": "10" } });
+        }
+        return signaturesOk();
+      };
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PRIMARY, FALLBACK],
+        rpcMinIntervalMs: 250,
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl,
+        sleep,
+        resolvePool: () => Promise.resolve(null),
+      });
+      const page = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      expect(page.endpointId).toBe("1");
+      expect(callsByUrl.get(PRIMARY)).toBe(1);
+      expect(callsByUrl.get(FALLBACK)).toBe(1);
+      expect(sleeps).toEqual([250]);
+      expect(startedAt).toEqual([fixedNow, fixedNow + 250]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("paces enhanced decimals lookups on the same pool as the keyless scan", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleeps, sleep } = virtualSleepHarness(fixedNow);
+      const startedAt: number[] = [];
+      const fetchImpl: FetchLike = async (_input, init) => {
+        startedAt.push(Date.now());
+        // SAFETY: postJsonRpc/fetchEnhancedTransactions write a JSON string body.
+        const body = JSON.parse(init?.body as string) as {
+          method?: string;
+          transactions?: string[];
+        };
+        if (body.method === "getSignaturesForAddress") return signaturesOk();
+        if (body.method === "getTokenSupply") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: { slot: 1 },
+              value: { amount: "10250000", decimals: 6, uiAmount: 10.25, uiAmountString: "10.25" },
+            },
+          });
+        }
+        return Response.json(
+          (body.transactions ?? []).map((signature) => ({
+            signature,
+            timestamp: 1_799_990,
+            fee: 5_000,
+            feePayer: WALLET,
+            source: "METEORA",
+            type: "UNKNOWN",
+            nativeTransfers: [],
+            tokenTransfers: [
+              {
+                fromTokenAccount: "from-ata",
+                fromUserAccount: WALLET,
+                mint: USDC,
+                toTokenAccount: "to-ata",
+                toUserAccount: "vault",
+                tokenAmount: "10.25",
+                tokenStandard: "SPL",
+              },
+            ],
+          })),
+        );
+      };
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PUBLICNODE_SOLANA_RPC_URL],
+        rpcMinIntervalMs: 250,
+        enhancedHost: "api-mainnet.helius-rpc.com",
+        heliusApiKey: "secret-key",
+        fetchImpl,
+        sleep,
+        resolvePool: () => Promise.resolve(null),
+      });
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      const rows = await chain.fetchEnhanced!([CLOSE_SIG]);
+      expect(rows[0]?.tokenTransfers[0]?.decimals).toBe(6);
+      expect(sleeps).toEqual([250]);
+      expect(startedAt).toEqual([fixedNow, fixedNow, fixedNow + 250]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the bounded retry budget with pacing enabled", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const { sleep } = virtualSleepHarness(fixedNow);
+      let attempts = 0;
+      const fetchImpl: FetchLike = async () => {
+        attempts += 1;
+        return new Response(null, { status: 429 });
+      };
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PUBLICNODE_SOLANA_RPC_URL, POCKET_SOLANA_RPC_URL],
+        rpcMinIntervalMs: 250,
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl,
+        sleep,
+        resolvePool: () => Promise.resolve(null),
+      });
+      await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+        "HTTP 429",
+      );
+      expect(attempts).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS * 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
