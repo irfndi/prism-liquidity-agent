@@ -1,5 +1,11 @@
 import { Effect, Fiber, Layer } from "effect";
-import { ConfigService, ConfigLive, parseRpcPoolUrls, type AppConfig } from "./config-service.js";
+import {
+  ConfigService,
+  ConfigLive,
+  DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS,
+  parseRpcPoolUrls,
+  type AppConfig,
+} from "./config-service.js";
 import { AdapterLive, atomicToUnits, getUnpricedWalletMintCount } from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
 import {
@@ -21349,14 +21355,21 @@ export const program = Effect.gen(function* () {
         return;
       }
       lastTxHistorySweepAtMs = nowMs;
-      // Same deduped multi-RPC pool the adapter rotates over: an exhausted
-      // primary leg (e.g. Helius free-quota 429) parks and fails over to
-      // the keyless public legs instead of wedging every sweep. Enhanced
-      // transactions stay optional — with no Helius host/key on any leg the
-      // sweep runs the keyless standard-RPC scan.
-      const txHistoryRpcUrls = parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl);
+      // Dedicated TX-history pool (defaults to the adapter's URLs when
+      // TX_HISTORY_RPC_URL/TX_HISTORY_RPC_FALLBACK_URL are unset/empty). An
+      // exhausted leg parks and fails over to another leg instead of wedging
+      // every sweep, and the sweep paces its own JSON-RPC calls so keyless
+      // public endpoints never burst or compete with adapter wallet reads.
+      // Enhanced transactions stay optional — with no Helius host/key on any
+      // tx-history leg the sweep runs the keyless standard-RPC scan.
+      const txHistoryRpcUrls = parseRpcPoolUrls(
+        config.txHistoryRpcUrl ?? config.solanaRpcUrl,
+        config.txHistoryRpcFallbackUrl ?? config.solanaRpcFallbackUrl,
+      );
       const chain = createHttpTxHistoryChain({
         rpcUrls: txHistoryRpcUrls,
+        rpcMinIntervalMs:
+          config.txHistoryRpcMinIntervalMs ?? DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS,
         walletAddress: adapter.getWalletAddress() ?? undefined,
         enhancedHost:
           txHistoryRpcUrls

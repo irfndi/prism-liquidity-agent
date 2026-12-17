@@ -91,6 +91,9 @@ export const PUBLICNODE_SOLANA_RPC_URL = "https://solana-rpc.publicnode.com";
 /** Pocket Network's documented keyless public portal (fair-use, no account). */
 export const POCKET_SOLANA_RPC_URL = "https://solana.api.pocket.network";
 
+/** Default minimum interval between TX-history JSON-RPC requests (ms). */
+export const DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS = 250;
+
 const SOLANA_LABS_PUBLIC_RPC_URLS = new Set([
   PUBLIC_SOLANA_RPC_URL,
   "https://api.mainnet.solana.com",
@@ -139,6 +142,14 @@ export function resolveRpcFallbackUrl(
     return `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL}`;
   }
   return `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`;
+}
+
+/**
+ * Resolve one dedicated TX-history RPC slot: a non-empty configured value wins,
+ * otherwise the adapter's resolved slot is inherited (pre-separation behavior).
+ */
+export function resolveTxHistoryRpcUrl(configuredUrl: string, adapterUrl: string): string {
+  return configuredUrl.trim() !== "" ? configuredUrl : adapterUrl;
 }
 
 /**
@@ -1332,6 +1343,18 @@ export interface AppConfig {
   /** Signature cap per sweep (default 5000); a capped sweep never advances
    *  the watermark. */
   readonly txHistoryMaxSigsPerSweep?: number;
+  /** Dedicated TX-history RPC primary URL(s), comma-separated. Empty/unset
+   *  resolves to the adapter's `solanaRpcUrl`. Kept separate so keyless
+   *  history sweeps (getSignaturesForAddress/getTransaction) do not share
+   *  the adapter's quota with wallet-holding reads. */
+  readonly txHistoryRpcUrl?: string;
+  /** Dedicated TX-history RPC fallback URL(s), comma-separated. Empty/unset
+   *  resolves to the adapter's `solanaRpcFallbackUrl`. */
+  readonly txHistoryRpcFallbackUrl?: string;
+  /** Minimum interval between TX-history JSON-RPC requests in ms (default
+   *  250, 0 disables). Purely tx-history; the adapter's RPC pacing is
+   *  unchanged. */
+  readonly txHistoryRpcMinIntervalMs?: number;
 
   // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
   /** Master switch for proactive Telegram alerts. Default true; delivery only
@@ -1803,6 +1826,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TX_HISTORY_LOOKBACK_DAYS",
   "TX_HISTORY_MAX_SIGS_PER_SWEEP",
   "TX_HISTORY_RECONCILE_ENABLED",
+  "TX_HISTORY_RPC_FALLBACK_URL",
+  "TX_HISTORY_RPC_MIN_INTERVAL_MS",
+  "TX_HISTORY_RPC_URL",
   "UPDATE_ALLOW_DIRTY",
   "UPDATE_CHANNEL",
   "UPDATE_CHECK_INTERVAL_MS",
@@ -2431,6 +2457,25 @@ const loadConfig = Effect.gen(function* () {
   // used behind the fallback circuit breaker (after repeated primary failures).
   const solanaRpcFallbackUrl = normalizeHeliusUrlList(
     resolveRpcFallbackUrl(solanaRpcFallbackUrlRaw, solanaRpcUrl, isTest),
+    heliusApiKey,
+  );
+  const txHistoryRpcUrlRaw = yield* Config.String("TX_HISTORY_RPC_URL").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  const txHistoryRpcFallbackUrlRaw = yield* Config.String("TX_HISTORY_RPC_FALLBACK_URL").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  // Dedicated TX-history RPC slots are separate from the adapter pool: keyless
+  // history sweeps only need getSignaturesForAddress/getTransaction, while the
+  // adapter's wallet-holding reads require support for programId-filtered
+  // getTokenAccountsByOwner that some public nodes lack. Empty/unset slots
+  // default to the adapter's resolved endpoint URLs (pre-existing behavior).
+  const txHistoryRpcUrl = normalizeHeliusUrlList(
+    resolveTxHistoryRpcUrl(txHistoryRpcUrlRaw, solanaRpcUrl),
+    heliusApiKey,
+  );
+  const txHistoryRpcFallbackUrl = normalizeHeliusUrlList(
+    resolveTxHistoryRpcUrl(txHistoryRpcFallbackUrlRaw, solanaRpcFallbackUrl),
     heliusApiKey,
   );
   // Rate-limit pacing for Solana RPC. The documented public endpoint allows
@@ -3112,6 +3157,12 @@ const loadConfig = Effect.gen(function* () {
     100,
     5000,
     50_000,
+  );
+  const txHistoryRpcMinIntervalMs = yield* validatedNumber(
+    "TX_HISTORY_RPC_MIN_INTERVAL_MS",
+    0,
+    250,
+    10_000,
   );
   const copySignalsEnabled = yield* validatedBoolean("COPY_SIGNALS_ENABLED", false);
   const copySignalsEndpoint = yield* Config.String("COPY_SIGNALS_ENDPOINT").pipe(
@@ -4399,6 +4450,9 @@ const loadConfig = Effect.gen(function* () {
     txHistoryLookbackDays,
     txHistoryIntervalMs,
     txHistoryMaxSigsPerSweep,
+    txHistoryRpcUrl,
+    txHistoryRpcFallbackUrl,
+    txHistoryRpcMinIntervalMs,
     alertsEnabled,
     alertCooldownMinutes,
     alertFeeMilestoneUsd,

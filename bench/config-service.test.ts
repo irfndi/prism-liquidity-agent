@@ -674,6 +674,67 @@ describe("parseRpcPoolUrls", () => {
   });
 });
 
+describe("ConfigService TX-history RPC isolation + pacing", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults dedicated TX-history RPC slots to the adapter pool and paces at 250ms", async () => {
+    vi.stubEnv("SOLANA_RPC_URL", PUBLICNODE_SOLANA_RPC_URL);
+    vi.stubEnv("SOLANA_RPC_FALLBACK_URL", `${PUBLIC_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`);
+    vi.stubEnv("TX_HISTORY_RPC_URL", "");
+    vi.stubEnv("TX_HISTORY_RPC_FALLBACK_URL", "");
+    const cfg = await loadConfig();
+    expect(cfg.txHistoryRpcUrl).toBe(cfg.solanaRpcUrl);
+    expect(cfg.txHistoryRpcFallbackUrl).toBe(cfg.solanaRpcFallbackUrl);
+    expect(cfg.txHistoryRpcMinIntervalMs).toBe(250);
+  });
+
+  it("accepts dedicated comma-separated TX-history URLs and inherits each adapter slot independently", async () => {
+    vi.stubEnv("SOLANA_RPC_URL", "https://adapter.example");
+    vi.stubEnv("SOLANA_RPC_FALLBACK_URL", "https://adapter-fallback.example");
+    vi.stubEnv("TX_HISTORY_RPC_URL", ` ${PUBLICNODE_SOLANA_RPC_URL} , ${POCKET_SOLANA_RPC_URL} `);
+    vi.stubEnv("TX_HISTORY_RPC_FALLBACK_URL", "");
+    const cfg = await loadConfig();
+    expect(cfg.solanaRpcUrl).toBe("https://adapter.example");
+    expect(cfg.solanaRpcFallbackUrl).toBe("https://adapter-fallback.example");
+    expect(cfg.txHistoryRpcUrl).toBe(`${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`);
+    expect(cfg.txHistoryRpcFallbackUrl).toBe("https://adapter-fallback.example");
+
+    vi.stubEnv("TX_HISTORY_RPC_URL", "");
+    vi.stubEnv("TX_HISTORY_RPC_FALLBACK_URL", POCKET_SOLANA_RPC_URL);
+    const cfg2 = await loadConfig();
+    expect(cfg2.txHistoryRpcUrl).toBe("https://adapter.example");
+    expect(cfg2.txHistoryRpcFallbackUrl).toBe(POCKET_SOLANA_RPC_URL);
+  });
+
+  it("dedupes dedicated TX-history URLs through the shared pool parser", async () => {
+    vi.stubEnv("SOLANA_RPC_URL", "https://adapter.example");
+    vi.stubEnv("SOLANA_RPC_FALLBACK_URL", "");
+    vi.stubEnv("TX_HISTORY_RPC_URL", `${PUBLICNODE_SOLANA_RPC_URL}/,${PUBLIC_SOLANA_RPC_URL}`);
+    vi.stubEnv(
+      "TX_HISTORY_RPC_FALLBACK_URL",
+      `${PUBLICNODE_SOLANA_RPC_URL},https://api.mainnet.solana.com`,
+    );
+    const cfg = await loadConfig();
+    expect(parseRpcPoolUrls(cfg.txHistoryRpcUrl!, cfg.txHistoryRpcFallbackUrl!)).toEqual([
+      `${PUBLICNODE_SOLANA_RPC_URL}/`,
+      PUBLIC_SOLANA_RPC_URL,
+    ]);
+  });
+
+  it("honours TX_HISTORY_RPC_MIN_INTERVAL_MS and clamps it into [0, 10000]", async () => {
+    vi.stubEnv("TX_HISTORY_RPC_MIN_INTERVAL_MS", "500");
+    expect((await loadConfig()).txHistoryRpcMinIntervalMs).toBe(500);
+    vi.stubEnv("TX_HISTORY_RPC_MIN_INTERVAL_MS", "0");
+    expect((await loadConfig()).txHistoryRpcMinIntervalMs).toBe(0);
+    vi.stubEnv("TX_HISTORY_RPC_MIN_INTERVAL_MS", "-25");
+    expect((await loadConfig()).txHistoryRpcMinIntervalMs).toBe(0);
+    vi.stubEnv("TX_HISTORY_RPC_MIN_INTERVAL_MS", "999999");
+    expect((await loadConfig()).txHistoryRpcMinIntervalMs).toBe(10_000);
+  });
+});
+
 describe("wallet key resolution (blank env falls through to keystore)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
