@@ -5173,6 +5173,7 @@ function settleLiveExitAttribution(
         createdAt: now,
       })
       .pipe(Effect.catch(() => Effect.void));
+    yield* warnUnpricedExitOnce(deps, decision, pos, computed.pricingUnresolved);
     return { fatal: null };
   });
 }
@@ -5706,7 +5707,11 @@ function buildExitMetadata(
   // without re-reading the chain either way.
   const basis = {
     grossWithdrawnUsd: exitResultData?.grossWithdrawnUsd ?? null,
-    entryOverheadUsd: exitResultData?.entryOverheadUsd ?? 0,
+    // Never coerce an unmeasured overhead to a numeric 0 in the audit trail:
+    // null is unknown (rentUnresolved), 0 would masquerade as a measured free
+    // entry (hasMeasuredEntryOverhead treats both as unknown, but provenance
+    // readers must see the difference).
+    entryOverheadUsd: exitResultData?.entryOverheadUsd ?? null,
     ...directLegMetadataField(exitResultData),
   };
   const tx = exitTxEvidence(exitResultData);

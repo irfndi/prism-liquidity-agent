@@ -222,39 +222,42 @@ function mockRpcAndBalances() {
   // Serve raw 165 B token accounts (mint@0, owner@32, amount u64@64, state@108=1).
   vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation((_owner, filter) => {
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-    const mint = (filter as { mint: PublicKey }).mint;
-    // Real RPC partitions accounts by owner program: the Token-2022 filter
-    // serves only Token-2022 holdings and vice versa. A bare mint filter
-    // (pre-fix production code) defaults to the legacy program.
+    const mint = (filter as { mint?: PublicKey }).mint;
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     const programId = (filter as { programId?: PublicKey }).programId;
     const isToken2022 = programId !== undefined && programId.equals(TOKEN_2022_PROGRAM_ID);
+    const owner = isToken2022
+      ? TOKEN_2022_PROGRAM_ID
+      : new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+    const toAccount = (mintKey: PublicKey, amount: bigint) => {
+      const data = Buffer.alloc(165);
+      mintKey.toBuffer().copy(data, 0);
+      Keypair.generate().publicKey.toBuffer().copy(data, 32);
+      data.writeBigUInt64LE(amount, 64);
+      data.writeUInt8(1, 108); // state = initialized
+      return {
+        pubkey: Keypair.generate().publicKey,
+        account: {
+          data,
+          executable: false,
+          lamports: 2_039_280,
+          owner,
+          rentEpoch: 0,
+        },
+      };
+    };
+    if (mint === undefined) {
+      // Program-partitioned read (web3 sends {programId}): return every
+      // positive account in that program; the adapter filters by mint locally.
+      const source = isToken2022 ? dlmmState.token2022Balances : dlmmState.tokenBalances;
+      const value = [...source.entries()]
+        .filter(([, amount]) => amount > 0n)
+        .map(([mintAddress, amount]) => toAccount(new PublicKey(mintAddress), amount));
+      return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
+    }
     const source = isToken2022 ? dlmmState.token2022Balances : dlmmState.tokenBalances;
     const amount = source.get(mint.toBase58()) ?? 0n;
-    const value =
-      amount === 0n
-        ? []
-        : [
-            (() => {
-              const data = Buffer.alloc(165);
-              mint.toBuffer().copy(data, 0);
-              Keypair.generate().publicKey.toBuffer().copy(data, 32);
-              data.writeBigUInt64LE(amount, 64);
-              data.writeUInt8(1, 108); // state = initialized
-              return {
-                pubkey: Keypair.generate().publicKey,
-                account: {
-                  data,
-                  executable: false,
-                  lamports: 2_039_280,
-                  owner: isToken2022
-                    ? TOKEN_2022_PROGRAM_ID
-                    : new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
-                  rentEpoch: 0,
-                },
-              };
-            })(),
-          ];
+    const value = amount === 0n ? [] : [toAccount(mint, amount)];
     return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
   });
   // NOTE (BR5 review): no getParsedTokenAccountsByOwner stub here on
@@ -379,12 +382,15 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
           ),
         ),
       );
-      expect(outcome.before).toBe(300);
+      // 2 SOL × $150 + 200 USDC × $1 before; after the failed entry the
+      // wallet's externally observed 1 SOL + 125 USDC must be re-read fresh
+      // (a stale cached snapshot would still report $500).
+      expect(outcome.before).toBe(500);
       expect(outcome.entry._tag).toBe("Failure");
       if (outcome.entry._tag === "Failure") {
         expect(String(outcome.entry.failure)).toContain("confirmation timeout");
       }
-      expect(outcome.after).toBe(150);
+      expect(outcome.after).toBe(275);
     } finally {
       restore();
     }

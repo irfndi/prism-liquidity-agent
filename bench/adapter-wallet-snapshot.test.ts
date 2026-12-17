@@ -557,13 +557,14 @@ describe("BR17 wallet snapshot", () => {
             fakeNow += 30_001;
             fixture.legacy[0]!.amount = 5_000_000n;
             expect(yield* adapter.getTokenBalance(USDC_MINT)).toBe(6_000_000n);
-            const mintFiltered = tokenAccountCalls();
-            expect(mintFiltered).toHaveLength(2);
-            for (const call of mintFiltered) {
+            const programFiltered = tokenAccountCalls();
+            expect(programFiltered).toHaveLength(2);
+            const requestedPrograms = programFiltered.map((call) => {
               // SAFETY: params captured from this test's own JSON-RPC request.
-              const params = call.params as [string, { readonly mint?: string }];
-              expect(params[1].mint).toBe(USDC_MINT);
-            }
+              const params = call.params as [string, { readonly programId?: string }];
+              return params[1].programId;
+            });
+            expect(new Set(requestedPrograms)).toEqual(new Set([TOKEN_LEGACY, TOKEN_2022]));
           }),
           makeAdapterLayer(),
         ),

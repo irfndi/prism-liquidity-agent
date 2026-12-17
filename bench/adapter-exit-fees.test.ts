@@ -320,6 +320,7 @@ describe("AdapterService.exitPosition accounting", () => {
       }),
     });
     mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(1_000_000_000);
     mockRewardMintDecimals(6);
     const restore = mockPrices({
       [TOKEN_X.toBase58()]: 150,

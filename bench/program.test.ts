@@ -538,6 +538,89 @@ describe("executeLive", () => {
     expect(enterEvent?.metadata?.["depositMode"]).toBe("single-sided-x");
     expect(enterEvent?.metadata?.["strategySpec"]).toBe("spot");
   });
+
+  it("adds priced prep costs to entry overhead and poisons to null on a null feeUsd receipt", () => {
+    const poolAddress = "TestPool111111111111111111111111111111111111";
+    const positionSizeUsd = 1234;
+    const receiptBase = {
+      inputMint: "So11111111111111111111111111111111111111112",
+      outputMint: "FakeToken1111111111111111111111111111111111",
+      inputAmountAtomic: 100n,
+      acquiredAmountAtomic: 90n,
+      txSignature: "prep-sig",
+      inputUsd: 10,
+      acquiredUsd: 9.5,
+    };
+    const scenarios = [
+      { feeUsd: 0.02, expectedPrepCost: 0.52, expectedOverhead: 3.52 },
+      { feeUsd: null, expectedPrepCost: null, expectedOverhead: null },
+    ] as const;
+    for (const scenario of scenarios) {
+      const savePositionEventSpy = vi.fn().mockReturnValue(Effect.void);
+      const trackedPositions = new Map();
+      const db: DbApi = { ...makeDb(), savePositionEvent: savePositionEventSpy };
+      const result = Effect.runSync(
+        executeLive(
+          {
+            adapter: {
+              ...makeAdapter(),
+              enterPosition: () =>
+                Effect.succeed({
+                  positionPubKey: "mock-pos",
+                  txSignature: "mock-tx",
+                  depositMode: "two-sided" as const,
+                  amountXUsd: positionSizeUsd / 2,
+                  amountYUsd: positionSizeUsd / 2,
+                  entryOverheadUsd: 3,
+                }),
+            },
+            strategy: makeStrategy(),
+            db,
+            revenueConfigSvc: makeRevenueConfigSvc(),
+            trackedPositions,
+            entryPrep: {
+              prepareEntryTokens: () =>
+                Effect.succeed({
+                  status: "complete" as const,
+                  receipts: [{ ...receiptBase, feeUsd: scenario.feeUsd }],
+                }),
+            },
+            solPriceUsd: 150,
+            entryStrategySpec: "spot",
+          },
+          // SAFETY: test decision provides every field required by the ENTER contract.
+          {
+            action: "ENTER",
+            poolAddress,
+            confidence: 0.8,
+            reasoning: "test",
+            positionSizeUsd,
+          } as AgentDecision,
+          {
+            activeBinId: 5000,
+            binStep: 10,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "USDC",
+            currentPrice: 150,
+          },
+        ),
+      );
+      expect(result.executed).toBe(true);
+      // SAFETY: live ENTER records the position under the adapter pubkey "mock-pos".
+      const pos = trackedPositions.get("mock-pos") as
+        | { entryOverheadUsd: number | null }
+        | undefined;
+      expect(pos?.entryOverheadUsd).toBe(scenario.expectedOverhead);
+      const enterEvent = savePositionEventSpy.mock.calls
+        .map((c) => {
+          // SAFETY: executeLive writes PositionEvent-shaped records to savePositionEvent.
+          return c[0] as { event: string; metadata?: JsonRecord };
+        })
+        .find((e) => e.event === "ENTER");
+      expect(enterEvent?.metadata?.["prepCostUsd"]).toBe(scenario.expectedPrepCost);
+      expect(enterEvent?.metadata?.["entryOverheadUsd"]).toBe(scenario.expectedOverhead);
+    }
+  });
 });
 
 describe("executePaper paper/live parity", () => {

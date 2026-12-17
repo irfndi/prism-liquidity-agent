@@ -28,7 +28,7 @@ import DLMM, {
   type StrategyParameters,
 } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
-import { Duration, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
 import {
   AdapterService,
   type AdapterApi,
@@ -614,9 +614,10 @@ export function atomicToUnits(amountAtomic: bigint, decimals: number): number {
  * batch is the on-chain truth. Prefer it per leg; fall back to the SDK
  * snapshot when the delta is genuinely unmeasurable (reads timed out /
  * failed) or negative (a SOL leg whose tx fees ate the credit, or a leg whose
- * balance moved DOWN during the window). An observed ZERO delta is a measured
- * zero — the empty leg of a single-sided position is routine, not a fallback.
- * `measured: true` marks a delta-based result — a measured amount may include
+ * balance moved DOWN during the window). An exact-zero delta against a
+ * positive SDK snapshot is the stale post-close read signature and falls back
+ * to the snapshot (a genuine empty leg has snapshot 0 and still measures as
+ * zero). `measured: true` marks a delta-based result — a measured amount may include
  * swept LM rewards (shouldClaimAndClose) that the exit books separately, so
  * the caller can exclude same-mint rewards; the snapshot amount never
  * includes them.
@@ -677,6 +678,16 @@ function measureSplWithdrawalDelta(
   const after = afterHeld.get(mint)?.amountAtomic ?? 0n;
   const delta = after - before;
   if (delta < 0n) return { amountAtomic: snapshotAmount, measured: false };
+  // Mirror the native-SOL stale-read guard: a DLMM close transfers the
+  // withdrawn mint in the same confirmed transaction, so an exact-zero SPL
+  // delta against a positive position snapshot means the post-close holdings
+  // read returned the pre-close state (field-verified 2026-12-17 SOL/HYPE:
+  // 0.197 HYPE omitted from gross withdrawal, booking a phantom −$13 loss and
+  // never attributing the token leg for settlement). A genuinely empty leg
+  // carries a zero snapshot and still measures as a true zero below.
+  if (delta === 0n && snapshotIsPositive(snapshotAmount)) {
+    return { amountAtomic: snapshotAmount, measured: false };
+  }
   return { amountAtomic: delta.toString(), measured: true };
 }
 
@@ -2348,16 +2359,29 @@ interface EntryOverheadInput {
   readonly decimalsY: number;
   readonly priceX: number | undefined;
   readonly priceY: number | undefined;
-  /** SOL/USD, always required when either leg is SOL (rent is charged in SOL). */
+  /** SOL/USD. Rent + tx fees are always charged in SOL, even on a non-SOL pool. */
   readonly solPriceUsd?: number | undefined;
   /** Actually deposited amounts (confirmed position), not the request. */
   readonly depositXAtomic: string;
   readonly depositYAtomic: string;
 }
 
+/** Parse a non-negative atomic decimal string; undefined/empty = 0, malformed = null. */
+function parseAtomicOrZero(value: string | undefined): bigint | null {
+  if (value === undefined) return 0n;
+  const trimmed = value.trim();
+  if (trimmed === "") return 0n;
+  try {
+    const amount = BigInt(trimmed);
+    return amount >= 0n ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Cash spent on one entry leg, in token units. Null when unmeasurable. */
 /** A usable positive price, or null (0 / negative / NaN are unresolved). */
-function usablePrice(price: number | undefined): number | null {
+function usablePrice(price: number | null | undefined): number | null {
   return price != null && Number.isFinite(price) && price > 0 ? price : null;
 }
 
@@ -2374,16 +2398,22 @@ function splSpendUnits(
   decimals: number,
   depositAtomic: string,
 ): number | null {
+  const parsedDeposit = parseAtomicOrZero(depositAtomic);
+  if (parsedDeposit === null) return null;
   if (input.beforeHeld === null || input.afterHeld === null) return null;
   const before = input.beforeHeld.get(mint)?.amountAtomic ?? 0n;
   const after = input.afterHeld.get(mint)?.amountAtomic ?? 0n;
   const spent = before - after;
-  // A negative delta means the wallet GAINED that token (an airdrop or a
-  // concurrent fill) — that is not this entry's spend, so charge nothing.
-  if (spent <= 0n) return 0;
+  if (spent <= 0n) {
+    // A used leg must show a positive debit; zero/negative against a positive
+    // deposit means the delta snapshot failed (stale cache) -> unmeasurable,
+    // NEVER a fabricated 0 spend. An UNUSED leg (deposit 0) is handled before
+    // this function by legSpendUnits.
+    return parsedDeposit > 0n ? null : 0;
+  }
   // Trust the measured delta but never more than a sane multiple of the
   // requested deposit; a mis-decoded mint would otherwise book the treasury.
-  const deposited = Number(atomicToUnits(BigInt(depositAtomic || "0"), decimals));
+  const deposited = Number(atomicToUnits(parsedDeposit, decimals));
   return cappedSpend(Number(atomicToUnits(spent, decimals)), deposited);
 }
 
@@ -2399,7 +2429,16 @@ function legSpendUnits(
   decimals: number,
   depositAtomic: string,
 ): number | null {
-  if (mint === SOL_MINT) return solSpendUnits(input);
+  if (mint === SOL_MINT) {
+    const units = solSpendUnits(input);
+    if (units === null) return null;
+    const parsedDeposit = parseAtomicOrZero(depositAtomic);
+    if (parsedDeposit === null) return null;
+    // A used SOL leg must show a positive native debit; zero/negative against
+    // a positive SOL deposit is a failed/stale delta snapshot -> NULL.
+    if (parsedDeposit > 0n && units <= 0) return null;
+    return units;
+  }
   // An unused SPL leg (deposit 0) cannot spend that mint — no wallet
   // holdings snapshot is needed to price its 0 spend. Field incident
   // 2026-12-15: single-sided-Y (SOL) entries booked a NULL entry overhead
@@ -2429,11 +2468,53 @@ function legPrice(input: EntryOverheadInput, mint: string): number | null {
   return usablePrice(direct);
 }
 
-/** The deposit's own USD value at the entry prices. */
-function entryDepositUsd(input: EntryOverheadInput, priceX: number, priceY: number): number {
-  const xUsd = Number(atomicToUnits(BigInt(input.depositXAtomic || "0"), input.decimalsX)) * priceX;
-  const yUsd = Number(atomicToUnits(BigInt(input.depositYAtomic || "0"), input.decimalsY)) * priceY;
-  return xUsd + yUsd;
+/** USD value of one deposit leg; a zero leg needs no price, a priced leg requires one. */
+function depositLegUsd(
+  decimals: number,
+  depositAtomic: string,
+  price: number | null | undefined,
+): number | null {
+  const parsed = parseAtomicOrZero(depositAtomic);
+  if (parsed === null) return null;
+  if (parsed === 0n) return 0;
+  const usable = usablePrice(price);
+  if (usable === null) return null;
+  const usd = Number(atomicToUnits(parsed, decimals)) * usable;
+  return Number.isFinite(usd) && usd >= 0 ? usd : null;
+}
+
+/** The deposit's own USD value at the entry prices; null when a used leg is unpriced. */
+function entryDepositUsd(input: EntryOverheadInput): number | null {
+  const xUsd = depositLegUsd(
+    input.decimalsX,
+    input.depositXAtomic,
+    legPrice(input, input.tokenXMint),
+  );
+  const yUsd = depositLegUsd(
+    input.decimalsY,
+    input.depositYAtomic,
+    legPrice(input, input.tokenYMint),
+  );
+  if (xUsd === null || yUsd === null) return null;
+  const total = xUsd + yUsd;
+  return Number.isFinite(total) ? total : null;
+}
+
+/**
+ * Native-SOL overhead for a pool with NO SOL leg: position/bin-array/ATA rent
+ * and the entry transaction fee are always paid in SOL, so the token legs'
+ * SPL deltas alone equal the deposit and would otherwise resolve to a zero
+ * gap (NULL overhead on every non-SOL pool entry). Pools with a SOL leg
+ * already include this spend inside that leg's native-SOL delta.
+ */
+function nativeSolOverheadUsd(input: EntryOverheadInput): number | null {
+  if (input.tokenXMint === SOL_MINT || input.tokenYMint === SOL_MINT) return 0;
+  const units = solSpendUnits(input);
+  if (units === null || !Number.isFinite(units)) return null;
+  // A funded entry always pays rent + tx fee in SOL; zero/negative spend on a
+  // non-SOL pool means the native snapshot failed -> unmeasurable, never 0.
+  if (units <= 0) return null;
+  return legUsd(units, usablePrice(input.solPriceUsd));
 }
 
 /**
@@ -2444,9 +2525,10 @@ function entryDepositUsd(input: EntryOverheadInput, priceX: number, priceY: numb
  *
  * A leg with no measurable spend (the unused side of a forced single-sided
  * entry) does NOT need a price: requiring one was how the forced-X lane lost
- * its overhead entirely and kept booking rent as profit. The SOL leg always
- * prices from `solPriceUsd` — rent is charged in SOL even when SOL is not
- * deposited.
+ * its overhead entirely and kept booking rent as profit. On a non-SOL pool
+ * the native SOL delta (rent + fee) is added as its own overhead component —
+ * those costs are paid in SOL even though neither pool leg is SOL. The SOL
+ * leg always prices from `solPriceUsd`.
  *
  * Returns null when unmeasurable (missing snapshot, a used leg with no price,
  * non-finite arithmetic) — the caller records "unknown" rather than a
@@ -2462,13 +2544,10 @@ export function computeEntryOverheadUsd(input: EntryOverheadInput): number | nul
   const spentY = legSpendUnits(input, input.tokenYMint, input.decimalsY, input.depositYAtomic);
   const usdX = legUsd(spentX, legPrice(input, input.tokenXMint));
   const usdY = legUsd(spentY, legPrice(input, input.tokenYMint));
-  if (usdX === null || usdY === null) return null;
-  const spentUsd = usdX + usdY;
-  const depositUsd = entryDepositUsd(
-    input,
-    legPrice(input, input.tokenXMint) ?? 0,
-    legPrice(input, input.tokenYMint) ?? 0,
-  );
+  const nativeUsd = nativeSolOverheadUsd(input);
+  const depositUsd = entryDepositUsd(input);
+  if (usdX === null || usdY === null || nativeUsd === null || depositUsd === null) return null;
+  const spentUsd = usdX + usdY + nativeUsd;
   if (!Number.isFinite(spentUsd) || !Number.isFinite(depositUsd)) return null;
   const gapUsd = spentUsd - depositUsd;
   if (gapUsd <= 0) return depositUsd > 0 ? null : 0;
@@ -2499,7 +2578,81 @@ export function netWithdrawnUsd(
   return Math.max(0, grossWithdrawnUsd - overhead);
 }
 
-function priceExitLegs(
+/** Result of applying the stored entry overhead to an exit's gross withdrawal. */
+export interface ExitOverheadApplication {
+  /** Measured overhead, or null when absent/zero/non-finite (legacy unknown). */
+  readonly entryOverheadUsd: number | null;
+  /** Net deposit-only withdrawal; null when gross is unpriced or below overhead. */
+  readonly withdrawnUsd: number | null;
+}
+
+/**
+ * Apply a measured entry overhead to an exit's gross withdrawal. Absent/0
+ * overhead resolves to null (unknown, never a fabricated measured 0); gross
+ * below a measured overhead is NULL (both-legs-or-NULL — never floor to $0).
+ */
+export function applyExitEntryOverhead(
+  grossWithdrawnUsd: number | null,
+  rawEntryOverheadUsd: number | undefined,
+): ExitOverheadApplication {
+  const entryOverheadUsd =
+    rawEntryOverheadUsd !== undefined &&
+    Number.isFinite(rawEntryOverheadUsd) &&
+    rawEntryOverheadUsd > 0
+      ? rawEntryOverheadUsd
+      : null;
+  if (
+    grossWithdrawnUsd !== null &&
+    entryOverheadUsd !== null &&
+    grossWithdrawnUsd < entryOverheadUsd
+  ) {
+    return { entryOverheadUsd, withdrawnUsd: null };
+  }
+  return {
+    entryOverheadUsd,
+    withdrawnUsd: netWithdrawnUsd(grossWithdrawnUsd, entryOverheadUsd ?? 0),
+  };
+}
+
+/**
+ * All-or-nothing on the withdrawn/pending legs: ANY unresolved leg price
+ * poisons both (a partial USD value would mis-state realized PnL). price<=0
+ * (incl. the negative-cache 0) counts as unresolved, as does a non-finite
+ * price (NaN slips past a bare `<= 0` check and would book a NaN realized).
+ */
+function usableExitPrices(
+  priceX: number | undefined,
+  priceY: number | undefined,
+): { readonly priceX: number; readonly priceY: number } | null {
+  const usableX = usablePrice(priceX);
+  const usableY = usablePrice(priceY);
+  return usableX === null || usableY === null ? null : { priceX: usableX, priceY: usableY };
+}
+
+interface ExitAtomics {
+  readonly withdrawnX: bigint;
+  readonly withdrawnY: bigint;
+  readonly pendingFeeX: bigint;
+  readonly pendingFeeY: bigint;
+}
+
+function parseExitAtomics(
+  withdrawnXAtomic: string,
+  withdrawnYAtomic: string,
+  pendingFeeXAtomic: string,
+  pendingFeeYAtomic: string,
+): ExitAtomics | null {
+  const withdrawnX = parseNonNegativeAtomic(withdrawnXAtomic);
+  const withdrawnY = parseNonNegativeAtomic(withdrawnYAtomic);
+  const pendingFeeX = parseNonNegativeAtomic(pendingFeeXAtomic);
+  const pendingFeeY = parseNonNegativeAtomic(pendingFeeYAtomic);
+  if (withdrawnX === null || withdrawnY === null || pendingFeeX === null || pendingFeeY === null) {
+    return null;
+  }
+  return { withdrawnX, withdrawnY, pendingFeeX, pendingFeeY };
+}
+
+export function priceExitLegs(
   withdrawnXAtomic: string,
   withdrawnYAtomic: string,
   pendingFeeXAtomic: string,
@@ -2509,27 +2662,22 @@ function priceExitLegs(
   priceX: number | undefined,
   priceY: number | undefined,
 ): PricedExitLegs {
-  // All-or-nothing on the withdrawn/pending legs: ANY unresolved leg
-  // price poisons both (a partial USD value would mis-state realized
-  // PnL). price<=0 (incl. the negative-cache 0) counts as unresolved,
-  // as does a non-finite price (NaN slips past a bare `<= 0` check and
-  // would book a NaN realized).
-  if (
-    priceX == null ||
-    !Number.isFinite(priceX) ||
-    priceX <= 0 ||
-    priceY == null ||
-    !Number.isFinite(priceY) ||
-    priceY <= 0
-  ) {
+  const prices = usableExitPrices(priceX, priceY);
+  const atomics = parseExitAtomics(
+    withdrawnXAtomic,
+    withdrawnYAtomic,
+    pendingFeeXAtomic,
+    pendingFeeYAtomic,
+  );
+  if (prices === null || atomics === null) {
     return { withdrawnUsd: null, pendingFeeUsd: null };
   }
   const withdrawnUsd =
-    atomicToUnits(BigInt(withdrawnXAtomic), decimalsX) * priceX +
-    atomicToUnits(BigInt(withdrawnYAtomic), decimalsY) * priceY;
+    atomicToUnits(atomics.withdrawnX, decimalsX) * prices.priceX +
+    atomicToUnits(atomics.withdrawnY, decimalsY) * prices.priceY;
   const pendingFeeUsd =
-    atomicToUnits(BigInt(pendingFeeXAtomic), decimalsX) * priceX +
-    atomicToUnits(BigInt(pendingFeeYAtomic), decimalsY) * priceY;
+    atomicToUnits(atomics.pendingFeeX, decimalsX) * prices.priceX +
+    atomicToUnits(atomics.pendingFeeY, decimalsY) * prices.priceY;
   if (!Number.isFinite(withdrawnUsd) || !Number.isFinite(pendingFeeUsd)) {
     return { withdrawnUsd: null, pendingFeeUsd: null };
   }
@@ -2584,6 +2732,27 @@ function nativeDirectLegUsd(input: {
   if (price === null) return null;
   const usd = atomicToUnits(netDelta, 9) * price;
   return Number.isFinite(usd) && usd >= 0 ? usd : null;
+}
+
+/**
+ * Native SOL returned by the close OUTSIDE a SOL pool leg: position/bin/ATA
+ * rent refund minus exit tx fees (and excluding same-mint swept SOL rewards).
+ * On a non-SOL pool this is the matching return leg for the entry's native
+ * SOL overhead; including it in gross withdrawal keeps the ledger symmetric
+ * with `directLegProceedsUsd` and the entry rent subtraction. On a SOL pool
+ * the SOL leg's native delta already contains it, so this adds 0.
+ */
+export function nonSolNativeExitExtraUsd(input: {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly beforeNativeSol: bigint | null;
+  readonly afterNativeSol: bigint | null;
+  readonly solSnapshotAtomic: string;
+  readonly solPriceUsd: number | undefined;
+  readonly solRewardAtomic?: string | undefined;
+}): number | null {
+  if (input.tokenXMint === SOL_MINT || input.tokenYMint === SOL_MINT) return 0;
+  return nativeDirectLegUsd(input);
 }
 
 /** USD of one withdrawn leg when it is direct cash (allowlisted stablecoin), else 0. Null when unpriceable/unmeasured. */
@@ -4466,10 +4635,52 @@ export const makeAdapterLive = (
         return snapshot.held.get(mintAddress)?.amountAtomic ?? 0n;
       }
 
-      function readTokenBalance(mintAddress: string): Effect.Effect<bigint, Error> {
+      /**
+       * Fresh point-in-time SPL balance for one mint across BOTH token
+       * programs. Deliberately bypasses the snapshot/balance caches: mutation
+       * accounting needs the chain value at this exact instant (a stale
+       * pre-tx value served again post-tx measures an exact-zero delta).
+       */
+      function readTokenBalanceOnChain(mint: PublicKey): Effect.Effect<bigint, Error> {
         return Effect.gen(function* () {
           const activeWallet = wallet;
           if (!activeWallet) return 0n;
+          // BR5: unparsed read + local unpack (165 B/account on the wire vs
+          // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
+          // Query each token program by `{ programId }` and filter the mint
+          // locally: web3.js serializes a filter containing `mint` as
+          // `{ mint }` only (dropping programId), so passing `{ mint, programId }`
+          // in the loop fetched the SAME accounts twice and double-counted the
+          // balance (legacy-only or Token-2022-only both read 2x). Accounts
+          // partition by owner program, so summing both reads counts each once.
+          let total = 0n;
+          for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+            const accounts = yield* rpcCall((conn) =>
+              conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
+            );
+            for (const account of accounts.value) {
+              // Only accept accounts owned by this iteration's program: a
+              // misbehaving RPC that ignores the filter must not double-count.
+              if (!account.account.owner.equals(programId)) continue;
+              try {
+                const unpacked = unpackAccount(
+                  account.pubkey,
+                  account.account,
+                  account.account.owner,
+                );
+                if (unpacked.mint.equals(mint)) total += unpacked.amount;
+              } catch {
+                // Foreign/corrupt account shape for another mint — skip.
+              }
+            }
+          }
+          return total;
+        });
+      }
+
+      function readTokenBalance(mintAddress: string): Effect.Effect<bigint, Error> {
+        return Effect.gen(function* () {
+          if (!wallet) return 0n;
           // Validate the mint before the snapshot shortcut: an absent mint in
           // a fresh snapshot is a real zero balance only for a valid pubkey;
           // malformed strings must still fail like the RPC path did.
@@ -4481,31 +4692,7 @@ export const makeAdapterLive = (
           if (fromSnapshot !== undefined) return fromSnapshot;
           const cached = tokenBalanceCache.get(mintAddress);
           if (cached && cached.expiresAt > Date.now()) return cached.value;
-          // BR5: unparsed read + local unpack (165 B/account on the wire vs
-          // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
-          // BOTH token programs: a bare `{ mint }` filter defaults to the
-          // legacy Token Program, so Token-2022 holdings (e.g. a prep swap's
-          // output mint) read as zero — prep deltas then booked a $0 fill
-          // and poisoned entry overhead to null. Accounts partition by
-          // owner program, so summing both reads cannot double-count.
-          let total = 0n;
-          for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-            const accounts = yield* rpcCall((conn) =>
-              conn.getTokenAccountsByOwner(activeWallet.publicKey, { mint, programId }),
-            );
-            for (const account of accounts.value) {
-              try {
-                const unpacked = unpackAccount(
-                  account.pubkey,
-                  account.account,
-                  account.account.owner,
-                );
-                if (unpacked.mint.equals(mint)) total += unpacked.amount;
-              } catch {
-                // Foreign/corrupt account shape under this mint filter — skip.
-              }
-            }
-          }
+          const total = yield* readTokenBalanceOnChain(mint);
           tokenBalanceCache.set(mintAddress, {
             value: total,
             expiresAt: Date.now() + WALLET_BALANCE_CACHE_TTL_MS,
@@ -5440,18 +5627,22 @@ export const makeAdapterLive = (
         });
       }
 
+      function fetchConfirmedTransaction(signature: string) {
+        return rpcCall((conn) =>
+          conn.getTransaction(signature, {
+            commitment: "confirmed",
+            maxSupportedTransactionVersion: 0,
+          }),
+        );
+      }
+
       function getConfirmedSwapOutput(
         signature: string,
       ): Effect.Effect<{ outputAtomic: bigint; feeAtomic: bigint } | null, Error> {
         return Effect.gen(function* () {
           if (!wallet) return null;
           const walletKey = wallet.publicKey;
-          const response = yield* rpcCall((conn) =>
-            conn.getTransaction(signature, {
-              commitment: "confirmed",
-              maxSupportedTransactionVersion: 0,
-            }),
-          );
+          const response = yield* fetchConfirmedTransaction(signature);
           if (!response || !response.meta) return null;
 
           const message = response.transaction.message;
@@ -5472,6 +5663,29 @@ export const makeAdapterLive = (
             response.meta.postBalances[walletIndex],
             response.meta.fee,
           );
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
+      }
+
+      /**
+       * On-chain tx fee (`meta.fee`, incl. priority fee) for a confirmed swap,
+       * independent of the wallet's native-SOL delta. Entry-prep swaps spend
+       * SOL or USDC to BUY pool tokens, so their native balance always
+       * decreases (input and/or fee) — `getConfirmedSwapOutput` rejects that
+       * non-positive delta and returns null, which made every prep swap's
+       * `feeUsd` null and poisoned entry overhead to NULL on every funded
+       * entry. Settlement swaps still use `getConfirmedSwapOutput` (they
+       * output SOL, positive delta).
+       */
+      function getConfirmedSwapFee(
+        signature: string,
+      ): Effect.Effect<{ feeAtomic: bigint } | null, Error> {
+        return Effect.gen(function* () {
+          if (!wallet) return null;
+          const response = yield* fetchConfirmedTransaction(signature);
+          if (!response || !response.meta) return null;
+          const fee = response.meta.fee;
+          if (!Number.isFinite(fee) || fee < 0) return null;
+          return { feeAtomic: BigInt(Math.trunc(fee)) };
         }).pipe(Effect.catch(() => Effect.succeed(null)));
       }
 
@@ -5930,58 +6144,127 @@ export const makeAdapterLive = (
         });
       }
 
-      function readPreCloseSnapshot() {
-        return Effect.all(
-          {
-            held: cachedWalletHoldings.pipe(Effect.catch(() => Effect.succeed(null))),
-            nativeSol: readNativeSolBalance({ force: true }).pipe(
-              Effect.catch(() => Effect.succeed(null)),
-            ),
-          },
-          { concurrency: "unbounded" },
-        ).pipe(
-          Effect.timeout(Duration.millis(2000)),
-          Effect.catch(() => Effect.succeed({ held: null, nativeSol: null })),
-        );
+      interface DeltaMint {
+        readonly mint: string;
+        readonly decimals: number;
       }
 
-      function readPostCloseSnapshot() {
+      interface WalletDeltaSnapshot {
+        readonly held: ReadonlyMap<
+          string,
+          { readonly amountAtomic: bigint; readonly decimals: number }
+        > | null;
+        readonly nativeSol: bigint | null;
+      }
+
+      /**
+       * Mints needed to measure one mutation's wallet delta. Native SOL is
+       * always read (rent/fee); an SPL leg with a zero deposit cannot spend
+       * that mint so the entry path does not touch its holdings.
+       */
+      function entrySnapshotMints(input: {
+        readonly tokenXMint: string;
+        readonly tokenYMint: string;
+        readonly decimalsX: number;
+        readonly decimalsY: number;
+        readonly depositXAtomic: string;
+        readonly depositYAtomic: string;
+      }): DeltaMint[] {
+        const mints: DeltaMint[] = [];
+        if (input.tokenXMint !== SOL_MINT && !depositAtomicNormalizesToZero(input.depositXAtomic)) {
+          mints.push({ mint: input.tokenXMint, decimals: input.decimalsX });
+        }
+        if (input.tokenYMint !== SOL_MINT && !depositAtomicNormalizesToZero(input.depositYAtomic)) {
+          mints.push({ mint: input.tokenYMint, decimals: input.decimalsY });
+        }
+        return mints;
+      }
+
+      function exitSnapshotMints(
+        tokenXMint: string,
+        tokenYMint: string,
+        decimalsX: number,
+        decimalsY: number,
+      ): DeltaMint[] {
+        const mints: DeltaMint[] = [];
+        if (tokenXMint !== SOL_MINT) mints.push({ mint: tokenXMint, decimals: decimalsX });
+        if (tokenYMint !== SOL_MINT && tokenYMint !== tokenXMint) {
+          mints.push({ mint: tokenYMint, decimals: decimalsY });
+        }
+        return mints;
+      }
+
+      /**
+       * Fresh wallet delta snapshot for entry/exit accounting: ONLY the
+       * relevant non-SOL pool mints (both token programs) + a FORCED native
+       * SOL read. Each branch has its own deadline and failure fallback so a
+       * slow SPL/mint read can never null out a native-SOL delta (and vice
+       * versa). It never serves the cached wallet snapshot, balance caches,
+       * or the degraded SOL-only holdings map — a pre-tx cache value served
+       * post-tx would measure an exact-zero delta (field FAUCAT/SOL) and new
+       * mint decimals / full-holdings failures previously timed out inside
+       * the old 2s pre-close wrapper, nulling single-sided-Y entry overhead.
+       */
+      function readWalletDeltaSnapshot(
+        mints: ReadonlyArray<DeltaMint>,
+      ): Effect.Effect<WalletDeltaSnapshot, never> {
+        const uniqueMints = mints.filter(
+          (entry, index) => mints.findIndex((other) => other.mint === entry.mint) === index,
+        );
+        const nativeSolEffect = readNativeSolBalance({ force: true }).pipe(
+          Effect.map((value): bigint | null => value),
+          Effect.catch(() => Effect.succeed(null)),
+          Effect.timeoutOrElse({
+            duration: 20_000,
+            orElse: () => Effect.succeed(null),
+          }),
+        );
+        const heldEffect: Effect.Effect<
+          ReadonlyMap<string, { readonly amountAtomic: bigint; readonly decimals: number }> | null,
+          never
+        > =
+          uniqueMints.length === 0
+            ? Effect.succeed(
+                new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
+              )
+            : Effect.all(
+                uniqueMints.map((entry) =>
+                  readTokenBalanceOnChain(new PublicKey(entry.mint)).pipe(
+                    Effect.map(
+                      (amountAtomic) =>
+                        [entry.mint, { amountAtomic, decimals: entry.decimals }] as const,
+                    ),
+                  ),
+                ),
+                { concurrency: "unbounded" },
+              ).pipe(
+                Effect.map(
+                  (entries) =>
+                    new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(
+                      entries,
+                    ),
+                ),
+                Effect.catch(() => Effect.succeed(null)),
+                Effect.timeoutOrElse({
+                  duration: 20_000,
+                  orElse: () => Effect.succeed(null),
+                }),
+              );
         return Effect.all(
-          {
-            held: readWalletHoldingsRaw().pipe(Effect.catch(() => Effect.succeed(null))),
-            // FORCED: the pre-close snapshot's forced read populated the 30s
-            // native-balance cache with the PRE-close balance, so a cached
-            // post-close read returns that same value and the SOL withdrawal
-            // leg measures an exact-zero delta ($0 booked for the SOL leg —
-            // field-verified 2026-12-12 on a FAUCAT/SOL close). The entry
-            // path invalidates explicitly before measuring; here the read
-            // itself must bypass the cache. Entry-overhead measurement
-            // shares this reader and wants the same fresh post-mutation read.
-            nativeSol: readNativeSolBalance({ force: true }).pipe(
-              Effect.catch(() => Effect.succeed(null)),
-            ),
-          },
+          { held: heldEffect, nativeSol: nativeSolEffect },
           { concurrency: "unbounded" },
-        ).pipe(
-          Effect.timeout(Duration.millis(20000)),
-          Effect.catch(() => Effect.succeed({ held: null, nativeSol: null })),
         );
       }
 
       /**
-       * Entry cost basis measurement, symmetric with the exit's: one wallet
-       * snapshot after the confirmed entry, then the same delta math. Extracted
-       * from `enterPosition` so the entry generator stays within its complexity
-       * budget and this measurement has exactly one place to be reviewed.
+       * Entry cost basis measurement, symmetric with the exit's: one fresh
+       * wallet delta snapshot after the confirmed entry, then the same delta
+       * math. Extracted from `enterPosition` so the entry generator stays
+       * within its complexity budget and this measurement has exactly one
+       * place to be reviewed.
        */
       function measureEntryOverhead(input: {
-        readonly before: {
-          readonly held: ReadonlyMap<
-            string,
-            { readonly amountAtomic: bigint; readonly decimals: number }
-          > | null;
-          readonly nativeSol: bigint | null;
-        };
+        readonly before: WalletDeltaSnapshot;
         readonly tokenXMint: string;
         readonly tokenYMint: string;
         readonly decimalsX: number;
@@ -5993,16 +6276,23 @@ export const makeAdapterLive = (
         readonly positionPubKey: string;
       }) {
         return Effect.gen(function* () {
-          const after = yield* readPostCloseSnapshot();
-          // Rent is charged in SOL even on a forced single-sided entry whose
-          // SOL leg carries price 0, so resolve SOL/USD whenever a leg is SOL.
-          const needsSolPrice = input.tokenXMint === SOL_MINT || input.tokenYMint === SOL_MINT;
-          const solPriceUsd = needsSolPrice
-            ? yield* fetchTokenPrices([SOL_MINT]).pipe(
-                Effect.map((prices) => prices[SOL_MINT] ?? 0),
-                Effect.catch(() => Effect.succeed(0)),
-              )
-            : 0;
+          const after = yield* readWalletDeltaSnapshot(
+            entrySnapshotMints({
+              tokenXMint: input.tokenXMint,
+              tokenYMint: input.tokenYMint,
+              decimalsX: input.decimalsX,
+              decimalsY: input.decimalsY,
+              depositXAtomic: input.depositXAtomic,
+              depositYAtomic: input.depositYAtomic,
+            }),
+          );
+          // Rent is ALWAYS charged in SOL, so resolve SOL/USD even on a pool
+          // with no SOL leg (rent/tx fee still enter overhead via the native
+          // SOL delta). Missing price stays 0 → computeEntryOverheadUsd null.
+          const solPriceUsd = yield* fetchTokenPrices([SOL_MINT], { useFallback: false }).pipe(
+            Effect.map((prices) => prices[SOL_MINT] ?? 0),
+            Effect.catch(() => Effect.succeed(0)),
+          );
           const overhead = computeEntryOverheadUsd({
             beforeHeld: input.before.held,
             afterHeld: after.held,
@@ -6021,6 +6311,13 @@ export const makeAdapterLive = (
           if (overhead === null) {
             logger.warn(
               `[entry] cost basis unmeasured for ${input.positionPubKey} — realized PnL on this position stays gross of rent`,
+              {
+                beforeNativeSolRead: input.before.nativeSol !== null,
+                afterNativeSolRead: after.nativeSol !== null,
+                beforeHeldRead: input.before.held !== null,
+                afterHeldRead: after.held !== null,
+                solPriceUsd,
+              },
             );
           }
           return overhead;
@@ -6190,8 +6487,26 @@ export const makeAdapterLive = (
             solRewardAtomic: directLeg.solRewardAtomic,
             sweptRewards,
           });
+          const nativeExtraUsd = nonSolNativeExitExtraUsd({
+            tokenXMint,
+            tokenYMint,
+            beforeNativeSol: directLeg.beforeNativeSol,
+            afterNativeSol: directLeg.afterNativeSol,
+            solSnapshotAtomic: directLeg.solSnapshotAtomic,
+            solPriceUsd: prices[SOL_MINT],
+            solRewardAtomic: directLeg.solRewardAtomic,
+          });
+          const grossWithdrawnUsd =
+            legs.withdrawnUsd === null || nativeExtraUsd === null
+              ? null
+              : legs.withdrawnUsd + nativeExtraUsd;
           return {
-            withdrawnUsd: legs.withdrawnUsd,
+            grossWithdrawnUsd:
+              grossWithdrawnUsd !== null &&
+              Number.isFinite(grossWithdrawnUsd) &&
+              grossWithdrawnUsd >= 0
+                ? grossWithdrawnUsd
+                : null,
             pendingFeeUsd: legs.pendingFeeUsd,
             sweptRewards,
             directLegProceedsUsd,
@@ -6200,7 +6515,7 @@ export const makeAdapterLive = (
           Effect.catch(() =>
             Effect.succeed({
               // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-              withdrawnUsd: null as number | null,
+              grossWithdrawnUsd: null as number | null,
               // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
               pendingFeeUsd: null as number | null,
               // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -7261,10 +7576,21 @@ export const makeAdapterLive = (
             const actualSolBalance = yield* readNativeSolBalance({ force: true });
             yield* requireEntryGas(actualSolBalance, requiredLamports, poolAddress);
 
-            // Wallet baseline for the measured entry cost. Same reader the exit
-            // uses (cache-backed holdings + forced native SOL), so the two sides
-            // of realized PnL are measured identically.
-            const preEntry = yield* readPreCloseSnapshot();
+            // Fresh wallet baseline for the measured entry cost: only the
+            // deposited non-SOL mints (both token programs) + forced native
+            // SOL — never the cached/degraded wallet snapshot, and never the
+            // full-holdings enumeration whose mint-decimal/price lookups used
+            // to time out under the old 2s wrapper.
+            const preEntry = yield* readWalletDeltaSnapshot(
+              entrySnapshotMints({
+                tokenXMint: pool.tokenX,
+                tokenYMint: pool.tokenY,
+                decimalsX: tokenXDecimals,
+                decimalsY: tokenYDecimals,
+                depositXAtomic: depositXAtomic.toString(),
+                depositYAtomic: depositYAtomic.toString(),
+              }),
+            );
 
             tx.feePayer = wallet.publicKey;
             const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
@@ -7428,17 +7754,18 @@ export const makeAdapterLive = (
               rewardTwoAtomic,
             );
 
-            // Pre-close wallet holdings WITHOUT pricing (a price lookup must not
-            // delay broadcasting an exit) and a FORCED native-SOL read (bypasses
-            // the 30s cache so the measured delta covers only the close window).
-            // The SPL holdings baseline comes from the 30s cache: the scan cycle
-            // populates it at the top of every pass, so it is already fresh and
-            // returns instantly — a live `getParsedTokenAccountsByOwner` here is
-            // exactly what times out on a degraded RPC and silently falls back
-            // to the known-understating SDK snapshot (the phantom-loss path).
-            // A cache miss still re-fetches and stays bounded by the short
-            // deadline, so the exit is never postponed.
-            const preClose = yield* readPreCloseSnapshot();
+            // Pre-close wallet baseline on ONLY the pool's non-SOL mints (both
+            // token programs) + FORCED native SOL, no price lookups. A timed
+            // out / degraded cached snapshot must not become a fake empty
+            // holdings map (which overstated withdrawals), and the per-mint
+            // SPL read is decoupled from the native SOL deadline.
+            const exitMints = exitSnapshotMints(
+              tokenXMint,
+              tokenYMint,
+              dlmm.tokenX.mint.decimals,
+              dlmm.tokenY.mint.decimals,
+            );
+            const preClose = yield* readWalletDeltaSnapshot(exitMints);
             const beforeHeld = preClose.held;
             const beforeNativeSol = preClose.nativeSol;
 
@@ -7493,7 +7820,7 @@ export const makeAdapterLive = (
             // slow read here only delays the accounting (never the exit) — give
             // it a generous deadline so the measured delta survives a degraded
             // RPC instead of silently booking the understating snapshot.
-            const afterSnapshot = yield* readPostCloseSnapshot();
+            const afterSnapshot = yield* readWalletDeltaSnapshot(exitMints);
             const { withdrawnXAtomic, withdrawnYAtomic, withdrawnXMeasured, withdrawnYMeasured } =
               settleMeasuredWithdrawals(
                 beforeHeld,
@@ -7544,22 +7871,11 @@ export const makeAdapterLive = (
             // above. Subtracting it here keeps both sides of realized PnL
             // deposit-only: a dead-flat round trip books ~0, not +rent. Absent
             // (legacy rows / unmeasured entry) subtracts nothing.
-            const rawOverheadUsd = options?.entryOverheadUsd;
-            const entryOverheadUsd =
-              rawOverheadUsd !== undefined && Number.isFinite(rawOverheadUsd) && rawOverheadUsd > 0
-                ? rawOverheadUsd
-                : 0;
-            const grossWithdrawnUsd = accounting.withdrawnUsd;
-            // Gross below the measured overhead: the net difference is
-            // negative and `netWithdrawnUsd` would floor it to a $0 leg,
-            // booking a full-deposit loss from inconsistent measurements.
-            // Both-legs-or-NULL — resolve to null and keep the gross figure
-            // + overhead in the result for the audit trail (the ledger ALSO
-            // gates on this pair for results that bypass this adapter).
-            const withdrawnUsd =
-              grossWithdrawnUsd !== null && grossWithdrawnUsd < entryOverheadUsd
-                ? null
-                : netWithdrawnUsd(grossWithdrawnUsd, entryOverheadUsd);
+            const grossWithdrawnUsd = accounting.grossWithdrawnUsd;
+            const { entryOverheadUsd, withdrawnUsd } = applyExitEntryOverhead(
+              grossWithdrawnUsd,
+              options?.entryOverheadUsd,
+            );
 
             return {
               txSignature: txSignatures[0] ?? "batch-confirmed",
@@ -8360,6 +8676,17 @@ export const makeAdapterLive = (
               Effect.fail(
                 new AdapterError({
                   message: `getConfirmedSwapOutput failed: ${String(err)}`,
+                  cause: err,
+                }),
+              ),
+            ),
+          ),
+        getConfirmedSwapFee: (signature) =>
+          getConfirmedSwapFee(signature).pipe(
+            Effect.catch((err) =>
+              Effect.fail(
+                new AdapterError({
+                  message: `getConfirmedSwapFee failed: ${String(err)}`,
                   cause: err,
                 }),
               ),

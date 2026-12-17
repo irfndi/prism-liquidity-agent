@@ -320,8 +320,7 @@ describe("EntryPrepService", () => {
           return Effect.succeed(`sig-${prepared.quote.request.outputMint}`);
         },
         // meta.fee evidence: 10,000 lamports × $150 SOL = $0.0015 per swap.
-        getConfirmedSwapOutput: () =>
-          Effect.succeed({ outputAtomic: 1_000_000_000n, feeAtomic: 10_000n }),
+        getConfirmedSwapFee: () => Effect.succeed({ feeAtomic: 10_000n }),
       },
       false,
       "live",
@@ -391,8 +390,7 @@ describe("EntryPrepService", () => {
           balances.set(prepared.quote.request.outputMint, 949_067_288n);
           return Effect.succeed("5uYFQvMyPrepSig");
         },
-        getConfirmedSwapOutput: () =>
-          Effect.succeed({ outputAtomic: 949_067_288n, feeAtomic: 10_000n }),
+        getConfirmedSwapFee: () => Effect.succeed({ feeAtomic: 10_000n }),
       },
       false,
       "live",
@@ -467,8 +465,7 @@ describe("EntryPrepService", () => {
           balances[mint] = 10_000_000_000n;
           return Effect.succeed(`sig-${mint}`);
         },
-        getConfirmedSwapOutput: () =>
-          Effect.succeed({ outputAtomic: 1_000_000_000n, feeAtomic: 10_000n }),
+        getConfirmedSwapFee: () => Effect.succeed({ feeAtomic: 10_000n }),
       },
       true,
     );
