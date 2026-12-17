@@ -43,6 +43,42 @@ export interface TpLadderConfig {
   readonly invalidationStopPct: number;
 }
 
+interface RawRung {
+  readonly targetPrice: number;
+  readonly fraction: number;
+}
+
+function isPositiveFinite(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
+}
+
+function isValidInvalidationStopPct(pct: number): boolean {
+  // Accepted config boundaries: 0 (stop at entry) and 1 (no positive-price
+  // invalidation) are valid — normal-lane TP must survive TRAILING_STOP_PCT
+  // 0/1. Negative or >1 percentages would put the stop above entry / below 0.
+  return Number.isFinite(pct) && pct >= 0 && pct <= 1;
+}
+
+function normalizeRungs(rawRungs: ReadonlyArray<RawRung>): TpLadder | null {
+  const sorted = [...rawRungs].sort((a, b) => a.targetPrice - b.targetPrice);
+  const total = sorted.reduce((sum, rung) => sum + rung.fraction, 0);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  // Renormalize so the ladder never scales out more than the whole position.
+  const scale = total > 1 ? 1 / total : 1;
+  const rungs: TpRung[] = sorted.map((rung) => ({
+    targetPrice: rung.targetPrice,
+    fraction: rung.fraction * scale,
+  }));
+  const totalFraction = rungs.reduce((sum, rung) => sum + rung.fraction, 0);
+  return { rungs, totalFraction };
+}
+
+function buildRung(entryPrice: number, pct: number, fraction: number): RawRung | null {
+  if (!isPositiveFinite(pct) || !isPositiveFinite(fraction)) return null;
+  const targetPrice = entryPrice * (1 + pct);
+  return isPositiveFinite(targetPrice) ? { targetPrice, fraction } : null;
+}
+
 /**
  * Build a TP ladder + invalidation price for a fallen-angel entry.
  * - rungs are entry × (1 + rungPct), in ascending order.
@@ -50,38 +86,30 @@ export interface TpLadderConfig {
  *   never exceeds 1 (excess is trimmed, not silently dropped from the middle).
  * - invalidationPrice = entry × (1 − invalidationStopPct).
  * Returns null when the config is empty (no rungs) or entry is non-positive.
+ * Malformed rungs/fractions/invalidation inputs return null fail-closed
+ * instead of fabricating a below-entry target or negative scale-out.
  */
 export function buildTpLadder(
   entryPrice: number,
   config: TpLadderConfig,
 ): { readonly ladder: TpLadder; readonly invalidationPrice: number } | null {
-  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return null;
+  if (!isPositiveFinite(entryPrice)) return null;
+  if (!isValidInvalidationStopPct(config.invalidationStopPct)) return null;
   const rungCount = Math.min(config.rungs.length, config.fractions.length);
   if (rungCount === 0) return null;
 
   // Pair each rung pct with its fraction BEFORE sorting, so an unsorted
   // input keeps each fraction attached to the target it belongs to.
-  const pairs: Array<{ pct: number; fraction: number }> = config.rungs
-    .slice(0, rungCount)
-    .map((pct, i) => ({ pct, fraction: config.fractions[i]! }));
-  pairs.sort((a, b) => a.pct - b.pct);
-  const rawRungs: Array<{ targetPrice: number; fraction: number }> = pairs.map((pair) => ({
-    targetPrice: entryPrice * (1 + pair.pct),
-    fraction: pair.fraction,
-  }));
-
-  const total = rawRungs.reduce((sum, rung) => sum + rung.fraction, 0);
-  // Renormalize so the ladder never scales out more than the whole position
-  // (rebuild — fields are readonly, mutation is not allowed).
-  const scale = total > 1 ? 1 / total : 1;
-  const rungs: TpRung[] = rawRungs.map((rung) => ({
-    targetPrice: rung.targetPrice,
-    fraction: rung.fraction * scale,
-  }));
-
+  const rawRungs: RawRung[] = [];
+  for (let i = 0; i < rungCount; i++) {
+    const rung = buildRung(entryPrice, config.rungs[i]!, config.fractions[i]!);
+    if (rung === null) return null;
+    rawRungs.push(rung);
+  }
+  const ladder = normalizeRungs(rawRungs);
+  if (ladder === null) return null;
   const invalidationPrice = entryPrice * (1 - config.invalidationStopPct);
-  const totalFraction = rungs.reduce((sum, rung) => sum + rung.fraction, 0);
-  return { ladder: { rungs, totalFraction }, invalidationPrice };
+  return { ladder, invalidationPrice };
 }
 
 export type TpLadderActionStatus = "none" | "tp" | "invalidation";
@@ -137,24 +165,37 @@ export function serializeTpLadder(ladder: TpLadder | undefined): string | null {
   return JSON.stringify(ladder);
 }
 
+function readFinitePositiveNumber<T>(value: T): number | null {
+  if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+  // SAFETY: The toString guard establishes a primitive number; finite/positive check follows.
+  const num = value as number;
+  return isPositiveFinite(num) ? num : null;
+}
+
+function readPersistedRung<T>(value: T): RawRung | null {
+  if (Object.prototype.toString.call(value) !== "[object Object]") return null;
+  // SAFETY: The toString guard confirms a plain record; its fields are validated below.
+  const record = value as { targetPrice?: unknown; fraction?: unknown };
+  const targetPrice = readFinitePositiveNumber(record.targetPrice);
+  if (targetPrice === null) return null;
+  const fraction = readFinitePositiveNumber(record.fraction);
+  if (fraction === null) return null;
+  return { targetPrice, fraction };
+}
+
 /** Parse a persisted ladder JSON string back into a TpLadder (or null). */
 export function parseTpLadder(raw: string | null | undefined): TpLadder | null {
   if (!raw) return null;
   try {
-    // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-    const parsed = JSON.parse(raw) as { rungs?: Array<{ targetPrice: number; fraction: number }> };
-    if (!Array.isArray(parsed.rungs) || parsed.rungs.length === 0) return null;
-    const rungs = parsed.rungs
-      .filter(
-        (rung) =>
-          Number.isFinite(rung.targetPrice) &&
-          Number.isFinite(rung.fraction) &&
-          rung.targetPrice > 0 &&
-          rung.fraction > 0,
-      )
-      .map((rung) => ({ targetPrice: rung.targetPrice, fraction: rung.fraction }));
-    if (rungs.length === 0) return null;
-    return { rungs, totalFraction: rungs.reduce((sum, r) => sum + r.fraction, 0) };
+    // SAFETY: JSON.parse output is narrowed to an object shape; rungs are validated by readPersistedRung.
+    const parsed = JSON.parse(raw) as { rungs?: unknown };
+    if (!Array.isArray(parsed.rungs)) return null;
+    const rungs: RawRung[] = [];
+    for (const rung of parsed.rungs) {
+      const read = readPersistedRung(rung);
+      if (read !== null) rungs.push(read);
+    }
+    return rungs.length === 0 ? null : normalizeRungs(rungs);
   } catch {
     return null;
   }

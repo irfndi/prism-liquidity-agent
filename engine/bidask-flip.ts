@@ -110,7 +110,7 @@ function feeBlockReason(facts: BidaskFlipFacts): string | null {
 function drawdownBlockReason(facts: BidaskFlipFacts): string | null {
   if (!(facts.maxDrawdown24hPct > 0)) return null;
   const change = facts.known24hPriceChangePct;
-  if (change === null || !Number.isFinite(change)) return null;
+  if (change === null || !Number.isFinite(change)) return "24h price change unmeasured";
   if (change > -facts.maxDrawdown24hPct) return null;
   return `falling knife: known 24h change ${(change * 100).toFixed(1)}%`;
 }

@@ -208,6 +208,33 @@ describe("getDexscreenerPoolStats", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps normalized cache entries isolated per baseUrl endpoint", async () => {
+    const responseWith = (volume: number, tvl: number, priceUsd: string) =>
+      new Response(
+        JSON.stringify({
+          pairs: [{ volume: { h24: volume }, liquidity: { usd: tvl }, priceUsd, priceNative: "1" }],
+        }),
+        { status: 200 },
+      );
+    const fetchA = vi.fn(() => Promise.resolve(responseWith(1_000, 100_000, "1.0")));
+    const fetchB = vi.fn(() => Promise.resolve(responseWith(2_000, 200_000, "2.0")));
+    const first = await getDexscreenerPoolStats("EndpointPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      baseUrl: "https://endpoint-a.example",
+      fetchImpl: fetchA,
+    });
+    const second = await getDexscreenerPoolStats("EndpointPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      baseUrl: "https://endpoint-b.example",
+      fetchImpl: fetchB,
+    });
+    expect(first?.volume24hUsd).toBe(1_000);
+    expect(second?.volume24hUsd).toBe(2_000);
+    expect(second?.tvlUsd).toBe(200_000);
+    expect(fetchA).toHaveBeenCalledTimes(1);
+    expect(fetchB).toHaveBeenCalledTimes(1);
+  });
+
   it("honors a baseUrl override for the constructed pool path", async () => {
     const fetchImpl = vi.fn(() =>
       Promise.resolve(new Response(JSON.stringify(LIVE_RESPONSE), { status: 200 })),

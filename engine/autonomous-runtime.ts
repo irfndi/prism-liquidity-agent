@@ -1591,6 +1591,47 @@ function sweepFeeUsdFromEvents(events: ReadonlyArray<StoredPositionEventView>): 
   return total;
 }
 
+/** Priced exit-sweep rewards credited AFTER realized (inside the sale total, not prior fees). */
+function sweepRewardUsdFromEvents(events: ReadonlyArray<StoredPositionEventView>): number {
+  let total = 0;
+  for (const event of events) {
+    if (event.event !== "CLAIM" || storedEventKind(event.metadata) !== "exit_sweep_reward")
+      continue;
+    if (event.valueUsd !== null && Number.isFinite(event.valueUsd)) total += event.valueUsd;
+  }
+  return total;
+}
+
+interface PriorCumulatives {
+  readonly priorFeesUsd: number;
+  readonly priorRewardsUsd: number;
+}
+
+/**
+ * Split the post-sweep cumulatives back into their PRIOR values. The exit
+ * sweeps are already inside the exit withdrawal / settlement sale proceeds,
+ * and the ledger credits them into the cumulatives only after booking;
+ * adding the full lifetime totals to sale-derived proceeds double-counts the
+ * sweep. (The audit/actualization residual still subtracts the swept FEE
+ * from fees — it rides inside withdrawnNetUsd — while swept REWARDS stay in
+ * cumulativeRewardsClaimedUsd because withdrawnNetUsd excludes LM rewards.)
+ */
+function priorCumulativesFromEvents(
+  position: {
+    readonly cumulativeFeesClaimedUsd: number;
+    readonly cumulativeRewardsClaimedUsd: number;
+  },
+  events: ReadonlyArray<StoredPositionEventView>,
+): PriorCumulatives {
+  return {
+    priorFeesUsd: Math.max(0, position.cumulativeFeesClaimedUsd - sweepFeeUsdFromEvents(events)),
+    priorRewardsUsd: Math.max(
+      0,
+      position.cumulativeRewardsClaimedUsd - sweepRewardUsdFromEvents(events),
+    ),
+  };
+}
+
 /**
  * Residual modeled costs that make the audit identity exact for the actual:
  * `actual = withdrawnNet + priorFees + rewards − deposit − residual`.
@@ -1621,75 +1662,67 @@ function settlementActualizationResidualUsd(input: {
  * already clears the threshold.
  */
 function planSettlementActualization(
-  db: DbApi,
   position: ActualizationPosition,
   settlementRealizedPnlUsd: number | null,
   exitSolPriceUsd: number | null | undefined,
-): Effect.Effect<SettlementActualizationPlan | null, never> {
+  events: ReadonlyArray<StoredPositionEventView>,
+  priorFeesUsd: number,
+): SettlementActualizationPlan | null {
   const bookedUsd = position.realizedPnlUsd;
-  if (bookedUsd === null || settlementRealizedPnlUsd === null) return Effect.succeed(null);
+  if (bookedUsd === null || settlementRealizedPnlUsd === null) return null;
   if (Math.abs(settlementRealizedPnlUsd - bookedUsd) <= SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD) {
-    return Effect.succeed(null);
+    return null;
   }
   const overheadUnknown =
     position.positionPubKey !== null && !hasMeasuredEntryOverhead(position.entryOverheadUsd);
-  if (overheadUnknown) return Effect.succeed(null);
-  return Effect.gen(function* () {
-    const events = yield* db
-      .getPositionEventsByPosition(position.positionId)
-      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<StoredPositionEventView>>([])));
-    const withdrawnNetUsd = firstExitWithdrawnNetUsd(events);
-    if (withdrawnNetUsd === null) return null;
-    const priorFeesUsd = Math.max(
-      0,
-      position.cumulativeFeesClaimedUsd - sweepFeeUsdFromEvents(events),
-    );
-    const residualModeledCostsUsd = settlementActualizationResidualUsd({
-      withdrawnNetUsd,
-      priorFeesUsd,
-      rewardsUsd: position.cumulativeRewardsClaimedUsd,
-      depositedUsd: position.depositedUsd,
-      actualRealizedUsd: settlementRealizedPnlUsd,
-    });
-    if (!Number.isFinite(residualModeledCostsUsd)) return null;
-    const toSol = computeRealizedPnlSol({
-      proceedsUsd: settlementRealizedPnlUsd + position.depositedUsd,
-      basisUsd: position.depositedUsd,
-      entrySolPriceUsd: position.entrySolPriceUsd,
-      exitSolPriceUsd,
-    });
-    // A negative residual means the sale beat the spot booking (price rose
-    // between close and sale, or the spot leg underpriced): the actual is
-    // still booked, but the fiction is flagged — never silently clamped.
-    const negativeResidual = residualModeledCostsUsd < -SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD;
-    const plan: SettlementActualizationPlan = {
-      fromUsd: bookedUsd,
-      toUsd: settlementRealizedPnlUsd,
-      fromSol: position.realizedPnlSol ?? null,
-      toSol,
-      residualModeledCostsUsd,
-      negativeResidual,
-    };
-    if (negativeResidual) {
-      logger.warn(
-        "[settlement-actualized-negative-residual] actualized realized implies negative modeled costs — booked as-is, identity residual flagged",
-        {
-          position: position.positionId,
-          fromUsd: plan.fromUsd,
-          toUsd: plan.toUsd,
-          residualModeledCostsUsd,
-        },
-      );
-    } else {
-      logger.info("[settlement-actualized] revising booked realized from confirmed sale proceeds", {
+  if (overheadUnknown) return null;
+  const withdrawnNetUsd = firstExitWithdrawnNetUsd(events);
+  if (withdrawnNetUsd === null) return null;
+  const residualModeledCostsUsd = settlementActualizationResidualUsd({
+    withdrawnNetUsd,
+    priorFeesUsd,
+    rewardsUsd: position.cumulativeRewardsClaimedUsd,
+    depositedUsd: position.depositedUsd,
+    actualRealizedUsd: settlementRealizedPnlUsd,
+  });
+  if (!Number.isFinite(residualModeledCostsUsd)) return null;
+  const toSol = computeRealizedPnlSol({
+    proceedsUsd: settlementRealizedPnlUsd + position.depositedUsd,
+    basisUsd: position.depositedUsd,
+    entrySolPriceUsd: position.entrySolPriceUsd,
+    exitSolPriceUsd,
+  });
+  // A negative residual means the sale beat the spot booking (price rose
+  // between close and sale, or the spot leg underpriced): the actual is
+  // still booked, but the fiction is flagged — never silently clamped.
+  const negativeResidual = residualModeledCostsUsd < -SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD;
+  const plan: SettlementActualizationPlan = {
+    fromUsd: bookedUsd,
+    toUsd: settlementRealizedPnlUsd,
+    fromSol: position.realizedPnlSol ?? null,
+    toSol,
+    residualModeledCostsUsd,
+    negativeResidual,
+  };
+  if (negativeResidual) {
+    logger.warn(
+      "[settlement-actualized-negative-residual] actualized realized implies negative modeled costs — booked as-is, identity residual flagged",
+      {
         position: position.positionId,
         fromUsd: plan.fromUsd,
         toUsd: plan.toUsd,
         residualModeledCostsUsd,
-      });
-    }
-    return plan;
-  });
+      },
+    );
+  } else {
+    logger.info("[settlement-actualized] revising booked realized from confirmed sale proceeds", {
+      position: position.positionId,
+      fromUsd: plan.fromUsd,
+      toUsd: plan.toUsd,
+      residualModeledCostsUsd,
+    });
+  }
+  return plan;
 }
 
 /** True when a job intended to sell a positive amount (unparseable = positive, fail-closed). */
@@ -1778,6 +1811,9 @@ function settlementGroupRealizedUsd(input: {
     readonly cumulativeFeesClaimedUsd: number;
     readonly cumulativeRewardsClaimedUsd: number;
   };
+  /** Cumulative fees/rewards BEFORE the exit sweeps (sweeps are inside the sale proceeds). */
+  readonly priorFeesUsd: number;
+  readonly priorRewardsUsd: number;
   readonly jobs: ReadonlyArray<
     SettlementJobRecord & { outputUsd: number; executionCostUsd: number }
   >;
@@ -1795,8 +1831,8 @@ function settlementGroupRealizedUsd(input: {
   const overheadCovered = entryOverheadUsd === 0 || grossProceedsUsd >= entryOverheadUsd;
   const realizedPnlUsd = computeNetRealizedPnlUsd({
     finalValueUsd: settlementProceedsUsd + input.executionCostUsd,
-    cumulativeFeesClaimedUsd: input.position.cumulativeFeesClaimedUsd,
-    cumulativeRewardsClaimedUsd: input.position.cumulativeRewardsClaimedUsd,
+    cumulativeFeesClaimedUsd: input.priorFeesUsd,
+    cumulativeRewardsClaimedUsd: input.priorRewardsUsd,
     costBasisUsd: input.position.depositedUsd,
     settlementCostUsd: input.executionCostUsd,
     executionCostUsd: input.closeCostsUsd + entryOverheadUsd,
@@ -1826,36 +1862,30 @@ function resolveFinalizeRealized(
   input: SettlementProcessorInput,
   position: ActualizationPosition,
   settlementRealizedPnlUsd: number | null,
-): Effect.Effect<
-  {
-    readonly effectiveRealizedPnlUsd: number | null;
-    readonly realizedPnlSol: number | null;
-    readonly settlementActualization: SettlementActualizationPlan | null;
-  },
-  never
-> {
-  return Effect.gen(function* () {
-    // AX-X actualization: a fully priced group reprices a booked figure
-    // whose spot withdrawal never saw the sale slippage. Any other case
-    // keeps the #205 rule (booked stands; settlement only fills NULL).
-    const settlementActualization = yield* planSettlementActualization(
-      input.db,
-      position,
-      settlementRealizedPnlUsd,
-      input.solPriceUsd ?? null,
-    );
-    const effectiveRealizedPnlUsd = settlementActualization
-      ? settlementActualization.toUsd
-      : effectiveSettlementRealized(position, settlementRealizedPnlUsd);
-    const realizedPnlSol = settlementActualization
-      ? settlementActualization.toSol
-      : settlementFinalizeRealizedPnlSol({
-          position,
-          effectiveRealizedPnlUsd,
-          exitSolPriceUsd: input.solPriceUsd ?? null,
-        });
-    return { effectiveRealizedPnlUsd, realizedPnlSol, settlementActualization };
-  });
+  events: ReadonlyArray<StoredPositionEventView>,
+  priorFeesUsd: number,
+) {
+  // AX-X actualization: a fully priced group reprices a booked figure
+  // whose spot withdrawal never saw the sale slippage. Any other case
+  // keeps the #205 rule (booked stands; settlement only fills NULL).
+  const settlementActualization = planSettlementActualization(
+    position,
+    settlementRealizedPnlUsd,
+    input.solPriceUsd ?? null,
+    events,
+    priorFeesUsd,
+  );
+  const effectiveRealizedPnlUsd = settlementActualization
+    ? settlementActualization.toUsd
+    : effectiveSettlementRealized(position, settlementRealizedPnlUsd);
+  const realizedPnlSol = settlementActualization
+    ? settlementActualization.toSol
+    : settlementFinalizeRealizedPnlSol({
+        position,
+        effectiveRealizedPnlUsd,
+        exitSolPriceUsd: input.solPriceUsd ?? null,
+      });
+  return { effectiveRealizedPnlUsd, realizedPnlSol, settlementActualization };
 }
 
 /**
@@ -1901,6 +1931,10 @@ function finalizeOneSettlementGroup(
       .getPosition(positionId)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     if (!position) return;
+    const events = yield* input.db
+      .getPositionEventsByPosition(positionId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<StoredPositionEventView>>([])));
+    const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
     const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
     const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
     const closeCostsUsd = liveCloseCostsUsd({
@@ -1912,12 +1946,20 @@ function finalizeOneSettlementGroup(
     });
     const settlementRealizedPnlUsd = settlementGroupRealizedUsd({
       position,
+      priorFeesUsd,
+      priorRewardsUsd,
       jobs: completeJobs,
       outputUsd,
       executionCostUsd,
       closeCostsUsd,
     });
-    const resolved = yield* resolveFinalizeRealized(input, position, settlementRealizedPnlUsd);
+    const resolved = resolveFinalizeRealized(
+      input,
+      position,
+      settlementRealizedPnlUsd,
+      events,
+      priorFeesUsd,
+    );
     const finalizeBase = {
       positionId,
       realizedPnlUsd: resolved.effectiveRealizedPnlUsd,

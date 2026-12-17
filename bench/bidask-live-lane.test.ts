@@ -75,6 +75,7 @@ describe("bidask flip-up", () => {
     expect(evaluateBidaskFlip({ ...flipBase, feeDensityPerDay: null }).flip).toBe(false);
     expect(evaluateBidaskFlip({ ...flipBase, feeDensityPerDay: 0.001 }).flip).toBe(false);
     expect(evaluateBidaskFlip({ ...flipBase, known24hPriceChangePct: -0.3 }).flip).toBe(false);
+    expect(evaluateBidaskFlip({ ...flipBase, known24hPriceChangePct: null }).flip).toBe(false);
     expect(evaluateBidaskFlip({ ...flipBase, halfWidthBins: 0 }).flip).toBe(false);
   });
 

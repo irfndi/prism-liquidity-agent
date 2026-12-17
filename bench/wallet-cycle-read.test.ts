@@ -1044,3 +1044,70 @@ describe("hybrid live EXIT keeps paper sizing paper-pure", () => {
     ).toBe(true);
   }, 15_000);
 });
+
+describe("held-position pools stay managed for ENTER", () => {
+  const POOL_HELD = "PoolHeldManaged111111111111111111111111111";
+
+  interface FullDecision {
+    readonly poolAddress: string;
+    readonly action: string;
+    readonly reasoning: string;
+    readonly executed: boolean;
+  }
+
+  it("allows a second position on a held pool outside the watchlist", async () => {
+    // A held pool that is neither watched nor in a discovery set is still
+    // scanned; the unmanaged-pool guard must treat held positions as managed
+    // so a second position (up to MAX_POSITIONS_PER_POOL) can enter.
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const adapter = {
+      ...makeAdapter(() => Effect.succeed(5_000)),
+      getPoolState: (addr: string) =>
+        Effect.succeed(
+          makePool({ address: addr, tvlUsd: 200_000, volume24hUsd: 40_000, fees24hUsd: 400 }),
+        ),
+    } as AdapterApi;
+    const layer = makeTestLayer(
+      adapter,
+      {
+        watchlistPools: [],
+        paperTrading: true,
+        paperPortfolioUsd: 5_000,
+        maxOpenPositions: 5,
+        maxPositionsPerPool: 2,
+      },
+      { getPoolData: () => Effect.succeed(enterableDatapi()) },
+    );
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL_HELD,
+          positionPubKey: null,
+          depositedUsd: 500,
+          currentValueUsd: 500,
+          lastRebalanceAt: Date.now(),
+        }),
+      );
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      const decisions = yield* audit.getRecentDecisions(100);
+      return { decisions: asOwner<FullDecision[]>(decisions) };
+    });
+
+    const { decisions } = await Effect.runPromise(
+      // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+      Effect.provide(test, layer) as Effect.Effect<{ decisions: FullDecision[] }, Error, never>,
+    );
+
+    expect(
+      decisions.some((d) => d.reasoning.includes("unmanaged pool")),
+      "a held-position pool must not be rejected by the unmanaged-pool guard",
+    ).toBe(false);
+    expect(
+      decisions.some((d) => d.poolAddress === POOL_HELD && d.action === "ENTER" && d.executed),
+      "a second position on the held pool enters",
+    ).toBe(true);
+  }, 15_000);
+});

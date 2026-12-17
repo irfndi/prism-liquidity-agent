@@ -2313,6 +2313,37 @@ describe("live lifecycle PnL accounting", () => {
     expect(rewardClaim.valueUsd).toBeNull();
   });
 
+  it("records the priced partial sum when one swept reward is unpriced (attributed path)", async () => {
+    // $7 priced + one unpriced reward swept. creditSweptRewards credits the
+    // $7 to cumulativeRewardsClaimedUsd; the CLAIM event must record that SAME
+    // partial sum so settlement finalization subtracts the full credited sweep
+    // instead of double-counting it as a prior reward.
+    const outcome = await runLiveExitScenario({
+      attributed: true,
+      exit: exitResult({
+        withdrawnUsd: 1000,
+        withdrawnXAtomic: "5000000000",
+        tokenXMint: "So11111111111111111111111111111111111111112",
+        tokenYMint: USDC_MINT,
+        pendingFeeUsd: 0,
+        sweptRewards: [
+          { mint: "RewardMint111", amountAtomic: 5_000_000, amountUsd: 7 },
+          { mint: "ExoticMint", amountAtomic: 1_000, amountUsd: null },
+        ],
+      }),
+    });
+
+    const closed = outcome.closed[0]!;
+    expect(closed.realizedPnlUsd).toBeNull();
+    expect(closed.cumulativeRewardsClaimedUsd).toBeCloseTo(7, 8);
+
+    const rewardClaim = outcome.events.find(
+      (e) => e.event === "CLAIM" && JSON.parse(e.metadata ?? "{}").kind === "exit_sweep_reward",
+    )!;
+    expect(rewardClaim).toBeDefined();
+    expect(rewardClaim.valueUsd).toBeCloseTo(7, 8);
+  });
+
   it("attributes the sweep credit on the autonomous EXIT path (fees + rewards land on the row)", async () => {
     // Regression: the chain-attribution EXIT only wrote CLAIM events and never
     // credited the position, so every autonomous close kept $0.00 lifetime

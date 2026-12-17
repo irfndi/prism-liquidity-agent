@@ -41,14 +41,13 @@ interface Snap {
 }
 
 function endHalfOpen(app: BreakerApp): void {
-  if (!app.halfOpen) return;
   app.halfOpen = false;
-  app.sawOpenBlock = false;
 }
 
 function failBreaker(app: BreakerApp): Reply {
   app.breaker.recordFailure(app.now);
   endHalfOpen(app);
+  app.sawOpenBlock = !app.breaker.canTry(app.now);
   return { op: "fail" };
 }
 
@@ -61,8 +60,6 @@ function succeedBreaker(app: BreakerApp): Reply {
 
 function advanceClock(app: BreakerApp, byMs: number): Reply {
   app.now += byMs;
-  if (!app.breaker.canTry(app.now)) app.sawOpenBlock = true;
-  else if (app.sawOpenBlock && !app.halfOpen) app.halfOpen = true;
   return { op: "advance", now: app.now };
 }
 
@@ -70,6 +67,10 @@ function startRequest(app: BreakerApp, slot: "a" | "b"): Reply {
   if (!app.breaker.canTry(app.now)) {
     app.sawOpenBlock = true;
     return { op: "request", allowed: false, gateId: null };
+  }
+  if (app.sawOpenBlock && !app.halfOpen) {
+    app.halfOpen = true;
+    app.sawOpenBlock = false;
   }
   const trial: Trial = {
     id: app.nextGateId++,
@@ -84,8 +85,13 @@ function startRequest(app: BreakerApp, slot: "a" | "b"): Reply {
 function settleRequest(app: BreakerApp, gateId: number, ok: boolean): Reply {
   const trial = app.trials.find((candidate) => candidate.id === gateId);
   if (trial === undefined) throw new Error(`unknown trial ${gateId}`);
-  if (ok) app.breaker.recordSuccess();
-  else app.breaker.recordFailure(app.now);
+  if (ok) {
+    app.breaker.recordSuccess();
+    app.sawOpenBlock = false;
+  } else {
+    app.breaker.recordFailure(app.now);
+    app.sawOpenBlock = !app.breaker.canTry(app.now);
+  }
   trial.settled = true;
   endHalfOpen(app);
   return { op: "settle", gateId: trial.id, ok };

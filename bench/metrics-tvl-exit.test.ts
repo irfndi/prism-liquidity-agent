@@ -22,6 +22,7 @@ import {
   AlertService,
   type AdapterApi,
   type MeteoraDatapiApi,
+  type MeteoraPoolStats,
 } from "../engine/services.js";
 import type { PoolSnapshot } from "../engine/types.js";
 import {
@@ -111,7 +112,43 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
     return { getPoolData: () => Effect.succeed(null) };
   }
 
-  function makeTestLayer() {
+  function datapiStats(tvlUsd: number): MeteoraPoolStats {
+    return {
+      address: POOL,
+      name: "SOL-USDC",
+      tvlUsd,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 60,
+      apy: 60,
+      currentPrice: 150,
+      feeTvlRatio24h: null,
+      feeTvlRatio12h: null,
+      feeTvlRatio4h: null,
+      feeTvlRatio2h: null,
+      feeTvlRatio1h: null,
+      feeTvlRatio30m: null,
+      dynamicFeePct: null,
+      baseFeePct: null,
+      hasFarm: null,
+      farmApr: null,
+      farmApy: null,
+      isBlacklisted: false,
+      tokenXFreezeAuthorityDisabled: null,
+      tokenYFreezeAuthorityDisabled: null,
+      tokenXVerified: null,
+      tokenYVerified: null,
+      tokenXSymbol: null,
+      tokenYSymbol: null,
+      tokenXPriceUsd: null,
+      tokenYPriceUsd: null,
+    };
+  }
+
+  function makeTestLayer(
+    adapter: AdapterApi = makeAdapter(),
+    datapiOverride: MeteoraDatapiApi = makeDatapi(),
+  ) {
     const config = defaultAppConfig({
       watchlistPools: [POOL],
       scanIntervalMs: 3_600_000,
@@ -122,7 +159,7 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
     const dbLayer = DbLive(":memory:");
     return Layer.mergeAll(
       Layer.succeed(ConfigService, config),
-      Layer.succeed(AdapterService, makeAdapter()),
+      Layer.succeed(AdapterService, adapter),
       StrategyLive,
       Layer.provide(MemoryLive, dbLayer),
       RiskLive({
@@ -161,7 +198,7 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       AgentStateMutable().layer,
       Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
       Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
-      Layer.succeed(MeteoraDatapiService, makeDatapi()),
+      Layer.succeed(MeteoraDatapiService, datapiOverride),
       Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
       Layer.succeed(AlertService, {
         sendAlert: () => Effect.void,
@@ -220,5 +257,84 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       tvlExit,
       `expected a TVL-drop EXIT decision, got: ${JSON.stringify(decisions.map((d) => `${d.action}: ${d.reasoning}`))}`,
     ).toBeDefined();
+  }, 15_000);
+
+  function previousTvlSnapshot(): PoolSnapshot {
+    return {
+      poolAddress: POOL,
+      timestamp: Date.now() - 600_000,
+      activeBinId: 5000,
+      tvlUsd: 100_000,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 60,
+      currentPrice: 150,
+      binStep: 10,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      binArray: makeBinArray(),
+    };
+  }
+
+  function chainTvlAdapter(tvlUsd: number): AdapterApi {
+    return {
+      ...makeAdapter(),
+      getPoolState: () =>
+        Effect.succeed(makePool({ address: POOL, tvlUsd, currentPrice: 150, fees24hUsd: 300 })),
+    };
+  }
+
+  async function runHeldTvlCycle(
+    adapter: AdapterApi,
+    datapi: MeteoraDatapiApi,
+  ): Promise<ReadonlyArray<{ action: string; reasoning: string }>> {
+    const layer = makeTestLayer(adapter, datapi);
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: null,
+          lowerBinId: 4980,
+          upperBinId: 5020,
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+        }),
+      );
+      yield* db.saveSnapshot(previousTvlSnapshot());
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    return Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<{ action: string; reasoning: string }>, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+  }
+
+  it("suppresses a Data API TVL drop contradicted by intact on-chain reserves", async () => {
+    // Field 2026-12-17 (paper A/B): Data API reported $103.6k -> $57.6k ->
+    // $103.6k with unchanged price/bins. The on-chain reserve TVL stayed
+    // ~$100k, so the glitch must not force an EXIT.
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: () => Effect.succeed(datapiStats(60_000)),
+    };
+    const decisions = await runHeldTvlCycle(chainTvlAdapter(100_000), datapi);
+    expect(
+      decisions.some((d) => d.action === "EXIT" && d.reasoning.includes("TVL dropped")),
+      `on-chain-intact glitch must not trigger an EXIT, got: ${JSON.stringify(decisions.map((d) => `${d.action}: ${d.reasoning}`))}`,
+    ).toBe(false);
+  }, 15_000);
+
+  it("still exits a Data API TVL drop confirmed by on-chain reserves", async () => {
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: () => Effect.succeed(datapiStats(60_000)),
+    };
+    const decisions = await runHeldTvlCycle(chainTvlAdapter(60_000), datapi);
+    expect(
+      decisions.some((d) => d.action === "EXIT" && d.reasoning.includes("TVL dropped")),
+      "a real on-chain drain must still trigger the TVL-drop EXIT",
+    ).toBe(true);
   }, 15_000);
 });

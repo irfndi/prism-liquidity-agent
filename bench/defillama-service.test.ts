@@ -133,4 +133,78 @@ describe("DefiLlama coin data", () => {
     const parsed = await fetchDefillamaCoins([MINT], { fetchImpl });
     expect(parsed.size).toBe(0);
   });
+
+  it("does not cache breaker-denied requests as provider results", async () => {
+    let fakeNow = 1_790_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    try {
+      const failingFetch: DefillamaFetchLike = vi.fn(() =>
+        Promise.resolve(new Response("no", { status: 429 })),
+      );
+      for (const mint of ["FailA", "FailB", "FailC"]) {
+        await fetchDefillamaCoins([mint], { fetchImpl: failingFetch });
+      }
+      expect(failingFetch).toHaveBeenCalledTimes(3);
+
+      // Cooldown elapsed: MintA reserves the single half-open trial.
+      fakeNow += 60_001;
+      let releaseA: (response: Response) => void = () => {};
+      const pendingA = fetchDefillamaCoins(["MintA"], {
+        fetchImpl: () =>
+          new Promise<Response>((resolve) => {
+            releaseA = resolve;
+          }),
+      });
+
+      // MintB is denied while MintA's trial is in flight and must not cache
+      // that denial as an empty provider result.
+      const fetchB = vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              coins: {
+                "solana:MintB": {
+                  price: 2,
+                  confidence: 1,
+                  timestamp: Math.floor(fakeNow / 1_000),
+                  decimals: 6,
+                  symbol: "B",
+                },
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      const deniedB = await fetchDefillamaCoins(["MintB"], { fetchImpl: fetchB });
+      expect(deniedB.size).toBe(0);
+      expect(fetchB).not.toHaveBeenCalled();
+
+      // Once MintA's trial succeeds the breaker closes; MintB must fetch now.
+      releaseA(
+        new Response(
+          JSON.stringify({
+            coins: {
+              "solana:MintA": {
+                price: 1,
+                confidence: 1,
+                timestamp: Math.floor(fakeNow / 1_000),
+                decimals: 6,
+                symbol: "A",
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+      const resolvedA = await pendingA;
+      expect(resolvedA.get("MintA")?.symbol).toBe("A");
+
+      const afterB = await fetchDefillamaCoins(["MintB"], { fetchImpl: fetchB });
+      expect(fetchB).toHaveBeenCalledTimes(1);
+      expect(afterB.get("MintB")?.symbol).toBe("B");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

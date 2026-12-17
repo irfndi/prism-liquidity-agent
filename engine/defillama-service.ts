@@ -31,8 +31,13 @@ interface UnknownRecord {
   readonly [key: string]: JsonValue;
 }
 
+interface DefillamaChunkOutcome {
+  readonly data: ReadonlyMap<string, DefillamaCoinData>;
+  readonly cacheable: boolean;
+}
+
 const coinCache = new BoundedTtlCache<DefillamaCoinData>(MAX_CACHE_ENTRIES);
-const coinRequestCache = new BoundedTtlCache<ReadonlyMap<string, DefillamaCoinData>>(128);
+const coinRequestCache = new BoundedTtlCache<DefillamaChunkOutcome>(128);
 const requestPacer = new RequestPacer(DEFAULT_REQUEST_INTERVAL_MS);
 const providerBreaker = new PublicProviderBreaker(3, 60_000);
 
@@ -143,8 +148,11 @@ async function fetchDefillamaChunk(
     readonly timeoutMs: number;
     readonly fetchImpl: DefillamaFetchLike;
   },
-): Promise<ReadonlyMap<string, DefillamaCoinData>> {
-  if (!providerBreaker.canTry()) return new Map();
+): Promise<DefillamaChunkOutcome> {
+  // Breaker denial is not a provider result: do not cache it as an empty map,
+  // otherwise a cooldown that another chunk just closed would still serve this
+  // chunk's stale denial for the request-cache TTL.
+  if (!providerBreaker.canTry()) return { data: new Map(), cacheable: false };
   await requestPacer.wait();
   const path = chunk.map((mint) => `solana:${encodeURIComponent(mint)}`).join(",");
   try {
@@ -154,19 +162,19 @@ async function fetchDefillamaChunk(
     if (!response.ok) {
       providerBreaker.recordFailure();
       logger.warn("DefiLlama coin prices unavailable", { status: response.status });
-      return new Map();
+      return { data: new Map(), cacheable: true };
     }
     // SAFETY: response.json() is parsed by parseDefillamaCoinData before domain use.
     const body = (await response.json()) as JsonValue;
     const parsed = parseDefillamaCoinData(body, chunk);
     providerBreaker.recordSuccess();
-    return parsed;
+    return { data: parsed, cacheable: true };
   } catch (error) {
     providerBreaker.recordFailure();
     logger.warn("DefiLlama coin price fetch failed", {
       error: error instanceof Error ? error.message : String(error),
     });
-    return new Map();
+    return { data: new Map(), cacheable: true };
   }
 }
 
@@ -190,7 +198,7 @@ export async function fetchDefillamaCoins(
       missing.push(mint);
     }
   }
-  if (missing.length === 0 || !providerBreaker.canTry(nowMs)) return result;
+  if (missing.length === 0) return result;
 
   const request = {
     baseUrl: resolveBaseUrl(options.baseUrl),
@@ -200,10 +208,14 @@ export async function fetchDefillamaCoins(
   for (let start = 0; start < missing.length; start += MINTS_PER_REQUEST) {
     const chunk = missing.slice(start, start + MINTS_PER_REQUEST);
     const requestKey = `${request.baseUrl}|${chunk.map((mint) => `solana:${mint}`).join(",")}`;
-    const parsed = await coinRequestCache.getOrFetch(requestKey, 5_000, () =>
-      fetchDefillamaChunk(chunk, request),
+    const outcome = await coinRequestCache.getOrFetch(
+      requestKey,
+      5_000,
+      () => fetchDefillamaChunk(chunk, request),
+      Date.now(),
+      (value) => value.cacheable,
     );
-    for (const [mint, data] of parsed) {
+    for (const [mint, data] of outcome.data) {
       coinCache.set(mint, data, CACHE_TTL_MS);
       result.set(mint, data);
     }

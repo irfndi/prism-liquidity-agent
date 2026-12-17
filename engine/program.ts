@@ -322,6 +322,7 @@ import {
   detectDepegAndLiquidityDrain,
   type DepegLiquiditySignals,
 } from "./depeg-liquidity-detector.js";
+import { isTvlDropContradictedByOnChain } from "./tvl-drop-guard.js";
 import {
   consultTokenRisks,
   prefetchTokenRisks,
@@ -5053,7 +5054,9 @@ function recordExitSweepEvents(
       });
     }
     if ((exitResultData.sweptRewards ?? []).length > 0) {
-      const rewardUsd = sumPricedRewards(exitResultData.sweptRewards);
+      // Record the SAME priced partial sum `creditSweptRewards` added to the
+      // cumulative (even when another reward was unpriced), so settlement
+      // prior-reward reconstruction subtracts exactly the credited sweep.
       yield* deps.db
         .savePositionEvent({
           id: randomUUID(),
@@ -5061,7 +5064,7 @@ function recordExitSweepEvents(
           positionPubKey: pos.positionPubKey,
           positionId: pos.positionId,
           event: "CLAIM",
-          valueUsd: rewardUsd !== null && rewardUsd > 0 ? rewardUsd : null,
+          valueUsd: credit.sweptRewardUsd > 0 ? credit.sweptRewardUsd : null,
           feesUsd: null,
           price: pool.currentPrice,
           metadata: { kind: "exit_sweep_reward" },
@@ -13778,6 +13781,7 @@ export const program = Effect.gen(function* () {
       const { hasRecentWarning, entryEligible } = entryGates.quality;
       const safetyRejected = entryGates.safetyRejected;
       const known24hPriceChangePct = entryGates.known24hPriceChangePct;
+      const previousTvlUsd = entryGates.previousSnapshot?.tvlUsd ?? null;
       const pool = entryGates.pool;
       const datapiStats = entryGates.datapiStats;
       const poolFeeAprPct = entryGates.poolFeeAprPct;
@@ -15088,6 +15092,35 @@ export const program = Effect.gen(function* () {
           function checkTvlDropExit(): Effect.Effect<AgentDecision | null, Error> {
             return Effect.gen(function* () {
               if (!(tvlVelocity < -config.tvlDropExitPct)) return null;
+              // Datapi TVL can glitch for a single refresh while on-chain
+              // reserves are intact (paper A/B 2026-12: $103.6k -> $57.6k ->
+              // $103.6k with unchanged price/bins). Corroborate a Data-API
+              // drop against on-chain reserve TVL before closing; a failed or
+              // unusable corroborating read fails open to the existing exit.
+              if (pool.statsSource === "datapi" && previousTvlUsd !== null && previousTvlUsd > 0) {
+                const onChainPool = yield* adapter
+                  .getPoolState(poolAddress)
+                  .pipe(Effect.catch(() => Effect.succeed(null)));
+                const onChainTvlUsd = onChainPool?.tvlUsd ?? null;
+                if (
+                  isTvlDropContradictedByOnChain({
+                    previousTvlUsd,
+                    onChainTvlUsd,
+                    dropThresholdPct: config.tvlDropExitPct,
+                  })
+                ) {
+                  logger.info(
+                    "[tvl-drop] Data API TVL drop contradicted by on-chain reserves — exit suppressed",
+                    {
+                      pool: poolAddress,
+                      previousTvlUsd,
+                      datapiTvlUsd: pool.tvlUsd,
+                      onChainTvlUsd,
+                    },
+                  );
+                  return null;
+                }
+              }
               if (!poolExitFired) {
                 yield* memory
                   .upsert({
@@ -15428,6 +15461,7 @@ export const program = Effect.gen(function* () {
       const poolHasStaleRead = (): boolean =>
         poolPositions.some((p) => stalePositionIds.has(p.positionId));
       const isManagedPoolForEnter = (): boolean =>
+        poolPositions.length > 0 ||
         approvedPoolAddresses.includes(poolAddress) ||
         autonomousCandidatePools.has(poolAddress) ||
         marketScanPools.has(poolAddress) ||
@@ -20715,6 +20749,7 @@ export const program = Effect.gen(function* () {
             w15Signals,
             mintAuthorityRunnerExempt,
             known24hPriceChangePct,
+            previousSnapshot,
           };
         });
       }

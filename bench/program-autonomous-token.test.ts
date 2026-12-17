@@ -1137,7 +1137,8 @@ describe("settlement job processing", () => {
 
   it("actualizes a booked realized from confirmed sale proceeds and passes the residual costs to the db layer", async () => {
     // Given booked +0.78 (spot) but the confirmed sale reprices to
-    // 41.91 + 0.51 − 41.63 − 2.96 overhead = −2.17.
+    // 41.91 − 41.63 − 2.96 overhead = −2.68: the $0.51 exit sweep is already
+    // inside the withdrawal/sale proceeds, so prior fees are 0.
     const job = settlementJob({
       status: "confirmed",
       outputUsd: 41.91,
@@ -1162,19 +1163,19 @@ describe("settlement job processing", () => {
     // Then the booked figure is revised to the sale-derived actual; the
     // residual makes the audit identity exact:
     // 44.59 withdrawn + 0 prior fees (0.51 lifetime − 0.51 sweep) + 0 rewards
-    // − 41.63 deposit − 5.13 residual = −2.17.
-    expect(captured.realizedPnlUsd).toBeCloseTo(-2.17, 8);
+    // − 41.63 deposit − 5.64 residual = −2.68.
+    expect(captured.realizedPnlUsd).toBeCloseTo(-2.68, 8);
     expect(captured.settlementActualization?.fromUsd).toBe(0.78);
-    expect(captured.settlementActualization?.toUsd).toBeCloseTo(-2.17, 8);
-    expect(captured.settlementActualization?.residualModeledCostsUsd).toBeCloseTo(5.13, 8);
+    expect(captured.settlementActualization?.toUsd).toBeCloseTo(-2.68, 8);
+    expect(captured.settlementActualization?.residualModeledCostsUsd).toBeCloseTo(5.64, 8);
     expect(captured.settlementActualization?.negativeResidual).toBe(false);
     expect(captured.settlementActualization?.fromSol).toBe(0.01);
-    expect(captured.settlementActualization?.toSol).toBeCloseTo(39.46 / 110 - 41.63 / 100, 8);
-    expect(captured.realizedPnlSol).toBeCloseTo(39.46 / 110 - 41.63 / 100, 8);
+    expect(captured.settlementActualization?.toSol).toBeCloseTo(38.95 / 110 - 41.63 / 100, 8);
+    expect(captured.realizedPnlSol).toBeCloseTo(38.95 / 110 - 41.63 / 100, 8);
   });
 
   it("does not actualize when the settlement figure differs from booked by at most $0.05", async () => {
-    // Given booked −2.20 vs settlement-derived −2.17 (diff $0.03 ≤ epsilon).
+    // Given booked −2.70 vs settlement-derived −2.68 (diff $0.02 ≤ epsilon).
     const job = settlementJob({
       status: "confirmed",
       outputUsd: 41.91,
@@ -1192,7 +1193,7 @@ describe("settlement job processing", () => {
             cumulativeFeesClaimedUsd: 0.51,
             cumulativeRewardsClaimedUsd: 0,
             depositedUsd: 41.63,
-            realizedPnlUsd: -2.2,
+            realizedPnlUsd: -2.7,
             entrySignalSnapshotId: null,
             entryOverheadUsd: 2.96,
             entrySolPriceUsd: 100,
@@ -1213,7 +1214,7 @@ describe("settlement job processing", () => {
       }),
     );
 
-    expect(captured.realizedPnlUsd).toBeCloseTo(-2.2, 8);
+    expect(captured.realizedPnlUsd).toBeCloseTo(-2.7, 8);
     expect(captured.settlementActualization).toBeUndefined();
   });
 

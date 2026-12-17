@@ -32,6 +32,36 @@ describe("BoundedTtlCache", () => {
     expect(cache.get("b", 1)).toBe(2);
     expect(cache.get("b", 1_001)).toBeUndefined();
   });
+
+  it("does not repopulate or evict after clear while a fetch is in flight", async () => {
+    const cache = new BoundedTtlCache<string>(10);
+    let releaseOld: ((value: string) => void) | undefined;
+    let releaseNew: ((value: string) => void) | undefined;
+    const oldFetch = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseOld = resolve;
+        }),
+    );
+    const newFetch = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseNew = resolve;
+        }),
+    );
+    const oldPending = cache.getOrFetch("key", 1_000, oldFetch);
+    cache.clear();
+    const newPending = cache.getOrFetch("key", 1_000, newFetch);
+    releaseOld?.("stale");
+    await expect(oldPending).resolves.toBe("stale");
+    expect(cache.get("key", 1)).toBeUndefined();
+    // The stale finally must not drop the newer in-flight promise.
+    expect(cache.getOrFetch("key", 1_000, newFetch)).toBe(newPending);
+    expect(newFetch).toHaveBeenCalledTimes(1);
+    releaseNew?.("fresh");
+    await expect(newPending).resolves.toBe("fresh");
+    expect(cache.get("key", 1)).toBe("fresh");
+  });
 });
 
 describe("PublicProviderBreaker", () => {
@@ -43,8 +73,19 @@ describe("PublicProviderBreaker", () => {
     breaker.recordFailure(0);
     expect(breaker.canTry(999)).toBe(false);
     expect(breaker.canTry(1_000)).toBe(true);
+    // The first post-cooldown call reserves the half-open probe.
+    expect(breaker.canTry(1_000)).toBe(false);
     breaker.recordSuccess();
     expect(breaker.canTry(1_001)).toBe(true);
+  });
+
+  it("reopens the cooldown when the half-open trial fails", () => {
+    const breaker = new PublicProviderBreaker(1, 1_000);
+    breaker.recordFailure(0);
+    expect(breaker.canTry(1_000)).toBe(true);
+    breaker.recordFailure(1_000);
+    expect(breaker.canTry(1_500)).toBe(false);
+    expect(breaker.canTry(2_000)).toBe(true);
   });
 });
 
