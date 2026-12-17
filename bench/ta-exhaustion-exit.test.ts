@@ -1,12 +1,14 @@
 /**
- * E2E for #237 (and its review follow-ups): a paper position on a pool whose
- * price history shows TA exhaustion must
- * (a) exit with an honest "losing position" reasoning when the projected P&L
- *     is negative (and the settled realized P&L must agree in sign),
+ * E2E for #237 (and its review follow-ups): the TA-exhaustion exit is
+ * profit-only. A paper position on a pool whose price history shows TA
+ * exhaustion must
+ * (a) never exit through the TA path when the projected P&L is negative or
+ *     unknown (loss-side capital protection owns losing positions),
  * (b) claim "profit-exhaustion" only when the position is actually net-positive,
  * (c) debit prior paper rebalance costs and use the configured tx estimate,
- * (d) treat a live fallback mark / unreadable pending fees as UNKNOWN, and
- * (e) obey the opt-in config gates.
+ * (d) treat a live fallback mark / unreadable pending fees or rewards /
+ *     unknown overhead / transfer-fee legs as UNKNOWN (fail closed), and
+ * (e) obey the remaining config gates (min hold, enabled, RSI threshold).
  */
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
@@ -215,18 +217,12 @@ function settledRealized(closed: ReadonlyArray<ClosedRow>): number | null {
   return closed.find((row) => row.positionId === POS_ID)?.realizedPnlUsd ?? null;
 }
 
-describe("TA-exhaustion E2E (#237)", () => {
-  it("a losing position exits with an honest reasoning and a settled loss", async () => {
-    const { decisions, closed } = await runCycle({ currentPrice: 90, expectClose: true });
-    const exit = taExit(decisions);
-    expect(exit, "the TA confluence must exit").toBeDefined();
-    expect(exit?.action).toBe("EXIT");
-    expect(exit?.confidence).toBe(1);
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-    expect(exit?.reasoning).toContain("losing position");
-    const realized = settledRealized(closed);
-    expect(realized).not.toBeNull();
-    expect(realized!).toBeLessThan(0);
+describe("TA-exhaustion E2E (#237, profit-only)", () => {
+  it("suppresses the exit on a losing position (loss-side gates own it)", async () => {
+    const { decisions } = await runCycle({ currentPrice: 90 });
+    expect(taExit(decisions)).toBeUndefined();
+    // The position was still evaluated: the decision path completed.
+    expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
   }, 15_000);
 
   it("a profitable position keeps the profit-exhaustion label and settles positive", async () => {
@@ -246,62 +242,61 @@ describe("TA-exhaustion E2E (#237)", () => {
     expect(realized!).toBeGreaterThan(0);
   }, 15_000);
 
-  it("debits prior paper rebalance costs exactly like settlement", async () => {
-    // $30 fees − $10.5 close costs − $40 rebalance = −$20.5 both in the label
-    // and in the settled row.
-    const { decisions, closed } = await runCycle({
+  it("debits prior paper rebalance costs in the projection (a net loss after costs suppresses the exit)", async () => {
+    // $30 fees − $10.5 close costs − $40 rebalance = −$20.5 → suppressed.
+    const { decisions } = await runCycle({
       currentPrice: 100,
       seededFeesUsd: 30,
+      rebalanceCostsUsd: 40,
+    });
+    expect(taExit(decisions)).toBeUndefined();
+    expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
+  }, 15_000);
+
+  it("...and still exits when fees cover the rebalance costs", async () => {
+    const { decisions, closed } = await runCycle({
+      currentPrice: 100,
+      seededFeesUsd: 80,
       rebalanceCostsUsd: 40,
       expectClose: true,
     });
     const exit = taExit(decisions);
-    expect(exit, "the TA confluence must exit").toBeDefined();
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-    expect(exit?.reasoning).toContain("losing position");
+    expect(exit).toBeDefined();
+    expect(exit?.reasoning).toContain("profit-exhaustion");
     const realized = settledRealized(closed);
     expect(realized).not.toBeNull();
-    expect(realized!).toBeLessThan(0);
+    expect(realized!).toBeGreaterThan(0);
   }, 15_000);
 
   it("uses the configured harvest tx estimate in both the projection and settlement", async () => {
-    // $30 fees − ($10 swaps + 2 × $15 txs + $1.5 conversion) = −$11.5. If
-    // paper settlement still used its $0.005 default, it would settle +$18.
+    // $100 fees − ($10 swaps + 2 × $15 txs + 5% conversion $5) ≈ +$55.
+    // With the default $0.001 tx estimate it would project ≈ +$85.
     const { decisions, closed } = await runCycle({
       currentPrice: 100,
-      seededFeesUsd: 30,
+      seededFeesUsd: 100,
       config: { harvestTxCostUsdEst: 15 },
       expectClose: true,
     });
     const exit = taExit(decisions);
-    expect(exit, "the TA confluence must exit").toBeDefined();
-    expect(exit?.reasoning).toContain("losing position");
+    expect(exit).toBeDefined();
+    expect(exit?.reasoning).toContain("profit-exhaustion");
+    expect(exit?.reasoning).toContain("+$55.0");
     const realized = settledRealized(closed);
     expect(realized).not.toBeNull();
-    expect(realized!).toBeLessThan(0);
+    expect(realized!).toBeCloseTo(55, 1);
   }, 15_000);
 
   it("a fallback live mark is UNKNOWN (never profit-exhaustion)", async () => {
     // No getPositionValueUsd override: refreshPositionValue falls back to the
     // HODL mark (entry 100 → current 150 = $1,250), which would project a
-    // large "profit" but is not what a close would withdraw.
+    // large "profit" but is not what a close would withdraw. Profit-only
+    // fails closed on the unknown projection.
     const { decisions } = await runCycle({
       currentPrice: 150,
       positionPubKey: LIVE_POS_ID,
-    });
-    const exit = taExit(decisions);
-    expect(exit).toBeDefined();
-    expect(exit?.reasoning).toContain("P&L unknown");
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-  }, 15_000);
-
-  it("...and the P&L gate fails closed on that unknown mark", async () => {
-    const { decisions } = await runCycle({
-      currentPrice: 150,
-      positionPubKey: LIVE_POS_ID,
-      config: { taExhaustionRequireNonnegativePnl: true },
     });
     expect(taExit(decisions)).toBeUndefined();
+    expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
   }, 15_000);
 
   it("live pending fees the close sweeps push the projection positive", async () => {
@@ -318,7 +313,7 @@ describe("TA-exhaustion E2E (#237)", () => {
     expect(exit?.reasoning).toContain("profit-exhaustion");
   }, 15_000);
 
-  it("...the same live position without pending income is a loss", async () => {
+  it("...the same live position without pending income is suppressed (a loss)", async () => {
     const { decisions } = await runCycle({
       currentPrice: 100,
       positionPubKey: LIVE_POS_ID,
@@ -327,11 +322,11 @@ describe("TA-exhaustion E2E (#237)", () => {
       pendingRewardsUsd: 0,
       config: { paperTrading: false },
     });
-    const exit = taExit(decisions);
-    expect(exit?.reasoning).toContain("losing position");
+    expect(taExit(decisions)).toBeUndefined();
+    expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
   }, 15_000);
 
-  it("...unpriceable pending fees label the projection unknown", async () => {
+  it("unpriceable pending fees fail closed (unknown projection)", async () => {
     const { decisions } = await runCycle({
       currentPrice: 100,
       positionPubKey: LIVE_POS_ID,
@@ -339,20 +334,6 @@ describe("TA-exhaustion E2E (#237)", () => {
       pendingFeesUsd: null,
       pendingRewardsUsd: 0,
       config: { paperTrading: false },
-    });
-    const exit = taExit(decisions);
-    expect(exit?.reasoning).toContain("P&L unknown");
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-  }, 15_000);
-
-  it("...and the P&L gate fails closed on unreadable pending fees", async () => {
-    const { decisions } = await runCycle({
-      currentPrice: 100,
-      positionPubKey: LIVE_POS_ID,
-      positionValueUsd: 980,
-      pendingFeesUsd: null,
-      pendingRewardsUsd: 0,
-      config: { paperTrading: false, taExhaustionRequireNonnegativePnl: true },
     });
     expect(taExit(decisions)).toBeUndefined();
     expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
@@ -371,7 +352,7 @@ describe("TA-exhaustion E2E (#237)", () => {
     expect(taExit(decisions)?.reasoning).toContain("profit-exhaustion");
   }, 15_000);
 
-  it("...and unpriceable pending rewards are UNKNOWN (never zero)", async () => {
+  it("...unpriceable pending rewards fail closed (never zero)", async () => {
     const { decisions } = await runCycle({
       currentPrice: 100,
       positionPubKey: LIVE_POS_ID,
@@ -379,20 +360,6 @@ describe("TA-exhaustion E2E (#237)", () => {
       pendingFeesUsd: 0,
       pendingRewardsUsd: null,
       config: { paperTrading: false },
-    });
-    const exit = taExit(decisions);
-    expect(exit?.reasoning).toContain("P&L unknown");
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-  }, 15_000);
-
-  it("...and the P&L gate fails closed on unreadable pending rewards", async () => {
-    const { decisions } = await runCycle({
-      currentPrice: 100,
-      positionPubKey: LIVE_POS_ID,
-      positionValueUsd: 980,
-      pendingFeesUsd: 0,
-      pendingRewardsUsd: null,
-      config: { paperTrading: false, taExhaustionRequireNonnegativePnl: true },
     });
     expect(taExit(decisions)).toBeUndefined();
     expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
@@ -413,7 +380,7 @@ describe("TA-exhaustion E2E (#237)", () => {
     expect(taExit(decisions)?.reasoning).toContain("profit-exhaustion");
   }, 15_000);
 
-  it("a live row without measured entry overhead is UNKNOWN", async () => {
+  it("a live row without measured entry overhead fails closed (unknown projection)", async () => {
     // exitOverheadUnknown() makes the ledger realize NULL for these rows; the
     // projection must not claim a sign the settlement cannot book.
     const { decisions } = await runCycle({
@@ -425,26 +392,11 @@ describe("TA-exhaustion E2E (#237)", () => {
       entryOverheadUsd: null,
       config: { paperTrading: false },
     });
-    const exit = taExit(decisions);
-    expect(exit?.reasoning).toContain("P&L unknown");
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-  }, 15_000);
-
-  it("...and the P&L gate fails closed on unknown entry overhead", async () => {
-    const { decisions } = await runCycle({
-      currentPrice: 100,
-      positionPubKey: LIVE_POS_ID,
-      positionValueUsd: 980,
-      pendingFeesUsd: 0,
-      pendingRewardsUsd: 0,
-      entryOverheadUsd: null,
-      config: { paperTrading: false, taExhaustionRequireNonnegativePnl: true },
-    });
     expect(taExit(decisions)).toBeUndefined();
     expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
   }, 15_000);
 
-  it("a live transfer-fee leg is UNKNOWN (gross mark differs from the net withdrawal)", async () => {
+  it("a live transfer-fee leg fails closed (gross mark differs from the net withdrawal)", async () => {
     const { decisions } = await runCycle({
       currentPrice: 100,
       positionPubKey: LIVE_POS_ID,
@@ -454,47 +406,20 @@ describe("TA-exhaustion E2E (#237)", () => {
       transferFeeEnabled: true,
       config: { paperTrading: false, allowTransferFeeTokens: true },
     });
-    const exit = taExit(decisions);
-    expect(exit?.reasoning).toContain("P&L unknown");
-    expect(exit?.reasoning).not.toContain("profit-exhaustion");
-  }, 15_000);
-
-  it("...and the P&L gate fails closed on a transfer-fee leg", async () => {
-    const { decisions } = await runCycle({
-      currentPrice: 100,
-      positionPubKey: LIVE_POS_ID,
-      positionValueUsd: 980,
-      pendingFeesUsd: 0,
-      pendingRewardsUsd: 0,
-      transferFeeEnabled: true,
-      config: {
-        paperTrading: false,
-        allowTransferFeeTokens: true,
-        taExhaustionRequireNonnegativePnl: true,
-      },
-    });
     expect(taExit(decisions)).toBeUndefined();
     expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
   }, 15_000);
 
-  it("paper positions keep the paper mark when a fee leg is allowed", async () => {
+  it("paper positions keep the paper mark when a fee leg is allowed (losing position still suppressed)", async () => {
     // Paper settlement never withdraws through the token program, so the
-    // transfer-fee net-amount caveat does not apply there.
+    // transfer-fee net-amount caveat does not apply there — but a projected
+    // loss still never exits through the TA path.
     const { decisions } = await runCycle({
       currentPrice: 90,
       transferFeeEnabled: true,
       config: { allowTransferFeeTokens: true },
     });
-    expect(taExit(decisions)?.reasoning).toContain("losing position");
-  }, 15_000);
-
-  it("TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL suppresses the losing exit", async () => {
-    const { decisions } = await runCycle({
-      currentPrice: 90,
-      config: { taExhaustionRequireNonnegativePnl: true },
-    });
     expect(taExit(decisions)).toBeUndefined();
-    // The position was still evaluated: the decision path completed.
     expect(decisions.some((row) => row.action !== "ENTER")).toBe(true);
   }, 15_000);
 

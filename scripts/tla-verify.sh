@@ -86,7 +86,7 @@ run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositive
 
 run_must_pass TaExhaustion.tla TaExhaustionFixed.cfg "TA-exhaustion fixed losing gate"
 run_must_pass TaExhaustion.tla TaExhaustionWin.cfg "TA-exhaustion profitable liveness"
-run_must_pass TaExhaustion.tla TaExhaustionToxic.cfg "TA-exhaustion measured fee/IL alternative"
+run_must_pass TaExhaustion.tla TaExhaustionToxic.cfg "TA-exhaustion profit-only blocks losing close"
 run_must_fail TaExhaustion.tla TaExhaustionBuggy.cfg "buggy TA-exhaustion" NoLossTaClose
 run_must_fail TaExhaustion.tla TaExhaustionHoldBuggy.cfg "buggy TA-exhaustion hold floor" NoImmatureTaClose
 

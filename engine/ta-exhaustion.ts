@@ -10,13 +10,12 @@
  *
  * The confluence is price-only (#237): it never reads the position's cost
  * basis by itself, and on live paper runs it fired on positions that were
- * already net-negative. The caller therefore supplies the projected realized
- * P&L (mark value + claimed fees − cost basis − modeled close costs) and the
- * reasoning is only allowed to claim "profit-exhaustion" when that figure is
- * non-negative. The optional P&L gate (`TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL`,
- * default off) suppresses the exit on a losing position unless the measured
- * pool fee/IL still clears its own floor. All new policy knobs preserve the
- * pre-#237 always-on behavior at their defaults.
+ * already net-negative. The exit is therefore profit-only: the caller supplies
+ * the projected realized P&L (mark value + claimed fees − cost basis − modeled
+ * close costs), and the TA path votes only when that projection is KNOWN and
+ * non-negative. Losses and unknown projections are suppressed — loss-side
+ * capital protection (stops, loss caps, drawdowns) owns losing positions.
+ * Pool fee/IL is not an alternative permission to crystallize a loss.
  *
  * Cold start: every entry point returns null below
  * `TA_EXHAUSTION_MIN_POINTS` (fail-open no-vote, like drift). Parameters are
@@ -53,20 +52,13 @@ export interface TaExhaustionPolicy {
   readonly rsiThreshold: number;
   /** Minimum position age before the exit may fire. 0 disables. Default 0. */
   readonly minHoldMs: number;
-  /** Require non-negative projected P&L (or a measured fee/IL clearing the
-   *  floor). Default false — the pre-#237 ungated behavior. */
-  readonly requireNonnegativePnl: boolean;
-  /** Fee/IL ratio that satisfies the P&L gate's alternative leg. Default 1.2. */
-  readonly minFeeIlRatio: number;
 }
 
-/** Behavior-preserving defaults: on, RSI > 90, no hold floor, no P&L gate. */
+/** Defaults: on, RSI > 90, no static hold floor (profit-only is invariant). */
 export const TA_EXHAUSTION_DEFAULT_POLICY: TaExhaustionPolicy = {
   enabled: true,
   rsiThreshold: TA_RSI_OVERBOUGHT,
   minHoldMs: 0,
-  requireNonnegativePnl: false,
-  minFeeIlRatio: 1.2,
 };
 
 /**
@@ -77,16 +69,12 @@ export function resolveTaExhaustionPolicy(overrides: {
   readonly enabled?: boolean | undefined;
   readonly rsiThreshold?: number | undefined;
   readonly minHoldMs?: number | undefined;
-  readonly requireNonnegativePnl?: boolean | undefined;
-  readonly minFeeIlRatio?: number | undefined;
 }): TaExhaustionPolicy {
   const defaults = TA_EXHAUSTION_DEFAULT_POLICY;
   return {
     enabled: overrides.enabled ?? defaults.enabled,
     rsiThreshold: finiteOr(overrides.rsiThreshold, defaults.rsiThreshold),
     minHoldMs: Math.max(finiteOr(overrides.minHoldMs, defaults.minHoldMs), 0),
-    requireNonnegativePnl: overrides.requireNonnegativePnl ?? defaults.requireNonnegativePnl,
-    minFeeIlRatio: Math.max(finiteOr(overrides.minFeeIlRatio, defaults.minFeeIlRatio), 0),
   };
 }
 
@@ -384,21 +372,12 @@ export function taExhaustionReasoning(signals: TaExhaustionSignals, netPnlUsd: n
 }
 
 /**
- * Optional P&L gate: when off (default) every confluence exit passes. When on,
- * a losing projected P&L is admitted only by a MEASURED fee/IL ratio at or
- * above the floor; unknown ratios fail closed.
+ * Profit-only P&L gate: the TA exit is admitted only when the projected
+ * realized P&L is KNOWN (finite) and non-negative. Losses and unknown
+ * projections fail closed — pool fee/IL is never an alternative permission.
  */
-export function taExhaustionPnlGateSatisfied(input: {
-  readonly netPnlUsd: number;
-  readonly feeIlRatio: number | null;
-  readonly policy: TaExhaustionPolicy;
-}): boolean {
-  if (!input.policy.requireNonnegativePnl) return true;
-  if (Number.isFinite(input.netPnlUsd) && input.netPnlUsd >= 0) return true;
-  const ratio = input.feeIlRatio;
-  if (ratio === null || !Number.isFinite(ratio)) return false;
-  const floor = Math.max(finiteOr(input.policy.minFeeIlRatio, 0), 0);
-  return ratio >= floor;
+export function taExhaustionPnlGateSatisfied(netPnlUsd: number): boolean {
+  return Number.isFinite(netPnlUsd) && netPnlUsd >= 0;
 }
 
 export interface TaExhaustionExitInput {
@@ -409,8 +388,6 @@ export interface TaExhaustionExitInput {
   readonly ageMs: number;
   /** Projected realized P&L at close, net of modeled close costs. */
   readonly netPnlUsd: number;
-  /** Measured pool fee/IL ratio; null when the source is modeled/unknown. */
-  readonly feeIlRatio: number | null;
   readonly policy?: TaExhaustionPolicy | undefined;
 }
 
@@ -445,16 +422,9 @@ export function taExhaustionVote(input: TaExhaustionVoteInput): TaExhaustionSign
  * The caller places it after the TP-ladder branch and before loss-side exits.
  */
 export function maybeTaExhaustionExit(input: TaExhaustionExitInput): AgentDecision | null {
-  const policy = input.policy ?? TA_EXHAUSTION_DEFAULT_POLICY;
   const signals = taExhaustionVote(input);
   if (signals === null) return null;
-  if (
-    !taExhaustionPnlGateSatisfied({
-      netPnlUsd: input.netPnlUsd,
-      feeIlRatio: input.feeIlRatio,
-      policy,
-    })
-  ) {
+  if (!taExhaustionPnlGateSatisfied(input.netPnlUsd)) {
     return null;
   }
   return {

@@ -570,8 +570,6 @@ describe("evaluateReplayPool", () => {
     enabled: true,
     rsiThreshold: 90,
     minHoldMs: 0,
-    requireNonnegativePnl: false,
-    minFeeIlRatio: 1.2,
   } as const;
 
   it("fires a TA-exhaustion EXIT at confidence 1 on confluence + maturity", () => {
@@ -618,46 +616,36 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("P&L gate blocks a losing exhaustion exit unless measured fee/IL clears", () => {
+  it("P&L gate blocks a losing exhaustion exit regardless of measured fee/IL", () => {
     const losing = {
       ...taPosition,
       currentValueUsd: 700,
       highestValueUsd: 1_000,
       cumulativeFeesClaimedUsd: 0,
     };
-    const gated = evaluateReplayPool({
-      ...base,
-      // trailingStopPct 0.9 isolates the TA gate (mark DD is 30%).
-      trailingStopPct: 0.9,
-      position: losing,
-      openPositions: [],
-      taCloses,
-      positionAgeMs: 86_400_000,
-      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
-      metrics: { ...metrics, feeIlRatio: 0.5 },
-    });
-    expect(gated.decision.action).toBe("HOLD");
-
-    const feeIlLeg = evaluateReplayPool({
-      ...base,
-      trailingStopPct: 0.9,
-      position: losing,
-      openPositions: [],
-      taCloses,
-      positionAgeMs: 86_400_000,
-      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
-      metrics: { ...metrics, feeIlRatio: 2 },
-    });
-    expect(feeIlLeg.decision.action).toBe("EXIT");
-    expect(feeIlLeg.decision.reasoning).toContain("[ta-exhaustion]");
-    expect(feeIlLeg.decision.reasoning).toContain("losing position");
+    for (const feeIlRatio of [0.5, 2]) {
+      const gated = evaluateReplayPool({
+        ...base,
+        // trailingStopPct 0.9 isolates the TA gate (mark DD is 30%).
+        trailingStopPct: 0.9,
+        position: losing,
+        openPositions: [],
+        taCloses,
+        positionAgeMs: 86_400_000,
+        taPolicy,
+        metrics: { ...metrics, feeIlRatio },
+      });
+      expect(gated.decision.action).toBe("HOLD");
+    }
   });
 
-  it("TA preempts IL-dominance when both would fire (live ?? chain order)", () => {
+  it("TA preempts IL-dominance when both would fire on a profitable position (live ?? chain order)", () => {
     const result = evaluateReplayPool({
       ...base,
-      // IL = 100 (hodl 1000 − mark 900) > fees 10 × 2 and > $5 floor.
-      position: { ...ilPosition, currentValueUsd: 900 },
+      // TA projected net ≈ +$29.5 (mark 1030 + fees 10 − deposit 1000 − costs)
+      // AND IL dominance also holds: hodl 1200 − mark 1030 = 170 > fees 10 × 2
+      // and > $5 floor.
+      position: { ...ilPosition, currentValueUsd: 1_030, hodlValueUsd: 1_200 },
       openPositions: [],
       ilProtectionEnabled: true,
       taCloses,
@@ -679,7 +667,7 @@ describe("evaluateReplayPool", () => {
       ilProtectionEnabled: true,
       taCloses,
       positionAgeMs: 86_400_000,
-      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
+      taPolicy,
       metrics: { ...metrics, feeIlRatio: 0.5 },
     });
 
@@ -687,7 +675,7 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.reasoning).toContain("IL dominance");
   });
 
-  it("modeled (geckoterminal) fee/IL cannot satisfy the TA P&L gate", () => {
+  it("modeled (geckoterminal) fee/IL cannot admit a losing TA exit", () => {
     const losing = {
       ...taPosition,
       currentValueUsd: 700,
@@ -701,7 +689,7 @@ describe("evaluateReplayPool", () => {
       openPositions: [],
       taCloses,
       positionAgeMs: 86_400_000,
-      taPolicy: { ...taPolicy, requireNonnegativePnl: true },
+      taPolicy,
       metrics: { ...metrics, provenance: "geckoterminal", feeIlRatio: 5 },
     });
 
@@ -875,7 +863,9 @@ describe("evaluateReplayPool", () => {
 
     const both = evaluateReplayPool({
       ...base,
-      position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
+      // Profitable (mark 1050 + fees 20 − deposit 1000 − costs > 0) so the TA
+      // profit-exhaustion exit is admitted and preempts yield-regression.
+      position: { ...taPosition, currentValueUsd: 1_050, highestValueUsd: 1_050 },
       openPositions: [],
       metrics: yieldMetrics(1_000),
       yieldEntryAprPct: 500,

@@ -264,12 +264,11 @@ def ta_nonnegative (known : Bool) (loss_c : Nat) : Bool :=
   | true, 0 => true
   | true, _ + 1 => false
 
-/-- TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL: off -> always true; on ->
-nonnegative OR a MEASURED fee/IL at/above the floor. -/
-def ta_pnl_gate (require nonnegative ratio_known : Bool) (ratio floor : Nat) : Bool :=
-  match require with
-  | false => true
-  | true => nonnegative || (ratio_known && decide (floor ≤ ratio))
+/-- TA-exhaustion P&L gate (profit-only): the exit requires a KNOWN
+nonnegative projected P&L. Unknown projections and losses never pass;
+measured fee/IL is not an alternative permission to close a loss. -/
+def ta_pnl_gate (known : Bool) (loss_c : Nat) : Bool :=
+  ta_nonnegative known loss_c
 
 /-- TA_EXHAUSTION_MIN_HOLD_MS: at/above the floor passes; floor 0 always passes. -/
 def ta_hold_ok (age_ms min_hold_ms : Nat) : Bool := decide (min_hold_ms ≤ age_ms)

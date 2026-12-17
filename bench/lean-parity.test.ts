@@ -27,13 +27,12 @@ import {
 } from "../engine/strategy-service.js";
 import {
   isTaExhausted,
-  maybeTaExhaustionExit,
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
+  taExhaustionReasoning,
   taExhaustionSignals,
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
-  type TaExhaustionPolicy,
 } from "../engine/ta-exhaustion.js";
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { USDC_MINT } from "../engine/constants.js";
@@ -239,27 +238,16 @@ function taKernelArgs(v: TaVector): string {
   ].join(", ");
 }
 
-function tsTaGate(requireNonnegativePnl: boolean, netUsd: number, ratio: number | null): boolean {
-  const policy: TaExhaustionPolicy = {
-    ...TA_EXHAUSTION_DEFAULT_POLICY,
-    requireNonnegativePnl,
-    minFeeIlRatio: 1.2,
-  };
-  return taExhaustionPnlGateSatisfied({ netPnlUsd: netUsd, feeIlRatio: ratio, policy });
+function tsTaGate(netUsd: number): boolean {
+  return taExhaustionPnlGateSatisfied(netUsd);
 }
 
 function tsTaLabelCode(netUsd: number): number {
-  const decision = maybeTaExhaustionExit({
-    poolAddress: "TaParityPool",
-    positionId: "ta-parity-pos",
-    closes: TA_TRIGGER_CLOSES,
-    ageMs: 0,
-    netPnlUsd: netUsd,
-    feeIlRatio: null,
-  });
-  if (decision === null) throw new Error("trigger fixture must vote");
-  if (decision.reasoning.includes("P&L unknown")) return 0;
-  return decision.reasoning.includes("profit-exhaustion") ? 2 : 1;
+  const signals = taExhaustionSignals(TA_TRIGGER_CLOSES);
+  if (signals === null) throw new Error("trigger fixture must produce signals");
+  const reasoning = taExhaustionReasoning(signals, netUsd);
+  if (reasoning.includes("P&L unknown")) return 0;
+  return reasoning.includes("profit-exhaustion") ? 2 : 1;
 }
 
 function tsTaHoldVotes(ageMs: number, minHoldMs: number): boolean {
@@ -1195,47 +1183,15 @@ describeIf("lean parity", () => {
     }
   });
 
-  it("TA P&L gate matches the Lean gate (off/on, unknown ratio, floor) (#237)", () => {
+  it("TA P&L gate matches the Lean profit-only gate (profit, loss, unknown) (#237)", () => {
     const cases = [
-      {
-        require: false,
-        net: -1,
-        ratio: null,
-        lean: "K.ta_pnl_gate(False{}, False{}, False{}, 2000n, 120n)",
-      },
-      {
-        require: true,
-        net: 1,
-        ratio: null,
-        lean: "K.ta_pnl_gate(True{}, True{}, False{}, 0n, 120n)",
-      },
-      {
-        require: true,
-        net: -1,
-        ratio: null,
-        lean: "K.ta_pnl_gate(True{}, False{}, False{}, 2000n, 120n)",
-      },
-      {
-        require: true,
-        net: Number.NaN,
-        ratio: null,
-        lean: "K.ta_pnl_gate(True{}, False{}, False{}, 2000n, 120n)",
-      },
-      {
-        require: true,
-        net: -1,
-        ratio: 1.2,
-        lean: "K.ta_pnl_gate(True{}, False{}, True{}, 120n, 120n)",
-      },
-      {
-        require: true,
-        net: -1,
-        ratio: 1.19,
-        lean: "K.ta_pnl_gate(True{}, False{}, True{}, 119n, 120n)",
-      },
+      { net: 1, lean: "K.ta_pnl_gate(True{}, 0n)" },
+      { net: 0, lean: "K.ta_pnl_gate(True{}, 0n)" },
+      { net: -1, lean: "K.ta_pnl_gate(True{}, 100n)" },
+      { net: Number.NaN, lean: "K.ta_pnl_gate(False{}, 0n)" },
     ];
     for (const c of cases) {
-      expect(runLeanBool(c.lean)).toBe(tsTaGate(c.require, c.net, c.ratio));
+      expect(runLeanBool(c.lean)).toBe(tsTaGate(c.net));
     }
   });
 

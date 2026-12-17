@@ -759,14 +759,10 @@ describe("backtest replay fidelity", () => {
 
     it("TA projection debits the settlement close cost + entry charge (BR8 review)", () => {
       // 100% exit-cost override: settlement would charge the full notional,
-      // so the projection must go deeply negative and the P&L gate blocks —
-      // even though the modeled paper costs alone would pass it.
-      // taMinFeeIlRatio 999 closes the fee/IL alternative leg (ratio caps
-      // at 20), isolating the projection leg of the gate.
+      // so the projection must go deeply negative and the profit-only P&L
+      // gate blocks — even though the modeled paper costs alone would pass it.
       const blocked = runBacktestFromTicks(riseTicks(), {
         ...taConfig(true),
-        taRequireNonnegativePnl: true,
-        taMinFeeIlRatio: 999,
         exitCostBps: 10_000,
       });
       expect(blocked.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
@@ -774,8 +770,6 @@ describe("backtest replay fidelity", () => {
       // 50% entry charge: paid entry cost eats the modeled gain.
       const entryBlocked = runBacktestFromTicks(riseTicks(), {
         ...taConfig(true),
-        taRequireNonnegativePnl: true,
-        taMinFeeIlRatio: 999,
         entryCostBps: 5_000,
       });
       expect(entryBlocked.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);

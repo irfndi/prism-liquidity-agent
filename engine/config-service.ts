@@ -582,12 +582,6 @@ export interface AppConfig {
    *  it a price-noise exit that paid certain costs. False restores the
    *  static-only floor. */
   readonly taExhaustionMaturityFloor?: boolean;
-  /** Require non-negative projected P&L before the TA-exhaustion EXIT fires
-   *  (#237). Default false; a measured fee/IL at or above
-   *  `taExhaustionMinFeeIlRatio` satisfies the gate's alternative leg. */
-  readonly taExhaustionRequireNonnegativePnl?: boolean;
-  /** Fee/IL floor for the P&L gate's alternative leg (#237). Default 1.2. */
-  readonly taExhaustionMinFeeIlRatio?: number;
   /** Bear-market TA lane master switch (engine/ta-signals.ts): extended-top /
    *  broken-support ENTER damper + profitable-only TA profit-lock EXIT.
    *  Default true, fail-open on cold/junk history. */
@@ -1803,9 +1797,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TA_ATH_BIDASK_THRESHOLD",
   "TA_EXHAUSTION_ENABLED",
   "TA_EXHAUSTION_MATURITY_FLOOR",
-  "TA_EXHAUSTION_MIN_FEE_IL_RATIO",
   "TA_EXHAUSTION_MIN_HOLD_MS",
-  "TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL",
   "TA_EXHAUSTION_RSI_THRESHOLD",
   "TA_GATE_ENABLED",
   "TA_LIMIT_DIP_PCT",
@@ -3523,9 +3515,9 @@ const loadConfig = Effect.gen(function* () {
   const takeProfitEnabled = yield* validatedBoolean("TAKE_PROFIT_ENABLED", false);
   const takeProfitPct = yield* validatedNumber("TAKE_PROFIT_PCT", 0.01, 0.15); // 0 would build an at-entry rung -> instant zero-profit EXIT
   // TA-exhaustion EXIT policy (#237): the trigger is price-only, so its
-  // threshold, hold floor and an optional P&L gate are operator-tunable.
-  // Defaults keep the pre-#237 behavior: enabled, RSI(2) > 90, no min hold,
-  // no P&L requirement.
+  // threshold and hold floor are operator-tunable. The exit is always
+  // profit-only (known non-negative projected P&L); losses are left to the
+  // loss-side capital-protection gates.
   const taExhaustionEnabled = yield* validatedBoolean("TA_EXHAUSTION_ENABLED", true);
   const taExhaustionRsiThreshold = yield* validatedNumber(
     "TA_EXHAUSTION_RSI_THRESHOLD",
@@ -3540,16 +3532,6 @@ const loadConfig = Effect.gen(function* () {
     604_800_000,
   );
   const taExhaustionMaturityFloor = yield* validatedBoolean("TA_EXHAUSTION_MATURITY_FLOOR", true);
-  const taExhaustionRequireNonnegativePnl = yield* validatedBoolean(
-    "TA_EXHAUSTION_REQUIRE_NONNEGATIVE_PNL",
-    false,
-  );
-  const taExhaustionMinFeeIlRatio = yield* validatedNumber(
-    "TA_EXHAUSTION_MIN_FEE_IL_RATIO",
-    0,
-    1.2,
-    20,
-  );
   // Bear-market TA lane (AMA playbook): Bollinger/Supertrend/Fib ENTER damper
   // + profit-lock EXIT + ATH bidask / support spot shape picks. Fail-open on
   // cold history; the limit proxy is a dip-anchored single-sided entry, never
@@ -4181,8 +4163,6 @@ const loadConfig = Effect.gen(function* () {
     taExhaustionRsiThreshold,
     taExhaustionMinHoldMs,
     taExhaustionMaturityFloor,
-    taExhaustionRequireNonnegativePnl,
-    taExhaustionMinFeeIlRatio,
     taGateEnabled,
     taLimitProxyEnabled,
     taLimitProxyMaxTurnover,
