@@ -41,6 +41,7 @@ site/
 *.tsbuildinfo
 
 # Test artifacts
+.tear-failures/
 bench/tmp-audit/
 bench/tmp-raydium-live/
 bench/tmp-e2e/
