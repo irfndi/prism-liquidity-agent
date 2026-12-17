@@ -312,4 +312,166 @@ describe("settlement group finalization with real DbLive", () => {
     expect(result.jobs[0]!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
     expect(result.jobs[1]!.realizedPnlUsd).toBeCloseTo(expectedUsd, 8);
   });
+
+  it.each(["fee", "reward"] as const)(
+    "does not double-count exit-swept %s proceeds in the settlement realized",
+    async (sweep) => {
+      // $100 deposit, $2 measured entry overhead, $90 total sale proceeds
+      // (including the $10 exit-swept fee or reward), no close costs. The
+      // booked realized is 90 − 100 − 2 = −$12. Using the post-sweep
+      // cumulative in the settlement formula would re-add the $10 sweep.
+      const now = 30_000;
+      const result = await withDb((db) =>
+        Effect.gen(function* () {
+          yield* db.savePosition(
+            settlementPosition({
+              depositedUsd: 100,
+              cumulativeFeesClaimedUsd: sweep === "fee" ? 10 : 0,
+              cumulativeRewardsClaimedUsd: sweep === "reward" ? 10 : 0,
+              entryOverheadUsd: 2,
+              entrySolPriceUsd: 100,
+              settlementCloseSolProceedsUsd: 0,
+              settlementDirectLegProceedsUsd: 0,
+              realizedPnlUsd: -12,
+              realizedPnlSol: -0.12,
+            }),
+          );
+          yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+          yield* db.savePositionEvent({
+            id: "exit-sweep",
+            poolAddress: POOL,
+            positionPubKey: "pos-sib-pubkey",
+            positionId: POSITION_ID,
+            event: "EXIT",
+            valueUsd: sweep === "fee" ? 88 : 78,
+            feesUsd: sweep === "fee" ? 10 : 0,
+            price: 100,
+            metadata: { modeledCostsUsd: 0, realizedPnlUsd: -12 },
+            createdAt: 1_500,
+          });
+          yield* db.savePositionEvent({
+            id: "claim-sweep",
+            poolAddress: POOL,
+            positionPubKey: "pos-sib-pubkey",
+            positionId: POSITION_ID,
+            event: "CLAIM",
+            valueUsd: sweep === "reward" ? 10 : null,
+            feesUsd: sweep === "fee" ? 10 : null,
+            price: null,
+            metadata: { kind: sweep === "fee" ? "exit_sweep" : "exit_sweep_reward" },
+            createdAt: 1_600,
+          });
+          const jobs =
+            sweep === "fee"
+              ? [settlementJob({ outputUsd: 90, executionCostUsd: 0, confirmedOutputAtomic: "1" })]
+              : [
+                  settlementJob({
+                    outputUsd: 80,
+                    executionCostUsd: 0,
+                    confirmedOutputAtomic: "1",
+                  }),
+                  settlementJob({
+                    id: "job-sib-b",
+                    txSignature: "sig-b",
+                    outputUsd: 10,
+                    executionCostUsd: 0,
+                    confirmedOutputAtomic: "1",
+                  }),
+                ];
+          for (const job of jobs) yield* db.saveSettlementJob(job);
+          yield* processSettlementJobs({
+            adapter,
+            db,
+            jobs,
+            mode: "live",
+            now,
+            maxSwapSlippageBps: 50,
+            liveCloseTxCostUsd: 0,
+            liveClaimTxCostUsd: 0,
+            solPriceUsd: 100,
+          });
+          return { position: yield* db.getPosition(POSITION_ID) };
+        }),
+      );
+
+      expect(result.position?.realizedPnlUsd).toBeCloseTo(-12, 8);
+      expect(result.position?.closedAt).toBe(now);
+    },
+  );
+
+  it("actualizes a reward-sweep sale using the full reward in the residual identity", async () => {
+    // $100 deposit, $2 entry overhead; the $10 swept reward is sold by its
+    // own job ($10) alongside the $75 token leg ($5 of sale slippage). Actual
+    // realized is 75 + 10 − 100 − 2 = −$17. withdrawnNetUsd ($78 = $80 token
+    // gross − $2 overhead) excludes LM rewards, so the residual identity must
+    // include the full cumulative reward: 78 + 0 + 10 − 100 − (−17) = $5,
+    // NOT a negative residual from stripping the swept reward.
+    const now = 40_000;
+    const result = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.savePosition(
+          settlementPosition({
+            depositedUsd: 100,
+            cumulativeFeesClaimedUsd: 0,
+            cumulativeRewardsClaimedUsd: 10,
+            entryOverheadUsd: 2,
+            entrySolPriceUsd: 100,
+            settlementCloseSolProceedsUsd: 0,
+            settlementDirectLegProceedsUsd: 0,
+            realizedPnlUsd: -12,
+            realizedPnlSol: -0.12,
+          }),
+        );
+        yield* db.markClosePendingVerification(POSITION_ID, 5_000);
+        yield* db.savePositionEvent({
+          id: "exit-reward",
+          poolAddress: POOL,
+          positionPubKey: "pos-sib-pubkey",
+          positionId: POSITION_ID,
+          event: "EXIT",
+          valueUsd: 78,
+          feesUsd: 0,
+          price: 100,
+          metadata: { modeledCostsUsd: 0, realizedPnlUsd: -12 },
+          createdAt: 1_500,
+        });
+        yield* db.savePositionEvent({
+          id: "claim-reward",
+          poolAddress: POOL,
+          positionPubKey: "pos-sib-pubkey",
+          positionId: POSITION_ID,
+          event: "CLAIM",
+          valueUsd: 10,
+          feesUsd: null,
+          price: null,
+          metadata: { kind: "exit_sweep_reward" },
+          createdAt: 1_600,
+        });
+        const jobA = settlementJob({
+          outputUsd: 75,
+          executionCostUsd: 0,
+          confirmedOutputAtomic: "1",
+        });
+        const jobB = settlementJob({
+          id: "job-sib-b",
+          txSignature: "sig-b",
+          outputUsd: 10,
+          executionCostUsd: 0,
+          confirmedOutputAtomic: "1",
+        });
+        yield* db.saveSettlementJob(jobA);
+        yield* db.saveSettlementJob(jobB);
+        yield* processJobs(db, [jobA, jobB], now);
+        return {
+          position: yield* db.getPosition(POSITION_ID),
+          events: yield* db.getPositionEventsByPosition(POSITION_ID),
+        };
+      }),
+    );
+
+    expect(result.position?.realizedPnlUsd).toBeCloseTo(-17, 8);
+    const exitMeta = exitMetadataOf(result.events.find((event) => event.id === "exit-reward"));
+    expect(exitMeta.modeledCostsUsd).toBeCloseTo(5, 8);
+    expect(exitMeta.settlementActualized.negativeResidual).toBe(false);
+  });
 });

@@ -15428,6 +15428,7 @@ export const program = Effect.gen(function* () {
       const poolHasStaleRead = (): boolean =>
         poolPositions.some((p) => stalePositionIds.has(p.positionId));
       const isManagedPoolForEnter = (): boolean =>
+        poolPositions.length > 0 ||
         approvedPoolAddresses.includes(poolAddress) ||
         autonomousCandidatePools.has(poolAddress) ||
         marketScanPools.has(poolAddress) ||
