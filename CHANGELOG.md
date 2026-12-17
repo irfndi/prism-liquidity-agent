@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+### Patch Changes
+
+- dfb69e4: Make TA exhaustion exits profit-only, and anchor rebalance interval/grace-floor/cooldown gates on the later of entry time and last rebalance so fresh positions cannot bypass them.
+- 43b2455: fix(tx-history): isolate the TX-history backfill RPC pool from the adapter via `TX_HISTORY_RPC_URL` / `TX_HISTORY_RPC_FALLBACK_URL` (defaulting to the adapter URLs when unset) and add pool-wide TX-history JSON-RPC pacing via `TX_HISTORY_RPC_MIN_INTERVAL_MS` (default 250ms), so keyless history sweeps no longer burst public endpoints or compete with live adapter wallet reads.
+
 ## 0.7.0
 
 ### Minor Changes
