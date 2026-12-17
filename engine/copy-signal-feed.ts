@@ -81,7 +81,10 @@ export function prune(
   retentionMs: number,
   maxEntries: number,
 ): CopySignalObservation[] {
-  const fresh = observations.filter((observation) => now - observation.observedAt <= retentionMs);
+  const fresh = observations.filter((observation) => {
+    const ageMs = now - observation.observedAt;
+    return ageMs >= 0 && ageMs <= retentionMs;
+  });
   return fresh.length > maxEntries ? fresh.slice(fresh.length - maxEntries) : fresh;
 }
 

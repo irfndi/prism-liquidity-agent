@@ -7,6 +7,7 @@ interface CacheEntry<T> {
 export class BoundedTtlCache<T> {
   private readonly entries = new Map<string, CacheEntry<T>>();
   private readonly inFlight = new Map<string, Promise<T>>();
+  private generation = 0;
 
   constructor(private readonly maxEntries: number) {}
 
@@ -40,13 +41,14 @@ export class BoundedTtlCache<T> {
     if (cached !== undefined) return Promise.resolve(cached);
     const existing = this.inFlight.get(key);
     if (existing !== undefined) return existing;
+    const generation = this.generation;
     const pending = fetchValue()
       .then((value) => {
-        this.set(key, value, ttlMs);
+        if (this.generation === generation) this.set(key, value, ttlMs);
         return value;
       })
       .finally(() => {
-        this.inFlight.delete(key);
+        if (this.inFlight.get(key) === pending) this.inFlight.delete(key);
       });
     this.inFlight.set(key, pending);
     return pending;
@@ -55,6 +57,7 @@ export class BoundedTtlCache<T> {
   clear(): void {
     this.entries.clear();
     this.inFlight.clear();
+    this.generation += 1;
   }
 }
 
@@ -80,6 +83,7 @@ export class RequestPacer {
 export class PublicProviderBreaker {
   private consecutiveFailures = 0;
   private openUntil = 0;
+  private halfOpenTrialInFlight = false;
 
   constructor(
     private readonly failureThreshold: number,
@@ -87,23 +91,30 @@ export class PublicProviderBreaker {
   ) {}
 
   canTry(nowMs: number = Date.now()): boolean {
-    return this.openUntil === 0 || nowMs >= this.openUntil;
+    if (this.openUntil === 0) return true;
+    if (nowMs < this.openUntil) return false;
+    if (this.halfOpenTrialInFlight) return false;
+    this.halfOpenTrialInFlight = true;
+    return true;
   }
 
   recordSuccess(): void {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
+    this.halfOpenTrialInFlight = false;
   }
 
   recordFailure(nowMs: number = Date.now()): void {
     this.consecutiveFailures += 1;
-    if (this.consecutiveFailures >= this.failureThreshold) {
+    if (this.openUntil !== 0 || this.consecutiveFailures >= this.failureThreshold) {
       this.openUntil = nowMs + this.cooldownMs;
     }
+    this.halfOpenTrialInFlight = false;
   }
 
   reset(): void {
     this.consecutiveFailures = 0;
     this.openUntil = 0;
+    this.halfOpenTrialInFlight = false;
   }
 }

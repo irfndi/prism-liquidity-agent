@@ -215,5 +215,13 @@ describe("copy-signal feed", () => {
         2,
       ),
     ).toHaveLength(2);
+    expect(
+      prune(
+        [observation({ observedAt: now + 1_000 }), observation({ observedAt: now - 1_000 })],
+        now,
+        3_600_000,
+        500,
+      ),
+    ).toHaveLength(1);
   });
 });

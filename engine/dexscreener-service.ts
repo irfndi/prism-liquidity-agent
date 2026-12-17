@@ -290,7 +290,7 @@ export async function getDexscreenerTokenPrices(
 ): Promise<ReadonlyMap<string, number>> {
   const uniqueMints = [...new Set(mints)];
   const result = new Map<string, number>();
-  if (uniqueMints.length === 0 || !providerBreaker.canTry()) return result;
+  if (uniqueMints.length === 0) return result;
   const request = {
     baseUrl: (options.baseUrl ?? process.env.DEXSCREENER_TOKEN_API_URL ?? DEFAULT_TOKEN_API_URL)
       .trim()

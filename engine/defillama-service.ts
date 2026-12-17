@@ -190,7 +190,7 @@ export async function fetchDefillamaCoins(
       missing.push(mint);
     }
   }
-  if (missing.length === 0 || !providerBreaker.canTry(nowMs)) return result;
+  if (missing.length === 0) return result;
 
   const request = {
     baseUrl: resolveBaseUrl(options.baseUrl),
