@@ -4635,17 +4635,21 @@ export const makeAdapterLive = (
           if (!activeWallet) return 0n;
           // BR5: unparsed read + local unpack (165 B/account on the wire vs
           // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
-          // BOTH token programs: a bare `{ mint }` filter defaults to the
-          // legacy Token Program, so Token-2022 holdings (e.g. a prep swap's
-          // output mint) read as zero — prep deltas then booked a $0 fill
-          // and poisoned entry overhead to null. Accounts partition by
-          // owner program, so summing both reads cannot double-count.
+          // Query each token program by `{ programId }` and filter the mint
+          // locally: web3.js serializes a filter containing `mint` as
+          // `{ mint }` only (dropping programId), so passing `{ mint, programId }`
+          // in the loop fetched the SAME accounts twice and double-counted the
+          // balance (legacy-only or Token-2022-only both read 2x). Accounts
+          // partition by owner program, so summing both reads counts each once.
           let total = 0n;
           for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
             const accounts = yield* rpcCall((conn) =>
-              conn.getTokenAccountsByOwner(activeWallet.publicKey, { mint, programId }),
+              conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
             );
             for (const account of accounts.value) {
+              // Only accept accounts owned by this iteration's program: a
+              // misbehaving RPC that ignores the filter must not double-count.
+              if (!account.account.owner.equals(programId)) continue;
               try {
                 const unpacked = unpackAccount(
                   account.pubkey,
@@ -4654,7 +4658,7 @@ export const makeAdapterLive = (
                 );
                 if (unpacked.mint.equals(mint)) total += unpacked.amount;
               } catch {
-                // Foreign/corrupt account shape under this mint filter — skip.
+                // Foreign/corrupt account shape for another mint — skip.
               }
             }
           }

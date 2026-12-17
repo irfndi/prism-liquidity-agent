@@ -181,18 +181,30 @@ type AccountsFilterLike = {
 };
 
 function tokenAccountsForFilter(filter: AccountsFilterLike): Promise<never> {
+  if (filter.mint !== undefined) {
+    // Simulate web3.js wire behavior: a filter containing mint is serialized
+    // as {mint} only (programId dropped), so the RPC may return accounts for
+    // that mint from both token programs on EACH call. An implementation that
+    // loops programId with {mint, programId} therefore double-counts.
+    const targetMint = filter.mint;
+    const mintAddress = targetMint.toBase58();
+    const programs: ReadonlyArray<readonly [Map<string, bigint>, PublicKey]> = [
+      [state.tokenLegacy, TOKEN_PROGRAM_ID],
+      [state.token2022, TOKEN_2022_PROGRAM_ID],
+    ];
+    const value = programs.flatMap(([source, owner]) => {
+      const amount = source.get(mintAddress) ?? 0n;
+      return amount === 0n ? [] : [rawTokenAccount(targetMint, amount, owner)];
+    });
+    return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
+  }
+  if (state.hangUnfiltered) return new Promise<never>(() => {});
   const isToken2022 = filter.programId?.equals(TOKEN_2022_PROGRAM_ID) === true;
   const source = isToken2022 ? state.token2022 : state.tokenLegacy;
   const owner = isToken2022 ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID;
-  if (filter.mint === undefined) {
-    if (state.hangUnfiltered) return new Promise<never>(() => {});
-    const value = [...source.entries()]
-      .filter(([, amount]) => amount > 0n)
-      .map(([mintAddress, amount]) => rawTokenAccount(new PublicKey(mintAddress), amount, owner));
-    return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
-  }
-  const amount = source.get(filter.mint.toBase58()) ?? 0n;
-  const value = amount === 0n ? [] : [rawTokenAccount(filter.mint, amount, owner)];
+  const value = [...source.entries()]
+    .filter(([, amount]) => amount > 0n)
+    .map(([mintAddress, amount]) => rawTokenAccount(new PublicKey(mintAddress), amount, owner));
   return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
 }
 
@@ -338,6 +350,8 @@ describe("mutation wallet-delta snapshots", () => {
     installRpcMocks();
     // Warm the full wallet snapshot cache with OLD chain values, then change
     // the chain before the entry without invalidating (external activity).
+    // Warm-up and entry MUST share ONE AdapterService instance so the cached
+    // snapshot is actually reused if the fresh snapshot path regresses.
     state.nativeLamports = 3_000_000_000n;
     state.tokenLegacy = new Map([
       [CLAUDIA_MINT, 900_000_000n],
@@ -345,26 +359,26 @@ describe("mutation wallet-delta snapshots", () => {
     ]);
     const restore = mockPrices({ [CLAUDIA_MINT]: 0.5, [USDC_MINT]: 1, [SOL_MINT]: 100 });
     try {
-      await runWithAdapter(
+      const result = await runWithAdapter(
         Effect.gen(function* () {
           const adapter = yield* AdapterService;
-          return yield* adapter.getWalletBalanceUsd();
+          yield* adapter.getWalletBalanceUsd();
+          state.nativeLamports = 2_000_000_000n;
+          state.tokenLegacy = new Map([
+            [CLAUDIA_MINT, 250_000_000n],
+            [USDC_MINT, 150_000_000n],
+          ]);
+          state.token2022 = new Map();
+          state.onSendRaw = () => {
+            state.nativeLamports = 1_996_000_000n;
+            state.tokenLegacy = new Map([
+              [CLAUDIA_MINT, 150_000_000n],
+              [USDC_MINT, 100_000_000n],
+            ]);
+          };
+          return yield* adapter.enterPosition(POOL_ADDRESS, 4980, 5020, 100);
         }),
       );
-      state.nativeLamports = 2_000_000_000n;
-      state.tokenLegacy = new Map([
-        [CLAUDIA_MINT, 250_000_000n],
-        [USDC_MINT, 150_000_000n],
-      ]);
-      state.token2022 = new Map();
-      state.onSendRaw = () => {
-        state.nativeLamports = 1_996_000_000n;
-        state.tokenLegacy = new Map([
-          [CLAUDIA_MINT, 150_000_000n],
-          [USDC_MINT, 100_000_000n],
-        ]);
-      };
-      const result = await runWithAdapter(enterEffect(100));
       expect(result.entryOverheadUsd).not.toBeNull();
       expect(result.entryOverheadUsd ?? 0).toBeCloseTo(0.4, 6);
     } finally {
@@ -445,21 +459,64 @@ describe("mutation wallet-delta snapshots", () => {
     state.positionAmounts = { x: "0", y: "1000000000" };
     state.nativeLamports = 2_000_000_000n;
     // Old pre-close reader pulled cachedWalletHoldings -> full holdings
-    // enumeration; hanging that unfiltered call timed out the 2s wrapper and
-    // nulled the native SOL delta even though this shape needs no SPL read.
-    state.hangUnfiltered = true;
+    // enumeration; hanging that program-id read after the explicit SOL-mint
+    // balance warm-up timed out the 2s wrapper and nulled the native SOL
+    // delta even though this shape needs no SPL holdings read.
     state.onSendRaw = () => {
       state.nativeLamports = 996_000_000n; // 1 SOL deposit + 0.004 SOL fee
     };
     const restore = mockPrices({ [CLAUDIA_MINT]: 0.5, [SOL_MINT]: 100 });
     try {
-      const result = await runWithAdapter(enterEffect(100, "y"));
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          // Warm the explicit SOL-mint balance read before poisoning the
+          // unfiltered full-holdings path; the entry then reads no SPL holdings.
+          yield* adapter.getTokenBalance(SOL_MINT);
+          state.hangUnfiltered = true;
+          return yield* adapter.enterPosition(POOL_ADDRESS, 4970, 4978, 100, {
+            forceSingleSided: "y",
+          });
+        }),
+      );
       expect(result.depositMode).toBe("single-sided-y");
       expect(result.entryOverheadUsd).not.toBeNull();
       expect(result.entryOverheadUsd ?? 0).toBeCloseTo(0.4, 6);
     } finally {
       restore();
     }
+  });
+
+  it("counts a legacy-only balance exactly once across both token-program reads", async () => {
+    setPool(CLAUDIA_MINT, 6, USDC_MINT, 6);
+    currentFake = installFakeDlmm();
+    installRpcMocks();
+    const LEGACY_ONLY = new PublicKey(new Uint8Array(32).fill(11)).toBase58();
+    state.tokenLegacy = new Map([[LEGACY_ONLY, 5_000_000n]]);
+    state.token2022 = new Map();
+    const amount = await runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.getTokenBalance(LEGACY_ONLY);
+      }),
+    );
+    expect(amount).toBe(5_000_000n);
+  });
+
+  it("counts a Token-2022-only balance exactly once across both token-program reads", async () => {
+    setPool(CLAUDIA_MINT, 6, USDC_MINT, 6);
+    currentFake = installFakeDlmm();
+    installRpcMocks();
+    const TOKEN2022_ONLY = new PublicKey(new Uint8Array(32).fill(12)).toBase58();
+    state.tokenLegacy = new Map();
+    state.token2022 = new Map([[TOKEN2022_ONLY, 7_000_000n]]);
+    const amount = await runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.getTokenBalance(TOKEN2022_ONLY);
+      }),
+    );
+    expect(amount).toBe(7_000_000n);
   });
 
   it("returns null (never 0) when SOL price is missing for a non-SOL pool entry", async () => {
@@ -507,15 +564,15 @@ describe("mutation wallet-delta snapshots", () => {
     const accountsSpy = vi.spyOn(Connection.prototype, "getTokenAccountsByOwner");
     const baseImpl = accountsSpy.getMockImplementation();
     if (!baseImpl) throw new Error("expected token-account mock");
-    let usdcCalls = 0;
+    let programReads = 0;
     accountsSpy.mockImplementation((owner, filter) => {
       // SAFETY: web3's TokenAccountsFilter carries the optional mint pubkey.
-      const mint = (filter as { readonly mint?: PublicKey }).mint?.toBase58();
-      if (mint === USDC_MINT) {
-        usdcCalls += 1;
-        // readEntryBalances uses 2 calls (legacy + Token-2022); fail the
-        // pre-snapshot refresh (calls 3+) while pre state is still current.
-        if (usdcCalls >= 3 && state.nativeLamports === 2_000_000_000n) {
+      const mint = (filter as { readonly mint?: PublicKey }).mint;
+      if (mint === undefined) {
+        programReads += 1;
+        // readEntryBalances reads both mints across both programs (4 calls);
+        // fail the pre-snapshot refresh (calls 5+) while pre state is current.
+        if (programReads >= 5 && state.nativeLamports === 2_000_000_000n) {
           return Promise.reject(new Error("token account read failed"));
         }
       }
