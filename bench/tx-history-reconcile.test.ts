@@ -1566,20 +1566,29 @@ describe("tx-history multi-RPC failover", () => {
   });
 
   it("all legs down: bounded at 4 rounds × pool size, sleeping only between rounds", async () => {
-    const { sleeps, sleep } = sleepsOf();
-    const callsByUrl = new Map<string, number>();
-    const fetchImpl: FetchLike = async (input) => {
-      const url = fetchInputUrl(input);
-      callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
-      return new Response(null, { status: 429 });
-    };
-    const chain = poolChain(fetchImpl, sleep);
-    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
-      "getSignaturesForAddress failed with HTTP 429",
-    );
-    expect(callsByUrl.get(PRIMARY)).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
-    expect(callsByUrl.get(FALLBACK)).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
-    expect(sleeps).toEqual([250, 1_000, 4_000]);
+    // Freeze Date.now(): postJsonRpc reconciles its virtual clock with wall
+    // time, so a real millisecond tick between mocked fetches otherwise shifts
+    // the computed waits by 1ms and adds spurious split sleeps.
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-12-13T00:00:00Z"));
+    try {
+      const { sleeps, sleep } = sleepsOf();
+      const callsByUrl = new Map<string, number>();
+      const fetchImpl: FetchLike = async (input) => {
+        const url = fetchInputUrl(input);
+        callsByUrl.set(url, (callsByUrl.get(url) ?? 0) + 1);
+        return new Response(null, { status: 429 });
+      };
+      const chain = poolChain(fetchImpl, sleep);
+      await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+        "getSignaturesForAddress failed with HTTP 429",
+      );
+      expect(callsByUrl.get(PRIMARY)).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
+      expect(callsByUrl.get(FALLBACK)).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
+      expect(sleeps).toEqual([250, 1_000, 4_000]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resolveTxHistoryRpcUrls dedupes like the adapter pool (shared quotas collapse)", () => {
