@@ -1,7 +1,12 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
 import { Keypair, PublicKey } from "@solana/web3.js";
-import { AdapterService, type AdapterApi, type MeteoraDatapiApi } from "../engine/services.js";
+import {
+  AdapterService,
+  type AdapterApi,
+  type MeteoraDatapiApi,
+  type MeteoraPoolStats,
+} from "../engine/services.js";
 import {
   makeAdapterLive,
   type DlmmCreate,
@@ -19,6 +24,7 @@ import {
   type FetchLike as GeckoFetchLike,
 } from "../engine/gecko-terminal-service.js";
 import { getGeckoPoolOhlcv, resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { waitForGeckoRequestSlot } from "../engine/gecko-pacer.js";
 import {
   asOwner,
   defaultAppConfig,
@@ -65,6 +71,7 @@ function fakeDlmmClient(pool: PublicKey, decimalsX = 6, decimalsY = 9): MeteoraD
 function buildAdapterPrefetchLayer(
   createDlmm: DlmmCreate,
   createMultiple: DlmmCreateMultiple,
+  configOverrides: Parameters<typeof defaultAppConfig>[0] = {},
 ): Layer.Layer<AdapterService, never, never> {
   const configLayer = Layer.succeed(
     ConfigService,
@@ -74,6 +81,7 @@ function buildAdapterPrefetchLayer(
       sqliteDbPath: ":memory:",
       autoUpdate: false,
       updateCheckIntervalMs: 216_000_000,
+      ...configOverrides,
     }),
   );
   const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
@@ -146,6 +154,24 @@ describe("BR28 shared GeckoTerminal pacer", () => {
     expect(fetchTimes).toHaveLength(2);
     expect(fetchTimes[1]! - fetchTimes[0]!).toBeGreaterThanOrEqual(70);
   });
+
+  it("spaces dispatch starts from the previous actual start after an event-loop stall", async () => {
+    setGeckoRequestIntervalMsForTest(30);
+    const starts: number[] = [];
+    const workers = Array.from({ length: 3 }, () =>
+      waitForGeckoRequestSlot().then(() => {
+        starts.push(Date.now());
+      }),
+    );
+    const stallUntil = Date.now() + 100;
+    while (Date.now() < stallUntil) {
+      // Simulate a synchronous event-loop stall while timers are pending.
+    }
+    await Promise.all(workers);
+    expect(starts).toHaveLength(3);
+    expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(20);
+    expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(20);
+  });
 });
 
 describe("BR28 DLMM.createMultiple prefetch", () => {
@@ -199,6 +225,36 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
     expect(singleCreates).toEqual(addresses);
     expect(scale).toBeCloseTo(0.001);
   });
+
+  it("reloads a seeded DLMM client through createDlmm after TTL expiry", async () => {
+    const pool = Keypair.generate().publicKey.toBase58();
+    let singleCreates = 0;
+    const createDlmm: DlmmCreate = async (_connection, publicKey) => {
+      singleCreates += 1;
+      return fakeDlmmClient(publicKey);
+    };
+    const createMultiple: DlmmCreateMultiple = async (_connection, pubkeys) =>
+      pubkeys.map((key) => fakeDlmmClient(key));
+    const scales = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchDlmms!([pool]);
+        const first = yield* adapter.getPriceScale!(pool);
+        yield* Effect.sleep(30);
+        const second = yield* adapter.getPriceScale!(pool);
+        return { first, second };
+      }).pipe(
+        Effect.provide(
+          buildAdapterPrefetchLayer(createDlmm, createMultiple, {
+            dlmmCacheTtlMs: 5,
+          }),
+        ),
+      ),
+    );
+    expect(scales.first).toBeCloseTo(0.001);
+    expect(scales.second).toBeCloseTo(0.001);
+    expect(singleCreates).toBe(1);
+  });
 });
 
 describe("BR28 cycle-start prefetches", () => {
@@ -206,38 +262,38 @@ describe("BR28 cycle-start prefetches", () => {
     const pool = Keypair.generate().publicKey.toBase58();
     const prefetchDetailCalls: Array<ReadonlyArray<string>> = [];
     const dlmmPrefetchCalls: Array<ReadonlyArray<string>> = [];
+    const prefetchedStats = new Map<string, MeteoraPoolStats>();
+    const auditRecords: Array<{
+      readonly poolAddress: string;
+      readonly action: string;
+      readonly reasoning: string;
+      readonly metricsJson: string | null;
+    }> = [];
+    const buildPrefetchedStats = (address: string) =>
+      makeDatapiStats({
+        address,
+        tvlUsd: 300_000,
+        volume24hUsd: 900_000,
+        fees24hUsd: 2_400,
+        apr: 60,
+        feeTvlRatio1h: 0.05,
+        tokenXPriceUsd: 150,
+        tokenYPriceUsd: 1,
+      });
     const datapi: MeteoraDatapiApi = {
-      getPoolData: (address: string) =>
-        Effect.succeed(
-          makeDatapiStats({
-            address,
-            tvlUsd: 300_000,
-            volume24hUsd: 900_000,
-            fees24hUsd: 2_400,
-            apr: 60,
-            feeTvlRatio1h: 0.05,
-            tokenXPriceUsd: 150,
-            tokenYPriceUsd: 1,
-          }),
-        ),
+      // The single-pool read only sees data warmed by the batch prefetch:
+      // proves the completed cycle consumes the prefetched shared cache.
+      getPoolData: (address: string) => Effect.succeed(prefetchedStats.get(address) ?? null),
       getPoolsData: (addresses: readonly string[]) =>
         Effect.sync(() => {
           prefetchDetailCalls.push([...addresses]);
-          return new Map(
-            addresses.map((address) => [
-              address,
-              makeDatapiStats({
-                address,
-                tvlUsd: 300_000,
-                volume24hUsd: 900_000,
-                fees24hUsd: 2_400,
-                apr: 60,
-                feeTvlRatio1h: 0.05,
-                tokenXPriceUsd: 150,
-                tokenYPriceUsd: 1,
-              }),
-            ]),
-          );
+          const result = new Map<string, MeteoraPoolStats>();
+          for (const address of addresses) {
+            const stats = buildPrefetchedStats(address);
+            prefetchedStats.set(address, stats);
+            result.set(address, stats);
+          }
+          return result;
         }),
     };
     const baseAdapter = makeAdapter({
@@ -246,9 +302,11 @@ describe("BR28 cycle-start prefetches", () => {
         tokenX: PublicKey.default.toBase58(),
         tokenY: Keypair.generate().publicKey.toBase58(),
         binStep: 100,
-        tvlUsd: 300_000,
-        volume24hUsd: 900_000,
-        fees24hUsd: 2_400,
+        // Deliberately different from the prefetched datapi stats (300k):
+        // the audit artifact must reflect the prefetched values.
+        tvlUsd: 50_000,
+        volume24hUsd: 10_000,
+        fees24hUsd: 100,
       }),
     });
     const adapter: AdapterApi = {
@@ -261,6 +319,16 @@ describe("BR28 cycle-start prefetches", () => {
     const layer = makeTestLayer({
       adapter,
       datapi,
+      wrapDb: (base) => ({
+        saveAudit: (record) =>
+          base.saveAudit(record).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                auditRecords.push(record);
+              }),
+            ),
+          ),
+      }),
       configOverrides: {
         watchlistPools: [pool],
         paperTrading: true,
@@ -279,7 +347,18 @@ describe("BR28 cycle-start prefetches", () => {
         ),
       ),
     );
-    expect(prefetchDetailCalls).toContainEqual([pool]);
-    expect(dlmmPrefetchCalls).toContainEqual([pool]);
+    expect(prefetchDetailCalls).toEqual([[pool]]);
+    expect(dlmmPrefetchCalls).toEqual([[pool]]);
+    const decision = auditRecords.find(
+      (record) => record.poolAddress === pool && record.metricsJson !== null,
+    );
+    expect(decision).toBeDefined();
+    // SAFETY: audit metricsJson is serialized from PoolMetrics by the audit service fixture.
+    const metrics = JSON.parse(decision!.metricsJson!) as {
+      pool?: { tvlUsd?: number; volume24hUsd?: number; statsSource?: string };
+    };
+    expect(metrics.pool?.tvlUsd).toBe(300_000);
+    expect(metrics.pool?.volume24hUsd).toBe(900_000);
+    expect(metrics.pool?.statsSource).toBe("datapi");
   }, 15_000);
 });

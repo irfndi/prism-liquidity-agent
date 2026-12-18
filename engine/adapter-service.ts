@@ -213,6 +213,22 @@ interface LaunchHotPoolConfigLike {
   readonly launchScanMinVolume1hUsd?: number;
 }
 
+const DEFAULT_METEORA_POOLS_URL =
+  "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc";
+
+function configuredOperatorFilterBy(configuredPoolsUrl: string | undefined): string {
+  if (!configuredPoolsUrl || configuredPoolsUrl === DEFAULT_METEORA_POOLS_URL) return "";
+  return readFilterByFromUrl(configuredPoolsUrl);
+}
+
+function readFilterByFromUrl(rawUrl: string): string {
+  try {
+    return (new URL(rawUrl).searchParams.get("filter_by") ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
 function buildLaunchHotPoolsUrl(
   baseUrl: string,
   candidateLimit: number,
@@ -230,14 +246,27 @@ function buildLaunchHotPoolsUrl(
     );
     const minTvl = config.launchScanMinTvlUsd ?? 5_000;
     const minVol1h = config.launchScanMinVolume1hUsd ?? 5_000;
-    const filterParts = ["is_blacklisted=false"];
+    let filter = (url.searchParams.get("filter_by") ?? "").trim();
+    filter = addMissingFilterCondition(
+      filter,
+      /\bis_blacklisted\s*(?:=|!=)/i.test(filter),
+      "is_blacklisted=false",
+    );
     if (Number.isFinite(minTvl) && minTvl > 0) {
-      filterParts.push(`tvl>=${Math.ceil(minTvl)}`);
+      filter = addMissingFilterCondition(
+        filter,
+        /\btvl\s*(?:>=|>|<=|<|=)/i.test(filter),
+        `tvl>=${Math.ceil(minTvl)}`,
+      );
     }
     if (Number.isFinite(minVol1h) && minVol1h > 0) {
-      filterParts.push(`volume_1h>=${Math.ceil(minVol1h)}`);
+      filter = addMissingFilterCondition(
+        filter,
+        /\bvolume_1h\s*(?:>=|>|<=|<|=)/i.test(filter),
+        `volume_1h>=${Math.ceil(minVol1h)}`,
+      );
     }
-    url.searchParams.set("filter_by", filterParts.join(" && "));
+    if (filter.length > 0) url.searchParams.set("filter_by", filter);
     url.searchParams.set("sort_by", "fee_tvl_ratio_24h:desc");
     return url;
   } catch {
@@ -245,12 +274,17 @@ function buildLaunchHotPoolsUrl(
   }
 }
 
-function stripFilterByParam(requestUrl: string): string | null {
+function buildFallbackFilterUrl(requestUrl: string, fallbackFilterBy: string): string | null {
   try {
     const url = new URL(requestUrl);
     if (!url.searchParams.has("filter_by")) return null;
-    url.searchParams.delete("filter_by");
-    return url.toString();
+    if (fallbackFilterBy.length > 0) {
+      url.searchParams.set("filter_by", fallbackFilterBy);
+    } else {
+      url.searchParams.delete("filter_by");
+    }
+    const fallbackUrl = url.toString();
+    return fallbackUrl === requestUrl ? null : fallbackUrl;
   } catch {
     return null;
   }
@@ -264,20 +298,25 @@ function fetchDiscoveryUrl(targetUrl: string, timeoutMs: number): Effect.Effect<
   });
 }
 
-/** Fetch a filtered discovery page; on 400/422 retry once without filter_by. */
+/** Fetch a filtered discovery page; on failure retry once with only the
+ *  operator's own filter_by (or unfiltered when none was configured). */
 function fetchDiscoveryWithFilterFallback(
   requestUrl: string,
   timeoutMs: number,
   label: string,
+  fallbackFilterBy: string,
 ): Effect.Effect<Response, Error> {
   return Effect.gen(function* () {
     let res = yield* fetchDiscoveryUrl(requestUrl, timeoutMs);
     if (!res.ok && res.status !== 429) {
-      const fallbackUrl = stripFilterByParam(requestUrl);
+      const fallbackUrl = buildFallbackFilterUrl(requestUrl, fallbackFilterBy);
       if (fallbackUrl !== null) {
-        logger.warn(`${label}: request failed — retrying without server-side filter_by`, {
-          status: res.status,
-        });
+        logger.warn(
+          fallbackFilterBy.length > 0
+            ? `${label}: request failed — retrying with operator filter_by only`
+            : `${label}: request failed — retrying without server-side filter_by`,
+          { status: res.status },
+        );
         res = yield* fetchDiscoveryUrl(fallbackUrl, timeoutMs);
       }
     }
@@ -3971,27 +4010,38 @@ export const makeAdapterLive = (
         return guardedTx;
       }
 
-      const dlmmCacheEntries = new Map<
-        string,
-        Effect.Effect<[Effect.Effect<MeteoraDlmmClient, Error>, Effect.Effect<void>], Error>
-      >();
-      function getDlmmCached(
+      type DlmmCachePair = readonly [Effect.Effect<MeteoraDlmmClient, Error>, Effect.Effect<void>];
+      const dlmmCacheEntries = new Map<string, DlmmCachePair>();
+
+      function makeDlmmCacheEntry(
         poolAddress: string,
-      ): Effect.Effect<[Effect.Effect<MeteoraDlmmClient, Error>, Effect.Effect<void>], Error> {
-        const existing = dlmmCacheEntries.get(poolAddress);
-        if (existing) return existing;
-        const entry = Effect.try({
+        initialClient?: MeteoraDlmmClient,
+      ): DlmmCachePair {
+        const loader = Effect.try({
           try: () => new PublicKey(poolAddress),
           // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
           catch: (cause) => cause as Error,
-        }).pipe(
-          Effect.flatMap((pubkey) =>
-            Effect.cachedInvalidateWithTTL(
-              rpcCall((conn) => createDlmm(conn, pubkey)),
-              dlmmCacheTtlMs,
-            ),
-          ),
-        );
+        }).pipe(Effect.flatMap((pubkey) => rpcCall((conn) => createDlmm(conn, pubkey))));
+        let pendingClient = initialClient;
+        // Serve the prefetched batch client once, then reload through the
+        // RPC loader on TTL expiry / invalidation.
+        const clientEffect = Effect.suspend(() => {
+          const seeded = pendingClient;
+          if (seeded !== undefined) {
+            pendingClient = undefined;
+            return Effect.succeed(seeded);
+          }
+          return loader;
+        });
+        // cachedInvalidateWithTTL is a pure sync constructor; retain the pair
+        // so all callers share the same cache instance and TTL/invalidation.
+        return Effect.runSync(Effect.cachedInvalidateWithTTL(clientEffect, dlmmCacheTtlMs));
+      }
+
+      function getDlmmCached(poolAddress: string): DlmmCachePair {
+        const existing = dlmmCacheEntries.get(poolAddress);
+        if (existing) return existing;
+        const entry = makeDlmmCacheEntry(poolAddress);
         dlmmCacheEntries.set(poolAddress, entry);
         trimOldestCacheEntries(dlmmCacheEntries, 300);
         return entry;
@@ -3999,7 +4049,7 @@ export const makeAdapterLive = (
 
       function getDlmm(poolAddress: string): Effect.Effect<MeteoraDlmmClient, Error> {
         return Effect.gen(function* () {
-          const [cached, invalidate] = yield* getDlmmCached(poolAddress);
+          const [cached, invalidate] = getDlmmCached(poolAddress);
           return yield* cached.pipe(Effect.tapError(() => invalidate));
         });
       }
@@ -4007,11 +4057,8 @@ export const makeAdapterLive = (
       const DLMM_BATCH_CHUNK_SIZE = 40;
 
       function seedDlmmCache(poolAddress: string, client: MeteoraDlmmClient): void {
-        const cachedClient: Effect.Effect<MeteoraDlmmClient, Error> = Effect.succeed(client);
-        dlmmCacheEntries.set(
-          poolAddress,
-          Effect.cachedInvalidateWithTTL(cachedClient, dlmmCacheTtlMs),
-        );
+        dlmmCacheEntries.set(poolAddress, makeDlmmCacheEntry(poolAddress, client));
+        trimOldestCacheEntries(dlmmCacheEntries, 300);
       }
 
       function prefetchSingleDlmm(
@@ -5319,15 +5366,12 @@ export const makeAdapterLive = (
 
       // readHeliusPrice lives at module scope (shared price validator).
 
-      const heliusAssetCacheEntries = new Map<
-        string,
-        Effect.Effect<[Effect.Effect<HeliusAssetResponse, Error>, Effect.Effect<void>]>
-      >();
-      function fetchHeliusAssetCached(
-        mint: string,
-      ): Effect.Effect<[Effect.Effect<HeliusAssetResponse, Error>, Effect.Effect<void>]> {
-        const existing = heliusAssetCacheEntries.get(mint);
-        if (existing) return existing;
+      type HeliusAssetCachePair = readonly [
+        Effect.Effect<HeliusAssetResponse, Error>,
+        Effect.Effect<void>,
+      ];
+      const heliusAssetCacheEntries = new Map<string, HeliusAssetCachePair>();
+      function loadHeliusAsset(mint: string): Effect.Effect<HeliusAssetResponse, Error> {
         const url = `https://mainnet.helius-rpc.com/?api-key=${config.heliusApiKey}`;
         const assetRequest = Effect.gen(function* () {
           const res = yield* Effect.tryPromise({
@@ -5365,11 +5409,16 @@ export const makeAdapterLive = (
           }
           return json;
         });
-        const entry = Effect.cachedInvalidateWithTTL(
-          paceHeliusRequest().pipe(
-            Effect.andThen(retryEffectWithBackoff(withRpcTimeout(assetRequest), RPC_RETRY_OPTIONS)),
-          ),
-          HELIUS_ASSET_CACHE_TTL_MS,
+        return paceHeliusRequest().pipe(
+          Effect.andThen(retryEffectWithBackoff(withRpcTimeout(assetRequest), RPC_RETRY_OPTIONS)),
+        );
+      }
+
+      function fetchHeliusAssetCached(mint: string): HeliusAssetCachePair {
+        const existing = heliusAssetCacheEntries.get(mint);
+        if (existing) return existing;
+        const entry = Effect.runSync(
+          Effect.cachedInvalidateWithTTL(loadHeliusAsset(mint), HELIUS_ASSET_CACHE_TTL_MS),
         );
         heliusAssetCacheEntries.set(mint, entry);
         trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
@@ -5385,7 +5434,7 @@ export const makeAdapterLive = (
         if (!config.heliusApiKey || (config.heliusDasDisabled ?? false))
           return Effect.succeed(null);
         return Effect.gen(function* () {
-          const [cached, invalidate] = yield* fetchHeliusAssetCached(mint);
+          const [cached, invalidate] = fetchHeliusAssetCached(mint);
           return yield* cached.pipe(Effect.tapError(() => invalidate));
         });
       }
@@ -5393,11 +5442,23 @@ export const makeAdapterLive = (
       const HELIUS_ASSET_BATCH_MAX_IDS = 1_000;
 
       function seedHeliusAssetCache(mint: string, asset: HeliusAssetResponse): void {
-        const cachedAsset: Effect.Effect<HeliusAssetResponse, Error> = Effect.succeed(asset);
+        const loader = loadHeliusAsset(mint);
+        let pendingAsset: HeliusAssetResponse | undefined = asset;
+        // Serve the batch-prefetched asset once, then reload through getAsset
+        // on TTL expiry / invalidation.
+        const assetEffect = Effect.suspend(() => {
+          const seeded = pendingAsset;
+          if (seeded !== undefined) {
+            pendingAsset = undefined;
+            return Effect.succeed(seeded);
+          }
+          return loader;
+        });
         heliusAssetCacheEntries.set(
           mint,
-          Effect.cachedInvalidateWithTTL(cachedAsset, HELIUS_ASSET_CACHE_TTL_MS),
+          Effect.runSync(Effect.cachedInvalidateWithTTL(assetEffect, HELIUS_ASSET_CACHE_TTL_MS)),
         );
+        trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
       }
 
       function parseHeliusBatchRow<T>(row: T): HeliusAssetResult | null {
@@ -5408,13 +5469,13 @@ export const makeAdapterLive = (
 
       function heliusBatchRowMint(
         row: HeliusAssetResult,
-        requestedMint: string,
-        chunk: ReadonlyArray<string>,
-      ): string {
-        if (Object.prototype.toString.call(row.id) !== "[object String]") return requestedMint;
+        requested: ReadonlySet<string>,
+      ): string | null {
+        if (Object.prototype.toString.call(row.id) !== "[object String]") return null;
         // SAFETY: the String tag check above establishes a runtime string id.
         const rowId = row.id as string;
-        return chunk.includes(rowId) ? rowId : requestedMint;
+        // Only bind rows that explicitly identify a mint from this chunk.
+        return requested.has(rowId) ? rowId : null;
       }
 
       function requestHeliusAssetBatchChunk(
@@ -5469,10 +5530,12 @@ export const makeAdapterLive = (
         rows: ReadonlyArray<JsonValue>,
         result: Map<string, HeliusAssetResponse>,
       ): void {
-        for (let i = 0; i < chunk.length; i += 1) {
-          const row = parseHeliusBatchRow(rows[i]);
+        const requested = new Set(chunk);
+        for (const rawRow of rows) {
+          const row = parseHeliusBatchRow(rawRow);
           if (row === null) continue;
-          const mint = heliusBatchRowMint(row, chunk[i]!, chunk);
+          const mint = heliusBatchRowMint(row, requested);
+          if (mint === null) continue;
           const asset: HeliusAssetResponse = { result: row };
           result.set(mint, asset);
           seedHeliusAssetCache(mint, asset);
@@ -10386,9 +10449,8 @@ export const makeAdapterLive = (
         // yields [] so the scan falls back to its last ranked set.
         discoverPoolsTopPages: (pages, pageSize, minTvlUsd) =>
           Effect.gen(function* () {
-            const baseUrl =
-              config.meteoraPoolsUrl ||
-              "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc";
+            const baseUrl = config.meteoraPoolsUrl || DEFAULT_METEORA_POOLS_URL;
+            const operatorFilterBy = configuredOperatorFilterBy(config.meteoraPoolsUrl);
             const pageCount = Math.min(Math.max(Math.floor(pages), 1), 10);
             // BR1: caller derives page size from the active-set size (or an
             // explicit env override). Absent (legacy callers/tests) keeps the
@@ -10426,6 +10488,7 @@ export const makeAdapterLive = (
                   url.toString(),
                   15_000,
                   "Market scan",
+                  operatorFilterBy,
                 );
                 if (!res.ok) {
                   logger.warn("Market scan: page fetch non-OK", {
@@ -10510,6 +10573,7 @@ export const makeAdapterLive = (
             const baseUrl =
               config.meteoraPoolsUrl ||
               "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=fee_tvl_ratio_24h:desc";
+            const operatorFilterBy = configuredOperatorFilterBy(config.meteoraPoolsUrl);
             const url = buildLaunchHotPoolsUrl(baseUrl, candidateLimit, config);
             if (url === null) {
               // A malformed METEORA_POOLS_URL must fail open, not become a
@@ -10521,6 +10585,7 @@ export const makeAdapterLive = (
               url.toString(),
               15_000,
               "Launch radar",
+              operatorFilterBy,
             );
             if (!res.ok) {
               logger.warn("Launch radar: hot-pool fetch non-OK", { status: res.status });

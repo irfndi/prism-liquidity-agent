@@ -314,6 +314,81 @@ describe("GeckoTerminal multi-pool batch + ETag revalidation (BR28)", () => {
     expect(result.get("MultiPool1")?.fees24hUsd).toBeCloseTo(101 * 0.0025);
   });
 
+  it("skips addresses that cannot be URI-encoded and preserves valid peers", async () => {
+    const urls: string[] = [];
+    const fetchImpl: FetchLike = (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      const chunk = decodeURIComponent(url.split("/pools/multi/")[1]!).split(",");
+      const data = chunk.map((address) => multiPool(address, "1000"));
+      return Promise.resolve(new Response(JSON.stringify({ data }), { status: 200 }));
+    };
+    const result = await getGeckoPoolsStats(["GoodPoolA", "\uD800", "GoodPoolB"], { fetchImpl });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain("/pools/multi/GoodPoolA,GoodPoolB");
+    expect([...result.keys()]).toEqual(["GoodPoolA", "GoodPoolB"]);
+  });
+
+  it("does not let a superseded 304 overwrite newer cached stats", async () => {
+    let nowMs = 4_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    let call = 0;
+    let resolveStale: ((response: Response) => void) | null = null;
+    const fetchImpl: FetchLike = () => {
+      call += 1;
+      if (call === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify(LIVE_RESPONSE), {
+            status: 200,
+            headers: { ETag: '"v1"' },
+          }),
+        );
+      }
+      if (call === 2) {
+        return new Promise<Response>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                ...LIVE_RESPONSE.data.attributes,
+                volume_usd: { h24: "999" },
+              },
+            },
+          }),
+          { status: 200, headers: { ETag: '"v2"' } },
+        ),
+      );
+    };
+    const first = await getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(first?.volume24hUsd).toBeCloseTo(23_551_730.4205602);
+    nowMs += 300_001;
+    const stalePromise = getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const superseding = await getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(superseding?.volume24hUsd).toBe(999);
+    resolveStale!(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+    const stale = await stalePromise;
+    expect(stale?.volume24hUsd).toBe(999);
+    const after = await getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(after?.volume24hUsd).toBe(999);
+  });
+
   it("ignores non-solana/unrequested ids and pools without usable reserve", () => {
     const parsed = parseGeckoPoolsStats(
       {

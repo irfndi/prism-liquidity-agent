@@ -962,4 +962,103 @@ describe("BR28 server-side discovery filters with graceful filter_by fallback", 
       restore();
     }
   });
+
+  it("discoverPoolsTopPages preserves an operator filter_by on fallback", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = asFetchUrl(input);
+      requestedUrls.push(url);
+      const filter = new URL(url).searchParams.get("filter_by") ?? "";
+      if (filter.includes("tvl>=")) return new Response("bad filter", { status: 400 });
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=volume_1h%3E%3D1000",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(2);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "volume_1h>=1000 && is_blacklisted=false && tvl>=30000",
+      );
+      expect(new URL(requestedUrls[1]!).searchParams.get("filter_by")).toBe("volume_1h>=1000");
+    } finally {
+      restore();
+    }
+  });
+
+  it("discoverPoolsTopPages declines an unfiltered replacement when the operator filter cannot be dropped", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response("bad filter", { status: 400 });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl:
+              "https://example.test/pools?filter_by=tvl>50000%20%26%26%20is_blacklisted=false",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(1);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "tvl>50000 && is_blacklisted=false",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("discoverHotPools preserves an operator filter_by on fallback", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = asFetchUrl(input);
+      requestedUrls.push(url);
+      const filter = new URL(url).searchParams.get("filter_by") ?? "";
+      if (filter.includes("tvl>=")) return new Response("bad filter", { status: 400 });
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverHotPools!(200);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=volume_1h%3E%3D20000",
+            launchScanMinTvlUsd: 12_345,
+            launchScanMinVolume1hUsd: 67_890,
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(2);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "volume_1h>=20000 && is_blacklisted=false && tvl>=12345",
+      );
+      expect(new URL(requestedUrls[1]!).searchParams.get("filter_by")).toBe("volume_1h>=20000");
+    } finally {
+      restore();
+    }
+  });
 });

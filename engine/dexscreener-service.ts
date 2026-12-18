@@ -73,8 +73,10 @@ function rememberConditional(url: string, etag: string | null, body: JsonValue):
   }
 }
 
-function conditionalFetchInit(url: string, timeoutMs: number): RequestInit {
-  const conditional = conditionalCache.get(url);
+function buildConditionalInit(
+  conditional: { readonly etag: string | null } | undefined,
+  timeoutMs: number,
+): RequestInit {
   const init: RequestInit = { signal: AbortSignal.timeout(timeoutMs) };
   if (conditional?.etag) init.headers = { "If-None-Match": conditional.etag };
   return init;
@@ -343,9 +345,23 @@ async function fetchDexscreenerTokenChunk(
     readonly fetchImpl: FetchLike;
   },
 ): Promise<ReadonlyMap<string, number>> {
+  const encodedMints: string[] = [];
+  const requestedMints: string[] = [];
+  for (const mint of chunk) {
+    if (mint.length === 0) continue;
+    try {
+      const encoded = encodeURIComponent(mint);
+      if (encoded.length === 0) continue;
+      encodedMints.push(encoded);
+      requestedMints.push(mint);
+    } catch {
+      // Skip malformed addresses independently; preserve the rest of the chunk.
+    }
+  }
+  if (requestedMints.length === 0) return new Map();
   if (!providerBreaker.canTry()) return new Map();
   await requestPacer.wait();
-  const path = chunk.map((mint) => encodeURIComponent(mint)).join(",");
+  const path = encodedMints.join(",");
   try {
     const response = await options.fetchImpl(`${options.baseUrl}/${path}`, {
       signal: AbortSignal.timeout(options.timeoutMs),
@@ -357,7 +373,7 @@ async function fetchDexscreenerTokenChunk(
     }
     const body: unknown = await response.json();
     providerBreaker.recordSuccess();
-    return parseDexscreenerTokenPrices(body, chunk);
+    return parseDexscreenerTokenPrices(body, requestedMints);
   } catch (error) {
     providerBreaker.recordFailure();
     logger.warn("DexScreener token price fetch failed", {
@@ -472,7 +488,7 @@ async function fetchDexscreenerPoolStatsUncached(
 
   try {
     const conditional = conditionalCache.get(url);
-    const init = conditionalFetchInit(url, timeoutMs);
+    const init = buildConditionalInit(conditional, timeoutMs);
     const res = await fetchImpl(url, init);
     if (res.status === 304) {
       const cached = cachedDexPoolFor304(conditional, poolAddress, options.baseFeeRate);
@@ -576,16 +592,42 @@ interface DexBatchChunkInput {
 }
 
 function cachedDexBatchFor304(
-  url: string,
+  conditional: { readonly body: JsonValue } | undefined,
   requested: ReadonlySet<string>,
   input: DexBatchChunkInput,
+  cacheEntryCurrent: boolean,
 ): Map<string, DexscreenerPoolStats> | null {
-  const conditional = conditionalCache.get(url);
   if (conditional === undefined) return null;
   providerBreaker.recordSuccess();
   const parsed = parseDexscreenerBatchBody(conditional.body, requested, input.rates);
-  warmBatchPoolCaches(parsed, input.rates, input.effectiveBase);
+  // Only refresh shared per-pool TTLs when the captured body is still the
+  // current entry for this URL (a concurrent response may have superseded it).
+  if (cacheEntryCurrent) warmBatchPoolCaches(parsed, input.rates, input.effectiveBase);
   return parsed;
+}
+
+interface DexBatchChunkTarget {
+  readonly requested: ReadonlySet<string>;
+  readonly path: string;
+}
+
+function prepareDexBatchChunk(chunk: ReadonlyArray<string>): DexBatchChunkTarget | null {
+  const encodedAddresses: string[] = [];
+  const requested = new Set<string>();
+  for (const address of chunk) {
+    if (address.length === 0) continue;
+    try {
+      const encoded = encodeURIComponent(address);
+      if (encoded.length === 0) continue;
+      encodedAddresses.push(encoded);
+      requested.add(address);
+    } catch {
+      // Skip malformed addresses independently; preserve earlier chunks and
+      // valid addresses in this chunk.
+    }
+  }
+  if (requested.size === 0) return null;
+  return { requested, path: encodedAddresses.join(",") };
 }
 
 async function fetchDexscreenerPoolsChunk(
@@ -593,15 +635,21 @@ async function fetchDexscreenerPoolsChunk(
   input: DexBatchChunkInput,
 ): Promise<Map<string, DexscreenerPoolStats>> {
   const { effectiveBase, timeoutMs, fetchImpl, rates } = input;
+  const target = prepareDexBatchChunk(chunk);
+  if (target === null) return new Map();
   if (!providerBreaker.canTry()) return new Map();
   await requestPacer.wait();
-  const path = chunk.map((address) => encodeURIComponent(address)).join(",");
-  const url = `${effectiveBase}/pairs/solana/${path}`;
-  const requested = new Set(chunk);
+  const url = `${effectiveBase}/pairs/solana/${target.path}`;
   try {
-    const res = await fetchImpl(url, conditionalFetchInit(url, timeoutMs));
+    const conditional = conditionalCache.get(url);
+    const res = await fetchImpl(url, buildConditionalInit(conditional, timeoutMs));
     if (res.status === 304) {
-      const cached = cachedDexBatchFor304(url, requested, input);
+      const cached = cachedDexBatchFor304(
+        conditional,
+        target.requested,
+        input,
+        conditional !== undefined && conditionalCache.get(url) === conditional,
+      );
       if (cached !== null) return cached;
     }
     if (!res.ok) {
@@ -615,7 +663,7 @@ async function fetchDexscreenerPoolsChunk(
     // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
     const body = (await res.json()) as JsonValue;
     rememberConditional(url, res.headers.get("etag"), body);
-    const parsed = parseDexscreenerBatchBody(body, requested, rates);
+    const parsed = parseDexscreenerBatchBody(body, target.requested, rates);
     providerBreaker.recordSuccess();
     warmBatchPoolCaches(parsed, rates, effectiveBase);
     return parsed;

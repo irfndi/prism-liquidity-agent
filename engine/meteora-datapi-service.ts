@@ -424,18 +424,37 @@ export const MeteoraDatapiLive = Layer.effect(
     // provider outage) never count toward the breaker.
     const BREAKER_FAILURE_THRESHOLD = 3;
     const BREAKER_OPEN_MS = 30_000;
+    const BATCH_FILTER_REJECTION_OPEN_MS = 5 * 60_000;
     let consecutiveFailures = 0;
     let breakerOpenUntilMs = 0;
+    // The batch endpoint has its own breaker: a filter rejection (HTTP 400/422)
+    // must not open the single-pool breaker and disable individual fallbacks.
+    let batchConsecutiveFailures = 0;
+    let batchBreakerOpenUntilMs = 0;
+
+    class MeteoraDatapiHttpError extends Error {
+      readonly status: number;
+      constructor(message: string, status: number) {
+        super(message);
+        this.status = status;
+      }
+    }
 
     function markBatchSuccess(): void {
       consecutiveFailures = 0;
       breakerOpenUntilMs = 0;
+      batchConsecutiveFailures = 0;
+      batchBreakerOpenUntilMs = 0;
     }
 
-    function markBatchFailure(): void {
-      consecutiveFailures++;
-      if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
-        breakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
+    function markBatchFailure(err: Error): void {
+      if (err instanceof MeteoraDatapiHttpError && (err.status === 400 || err.status === 422)) {
+        batchBreakerOpenUntilMs = Date.now() + BATCH_FILTER_REJECTION_OPEN_MS;
+        return;
+      }
+      batchConsecutiveFailures++;
+      if (batchConsecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+        batchBreakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
       }
     }
 
@@ -474,7 +493,12 @@ export const MeteoraDatapiLive = Layer.effect(
                   try: () => res.json() as Promise<unknown>,
                   catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
                 })
-              : Effect.fail(new Error(`Meteora Data API HTTP ${res.status} for ${url}`)),
+              : Effect.fail(
+                  new MeteoraDatapiHttpError(
+                    `Meteora Data API HTTP ${res.status} for ${url}`,
+                    res.status,
+                  ),
+                ),
           ),
         ),
         { maxRetries: MAX_RETRIES },
@@ -503,7 +527,7 @@ export const MeteoraDatapiLive = Layer.effect(
         }),
         Effect.catch((err) =>
           Effect.sync(() => {
-            markBatchFailure();
+            markBatchFailure(err);
             logger.warn("Meteora Data API batch unavailable — falling back to per-pool fetches", {
               pools: chunk.length,
               error: String(err),
@@ -557,15 +581,19 @@ export const MeteoraDatapiLive = Layer.effect(
           return result;
         }
         for (let start = 0; start < needFetch.length; start += BATCH_POOLS_PER_REQUEST) {
+          // Re-check the single-pool breaker before every chunk so a breaker
+          // opened by an earlier chunk's fallback stops remaining chunks.
+          if (Date.now() < breakerOpenUntilMs) break;
           const chunk = needFetch.slice(start, start + BATCH_POOLS_PER_REQUEST);
-          const batch = yield* fetchPoolsBatchChunk(chunk);
+          const batch =
+            Date.now() < batchBreakerOpenUntilMs ? null : yield* fetchPoolsBatchChunk(chunk);
           if (batch !== null) {
             for (const [address, stats] of batch) result.set(address, stats);
             continue;
           }
           // Missing addresses in a successful batch are NOT breaker failures
-          // and simply stay absent; only a failed batch falls back to the
-          // single-pool endpoint (which preserves 404/per-pool semantics).
+          // and simply stay absent; only a failed/rejected batch falls back to
+          // the single-pool endpoint (which preserves 404/per-pool semantics).
           yield* addSinglePoolFallbacks(chunk, result);
         }
         return result;

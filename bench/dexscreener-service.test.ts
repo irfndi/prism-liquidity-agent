@@ -287,6 +287,78 @@ describe("DexScreener multi-pair batch + ETag revalidation (BR28)", () => {
     expect(result.get("BatchPool30")?.tvlUsd).toBe(50_000);
   });
 
+  it("skips addresses that cannot be URI-encoded without dropping earlier chunks or valid peers", async () => {
+    const valid = Array.from({ length: 30 }, (_, index) => `ValidPool${index}`);
+    const urls: string[] = [];
+    const fetchImpl: FetchLike = (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      const chunk = decodeURIComponent(url.split("/pairs/solana/")[1]!).split(",");
+      return Promise.resolve(
+        new Response(JSON.stringify({ pairs: chunk.map((address) => pairFor(address, 100)) }), {
+          status: 200,
+        }),
+      );
+    };
+    const result = await getDexscreenerPoolsStats([...valid, "\uD800", "PeerPool"], {
+      fetchImpl,
+    });
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain("/pairs/solana/PeerPool");
+    expect(result.size).toBe(31);
+    expect(result.get("ValidPool0")?.volume24hUsd).toBe(100);
+    expect(result.get("PeerPool")?.volume24hUsd).toBe(100);
+  });
+
+  it("uses the request-time cached body for a batch 304 even if superseded", async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    let call = 0;
+    let resolveStale: ((response: Response) => void) | null = null;
+    const fetchImpl: FetchLike = () => {
+      call += 1;
+      if (call === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ pairs: [pairFor("StalePool", 500)] }), {
+            status: 200,
+            headers: { ETag: '"v1"' },
+          }),
+        );
+      }
+      if (call === 2) {
+        return new Promise<Response>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ pairs: [] }), {
+          status: 200,
+          headers: { ETag: '"v2"' },
+        }),
+      );
+    };
+    const first = await getDexscreenerPoolsStats(["StalePool"], {
+      baseFeeRates: { StalePool: 0.01 },
+      fetchImpl,
+    });
+    expect(first.get("StalePool")?.volume24hUsd).toBe(500);
+    const stalePromise = getDexscreenerPoolsStats(["StalePool"], {
+      baseFeeRates: { StalePool: 0.02 },
+      fetchImpl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const superseding = await getDexscreenerPoolsStats(["StalePool"], {
+      baseFeeRates: { StalePool: 0.03 },
+      fetchImpl,
+    });
+    expect(superseding.size).toBe(0);
+    resolveStale!(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+    const stale = await stalePromise;
+    expect(stale.get("StalePool")?.volume24hUsd).toBe(500);
+    expect(stale.get("StalePool")?.fees24hUsd).toBeCloseTo(500 * 0.02);
+    expect(nowMs).toBe(1_000_000);
+  });
+
   it("parses multi-pair responses into pairAddress keys and skips unusable rows", () => {
     const parsed = parseDexscreenerPoolsStats(
       {

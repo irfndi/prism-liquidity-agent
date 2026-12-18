@@ -74,6 +74,9 @@ const geckoStatsCache = new Map<
   string,
   { readonly stats: GeckoPoolStats; readonly fetchedAt: number }
 >();
+/** Per-cache-key write generations: a delayed response (e.g. 304 from an
+ *  overlapping request) cannot replace stats installed after it started. */
+const geckoStatsGeneration = new Map<string, number>();
 const geckoMissCache = new Map<string, number>();
 /** Conditional-refresh cache: response body + ETag per request URL. A stale
  *  200 body is retained so the next refresh can send If-None-Match and reuse
@@ -121,12 +124,33 @@ function readGeckoStatsCache(cacheKey: string): GeckoPoolStats | null {
   }
   return cached.stats;
 }
+
+function geckoStatsWriteVersion(cacheKey: string): number {
+  return geckoStatsGeneration.get(cacheKey) ?? 0;
+}
+
+/** Commit stats only if no newer request wrote this cache key since the
+ *  caller started. Returns false when the response was superseded. */
+function commitGeckoStats(
+  cacheKey: string,
+  stats: GeckoPoolStats,
+  expectedVersion: number,
+): boolean {
+  if (geckoStatsWriteVersion(cacheKey) !== expectedVersion) return false;
+  geckoStatsGeneration.set(cacheKey, expectedVersion + 1);
+  geckoMissCache.delete(cacheKey);
+  const writeNow = Date.now();
+  pruneGeckoStatsCache(writeNow);
+  geckoStatsCache.set(cacheKey, { stats, fetchedAt: writeNow });
+  return true;
+}
 /** TEST-ONLY: re-exported shared pacer knob (see gecko-pacer.ts). */
 export { setGeckoRequestIntervalMsForTest };
 
 /** TEST-ONLY: clear the stats, miss, conditional and conditional-ETag caches. */
 export function clearGeckoCacheForTest(): void {
   geckoStatsCache.clear();
+  geckoStatsGeneration.clear();
   geckoMissCache.clear();
   geckoConditionalCache.clear();
   resetGeckoPacerForTest();
@@ -451,6 +475,39 @@ export async function getGeckoPoolStats(
   });
 }
 
+interface ParsedGeckoPoolBody {
+  readonly stats: GeckoPoolStats | null;
+  readonly reason: "unparseable" | "no-reserve" | null;
+}
+
+function parseUsableGeckoPoolBody(raw: JsonValue, baseFeeRate: number): ParsedGeckoPoolBody {
+  const parsed = parseGeckoPoolStats(raw, baseFeeRate);
+  if (parsed === null) return { stats: null, reason: "unparseable" };
+  if (parsed.tvlUsd === null) return { stats: null, reason: "no-reserve" };
+  return { stats: parsed, reason: null };
+}
+
+function commitOrLatestGeckoStats(
+  cacheKey: string,
+  stats: GeckoPoolStats,
+  writeVersion: number,
+): GeckoPoolStats {
+  if (commitGeckoStats(cacheKey, stats, writeVersion)) return stats;
+  return readGeckoStatsCache(cacheKey) ?? stats;
+}
+
+function geckoStatsFrom304(
+  cacheKey: string,
+  cachedBody: JsonValue | undefined,
+  baseFeeRate: number,
+  writeVersion: number,
+): GeckoPoolStats | null {
+  if (cachedBody === undefined) return null;
+  const parsed = parseUsableGeckoPoolBody(cachedBody, baseFeeRate).stats;
+  if (parsed === null) return null;
+  return commitOrLatestGeckoStats(cacheKey, parsed, writeVersion);
+}
+
 /** One paced fetch + parse + cache bookkeeping round (extracted to keep
  *  `getGeckoPoolStats` under the complexity cap). Fail-through null on any
  *  unusable outcome, recording the 60 s negative cache. */
@@ -463,6 +520,7 @@ async function fetchGeckoStatsOnce(input: {
   readonly baseFeeRate: number;
 }): Promise<GeckoPoolStats | null> {
   const { poolAddress, cacheKey, url, timeoutMs, fetchImpl, baseFeeRate } = input;
+  const writeVersion = geckoStatsWriteVersion(cacheKey);
   const miss = (msg: string, data: Record<string, string | number>): null => {
     logger.warn(msg, data);
     rememberGeckoMiss(cacheKey);
@@ -471,16 +529,11 @@ async function fetchGeckoStatsOnce(input: {
   try {
     const { init, cachedBody } = conditionalFetchInit(url, timeoutMs);
     const res = await fetchImpl(url, init);
-    if (res.status === 304 && cachedBody !== undefined) {
-      const parsed = parseGeckoPoolStats(cachedBody, baseFeeRate);
-      if (parsed !== null && parsed.tvlUsd !== null) {
-        geckoMissCache.delete(cacheKey);
-        const writeNow = Date.now();
-        pruneGeckoStatsCache(writeNow);
-        geckoStatsCache.set(cacheKey, { stats: parsed, fetchedAt: writeNow });
-        return parsed;
-      }
-    }
+    const from304 =
+      res.status === 304
+        ? geckoStatsFrom304(cacheKey, cachedBody, baseFeeRate, writeVersion)
+        : null;
+    if (from304 !== null) return from304;
     if (!res.ok) {
       return miss("GeckoTerminal unavailable — falling through to next stats source", {
         pool: poolAddress,
@@ -489,26 +542,18 @@ async function fetchGeckoStatsOnce(input: {
     }
     // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
     const body = (await res.json()) as JsonValue;
-    const parsed = parseGeckoPoolStats(body, baseFeeRate);
-    if (parsed === null) {
-      return miss("GeckoTerminal returned an unparseable pool payload", { pool: poolAddress });
-    }
-    // A usable reserve is required to enrich TVL; without it the stats are too
-    // partial to trust (volume alone mis-sizes TVL gates) — treat as unavailable.
-    if (parsed.tvlUsd === null) {
-      return miss("GeckoTerminal pool has no reserve — treating stats as unavailable", {
+    const parsed = parseUsableGeckoPoolBody(body, baseFeeRate);
+    if (parsed.stats === null) {
+      return miss("GeckoTerminal returned an unusable pool payload", {
         pool: poolAddress,
+        reason: parsed.reason ?? "unknown",
       });
     }
+    if (!commitGeckoStats(cacheKey, parsed.stats, writeVersion)) {
+      return readGeckoStatsCache(cacheKey) ?? parsed.stats;
+    }
     rememberGeckoConditional(url, res.headers.get("etag"), body);
-    geckoMissCache.delete(cacheKey);
-    // Sweep expired entries on write so pools that leave the scan set
-    // cannot accumulate unboundedly (read-path eviction only covers keys
-    // that are requested again).
-    const writeNow = Date.now();
-    pruneGeckoStatsCache(writeNow);
-    geckoStatsCache.set(cacheKey, { stats: parsed, fetchedAt: writeNow });
-    return parsed;
+    return parsed.stats;
   } catch (err) {
     return miss("GeckoTerminal fetch failed — falling through to next stats source", {
       pool: poolAddress,
@@ -545,31 +590,15 @@ function normalizeGeckoBatchOptions(
   return { ...maybeOptions, baseFeeRates: ratesOrOptions };
 }
 
-function rememberGeckoStats(
-  effectiveBase: string,
-  address: string,
-  baseFeeRate: number,
-  stats: GeckoPoolStats,
-): void {
-  const cacheKey = `${effectiveBase}|${address}|${baseFeeRate}`;
-  geckoMissCache.delete(cacheKey);
-  const writeNow = Date.now();
-  pruneGeckoStatsCache(writeNow);
-  geckoStatsCache.set(cacheKey, { stats, fetchedAt: writeNow });
-}
-
 function parseGeckoBatchBody(
   body: JsonValue,
-  effectiveBase: string,
   rates: Readonly<Record<string, number>>,
   requested: ReadonlySet<string>,
 ): Map<string, GeckoPoolStats> {
   const parsed = parseGeckoPoolsStats(body, rates);
   const filtered = new Map<string, GeckoPoolStats>();
   for (const [address, stats] of parsed) {
-    if (!requested.has(address)) continue;
-    filtered.set(address, stats);
-    rememberGeckoStats(effectiveBase, address, effectiveMultiBaseFeeRate(rates, address), stats);
+    if (requested.has(address)) filtered.set(address, stats);
   }
   return filtered;
 }
@@ -581,45 +610,112 @@ interface GeckoMultiChunkInput {
   readonly rates: Readonly<Record<string, number>>;
 }
 
+function geckoStatsCacheKey(effectiveBase: string, address: string, baseFeeRate: number): string {
+  return `${effectiveBase}|${address}|${baseFeeRate}`;
+}
+
+function commitGeckoBatchStats(
+  effectiveBase: string,
+  rates: Readonly<Record<string, number>>,
+  parsed: ReadonlyMap<string, GeckoPoolStats>,
+  expectedVersions: ReadonlyMap<string, number>,
+): boolean {
+  let allCommitted = true;
+  for (const [address, stats] of parsed) {
+    const cacheKey = geckoStatsCacheKey(
+      effectiveBase,
+      address,
+      effectiveMultiBaseFeeRate(rates, address),
+    );
+    if (!commitGeckoStats(cacheKey, stats, expectedVersions.get(address) ?? 0)) {
+      allCommitted = false;
+    }
+  }
+  return allCommitted;
+}
+
+interface PreparedGeckoChunk {
+  readonly requested: ReadonlySet<string>;
+  readonly path: string;
+  readonly expectedVersions: ReadonlyMap<string, number>;
+}
+
+function prepareGeckoChunk(
+  chunk: ReadonlyArray<string>,
+  effectiveBase: string,
+  rates: Readonly<Record<string, number>>,
+): PreparedGeckoChunk | null {
+  const encodedAddresses: string[] = [];
+  const requested = new Set<string>();
+  for (const address of chunk) {
+    if (address.length === 0) continue;
+    try {
+      const encoded = encodeURIComponent(address);
+      if (encoded.length === 0) continue;
+      encodedAddresses.push(encoded);
+      requested.add(address);
+    } catch {
+      // Skip malformed addresses (e.g. lone surrogates) without discarding
+      // the valid addresses in this chunk or earlier chunks.
+    }
+  }
+  if (requested.size === 0) return null;
+  const expectedVersions = new Map<string, number>();
+  for (const address of requested) {
+    const cacheKey = geckoStatsCacheKey(
+      effectiveBase,
+      address,
+      effectiveMultiBaseFeeRate(rates, address),
+    );
+    expectedVersions.set(address, geckoStatsWriteVersion(cacheKey));
+  }
+  return { requested, path: encodedAddresses.join(","), expectedVersions };
+}
+
+function buildGeckoMultiFrom304(
+  cachedBody: JsonValue | undefined,
+  prepared: PreparedGeckoChunk,
+  input: GeckoMultiChunkInput,
+): Map<string, GeckoPoolStats> {
+  if (cachedBody === undefined) return new Map();
+  const cachedMap = parseGeckoBatchBody(cachedBody, input.rates, prepared.requested);
+  commitGeckoBatchStats(input.effectiveBase, input.rates, cachedMap, prepared.expectedVersions);
+  return cachedMap;
+}
+
 async function fetchGeckoPoolsChunk(
   chunk: ReadonlyArray<string>,
   input: GeckoMultiChunkInput,
 ): Promise<Map<string, GeckoPoolStats>> {
   const { effectiveBase, timeoutMs, fetchImpl, rates } = input;
-  const requested = new Set(chunk);
-  const result = new Map<string, GeckoPoolStats>();
-  const path = chunk.map((address) => encodeURIComponent(address)).join(",");
-  const url = `${effectiveBase}/networks/solana/pools/multi/${path}`;
+  const prepared = prepareGeckoChunk(chunk, effectiveBase, rates);
+  if (prepared === null) return new Map();
+  const url = `${effectiveBase}/networks/solana/pools/multi/${prepared.path}`;
   await waitForGeckoRequestSlot();
   try {
     const { init, cachedBody } = conditionalFetchInit(url, timeoutMs);
     const res = await fetchImpl(url, init);
-    if (res.status === 304) {
-      if (cachedBody !== undefined) {
-        const cachedMap = parseGeckoBatchBody(cachedBody, effectiveBase, rates, requested);
-        for (const [address, stats] of cachedMap) result.set(address, stats);
-      }
-      return result;
-    }
+    if (res.status === 304) return buildGeckoMultiFrom304(cachedBody, prepared, input);
     if (!res.ok) {
       logger.warn("GeckoTerminal multi-pool unavailable — falling through to next stats source", {
         pools: chunk.length,
         status: res.status,
       });
-      return result;
+      return new Map();
     }
     // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
     const body = (await res.json()) as JsonValue;
-    rememberGeckoConditional(url, res.headers.get("etag"), body);
-    const parsed = parseGeckoBatchBody(body, effectiveBase, rates, requested);
-    for (const [address, stats] of parsed) result.set(address, stats);
-    return result;
+    const parsed = parseGeckoBatchBody(body, rates, prepared.requested);
+    if (commitGeckoBatchStats(effectiveBase, rates, parsed, prepared.expectedVersions)) {
+      rememberGeckoConditional(url, res.headers.get("etag"), body);
+    }
+    return parsed;
   } catch (err) {
     logger.warn("GeckoTerminal multi-pool fetch failed — falling through to next stats source", {
       pools: chunk.length,
       error: err instanceof Error ? err.message : String(err),
     });
-    return result;
+    return new Map();
   }
 }
 

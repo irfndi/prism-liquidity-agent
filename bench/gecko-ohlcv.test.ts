@@ -5,8 +5,6 @@ import {
   DEFAULT_HOURLY_OHLCV_LIMIT,
   DEFAULT_MINUTE_OHLCV_LIMIT,
   DEFAULT_OHLCV_LIMIT,
-  DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
-  DEFAULT_TWO_HOUR_OHLCV_LIMIT,
   aggregateGeckoOhlcvBars,
   defaultOhlcvLimitForTimeframe,
   parseGeckoOhlcv,
@@ -313,7 +311,7 @@ describe("getGeckoPoolOhlcv", () => {
     expect(defaultOhlcvLimitForTimeframe("minute")).toBe(180);
   });
 
-  it("BR28 requests native aggregate candles with aggregate before limit and distinct cache slots", async () => {
+  it("BR28 requests native 15m aggregate candles with aggregate before limit and distinct cache slots", async () => {
     const urls: string[] = [];
     const fetchImpl = async (input: string | URL | Request) => {
       // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
@@ -328,12 +326,11 @@ describe("getGeckoPoolOhlcv", () => {
       limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
       currency: "token",
     });
-    const twoHour = await getGeckoPoolOhlcv("agg-pool", {
+    const hourly = await getGeckoPoolOhlcv("agg-pool", {
       fetchImpl,
       baseUrl: "https://x.example/api/v2",
       timeframe: "hour",
-      aggregate: DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
-      limit: DEFAULT_TWO_HOUR_OHLCV_LIMIT,
+      limit: DEFAULT_HOURLY_OHLCV_LIMIT,
     });
     const cached = await getGeckoPoolOhlcv("agg-pool", {
       fetchImpl,
@@ -344,11 +341,11 @@ describe("getGeckoPoolOhlcv", () => {
       currency: "token",
     });
     expect(fifteenMin).not.toBeNull();
-    expect(twoHour).not.toBeNull();
+    expect(hourly).not.toBeNull();
     expect(cached).toBe(fifteenMin);
     expect(urls).toHaveLength(2);
     expect(urls[0]).toContain("/ohlcv/minute?aggregate=15&limit=36&currency=token");
-    expect(urls[1]).toContain("/ohlcv/hour?aggregate=2&limit=30");
+    expect(urls[1]).toContain("/ohlcv/hour?limit=36");
   });
 
   it("BR25b hour/minute requests without an explicit limit use the trimmed counts", async () => {
@@ -477,5 +474,25 @@ describe("getGeckoPoolOhlcv", () => {
     const second = await getGeckoPoolOhlcv("second-after-429-pool", { fetchImpl });
     expect(second).toBeNull();
     expect(calls).toBe(1);
+  });
+
+  it("rechecks the 429 cooldown after waiting for a pacing slot", async () => {
+    setGeckoRequestIntervalMsForTest(40);
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response("{}", { status: 429 });
+    };
+    try {
+      const [first, second] = await Promise.all([
+        getGeckoPoolOhlcv("cooldown-first-pool", { fetchImpl, cacheTtlMs: 0 }),
+        getGeckoPoolOhlcv("cooldown-second-pool", { fetchImpl, cacheTtlMs: 0 }),
+      ]);
+      expect(first).toBeNull();
+      expect(second).toBeNull();
+      expect(calls).toBe(1);
+    } finally {
+      setGeckoRequestIntervalMsForTest(0);
+    }
   });
 });

@@ -372,8 +372,6 @@ import {
   DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
   DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
   DEFAULT_HOURLY_OHLCV_LIMIT,
-  DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
-  DEFAULT_TWO_HOUR_OHLCV_LIMIT,
   aggregateGeckoOhlcvBars,
   getGeckoPoolOhlcv,
   normalizeGeckoOhlcvToPoolPrice,
@@ -12498,9 +12496,19 @@ export const program = Effect.gen(function* () {
     };
     return Effect.gen(function* () {
       let budgetSkipped = 0;
-      const positionlessCandidateCount = poolsToScan.filter(
+      const candidatePoolAddresses = poolsToScan.filter(
         (poolAddress) => !heldPoolAddresses.has(poolAddress),
-      ).length;
+      );
+      // Speculative DLMM prefetch for new candidates runs only after the
+      // held-position pass, never on held-position EXIT decisions.
+      let candidateDlmmPrefetchStarted = false;
+      const prefetchCandidateDlmms = (): Effect.Effect<void, never> => {
+        if (candidateDlmmPrefetchStarted) return Effect.void;
+        candidateDlmmPrefetchStarted = true;
+        const prefetchDlmms = adapter.prefetchDlmms;
+        if (prefetchDlmms === undefined || candidatePoolAddresses.length === 0) return Effect.void;
+        return prefetchDlmms(candidatePoolAddresses).pipe(Effect.catchCause(() => Effect.void));
+      };
       let evaluatedPositionlessCandidates = 0;
       for (const poolAddress of poolsToScan) {
         if (
@@ -12514,7 +12522,10 @@ export const program = Effect.gen(function* () {
           budgetSkipped++;
           continue;
         }
-        if (!heldPoolAddresses.has(poolAddress)) evaluatedPositionlessCandidates++;
+        if (!heldPoolAddresses.has(poolAddress)) {
+          yield* prefetchCandidateDlmms();
+          evaluatedPositionlessCandidates++;
+        }
         // A pool yields one decision per held position plus at most one ENTER.
         const decisions = yield* evaluatePool(
           poolAddress,
@@ -12549,10 +12560,10 @@ export const program = Effect.gen(function* () {
       }
       // Advance the round-robin cursor past what this cycle actually
       // evaluated; pools skipped past the budget start the next cycle.
-      if (positionlessCandidateCount > 0 && evaluatedPositionlessCandidates > 0) {
+      if (candidatePoolAddresses.length > 0 && evaluatedPositionlessCandidates > 0) {
         positionlessCandidateCursor =
           (positionlessCandidateCursor + evaluatedPositionlessCandidates) %
-          positionlessCandidateCount;
+          candidatePoolAddresses.length;
       }
       recordBudgetSkips(budgetSkipped);
     });
@@ -12848,6 +12859,11 @@ export const program = Effect.gen(function* () {
 
       console.info("Scan cycle started", { cycleId: cycle.cycleId });
 
+      // Settlement recovery runs before optional scan warmups so a cold
+      // Meteora/DLMM batch cannot delay orphan recovery, settlement jobs, or
+      // the overdue-settlement check.
+      const oldestSettlementAgeMs = yield* runCycleSettlementPhase();
+
       yield* refreshAutonomousCandidates(scanCount);
       yield* refreshFallenAngelCandidates(scanCount);
       yield* refreshMarketUniverse(Date.now());
@@ -12857,11 +12873,6 @@ export const program = Effect.gen(function* () {
       rebuildPoolsToScan();
       yield* forkScanSetTokenRiskPrefetch();
       yield* prefetchDatapiDetailsForCycle();
-      // BR28: batch-prefetch cold DLMM clients for the scan set (DLMM.createMultiple).
-      const prefetchDlmms = adapter.prefetchDlmms;
-      if (prefetchDlmms !== undefined) {
-        yield* prefetchDlmms(poolsToScan).pipe(Effect.catchCause(() => Effect.void));
-      }
       // BR19b: one batched 6 B active-bin slice read for the whole scan set
       // (≤100 pools per getMultipleAccounts) instead of one per pool inside
       // the sequential loop. Optional on AdapterApi so test doubles stay
@@ -12870,7 +12881,6 @@ export const program = Effect.gen(function* () {
       if (prefetchActiveSlices !== undefined) {
         yield* prefetchActiveSlices(poolsToScan).pipe(Effect.catchCause(() => Effect.void));
       }
-      const oldestSettlementAgeMs = yield* runCycleSettlementPhase();
 
       yield* resolveCycleExecutionFailuresPause();
       if (poolsToScan.length === 0) {
@@ -16658,23 +16668,18 @@ export const program = Effect.gen(function* () {
 
       function resolveIntradayTimeframes(
         hourlySignal: GeckoOhlcvSignals | null,
-        twoHourSignal: GeckoOhlcvSignals | null,
         fifteenMinSignal: GeckoOhlcvSignals | null,
       ): BonusStageTimeframe[] {
         const hourlyBars = ascendingBars(barsOfSignal(hourlySignal));
-        const nativeTwoHourBars = ascendingBars(barsOfSignal(twoHourSignal));
-        // Native `hour?aggregate=2` is preferred; fall back to local 2h
-        // aggregation only if that request failed so warm-up parity holds.
-        const twoHourBars =
-          nativeTwoHourBars.length > 0
-            ? nativeTwoHourBars
-            : aggregateGeckoOhlcvBars(hourlyBars, 7_200);
+        // Derive 2h bars locally from the hourly series: GeckoTerminal's
+        // hourly aggregate endpoint only accepts 1/4/12 (aggregate=2 is 400).
+        const twoHourBars = aggregateGeckoOhlcvBars(hourlyBars, 7_200);
         const fifteenMinBars = ascendingBars(barsOfSignal(fifteenMinSignal));
         return buildBonusStageTimeframes(hourlyBars, twoHourBars, fifteenMinBars);
       }
 
       function loadIntradaySignals(): Effect.Effect<
-        readonly [GeckoOhlcvSignals | null, GeckoOhlcvSignals | null, GeckoOhlcvSignals | null],
+        readonly [GeckoOhlcvSignals | null, GeckoOhlcvSignals | null],
         never
       > {
         return Effect.all(
@@ -16684,30 +16689,22 @@ export const program = Effect.gen(function* () {
             ),
             Effect.promise(() =>
               loadPoolPriceOhlcv({
-                timeframe: "hour",
-                aggregate: DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
-                limit: DEFAULT_TWO_HOUR_OHLCV_LIMIT,
-              }),
-            ),
-            Effect.promise(() =>
-              loadPoolPriceOhlcv({
                 timeframe: "minute",
                 aggregate: DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
                 limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
               }),
             ),
           ],
-          { concurrency: 3 },
+          { concurrency: 2 },
         );
       }
 
       function assembleBonusStageSupport(
         daily: TaSignal | null,
         hourlySignal: GeckoOhlcvSignals | null,
-        twoHourSignal: GeckoOhlcvSignals | null,
         fifteenMinSignal: GeckoOhlcvSignals | null,
       ): BonusStageSupportContext {
-        const timeframes = resolveIntradayTimeframes(hourlySignal, twoHourSignal, fifteenMinSignal);
+        const timeframes = resolveIntradayTimeframes(hourlySignal, fifteenMinSignal);
         const support = evaluateBonusStageSupport({
           timeframes,
           dailySupportPrice: numberOrNull(daily?.supportPrice),
@@ -16723,8 +16720,8 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           if (bonusStageSupportCache !== null) return bonusStageSupportCache;
           const daily = yield* loadTaSignal(true);
-          const [hourly, twoHour, fifteenMin] = yield* loadIntradaySignals();
-          bonusStageSupportCache = assembleBonusStageSupport(daily, hourly, twoHour, fifteenMin);
+          const [hourly, fifteenMin] = yield* loadIntradaySignals();
+          bonusStageSupportCache = assembleBonusStageSupport(daily, hourly, fifteenMin);
           return bonusStageSupportCache;
         });
       }
@@ -16744,8 +16741,8 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           if (supportRangeTaCache !== null) return supportRangeTaCache;
           const dailySignal = yield* loadTaSignal(true);
-          const [hourly, twoHour, fifteenMin] = yield* loadIntradaySignals();
-          const timeframes = resolveIntradayTimeframes(hourly, twoHour, fifteenMin);
+          const [hourly, fifteenMin] = yield* loadIntradaySignals();
+          const timeframes = resolveIntradayTimeframes(hourly, fifteenMin);
           supportRangeTaCache = { dailySignal, timeframes };
           return supportRangeTaCache;
         });

@@ -2621,7 +2621,6 @@ describe("runner classification via non-market admission (watchlist hot pool)", 
     } finally {
       restore();
       resetGeckoOhlcvCache();
-      setGeckoRequestIntervalMsForTest(2_100);
     }
   }, 20_000);
 });

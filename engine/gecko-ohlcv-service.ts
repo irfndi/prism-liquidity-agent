@@ -43,15 +43,14 @@ export const DEFAULT_OHLCV_LIMIT = 180;
 export const DEFAULT_HOURLY_OHLCV_LIMIT = 36;
 export const DEFAULT_MINUTE_OHLCV_LIMIT = 180;
 /**
- * Native-aggregate intraday defaults: GeckoTerminal serves pre-aggregated
- * 15-minute and 2-hour bars directly (`minute?aggregate=15`,
- * `hour?aggregate=2`), avoiding 180-500 raw 1m bars per fetch. Limits keep
+ * Native-aggregate intraday default: GeckoTerminal serves pre-aggregated
+ * 15-minute bars directly (`minute?aggregate=15`), avoiding 180 raw 1m bars
+ * per fetch. Two-hour bars are derived locally from the hourly series because
+ * GeckoTerminal's hourly aggregate endpoint only allows 1/4/12. Limits keep
  * the Supertrend (>=11) and TA-exhaustion/RSI (>=35) warm-up windows intact.
  */
 export const DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE = 15;
-export const DEFAULT_TWO_HOUR_OHLCV_AGGREGATE = 2;
 export const DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT = 36;
-export const DEFAULT_TWO_HOUR_OHLCV_LIMIT = 30;
 /** GeckoTerminal OHLCV timeframe path segment. */
 export type OhlcvTimeframe = "day" | "hour" | "minute";
 
@@ -620,8 +619,8 @@ export interface OhlcvRequestOptions {
   /** Price denomination: "usd" (default, fallen-angel) or "token" (quote token
    *  per base token — pool-price orientation when meta matches adapter mints). */
   readonly currency?: OhlcvPriceCurrency;
-  /** Native GeckoTerminal aggregation multiplier (`minute?aggregate=15`,
-   *  `hour?aggregate=2`). Omitted = raw timeframe candles (legacy URLs). */
+  /** Native GeckoTerminal aggregation multiplier (e.g. `minute?aggregate=15`;
+   *  hourly supports 1/4/12). Omitted = raw timeframe candles (legacy URLs). */
   readonly aggregate?: number;
 }
 
@@ -684,6 +683,13 @@ export async function getGeckoPoolOhlcv(
   if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
 
   await waitForGeckoRequestSlot();
+  // Re-check after the pacing wait: a concurrent request may have hit 429 (or
+  // entered backoff) while this caller was waiting for its slot.
+  const dispatchNowMs = Date.now();
+  if (dispatchNowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
+  if (isOhlcvBackedOff(request.cacheKey, dispatchNowMs)) {
+    return readOhlcvFallback(request.cacheKey);
+  }
   const fetched = await fetchOhlcvPage(
     request.fetchImpl,
     request.url,

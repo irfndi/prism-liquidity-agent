@@ -829,6 +829,53 @@ describe("AdapterService getTokenPrices fallback behavior", () => {
     }
   });
 
+  it("BR28 rejects getAssetBatch rows that identify a mint outside the requested chunk", async () => {
+    const mints = [UNKNOWN_MINT_ONE, UNKNOWN_MINT_TWO];
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (href.includes("api.jup.ag/price/v3") || href.includes("lite-api.jup.ag/price/v3")) {
+        return new Response("{}", { status: 200 });
+      }
+      if (href.includes("helius-rpc.com")) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "get-asset-batch",
+            result: [
+              {
+                id: EXOTIC_MINT,
+                token_info: {
+                  decimals: 6,
+                  price_info: { price_per_token: 99, currency: "USD" },
+                },
+              },
+              {
+                id: UNKNOWN_MINT_TWO,
+                token_info: {
+                  decimals: 6,
+                  price_info: { price_per_token: 11, currency: "USD" },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      const prices = await readTokenPrices(mints, false, {
+        heliusApiKey: "test-key",
+        defillamaEnabled: false,
+        dexscreenerEnabled: false,
+      });
+      expect(prices[UNKNOWN_MINT_ONE]).toBe(0);
+      expect(prices[UNKNOWN_MINT_TWO]).toBe(11);
+    } finally {
+      restore();
+    }
+  });
+
   it("BR28 falls back to single getAsset when getAssetBatch errors", async () => {
     const mints = [UNKNOWN_MINT_ONE, UNKNOWN_MINT_TWO];
     const methods: string[] = [];
