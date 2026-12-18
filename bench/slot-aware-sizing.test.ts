@@ -324,6 +324,16 @@ describe("slot-aware sizing E2E through the program loop", () => {
         entrySizeFloorUsd: 10,
         entrySizingMode: "slot-aware",
         minPoolTvlUsd: 10_000,
+        // Isolate the slot-sizing math from W3-FIDELITY paper cash debits
+        // (entry overhead + refundable rent lock), which otherwise consume
+        // deployable cash and shrink the later slots.
+        runnerSwapCostPct: 0,
+        harvestTxCostUsdEst: 0,
+        feeCaptureHarvestCostUsd: 0,
+        feeCaptureConversionCostPct: 0,
+        paperPriorityFeeUsd: 0,
+        paperRentLockLamports: 0,
+        paperExitShortfallBps: 0,
       },
     });
     const test = Effect.gen(function* () {

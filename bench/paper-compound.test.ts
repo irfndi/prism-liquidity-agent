@@ -201,6 +201,11 @@ describe("paper auto-compound simulation", () => {
           feeCaptureHarvestCostUsd: 0,
           feeCaptureConversionCostPct: 0,
           harvestTxCostUsdEst: 0,
+          // Explicitly zero the W3-FIDELITY components so this legacy seeded
+          // row settles at exact principal + liquid fees (no priority fee).
+          paperPriorityFeeUsd: 0,
+          paperRentLockLamports: 0,
+          paperExitShortfallBps: 0,
           solPriceUsd: 150,
           creditPaperCash: (netCreditUsd: number) => {
             creditedCashUsd = netCreditUsd;
