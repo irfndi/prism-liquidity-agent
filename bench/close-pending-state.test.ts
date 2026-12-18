@@ -27,7 +27,7 @@ describe("pending close verification state", () => {
       expect(columns.map((column) => column.name)).toContain("close_pending_verification_at");
       expect(columns.map((column) => column.name)).toContain("settlement_direct_leg_proceeds_usd");
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({
-        version: 45,
+        version: 46,
       });
       db.close();
     } finally {
