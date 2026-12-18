@@ -164,9 +164,11 @@ jobs:
     # Cloudflare R2 is deprecated for distribution (account billing).
     permissions:
       contents: write
+    # Serialize publishes without cancelling an in-flight release: the
+    # freshness step below skips stale candidates before deleting `canary`.
     concurrency:
       group: canary-publish
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -270,7 +272,26 @@ jobs:
           echo "→ Manifest has ${BUNDLE_COUNT} platform bundles"
           cat canary-assets/manifest.json
 
+      - name: Verify candidate commit is still main HEAD
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The publish concurrency group serializes runs but does not order
+          # commits: an older CI run can complete after a newer commit has
+          # already published. Reject that stale candidate before deleting the
+          # working canary release.
+          MAIN_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
+          if [ "${CANDIDATE_SHA}" != "${MAIN_SHA}" ]; then
+            echo "Skipping stale canary publish: candidate ${CANDIDATE_SHA} is not main HEAD ${MAIN_SHA}"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish rolling canary GitHub prerelease (assets first)
+        if: steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
@@ -292,6 +313,7 @@ jobs:
           cd ..
 
       - name: Validate canary bundles are reachable (HEAD)
+        if: steps.freshness.outputs.current == 'true'
         # The pointer flip below publishes the manifest to every `prism update
         # --canary` client, so EVERY embedded bundle URL must be confirmed
         # reachable (HTTP 2xx) first — a dead upload must never be flipped live.
@@ -312,6 +334,7 @@ jobs:
           echo "→ OK: all ${count} canary bundles reachable"
 
       - name: Publish canary manifest (pointer flip)
+        if: steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -321,7 +344,12 @@ jobs:
         env:
           CANARY_VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
           FULL_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
+          CURRENT: ${{ steps.freshness.outputs.current }}
         run: |
+          if [ "${CURRENT}" != "true" ]; then
+            echo "Canary publish skipped: ${FULL_SHA} is no longer main HEAD"
+            exit 0
+          fi
           echo "Canary published: ${CANARY_VERSION} (commit ${FULL_SHA})"
           echo "Users can install with: prism update --canary"
 

@@ -110,7 +110,7 @@ describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)"
     expect(conflict!.recommendations.join(" ")).toContain("MAX_PER_POOL_ALLOCATION_PCT");
     expect(conflict!.recommendations.join(" ")).toContain("MIN_ENTRY_SIZE_USD");
     expect(conflict!.recommendations.join(" ")).toContain(
-      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.44",
+      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.43",
     );
   });
 
@@ -142,6 +142,53 @@ describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)"
     expect(recs).not.toContain("raise equity");
     expect(recs).toContain("raise MAX_PER_POOL_ALLOCATION_PCT from 40.0% to at least 50.0%");
     expect(recs).toContain("lower MIN_ENTRY_SIZE_PCT from 50.0% to at most 40.0%");
+  });
+
+  it("does not recommend raising equity when MIN_ENTRY_SIZE_PCT exceeds allocation even while the static minimum binds", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 100,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).not.toContain("raise equity");
+    expect(recs).toContain("raise MAX_PER_POOL_ALLOCATION_PCT from 40.0% to at least 100.0%");
+    expect(recs).toContain("lower MIN_ENTRY_SIZE_USD from $100.00 to at most $40.00");
+    expect(recs).toContain("lower MIN_ENTRY_SIZE_PCT from 50.0% to at most 40.0%");
+  });
+
+  it("flags MIN_ENTRY_SIZE_PCT above MAX_ENTRY_SIZE_PCT even while the static minimum binds", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 100,
+      minEntrySizePct: 0.6,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.4,
+      maxPerPoolAllocationPct: 0.8,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).not.toContain("raise equity");
+    expect(recs).toContain("raise MAX_ENTRY_SIZE_PCT from 40.0% to at least 100.0%");
+    expect(recs).toContain("lower MIN_ENTRY_SIZE_USD from $100.00 to at most $40.00");
+    expect(recs).toContain("lower MIN_ENTRY_SIZE_PCT from 60.0% to at most 40.0%");
+  });
+
+  it("rounds percentage remedy boundaries downward so the suggested minimum still passes", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxPerPoolAllocationPct: 0.4097,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).toContain("lower MIN_ENTRY_SIZE_PCT from 50.0% to at most 40.9%");
+    expect(recs).not.toContain("at most 41.0%");
   });
 
   it("passes once equity × allocation reaches the minimum ticket", () => {
@@ -265,7 +312,7 @@ describe("diagnoseEntryCapConflicts (lane-specific config interactions)", () => 
     ]);
     expect(conflicts[1]!.message).toContain("$24.44");
     expect(conflicts[1]!.recommendations.join(" ")).toContain(
-      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.44",
+      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.43",
     );
   });
 
@@ -312,6 +359,68 @@ describe("diagnoseEntryCapConflicts (lane-specific config interactions)", () => 
     expect(hot).toBeDefined();
     expect(hot!.message).toContain("MIN_ENTRY_SIZE_PCT");
     expect(hot!.recommendations.join(" ")).toContain("lower MIN_ENTRY_SIZE_PCT");
+  });
+
+  it("includes the global percentage ceiling in hot-window, launch, and runner remedies", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 50,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.2,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+      launchScanEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 30,
+      mintAuthorityRunnerEnabled: true,
+      mintAuthorityRunnerMaxSizeUsd: 30,
+    });
+    for (const code of [
+      "min-ticket-hot-window",
+      "min-ticket-launch",
+      "min-ticket-mint-authority-runner",
+    ] as const) {
+      const conflict = conflicts.find((item) => item.code === code);
+      expect(conflict).toBeDefined();
+      const recs = conflict!.recommendations.join(" ");
+      expect(recs).toContain("lower MIN_ENTRY_SIZE_USD from $50.00 to at most $20.00");
+      expect(recs).not.toContain("at most $30.00");
+    }
+  });
+
+  it("detects lane conflicts when the raw lane size clears the minimum but the percentage ceiling does not", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.2,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+      launchScanEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 30,
+      mintAuthorityRunnerEnabled: true,
+      mintAuthorityRunnerMaxSizeUsd: 30,
+    });
+    expect(conflicts.map((item) => item.code)).toEqual(
+      expect.arrayContaining([
+        "min-ticket-hot-window",
+        "min-ticket-launch",
+        "min-ticket-mint-authority-runner",
+      ]),
+    );
+    for (const code of [
+      "min-ticket-hot-window",
+      "min-ticket-launch",
+      "min-ticket-mint-authority-runner",
+    ] as const) {
+      const conflict = conflicts.find((item) => item.code === code);
+      expect(conflict!.recommendations.join(" ")).toContain(
+        "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $20.00",
+      );
+    }
   });
 
   it("flags launch max size and mint-authority runner cap below min ticket", () => {

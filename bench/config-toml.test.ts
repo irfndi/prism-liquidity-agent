@@ -7,6 +7,7 @@ import {
   CONFIG_TOML_FILENAME,
   CONFIG_YAML_FILENAME,
   configTomlPath,
+  configValueContainsSecret,
   configYamlPath,
   flattenConfigToml,
   flattenLegacyConfigYaml,
@@ -414,6 +415,45 @@ describe("redaction", () => {
       "https://rpc.example/?API_KEY=upper&api_key=lower&Token=mixed",
     );
     expect(variant).toBe("https://rpc.example/?API_KEY=***&api_key=***&Token=***");
+  });
+
+  it("detects and masks percent-encoded secret query parameter names", () => {
+    const url = "https://api.example/?%74oken=demo&cluster=mainnet";
+    expect(configValueContainsSecret(url)).toBe(true);
+    expect(redactConfigValue("COPY_SIGNALS_ENDPOINT", url)).toBe(
+      "https://api.example/?%74oken=***&cluster=mainnet",
+    );
+    expect(configValueContainsSecret("https://api.example/?cluster=mainnet")).toBe(false);
+    expect(configValueContainsSecret("https://api.example/?%74oken=")).toBe(true);
+    expect(redactConfigValue("COPY_SIGNALS_ENDPOINT", "https://api.example/?bad%ZZ=keep")).toBe(
+      "https://api.example/?bad%ZZ=keep",
+    );
+  });
+
+  it("masks complete sensitive query values including quotes and apostrophes", () => {
+    expect(
+      redactConfigValue("SOLANA_RPC_URL", "https://rpc.example/?password='s3cret'&cluster=mainnet"),
+    ).toBe("https://rpc.example/?password=***&cluster=mainnet");
+    expect(
+      redactConfigValue("SOLANA_RPC_URL", "https://rpc.example/?password=pa'ss&cluster=mainnet"),
+    ).toBe("https://rpc.example/?password=***&cluster=mainnet");
+    expect(
+      configValueContainsSecret("https://rpc.example/?password='s3cret'&cluster=mainnet"),
+    ).toBe(true);
+  });
+
+  it("masks URL userinfo through the last authority @ separator", () => {
+    const url = "https://alice:p@ss@rpc.example/v1?cluster=mainnet";
+    expect(configValueContainsSecret(url)).toBe(true);
+    expect(redactConfigValue("SOLANA_RPC_URL", url)).toBe(
+      "https://***@rpc.example/v1?cluster=mainnet",
+    );
+    expect(redactConfigValue("SOLANA_RPC_URL", "https://example.com/path@segment")).toBe(
+      "https://example.com/path@segment",
+    );
+    expect(redactConfigValue("SOLANA_RPC_URL", "https://example.com/?email=a@b")).toBe(
+      "https://example.com/?email=a@b",
+    );
   });
 });
 

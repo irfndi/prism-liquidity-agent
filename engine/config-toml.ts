@@ -385,10 +385,22 @@ export function parseDotEnvText(text: string): Map<string, string> {
 
 const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
 const SECRET_URL_KEY_RE = /_URL$/i;
-const QUERY_SECRET_PARAM_RE =
-  /(^|[?&#;])((?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|key|secret|password|passwd|auth)=)[^&#\s"'<>]+/gi;
+const SECRET_QUERY_PARAM_NAME_RE =
+  /^(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|key|secret|password|passwd|auth)$/i;
+const QUERY_PARAM_RE = /(^|[?&#;])([^=?&#;\s]+)=[^&#]*/g;
 const PATH_API_KEY_RE = /(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi;
-const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@?#]+)@/g;
+const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#\s]*@)/g;
+const URL_USERINFO_DETECT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\s]*@/;
+
+function isSecretQueryParamName(rawName: string): boolean {
+  let decoded = rawName;
+  try {
+    decoded = decodeURIComponent(rawName);
+  } catch {
+    // Malformed percent-encoding: screen the raw name.
+  }
+  return SECRET_QUERY_PARAM_NAME_RE.test(decoded);
+}
 
 export function isSecretConfigKey(key: string): boolean {
   return SECRET_KEY_RE.test(key);
@@ -401,13 +413,10 @@ export function isUrlConfigKey(key: string): boolean {
 
 /** True when a raw config value embeds credentials (userinfo or secret query/path params). */
 export function configValueContainsSecret(value: string): boolean {
-  return (
-    /(?:^|[?&#;])(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|key|secret|password|passwd|auth)=/i.test(
-      value,
-    ) ||
-    /api[-_]?key\s*\//i.test(value) ||
-    /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s@?#]+@/.test(value)
-  );
+  for (const match of value.matchAll(/(^|[?&#;])([^=?&#;\s]+)=/g)) {
+    if (isSecretQueryParamName(match[2] ?? "")) return true;
+  }
+  return /api[-_]?key\s*\//i.test(value) || URL_USERINFO_DETECT_RE.test(value);
 }
 
 /** Redact a config value for display: whole-value for secret keys, scrub URLs/credentials. */
@@ -415,6 +424,8 @@ export function redactConfigValue(key: string, value: string): string {
   if (isSecretConfigKey(key)) return "***";
   return value
     .replace(URL_USERINFO_RE, "$1***@")
-    .replace(QUERY_SECRET_PARAM_RE, "$1$2***")
+    .replace(QUERY_PARAM_RE, (match: string, boundary: string, rawName: string) =>
+      isSecretQueryParamName(rawName) ? `${boundary}${rawName}=***` : match,
+    )
     .replace(PATH_API_KEY_RE, "$1***");
 }

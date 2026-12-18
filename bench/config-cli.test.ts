@@ -566,6 +566,7 @@ describe("profile install", () => {
         "TX_HISTORY_RPC_FALLBACK_URL",
       ],
       ['GECKO_TERMINAL_API_URL = "https://api.example/?token=secret"', "GECKO_TERMINAL_API_URL"],
+      ['COPY_SIGNALS_ENDPOINT = "https://api.example/?%74oken=demo"', "COPY_SIGNALS_ENDPOINT"],
       ['COPY_SIGNALS_ENDPOINT = "https://user:pass@api.example/v1"', "COPY_SIGNALS_ENDPOINT"],
     ];
     for (const [line, key] of cases) {
