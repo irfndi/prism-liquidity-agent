@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import { AuditService, DbService } from "../engine/services.js";
@@ -105,6 +106,7 @@ async function runLaunchCycle(maxEntrySizePct: number | undefined): Promise<{
 describe("launch entry net-yield gate respects MAX_ENTRY_SIZE_PCT", () => {
   beforeEach(() => {
     resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(0);
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json({}, { status: 404 }),
     );
@@ -113,6 +115,7 @@ describe("launch entry net-yield gate respects MAX_ENTRY_SIZE_PCT", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(2_100);
   });
 
   it("blocks a launch entry that passes pre-cap but turns negative-net after the percentage cap", async () => {

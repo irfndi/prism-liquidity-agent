@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type DbApi } from "../engine/services.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { assessTaSignal } from "../engine/ta-signals.js";
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import {
@@ -215,11 +216,13 @@ function runCycle(opts: {
     const positionEvents = yield* db.getPositionEvents(POOL, 50);
     return { decisions, positions, supportRangeMetaByPosition, positionEvents };
   });
+  setGeckoRequestIntervalMsForTest(0);
   return Effect.runPromise(
     asOwner<Effect.Effect<CycleResult, Error, never>>(Effect.provide(test, layer)),
   ).finally(() => {
     restore();
     resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(2_100);
   });
 }
 

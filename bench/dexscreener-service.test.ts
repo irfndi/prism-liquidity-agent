@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import {
   parseDexscreenerPoolStats,
+  parseDexscreenerPoolsStats,
   parseDexscreenerTokenPrices,
   getDexscreenerTokenPrices,
   getDexscreenerPoolStats,
+  getDexscreenerPoolsStats,
   clearDexscreenerCacheForTest,
   setDexscreenerRequestIntervalMsForTest,
   type FetchLike,
@@ -233,6 +235,128 @@ describe("getDexscreenerPoolStats", () => {
     expect(second?.tvlUsd).toBe(200_000);
     expect(fetchA).toHaveBeenCalledTimes(1);
     expect(fetchB).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DexScreener multi-pair batch + ETag revalidation (BR28)", () => {
+  beforeEach(() => {
+    clearDexscreenerCacheForTest();
+    setDexscreenerRequestIntervalMsForTest(0);
+  });
+
+  afterEach(() => {
+    setDexscreenerRequestIntervalMsForTest(250);
+    vi.restoreAllMocks();
+  });
+
+  function pairFor(address: string, volume = 10_000) {
+    return {
+      chainId: "solana",
+      pairAddress: address,
+      baseToken: { address: "BaseMint", symbol: "BASE" },
+      quoteToken: { address: "QuoteMint", symbol: "SOL" },
+      priceUsd: "1.5",
+      priceNative: "0.01",
+      volume: { h24: volume },
+      liquidity: { usd: 50_000 },
+    };
+  }
+
+  it("chunks 31 pools into 30+1 requests and maps by pairAddress (not response order)", async () => {
+    const addresses = Array.from({ length: 31 }, (_, index) => `BatchPool${index}`);
+    const urls: string[] = [];
+    const fetchImpl = vi.fn((input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      const chunk = decodeURIComponent(url.split("/pairs/solana/")[1]!).split(",");
+      const pairs = [...chunk]
+        .reverse()
+        .map((address) => pairFor(address, Number(address.replace("BatchPool", "")) + 100));
+      return Promise.resolve(new Response(JSON.stringify({ pairs }), { status: 200 }));
+    });
+    const result = await getDexscreenerPoolsStats(addresses, {
+      baseFeeRates: { BatchPool0: 0.01 },
+      fetchImpl,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(urls[0]).toContain("/pairs/solana/BatchPool0,BatchPool1,");
+    expect(result.size).toBe(31);
+    expect(result.get("BatchPool0")?.volume24hUsd).toBe(100);
+    expect(result.get("BatchPool0")?.fees24hUsd).toBeCloseTo(100 * 0.01);
+    expect(result.get("BatchPool1")?.fees24hUsd).toBeCloseTo(101 * 0.0025);
+    expect(result.get("BatchPool30")?.tvlUsd).toBe(50_000);
+  });
+
+  it("parses multi-pair responses into pairAddress keys and skips unusable rows", () => {
+    const parsed = parseDexscreenerPoolsStats(
+      {
+        pairs: [
+          pairFor("PoolB", 500),
+          { ...pairFor("PoolNoLiquidity", 500), liquidity: { usd: 0 } },
+          { ...pairFor("PoolNoVolume", 0) },
+          { volume: { h24: 10 }, liquidity: { usd: 1 } },
+        ],
+      },
+      { PoolB: 0.02 },
+    );
+    expect([...parsed.keys()]).toEqual(["PoolB"]);
+    expect(parsed.get("PoolB")?.fees24hUsd).toBeCloseTo(10);
+  });
+
+  it("revalidates with If-None-Match and returns cached stats on HTTP 304", async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    const requestInits: Array<RequestInit | undefined> = [];
+    const fetchImpl: FetchLike = (_input, init) => {
+      requestInits.push(init);
+      if (requestInits.length === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify(LIVE_RESPONSE), {
+            status: 200,
+            headers: { ETag: '"dex-v1"' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 304, headers: { ETag: '"dex-v1"' } }));
+    };
+    const first = await getDexscreenerPoolStats("EtagPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    nowMs += 30_001;
+    const second = await getDexscreenerPoolStats("EtagPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(requestInits).toHaveLength(2);
+    expect(new Headers(requestInits[1]?.headers).get("if-none-match")).toBe('"dex-v1"');
+    expect(second).toEqual(first);
+    expect(second?.tvlUsd).toBeCloseTo(52_747.44);
+  });
+
+  it("serves the cached multi-pair map on a 304 refresh", async () => {
+    const urls: string[] = [];
+    const inits: Array<RequestInit | undefined> = [];
+    const fetchImpl: FetchLike = (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      inits.push(init);
+      if (urls.length === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ pairs: [pairFor("PoolEtagA", 1_000)] }), {
+            status: 200,
+            headers: { ETag: '"multi-v1"' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 304, headers: { ETag: '"multi-v1"' } }));
+    };
+    const first = await getDexscreenerPoolsStats(["PoolEtagA"], { fetchImpl });
+    const second = await getDexscreenerPoolsStats(["PoolEtagA"], { fetchImpl });
+    expect(urls).toHaveLength(2);
+    expect(new Headers(inits[1]?.headers).get("if-none-match")).toBe('"multi-v1"');
+    expect(second.get("PoolEtagA")?.volume24hUsd).toBe(1_000);
+    expect(first.get("PoolEtagA")?.tvlUsd).toBe(50_000);
   });
 });
 

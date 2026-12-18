@@ -39,6 +39,7 @@ import {
 } from "../engine/services.js";
 import type { AgentDecision, PoolState, Position } from "../engine/types.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import {
   defaultAppConfig,
   makePool,
@@ -2515,6 +2516,7 @@ describe("runner classification via non-market admission (watchlist hot pool)", 
 
   it("watchlist-admitted hot pool with confirmed persistence launch-dispatches and is never [ta-gate]-blocked", async () => {
     resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(0);
     const restore = mockFetch((url: string | URL | Request) => {
       const href = url instanceof URL ? url.href : url instanceof Request ? url.url : url;
       if (href.includes("/ohlcv/day")) {
@@ -2619,6 +2621,7 @@ describe("runner classification via non-market admission (watchlist hot pool)", 
     } finally {
       restore();
       resetGeckoOhlcvCache();
+      setGeckoRequestIntervalMsForTest(2_100);
     }
   }, 20_000);
 });

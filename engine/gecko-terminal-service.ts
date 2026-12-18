@@ -1,7 +1,12 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
-import { GeckoTerminalService } from "./services.js";
+import { GeckoTerminalService, type JsonValue } from "./services.js";
 import { positivePriceOrNull, type PoolState } from "./types.js";
+import {
+  resetGeckoPacerForTest,
+  setGeckoRequestIntervalMsForTest,
+  waitForGeckoRequestSlot,
+} from "./gecko-pacer.js";
 
 /**
  * GeckoTerminal secondary pool-stats source. Sits between the Meteora Data API
@@ -47,28 +52,36 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // ─── Request pacing (30 req/min keyless endpoint) ────────────────────────────
 // Discovery can fan out ~50 pools per cycle; if the Data API is down mid-scan
 // every one of them falls through to GeckoTerminal, whose keyless tier allows
-// 30 req/min. At ≥2.1s between requests (28/min) a full 50-pool list drains over
-// ~2 minutes instead of exhausting the quota mid-list — the 429 → null
-// fail-through in getGeckoPoolStats remains the backstop for bursts pacing
-// cannot absorb.
+// 30 req/min. The process-wide pacer in `gecko-pacer.ts` is SHARED with the
+// OHLCV client (`gecko-ohlcv-service.ts`) so both endpoints draw from the same
+// 30 req/min host budget instead of bursting past it. The 429 → null
+// fail-through remains the backstop for bursts pacing cannot absorb.
 
-const DEFAULT_REQUEST_INTERVAL_MS = 2_100;
 // BR5: response cache — this was the only HTTP client with none, so a
 // datapi+DexScreener outage refetched every pool every cycle (and paid the
-// 2.1 s pacing slot each time). Successes cache 5 min (stats are 24h-window
+// pacing slot each time). Successes cache 5 min (stats are 24h-window
 // aggregates; modeled fees abstain downstream anyway).
 // AX-PERF: failures now negative-cache for 60 s per pool. During a total
-// outage the old behavior paid a 2.1 s pacing slot PER POOL PER CYCLE
-// forever (80 pools ≈ 168 s of pure pacing serialized into every cycle);
-// a 60 s miss TTL cuts that ~30x at 60 s cadence while still retrying
-// every minute — fall-through semantics unchanged (null either way).
+// outage the old behavior paid a pacing slot PER POOL PER CYCLE forever (80
+// pools ≈ 168 s of pure pacing serialized into every cycle); a 60 s miss TTL
+// cuts that ~30x at 60 s cadence while still retrying every minute —
+// fall-through semantics unchanged (null either way).
 const GECKO_STATS_CACHE_TTL_MS = 300_000;
 const GECKO_MISS_CACHE_TTL_MS = 60_000;
+const GECKO_MULTI_POOLS_PER_REQUEST = 30;
+const MAX_GECKO_CONDITIONAL_ENTRIES = 500;
 const geckoStatsCache = new Map<
   string,
   { readonly stats: GeckoPoolStats; readonly fetchedAt: number }
 >();
 const geckoMissCache = new Map<string, number>();
+/** Conditional-refresh cache: response body + ETag per request URL. A stale
+ *  200 body is retained so the next refresh can send If-None-Match and reuse
+ *  the parsed stats on a 304 Not Modified (0 response bytes). */
+const geckoConditionalCache = new Map<
+  string,
+  { readonly etag: string | null; readonly body: JsonValue }
+>();
 
 function isGeckoMissCached(cacheKey: string): boolean {
   const at = geckoMissCache.get(cacheKey);
@@ -108,20 +121,15 @@ function readGeckoStatsCache(cacheKey: string): GeckoPoolStats | null {
   }
   return cached.stats;
 }
-// Absolute timestamp of the next slot a request may occupy. Reserved
-// synchronously (before any await) so concurrent callers cannot all pass the
-// pacing check at once and burst past the keyless rate limit.
-let nextGeckoRequestAt = 0;
-let requestIntervalMs = DEFAULT_REQUEST_INTERVAL_MS;
+/** TEST-ONLY: re-exported shared pacer knob (see gecko-pacer.ts). */
+export { setGeckoRequestIntervalMsForTest };
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** TEST-ONLY: override the minimum inter-request interval (call with 0 to
- *  disable pacing in fast unit tests, or a small value for the pacing test).
- *  Restore to DEFAULT_REQUEST_INTERVAL_MS afterwards; production never calls
- *  this and keeps the 2.1s interval. */
-export function setGeckoRequestIntervalMsForTest(ms: number): void {
-  requestIntervalMs = ms;
+/** TEST-ONLY: clear the stats, miss, conditional and conditional-ETag caches. */
+export function clearGeckoCacheForTest(): void {
+  geckoStatsCache.clear();
+  geckoMissCache.clear();
+  geckoConditionalCache.clear();
+  resetGeckoPacerForTest();
 }
 
 /**
@@ -232,11 +240,27 @@ function resolveGeckoBaseUrl(configured: string | undefined, envUrl: string | un
   return base.length > 0 ? base : DEFAULT_BASE_URL;
 }
 
-/** Reserve the next pacing slot; returns the millis the caller must wait. */
-function claimGeckoRequestSlot(nowMs: number): number {
-  const delayMs = Math.max(0, nextGeckoRequestAt - nowMs);
-  nextGeckoRequestAt = Math.max(nowMs, nextGeckoRequestAt) + requestIntervalMs;
-  return delayMs;
+function rememberGeckoConditional(url: string, etag: string | null, body: JsonValue): void {
+  geckoConditionalCache.delete(url);
+  geckoConditionalCache.set(url, { etag, body });
+  while (geckoConditionalCache.size > MAX_GECKO_CONDITIONAL_ENTRIES) {
+    const oldest = geckoConditionalCache.keys().next().value;
+    if (oldest === undefined) break;
+    geckoConditionalCache.delete(oldest);
+  }
+}
+
+interface ConditionalGeckoFetch {
+  readonly init: RequestInit;
+  readonly cachedBody: JsonValue | undefined;
+}
+
+/** Build an If-None-Match init only when a cached ETag exists. */
+function conditionalFetchInit(url: string, timeoutMs: number): ConditionalGeckoFetch {
+  const conditional = geckoConditionalCache.get(url);
+  const init: RequestInit = { signal: AbortSignal.timeout(timeoutMs) };
+  if (conditional?.etag) init.headers = { "If-None-Match": conditional.etag };
+  return { init, cachedBody: conditional?.body };
 }
 
 /**
@@ -251,6 +275,13 @@ function claimGeckoRequestSlot(nowMs: number): number {
 export function parseGeckoPoolStats<T>(raw: T, baseFeeRate: number): GeckoPoolStats | null {
   const attrs = readGeckoAttributes(raw);
   if (attrs === null) return null;
+  return parseGeckoAttributesStats(attrs, baseFeeRate);
+}
+
+function parseGeckoAttributesStats(
+  attrs: RawGeckoAttributes,
+  baseFeeRate: number,
+): GeckoPoolStats | null {
   const volume24hUsd = readGeckoVolume24h(attrs);
   if (volume24hUsd === null) return null;
   const effectiveFeeRate = parseFeePercentageFraction(attrs.pool_fee_percentage) ?? baseFeeRate;
@@ -262,6 +293,81 @@ export function parseGeckoPoolStats<T>(raw: T, baseFeeRate: number): GeckoPoolSt
     basePriceUsd: positivePriceOrNull(readFiniteNumber(attrs.base_token_price_usd)),
     quotePriceUsd: positivePriceOrNull(readFiniteNumber(attrs.quote_token_price_usd)),
   };
+}
+
+interface RawGeckoMultiPool {
+  readonly id: JsonValue;
+  readonly attributes: JsonValue;
+}
+
+interface RawGeckoMultiResponse {
+  readonly data: JsonValue;
+}
+
+const SOLANA_GECKO_ID_PREFIX = "solana_";
+const DEFAULT_MULTI_BASE_FEE_RATE = 0.0025;
+
+function readGeckoPoolIdAddress(id: JsonValue): string | null {
+  if (Object.prototype.toString.call(id) !== "[object String]") return null;
+  // SAFETY: the String tag check above establishes a runtime string.
+  const text = id as string;
+  if (!text.startsWith(SOLANA_GECKO_ID_PREFIX)) return null;
+  const address = text.slice(SOLANA_GECKO_ID_PREFIX.length).trim();
+  return address.length > 0 ? address : null;
+}
+
+function effectiveMultiBaseFeeRate(
+  baseFeeRates: Readonly<Record<string, number>>,
+  address: string,
+): number {
+  const rate = baseFeeRates[address];
+  return rate !== undefined && Number.isFinite(rate) && rate >= 0
+    ? rate
+    : DEFAULT_MULTI_BASE_FEE_RATE;
+}
+
+function readGeckoAttributesRecord<T>(value: T): RawGeckoAttributes | null {
+  if (!isNonNullObject(value)) return null;
+  // SAFETY: the non-null object guard establishes the pool attributes record shape.
+  return value as RawGeckoAttributes;
+}
+
+function parseGeckoMultiEntry<T>(
+  entry: T,
+  baseFeeRates: Readonly<Record<string, number>>,
+): readonly [string, GeckoPoolStats] | null {
+  if (!isNonNullObject(entry)) return null;
+  // SAFETY: the non-null object guard establishes the multi-pool row record shape.
+  const row = entry as RawGeckoMultiPool;
+  const address = readGeckoPoolIdAddress(row.id);
+  if (address === null) return null;
+  const attrs = readGeckoAttributesRecord(row.attributes);
+  if (attrs === null) return null;
+  const stats = parseGeckoAttributesStats(attrs, effectiveMultiBaseFeeRate(baseFeeRates, address));
+  if (stats === null || stats.tvlUsd === null) return null;
+  return [address, stats];
+}
+
+/**
+ * Parse a `GET /networks/solana/pools/multi/{a,b,...}` response into a map
+ * keyed by the bare pool address (stripped from `solana_<pool>` IDs). Items
+ * without usable 24h volume or a usable reserve are skipped, matching the
+ * single-pool fetcher's fail-through rules.
+ */
+export function parseGeckoPoolsStats<T>(
+  raw: T,
+  baseFeeRates: Readonly<Record<string, number>> = {},
+): ReadonlyMap<string, GeckoPoolStats> {
+  const result = new Map<string, GeckoPoolStats>();
+  if (!isNonNullObject(raw)) return result;
+  // SAFETY: the non-null object guard establishes the multi-pool envelope record shape.
+  const data = (raw as RawGeckoMultiResponse).data;
+  if (!Array.isArray(data)) return result;
+  for (const entry of data) {
+    const parsed = parseGeckoMultiEntry(entry, baseFeeRates);
+    if (parsed !== null) result.set(parsed[0], parsed[1]);
+  }
+  return result;
 }
 
 // ─── Pool enrichment (source-aware) ──────────────────────────────────────────
@@ -332,14 +438,8 @@ export async function getGeckoPoolStats(
   if (cachedStats !== null) return cachedStats;
   if (isGeckoMissCached(cacheKey)) return null;
 
-  // Pace toward the 30 req/min keyless limit (see the pacing constants above).
-  // JS is single-threaded: reserving the next slot is a synchronous
-  // read-modify-write before any await, so concurrent callers each advance
-  // nextGeckoRequestAt exactly once and can never observe the same free slot.
-  const delayMs = claimGeckoRequestSlot(Date.now());
-  if (delayMs > 0) {
-    await sleep(delayMs);
-  }
+  // Pace toward the shared 30 req/min keyless limit (gecko-pacer.ts).
+  await waitForGeckoRequestSlot();
 
   return fetchGeckoStatsOnce({
     poolAddress,
@@ -369,14 +469,26 @@ async function fetchGeckoStatsOnce(input: {
     return null;
   };
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const { init, cachedBody } = conditionalFetchInit(url, timeoutMs);
+    const res = await fetchImpl(url, init);
+    if (res.status === 304 && cachedBody !== undefined) {
+      const parsed = parseGeckoPoolStats(cachedBody, baseFeeRate);
+      if (parsed !== null && parsed.tvlUsd !== null) {
+        geckoMissCache.delete(cacheKey);
+        const writeNow = Date.now();
+        pruneGeckoStatsCache(writeNow);
+        geckoStatsCache.set(cacheKey, { stats: parsed, fetchedAt: writeNow });
+        return parsed;
+      }
+    }
     if (!res.ok) {
       return miss("GeckoTerminal unavailable — falling through to next stats source", {
         pool: poolAddress,
         status: res.status,
       });
     }
-    const body: unknown = await res.json();
+    // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
+    const body = (await res.json()) as JsonValue;
     const parsed = parseGeckoPoolStats(body, baseFeeRate);
     if (parsed === null) {
       return miss("GeckoTerminal returned an unparseable pool payload", { pool: poolAddress });
@@ -388,6 +500,7 @@ async function fetchGeckoStatsOnce(input: {
         pool: poolAddress,
       });
     }
+    rememberGeckoConditional(url, res.headers.get("etag"), body);
     geckoMissCache.delete(cacheKey);
     // Sweep expired entries on write so pools that leave the scan set
     // cannot accumulate unboundedly (read-path eviction only covers keys
@@ -404,14 +517,152 @@ async function fetchGeckoStatsOnce(input: {
   }
 }
 
+// ─── Multi-pool batch fetch ──────────────────────────────────────────────────
+
+export interface GeckoPoolsStatsOptions {
+  readonly baseFeeRates?: Readonly<Record<string, number>>;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: FetchLike;
+}
+
+function isGeckoPoolsStatsOptions(
+  value: Readonly<Record<string, number>> | GeckoPoolsStatsOptions,
+): value is GeckoPoolsStatsOptions {
+  return (
+    "baseFeeRates" in value || "baseUrl" in value || "timeoutMs" in value || "fetchImpl" in value
+  );
+}
+
+function normalizeGeckoBatchOptions(
+  ratesOrOptions: Readonly<Record<string, number>> | GeckoPoolsStatsOptions | undefined,
+  maybeOptions: GeckoPoolsStatsOptions,
+): GeckoPoolsStatsOptions {
+  if (ratesOrOptions === undefined) return maybeOptions;
+  if (isGeckoPoolsStatsOptions(ratesOrOptions)) {
+    return { ...ratesOrOptions, ...maybeOptions };
+  }
+  return { ...maybeOptions, baseFeeRates: ratesOrOptions };
+}
+
+function rememberGeckoStats(
+  effectiveBase: string,
+  address: string,
+  baseFeeRate: number,
+  stats: GeckoPoolStats,
+): void {
+  const cacheKey = `${effectiveBase}|${address}|${baseFeeRate}`;
+  geckoMissCache.delete(cacheKey);
+  const writeNow = Date.now();
+  pruneGeckoStatsCache(writeNow);
+  geckoStatsCache.set(cacheKey, { stats, fetchedAt: writeNow });
+}
+
+function parseGeckoBatchBody(
+  body: JsonValue,
+  effectiveBase: string,
+  rates: Readonly<Record<string, number>>,
+  requested: ReadonlySet<string>,
+): Map<string, GeckoPoolStats> {
+  const parsed = parseGeckoPoolsStats(body, rates);
+  const filtered = new Map<string, GeckoPoolStats>();
+  for (const [address, stats] of parsed) {
+    if (!requested.has(address)) continue;
+    filtered.set(address, stats);
+    rememberGeckoStats(effectiveBase, address, effectiveMultiBaseFeeRate(rates, address), stats);
+  }
+  return filtered;
+}
+
+interface GeckoMultiChunkInput {
+  readonly effectiveBase: string;
+  readonly timeoutMs: number;
+  readonly fetchImpl: FetchLike;
+  readonly rates: Readonly<Record<string, number>>;
+}
+
+async function fetchGeckoPoolsChunk(
+  chunk: ReadonlyArray<string>,
+  input: GeckoMultiChunkInput,
+): Promise<Map<string, GeckoPoolStats>> {
+  const { effectiveBase, timeoutMs, fetchImpl, rates } = input;
+  const requested = new Set(chunk);
+  const result = new Map<string, GeckoPoolStats>();
+  const path = chunk.map((address) => encodeURIComponent(address)).join(",");
+  const url = `${effectiveBase}/networks/solana/pools/multi/${path}`;
+  await waitForGeckoRequestSlot();
+  try {
+    const { init, cachedBody } = conditionalFetchInit(url, timeoutMs);
+    const res = await fetchImpl(url, init);
+    if (res.status === 304) {
+      if (cachedBody !== undefined) {
+        const cachedMap = parseGeckoBatchBody(cachedBody, effectiveBase, rates, requested);
+        for (const [address, stats] of cachedMap) result.set(address, stats);
+      }
+      return result;
+    }
+    if (!res.ok) {
+      logger.warn("GeckoTerminal multi-pool unavailable — falling through to next stats source", {
+        pools: chunk.length,
+        status: res.status,
+      });
+      return result;
+    }
+    // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
+    const body = (await res.json()) as JsonValue;
+    rememberGeckoConditional(url, res.headers.get("etag"), body);
+    const parsed = parseGeckoBatchBody(body, effectiveBase, rates, requested);
+    for (const [address, stats] of parsed) result.set(address, stats);
+    return result;
+  } catch (err) {
+    logger.warn("GeckoTerminal multi-pool fetch failed — falling through to next stats source", {
+      pools: chunk.length,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return result;
+  }
+}
+
+/**
+ * Fetch real stats for several pools in batched `/networks/solana/pools/multi/`
+ * requests (≤30 addresses per request). Never throws: any failure degrades to
+ * the cached/partial map so callers can fall through or fetch single pools.
+ */
+export async function getGeckoPoolsStats(
+  addresses: readonly string[],
+  ratesOrOptions?: Readonly<Record<string, number>> | GeckoPoolsStatsOptions,
+  maybeOptions: GeckoPoolsStatsOptions = {},
+): Promise<ReadonlyMap<string, GeckoPoolStats>> {
+  const options = normalizeGeckoBatchOptions(ratesOrOptions, maybeOptions);
+  const rates = options.baseFeeRates ?? {};
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const effectiveBase = resolveGeckoBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
+  const unique = [...new Set(addresses)];
+  const result = new Map<string, GeckoPoolStats>();
+  for (let start = 0; start < unique.length; start += GECKO_MULTI_POOLS_PER_REQUEST) {
+    const chunk = unique.slice(start, start + GECKO_MULTI_POOLS_PER_REQUEST);
+    const parsed = await fetchGeckoPoolsChunk(chunk, {
+      effectiveBase,
+      timeoutMs,
+      fetchImpl,
+      rates,
+    });
+    for (const [address, stats] of parsed) result.set(address, stats);
+  }
+  return result;
+}
+
 // ─── Effect service wiring ───────────────────────────────────────────────────
 // Thin live layer so program.ts consumes gecko through the GeckoTerminalService
 // Context.Tag (symmetric with MeteoraDatapiLive) instead of a direct
 // Effect.promise network call. The module functions, injectable FetchLike and
-// the ≥2.1s pacing stay exactly as they are — pacing is an HTTP-client concern
+// the shared pacing stay exactly as they are — pacing is an HTTP-client concern
 // and correctly lives at this layer (the rate limit is process-wide by nature).
 
 export const GeckoTerminalLive = Layer.succeed(GeckoTerminalService, {
   getPoolStats: (poolAddress, baseFeeRate) =>
     Effect.promise(() => getGeckoPoolStats(poolAddress, { baseFeeRate })),
+  getPoolsStats: (addresses, baseFeeRates) =>
+    Effect.promise(() => getGeckoPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {} })),
 });

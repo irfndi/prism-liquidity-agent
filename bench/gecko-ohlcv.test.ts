@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
+  DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
+  DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
   DEFAULT_HOURLY_OHLCV_LIMIT,
   DEFAULT_MINUTE_OHLCV_LIMIT,
   DEFAULT_OHLCV_LIMIT,
+  DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
+  DEFAULT_TWO_HOUR_OHLCV_LIMIT,
   aggregateGeckoOhlcvBars,
   defaultOhlcvLimitForTimeframe,
   parseGeckoOhlcv,
@@ -14,9 +18,16 @@ import {
   type GeckoOhlcvBar,
   type GeckoOhlcvSignals,
 } from "../engine/gecko-ohlcv-service.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { computeSupertrendState } from "../engine/ta-signals.js";
 
-beforeEach(() => resetGeckoOhlcvCache());
+beforeEach(() => {
+  resetGeckoOhlcvCache();
+  setGeckoRequestIntervalMsForTest(0);
+});
+afterEach(() => {
+  setGeckoRequestIntervalMsForTest(2_100);
+});
 // Live-verified payload fragment (2026-08-05, pool 54Vp27uLaw4wNLo5n7r4fcC6zLamoQc28xBARjss4EUJ).
 // ohlcv_list rows are [unixSeconds, open, high, low, close, volume].
 const LIVE_OHLCV = {
@@ -300,6 +311,44 @@ describe("getGeckoPoolOhlcv", () => {
     expect(defaultOhlcvLimitForTimeframe("day")).toBe(180);
     expect(defaultOhlcvLimitForTimeframe("hour")).toBe(36);
     expect(defaultOhlcvLimitForTimeframe("minute")).toBe(180);
+  });
+
+  it("BR28 requests native aggregate candles with aggregate before limit and distinct cache slots", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (input: string | URL | Request) => {
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      urls.push(String(input as unknown));
+      return new Response(JSON.stringify(LIVE_OHLCV), { status: 200 });
+    };
+    const fifteenMin = await getGeckoPoolOhlcv("agg-pool", {
+      fetchImpl,
+      baseUrl: "https://x.example/api/v2",
+      timeframe: "minute",
+      aggregate: DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
+      limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
+      currency: "token",
+    });
+    const twoHour = await getGeckoPoolOhlcv("agg-pool", {
+      fetchImpl,
+      baseUrl: "https://x.example/api/v2",
+      timeframe: "hour",
+      aggregate: DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
+      limit: DEFAULT_TWO_HOUR_OHLCV_LIMIT,
+    });
+    const cached = await getGeckoPoolOhlcv("agg-pool", {
+      fetchImpl,
+      baseUrl: "https://x.example/api/v2",
+      timeframe: "minute",
+      aggregate: DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
+      limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
+      currency: "token",
+    });
+    expect(fifteenMin).not.toBeNull();
+    expect(twoHour).not.toBeNull();
+    expect(cached).toBe(fifteenMin);
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain("/ohlcv/minute?aggregate=15&limit=36&currency=token");
+    expect(urls[1]).toContain("/ohlcv/hour?aggregate=2&limit=30");
   });
 
   it("BR25b hour/minute requests without an explicit limit use the trimmed counts", async () => {

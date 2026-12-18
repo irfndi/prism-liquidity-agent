@@ -3,6 +3,7 @@ import { ConfigService } from "./config-service.js";
 import {
   MeteoraDatapiService,
   type DiscoveredPool,
+  type JsonValue,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
   type TokenMetadataHint,
@@ -16,6 +17,7 @@ const logger = createLogger("meteora-datapi");
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RETRIES = 2;
+const BATCH_POOLS_PER_REQUEST = 100;
 
 // ─── Response validation ─────────────────────────────────────────────────────
 
@@ -425,6 +427,150 @@ export const MeteoraDatapiLive = Layer.effect(
     let consecutiveFailures = 0;
     let breakerOpenUntilMs = 0;
 
+    function markBatchSuccess(): void {
+      consecutiveFailures = 0;
+      breakerOpenUntilMs = 0;
+    }
+
+    function markBatchFailure(): void {
+      consecutiveFailures++;
+      if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+        breakerOpenUntilMs = Date.now() + BREAKER_OPEN_MS;
+      }
+    }
+
+    interface RawPoolsEnvelope {
+      readonly data?: JsonValue;
+    }
+
+    function readPoolsEnvelopeRows<T>(json: T): ReadonlyArray<JsonValue> | null {
+      if (!isNonNullObject(json)) return null;
+      // SAFETY: the non-null object guard above establishes the envelope record shape.
+      const data = (json as RawPoolsEnvelope).data;
+      if (!Array.isArray(data)) return null;
+      // SAFETY: the Array check above establishes a JsonValue-array payload.
+      return data as ReadonlyArray<JsonValue>;
+    }
+
+    function buildBatchPoolsUrl(chunk: ReadonlyArray<string>): string {
+      // Commas are REQUIRED by filter_by `pool_address=[...]` (a pipe-delimited
+      // list is silently ignored upstream). Base58 addresses need no escaping.
+      return `${baseUrl}/pools?page=1&page_size=${BATCH_POOLS_PER_REQUEST}&filter_by=pool_address=[${chunk.join(",")}]`;
+    }
+
+    const fetchPoolsBatchChunk = (
+      chunk: ReadonlyArray<string>,
+    ): Effect.Effect<ReadonlyMap<string, MeteoraPoolStats> | null, never> => {
+      const url = buildBatchPoolsUrl(chunk);
+      const fetchJson = retryEffectWithBackoff(
+        Effect.tryPromise({
+          try: () => fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(
+          Effect.flatMap((res) =>
+            res.ok
+              ? Effect.tryPromise({
+                  // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
+                  try: () => res.json() as Promise<unknown>,
+                  catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+                })
+              : Effect.fail(new Error(`Meteora Data API HTTP ${res.status} for ${url}`)),
+          ),
+        ),
+        { maxRetries: MAX_RETRIES },
+      );
+      return fetchJson.pipe(
+        Effect.flatMap((json) => {
+          const rows = readPoolsEnvelopeRows(json);
+          if (rows === null) {
+            return Effect.fail(
+              new Error(`Meteora Data API returned an invalid pools payload for ${url}`),
+            );
+          }
+          const requested = new Set(chunk);
+          const result = new Map<string, MeteoraPoolStats>();
+          for (const row of rows) {
+            const parsed = parseMeteoraPoolStats(row);
+            if (parsed !== null && requested.has(parsed.address)) {
+              result.set(parsed.address, parsed);
+            }
+          }
+          markBatchSuccess();
+          for (const stats of result.values()) {
+            poolStatsCache.set(stats.address, { stats, fetchedAt: Date.now() });
+          }
+          return Effect.succeed(result);
+        }),
+        Effect.catch((err) =>
+          Effect.sync(() => {
+            markBatchFailure();
+            logger.warn("Meteora Data API batch unavailable — falling back to per-pool fetches", {
+              pools: chunk.length,
+              error: String(err),
+            });
+            return null;
+          }),
+        ),
+      );
+    };
+
+    interface CachedPoolsPartition {
+      readonly result: Map<string, MeteoraPoolStats>;
+      readonly needFetch: string[];
+    }
+
+    function partitionCachedPools(addresses: readonly string[]): CachedPoolsPartition {
+      prunePoolStatsCache();
+      const result = new Map<string, MeteoraPoolStats>();
+      const needFetch: string[] = [];
+      const now = Date.now();
+      for (const address of new Set(addresses)) {
+        const cached = poolStatsCache.get(address);
+        if (cached && now - cached.fetchedAt < POOL_STATS_CACHE_TTL_MS) {
+          result.set(address, cached.stats);
+        } else {
+          needFetch.push(address);
+        }
+      }
+      return { result, needFetch };
+    }
+
+    const addSinglePoolFallbacks = (
+      addresses: readonly string[],
+      result: Map<string, MeteoraPoolStats>,
+    ): Effect.Effect<void, never> =>
+      Effect.gen(function* () {
+        for (const address of addresses) {
+          const single = yield* getPoolData(address);
+          if (single !== null) result.set(address, single);
+        }
+      });
+
+    const getPoolsData = (
+      addresses: readonly string[],
+    ): Effect.Effect<ReadonlyMap<string, MeteoraPoolStats>, never> =>
+      Effect.gen(function* () {
+        const { result, needFetch } = partitionCachedPools(addresses);
+        if (needFetch.length === 0) return result;
+        if (Date.now() < breakerOpenUntilMs) {
+          yield* addSinglePoolFallbacks(needFetch, result);
+          return result;
+        }
+        for (let start = 0; start < needFetch.length; start += BATCH_POOLS_PER_REQUEST) {
+          const chunk = needFetch.slice(start, start + BATCH_POOLS_PER_REQUEST);
+          const batch = yield* fetchPoolsBatchChunk(chunk);
+          if (batch !== null) {
+            for (const [address, stats] of batch) result.set(address, stats);
+            continue;
+          }
+          // Missing addresses in a successful batch are NOT breaker failures
+          // and simply stay absent; only a failed batch falls back to the
+          // single-pool endpoint (which preserves 404/per-pool semantics).
+          yield* addSinglePoolFallbacks(chunk, result);
+        }
+        return result;
+      });
+
     const getPoolData = (poolAddress: string): Effect.Effect<MeteoraPoolStats | null, never> => {
       prunePoolStatsCache();
       const cached = poolStatsCache.get(poolAddress);
@@ -486,7 +632,7 @@ export const MeteoraDatapiLive = Layer.effect(
       );
     };
 
-    const api: MeteoraDatapiApi = { getPoolData };
+    const api: MeteoraDatapiApi = { getPoolData, getPoolsData };
     return api;
   }),
 );

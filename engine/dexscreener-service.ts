@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { createLogger } from "./logger.js";
-import { DexScreenerService } from "./services.js";
+import { DexScreenerService, type JsonValue } from "./services.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
 
 /**
@@ -44,6 +44,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_INTERVAL_MS = 250;
 const DEFAULT_TOKEN_API_URL = "https://api.dexscreener.com/tokens/v1/solana";
 const MINTS_PER_REQUEST = 30;
+const PAIRS_PER_REQUEST = 30;
+const DEFAULT_MULTI_BASE_FEE_RATE = 0.0025;
 const requestPacer = new RequestPacer(DEFAULT_REQUEST_INTERVAL_MS);
 const providerBreaker = new PublicProviderBreaker(3, 60_000);
 const POOL_STATS_CACHE_TTL_MS = 30_000;
@@ -53,10 +55,35 @@ const poolStatsCache = new BoundedTtlCache<DexscreenerPoolStats>(MAX_POOL_STATS_
 const poolRequestCache = new BoundedTtlCache<DexscreenerPoolStats | null>(
   MAX_POOL_STATS_CACHE_ENTRIES,
 );
+/** Conditional-refresh cache: response body + ETag per request URL so a stale
+ *  normalized cache entry revalidates with If-None-Match and reuses the body
+ *  on a 304 Not Modified (0 response bytes). */
+const conditionalCache = new Map<
+  string,
+  { readonly etag: string | null; readonly body: JsonValue }
+>();
+
+function rememberConditional(url: string, etag: string | null, body: JsonValue): void {
+  conditionalCache.delete(url);
+  conditionalCache.set(url, { etag, body });
+  while (conditionalCache.size > MAX_POOL_STATS_CACHE_ENTRIES) {
+    const oldest = conditionalCache.keys().next().value;
+    if (oldest === undefined) break;
+    conditionalCache.delete(oldest);
+  }
+}
+
+function conditionalFetchInit(url: string, timeoutMs: number): RequestInit {
+  const conditional = conditionalCache.get(url);
+  const init: RequestInit = { signal: AbortSignal.timeout(timeoutMs) };
+  if (conditional?.etag) init.headers = { "If-None-Match": conditional.etag };
+  return init;
+}
 
 export function clearDexscreenerCacheForTest(): void {
   poolStatsCache.clear();
   poolRequestCache.clear();
+  conditionalCache.clear();
   providerBreaker.reset();
   requestPacer.reset();
 }
@@ -95,6 +122,7 @@ interface RawDexscreenerToken {
 }
 
 interface RawDexscreenerPair {
+  readonly pairAddress?: unknown;
   readonly volume: unknown;
   readonly liquidity: unknown;
   readonly priceUsd: unknown;
@@ -184,6 +212,13 @@ export function parseDexscreenerPoolStats<T>(
 ): DexscreenerPoolStats | null {
   const pair = readDexPair(raw);
   if (pair === null) return null;
+  return parseDexscreenerPairStats(pair, baseFeeRate);
+}
+
+function parseDexscreenerPairStats(
+  pair: RawDexscreenerPair,
+  baseFeeRate: number,
+): DexscreenerPoolStats | null {
   const volume = readDexVolumeUsd(pair);
   if (volume === null) return null;
   const basePriceUsd = readPositiveNumber(pair.priceUsd);
@@ -199,6 +234,59 @@ export function parseDexscreenerPoolStats<T>(
     basePriceUsd,
     quotePriceUsd: quotePriceUsd !== null && Number.isFinite(quotePriceUsd) ? quotePriceUsd : null,
   };
+}
+
+function readPairAddress(pair: RawDexscreenerPair): string | null {
+  const address = pair.pairAddress;
+  if (Object.prototype.toString.call(address) !== "[object String]") return null;
+  // SAFETY: the String tag check above establishes a runtime string.
+  const trimmed = (address as string).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function effectiveMultiBaseFeeRate(
+  baseFeeRates: Readonly<Record<string, number>>,
+  address: string,
+): number {
+  const rate = baseFeeRates[address];
+  return rate !== undefined && Number.isFinite(rate) && rate >= 0
+    ? rate
+    : DEFAULT_MULTI_BASE_FEE_RATE;
+}
+
+function parseDexMultiPair<T>(
+  value: T,
+  baseFeeRates: Readonly<Record<string, number>>,
+): readonly [string, DexscreenerPoolStats] | null {
+  if (!isNonNullObject(value)) return null;
+  // SAFETY: the non-null object guard establishes the pair record shape.
+  const pair = value as RawDexscreenerPair;
+  const address = readPairAddress(pair);
+  if (address === null) return null;
+  const stats = parseDexscreenerPairStats(pair, effectiveMultiBaseFeeRate(baseFeeRates, address));
+  if (stats === null || stats.tvlUsd === null) return null;
+  return [address, stats];
+}
+
+/**
+ * Parse a multi-pair response (`GET /pairs/solana/{a,b,...}`) into a map keyed
+ * by `pairAddress` — response order is NOT request order. Pairs without usable
+ * 24h volume, a usable liquidity figure, or a pairAddress are skipped.
+ */
+export function parseDexscreenerPoolsStats<T>(
+  raw: T,
+  baseFeeRates: Readonly<Record<string, number>> = {},
+): ReadonlyMap<string, DexscreenerPoolStats> {
+  const result = new Map<string, DexscreenerPoolStats>();
+  if (!isNonNullObject(raw)) return result;
+  // SAFETY: the non-null object guard establishes the pairs envelope shape.
+  const pairs = (raw as RawDexscreenerResponse).pairs;
+  if (!Array.isArray(pairs)) return result;
+  for (const value of pairs) {
+    const parsed = parseDexMultiPair(value, baseFeeRates);
+    if (parsed !== null) result.set(parsed[0], parsed[1]);
+  }
+  return result;
 }
 
 function readTokenAddress<T>(value: T): string | null {
@@ -333,6 +421,39 @@ function cachePoolStats(
  * `baseFeeRate` is the pool's binStep-derived base-fee fraction (the caller
  * computes `0.0025 + binStep / 1e4`); `baseUrl` overrides the endpoint.
  */
+function parseUsableDexPoolBody(
+  body: JsonValue,
+  poolAddress: string,
+  baseFeeRate: number,
+): DexscreenerPoolStats | null {
+  const parsed = parseDexscreenerPoolStats(body, baseFeeRate);
+  if (parsed === null) {
+    logger.warn("DexScreener returned an unparseable or unknown pool payload", {
+      pool: poolAddress,
+    });
+    return null;
+  }
+  // A usable liquidity figure is required to enrich TVL; without it the stats
+  // are too partial to trust (volume alone mis-sizes TVL gates).
+  if (parsed.tvlUsd === null) {
+    logger.warn("DexScreener pool has no liquidity — treating stats as unavailable", {
+      pool: poolAddress,
+    });
+    return null;
+  }
+  return parsed;
+}
+
+function cachedDexPoolFor304(
+  conditional: { readonly body: JsonValue } | undefined,
+  poolAddress: string,
+  baseFeeRate: number,
+): DexscreenerPoolStats | null {
+  if (conditional === undefined) return null;
+  const parsed = parseUsableDexPoolBody(conditional.body, poolAddress, baseFeeRate);
+  return parsed;
+}
+
 async function fetchDexscreenerPoolStatsUncached(
   poolAddress: string,
   options: {
@@ -347,14 +468,20 @@ async function fetchDexscreenerPoolStatsUncached(
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const effectiveBase = resolveDexBaseUrl(options.baseUrl, process.env.DEXSCREENER_API_URL);
   const url = `${effectiveBase}/pairs/solana/${poolAddress}`;
-
-  // Pace toward the keyless quota (see the pacing constants above). Reserving
-  // the next slot synchronously before any await keeps concurrent callers from
-  // observing the same free slot.
   await requestPacer.wait();
 
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const conditional = conditionalCache.get(url);
+    const init = conditionalFetchInit(url, timeoutMs);
+    const res = await fetchImpl(url, init);
+    if (res.status === 304) {
+      const cached = cachedDexPoolFor304(conditional, poolAddress, options.baseFeeRate);
+      if (cached !== null) {
+        providerBreaker.recordSuccess();
+        cachePoolStats(poolAddress, options.baseFeeRate, effectiveBase, cached);
+        return cached;
+      }
+    }
     if (!res.ok) {
       providerBreaker.recordFailure();
       logger.warn("DexScreener unavailable — falling through to next stats source", {
@@ -363,23 +490,12 @@ async function fetchDexscreenerPoolStatsUncached(
       });
       return null;
     }
-    const body: unknown = await res.json();
-    const parsed = parseDexscreenerPoolStats(body, options.baseFeeRate);
+    // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
+    const body = (await res.json()) as JsonValue;
+    const parsed = parseUsableDexPoolBody(body, poolAddress, options.baseFeeRate);
     providerBreaker.recordSuccess();
-    if (parsed === null) {
-      logger.warn("DexScreener returned an unparseable or unknown pool payload", {
-        pool: poolAddress,
-      });
-      return null;
-    }
-    // A usable liquidity figure is required to enrich TVL; without it the stats
-    // are too partial to trust (volume alone mis-sizes TVL gates).
-    if (parsed.tvlUsd === null) {
-      logger.warn("DexScreener pool has no liquidity — treating stats as unavailable", {
-        pool: poolAddress,
-      });
-      return null;
-    }
+    if (parsed === null) return null;
+    rememberConditional(url, res.headers.get("etag"), body);
     cachePoolStats(poolAddress, options.baseFeeRate, effectiveBase, parsed);
     return parsed;
   } catch (err) {
@@ -411,6 +527,152 @@ export async function getDexscreenerPoolStats(
   );
 }
 
+// ─── Multi-pair batch fetch ──────────────────────────────────────────────────
+
+export interface DexscreenerPoolsStatsOptions {
+  readonly baseFeeRates?: Readonly<Record<string, number>>;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: FetchLike;
+}
+
+function isDexscreenerPoolsStatsOptions(
+  value: Readonly<Record<string, number>> | DexscreenerPoolsStatsOptions,
+): value is DexscreenerPoolsStatsOptions {
+  return (
+    "baseFeeRates" in value || "baseUrl" in value || "timeoutMs" in value || "fetchImpl" in value
+  );
+}
+
+function normalizeDexscreenerBatchOptions(
+  ratesOrOptions: Readonly<Record<string, number>> | DexscreenerPoolsStatsOptions | undefined,
+  maybeOptions: DexscreenerPoolsStatsOptions,
+): DexscreenerPoolsStatsOptions {
+  if (ratesOrOptions === undefined) return maybeOptions;
+  if (isDexscreenerPoolsStatsOptions(ratesOrOptions)) {
+    return { ...ratesOrOptions, ...maybeOptions };
+  }
+  return { ...maybeOptions, baseFeeRates: ratesOrOptions };
+}
+
+function parseDexscreenerBatchBody(
+  body: JsonValue,
+  requested: ReadonlySet<string>,
+  rates: Readonly<Record<string, number>>,
+): Map<string, DexscreenerPoolStats> {
+  const parsed = parseDexscreenerPoolsStats(body, rates);
+  const result = new Map<string, DexscreenerPoolStats>();
+  for (const [address, stats] of parsed) {
+    if (requested.has(address)) result.set(address, stats);
+  }
+  return result;
+}
+
+interface DexBatchChunkInput {
+  readonly effectiveBase: string;
+  readonly timeoutMs: number;
+  readonly fetchImpl: FetchLike;
+  readonly rates: Readonly<Record<string, number>>;
+}
+
+function cachedDexBatchFor304(
+  url: string,
+  requested: ReadonlySet<string>,
+  input: DexBatchChunkInput,
+): Map<string, DexscreenerPoolStats> | null {
+  const conditional = conditionalCache.get(url);
+  if (conditional === undefined) return null;
+  providerBreaker.recordSuccess();
+  const parsed = parseDexscreenerBatchBody(conditional.body, requested, input.rates);
+  warmBatchPoolCaches(parsed, input.rates, input.effectiveBase);
+  return parsed;
+}
+
+async function fetchDexscreenerPoolsChunk(
+  chunk: ReadonlyArray<string>,
+  input: DexBatchChunkInput,
+): Promise<Map<string, DexscreenerPoolStats>> {
+  const { effectiveBase, timeoutMs, fetchImpl, rates } = input;
+  if (!providerBreaker.canTry()) return new Map();
+  await requestPacer.wait();
+  const path = chunk.map((address) => encodeURIComponent(address)).join(",");
+  const url = `${effectiveBase}/pairs/solana/${path}`;
+  const requested = new Set(chunk);
+  try {
+    const res = await fetchImpl(url, conditionalFetchInit(url, timeoutMs));
+    if (res.status === 304) {
+      const cached = cachedDexBatchFor304(url, requested, input);
+      if (cached !== null) return cached;
+    }
+    if (!res.ok) {
+      providerBreaker.recordFailure();
+      logger.warn("DexScreener multi-pair unavailable — falling through to next stats source", {
+        pools: chunk.length,
+        status: res.status,
+      });
+      return new Map();
+    }
+    // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
+    const body = (await res.json()) as JsonValue;
+    rememberConditional(url, res.headers.get("etag"), body);
+    const parsed = parseDexscreenerBatchBody(body, requested, rates);
+    providerBreaker.recordSuccess();
+    warmBatchPoolCaches(parsed, rates, effectiveBase);
+    return parsed;
+  } catch (err) {
+    providerBreaker.recordFailure();
+    logger.warn("DexScreener multi-pair fetch failed — falling through to next stats source", {
+      pools: chunk.length,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return new Map();
+  }
+}
+
+function warmBatchPoolCaches(
+  parsed: ReadonlyMap<string, DexscreenerPoolStats>,
+  rates: Readonly<Record<string, number>>,
+  effectiveBase: string,
+): void {
+  for (const [address, stats] of parsed) {
+    const rate = rates[address];
+    const baseFeeRate =
+      rate !== undefined && Number.isFinite(rate) && rate >= 0 ? rate : DEFAULT_MULTI_BASE_FEE_RATE;
+    cachePoolStats(address, baseFeeRate, effectiveBase, stats);
+  }
+}
+
+/**
+ * Fetch real stats for several pools in batched `GET /pairs/solana/{a,b,...}`
+ * requests (≤30 addresses per request), mapped by `pairAddress` because
+ * response order is not request order. Never throws; failures degrade to the
+ * partial map.
+ */
+export async function getDexscreenerPoolsStats(
+  addresses: readonly string[],
+  ratesOrOptions?: Readonly<Record<string, number>> | DexscreenerPoolsStatsOptions,
+  maybeOptions: DexscreenerPoolsStatsOptions = {},
+): Promise<ReadonlyMap<string, DexscreenerPoolStats>> {
+  const options = normalizeDexscreenerBatchOptions(ratesOrOptions, maybeOptions);
+  const rates = options.baseFeeRates ?? {};
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const effectiveBase = resolveDexBaseUrl(options.baseUrl, process.env.DEXSCREENER_API_URL);
+  const unique = [...new Set(addresses)];
+  const result = new Map<string, DexscreenerPoolStats>();
+  for (let start = 0; start < unique.length; start += PAIRS_PER_REQUEST) {
+    const chunk = unique.slice(start, start + PAIRS_PER_REQUEST);
+    const parsed = await fetchDexscreenerPoolsChunk(chunk, {
+      effectiveBase,
+      timeoutMs,
+      fetchImpl,
+      rates,
+    });
+    for (const [address, stats] of parsed) result.set(address, stats);
+  }
+  return result;
+}
+
 // ─── Effect service wiring ───────────────────────────────────────────────────
 // Thin live layer so program.ts consumes DexScreener through the
 // DexScreenerService Context.Tag (symmetric with GeckoTerminalLive). The module
@@ -419,4 +681,6 @@ export async function getDexscreenerPoolStats(
 export const DexScreenerLive = Layer.succeed(DexScreenerService, {
   getPoolStats: (poolAddress, baseFeeRate) =>
     Effect.promise(() => getDexscreenerPoolStats(poolAddress, { baseFeeRate })),
+  getPoolsStats: (addresses, baseFeeRates) =>
+    Effect.promise(() => getDexscreenerPoolsStats(addresses, { baseFeeRates: baseFeeRates ?? {} })),
 });

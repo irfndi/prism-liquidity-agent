@@ -172,6 +172,119 @@ function resolveDiscoveryMinTvl(
   return explicitMinTvlUsd ?? configuredMinTvlUsd;
 }
 
+function appendFilterExpression(filter: string, expression: string): string {
+  return filter.length > 0 ? `${filter} && ${expression}` : expression;
+}
+
+function addMissingFilterCondition(filter: string, present: boolean, expression: string): string {
+  return present ? filter : appendFilterExpression(filter, expression);
+}
+
+function buildMarketScanFilterBy(existingFilter: string, minTvlUsd?: number): string {
+  // Server-side filters: the Data API supports `filter_by=<expr> && <expr>`
+  // with numeric operators (min_tvl/hide_low_tvl/fields are ignored; apr_24h
+  // returns 400). Push `is_blacklisted=false` and the market gate's TVL floor
+  // to the wire; preserve operator filters and never override explicit
+  // tvl/blacklist conditions.
+  let filter = existingFilter.trim();
+  filter = addMissingFilterCondition(
+    filter,
+    /\bis_blacklisted\s*(?:=|!=)/i.test(filter),
+    "is_blacklisted=false",
+  );
+  if (minTvlUsd !== undefined && Number.isFinite(minTvlUsd) && minTvlUsd > 0) {
+    filter = addMissingFilterCondition(
+      filter,
+      /\btvl\s*(?:>=|>|<=|<|=)/i.test(filter),
+      `tvl>=${Math.ceil(minTvlUsd)}`,
+    );
+  }
+  return filter;
+}
+
+function marketScanSortBy(sort: "tvl" | "fee" | "created"): string {
+  if (sort === "fee") return "fee_tvl_ratio_24h:desc";
+  if (sort === "created") return "pool_created_at:desc";
+  return "tvl:desc";
+}
+
+interface LaunchHotPoolConfigLike {
+  readonly launchScanMinTvlUsd?: number;
+  readonly launchScanMinVolume1hUsd?: number;
+}
+
+function buildLaunchHotPoolsUrl(
+  baseUrl: string,
+  candidateLimit: number,
+  config: LaunchHotPoolConfigLike,
+): URL | null {
+  try {
+    const url = new URL(baseUrl);
+    url.searchParams.set("page", "1");
+    // candidateLimit is the UNIVERSE to gate, not the logged top-K — the
+    // launch gate rejects most candidates (age/TVL/safety), so the radar
+    // fetches a wide candidate set and slices top-K after gating.
+    url.searchParams.set(
+      "page_size",
+      String(Math.min(Math.max(Math.floor(candidateLimit), 1), 1000)),
+    );
+    const minTvl = config.launchScanMinTvlUsd ?? 5_000;
+    const minVol1h = config.launchScanMinVolume1hUsd ?? 5_000;
+    const filterParts = ["is_blacklisted=false"];
+    if (Number.isFinite(minTvl) && minTvl > 0) {
+      filterParts.push(`tvl>=${Math.ceil(minTvl)}`);
+    }
+    if (Number.isFinite(minVol1h) && minVol1h > 0) {
+      filterParts.push(`volume_1h>=${Math.ceil(minVol1h)}`);
+    }
+    url.searchParams.set("filter_by", filterParts.join(" && "));
+    url.searchParams.set("sort_by", "fee_tvl_ratio_24h:desc");
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function stripFilterByParam(requestUrl: string): string | null {
+  try {
+    const url = new URL(requestUrl);
+    if (!url.searchParams.has("filter_by")) return null;
+    url.searchParams.delete("filter_by");
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function fetchDiscoveryUrl(targetUrl: string, timeoutMs: number): Effect.Effect<Response, Error> {
+  return Effect.tryPromise({
+    try: () => fetch(targetUrl, { signal: AbortSignal.timeout(timeoutMs) }),
+    // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+    catch: (cause) => cause as Error,
+  });
+}
+
+/** Fetch a filtered discovery page; on 400/422 retry once without filter_by. */
+function fetchDiscoveryWithFilterFallback(
+  requestUrl: string,
+  timeoutMs: number,
+  label: string,
+): Effect.Effect<Response, Error> {
+  return Effect.gen(function* () {
+    let res = yield* fetchDiscoveryUrl(requestUrl, timeoutMs);
+    if (!res.ok && res.status !== 429) {
+      const fallbackUrl = stripFilterByParam(requestUrl);
+      if (fallbackUrl !== null) {
+        logger.warn(`${label}: request failed — retrying without server-side filter_by`, {
+          status: res.status,
+        });
+        res = yield* fetchDiscoveryUrl(fallbackUrl, timeoutMs);
+      }
+    }
+    return res;
+  });
+}
+
 function buildMarketScanPageUrl(
   baseUrl: string,
   page: number,
@@ -183,28 +296,9 @@ function buildMarketScanPageUrl(
     const url = new URL(baseUrl);
     url.searchParams.set("page", String(page));
     url.searchParams.set("page_size", String(Math.min(1000, Math.max(1, Math.floor(pageSize)))));
-    url.searchParams.set(
-      "sort_by",
-      sort === "fee"
-        ? "fee_tvl_ratio_24h:desc"
-        : sort === "created"
-          ? "pool_created_at:desc"
-          : "tvl:desc",
-    );
-    // Server-side TVL floor: the Data API supports `filter_by=<expr> &&
-    // <expr>` with numeric operators. Push the market gate's TVL floor to the
-    // wire so dust rows below it never consume page budget/payload; preserve
-    // any operator-supplied filter (and never override an explicit tvl filter).
-    if (minTvlUsd !== undefined && Number.isFinite(minTvlUsd) && minTvlUsd > 0) {
-      const existing = (url.searchParams.get("filter_by") ?? "").trim();
-      if (!/\btvl\s*(?:>=|>|<=|<|=)/i.test(existing)) {
-        const floor = String(Math.ceil(minTvlUsd));
-        url.searchParams.set(
-          "filter_by",
-          existing.length > 0 ? `${existing} && tvl>=${floor}` : `tvl>=${floor}`,
-        );
-      }
-    }
+    url.searchParams.set("sort_by", marketScanSortBy(sort));
+    const filter = buildMarketScanFilterBy(url.searchParams.get("filter_by") ?? "", minTvlUsd);
+    if (filter.length > 0) url.searchParams.set("filter_by", filter);
     return url.toString();
   } catch {
     return null;
@@ -277,6 +371,7 @@ interface MeteoraDlmmRebalanceSimulation {
 
 /** The subset of the Meteora client used by the adapter runtime. */
 export interface MeteoraDlmmClient {
+  readonly pubkey?: PublicKey;
   readonly lbPair: {
     readonly activeId: number;
     readonly binStep: number;
@@ -286,6 +381,14 @@ export interface MeteoraDlmmClient {
     readonly reserveY: PublicKey;
     readonly rewardInfos: ReadonlyArray<{ readonly mint: PublicKey; readonly vault?: PublicKey }>;
     readonly concreteFunctionType?: number;
+    readonly parameters?: {
+      readonly baseFactor?: number;
+      readonly baseFeePowerFactor?: number;
+    };
+  };
+  /** Zero-RPC local fee calculation from the already-loaded lbPair. */
+  readonly getFeeInfo?: () => {
+    readonly baseFeeRatePercentage?: number | { readonly toNumber: () => number };
   };
   readonly tokenX: { readonly publicKey: PublicKey; readonly mint: { readonly decimals: number } };
   readonly tokenY: { readonly publicKey: PublicKey; readonly mint: { readonly decimals: number } };
@@ -1651,6 +1754,69 @@ export function calculateRevenueShare(
 }
 
 export type DlmmCreate = (...args: Parameters<typeof DLMM.create>) => Promise<MeteoraDlmmClient>;
+export type DlmmCreateMultiple = (
+  connection: Connection,
+  poolAddresses: PublicKey[],
+) => Promise<MeteoraDlmmClient[]>;
+
+function decimalLikeToNumber<T>(value: T): number | null {
+  if (Object.prototype.toString.call(value) === "[object Number]") {
+    // SAFETY: the Number tag check above establishes a runtime number.
+    const num = value as number;
+    return Number.isFinite(num) ? num : null;
+  }
+  if (value === null || !(value instanceof Object)) return null;
+  // SAFETY: the object guard above establishes a record with an optional toNumber method.
+  const toNumber = (value as { readonly toNumber?: () => number }).toNumber;
+  if (Object.prototype.toString.call(toNumber) !== "[object Function]") return null;
+  try {
+    // SAFETY: the Function tag check above establishes callable toNumber.
+    const num = (toNumber as () => number).call(value);
+    return Number.isFinite(num) ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+function feeRateFromPercentage<T>(value: T): number | null {
+  const pct = decimalLikeToNumber(value);
+  if (pct === null || pct <= 0 || pct >= 100) return null;
+  return pct / 100;
+}
+
+function baseFeeRateFromGetFeeInfo(dlmm: Pick<MeteoraDlmmClient, "getFeeInfo">): number | null {
+  try {
+    return feeRateFromPercentage(dlmm.getFeeInfo?.()?.baseFeeRatePercentage);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exact local base-fee FRACTION (e.g. 0.0025 = 25 bps) from the loaded DLMM
+ * client's zero-RPC `getFeeInfo()` (preferred) or `DLMM.calculateFeeInfo`
+ * over `lbPair.parameters`. Null when the client exposes neither, so callers
+ * fall back to the crude `0.0025 + binStep/1e4` heuristic. This is only a
+ * better MODELED fee rate — `hasMeasuredFees` remains Data-API-only.
+ */
+export function resolveDlmmBaseFeeRate(
+  dlmm: Pick<MeteoraDlmmClient, "getFeeInfo" | "lbPair">,
+): number | null {
+  const fromClient = baseFeeRateFromGetFeeInfo(dlmm);
+  if (fromClient !== null) return fromClient;
+  const params = dlmm.lbPair.parameters;
+  if (params?.baseFactor === undefined) return null;
+  try {
+    const info = DLMM.calculateFeeInfo(
+      params.baseFactor,
+      dlmm.lbPair.binStep,
+      params.baseFeePowerFactor ?? 0,
+    );
+    return feeRateFromPercentage(info.baseFeeRatePercentage);
+  } catch {
+    return null;
+  }
+}
 
 function isSdkRebalanceResponse(
   value: MeteoraDlmmRebalanceSimulation | RebalancePositionResponse,
@@ -1694,17 +1860,25 @@ interface TokenMeta {
 
 type MutableTokenMeta = { -readonly [K in keyof TokenMeta]: TokenMeta[K] };
 
-interface HeliusAssetResponse {
-  readonly result?: {
-    readonly content?: { readonly metadata?: { readonly symbol?: string } };
-    readonly token_info?: {
-      readonly decimals?: number;
-      readonly price_info?: {
-        readonly price_per_token?: number;
-        readonly currency?: string;
-      };
+interface HeliusAssetResult {
+  readonly id?: unknown;
+  readonly content?: { readonly metadata?: { readonly symbol?: string } };
+  readonly token_info?: {
+    readonly decimals?: number;
+    readonly price_info?: {
+      readonly price_per_token?: number;
+      readonly currency?: string;
     };
   };
+}
+
+interface HeliusAssetResponse {
+  readonly result?: HeliusAssetResult;
+  readonly error?: { readonly code?: number; readonly message?: string };
+}
+
+interface HeliusAssetBatchResponse {
+  readonly result?: JsonValue;
   readonly error?: { readonly code?: number; readonly message?: string };
 }
 
@@ -1869,6 +2043,9 @@ type CoinGeckoPricePayload = Record<string, CoinGeckoPriceQuote | undefined>;
 function isQuotablePrice(price: number | undefined): price is number {
   return price !== undefined && Number.isFinite(price) && price > 0;
 }
+
+/** Jupiter Price v3 silently truncates requests above 50 IDs — chunk to this. */
+export const JUPITER_PRICE_MAX_IDS = 50;
 
 function buildJupiterPriceRequest(missing: ReadonlyArray<string>): PriceProviderRequest {
   const ids = encodeURIComponent(missing.join(","));
@@ -3257,6 +3434,10 @@ export const makeAdapterLive = (
     const client = await DLMM.create(connection, publicKey, options);
     return wrapSdkRebalancePosition(client);
   },
+  createDlmmMultiple: DlmmCreateMultiple = async (connection, poolAddresses) => {
+    const clients = await DLMM.createMultiple(connection, poolAddresses);
+    return clients.map((client) => wrapSdkRebalancePosition(client));
+  },
 ) =>
   Layer.effect(
     AdapterService,
@@ -3821,6 +4002,96 @@ export const makeAdapterLive = (
           const [cached, invalidate] = yield* getDlmmCached(poolAddress);
           return yield* cached.pipe(Effect.tapError(() => invalidate));
         });
+      }
+
+      const DLMM_BATCH_CHUNK_SIZE = 40;
+
+      function seedDlmmCache(poolAddress: string, client: MeteoraDlmmClient): void {
+        const cachedClient: Effect.Effect<MeteoraDlmmClient, Error> = Effect.succeed(client);
+        dlmmCacheEntries.set(
+          poolAddress,
+          Effect.cachedInvalidateWithTTL(cachedClient, dlmmCacheTtlMs),
+        );
+      }
+
+      function prefetchSingleDlmm(
+        poolAddress: string,
+        pubkey: PublicKey,
+      ): Effect.Effect<void, never> {
+        return rpcCall((conn) => createDlmm(conn, pubkey)).pipe(
+          Effect.tap((client) => Effect.sync(() => seedDlmmCache(poolAddress, client))),
+          Effect.catch((err) =>
+            Effect.sync(() => {
+              logger.warn("DLMM single fallback create failed after batch prefetch", {
+                pool: poolAddress,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }),
+          ),
+          Effect.asVoid,
+        );
+      }
+
+      function distributePrefetchedDlmmClients(
+        chunk: ReadonlyArray<string>,
+        pubkeys: ReadonlyArray<PublicKey>,
+        clients: ReadonlyArray<MeteoraDlmmClient>,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const byAddress = new Map<string, MeteoraDlmmClient>();
+          for (let i = 0; i < chunk.length; i += 1) {
+            const client = clients[i];
+            if (client !== undefined) {
+              byAddress.set(client.pubkey?.toBase58() ?? chunk[i]!, client);
+            }
+          }
+          for (let i = 0; i < chunk.length; i += 1) {
+            const address = chunk[i]!;
+            const client = byAddress.get(address);
+            if (client !== undefined) seedDlmmCache(address, client);
+            else yield* prefetchSingleDlmm(address, pubkeys[i]!);
+          }
+        });
+      }
+
+      function prefetchDlmmChunk(chunk: ReadonlyArray<string>): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const pubkeys = chunk.map((address) => new PublicKey(address));
+          const clients = yield* rpcCall((conn) => createDlmmMultiple(conn, pubkeys)).pipe(
+            Effect.catch((err) => {
+              logger.warn("DLMM batch prefetch failed — falling back to single creates", {
+                pools: chunk.length,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return Effect.succeed(null);
+            }),
+          );
+          if (clients === null) {
+            for (let i = 0; i < chunk.length; i += 1) {
+              yield* prefetchSingleDlmm(chunk[i]!, pubkeys[i]!);
+            }
+            return;
+          }
+          yield* distributePrefetchedDlmmClients(chunk, pubkeys, clients);
+        });
+      }
+
+      /**
+       * Batch-prefetch cold DLMM clients via `DLMM.createMultiple` (chunked)
+       * into the same TTL cache `getDlmm` reads, so the first scan of N new
+       * pools costs ~4 RPC rounds instead of N single `DLMM.create` reads.
+       * Any batch failure falls back cleanly to per-pool `DLMM.create`.
+       */
+      function prefetchDlmms(poolAddresses: readonly string[]): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const unique = canonicalPoolAddresses(poolAddresses).filter(
+            (address) => !dlmmCacheEntries.has(address),
+          );
+          for (let offset = 0; offset < unique.length; offset += DLMM_BATCH_CHUNK_SIZE) {
+            const chunk = unique.slice(offset, offset + DLMM_BATCH_CHUNK_SIZE);
+            yield* prefetchDlmmChunk(chunk);
+          }
+        }).pipe(Effect.catch(() => Effect.void));
       }
 
       // ─── Sliced position discovery (BR3) ───────────────────────────────────
@@ -5119,6 +5390,118 @@ export const makeAdapterLive = (
         });
       }
 
+      const HELIUS_ASSET_BATCH_MAX_IDS = 1_000;
+
+      function seedHeliusAssetCache(mint: string, asset: HeliusAssetResponse): void {
+        const cachedAsset: Effect.Effect<HeliusAssetResponse, Error> = Effect.succeed(asset);
+        heliusAssetCacheEntries.set(
+          mint,
+          Effect.cachedInvalidateWithTTL(cachedAsset, HELIUS_ASSET_CACHE_TTL_MS),
+        );
+      }
+
+      function parseHeliusBatchRow<T>(row: T): HeliusAssetResult | null {
+        if (row === null || !(row instanceof Object)) return null;
+        // SAFETY: the object guard above establishes the DAS asset row record shape.
+        return row as HeliusAssetResult;
+      }
+
+      function heliusBatchRowMint(
+        row: HeliusAssetResult,
+        requestedMint: string,
+        chunk: ReadonlyArray<string>,
+      ): string {
+        if (Object.prototype.toString.call(row.id) !== "[object String]") return requestedMint;
+        // SAFETY: the String tag check above establishes a runtime string id.
+        const rowId = row.id as string;
+        return chunk.includes(rowId) ? rowId : requestedMint;
+      }
+
+      function requestHeliusAssetBatchChunk(
+        chunk: ReadonlyArray<string>,
+      ): Effect.Effect<readonly JsonValue[], Error> {
+        const url = `https://mainnet.helius-rpc.com/?api-key=${config.heliusApiKey}`;
+        return Effect.gen(function* () {
+          const res = yield* Effect.tryPromise({
+            try: () =>
+              fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: "get-asset-batch",
+                  method: "getAssetBatch",
+                  params: { ids: chunk },
+                }),
+                signal: AbortSignal.timeout(10_000),
+              }),
+            // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+            catch: (cause) => cause as Error,
+          });
+          if (!res.ok) {
+            return yield* Effect.fail(
+              Object.assign(new Error(`Helius getAssetBatch returned HTTP ${res.status}`), {
+                code: res.status,
+                headers: res.headers,
+              }),
+            );
+          }
+          // SAFETY: the surrounding runtime boundary establishes the asserted DAS batch contract.
+          const json = (yield* Effect.tryPromise(() => res.json())) as HeliusAssetBatchResponse;
+          if (json.error) {
+            return yield* Effect.fail(
+              Object.assign(new Error(json.error.message ?? "Helius getAssetBatch failed"), {
+                code: json.error.code ?? -32005,
+              }),
+            );
+          }
+          if (!Array.isArray(json.result)) {
+            return yield* Effect.fail(
+              new Error("Helius getAssetBatch returned an invalid result payload"),
+            );
+          }
+          return json.result;
+        });
+      }
+
+      function seedHeliusBatchRows(
+        chunk: ReadonlyArray<string>,
+        rows: ReadonlyArray<JsonValue>,
+        result: Map<string, HeliusAssetResponse>,
+      ): void {
+        for (let i = 0; i < chunk.length; i += 1) {
+          const row = parseHeliusBatchRow(rows[i]);
+          if (row === null) continue;
+          const mint = heliusBatchRowMint(row, chunk[i]!, chunk);
+          const asset: HeliusAssetResponse = { result: row };
+          result.set(mint, asset);
+          seedHeliusAssetCache(mint, asset);
+        }
+      }
+
+      /** Helius DAS `getAssetBatch`: up to 1000 mints in one request/credit. */
+      function fetchHeliusAssetBatch(
+        mints: ReadonlyArray<string>,
+      ): Effect.Effect<ReadonlyMap<string, HeliusAssetResponse>, Error> {
+        return Effect.gen(function* () {
+          const result = new Map<string, HeliusAssetResponse>();
+          const unique = [...new Set(mints)].filter((mint) => mint.length > 0);
+          for (let offset = 0; offset < unique.length; offset += HELIUS_ASSET_BATCH_MAX_IDS) {
+            const chunk = unique.slice(offset, offset + HELIUS_ASSET_BATCH_MAX_IDS);
+            const rows = yield* paceHeliusRequest().pipe(
+              Effect.andThen(
+                retryEffectWithBackoff(
+                  withRpcTimeout(requestHeliusAssetBatchChunk(chunk)),
+                  RPC_RETRY_OPTIONS,
+                ),
+              ),
+            );
+            seedHeliusBatchRows(chunk, rows, result);
+          }
+          return result;
+        });
+      }
+
       // Known mint decimals (avoids network roundtrips for common SPL tokens).
       // If a mint is missing here and the RPC doesn't expose decimals via the
       // standard SPL Token program (or via Helius DAS getAsset), getTokenMeta
@@ -5358,32 +5741,46 @@ export const makeAdapterLive = (
       function fetchHeliusPrices(
         missing: ReadonlyArray<string>,
       ): Effect.Effect<Record<string, number>, never> {
-        if (missing.length === 0 || !config.heliusApiKey) return Effect.succeed({});
+        if (missing.length === 0 || !config.heliusApiKey || (config.heliusDasDisabled ?? false)) {
+          return Effect.succeed({});
+        }
         return Effect.gen(function* () {
           const result: Record<string, number> = {};
-          yield* Effect.forEach(
-            missing,
-            (mint) =>
-              fetchHeliusAsset(mint).pipe(
-                Effect.catch((err) => {
-                  logger.debug("Helius asset price unavailable", {
-                    mint,
-                    error: String(err),
-                  });
-                  return Effect.succeed(null);
-                }),
-                Effect.tap((asset) =>
-                  Effect.sync(() => {
-                    const price = asset ? readHeliusPrice(asset) : undefined;
-                    if (price !== undefined) {
-                      result[mint] = price;
-                      setCachedPrice(mint, price);
-                    }
+          const recordPrice = (mint: string, asset: HeliusAssetResponse | null): void => {
+            const price = asset ? readHeliusPrice(asset) : undefined;
+            if (price !== undefined) {
+              result[mint] = price;
+              setCachedPrice(mint, price);
+            }
+          };
+          const unique = [...new Set(missing)];
+          for (let offset = 0; offset < unique.length; offset += HELIUS_ASSET_BATCH_MAX_IDS) {
+            const chunk = unique.slice(offset, offset + HELIUS_ASSET_BATCH_MAX_IDS);
+            const batch = yield* Effect.result(fetchHeliusAssetBatch(chunk));
+            if (batch._tag === "Success") {
+              for (const [mint, asset] of batch.success) recordPrice(mint, asset);
+              continue;
+            }
+            logger.debug("Helius getAssetBatch unavailable — falling back to getAsset", {
+              mints: chunk.length,
+              error: String(batch.failure),
+            });
+            yield* Effect.forEach(
+              chunk,
+              (mint) =>
+                fetchHeliusAsset(mint).pipe(
+                  Effect.catch((err) => {
+                    logger.debug("Helius asset price unavailable", {
+                      mint,
+                      error: String(err),
+                    });
+                    return Effect.succeed(null);
                   }),
+                  Effect.tap((asset) => Effect.sync(() => recordPrice(mint, asset))),
                 ),
-              ),
-            { concurrency: 5 },
-          );
+              { concurrency: 5 },
+            );
+          }
           return result;
         });
       }
@@ -5403,29 +5800,43 @@ export const makeAdapterLive = (
         return result;
       }
 
-      function fetchJupiterPrices(
-        missing: ReadonlyArray<string>,
+      function fetchJupiterPriceChunk(
+        chunk: ReadonlyArray<string>,
       ): Effect.Effect<Record<string, number>, never> {
-        if (missing.length === 0) return Effect.succeed({});
         return Effect.gen(function* () {
-          const primary = buildJupiterPriceRequest(missing);
+          const primary = buildJupiterPriceRequest(chunk);
           const primaryRes = yield* Effect.tryPromise(() =>
             jupiterFetch(primary.url, primary.requestInit),
           );
           if (primaryRes.ok) {
             // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
             const json = (yield* Effect.tryPromise(() => primaryRes.json())) as JupiterPricePayload;
-            const parsed = parseJupiterPriceResponse(json, missing);
+            const parsed = parseJupiterPriceResponse(json, chunk);
             if (Object.keys(parsed).length > 0) return parsed;
           }
           // Primary blank/429/5xx → try the keyless lite host once (same schema).
-          const lite = buildJupiterLitePriceRequest(missing);
+          const lite = buildJupiterLitePriceRequest(chunk);
           const liteRes = yield* Effect.tryPromise(() => fetch(lite.url, lite.requestInit));
           if (!liteRes.ok) return {};
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
           const liteJson = (yield* Effect.tryPromise(() => liteRes.json())) as JupiterPricePayload;
-          return parseJupiterPriceResponse(liteJson, missing);
+          return parseJupiterPriceResponse(liteJson, chunk);
         }).pipe(Effect.catch(() => Effect.succeed({})));
+      }
+
+      function fetchJupiterPrices(
+        missing: ReadonlyArray<string>,
+      ): Effect.Effect<Record<string, number>, never> {
+        if (missing.length === 0) return Effect.succeed({});
+        return Effect.gen(function* () {
+          const result: Record<string, number> = {};
+          for (let start = 0; start < missing.length; start += JUPITER_PRICE_MAX_IDS) {
+            const chunk = missing.slice(start, start + JUPITER_PRICE_MAX_IDS);
+            const parsed = yield* fetchJupiterPriceChunk(chunk);
+            for (const [mint, price] of Object.entries(parsed)) result[mint] = price;
+          }
+          return result;
+        });
       }
 
       function fetchDefillamaPrices(
@@ -7072,7 +7483,7 @@ export const makeAdapterLive = (
           const binStep = Number(lbPair.binStep);
           const turnoverRate = 0.3 + (binStep / 100) * 0.5;
           const estimatedVolume24h = tvlUsd * turnoverRate;
-          const feeRate = 0.0025 + binStep / 10000;
+          const feeRate = resolveDlmmBaseFeeRate(dlmm) ?? 0.0025 + binStep / 10000;
           const fees24hUsd = estimatedVolume24h * feeRate;
           const apr = tvlUsd > 0 ? ((fees24hUsd * 365) / tvlUsd) * 100 : 0;
 
@@ -8289,6 +8700,8 @@ export const makeAdapterLive = (
 
         prefetchActiveSlices: (poolAddresses) => prefetchActiveSlices(poolAddresses),
 
+        prefetchDlmms: (poolAddresses) => prefetchDlmms(poolAddresses),
+
         getPoolState: (poolAddress, opts) =>
           Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
@@ -8358,6 +8771,7 @@ export const makeAdapterLive = (
               timestamp: Date.now(),
               poolKind: "dlmm" as const,
               spacingBps: lbPair.binStep,
+              baseFeeRate: resolveDlmmBaseFeeRate(dlmm),
               // tvl comes from on-chain reserves × price, but volume/fees are
               // modeled — see fetchPoolStats. The Meteora Data API overlay in
               // program.ts upgrades this to "datapi" when available.
@@ -10008,11 +10422,11 @@ export const makeAdapterLive = (
                   effectiveMinTvlUsd,
                 );
                 if (url === null) return [];
-                const res = yield* Effect.tryPromise({
-                  try: () => fetch(url.toString(), { signal: AbortSignal.timeout(15_000) }),
-                  // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-                  catch: (cause) => cause as Error,
-                });
+                const res = yield* fetchDiscoveryWithFilterFallback(
+                  url.toString(),
+                  15_000,
+                  "Market scan",
+                );
                 if (!res.ok) {
                   logger.warn("Market scan: page fetch non-OK", {
                     page,
@@ -10096,32 +10510,18 @@ export const makeAdapterLive = (
             const baseUrl =
               config.meteoraPoolsUrl ||
               "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=fee_tvl_ratio_24h:desc";
-            let url: URL;
-            try {
-              url = new URL(baseUrl);
-            } catch (cause) {
+            const url = buildLaunchHotPoolsUrl(baseUrl, candidateLimit, config);
+            if (url === null) {
               // A malformed METEORA_POOLS_URL must fail open, not become a
               // sync defect that escapes the fail-open catch below.
-              logger.warn("Launch radar: malformed pools URL", {
-                error: underlyingErrorMessage(cause),
-              });
+              logger.warn("Launch radar: malformed pools URL", { url: baseUrl });
               return [];
             }
-            url.searchParams.set("page", "1");
-            // candidateLimit is the UNIVERSE to gate, not the logged top-K —
-            // the launch gate rejects most candidates (age/TVL/safety), so the
-            // radar fetches a wide candidate set and slices top-K after gating.
-            url.searchParams.set(
-              "page_size",
-              String(Math.min(Math.max(Math.floor(candidateLimit), 1), 1000)),
+            const res = yield* fetchDiscoveryWithFilterFallback(
+              url.toString(),
+              15_000,
+              "Launch radar",
             );
-            url.searchParams.set("filter_by", "is_blacklisted=false");
-            url.searchParams.set("sort_by", "fee_tvl_ratio_24h:desc");
-            const res = yield* Effect.tryPromise({
-              try: () => fetch(url.toString(), { signal: AbortSignal.timeout(15_000) }),
-              // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-              catch: (cause) => cause as Error,
-            });
             if (!res.ok) {
               logger.warn("Launch radar: hot-pool fetch non-OK", { status: res.status });
               return [];

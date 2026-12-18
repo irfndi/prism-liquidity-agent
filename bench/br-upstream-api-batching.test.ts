@@ -1,0 +1,285 @@
+import { describe, expect, it, vi, afterEach } from "vitest";
+import { Effect, Layer } from "effect";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import { AdapterService, type AdapterApi, type MeteoraDatapiApi } from "../engine/services.js";
+import {
+  makeAdapterLive,
+  type DlmmCreate,
+  type DlmmCreateMultiple,
+  type MeteoraDlmmClient,
+} from "../engine/adapter-service.js";
+import { ConfigService } from "../engine/config-service.js";
+import { AuditLive } from "../engine/audit-service.js";
+import { DbLive } from "../engine/db-service.js";
+import { program } from "../engine/program.js";
+import {
+  clearGeckoCacheForTest,
+  getGeckoPoolStats,
+  setGeckoRequestIntervalMsForTest,
+  type FetchLike as GeckoFetchLike,
+} from "../engine/gecko-terminal-service.js";
+import { getGeckoPoolOhlcv, resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import {
+  asOwner,
+  defaultAppConfig,
+  makeAdapter,
+  makeDatapiStats,
+  makePool,
+  makeTestLayer,
+  runProgramCycle,
+} from "./helpers.js";
+
+function fakeDlmmClient(pool: PublicKey, decimalsX = 6, decimalsY = 9): MeteoraDlmmClient {
+  const unused = async (): Promise<never> => {
+    throw new Error("unused in DLMM prefetch test");
+  };
+  return {
+    pubkey: pool,
+    lbPair: {
+      activeId: 5000,
+      binStep: 100,
+      tokenXMint: PublicKey.default,
+      tokenYMint: PublicKey.default,
+      reserveX: PublicKey.default,
+      reserveY: PublicKey.default,
+      rewardInfos: [],
+    },
+    getFeeInfo: () => ({ baseFeeRatePercentage: { toNumber: () => 0.25 } }),
+    tokenX: { publicKey: PublicKey.default, mint: { decimals: decimalsX } },
+    tokenY: { publicKey: PublicKey.default, mint: { decimals: decimalsY } },
+    getActiveBin: unused,
+    getBinsAroundActiveBin: unused,
+    getPosition: unused,
+    getPositionsByUserAndLbPair: unused,
+    refetchStates: unused,
+    simulateRebalancePosition: unused,
+    rebalancePosition: unused,
+    initializePositionAndAddLiquidityByStrategy: unused,
+    removeLiquidity: unused,
+    closePositionIfEmpty: unused,
+    claimSwapFee: unused,
+    claimAllLMRewards: unused,
+  };
+}
+
+function buildAdapterPrefetchLayer(
+  createDlmm: DlmmCreate,
+  createMultiple: DlmmCreateMultiple,
+): Layer.Layer<AdapterService, never, never> {
+  const configLayer = Layer.succeed(
+    ConfigService,
+    defaultAppConfig({
+      solanaRpcUrl: "https://example.com",
+      solanaRpcFallbackUrl: "",
+      sqliteDbPath: ":memory:",
+      autoUpdate: false,
+      updateCheckIntervalMs: 216_000_000,
+    }),
+  );
+  const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
+  // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+  return Layer.provide(
+    makeAdapterLive(createDlmm, createMultiple),
+    Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(":memory:"))),
+  ) as Layer.Layer<AdapterService, never, never>;
+}
+
+function geckoStatsResponse() {
+  return {
+    data: {
+      id: "solana_PacerPool",
+      type: "pool",
+      attributes: {
+        volume_usd: { h24: "1000000" },
+        reserve_in_usd: "500000",
+        pool_fee_percentage: null,
+        base_token_price_usd: "2",
+        quote_token_price_usd: "1",
+      },
+    },
+  };
+}
+
+function geckoOhlcvResponse() {
+  return {
+    data: {
+      attributes: {
+        ohlcv_list: [[1_800_000_000, 1, 2, 0.5, 1.5, 100]],
+      },
+    },
+    meta: {
+      base: { address: "BaseMint" },
+      quote: { address: "QuoteMint" },
+    },
+  };
+}
+
+describe("BR28 shared GeckoTerminal pacer", () => {
+  afterEach(() => {
+    setGeckoRequestIntervalMsForTest(2_100);
+    clearGeckoCacheForTest();
+    resetGeckoOhlcvCache();
+    vi.restoreAllMocks();
+  });
+
+  it("paces pool-stats and OHLCV requests against one shared 30 req/min slot queue", async () => {
+    clearGeckoCacheForTest();
+    resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(80);
+    const fetchTimes: number[] = [];
+    const fetchImpl: GeckoFetchLike = (input) => {
+      fetchTimes.push(Date.now());
+      const href = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const body = href.includes("/ohlcv/") ? geckoOhlcvResponse() : geckoStatsResponse();
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    const stats = await getGeckoPoolStats("PacerStatsPool", {
+      baseFeeRate: 0.003,
+      fetchImpl,
+    });
+    const ohlcv = await getGeckoPoolOhlcv("PacerOhlcvPool", {
+      fetchImpl,
+      baseUrl: "https://gecko-pacer.example/api/v2",
+    });
+    expect(stats).not.toBeNull();
+    expect(ohlcv).not.toBeNull();
+    expect(fetchTimes).toHaveLength(2);
+    expect(fetchTimes[1]! - fetchTimes[0]!).toBeGreaterThanOrEqual(70);
+  });
+});
+
+describe("BR28 DLMM.createMultiple prefetch", () => {
+  it("prefetches in chunks of 40 and seeds the client cache (no per-pool create)", async () => {
+    const addresses = Array.from({ length: 41 }, () => Keypair.generate().publicKey.toBase58());
+    const batchChunks: Array<ReadonlyArray<string>> = [];
+    const singleCreates: string[] = [];
+    const createDlmm: DlmmCreate = async (_connection, publicKey) => {
+      singleCreates.push(publicKey.toBase58());
+      return fakeDlmmClient(publicKey);
+    };
+    const createMultiple: DlmmCreateMultiple = async (_connection, pubkeys) => {
+      batchChunks.push(pubkeys.map((key) => key.toBase58()));
+      return pubkeys.map((key) => fakeDlmmClient(key));
+    };
+    const scales = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchDlmms!(addresses);
+        return yield* Effect.all([
+          adapter.getPriceScale!(addresses[0]!),
+          adapter.getPriceScale!(addresses[40]!),
+        ]);
+      }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
+    );
+    expect(batchChunks.map((chunk) => chunk.length)).toEqual([40, 1]);
+    expect(batchChunks[0]![0]).toBe(addresses[0]);
+    expect(batchChunks[1]![0]).toBe(addresses[40]);
+    expect(singleCreates).toEqual([]);
+    expect(scales[0]).toBeCloseTo(0.001);
+    expect(scales[1]).toBeCloseTo(0.001);
+  });
+
+  it("falls back cleanly to single DLMM.create when the batch errors", async () => {
+    const addresses = Array.from({ length: 2 }, () => Keypair.generate().publicKey.toBase58());
+    const singleCreates: string[] = [];
+    const createDlmm: DlmmCreate = async (_connection, publicKey) => {
+      singleCreates.push(publicKey.toBase58());
+      return fakeDlmmClient(publicKey);
+    };
+    const createMultiple: DlmmCreateMultiple = async () => {
+      throw new Error("batch RPC failed");
+    };
+    const scale = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchDlmms!(addresses);
+        return yield* adapter.getPriceScale!(addresses[0]!);
+      }).pipe(Effect.provide(buildAdapterPrefetchLayer(createDlmm, createMultiple))),
+    );
+    expect(singleCreates).toEqual(addresses);
+    expect(scale).toBeCloseTo(0.001);
+  });
+});
+
+describe("BR28 cycle-start prefetches", () => {
+  it("batch-prefetches detail-needed Meteora pools and cold DLMM clients once per cycle", async () => {
+    const pool = Keypair.generate().publicKey.toBase58();
+    const prefetchDetailCalls: Array<ReadonlyArray<string>> = [];
+    const dlmmPrefetchCalls: Array<ReadonlyArray<string>> = [];
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: (address: string) =>
+        Effect.succeed(
+          makeDatapiStats({
+            address,
+            tvlUsd: 300_000,
+            volume24hUsd: 900_000,
+            fees24hUsd: 2_400,
+            apr: 60,
+            feeTvlRatio1h: 0.05,
+            tokenXPriceUsd: 150,
+            tokenYPriceUsd: 1,
+          }),
+        ),
+      getPoolsData: (addresses: readonly string[]) =>
+        Effect.sync(() => {
+          prefetchDetailCalls.push([...addresses]);
+          return new Map(
+            addresses.map((address) => [
+              address,
+              makeDatapiStats({
+                address,
+                tvlUsd: 300_000,
+                volume24hUsd: 900_000,
+                fees24hUsd: 2_400,
+                apr: 60,
+                feeTvlRatio1h: 0.05,
+                tokenXPriceUsd: 150,
+                tokenYPriceUsd: 1,
+              }),
+            ]),
+          );
+        }),
+    };
+    const baseAdapter = makeAdapter({
+      [pool]: makePool({
+        address: pool,
+        tokenX: PublicKey.default.toBase58(),
+        tokenY: Keypair.generate().publicKey.toBase58(),
+        binStep: 100,
+        tvlUsd: 300_000,
+        volume24hUsd: 900_000,
+        fees24hUsd: 2_400,
+      }),
+    });
+    const adapter: AdapterApi = {
+      ...baseAdapter,
+      prefetchDlmms: (addresses) =>
+        Effect.sync(() => {
+          dlmmPrefetchCalls.push([...addresses]);
+        }),
+    };
+    const layer = makeTestLayer({
+      adapter,
+      datapi,
+      configOverrides: {
+        watchlistPools: [pool],
+        paperTrading: true,
+        taGateEnabled: false,
+        jupiterTokenRiskEnabled: false,
+        minFeeIlRatio: 999,
+      },
+    });
+    await Effect.runPromise(
+      asOwner<Effect.Effect<void, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            yield* runProgramCycle(program, { fallbackMs: 4_000 });
+          }),
+          layer,
+        ),
+      ),
+    );
+    expect(prefetchDetailCalls).toContainEqual([pool]);
+    expect(dlmmPrefetchCalls).toContainEqual([pool]);
+  }, 15_000);
+});

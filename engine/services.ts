@@ -224,6 +224,14 @@ export interface AdapterApi {
    * back to individual active-slice reads. Optional so test mocks stay valid.
    */
   readonly prefetchActiveSlices?: (poolAddresses: readonly string[]) => Effect.Effect<void, never>;
+  /**
+   * Batch-prefetch cold DLMM clients for the scan set via the SDK's
+   * `DLMM.createMultiple` (chunked), populating the adapter's client cache in
+   * a handful of RPC round-trips instead of one `DLMM.create` per pool.
+   * Fail-open: any batch failure falls back to single `DLMM.create` per pool;
+   * optional so test mocks stay valid.
+   */
+  readonly prefetchDlmms?: (poolAddresses: readonly string[]) => Effect.Effect<void, never>;
   readonly getPoolState: (
     poolAddress: string,
     // skipStats: datapi-hit path — tvl/volume/fees get overwritten by the
@@ -913,6 +921,16 @@ export interface MeteoraDatapiApi {
    * heuristic metrics without crashing the scan cycle.
    */
   readonly getPoolData: (poolAddress: string) => Effect.Effect<MeteoraPoolStats | null, never>;
+  /**
+   * Batch-fetch detail stats for up to 100 pools per request via the Data
+   * API's server-side `filter_by=pool_address=[a,b,...]` filter. Warms the
+   * per-pool stats cache so subsequent `getPoolData` calls hit it. Missing
+   * addresses are not breaker failures; a failed batch falls back to
+   * single-pool fetches. Never fails; optional so test doubles stay valid.
+   */
+  readonly getPoolsData?: (
+    addresses: readonly string[],
+  ) => Effect.Effect<ReadonlyMap<string, MeteoraPoolStats>, never>;
 }
 
 export class MeteoraDatapiService extends Context.Service<MeteoraDatapiService, MeteoraDatapiApi>()(
@@ -936,6 +954,15 @@ export interface GeckoTerminalApi {
     poolAddress: string,
     baseFeeRate: number,
   ) => Effect.Effect<GeckoPoolStats | null, never>;
+  /**
+   * Batch-fetch stats for several pools via `/networks/solana/pools/multi/`
+   * (chunked, mapped by `solana_<pool>` ID, ETag/304 revalidation). Optional so
+   * test doubles stay valid.
+   */
+  readonly getPoolsStats?: (
+    addresses: readonly string[],
+    baseFeeRates?: Readonly<Record<string, number>>,
+  ) => Effect.Effect<ReadonlyMap<string, GeckoPoolStats>, never>;
 }
 
 export class GeckoTerminalService extends Context.Service<GeckoTerminalService, GeckoTerminalApi>()(
@@ -959,6 +986,15 @@ export interface DexScreenerApi {
     poolAddress: string,
     baseFeeRate: number,
   ) => Effect.Effect<DexscreenerPoolStats | null, never>;
+  /**
+   * Batch-fetch stats for several pools via `/latest/dex/pairs/solana/{a,b,...}`
+   * (chunked, mapped by pairAddress, ETag/304 revalidation). Optional so test
+   * doubles stay valid.
+   */
+  readonly getPoolsStats?: (
+    addresses: readonly string[],
+    baseFeeRates?: Readonly<Record<string, number>>,
+  ) => Effect.Effect<ReadonlyMap<string, DexscreenerPoolStats>, never>;
 }
 
 export class DexScreenerService extends Context.Service<DexScreenerService, DexScreenerApi>()(

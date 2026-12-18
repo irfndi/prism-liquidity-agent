@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { asOwner, makeAdapter, makeTestLayer, runProgramCycle } from "./helpers.js";
 
 const WALLET = "WalletGuard111111111111111111111111111111111";
@@ -9,11 +10,13 @@ const WALLET = "WalletGuard111111111111111111111111111111111";
 describe("tx-history backfill in-flight guard", () => {
   beforeEach(() => {
     resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(0);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     resetGeckoOhlcvCache();
+    setGeckoRequestIntervalMsForTest(2_100);
   });
 
   it("skips overlapping sweep triggers while a sweep is in-flight and re-enables after failure", async () => {

@@ -326,8 +326,12 @@ import {
   enrichPoolWithDatapi,
 } from "./meteora-datapi-service.js";
 import { DiscoveredStatsCache } from "./discovered-stats-cache.js";
-import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
-import { DexScreenerLive } from "./dexscreener-service.js";
+import {
+  GeckoTerminalLive,
+  enrichPoolFromGecko,
+  type GeckoPoolStats,
+} from "./gecko-terminal-service.js";
+import { DexScreenerLive, type DexscreenerPoolStats } from "./dexscreener-service.js";
 import {
   RaydiumMarketLive,
   toRaydiumPoolSnapshot,
@@ -365,8 +369,11 @@ import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
 import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } from "./tp-ladder.js";
 import {
+  DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
+  DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
   DEFAULT_HOURLY_OHLCV_LIMIT,
-  DEFAULT_MINUTE_OHLCV_LIMIT,
+  DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
+  DEFAULT_TWO_HOUR_OHLCV_LIMIT,
   aggregateGeckoOhlcvBars,
   getGeckoPoolOhlcv,
   normalizeGeckoOhlcvToPoolPrice,
@@ -9403,6 +9410,9 @@ export const program = Effect.gen(function* () {
   // AX-PERF: address index over marketRankedPools, rebuilt at each refresh
   // assignment — runnerExemptMintSet previously linear-scanned per pool.
   let marketRankedByAddress = new Map<string, MarketPoolRank>();
+  // BR28: address index over the launch radar's admitted rows (refreshed with
+  // the radar) so token-risk prefetch can include launch-pool leg mints.
+  let launchRankedByAddress = new Map<string, LaunchPoolRank>();
   // BR7/BR22: discovery-row stats cache shared by the market universe and
   // launch radar refreshes (positionless pools only — see resolvePoolStats).
   // Entries carry the refresh timestamp + source-specific staleness bound so
@@ -11309,6 +11319,7 @@ export const program = Effect.gen(function* () {
         // keep pools executable past their launch age or after they lose the
         // launch gate's base-fee/volume/token-safety qualifications (those
         // predicates are not rechecked by the per-pool decision chain).
+        launchRankedByAddress = new Map();
         if (config.launchExecutionEnabled === true) {
           launchScanPools.clear();
         }
@@ -11324,6 +11335,7 @@ export const program = Effect.gen(function* () {
       // scan cycle. Held positions still bypass the cache and fetch fresh.
       discoveredStatsCache.replaceSource("launch", discovered, now, intervalMs);
       const gateResult = gateAndRankLaunchPools(discovered, launchGateConfig(config, now));
+      launchRankedByAddress = new Map(gateResult.ranked.map((r) => [r.pool.address, r]));
       // The radar's observable answer to "why nothing admitted": top
       // rejection reasons with counts. A 100%-rejection universe is
       // diagnosable (age cap vs TVL cap vs token-safety floor) instead of a
@@ -12704,24 +12716,97 @@ export const program = Effect.gen(function* () {
   // market-ranked pools — watchlist/launch/held legs are few and stable, so
   // they keep consulting per-pool (status quo, cache-warm after cycle 1).
   // Bounded + fail-open inside the service.
+  function appendPoolLegMints(
+    mints: string[],
+    tokenX: string | null | undefined,
+    tokenY: string | null | undefined,
+  ): void {
+    if (tokenX && tokenY) mints.push(tokenX, tokenY);
+  }
+
+  function collectMarketRiskMints(activeScanSet: ReadonlySet<string>, mints: string[]): void {
+    for (const rank of marketRankedPools) {
+      if (activeScanSet.has(rank.pool.address)) {
+        appendPoolLegMints(mints, rank.pool.tokenX, rank.pool.tokenY);
+      }
+    }
+  }
+
+  function collectLaunchRiskMints(activeScanSet: ReadonlySet<string>, mints: string[]): void {
+    for (const address of launchScanPools) {
+      if (!activeScanSet.has(address)) continue;
+      const rank = launchRankedByAddress.get(address);
+      if (rank !== undefined) appendPoolLegMints(mints, rank.pool.tokenX, rank.pool.tokenY);
+    }
+  }
+
+  function collectHeldPoolRiskMints(activeScanSet: ReadonlySet<string>, mints: string[]): void {
+    for (const pos of trackedPositions.values()) {
+      if (!activeScanSet.has(pos.poolAddress)) continue;
+      if (pos.tokenXMint && pos.tokenYMint) {
+        appendPoolLegMints(mints, pos.tokenXMint, pos.tokenYMint);
+        continue;
+      }
+      const marketRank = marketRankedByAddress.get(pos.poolAddress);
+      if (marketRank !== undefined) {
+        appendPoolLegMints(mints, marketRank.pool.tokenX, marketRank.pool.tokenY);
+        continue;
+      }
+      const launchRank = launchRankedByAddress.get(pos.poolAddress);
+      if (launchRank !== undefined) {
+        appendPoolLegMints(mints, launchRank.pool.tokenX, launchRank.pool.tokenY);
+      }
+    }
+  }
+
   function forkScanSetTokenRiskPrefetch(): Effect.Effect<void, never> {
-    if (config.jupiterTokenRiskEnabled === false || marketRankedPools.length === 0) {
+    if (config.jupiterTokenRiskEnabled === false) {
       return Effect.void;
     }
     const activeScanSet = new Set(poolsToScan);
     const prefetchMints: string[] = [];
-    for (const rank of marketRankedPools) {
-      if (!activeScanSet.has(rank.pool.address)) continue;
-      prefetchMints.push(rank.pool.tokenX, rank.pool.tokenY);
-    }
-    if (prefetchMints.length === 0) return Effect.void;
+    collectMarketRiskMints(activeScanSet, prefetchMints);
+    // BR28: broaden prefetch to launch pools and held-position mints so they
+    // do not trickle 2 mints at a time through the paced Jupiter gate inside
+    // the sequential scan loop (bounded by MAX_TOKEN_RISK_PREFETCH_MINTS).
+    collectLaunchRiskMints(activeScanSet, prefetchMints);
+    collectHeldPoolRiskMints(activeScanSet, prefetchMints);
+    const uniqueMints = [...new Set(prefetchMints)];
+    if (uniqueMints.length === 0) return Effect.void;
     return Effect.forkChild(
-      Effect.promise(() => prefetchTokenRisks(prefetchMints, config)).pipe(
+      Effect.promise(() => prefetchTokenRisks(uniqueMints, config)).pipe(
         Effect.asVoid,
         Effect.catchCause(() => Effect.void),
       ),
       { startImmediately: true },
     ).pipe(Effect.asVoid);
+  }
+
+  /**
+   * BR28: batch-prefetch Meteora detail stats once per cycle for pools whose
+   * stats resolution will need a fresh detail GET (held pools + positionless
+   * pools without a reusable fresh discovery row). Turns N serial detail
+   * calls into 1-2 batched `filter_by=pool_address=[...]` requests.
+   */
+  function prefetchDatapiDetailsForCycle(): Effect.Effect<void, never> {
+    const getPoolsData = meteoraDatapi.getPoolsData;
+    if (getPoolsData === undefined) return Effect.void;
+    return Effect.gen(function* () {
+      const nowMs = Date.now();
+      const heldPools = new Set<string>();
+      for (const pos of trackedPositions.values()) heldPools.add(pos.poolAddress);
+      const detailNeeded = poolsToScan.filter((poolAddress) => {
+        if (heldPools.has(poolAddress)) return true;
+        const cached = discoveredStatsCache.getFresh(poolAddress, nowMs);
+        return !(
+          cached !== undefined &&
+          cached.stats.isBlacklisted === false &&
+          cached.stats.feeTvlRatio24h !== null
+        );
+      });
+      if (detailNeeded.length === 0) return;
+      yield* getPoolsData(detailNeeded).pipe(Effect.catch(() => Effect.succeed(new Map())));
+    }).pipe(Effect.catch(() => Effect.void));
   }
 
   const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
@@ -12771,6 +12856,12 @@ export const program = Effect.gen(function* () {
       // fresh active set visible to the "no pools" check and the scan loop.
       rebuildPoolsToScan();
       yield* forkScanSetTokenRiskPrefetch();
+      yield* prefetchDatapiDetailsForCycle();
+      // BR28: batch-prefetch cold DLMM clients for the scan set (DLMM.createMultiple).
+      const prefetchDlmms = adapter.prefetchDlmms;
+      if (prefetchDlmms !== undefined) {
+        yield* prefetchDlmms(poolsToScan).pipe(Effect.catchCause(() => Effect.void));
+      }
       // BR19b: one batched 6 B active-bin slice read for the whole scan set
       // (≤100 pools per getMultipleAccounts) instead of one per pool inside
       // the sequential loop. Optional on AdapterApi so test doubles stay
@@ -13142,6 +13233,36 @@ export const program = Effect.gen(function* () {
     return finite.length > 0 ? Math.min(...finite) : config.minPoolTvlUsd;
   }
 
+  function resolveSecondaryPoolStats(
+    poolAddress: string,
+    datapiStats: MeteoraPoolStats | null,
+    priceFeeRate: number,
+  ): Effect.Effect<
+    {
+      readonly geckoStats: GeckoPoolStats | null;
+      readonly dexscreenerStats: DexscreenerPoolStats | null;
+    },
+    never
+  > {
+    return Effect.gen(function* () {
+      const dexscreenerStats =
+        datapiStats === null &&
+        config.dexscreenerEnabled !== false &&
+        dexscreenerOption._tag === "Some"
+          ? yield* dexscreenerOption.value.getPoolStats(poolAddress, priceFeeRate)
+          : null;
+      const geckoStats =
+        datapiStats === null && dexscreenerStats === null && config.geckoTerminalEnabled !== false
+          ? yield* gecko.getPoolStats(poolAddress, priceFeeRate)
+          : null;
+      return { geckoStats, dexscreenerStats };
+    });
+  }
+
+  function secondaryFeeRateForPool(pool: PoolState): number {
+    return pool.baseFeeRate ?? 0.0025 + pool.binStep / 10_000;
+  }
+
   function resolvePoolStats(
     poolAddress: string,
     preResolvedDatapi?: {
@@ -13172,30 +13293,15 @@ export const program = Effect.gen(function* () {
       // snapshot, or metrics (saves 1-2 Solana RPC per rejected pool).
       pushBinHistory(poolAddress, rawPool.activeBinId);
       setBoundedMap(binStepByAddress, poolAddress, rawPool.binStep, MAX_TRACKED_POOL_STATE);
-      function fetchSecondaryPoolStats(priceFeeRate: number) {
-        return Effect.gen(function* () {
-          const dexscreenerStats =
-            datapiStats === null &&
-            config.dexscreenerEnabled !== false &&
-            dexscreenerOption._tag === "Some"
-              ? yield* dexscreenerOption.value.getPoolStats(poolAddress, priceFeeRate)
-              : null;
-          const geckoStats =
-            datapiStats === null &&
-            dexscreenerStats === null &&
-            config.geckoTerminalEnabled !== false
-              ? yield* gecko.getPoolStats(poolAddress, priceFeeRate)
-              : null;
-          return { geckoStats, dexscreenerStats };
-        });
-      }
-
       // DexScreener has 10× the keyless quota and a 30s edge cache, so it is
       // the first secondary. GeckoTerminal is only consumed when DexScreener
       // misses; the providers have independent quotas and never compete for
-      // the same bucket.
-      const { geckoStats, dexscreenerStats } = yield* fetchSecondaryPoolStats(
-        0.0025 + rawPool.binStep / 10_000,
+      // the same bucket. Prefer the exact local DLMM base-fee fraction
+      // (getFeeInfo) over the crude binStep heuristic when available.
+      const { geckoStats, dexscreenerStats } = yield* resolveSecondaryPoolStats(
+        poolAddress,
+        datapiStats,
+        secondaryFeeRateForPool(rawPool),
       );
       // The gecko* fee rate is the pool's binStep-derived base fee applied to
       // REAL volume (gecko's own pool_fee_percentage is null for every CL pool,
@@ -15138,7 +15244,7 @@ export const program = Effect.gen(function* () {
           const baseFeeRate =
             pool.baseFeePct != null && Number.isFinite(pool.baseFeePct)
               ? pool.baseFeePct / 100
-              : 0.0025 + pool.binStep / 1e4;
+              : (pool.baseFeeRate ?? 0.0025 + pool.binStep / 1e4);
           return assessToxicGap({
             poolPrice: pool.currentPrice,
             referencePrice,
@@ -16458,7 +16564,7 @@ export const program = Effect.gen(function* () {
       // candles and validate returned base/quote mints against the adapter
       // pool tokens; mismatch/unknown meta → null (support unknown, fail-closed).
       function loadPoolPriceOhlcv(
-        options: Pick<OhlcvRequestOptions, "timeframe" | "limit"> = {},
+        options: Pick<OhlcvRequestOptions, "timeframe" | "limit" | "aggregate"> = {},
       ): Promise<GeckoOhlcvSignals | null> {
         return getGeckoPoolOhlcv(poolAddress, { ...options, currency: "token" })
           .then((raw) =>
@@ -16536,11 +16642,10 @@ export const program = Effect.gen(function* () {
 
       function buildBonusStageTimeframes(
         hourlyBars: ReadonlyArray<GeckoOhlcvBar>,
-        minuteBars: ReadonlyArray<GeckoOhlcvBar>,
+        twoHourBars: ReadonlyArray<GeckoOhlcvBar>,
+        fifteenMinBars: ReadonlyArray<GeckoOhlcvBar>,
       ): BonusStageTimeframe[] {
         const timeframes: BonusStageTimeframe[] = [];
-        const twoHourBars = aggregateGeckoOhlcvBars(hourlyBars, 7_200);
-        const fifteenMinBars = aggregateGeckoOhlcvBars(minuteBars, 900);
         if (hourlyBars.length >= 11)
           timeframes.push(timeframeFromBars("supertrend-1h", hourlyBars));
         if (twoHourBars.length >= 11)
@@ -16551,15 +16656,58 @@ export const program = Effect.gen(function* () {
         return timeframes;
       }
 
+      function resolveIntradayTimeframes(
+        hourlySignal: GeckoOhlcvSignals | null,
+        twoHourSignal: GeckoOhlcvSignals | null,
+        fifteenMinSignal: GeckoOhlcvSignals | null,
+      ): BonusStageTimeframe[] {
+        const hourlyBars = ascendingBars(barsOfSignal(hourlySignal));
+        const nativeTwoHourBars = ascendingBars(barsOfSignal(twoHourSignal));
+        // Native `hour?aggregate=2` is preferred; fall back to local 2h
+        // aggregation only if that request failed so warm-up parity holds.
+        const twoHourBars =
+          nativeTwoHourBars.length > 0
+            ? nativeTwoHourBars
+            : aggregateGeckoOhlcvBars(hourlyBars, 7_200);
+        const fifteenMinBars = ascendingBars(barsOfSignal(fifteenMinSignal));
+        return buildBonusStageTimeframes(hourlyBars, twoHourBars, fifteenMinBars);
+      }
+
+      function loadIntradaySignals(): Effect.Effect<
+        readonly [GeckoOhlcvSignals | null, GeckoOhlcvSignals | null, GeckoOhlcvSignals | null],
+        never
+      > {
+        return Effect.all(
+          [
+            Effect.promise(() =>
+              loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
+            ),
+            Effect.promise(() =>
+              loadPoolPriceOhlcv({
+                timeframe: "hour",
+                aggregate: DEFAULT_TWO_HOUR_OHLCV_AGGREGATE,
+                limit: DEFAULT_TWO_HOUR_OHLCV_LIMIT,
+              }),
+            ),
+            Effect.promise(() =>
+              loadPoolPriceOhlcv({
+                timeframe: "minute",
+                aggregate: DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
+                limit: DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
+              }),
+            ),
+          ],
+          { concurrency: 3 },
+        );
+      }
+
       function assembleBonusStageSupport(
         daily: TaSignal | null,
         hourlySignal: GeckoOhlcvSignals | null,
-        minuteSignal: GeckoOhlcvSignals | null,
+        twoHourSignal: GeckoOhlcvSignals | null,
+        fifteenMinSignal: GeckoOhlcvSignals | null,
       ): BonusStageSupportContext {
-        const timeframes = buildBonusStageTimeframes(
-          ascendingBars(barsOfSignal(hourlySignal)),
-          ascendingBars(barsOfSignal(minuteSignal)),
-        );
+        const timeframes = resolveIntradayTimeframes(hourlySignal, twoHourSignal, fifteenMinSignal);
         const support = evaluateBonusStageSupport({
           timeframes,
           dailySupportPrice: numberOrNull(daily?.supportPrice),
@@ -16575,18 +16723,8 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           if (bonusStageSupportCache !== null) return bonusStageSupportCache;
           const daily = yield* loadTaSignal(true);
-          const [hourly, minute] = yield* Effect.all(
-            [
-              Effect.promise(() =>
-                loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
-              ),
-              Effect.promise(() =>
-                loadPoolPriceOhlcv({ timeframe: "minute", limit: DEFAULT_MINUTE_OHLCV_LIMIT }),
-              ),
-            ],
-            { concurrency: 2 },
-          );
-          bonusStageSupportCache = assembleBonusStageSupport(daily, hourly, minute);
+          const [hourly, twoHour, fifteenMin] = yield* loadIntradaySignals();
+          bonusStageSupportCache = assembleBonusStageSupport(daily, hourly, twoHour, fifteenMin);
           return bonusStageSupportCache;
         });
       }
@@ -16606,21 +16744,8 @@ export const program = Effect.gen(function* () {
         return Effect.gen(function* () {
           if (supportRangeTaCache !== null) return supportRangeTaCache;
           const dailySignal = yield* loadTaSignal(true);
-          const [hourly, minute] = yield* Effect.all(
-            [
-              Effect.promise(() =>
-                loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
-              ),
-              Effect.promise(() =>
-                loadPoolPriceOhlcv({ timeframe: "minute", limit: DEFAULT_MINUTE_OHLCV_LIMIT }),
-              ),
-            ],
-            { concurrency: 2 },
-          );
-          const timeframes = buildBonusStageTimeframes(
-            ascendingBars(barsOfSignal(hourly)),
-            ascendingBars(barsOfSignal(minute)),
-          );
+          const [hourly, twoHour, fifteenMin] = yield* loadIntradaySignals();
+          const timeframes = resolveIntradayTimeframes(hourly, twoHour, fifteenMin);
           supportRangeTaCache = { dailySignal, timeframes };
           return supportRangeTaCache;
         });

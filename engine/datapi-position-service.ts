@@ -6,15 +6,15 @@ const logger = createLogger("datapi-position");
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RETRIES = 2;
-const DEFAULT_PAGE_SIZE = 100;
-/** Hard page cap for the open-portfolio crawl (100/page → ≤1000 positions). */
+const DEFAULT_PAGE_SIZE = 50;
+/** Hard page cap for the open-portfolio crawl (50/page → ≤500 positions). */
 export const MAX_PORTFOLIO_PAGES = 10;
 
 export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 
 /**
  * One open DLMM position crawled from the Meteora Data API
- * (`GET {baseUrl}/portfolio/open?user={wallet}&page=1&page_size=100`).
+ * (`GET {baseUrl}/portfolio/open?user={wallet}&page=1&page_size=50`).
  *
  * All fields are read defensively from an upstream schema that is not under
  * our control: identity fields (`poolAddress`, `positionId`) are required for

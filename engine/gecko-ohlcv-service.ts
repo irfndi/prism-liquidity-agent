@@ -1,4 +1,6 @@
 import { createLogger } from "./logger.js";
+import { waitForGeckoRequestSlot } from "./gecko-pacer.js";
+export { setGeckoRequestIntervalMsForTest } from "./gecko-pacer.js";
 
 /**
  * GeckoTerminal OHLCV fetcher for fallen-angel mode (Wave 19).
@@ -40,6 +42,16 @@ export const DEFAULT_OHLCV_LIMIT = 180;
  */
 export const DEFAULT_HOURLY_OHLCV_LIMIT = 36;
 export const DEFAULT_MINUTE_OHLCV_LIMIT = 180;
+/**
+ * Native-aggregate intraday defaults: GeckoTerminal serves pre-aggregated
+ * 15-minute and 2-hour bars directly (`minute?aggregate=15`,
+ * `hour?aggregate=2`), avoiding 180-500 raw 1m bars per fetch. Limits keep
+ * the Supertrend (>=11) and TA-exhaustion/RSI (>=35) warm-up windows intact.
+ */
+export const DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE = 15;
+export const DEFAULT_TWO_HOUR_OHLCV_AGGREGATE = 2;
+export const DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT = 36;
+export const DEFAULT_TWO_HOUR_OHLCV_LIMIT = 30;
 /** GeckoTerminal OHLCV timeframe path segment. */
 export type OhlcvTimeframe = "day" | "hour" | "minute";
 
@@ -608,6 +620,9 @@ export interface OhlcvRequestOptions {
   /** Price denomination: "usd" (default, fallen-angel) or "token" (quote token
    *  per base token — pool-price orientation when meta matches adapter mints). */
   readonly currency?: OhlcvPriceCurrency;
+  /** Native GeckoTerminal aggregation multiplier (`minute?aggregate=15`,
+   *  `hour?aggregate=2`). Omitted = raw timeframe candles (legacy URLs). */
+  readonly aggregate?: number;
 }
 
 interface ResolvedOhlcvRequest {
@@ -622,9 +637,17 @@ function ohlcvCacheKey(
   poolAddress: string,
   timeframe: OhlcvTimeframe,
   currency: OhlcvPriceCurrency,
+  aggregate: number | undefined,
 ): string {
-  const base = timeframe === "day" ? poolAddress : `${poolAddress}:${timeframe}`;
+  let base = timeframe === "day" ? poolAddress : `${poolAddress}:${timeframe}`;
+  if (aggregate !== undefined) base = `${base}:agg${aggregate}`;
   return currency === "token" ? `${base}:token` : base;
+}
+
+function normalizeOhlcvAggregate(aggregate: number | undefined): number | undefined {
+  if (aggregate === undefined) return undefined;
+  if (!Number.isInteger(aggregate) || aggregate <= 0) return undefined;
+  return aggregate;
 }
 
 function resolveOhlcvRequest(
@@ -635,12 +658,14 @@ function resolveOhlcvRequest(
   const currency = options.currency ?? "usd";
   const effectiveBase = resolveOhlcvBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
   const limit = options.limit ?? defaultOhlcvLimitForTimeframe(timeframe);
+  const aggregate = normalizeOhlcvAggregate(options.aggregate);
+  const aggregateParam = aggregate === undefined ? "" : `aggregate=${aggregate}&`;
   const currencyParam = currency === "token" ? "&currency=token" : "";
   return {
     fetchImpl: options.fetchImpl ?? fetch,
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
-    url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?limit=${limit}${currencyParam}`,
-    cacheKey: ohlcvCacheKey(poolAddress, timeframe, currency),
+    url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?${aggregateParam}limit=${limit}${currencyParam}`,
+    cacheKey: ohlcvCacheKey(poolAddress, timeframe, currency, aggregate),
     ttlMs: options.cacheTtlMs ?? (timeframe === "day" ? CACHE_TTL_MS : INTRADAY_CACHE_TTL_MS),
   };
 }
@@ -658,6 +683,7 @@ export async function getGeckoPoolOhlcv(
   if (isOhlcvBackedOff(request.cacheKey, nowMs)) return readOhlcvFallback(request.cacheKey);
   if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
 
+  await waitForGeckoRequestSlot();
   const fetched = await fetchOhlcvPage(
     request.fetchImpl,
     request.url,
