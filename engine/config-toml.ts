@@ -51,6 +51,7 @@ export const CONFIG_YAML_FILENAME = "config.yaml";
  */
 export const INTENTIONAL_EMPTY_KEYS: ReadonlySet<string> = new Set([
   "STABLECOIN_MINTS",
+  "HEDGE_SHADOW_ALLOWLIST_MINTS",
   "WALLET_PRIVATE_KEY",
 ]);
 

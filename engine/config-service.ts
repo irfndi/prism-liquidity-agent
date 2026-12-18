@@ -1090,6 +1090,28 @@ export interface AppConfig {
   /** Timebox (ms) for support-range positions in paper A/B (default 0 = off). */
   readonly supportRangeMaxHoldMs?: number | undefined;
 
+  // ─── Paper-only Shadow Hedge & Net-After-Hedge Attribution ────────────────
+  // Shadow-only simulation overlay: never places perp orders, never signs,
+  // never touches live execution. Config load dies when enabled outside
+  // PAPER_TRADING. Optional so standalone test fixtures keep compiling;
+  // loadConfig always sets all fields.
+  /** Master switch for the paper shadow-hedge attribution overlay. Default false. */
+  readonly hedgeShadowEnabled?: boolean | undefined;
+  /** Fraction of the LP's token-X quantity to short (default 1.0, [0,1]). */
+  readonly hedgeShadowRatio?: number | undefined;
+  /** Relative quantity drift band triggering a simulated rebalance (default 0.10). */
+  readonly hedgeShadowRebalanceBandPct?: number | undefined;
+  /** Funding APR percent; negative = drag (default -10 conservative, unless measured). */
+  readonly hedgeShadowFundingAprPct?: number | undefined;
+  /** Simulated fee per hedge order in bps (default 4). */
+  readonly hedgeShadowFeeBps?: number | undefined;
+  /** Simulated slippage per hedge order in bps (default 5). */
+  readonly hedgeShadowSlippageBps?: number | undefined;
+  /** Minimum traded notional for a rebalance in USD (default 5). */
+  readonly hedgeShadowMinNotionalUsd?: number | undefined;
+  /** Explicit hedgeable token-X mint allowlist. Empty = nothing hedgeable. */
+  readonly hedgeShadowAllowlistMints?: ReadonlySet<string> | undefined;
+
   // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
   /** Master switch for auto-reinvest of accrued fees. */
   readonly autoCompoundFees: boolean;
@@ -1539,6 +1561,14 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "HARVEST_MAX_COST_PCT",
   "HARVEST_MIN_NET_USD",
   "HARVEST_TX_COST_USD_EST",
+  "HEDGE_SHADOW_ALLOWLIST_MINTS",
+  "HEDGE_SHADOW_ENABLED",
+  "HEDGE_SHADOW_FEE_BPS",
+  "HEDGE_SHADOW_FUNDING_APR_PCT",
+  "HEDGE_SHADOW_MIN_NOTIONAL_USD",
+  "HEDGE_SHADOW_REBALANCE_BAND_PCT",
+  "HEDGE_SHADOW_RATIO",
+  "HEDGE_SHADOW_SLIPPAGE_BPS",
   "HELIUS_API_KEY",
   "HELIUS_DAS_DISABLED",
   "HOLD_BIAS_ENABLED",
@@ -2418,6 +2448,26 @@ function assertSupportRangePaperOnly(
   );
 }
 
+/** Paper-only guard for the Shadow Hedge attribution overlay (dies outside paper). */
+function assertHedgeShadowPaperOnly(
+  hedgeShadowEnabled: boolean,
+  paperTrading: boolean,
+): Effect.Effect<void> {
+  if (!hedgeShadowEnabled || paperTrading) return Effect.void;
+  return Effect.die(
+    new ConfigError({
+      message:
+        "HEDGE_SHADOW_ENABLED is paper-only and requires PAPER_TRADING=true (or disable the shadow hedge overlay)",
+      issues: [
+        {
+          path: "HEDGE_SHADOW_ENABLED",
+          message: "Shadow hedge attribution cannot run outside paper trading",
+        },
+      ],
+    }),
+  );
+}
+
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -2826,6 +2876,35 @@ const loadConfig = Effect.gen(function* () {
     30 * 24 * 60 * 60 * 1000,
   );
   yield* assertSupportRangePaperOnly(supportRangeEnabled, paperTrading);
+
+  // ─── Paper-only Shadow Hedge & Net-After-Hedge Attribution ────────────────
+  // Money-neutral simulation overlay (shadow attribution only): defaults OFF,
+  // explicit mint allowlist (empty = nothing hedgeable), conservative -10%
+  // APR funding drag unless measured. Config load refuses live enablement.
+  const hedgeShadowEnabled = yield* validatedBoolean("HEDGE_SHADOW_ENABLED", false);
+  const hedgeShadowRatio = yield* validatedNumber("HEDGE_SHADOW_RATIO", 0, 1.0, 1);
+  const hedgeShadowRebalanceBandPct = yield* validatedNumber(
+    "HEDGE_SHADOW_REBALANCE_BAND_PCT",
+    0.001,
+    0.1,
+    1,
+  );
+  const hedgeShadowFundingAprPct = yield* validatedNumber(
+    "HEDGE_SHADOW_FUNDING_APR_PCT",
+    -1000,
+    -10,
+    1000,
+  );
+  const hedgeShadowFeeBps = yield* validatedNumber("HEDGE_SHADOW_FEE_BPS", 0, 4, 1000);
+  const hedgeShadowSlippageBps = yield* validatedNumber("HEDGE_SHADOW_SLIPPAGE_BPS", 0, 5, 1000);
+  const hedgeShadowMinNotionalUsd = yield* validatedNumber("HEDGE_SHADOW_MIN_NOTIONAL_USD", 0, 5);
+  const hedgeShadowAllowlistMintsRaw = yield* Config.String("HEDGE_SHADOW_ALLOWLIST_MINTS").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  const hedgeShadowAllowlistMints = new Set(
+    yield* parsePublicKeyList(hedgeShadowAllowlistMintsRaw, "HEDGE_SHADOW_ALLOWLIST_MINTS"),
+  );
+  yield* assertHedgeShadowPaperOnly(hedgeShadowEnabled, paperTrading);
 
   // ─── F3: Fee compounding / auto-reinvest ─────────────────────────────────────
   const autoCompoundFees = yield* validatedBoolean("AUTO_COMPOUND_FEES", false);
@@ -4360,6 +4439,14 @@ const loadConfig = Effect.gen(function* () {
     supportRangeAthExtremeProximity,
     supportRangeInvalidationStopPct,
     supportRangeMaxHoldMs,
+    hedgeShadowEnabled,
+    hedgeShadowRatio,
+    hedgeShadowRebalanceBandPct,
+    hedgeShadowFundingAprPct,
+    hedgeShadowFeeBps,
+    hedgeShadowSlippageBps,
+    hedgeShadowMinNotionalUsd,
+    hedgeShadowAllowlistMints,
     autoCompoundFees,
     minCompoundFeesUsd,
     compoundGasBufferUsd,

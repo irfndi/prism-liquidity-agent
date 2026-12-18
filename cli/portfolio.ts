@@ -17,6 +17,11 @@ import {
 import { getPrismDbPath } from "../engine/paths.js";
 import { exitReasonTag as engineExitReasonTag } from "../engine/exit-reason.js";
 import { dailyRealizedPnl, type DailyPnlSummary } from "../engine/explorer-service.js";
+import {
+  hedgeShadowMetaKey,
+  parseHedgeShadowState,
+  type HedgeShadowState,
+} from "../engine/hedge-model.js";
 
 const logger = createLogger("portfolio-cli");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -174,6 +179,52 @@ export function readPositionsWithPending(db: DbApi): Effect.Effect<PositionRecor
       ),
     ];
     return yield* enrichPositions(db, positions);
+  });
+}
+
+/** Optional per-position shadow-hedge summary surfaced in JSON output. */
+export interface ShadowHedgePositionSummary {
+  readonly currentShortQty: number;
+  readonly avgEntryPriceUsd: number | null;
+  readonly realizedPnlUsd: number;
+  readonly fundingNetUsd: number;
+  readonly hedgeCostsUsd: number;
+  readonly orderCount: number;
+  readonly tradedNotionalUsd: number;
+  readonly maxShortNotionalUsd: number;
+  readonly lastUpdatedAtMs: number | null;
+}
+
+export function shadowHedgePositionSummary(state: HedgeShadowState): ShadowHedgePositionSummary {
+  return {
+    currentShortQty: state.currentShortQty,
+    avgEntryPriceUsd: state.avgEntryPriceUsd,
+    realizedPnlUsd: state.realizedPnlUsd,
+    fundingNetUsd: state.fundingNetUsd,
+    hedgeCostsUsd: state.hedgeCostsUsd,
+    orderCount: state.orderCount,
+    tradedNotionalUsd: state.tradedNotionalUsd,
+    maxShortNotionalUsd: state.maxShortNotionalUsd,
+    lastUpdatedAtMs: state.lastUpdatedAtMs,
+  };
+}
+
+/** Read persisted shadow-hedge state per position (fail-open, empty on absent/corrupt). */
+export function readShadowHedgeStates(
+  db: DbApi,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<Map<string, ShadowHedgePositionSummary>, never, never> {
+  return Effect.gen(function* () {
+    const map = new Map<string, ShadowHedgePositionSummary>();
+    if (db.getMetadata == null) return map;
+    for (const pos of positions) {
+      const raw = yield* db
+        .getMetadata(hedgeShadowMetaKey(pos.positionId))
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const parsed = parseHedgeShadowState(raw);
+      if (parsed !== null) map.set(pos.positionId, shadowHedgePositionSummary(parsed));
+    }
+    return map;
   });
 }
 
@@ -598,6 +649,86 @@ function claimKindFromMetadata(metadataJson: string | null | undefined): string 
   }
 }
 
+/** Exit metadata shadow-hedge attribution summary (paper-only overlay). */
+export interface ShadowHedgeExitSummary {
+  readonly lpPnlUsd: number | null;
+  readonly hedgePnlUsd: number | null;
+  readonly fundingNetUsd: number | null;
+  readonly hedgeCostsUsd: number | null;
+  readonly hedgedNetPnlUsd: number | null;
+  readonly hedgeOrderCount: number | null;
+  readonly hedgeAttributionUnpriced?: boolean;
+  readonly hedgeAttributionSkipped?: string;
+}
+
+interface RawExitShadowMetadata {
+  readonly lpPnlUsd?: unknown;
+  readonly hedgePnlUsd?: unknown;
+  readonly fundingNetUsd?: unknown;
+  readonly hedgeCostsUsd?: unknown;
+  readonly hedgedNetPnlUsd?: unknown;
+  readonly hedgeOrderCount?: unknown;
+  readonly hedgeAttributionUnpriced?: unknown;
+  readonly hedgeAttributionSkipped?: unknown;
+}
+
+function readMetadataNumber<T>(value: T): number | null {
+  if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+  // SAFETY: the [object Number] tag check above establishes a numeric primitive.
+  return finiteNumberOrNull(value as number);
+}
+
+function readMetadataString<T>(value: T): string | null {
+  if (Object.prototype.toString.call(value) !== "[object String]") return null;
+  // SAFETY: the [object String] tag check above establishes a string primitive.
+  return value as string;
+}
+
+function parseExitShadowMetadataRecord(raw: string): RawExitShadowMetadata | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
+    // SAFETY: the plain-object tag check above establishes a JSON record shape.
+    return parsed as RawExitShadowMetadata;
+  } catch {
+    return null;
+  }
+}
+
+function readHedgeOrderCount<T>(value: T): number | null {
+  const numeric = readMetadataNumber(value);
+  return numeric !== null && Number.isInteger(numeric) && numeric >= 0 ? numeric : null;
+}
+
+/** Parse shadow-hedge attribution from an EXIT event's metadata (null = absent). */
+export function shadowHedgeExitFromMetadata(
+  metadataJson: string | null | undefined,
+): ShadowHedgeExitSummary | null {
+  if (metadataJson == null) return null;
+  const record = parseExitShadowMetadataRecord(metadataJson);
+  if (record === null) return null;
+  const keys: ReadonlyArray<keyof RawExitShadowMetadata> = [
+    "lpPnlUsd",
+    "hedgePnlUsd",
+    "fundingNetUsd",
+    "hedgeCostsUsd",
+    "hedgedNetPnlUsd",
+    "hedgeOrderCount",
+  ];
+  if (!keys.some((key) => Object.prototype.hasOwnProperty.call(record, key))) return null;
+  const skipped = readMetadataString(record.hedgeAttributionSkipped);
+  return {
+    lpPnlUsd: readMetadataNumber(record.lpPnlUsd),
+    hedgePnlUsd: readMetadataNumber(record.hedgePnlUsd),
+    fundingNetUsd: readMetadataNumber(record.fundingNetUsd),
+    hedgeCostsUsd: readMetadataNumber(record.hedgeCostsUsd),
+    hedgedNetPnlUsd: readMetadataNumber(record.hedgedNetPnlUsd),
+    hedgeOrderCount: readHedgeOrderCount(record.hedgeOrderCount),
+    ...(record.hedgeAttributionUnpriced === true ? { hedgeAttributionUnpriced: true } : undefined),
+    ...(skipped !== null ? { hedgeAttributionSkipped: skipped } : undefined),
+  };
+}
+
 export interface ClosedTradeStats {
   /** Number of closed rows with a finite realized outcome. */
   readonly count: number;
@@ -839,6 +970,7 @@ export interface HistoryEvidenceContext {
   readonly enterByPositionId?: ReadonlyMap<string, EnterEvidence>;
   readonly exitReasonByPositionId?: ReadonlyMap<string, string>;
   readonly exitEconomicsByPositionId?: ReadonlyMap<string, ExitEconomics>;
+  readonly shadowHedgeByPositionId?: ReadonlyMap<string, ShadowHedgeExitSummary>;
 }
 
 /**
@@ -1223,6 +1355,8 @@ export interface HistoryJsonOutput {
     paperExitedAt: number | null;
     cohort?: string;
     exitReason?: string;
+    /** Paper-only shadow hedge attribution when present on the EXIT event. */
+    shadowHedge?: ShadowHedgeExitSummary | undefined;
     /** $0-basis unpriced row (adopted/dust empty reap; no PnL booked). */
     reapedZero?: boolean;
   }>;
@@ -1253,6 +1387,19 @@ export function toHistoryJsonOutput(
   return output;
 }
 
+function attachHistoryEvidence(
+  row: HistoryJsonOutput["positions"][number],
+  positionId: string,
+  evidence: HistoryEvidenceContext,
+): void {
+  const enter = evidence.enterByPositionId?.get(positionId);
+  if (enter !== undefined) row.cohort = enter.cohort;
+  const exitReason = evidence.exitReasonByPositionId?.get(positionId);
+  if (exitReason !== undefined) row.exitReason = exitReason;
+  const shadowHedge = evidence.shadowHedgeByPositionId?.get(positionId);
+  if (shadowHedge !== undefined) row.shadowHedge = shadowHedge;
+}
+
 /** One history row, with cohort/exit-reason evidence attached when known. */
 function historyPositionRow(
   pos: PositionRecord,
@@ -1275,10 +1422,7 @@ function historyPositionRow(
     paperExitedAt: pos.paperExitedAt,
   };
   if (pos.depositedUsd === 0 && pnlUsd === null) row.reapedZero = true;
-  const enter = evidence.enterByPositionId?.get(pos.positionId);
-  if (enter !== undefined) row.cohort = enter.cohort;
-  const exitReason = evidence.exitReasonByPositionId?.get(pos.positionId);
-  if (exitReason !== undefined) row.exitReason = exitReason;
+  attachHistoryEvidence(row, pos.positionId, evidence);
   return row;
 }
 
@@ -1306,6 +1450,8 @@ export interface PortfolioJsonOutput {
     timestamp: number;
     outOfRangeSince: number | null;
     age: string;
+    /** Paper-only shadow hedge state when persisted for this position. */
+    shadowHedge?: ShadowHedgePositionSummary | undefined;
   }>;
   /** Wallet liquid balance read (null when unreadable). Issue #149. */
   wallet: { balanceUsd: number | null; balanceSol: number | null; known: boolean };
@@ -1320,6 +1466,7 @@ export function toJsonOutput(
   prices: ReadonlyMap<string, number> = new Map(),
   walletBalanceUsd: number | null = null,
   solPriceUsd: number | null = null,
+  shadowHedgeByPositionId?: ReadonlyMap<string, ShadowHedgePositionSummary>,
 ): PortfolioJsonOutput {
   return {
     wallet: {
@@ -1347,6 +1494,7 @@ export function toJsonOutput(
         prices.get(pos.poolAddress) ?? null,
         Date.now(),
       );
+      const shadowHedge = shadowHedgeByPositionId?.get(pos.positionId);
       return {
         poolAddress: pos.poolAddress,
         poolName: `${pos.tokenXSymbol}/${pos.tokenYSymbol}`,
@@ -1370,6 +1518,7 @@ export function toJsonOutput(
         timestamp: pos.timestamp,
         outOfRangeSince: pos.outOfRangeSince,
         age: formatAge(pos.timestamp),
+        ...(shadowHedge !== undefined ? { shadowHedge } : undefined),
       };
     }),
     summary: computeSummary(positions),
@@ -1416,10 +1565,21 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
         const prices = yield* latestPrices(db, positions);
         const walletBalanceUsd = yield* readCliWalletBalance();
         const solPriceUsd = yield* readCliSolPriceUsd();
+        const shadowHedgeByPositionId = yield* readShadowHedgeStates(db, positions);
 
         if (isJson) {
           console.log(
-            JSON.stringify(toJsonOutput(positions, prices, walletBalanceUsd, solPriceUsd), null, 2),
+            JSON.stringify(
+              toJsonOutput(
+                positions,
+                prices,
+                walletBalanceUsd,
+                solPriceUsd,
+                shadowHedgeByPositionId,
+              ),
+              null,
+              2,
+            ),
           );
           return;
         }
@@ -1472,6 +1632,7 @@ interface HistoryEvidenceAccumulator {
   readonly enterByPositionId: Map<string, EnterEvidence>;
   readonly exitReasonByPositionId: Map<string, string>;
   readonly exitEconomicsByPositionId: Map<string, ExitEconomics>;
+  readonly shadowHedgeByPositionId: Map<string, ShadowHedgeExitSummary>;
   /** Sweep fees accumulated independently of EXIT arrival (CLAIM may precede EXIT). */
   readonly sweepFeesByPositionId: Map<string, number>;
 }
@@ -1503,6 +1664,8 @@ function recordExitEvent(
     ...econ,
     sweepFeesUsd: acc.sweepFeesByPositionId.get(e.positionId) ?? 0,
   });
+  const shadowHedge = shadowHedgeExitFromMetadata(e.metadata);
+  if (shadowHedge !== null) acc.shadowHedgeByPositionId.set(e.positionId, shadowHedge);
 }
 
 function recordSweepEvent(
@@ -1536,6 +1699,7 @@ export function foldHistoryEvents(events: ReadonlyArray<HistoryEventView>): Hist
     enterByPositionId: new Map<string, EnterEvidence>(),
     exitReasonByPositionId: new Map<string, string>(),
     exitEconomicsByPositionId: new Map<string, ExitEconomics>(),
+    shadowHedgeByPositionId: new Map<string, ShadowHedgeExitSummary>(),
     sweepFeesByPositionId: new Map<string, number>(),
   };
   for (const e of events) recordHistoryEvent(acc, e);
