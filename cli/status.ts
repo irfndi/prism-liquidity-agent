@@ -11,6 +11,7 @@ import {
   readCliSolPriceUsd,
   readCliWalletBalance,
   readPositionsWithPending,
+  readShadowHedgeStates,
   toJsonOutput,
   type PortfolioSummary,
 } from "./portfolio.js";
@@ -547,6 +548,7 @@ network; with no stranded settlements it is fully offline.`,
             });
           }
           const prices = yield* loadSnapshotPrices();
+          const shadowHedgeByPositionId = yield* readShadowHedgeStates(db, activePositions);
           const dbPath = process.env.SQLITE_DB_PATH ?? getPrismDbPath();
 
           const hasDb = positions.length > 0 || recentAudit.length > 0;
@@ -573,7 +575,8 @@ network; with no stranded settlements it is fully offline.`,
               },
               portfolio: summary,
               solEquity: solEquityView,
-              positions: toJsonOutput(activePositions, prices).positions,
+              positions: toJsonOutput(activePositions, prices, null, null, shadowHedgeByPositionId)
+                .positions,
               recentDecisions: recentAudit.slice(0, 10).map((d) => ({
                 timestamp: new Date(d.timestamp).toISOString(),
                 action: d.action,
