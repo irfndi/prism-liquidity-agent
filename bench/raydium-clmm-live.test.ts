@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   createRaydiumClmmLiveAdapter,
   createUnavailableRaydiumClmmSdkPort,
@@ -109,8 +109,8 @@ describe("venue live gate (fail-closed)", () => {
     expect(allBad.reasons).toHaveLength(4);
   });
 
-  it("gate truth table matches the conjunction (fuzz)", () => {
-    fc.assert(
+  it("gate truth table matches the conjunction (fuzz)", async () => {
+    await fc.assert(
       fc.property(
         fc.boolean(),
         fc.boolean(),
@@ -718,8 +718,8 @@ describe("venue execution helpers + capability honesty", () => {
     expect(canRebalancePosition("raydium-clmm").allowed).toBe(false);
   });
 
-  it("priceWithdrawnUsd is both-legs-or-NULL (fuzz over prices and amounts)", () => {
-    fc.assert(
+  it("priceWithdrawnUsd is both-legs-or-NULL (fuzz over prices and amounts)", async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 10n ** 12n }),
         fc.bigInt({ min: 0n, max: 10n ** 12n }),
@@ -742,8 +742,8 @@ describe("venue execution helpers + capability honesty", () => {
     );
   });
 
-  it("composeDirectLegProceedsUsd nulls on any unpriceable component (fuzz)", () => {
-    fc.assert(
+  it("composeDirectLegProceedsUsd nulls on any unpriceable component (fuzz)", async () => {
+    await fc.assert(
       fc.property(
         fc.option(fc.double({ min: -10, max: 1000, noNaN: true }), { nil: null }),
         fc.array(fc.option(fc.double({ min: 0, max: 1000, noNaN: true }), { nil: null }), {
@@ -808,14 +808,14 @@ describe("venue execution helpers + capability honesty", () => {
     expect(measureEntryOverheadUsd({ ...base, solSpentLamports: null })).toBeNull();
   });
 
-  it("cappedOtherAmountMaxAtomic bounds and validation", () => {
+  it("cappedOtherAmountMaxAtomic bounds and validation", async () => {
     expect(cappedOtherAmountMaxAtomic("50000000", 100)).toBe("50500000");
     expect(cappedOtherAmountMaxAtomic("0", 100)).toBe("0");
     expect(cappedOtherAmountMaxAtomic("1", 1)).toBe("2");
     expect(() => cappedOtherAmountMaxAtomic("10", 0)).toThrow(/slippageBps/);
     expect(() => cappedOtherAmountMaxAtomic("10", 1001)).toThrow(/slippageBps/);
     expect(() => cappedOtherAmountMaxAtomic("x", 10)).toThrow(/atomic/);
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 10n ** 15n }),
         fc.integer({ min: 1, max: 1000 }),

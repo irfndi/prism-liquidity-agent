@@ -4,7 +4,7 @@
  * `wrangler.telegram.toml` deployment pipeline: one typed program declares
  * both Workers plus the D1 / KV / R2 / Vectorize resources they bind.
  *
- * Docs (ground truth, v2 Effect line, npm `alchemy@2.0.0-beta.64`):
+ * Docs (ground truth, v2 Effect line, npm `@alchemy.run/cloudflare@2.0.0-beta.88`):
  *  - Workers (async env prop): https://alchemy.run/cloudflare/compute/workers
  *  - D1:        https://alchemy.run/cloudflare/data/d1
  *  - KV:        https://alchemy.run/cloudflare/data/kv
@@ -26,7 +26,7 @@
  * must never be destroyed by a PR closing.
  */
 import * as Alchemy from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
@@ -45,8 +45,7 @@ import * as Effect from "effect/Effect";
  */
 export const database = Cloudflare.D1.Database("database", {
   name: "prism-db",
-  migrationsDir: "../migrations",
-  migrationsTable: "d1_migrations",
+  migrations: "../migrations",
 });
 
 /** KV: `prism-cache` (title is the adopted identity). Shared via the `CACHE` binding. */
@@ -84,7 +83,7 @@ export const memory = Cloudflare.Vectorize.Index("memory", {
 
 // ---------------------------------------------------------------------------
 // Workers — plain Hono modules, bound as async Workers. Secrets are
-// `Config.redacted("<NAME>")` values: resolved from CI env vars at deploy
+// `Config.Redacted("<NAME>")` values: resolved from CI env vars at deploy
 // time and uploaded as Cloudflare `secret_text`.
 //
 // BUNDLING: `main` points at PREBUILT single-file ESM bundles
@@ -138,11 +137,11 @@ export const api = Cloudflare.Worker("api", {
     ENVIRONMENT: "production",
     TELEGRAM_WEBHOOK_URL: "https://prism-telegram-bot.irfndi.workers.dev/webhook",
     TELEGRAM_BOT_URL: "https://prism-telegram-bot.irfndi.workers.dev",
-    // Secrets (Config.redacted -> `secret_text`, read from CI env at deploy).
-    TELEGRAM_BOT_TOKEN: Config.redacted("TELEGRAM_BOT_TOKEN"),
-    BOT_API_SECRET: Config.redacted("BOT_API_SECRET"),
-    ADMIN_API_KEY: Config.redacted("ADMIN_API_KEY"),
-    FEE_WALLET_ADDRESS: Config.redacted("FEE_WALLET_ADDRESS"),
+    // Secrets (Config.Redacted -> `secret_text`, read from CI env at deploy).
+    TELEGRAM_BOT_TOKEN: Config.Redacted("TELEGRAM_BOT_TOKEN"),
+    BOT_API_SECRET: Config.Redacted("BOT_API_SECRET"),
+    ADMIN_API_KEY: Config.Redacted("ADMIN_API_KEY"),
+    FEE_WALLET_ADDRESS: Config.Redacted("FEE_WALLET_ADDRESS"),
   },
 });
 
@@ -164,9 +163,9 @@ export const telegramBot = Cloudflare.Worker("telegramBot", {
     // binding is the sanctioned transport. `api` is declared above, so no TDZ.
     API_SERVICE: api,
     // Secrets.
-    TELEGRAM_BOT_TOKEN: Config.redacted("TELEGRAM_BOT_TOKEN"),
-    TELEGRAM_WEBHOOK_SECRET: Config.redacted("TELEGRAM_WEBHOOK_SECRET"),
-    BOT_API_SECRET: Config.redacted("BOT_API_SECRET"),
+    TELEGRAM_BOT_TOKEN: Config.Redacted("TELEGRAM_BOT_TOKEN"),
+    TELEGRAM_WEBHOOK_SECRET: Config.Redacted("TELEGRAM_WEBHOOK_SECRET"),
+    BOT_API_SECRET: Config.Redacted("BOT_API_SECRET"),
   },
 });
 

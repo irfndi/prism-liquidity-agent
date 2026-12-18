@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
 import type { AgentDecision, ActionType, Position } from "../engine/types.js";
 
@@ -51,7 +51,7 @@ const positionArb = fc
 // ─── EXIT is always approved ──────────────────────────────────────────────────
 
 describe("property: EXIT is always approved", () => {
-  it("approves EXIT for any confidence and any portfolio / position state", () => {
+  it("approves EXIT for any confidence and any portfolio / position state", async () => {
     const arb = fc.record({
       confidence: fc.double({ min: 0, max: 1, noNaN: true }),
       portfolioValueUsd: fc.double({ min: 0, max: 1e9, noNaN: true }),
@@ -59,7 +59,7 @@ describe("property: EXIT is always approved", () => {
       positions: fc.array(positionArb, { maxLength: 3 }),
       threshold: fc.double({ min: 0.01, max: 1, noNaN: true }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, (v) => {
         const config = { ...baseConfig, confidenceThreshold: v.threshold };
         const decision: AgentDecision = {
@@ -86,13 +86,13 @@ describe("property: EXIT is always approved", () => {
 // ─── Confidence gate ───────────────────────────────────────────────────────────
 
 describe("property: confidence gate", () => {
-  it("rejects every non-EXIT decision strictly below threshold, on confidence", () => {
+  it("rejects every non-EXIT decision strictly below threshold, on confidence", async () => {
     const arb = fc.record({
       action: fc.constantFrom<ActionType>("ENTER", "HOLD", "REBALANCE"),
       threshold: fc.double({ min: 0.1, max: 0.95, noNaN: true }),
       frac: fc.double({ min: 0, max: 1, noNaN: true }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ action, threshold, frac }) => {
         // confidence ∈ [0, 0.999·threshold) ⊂ [0, threshold) — strictly below.
         const confidence = threshold * 0.999 * (1 - frac);
@@ -119,13 +119,13 @@ describe("property: confidence gate", () => {
     );
   });
 
-  it("at or above threshold, confidence alone never rejects a passing context", () => {
+  it("at or above threshold, confidence alone never rejects a passing context", async () => {
     const arb = fc.record({
       action: fc.constantFrom<ActionType>("ENTER", "HOLD"),
       threshold: fc.double({ min: 0.05, max: 0.95, noNaN: true }),
       frac: fc.double({ min: 0, max: 1, noNaN: true }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ action, threshold, frac }) => {
         // confidence ∈ [threshold, 1] — at or above the gate.
         const confidence = threshold + (1 - threshold) * frac;
@@ -156,7 +156,7 @@ describe("property: confidence gate", () => {
 // ─── Monotonicity ───────────────────────────────────────────────────────────────
 
 describe("property: approval is monotonic in confidence", () => {
-  it("raising confidence (all else equal) never flips approved → rejected", () => {
+  it("raising confidence (all else equal) never flips approved → rejected", async () => {
     const arb = fc.record({
       action: fc.constantFrom<ActionType>("HOLD", "REBALANCE", "EXIT", "ENTER"),
       threshold: fc.double({ min: 0.05, max: 0.95, noNaN: true }),
@@ -167,7 +167,7 @@ describe("property: approval is monotonic in confidence", () => {
       recentPnlUsd: fc.double({ min: -1e9, max: 1e9, noNaN: true }),
       positions: fc.array(positionArb, { maxLength: 3 }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, (v) => {
         const lo = Math.min(v.c1, v.c2);
         const hi = Math.max(v.c1, v.c2);

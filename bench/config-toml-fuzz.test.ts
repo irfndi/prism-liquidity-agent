@@ -7,7 +7,7 @@
  * the values actually accepted.
  */
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   flattenConfigToml,
   flattenLegacyConfigYaml,
@@ -41,8 +41,8 @@ function expectWellFormedLayer(layer: {
 }
 
 describe("property/fuzz: config-toml parsing never throws and stays warn-consistent", () => {
-  it("parseConfigTomlText never throws on arbitrary input and fails open consistently", () => {
-    fc.assert(
+  it("parseConfigTomlText never throws on arbitrary input and fails open consistently", async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 250 }), (text) => {
         const first = parseConfigTomlText(text);
         expectWellFormedLayer(first);
@@ -54,8 +54,8 @@ describe("property/fuzz: config-toml parsing never throws and stays warn-consist
     );
   });
 
-  it("flattenConfigToml / flattenLegacyConfigYaml never throw on arbitrary JSON values", () => {
-    fc.assert(
+  it("flattenConfigToml / flattenLegacyConfigYaml never throw on arbitrary JSON values", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (value) => {
         const toml = flattenConfigToml(value);
         const yaml = flattenLegacyConfigYaml(value);
@@ -72,14 +72,14 @@ describe("property/fuzz: config-toml parsing never throws and stays warn-consist
     );
   });
 
-  it("valid flat mappings round-trip exactly with no warnings", () => {
+  it("valid flat mappings round-trip exactly with no warnings", async () => {
     const primitiveArb = fc.oneof(
       fc.string({ maxLength: 20 }),
       fc.integer({ min: -1_000_000, max: 1_000_000 }),
       fc.boolean(),
     );
     const mappingArb = fc.dictionary(VALID_KEY, primitiveArb, { maxKeys: 10 });
-    fc.assert(
+    await fc.assert(
       fc.property(mappingArb, (mapping) => {
         const layer = flattenConfigToml(mapping);
         expectWellFormedLayer(layer);
@@ -93,7 +93,7 @@ describe("property/fuzz: config-toml parsing never throws and stays warn-consist
     );
   });
 
-  it("invalid keys, non-finite numbers and over-depth subtrees warn and are absent from values", () => {
+  it("invalid keys, non-finite numbers and over-depth subtrees warn and are absent from values", async () => {
     const sparseArb = fc.dictionary(
       fc.stringMatching(/^[A-Za-z][A-Za-z0-9_]{0,8}$/),
       fc.oneof(
@@ -105,7 +105,7 @@ describe("property/fuzz: config-toml parsing never throws and stays warn-consist
       ),
       { maxKeys: 8 },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(sparseArb, (mapping) => {
         const layer = flattenConfigToml(mapping);
         expectWellFormedLayer(layer);

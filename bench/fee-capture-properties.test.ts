@@ -7,7 +7,7 @@
  * APR from an impossible capture multiple.
  */
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { activeShareEstimate, netFeeVelocityUsd, runnerNetAprPct } from "../engine/fee-capture.js";
 
 const SEED = 987654;
@@ -25,8 +25,8 @@ const shareParamsArb = fc.record({
 });
 
 describe("property: fee-capture invariants", () => {
-  it("activeShareEstimate stays within [0,1] on valid inputs and is 0 on degenerate inputs", () => {
-    fc.assert(
+  it("activeShareEstimate stays within [0,1] on valid inputs and is 0 on degenerate inputs", async () => {
+    await fc.assert(
       fc.property(shareParamsArb, (params) => {
         const share = activeShareEstimate(params);
         expect(Number.isFinite(share)).toBe(true);
@@ -35,7 +35,7 @@ describe("property: fee-capture invariants", () => {
       }),
       { numRuns: NUM_RUNS, seed: SEED },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         shareParamsArb,
         fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, 0, -1, -0.0001),
@@ -50,8 +50,8 @@ describe("property: fee-capture invariants", () => {
     );
   });
 
-  it("activeShareEstimate is monotone non-increasing as range width widens", () => {
-    fc.assert(
+  it("activeShareEstimate is monotone non-increasing as range width widens", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 1e-6, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: 1e-6, max: 10_000_000, noNaN: true, noDefaultInfinity: true }),
@@ -73,8 +73,8 @@ describe("property: fee-capture invariants", () => {
     );
   });
 
-  it("netFeeVelocityUsd is finite and non-negative and monotone in share/harvest cost", () => {
-    fc.assert(
+  it("netFeeVelocityUsd is finite and non-negative and monotone in share/harvest cost", async () => {
+    await fc.assert(
       fc.property(
         positiveArb(1_000_000),
         fc.double({ min: 0, max: 1, noNaN: true }),
@@ -126,8 +126,8 @@ describe("property: fee-capture invariants", () => {
     );
   });
 
-  it("runnerNetAprPct never exceeds gross APR when the capture multiple is feasible", () => {
-    fc.assert(
+  it("runnerNetAprPct never exceeds gross APR when the capture multiple is feasible", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 2_000, noNaN: true }),
         positiveArb(5_000_000),

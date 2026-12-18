@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { Effect } from "effect";
 import {
   computeEntryOverheadUsd,
@@ -255,7 +255,7 @@ describe("computeEntryOverheadUsd", () => {
 });
 
 describe("property: computeEntryOverheadUsd", () => {
-  it("equals the token overspend plus native SOL spend and is never a fabricated 0", () => {
+  it("equals the token overspend plus native SOL spend and is never a fabricated 0", async () => {
     const arb = fc.record({
       solPriceUsd: fc.double({ min: 1, max: 1000, noNaN: true, noDefaultInfinity: true }),
       nativeSpendLamports: fc.integer({ min: 1, max: 20_000_000 }),
@@ -263,7 +263,7 @@ describe("property: computeEntryOverheadUsd", () => {
       beforeTokens: fc.integer({ min: 20_000_000, max: 100_000_000 }),
       extraTokenSpend: fc.integer({ min: 0, max: 500_000 }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(
         arb,
         ({ solPriceUsd, nativeSpendLamports, depositTokens, beforeTokens, extraTokenSpend }) => {

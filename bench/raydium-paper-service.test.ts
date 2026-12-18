@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   computeRaydiumClmmFeeShare,
   computeRaydiumClmmLpValueUsd,
@@ -179,8 +179,8 @@ describe("computeRaydiumClmmLpValueUsd", () => {
     ).toBeCloseTo(native, 10);
   });
 
-  it("satisfies monotonicity/non-negativity/finite invariants across random valid ranges", () => {
-    fc.assert(
+  it("satisfies monotonicity/non-negativity/finite invariants across random valid ranges", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 1, max: 1_000_000, noNaN: true }),
         fc.double({ min: 0.01, max: 0.9, noNaN: true }),
@@ -313,8 +313,8 @@ describe("Raydium CLMM paper fee share/accrual", () => {
     ).toBe(0);
   });
 
-  it("always returns a finite non-negative accrual/share for random finite inputs", () => {
-    fc.assert(
+  it("always returns a finite non-negative accrual/share for random finite inputs", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -10_000, max: 1_000_000, noNaN: true }),
         fc.double({ min: -10_000, max: 1_000_000, noNaN: true }),

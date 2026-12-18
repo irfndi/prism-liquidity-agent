@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   MAX_SINGLE_POSITION_WIDTH_BINS,
   MIN_ADAPTIVE_HALF_WIDTH_BINS,
@@ -27,8 +27,8 @@ function halfCap(maxFullRangeBins: number): number {
 }
 
 describe("property: resolveRangeHalfWidth is always a usable, capped width", () => {
-  it("returns an integer within [floor, halfCap] for any inputs", () => {
-    fc.assert(
+  it("returns an integer within [floor, halfCap] for any inputs", async () => {
+    await fc.assert(
       fc.property(argsArb, (args) => {
         const width = resolveRangeHalfWidth(args);
         const cap = halfCap(args.maxFullRangeBins);
@@ -43,8 +43,8 @@ describe("property: resolveRangeHalfWidth is always a usable, capped width", () 
     );
   });
 
-  it("honors the price-coverage floor whenever the cap leaves room for it", () => {
-    fc.assert(
+  it("honors the price-coverage floor whenever the cap leaves room for it", async () => {
+    await fc.assert(
       fc.property(argsArb, (args) => {
         const width = resolveRangeHalfWidth(args);
         const cap = halfCap(args.maxFullRangeBins);
@@ -57,9 +57,9 @@ describe("property: resolveRangeHalfWidth is always a usable, capped width", () 
     );
   });
 
-  it("is monotone non-decreasing in measured volatility above the warmup point", () => {
+  it("is monotone non-decreasing in measured volatility above the warmup point", async () => {
     const positiveVol = fc.double({ min: 1e-12, max: 20, noNaN: true });
-    fc.assert(
+    await fc.assert(
       fc.property(argsArb, positiveVol, positiveVol, (args, a, b) => {
         const lo = Math.min(a, b);
         const hi = Math.max(a, b);
@@ -80,8 +80,8 @@ describe("property: resolveRangeHalfWidth is always a usable, capped width", () 
     );
   });
 
-  it("pins the warmup discontinuity: σ = 0 is the bounded baseline, not a scaled width", () => {
-    fc.assert(
+  it("pins the warmup discontinuity: σ = 0 is the bounded baseline, not a scaled width", async () => {
+    await fc.assert(
       fc.property(argsArb, (args) => {
         const cap = halfCap(args.maxFullRangeBins);
         const baseline = resolveRangeHalfWidth({ ...args, volatilityStddev: 0 });
@@ -95,8 +95,8 @@ describe("property: resolveRangeHalfWidth is always a usable, capped width", () 
     );
   });
 
-  it("never narrows below an explicit configured baseline when adaptation is off", () => {
-    fc.assert(
+  it("never narrows below an explicit configured baseline when adaptation is off", async () => {
+    await fc.assert(
       fc.property(argsArb, (args) => {
         // Calm-regime adaptation deliberately narrows below the baseline; the
         // baseline is only a floor in static mode.
@@ -112,8 +112,8 @@ describe("property: resolveRangeHalfWidth is always a usable, capped width", () 
 });
 
 describe("property: halfWidthForPriceCoveragePct", () => {
-  it("is zero for degenerate inputs and spans at least the requested price move otherwise", () => {
-    fc.assert(
+  it("is zero for degenerate inputs and spans at least the requested price move otherwise", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: -10, max: 200 }),
         fc.double({ min: -10, max: 100, noNaN: true }),
@@ -134,8 +134,8 @@ describe("property: halfWidthForPriceCoveragePct", () => {
     );
   });
 
-  it("is monotone in the requested coverage", () => {
-    fc.assert(
+  it("is monotone in the requested coverage", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 200 }),
         fc.double({ min: 0, max: 50, noNaN: true }),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   estimateEntrySolLamports,
   fitEntrySizeToSolBudget,
@@ -14,8 +14,8 @@ const priceArb = fc.double({ min: 0.01, max: 1000, noNaN: true });
 const usdArb = fc.double({ min: 0, max: 1e5, noNaN: true });
 
 describe("property: usdToLamports", () => {
-  it("is non-negative, zero for unusable inputs, and monotone in both arguments", () => {
-    fc.assert(
+  it("is non-negative, zero for unusable inputs, and monotone in both arguments", async () => {
+    await fc.assert(
       fc.property(usdArb, usdArb, priceArb, priceArb, (u1, u2, p1, p2) => {
         const lo = Math.min(u1, u2);
         const hi = Math.max(u1, u2);
@@ -32,7 +32,7 @@ describe("property: usdToLamports", () => {
     );
   });
 
-  it("returns zero rather than a negative or NaN-derived amount", () => {
+  it("returns zero rather than a negative or NaN-derived amount", async () => {
     const badNumber = fc.oneof(
       fc.constant(0),
       fc.constant(-1),
@@ -40,13 +40,13 @@ describe("property: usdToLamports", () => {
       fc.constant(Number.POSITIVE_INFINITY),
       fc.constant(Number.NEGATIVE_INFINITY),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(badNumber, priceArb, (bad, price) => {
         expect(usdToLamports(bad, price)).toBe(0n);
       }),
       { numRuns: NUM_RUNS },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(usdArb, badNumber, (usd, bad) => {
         expect(usdToLamports(usd, bad)).toBe(0n);
       }),
@@ -63,8 +63,8 @@ describe("property: estimateEntrySolLamports", () => {
     solFunded: fc.boolean(),
   });
 
-  it("never estimates below the per-entry gas/rent floor", () => {
-    fc.assert(
+  it("never estimates below the per-entry gas/rent floor", async () => {
+    await fc.assert(
       fc.property(arb, (v) => {
         expect(estimateEntrySolLamports(v)).toBeGreaterThanOrEqual(MIN_SOL_FOR_ENTRY_LAMPORTS);
       }),
@@ -72,8 +72,8 @@ describe("property: estimateEntrySolLamports", () => {
     );
   });
 
-  it("is monotone in position size and conservative across funding modes", () => {
-    fc.assert(
+  it("is monotone in position size and conservative across funding modes", async () => {
+    await fc.assert(
       fc.property(arb, usdArb, (v, extra) => {
         const bigger = estimateEntrySolLamports({
           ...v,
@@ -97,8 +97,8 @@ describe("property: estimateEntrySolLamports", () => {
 });
 
 describe("property: freeEntrySolLamports", () => {
-  it("never goes negative and never spends into the gas reserve", () => {
-    fc.assert(
+  it("never goes negative and never spends into the gas reserve", async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 10_000_000_000n }), (balance) => {
         const free = freeEntrySolLamports(balance);
         expect(free).toBeGreaterThanOrEqual(0n);
@@ -119,8 +119,8 @@ describe("property: fitEntrySizeToSolBudget", () => {
     minSizeUsd: fc.double({ min: 1, max: 100, noNaN: true }),
   });
 
-  it("only returns sizes that actually fit, and never exceeds the request", () => {
-    fc.assert(
+  it("only returns sizes that actually fit, and never exceeds the request", async () => {
+    await fc.assert(
       fc.property(arb, (v) => {
         const fitted = fitEntrySizeToSolBudget(v);
         if (fitted === null) return;
@@ -142,8 +142,8 @@ describe("property: fitEntrySizeToSolBudget", () => {
     );
   });
 
-  it("is maximal: returns the desired size when it fits, null when even the floor cannot", () => {
-    fc.assert(
+  it("is maximal: returns the desired size when it fits, null when even the floor cannot", async () => {
+    await fc.assert(
       fc.property(arb, (v) => {
         const desiredFits =
           estimateEntrySolLamports({

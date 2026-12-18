@@ -20,7 +20,7 @@ floored division), same law statements, now proved in Lean 4.
   TS parity harness spawn it with kernel name + argv args (Nat decimal,
   Bool `true`/`false`) and parse stdout; any failure collapses to the
   caller's native fallback (fail-open, same contract as the Bend probes).
-- `lean-toolchain` — pins `leanprover/lean4:v4.34.0` for elan.
+- `lean-toolchain` — pins `leanprover/lean4:v4.37.1` for elan.
 
 ## Build / verify
 

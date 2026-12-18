@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   computeOrcaPaperFeeAccrual,
   computeOrcaWhirlpoolFeeShare,
@@ -224,8 +224,8 @@ describe("computeOrcaWhirlpoolLpValueUsd", () => {
     ).toBeCloseTo(100, 8);
   });
 
-  it("stays finite/monotone across random ranges (property)", () => {
-    fc.assert(
+  it("stays finite/monotone across random ranges (property)", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 1, max: 1_000_000, noNaN: true }),
         fc.double({ min: 0.01, max: 0.9, noNaN: true }),
@@ -321,8 +321,8 @@ describe("Orca fee share/accrual", () => {
     expect(computeOrcaPaperFeeAccrual({ ...base, currentPrice: 100, elapsedMs: 0 })).toBe(0);
   });
 
-  it("always returns finite non-negative accrual for random inputs (fuzz)", () => {
-    fc.assert(
+  it("always returns finite non-negative accrual for random inputs (fuzz)", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -10_000, max: 1_000_000, noNaN: true }),
         fc.double({ min: -10_000, max: 1_000_000, noNaN: true }),

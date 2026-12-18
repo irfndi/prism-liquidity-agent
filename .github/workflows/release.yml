@@ -97,7 +97,7 @@ jobs:
       - name: Install Lean (elan)
         run: |
           if [ ! -x "$HOME/.elan/bin/lake" ]; then
-            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
           fi
 
       - name: Build kernels + prove laws (expect pin 300)
@@ -161,7 +161,7 @@ jobs:
       - name: Install Lean (elan)
         run: |
           if [ ! -x "$HOME/.elan/bin/lake" ]; then
-            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
           fi
 
       - name: Build prism-kernels (Lean probe surface)
@@ -287,7 +287,7 @@ jobs:
       - name: Build prism-kernels Lean probe binary (linux-x64 deploy target)
         if: matrix.platform-key == 'linux-x64'
         run: |
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
           export PATH="$HOME/.elan/bin:$PATH"
           (cd native/lean && lake build)
           cp native/lean/.lake/build/bin/prism-kernels ./prism-kernels-linux-x64
