@@ -689,4 +689,51 @@ describe("exit wallet-delta snapshot", () => {
       restore();
     }
   });
+
+  it("retries a post-close 429 on the native balance read instead of zeroing the direct leg", async () => {
+    setPool(CLAUDIA_MINT, 6, USDC_MINT, 6);
+    currentFake = installFakeDlmm();
+    installRpcMocks();
+    state.positionAmounts = { x: "100000000", y: "50000000" };
+    state.tokenLegacy = new Map([
+      [CLAUDIA_MINT, 0n],
+      [USDC_MINT, 0n],
+    ]);
+    state.nativeLamports = 1_000_000_000n;
+    let closed = false;
+    let failedPostCloseOnce = false;
+    state.onRemoveLiquidity = () => {
+      closed = true;
+      state.nativeLamports = 1_010_000_000n; // +0.01 SOL rent refund
+      state.tokenLegacy = new Map([
+        [CLAUDIA_MINT, 100_000_000n],
+        [USDC_MINT, 50_000_000n],
+      ]);
+    };
+    const balanceSpy = vi.spyOn(Connection.prototype, "getBalance");
+    balanceSpy.mockImplementation(async () => {
+      if (closed && !failedPostCloseOnce) {
+        failedPostCloseOnce = true;
+        throw Object.assign(new Error("429 Too Many Requests"), { code: 429 });
+      }
+      return Number(state.nativeLamports);
+    });
+    const restore = mockPrices({ [CLAUDIA_MINT]: 0.5, [USDC_MINT]: 1, [SOL_MINT]: 100 });
+    try {
+      const result = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.exitPosition(POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+        { stablecoinMints: new Set([USDC_MINT]) },
+      );
+      expect(result.withdrawnXAtomic).toBe("100000000");
+      expect(result.withdrawnYAtomic).toBe("50000000");
+      // Native rent refund was recovered after retrying the 429 (not zeroed).
+      expect(result.directLegProceedsUsd).toBeCloseTo(51, 6);
+    } finally {
+      state.onRemoveLiquidity = null;
+      restore();
+    }
+  });
 });

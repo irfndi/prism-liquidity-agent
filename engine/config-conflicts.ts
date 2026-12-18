@@ -5,11 +5,14 @@
  * choose the threshold change explicitly.
  */
 
+import { hotWindowEmptyDepthBandReason } from "./hot-window.js";
+
 export type EntryCapConflictCode =
   | "min-ticket-unreachable"
   | "min-ticket-hot-window"
   | "min-ticket-launch"
-  | "min-ticket-mint-authority-runner";
+  | "min-ticket-mint-authority-runner"
+  | "hot-window-empty-depth-band";
 
 export interface EntryCapConflict {
   readonly code: EntryCapConflictCode;
@@ -29,6 +32,10 @@ export interface MinTicketCapInput {
 export interface EntryCapConflictInput extends MinTicketCapInput {
   readonly hotWindowEnabled?: boolean | undefined;
   readonly hotWindowEntrySizeUsd?: number | undefined;
+  readonly hotWindowMinSharePct?: number | undefined;
+  readonly hotWindowMaxSharePct?: number | undefined;
+  readonly hotWindowMinPoolTvlUsd?: number | undefined;
+  readonly hotWindowMaxPoolTvlUsd?: number | undefined;
   readonly launchScanEnabled?: boolean | undefined;
   readonly launchExecutionEnabled?: boolean | undefined;
   readonly launchPositionMaxSizeUsd?: number | undefined;
@@ -382,6 +389,37 @@ function launchConflict(
   };
 }
 
+function hotWindowDepthConflict(input: EntryCapConflictInput): EntryCapConflict | null {
+  if (input.hotWindowEnabled !== true) return null;
+  if (!positiveFinite(input.hotWindowEntrySizeUsd)) return null;
+  const minPoolTvlUsd = input.hotWindowMinPoolTvlUsd;
+  const minSharePct = input.hotWindowMinSharePct;
+  if (!nonNegativeFinite(minPoolTvlUsd) || !positiveFinite(minSharePct)) return null;
+  const reason = hotWindowEmptyDepthBandReason({
+    entrySizeUsd: input.hotWindowEntrySizeUsd,
+    minPoolTvlUsd,
+    maxPoolTvlUsd: input.hotWindowMaxPoolTvlUsd,
+    minSharePct,
+  });
+  if (reason === null) return null;
+  const maxShareTvl = input.hotWindowEntrySizeUsd / minSharePct;
+  const minEntryForBand = minPoolTvlUsd * minSharePct;
+  const maxShareForBand = minPoolTvlUsd > 0 ? input.hotWindowEntrySizeUsd / minPoolTvlUsd : 0;
+  return {
+    code: "hot-window-empty-depth-band",
+    message:
+      `${reason} — no pool can ever satisfy the hot-window TVL band; ` +
+      "hot-window ENTERs are mathematically unreachable and the lane keeps owning pools it can never enter; " +
+      "needs operator approval to change",
+    recommendations: [
+      `raise HOT_WINDOW_ENTRY_SIZE_USD to at least ${usd(minEntryForBand)} (so entry/minShare >= min pool TVL)`,
+      `lower HOT_WINDOW_MIN_SHARE_PCT to at most ${pct(maxShareForBand)} (so entry/minShare >= min pool TVL)`,
+      `lower HOT_WINDOW_MIN_POOL_TVL_USD to below ${usd(maxShareTvl)}`,
+      "set HOT_WINDOW_ENABLED=false to stop the lane owning pools until the band is fixed",
+    ],
+  };
+}
+
 function mintAuthorityRunnerConflict(
   input: EntryCapConflictInput,
   minTicket: number,
@@ -416,13 +454,16 @@ function mintAuthorityRunnerConflict(
  */
 export function diagnoseEntryCapConflicts(input: EntryCapConflictInput): EntryCapConflict[] {
   const bounds = resolveTicketBounds(input);
-  if (bounds === null || !positiveFinite(bounds.minTicket)) return [];
-  const conflicts = [
+  const conflicts: Array<EntryCapConflict | null> = [hotWindowDepthConflict(input)];
+  if (bounds === null || !positiveFinite(bounds.minTicket)) {
+    return conflicts.filter((conflict): conflict is EntryCapConflict => conflict !== null);
+  }
+  conflicts.push(
     diagnoseMinTicketCap(input),
     hotWindowConflict(input, bounds.minTicket, bounds),
     launchConflict(input, bounds.minTicket, bounds),
     mintAuthorityRunnerConflict(input, bounds.minTicket, bounds),
-  ];
+  );
   return conflicts.filter((conflict): conflict is EntryCapConflict => conflict !== null);
 }
 

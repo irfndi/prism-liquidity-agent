@@ -250,7 +250,6 @@ function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): 
 export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
   const minEntrySizeUsd = layerNumber("MIN_ENTRY_SIZE_USD", layers, 0);
   const minEntrySizePct = layerNumber("MIN_ENTRY_SIZE_PCT", layers, 0);
-  if (minEntrySizeUsd <= 0 && minEntrySizePct <= 0) return null;
   const paperTrading = layerBoolean("PAPER_TRADING", layers, true);
   const paperPortfolioUsd = layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000);
   const conflicts = diagnoseEntryCapConflicts({
@@ -262,6 +261,10 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
     equityUsd: paperTrading ? paperPortfolioUsd : undefined,
     hotWindowEnabled: layerBoolean("HOT_WINDOW_ENABLED", layers, false),
     hotWindowEntrySizeUsd: layerNumber("HOT_WINDOW_ENTRY_SIZE_USD", layers, 30),
+    hotWindowMinSharePct: layerNumber("HOT_WINDOW_MIN_SHARE_PCT", layers, 0.005),
+    hotWindowMaxSharePct: layerNumber("HOT_WINDOW_MAX_SHARE_PCT", layers, 0.05),
+    hotWindowMinPoolTvlUsd: layerNumber("HOT_WINDOW_MIN_POOL_TVL_USD", layers, 500),
+    hotWindowMaxPoolTvlUsd: layerNumber("HOT_WINDOW_MAX_POOL_TVL_USD", layers, 25_000),
     launchScanEnabled: layerBoolean("LAUNCH_SCAN_ENABLED", layers, false),
     launchExecutionEnabled: layerBoolean("LAUNCH_EXECUTION_ENABLED", layers, false),
     launchPositionMaxSizeUsd: layerNumber("LAUNCH_POSITION_MAX_SIZE_USD", layers, 100),

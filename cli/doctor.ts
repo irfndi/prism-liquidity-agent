@@ -560,6 +560,10 @@ export interface EntryCapDoctorConfig {
   readonly maxPerPoolAllocationPct: number;
   readonly hotWindowEnabled?: boolean | undefined;
   readonly hotWindowEntrySizeUsd?: number | undefined;
+  readonly hotWindowMinSharePct?: number | undefined;
+  readonly hotWindowMaxSharePct?: number | undefined;
+  readonly hotWindowMinPoolTvlUsd?: number | undefined;
+  readonly hotWindowMaxPoolTvlUsd?: number | undefined;
   readonly launchScanEnabled?: boolean | undefined;
   readonly launchExecutionEnabled?: boolean | undefined;
   readonly launchPositionMaxSizeUsd?: number | undefined;
@@ -605,9 +609,6 @@ function entryCapPassCheck(
 export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   const minTicket = config.minEntrySizeUsd ?? 0;
   const minTicketPct = config.minEntrySizePct ?? 0;
-  if (minTicket <= 0 && minTicketPct <= 0) {
-    return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD / MIN_ENTRY_SIZE_PCT disabled (0)");
-  }
   const equityUsd = config.paperTrading ? config.paperPortfolioUsd : undefined;
   const conflicts = diagnoseEntryCapConflicts({
     minEntrySizeUsd: minTicket,
@@ -618,6 +619,10 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
     equityUsd,
     hotWindowEnabled: config.hotWindowEnabled,
     hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+    hotWindowMinSharePct: config.hotWindowMinSharePct,
+    hotWindowMaxSharePct: config.hotWindowMaxSharePct,
+    hotWindowMinPoolTvlUsd: config.hotWindowMinPoolTvlUsd,
+    hotWindowMaxPoolTvlUsd: config.hotWindowMaxPoolTvlUsd,
     launchScanEnabled: config.launchScanEnabled,
     launchExecutionEnabled: config.launchExecutionEnabled,
     launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
@@ -626,6 +631,9 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   });
   if (conflicts.length > 0) {
     return check("entry-cap", "warn", conflicts.map(formatEntryCapConflict).join(" | "));
+  }
+  if (minTicket <= 0 && minTicketPct <= 0) {
+    return check("entry-cap", "pass", "MIN_ENTRY_SIZE_USD / MIN_ENTRY_SIZE_PCT disabled (0)");
   }
   return entryCapPassCheck(config, minTicket, equityUsd);
 }
@@ -726,6 +734,10 @@ async function checkConfig(): Promise<DoctorCheck[]> {
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
         hotWindowEnabled: config.hotWindowEnabled,
         hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+        hotWindowMinSharePct: config.hotWindowMinSharePct,
+        hotWindowMaxSharePct: config.hotWindowMaxSharePct,
+        hotWindowMinPoolTvlUsd: config.hotWindowMinPoolTvlUsd,
+        hotWindowMaxPoolTvlUsd: config.hotWindowMaxPoolTvlUsd,
         launchScanEnabled: config.launchScanEnabled,
         launchExecutionEnabled: config.launchExecutionEnabled,
         launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,

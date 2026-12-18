@@ -670,11 +670,81 @@ describe("Meteora discovery pagination", () => {
       expect(requestedUrls).toHaveLength(5);
       for (const url of requestedUrls) {
         expect(new URL(url).searchParams.get("page_size")).toBe("150");
+        // R7: server-side TVL floor pushed into filter_by (no dust over wire).
+        expect(new URL(url).searchParams.get("filter_by")).toBe(
+          "is_blacklisted=false && tvl>=250000",
+        );
       }
       const sorts = requestedUrls.map((u) => new URL(u).searchParams.get("sort_by"));
       expect(sorts.filter((s) => s === "tvl:desc")).toHaveLength(2);
       expect(sorts.filter((s) => s === "fee_tvl_ratio_24h:desc")).toHaveLength(2);
       expect(sorts.filter((s) => s === "pool_created_at:desc")).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("appends an explicit min-TVL floor while preserving operator filters", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        { status: 200 },
+      );
+    });
+    try {
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+      });
+      await Effect.runPromise(
+        Effect.provide(
+          program,
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=is_blacklisted=false",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(requestedUrls).toHaveLength(1);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "is_blacklisted=false && tvl>=30000",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not duplicate or override an operator-supplied tvl filter", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response(
+        JSON.stringify({ total: 0, pages: 0, current_page: 1, page_size: 0, data: [] }),
+        { status: 200 },
+      );
+    });
+    try {
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+      });
+      await Effect.runPromise(
+        Effect.provide(
+          program,
+          buildAdapterLayer({
+            meteoraPoolsUrl:
+              "https://example.test/pools?filter_by=tvl>50000%20%26%26%20is_blacklisted=false",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "tvl>50000 && is_blacklisted=false",
+      );
     } finally {
       restore();
     }

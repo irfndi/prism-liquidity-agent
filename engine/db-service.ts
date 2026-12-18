@@ -60,6 +60,9 @@ export interface PositionRecord {
   valueMarkKnown?: boolean;
   tokenXSymbol: string;
   tokenYSymbol: string;
+  /** Pool leg mints (base58), persisted for orphan-settlement attribution. */
+  tokenXMint?: string | null | undefined;
+  tokenYMint?: string | null | undefined;
   activeBinId: number;
   lowerBinId: number;
   upperBinId: number;
@@ -132,6 +135,12 @@ export interface PositionRecord {
    * rows → composition falls back to `settlementCloseSolProceedsUsd` (v35).
    */
   settlementDirectLegProceedsUsd?: number | null | undefined;
+  /**
+   * Raw direct-leg atomics (JSON) behind `settlementDirectLegProceedsUsd`:
+   * native SOL lamports + stablecoin legs/rewards. Persisted so a transient
+   * exit-time price outage can be repriced at settlement finalization.
+   */
+  settlementDirectLegAtomicsJson?: string | null | undefined;
   /** Durable marker for a close whose chain outcome is not yet known. */
   closePendingVerificationAt?: number | null | undefined;
   /** Deposit distribution the position was ENTERed with ("spot" | "curve" |
@@ -630,7 +639,8 @@ export const DbLive = (dbPath?: string) =>
               db,
               `INSERT INTO positions (
               position_id, pool_address, position_pubkey, deposited_usd, current_value_usd,
-              token_x_symbol, token_y_symbol, active_bin_id, lower_bin_id, upper_bin_id,
+              token_x_symbol, token_y_symbol, token_x_mint, token_y_mint,
+              active_bin_id, lower_bin_id, upper_bin_id,
               timestamp, out_of_range_since, oor_cycle_count, last_fee_claim_at,
               trailing_stop_threshold, highest_value_usd, last_rebalance_at, paper_exited_at,
               entry_signal_timestamp,
@@ -644,11 +654,12 @@ export const DbLive = (dbPath?: string) =>
               valuation_anchor_quote_price_usd,
               entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
               settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd,
+              settlement_direct_leg_atomics_json,
               entry_distribution, redistribution_anchor_bin_id,
               venue, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
               upper_tick, tick_spacing, liquidity_atomic, locked_liquidity_atomic,
               exit_blocked_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -656,6 +667,8 @@ export const DbLive = (dbPath?: string) =>
               current_value_usd = excluded.current_value_usd,
               token_x_symbol = excluded.token_x_symbol,
               token_y_symbol = excluded.token_y_symbol,
+              token_x_mint = COALESCE(excluded.token_x_mint, positions.token_x_mint),
+              token_y_mint = COALESCE(excluded.token_y_mint, positions.token_y_mint),
               active_bin_id = excluded.active_bin_id,
               lower_bin_id = excluded.lower_bin_id,
               upper_bin_id = excluded.upper_bin_id,
@@ -725,6 +738,10 @@ export const DbLive = (dbPath?: string) =>
                 excluded.settlement_direct_leg_proceeds_usd,
                 positions.settlement_direct_leg_proceeds_usd
               ),
+              settlement_direct_leg_atomics_json = COALESCE(
+                excluded.settlement_direct_leg_atomics_json,
+                positions.settlement_direct_leg_atomics_json
+              ),
               entry_distribution = COALESCE(
                 excluded.entry_distribution,
                 positions.entry_distribution
@@ -751,6 +768,8 @@ export const DbLive = (dbPath?: string) =>
               pos.currentValueUsd,
               pos.tokenXSymbol,
               pos.tokenYSymbol,
+              orNull(pos.tokenXMint),
+              orNull(pos.tokenYMint),
               pos.activeBinId,
               pos.lowerBinId,
               pos.upperBinId,
@@ -786,6 +805,7 @@ export const DbLive = (dbPath?: string) =>
               orNull(pos.realizedPnlSol),
               orNull(pos.settlementCloseSolProceedsUsd),
               orNull(pos.settlementDirectLegProceedsUsd),
+              orNull(pos.settlementDirectLegAtomicsJson),
               orNull(pos.entryDistribution),
               orNull(pos.redistributionAnchorBinId),
               pos.venue ?? "meteora-dlmm",
@@ -1071,10 +1091,11 @@ export const DbLive = (dbPath?: string) =>
                   // residual + adjustment event are rewritten below.
                   runOne(
                     db,
-                    "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                    "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                     input.finalizedAt,
                     input.realizedPnlUsd,
                     input.realizedPnlSol ?? null,
+                    input.settlementDirectLegProceedsUsd ?? null,
                     input.positionId,
                   );
                   if (input.signalSnapshotId !== null) {
@@ -1098,10 +1119,11 @@ export const DbLive = (dbPath?: string) =>
                 } else {
                   runOne(
                     db,
-                    "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                    "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                     input.finalizedAt,
                     input.realizedPnlUsd,
                     input.realizedPnlSol ?? null,
+                    input.settlementDirectLegProceedsUsd ?? null,
                     input.positionId,
                   );
                   if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
@@ -2694,9 +2716,9 @@ export const DbLive = (dbPath?: string) =>
                 id, wallet_address, agent_instance_id, position_id, pool_address,
                 token_mint, amount_atomic, destination_asset, status, attempts,
                 next_retry_at, tx_signature, confirmed_output_atomic, output_usd,
-                execution_cost_usd, finalized_at, realized_pnl_usd, expires_at,
-                error, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                execution_cost_usd, finalized_at, realized_pnl_usd,
+                chunk_remainder_atomic, expires_at, error, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 wallet_address = excluded.wallet_address,
                 agent_instance_id = excluded.agent_instance_id,
@@ -2714,6 +2736,7 @@ export const DbLive = (dbPath?: string) =>
                 execution_cost_usd = excluded.execution_cost_usd,
                 finalized_at = excluded.finalized_at,
                 realized_pnl_usd = excluded.realized_pnl_usd,
+                chunk_remainder_atomic = excluded.chunk_remainder_atomic,
                 expires_at = excluded.expires_at,
                 error = excluded.error,
                 -- created_at is the window start the overdue check measures
@@ -2743,6 +2766,7 @@ export const DbLive = (dbPath?: string) =>
                 job.executionCostUsd ?? null,
                 job.finalizedAt ?? null,
                 job.realizedPnlUsd ?? null,
+                job.chunkRemainderAtomic ?? null,
                 job.expiresAt,
                 job.error,
                 job.createdAt,
@@ -2963,6 +2987,9 @@ function rowToSettlementJob(row: DbRow): SettlementJobRecord {
     executionCostUsd: row.execution_cost_usd == null ? null : Number(row.execution_cost_usd),
     finalizedAt: row.finalized_at == null ? null : Number(row.finalized_at),
     realizedPnlUsd: row.realized_pnl_usd == null ? null : Number(row.realized_pnl_usd),
+    ...(row.chunk_remainder_atomic != null
+      ? { chunkRemainderAtomic: String(row.chunk_remainder_atomic) }
+      : undefined),
     expiresAt: Number(row.expires_at),
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
     error: row.error === null ? null : String(row.error as unknown),
@@ -3055,6 +3082,8 @@ function rowToPosition(row: DbRow): PositionRecord {
     currentValueUsd: numberColumn(row.current_value_usd, 0),
     tokenXSymbol: textColumn(row.token_x_symbol, ""),
     tokenYSymbol: textColumn(row.token_y_symbol, ""),
+    tokenXMint: nullableTextColumn(row.token_x_mint),
+    tokenYMint: nullableTextColumn(row.token_y_mint),
     activeBinId: numberColumn(row.active_bin_id, 0),
     lowerBinId: numberColumn(row.lower_bin_id, 0),
     upperBinId: numberColumn(row.upper_bin_id, 0),
@@ -3088,6 +3117,7 @@ function rowToPosition(row: DbRow): PositionRecord {
     entryOverheadUsd: nullableNumberColumn(row.entry_overhead_usd),
     settlementCloseSolProceedsUsd: nullableNumberColumn(row.settlement_close_sol_proceeds_usd),
     settlementDirectLegProceedsUsd: nullableNumberColumn(row.settlement_direct_leg_proceeds_usd),
+    settlementDirectLegAtomicsJson: nullableTextColumn(row.settlement_direct_leg_atomics_json),
     closePendingVerificationAt: nullableNumberColumn(row.close_pending_verification_at),
     tpLadderJson: nullableTextColumn(row.tp_ladder_json),
     invalidationStopPrice: nullableNumberColumn(row.invalidation_stop_price),

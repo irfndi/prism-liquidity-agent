@@ -351,6 +351,7 @@ import {
   evaluateHotWindowExit,
   hotWindowDayKey,
   isHotLossReentryBlocked,
+  needsHotWindowStatsRefresh,
   type VolumeSpikeResult,
 } from "./hot-window.js";
 import { evaluateBidaskFlip, type BidaskFlipFacts } from "./bidask-flip.js";
@@ -1980,6 +1981,8 @@ function discoverExternalPosition(
       currentValueUsd: 0,
       tokenXSymbol: pool.tokenXSymbol,
       tokenYSymbol: pool.tokenYSymbol,
+      tokenXMint: pool.tokenX,
+      tokenYMint: pool.tokenY,
       activeBinId: pool.activeBinId,
       lowerBinId: onChainPos.lowerBinId,
       upperBinId: onChainPos.upperBinId,
@@ -2612,6 +2615,8 @@ function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
     currentValueUsd: input.depositedUsd,
     tokenXSymbol: pool.tokenXSymbol,
     tokenYSymbol: pool.tokenYSymbol,
+    tokenXMint: pool.tokenX,
+    tokenYMint: pool.tokenY,
     activeBinId: input.activeBinId,
     lowerBinId: input.lowerBinId,
     upperBinId: input.upperBinId,
@@ -4186,6 +4191,8 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     currentValueUsd: input.depositedUsd,
     tokenXSymbol: pool.tokenXSymbol,
     tokenYSymbol: pool.tokenYSymbol,
+    tokenXMint: pool.tokenX,
+    tokenYMint: pool.tokenY,
     activeBinId: pool.activeBinId,
     lowerBinId: input.lowerBinId,
     upperBinId: input.upperBinId,
@@ -4498,6 +4505,17 @@ function planLiveExitOperation(
   });
 }
 
+function partialWithdrawalJson(partial: NonNullable<PositionCloseError["partialWithdrawal"]>) {
+  return {
+    tokenXMint: partial.tokenXMint ?? null,
+    tokenYMint: partial.tokenYMint ?? null,
+    withdrawnXAtomic: partial.withdrawnXAtomic ?? null,
+    withdrawnYAtomic: partial.withdrawnYAtomic ?? null,
+    withdrawnXMeasured: partial.withdrawnXMeasured ?? null,
+    withdrawnYMeasured: partial.withdrawnYMeasured ?? null,
+  };
+}
+
 function closeAttemptMetadata(
   closeError: PositionCloseError | null,
   message: string,
@@ -4520,7 +4538,7 @@ function closeAttemptMetadata(
       transactionCount: 0,
     };
   }
-  return {
+  const result = {
     ...base,
     outcome: closeError.outcome,
     stage: closeError.stage,
@@ -4529,6 +4547,13 @@ function closeAttemptMetadata(
     failedIndex: closeError.failedIndex,
     transactionCount: closeError.transactionCount,
   };
+  if (closeError.partialWithdrawal !== undefined) {
+    return {
+      ...result,
+      partialWithdrawal: partialWithdrawalJson(closeError.partialWithdrawal),
+    };
+  }
+  return result;
 }
 
 function recordExitAttempt(
@@ -4828,7 +4853,7 @@ function warnSettlementMintMismatch(
   pos: PositionRecord,
   attribution: LiveAttributionInputs,
 ): Effect.Effect<void, never> {
-  const content = `EXIT on ${decision.poolAddress} closed with scan-pool mints disagreeing with the adapter lbPair mints for a positive withdrawn leg — settlement attribution skipped, ledger close booked`;
+  const content = `EXIT on ${decision.poolAddress} closed with scan-pool mints disagreeing with the adapter lbPair mints for a positive withdrawn leg — using authoritative adapter mints for settlement attribution`;
   logger.warn(`[settlement-mint-mismatch] ${content}`, {
     pool: decision.poolAddress,
     position: pos.positionId,
@@ -4842,6 +4867,35 @@ function warnSettlementMintMismatch(
         .upsert({ category: "warning", content, poolAddress: decision.poolAddress })
         .pipe(Effect.catch(() => Effect.void))
     : Effect.void;
+}
+
+/**
+ * A positive withdrawn leg without an adapter lbPair mint cannot be
+ * attributed safely: legacy mocks / malformed results fail closed to the plain
+ * ledger close. A PRESENT adapter mint always wins over scan-pool metadata.
+ */
+function settlementMissingAdapterMint(exitResultData: LiveExitResultData): boolean {
+  const legs = [
+    { adapterMint: exitResultData.tokenXMint, amountAtomic: exitResultData.withdrawnXAtomic },
+    { adapterMint: exitResultData.tokenYMint, amountAtomic: exitResultData.withdrawnYAtomic },
+  ];
+  return legs.some(
+    (leg) =>
+      isPositiveAtomic(leg.amountAtomic) &&
+      (leg.adapterMint === undefined || leg.adapterMint === ""),
+  );
+}
+
+/** Authoritative mints for settlement attribution: adapter mints when present. */
+function settlementAttributionMints(
+  exitResultData: LiveExitResultData,
+  tokenX: string,
+  tokenY: string,
+) {
+  return {
+    tokenX: exitResultData.tokenXMint ?? tokenX,
+    tokenY: exitResultData.tokenYMint ?? tokenY,
+  };
 }
 
 /**
@@ -4922,14 +4976,27 @@ function settlementDirectLegStamp(
   exitResultData: LiveExitResultData,
   closeSolProceedsUsd: number | null,
 ) {
+  const directLegAtomics = exitResultData.directLegAtomics ?? null;
+  let directLegAtomicsJson: string | null = null;
+  if (directLegAtomics !== null) {
+    try {
+      directLegAtomicsJson = JSON.stringify(directLegAtomics);
+    } catch {
+      directLegAtomicsJson = null;
+    }
+  }
   const adapterDirect = exitResultData.directLegProceedsUsd;
   if (adapterDirect === undefined) {
-    return { directLegProceedsUsd: closeSolProceedsUsd, closeSolProceedsUsd };
+    return {
+      directLegProceedsUsd: closeSolProceedsUsd,
+      closeSolProceedsUsd,
+      directLegAtomicsJson,
+    };
   }
   if (adapterDirect === null || !Number.isFinite(adapterDirect) || adapterDirect < 0) {
-    return { directLegProceedsUsd: null, closeSolProceedsUsd: null };
+    return { directLegProceedsUsd: null, closeSolProceedsUsd: null, directLegAtomicsJson };
   }
-  return { directLegProceedsUsd: adapterDirect, closeSolProceedsUsd };
+  return { directLegProceedsUsd: adapterDirect, closeSolProceedsUsd, directLegAtomicsJson };
 }
 
 /** Persist one exit settlement job (true when stored). */
@@ -5096,6 +5163,9 @@ function settleLiveExitAttribution(
     );
     pos.settlementCloseSolProceedsUsd = stamp.closeSolProceedsUsd;
     pos.settlementDirectLegProceedsUsd = stamp.directLegProceedsUsd;
+    pos.settlementDirectLegAtomicsJson = stamp.directLegAtomicsJson;
+    pos.tokenXMint = tokenX;
+    pos.tokenYMint = tokenY;
     const attributable = positiveAttributions(exitResultData, deps.stablecoinMints);
     let settlementPersisted = true;
     for (const item of attributable) {
@@ -7337,6 +7407,56 @@ function fireEmptyReapBaselineHook(
   });
 }
 
+/** Settlement-attributed EXIT path; null means fall through to the ledger close. */
+function runAttributedLiveExit(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  pool: LiveExecPool,
+  pos: PositionRecord,
+  exitResultData: LiveExitResultData | null,
+): Effect.Effect<DecisionExecutionResult | null, never> {
+  return Effect.gen(function* () {
+    const attribution = liveAttributionInputs(
+      deps.autonomous,
+      pos,
+      exitResultData,
+      pool.tokenX,
+      pool.tokenY,
+    );
+    if (attribution === null) return null;
+    // Use the adapter's authoritative lbPair mints for settlement jobs and
+    // direct-leg attribution even when scan-pool metadata disagreed. Only an
+    // ABSENT adapter mint on a positive leg cannot be attributed safely
+    // (legacy mocks / malformed results) and falls through to the ledger.
+    if (settlementMissingAdapterMint(attribution.exitResultData)) {
+      yield* warnSettlementMintMismatch(deps, decision, pos, attribution);
+      return null;
+    }
+    if (
+      settlementMintMismatch(attribution.exitResultData, attribution.tokenX, attribution.tokenY)
+    ) {
+      yield* warnSettlementMintMismatch(deps, decision, pos, attribution);
+    }
+    const mints = settlementAttributionMints(
+      attribution.exitResultData,
+      attribution.tokenX,
+      attribution.tokenY,
+    );
+    const settled = yield* settleLiveExitAttribution(
+      deps,
+      decision,
+      pool,
+      attribution.pos,
+      attribution.exitResultData,
+      mints.tokenX,
+      mints.tokenY,
+      attribution.autonomous,
+    );
+    if (settled.fatal) return { executed: false, error: settled.fatal };
+    return { executed: true, error: undefined };
+  });
+}
+
 /** Live EXIT: rotation-arm gate, planned op, on-chain close, settlement/ledger paths. */
 function executeLiveExit(
   deps: LiveExecDeps,
@@ -7377,40 +7497,16 @@ function executeLiveExit(
     // the daily baseline now (before either close path settles) so the
     // mark's disappearance cannot false-trigger the daily drawdown pause.
     yield* fireEmptyReapBaselineHook(deps, pos, exitResultData);
-    const autonomous = deps.autonomous;
-    const attribution = liveAttributionInputs(
-      autonomous,
+    if (exitResultData?.tokenXMint) pos.tokenXMint = exitResultData.tokenXMint;
+    if (exitResultData?.tokenYMint) pos.tokenYMint = exitResultData.tokenYMint;
+    const attributedResult = yield* runAttributedLiveExit(
+      deps,
+      decision,
+      pool,
       pos,
       exitResultData,
-      pool.tokenX,
-      pool.tokenY,
     );
-    if (attribution) {
-      // Fail closed on mint disagreement: jobs keyed by scan-pool mints once
-      // substituted a wrong mint for a measured withdrawal (2026-12-13). A
-      // mismatch falls through to the plain ledger close below — realized
-      // from the withdrawal only, no settlement group.
-      if (
-        settlementMintMismatch(attribution.exitResultData, attribution.tokenX, attribution.tokenY)
-      ) {
-        yield* warnSettlementMintMismatch(deps, decision, pos, attribution);
-      } else {
-        const settled = yield* settleLiveExitAttribution(
-          deps,
-          decision,
-          pool,
-          attribution.pos,
-          attribution.exitResultData,
-          attribution.tokenX,
-          attribution.tokenY,
-          attribution.autonomous,
-        );
-        if (settled.fatal) {
-          return { executed: false, error: settled.fatal };
-        }
-        return { executed: true, error: undefined };
-      }
-    }
+    if (attributedResult !== null) return attributedResult;
     const computed = computeLedgerExitRealized(
       pos,
       exitResultData,
@@ -8354,6 +8450,7 @@ export const program = Effect.gen(function* () {
     2,
   );
   const binHistory = new Map<string, number[]>();
+  const binHistoryLastPushAt = new Map<string, number>();
   // Latest bin step per pool (regime-gate needs it to convert bin deltas into
   // price-return space; refreshed alongside the bin history).
   const binStepByAddress = new Map<string, number>();
@@ -8389,10 +8486,18 @@ export const program = Effect.gen(function* () {
     }
   };
   const pushBinHistory = (poolAddress: string, activeBinId: number): void => {
+    const now = Date.now();
     const arr = binHistory.get(poolAddress) ?? [];
+    // A long gap between successful pool-state reads (RPC 429 outage) must
+    // not splice stale pre-outage bins into a fresh sigma window — reset the
+    // ring so the next observation is a cold start instead of false volatility.
+    const maxGapMs = Math.max(15 * 60_000, (config.scanIntervalMs ?? 600_000) * 3);
+    const lastPushAt = binHistoryLastPushAt.get(poolAddress);
+    if (lastPushAt !== undefined && now - lastPushAt > maxGapMs) arr.length = 0;
     arr.push(activeBinId);
     while (arr.length > binHistoryCap) arr.shift();
     binHistory.set(poolAddress, arr);
+    binHistoryLastPushAt.set(poolAddress, now);
   };
 
   // F6: paper-trading day counter — persisted in metadata table so it
@@ -10603,6 +10708,7 @@ export const program = Effect.gen(function* () {
               config.marketScanUniversePageSize,
               resolveUniversePageRequestCount(config),
             ),
+            config.marketScanMinTvlUsd,
           )
           // SAFETY: The runtime guard or typed fixture immediately above this assertion establishes the required invariant.
           // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -11686,6 +11792,10 @@ export const program = Effect.gen(function* () {
         equityUsd: cycleEquityUsd,
         hotWindowEnabled: config.hotWindowEnabled,
         hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+        hotWindowMinSharePct: config.hotWindowMinSharePct,
+        hotWindowMaxSharePct: config.hotWindowMaxSharePct,
+        hotWindowMinPoolTvlUsd: config.hotWindowMinPoolTvlUsd,
+        hotWindowMaxPoolTvlUsd: config.hotWindowMaxPoolTvlUsd,
         launchScanEnabled: config.launchScanEnabled,
         launchExecutionEnabled: config.launchExecutionEnabled,
         launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
@@ -13251,6 +13361,13 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  /** Fresh/requalified hot-window candidate TVL: the data-API print wins when valid. */
+  function hotWindowEffectiveTvlUsd(pool: PoolState, datapiStats: MeteoraPoolStats | null): number {
+    if (datapiStats === null) return pool.tvlUsd;
+    if (!Number.isFinite(datapiStats.tvlUsd) || datapiStats.tvlUsd <= 0) return pool.tvlUsd;
+    return datapiStats.tvlUsd;
+  }
+
   /** Hot-window config bundle for one pool-cycle. */
   interface HotWindowCycleConfig {
     readonly enabled: true;
@@ -13405,7 +13522,7 @@ export const program = Effect.gen(function* () {
       const enterEval = evaluateHotWindowEnter({
         config: hotCfg,
         feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
-        tvlUsd: pool.tvlUsd,
+        tvlUsd: hotWindowEffectiveTvlUsd(pool, datapiStats),
         volumeSpike: volumeSpikeVerdict,
         volume24hUsd: measuredVolume24h,
         volume1mUsd: shortVolumes.volume1mUsd,
@@ -13489,6 +13606,7 @@ export const program = Effect.gen(function* () {
     pool: PoolState,
     datapiStats: MeteoraPoolStats | null,
     suppressEnter: boolean,
+    datapiStatsObservedAtMs: number | null = null,
   ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
     if (config.hotWindowEnabled !== true) return Effect.succeed(null);
     return Effect.gen(function* () {
@@ -13500,6 +13618,75 @@ export const program = Effect.gen(function* () {
       const dayState = yield* readHotWindowDayState(nowMs, hotCfg.dailyLossHaltUsd);
       // Exit lifecycle for held hot positions.
       const hotDecisions = evaluateHotWindowExits(hotPositions, hotCfg, nowMs, dayState.halted);
+      /** Refresh stale reused universe stats before a hot-window ENTER (fail closed on failure). */
+      function resolveFreshCandidateStats(): Effect.Effect<
+        { readonly stats: MeteoraPoolStats | null; readonly skipReason: string | null },
+        never
+      > {
+        if (!needsHotWindowStatsRefresh(datapiStatsObservedAtMs, nowMs)) {
+          return Effect.succeed({ stats: datapiStats, skipReason: null });
+        }
+        const observedAgeMs =
+          datapiStatsObservedAtMs !== null ? nowMs - datapiStatsObservedAtMs : null;
+        return Effect.gen(function* () {
+          const fresh = yield* meteoraDatapi.getPoolData(poolAddress);
+          if (fresh === null) {
+            logger.warn(
+              "Hot-window: stale candidate stats could not be refreshed — skipping ENTER",
+              { pool: poolAddress, observedAgeMs },
+            );
+            return { stats: datapiStats, skipReason: "stale-stats-refresh-failed" };
+          }
+          logger.info("Hot-window: refreshed stale candidate stats before ENTER", {
+            pool: poolAddress,
+            observedAgeMs,
+            feeTvlRatio1h: fresh.feeTvlRatio1h,
+            tvlUsd: fresh.tvlUsd,
+          });
+          return { stats: fresh, skipReason: null };
+        });
+      }
+      /** Cheap capacity/day-budget conditions checked before any hot-window refresh. */
+      function hotEnterCapacitySkipReason(
+        hotPositions: PositionRecord[],
+        nonHotHeld: boolean,
+        dayState: { readonly halted: boolean; readonly tripsToday: number },
+        hotCfg: HotWindowCycleConfig,
+      ): string | null {
+        if (hotPositions.length > 0) return "already-holding-hot";
+        if (dayState.halted) return "daily-loss-halt";
+        if (nonHotHeld) return "non-hot-held";
+        const openHot = Array.from(trackedPositions.values()).filter(
+          (p) => p.positionMode === "hot-window",
+        ).length;
+        if (openHot >= hotCfg.maxOpen) return "open-cap";
+        if (dayState.tripsToday >= hotCfg.maxTripsPerDay) return "trip-budget";
+        return null;
+      }
+
+      /** AX-X loss re-entry block: fresh closed-row read, fail-open on errors. */
+      function hotLossReentryBlockReason(
+        hotCfg: HotWindowCycleConfig,
+        nowMs: number,
+      ): Effect.Effect<string | null, never> {
+        if (!(hotCfg.lossReentryBlockMs > 0)) return Effect.succeed(null);
+        const readLatestLoss = db.getLatestHotWindowLossCloseAt;
+        return Effect.gen(function* () {
+          const latestLossCloseAtMs = readLatestLoss
+            ? yield* readLatestLoss(poolAddress, nowMs - hotCfg.lossReentryBlockMs).pipe(
+                Effect.catch(() => Effect.succeed(null)),
+              )
+            : null;
+          return isHotLossReentryBlocked({
+            blockMs: hotCfg.lossReentryBlockMs,
+            latestLossCloseAtMs,
+            nowMs,
+          })
+            ? "loss-reentry-block"
+            : null;
+        });
+      }
+
       // ENTER a currently-printing, correctly-sized pool (only when this pool
       // holds no hot position and carries no non-hot position this cycle).
       function resolveHotEnter(
@@ -13513,59 +13700,31 @@ export const program = Effect.gen(function* () {
         never
       > {
         return Effect.gen(function* () {
-          if (hotPositions.length > 0) {
-            return { hotEnter: null, hotSkipReason: "already-holding-hot" };
-          }
-          if (dayState.halted) {
-            return { hotEnter: null, hotSkipReason: "daily-loss-halt" };
-          }
-          if (nonHotHeld) {
-            return { hotEnter: null, hotSkipReason: "non-hot-held" };
-          }
-          const openHot = Array.from(trackedPositions.values()).filter(
-            (p) => p.positionMode === "hot-window",
-          ).length;
-          if (openHot >= hotCfg.maxOpen) {
-            return { hotEnter: null, hotSkipReason: "open-cap" };
-          }
-          if (dayState.tripsToday >= hotCfg.maxTripsPerDay) {
-            return { hotEnter: null, hotSkipReason: "trip-budget" };
-          }
-          // AX-X loss re-entry block: a hot close on THIS pool that realized
-          // a loss (read fresh from the closed row, so a settlement
-          // actualization landing after the exit counts) inside the window
-          // blocks hot re-entry — the field case compounded one impact loss
-          // with a second trade on the same pool inside the hour. Fail-open
-          // on a missing/failing read (no proven loss, no block).
-          if (hotCfg.lossReentryBlockMs > 0) {
-            const readLatestLoss = db.getLatestHotWindowLossCloseAt;
-            const latestLossCloseAtMs = readLatestLoss
-              ? yield* readLatestLoss(poolAddress, nowMs - hotCfg.lossReentryBlockMs).pipe(
-                  Effect.catch(() => Effect.succeed(null)),
-                )
-              : null;
-            if (
-              isHotLossReentryBlocked({
-                blockMs: hotCfg.lossReentryBlockMs,
-                latestLossCloseAtMs,
-                nowMs,
-              })
-            ) {
-              return { hotEnter: null, hotSkipReason: "loss-reentry-block" };
-            }
+          const capacityReason = hotEnterCapacitySkipReason(
+            hotPositions,
+            nonHotHeld,
+            dayState,
+            hotCfg,
+          );
+          if (capacityReason !== null) return { hotEnter: null, hotSkipReason: capacityReason };
+          const lossReason = yield* hotLossReentryBlockReason(hotCfg, nowMs);
+          if (lossReason !== null) return { hotEnter: null, hotSkipReason: lossReason };
+          const freshStats = yield* resolveFreshCandidateStats();
+          if (freshStats.skipReason !== null) {
+            return { hotEnter: null, hotSkipReason: freshStats.skipReason };
           }
           const entered = yield* qualifyHotWindowEnter(
             poolAddress,
             pool,
-            datapiStats,
+            freshStats.stats,
             hotCfg,
             nowMs,
             dayState.tripsToday,
           );
-          return {
-            hotEnter: entered.hotEnter,
-            hotSkipReason: entered.hotEnter ? null : entered.hotSkipReason,
-          };
+          if (entered.hotEnter === null) {
+            return { hotEnter: null, hotSkipReason: entered.hotSkipReason };
+          }
+          return { hotEnter: entered.hotEnter, hotSkipReason: null };
         });
       }
 
@@ -13850,6 +14009,7 @@ export const program = Effect.gen(function* () {
       }
       const pool = entryGates.pool;
       const datapiStats = entryGates.datapiStats;
+      const datapiStatsObservedAtMs = entryGates.datapiStatsObservedAtMs;
       const poolFeeAprPct = entryGates.poolFeeAprPct;
       const runnerAprOutlier = entryGates.runnerAprOutlier;
       const isMarketRunner = entryGates.isMarketRunner;
@@ -16028,7 +16188,13 @@ export const program = Effect.gen(function* () {
       // Hot-window exits must see the range/value state refreshed above. The
       // earlier gate pass only admits the lane; evaluating it before refresh
       // let a newly out-of-range position wait one extra cycle.
-      const hotLane = yield* runHotWindowLane(poolAddress, pool, datapiStats, safetyRejected);
+      const hotLane = yield* runHotWindowLane(
+        poolAddress,
+        pool,
+        datapiStats,
+        safetyRejected,
+        datapiStatsObservedAtMs,
+      );
 
       // ── Phase 1: EXIT evaluation per position ───────────────────────────
       // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
@@ -16276,6 +16442,91 @@ export const program = Effect.gen(function* () {
       }
 
       /** Net-bleed + volatility EXIT gates for Phase 2 (runners exempt from vol). */
+      function volatilitySignalVerified(pos: PositionRecord): boolean {
+        if (isStaleRead(pos)) return false;
+        const now = Date.now();
+        const maxAgeMs = Math.max(5 * 60_000, (config.scanIntervalMs ?? 600_000) * 2);
+        if (Number.isFinite(pool.timestamp) && Math.abs(now - pool.timestamp) > maxAgeMs) {
+          return false;
+        }
+        if (cycleBinArray.reservesKnown === false || cycleBinArray.bins.length === 0) return false;
+        const lastPushAt = binHistoryLastPushAt.get(poolAddress);
+        if (lastPushAt === undefined || Math.abs(now - lastPushAt) > maxAgeMs) return false;
+        return true;
+      }
+
+      function volatilityExitEligible(
+        isRunnerPosition: boolean,
+        highVol: boolean,
+        driftPct: number,
+        timeSinceRebal: number,
+        oorGraceExpired: boolean,
+      ): boolean {
+        if (isRunnerPosition || !highVol || !(driftPct > 0.6)) return false;
+        return timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired;
+      }
+
+      function volatilityExitDecision(
+        pos: PositionRecord,
+        isRunnerPosition: boolean,
+        highVol: boolean,
+        driftPct: number,
+        timeSinceRebal: number,
+        oorGraceExpired: boolean,
+      ): Effect.Effect<AgentDecision | null, never> {
+        if (
+          !volatilityExitEligible(
+            isRunnerPosition,
+            highVol,
+            driftPct,
+            timeSinceRebal,
+            oorGraceExpired,
+          )
+        ) {
+          return Effect.succeed(null);
+        }
+        return Effect.gen(function* () {
+          if (!volatilitySignalVerified(pos)) {
+            logger.warn(
+              "Volatility exit suppressed — pool-state/bin reads unverified (stale or blind); other EXIT gates remain active",
+              {
+                pool: poolAddress,
+                position: pos.positionId,
+                stalePositionRead: isStaleRead(pos),
+                binReservesKnown: cycleBinArray.reservesKnown !== false,
+                binCount: cycleBinArray.bins.length,
+                poolStateAgeMs: Number.isFinite(pool.timestamp)
+                  ? Date.now() - pool.timestamp
+                  : null,
+              },
+            );
+            return null;
+          }
+          console.info(
+            `[vol-gate] EXITING ${poolAddress} (${pos.positionId}) — high volatility (stddev=${volatilityStddev.toFixed(2)}, threshold=${config.volatilityExitStddev}). Drift=${(driftPct * 100).toFixed(0)}%`,
+          );
+          if (!poolExitFired) {
+            yield* memory
+              .upsert({
+                category: "warning",
+                content: `Volatility-gate EXIT for ${poolAddress}: stddev=${volatilityStddev.toFixed(2)} over ${volatilityBins.length} snapshots`,
+                poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+          }
+          return {
+            action: "EXIT",
+            poolAddress,
+            positionId: pos.positionId,
+            confidence: 0.8,
+            reasoning: taggedExitReason(
+              "volatility",
+              `High volatility (σ=${volatilityStddev.toFixed(2)}) + ${(driftPct * 100).toFixed(0)}% drift — exit to wallet rather than rebalancing into new range`,
+            ),
+          } as const;
+        });
+      }
+
       function decidePhase2Exit(
         pos: PositionRecord,
         isRunnerPosition: boolean,
@@ -16308,36 +16559,14 @@ export const program = Effect.gen(function* () {
               reasoning: runnerNetBleedReason,
             } as const;
           }
-          if (
-            !isRunnerPosition &&
-            highVol &&
-            driftPct > 0.6 &&
-            (timeSinceRebal >= config.minRebalanceIntervalMs || oorGraceExpired)
-          ) {
-            console.info(
-              `[vol-gate] EXITING ${poolAddress} (${pos.positionId}) — high volatility (stddev=${volatilityStddev.toFixed(2)}, threshold=${config.volatilityExitStddev}). Drift=${(driftPct * 100).toFixed(0)}%`,
-            );
-            if (!poolExitFired) {
-              yield* memory
-                .upsert({
-                  category: "warning",
-                  content: `Volatility-gate EXIT for ${poolAddress}: stddev=${volatilityStddev.toFixed(2)} over ${volatilityBins.length} snapshots`,
-                  poolAddress,
-                })
-                .pipe(Effect.catch(() => Effect.void));
-            }
-            return {
-              action: "EXIT",
-              poolAddress,
-              positionId: pos.positionId,
-              confidence: 0.8,
-              reasoning: taggedExitReason(
-                "volatility",
-                `High volatility (σ=${volatilityStddev.toFixed(2)}) + ${(driftPct * 100).toFixed(0)}% drift — exit to wallet rather than rebalancing into new range`,
-              ),
-            } as const;
-          }
-          return null;
+          return yield* volatilityExitDecision(
+            pos,
+            isRunnerPosition,
+            highVol,
+            driftPct,
+            timeSinceRebal,
+            oorGraceExpired,
+          );
         });
       }
 
@@ -20849,6 +21078,7 @@ export const program = Effect.gen(function* () {
             pool,
             binArray,
             datapiStats,
+            datapiStatsObservedAtMs,
             poolFeeAprPct,
             runnerAprOutlier,
             isMarketRunner,

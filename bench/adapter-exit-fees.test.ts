@@ -363,6 +363,11 @@ describe("AdapterService.exitPosition accounting", () => {
     dlmmState.current = makeFakeDlmm({ positionData: makePositionData() });
     dlmmState.current.removeLiquidity.mockResolvedValue([makeTx(), makeTx()]);
     mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getBalance").mockResolvedValue(1_000_000_000);
+    vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockResolvedValue({
+      context: { slot: 1 },
+      value: [],
+    });
     let confirmation = 0;
     vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() => {
       confirmation += 1;
@@ -384,6 +389,14 @@ describe("AdapterService.exitPosition accounting", () => {
       submittedTxSignature: "mock-exit-sig-2",
       failedIndex: 1,
       transactionCount: 2,
+      partialWithdrawal: {
+        tokenXMint: TOKEN_X.toBase58(),
+        tokenYMint: TOKEN_Y.toBase58(),
+        withdrawnXAtomic: "2000000000",
+        withdrawnYAtomic: "300000000",
+        withdrawnXMeasured: false,
+        withdrawnYMeasured: false,
+      },
     });
   });
 

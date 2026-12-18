@@ -4,6 +4,8 @@ import {
   evaluateHotWindowEnter,
   evaluateHotWindowExit,
   hotWindowDayKey,
+  hotWindowEmptyDepthBandReason,
+  needsHotWindowStatsRefresh,
   type HotWindowConfig,
 } from "../engine/hot-window.js";
 
@@ -118,6 +120,37 @@ describe("evaluateHotWindowEnter", () => {
       tvlUsd: 2000,
     });
     expect(r.qualify).toBe(false);
+  });
+
+  it("explicitly rejects when the configured depth band is mathematically empty", () => {
+    const emptyCfg: HotWindowConfig = {
+      ...baseCfg,
+      entrySizeUsd: 500,
+      minSharePct: 0.001, // 500 / 0.001 = $500k max share TVL
+      minPoolTvlUsd: 600_000, // above the max share TVL → empty band
+      maxPoolTvlUsd: 1_000_000,
+    };
+    const reason = hotWindowEmptyDepthBandReason(emptyCfg);
+    expect(reason).toContain("empty hot-window depth band");
+    const r = evaluateHotWindowEnter({
+      config: emptyCfg,
+      feeTvlRatio1h: 5,
+      tvlUsd: 700_000,
+    });
+    expect(r.qualify).toBe(false);
+    expect(r.rejectReason).toContain("empty hot-window depth band");
+  });
+});
+
+describe("hot-window stats freshness guard", () => {
+  it("flags reused universe rows older than the freshness window", () => {
+    const now = 10_000_000;
+    expect(needsHotWindowStatsRefresh(null, now)).toBe(false); // freshly fetched detail
+    expect(needsHotWindowStatsRefresh(now - 60_000, now)).toBe(false);
+    expect(needsHotWindowStatsRefresh(now - 121_000, now)).toBe(true);
+    // The 10–30 min stale universe rows that fired hot entries before R7.
+    expect(needsHotWindowStatsRefresh(now - 10 * 60_000, now)).toBe(true);
+    expect(needsHotWindowStatsRefresh(now - 30 * 60_000, now)).toBe(true);
   });
 });
 

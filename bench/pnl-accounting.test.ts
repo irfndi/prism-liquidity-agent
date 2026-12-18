@@ -2442,12 +2442,11 @@ describe("live lifecycle PnL accounting", () => {
     expect(outcome.settlementJobs[0]?.tokenMint).toBe(USDC_MINT);
   });
 
-  it("fails closed to the ledger close when a positive leg's adapter mint disagrees with the scan pool mint", async () => {
-    // Field forensic 2026-12-13: settlement jobs were minted from the SCAN
-    // pool object while amounts were measured against the on-chain lbPair —
-    // a stale scan mint silently substituted GM8Eys… for the withdrawn
-    // STONK/BP legs. Attribution must never guess: no job rows, ledger
-    // realized from the withdrawal only, structured warn emitted.
+  it("uses authoritative adapter mints for settlement attribution when scan-pool mints disagree", async () => {
+    // Field forensic 2026-12-13: settlement jobs were keyed from the SCAN pool
+    // object while amounts were measured against the on-chain lbPair. R7:
+    // stop dropping the settlement group on scan-vs-adapter disagreement —
+    // attribute the job to the adapter's authoritative lbPair mint instead.
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const outcome = await runLiveExitScenario({
@@ -2464,12 +2463,16 @@ describe("live lifecycle PnL accounting", () => {
         }),
       });
 
-      expect(outcome.settlementJobs).toHaveLength(0);
+      expect(outcome.settlementJobs).toHaveLength(1);
+      expect(outcome.settlementJobs[0]?.tokenMint).toBe(
+        "WrongMint111111111111111111111111111111111",
+      );
       const closed = outcome.closed[0]!;
       expect(closed.closedAt).not.toBeNull();
-      // Plain ledger path: withdrawn 1000 − basis 1000 = 0, booked at exit.
+      // Ledger realized still booked at exit from the withdrawal basis.
       expect(closed.realizedPnlUsd).toBeCloseTo(0, 8);
-      expect(outcome.position?.settlementCloseSolProceedsUsd).toBeNull();
+      // The direct SOL leg is attributed from the adapter mint too.
+      expect(outcome.position?.settlementCloseSolProceedsUsd).toBeCloseTo(150, 8);
       const rendered = warnSpy.mock.calls.map((call) => JSON.stringify(call)).join("\n");
       expect(rendered).toContain("[settlement-mint-mismatch]");
       expect(rendered).toContain("WrongMint111111111111111111111111111111111");
