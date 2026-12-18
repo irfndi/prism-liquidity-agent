@@ -59,6 +59,8 @@ export function parseConfigBoolean(raw: string): boolean | undefined {
 }
 
 export type FeeDestination = "compound" | "accumulate-quote" | "accumulate-sol";
+/** Entry sizing algorithm: legacy wallet-fraction or equal-slot slot-aware. */
+export type EntrySizingMode = "slot-aware" | "wallet-fraction";
 
 export const AUTONOMOUS_TOKEN_CONFIG_DEFAULTS = {
   autonomousTokenMode: "off",
@@ -352,6 +354,13 @@ export interface AppConfig {
    *  pool cannot rebalance every few minutes. Default 1h; 0 disables. */
   readonly rebalanceGraceFloorMs?: number;
   readonly minRebalanceNetBenefitUsd: number;
+  /**
+   * Optional percentage-scaled rebalance benefit threshold (fraction, default
+   * 0 = off): when > 0 the effective threshold is
+   * `min(minRebalanceNetBenefitUsd, max(0.5, ticketUsd × pct))`, so small
+   * tickets do not need a $10 net benefit to justify a rebalance.
+   */
+  readonly minRebalanceNetBenefitPct?: number | undefined;
   /** Crystallization debit factor (0..2, default 1): the Phase-2 rebalance
    *  simulation net benefit is debited by this factor × the IL-vs-HODL gap a
    *  range move would lock in. 0 restores the legacy fee-vs-gas-only gate. */
@@ -609,6 +618,9 @@ export interface AppConfig {
    *  pair dedup: one pair's bin-step variants must not fill TOP_K). 0 =
    *  unlimited/disabled. Default 2. */
   readonly marketScanMaxPoolsPerPair?: number;
+  /** Exclude stable-stable pairs (both legs allowlisted stables, no SOL) from
+   *  market-scan admission. Opt-in, default false. */
+  readonly marketScanExcludeStablePairs?: boolean;
   /** Minimum holders for a non-stable, non-SOL leg to pass the market gate
    *  (rug/IL-safety pre-filter; the per-pool token-risk overlay still runs). */
   readonly marketScanMinHolders?: number;
@@ -1153,6 +1165,10 @@ export interface AppConfig {
   readonly maxPositionsPerPool: number;
   /** Hard USD ceiling per conservative entry (default 500; see MAX_ENTRY_SIZE_USD). */
   readonly maxEntrySizeUsd: number;
+  /** Entry sizing algorithm: "wallet-fraction" (legacy default) or
+   *  "slot-aware" (equal-slot small-equity sizing that avoids starving later
+   *  slots). Defaults to "wallet-fraction" for backward compatibility. */
+  readonly entrySizingMode?: EntrySizingMode;
   /** Minimum entry size in USD (default $10). Micro-capital profiles lower
    *  this WITH the SOL floors below so tiny wallets can trade at all. */
   readonly entrySizeFloorUsd?: number;
@@ -1176,6 +1192,9 @@ export interface AppConfig {
    *  runner/launch ENTERs quote a Jupiter sell of the worst-case exit leg;
    *  a quote failure/unpriceable leg proceeds fail-open. */
   readonly exitImpactEnabled?: boolean;
+  /** Opt-in normal-lane exit-impact probe (default false): also quote-probe
+   *  thin normal-lane alt pools. Hot-window/runner lanes are always probed. */
+  readonly exitImpactNormalLaneEnabled?: boolean;
   /** AX-X exit-impact ceiling as a fraction (default 0.05). A quoted sell
    *  impact strictly above this skips the entry with an audited
    *  [exit-impact] decision (capacity-style skip, no backoff). */
@@ -1196,6 +1215,10 @@ export interface AppConfig {
    *  median holds run ~0.9h when age-free exits (TA/trailing) dominate, so
    *  the proxy admits pools whose fees never accrue before the exit fires. */
   readonly expectedProfitHoldingMs?: number;
+  /** Conservative cold-start time-in-range prior (fraction, default 0.65,
+   *  strictly < 1): used by the expected-profit gate when bin history has
+   *  fewer than the minimum empirical samples. */
+  readonly expectedProfitColdStartInRangePct?: number;
 
   // ─── F6: Paper-trading validation period ────────────────────────────────────
   /** Require N days of paper trading before allowing live ENTER. */
@@ -1517,11 +1540,14 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "ENTRY_MOMENTUM_SCORE_WEIGHT",
   "ENTRY_RANGE_HALF_WIDTH_BINS",
   "ENTRY_SIZE_FLOOR_USD",
+  "ENTRY_SIZING_MODE",
   "ENTRY_STRATEGY_TYPE",
   "EVOLUTION_INTERVAL",
   "EVOLUTION_MAX_CHANGE_PCT",
   "EXIT_IMPACT_ENABLED",
   "EXIT_IMPACT_MAX_PCT",
+  "EXIT_IMPACT_NORMAL_LANE_ENABLED",
+  "EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT",
   "EXPECTED_PROFIT_HOLDING_MS",
   "EXPECTED_PROFIT_MIN_NET_USD",
   "FALLEN_ANGEL_ENABLED",
@@ -1640,6 +1666,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "LIQUIDITY_DRAIN_PCT",
   "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",
   "MARKET_SCAN_ENABLED",
+  "MARKET_SCAN_EXCLUDE_STABLE_PAIRS",
   "MARKET_SCAN_MAJOR_MIN_FEE_APR",
   "MARKET_SCAN_MAX_BIN_STEP",
   "MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS",
@@ -1697,6 +1724,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "MIN_POOL_TVL_USD",
   "MIN_RANGE_HALF_WIDTH_PCT",
   "MIN_REBALANCE_INTERVAL_MS",
+  "MIN_REBALANCE_NET_BENEFIT_PCT",
   "MIN_REBALANCE_NET_BENEFIT_USD",
   "MIN_REENTRY_COOLDOWN_MS",
   "MIN_YIELD_EXIT_AGE_MS",
@@ -2658,6 +2686,12 @@ const loadConfig = Effect.gen(function* () {
   );
   const rebalanceGraceFloorMs = yield* validatedNumber("REBALANCE_GRACE_FLOOR_MS", 0, 3_600_000);
   const minRebalanceNetBenefitUsd = yield* validatedNumber("MIN_REBALANCE_NET_BENEFIT_USD", 0, 10);
+  const minRebalanceNetBenefitPct = yield* validatedNumber(
+    "MIN_REBALANCE_NET_BENEFIT_PCT",
+    0,
+    0,
+    1,
+  );
   const rebalanceCrystallizationFactor = yield* validatedNumber(
     "REBALANCE_CRYSTALLIZATION_FACTOR",
     0,
@@ -2975,8 +3009,18 @@ const loadConfig = Effect.gen(function* () {
   // MIN_ENTRY_SIZE_USD / MAX_ENTRY_SIZE_USD behavior unchanged).
   const minEntrySizePct = yield* validatedNumber("MIN_ENTRY_SIZE_PCT", 0, 0, 1);
   const maxEntrySizePct = yield* validatedNumber("MAX_ENTRY_SIZE_PCT", 0, 0, 1);
-  // AX-X exit-impact probe (hot-window/runner lanes): quote-only, fail-open.
+  const entrySizingMode = yield* validatedEnum(
+    "ENTRY_SIZING_MODE",
+    ["slot-aware", "wallet-fraction"] as const,
+    "wallet-fraction",
+  );
+  // AX-X exit-impact probe (hot-window/runner lanes; normal lane opt-in):
+  // quote-only, fail-open.
   const exitImpactEnabled = yield* validatedBoolean("EXIT_IMPACT_ENABLED", true);
+  const exitImpactNormalLaneEnabled = yield* validatedBoolean(
+    "EXIT_IMPACT_NORMAL_LANE_ENABLED",
+    false,
+  );
   const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
   const solMinEntryLamports = yield* validatedNumber(
     "SOL_MIN_ENTRY_LAMPORTS",
@@ -3004,6 +3048,12 @@ const loadConfig = Effect.gen(function* () {
     0,
     0,
     30 * 24 * 60 * 60 * 1000,
+  );
+  const expectedProfitColdStartInRangePct = yield* validatedNumber(
+    "EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT",
+    0,
+    0.65,
+    0.99,
   );
 
   // ─── Idle-capital auto-redeploy (opt-in) ─────────────────────────────────
@@ -3647,6 +3697,10 @@ const loadConfig = Effect.gen(function* () {
     2,
     200,
   );
+  const marketScanExcludeStablePairs = yield* validatedBoolean(
+    "MARKET_SCAN_EXCLUDE_STABLE_PAIRS",
+    false,
+  );
   const marketScanMinHolders = yield* validatedNumber("MARKET_SCAN_MIN_HOLDERS", 0, 1000);
   const marketScanMinTokenMarketCapUsd = yield* validatedNumber(
     "MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD",
@@ -4181,6 +4235,7 @@ const loadConfig = Effect.gen(function* () {
     minRebalanceIntervalMs,
     rebalanceGraceFloorMs,
     minRebalanceNetBenefitUsd,
+    minRebalanceNetBenefitPct,
     rebalanceCrystallizationFactor,
     rebalanceDirection,
     redistributionTriggerBins,
@@ -4274,6 +4329,7 @@ const loadConfig = Effect.gen(function* () {
     marketScanTopK,
     marketScanMaxPools,
     marketScanMaxPoolsPerPair,
+    marketScanExcludeStablePairs,
     marketScanMinHolders,
     marketScanMinTokenMarketCapUsd,
     marketScanRequireRenouncedMint,
@@ -4484,16 +4540,19 @@ const loadConfig = Effect.gen(function* () {
     maxPositionsPerPool,
     maxEntrySizeUsd,
     maxEntrySizePct,
+    entrySizingMode,
     entrySizeFloorUsd,
     minEntrySizeUsd,
     minEntrySizePct,
     exitImpactEnabled,
+    exitImpactNormalLaneEnabled,
     exitImpactMaxPct,
     solMinEntryLamports,
     solGasReserveLamports,
     solWrapBufferLamports,
     expectedProfitMinNetUsd,
     expectedProfitHoldingMs,
+    expectedProfitColdStartInRangePct,
     paperValidationMinDays,
     paperValidationEnforce,
     oorCooldownMs,

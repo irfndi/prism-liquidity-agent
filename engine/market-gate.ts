@@ -86,6 +86,13 @@ export interface MarketGateConfig {
    * is separate and always on.
    */
   readonly maxPoolsPerPair?: number | undefined;
+  /**
+   * Stable-stable pair exclusion (MARKET_SCAN_EXCLUDE_STABLE_PAIRS, default
+   * false). When true, pools whose BOTH legs are allowlisted stablecoins are
+   * rejected (no SOL leg; thin stable/stable ranges bleed swap+IL for trivial
+   * fee spread).
+   */
+  readonly excludeStablePairs?: boolean | undefined;
 }
 
 /** The opt-in hot-runner admission filter, as the market gate consumes it. */
@@ -127,6 +134,24 @@ export function isMajorPair(
   stablecoinMints: ReadonlySet<string>,
 ): boolean {
   return isStableOrSol(tokenX, stablecoinMints) && isStableOrSol(tokenY, stablecoinMints);
+}
+
+/** Both legs are allowlisted stablecoins (no SOL leg) — stable-stable pair. */
+export function isStableStablePair(
+  tokenX: string,
+  tokenY: string,
+  stablecoinMints: ReadonlySet<string>,
+): boolean {
+  return stablecoinMints.has(tokenX) && stablecoinMints.has(tokenY);
+}
+
+function stableStablePairRejectReason(
+  pool: DiscoveredPool,
+  config: MarketGateConfig,
+): string | null {
+  if (config.excludeStablePairs !== true) return null;
+  if (!isStableStablePair(pool.tokenX, pool.tokenY, config.stablecoinMints)) return null;
+  return `stable-stable pair excluded (MARKET_SCAN_EXCLUDE_STABLE_PAIRS=true): ${pool.tokenXSymbol ?? pool.tokenX}/${pool.tokenYSymbol ?? pool.tokenY}`;
 }
 
 /** Effective fee-APR floor: majors use max(minFeeApr, majorMinFeeApr). */
@@ -487,6 +512,7 @@ function marketActivityRejectReason(pool: DiscoveredPool, config: MarketGateConf
 function marketAdmissionReject(pool: DiscoveredPool, config: MarketGateConfig): string | null {
   return (
     poolKindRejectReason(pool) ??
+    stableStablePairRejectReason(pool, config) ??
     marketScaleRejectReason(pool, config) ??
     marketActivityRejectReason(pool, config)
   );
@@ -843,6 +869,7 @@ export interface MarketScanConfigSource {
   readonly stablecoinMints?: ReadonlySet<string> | undefined;
   readonly runnerPresetEnabled?: boolean | undefined;
   readonly marketScanMaxPoolsPerPair?: number | undefined;
+  readonly marketScanExcludeStablePairs?: boolean | undefined;
 }
 
 /**
@@ -891,6 +918,7 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     // AX-S pair dedup: production default 2 pools per unordered pair in the
     // ranking (0 disables, via MARKET_SCAN_MAX_POOLS_PER_PAIR=0).
     maxPoolsPerPair: config.marketScanMaxPoolsPerPair ?? 2,
+    excludeStablePairs: config.marketScanExcludeStablePairs === true,
     runnerPreset: resolveRunnerPresetGate(config.runnerPresetEnabled),
   };
 }

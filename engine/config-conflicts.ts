@@ -9,6 +9,7 @@ import { hotWindowEmptyDepthBandReason } from "./hot-window.js";
 
 export type EntryCapConflictCode =
   | "min-ticket-unreachable"
+  | "min-ticket-open-positions"
   | "min-ticket-hot-window"
   | "min-ticket-launch"
   | "min-ticket-mint-authority-runner"
@@ -23,6 +24,8 @@ export interface EntryCapConflict {
 export interface MinTicketCapInput {
   readonly minEntrySizeUsd?: number | undefined;
   readonly minEntrySizePct?: number | undefined;
+  /** Dust floor ENTRY_SIZE_FLOOR_USD (runtime min-ticket term, default $10). */
+  readonly entrySizeFloorUsd?: number | undefined;
   readonly maxEntrySizeUsd: number;
   readonly maxEntrySizePct?: number | undefined;
   readonly maxPerPoolAllocationPct: number;
@@ -30,6 +33,8 @@ export interface MinTicketCapInput {
 }
 
 export interface EntryCapConflictInput extends MinTicketCapInput {
+  /** MAX_OPEN_POSITIONS: flags when slots × effectiveMinTicket exceeds equity. */
+  readonly maxOpenPositions?: number | undefined;
   readonly hotWindowEnabled?: boolean | undefined;
   readonly hotWindowEntrySizeUsd?: number | undefined;
   readonly hotWindowMinSharePct?: number | undefined;
@@ -95,28 +100,42 @@ interface ResolvedTicketBounds {
   readonly minTicket: number;
   readonly maxEntry: number;
   readonly minPctBinding: boolean;
+  readonly minFloorBinding: boolean;
   readonly maxPctBinding: boolean;
   readonly equity: number | null;
+}
+
+function resolveStaticTicketFloor(
+  entrySizeFloorUsd: number | undefined,
+  minEntrySizeUsd: number | undefined,
+) {
+  const floor = nonNegativeFinite(entrySizeFloorUsd) ? entrySizeFloorUsd : 0;
+  const usdMin = nonNegativeFinite(minEntrySizeUsd) ? minEntrySizeUsd : 0;
+  return { min: Math.max(floor, usdMin), floorBinding: floor > usdMin };
+}
+
+function pctOfEquity(equity: number | null, pct: number | undefined, fallback: number): number {
+  return equity !== null && positiveFinite(pct) ? equity * pct : fallback;
 }
 
 function resolveTicketBounds(input: MinTicketCapInput): ResolvedTicketBounds | null {
   if (!positiveFinite(input.maxEntrySizeUsd)) return null;
   const equity = nonNegativeFinite(input.equityUsd) ? input.equityUsd : null;
-  const staticMin = nonNegativeFinite(input.minEntrySizeUsd) ? input.minEntrySizeUsd : 0;
-  const staticMax = input.maxEntrySizeUsd;
-  const minPct =
-    equity !== null && positiveFinite(input.minEntrySizePct) ? equity * input.minEntrySizePct : 0;
+  const staticFloor = resolveStaticTicketFloor(input.entrySizeFloorUsd, input.minEntrySizeUsd);
+  const minPct = pctOfEquity(equity, input.minEntrySizePct, 0);
   const maxPct =
-    equity !== null && positiveFinite(input.maxEntrySizePct)
-      ? equity * input.maxEntrySizePct
-      : null;
-  const minTicket = Math.max(staticMin, minPct);
-  const maxEntry = maxPct === null ? staticMax : Math.min(staticMax, maxPct);
+    equity === null || !positiveFinite(input.maxEntrySizePct)
+      ? null
+      : equity * input.maxEntrySizePct;
+  const minTicket = Math.max(staticFloor.min, minPct);
+  const maxEntry =
+    maxPct === null ? input.maxEntrySizeUsd : Math.min(input.maxEntrySizeUsd, maxPct);
   return {
     minTicket,
     maxEntry,
-    minPctBinding: minPct > staticMin,
-    maxPctBinding: maxPct !== null && maxPct < staticMax,
+    minPctBinding: minPct > staticFloor.min,
+    minFloorBinding: staticFloor.floorBinding,
+    maxPctBinding: maxPct !== null && maxPct < input.maxEntrySizeUsd,
     equity,
   };
 }
@@ -124,6 +143,9 @@ function resolveTicketBounds(input: MinTicketCapInput): ResolvedTicketBounds | n
 function minimumLabel(input: MinTicketCapInput, bounds: ResolvedTicketBounds): string {
   if (bounds.minPctBinding && positiveFinite(input.minEntrySizePct)) {
     return `MIN_ENTRY_SIZE_PCT ${pct(input.minEntrySizePct)} (${usd(bounds.minTicket)})`;
+  }
+  if (bounds.minFloorBinding) {
+    return `ENTRY_SIZE_FLOOR_USD ${usd(bounds.minTicket)}`;
   }
   return `MIN_ENTRY_SIZE_USD ${usd(bounds.minTicket)}`;
 }
@@ -160,6 +182,15 @@ function lowerUsdRemedy(minEntrySizeUsd: number | undefined, bindingCapUsd: numb
   return `lower MIN_ENTRY_SIZE_USD from ${usd(minEntrySizeUsd)} to at most ${usdAtMost(bindingCapUsd)}`;
 }
 
+function lowerFloorRemedy(
+  entrySizeFloorUsd: number | undefined,
+  bindingCapUsd: number,
+): string | null {
+  if (entrySizeFloorUsd === undefined || !positiveFinite(entrySizeFloorUsd)) return null;
+  if (entrySizeFloorUsd <= bindingCapUsd) return null;
+  return `lower ENTRY_SIZE_FLOOR_USD from ${usd(entrySizeFloorUsd)} to at most ${usdAtMost(bindingCapUsd)}`;
+}
+
 function lowerMinimumRemedies(
   input: MinTicketCapInput,
   bounds: ResolvedTicketBounds,
@@ -167,9 +198,15 @@ function lowerMinimumRemedies(
 ): string[] {
   const remedies = [
     lowerPctRemedy(input.minEntrySizePct, bounds.equity, bindingCapUsd),
+    lowerFloorRemedy(input.entrySizeFloorUsd, bindingCapUsd),
     lowerUsdRemedy(input.minEntrySizeUsd, bindingCapUsd),
   ].filter((remedy): remedy is string => remedy !== null);
   if (remedies.length > 0) return remedies;
+  if (bounds.minFloorBinding) {
+    return [
+      `lower ENTRY_SIZE_FLOOR_USD from ${usd(bounds.minTicket)} to at most ${usdAtMost(bindingCapUsd)}`,
+    ];
+  }
   return [
     `lower MIN_ENTRY_SIZE_USD from ${usd(bounds.minTicket)} to at most ${usdAtMost(bindingCapUsd)}`,
   ];
@@ -420,6 +457,33 @@ function hotWindowDepthConflict(input: EntryCapConflictInput): EntryCapConflict 
   };
 }
 
+function openPositionsConflict(
+  input: EntryCapConflictInput,
+  bounds: ResolvedTicketBounds,
+): EntryCapConflict | null {
+  const maxOpenPositions = input.maxOpenPositions;
+  if (!positiveFinite(maxOpenPositions)) return null;
+  if (!positiveFinite(bounds.minTicket)) return null;
+  if (!nonNegativeFinite(input.equityUsd)) return null;
+  const equity = input.equityUsd;
+  const required = maxOpenPositions * bounds.minTicket;
+  if (!(required > equity)) return null;
+  const maxAffordableSlots = Math.max(0, Math.floor(equity / bounds.minTicket));
+  const maxTicketPerSlot = equity / maxOpenPositions;
+  return {
+    code: "min-ticket-open-positions",
+    message:
+      `MAX_OPEN_POSITIONS ${maxOpenPositions} × ${minimumLabel(input, bounds)} = ${usd(required)} > ` +
+      `equity ${usd(equity)} — only ${maxAffordableSlots}/${Math.floor(maxOpenPositions)} slots are fundable ` +
+      "at the effective minimum ticket; later slots starve; needs operator approval to change",
+    recommendations: [
+      `raise equity to at least ${usdAtLeast(required)} (from ${usd(equity)}) to fund ${Math.floor(maxOpenPositions)} slots`,
+      `lower MAX_OPEN_POSITIONS from ${Math.floor(maxOpenPositions)} to at most ${maxAffordableSlots > 0 ? maxAffordableSlots : 1}`,
+      ...lowerMinimumRemedies(input, bounds, maxTicketPerSlot),
+    ],
+  };
+}
+
 function mintAuthorityRunnerConflict(
   input: EntryCapConflictInput,
   minTicket: number,
@@ -460,6 +524,7 @@ export function diagnoseEntryCapConflicts(input: EntryCapConflictInput): EntryCa
   }
   conflicts.push(
     diagnoseMinTicketCap(input),
+    openPositionsConflict(input, bounds),
     hotWindowConflict(input, bounds.minTicket, bounds),
     launchConflict(input, bounds.minTicket, bounds),
     mintAuthorityRunnerConflict(input, bounds.minTicket, bounds),

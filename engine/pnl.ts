@@ -1,4 +1,5 @@
 import { positivePriceOrNull } from "./types.js";
+import { liveCloseCostsUsd, paperCloseCostsUsd } from "./fee-capture.js";
 
 // ─── Per-position PnL accounting (pure functions) ────────────────────────────
 //
@@ -39,6 +40,52 @@ export interface PositionAnalyticsInput {
   readonly openedAtMs: number;
   /** Start of the current out-of-range stint (ms); null when in range. */
   readonly outOfRangeSinceMs: number | null;
+  /**
+   * Realized lifetime in-range milliseconds from position metadata (updated
+   * by trackPositionRange, reset on range-establishing rebalance). Null/absent
+   * on legacy rows -> legacy OOR-stint approximation.
+   */
+  readonly inRangeMs?: number | null | undefined;
+  /** Realized lifetime tracked milliseconds alongside `inRangeMs`. */
+  readonly trackedRangeMs?: number | null | undefined;
+  /**
+   * Cost model for the estimated close cost (live vs paper). Absent = no
+   * modeled close cost (estimatedCloseCostUsd 0, netIfClosed = unrealized).
+   * Flat optional cost fields below are accepted as an alternative shape.
+   */
+  readonly closeCosts?: PositionCloseCostInput | undefined;
+  readonly paperTrading?: boolean | undefined;
+  readonly swapCostPct?: number | undefined;
+  readonly harvestCostUsd?: number | undefined;
+  readonly conversionCostPct?: number | undefined;
+  readonly txCostUsd?: number | undefined;
+}
+
+function resolveAnalyticsCloseCosts(
+  input: PositionAnalyticsInput,
+): PositionCloseCostInput | undefined {
+  if (input.closeCosts !== undefined) return input.closeCosts;
+  if (input.paperTrading === undefined) return undefined;
+  return {
+    paperTrading: input.paperTrading,
+    swapCostPct: input.swapCostPct ?? 0.005,
+    harvestCostUsd: input.harvestCostUsd ?? 0.01,
+    conversionCostPct: input.conversionCostPct ?? 0.05,
+    txCostUsd: input.txCostUsd ?? 0.001,
+  };
+}
+
+/** Inputs for modeling the cost a position would pay if closed right now. */
+export interface PositionCloseCostInput {
+  readonly paperTrading: boolean;
+  /** Exit-swap cost fraction (paper round-trip uses it twice; live once). */
+  readonly swapCostPct: number;
+  /** Per-claim harvest cost (USD); accrues with position age. */
+  readonly harvestCostUsd: number;
+  /** Paper conversion haircut on gross fees (fraction). Live ignores it. */
+  readonly conversionCostPct?: number | undefined;
+  /** Per-transaction gas cost (USD). */
+  readonly txCostUsd: number;
 }
 
 export interface PositionAnalytics {
@@ -55,14 +102,18 @@ export interface PositionAnalytics {
   /** currentValue − hodlValue (negative = worse than holding); null as above. */
   readonly ilVsHodlUsd: number | null;
   /**
-   * Approximation: 1 − (current OOR stint / age). Only the current stint is
-   * tracked, so recovered past stints count as in-range time (documented
-   * overestimate for positions that went out of range and came back).
+   * Lifetime time in range (0–100). Uses realized lifetime counters
+   * (`inRangeMs / trackedRangeMs`) when present; legacy rows fall back to
+   * the current-OOR-stint approximation (documented overestimate).
    */
   readonly timeInRangePct: number | null;
   /** Fees / cost basis annualized by position age; null when age or basis is 0. */
   readonly feeAprPct: number | null;
   readonly ageMs: number;
+  /** Modeled cost of closing now (live/paper close-cost model); 0 when no model. */
+  readonly estimatedCloseCostUsd: number;
+  /** unrealizedPnlUsd − estimatedCloseCostUsd (true net-if-closed economics). */
+  readonly netIfClosedPnlUsd: number;
 }
 
 /**
@@ -105,6 +156,59 @@ export function computeTimeInRangePct(
   return ratio * 100;
 }
 
+/**
+ * Time-in-range percent (0–100) for analytics: realized lifetime counters
+ * win when present and observed (`trackedRangeMs > 0`); legacy rows fall
+ * back to the current-OOR-stint approximation.
+ */
+export function resolvePositionTimeInRangePct(
+  input: Pick<PositionAnalyticsInput, "inRangeMs" | "trackedRangeMs" | "outOfRangeSinceMs">,
+  ageMs: number,
+  nowMs: number,
+): number | null {
+  const inRangeMs = input.inRangeMs;
+  const trackedRangeMs = input.trackedRangeMs;
+  if (
+    inRangeMs != null &&
+    trackedRangeMs != null &&
+    Number.isFinite(inRangeMs) &&
+    Number.isFinite(trackedRangeMs) &&
+    trackedRangeMs > 0 &&
+    inRangeMs >= 0
+  ) {
+    return Math.min(100, Math.max(0, (inRangeMs / trackedRangeMs) * 100));
+  }
+  return computeTimeInRangePct(ageMs, input.outOfRangeSinceMs, nowMs);
+}
+
+/** Modeled cost to close one position now, using the live or paper model. */
+export function estimatePositionCloseCostUsd(input: {
+  readonly depositedUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly ageMs: number;
+  readonly closeCosts: PositionCloseCostInput;
+}): number {
+  const ageDays = Math.max(0, input.ageMs) / 86_400_000;
+  if (input.closeCosts.paperTrading) {
+    return paperCloseCostsUsd({
+      positionSizeUsd: input.depositedUsd,
+      ageDays,
+      cumulativeGrossFeesUsd: Math.max(0, input.cumulativeFeesClaimedUsd),
+      swapCostPct: input.closeCosts.swapCostPct,
+      harvestCostUsd: input.closeCosts.harvestCostUsd,
+      conversionCostPct: input.closeCosts.conversionCostPct ?? 0,
+      txCostUsd: input.closeCosts.txCostUsd,
+    });
+  }
+  return liveCloseCostsUsd({
+    positionSizeUsd: input.depositedUsd,
+    ageDays,
+    swapCostPct: input.closeCosts.swapCostPct,
+    harvestCostUsd: input.closeCosts.harvestCostUsd,
+    txCostUsd: input.closeCosts.txCostUsd,
+  });
+}
+
 /** Computes the display analytics for one open or closed position. */
 export function computePositionAnalytics(
   input: PositionAnalyticsInput,
@@ -129,6 +233,17 @@ export function computePositionAnalytics(
           currentPriceUsd,
         )
       : null;
+  const closeCosts = resolveAnalyticsCloseCosts(input);
+  const estimatedCloseCostUsd =
+    closeCosts !== undefined
+      ? estimatePositionCloseCostUsd({
+          depositedUsd: input.depositedUsd,
+          cumulativeFeesClaimedUsd: input.cumulativeFeesClaimedUsd,
+          ageMs,
+          closeCosts,
+        })
+      : 0;
+  const netIfClosedPnlUsd = unrealizedPnlUsd - estimatedCloseCostUsd;
 
   return {
     costBasisUsd: input.depositedUsd,
@@ -138,9 +253,11 @@ export function computePositionAnalytics(
     rewardsClaimedUsd: rewardsUsd,
     hodlValueUsd,
     ilVsHodlUsd: hodlValueUsd != null ? input.currentValueUsd - hodlValueUsd : null,
-    timeInRangePct: computeTimeInRangePct(ageMs, input.outOfRangeSinceMs, nowMs),
+    timeInRangePct: resolvePositionTimeInRangePct(input, ageMs, nowMs),
     feeAprPct: computeFeeAprPct(input.cumulativeFeesClaimedUsd, input.depositedUsd, ageMs),
     ageMs,
+    estimatedCloseCostUsd,
+    netIfClosedPnlUsd,
   };
 }
 

@@ -118,6 +118,7 @@ import {
 } from "./systemone-gate.js";
 import {
   activeShareEstimate,
+  effectiveMinRebalanceNetBenefitUsd,
   expectedEnterProfitUsd,
   resolveEnterDailyFeesUsd,
   liveCloseCostsUsd,
@@ -246,13 +247,26 @@ import {
 import {
   computeEntrySizeUsd,
   computeIdleRedeploySizeUsd,
+  computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
   ENTRY_SIZE_FLOOR_USD,
+  ENTRY_SIZE_TVL_FRACTION,
   isBelowMinTicket,
   splitTwoSidedEntryLegsUsd,
 } from "./entry-sizing.js";
+import {
+  advancePositionRangeStats,
+  DEFAULT_COLD_START_IN_RANGE_PCT,
+  estimateEmpiricalTimeInRange,
+  parsePositionRangeStats,
+  positionRangeStatsMetadataKey,
+  rangeWidthGateCheck,
+  resetPositionRangeStats,
+  timeInRangeFractionFromStats,
+  type PositionRangeStats,
+} from "./range-stats.js";
 import {
   buildSupportRangeEntryMeta,
   evaluateSupportRangeLifecycleExit,
@@ -3027,6 +3041,8 @@ function executePaperEnter(
 interface RotationArmMetadata {
   readonly runner: string;
   readonly at: number;
+  /** Empirical/realized time-in-range fraction captured when the arm was written. */
+  readonly timeInRangePct?: number | undefined;
 }
 
 function parseRotationArm(raw: string): RotationArmMetadata | null {
@@ -3045,13 +3061,28 @@ function parseRotationArm(raw: string): RotationArmMetadata | null {
   }
 }
 
-function rotationArmIsValid(raw: string, deps: RotationArmDeps): boolean {
-  const arm = parseRotationArm(raw);
-  if (arm === null) return false;
+function rotationArmTimeInRangeOk(arm: RotationArmMetadata): boolean {
+  return (
+    arm.timeInRangePct === undefined ||
+    (Number.isFinite(arm.timeInRangePct) && arm.timeInRangePct > 0)
+  );
+}
+
+function rotationArmPassesRunnerGate(arm: RotationArmMetadata, deps: RotationArmDeps): boolean {
   const armFresh = Date.now() - arm.at < (deps.rotationArmMs ?? 1_800_000);
   const runnerStats = deps.poolAprByAddress?.get(arm.runner);
   const runnerApr = runnerStats?.feeAprPct ?? 0;
-  return armFresh && runnerStats?.measured !== false && runnerApr >= (deps.runnerMinFeeApr ?? 500);
+  return (
+    armFresh &&
+    runnerStats?.measured !== false &&
+    runnerApr >= (deps.runnerMinFeeApr ?? 500) &&
+    rotationArmTimeInRangeOk(arm)
+  );
+}
+
+function rotationArmIsValid(raw: string, deps: RotationArmDeps): boolean {
+  const arm = parseRotationArm(raw);
+  return arm !== null && rotationArmPassesRunnerGate(arm, deps);
 }
 
 function checkRotationArm(
@@ -3886,6 +3917,19 @@ function executePaperRebalance(
     const updated = buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd);
     deps.trackedPositions.set(updated.positionId, updated);
     yield* persist(`savePosition ${updated.positionId}`, deps.db.savePosition(updated));
+    // Range-establishing rebalance resets realized lifetime in-range counters.
+    yield* persistMetadataIfSupported(
+      deps.db,
+      positionRangeStatsMetadataKey(updated.positionId),
+      JSON.stringify(resetPositionRangeStats(Date.now())),
+    );
+    if (current.positionId !== updated.positionId) {
+      yield* persistMetadataIfSupported(
+        deps.db,
+        positionRangeStatsMetadataKey(current.positionId),
+        JSON.stringify(resetPositionRangeStats(Date.now())),
+      );
+    }
     // Authorized re-anchor creates a fresh unfilled bid; drop any fill marker
     // from the prior anchor (marker values are also anchor-scoped).
     yield* clearSolBidFillMarkerIfResearch(deps, updated.positionId);
@@ -6839,6 +6883,7 @@ function computePositionNetDailyPct(
   harvestCostUsd: number | undefined,
   conversionCostPct: number | undefined,
   scanIntervalMs: number | undefined,
+  timeInRangePct: number,
 ): number {
   return runnerNetDailyPctAfterCosts({
     fees24hUsd,
@@ -6850,7 +6895,7 @@ function computePositionNetDailyPct(
     swapCostPct: swapCostPct ?? 0.005,
     harvestCostUsd: harvestCostUsd ?? 0.01,
     conversionCostPct: conversionCostPct ?? 0.05,
-    timeInRangePct: 1,
+    timeInRangePct,
     maxExitsPerDay: 86_400_000 / (scanIntervalMs ?? 600_000),
   });
 }
@@ -6940,12 +6985,14 @@ function minTicketCapDetail(
     | "maxEntrySizeUsd"
     | "maxEntrySizePct"
     | "maxPerPoolAllocationPct"
+    | "entrySizeFloorUsd"
     | "minEntrySizeUsd"
     | "minEntrySizePct"
   >,
   equityUsd: number,
 ): string {
   const conflict = diagnoseMinTicketCap({
+    entrySizeFloorUsd: config.entrySizeFloorUsd,
     minEntrySizeUsd: dynamicMinEntrySizeUsd({
       equityUsd,
       minEntrySizeUsd: config.minEntrySizeUsd,
@@ -6988,6 +7035,7 @@ function incumbentNetAprByPositionId(
   >,
   harvestCostUsd: number,
   conversionCostPct: number,
+  timeInRangePctForPosition: (position: PositionRecord) => number,
 ): Map<string, number> {
   const result = new Map<string, number>();
   for (const incumbent of positions) {
@@ -7006,7 +7054,7 @@ function incumbentNetAprByPositionId(
       harvestCostUsd,
       conversionCostPct,
       positionSizeUsd: incumbentSizeUsd,
-      timeInRangePct: 1,
+      timeInRangePct: timeInRangePctForPosition(incumbent),
     });
     if (Number.isFinite(netApr) && netApr >= 0) {
       result.set(incumbent.positionId, netApr);
@@ -7687,6 +7735,19 @@ function executeLiveRebalance(
       }
       deps.trackedPositions.set(updated.positionId, updated);
       yield* persist(`savePosition ${updated.positionId}`, deps.db.savePosition(updated));
+      // Range-establishing rebalance resets realized lifetime in-range counters.
+      yield* persistMetadataIfSupported(
+        deps.db,
+        positionRangeStatsMetadataKey(updated.positionId),
+        JSON.stringify(resetPositionRangeStats(Date.now())),
+      );
+      if (pos.positionId !== updated.positionId) {
+        yield* persistMetadataIfSupported(
+          deps.db,
+          positionRangeStatsMetadataKey(pos.positionId),
+          JSON.stringify(resetPositionRangeStats(Date.now())),
+        );
+      }
       yield* deps.db
         .savePositionEvent({
           id: randomUUID(),
@@ -8427,6 +8488,18 @@ function loadPaperCashLedger(
   });
 }
 
+function clearRebalanceRangeStatsCache(
+  decision: AgentDecision,
+  pos: PositionRecord | undefined,
+  executed: boolean,
+  executionError: string | undefined,
+  cache: Map<string, PositionRangeStats>,
+): void {
+  if (decision.action !== "REBALANCE" || !executed || executionError !== undefined) return;
+  if (pos !== undefined) cache.delete(pos.positionId);
+  if (decision.positionId !== undefined) cache.delete(decision.positionId);
+}
+
 export const program = Effect.gen(function* () {
   const config = yield* ConfigService;
   // Micro-capital SOL-budget overrides (defaults preserve the constants).
@@ -8508,6 +8581,31 @@ export const program = Effect.gen(function* () {
     const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
     if (pos !== null) trackedPositions.set(positionId, pos);
   }
+  // Realized lifetime time-in-range counters (metadata-persisted); hydrated
+  // lazily from the DB on each position's first trackPositionRange cycle.
+  const positionRangeStatsCache = new Map<string, PositionRangeStats>();
+
+  const coldStartInRangePrior = (): number => {
+    const configured = config.expectedProfitColdStartInRangePct;
+    return configured !== undefined && Number.isFinite(configured)
+      ? configured
+      : DEFAULT_COLD_START_IN_RANGE_PCT;
+  };
+
+  const resolveEmpiricalTimeInRangePct = (
+    activeBinSeries: ReadonlyArray<number>,
+    halfWidthBins: number,
+  ): number =>
+    estimateEmpiricalTimeInRange({
+      activeBinSeries,
+      halfWidthBins,
+      coldStartPrior: coldStartInRangePrior(),
+    }).timeInRangePct;
+
+  const resolvePositionRealizedTimeInRangePct = (positionId: string): number | null => {
+    const fraction = timeInRangeFractionFromStats(positionRangeStatsCache.get(positionId));
+    return fraction === null ? null : fraction;
+  };
 
   const entryFailureBackoff = new Map<string, EntryFailureBackoff>();
   // Stale-read guard (2026-12-14): last successful live position-value read
@@ -10675,6 +10773,23 @@ export const program = Effect.gen(function* () {
     readonly positionIds: readonly string[] | undefined;
   }
 
+  function redeployRangeWidthRejectReason(
+    candidate: IdleRedeployCandidate,
+    decision: AgentDecision,
+    effectiveEntryHalfWidth: number,
+  ): string | null {
+    if (decision.positionMode === "launch" || decision.positionMode === "hot-window") return null;
+    const gate = rangeWidthGateCheck({
+      binStep: candidate.pool.binStep,
+      halfWidthBins: effectiveEntryHalfWidth,
+      minRangeHalfWidthPct: config.minRangeHalfWidthPct,
+    });
+    return gate.ok
+      ? null
+      : (gate.reason ??
+          `[range-width] resolved half-width ${effectiveEntryHalfWidth} bins below MIN_RANGE_HALF_WIDTH_PCT ${config.minRangeHalfWidthPct}% — idle redeploy skipped`);
+  }
+
   function dispatchRedeployExecution(
     ctx: RedeployCandidateContext,
     decision: AgentDecision,
@@ -10684,6 +10799,15 @@ export const program = Effect.gen(function* () {
     const { candidate } = ctx;
     return Effect.gen(function* () {
       const plan = resolveRedeployExecutionPlan(ctx, decision);
+      const widthReject = redeployRangeWidthRejectReason(
+        candidate,
+        decision,
+        plan.effectiveEntryHalfWidth,
+      );
+      if (widthReject !== null) {
+        yield* recordRedeploySkip(candidate, ctx.cycleId, widthReject, widthReject);
+        return { verdict: "next", executed: false, executionError: undefined, positionIds: [] };
+      }
       const snapshotId = signalSnapshotId ?? undefined;
       let executed = false;
       let executionError: string | undefined = undefined;
@@ -12230,8 +12354,10 @@ export const program = Effect.gen(function* () {
       );
       const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
+        entrySizeFloorUsd: config.entrySizeFloorUsd,
         minEntrySizeUsd: config.minEntrySizeUsd,
         minEntrySizePct: config.minEntrySizePct,
+        maxOpenPositions: config.maxOpenPositions,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
         maxEntrySizePct: config.maxEntrySizePct,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
@@ -14541,9 +14667,27 @@ export const program = Effect.gen(function* () {
       ): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const inRange = pool.activeBinId >= pos.lowerBinId && pool.activeBinId <= pos.upperBinId;
+          const nowMs = Date.now();
+          let previousRangeStats = positionRangeStatsCache.get(pos.positionId);
+          if (previousRangeStats === undefined) {
+            const raw = yield* db
+              .getMetadata(positionRangeStatsMetadataKey(pos.positionId))
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            previousRangeStats = parsePositionRangeStats(raw) ?? undefined;
+          }
+          const nextRangeStats = advancePositionRangeStats(previousRangeStats ?? null, {
+            nowMs,
+            inRange,
+          });
+          positionRangeStatsCache.set(pos.positionId, nextRangeStats);
+          yield* persistMetadataIfSupported(
+            db,
+            positionRangeStatsMetadataKey(pos.positionId),
+            JSON.stringify(nextRangeStats),
+          );
           if (!inRange) {
             if (pos.outOfRangeSince === null) {
-              pos.outOfRangeSince = Date.now();
+              pos.outOfRangeSince = nowMs;
               yield* alertSvc.sendAlert({
                 type: "position_out_of_range",
                 severity: "critical",
@@ -16958,8 +17102,14 @@ export const program = Effect.gen(function* () {
           const sizeUsd = resolveRunnerSizeUsd(pos.currentValueUsd, pos.depositedUsd);
           const posHalfWidth = resolveRunnerHalfWidth(positionHalfWidth, rangeHalfWidth);
           const floorPct = config.runnerNetFloorPct ?? 1;
+          const stableDailyFees =
+            resolveEnterDailyFeesUsd(datapiStats, pool.tvlUsd, pool.statsSource, pool.fees24hUsd) ??
+            pool.fees24hUsd;
+          const realizedTimeInRange = resolvePositionRealizedTimeInRangePct(pos.positionId);
+          const timeInRangePct =
+            realizedTimeInRange ?? resolveEmpiricalTimeInRangePct(recentBins, posHalfWidth);
           const netPct = computePositionNetDailyPct(
-            pool.fees24hUsd,
+            stableDailyFees,
             pool.tvlUsd,
             sizeUsd,
             posHalfWidth,
@@ -16969,6 +17119,7 @@ export const program = Effect.gen(function* () {
             config.feeCaptureHarvestCostUsd,
             config.feeCaptureConversionCostPct,
             config.scanIntervalMs,
+            timeInRangePct,
           );
           if (netPct < floorPct) {
             return {
@@ -17135,6 +17286,40 @@ export const program = Effect.gen(function* () {
           }
 
           const recommended = recommendRebalanceRange();
+          // Geometric total-width gate (MIN_RANGE_HALF_WIDTH_PCT): refuse a
+          // rebalance whose resolved range is truncated below the requested
+          // coverage (Meteora 70-bin cap on fine-binStep pools).
+          const recommendedHalfWidth = Math.max(
+            0,
+            (recommended.upperBinId - recommended.lowerBinId) / 2,
+          );
+          const widthGate = rangeWidthGateCheck({
+            binStep: pool.binStep,
+            halfWidthBins: recommendedHalfWidth,
+            minRangeHalfWidthPct: config.minRangeHalfWidthPct,
+          });
+          if (!widthGate.ok) {
+            const reason =
+              widthGate.reason ??
+              `[range-width] resolved half-width ${recommendedHalfWidth} bins below MIN_RANGE_HALF_WIDTH_PCT ${config.minRangeHalfWidthPct}% — REBALANCE skipped`;
+            console.info(`[range-width] Holding ${poolAddress} — ${reason}`);
+            yield* audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId,
+                poolAddress,
+                action: "HOLD",
+                confidence: 0,
+                reasoning: reason,
+                metrics,
+                riskResult: { approved: false, reason },
+                executed: false,
+                paperTrading: config.paperTrading,
+                positionId: pos.positionId,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return null;
+          }
           // Directional policy: an up-only lane never chases a falling price
           // into a fresh range (that crystallizes IL into the bleed); the
           // recovery/EXIT gates own the downside path instead.
@@ -17318,8 +17503,13 @@ export const program = Effect.gen(function* () {
             recoveryProb: number,
             netBenefitUsd: number,
           ): AgentDecision | null {
+            const effectiveMinNetBenefitUsd = effectiveMinRebalanceNetBenefitUsd({
+              configuredUsd: config.minRebalanceNetBenefitUsd,
+              pct: config.minRebalanceNetBenefitPct,
+              ticketUsd: pos.currentValueUsd,
+            });
             if (
-              netBenefitUsd <= config.minRebalanceNetBenefitUsd &&
+              netBenefitUsd <= effectiveMinNetBenefitUsd &&
               recoveryProb > config.oorRecoveryForceRebalanceThreshold
             ) {
               return null;
@@ -18878,6 +19068,16 @@ export const program = Effect.gen(function* () {
                 poolFeeAprByAddress,
                 harvestCostUsd,
                 conversionCostPct,
+                (incumbent) => {
+                  const realized = resolvePositionRealizedTimeInRangePct(incumbent.positionId);
+                  if (realized !== null) return realized;
+                  const series = binHistory.get(incumbent.poolAddress) ?? [];
+                  const halfWidth = Math.max(
+                    1,
+                    Math.floor((incumbent.upperBinId - incumbent.lowerBinId) / 2),
+                  );
+                  return resolveEmpiricalTimeInRangePct(series, halfWidth);
+                },
               );
               const worst = lowestAprHeldPosition(
                 Array.from(trackedPositions.values(), (p) => ({
@@ -18901,6 +19101,11 @@ export const program = Effect.gen(function* () {
                 // pool TVL, one proportional capture share, conversion cost
                 // and harvest cost. The selection above and this comparison
                 // now share exactly the same units.
+                const rotationBand = resolveRunnerBandGeometry(config, pool.binStep);
+                const runnerTimeInRangePct = resolveEmpiricalTimeInRangePct(
+                  recentBins,
+                  rotationBand.ok ? rotationBand.halfWidthBins : rangeHalfWidth,
+                );
                 const runnerNetApr = runnerNetAprPct({
                   grossAprPct: poolFeeAprPct,
                   poolTvlUsd: pool.tvlUsd,
@@ -18908,7 +19113,7 @@ export const program = Effect.gen(function* () {
                   harvestCostUsd,
                   conversionCostPct,
                   positionSizeUsd: runnerSizeUsd,
-                  timeInRangePct: 1,
+                  timeInRangePct: runnerTimeInRangePct,
                 });
                 const incumbentNetApr = worst.feeAprPct;
                 const rotationAprMult = resolveRotationAprMult(
@@ -18947,6 +19152,7 @@ export const program = Effect.gen(function* () {
                         runner: poolAddress,
                         at: Date.now(),
                         apr: poolFeeAprPct,
+                        timeInRangePct: runnerTimeInRangePct,
                       }),
                     )
                     .pipe(Effect.catch(() => Effect.void));
@@ -19260,8 +19466,19 @@ export const program = Effect.gen(function* () {
                     )) {
                       return false;
                     }
+                    const entryStableDailyFees =
+                      resolveEnterDailyFeesUsd(
+                        datapiStats,
+                        pool.tvlUsd,
+                        pool.statsSource,
+                        pool.fees24hUsd,
+                      ) ?? pool.fees24hUsd;
+                    const entryTimeInRangePct = resolveEmpiricalTimeInRangePct(
+                      recentBins,
+                      rangeHalfWidth,
+                    );
                     const entryNetPct = computePositionNetDailyPct(
-                      pool.fees24hUsd,
+                      entryStableDailyFees,
                       pool.tvlUsd,
                       launchSizeUsd,
                       rangeHalfWidth,
@@ -19271,6 +19488,7 @@ export const program = Effect.gen(function* () {
                       config.feeCaptureHarvestCostUsd,
                       config.feeCaptureConversionCostPct,
                       config.scanIntervalMs,
+                      entryTimeInRangePct,
                     );
                     if (entryNetPct >= (config.runnerNetFloorPct ?? 1)) return false;
                     yield* audit
@@ -19509,42 +19727,102 @@ export const program = Effect.gen(function* () {
             applyNormalEntryRangeFields(decision, supportRangePlan, poolTaDip, tpRearmPlan);
             rawDecisions.push(decision);
           }
-          return Effect.gen(function* () {
-            tpRearmPlan = yield* loadTpRearmPlan();
-            // Normal-lane sub-cap (AX-I, Lean lane_cap_allows): reserves
-            // global slots for launch/fallen-angel/hot lanes. 0 = unlimited.
-            const normalLaneCap = config.normalLaneMaxOpenPositions ?? 0;
-            if (normalLaneCap > 0) {
+
+          function proposedNormalEntrySizeUsd(): number {
+            if (config.entrySizingMode !== "slot-aware") {
+              return computeEntrySizeUsd({
+                walletBalanceUsd,
+                tvlUsd: pool.tvlUsd,
+                maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
+                floorUsd: entrySizeFloorUsd,
+              });
+            }
+            const currentPoolExposureUsd = openPositions
+              .filter((p) => p.poolAddress === poolAddress)
+              .reduce((sum, p) => sum + p.currentValueUsd, 0);
+            const gasReserveUsd = config.paperTrading
+              ? 0
+              : (Number(solGasReserveLamports) / 1e9) *
+                effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd);
+            return computeSlotAwareEntrySizeUsd({
+              walletBalanceUsd,
+              gasReserveUsd,
+              remainingSlots: Math.max(0, (config.maxOpenPositions ?? 3) - trackedPositions.size),
+              minTicketUsd: minEntrySizeUsdFor(portfolioValueUsd),
+              maxEntryUsd: maxEntrySizeUsdFor(portfolioValueUsd),
+              maxPoolAllocationUsd: Math.max(
+                0,
+                portfolioValueUsd * config.maxPerPoolAllocationPct - currentPoolExposureUsd,
+              ),
+              tvlCapUsd: pool.tvlUsd * ENTRY_SIZE_TVL_FRACTION,
+            });
+          }
+
+          function checkNormalRangeWidthGate(halfWidthBins: number): Effect.Effect<boolean, never> {
+            return Effect.gen(function* () {
+              const gate = rangeWidthGateCheck({
+                binStep: pool.binStep,
+                halfWidthBins,
+                minRangeHalfWidthPct: config.minRangeHalfWidthPct,
+              });
+              if (gate.ok) return false;
+              const reason =
+                gate.reason ??
+                `[range-width] resolved half-width ${halfWidthBins} bins below MIN_RANGE_HALF_WIDTH_PCT ${config.minRangeHalfWidthPct}% — ENTER skipped`;
+              console.info(reason, { pool: poolAddress });
+              yield* audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId,
+                  poolAddress,
+                  action: "ENTER",
+                  confidence: 0,
+                  reasoning: reason,
+                  metrics,
+                  riskResult: { approved: false, reason },
+                  executed: false,
+                  paperTrading: config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              return true;
+            });
+          }
+
+          function checkNormalLaneCap(): Effect.Effect<boolean, never> {
+            return Effect.gen(function* () {
+              // Normal-lane sub-cap (AX-I, Lean lane_cap_allows): reserves
+              // global slots for launch/fallen-angel/hot lanes. 0 = unlimited.
+              const normalLaneCap = config.normalLaneMaxOpenPositions ?? 0;
+              if (normalLaneCap <= 0) return false;
               const openNormal = Array.from(trackedPositions.values()).filter(
                 (p) => !p.positionMode,
               ).length;
-              if (!laneCapAllows(openNormal, normalLaneCap)) {
-                yield* audit
-                  .recordDecision({
-                    timestamp: Date.now(),
-                    cycleId,
-                    poolAddress,
-                    action: "ENTER",
-                    confidence: 0,
-                    reasoning: `[lane-cap] normal lane at cap ${normalLaneCap} (${openNormal} open) — NORMAL_LANE_MAX_OPEN_POSITIONS reached; launch/fallen-angel/hot lanes unaffected`,
-                    metrics,
-                    riskResult: {
-                      approved: false,
-                      reason: `[lane-cap] normal lane ${openNormal}/${normalLaneCap}`,
-                    },
-                    executed: false,
-                    paperTrading: config.paperTrading,
-                  })
-                  .pipe(Effect.catch(() => Effect.void));
-                return true;
-              }
-            }
-            const proposedSizeUsd = computeEntrySizeUsd({
-              walletBalanceUsd,
-              tvlUsd: pool.tvlUsd,
-              maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
-              floorUsd: entrySizeFloorUsd,
+              if (laneCapAllows(openNormal, normalLaneCap)) return false;
+              yield* audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId,
+                  poolAddress,
+                  action: "ENTER",
+                  confidence: 0,
+                  reasoning: `[lane-cap] normal lane at cap ${normalLaneCap} (${openNormal} open) — NORMAL_LANE_MAX_OPEN_POSITIONS reached; launch/fallen-angel/hot lanes unaffected`,
+                  metrics,
+                  riskResult: {
+                    approved: false,
+                    reason: `[lane-cap] normal lane ${openNormal}/${normalLaneCap}`,
+                  },
+                  executed: false,
+                  paperTrading: config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              return true;
             });
+          }
+
+          return Effect.gen(function* () {
+            tpRearmPlan = yield* loadTpRearmPlan();
+            if (yield* checkNormalLaneCap()) return true;
+            const proposedSizeUsd = proposedNormalEntrySizeUsd();
             // Dust-floor early skip: sizing returned below the entry floor
             // (wallet/TVL shares too small) — name THIS reason instead of
             // letting allocation mislabel it "proposed $0 rounds to zero",
@@ -19689,6 +19967,11 @@ export const program = Effect.gen(function* () {
                   allocation: supportRangePlan.allocation,
                 });
               }
+              // Geometric total-width gate (MIN_RANGE_HALF_WIDTH_PCT): the
+              // Meteora 70-bin single-position cap can truncate a requested
+              // coverage floor on fine-binStep pools — skip audited instead
+              // of silently entering an ultra-tight range.
+              if (yield* checkNormalRangeWidthGate(expectedProfitHalfWidthBins)) return true;
               // [expected-profit] normal-lane ENTER must cover a full round
               // trip (entry + exit swaps and txs) over the intended holding
               // period out of STABLE fees — the minimum across Data API
@@ -19724,6 +20007,10 @@ export const program = Effect.gen(function* () {
                           config.minYieldExitAgeMs ?? 43_200_000,
                           config.minRebalanceIntervalMs ?? 86_400_000,
                         )) / DAY_MS;
+                  const expectedTimeInRangePct = resolveEmpiricalTimeInRangePct(
+                    recentBins,
+                    expectedProfitHalfWidthBins,
+                  );
                   const expected = expectedEnterProfitUsd({
                     dailyFeesUsd,
                     positionSizeUsd,
@@ -19736,6 +20023,7 @@ export const program = Effect.gen(function* () {
                     harvestCostUsd: config.feeCaptureHarvestCostUsd,
                     conversionCostPct: config.feeCaptureConversionCostPct,
                     txCostUsd: config.harvestTxCostUsdEst,
+                    timeInRangePct: expectedTimeInRangePct,
                   });
                   if (expected == null || expected > microSol.expectedProfitMinNetUsd) {
                     return false;
@@ -20910,6 +21198,7 @@ export const program = Effect.gen(function* () {
               if (config.autonomousTokenMode === "shadow") return { done: false };
               const probe = resolveExitImpactProbe({
                 lane: decision.positionMode,
+                normalLaneEnabled: config.exitImpactNormalLaneEnabled === true,
                 positionSizeUsd: decision.positionSizeUsd,
                 singleSided: entrySingleSidedSide !== undefined,
                 solFundedQuoteDeposit: solFundedEntryMode && hasNativeSolLeg(pool),
@@ -20999,6 +21288,13 @@ export const program = Effect.gen(function* () {
           const reservedSolLamports = enterPrep.reservedSolLamports;
           commitReservedSolLamports(reservedSolLamports);
           yield* dispatchDecisionExecution();
+          clearRebalanceRangeStatsCache(
+            decision,
+            pos,
+            executed,
+            executionError,
+            positionRangeStatsCache,
+          );
           refundReservedSolLamportsOnSkip(reservedSolLamports, executionSkipped);
           if (decision.action === "EXIT" && executed && executionError === undefined) {
             yield* resolveDecisionExitCooldown();

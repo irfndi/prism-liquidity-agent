@@ -52,6 +52,7 @@ import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-
 import { snapshotPriceDrift } from "../engine/scan-set.js";
 import { exitReasonTag } from "../engine/exit-reason.js";
 import { dynamicMinEntrySizeUsd, isBelowMinTicket } from "../engine/entry-sizing.js";
+import { estimateEmpiricalTimeInRange } from "../engine/range-stats.js";
 
 export { binRangePrices, clmmPositionValue, type BinRangePrices, type ClmmPositionValue };
 
@@ -570,6 +571,8 @@ export interface BacktestConfig {
   /** Expected-profit ENTER gate (BR10): holding override ms + min-net allowance. */
   expectedProfitHoldingMs?: number | undefined;
   expectedProfitMinNetUsd?: number | undefined;
+  /** Cold-start time-in-range prior for the expected-profit gate (fraction < 1). */
+  expectedProfitColdStartInRangePct?: number | undefined;
   minRebalanceIntervalMs?: number | undefined;
   /** Hold-bias suppression for fee/IL + yield-regression exits (live default off). */
   holdBiasEnabled?: boolean;
@@ -1773,11 +1776,17 @@ export function runBacktestFromTicks(
     for (let j = Math.max(0, tickIndex - 11); j <= tickIndex; j++) {
       recentBins.push(ticks[j]!.pool.activeBinId);
     }
+    const empiricalTimeInRange = estimateEmpiricalTimeInRange({
+      activeBinSeries: recentBins,
+      halfWidthBins: effectiveHalfWidth,
+      coldStartPrior: cfg.expectedProfitColdStartInRangePct,
+    });
     return {
       dailyFeesUsd,
       holdingDays: holdingMs / 86_400_000,
       rangeHalfWidthBins: effectiveHalfWidth,
       volatilityStddev: computeBinVolatilityStddev(recentBins),
+      timeInRangePct: empiricalTimeInRange.timeInRangePct,
       swapCostPct: cfg.taRoundTripSwapCostPct,
       harvestCostUsd: cfg.taRoundTripHarvestCostUsd,
       conversionCostPct: cfg.taConversionCostPct,

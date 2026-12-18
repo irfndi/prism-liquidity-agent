@@ -142,6 +142,8 @@ export interface ReplayEvaluationInput {
         readonly holdingDays: number;
         readonly rangeHalfWidthBins: number;
         readonly volatilityStddev: number;
+        /** Explicit empirical/prior time-in-range fraction in [0, 1]. */
+        readonly timeInRangePct: number;
         readonly swapCostPct?: number | undefined;
         readonly harvestCostUsd?: number | undefined;
         readonly conversionCostPct?: number | undefined;
@@ -513,6 +515,7 @@ function resolveExpectedProfitReject(
     harvestCostUsd: ep.harvestCostUsd,
     conversionCostPct: ep.conversionCostPct,
     txCostUsd: ep.txCostUsd,
+    timeInRangePct: ep.timeInRangePct,
   });
   // Mirror live validatedNumber sanitization: non-finite → default 0
   // (a NaN comparison would otherwise block every measurable ENTER).

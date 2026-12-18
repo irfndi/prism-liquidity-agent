@@ -1133,6 +1133,7 @@ describeIf("lean parity", () => {
       harvestCostUsd: 0.01,
       conversionCostPct: 0.05,
       txCostUsd: 0.001,
+      timeInRangePct: 1,
     } as const;
     const roundTripUsd =
       2 * Math.min(1, Math.max(0, params.swapCostPct)) * params.positionSizeUsd +

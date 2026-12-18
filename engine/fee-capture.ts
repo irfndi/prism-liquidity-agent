@@ -839,8 +839,13 @@ export interface ExpectedProfitParams {
   readonly holdingDays: number;
   /** Per-transaction gas cost, USD (entry + exit = 2 txs). */
   readonly txCostUsd: number;
-  /** Expected fraction of time in range, in [0, 1]. */
-  readonly timeInRangePct?: number;
+  /**
+   * Expected fraction of time in range, in [0, 1]. REQUIRED: the old
+   * `?? 1` default priced out-of-range time as full fee accrual and
+   * overstated OOR-heavy ranges. Production callers supply an empirical
+   * estimate or the conservative cold-start prior.
+   */
+  readonly timeInRangePct: number;
   /** Upper bound on exits/day, from the scan cadence. */
   readonly maxExitsPerDay?: number;
 }
@@ -851,12 +856,13 @@ function validExpectedProfitInputs(params: ExpectedProfitParams): boolean {
     params.dailyFeesUsd >= 0 &&
     finitePositive(params.positionSizeUsd) &&
     finitePositive(params.holdingDays) &&
+    params.timeInRangePct !== undefined &&
+    Number.isFinite(params.timeInRangePct) &&
     allFinite([
       params.swapCostPct,
       params.txCostUsd,
       params.harvestCostUsd,
       params.conversionCostPct,
-      params.timeInRangePct,
       params.maxExitsPerDay,
     ])
   );
@@ -889,7 +895,7 @@ export function expectedNetProfitUsd(params: ExpectedProfitParams): number | nul
     swapCostPct: 0,
     harvestCostUsd: params.harvestCostUsd,
     conversionCostPct: params.conversionCostPct,
-    timeInRangePct: params.timeInRangePct ?? 1,
+    timeInRangePct: params.timeInRangePct,
     maxExitsPerDay: params.maxExitsPerDay ?? 86_400_000 / 600_000,
   });
   const roundTrip = 2 * clamp01(swapCostPct) * positionSizeUsd + 2 * Math.max(txCostUsd, 0);
@@ -953,6 +959,8 @@ export function expectedEnterProfitUsd(input: {
   readonly harvestCostUsd: number | undefined;
   readonly conversionCostPct: number | undefined;
   readonly txCostUsd: number | undefined;
+  /** Explicit fraction of time in range in [0, 1] (empirical or cold-start prior). */
+  readonly timeInRangePct: number;
 }): number | null {
   return expectedNetProfitUsd({
     dailyFeesUsd: input.dailyFeesUsd,
@@ -966,7 +974,34 @@ export function expectedEnterProfitUsd(input: {
     harvestCostUsd: input.harvestCostUsd ?? 0.01,
     conversionCostPct: input.conversionCostPct ?? 0.05,
     txCostUsd: input.txCostUsd ?? 0.001,
+    timeInRangePct: input.timeInRangePct,
   });
+}
+
+/** Absolute USD floor for the percentage-scaled rebalance benefit threshold. */
+export const MIN_REBALANCE_NET_BENEFIT_FLOOR_USD = 0.5;
+
+/**
+ * Effective rebalance net-benefit threshold. With `MIN_REBALANCE_NET_BENEFIT_PCT`
+ * off (0/absent) the configured USD threshold is unchanged. When enabled, small
+ * tickets scale down toward `max($0.50, ticketUsd × pct)` while larger tickets
+ * keep the configured USD threshold: `min(configuredUsd, max(0.5, ticket * pct))`.
+ */
+export function effectiveMinRebalanceNetBenefitUsd(input: {
+  readonly configuredUsd: number;
+  readonly pct: number | null | undefined;
+  readonly ticketUsd: number;
+}): number {
+  const configured =
+    Number.isFinite(input.configuredUsd) && input.configuredUsd >= 0 ? input.configuredUsd : 0;
+  const pct =
+    input.pct !== null && input.pct !== undefined && Number.isFinite(input.pct) && input.pct > 0
+      ? input.pct
+      : 0;
+  if (pct <= 0) return configured;
+  const ticket = Number.isFinite(input.ticketUsd) && input.ticketUsd > 0 ? input.ticketUsd : 0;
+  const scaled = Math.max(MIN_REBALANCE_NET_BENEFIT_FLOOR_USD, ticket * pct);
+  return Math.min(configured, scaled);
 }
 
 export interface PaperCloseCostsParams {

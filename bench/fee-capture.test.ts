@@ -758,6 +758,7 @@ describe("expectedNetProfitUsd", () => {
     conversionCostPct: 0.05,
     holdingDays: 1,
     txCostUsd: 0.005,
+    timeInRangePct: 1,
   };
 
   it("is positive for a healthy pool and negative below cost coverage", () => {
@@ -781,6 +782,7 @@ describe("expectedNetProfitUsd", () => {
     expect(expectedNetProfitUsd({ ...base, positionSizeUsd: 0 })).toBeNull();
     expect(expectedNetProfitUsd({ ...base, holdingDays: 0 })).toBeNull();
     expect(expectedNetProfitUsd({ ...base, swapCostPct: Number.NaN })).toBeNull();
+    expect(expectedNetProfitUsd({ ...base, timeInRangePct: Number.NaN })).toBeNull();
   });
 
   it("prices a measured zero as negative (round trip uncovered) — rejects", () => {

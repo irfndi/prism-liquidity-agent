@@ -53,6 +53,7 @@ describe("evaluateReplayPool", () => {
       rangeHalfWidthBins: 1_000,
       volatilityStddev: 0,
       txCostUsd: 300,
+      timeInRangePct: 1,
     };
     const profitAtProposal = expectedEnterProfitUsd({
       ...expectedProfit,
@@ -902,6 +903,7 @@ describe("evaluateReplayPool", () => {
         holdingDays: 1,
         rangeHalfWidthBins: 10,
         volatilityStddev: 0,
+        timeInRangePct: 1,
       },
     });
 
@@ -922,6 +924,7 @@ describe("evaluateReplayPool", () => {
         holdingDays: 1,
         rangeHalfWidthBins: 10,
         volatilityStddev: 0,
+        timeInRangePct: 1,
       },
     });
 
@@ -940,6 +943,7 @@ describe("evaluateReplayPool", () => {
         holdingDays: 1,
         rangeHalfWidthBins: 10,
         volatilityStddev: 0,
+        timeInRangePct: 1,
       },
     });
 
@@ -953,6 +957,7 @@ describe("evaluateReplayPool", () => {
       holdingDays: 1,
       rangeHalfWidthBins: 10,
       volatilityStddev: 0,
+      timeInRangePct: 1,
     };
     const expected = expectedEnterProfitUsd({
       ...ep,
@@ -963,6 +968,7 @@ describe("evaluateReplayPool", () => {
       harvestCostUsd: undefined,
       conversionCostPct: undefined,
       txCostUsd: undefined,
+      timeInRangePct: 1,
     });
     if (expected === null) throw new Error("fixture must be measurable");
 

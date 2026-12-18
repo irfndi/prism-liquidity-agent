@@ -467,8 +467,10 @@ network; with no stranded settlements it is fully offline.`,
               ? summary.totalEquityUsd
               : undefined;
           const entryCapConflicts = diagnoseEntryCapConflicts({
+            entrySizeFloorUsd: config.entrySizeFloorUsd,
             minEntrySizeUsd: config.minEntrySizeUsd,
             minEntrySizePct: config.minEntrySizePct,
+            maxOpenPositions: config.maxOpenPositions,
             maxEntrySizeUsd: config.maxEntrySizeUsd,
             maxEntrySizePct: config.maxEntrySizePct,
             maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,

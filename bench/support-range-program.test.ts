@@ -687,6 +687,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       harvestCostUsd: undefined,
       conversionCostPct: undefined,
       txCostUsd: undefined,
+      timeInRangePct: 0.65,
     };
     const symmetricExpected = expectedEnterProfitUsd({
       ...profitParams,

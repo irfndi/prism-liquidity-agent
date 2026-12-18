@@ -58,6 +58,13 @@ export interface PositionRecord {
    * treat that as unknown. Not persisted.
    */
   valueMarkKnown?: boolean;
+  /**
+   * Runtime-only lifetime range counters hydrated from position metadata
+   * (`position_range_stats:<positionId>`) for analytics/display. Not DB
+   * columns; absent on legacy rows.
+   */
+  inRangeMs?: number | null | undefined;
+  trackedRangeMs?: number | null | undefined;
   tokenXSymbol: string;
   tokenYSymbol: string;
   /** Pool leg mints (base58), persisted for orphan-settlement attribution. */

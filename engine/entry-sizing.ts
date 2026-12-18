@@ -150,6 +150,118 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   return Math.max(maxPositionSize, floorUsd, 0);
 }
 
+export interface SlotAwareEntrySizeInput {
+  readonly walletBalanceUsd: number;
+  /** Liquid USD held back for gas/reserve and never deployable. */
+  readonly gasReserveUsd?: number | null | undefined;
+  /** Remaining portfolio slots (MAX_OPEN_POSITIONS − open positions). */
+  readonly remainingSlots: number;
+  /** Effective minimum ticket; slots below this are never opened. */
+  readonly minTicketUsd: number;
+  /** Hard USD ceiling on one entry. */
+  readonly maxEntryUsd: number;
+  /** Remaining per-pool allocation headroom in USD (optional = unbounded). */
+  readonly maxPoolAllocationUsd?: number | null | undefined;
+  /** 0.5% of pool TVL cap in USD (optional = unbounded). */
+  readonly tvlCapUsd?: number | null | undefined;
+}
+
+function finiteNonNegativeOrInfinity(value: number | null | undefined): number {
+  if (value == null) return Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(value))
+    return value === Number.POSITIVE_INFINITY ? value : Number.POSITIVE_INFINITY;
+  return Math.max(0, value);
+}
+
+/**
+ * Equal-slot small-equity sizing. The legacy wallet-fraction formula halves
+ * the wallet per entry, so on small accounts sequential entries starve later
+ * slots (`$110 / 3 slots / $25 min` used to propose `$44, $33, $16.50 skipped`).
+ * Here the spendable wallet is divided evenly across the slots it can actually
+ * fund, then capped by per-pool allocation, TVL share and the entry ceiling:
+ *
+ *   spendable   = max(0, walletBalanceUsd − gasReserveUsd)
+ *   slotsToFill = min(remainingSlots, floor(spendable / minTicketUsd))
+ *   slotBudget  = spendable / slotsToFill
+ *   size        = min(slotBudget, maxPoolAllocationUsd, tvlCapUsd, maxEntryUsd)
+ *
+ * When the caps leave `size < minTicketUsd` while more than one slot is open,
+ * slotsToFill is reduced and the budget recomputed until the ticket fits (or
+ * one slot remains / returns 0). That turns `$110 / 3 slots / $25 / 40% cap`
+ * into `3 × ~$36.67`, `$60` into `2 × $30`, and `$90 / 4 slots` into `3 × $30`.
+ */
+function hasFiniteSlotSizingCore(input: SlotAwareEntrySizeInput): boolean {
+  return (
+    Number.isFinite(input.walletBalanceUsd) &&
+    Number.isFinite(input.remainingSlots) &&
+    Number.isFinite(input.minTicketUsd) &&
+    Number.isFinite(input.maxEntryUsd)
+  );
+}
+
+function resolveGasReserveUsd(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+function resolveSlotsToFill(spendable: number, remainingSlots: number, minTicket: number): number {
+  if (remainingSlots <= 0 || spendable <= 0) return 0;
+  if (minTicket <= 0) return remainingSlots;
+  return Math.min(remainingSlots, Math.floor(spendable / minTicket));
+}
+
+function resolveEqualSlotSize(args: {
+  readonly spendable: number;
+  readonly slotsToFill: number;
+  readonly minTicket: number;
+  readonly maxEntry: number;
+  readonly maxPoolAllocation: number;
+  readonly tvlCap: number;
+}): number {
+  let slots = args.slotsToFill;
+  while (slots >= 1) {
+    const slotBudget = args.spendable / slots;
+    const size = Math.min(slotBudget, args.maxPoolAllocation, args.tvlCap, args.maxEntry);
+    if (!(size > 0)) return 0;
+    if (size >= args.minTicket || slots === 1) return size < args.minTicket ? 0 : size;
+    slots--;
+  }
+  return 0;
+}
+
+export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
+  if (!hasFiniteSlotSizingCore(input)) return 0;
+  const spendable = Math.max(0, input.walletBalanceUsd - resolveGasReserveUsd(input.gasReserveUsd));
+  const remainingSlots = Math.max(0, Math.floor(input.remainingSlots));
+  const minTicket = Math.max(0, input.minTicketUsd);
+  const maxEntry = Math.max(0, input.maxEntryUsd);
+  const slotsToFill = resolveSlotsToFill(spendable, remainingSlots, minTicket);
+  if (slotsToFill <= 0) return 0;
+  return resolveEqualSlotSize({
+    spendable,
+    slotsToFill,
+    minTicket,
+    maxEntry,
+    maxPoolAllocation: finiteNonNegativeOrInfinity(input.maxPoolAllocationUsd),
+    tvlCap: finiteNonNegativeOrInfinity(input.tvlCapUsd),
+  });
+}
+
+/** Runtime effective min ticket: max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity × MIN_ENTRY_SIZE_PCT). */
+export function effectiveEntryMinTicketUsd(input: {
+  readonly entrySizeFloorUsd: number | null | undefined;
+  readonly minEntrySizeUsd?: number | null | undefined;
+  readonly minEntrySizePct?: number | null | undefined;
+  readonly equityUsd?: number | null | undefined;
+}): number {
+  const floor = nonNegativeFinite(input.entrySizeFloorUsd);
+  const dynamicMin = dynamicMinEntrySizeUsd({
+    equityUsd: input.equityUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+  });
+  return Math.max(floor, dynamicMin);
+}
+
 export interface IdleRedeploySizeInput {
   /** Idle capital detected this cycle (USDC wallet balance live; undeployed paper seed). */
   readonly idleCapitalUsd: number;
