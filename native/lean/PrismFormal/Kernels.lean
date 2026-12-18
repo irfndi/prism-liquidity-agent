@@ -201,11 +201,26 @@ def dynamic_min_ticket_cents (static_min_c equity_c pct_bps : Nat) : Nat :=
   max static_min_c ((equity_c * pct_bps) / 10000)
 
 /-- Dynamic ticket ceiling: min(static ceiling, equity × pct in basis
-points). The static ceiling remains the absolute safety cap; `pct_bps = 0`
-falls through to the ceiling via `min static_max (max equity_c ...)`-style
-callers, while this kernel keeps the percentage cap explicit. -/
+points). The static ceiling remains the absolute safety cap; matching
+`dynamicMaxEntrySizeUsd`, a zero percentage (`pct_bps = 0`) OR zero equity
+(`equity_c = 0`) disables the percentage cap and returns `static_max_c`
+exactly (the host projects non-finite/negative pct or equity to 0). -/
 def dynamic_max_ticket_cents (static_max_c equity_c pct_bps : Nat) : Nat :=
-  min static_max_c ((equity_c * pct_bps) / 10000)
+  match pct_bps, equity_c with
+  | 0, _ => static_max_c
+  | _, 0 => static_max_c
+  | _, _ => min static_max_c ((equity_c * pct_bps) / 10000)
+
+/-- Percentage-ceiling cap on a finalized ENTER size
+(`capEntrySizeToPercentageCeiling` / `capEntrySizeToDynamicMax`): disabled
+when `pct_bps = 0` or `equity_c = 0` (size unchanged), otherwise the size is
+capped to `floor(equity × pct)` cents. Always non-raising and never exceeds
+the enabled percentage ceiling. -/
+def cap_entry_size_pct_c (size_c equity_c pct_bps : Nat) : Nat :=
+  match pct_bps, equity_c with
+  | 0, _ => size_c
+  | _, 0 => size_c
+  | _, _ => min size_c ((equity_c * pct_bps) / 10000)
 
 /-- AX-X exit-impact guard (`exceedsExitImpactPct`): on cent-quantized
 spot/quoted values, blocks when the impact `1 - quoted/spot` is strictly
@@ -215,6 +230,34 @@ quoted value at or above spot saturates the subtraction to 0 and never
 blocks, and a zero spot never blocks (unknown fails open in TS). -/
 def exit_impact_blocks (spot_c quoted_c max_bps : Nat) : Bool :=
   decide (0 < spot_c) && decide (max_bps * spot_c < (spot_c - quoted_c) * 10000)
+
+/-- Quoted settlement-sale shortfall in basis points:
+`max(0, (spot - quoted) / spot) × 10000`, floored. A zero spot
+(unpriceable leg) returns 0 — the guard stays blind/fail-open, matching
+`settlementQuoteShortfallPct`. -/
+def settlement_shortfall_bps (spot_c quoted_c : Nat) : Nat :=
+  match spot_c with
+  | 0 => 0
+  | _ + 1 => ((spot_c - quoted_c) * 10000) / spot_c
+
+/-- Settlement shortfall guard comparison `shortfall > max_bps`, exact in Nat
+on cent-quantized spot/quoted values (a zero spot never blocks; fail-open). -/
+def settlement_shortfall_blocks (spot_c quoted_c max_bps : Nat) : Bool :=
+  decide (0 < spot_c) && decide (max_bps * spot_c < (spot_c - quoted_c) * 10000)
+
+/-- Dyadic settlement probe chunk: `amount / divisor` (BigInt floor division
+in `dyadicSaleProbe`). Divisors are 2, 4, 8 (½, ¼, ⅛). -/
+def dyadic_chunk (amount divisor : Nat) : Nat := amount / divisor
+
+/-- Remainder after a dyadic chunk; conservation is `chunk + remainder = amount`. -/
+def dyadic_remainder (amount divisor : Nat) : Nat := amount - amount / divisor
+
+/-- A dyadic probe chunk is usable only when positive, strictly smaller than
+the full amount, and different from the previous chunk (`isUsableProbeChunk`;
+the ⅛ dust floor is the last quotable probe, so a tiny remainder never
+strands tokens when a smaller chunk is still vendible). -/
+def probe_chunk_usable (chunk amount previous : Nat) : Bool :=
+  decide (0 < chunk) && decide (chunk < amount) && decide (chunk ≠ previous)
 
 /-- AX-X scan-cycle budget: held pools are always evaluated; a zero budget is
 off; otherwise a new pool skips once elapsed time reaches the budget. -/
@@ -383,6 +426,22 @@ def lane_conf (measured : Bool) (ratio_milli base_milli slope_milli cap_milli : 
   match measured with
   | true => min (base_milli + round_div (ratio_milli * slope_milli) 1000) cap_milli
   | false => base_milli
+
+/-- `feeScoreTerm` in thousandths of a score point: measured fees only, ratio
+capped at `MAX_FEE_IL_RATIO` = 20 (20000 milli), weight in milli. A modeled or
+fabricated ratio (`fees_measured = false`, gecko/heuristic) contributes 0 and
+never votes in either direction. -/
+def fee_score_term_milli (fees_measured : Bool) (ratio_milli weight_milli : Nat) : Nat :=
+  match fees_measured with
+  | false => 0
+  | true => (min ratio_milli 20000 * weight_milli) / 1000
+
+/-- Weighted entry score in milli with the fee-term provenance gate: the host
+supplies the measured non-fee terms as `base_milli`; the kernel owns the
+unknown-fee exclusion (`feeScoreTerm = 0` when unmeasured). -/
+def weighted_entry_score_milli
+    (fees_measured : Bool) (ratio_milli weight_milli base_milli : Nat) : Nat :=
+  base_milli + fee_score_term_milli fees_measured ratio_milli weight_milli
 
 /-! ## Equity trailing stop (money in CENTS, fractions in MILLI) -/
 
@@ -670,6 +729,44 @@ projects a floored TS config to Nat, so ≤ 0 arrives as 0); otherwise trips
 iff the newest-first priced-loss streak reaches the configured count. -/
 def consec_trip (max_losses : Nat) (obs : List Nat) : Bool :=
   decide (0 < max_losses) && decide (max_losses ≤ consec_streak obs)
+
+/-- Low-yield exit cooldown in ms, matching `computeLowYieldCooldownMs`:
+`enabled = false` or unknown density (`density_known = false`) returns the
+static `oor_ms`; an inverted/collapsed band (`high ≤ low`) or a floor not
+strictly below static (`oor_ms ≤ min_ms`) also returns `oor_ms` (never
+normalize/swap the band); at/above `high` returns `min_ms`; at/below `low`
+returns `oor_ms`; between interpolates linearly, floored. Densities share the
+same integer unit (e.g. millionths of fee/TVL per day, host-projected). -/
+def cooldown_low_yield_ms
+    (enabled density_known : Bool)
+    (density oor_ms min_ms high low : Nat) : Nat :=
+  if !enabled || !density_known then oor_ms
+  else if high ≤ low || oor_ms ≤ min_ms then oor_ms
+  else if high ≤ density then min_ms
+  else if density ≤ low then oor_ms
+  else oor_ms - ((density - low) * (oor_ms - min_ms)) / (high - low)
+
+/-- Exit cooldown duration in ms, matching `computeCooldownForExit`: OOR exits
+escalate from `oor_ms` to `repeat_ms` once `consecutive_oor_exits + 1` reaches
+`max_exits` (zero threshold escalates immediately, as in TS); low-yield exits
+use the fee-density band. -/
+def cooldown_ms
+    (is_oor : Bool) (consecutive_oor_exits : Nat)
+    (oor_ms repeat_ms max_exits : Nat)
+    (fee_density_enabled density_known : Bool)
+    (density min_ms high low : Nat) : Nat :=
+  match is_oor with
+  | true =>
+      if max_exits ≤ consecutive_oor_exits + 1 then repeat_ms else oor_ms
+  | false =>
+      cooldown_low_yield_ms fee_density_enabled density_known density oor_ms min_ms high low
+
+/-- The `consecutive_oor_exits` value an exit persists (`nextOorExitCount`):
+only an OOR exit advances the escalation counter; low-yield preserves it. -/
+def next_oor_exit_count (is_oor : Bool) (existing : Nat) : Nat :=
+  match is_oor with
+  | true => existing + 1
+  | false => existing
 
 /-- Observable pin: the runaway fee/IL evolution pins to the ceiling. -/
 def main_pin : Nat := clamp_thr 1392 30 300

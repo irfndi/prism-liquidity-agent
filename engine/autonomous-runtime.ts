@@ -1103,7 +1103,17 @@ export function settlementQuoteShortfallPct(input: {
 }
 
 /** Probe divisors after the full quote: 1/2, 1/4, then the 1/8 dust floor. */
-const SETTLEMENT_IMPACT_PROBE_DIVISORS = [2, 4, 8] as const;
+export const SETTLEMENT_IMPACT_PROBE_DIVISORS = [2, 4, 8] as const;
+
+/** Dyadic probe chunk: floor-division of the sale amount (`amount / divisor`). */
+export function settlementProbeChunk(amountAtomic: bigint, divisor: number): bigint {
+  return amountAtomic / BigInt(divisor);
+}
+
+/** Re-queued remainder after a dyadic chunk; `chunk + remainder === amount`. */
+export function settlementProbeRemainder(amountAtomic: bigint, chunkAtomic: bigint): bigint {
+  return amountAtomic - chunkAtomic;
+}
 
 /** Guard threshold in percent, or null when the guard is off for this caller. */
 function settlementImpactThresholdPct(input: SettlementProcessorInput): number | null {
@@ -1149,7 +1159,11 @@ function trySettlementQuote(
  * pinned fail-closed on unquotable sizes, amounts untouched).
  */
 /** A dyadic probe chunk is usable only when it strictly shrinks the sale. */
-function isUsableProbeChunk(chunkAtomic: bigint, amountAtomic: bigint, previous: bigint): boolean {
+export function isUsableProbeChunk(
+  chunkAtomic: bigint,
+  amountAtomic: bigint,
+  previous: bigint,
+): boolean {
   return chunkAtomic > 0n && chunkAtomic < amountAtomic && chunkAtomic !== previous;
 }
 
@@ -1212,7 +1226,7 @@ function dyadicSaleProbe(
     let floorProbe: SettlementSaleProbe | null = null;
     let previousChunk = amountAtomic;
     for (const divisor of SETTLEMENT_IMPACT_PROBE_DIVISORS) {
-      const chunkAtomic = amountAtomic / BigInt(divisor);
+      const chunkAtomic = settlementProbeChunk(amountAtomic, divisor);
       if (!isUsableProbeChunk(chunkAtomic, amountAtomic, previousChunk)) continue;
       previousChunk = chunkAtomic;
       const attempt = yield* trySettlementQuote(ops, job, chunkAtomic, input.maxSwapSlippageBps);
@@ -1290,7 +1304,7 @@ function queueSettlementChunkRemainder(
   amountAtomic: bigint,
   sale: SettlementSaleProbe,
 ): Effect.Effect<void, never> {
-  const remainderAtomic = amountAtomic - sale.chunkAtomic;
+  const remainderAtomic = settlementProbeRemainder(amountAtomic, sale.chunkAtomic);
   const remainder: SettlementJobRecord = {
     ...job,
     id: randomUUID(),

@@ -106,7 +106,7 @@ Init ==
   /\ finalAction = ApplySupervisedGate
 
 \* Single-shot decision: every observation is explored from Init, and Next
-\* only applies the policy. (A stutter keeps TLC from reporting a deadlock.)
+\* only applies the policy. (A stutter keeps everystate from reporting a deadlock.)
 Next ==
   /\ decision' = Choose
   /\ heldForApproval' = ShouldHoldForSupervisedApproval

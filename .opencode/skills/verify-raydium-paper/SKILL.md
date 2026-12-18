@@ -95,8 +95,11 @@ Pass:
   isolation including failed-close capacity skip and missing-observation
   timebox, spawned CLI report).
 
-Read every TLA+ result with the pstack `/statechart` skill when diagnosing a
-violation; it renders the shortest counterexample path in plain words.
+Read every TLA+ result with everystate's native diagnostics (zero Java):
+`node_modules/.bin/everystate -json -config native/tla/RaydiumPaperFixed.cfg native/tla/RaydiumPaper.tla`
+prints the result/counterexample as one JSON object, and
+`-dump projected:VAR <out>` writes the reachable state graph projected on a
+variable (for example `openPools`, `realizedUsd`, `cash`) as JSON.
 
 ## If it fails
 
@@ -187,6 +190,6 @@ Revert scratch breaks and re-run the command above.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `raydium_*` kernels, 52 laws, 54 parity vectors                                                                                                                                                                                                                                                              |
 | `bench/raydium-paper-service.test.ts`, `bench/raydium-paper-e2e.test.ts`, `bench/raydium-paper-cli.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, CLI formatting)                                                                                                                                                                                  |
 
-Last confirmed in sync after the PR #456 review-fix pass. Move that marker
-forward only after re-running the check and reading the cited code/TLA/Lean
-sources to confirm the models still describe them.
+Last confirmed in sync at commit: `085e9e8`. Move that marker forward only
+after re-running the check and reading the cited code/TLA/Lean sources to
+confirm the models still describe them.

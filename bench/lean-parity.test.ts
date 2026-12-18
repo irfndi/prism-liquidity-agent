@@ -24,6 +24,7 @@ import {
   MIN_FEE_IL_EVOLVED_MAX,
   MAX_FEE_IL_RATIO,
   laneCapAllows,
+  weightedEntryScore,
 } from "../engine/strategy-service.js";
 import {
   isTaExhausted,
@@ -37,7 +38,16 @@ import {
 import { paperCloseCostsUsd } from "../engine/fee-capture.js";
 import { USDC_MINT } from "../engine/constants.js";
 import { computeNetRealizedPnlUsd, hasMeasuredEntryOverhead } from "../engine/pnl.js";
-import { ledgerPricingUnresolved } from "../engine/program.js";
+import {
+  applyEntryPercentageCeiling,
+  ledgerPricingUnresolved,
+  shouldHoldForSupervisedApproval,
+} from "../engine/program.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import {
+  rollingRealizedPnlHaltedFromCloses,
+  trailingRealizedPnlSumUsd,
+} from "../engine/pnl-halt.js";
 import {
   computeTrailingDrawdown,
   launchEquityTakeProfitTriggered,
@@ -67,7 +77,14 @@ import {
   type RaydiumPaperPositionRecord,
 } from "../engine/types.js";
 import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
-import { evaluateVenueLiveGate } from "../engine/venue-execution.js";
+import {
+  computeVenueRealizedUsd,
+  evaluateVenueLiveGate,
+  positionClosable,
+} from "../engine/venue-execution.js";
+import { VENUE_CAPABILITIES, venueById, venueByProgramId } from "../engine/venue.js";
+import { rebalanceAllowedForVenue } from "../engine/venue-math.js";
+import { paperFeeAccrualIsClaimable } from "../engine/venue-paper.js";
 import { createRaydiumClmmLiveAdapter } from "../engine/raydium-clmm-live.js";
 import {
   FAKE_MINT_A,
@@ -88,8 +105,20 @@ import {
   type RiskConfig,
 } from "../engine/risk-service.js";
 import type { RiskContext, RiskResult } from "../engine/services.js";
-import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
-import { isBelowMinTicket } from "../engine/entry-sizing.js";
+import {
+  ENTRY_SIZE_FLOOR_USD,
+  dynamicMaxEntrySizeUsd,
+  dynamicMinEntrySizeUsd,
+  isBelowMinTicket,
+} from "../engine/entry-sizing.js";
+import {
+  SETTLEMENT_IMPACT_PROBE_DIVISORS,
+  isUsableProbeChunk,
+  settlementProbeChunk,
+  settlementProbeRemainder,
+  settlementQuoteShortfallPct,
+} from "../engine/autonomous-runtime.js";
+import { computeCooldownForExit, nextOorExitCount } from "../engine/cooldown.js";
 import { computeExitImpactPct, exceedsExitImpactPct } from "../engine/exit-impact.js";
 import {
   FALLING_KNIFE_DROP_PCT,
@@ -3858,6 +3887,479 @@ describeIf("lean parity support-anchored asymmetric range lane", () => {
           expect(runLeanBool(`K.support_range_exit(${args})`)).toBe(verdict.exit);
         }
       }
+    }
+  });
+});
+
+// ── P0 formal-verification wiring + placement kernels ───────────────────────
+describeIf("lean parity formal P0 wiring + placement kernels", () => {
+  const lb = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  const mkMetrics = (
+    provenance: PoolMetrics["provenance"],
+    feeIlRatio: number,
+    overrides: Partial<PoolMetrics> = {},
+  ): PoolMetrics => ({
+    pool: {
+      address: "ParityPool",
+      tokenX: "X",
+      tokenY: "Y",
+      tokenXSymbol: "X",
+      tokenYSymbol: "Y",
+      tvlUsd: 100_000,
+      volume24hUsd: 30_000,
+      fees24hUsd: 300,
+      apr: 0,
+      activeBinId: 5000,
+      binStep: 10,
+      currentPrice: 150,
+      timestamp: 0,
+    },
+    binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+    tvlVelocity: 0,
+    feeIlRatio,
+    volumeAuthenticity: 0.9,
+    binUtilization: 0.6,
+    provenance,
+    binUtilizationKnown: true,
+    farmAprPct: null,
+    netDriftBins: 0,
+    ...overrides,
+  });
+
+  it("dynamic min/max ticket kernels match dynamicMinEntrySizeUsd/dynamicMaxEntrySizeUsd", () => {
+    const vectors = [
+      { equityUsd: 0, minUsd: 10, minPct: 0.1, maxUsd: 500, maxPct: 0.4 },
+      { equityUsd: 60.39, minUsd: 10, minPct: 0.1, maxUsd: 500, maxPct: 0.4 },
+      { equityUsd: 1000, minUsd: 10, minPct: 0.1, maxUsd: 500, maxPct: 0.4 },
+      { equityUsd: 2000, minUsd: 10, minPct: 0.1, maxUsd: 500, maxPct: 0.4 },
+      { equityUsd: 60.39, minUsd: 25, minPct: 0, maxUsd: 25, maxPct: 0 },
+      { equityUsd: 100, minUsd: 0, minPct: 0.25, maxUsd: 100, maxPct: 0.25 },
+      { equityUsd: Number.POSITIVE_INFINITY, minUsd: 10, minPct: 0.1, maxUsd: 500, maxPct: 0.4 },
+    ] as const;
+    for (const v of vectors) {
+      const tsMin = dynamicMinEntrySizeUsd({
+        equityUsd: v.equityUsd,
+        minEntrySizeUsd: v.minUsd,
+        minEntrySizePct: v.minPct,
+      });
+      const tsMax = dynamicMaxEntrySizeUsd({
+        equityUsd: v.equityUsd,
+        maxEntrySizeUsd: v.maxUsd,
+        maxEntrySizePct: v.maxPct,
+      });
+      const equityC = Number.isFinite(v.equityUsd) ? Math.round(v.equityUsd * 100) : 0;
+      const minC = Math.round(v.minUsd * 100);
+      const maxC = Math.round(v.maxUsd * 100);
+      const minBps = Math.round(v.minPct * 10_000);
+      const maxBps = Math.round(v.maxPct * 10_000);
+      // Kernel floors Nat cents; TS returns float dollars. Compare the floored
+      // cent projections (exact on every vector except the documented 60.39*0.4
+      // floor band: 24.156 -> 2415 cents).
+      expect(runLeanNat(`K.dynamic_min_ticket_cents(${minC}n, ${equityC}n, ${minBps}n)`)).toBe(
+        BigInt(Math.floor(tsMin * 100 + 1e-9)),
+      );
+      expect(runLeanNat(`K.dynamic_max_ticket_cents(${maxC}n, ${equityC}n, ${maxBps}n)`)).toBe(
+        BigInt(Math.floor(tsMax * 100 + 1e-9)),
+      );
+    }
+  });
+
+  it("percentage ceiling cap matches applyEntryPercentageCeiling (non-raising)", () => {
+    const vectors = [
+      { size: 60, equity: 100, pct: 0.25 },
+      { size: 10, equity: 100, pct: 0.25 },
+      { size: 100, equity: 0, pct: 0.25 },
+      { size: 100, equity: 100, pct: 0 },
+      { size: 40, equity: 1000, pct: 0.4 },
+      { size: 500, equity: 1000, pct: 0.4 },
+      { size: 500, equity: 2000, pct: 0.4 },
+    ] as const;
+    for (const v of vectors) {
+      const capped = applyEntryPercentageCeiling(v.size, v.equity, v.pct);
+      expect(capped).toBeLessThanOrEqual(v.size);
+      expect(
+        runLeanNat(
+          `K.cap_entry_size_pct_c(${Math.round(v.size * 100)}n, ${Math.round(v.equity * 100)}n, ${Math.round(v.pct * 10_000)}n)`,
+        ),
+      ).toBe(BigInt(Math.floor(capped * 100 + 1e-9)));
+    }
+  });
+
+  it("supervisedHold matches shouldHoldForSupervisedApproval across modes/actions", () => {
+    const modes = ["autonomous", "supervised"] as const;
+    const actions = ["ENTER", "REBALANCE", "EXIT", "HOLD"] as const;
+    for (const mode of modes) {
+      for (const approved of [false, true]) {
+        for (const action of actions) {
+          const ts = shouldHoldForSupervisedApproval(mode, approved, action);
+          expect(runLeanBool(`K.supervisedHold("${mode}", ${lb(approved)}, "${action}")`)).toBe(ts);
+        }
+      }
+    }
+  });
+
+  it("entryRangeCompatible matches resolveEntryRangeSupport across modes", () => {
+    const rangeVectors = [
+      { active: -269, lower: -282, upper: -272 },
+      { active: 5000, lower: 4980, upper: 5020 },
+      { active: 4970, lower: 4980, upper: 5020 },
+      { active: 5030, lower: 4980, upper: 5020 },
+      { active: 5000, lower: 5000, upper: 5020 },
+      { active: 5000, lower: 4980, upper: 5000 },
+    ] as const;
+    const modeVectors = [
+      { mode: 1, forcedSide: "y" as const, depositX: 0n, depositY: 1n },
+      { mode: 2, forcedSide: "x" as const, depositX: 1n, depositY: 0n },
+      { mode: 0, forcedSide: undefined, depositX: 1n, depositY: 1n },
+      { mode: 3, forcedSide: undefined, depositX: 0n, depositY: 1n },
+      { mode: 4, forcedSide: undefined, depositX: 1n, depositY: 0n },
+    ] as const;
+    for (const m of modeVectors) {
+      for (const r of rangeVectors) {
+        const ts = resolveEntryRangeSupport({
+          activeBinId: r.active,
+          lowerBinId: r.lower,
+          upperBinId: r.upper,
+          depositXAtomic: m.depositX,
+          depositYAtomic: m.depositY,
+          forcedSide: m.forcedSide,
+        }).ok;
+        expect(
+          runLeanBool(`K.entryRangeCompatible(${m.mode}n, ${r.active}n, ${r.lower}n, ${r.upper}n)`),
+        ).toBe(ts);
+      }
+    }
+  });
+
+  it("halt_armed_since matches rollingRealizedPnlHaltedFromCloses incl. override baseline", () => {
+    const vectors = [
+      {
+        closes: [{ realizedPnlUsd: -1.2, closedAt: 200 }],
+        window: 3,
+        threshold: -1.0,
+        sinceMs: undefined,
+      },
+      {
+        closes: [
+          { realizedPnlUsd: -2.0, closedAt: 300 },
+          { realizedPnlUsd: null, closedAt: 250 },
+        ],
+        window: 3,
+        threshold: -1.0,
+        sinceMs: undefined,
+      },
+      {
+        closes: [
+          { realizedPnlUsd: -5, closedAt: 300 },
+          { realizedPnlUsd: -5, closedAt: 100 },
+        ],
+        window: 3,
+        threshold: -1.0,
+        sinceMs: 200,
+      },
+      {
+        closes: [{ realizedPnlUsd: -5, closedAt: 100 }],
+        window: 3,
+        threshold: -1.0,
+        sinceMs: 200,
+      },
+      { closes: [], window: 3, threshold: -1.0, sinceMs: undefined },
+      {
+        closes: [
+          { realizedPnlUsd: -0.5, closedAt: 300 },
+          { realizedPnlUsd: -0.5, closedAt: 200 },
+        ],
+        window: 1,
+        threshold: -0.75,
+        sinceMs: undefined,
+      },
+    ] as const;
+    for (const v of vectors) {
+      const options = v.sinceMs === undefined ? undefined : { sinceClosedAtMs: v.sinceMs };
+      const closes = v.closes.map((c) => ({
+        realizedPnlUsd: c.realizedPnlUsd,
+        closedAt: c.closedAt,
+      }));
+      const ts = rollingRealizedPnlHaltedFromCloses(closes, v.window, v.threshold, options);
+      const sum = trailingRealizedPnlSumUsd(closes, v.window, options);
+      const hasPost = sum !== null;
+      const neg = sum !== null && sum < 0;
+      const mag = sum === null ? 0 : Math.round(Math.abs(sum) * 100);
+      const thresholdMag = Math.round(Math.abs(v.threshold) * 100);
+      expect(
+        runLeanBool(`K.halt_armed_since(${lb(hasPost)}, ${lb(neg)}, ${mag}n, ${thresholdMag}n)`),
+      ).toBe(ts);
+    }
+  });
+
+  it("enter_gate / mark_exit_fires match measured-provenance AND gates", () => {
+    const provenances = ["datapi", "geckoterminal", "heuristic", "unknown"] as const;
+    for (const provenance of provenances) {
+      const m = mkMetrics(provenance, 2.5, { volumeAuthenticity: 0.9 });
+      const enterTs = hasMeasuredFees(m) && m.feeIlRatio > 1.2;
+      expect(
+        runLeanBool(`K.enter_gate(${lb(hasMeasuredFees(m))}, ${lb(m.feeIlRatio > 1.2)})`),
+      ).toBe(enterTs);
+      const volEnterTs = hasMeasuredVolume(m) && m.volumeAuthenticity > 0.8;
+      expect(
+        runLeanBool(`K.enter_gate(${lb(hasMeasuredVolume(m))}, ${lb(m.volumeAuthenticity > 0.8)})`),
+      ).toBe(volEnterTs);
+      const exitTs = hasMeasuredFees(m) && m.feeIlRatio < 0.5;
+      expect(
+        runLeanBool(`K.mark_exit_fires(${lb(hasMeasuredFees(m))}, ${lb(m.feeIlRatio < 0.5)})`),
+      ).toBe(exitTs);
+      const lowVol = mkMetrics(provenance, 2.5, { volumeAuthenticity: 0.4 });
+      const volExitTs = hasMeasuredVolume(lowVol) && lowVol.volumeAuthenticity < 0.7;
+      expect(
+        runLeanBool(
+          `K.mark_exit_fires(${lb(hasMeasuredVolume(lowVol))}, ${lb(lowVol.volumeAuthenticity < 0.7)})`,
+        ),
+      ).toBe(volExitTs);
+    }
+  });
+
+  it("venue capability/fee/lock kernels match real venue modules", () => {
+    for (const cap of VENUE_CAPABILITIES) {
+      expect(
+        runLeanBool(`K.venue_can_rebalance(${lb(cap.ranged)}, ${lb(cap.atomicRebalance)})`),
+      ).toBe(rebalanceAllowedForVenue(cap.id));
+      expect(runLeanBool(`K.venue_can_select_range(${lb(cap.ranged)})`)).toBe(
+        venueById(cap.id).ranged,
+      );
+      const known = venueByProgramId(cap.programId) !== null;
+      expect(runLeanBool(`K.venue_capability_known(${lb(known)}, ${lb(cap.ranged)})`)).toBe(
+        known && cap.ranged,
+      );
+      const claimable = paperFeeAccrualIsClaimable(cap.id);
+      const embedded = !claimable;
+      for (const [embeddedFees, claimedFees] of [
+        [300, 500],
+        [0, 0],
+        [1234, 0],
+      ] as const) {
+        const expected = claimable ? claimedFees + embeddedFees : claimedFees;
+        expect(
+          runLeanNat(`K.prior_fee_credit(${lb(embedded)}, ${embeddedFees}n, ${claimedFees}n)`),
+        ).toBe(BigInt(expected));
+      }
+      const gainVectors = [
+        {
+          gross: 2288,
+          overhead: 300,
+          embeddedFees: 300,
+          claimedFees: 0,
+          rewards: 0,
+          deposit: 1500,
+        },
+        {
+          gross: 3000,
+          overhead: 200,
+          embeddedFees: 300,
+          claimedFees: 500,
+          rewards: 100,
+          deposit: 2000,
+        },
+      ] as const;
+      for (const g of gainVectors) {
+        const priorCents = claimable ? g.claimedFees + g.embeddedFees : g.claimedFees;
+        const ts = computeVenueRealizedUsd({
+          withdrawnNetUsd: (g.gross - g.overhead) / 100,
+          priorFeesUsd: priorCents / 100,
+          priorRewardsUsd: g.rewards / 100,
+          depositedUsd: g.deposit / 100,
+          closeCostsUsd: 0,
+        });
+        expect(ts).not.toBeNull();
+        expect(
+          runLeanNat(
+            `K.venue_realized_gain_c(${lb(embedded)}, ${g.gross}n, ${g.overhead}n, ${g.embeddedFees}n, ${g.claimedFees}n, ${g.rewards}n, ${g.deposit}n)`,
+          ),
+        ).toBe(BigInt(Math.max(0, Math.round((ts ?? 0) * 100))));
+      }
+    }
+    const unknownKnown = venueByProgramId("UnknownProgramId111111111111111111111111") !== null;
+    expect(runLeanBool(`K.venue_capability_known(${lb(unknownKnown)}, True{})`)).toBe(false);
+
+    for (const blocked of [false, true]) {
+      for (const remaining of [false, true]) {
+        const ts = positionClosable(blocked, remaining);
+        expect(runLeanBool(`K.position_closable(${lb(blocked)}, ${lb(remaining)})`)).toBe(ts);
+        expect(runLeanBool(`K.booked_closed(${lb(blocked)}, ${lb(remaining)})`)).toBe(ts);
+      }
+    }
+  });
+
+  it("weightedEntryScore unknown-fee exclusion matches weightedEntryScore", () => {
+    const weights = {
+      feeIlRatio: 1,
+      volumeAuthenticity: 1,
+      binUtilization: 1,
+      tvlUsd: 1,
+      tvlVelocity: 1,
+      updatedAt: 0,
+    };
+    const momentum = { referenceBins: 20, scoreWeight: 0.15 };
+    for (const ratio of [0, 1.2, 2.5, 20, 25]) {
+      const datapi = mkMetrics("datapi", ratio);
+      const gecko = mkMetrics("geckoterminal", ratio);
+      const tsFeeTermMilli = Math.round(
+        (weightedEntryScore(datapi, weights, momentum) -
+          weightedEntryScore(gecko, weights, momentum)) *
+          1000,
+      );
+      expect(
+        runLeanNat(`K.fee_score_term_milli(True{}, ${Math.round(ratio * 1000)}n, 1000n)`),
+      ).toBe(BigInt(tsFeeTermMilli));
+    }
+    expect(weightedEntryScore(mkMetrics("geckoterminal", 0.2), weights, momentum)).toBe(
+      weightedEntryScore(mkMetrics("geckoterminal", 25), weights, momentum),
+    );
+    expect(weightedEntryScore(mkMetrics("heuristic", 0.2), weights, momentum)).toBe(
+      weightedEntryScore(mkMetrics("heuristic", 25), weights, momentum),
+    );
+    expect(runLeanNat("K.weighted_entry_score_milli(False{}, 25000n, 1000n, 1234n)")).toBe(1234n);
+    expect(runLeanNat("K.weighted_entry_score_milli(False{}, 200n, 1000n, 1234n)")).toBe(1234n);
+  });
+
+  it("settlementQuoteShortfallPct + dyadic chunk conservation match real TS helpers", () => {
+    const quotes = [
+      {
+        amountAtomic: 1_000_000_000n,
+        decimals: 6,
+        inputPriceUsd: 0.03,
+        outAmountAtomic: 252_900_000n,
+        solPriceUsd: 100,
+        spotC: 3000,
+        quotedC: 2529,
+        maxBps: 500,
+      },
+      {
+        amountAtomic: 1_000_000_000n,
+        decimals: 6,
+        inputPriceUsd: 0.03,
+        outAmountAtomic: 295_000_000n,
+        solPriceUsd: 100,
+        spotC: 3000,
+        quotedC: 2950,
+        maxBps: 500,
+      },
+      {
+        amountAtomic: 1_000_000_000n,
+        decimals: 6,
+        inputPriceUsd: 0.03,
+        outAmountAtomic: 400_000_000n,
+        solPriceUsd: 100,
+        spotC: 3000,
+        quotedC: 4000,
+        maxBps: 500,
+      },
+      {
+        amountAtomic: 1_000_000_000n,
+        decimals: 6,
+        inputPriceUsd: 0,
+        outAmountAtomic: 252_900_000n,
+        solPriceUsd: 100,
+        spotC: 0,
+        quotedC: 0,
+        maxBps: 500,
+      },
+    ] as const;
+    for (const q of quotes) {
+      const tsPct = settlementQuoteShortfallPct({
+        amountAtomic: q.amountAtomic,
+        decimals: q.decimals,
+        inputPriceUsd: q.inputPriceUsd,
+        outAmountAtomic: q.outAmountAtomic,
+        solPriceUsd: q.solPriceUsd,
+      });
+      expect(runLeanNat(`K.settlement_shortfall_bps(${q.spotC}n, ${q.quotedC}n)`)).toBe(
+        BigInt(Math.floor(tsPct * 10_000 + 1e-9)),
+      );
+      expect(
+        runLeanBool(`K.settlement_shortfall_blocks(${q.spotC}n, ${q.quotedC}n, ${q.maxBps}n)`),
+      ).toBe(tsPct > q.maxBps / 10_000);
+    }
+
+    const amounts = [1_000_000_000n, 1_000_000_001n, 250_000_000n, 8n, 7n, 3n] as const;
+    for (const amount of amounts) {
+      let previous: bigint = amount;
+      for (const divisor of SETTLEMENT_IMPACT_PROBE_DIVISORS) {
+        const chunk = settlementProbeChunk(amount, divisor);
+        const remainder = settlementProbeRemainder(amount, chunk);
+        expect(chunk + remainder).toBe(amount);
+        expect(runLeanNat(`K.dyadic_chunk(${amount}n, ${divisor}n)`)).toBe(chunk);
+        expect(runLeanNat(`K.dyadic_remainder(${amount}n, ${divisor}n)`)).toBe(remainder);
+        const usable = isUsableProbeChunk(chunk, amount, previous);
+        expect(runLeanBool(`K.probe_chunk_usable(${chunk}n, ${amount}n, ${previous}n)`)).toBe(
+          usable,
+        );
+        if (usable) previous = chunk;
+      }
+      const c2 = settlementProbeChunk(amount, 2);
+      const c4 = settlementProbeChunk(amount, 4);
+      const c8 = settlementProbeChunk(amount, 8);
+      expect(c8 <= c4 && c4 <= c2).toBe(true);
+    }
+  });
+
+  it("computeCooldownForExit / nextOorExitCount match Lean cooldown kernels", () => {
+    const baseConfig = {
+      oorCooldownMs: 14_400_000,
+      repeatOorCooldownMs: 43_200_000,
+      maxOorCooldownExits: 3,
+      feeDensityCooldowns: true,
+      feeDensityCooldownMinMs: 3_600_000,
+      feeDensityHighPct: 0.005,
+      feeDensityLowPct: 0.0005,
+    };
+    const vectors = [
+      { trigger: "oor" as const, existing: 0, density: null, config: baseConfig },
+      { trigger: "oor" as const, existing: 2, density: null, config: baseConfig },
+      { trigger: "oor" as const, existing: 99, density: 0.5, config: baseConfig },
+      { trigger: "low-yield" as const, existing: 2, density: null, config: baseConfig },
+      { trigger: "low-yield" as const, existing: 2, density: 0.005, config: baseConfig },
+      { trigger: "low-yield" as const, existing: 2, density: 0.0005, config: baseConfig },
+      { trigger: "low-yield" as const, existing: 2, density: 0.00275, config: baseConfig },
+      { trigger: "low-yield" as const, existing: 2, density: 0.001625, config: baseConfig },
+      { trigger: "low-yield" as const, existing: 2, density: -0.1, config: baseConfig },
+      {
+        trigger: "low-yield" as const,
+        existing: 2,
+        density: 0.27,
+        config: { ...baseConfig, feeDensityCooldownMinMs: 14_400_000 },
+      },
+      {
+        trigger: "low-yield" as const,
+        existing: 2,
+        density: 0.5,
+        config: { ...baseConfig, feeDensityCooldowns: false },
+      },
+      {
+        trigger: "low-yield" as const,
+        existing: 2,
+        density: 0.5,
+        config: { ...baseConfig, feeDensityLowPct: 0.005, feeDensityHighPct: 0.005 },
+      },
+    ];
+    for (const v of vectors) {
+      const ts = computeCooldownForExit({
+        trigger: v.trigger,
+        consecutiveOorExits: v.existing,
+        config: v.config,
+        feeDensityPerDay: v.density,
+      });
+      const isOor = v.trigger === "oor";
+      const densityKnown = v.density !== null && Number.isFinite(v.density);
+      const densityUnits = densityKnown && v.density > 0 ? Math.round(v.density * 1_000_000) : 0;
+      expect(
+        runLeanNat(
+          `K.cooldown_ms(${lb(isOor)}, ${v.existing}n, ${v.config.oorCooldownMs}n, ${v.config.repeatOorCooldownMs}n, ${v.config.maxOorCooldownExits}n, ${lb(v.config.feeDensityCooldowns)}, ${lb(densityKnown)}, ${densityUnits}n, ${v.config.feeDensityCooldownMinMs}n, ${Math.round(v.config.feeDensityHighPct * 1_000_000)}n, ${Math.round(v.config.feeDensityLowPct * 1_000_000)}n)`,
+        ),
+      ).toBe(BigInt(Math.round(ts)));
+      expect(runLeanNat(`K.next_oor_exit_count(${lb(isOor)}, ${v.existing}n)`)).toBe(
+        BigInt(nextOorExitCount(v.trigger, v.existing)),
+      );
     }
   });
 });

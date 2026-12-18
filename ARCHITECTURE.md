@@ -11,7 +11,7 @@ described a much smaller codebase and was retired in favor of pointers.
   - `engine/cycle/` — extracted per-cycle helpers (replay kernel in `evaluate-pool.ts`, launch helpers).
   - `engine/config-service.ts` — canonical env-var defaults (human reference: `docs/environment.md`).
   - `engine/risk-service.ts` — numbered risk gates in `evaluateRisk()`; EXIT is always approved first.
-  - `native/lean/` + `native/tla/` — formal kernels/laws/models gating policy changes (`bun run verify`; TLA+ runs on pure Everystate with no Java).
+  - `native/lean/` + `native/tla/` — formal kernels/laws/models (Lean 4 + everystate TLA+, zero Java) gating policy changes (`bun run verify`; TLA+ runs on pure Everystate with no Java).
 - `ops/` — backtest/replay driver (`ops/backtest.ts`) making replay share the live decision/risk kernels.
 - `bench/` — vitest suites (engine tests live here; Bun required).
 - Harness control ships in-tree: `prism mcp` stdio server (`cli/mcp.ts`) plus the DB-backed proposal queue CLI (`cli/proposals.ts`); see `docs/agent-harness.md`.

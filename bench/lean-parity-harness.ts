@@ -106,6 +106,10 @@ function parseProbeExpr(expr: string) {
     // rebalanceDirectionOk; Nat probes still reject "-" on the Lean side.
     const digits = /^(-?\d+)n$/.exec(tok)?.[1] ?? (/^-?\d+$/.test(tok) ? tok : undefined);
     if (digits !== undefined) return digits;
+    // Quoted string literals feed enum-valued kernels (e.g. supervisedHold
+    // modes/actions: "supervised", "ENTER").
+    const quoted = /^"([A-Za-z0-9_]+)"$/.exec(tok)?.[1];
+    if (quoted !== undefined) return quoted;
     throw new Error(`unsupported probe arg (literals only): ${JSON.stringify(tok)}`);
   });
   return { kernel: m[1] ?? "", args };

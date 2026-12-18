@@ -10,9 +10,11 @@
 #                                    prism-kernels exe is built first so the
 #                                    parity vectors below run against it
 #   3. unit/property tests         — the accounting identities hold
-#   4. TLA+ (fixed models)         — ledger, policy, TA-exhaustion, RPC-resilience,
-#                                    Raydium paper-lane and other invariants/liveness hold
+#   4. TLA+ (fixed models)         — ledger, settlement, positions/risk, proposals,
+#                                    cooldown, policy, TA-exhaustion, RPC-resilience,
+#                                    paper lanes and other invariants/liveness hold
 #   5. TLA+ (buggy models)         — MUST fail, proving each model detects its regression
+#                                    (everystate native checker: ZERO Java)
 #
 # Step 5 is the negative control. A verification suite that cannot fail is
 # decoration; it is checked on every run, by construction.
@@ -45,17 +47,19 @@ if [ "$KERNEL_PIN" != "300" ]; then
   echo "FAIL: prism-kernels main returned '$KERNEL_PIN' (expected 300)"
   exit 1
 fi
-if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
-  echo "FAIL: sorry found in Lean formal sources"
+if grep -rnE '\b(sorry|axiom|native_decide|unsafe|implemented_by|extern)\b' native/lean --include='*.lean'; then
+  echo "FAIL: forbidden soundness escape found in Lean formal sources"
   exit 1
 fi
+
+export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
+export LEAN_PARITY_REQUIRED=1
 
 echo "== 3/5 tests =="
 bun run test
 
 echo "== 3/5 Rust host tests (when cargo is installed) =="
 if command -v cargo >/dev/null 2>&1; then
-  export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
   cargo fmt --check --manifest-path native/rust/Cargo.toml
   cargo test --manifest-path native/rust/Cargo.toml
 else

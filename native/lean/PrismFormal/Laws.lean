@@ -9,6 +9,28 @@ alongside the kernel + TS parity vectors. Closed and Bool-quantified laws
 close by `decide`; Nat-quantified laws reduce definitionally after `intro`.
 -/
 
+/-- `min a x ≤ min a y` when `x ≤ y` (Lean core has no named `min` monotonicity lemma). -/
+private theorem min_right_mono (a x y : Nat) (h : x ≤ y) : min a x ≤ min a y := by
+  by_cases hx : x ≤ a
+  · by_cases hy : y ≤ a
+    · rw [Nat.min_eq_right hx, Nat.min_eq_right hy]; exact h
+    · rw [Nat.min_eq_right hx, Nat.min_eq_left (by omega)]; exact hx
+  · have hax : a ≤ x := by omega
+    have hay : a ≤ y := by omega
+    rw [Nat.min_eq_left hax, Nat.min_eq_left hay]
+    exact Nat.le_refl a
+
+/-- `min x c ≤ min y c` when `x ≤ y`. -/
+private theorem min_const_right_mono (x y c : Nat) (h : x ≤ y) : min x c ≤ min y c := by
+  by_cases hx : x ≤ c
+  · by_cases hy : y ≤ c
+    · rw [Nat.min_eq_left hx, Nat.min_eq_left hy]; exact h
+    · rw [Nat.min_eq_left hx, Nat.min_eq_right (by omega)]; exact hx
+  · have hxc : c ≤ x := by omega
+    have hyc : c ≤ y := by omega
+    rw [Nat.min_eq_right hxc, Nat.min_eq_right hyc]
+    exact Nat.le_refl c
+
 theorem band_runaway : (clamp_thr (1392) (30) (300)) = 300 := by decide
 
 theorem band_cap_twenty : (clamp_thr (2000) (30) (300)) = 300 := by decide
@@ -56,6 +78,30 @@ theorem ta_gate_top_blocks : ∀ (b : Bool), (ta_enter_blocked (true) (true) (tr
 theorem ta_gate_broken_blocks : ∀ (e : Bool), (ta_enter_blocked (true) (true) (e) (true)) = true := by decide
 
 theorem ta_gate_calm_allows : (ta_enter_blocked (true) (true) (false) (false)) = false := by decide
+
+theorem exit_order_tp_wins_over_all : ∀ (ta loss : Bool), (exit_order (true) (ta) (loss)) = 1 := by decide
+
+theorem exit_order_ta_wins_without_tp : ∀ (loss : Bool), (exit_order (false) (true) (loss)) = 2 := by decide
+
+theorem exit_order_loss_only : (exit_order (false) (false) (true)) = 3 := by decide
+
+theorem exit_order_hold_none : (exit_order (false) (false) (false)) = 0 := by decide
+
+/-- TP-ladder hit strictly dominates TA-exhaustion and any loss-side signal. -/
+theorem exit_order_tp_precedence : ∀ (ta loss : Bool), (exit_order (true) (ta) (loss)) = 1 := by decide
+
+/-- TA-exhaustion dominates a loss-side signal only when TP did not hit. -/
+theorem exit_order_ta_over_loss : ∀ (loss : Bool), (exit_order (false) (true) (loss)) = 2 := by decide
+
+/-- No exit signal returns the hold code 0. -/
+theorem exit_order_none_is_hold : (exit_order (false) (false) (false)) = 0 := by decide
+
+/-- The exit-order projection is total and injective on its four outcomes. -/
+theorem exit_order_cases_exhaustive :
+    (exit_order (true) (true) (true) = 1 ∧
+     exit_order (false) (true) (true) = 2 ∧
+     exit_order (false) (false) (true) = 3 ∧
+     exit_order (false) (false) (false) = 0) := by decide
 
 theorem flat_round_trip_no_gain : (realized_gain_c (2288) (300) (0) (0) (1988)) = 0 := by decide
 
@@ -107,9 +153,118 @@ theorem dynamic_min_ticket_ge_static : ∀ (static equity pct : Nat), static ≤
 
 theorem dynamic_min_ticket_zero_equity_is_static : ∀ (static pct : Nat), dynamic_min_ticket_cents static 0 pct = static := by intro static pct; simp [dynamic_min_ticket_cents]
 
-theorem dynamic_max_ticket_le_static : ∀ (static equity pct : Nat), dynamic_max_ticket_cents static equity pct ≤ static := by intro static equity pct; exact Nat.min_le_left _ _
+theorem dynamic_max_ticket_zero_pct_is_static : ∀ (static equity : Nat), dynamic_max_ticket_cents static equity 0 = static := by
+  intro static equity
+  rfl
 
-theorem dynamic_max_ticket_zero_equity : ∀ (static pct : Nat), dynamic_max_ticket_cents static 0 pct = 0 := by intro static pct; simp [dynamic_max_ticket_cents]
+theorem dynamic_max_ticket_zero_equity_is_static : ∀ (static pct : Nat), dynamic_max_ticket_cents static 0 pct = static := by
+  intro static pct
+  cases pct <;> rfl
+
+theorem dynamic_max_ticket_le_static : ∀ (static equity pct : Nat), dynamic_max_ticket_cents static equity pct ≤ static := by
+  intro static equity pct
+  cases pct with
+  | zero => simp [dynamic_max_ticket_cents]
+  | succ p =>
+      cases equity with
+      | zero => simp [dynamic_max_ticket_cents]
+      | succ e => exact Nat.min_le_left _ _
+
+theorem dynamic_max_ticket_respects_pct_when_positive : ∀ (static equity pct : Nat), 0 < pct → 0 < equity → dynamic_max_ticket_cents static equity pct = min static ((equity * pct) / 10000) := by
+  intro static equity pct hpct heq
+  cases pct with
+  | zero => omega
+  | succ p =>
+      cases equity with
+      | zero => omega
+      | succ e => rfl
+
+theorem dynamic_max_ticket_enabled_le_pct : ∀ (static equity pct : Nat), 0 < pct → 0 < equity → dynamic_max_ticket_cents static equity pct ≤ (equity * pct) / 10000 := by
+  intro static equity pct hpct heq
+  rw [dynamic_max_ticket_respects_pct_when_positive static equity pct hpct heq]
+  exact Nat.min_le_right _ _
+
+/-- Monotone in equity on the enabled domain (`pct > 0`, positive equities);
+the zero-equity boundary is the documented "percentage cap disabled" sentinel
+and returns the static ceiling. -/
+theorem dynamic_max_ticket_monotone_equity : ∀ (static pct e1 e2 : Nat), 0 < pct → 0 < e1 → e1 ≤ e2 → dynamic_max_ticket_cents static e1 pct ≤ dynamic_max_ticket_cents static e2 pct := by
+  intro static pct e1 e2 hpct he1 hle
+  cases pct with
+  | zero => omega
+  | succ p =>
+      cases e1 with
+      | zero => omega
+      | succ e1 =>
+          cases e2 with
+          | zero => omega
+          | succ e2 =>
+              exact min_right_mono static _ _ (Nat.div_le_div_right (Nat.mul_le_mul_right (p + 1) (by omega : e1 + 1 ≤ e2 + 1)))
+
+/-- Monotone in percentage on the enabled domain (`equity > 0`, positive
+percentages). -/
+theorem dynamic_max_ticket_monotone_pct : ∀ (static equity p1 p2 : Nat), 0 < equity → 0 < p1 → p1 ≤ p2 → dynamic_max_ticket_cents static equity p1 ≤ dynamic_max_ticket_cents static equity p2 := by
+  intro static equity p1 p2 he hp1 hle
+  cases p1 with
+  | zero => omega
+  | succ p1 =>
+      cases p2 with
+      | zero => omega
+      | succ p2 =>
+          cases equity with
+          | zero => omega
+          | succ e =>
+              exact min_right_mono static _ _ (Nat.div_le_div_right (Nat.mul_le_mul_left (e + 1) (by omega : p1 + 1 ≤ p2 + 1)))
+
+theorem dynamic_max_ticket_concrete_vector : dynamic_max_ticket_cents (50000) (100000) (4000) = 40000 := by decide
+
+theorem dynamic_max_ticket_concrete_static_wins : dynamic_max_ticket_cents (50000) (200000) (4000) = 50000 := by decide
+
+/-- `capEntrySizeToPercentageCeiling`: never raises a finalized size. -/
+theorem cap_entry_size_pct_non_raising : ∀ (size equity pct : Nat), cap_entry_size_pct_c size equity pct ≤ size := by
+  intro size equity pct
+  cases pct with
+  | zero => simp [cap_entry_size_pct_c]
+  | succ p =>
+      cases equity with
+      | zero => simp [cap_entry_size_pct_c]
+      | succ e => exact Nat.min_le_left _ _
+
+/-- An enabled percentage ceiling (position pct/equity) bounds the capped size. -/
+theorem cap_entry_size_pct_respects_ceiling : ∀ (size equity pct : Nat), 0 < pct → 0 < equity → cap_entry_size_pct_c size equity pct ≤ (equity * pct) / 10000 := by
+  intro size equity pct hpct heq
+  cases pct with
+  | zero => omega
+  | succ p =>
+      cases equity with
+      | zero => omega
+      | succ e =>
+          exact Nat.min_le_right _ _
+
+theorem cap_entry_size_pct_zero_pct_is_identity : ∀ (size equity : Nat), cap_entry_size_pct_c size equity 0 = size := by
+  intro size equity
+  rfl
+
+theorem cap_entry_size_pct_zero_equity_is_identity : ∀ (size pct : Nat), cap_entry_size_pct_c size 0 pct = size := by
+  intro size pct
+  cases pct <;> rfl
+
+theorem cap_entry_size_pct_caps_over_ceiling : ∀ (size equity pct : Nat), 0 < pct → 0 < equity → (equity * pct) / 10000 ≤ size → cap_entry_size_pct_c size equity pct = (equity * pct) / 10000 := by
+  intro size equity pct hpct heq hcap
+  cases pct with
+  | zero => omega
+  | succ p =>
+      cases equity with
+      | zero => omega
+      | succ e => exact Nat.min_eq_right hcap
+
+theorem cap_entry_size_pct_keeps_size_below_ceiling : ∀ (size equity pct : Nat), 0 < pct → 0 < equity → size ≤ (equity * pct) / 10000 → cap_entry_size_pct_c size equity pct = size := by
+  intro size equity pct hpct heq hsize
+  cases pct with
+  | zero => omega
+  | succ p =>
+      cases equity with
+      | zero => omega
+      | succ e => exact Nat.min_eq_left hsize
 
 theorem exit_impact_zero_spot_never_blocks : ∀ (quoted max_bps : Nat), (exit_impact_blocks (0) (quoted) (max_bps)) = false := by intro quoted max_bps; simp [exit_impact_blocks]
 
@@ -122,6 +277,63 @@ theorem exit_impact_at_max_passes : (exit_impact_blocks (10000) (9500) (500)) = 
 theorem exit_impact_one_cent_below_max_blocks : (exit_impact_blocks (10000) (9499) (500)) = true := by decide
 
 theorem exit_impact_field_vector_blocks : (exit_impact_blocks (2973) (2506) (500)) = true := by decide
+
+/-! ## Settlement quote shortfall + dyadic chunk consumption -/
+
+theorem settlement_shortfall_zero_spot_is_zero : ∀ (quoted : Nat), settlement_shortfall_bps (0) (quoted) = 0 := by intro quoted; rfl
+
+theorem settlement_shortfall_quoted_at_or_above_spot_is_zero : ∀ (spot quoted : Nat), spot ≤ quoted → settlement_shortfall_bps spot quoted = 0 := by
+  intro spot quoted hle
+  cases spot with
+  | zero => rfl
+  | succ s =>
+      have hsub : (s + 1) - quoted = 0 := Nat.sub_eq_zero_of_le hle
+      simp [settlement_shortfall_bps, hsub]
+
+theorem settlement_shortfall_concrete_field_case : settlement_shortfall_bps (3000) (2529) = 1570 := by decide
+
+theorem settlement_shortfall_blocks_zero_spot_never : ∀ (quoted max_bps : Nat), settlement_shortfall_blocks (0) (quoted) (max_bps) = false := by intro quoted max_bps; simp [settlement_shortfall_blocks]
+
+theorem settlement_shortfall_blocks_quoted_at_or_above_spot_never : ∀ (spot quoted max_bps : Nat), spot ≤ quoted → settlement_shortfall_blocks spot quoted max_bps = false := by
+  intro spot quoted max_bps hle
+  simp [settlement_shortfall_blocks, Nat.sub_eq_zero_of_le hle]
+
+theorem settlement_shortfall_blocks_field_case : settlement_shortfall_blocks (3000) (2529) (500) = true := by decide
+
+theorem settlement_shortfall_within_cap_does_not_block : settlement_shortfall_blocks (3000) (2950) (500) = false := by decide
+
+/-- Dyadic chunk conservation: the sold chunk plus the re-queued remainder is
+always exactly the original amount. -/
+theorem dyadic_chunk_add_remainder : ∀ (amount divisor : Nat), 0 < divisor → dyadic_chunk amount divisor + dyadic_remainder amount divisor = amount := by
+  intro amount divisor hpos
+  have hle : amount / divisor ≤ amount := Nat.div_le_self amount divisor
+  unfold dyadic_chunk dyadic_remainder
+  omega
+
+theorem dyadic_remainder_le_amount : ∀ (amount divisor : Nat), dyadic_remainder amount divisor ≤ amount := by
+  intro amount divisor
+  unfold dyadic_remainder
+  exact Nat.sub_le _ _
+
+/-- The dyadic probe order ½, ¼, ⅛ yields non-increasing chunks. -/
+theorem dyadic_chunks_ordered : ∀ (amount : Nat), dyadic_chunk amount 8 ≤ dyadic_chunk amount 4 ∧ dyadic_chunk amount 4 ≤ dyadic_chunk amount 2 := by
+  intro amount
+  constructor
+  · exact Nat.div_le_div_left (by omega : (4 : Nat) ≤ 8) (by omega : 0 < 4)
+  · exact Nat.div_le_div_left (by omega : (2 : Nat) ≤ 4) (by omega : 0 < 2)
+
+/-- The ⅛ dust floor makes progress on any amount at least 8 atomic units. -/
+theorem dyadic_dust_floor_positive : ∀ (amount : Nat), 8 ≤ amount → 0 < dyadic_chunk amount 8 := by
+  intro amount hge
+  unfold dyadic_chunk
+  omega
+
+/-- A usable probe chunk strictly shrinks the sale and is non-zero. -/
+theorem probe_chunk_usable_iff : ∀ (chunk amount previous : Nat), probe_chunk_usable chunk amount previous = (decide (0 < chunk) && decide (chunk < amount) && decide (chunk ≠ previous)) := by intro chunk amount previous; rfl
+
+theorem probe_chunk_zero_not_usable : ∀ (amount previous : Nat), probe_chunk_usable (0) (amount) (previous) = false := by intro amount previous; simp [probe_chunk_usable]
+
+theorem probe_chunk_full_amount_not_usable : ∀ (amount : Nat), probe_chunk_usable (amount) (amount) (0) = false := by intro amount; simp [probe_chunk_usable]
 
 theorem budget_held_never_skips : ∀ (budget elapsed : Nat), (budget_skips (budget) (elapsed) (true)) = false := by intro budget elapsed; rfl
 
@@ -320,6 +532,39 @@ theorem lane_conf_unmeasured_is_base : (lane_conf (false) (20000) (700) (100) (9
 theorem lane_conf_measured_formula : (lane_conf (true) (1000) (700) (100) (900)) = 800 := by decide
 
 theorem lane_conf_measured_cap : (lane_conf (true) (20000) (700) (100) (900)) = 900 := by decide
+
+/-! ## Weighted entry score unknown-fee exclusion -/
+
+theorem fee_score_term_unmeasured_is_zero : ∀ (ratio weight : Nat), (fee_score_term_milli (false) (ratio) (weight)) = 0 := by intro ratio weight; rfl
+
+theorem fee_score_term_measured_scales : (fee_score_term_milli (true) (2500) (1000)) = 2500 := by decide
+
+theorem fee_score_term_measured_caps_ratio_at_20 : ∀ (weight : Nat), (fee_score_term_milli (true) (20000) (weight)) = (fee_score_term_milli (true) (999999) (weight)) := by
+  intro weight
+  simp [fee_score_term_milli]
+
+theorem fee_score_term_measured_monotone_ratio : ∀ (r1 r2 weight : Nat), r1 ≤ r2 → fee_score_term_milli (true) r1 weight ≤ fee_score_term_milli (true) r2 weight := by
+  intro r1 r2 weight hle
+  unfold fee_score_term_milli
+  exact Nat.div_le_div_right (Nat.mul_le_mul_right weight (min_const_right_mono r1 r2 20000 hle))
+
+theorem fee_score_term_measured_monotone_weight : ∀ (ratio w1 w2 : Nat), w1 ≤ w2 → fee_score_term_milli (true) ratio w1 ≤ fee_score_term_milli (true) ratio w2 := by
+  intro ratio w1 w2 hle
+  unfold fee_score_term_milli
+  exact Nat.div_le_div_right (Nat.mul_le_mul_left (min ratio 20000) hle)
+
+/-- A modeled/unmeasured fee ratio cannot shift the weighted score at all. -/
+theorem weighted_score_unmeasured_ratio_never_shifts : ∀ (r1 r2 weight base : Nat), weighted_entry_score_milli (false) (r1) (weight) (base) = weighted_entry_score_milli (false) (r2) (weight) (base) := by
+  intro r1 r2 weight base
+  simp [weighted_entry_score_milli, fee_score_term_milli]
+
+theorem weighted_score_unmeasured_is_base : ∀ (ratio weight base : Nat), weighted_entry_score_milli (false) (ratio) (weight) (base) = base := by
+  intro ratio weight base
+  simp [weighted_entry_score_milli, fee_score_term_milli]
+
+theorem weighted_score_measured_adds_fee_term : ∀ (ratio weight base : Nat), weighted_entry_score_milli (true) (ratio) (weight) (base) = base + (min ratio 20000 * weight) / 1000 := by
+  intro ratio weight base
+  rfl
 
 theorem equity_adds_net_banked : (equity_cents (10000) (500) (200)) = 10300 := by decide
 
@@ -633,6 +878,176 @@ theorem consec_trip_below_max_quiet : (consec_trip (3) [1, 1]) = false := by dec
 theorem consec_trip_empty_quiet : (consec_trip (1) []) = false := by decide
 
 theorem consec_streak_empty_zero : (consec_streak []) = 0 := by decide
+
+/-! ## Exit cooldown + OOR escalation counter -/
+
+theorem cooldown_oor_before_threshold_static : ∀ (existing oor_ms repeat_ms max_exits min_ms high low density : Nat) (en k : Bool),
+    existing + 1 < max_exits →
+    cooldown_ms (true) existing oor_ms repeat_ms max_exits en k density min_ms high low = oor_ms := by
+  intro existing oor_ms repeat_ms max_exits min_ms high low density en k hlt
+  have hnot : ¬ (max_exits ≤ existing + 1) := by omega
+  simp [cooldown_ms, hnot]
+
+theorem cooldown_oor_at_threshold_repeat : ∀ (existing oor_ms repeat_ms max_exits : Nat), max_exits ≤ existing + 1 →
+    cooldown_ms (true) existing oor_ms repeat_ms max_exits false false 0 0 0 0 = repeat_ms := by
+  intro existing oor_ms repeat_ms max_exits hge
+  simp [cooldown_ms, hge]
+
+theorem cooldown_oor_never_uses_density : ∀ (existing oor_ms repeat_ms max_exits d1 d2 min_ms high low : Nat) (en k1 k2 : Bool),
+    cooldown_ms (true) existing oor_ms repeat_ms max_exits en k1 d1 min_ms high low =
+    cooldown_ms (true) existing oor_ms repeat_ms max_exits en k2 d2 min_ms high low := by
+  intro existing oor_ms repeat_ms max_exits d1 d2 min_ms high low en k1 k2
+  by_cases h : max_exits ≤ existing + 1
+  · simp [cooldown_ms, h]
+  · simp [cooldown_ms, h]
+
+theorem cooldown_low_yield_disabled_static : ∀ (density oor_ms min_ms high low : Nat) (k : Bool),
+    cooldown_low_yield_ms (false) (k) density oor_ms min_ms high low = oor_ms := by
+  intro density oor_ms min_ms high low k
+  simp [cooldown_low_yield_ms]
+
+theorem cooldown_low_yield_unknown_static : ∀ (density oor_ms min_ms high low : Nat) (en : Bool),
+    cooldown_low_yield_ms (en) (false) density oor_ms min_ms high low = oor_ms := by
+  intro density oor_ms min_ms high low en
+  cases en <;> simp [cooldown_low_yield_ms]
+
+theorem cooldown_low_yield_inverted_band_static : ∀ (density oor_ms min_ms high low : Nat),
+    high ≤ low →
+    cooldown_low_yield_ms (true) (true) density oor_ms min_ms high low = oor_ms := by
+  intro density oor_ms min_ms high low hle
+  simp [cooldown_low_yield_ms, hle]
+
+theorem cooldown_low_yield_floor_not_below_static : ∀ (density oor_ms min_ms high low : Nat),
+    high > low → oor_ms ≤ min_ms →
+    cooldown_low_yield_ms (true) (true) density oor_ms min_ms high low = oor_ms := by
+  intro density oor_ms min_ms high low hgt hle
+  have hnot : ¬ (high ≤ low) := by omega
+  simp [cooldown_low_yield_ms, hnot, hle]
+
+theorem cooldown_low_yield_high_density_floor : ∀ (oor_ms min_ms high low : Nat),
+    high > low → min_ms < oor_ms →
+    cooldown_low_yield_ms (true) (true) high oor_ms min_ms high low = min_ms := by
+  intro oor_ms min_ms high low hgt hmin
+  have hnot : ¬ (high ≤ low) := by omega
+  have hnmin : ¬ (oor_ms ≤ min_ms) := by omega
+  simp [cooldown_low_yield_ms, hnot, hnmin]
+
+theorem cooldown_low_yield_low_density_static : ∀ (density oor_ms min_ms high low : Nat),
+    high > low → min_ms < oor_ms → density ≤ low →
+    cooldown_low_yield_ms (true) (true) density oor_ms min_ms high low = oor_ms := by
+  intro density oor_ms min_ms high low hgt hmin hlow
+  have hnot : ¬ (high ≤ low) := by omega
+  have hnmin : ¬ (oor_ms ≤ min_ms) := by omega
+  have hnd : ¬ (high ≤ density) := by omega
+  simp [cooldown_low_yield_ms, hnot, hnmin, hnd, hlow]
+
+/-- Mid-band interpolation floors exactly: density half-way through the band
+gives half-way between the static and floor durations on exact vectors. -/
+theorem cooldown_low_yield_midpoint_concrete :
+    cooldown_low_yield_ms (true) (true) 2750 (14400000) (3600000) 5000 500 = 9000000 := by decide
+
+theorem cooldown_low_yield_quarter_concrete :
+    cooldown_low_yield_ms (true) (true) 1625 (14400000) (3600000) 5000 500 = 11700000 := by decide
+
+/-- Under a valid band, the low-yield cooldown always lies within
+`[min_ms, oor_ms]`. -/
+theorem cooldown_low_yield_respects_bounds : ∀ (density oor_ms min_ms high low : Nat),
+    high > low → min_ms < oor_ms →
+    min_ms ≤ cooldown_low_yield_ms (true) (true) density oor_ms min_ms high low ∧
+      cooldown_low_yield_ms (true) (true) density oor_ms min_ms high low ≤ oor_ms := by
+  intro density oor_ms min_ms high low hgt hmin
+  have hband : ¬ (high ≤ low) := by omega
+  have hnmin : ¬ (oor_ms ≤ min_ms) := by omega
+  by_cases hd : high ≤ density
+  · simp [cooldown_low_yield_ms, hband, hnmin, hd]
+    omega
+  · by_cases hdl : density ≤ low
+    · simp [cooldown_low_yield_ms, hband, hnmin, hd, hdl]
+      omega
+    · have hformula : cooldown_low_yield_ms (true) (true) density oor_ms min_ms high low =
+          oor_ms - ((density - low) * (oor_ms - min_ms)) / (high - low) := by
+        simp [cooldown_low_yield_ms, hband, hnmin, hd, hdl]
+      rw [hformula]
+      have hdle : density - low ≤ high - low := by omega
+      have hpos : 0 < high - low := by omega
+      have hnum : (density - low) * (oor_ms - min_ms) ≤ (high - low) * (oor_ms - min_ms) :=
+        Nat.mul_le_mul_right (oor_ms - min_ms) hdle
+      have hdiv : ((density - low) * (oor_ms - min_ms)) / (high - low) ≤ oor_ms - min_ms := by
+        have h1 := Nat.div_le_div_right (c := high - low) hnum
+        have h2 : ((high - low) * (oor_ms - min_ms)) / (high - low) = oor_ms - min_ms :=
+          Nat.mul_div_cancel_left (oor_ms - min_ms) hpos
+        omega
+      constructor
+      · have hspan : min_ms + (oor_ms - min_ms) = oor_ms := by omega
+        omega
+      · exact Nat.sub_le _ _
+
+/-- Monotone density band: higher measured fee density never lengthens the
+low-yield cooldown (all inputs integer, floor division). -/
+theorem cooldown_low_yield_monotone_density : ∀ (d1 d2 oor_ms min_ms high low : Nat),
+    d1 ≤ d2 →
+    cooldown_low_yield_ms (true) (true) d2 oor_ms min_ms high low ≤
+      cooldown_low_yield_ms (true) (true) d1 oor_ms min_ms high low := by
+  intro d1 d2 oor_ms min_ms high low hle
+  by_cases hguard : high ≤ low ∨ oor_ms ≤ min_ms
+  · have h1 : cooldown_low_yield_ms (true) (true) d1 oor_ms min_ms high low = oor_ms := by
+      simp [cooldown_low_yield_ms, hguard]
+    have h2 : cooldown_low_yield_ms (true) (true) d2 oor_ms min_ms high low = oor_ms := by
+      simp [cooldown_low_yield_ms, hguard]
+    rw [h1, h2]
+    exact Nat.le_refl _
+  · have hnotband : ¬ (high ≤ low) := fun h => hguard (Or.inl h)
+    have hnmin : ¬ (oor_ms ≤ min_ms) := fun h => hguard (Or.inr h)
+    have hlowlt : low < high := by omega
+    have hmint : min_ms < oor_ms := by omega
+    have hb1 := cooldown_low_yield_respects_bounds d1 oor_ms min_ms high low hlowlt hmint
+    have hb2 := cooldown_low_yield_respects_bounds d2 oor_ms min_ms high low hlowlt hmint
+    by_cases h2h : high ≤ d2
+    · have hd2 : cooldown_low_yield_ms (true) (true) d2 oor_ms min_ms high low = min_ms := by
+        simp [cooldown_low_yield_ms, hnotband, hnmin, h2h]
+      rw [hd2]
+      exact hb1.1
+    · by_cases h2l : d2 ≤ low
+      · have h1l : d1 ≤ low := by omega
+        have hd1 : cooldown_low_yield_ms (true) (true) d1 oor_ms min_ms high low = oor_ms := by
+          have hnd1 : ¬ (high ≤ d1) := by omega
+          simp [cooldown_low_yield_ms, hnotband, hnmin, hnd1, h1l]
+        have hd2 : cooldown_low_yield_ms (true) (true) d2 oor_ms min_ms high low = oor_ms := by
+          have hnd2 : ¬ (high ≤ d2) := h2h
+          simp [cooldown_low_yield_ms, hnotband, hnmin, hnd2, h2l]
+        rw [hd1, hd2]
+        exact Nat.le_refl _
+      · -- d2 interpolates: low < d2 < high
+        by_cases h1h : high ≤ d1
+        · omega
+        · by_cases h1l : d1 ≤ low
+          · have hd1 : cooldown_low_yield_ms (true) (true) d1 oor_ms min_ms high low = oor_ms := by
+              simp [cooldown_low_yield_ms, hnotband, hnmin, h1h, h1l]
+            rw [hd1]
+            exact hb2.2
+          · have hd1 : cooldown_low_yield_ms (true) (true) d1 oor_ms min_ms high low =
+                oor_ms - ((d1 - low) * (oor_ms - min_ms)) / (high - low) := by
+              simp [cooldown_low_yield_ms, hnotband, hnmin, h1h, h1l]
+            have hd2 : cooldown_low_yield_ms (true) (true) d2 oor_ms min_ms high low =
+                oor_ms - ((d2 - low) * (oor_ms - min_ms)) / (high - low) := by
+              simp [cooldown_low_yield_ms, hnotband, hnmin, h2h, h2l]
+            rw [hd1, hd2]
+            have hnum : (d1 - low) * (oor_ms - min_ms) ≤ (d2 - low) * (oor_ms - min_ms) :=
+              Nat.mul_le_mul_right (oor_ms - min_ms) (Nat.sub_le_sub_right hle low)
+            have hdiv : ((d1 - low) * (oor_ms - min_ms)) / (high - low) ≤
+                  ((d2 - low) * (oor_ms - min_ms)) / (high - low) :=
+              Nat.div_le_div_right hnum
+            exact Nat.sub_le_sub_left hdiv oor_ms
+
+theorem next_oor_exit_count_increments : ∀ (existing : Nat), next_oor_exit_count (true) existing = existing + 1 := by intro existing; rfl
+
+theorem next_oor_exit_count_low_yield_preserves : ∀ (existing : Nat), next_oor_exit_count (false) existing = existing := by intro existing; rfl
+
+theorem cooldown_low_yield_trigger_uses_band : ∀ (existing oor_ms repeat_ms max_exits d min_ms high low : Nat) (en k : Bool),
+    cooldown_ms (false) existing oor_ms repeat_ms max_exits en k d min_ms high low =
+      cooldown_low_yield_ms en k d oor_ms min_ms high low := by
+  intro existing oor_ms repeat_ms max_exits d min_ms high low en k
+  rfl
 
 /-! ## Rebalance crystallization debit -/
 

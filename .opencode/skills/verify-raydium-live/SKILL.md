@@ -110,3 +110,18 @@ Revert scratch breaks and re-run the command above.
 - **Not covered**: live execution itself (deliberately unwired), the
   future SDK-pinning port, engine-loop wiring, settlement-job creation
   from exit results — all gated by docs/raydium-live-clmm.md checklist.
+
+## Coverage record
+
+| Covered files | Covered symbols |
+| --- | --- |
+| `engine/venue-execution.ts` | `evaluateVenueLiveGate`, `priceWithdrawnUsd`, `composeDirectLegProceedsUsd`, `netWithdrawnAfterOverheadUsd`, `computeVenueRealizedUsd`, `positionClosable` |
+| `engine/raydium-clmm-live.ts` | `createRaydiumClmmLiveAdapter`, `createUnavailableRaydiumClmmSdkPort`, `raydiumLiveGateFromConfig`, `raydiumClmmCanRebalance` |
+| `engine/config-service.ts` | `RAYDIUM_LIVE_ENABLED` (default false) |
+| `native/tla/RaydiumLive.tla`, `RaydiumLiveFixed.cfg`, `RaydiumLiveUnpricedFixed.cfg`, `RaydiumLiveGateBuggy.cfg`, `RaydiumLiveCloseBuggy.cfg`, `RaydiumLiveUnpricedBuggy.cfg` | gate, close-sequencing, priced-booking invariants and negative controls |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `raydium_live_runs`, `raydium_close_after_decrease`, venue capability/fee/lock kernels + parity vectors |
+| `bench/raydium-clmm-live.test.ts`, `bench/raydium-clmm-live-e2e.test.ts`, `bench/raydium-clmm-fake.ts` | gate-before-port-call, sequencing order, fake-port transcript tests |
+
+Last confirmed in sync at commit: `085e9e8`. Move that commit forward only
+after re-running the check **and** reading the cited TLA/Lean/TS sources to
+confirm the models still describe them.
