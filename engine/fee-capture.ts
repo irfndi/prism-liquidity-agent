@@ -1121,3 +1121,39 @@ export function liveCloseCostsUsd(params: LiveCloseCostsParams): number {
   const ageDays = Number.isFinite(params.ageDays) ? Math.max(params.ageDays, 0) : 0;
   return Math.max(swap + 2 * tx + harvestRate * ageDays, 0);
 }
+
+/**
+ * Remaining per-pool allocation headroom for a fee-compound top-up. Fails
+ * closed (0) on non-finite inputs so an unreadable portfolio value can never
+ * let compounding breach the configured per-pool allocation cap.
+ */
+export function compoundAllocationHeadroomUsd(input: {
+  readonly portfolioValueUsd: number;
+  readonly maxPerPoolAllocationPct: number;
+  readonly poolExposureUsd: number;
+}): number {
+  if (
+    !Number.isFinite(input.portfolioValueUsd) ||
+    !Number.isFinite(input.maxPerPoolAllocationPct) ||
+    !Number.isFinite(input.poolExposureUsd) ||
+    input.portfolioValueUsd <= 0 ||
+    input.maxPerPoolAllocationPct <= 0
+  ) {
+    return 0;
+  }
+  const capUsd = input.portfolioValueUsd * input.maxPerPoolAllocationPct;
+  return Math.max(capUsd - Math.max(input.poolExposureUsd, 0), 0);
+}
+
+/**
+ * Compound top-up target: the smaller of the claimed fees and the remaining
+ * per-pool headroom. Non-finite or non-positive inputs produce 0.
+ */
+export function resolveCompoundTargetUsd(input: {
+  readonly netFeesUsd: number;
+  readonly headroomUsd: number;
+}): number {
+  if (!Number.isFinite(input.netFeesUsd) || input.netFeesUsd <= 0) return 0;
+  if (!Number.isFinite(input.headroomUsd) || input.headroomUsd <= 0) return 0;
+  return Math.min(input.netFeesUsd, input.headroomUsd);
+}

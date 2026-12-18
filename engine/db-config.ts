@@ -100,6 +100,22 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   },
   { envKey: "MAX_ENTRY_SIZE_USD", kind: "number", field: "maxEntrySizeUsd", min: 10 },
   {
+    envKey: "ENTRY_SIZE_WALLET_FRACTION",
+    kind: "number",
+    field: "entrySizeWalletFraction",
+    min: 0.01,
+    max: 1,
+    default: 0.5,
+  },
+  {
+    envKey: "ENTRY_SIZE_TVL_FRACTION",
+    kind: "number",
+    field: "entrySizeTvlFraction",
+    min: 0.0001,
+    max: 0.1,
+    default: 0.005,
+  },
+  {
     envKey: "ENTRY_SIZE_FLOOR_USD",
     kind: "number",
     field: "entrySizeFloorUsd",
@@ -541,6 +557,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
   },
   { envKey: "MARKET_SCAN_ROTATION_ENABLED", kind: "boolean", field: "marketScanRotationEnabled" },
+  { envKey: "NORMAL_LANE_ROTATION_ENABLED", kind: "boolean", field: "normalLaneRotationEnabled" },
+  {
+    envKey: "NORMAL_LANE_ROTATION_APR_MULT",
+    kind: "number",
+    field: "normalLaneRotationAprMult",
+    min: 1,
+    default: 3,
+  },
   {
     envKey: "MARKET_SCAN_RUNNER_MIN_FEE_APR",
     kind: "number",

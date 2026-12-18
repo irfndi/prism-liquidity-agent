@@ -11,6 +11,7 @@
  */
 
 import { launchEntrySizeUsd } from "./launch-position.js";
+import { runnerNetAprPct } from "./fee-capture.js";
 
 export const DEFAULT_RUNNER_MIN_FEE_APR = 500;
 export const DEFAULT_ROTATION_APR_MULT = 5;
@@ -273,11 +274,15 @@ export function resolveRotationRunnerSizeUsd(input: {
   readonly portfolioValueUsd: number;
   readonly poolExposureUsd: number;
   readonly maxPerPoolAllocationPct: number | undefined;
+  readonly walletFraction?: number | undefined;
+  readonly tvlFraction?: number | undefined;
 }): number {
   const rawSizeUsd = launchEntrySizeUsd({
     walletUsd: input.walletBalanceUsd,
     poolTvlUsd: input.poolTvlUsd,
     maxSizeUsd: input.maxSizeUsd ?? 100,
+    walletFraction: input.walletFraction,
+    tvlFraction: input.tvlFraction,
   });
   if (!(rawSizeUsd > 0)) return 0;
   const pct = input.maxPerPoolAllocationPct ?? 0.4;
@@ -326,6 +331,13 @@ export function consecutiveAboveFloorObservations(
 export interface RotationArmMetadata {
   readonly runner: string;
   readonly at: number;
+  /** "normal" = normal-lane challenger rotation; absent = legacy runner arm. */
+  readonly kind?: "runner" | "normal";
+  /** Required challenger net APR (normal arms); recomputed at EXIT execution. */
+  readonly requiredNetAprPct?: number;
+  readonly challengerSizeUsd?: number;
+  readonly harvestCostUsd?: number;
+  readonly conversionCostPct?: number;
   /** Empirical/realized time-in-range fraction captured when the arm was written. */
   readonly timeInRangePct?: number | undefined;
 }
@@ -336,7 +348,10 @@ export interface RotationArmValidityInput {
   readonly nowMs: number;
   readonly armTtlMs?: number | undefined;
   readonly poolAprByAddress?:
-    | ReadonlyMap<string, { feeAprPct: number; measured?: boolean | undefined }>
+    | ReadonlyMap<
+        string,
+        { feeAprPct: number; tvlUsd?: number | undefined; measured?: boolean | undefined }
+      >
     | undefined;
   readonly runnerMinFeeApr?: number | undefined;
 }
@@ -351,6 +366,7 @@ function parseRotationArm(raw: string): RotationArmMetadata | null {
     ) {
       return null;
     }
+    if (arm.kind !== undefined && arm.kind !== "runner" && arm.kind !== "normal") return null;
     return arm;
   } catch {
     return null;
@@ -379,12 +395,97 @@ function rotationArmPassesRunnerGate(
   );
 }
 
+interface NormalArmFields {
+  readonly requiredNetAprPct: number;
+  readonly challengerSizeUsd: number;
+  readonly harvestCostUsd: number;
+  readonly conversionCostPct: number;
+  readonly tvlUsd: number;
+  readonly timeInRangePct: number;
+}
+
+function finiteOptional(value: number | undefined): number | null {
+  return value !== undefined && Number.isFinite(value) ? value : null;
+}
+
+function positiveOptional(value: number | undefined): number | null {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function normalArmTimeInRangePct(value: number | undefined): number | null {
+  if (value === undefined) return null;
+  if (!Number.isFinite(value)) return null;
+  if (value <= 0) return null;
+  if (value > 1) return null;
+  return value;
+}
+
+function resolveNormalArmFields(
+  arm: RotationArmMetadata,
+  challengerStats:
+    | { feeAprPct: number; tvlUsd?: number | undefined; measured?: boolean | undefined }
+    | undefined,
+): NormalArmFields | null {
+  const requiredNetAprPct = finiteOptional(arm.requiredNetAprPct);
+  const challengerSizeUsd = positiveOptional(arm.challengerSizeUsd);
+  const harvestCostUsd = finiteOptional(arm.harvestCostUsd);
+  const conversionCostPct = finiteOptional(arm.conversionCostPct);
+  const tvlUsd = positiveOptional(challengerStats?.tvlUsd);
+  const timeInRangePct = normalArmTimeInRangePct(arm.timeInRangePct);
+  if (requiredNetAprPct === null) return null;
+  if (challengerSizeUsd === null) return null;
+  if (harvestCostUsd === null) return null;
+  if (conversionCostPct === null) return null;
+  if (tvlUsd === null) return null;
+  if (timeInRangePct === null) return null;
+  return {
+    requiredNetAprPct,
+    challengerSizeUsd,
+    harvestCostUsd,
+    conversionCostPct,
+    tvlUsd,
+    timeInRangePct,
+  };
+}
+
+function normalRotationArmIsValid(
+  arm: RotationArmMetadata,
+  challengerStats:
+    | { feeAprPct: number; tvlUsd?: number | undefined; measured?: boolean | undefined }
+    | undefined,
+  challengerApr: number,
+  armFresh: boolean,
+): boolean {
+  if (!armFresh || challengerStats?.measured === false) return false;
+  const fields = resolveNormalArmFields(arm, challengerStats);
+  if (fields === null) return false;
+  const netApr = runnerNetAprPct({
+    grossAprPct: challengerApr,
+    poolTvlUsd: fields.tvlUsd,
+    shareEstimate: Math.min(fields.challengerSizeUsd / fields.tvlUsd, 1),
+    harvestCostUsd: fields.harvestCostUsd,
+    conversionCostPct: fields.conversionCostPct,
+    positionSizeUsd: fields.challengerSizeUsd,
+    timeInRangePct: fields.timeInRangePct,
+  });
+  return Number.isFinite(netApr) && netApr >= fields.requiredNetAprPct;
+}
+
 /**
  * G2 rotation-arm validity: the incumbent EXIT executes only while its arm is
- * fresh AND the runner still qualifies (measured APR at/above the floor, and
- * any captured time-in-range fraction is positive).
+ * fresh AND the challenger still qualifies. Runner arms require measured APR
+ * at/above the floor plus positive captured time-in-range; normal arms
+ * recompute the challenger NET APR with the persisted real in-range fraction
+ * and compare against the arm's required net APR.
  */
 export function isRotationArmValid(input: RotationArmValidityInput): boolean {
   const arm = parseRotationArm(input.raw);
-  return arm !== null && rotationArmPassesRunnerGate(arm, input);
+  if (arm === null) return false;
+  const armFresh = input.nowMs - arm.at < (input.armTtlMs ?? 1_800_000);
+  if (arm.kind !== "normal") {
+    return rotationArmPassesRunnerGate(arm, input);
+  }
+  const challengerStats = input.poolAprByAddress?.get(arm.runner);
+  const challengerApr = challengerStats?.feeAprPct ?? 0;
+  return normalRotationArmIsValid(arm, challengerStats, challengerApr, armFresh);
 }

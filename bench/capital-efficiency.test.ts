@@ -1,0 +1,151 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { fileURLToPath } from "url";
+import { computeCapitalEfficiency, type CapitalEfficiency } from "../engine/capital-efficiency.js";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
+import { makePosition } from "./helpers.js";
+
+const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
+let testDirectory: string | null = null;
+
+afterEach(() => {
+  if (testDirectory !== null) {
+    rmSync(testDirectory, { recursive: true, force: true });
+    testDirectory = null;
+  }
+});
+
+function childEnvironment(overrides: Readonly<Record<string, string>>) {
+  const environment: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) environment[key] = value;
+  }
+  return { ...environment, ...overrides };
+}
+
+function decode(output: Uint8Array): string {
+  return new TextDecoder().decode(output);
+}
+
+describe("computeCapitalEfficiency", () => {
+  it("computes deployment, idle cash, slot use and largest-position share", () => {
+    const metrics = computeCapitalEfficiency({
+      positions: [
+        { currentValueUsd: 300, depositedUsd: 300 },
+        { currentValueUsd: 500, depositedUsd: 400 },
+      ],
+      totalEquityUsd: 2_000,
+      walletBalanceUsd: 1_200,
+      walletKnown: true,
+      slotsMax: 10,
+    });
+    expect(metrics.deployedUsd).toBe(800);
+    expect(metrics.idleCashUsd).toBe(1_200);
+    expect(metrics.deploymentPct).toBeCloseTo(40);
+    expect(metrics.slotsUsed).toBe(2);
+    expect(metrics.slotsMax).toBe(10);
+    expect(metrics.slotUtilizationPct).toBeCloseTo(20);
+    expect(metrics.largestPositionSharePct).toBeCloseTo(25);
+  });
+
+  it("returns null ratios when the wallet/equity is unknown (positions-only)", () => {
+    const metrics = computeCapitalEfficiency({
+      positions: [{ currentValueUsd: 800, depositedUsd: 800 }],
+      totalEquityUsd: 800,
+      walletBalanceUsd: null,
+      walletKnown: false,
+      slotsMax: 5,
+    });
+    expect(metrics.deployedUsd).toBe(800);
+    expect(metrics.idleCashUsd).toBeNull();
+    expect(metrics.deploymentPct).toBeNull();
+    expect(metrics.largestPositionSharePct).toBeNull();
+    expect(metrics.slotUtilizationPct).toBeCloseTo(20);
+  });
+
+  it("handles empty books and invalid slots without NaN", () => {
+    const metrics = computeCapitalEfficiency({
+      positions: [],
+      totalEquityUsd: 1_000,
+      walletBalanceUsd: 1_000,
+      walletKnown: true,
+      slotsMax: 0,
+    });
+    expect(metrics.deployedUsd).toBe(0);
+    expect(metrics.deploymentPct).toBe(0);
+    expect(metrics.slotsUsed).toBe(0);
+    expect(metrics.slotsMax).toBe(0);
+    expect(metrics.slotUtilizationPct).toBeNull();
+    expect(metrics.largestPositionSharePct).toBe(0);
+  });
+});
+
+describe("capitalEfficiency status integration", () => {
+  it("surfaces deployed capital and slot utilization in status JSON and human output", async () => {
+    testDirectory = mkdtempSync(join(tmpdir(), "prism-status-capital-efficiency-"));
+    const dbPath = join(testDirectory, "prism.db");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "CapitalEffPoolA111111111111111111111111111",
+            positionId: "capital-a",
+            depositedUsd: 300,
+            currentValueUsd: 300,
+          }),
+        );
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "CapitalEffPoolB111111111111111111111111111",
+            positionId: "capital-b",
+            depositedUsd: 500,
+            currentValueUsd: 500,
+          }),
+        );
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const env = childEnvironment({
+      SQLITE_DB_PATH: dbPath,
+      PRISM_CONFIG_DIR: testDirectory,
+      PAPER_TRADING: "true",
+      MAX_OPEN_POSITIONS: "4",
+      AUTO_UPDATE: "false",
+      WALLET_PRIVATE_KEY: "",
+    });
+
+    const jsonRun = Bun.spawnSync([process.execPath, CLI, "status", "--json"], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(jsonRun.exitCode).toBe(0);
+    // SAFETY: CLI status --json emits the CapitalEfficiency shape from cli/status.ts.
+    const parsed = JSON.parse(decode(jsonRun.stdout)) as { capitalEfficiency: CapitalEfficiency };
+    expect(parsed.capitalEfficiency).toEqual({
+      deployedUsd: 800,
+      idleCashUsd: null,
+      totalEquityUsd: 800,
+      deploymentPct: null,
+      slotsUsed: 2,
+      slotsMax: 4,
+      slotUtilizationPct: 50,
+      largestPositionSharePct: null,
+    });
+
+    const humanRun = Bun.spawnSync([process.execPath, CLI, "status"], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(humanRun.exitCode).toBe(0);
+    const human = decode(humanRun.stdout);
+    expect(human).toContain("Capital:");
+    expect(human).toContain("deployed $800.00");
+    expect(human).toContain("slots 2/4");
+  }, 120_000);
+});
