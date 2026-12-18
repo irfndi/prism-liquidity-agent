@@ -6443,35 +6443,42 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
   return decision.action === "ENTER" || spendsFreshCapital(decision);
 }
 
-/** Cap a finalized ENTER to the dynamic equity-percentage ceiling. Never raises. */
-function capEntrySizeToDynamicMax(decision: AgentDecision, maxUsd: number): void {
-  if (decision.action !== "ENTER") return;
-  const sizeUsd = decision.positionSizeUsd;
-  if (sizeUsd === undefined || !Number.isFinite(sizeUsd) || sizeUsd <= maxUsd) return;
-  decision.positionSizeUsd = maxUsd;
-  decision.reasoning += ` (size capped to dynamic max $${maxUsd.toFixed(2)})`;
-}
-
 /**
  * Global percentage ceiling for every ENTER lane. The static USD ceiling is
  * conservative-lane-only (docs/environment.md); the percentage cap is the
  * cross-lane growth control.
  */
-function capEntrySizeToPercentageCeiling(
-  decision: AgentDecision,
+function applyEntryPercentageCeiling(
+  sizeUsd: number,
   equityUsd: number,
   maxEntrySizePct: number | undefined,
-): void {
+): number {
   if (
+    !Number.isFinite(sizeUsd) ||
     maxEntrySizePct === undefined ||
     !Number.isFinite(maxEntrySizePct) ||
     maxEntrySizePct <= 0 ||
     !Number.isFinite(equityUsd) ||
     equityUsd <= 0
   ) {
-    return;
+    return sizeUsd;
   }
-  capEntrySizeToDynamicMax(decision, equityUsd * maxEntrySizePct);
+  const maxUsd = equityUsd * maxEntrySizePct;
+  return sizeUsd > maxUsd ? maxUsd : sizeUsd;
+}
+
+function capEntrySizeToPercentageCeiling(
+  decision: AgentDecision,
+  equityUsd: number,
+  maxEntrySizePct: number | undefined,
+): void {
+  if (decision.action !== "ENTER") return;
+  const sizeUsd = decision.positionSizeUsd;
+  if (sizeUsd === undefined) return;
+  const cappedSizeUsd = applyEntryPercentageCeiling(sizeUsd, equityUsd, maxEntrySizePct);
+  if (cappedSizeUsd === sizeUsd) return;
+  decision.positionSizeUsd = cappedSizeUsd;
+  decision.reasoning += ` (size capped to dynamic max $${cappedSizeUsd.toFixed(2)})`;
 }
 
 /** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by
@@ -18451,7 +18458,18 @@ export const program = Effect.gen(function* () {
                   });
                 }
 
-                if (yield* checkLaunchEntryNetGate(launchSizeUsd)) return true;
+                // Evaluate the net-yield floor against the FINAL launch size:
+                // allocation headroom plus the global MAX_ENTRY_SIZE_PCT cap
+                // applied in the shared execution tail. Fixed harvest costs
+                // make a percentage-scaled-down entry less economical than
+                // the pre-cap proposal, so gating on the uncapped size could
+                // admit a negative-net-yield entry.
+                const finalLaunchSizeUsd = applyEntryPercentageCeiling(
+                  launchAllocation.adjustedDepositUsd,
+                  portfolioValueUsd,
+                  config.maxEntrySizePct,
+                );
+                if (yield* checkLaunchEntryNetGate(finalLaunchSizeUsd)) return true;
 
                 // [token-risk] launch ENTER gate — the same advisory overlay
                 // as the normal lane: blocks when either leg carries a hard
@@ -18496,8 +18514,8 @@ export const program = Effect.gen(function* () {
                   // vote), but provenance-aware: launch pools are datapi in
                   // practice, yet a modeled ratio must never vote here.
                   confidence: entryConfidenceForMetrics(metrics, { confBoost: 0 }),
-                  reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${launchAllocation.adjustedDepositUsd.toFixed(0)}${mintCapResult.tag}${solBidReasonTag}`,
-                  positionSizeUsd: launchAllocation.adjustedDepositUsd,
+                  reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${finalLaunchSizeUsd.toFixed(0)}${mintCapResult.tag}${solBidReasonTag}`,
+                  positionSizeUsd: finalLaunchSizeUsd,
                   positionMode: "launch",
                   // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
                   // defaulting to the global ENTRY_STRATEGY_TYPE): the
@@ -21376,6 +21394,7 @@ export const program = Effect.gen(function* () {
   // watermark retained (the sweep itself reports failed/partial, never throws
   // on the happy path — the catch-all is belt-and-braces).
   let lastTxHistorySweepAtMs = 0;
+  let txHistorySweepInFlight = false;
   const txHistoryDb: TxHistoryDb = {
     getPosition: (id) => Effect.runPromise(db.getPosition(id)),
     getMetadata: (key) => Effect.runPromise(db.getMetadata(key)),
@@ -21383,6 +21402,22 @@ export const program = Effect.gen(function* () {
     savePosition: (pos) => Effect.runPromise(db.savePosition(pos)),
     savePositionEvent: (event) => Effect.runPromise(db.savePositionEvent(event)),
   };
+  const txHistorySweepDue = (
+    sweepConfig: {
+      readonly enabled: boolean;
+      readonly lookbackDays: number;
+      readonly intervalMs: number;
+      readonly maxSigsPerSweep: number;
+    },
+    nowMs: number,
+  ): boolean =>
+    !txHistorySweepInFlight &&
+    shouldRunTxHistorySweep(
+      sweepConfig,
+      config.paperTrading === true,
+      lastTxHistorySweepAtMs,
+      nowMs,
+    );
   const maybeScheduleTxHistoryBackfill = (scanSetPools: ReadonlySet<string>) =>
     Effect.gen(function* () {
       const sweepConfig = {
@@ -21392,16 +21427,7 @@ export const program = Effect.gen(function* () {
         maxSigsPerSweep: config.txHistoryMaxSigsPerSweep ?? 5000,
       };
       const nowMs = Date.now();
-      if (
-        !shouldRunTxHistorySweep(
-          sweepConfig,
-          config.paperTrading === true,
-          lastTxHistorySweepAtMs,
-          nowMs,
-        )
-      ) {
-        return;
-      }
+      if (!txHistorySweepDue(sweepConfig, nowMs)) return;
       lastTxHistorySweepAtMs = nowMs;
       // Dedicated TX-history pool (defaults to the adapter's URLs when
       // TX_HISTORY_RPC_URL/TX_HISTORY_RPC_FALLBACK_URL are unset/empty). An
@@ -21461,7 +21487,16 @@ export const program = Effect.gen(function* () {
           }),
         ),
       );
-      yield* Effect.forkChild(sweep);
+      txHistorySweepInFlight = true;
+      yield* Effect.forkChild(
+        sweep.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              txHistorySweepInFlight = false;
+            }),
+          ),
+        ),
+      );
     });
 
   const runScheduledCycle = Effect.gen(function* () {

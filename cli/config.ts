@@ -14,8 +14,10 @@ import { Effect, Layer } from "effect";
 import { PublicKey } from "@solana/web3.js";
 import {
   configTomlPath,
+  configValueContainsSecret,
   configYamlPath,
   isSecretConfigKey,
+  isUrlConfigKey,
   loadConfigTomlValues,
   parseConfigTomlText,
   parseLegacyConfigYamlText,
@@ -517,7 +519,12 @@ function unknownProfileKeyDetail(keys: ReadonlyArray<string>): string {
 }
 
 function profileKeyRefusal(values: ReadonlyMap<string, string>): string | undefined {
-  const secretKeys = [...values.keys()].filter(isSecretConfigKey);
+  const secretKeys = [...values.entries()]
+    .filter(
+      ([key, value]) =>
+        isSecretConfigKey(key) || isUrlConfigKey(key) || configValueContainsSecret(value),
+    )
+    .map(([key]) => key);
   if (secretKeys.length > 0) {
     return `Refusing profile with secret-looking keys (keep secrets in .env only): ${secretKeys.join(", ")}`;
   }

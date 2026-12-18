@@ -65,7 +65,8 @@ The gate in `scripts/check-changeset.ts` (workflow
 `.github/workflows/changeset-gate.yml`) fails a PR only when shipped paths
 change without a changeset. It passes automatically for:
 
-- Version Packages PRs (branch `changeset-release/main` or that exact title).
+- Version PRs (branch `changeset-release/*` or the exact title
+  `Version Packages`) and manual release PRs (head branch `release/*`).
 - Bot-authored PRs (Dependabot and similar — dependency bumps carry no
   release note by design).
 - PRs labelled `skip-changeset` (labels must exist in the repository;

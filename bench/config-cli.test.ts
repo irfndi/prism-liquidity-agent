@@ -555,6 +555,30 @@ describe("profile install", () => {
     );
     expect(sha256(dest)).toBe(before);
   });
+
+  it("refuses TX-history RPC URL keys and credential-bearing URL values in profiles", () => {
+    const { configDir, envPath, dest } = profileSetup();
+    const before = sha256(dest);
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ['TX_HISTORY_RPC_URL = "https://rpc.example"', "TX_HISTORY_RPC_URL"],
+      [
+        'TX_HISTORY_RPC_FALLBACK_URL = "https://rpc.example/fallback"',
+        "TX_HISTORY_RPC_FALLBACK_URL",
+      ],
+      ['GECKO_TERMINAL_API_URL = "https://api.example/?token=secret"', "GECKO_TERMINAL_API_URL"],
+      ['COPY_SIGNALS_ENDPOINT = "https://api.example/?%74oken=demo"', "COPY_SIGNALS_ENDPOINT"],
+      ['COPY_SIGNALS_ENDPOINT = "https://user:pass@api.example/v1"', "COPY_SIGNALS_ENDPOINT"],
+    ];
+    for (const [line, key] of cases) {
+      const src = path.join(tmp, `secret-url-${key}.toml`);
+      fs.writeFileSync(src, `${line}\n`);
+      const result = runProfileInstall(src, { configDir, envPath });
+      expect(result.ok).toBe(false);
+      expect(result.messages.join("\n")).toContain("Refusing profile");
+      expect(result.messages.join("\n")).toContain(key);
+      expect(sha256(dest)).toBe(before);
+    }
+  });
 });
 
 // ── migrate ─────────────────────────────────────────────────────────────────

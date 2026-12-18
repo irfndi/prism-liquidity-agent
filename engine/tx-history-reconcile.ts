@@ -1666,7 +1666,11 @@ async function waitBeforeDispatch(args: {
     });
   }
   await args.sleep(waitMs);
-  return nowMs + waitMs;
+  // A late timer wake means wall time has already passed the paced slot; the
+  // next pacing deadline must start from the actual wake time, not the
+  // pre-sleep virtual time, or the following dispatch gap shrinks below
+  // minIntervalMs.
+  return Math.max(nowMs + waitMs, Date.now());
 }
 
 /**

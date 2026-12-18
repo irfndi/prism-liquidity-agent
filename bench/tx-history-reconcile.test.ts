@@ -1897,6 +1897,42 @@ describe("tx-history RPC pacing", () => {
     }
   });
 
+  it("late timer wakes keep the next dispatch gap at least the min interval", async () => {
+    const fixedNow = Date.parse("2026-12-13T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      const sleeps: number[] = [];
+      const overshootMs = 400;
+      const sleep = (ms: number) => {
+        sleeps.push(ms);
+        vi.setSystemTime(Date.now() + ms + overshootMs);
+        return Promise.resolve();
+      };
+      const startedAt: number[] = [];
+      const chain = createHttpTxHistoryChain({
+        rpcUrls: [PUBLICNODE_SOLANA_RPC_URL],
+        rpcMinIntervalMs: 250,
+        enhancedHost: null,
+        heliusApiKey: "",
+        fetchImpl: async () => {
+          startedAt.push(Date.now());
+          return signaturesOk();
+        },
+        sleep,
+        resolvePool: () => Promise.resolve(null),
+      });
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+      expect(sleeps).toEqual([250, 250]);
+      expect(startedAt).toEqual([fixedNow, fixedNow + 650, fixedNow + 1300]);
+      expect(startedAt[2]! - startedAt[1]!).toBeGreaterThanOrEqual(250);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("pacing 0 disables waits on healthy requests", async () => {
     const fixedNow = Date.parse("2026-12-13T00:00:00Z");
     vi.useFakeTimers();
