@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Effect, Layer } from "effect";
+import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { program, computeIdleRedeployConfidence } from "../engine/program.js";
 import {
@@ -39,6 +40,21 @@ import {
 import type { PoolState } from "../engine/types.js";
 import { USDC_MINT } from "../engine/constants.js";
 import { defaultAppConfig, makePool, makeBinArray, asOwner, runProgramCycle } from "./helpers.js";
+
+// Deterministic network boundary: program cycles lazily consult the Gecko
+// OHLCV endpoint for TA/fallback state. A real request can resolve or stall
+// past the cycle-wait fallback on loaded CI, making the scan outcome timing-
+// dependent (and leaking cache/backoff across tests). Stub it to an immediate
+// 404 and reset the module cache around every test.
+beforeEach(() => {
+  resetGeckoOhlcvCache();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}, { status: 404 }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetGeckoOhlcvCache();
+});
 
 // ─── Pure entry sizing ───────────────────────────────────────────────────────
 

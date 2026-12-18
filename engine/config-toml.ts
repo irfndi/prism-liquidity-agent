@@ -384,16 +384,37 @@ export function parseDotEnvText(text: string): Map<string, string> {
 }
 
 const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
+const SECRET_URL_KEY_RE = /_URL$/i;
+const QUERY_SECRET_PARAM_RE =
+  /(^|[?&#;])((?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|key|secret|password|passwd|auth)=)[^&#\s"'<>]+/gi;
+const PATH_API_KEY_RE = /(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi;
+const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@?#]+)@/g;
 
 export function isSecretConfigKey(key: string): boolean {
   return SECRET_KEY_RE.test(key);
 }
 
-/** Redact a config value for display: whole-value for secret keys, scrub keyed URLs. */
+/** URL-bearing keys always belong in .env (they may carry API keys or userinfo). */
+export function isUrlConfigKey(key: string): boolean {
+  return SECRET_URL_KEY_RE.test(key);
+}
+
+/** True when a raw config value embeds credentials (userinfo or secret query/path params). */
+export function configValueContainsSecret(value: string): boolean {
+  return (
+    /(?:^|[?&#;])(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|key|secret|password|passwd|auth)=/i.test(
+      value,
+    ) ||
+    /api[-_]?key\s*\//i.test(value) ||
+    /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s@?#]+@/.test(value)
+  );
+}
+
+/** Redact a config value for display: whole-value for secret keys, scrub URLs/credentials. */
 export function redactConfigValue(key: string, value: string): string {
   if (isSecretConfigKey(key)) return "***";
-  return value.replace(
-    /(api[-_]?key\s*=)[^&#\s"'<>]+|(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi,
-    "$1$2***",
-  );
+  return value
+    .replace(URL_USERINFO_RE, "$1***@")
+    .replace(QUERY_SECRET_PARAM_RE, "$1$2***")
+    .replace(PATH_API_KEY_RE, "$1***");
 }

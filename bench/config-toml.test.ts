@@ -394,6 +394,27 @@ describe("redaction", () => {
     expect(slashQueryRedacted).not.toContain("first/second");
     expect(redactConfigValue("PAPER_TRADING", "true")).toBe("true");
   });
+
+  it("scrubs token/key/apikey/secret query params and embedded URL userinfo", () => {
+    const url =
+      "https://alice:hunter2@rpc.example/v1?token=tok-secret&key=key-secret&apikey=api-secret&secret=sec-secret&cluster=mainnet";
+    const redacted = redactConfigValue("TX_HISTORY_RPC_URL", url);
+    expect(redacted).toBe(
+      "https://***@rpc.example/v1?token=***&key=***&apikey=***&secret=***&cluster=mainnet",
+    );
+    expect(redacted).not.toContain("alice");
+    expect(redacted).not.toContain("hunter2");
+    expect(redacted).not.toContain("tok-secret");
+    expect(redacted).not.toContain("key-secret");
+    expect(redacted).not.toContain("api-secret");
+    expect(redacted).not.toContain("sec-secret");
+    // Case-insensitive variants, including underscore spellings.
+    const variant = redactConfigValue(
+      "TX_HISTORY_RPC_FALLBACK_URL",
+      "https://rpc.example/?API_KEY=upper&api_key=lower&Token=mixed",
+    );
+    expect(variant).toBe("https://rpc.example/?API_KEY=***&api_key=***&Token=***");
+  });
 });
 
 describe("loadConfigTomlValues (file)", () => {

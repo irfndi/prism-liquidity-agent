@@ -109,6 +109,39 @@ describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)"
     expect(conflict!.message).toContain("needs operator approval");
     expect(conflict!.recommendations.join(" ")).toContain("MAX_PER_POOL_ALLOCATION_PCT");
     expect(conflict!.recommendations.join(" ")).toContain("MIN_ENTRY_SIZE_USD");
+    expect(conflict!.recommendations.join(" ")).toContain(
+      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.44",
+    );
+  });
+
+  it("recommends lowering MIN_ENTRY_SIZE_USD to the binding allocation cap, not the entry ceiling", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 25,
+      maxEntrySizeUsd: 100,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 60,
+    });
+    expect(conflict).not.toBeNull();
+    expect(conflict!.recommendations.join(" ")).toContain(
+      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.00",
+    );
+    expect(conflict!.recommendations.join(" ")).not.toContain("at most $100.00");
+  });
+
+  it("does not recommend raising equity when MIN_ENTRY_SIZE_PCT alone exceeds the allocation cap", () => {
+    const conflict = diagnoseMinTicketCap({
+      minEntrySizeUsd: 0,
+      minEntrySizePct: 0.5,
+      maxEntrySizeUsd: 500,
+      maxEntrySizePct: 0.6,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+    });
+    expect(conflict).not.toBeNull();
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).not.toContain("raise equity");
+    expect(recs).toContain("raise MAX_PER_POOL_ALLOCATION_PCT from 40.0% to at least 50.0%");
+    expect(recs).toContain("lower MIN_ENTRY_SIZE_PCT from 50.0% to at most 40.0%");
   });
 
   it("passes once equity × allocation reaches the minimum ticket", () => {
@@ -231,6 +264,37 @@ describe("diagnoseEntryCapConflicts (lane-specific config interactions)", () => 
       "min-ticket-hot-window",
     ]);
     expect(conflicts[1]!.message).toContain("$24.44");
+    expect(conflicts[1]!.recommendations.join(" ")).toContain(
+      "lower MIN_ENTRY_SIZE_USD from $25.00 to at most $24.44",
+    );
+  });
+
+  it("lane conflict remedies lower the minimum to the binding lane cap, not the entry ceiling", () => {
+    const conflicts = diagnoseEntryCapConflicts({
+      minEntrySizeUsd: 50,
+      maxEntrySizeUsd: 100,
+      maxPerPoolAllocationPct: 0.4,
+      equityUsd: 100,
+      hotWindowEnabled: true,
+      hotWindowEntrySizeUsd: 30,
+      launchScanEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 25,
+      mintAuthorityRunnerEnabled: true,
+      mintAuthorityRunnerMaxSizeUsd: 25,
+    });
+    const hot = conflicts.find((c) => c.code === "min-ticket-hot-window");
+    const launch = conflicts.find((c) => c.code === "min-ticket-launch");
+    const runner = conflicts.find((c) => c.code === "min-ticket-mint-authority-runner");
+    expect(hot!.recommendations.join(" ")).toContain(
+      "lower MIN_ENTRY_SIZE_USD from $50.00 to at most $30.00",
+    );
+    expect(launch!.recommendations.join(" ")).toContain(
+      "lower MIN_ENTRY_SIZE_USD from $50.00 to at most $25.00",
+    );
+    expect(runner!.recommendations.join(" ")).toContain(
+      "lower MIN_ENTRY_SIZE_USD from $50.00 to at most $25.00",
+    );
   });
 
   it("uses percentage remedies for lane conflicts when the percentage floor binds", () => {

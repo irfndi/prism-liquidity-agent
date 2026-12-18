@@ -96,12 +96,16 @@ function maximumLabel(input: MinTicketCapInput, bounds: ResolvedTicketBounds): s
   return `MAX_ENTRY_SIZE_USD ${usd(bounds.maxEntry)}`;
 }
 
-function lowerMinimumRemedy(input: MinTicketCapInput, bounds: ResolvedTicketBounds): string {
+function lowerMinimumRemedy(
+  input: MinTicketCapInput,
+  bounds: ResolvedTicketBounds,
+  bindingCapUsd: number = bounds.maxEntry,
+): string {
   if (bounds.minPctBinding && positiveFinite(input.minEntrySizePct) && bounds.equity !== null) {
-    const pctAtCap = bounds.equity > 0 ? bounds.maxEntry / bounds.equity : 0;
+    const pctAtCap = bounds.equity > 0 ? bindingCapUsd / bounds.equity : 0;
     return `lower MIN_ENTRY_SIZE_PCT from ${pct(input.minEntrySizePct)} to at most ${pct(pctAtCap)}`;
   }
-  return `lower MIN_ENTRY_SIZE_USD from ${usd(bounds.minTicket)} to at most ${usd(bounds.maxEntry)}`;
+  return `lower MIN_ENTRY_SIZE_USD from ${usd(bounds.minTicket)} to at most ${usd(bindingCapUsd)}`;
 }
 
 function raiseMaximumRemedy(input: MinTicketCapInput, bounds: ResolvedTicketBounds): string {
@@ -144,7 +148,14 @@ function allocationConflictRecommendations(input: {
   readonly requiredEquity: number | null;
 }): string[] {
   const recommendations: string[] = [];
-  if (input.requiredEquity !== null) {
+  // A percentage minimum above the per-pool allocation percentage is
+  // scale-invariant: raising equity raises both sides proportionally, so it
+  // can never make the ticket reachable.
+  const pctFloorExceedsAllocation =
+    input.bounds.minPctBinding &&
+    positiveFinite(input.source.minEntrySizePct) &&
+    input.source.minEntrySizePct > input.maxPerPoolAllocationPct;
+  if (input.requiredEquity !== null && !pctFloorExceedsAllocation) {
     recommendations.push(
       `raise equity to at least ${usd(input.requiredEquity)} (from ${usd(input.equity)}) so ${pct(input.maxPerPoolAllocationPct)} covers the minimum`,
     );
@@ -158,7 +169,7 @@ function allocationConflictRecommendations(input: {
   if (input.bounds.maxPctBinding) {
     recommendations.push(raiseMaximumRemedy(input.source, input.bounds));
   }
-  recommendations.push(lowerMinimumRemedy(input.source, input.bounds));
+  recommendations.push(lowerMinimumRemedy(input.source, input.bounds, input.effectiveCap));
   if (input.bounds.minPctBinding) {
     recommendations.push(
       "lower MIN_ENTRY_SIZE_PCT or raise MAX_ENTRY_SIZE_PCT before changing static USD values",
@@ -257,10 +268,19 @@ function hotWindowConflict(
       "the hot lane still owns the pool that cycle, blocking normal/launch selection; needs operator approval to change",
     recommendations: [
       `raise HOT_WINDOW_ENTRY_SIZE_USD to at least ${usd(minTicket)}`,
-      lowerMinimumRemedy(input, bounds),
+      lowerMinimumRemedy(input, bounds, effectiveHotSize),
       "set HOT_WINDOW_ENABLED=false to stop the lane owning pools",
     ],
   };
+}
+
+function allocationCappedLaneSize(
+  equityUsd: number | null | undefined,
+  maxPerPoolAllocationPct: number,
+  laneSizeUsd: number,
+): number {
+  if (!nonNegativeFinite(equityUsd)) return laneSizeUsd;
+  return Math.min(laneSizeUsd, Math.max(0, equityUsd * maxPerPoolAllocationPct));
 }
 
 function launchConflict(
@@ -272,6 +292,11 @@ function launchConflict(
   if (input.launchExecutionEnabled !== true) return null;
   if (!positiveFinite(input.launchPositionMaxSizeUsd)) return null;
   if (input.launchPositionMaxSizeUsd >= minTicket) return null;
+  const effectiveLaunchSize = allocationCappedLaneSize(
+    input.equityUsd,
+    input.maxPerPoolAllocationPct,
+    input.launchPositionMaxSizeUsd,
+  );
   return {
     code: "min-ticket-launch",
     message:
@@ -280,7 +305,11 @@ function launchConflict(
       "needs operator approval to change",
     recommendations: [
       `raise LAUNCH_POSITION_MAX_SIZE_USD to at least ${usd(minTicket)}`,
-      lowerMinimumRemedy(input, bounds),
+      lowerMinimumRemedy(
+        input,
+        bounds,
+        Math.min(effectiveLaunchSize, input.launchPositionMaxSizeUsd),
+      ),
     ],
   };
 }
@@ -293,6 +322,11 @@ function mintAuthorityRunnerConflict(
   if (input.mintAuthorityRunnerEnabled !== true) return null;
   if (!positiveFinite(input.mintAuthorityRunnerMaxSizeUsd)) return null;
   if (input.mintAuthorityRunnerMaxSizeUsd >= minTicket) return null;
+  const effectiveRunnerSize = allocationCappedLaneSize(
+    input.equityUsd,
+    input.maxPerPoolAllocationPct,
+    input.mintAuthorityRunnerMaxSizeUsd,
+  );
   return {
     code: "min-ticket-mint-authority-runner",
     message:
@@ -301,7 +335,11 @@ function mintAuthorityRunnerConflict(
       "the minimum and skipped at [min-ticket]; needs operator approval to change",
     recommendations: [
       `raise MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD to at least ${usd(minTicket)}`,
-      lowerMinimumRemedy(input, bounds),
+      lowerMinimumRemedy(
+        input,
+        bounds,
+        Math.min(effectiveRunnerSize, input.mintAuthorityRunnerMaxSizeUsd),
+      ),
       "set MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER=false to disable the exemption",
     ],
   };

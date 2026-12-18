@@ -132,6 +132,23 @@ describe("evaluateChangesetGate", () => {
     ).toBe("fail");
   });
 
+  it("skips manual release/* branch PRs (e.g. release/v0.7.3)", () => {
+    expect(
+      gate({ files: [file("package.json"), file("CHANGELOG.md")], headRef: "release/v0.7.3" })
+        .decision,
+    ).toBe("skip");
+    expect(gate({ files: [file("engine/program.ts")], headRef: "release/v0.7.3" }).decision).toBe(
+      "skip",
+    );
+    // Not a release branch: near-miss names still require a changeset.
+    expect(gate({ files: [file("engine/program.ts")], headRef: "releases/v0.7.3" }).decision).toBe(
+      "fail",
+    );
+    expect(
+      gate({ files: [file("engine/program.ts")], headRef: "my-release/v0.7.3" }).decision,
+    ).toBe("fail");
+  });
+
   it("skips bot authors", () => {
     for (const author of ["dependabot[bot]", "github-actions[bot]", "renovate[bot]"]) {
       expect(gate({ files: [file("package.json")], author }).decision).toBe("skip");

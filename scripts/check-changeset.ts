@@ -10,10 +10,10 @@
  * against the base branch, GitHub event payload, CLI flags) and reports.
  *
  * Rules, in order:
- *   1. Version PRs pass — `changeset-release/*` head branch or the exact
- *      title "Version Packages" (the PR the Changesets workflow opens to
- *      bump package.json + CHANGELOG.md; it consumes changesets, it does
- *      not add them).
+ *   1. Version/release PRs pass — `changeset-release/*` or `release/*` head
+ *      branches, or the exact title "Version Packages" (the Changesets
+ *      workflow PR and manual release/* PRs consume/assemble shipped code;
+ *      they do not add changesets themselves).
  *   2. Bot authors pass (`*[bot]` logins, e.g. Dependabot) — dependency
  *      bumps are not release-note material by design.
  *   3. The `skip-changeset` label passes — explicit human exemption for a
@@ -43,6 +43,9 @@ export const SKIP_LABEL = "skip-changeset";
 
 /** Head-branch prefix of the PR opened by the version workflow. */
 export const VERSION_BRANCH_PREFIX = "changeset-release/";
+
+/** Head-branch prefix of manual release preparation PRs (e.g. release/v0.7.3). */
+export const RELEASE_BRANCH_PREFIX = "release/";
 
 /** Exact title of the version PR opened by the version workflow. */
 export const VERSION_PR_TITLE = "Version Packages";
@@ -104,10 +107,20 @@ function isBotAuthor(author: string): boolean {
 }
 
 /** Why this PR is exempt before its diff is considered, or undefined when it is not. */
-function exemptionReason(input: GateInput): string | undefined {
-  if (input.headRef?.startsWith(VERSION_BRANCH_PREFIX) === true) {
-    return `version PR branch (${input.headRef}) consumes changesets instead of adding one`;
+function branchExemptionReason(headRef: string | undefined): string | undefined {
+  if (headRef === undefined) return undefined;
+  if (headRef.startsWith(VERSION_BRANCH_PREFIX)) {
+    return `version PR branch (${headRef}) consumes changesets instead of adding one`;
   }
+  if (headRef.startsWith(RELEASE_BRANCH_PREFIX)) {
+    return `release PR branch (${headRef}) prepares a version release instead of adding a changeset`;
+  }
+  return undefined;
+}
+
+function exemptionReason(input: GateInput): string | undefined {
+  const branchReason = branchExemptionReason(input.headRef);
+  if (branchReason !== undefined) return branchReason;
   if (input.title?.trim() === VERSION_PR_TITLE) {
     return "version PR title (Version Packages)";
   }
