@@ -154,6 +154,37 @@ export interface PreparedSwap {
   readonly transactionBase64: string;
   readonly transactionFormat: "legacy" | "versioned";
   readonly preparedAt: number;
+  /** Jupiter-reported blockhash expiry (used to fail fast on expired swaps). */
+  readonly lastValidBlockHeight?: number;
+}
+
+export interface AtaRentReclaimOptions {
+  readonly dryRun?: boolean;
+  readonly includeWsol?: boolean;
+  readonly batchSize?: number;
+}
+
+export interface AtaRentReclaimResult {
+  readonly skipped: boolean;
+  readonly reason: string | null;
+  readonly dryRun: boolean;
+  readonly includeWsol: boolean;
+  readonly candidateCount: number;
+  readonly reclaimedAccounts: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly lamports: number;
+  }>;
+  readonly skippedAccounts: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly reason: string;
+  }>;
+  readonly batchCount: number;
+  readonly txSignatures: ReadonlyArray<string>;
+  readonly reclaimedLamports: number;
 }
 
 export interface SwapSimulation {
@@ -713,6 +744,12 @@ export interface AdapterApi {
       mintAuthority: string | null;
       freezeAuthority: string | null;
       transferFeeEnabled?: boolean;
+      /** Owning token program decoded from the raw mint account. */
+      tokenProgram?: "token" | "token-2022";
+      /** Deterministic raw-TLV Token-2022 safety verdict (false = reject ENTER). */
+      token2022Safe?: boolean;
+      token2022RejectReasons?: ReadonlyArray<string>;
+      token2022Extensions?: ReadonlyArray<string>;
     },
     Error
   >;
@@ -722,6 +759,15 @@ export interface AdapterApi {
    *  Optional so legacy mocks compile unchanged; only called when
    *  config.launchWashForensicsEnabled is true. */
   readonly getPoolWashEvidence?: (poolAddress: string) => Effect.Effect<WashEvidence | null, never>;
+  /**
+   * Reclaim rent from empty SPL / Token-2022 ATAs owned by the wallet.
+   * No-op in paper mode / walletless mode. Never books reclaimed rent into
+   * trading PnL or loss halts (dedicated rent_reclaim audit/log events only).
+   * Optional so legacy test doubles compile unchanged.
+   */
+  readonly reclaimAtaRent?: (
+    options?: AtaRentReclaimOptions,
+  ) => Effect.Effect<AtaRentReclaimResult, Error>;
   readonly quoteSwapUSDCForToken: (
     outputMint: string,
     amountAtomic: bigint,

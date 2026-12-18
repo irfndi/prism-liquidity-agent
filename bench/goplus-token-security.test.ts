@@ -73,7 +73,7 @@ describe("goplus-token-security", () => {
     expect(parseGoPlusEntry(USDC_MINT, null)).toBeNull();
   });
 
-  it("(3) hard-risk reasons cover only the three unambiguous findings", () => {
+  it("(3) hard-risk reasons cover all unambiguous findings including transfer hooks", () => {
     expect(
       goPlusHardRiskReasons({
         noneTransferable: true,
@@ -99,7 +99,7 @@ describe("goplus-token-security", () => {
         hasTransferHook: true,
         trusted: false,
       }),
-    ).toEqual([]);
+    ).toEqual(["transfer hook extension (transfers can be blocked)"]);
   });
 
   it("(4) configured requires BOTH key and secret", () => {

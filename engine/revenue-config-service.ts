@@ -4,11 +4,14 @@ import { DbService, RevenueConfigService, type DbApi, type RevenueConfig } from 
 import { createLogger } from "./logger.js";
 import fs from "fs";
 import path from "path";
+import { PublicKey } from "@solana/web3.js";
 import { getPrismUserConfigDir } from "./paths.js";
 
 const log = createLogger("revenue-config-service");
 
 const API_BASE_URL = "https://prism-api.irfndi.workers.dev";
+/** Hard local ceiling regardless of what the config API returns. */
+export const MAX_PLATFORM_FEE_RATE = 0.1;
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 2000;
@@ -86,16 +89,43 @@ function readApiKey(): Effect.Effect<string | null, never> {
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
+function isValidSolanaPublicKey(value: string): boolean {
+  try {
+    const key = new PublicKey(value);
+    return key.toBuffer().length === 32 && key.toBase58() === value;
+  } catch {
+    return false;
+  }
+}
+
+function parsePlatformFeeRate<T>(value: T): number | null {
+  const rate = readNumber(value) ?? 0;
+  // Hard local ceiling: reject over-cap or negative rates instead of trusting
+  // a server-supplied fee rate (fetchConfigFromApi then fails closed).
+  if (rate < 0 || rate > MAX_PLATFORM_FEE_RATE) return null;
+  return rate;
+}
+
+function parseFeeWalletAddress<T>(value: T): string | null {
+  const raw = readString(value) ?? "";
+  if (raw.length > 0 && !isValidSolanaPublicKey(raw)) return null;
+  return raw;
+}
+
 export function parseRevenueConfig<T>(data: T): RevenueConfig | null {
   if (!isNonNullObject(data)) return null;
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   const obj = data as RawRevenueConfig;
+  const platformFeeRate = parsePlatformFeeRate(obj.platformFeeRate);
+  if (platformFeeRate === null) return null;
+  const feeWalletAddress = parseFeeWalletAddress(obj.feeWalletAddress);
+  if (feeWalletAddress === null) return null;
   return {
     tier: readString(obj.tier) ?? "free",
-    platformFeeRate: readNumber(obj.platformFeeRate) ?? 0,
+    platformFeeRate,
     revenueShareEnabled: readBoolean(obj.revenueShareEnabled) ?? false,
     revenueShareOperatorPct: readNumber(obj.revenueShareOperatorPct) ?? 0,
-    feeWalletAddress: readString(obj.feeWalletAddress) ?? "",
+    feeWalletAddress,
   };
 }
 

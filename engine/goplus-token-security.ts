@@ -10,10 +10,11 @@ import { createLogger } from "./logger.js";
  * ADVISORY and fail-open, exactly like the Jupiter overlay: unknown mints,
  * fetch failures, an unset key/secret, and a disabled switch all leave
  * decisions unchanged. The only signals that can hard-reject a pool are the
- * three unambiguous "cannot exit / can be rugged" findings:
+ * unambiguous "cannot exit / can be rugged" findings:
  *   - non-transferable tokens (honeypot-like),
  *   - a closable token program (assets can be eliminated),
- *   - a mutable balance authority (dev can tamper with holder balances).
+ *   - a mutable balance authority (dev can tamper with holder balances),
+ *   - a transfer hook (third-party program can block/restrict transfers).
  *
  * Auth model (live-verified against docs.gopluslabs.io, 2026-08):
  *   1. POST /api/v1/token with { app_key, sign, time } where
@@ -121,6 +122,14 @@ interface RawGoPlusEntry {
   readonly trusted_token?: unknown;
 }
 
+function hasTransferHookFlag<T>(value: T): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  if (!isNonNullObject(value)) return false;
+  // SAFETY: isNonNullObject proves a non-null object; read the optional program field.
+  const program = readString((value as { program?: unknown }).program);
+  return program !== null && program.length > 0;
+}
+
 export interface ParsedGoPlusEntry {
   readonly mint: string;
   readonly signal: GoPlusTokenSecuritySignal;
@@ -139,18 +148,19 @@ export function parseGoPlusEntry<T>(mint: string, raw: T): ParsedGoPlusEntry | n
       balanceMutable: readStatus(entry.balance_mutable_authority),
       freezable: readStatus(entry.freezable),
       mintable: readStatus(entry.mintable),
-      hasTransferHook: Array.isArray(entry.transfer_hook) && entry.transfer_hook.length > 0,
+      hasTransferHook: hasTransferHookFlag(entry.transfer_hook),
       trusted: readTrusted(entry.trusted_token),
     },
   };
 }
 
-/** The three unambiguous hard-risk findings, each with a human reason. */
+/** The unambiguous hard-risk findings, each with a human reason. */
 export function goPlusHardRiskReasons(signal: GoPlusTokenSecuritySignal): string[] {
   const reasons: string[] = [];
   if (signal.noneTransferable) reasons.push("non-transferable (honeypot risk)");
   if (signal.closable) reasons.push("closable program (assets can be eliminated)");
   if (signal.balanceMutable) reasons.push("mutable balance authority");
+  if (signal.hasTransferHook) reasons.push("transfer hook extension (transfers can be blocked)");
   return reasons;
 }
 

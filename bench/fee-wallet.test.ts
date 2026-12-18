@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
+import { Keypair } from "@solana/web3.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ import { asFetch, defaultAppConfig, asOwner } from "./helpers.js";
 // (field extraction), fetchConfigFromApi (the HTTP seam) and the wired
 // service (TTL cache + paper fail-open) — instead of a re-implemented copy.
 
-const FEE_WALLET = "FeeWallet11111111111111111111111111111111111";
+const FEE_WALLET = Keypair.generate().publicKey.toBase58();
 // Mirrors CACHE_TTL_MS in engine/revenue-config-service.ts (30 minutes).
 const REVENUE_CONFIG_CACHE_TTL_MS = 30 * 60 * 1000;
 

@@ -7,7 +7,12 @@ import {
   parseRpcPoolUrls,
   type AppConfig,
 } from "./config-service.js";
-import { AdapterLive, atomicToUnits, getUnpricedWalletMintCount } from "./adapter-service.js";
+import {
+  AdapterLive,
+  ATA_RENT_EXEMPT_LAMPORTS,
+  atomicToUnits,
+  getUnpricedWalletMintCount,
+} from "./adapter-service.js";
 import { StrategyLive } from "./strategy-service.js";
 import {
   buildActiveScanSet,
@@ -1591,6 +1596,60 @@ export function evaluateHarvestGate(
   return {
     approved: true,
     reason: `[harvest-gate] net $${netUsd.toFixed(4)} clears floor $${minNetUsd} and est cost $${costUsd} ≤ ${maxCostPct * 100}% of net`,
+  };
+}
+
+/**
+ * Reward-claim rent floor: a claim may create up to two reward-token ATAs
+ * (0.00203928 SOL rent each), so skip claims whose priced rewards do not
+ * exceed that rent + the claim transaction fee. Prevents burning ~$0.61 in
+ * ATA rent to realize $0.001 of farm rewards.
+ */
+export const REWARD_CLAIM_ATA_RENT_COUNT = 2;
+export interface RewardClaimRentFloorDecision {
+  readonly approved: boolean;
+  readonly floorUsd: number;
+  readonly reason: string;
+}
+
+export function evaluateRewardClaimRentFloor(
+  pendingRewardsUsd: number | null,
+  solPriceUsd: number,
+  txCostUsd = 0.001,
+): RewardClaimRentFloorDecision {
+  if (
+    !Number.isFinite(solPriceUsd) ||
+    solPriceUsd <= 0 ||
+    !Number.isFinite(txCostUsd) ||
+    txCostUsd < 0
+  ) {
+    return {
+      approved: false,
+      floorUsd: Number.POSITIVE_INFINITY,
+      reason:
+        "[reward-claim-gate] SOL price/tx-cost unavailable — reward claim skipped (fail-closed)",
+    };
+  }
+  const ataRentUsd = REWARD_CLAIM_ATA_RENT_COUNT * (ATA_RENT_EXEMPT_LAMPORTS / 1e9) * solPriceUsd;
+  const floorUsd = ataRentUsd + txCostUsd;
+  if (pendingRewardsUsd === null || !Number.isFinite(pendingRewardsUsd)) {
+    return {
+      approved: false,
+      floorUsd,
+      reason: `[reward-claim-gate] pending rewards USD unavailable — claim skipped (floor $${floorUsd.toFixed(4)} rent+tx)`,
+    };
+  }
+  if (pendingRewardsUsd <= floorUsd) {
+    return {
+      approved: false,
+      floorUsd,
+      reason: `[reward-claim-gate] pending rewards $${pendingRewardsUsd.toFixed(4)} <= rent+tx floor $${floorUsd.toFixed(4)} — claim skipped`,
+    };
+  }
+  return {
+    approved: true,
+    floorUsd,
+    reason: `[reward-claim-gate] pending rewards $${pendingRewardsUsd.toFixed(4)} > rent+tx floor $${floorUsd.toFixed(4)}`,
   };
 }
 
@@ -7281,6 +7340,21 @@ function computePositionNetDailyPct(
   });
 }
 
+/** True when either Jupiter or configured GoPlus token-risk screening can answer. */
+function tokenRiskScreeningEnabled(config: {
+  readonly jupiterTokenRiskEnabled?: boolean;
+  readonly goPlusTokenRiskEnabled?: boolean;
+  readonly goPlusApiKey?: string;
+  readonly goPlusApiSecret?: string;
+}): boolean {
+  if (config.jupiterTokenRiskEnabled !== false) return true;
+  return (
+    config.goPlusTokenRiskEnabled !== false &&
+    (config.goPlusApiKey?.trim().length ?? 0) > 0 &&
+    (config.goPlusApiSecret?.trim().length ?? 0) > 0
+  );
+}
+
 /** Hard-risk reason for one token leg (null = clean). */
 function resolveLegRiskReason(
   risks: ReadonlyMap<string, TokenRiskSignal>,
@@ -12561,6 +12635,40 @@ export const program = Effect.gen(function* () {
     });
   }
 
+  /**
+   * Periodic + post-settlement empty-ATA rent reclaim sweep. Live-only
+   * (paper mode no-op), fail-open, never touches trading PnL/loss halts.
+   * Runs once per scan cycle after the settlement phase.
+   */
+  function maybeReclaimEmptyAtaRent(): Effect.Effect<void, never> {
+    const reclaim = adapter.reclaimAtaRent;
+    if (reclaim === undefined) return Effect.void;
+    if (config.paperTrading === true) return Effect.void;
+    if (config.ataRentReclaimEnabled === false) return Effect.void;
+    return reclaim().pipe(
+      Effect.tap((result) =>
+        Effect.sync(() => {
+          if (!result.skipped && result.reclaimedAccounts.length > 0) {
+            logger.info("empty-ATA rent reclaim sweep complete", {
+              accounts: result.reclaimedAccounts.length,
+              batches: result.batchCount,
+              lamportsReclaimed: result.reclaimedLamports,
+              txSignatures: result.txSignatures,
+            });
+          }
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("empty-ATA rent reclaim sweep failed (fail-open)", {
+            error: String(cause),
+          });
+        }),
+      ),
+      Effect.asVoid,
+    );
+  }
+
   // Issue #182: an armed execution_failures pause must not outlive the
   // failure spike that raised it. Runs at the TOP of the cycle, before
   // any pool is decided — a resolved latch must not block the very cycle
@@ -13350,6 +13458,8 @@ export const program = Effect.gen(function* () {
       // Meteora/DLMM batch cannot delay orphan recovery, settlement jobs, or
       // the overdue-settlement check.
       const oldestSettlementAgeMs = yield* runCycleSettlementPhase();
+      // Post-settlement + periodic empty-ATA rent sweep (live only, fail-open).
+      yield* maybeReclaimEmptyAtaRent();
 
       yield* refreshAutonomousCandidates(scanCount);
       yield* refreshFallenAngelCandidates(scanCount);
@@ -13992,6 +14102,7 @@ export const program = Effect.gen(function* () {
   // transport errors): Data-API flags, on-chain authorities, blacklists,
   // freeze-authority screening via the token-risk overlay. Returns a
   // rejected HOLD decision, or null when the pool passes.
+  // oxlint-disable-next-line complexity -- ordered safety gate chain (blacklist, authorities, Token-2022, mint, freeze).
   function screenPoolSafety(
     poolAddress: string,
     cycleId: string,
@@ -14028,6 +14139,7 @@ export const program = Effect.gen(function* () {
         yield* recordSafetyWarning(`Safety screening rejected ${poolAddress}: ${reason}`);
         return [];
       });
+    // oxlint-disable-next-line complexity -- ordered safety gate chain (blacklist, authorities, Token-2022, mint, freeze).
     return Effect.gen(function* () {
       // 1. Meteora Data API flags: is_blacklisted, freeze_authority_disabled.
       if (datapiStats !== null && datapiStats.isBlacklisted !== false) {
@@ -14051,20 +14163,68 @@ export const program = Effect.gen(function* () {
       }
       // 2. On-chain mint accounts: mint authority doubles as the documented
       //    deployer fallback for the deployer blacklist.
-      const fetchAuthorities = (mint: string) =>
+      type MintAuthorityOutcome =
+        | {
+            readonly ok: true;
+            readonly auth: Effect.Success<ReturnType<typeof adapter.getMintAuthorities>>;
+          }
+        | { readonly ok: false; readonly error: string };
+      const fetchAuthorities = (mint: string): Effect.Effect<MintAuthorityOutcome, never> =>
         adapter.getMintAuthorities(mint).pipe(
+          Effect.map((auth) => ({ ok: true as const, auth })),
           Effect.catch((err) => {
+            const error = err instanceof Error ? err.message : String(err);
             logger.warn(
-              "Mint authority fetch failed — skipping on-chain authority screening (fail-open)",
+              "Mint authority fetch failed — skipping on-chain authority screening (fail-open in paper; live Token-2022 fails closed)",
               { pool: poolAddress, mint, err: String(err) },
             );
-            return Effect.succeed(null);
+            return Effect.succeed({ ok: false as const, error });
           }),
         );
-      const [authX, authY] = yield* Effect.all([
+      const [authorityOutcomeX, authorityOutcomeY] = yield* Effect.all([
         fetchAuthorities(pool.tokenX),
         fetchAuthorities(pool.tokenY),
       ]);
+      const authX = authorityOutcomeX.ok ? authorityOutcomeX.auth : null;
+      const authY = authorityOutcomeY.ok ? authorityOutcomeY.auth : null;
+      // Deterministic Token-2022 raw-TLV safety screen (both legs). Dangerous
+      // extensions are hard-rejected in live AND paper; RPC/decode failures
+      // fail CLOSED on live ENTER (paper keeps its fail-open resilience).
+      function checkToken2022Safety(): string | null {
+        const failures: string[] = [];
+        const legs = [
+          { mint: pool.tokenX, symbol: pool.tokenXSymbol, auth: authX, outcome: authorityOutcomeX },
+          { mint: pool.tokenY, symbol: pool.tokenYSymbol, auth: authY, outcome: authorityOutcomeY },
+        ];
+        for (const leg of legs) {
+          if (!leg.outcome.ok) {
+            if (config.paperTrading !== true) {
+              failures.push(
+                `${leg.symbol} (${leg.mint}): mint safety read failed — ${leg.outcome.error} (fail-closed on live ENTER)`,
+              );
+            }
+            continue;
+          }
+          if (leg.auth?.token2022Safe === false) {
+            const reasons =
+              leg.auth.token2022RejectReasons !== undefined &&
+              leg.auth.token2022RejectReasons.length > 0
+                ? leg.auth.token2022RejectReasons.join("; ")
+                : "unsafe Token-2022 mint extension";
+            failures.push(`${leg.symbol} (${leg.mint}): ${reasons}`);
+          }
+        }
+        if (failures.length === 0) return null;
+        return `[token2022-screen] ${failures.join("; ")}`;
+      }
+
+      const token2022Reject = checkToken2022Safety();
+      if (token2022Reject !== null) {
+        return {
+          rejections: yield* rejectForSafety(token2022Reject),
+          mintAuthorityRunnerExempt: false,
+        };
+      }
       // G5 transfer-tax screen (rule: abnormal transfer taxes are
       // inadmissible — high fees never override a failed safety gate).
       function checkTransferFeeLegs(): Effect.Effect<string | null, never> {
@@ -14315,7 +14475,7 @@ export const program = Effect.gen(function* () {
         ReadonlyMap<string, TokenRiskSignal>,
         never
       > {
-        if (config.jupiterTokenRiskEnabled === false) {
+        if (!tokenRiskScreeningEnabled(config)) {
           return Effect.succeed(new Map<string, TokenRiskSignal>());
         }
         return Effect.promise(() => consultTokenRisks([pool.tokenX, pool.tokenY], config));
@@ -20309,7 +20469,7 @@ export const program = Effect.gen(function* () {
                 // risk signal; unknown/disabled/failed signals never block.
                 function checkLaunchTokenRisk(): Effect.Effect<boolean, never> {
                   return Effect.gen(function* () {
-                    if (config.jupiterTokenRiskEnabled === false) return false;
+                    if (!tokenRiskScreeningEnabled(config)) return false;
                     const launchRisk = yield* Effect.promise(() =>
                       consultTokenRisks([pool.tokenX, pool.tokenY], config),
                     );
@@ -20380,7 +20540,7 @@ export const program = Effect.gen(function* () {
         // are EXCLUDED — the redeploy pass emits STANDARD decisions.
         function redeployLegsTokenRiskClean(): Effect.Effect<boolean, never> {
           return Effect.gen(function* () {
-            if (config.jupiterTokenRiskEnabled === false) return true;
+            if (!tokenRiskScreeningEnabled(config)) return true;
             const redeployLegRisks = yield* Effect.promise(() =>
               consultTokenRisks([pool.tokenX, pool.tokenY], config),
             );
@@ -20609,7 +20769,7 @@ export const program = Effect.gen(function* () {
               if (expected == null || expected <= microSol.expectedProfitMinNetUsd) {
                 return { vetted: false, candidateTimeInRangePct };
               }
-              if (config.jupiterTokenRiskEnabled === false) {
+              if (!tokenRiskScreeningEnabled(config)) {
                 return { vetted: true, candidateTimeInRangePct };
               }
               const enterRisk = yield* Effect.promise(() =>
@@ -20934,7 +21094,7 @@ export const program = Effect.gen(function* () {
               // fetched these mints.
               function checkNormalEnterTokenRisk(): Effect.Effect<boolean, never> {
                 return Effect.gen(function* () {
-                  if (config.jupiterTokenRiskEnabled === false) return false;
+                  if (!tokenRiskScreeningEnabled(config)) return false;
                   const enterRisk = yield* Effect.promise(() =>
                     consultTokenRisks([pool.tokenX, pool.tokenY], config),
                   );
@@ -23217,9 +23377,31 @@ export const program = Effect.gen(function* () {
       // LM farm rewards ride the same periodic cadence as swap-fee claims.
       // Extracted so the per-position claim flow stays readable.
       function settlePositionRewards(pos: PositionRecord): Effect.Effect<void, never> {
+        // oxlint-disable-next-line complexity -- rent-floor gate + claim result bookkeeping.
         return Effect.gen(function* () {
           const poolAddress = pos.poolAddress;
           if (!pos.positionPubKey || !config.farmRewardsEnabled) return;
+          const readRewards = adapter.getClaimableRewardsUsd;
+          if (readRewards !== undefined) {
+            const rewardRead = yield* readRewards(poolAddress, pos.positionPubKey).pipe(
+              Effect.map((usd) => ({ ok: true as const, usd })),
+              Effect.catch(() => Effect.succeed({ ok: false as const, usd: null })),
+            );
+            const floor = evaluateRewardClaimRentFloor(
+              rewardRead.ok ? rewardRead.usd : null,
+              effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
+              config.harvestTxCostUsdEst ?? 0.001,
+            );
+            if (!floor.approved) {
+              logger.info(floor.reason, {
+                pool: poolAddress,
+                position: pos.positionId,
+                pendingRewardsUsd: rewardRead.ok ? rewardRead.usd : null,
+                floorUsd: Number.isFinite(floor.floorUsd) ? floor.floorUsd : null,
+              });
+              return;
+            }
+          }
           const rewardResult = yield* adapter
             .claimRewards(poolAddress, pos.positionPubKey)
             .pipe(Effect.catch(() => Effect.succeed(null)));

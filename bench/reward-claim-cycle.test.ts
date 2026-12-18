@@ -42,9 +42,12 @@ const REWARD_MINT = "RewardMint111111111111111111111111111111111";
 
 const NO_AUTHORITIES = { mintAuthority: null, freezeAuthority: null };
 
-function makeLoopAdapter(claimRewards: AdapterApi["claimRewards"]): AdapterApi {
+function makeLoopAdapter(
+  claimRewards: AdapterApi["claimRewards"],
+  pendingRewardsUsd?: number | null,
+): AdapterApi {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-  return {
+  const adapter = {
     hasWallet: () => true,
     getWalletAddress: () => "Wallet111",
     getWalletBalanceUsd: () => Effect.succeed(10_000),
@@ -105,6 +108,12 @@ function makeLoopAdapter(claimRewards: AdapterApi["claimRewards"]): AdapterApi {
     swapUSDCForToken: () => Effect.succeed("mock-swap-tx"),
     getMintAuthorities: () => Effect.succeed(NO_AUTHORITIES),
   } as AdapterApi;
+  if (pendingRewardsUsd !== undefined) {
+    return Object.assign(adapter, {
+      getClaimableRewardsUsd: () => Effect.succeed(pendingRewardsUsd),
+    });
+  }
+  return adapter;
 }
 
 function makeLoopLayer(opts: { adapter: AdapterApi; configOverrides?: Partial<AppConfig> }) {
@@ -230,6 +239,41 @@ describe("periodic reward claim cycle", () => {
     expect(rewardEvents[0]!.feesUsd).toBeNull();
     expect(rewardEvents[0]!.metadata).toContain(REWARD_MINT);
     expect(rewardEvents[0]!.metadata).toContain("tx-reward-1");
+  });
+
+  it("(v) skips LM reward claims when pending USD is below ATA rent + tx fee floor", async () => {
+    const claimRewards = vi.fn(() =>
+      Effect.succeed({
+        skipped: false,
+        skipReason: null,
+        txSignatures: ["tx-reward-tiny"],
+        rewards: [{ mint: REWARD_MINT, amountAtomic: 1, amountUsd: 0.001 }],
+      }),
+    );
+    const layer = makeLoopLayer({
+      adapter: makeLoopAdapter(claimRewards, 0.001),
+      configOverrides: { feeClaimIntervalMs: 0 },
+    });
+
+    await Effect.runPromise(
+      // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({
+              poolAddress: FARM_POOL,
+              positionPubKey: FARM_POS,
+              lastFeeClaimAt: 0,
+            }),
+          );
+          yield* runProgramCycle(program, { cycles: 2, fallbackMs: 1_000 });
+        }),
+        layer,
+      ) as Effect.Effect<never, Error, never>,
+    );
+
+    expect(claimRewards).not.toHaveBeenCalled();
   });
 
   it("(v) claims resume after feeClaimIntervalMs elapses", async () => {

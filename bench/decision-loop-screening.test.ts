@@ -595,7 +595,7 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
     expect(forPool[0]!.reasoning.toLowerCase()).toContain("freeze authority");
   }, 15_000);
 
-  it("fails open when the mint-authority RPC lookup fails (metadata unavailable)", async () => {
+  it("fails open in paper when the mint-authority RPC lookup fails (metadata unavailable)", async () => {
     const layer = makeTestLayer({
       adapter: makeAdapter({
         getMintAuthorities: () => Effect.fail(new Error("RPC unreachable")),
@@ -617,6 +617,68 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
       forPool.every((d) => d.riskResult.approved),
       `expected no screening rejections, got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
     ).toBe(true);
+  }, 15_000);
+
+  it("fails CLOSED on live ENTER when mint safety RPC/decode fails (Token-2022 safety)", async () => {
+    const layer = makeTestLayer({
+      configOverrides: { paperTrading: false },
+      adapter: makeAdapter({
+        getMintAuthorities: () => Effect.fail(new Error("Token-2022 mint decode failed")),
+      }),
+      blacklist: {
+        isDeployerBlacklisted: () => false,
+        isTokenBlacklisted: () => false,
+        checkPool: () => Effect.void,
+      },
+    });
+
+    const decisions = await runOneCycle(layer);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.length).toBeGreaterThan(0);
+    expect(forPool[0]!.riskResult.approved).toBe(false);
+    expect(forPool[0]!.reasoning).toContain("[token2022-screen]");
+    expect(forPool[0]!.reasoning.toLowerCase()).toContain("fail-closed on live");
+  }, 15_000);
+
+  it("hard-rejects a Token-2022 dangerous extension leg on paper ENTER as well", async () => {
+    const layer = makeTestLayer({
+      adapter: makeAdapter({
+        getMintAuthorities: (mint: string) =>
+          Effect.succeed(
+            mint === TOKEN_Y
+              ? {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  tokenProgram: "token-2022" as const,
+                  token2022Safe: false,
+                  token2022RejectReasons: [
+                    "permanent delegate extension present (PermanentDelegate)",
+                  ],
+                  token2022Extensions: ["PermanentDelegate"],
+                }
+              : {
+                  mintAuthority: null,
+                  freezeAuthority: null,
+                  tokenProgram: "token" as const,
+                  token2022Safe: true,
+                  token2022RejectReasons: [],
+                  token2022Extensions: [],
+                },
+          ),
+      }),
+      blacklist: {
+        isDeployerBlacklisted: () => false,
+        isTokenBlacklisted: () => false,
+        checkPool: () => Effect.void,
+      },
+    });
+
+    const decisions = await runOneCycle(layer);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool.length).toBeGreaterThan(0);
+    expect(forPool[0]!.riskResult.approved).toBe(false);
+    expect(forPool[0]!.reasoning).toContain("[token2022-screen]");
+    expect(forPool[0]!.reasoning.toLowerCase()).toContain("permanent delegate");
   }, 15_000);
 });
 

@@ -13,6 +13,22 @@ import {
   parsedMintHasTransferFee,
   type ParsedMintInfo,
 } from "../engine/adapter-service.js";
+import { screenToken2022Mint } from "../engine/token2022-screen.js";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { PublicKey } from "@solana/web3.js";
+import {
+  EXTENSION_TYPE_NUMBERS,
+  defaultAccountStateData,
+  mintCloseAuthorityData,
+  nonTransferableData,
+  pausableConfigData,
+  permanentDelegateData,
+  plainMintHeader,
+  token2022MintBytes,
+  transferFeeConfigData,
+  transferHookData,
+  zeroExtensionData,
+} from "./token2022-mint-fixtures.js";
 import { asOwner } from "./helpers.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
@@ -259,14 +275,24 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
     expect(parsedMintHasTransferFee(asOwner<ParsedMintInfo>({ ...baseMint, extensions: {} }))).toBe(
       false,
     );
-    expect(
-      parsedMintHasTransferFee(
-        asOwner<ParsedMintInfo>({
-          ...baseMint,
-          extensions: [{ extension: "transferHook", state: { programId: "hook" } }],
-        }),
-      ),
-    ).toBe(false);
+    // transferHook is not a transfer FEE (parsed fee helper stays false), but
+    // the deterministic raw-TLV Token-2022 screen rejects it unconditionally.
+    const parsedHook = asOwner<ParsedMintInfo>({
+      ...baseMint,
+      extensions: [{ extension: "transferHook", state: { programId: "hook" } }],
+    });
+    expect(parsedMintHasTransferFee(parsedHook)).toBe(false);
+    const hookResult = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.TransferHook,
+          data: transferHookData(PublicKey.default, PublicKey.default),
+        },
+      ]),
+    });
+    expect(hookResult.safe).toBe(false);
+    expect(hookResult.rejectReasons.join(" ").toLowerCase()).toContain("transfer hook");
   });
 
   it("detects the fee from an older parser that flattens the fields", () => {
@@ -281,6 +307,202 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
         ],
       }),
     ).toBe(true);
+  });
+});
+
+describe("screenToken2022Mint raw TLV fixtures", () => {
+  it("accepts plain legacy SPL and clean Token-2022 mints", () => {
+    const legacy = screenToken2022Mint({
+      owner: TOKEN_PROGRAM_ID,
+      data: plainMintHeader(),
+    });
+    expect(legacy).toMatchObject({
+      decodable: true,
+      safe: true,
+      program: "token",
+      mintAuthority: null,
+      freezeAuthority: null,
+      transferFeeEnabled: false,
+      rejectReasons: [],
+    });
+    const clean2022 = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: plainMintHeader(),
+    });
+    expect(clean2022).toMatchObject({
+      decodable: true,
+      safe: true,
+      program: "token-2022",
+      transferFeeEnabled: false,
+      rejectReasons: [],
+    });
+  });
+
+  it("rejects an invalid owner program and malformed TLV", () => {
+    expect(
+      screenToken2022Mint({
+        owner: PublicKey.default,
+        data: plainMintHeader(),
+      }).safe,
+    ).toBe(false);
+    const malformed = token2022MintBytes([{ type: 999, data: Buffer.alloc(4) }]);
+    const result = screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: malformed });
+    expect(result.safe).toBe(false);
+    expect(result.rejectReasons.join(" ").toLowerCase()).toContain("unsupported");
+  });
+
+  it("rejects PermanentDelegate unconditionally", () => {
+    const result = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.PermanentDelegate,
+          data: permanentDelegateData(PublicKey.default),
+        },
+      ]),
+    });
+    expect(result.safe).toBe(false);
+    expect(result.rejectReasons.join(" ").toLowerCase()).toContain("permanent delegate");
+  });
+
+  it("rejects NonTransferable unconditionally", () => {
+    const result = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        { type: EXTENSION_TYPE_NUMBERS.NonTransferable, data: nonTransferableData() },
+      ]),
+    });
+    expect(result.safe).toBe(false);
+    expect(result.rejectReasons.join(" ").toLowerCase()).toContain("non-transferable");
+  });
+
+  it("rejects DefaultAccountState(Frozen) even with null freezeAuthority", () => {
+    const result = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.DefaultAccountState,
+          data: defaultAccountStateData(2),
+        },
+      ]),
+    });
+    expect(result.freezeAuthority).toBeNull();
+    expect(result.safe).toBe(false);
+    expect(result.rejectReasons.join(" ").toLowerCase()).toContain("frozen");
+  });
+
+  it("rejects TransferHook", () => {
+    const result = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.TransferHook,
+          data: transferHookData(PublicKey.default, PublicKey.default),
+        },
+      ]),
+    });
+    expect(result.safe).toBe(false);
+    expect(result.rejectReasons.join(" ").toLowerCase()).toContain("transfer hook");
+  });
+
+  it("rejects PausableConfig with authority or paused", () => {
+    const withAuthority = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.PausableConfig,
+          data: pausableConfigData(new PublicKey(Uint8Array.from({ length: 32 }, () => 7)), false),
+        },
+      ]),
+    });
+    expect(withAuthority.safe).toBe(false);
+    expect(withAuthority.rejectReasons.join(" ").toLowerCase()).toContain("pausable");
+    const paused = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.PausableConfig,
+          data: pausableConfigData(PublicKey.default, true),
+        },
+      ]),
+    });
+    expect(paused.safe).toBe(false);
+    expect(paused.rejectReasons.join(" ").toLowerCase()).toContain("paused");
+  });
+
+  it("rejects TransferFeeConfig nonzero fee or live authority unless opted in", () => {
+    const feeData = transferFeeConfigData({ newerBps: 100, newerMaxFee: 1_000_000n });
+    const feeMint = token2022MintBytes([
+      { type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig, data: feeData },
+    ]);
+    const rejected = screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: feeMint });
+    expect(rejected.safe).toBe(false);
+    expect(rejected.transferFeeEnabled).toBe(true);
+    expect(rejected.rejectReasons.join(" ").toLowerCase()).toContain("transfer fee");
+    const allowed = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: feeMint,
+      options: { allowTransferFeeTokens: true },
+    });
+    expect(allowed.safe).toBe(true);
+    const liveAuthority = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([
+        {
+          type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig,
+          data: transferFeeConfigData({
+            configAuthority: new PublicKey(Uint8Array.from({ length: 32 }, () => 9)),
+          }),
+        },
+      ]),
+    });
+    expect(liveAuthority.safe).toBe(false);
+    expect(liveAuthority.rejectReasons.join(" ").toLowerCase()).toContain("authority");
+  });
+
+  it.each([
+    [
+      "ConfidentialTransferMint",
+      EXTENSION_TYPE_NUMBERS.ConfidentialTransferMint,
+      zeroExtensionData(EXTENSION_TYPE_NUMBERS.ConfidentialTransferMint),
+    ],
+    [
+      "ScaledUiAmountConfig",
+      EXTENSION_TYPE_NUMBERS.ScaledUiAmountConfig,
+      zeroExtensionData(EXTENSION_TYPE_NUMBERS.ScaledUiAmountConfig),
+    ],
+    [
+      "InterestBearingConfig",
+      EXTENSION_TYPE_NUMBERS.InterestBearingConfig,
+      zeroExtensionData(EXTENSION_TYPE_NUMBERS.InterestBearingConfig),
+    ],
+    [
+      "MintCloseAuthority",
+      EXTENSION_TYPE_NUMBERS.MintCloseAuthority,
+      mintCloseAuthorityData(PublicKey.default),
+    ],
+    ["TokenMetadata-variable", EXTENSION_TYPE_NUMBERS.TokenMetadata, Buffer.alloc(16)],
+  ] as const)("rejects unsupported extension %s fail-closed", (_name, type, data) => {
+    const result = screenToken2022Mint({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: token2022MintBytes([{ type, data }]),
+    });
+    expect(result.safe).toBe(false);
+    expect(result.rejectReasons.join(" ").toLowerCase()).toContain("unsupported");
+  });
+
+  it("fails closed on Token-2022 decode failure (short/truncated/unknown type)", () => {
+    expect(
+      screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: Buffer.alloc(10) }),
+    ).toMatchObject({ decodable: false, safe: false });
+    const truncated = token2022MintBytes([{ type: 1, data: Buffer.alloc(4) }]);
+    expect(screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: truncated }).safe).toBe(false);
+    expect(
+      screenToken2022Mint({
+        owner: TOKEN_2022_PROGRAM_ID,
+        data: token2022MintBytes([{ type: 77, data: Buffer.alloc(0) }]),
+      }).safe,
+    ).toBe(false);
   });
 });
 
