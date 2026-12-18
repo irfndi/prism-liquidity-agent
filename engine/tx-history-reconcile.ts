@@ -9,6 +9,7 @@ import {
 } from "./helius-transactions.js";
 import { DLMM_PROGRAM_ID } from "./position-layout.js";
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "./config-service.js";
+import { AUTH_QUOTA_QUARANTINE_MS, CAPABILITY_COOLDOWN_MS } from "./adapter-retry.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue } from "./services.js";
 import { createLogger } from "./logger.js";
@@ -1332,6 +1333,10 @@ function isTransientJsonRpcErrorCode(code: number): boolean {
   return code === -32603 || (code <= -32000 && code >= -32099);
 }
 
+function isEndpointCapabilityJsonRpcCode(code: number): boolean {
+  return code === -32601;
+}
+
 interface MutableRawInstruction {
   programId: string;
   accounts: readonly string[];
@@ -1565,16 +1570,26 @@ function rpcRetryAfterHeader(response: Response): string | null {
 }
 
 function isRetryableRpcStatus(status: number): boolean {
-  return status === 429 || (status >= 500 && status <= 599);
+  return (
+    status === 429 ||
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    (status >= 500 && status <= 599)
+  );
 }
 
 /**
- * Parking/sleep delay for one failed attempt: capped Retry-After when the
- * response carries one, else the exponential backoff for this round
- * (round 0 → 250ms, 1 → 1s, 2+ → 4s).
+ * Parking/sleep delay for one failed attempt: long quarantine for 401/402/403
+ * (bad key / credits exhausted), capped Retry-After when the response carries
+ * one, else the exponential backoff for this round (round 0 → 250ms, 1 → 1s,
+ * 2+ → 4s).
  */
 function rpcRetryDelayMs(response: Response | null, round: number): number {
   if (response !== null) {
+    if (response.status === 401 || response.status === 402 || response.status === 403) {
+      return AUTH_QUOTA_QUARANTINE_MS;
+    }
     const retryAfterMs = parseRetryAfterMs(rpcRetryAfterHeader(response));
     if (retryAfterMs !== undefined)
       return Math.min(retryAfterMs, TX_HISTORY_RPC_RETRY_AFTER_CAP_MS);
@@ -1721,12 +1736,13 @@ async function handleJsonRpcErrorCode(args: {
   readonly round: number;
 }): Promise<number> {
   const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}`;
-  if (!isTransientJsonRpcErrorCode(args.code) || args.attempt >= args.maxAttempts)
+  const capability = isEndpointCapabilityJsonRpcCode(args.code);
+  if ((!isTransientJsonRpcErrorCode(args.code) && !capability) || args.attempt >= args.maxAttempts)
     throw new Error(message);
   return parkFailedEndpoint({
     pool: args.pool,
     failed: args.endpoint,
-    delayMs: rpcRetryDelayMs(null, args.round),
+    delayMs: capability ? CAPABILITY_COOLDOWN_MS : rpcRetryDelayMs(null, args.round),
     attempt: args.attempt,
     maxAttempts: args.maxAttempts,
     method: args.method,

@@ -755,7 +755,7 @@ describe("settlement job processing", () => {
     }
   });
 
-  it("marks a due job retryable when generic swap operations are unavailable", async () => {
+  it("terminalizes a due job when generic swap operations are unavailable", async () => {
     // Given
     const job = settlementJob();
     const savedJobs: SettlementJobRecord[] = [];
@@ -776,7 +776,7 @@ describe("settlement job processing", () => {
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
 
     // Then
-    expect(processed).toMatchObject({ status: "retryable", attempts: 1 });
+    expect(processed).toMatchObject({ status: "terminal", attempts: 1, nextRetryAt: null });
     expect(processed?.error).toContain("Generic settlement swap operations unavailable");
   });
 
@@ -2525,7 +2525,7 @@ describe("issue #166 settlement recovery", () => {
     });
   });
 
-  it("keeps retrying a non-transient failure before expiry", async () => {
+  it("terminalizes a non-transient failure before expiry instead of retrying forever", async () => {
     // Given
     const job = settlementJob({ expiresAt: 100_000 });
     const savedJobs: SettlementJobRecord[] = [];
@@ -2550,7 +2550,11 @@ describe("issue #166 settlement recovery", () => {
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
 
     // Then
-    expect(processed).toMatchObject({ status: "retryable", nextRetryAt: 11_000 });
+    expect(processed).toMatchObject({
+      status: "terminal",
+      nextRetryAt: null,
+      error: "insufficient funds for swap",
+    });
   });
 
   it("dust-confirms an unpriceable settlement instead of quoting it (issue #183)", async () => {
@@ -2647,11 +2651,11 @@ describe("issue #166 settlement recovery", () => {
       }),
     );
 
-    // Then the quote path ran (400 → retryable with backoff), no dust-confirm.
+    // Then the quote path ran (400 → deterministic non-transient terminal), no dust-confirm.
     expect(processed).toMatchObject({
-      status: "retryable",
+      status: "terminal",
       error: "Jupiter quote failed: 400",
-      nextRetryAt: 11_000,
+      nextRetryAt: null,
     });
   });
 

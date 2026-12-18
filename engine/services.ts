@@ -140,6 +140,8 @@ export interface SwapRequest {
   readonly outputMint: string;
   readonly amountAtomic: bigint;
   readonly slippageBps: number;
+  /** Jupiter traffic lane: advisory probes must not trip the execution breaker. */
+  readonly jupiterLane?: "advisory" | "execution";
 }
 
 export interface SwapQuote {
@@ -344,6 +346,13 @@ export interface AdapterApi {
     }>,
     Error
   >;
+  /**
+   * Direct single-account probe whether a position account still exists on
+   * chain (owned by the DLMM program). Used to resolve pending closes even
+   * when the wallet-wide getProgramAccounts crawl fails. Optional so test
+   * mocks compile unchanged.
+   */
+  readonly getPositionAccountExists?: (positionPubKey: string) => Effect.Effect<boolean, Error>;
   /**
    * Explorer read: every open DLMM position in a pool, any owner (ownerless
    * sliced crawl — the lb_pair memcmp only). `discovered` is the full count
@@ -863,6 +872,7 @@ export interface StrategyApi {
     binArray: BinArray,
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
+    previousStatsSource?: PoolState["statsSource"],
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
     pool: PoolState,
@@ -2162,6 +2172,11 @@ export interface DbApi {
     walletAddress: string,
     agentInstanceId: string,
   ) => Effect.Effect<SafetyPauseRecord | null, Error>;
+  /**
+   * Graceful shutdown hook: run `PRAGMA wal_checkpoint(TRUNCATE)` and close
+   * the SQLite handle cleanly. Optional so test mocks stay valid.
+   */
+  readonly closeCleanly?: () => Effect.Effect<void, never>;
 }
 
 export class DbService extends Context.Service<DbService, DbApi>()("DbService") {}

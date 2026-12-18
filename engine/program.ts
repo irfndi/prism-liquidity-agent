@@ -276,6 +276,7 @@ import {
 } from "./pool-pnl-kill-switch.js";
 import { buildRewardClaimMetadata, summarizeRewardClaim } from "./rewards.js";
 import { errorReporter } from "./error-reporter.js";
+import { runGracefulShutdown, SHUTDOWN_DRAIN_DEADLINE_MS } from "./shutdown-drain.js";
 import {
   BlacklistError,
   DiscoverPoolsError,
@@ -465,6 +466,7 @@ import type {
   EntrySingleSidedSide,
   EntryStrategySpec,
   EntryStrategyType,
+  BinArray,
   PoolMetrics,
   PoolSnapshot,
   PoolState,
@@ -2328,14 +2330,22 @@ function resolvePendingCloses(
   db: DbApi,
   memory: MemoryApi,
   trackedPositions: Map<string, PositionRecord>,
-  onChainByPubkey: ReadonlyMap<string, ReconcilablePosition>,
+  resolvePresence: (pos: PositionRecord) => Effect.Effect<boolean | null, never>,
   pendingIds: readonly string[],
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     for (const positionId of pendingIds) {
       const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
       if (pos === null || pos.positionPubKey === null) continue;
-      if (onChainByPubkey.has(pos.positionPubKey)) {
+      const present = yield* resolvePresence(pos);
+      if (present === null) {
+        logger.warn("Pending close remains unresolved — awaiting authoritative chain evidence", {
+          pool: pos.poolAddress,
+          position: positionId,
+        });
+        continue;
+      }
+      if (present) {
         const restored = { ...pos, closePendingVerificationAt: null };
         const saved = yield* db.savePosition(restored).pipe(
           Effect.as(true),
@@ -2362,6 +2372,52 @@ function resolvePendingCloses(
         })
         .pipe(Effect.catch(() => Effect.void));
     }
+  });
+}
+
+/** Direct single-account presence probe (survives wallet-wide getProgramAccounts outages). */
+function directPendingPresenceResolver(
+  adapter: AdapterApi,
+): (pos: PositionRecord) => Effect.Effect<boolean | null, never> {
+  return (pos) => {
+    const pubkey = pos.positionPubKey;
+    const probe = adapter.getPositionAccountExists;
+    if (pubkey === null || probe === undefined) return Effect.succeed(null);
+    return probe(pubkey).pipe(
+      Effect.map((exists): boolean | null => exists),
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          logger.warn("Pending-close direct account probe failed — keeping pending", {
+            pool: pos.poolAddress,
+            position: pos.positionId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return null;
+        }),
+      ),
+    );
+  };
+}
+
+function resolvePendingClosesDuringReconcile(
+  adapter: AdapterApi,
+  db: DbApi,
+  memory: MemoryApi,
+  trackedPositions: Map<string, PositionRecord>,
+  source: "chain" | "datapi" | "unknown",
+  onChainByPubkey?: ReadonlyMap<string, ReconcilablePosition>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const pendingIds = yield* db
+      .getPendingCloseVerificationPositions()
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    if (pendingIds.length === 0) return;
+    const presence =
+      source === "chain" && onChainByPubkey !== undefined
+        ? (pos: PositionRecord): Effect.Effect<boolean | null, never> =>
+            Effect.succeed(pos.positionPubKey !== null && onChainByPubkey.has(pos.positionPubKey))
+        : directPendingPresenceResolver(adapter);
+    yield* resolvePendingCloses(db, memory, trackedPositions, presence, pendingIds);
   });
 }
 
@@ -2686,6 +2742,7 @@ export function reconcilePositions(
     }
 
     if (reconcilablePositions === null) {
+      yield* resolvePendingClosesDuringReconcile(adapter, db, memory, trackedPositions, "unknown");
       return {
         succeeded: false,
         unresolvedPoolAddresses: new Set(poolsToScan),
@@ -2698,13 +2755,20 @@ export function reconcilePositions(
     const watchedPoolSet = new Set(poolsToScan);
     const unresolvedPoolAddresses = new Set<string>();
 
-    // Chain-only close resolution. A Data API feed may discover positions but
-    // must never close or remove one from a stale or partial crawl.
+    // Pending-close resolution: chain-only bulk authority on the chain path;
+    // when reconcile falls back to the Data API (wallet-wide crawl failed),
+    // pending closes still resolve via direct single-account getAccountInfo on
+    // the stored positionPubKey. Other positions are never closed from the
+    // Data API feed (add-only).
+    yield* resolvePendingClosesDuringReconcile(
+      adapter,
+      db,
+      memory,
+      trackedPositions,
+      source,
+      onChainByPubkey,
+    );
     if (source === "chain") {
-      const pendingIds = yield* db
-        .getPendingCloseVerificationPositions()
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      yield* resolvePendingCloses(db, memory, trackedPositions, onChainByPubkey, pendingIds);
       yield* pruneExternallyClosedPositions(db, memory, trackedPositions, onChainByPubkey);
     }
 
@@ -8994,10 +9058,26 @@ export function executeLive(
     }
     const pending = pendingMutationPosition(deps.trackedPositions, decision);
     if (pending !== undefined) {
+      const reason = `Position ${pending.positionId} has an EXIT awaiting chain verification`;
+      logger.warn("Skipping decision — position has an EXIT awaiting chain verification", {
+        pool: decision.poolAddress,
+        positionId: pending.positionId,
+        action: decision.action,
+      });
+      const memory = deps.memory;
+      if (memory !== undefined) {
+        yield* memory
+          .upsert({
+            category: "warning",
+            content: `[pending-verification] Skipped ${decision.action} on ${decision.poolAddress}: ${reason}`,
+            poolAddress: decision.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
       return {
         executed: false,
         skipped: true,
-        error: `Position ${pending.positionId} has an EXIT awaiting chain verification`,
+        error: reason,
       };
     }
     if (decision.action === "ENTER" && decision.positionSizeUsd) {
@@ -9433,6 +9513,31 @@ function loadPaperCashLedger(
   });
 }
 
+function poolStateFromSnapshotFallback(
+  poolAddress: string,
+  latest: PoolSnapshot,
+  firstHeld: PositionRecord,
+): PoolState {
+  return {
+    address: poolAddress,
+    tokenX: latest.tokenXMint ?? firstHeld.tokenXMint ?? "",
+    tokenY: latest.tokenYMint ?? firstHeld.tokenYMint ?? "",
+    tokenXSymbol: latest.tokenXSymbol || firstHeld.tokenXSymbol,
+    tokenYSymbol: latest.tokenYSymbol || firstHeld.tokenYSymbol,
+    tvlUsd: latest.tvlUsd,
+    volume24hUsd: latest.volume24hUsd,
+    fees24hUsd: latest.fees24hUsd,
+    apr: latest.apr,
+    activeBinId: latest.activeBinId,
+    binStep: latest.binStep,
+    currentPrice: latest.currentPrice,
+    timestamp: latest.timestamp,
+    poolKind: "dlmm",
+    spacingBps: latest.binStep,
+    statsSource: latest.statsSource,
+  };
+}
+
 function clearRebalanceRangeStatsCache(
   decision: AgentDecision,
   pos: PositionRecord | undefined,
@@ -9445,6 +9550,7 @@ function clearRebalanceRangeStatsCache(
   if (decision.positionId !== undefined) cache.delete(decision.positionId);
 }
 
+// oxlint-disable-next-line complexity -- lifecycle wiring (signal drain state) adds branches to the program generator.
 export const program = Effect.gen(function* () {
   const config = yield* ConfigService;
   // Micro-capital SOL-budget overrides (defaults preserve the constants).
@@ -9526,6 +9632,73 @@ export const program = Effect.gen(function* () {
     const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
     if (pos !== null) trackedPositions.set(positionId, pos);
   }
+
+  // ─── Lifecycle / graceful shutdown state ──────────────────────────────────
+  // Signal handlers are installed BEFORE the initial scan cycle so a startup
+  // SIGTERM drains the active cycle/tx confirmation instead of hard-killing
+  // the process. First signal: drain ≤90s, stop resources, checkpoint + close
+  // DB, exit(0). Second signal: forced immediate exit(1).
+  let shuttingDown = false;
+  let shutdownStarted = false;
+  let shutdownSignalCount = 0;
+  let cycleInFlight = false;
+  let schedulerFiber: Fiber.Fiber<void, never> | null = null;
+  let orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null = null;
+  const handleShutdownSignal = (signal: string): void => {
+    shutdownSignalCount += 1;
+    if (shutdownStarted) {
+      logger.warn("Second shutdown signal — forcing immediate exit", {
+        signal,
+        signalCount: shutdownSignalCount,
+      });
+      process.exit(1);
+    }
+    shutdownStarted = true;
+    shuttingDown = true;
+    logger.warn("Received shutdown signal — draining active cycle", {
+      signal,
+      deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
+      cycleInFlight,
+    });
+    const pnl = computeCycleUnrealizedPnl(trackedPositions);
+    Effect.runFork(
+      runGracefulShutdown({
+        signal,
+        isCycleInFlight: () => cycleInFlight,
+        deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
+        pollIntervalMs: 100,
+        log: (message, data) => logger.warn(message, data ?? {}),
+        interruptScheduler: () =>
+          schedulerFiber === null
+            ? Effect.void
+            : Fiber.interrupt(schedulerFiber).pipe(Effect.asVoid),
+        interruptOrca: () => interruptOrcaPaperRefreshLoop(orcaPaperRefreshFiber),
+        postStoppedStatus: () =>
+          postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
+            Effect.timeout("4 seconds"),
+            Effect.asVoid,
+            Effect.catchCause(() => Effect.void),
+          ),
+        stopHttp: () => httpStatusServer.stop().pipe(Effect.catch(() => Effect.void)),
+        stopErrorReporter: () =>
+          errorReporter.disposeEffect().pipe(
+            Effect.timeout("2 seconds"),
+            Effect.asVoid,
+            Effect.catchCause(() => Effect.void),
+          ),
+        closeDb: () => (db.closeCleanly !== undefined ? db.closeCleanly() : Effect.void),
+        exit: (code) => process.exit(code),
+      }),
+    );
+  };
+  const onSigint = (): void => handleShutdownSignal("SIGINT");
+  const onSigterm = (): void => handleShutdownSignal("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  const removeShutdownListeners = (): void => {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  };
   // Realized lifetime time-in-range counters (metadata-persisted); hydrated
   // lazily from the DB on each position's first trackPositionRange cycle.
   const positionRangeStatsCache = new Map<string, PositionRangeStats>();
@@ -9560,6 +9733,10 @@ export const program = Effect.gen(function* () {
   // so a boot during an RPC outage gets the full grace instead of a mass
   // forced exit on positions whose pre-restart reads were healthy.
   const stalePositionReads = new StalePositionReadTracker();
+  // Last successfully assembled pool state per pool: fallback context for
+  // held-position EXIT evaluation when the entry-gate RPC/bin-array read
+  // fails. Bounded like other pool-keyed maps.
+  const lastKnownPoolStates = new Map<string, PoolState>();
   const staleReadThresholds: StalePositionReadThresholds = {
     staleMs: config.positionStaleReadMs ?? 300_000,
     staleExitMs: config.positionStaleExitMs ?? 1_800_000,
@@ -10745,6 +10922,7 @@ export const program = Effect.gen(function* () {
                   outputMint: mint,
                   amountAtomic: solAtomic,
                   slippageBps: config.maxSwapSlippageBps,
+                  jupiterLane: "advisory",
                 }),
               ),
               probeRoute(
@@ -10754,6 +10932,7 @@ export const program = Effect.gen(function* () {
                   outputMint: SOL_MINT,
                   amountAtomic: tokenAtomic,
                   slippageBps: config.maxSwapSlippageBps,
+                  jupiterLane: "advisory",
                 }),
               ),
             ],
@@ -16097,6 +16276,9 @@ export const program = Effect.gen(function* () {
       );
       const systemOneLossStreak =
         systemOneLossStreaks === null ? null : (systemOneLossStreaks.get(poolAddress) ?? 0);
+      // True when entry gates failed on a pool with held positions and this
+      // cycle runs the minimal exit-only context (no ENTER/REBALANCE/hot lane).
+      let gateDegraded = false;
       // Issue #232: position maintenance is independent of entry eligibility.
       // The gate phase (pool state + datapi metrics) throws for a pool whose
       // fetch fails — a delisted pool 404s on every cycle — and this generator
@@ -16819,15 +17001,100 @@ export const program = Effect.gen(function* () {
       }
 
       /**
-       * The gate phase, with issue #232's maintenance fallback. On failure the
-       * held-position refresh runs first and the error is then re-raised, so
-       * the pool's failure accounting (poolsFailed, coreDataFailuresThisCycle)
-       * and the caller's catch behave exactly as before.
+       * Minimal exit context for a held pool whose entry-gate RPC/bin fetch
+       * failed: use the cached/last-known or lightweight pool state + mark so
+       * deterministic stop-loss, trailing-stop and stale-read forced EXITs
+       * still evaluate instead of dropping every decision for the pool.
+       * Returns null when no usable pool state exists (caller re-raises).
+       */
+      function buildDegradedEntryGates(gateError: Error) {
+        return Effect.gen(function* () {
+          const held = positionsForPool(trackedPositions, poolAddress);
+          if (held.length === 0) return null;
+          logger.warn("Entry gates failed — building minimal exit context for held positions", {
+            pool: poolAddress,
+            positions: held.length,
+            error: gateError.message,
+          });
+          let poolState: PoolState | null = null;
+          const light = yield* adapter
+            .getPoolState(poolAddress, { skipStats: true })
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (light !== null) {
+            poolState = light;
+            setBoundedMap(lastKnownPoolStates, poolAddress, light, MAX_TRACKED_POOL_STATE);
+          }
+          poolState ??= lastKnownPoolStates.get(poolAddress) ?? null;
+          if (poolState === null) {
+            const snaps = yield* db
+              .getLightSnapshots(poolAddress, 0, Date.now() + 1)
+              .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<PoolSnapshot>>([])));
+            const latest = snaps[snaps.length - 1];
+            if (latest !== undefined) {
+              poolState = poolStateFromSnapshotFallback(poolAddress, latest, held[0]!);
+            }
+          }
+          if (poolState === null) return null;
+          const degradedBinArray: BinArray = {
+            lowerBinId: poolState.activeBinId,
+            upperBinId: poolState.activeBinId,
+            bins: [],
+            activeBinId: poolState.activeBinId,
+            binStep: poolState.binStep,
+            reservesKnown: false,
+          };
+          const metrics = strategy.computeMetrics(poolState, degradedBinArray, 0);
+          logger.warn("Held-position minimal exit context active — ENTER/REBALANCE suppressed", {
+            pool: poolAddress,
+            positions: held.length,
+            statsSource: poolState.statsSource ?? "unknown",
+          });
+          return {
+            halt: null,
+            safetyRejected: false,
+            metrics,
+            quality: {
+              metrics,
+              warnings: ["[gate-degraded] entry gates unavailable — exit-only context"],
+              hasRecentWarning: true,
+              entryEligible: false,
+            },
+            pool: poolState,
+            binArray: degradedBinArray,
+            datapiStats: null,
+            datapiStatsObservedAtMs: null,
+            poolFeeAprPct: 0,
+            runnerAprOutlier: false,
+            isMarketRunner: (_addr: string) => false,
+            isMarketRunnerCandidate: (_addr: string) => false,
+            w15Signals: { depeg: null, liquidityDrain: null },
+            mintAuthorityRunnerExempt: false,
+            known24hPriceChangePct: null,
+            previousSnapshot: undefined,
+            rawPoolTvlUsd: poolState.tvlUsd,
+          };
+        });
+      }
+
+      /**
+       * The gate phase, with issue #232's maintenance fallback. On failure a
+       * pool with held positions still runs the minimal exit context (stop-
+       * loss/trailing/stale-read EXITs) instead of dropping all decisions; a
+       * positionless pool (or one with no usable cached state) refreshes
+       * marks and re-raises for the existing failure accounting.
        */
       function runEntryGatesWithPositionMaintenance() {
         return runPoolEntryGates().pipe(
           Effect.catch((err) =>
-            maintainHeldPositionsAfterGateFailure(err).pipe(Effect.andThen(Effect.fail(err))),
+            Effect.gen(function* () {
+              const degraded = yield* buildDegradedEntryGates(err);
+              if (degraded !== null) {
+                gateDegraded = true;
+                return degraded;
+              }
+              yield* maintainHeldPositionsAfterGateFailure(err);
+              return yield* Effect.fail(err);
+            }),
           ),
         );
       }
@@ -17994,6 +18261,16 @@ export const program = Effect.gen(function* () {
       // consumed in Phase 2 to hold the token side instead of repositioning.
       const bonusStageByPosition = new Map<string, BonusStageVerdict>();
 
+      /** Scale-in runner decision; suppressed in degraded exit-only context and bonus stage. */
+      function maybeScaleInRunnerForDecision(
+        pos: PositionRecord,
+        launchLifecycle: LifecycleExit | null,
+        bonusActive: boolean,
+      ): Effect.Effect<AgentDecision | null, Error> {
+        if (bonusActive || gateDegraded) return Effect.succeed(null);
+        return maybeScaleInRunner(pos, launchLifecycle);
+      }
+
       // EXIT decision for one position: deterministic gates first (each may
       // still be suppressed by hold-bias), then the trailing stop. An EXIT
       // from any gate wins over a scale-in REBALANCE. A bonus-stage hold
@@ -18012,7 +18289,7 @@ export const program = Effect.gen(function* () {
           const forcedReason = bonusStageExitReason(bonusStage);
           if (forcedReason !== null) return conf1PositionExit(pos, forcedReason);
           const bonusActive = bonusStageIsActive(bonusStage);
-          const scaleIn = bonusActive ? null : yield* maybeScaleInRunner(pos, launchLifecycle);
+          const scaleIn = yield* maybeScaleInRunnerForDecision(pos, launchLifecycle, bonusActive);
           const deterministicExit = yield* checkDeterministicExits(
             pos,
             faLifecycle,
@@ -18676,13 +18953,15 @@ export const program = Effect.gen(function* () {
       // Hot-window exits must see the range/value state refreshed above. The
       // earlier gate pass only admits the lane; evaluating it before refresh
       // let a newly out-of-range position wait one extra cycle.
-      const hotLane = yield* runHotWindowLane(
-        poolAddress,
-        pool,
-        datapiStats,
-        safetyRejected,
-        datapiStatsObservedAtMs,
-      );
+      const hotLane = gateDegraded
+        ? null
+        : yield* runHotWindowLane(
+            poolAddress,
+            pool,
+            datapiStats,
+            safetyRejected,
+            datapiStatsObservedAtMs,
+          );
 
       // ── Phase 1: EXIT evaluation per position ───────────────────────────
       // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
@@ -19969,7 +20248,7 @@ export const program = Effect.gen(function* () {
           : recentBins;
       const highVol = isHighVolatility(volatilityStddev, config.volatilityExitStddev);
 
-      yield* runPhase2Evaluation();
+      if (!gateDegraded) yield* runPhase2Evaluation();
 
       // Momentum-aware metrics for the weighted score: the momentum term reads
       // netDriftBins, which is only known after metrics construction, so it
@@ -20443,7 +20722,7 @@ export const program = Effect.gen(function* () {
       }
       yield* gateHotWindowEntry();
 
-      let enterGateRejected = safetyRejected || !checkEnterPoolEligibility(false);
+      let enterGateRejected = gateDegraded || safetyRejected || !checkEnterPoolEligibility(false);
       enterGateRejected = yield* checkEnterWalletReadGate(enterGateRejected);
       enterGateRejected = yield* checkEnterTokenBlockGate(enterGateRejected);
       enterGateRejected = yield* checkEnterWalletRefreshGate(enterGateRejected);
@@ -22348,7 +22627,7 @@ export const program = Effect.gen(function* () {
         enterGateRejected = yield* evaluateNormalEnter(enterGateRejected);
       }
 
-      yield* runIdleRedeploySite();
+      if (!gateDegraded) yield* runIdleRedeploySite();
 
       // An empty hold needs no short-circuit: the tail below iterates
       // rawDecisions and yields [] when there is nothing to decide.
@@ -24071,6 +24350,7 @@ export const program = Effect.gen(function* () {
             runnerConsecutiveCount,
             rawPoolTvlUsd,
           } = stats;
+          setBoundedMap(lastKnownPoolStates, poolAddress, pool, MAX_TRACKED_POOL_STATE);
           // Safety screening records a rejected ENTER gate but does not stop
           // management of an already-held position. A positive blacklist,
           // freeze, transfer-tax or mint-authority signal must block new
@@ -24135,6 +24415,7 @@ export const program = Effect.gen(function* () {
             binArray,
             previousSnapshot?.tvlUsd ?? 0,
             snapshotPriceDrift(previousSnapshots, previousSnapshot),
+            previousSnapshot?.statsSource,
           );
 
           if (
@@ -24951,22 +25232,30 @@ export const program = Effect.gen(function* () {
 
   // ─── Run initial cycle and schedule ────────────────────────────────────────
 
-  yield* memory.initialize().pipe(Effect.catch(() => Effect.void));
-
-  let shuttingDown = false;
-  // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
-  // of the Meteora scan cadence. The callback still enforces both config gates,
-  // the in-flight guard, and the refresh interval; shutdown interrupts the loop.
-  const orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
-    enabled: config.orcaPaperEnabled === true,
-    paperTrading: config.paperTrading === true,
-    intervalMs: config.orcaPaperRefreshIntervalMs,
-    isShuttingDown: () => shuttingDown,
-    refresh: (nowMs) => scheduleOrcaPaperRefresh(nowMs),
-  });
-
-  // Run first cycle
-  yield* runScanCycle();
+  cycleInFlight = true;
+  yield* Effect.gen(function* () {
+    yield* memory.initialize().pipe(Effect.catch(() => Effect.void));
+    // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
+    // of the Meteora scan cadence. The callback still enforces both config gates,
+    // the in-flight guard, and the refresh interval; shutdown interrupts the loop.
+    orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
+      enabled: config.orcaPaperEnabled === true,
+      paperTrading: config.paperTrading === true,
+      intervalMs: config.orcaPaperRefreshIntervalMs,
+      isShuttingDown: () => shuttingDown,
+      refresh: (nowMs) => scheduleOrcaPaperRefresh(nowMs),
+    });
+    if (shuttingDown) return;
+    // Run first cycle
+    yield* runScanCycle();
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        cycleInFlight = false;
+      }),
+    ),
+  );
+  if (shuttingDown) return;
 
   // ─── TX-history backfill (AX-X, opt-in) ────────────────────────────────────
   // Fire-and-forget beside reconcile: a due sweep is forked as a child fiber
@@ -25124,7 +25413,7 @@ export const program = Effect.gen(function* () {
   // the box: −54% cycles/day, and every cycle-counted gate silently
   // stretched). An overrun starts the next cycle immediately and warns —
   // cycles still never overlap (single fiber).
-  const schedulerFiber = yield* Effect.forkChild(
+  schedulerFiber = yield* Effect.forkChild(
     Effect.gen(function* () {
       // First scheduled cycle lands one interval after boot (the startup
       // cycle above already ran); later cycles pace start-to-start.
@@ -25132,8 +25421,16 @@ export const program = Effect.gen(function* () {
       while (!shuttingDown) {
         const waitMs = nextStartAtMs - Date.now();
         if (waitMs > 0) yield* Effect.sleep(waitMs);
+        if (shuttingDown) break;
         const startedAtMs = Date.now();
-        yield* runScheduledCycle;
+        cycleInFlight = true;
+        yield* runScheduledCycle.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              cycleInFlight = false;
+            }),
+          ),
+        );
         const elapsedMs = Date.now() - startedAtMs;
         if (elapsedMs > config.scanIntervalMs) {
           logger.warn(
@@ -25146,29 +25443,7 @@ export const program = Effect.gen(function* () {
     }),
   );
 
-  const gracefulShutdown = (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.info(`Received ${signal} — shutting down`);
-    // Report a final "stopped" heartbeat so Telegram /status does not keep serving
-    // a stale "running" until the 30-minute KV TTL expires. Awaited inline (with a
-    // hard timeout) BEFORE process.exit so the fetch is not killed mid-flight; the
-    // per-cycle "running" report stays fire-and-forget.
-    const pnl = computeCycleUnrealizedPnl(trackedPositions);
-    Effect.runFork(
-      Effect.gen(function* () {
-        yield* Fiber.interrupt(schedulerFiber);
-        yield* interruptOrcaPaperRefreshLoop(orcaPaperRefreshFiber);
-        yield* postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
-          Effect.timeout("4 seconds"),
-          Effect.catch(() => Effect.void),
-        );
-      }).pipe(Effect.ensuring(Effect.sync(() => process.exit(0)))),
-    );
-  };
-
-  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
-  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-
-  return yield* Fiber.join(schedulerFiber);
+  return yield* Fiber.join(schedulerFiber).pipe(
+    Effect.ensuring(Effect.sync(() => removeShutdownListeners())),
+  );
 });

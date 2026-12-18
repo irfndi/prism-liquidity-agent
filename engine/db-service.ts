@@ -805,6 +805,7 @@ export const DbLive = (dbPath?: string) =>
     DbService,
     Effect.gen(function* () {
       const db = createDatabase(dbPath);
+      let dbClosed = false;
 
       const api: DbApi = {
         db,
@@ -3340,6 +3341,22 @@ export const DbLive = (dbPath?: string) =>
             },
             // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
             catch: (error) => error as Error,
+          }),
+
+        closeCleanly: () =>
+          Effect.sync(() => {
+            if (dbClosed) return;
+            dbClosed = true;
+            try {
+              db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+            } catch {
+              // Best-effort checkpoint before close.
+            }
+            try {
+              db.close();
+            } catch {
+              // Best-effort close; process is exiting.
+            }
           }),
       };
 

@@ -626,10 +626,12 @@ describe("ConfigService MAX_SWAP_SLIPPAGE_BPS integer validation", () => {
 });
 
 describe("resolveRpcFallbackUrl (public RPC fallback default)", () => {
-  it("defaults an empty fallback to independent free providers against a paid primary", () => {
-    expect(resolveRpcFallbackUrl("", "https://mainnet.helius-rpc.com/?api-key=k", false)).toBe(
-      `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`,
+  it("does not auto-inject public providers behind a paid/keyed primary", () => {
+    expect(resolveRpcFallbackUrl("", "https://mainnet.helius-rpc.com/?api-key=k", false)).toBe("");
+    expect(resolveRpcFallbackUrl("", "https://solana-mainnet.g.alchemy.com/v2/key", false)).toBe(
+      "",
     );
+    expect(resolveRpcFallbackUrl("", "https://custom-private.example/rpc", false)).toBe("");
   });
 
   it("routes a Solana Labs public primary to independent free providers", () => {
@@ -748,7 +750,8 @@ describe("ConfigService TX-history RPC isolation + pacing", () => {
     expect(cfg.solanaRpcUrl).toBe("https://adapter.example");
     expect(cfg.solanaRpcFallbackUrl).toBe("https://adapter-fallback.example");
     expect(cfg.txHistoryRpcUrl).toBe(`${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`);
-    expect(cfg.txHistoryRpcFallbackUrl).toBe("https://adapter-fallback.example");
+    // Explicit TX-history primary with no explicit fallback stays primary-only.
+    expect(cfg.txHistoryRpcFallbackUrl).toBe("");
 
     vi.stubEnv("TX_HISTORY_RPC_URL", "");
     vi.stubEnv("TX_HISTORY_RPC_FALLBACK_URL", POCKET_SOLANA_RPC_URL);

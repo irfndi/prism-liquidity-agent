@@ -54,6 +54,7 @@ describe("phantom EXIT gating (Wave 2)", () => {
       binStep: 10,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     };
   }
@@ -219,6 +220,9 @@ describe("phantom EXIT gating (Wave 2)", () => {
   it("DOES record an EXIT for a held pool whose TVL dropped (control)", async () => {
     const layer = makeTestLayer({
       adapter: makeAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) }),
+      datapi: {
+        getPoolData: () => Effect.succeed(makeDatapiStats({ address: POOL, tvlUsd: 60_000 })),
+      },
       configOverrides: { watchlistPools: [POOL], tvlDropExitPct: 0.3 },
     });
 
@@ -245,6 +249,9 @@ describe("phantom EXIT gating (Wave 2)", () => {
   it("executes a protective EXIT when TVL falls below the entry pre-filter", async () => {
     const layer = makeTestLayer({
       adapter: makeAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 10_000 }) }),
+      datapi: {
+        getPoolData: () => Effect.succeed(makeDatapiStats({ address: POOL, tvlUsd: 10_000 })),
+      },
       configOverrides: { watchlistPools: [POOL], tvlDropExitPct: 0.3, minPoolTvlUsd: 50_000 },
     });
     const test = Effect.gen(function* () {
@@ -1563,6 +1570,9 @@ describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () =
   function tvlDropLayer() {
     return makeTestLayer({
       adapter: makeAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 60_000 }) }),
+      datapi: {
+        getPoolData: () => Effect.succeed(makeDatapiStats({ address: POOL, tvlUsd: 60_000 })),
+      },
       configOverrides: {
         watchlistPools: [POOL],
         tvlDropExitPct: 0.3,
@@ -1584,6 +1594,7 @@ describe("exit cooldown arms only on confirmed close (ghost-rotation fix)", () =
       binStep: 10,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      statsSource: "datapi" as const,
       binArray: makeBinArray(),
     };
   }

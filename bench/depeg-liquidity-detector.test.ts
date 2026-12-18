@@ -23,6 +23,7 @@ const pool: PoolState = {
   binStep: 10,
   currentPrice: 0.97,
   timestamp: 3,
+  statsSource: "datapi",
 };
 const snapshot = (tvlUsd: number, volume24hUsd: number): PoolSnapshot => ({
   poolAddress: "pool",
@@ -36,6 +37,7 @@ const snapshot = (tvlUsd: number, volume24hUsd: number): PoolSnapshot => ({
   binStep: 10,
   tokenXSymbol: "USDC",
   tokenYSymbol: "USDT",
+  statsSource: "datapi",
   binArray: { lowerBinId: 0, upperBinId: 1, bins: [], activeBinId: 1 },
 });
 

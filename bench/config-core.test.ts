@@ -240,17 +240,15 @@ describe("empty-string = unset (db layer)", () => {
   });
 });
 
-describe("normalizeHeliusUrl stale-key replacement", () => {
-  it("replaces a present mismatched api-key with the configured key + warning", () => {
+describe("normalizeHeliusUrl preserves present api-key values", () => {
+  it("keeps a present per-leg key untouched even when HELIUS_API_KEY differs", () => {
     const { url, normalized } = normalizeHeliusUrl(
-      "https://mainnet.helius-rpc.com/?api-key=stale-old-key",
-      "fresh-key",
+      "https://mainnet.helius-rpc.com/?api-key=per-leg-key",
+      "shared-key",
     );
-    expect(url).toBe("https://mainnet.helius-rpc.com/?api-key=fresh-key");
-    expect(normalized).toBe(true);
-    expect(configWarnings.some((w) => w.name === "HELIUS_API_KEY")).toBe(true);
-    // The stale credential never lands in the collector unmasked.
-    expect(JSON.stringify(configWarnings)).not.toContain("stale-old-key");
+    expect(url).toBe("https://mainnet.helius-rpc.com/?api-key=per-leg-key");
+    expect(normalized).toBe(false);
+    expect(configWarnings.some((w) => w.name === "HELIUS_API_KEY")).toBe(false);
   });
 
   it("leaves a matching api-key untouched", () => {

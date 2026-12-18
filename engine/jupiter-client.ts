@@ -30,9 +30,22 @@ const MAX_JUPITER_SLOT_WAIT_MS = 5 * 60_000;
 const BREAKER_BASE_COOLDOWN_MS = 60_000;
 const BREAKER_MAX_COOLDOWN_MS = 60 * 60_000;
 
-let nextJupiterSlotAt = 0;
-let breakerCooldownUntil = 0;
-let breakerFailures = 0;
+export type JupiterLane = "advisory" | "execution";
+
+interface JupiterLaneState {
+  nextSlotAt: number;
+  cooldownUntil: number;
+  failures: number;
+}
+
+function freshLaneState(): JupiterLaneState {
+  return { nextSlotAt: 0, cooldownUntil: 0, failures: 0 };
+}
+
+let laneStates: Record<JupiterLane, JupiterLaneState> = {
+  advisory: freshLaneState(),
+  execution: freshLaneState(),
+};
 // Test knobs (mirror the GeckoTerminal service's setGeckoRequestIntervalMsForTest).
 // Under the test environment (NODE_ENV=test / VITEST=true — repo precedent in
 // config-service) the interval defaults to 0: the suite mocks global fetch
@@ -56,9 +69,7 @@ export function setJupiterGateForTest(options: JupiterGateTestOptions): void {
 }
 
 export function resetJupiterGateForTest(): void {
-  nextJupiterSlotAt = 0;
-  breakerCooldownUntil = 0;
-  breakerFailures = 0;
+  laneStates = { advisory: freshLaneState(), execution: freshLaneState() };
   // Restore the environment-derived default (0 under the test env), not the
   // production interval — a reset between tests must not re-serialize the
   // mocked-fetch suite.
@@ -100,23 +111,25 @@ function clampedResetMs(resetHeader: string | null): number {
 }
 
 /** Escalate the cooldown on 429 (x-ratelimit-reset is the documented backoff
- *  target); a success after the cooldown clears the breaker (half-open). */
-function recordJupiterResponse(response: Response): void {
+ *  target); a success after the cooldown clears the breaker (half-open).
+ *  State is per lane so advisory 429s (token-risk prefetch) never trip the
+ *  breaker that gates urgent execution (settlement sells, entry-prep swaps). */
+function recordJupiterResponse(lane: JupiterLaneState, response: Response): void {
   if (response.status === 429) {
-    breakerFailures += 1;
+    lane.failures += 1;
     const cooldownMs = Math.min(
-      baseCooldownMs() * 2 ** (breakerFailures - 1),
+      baseCooldownMs() * 2 ** (lane.failures - 1),
       BREAKER_MAX_COOLDOWN_MS,
     );
-    breakerCooldownUntil = Math.max(
+    lane.cooldownUntil = Math.max(
       Date.now() + cooldownMs,
       clampedResetMs(response.headers.get("x-ratelimit-reset")),
     );
     return;
   }
-  if (response.ok && breakerFailures > 0) {
-    breakerFailures = 0;
-    breakerCooldownUntil = 0;
+  if (response.ok && lane.failures > 0) {
+    lane.failures = 0;
+    lane.cooldownUntil = 0;
   }
 }
 
@@ -128,29 +141,30 @@ function recordJupiterResponse(response: Response): void {
  * later callers behind dead air. Returns the synthetic 429 when the breaker
  * opened mid-wait, null once the caller owns the slot and may send.
  */
-function claimJupiterSlot() {
+function claimJupiterSlot(lane: JupiterLaneState) {
   const now = Date.now();
-  const slotAt = Math.max(now, nextJupiterSlotAt);
+  const slotAt = Math.max(now, lane.nextSlotAt);
   // A slot more than 5 minutes out is a clock anomaly (NTP jump back, or
   // stale state across test isolation) — never sleep that long for pacing;
   // a queue that deep is pathological and the 429 breaker should have
   // opened long before it forms.
   if (slotAt - now > MAX_JUPITER_SLOT_WAIT_MS) {
-    nextJupiterSlotAt = now + intervalMs();
+    lane.nextSlotAt = now + intervalMs();
     return { slotAt: now, waitMs: 0 };
   }
-  nextJupiterSlotAt = slotAt + intervalMs();
+  lane.nextSlotAt = slotAt + intervalMs();
   return { slotAt, waitMs: slotAt - now };
 }
 
 /** Release a tail reservation (aborted waiters must not strand later callers). */
-function releaseJupiterSlot(slotAt: number): void {
-  if (nextJupiterSlotAt === slotAt + intervalMs()) {
-    nextJupiterSlotAt = slotAt;
+function releaseJupiterSlot(lane: JupiterLaneState, slotAt: number): void {
+  if (lane.nextSlotAt === slotAt + intervalMs()) {
+    lane.nextSlotAt = slotAt;
   }
 }
 
 async function waitJupiterSlot(
+  lane: JupiterLaneState,
   slotAt: number,
   waitMs: number,
   signal: AbortSignal | undefined,
@@ -160,34 +174,46 @@ async function waitJupiterSlot(
   // and opened the breaker mid-wait (the waiting request must fail fast
   // instead of refreshing the ban), or the caller's signal may have fired.
   await sleepWithAbort(Math.min(waitMs, intervalMs()), signal);
-  if (Date.now() < breakerCooldownUntil) {
+  if (Date.now() < lane.cooldownUntil) {
     return syntheticRateLimitedResponse();
   }
   if (signal !== undefined && signal.aborted) {
-    releaseJupiterSlot(slotAt);
+    releaseJupiterSlot(lane, slotAt);
     throw signal.reason ?? new Error("The operation was aborted");
   }
-  return waitJupiterSlot(slotAt, slotAt - Date.now(), signal);
+  return waitJupiterSlot(lane, slotAt, slotAt - Date.now(), signal);
 }
 
 /**
  * The single choke point for every api.jup.ag request in the process.
  * (see the traffic-gate note at the top of this file)
+ *
+ * `lane` splits the throttle/breaker state in two:
+ * - `"advisory"`: token-risk prefetch and route probes (background, fail-open)
+ * - `"execution"`: settlement sells and entry-prep swaps (capital-critical)
+ * Advisory 429s therefore never block urgent execution requests.
  */
 export async function jupiterFetch(
   input: string | URL | Request,
   init?: RequestInit,
+  lane: JupiterLane = "execution",
 ): Promise<Response> {
+  const state = laneStates[lane];
   // Fail fast while the 429 cooldown is open — no network traffic, so a ban
   // cannot be refreshed by retry loops.
-  if (Date.now() < breakerCooldownUntil) {
+  if (Date.now() < state.cooldownUntil) {
     return syntheticRateLimitedResponse();
   }
-  const claimed = claimJupiterSlot();
-  const waiting = await waitJupiterSlot(claimed.slotAt, claimed.waitMs, init?.signal ?? undefined);
+  const claimed = claimJupiterSlot(state);
+  const waiting = await waitJupiterSlot(
+    state,
+    claimed.slotAt,
+    claimed.waitMs,
+    init?.signal ?? undefined,
+  );
   if (waiting !== null) return waiting;
   const response = await fetch(input, init);
-  recordJupiterResponse(response);
+  recordJupiterResponse(state, response);
   return response;
 }
 

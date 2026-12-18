@@ -714,27 +714,80 @@ export function isTransientSettlementError<T>(error: T): boolean {
   return TRANSIENT_HTTP_STATUS.test(message) || TRANSIENT_NETWORK.test(message);
 }
 
-function retryableJob<T>(job: SettlementJobRecord, now: number, error: T): SettlementJobRecord {
-  const attempts = job.attempts + 1;
-  // Transient failures (rate limits, network blips) retry unbounded WITHIN
-  // the max-pending window — the failure mode is time, not logic. But expiry
-  // bounds every path: a job still failing transiently past expiresAt
-  // terminalizes (operator-reconciliation error) instead of retrying forever
-  // and re-arming settlement_overdue indefinitely. Pre-submit jobs are safe
-  // to terminalize (nothing was broadcast; the orphan sweep re-creates the
-  // sale once the outage clears), and signature-bearing terminal rows stay
-  // reserved from the sweep (see sweepOrphanSettlements).
-  const transient = isTransientSettlementError(error);
-  const expired = now >= job.expiresAt;
+function ambiguousPreparedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+  attempts: number,
+  expired: boolean,
+): SettlementJobRecord {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    ...job,
+    status: expired ? "terminal" : "prepared",
+    attempts,
+    nextRetryAt: expired ? null : nextSettlementRetryAt(now, attempts),
+    error: expired
+      ? `${message} — reconciliation expired; terminal`
+      : `${message} — reconciliation required (prepared settlement has no signature; not re-quoting)`,
+    updatedAt: now,
+  };
+}
+
+function terminalFailedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+  attempts: number,
+): SettlementJobRecord {
+  return {
+    ...job,
+    status: "terminal",
+    attempts,
+    nextRetryAt: null,
+    error: error instanceof Error ? error.message : String(error),
+    updatedAt: now,
+  };
+}
+
+function transientFailedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+  attempts: number,
+  expired: boolean,
+): SettlementJobRecord {
   const message = error instanceof Error ? error.message : String(error);
   return {
     ...job,
     status: expired ? "terminal" : "retryable",
     attempts,
     nextRetryAt: expired ? null : nextSettlementRetryAt(now, attempts),
-    error: expired && transient ? `${message} — expired during outage; terminal` : message,
+    error: expired ? `${message} — expired during outage; terminal` : message,
     updatedAt: now,
   };
+}
+
+function retryableJob<T>(job: SettlementJobRecord, now: number, error: T): SettlementJobRecord {
+  const attempts = job.attempts + 1;
+  const expired = now >= job.expiresAt;
+  // A `prepared` job with no signature is DURABLE AMBIGUOUS: a crash (or a
+  // persist failure) may have happened between prepare and broadcast, so
+  // re-quoting risks selling the same tokens twice. Never flip it back to
+  // `retryable`; keep `prepared` (with backoff) until expiry terminalizes it
+  // for operator reconciliation.
+  if (job.status === "prepared" && job.txSignature === null) {
+    return ambiguousPreparedJob(job, now, error, attempts, expired);
+  }
+  // Deterministic non-transient failures (insufficient funds, invalid params,
+  // malformed payloads) will not fix themselves by retrying — terminalize them
+  // cleanly instead of retrying/reviving forever. Transient failures (rate
+  // limits, network blips) retry unbounded WITHIN the max-pending window;
+  // expiry bounds every path.
+  if (!isTransientSettlementError(error)) {
+    return terminalFailedJob(job, now, error, attempts);
+  }
+  return transientFailedJob(job, now, error, attempts, expired);
 }
 
 function reconciliationJob<T>(

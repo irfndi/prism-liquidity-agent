@@ -1,0 +1,977 @@
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  Transaction,
+  TransactionInstruction,
+} from "@solana/web3.js";
+import bs58 from "bs58";
+import {
+  RPC_SECRET_ENV_KEYS,
+  redactConfiguredSecrets,
+  redactRpcText,
+  redactRpcUrl,
+  rpcUrlContainsSecret,
+} from "../engine/rpc-url.js";
+import {
+  applyConfigTomlLayer,
+  configValueContainsSecret,
+  redactConfigValue,
+} from "../engine/config-toml.js";
+import { redactSecrets } from "../engine/logger.js";
+import {
+  ConfigLive,
+  ConfigService,
+  normalizeHeliusUrlList,
+  resolveRpcFallbackUrl,
+  PUBLIC_SOLANA_RPC_URL,
+  PUBLICNODE_SOLANA_RPC_URL,
+  POCKET_SOLANA_RPC_URL,
+  type AppConfig,
+} from "../engine/config-service.js";
+import {
+  AUTH_QUOTA_QUARANTINE_MS,
+  isAuthOrQuotaError,
+  isEndpointCapabilityError,
+  isSendRpcFailoverError,
+} from "../engine/adapter-retry.js";
+import { AdapterLive } from "../engine/adapter-service.js";
+import { AdapterService, DbService, type AdapterApi, type MemoryApi } from "../engine/services.js";
+import { AuditLive } from "../engine/audit-service.js";
+import { DbLive, type PositionRecord } from "../engine/db-service.js";
+import { reconcilePositions } from "../engine/program.js";
+import { processSettlementJobs } from "../engine/autonomous-runtime.js";
+import {
+  jupiterFetch,
+  resetJupiterGateForTest,
+  setJupiterGateForTest,
+} from "../engine/jupiter-client.js";
+import { awaitCycleDrain, runGracefulShutdown } from "../engine/shutdown-drain.js";
+import { createHttpTxHistoryChain } from "../engine/tx-history-reconcile.js";
+import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector.js";
+import { DLMMStrategy } from "../engine/strategy-service.js";
+import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
+import type { PoolSnapshot, PoolState, SettlementJobRecord } from "../engine/types.js";
+import {
+  asOwner,
+  defaultAppConfig,
+  makeAdapter,
+  makeBinArray,
+  makeDb,
+  makePool,
+  makePosition,
+  mockFetch,
+} from "./helpers.js";
+
+const WALLET = Keypair.generate();
+const WALLET_PRIVATE_KEY = bs58.encode(WALLET.secretKey);
+const PRIMARY = "https://primary.example/rpc";
+const FALLBACK = "https://fallback.example/rpc";
+
+function loadConfig() {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* ConfigService;
+      }),
+      ConfigLive,
+      { local: true },
+    ),
+  );
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  resetJupiterGateForTest();
+});
+
+function makeRpcAdapterLayer(
+  overrides: Partial<AppConfig> = {},
+): Layer.Layer<AdapterService, never, never> {
+  const config = defaultAppConfig({
+    walletPrivateKey: WALLET_PRIVATE_KEY,
+    solanaRpcUrl: PRIMARY,
+    solanaRpcFallbackUrl: FALLBACK,
+    rpcMinIntervalMs: 0,
+    sqliteDbPath: ":memory:",
+    autoUpdate: false,
+    paperTrading: false,
+    ...overrides,
+  });
+  const configLayer = Layer.succeed(ConfigService, config);
+  const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
+  // SAFETY: Test fixture provides every service required by AdapterLive.
+  return Layer.provide(
+    AdapterLive,
+    Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(":memory:"))),
+  ) as Layer.Layer<AdapterService, never, never>;
+}
+
+function runAdapter<T>(
+  layer: Layer.Layer<AdapterService, never, never>,
+  fn: (adapter: AdapterApi) => Effect.Effect<T, Error>,
+): Promise<T> {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const adapter = yield* AdapterService;
+      return yield* fn(adapter);
+    }).pipe(Effect.provide(layer)),
+  );
+}
+
+function makeDummyIx(): TransactionInstruction {
+  return new TransactionInstruction({
+    keys: [],
+    programId: PublicKey.default,
+    data: Buffer.from([1]),
+  });
+}
+
+function jupiterQuoteJson(inputMint: string, outputMint: string, amountAtomic: bigint) {
+  return {
+    inputMint,
+    outputMint,
+    inAmount: amountAtomic.toString(),
+    outAmount: "990000",
+    otherAmountThreshold: "980000",
+    slippageBps: 50,
+    priceImpactPct: "0.001",
+    routePlan: [
+      {
+        swapInfo: {
+          inputMint,
+          outputMint,
+          inAmount: amountAtomic.toString(),
+          outAmount: "990000",
+        },
+        percent: 100,
+      },
+    ],
+  };
+}
+
+function makeLegacySwapFixture(): string {
+  return new Transaction({
+    feePayer: WALLET.publicKey,
+    recentBlockhash: "11111111111111111111111111111111",
+  })
+    .add(makeDummyIx())
+    .serialize({ requireAllSignatures: false, verifySignatures: false })
+    .toString("base64");
+}
+
+function mockJupiterSwap(): () => void {
+  const swapTransactionBase64 = makeLegacySwapFixture();
+  return mockFetch(async (url: string | URL | Request) => {
+    // SAFETY: mock URL is always string-like in these tests.
+    const u = String(url as unknown);
+    if (u.includes("/swap/v1/quote")) {
+      return new Response(JSON.stringify(jupiterQuoteJson(USDC_MINT, SOL_MINT, 1_000_000n)), {
+        status: 200,
+      });
+    }
+    if (u.includes("/swap/v1/swap")) {
+      return new Response(JSON.stringify({ swapTransaction: swapTransactionBase64 }), {
+        status: 200,
+      });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+}
+
+function mockConfirmRpc(): void {
+  vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
+    asOwner<never>({
+      context: { slot: 1 },
+      value: { err: null, logs: [], unitsConsumed: 1 },
+    }),
+  );
+  vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue(
+    asOwner<never>({
+      context: { slot: 1 },
+      value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+    }),
+  );
+}
+
+describe("unified RPC URL/text redaction", () => {
+  it("redacts QuickNode, Alchemy, Triton, Chainstack and DRPC credentials while keeping host", () => {
+    const quicknode = redactRpcUrl(
+      "https://abc123.quiknode.pro/0123456789abcdef0123456789abcdef01234567/",
+    );
+    expect(quicknode).toBe("https://abc123.quiknode.pro/***/");
+    expect(quicknode).not.toContain("0123456789abcdef");
+
+    const alchemy = redactRpcUrl(
+      "https://solana-mainnet.g.alchemy.com/v2/AbCdEf1234567890AbCdEf1234567890",
+    );
+    expect(alchemy).toBe("https://solana-mainnet.g.alchemy.com/v2/***");
+
+    const triton = redactRpcUrl("https://mainnet.triton.rpcpool.com/abc123def456ghi789jkl012mno");
+    expect(triton).toBe("https://mainnet.triton.rpcpool.com/***");
+
+    const chainstack = redactRpcUrl(
+      "https://solana-mainnet.core.chainstack.com/123e4567-e89b-12d3-a456-426614174000",
+    );
+    expect(chainstack).toBe("https://solana-mainnet.core.chainstack.com/***");
+
+    const drpc = redactRpcUrl("https://lb.drpc.org/ogrpc?network=solana&dkey=DRPC_SECRET_KEY");
+    expect(drpc).toBe("https://lb.drpc.org/ogrpc?network=solana&dkey=***");
+  });
+
+  it("masks userinfo and all secret query params while keeping scheme + host readable", () => {
+    const redacted = redactRpcUrl(
+      "https://alice:hunter2@rpc.example/v1?api-key=a&api_key=b&token=c&secret=d&password=e&key=f&cluster=mainnet",
+    );
+    expect(redacted).toBe(
+      "https://***@rpc.example/v1?api-key=***&api_key=***&token=***&secret=***&password=***&key=***&cluster=mainnet",
+    );
+    expect(rpcUrlContainsSecret("https://rpc.example/v1?api-key=abc")).toBe(true);
+    expect(rpcUrlContainsSecret("https://rpc.example/v1?cluster=mainnet")).toBe(false);
+  });
+
+  it("redacts URLs embedded in text and configured exact env URL values", () => {
+    vi.stubEnv("SOLANA_RPC_URL", "https://custom.example/private-token-path-1234567890");
+    vi.stubEnv("TX_HISTORY_RPC_URL", "https://history.example/?token=HISTORY_SECRET");
+    const text = redactRpcText(
+      "fetch failed https://mainnet.helius-rpc.com/?api-key=SECRET failed at https://rpc.example/",
+    );
+    expect(text).not.toContain("SECRET");
+    expect(text).toContain("mainnet.helius-rpc.com");
+    const exact = redactConfiguredSecrets(
+      "config https://custom.example/private-token-path-1234567890 and https://history.example/?token=HISTORY_SECRET",
+      RPC_SECRET_ENV_KEYS,
+    );
+    expect(exact).not.toContain("private-token-path");
+    expect(exact).not.toContain("HISTORY_SECRET");
+    expect(redactSecrets("url https://history.example/?token=HISTORY_SECRET")).not.toContain(
+      "HISTORY_SECRET",
+    );
+  });
+
+  it("wires the redactor into config display and refuses secret-bearing config.toml values", () => {
+    expect(
+      redactConfigValue("SOLANA_RPC_URL", "https://rpc.example/?dkey=secret&cluster=mainnet"),
+    ).toBe("https://rpc.example/?dkey=***&cluster=mainnet");
+    expect(configValueContainsSecret("https://rpc.example/?api-key=abc")).toBe(true);
+    const env: Record<string, string | undefined> = {};
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    applyConfigTomlLayer(
+      new Map([
+        ["SCAN_INTERVAL_MS", "1234"],
+        ["COPY_SIGNALS_ENDPOINT", "https://api.example/signals?token=leak"],
+        ["HELIUS_API_KEY", "secret"],
+      ]),
+      env,
+    );
+    expect(env["SCAN_INTERVAL_MS"]).toBe("1234");
+    expect(env["COPY_SIGNALS_ENDPOINT"]).toBeUndefined();
+    expect(env["HELIUS_API_KEY"]).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("secret-looking value"));
+  });
+});
+
+describe("RPC pool configuration + multi-key Helius", () => {
+  it("does not auto-inject public fallbacks behind a paid/keyed primary, but keeps them for keyless public", () => {
+    expect(resolveRpcFallbackUrl("", "https://mainnet.helius-rpc.com/?api-key=k", false)).toBe("");
+    expect(resolveRpcFallbackUrl("", "https://primary.paid.example/rpc", false)).toBe("");
+    expect(resolveRpcFallbackUrl("", PUBLIC_SOLANA_RPC_URL, false)).toBe(
+      `${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`,
+    );
+  });
+
+  it("supports SOLANA_RPC_FALLBACK_URLS plural as a merged alias", async () => {
+    vi.stubEnv("SOLANA_RPC_URL", "https://paid.example/rpc?api-key=K");
+    vi.stubEnv("SOLANA_RPC_FALLBACK_URL", "https://fb1.example/rpc");
+    vi.stubEnv("SOLANA_RPC_FALLBACK_URLS", "https://fb2.example/rpc, https://fb3.example/rpc");
+    const cfg = await loadConfig();
+    expect(cfg.solanaRpcFallbackUrl).toBe(
+      "https://fb1.example/rpc,https://fb2.example/rpc,https://fb3.example/rpc",
+    );
+  });
+
+  it("preserves distinct per-URL embedded Helius keys while keying bare legs", () => {
+    const out = normalizeHeliusUrlList(
+      "https://mainnet.helius-rpc.com/?api-key=K1,https://mainnet.helius-rpc.com/?api-key=K2,https://mainnet.helius-rpc.com/",
+      "SHARED",
+    );
+    const legs = out.split(",");
+    expect(legs[0]).toBe("https://mainnet.helius-rpc.com/?api-key=K1");
+    expect(legs[1]).toBe("https://mainnet.helius-rpc.com/?api-key=K2");
+    expect(legs[2]).toBe("https://mainnet.helius-rpc.com/?api-key=SHARED");
+  });
+});
+
+describe("sticky-primary RPC pool failover + quarantine", () => {
+  it("sends 100% of healthy traffic to primary, fails over, and returns to primary on recovery", async () => {
+    const endpoints: string[] = [];
+    let primaryHealthy = true;
+    let now = Date.parse("2026-12-19T00:00:00Z");
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async function (
+      this: Connection,
+    ) {
+      endpoints.push(this.rpcEndpoint);
+      if (this.rpcEndpoint === PRIMARY && !primaryHealthy) {
+        throw Object.assign(new Error("HTTP 500"), { code: 500 });
+      }
+      return null;
+    });
+    const layer = makeRpcAdapterLayer();
+    const pubkey = Keypair.generate().publicKey.toBase58();
+    const calls: string[][] = [];
+    const snapshot = () => {
+      calls.push([...endpoints]);
+      endpoints.length = 0;
+    };
+
+    await runAdapter(layer, (adapter) =>
+      Effect.gen(function* () {
+        yield* adapter.getPositionAccountExists!(pubkey);
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        primaryHealthy = false;
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        // Breaker is OPEN: fallback only (sticky primary skipped).
+        primaryHealthy = true;
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        // After breaker reset timeout, primary is tried again and wins back traffic.
+        now += 31_000;
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+      }),
+    );
+    expect(calls).toEqual([
+      [PRIMARY, PRIMARY],
+      [PRIMARY, FALLBACK],
+      [PRIMARY, FALLBACK],
+      [PRIMARY, FALLBACK],
+      [FALLBACK],
+      [PRIMARY],
+    ]);
+  });
+
+  it.each([401, 402, 403])(
+    "quarantines HTTP %i endpoints for a long window and rotates to fallback",
+    async (status) => {
+      const endpoints: string[] = [];
+      let now = Date.parse("2026-12-19T00:00:00Z");
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async function (
+        this: Connection,
+      ) {
+        endpoints.push(this.rpcEndpoint);
+        if (this.rpcEndpoint === PRIMARY) {
+          throw Object.assign(new Error(`HTTP ${status}`), { code: status });
+        }
+        return null;
+      });
+      expect(isAuthOrQuotaError({ code: status })).toBe(true);
+      const layer = makeRpcAdapterLayer();
+      const pubkey = Keypair.generate().publicKey.toBase58();
+      const calls: string[][] = [];
+      const snapshot = () => {
+        calls.push([...endpoints]);
+        endpoints.length = 0;
+      };
+
+      await runAdapter(layer, (adapter) =>
+        Effect.gen(function* () {
+          yield* adapter.getPositionAccountExists!(pubkey);
+          snapshot();
+          yield* adapter.getPositionAccountExists!(pubkey);
+          snapshot();
+          now += AUTH_QUOTA_QUARANTINE_MS + 1_000;
+          yield* adapter.getPositionAccountExists!(pubkey);
+          snapshot();
+        }),
+      );
+      expect(calls).toEqual([
+        [PRIMARY, FALLBACK],
+        // Still quarantined: no primary probe at all.
+        [FALLBACK],
+        [PRIMARY, FALLBACK],
+      ]);
+    },
+  );
+
+  it("treats -32601 / method-disabled as a capability failure that rotates immediately", async () => {
+    const endpoints: string[] = [];
+    vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async function (
+      this: Connection,
+    ) {
+      endpoints.push(this.rpcEndpoint);
+      if (this.rpcEndpoint === PRIMARY) {
+        throw Object.assign(new Error("Method not found"), { code: -32601 });
+      }
+      return null;
+    });
+    expect(isEndpointCapabilityError({ code: -32601 })).toBe(true);
+    expect(isEndpointCapabilityError(new Error("method not supported"))).toBe(true);
+    const layer = makeRpcAdapterLayer();
+    const pubkey = Keypair.generate().publicKey.toBase58();
+    const calls: string[][] = [];
+    const snapshot = () => {
+      calls.push([...endpoints]);
+      endpoints.length = 0;
+    };
+
+    await runAdapter(layer, (adapter) =>
+      Effect.gen(function* () {
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+        yield* adapter.getPositionAccountExists!(pubkey);
+        snapshot();
+      }),
+    );
+    // Per-call capability rotation (never a global quarantine of the leg).
+    expect(calls).toEqual([
+      [PRIMARY, FALLBACK],
+      [PRIMARY, FALLBACK],
+    ]);
+  });
+
+  it("tx-history rotates 401/402/403 with a long quarantine", async () => {
+    let primaryCalls = 0;
+    let fallbackCalls = 0;
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://mainnet.helius-rpc.com/?api-key=bad", PUBLICNODE_SOLANA_RPC_URL],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      sleep: async () => {},
+      resolvePool: async () => null,
+      fetchImpl: async (input) => {
+        // SAFETY: fetch input is string-like in tests.
+        const url = String(input as unknown);
+        if (url.includes("helius-rpc.com")) {
+          primaryCalls += 1;
+          return new Response(null, { status: 401 });
+        }
+        fallbackCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: [{ signature: "sig", blockTime: 1 }],
+        });
+      },
+    });
+    const page = await chain.getSignaturesForAddress("wallet", { limit: 10 });
+    expect(page.endpointId).toBe("1");
+    await chain.getSignaturesForAddress("wallet", { limit: 10 });
+    expect(primaryCalls).toBe(1);
+    expect(fallbackCalls).toBe(2);
+  });
+});
+
+describe("multi-send RPC pool + read-pool fallback", () => {
+  it("tries every send leg then falls back to the read pool with the exact same signed bytes", async () => {
+    const restoreFetch = mockJupiterSwap();
+    mockConfirmRpc();
+    const attempts: Array<{ readonly endpoint: string; readonly raw: Uint8Array }> = [];
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockImplementation(function (
+      this: Connection,
+      rawTransaction: Parameters<Connection["sendRawTransaction"]>[0],
+    ) {
+      const bytes =
+        rawTransaction instanceof Uint8Array ? rawTransaction : Uint8Array.from(rawTransaction);
+      attempts.push({ endpoint: this.rpcEndpoint, raw: bytes });
+      if (this.rpcEndpoint.startsWith("https://send-a.example")) {
+        return Promise.reject(Object.assign(new Error("HTTP 502"), { code: 502 }));
+      }
+      if (this.rpcEndpoint.startsWith("https://send-b.example")) {
+        return Promise.reject(Object.assign(new Error("HTTP 401"), { code: 401 }));
+      }
+      return Promise.resolve("mock-sig");
+    });
+    try {
+      const layer = makeRpcAdapterLayer({
+        solanaRpcUrl: "https://read.example.com",
+        solanaRpcFallbackUrl: "",
+        solanaSendTxRpcUrl: "https://send-a.example/rpc,https://send-b.example/rpc",
+      });
+      const sig = await runAdapter(layer, (adapter) =>
+        adapter.swapUSDCForToken(SOL_MINT, 1_000_000n),
+      );
+      expect(sig).toBe("mock-sig");
+      expect(attempts.map((a) => a.endpoint)).toEqual([
+        "https://send-a.example/rpc",
+        "https://send-b.example/rpc",
+        "https://read.example.com",
+      ]);
+      const first = attempts[0]!.raw;
+      for (const attempt of attempts) {
+        expect(Buffer.from(attempt.raw).equals(Buffer.from(first))).toBe(true);
+      }
+      expect(isSendRpcFailoverError({ code: 402 })).toBe(true);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("rotates between multiple send legs when the first fails", async () => {
+    const restoreFetch = mockJupiterSwap();
+    mockConfirmRpc();
+    const endpoints: string[] = [];
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockImplementation(function (
+      this: Connection,
+    ) {
+      endpoints.push(this.rpcEndpoint);
+      if (this.rpcEndpoint.startsWith("https://send-a.example")) {
+        return Promise.reject(new TypeError("fetch failed"));
+      }
+      return Promise.resolve("mock-sig");
+    });
+    try {
+      const layer = makeRpcAdapterLayer({
+        solanaRpcUrl: "https://read.example.com",
+        solanaRpcFallbackUrl: "",
+        solanaSendTxRpcUrl: "https://send-a.example/rpc,https://send-b.example/rpc",
+      });
+      const sig = await runAdapter(layer, (adapter) =>
+        adapter.swapUSDCForToken(SOL_MINT, 1_000_000n),
+      );
+      expect(sig).toBe("mock-sig");
+      expect(endpoints).toEqual(["https://send-a.example/rpc", "https://send-b.example/rpc"]);
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+describe("pending-close direct resolution on Data API fallback", () => {
+  it("resolves a pending close via direct getAccountInfo even when wallet-wide getProgramAccounts fails", async () => {
+    const dbLayer = DbLive(":memory:");
+    const pos = makePosition({
+      poolAddress: "pool-pending",
+      positionId: "pending-pos",
+      positionPubKey: "PendingPubkey1111111111111111111111111111111",
+    });
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletAddress: () => "Wallet111111111111111111111111111111111111111",
+        getAllWalletPositions: () => Effect.fail(new Error("429 too many requests")),
+        getWalletPositionsFromDatapi: () => Effect.succeed([]),
+        getPositionAccountExists: () => Effect.succeed(false),
+      },
+    );
+    const memory: MemoryApi = {
+      initialize: () => Effect.void,
+      upsert: () => Effect.void,
+      getRelevantContext: () => Effect.succeed([]),
+      pruneExpired: () => Effect.succeed(0),
+      recordOutcome: () => Effect.void,
+    };
+    const tracked = new Map<string, PositionRecord>([[pos.positionId, pos]]);
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        return yield* reconcilePositions(adapter, db, memory, tracked, ["pool-pending"]);
+      }).pipe(Effect.provide(dbLayer)),
+    );
+    expect(result.succeeded).toBe(true);
+    expect(tracked.has(pos.positionId)).toBe(false);
+  });
+
+  it("keeps the pending close when the direct probe fails", async () => {
+    const dbLayer = DbLive(":memory:");
+    const pos = makePosition({
+      poolAddress: "pool-pending",
+      positionId: "pending-pos-2",
+      positionPubKey: "PendingPubkey2222222222222222222222222222222",
+    });
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletAddress: () => "Wallet111111111111111111111111111111111111111",
+        getAllWalletPositions: () => Effect.fail(new Error("429 too many requests")),
+        getWalletPositionsFromDatapi: () => Effect.succeed([]),
+        getPositionAccountExists: () => Effect.fail(new Error("RPC timeout")),
+      },
+    );
+    const memory: MemoryApi = {
+      initialize: () => Effect.void,
+      upsert: () => Effect.void,
+      getRelevantContext: () => Effect.succeed([]),
+      pruneExpired: () => Effect.succeed(0),
+      recordOutcome: () => Effect.void,
+    };
+    const tracked = new Map<string, PositionRecord>([[pos.positionId, pos]]);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        yield* db.markClosePendingVerification(pos.positionId, 123);
+        const reconciled = yield* reconcilePositions(adapter, db, memory, tracked, [
+          "pool-pending",
+        ]);
+        expect(reconciled.succeeded).toBe(true);
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([pos.positionId]);
+      }).pipe(Effect.provide(dbLayer)),
+    );
+    expect(tracked.has(pos.positionId)).toBe(true);
+  });
+});
+
+describe("prepared settlement with no signature never double-submits", () => {
+  function job(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
+    return {
+      id: "job-prepared",
+      walletAddress: "wallet-1",
+      agentInstanceId: "primary",
+      positionId: "position-1",
+      poolAddress: "pool-1",
+      tokenMint: "token-1",
+      amountAtomic: "1000000",
+      destinationAsset: "SOL",
+      status: "prepared",
+      attempts: 1,
+      nextRetryAt: null,
+      txSignature: null,
+      confirmedOutputAtomic: null,
+      outputUsd: null,
+      executionCostUsd: null,
+      finalizedAt: null,
+      realizedPnlUsd: null,
+      expiresAt: 100_000,
+      error: "prepared",
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    };
+  }
+
+  it("keeps prepared/no-sig durable and never calls quote/submit on retry", async () => {
+    let quoteCalls = 0;
+    let submitCalls = 0;
+    const adapter = makeAdapter(
+      {},
+      {
+        getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 100, "token-1": 1 }),
+        getTokenDecimals: () => Effect.succeed(6),
+        getTokenBalance: () => Effect.succeed(10_000_000n),
+        getNativeSolBalance: () => Effect.succeed(1_000_000_000n),
+        quoteSwap: () =>
+          Effect.sync(() => {
+            quoteCalls += 1;
+          }).pipe(Effect.andThen(Effect.fail(new Error("must not quote")))),
+        prepareSwap: () => Effect.fail(new Error("must not prepare")),
+        simulateSwap: () => Effect.fail(new Error("must not simulate")),
+        submitSwap: () =>
+          Effect.sync(() => {
+            submitCalls += 1;
+          }).pipe(Effect.andThen(Effect.fail(new Error("must not submit")))),
+      },
+    );
+    const saved: SettlementJobRecord[] = [];
+    const db = makeDb({
+      saveSettlementJob: (j) =>
+        Effect.sync(() => {
+          saved.push(j);
+        }),
+      getPosition: () => Effect.succeed(null),
+    });
+    const first = await Effect.runPromise(
+      processSettlementJobs({
+        adapter,
+        db,
+        jobs: [job()],
+        mode: "live",
+        now: 10_000,
+        maxSwapSlippageBps: 50,
+        settlementDustUsd: 0.1,
+      }),
+    );
+    expect(first[0]).toMatchObject({ status: "prepared", nextRetryAt: expect.any(Number) });
+    expect(first[0]?.error).toContain("reconciliation required");
+    expect(quoteCalls).toBe(0);
+    expect(submitCalls).toBe(0);
+
+    const retry = await Effect.runPromise(
+      processSettlementJobs({
+        adapter,
+        db,
+        jobs: [job({ nextRetryAt: 5_000, attempts: 2 })],
+        mode: "live",
+        now: 20_000,
+        maxSwapSlippageBps: 50,
+        settlementDustUsd: 0.1,
+      }),
+    );
+    expect(retry[0]).toMatchObject({ status: "prepared" });
+    expect(quoteCalls).toBe(0);
+    expect(submitCalls).toBe(0);
+    expect(saved.some((j) => j.status === "retryable")).toBe(false);
+  });
+});
+
+describe("Jupiter advisory vs execution breaker split", () => {
+  it("does not let an advisory 429 cooldown block execution-lane requests", async () => {
+    resetJupiterGateForTest();
+    setJupiterGateForTest({ intervalMs: 0, baseCooldownMs: 60_000 });
+    const urls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      // SAFETY: URL-like input in test.
+      const url = String(input as unknown);
+      urls.push(url);
+      if (url.includes("tokens/v2")) return new Response(null, { status: 429 });
+      return new Response("{}", { status: 200 });
+    });
+    const advisory = await jupiterFetch(
+      "https://api.jup.ag/tokens/v2/search?query=x",
+      undefined,
+      "advisory",
+    );
+    expect(advisory.status).toBe(429);
+    const advisory2 = await jupiterFetch(
+      "https://api.jup.ag/tokens/v2/search?query=y",
+      undefined,
+      "advisory",
+    );
+    expect(advisory2.status).toBe(429);
+    expect(urls).toHaveLength(1);
+    const execution = await jupiterFetch(
+      "https://api.jup.ag/swap/v1/quote?x=1",
+      undefined,
+      "execution",
+    );
+    expect(execution.status).toBe(200);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain("/swap/v1/quote");
+  });
+});
+
+describe("zero-TVL and source-switch false-EXIT guards", () => {
+  const basePool: PoolState = makePool({
+    address: "pool-guard",
+    tokenX: "USDC",
+    tokenY: "USDT",
+    tokenXSymbol: "USDC",
+    tokenYSymbol: "USDT",
+    tvlUsd: 50_000,
+    volume24hUsd: 30_000,
+    fees24hUsd: 300,
+    currentPrice: 1,
+    timestamp: 10,
+    statsSource: "datapi",
+  });
+
+  const snapshot = (tvlUsd: number, source: PoolSnapshot["statsSource"]): PoolSnapshot => ({
+    poolAddress: "pool-guard",
+    timestamp: 1,
+    activeBinId: 5000,
+    tvlUsd,
+    volume24hUsd: 30_000,
+    fees24hUsd: 300,
+    apr: 60,
+    currentPrice: 1,
+    binStep: 10,
+    tokenXSymbol: "USDC",
+    tokenYSymbol: "USDT",
+    statsSource: source,
+    binArray: makeBinArray(),
+  });
+
+  it("does not compute TVL velocity on zero TVL or a source switch", () => {
+    const binArray = makeBinArray();
+    const zero = DLMMStrategy.computeMetrics(
+      { ...basePool, tvlUsd: 0 },
+      binArray,
+      100_000,
+      undefined,
+      "datapi",
+    );
+    expect(zero.tvlVelocity).toBe(0);
+    const sourceSwitch = DLMMStrategy.computeMetrics(
+      { ...basePool, statsSource: "geckoterminal" },
+      binArray,
+      100_000,
+      undefined,
+      "datapi",
+    );
+    expect(sourceSwitch.tvlVelocity).toBe(0);
+    const compatible = DLMMStrategy.computeMetrics(
+      basePool,
+      binArray,
+      100_000,
+      undefined,
+      "datapi",
+    );
+    expect(compatible.tvlVelocity).toBeCloseTo(-0.5, 5);
+  });
+
+  it("suppresses W15 liquidity-drain on fetch-failure zero TVL and source switches", () => {
+    const config = {
+      stablecoinMints: new Set(["USDC", "USDT"]),
+      depegAbsoluteUsd: 0.02,
+      depegRelativePct: 0.02,
+      liquidityDrainPct: 0.1,
+      liquidityDrainLookbackSnapshots: 2,
+    };
+    const history = [snapshot(100_000, "datapi"), snapshot(100_000, "datapi")];
+    expect(
+      detectDepegAndLiquidityDrain({ ...basePool, tvlUsd: 0 }, history, config).liquidityDrain,
+    ).toBeNull();
+    expect(
+      detectDepegAndLiquidityDrain(
+        { ...basePool, tvlUsd: 40_000, statsSource: "geckoterminal" },
+        history,
+        config,
+      ).liquidityDrain,
+    ).toBeNull();
+    expect(
+      detectDepegAndLiquidityDrain(
+        { ...basePool, tvlUsd: 40_000, volume24hUsd: 10_000 },
+        history,
+        config,
+      ).liquidityDrain,
+    ).toEqual({ tvlPct: -0.6, volumePct: -0.6666666666666666 });
+  });
+});
+
+describe("graceful SIGTERM cycle drain", () => {
+  it("waits for an in-flight cycle until it completes (within deadline)", async () => {
+    let now = 0;
+    let inFlight = true;
+    const sleeps: number[] = [];
+    const result = await Effect.runPromise(
+      awaitCycleDrain({
+        isCycleInFlight: () => inFlight,
+        deadlineMs: 1_000,
+        pollIntervalMs: 100,
+        now: () => now,
+        sleep: (ms) =>
+          Effect.sync(() => {
+            sleeps.push(ms);
+            now += ms;
+            if (sleeps.length >= 3) inFlight = false;
+          }),
+      }),
+    );
+    expect(result).toEqual({ drained: true, waitedMs: 300 });
+    expect(sleeps).toEqual([100, 100, 100]);
+  });
+
+  it("bounds the drain at the deadline and exits after ordered cleanup", async () => {
+    const events: string[] = [];
+    const logs: string[] = [];
+    let now = 0;
+    let exitCode: number | null = null;
+    await Effect.runPromise(
+      runGracefulShutdown({
+        signal: "SIGTERM",
+        isCycleInFlight: () => true,
+        deadlineMs: 250,
+        pollIntervalMs: 100,
+        now: () => now,
+        sleep: (ms) =>
+          Effect.sync(() => {
+            now += ms;
+          }),
+        log: (message) => logs.push(message),
+        interruptScheduler: () =>
+          Effect.sync(() => {
+            events.push("interruptScheduler");
+          }),
+        interruptOrca: () =>
+          Effect.sync(() => {
+            events.push("interruptOrca");
+          }),
+        postStoppedStatus: () =>
+          Effect.sync(() => {
+            events.push("postStoppedStatus");
+          }),
+        stopHttp: () =>
+          Effect.sync(() => {
+            events.push("stopHttp");
+          }),
+        stopErrorReporter: () =>
+          Effect.sync(() => {
+            events.push("stopErrorReporter");
+          }),
+        closeDb: () =>
+          Effect.sync(() => {
+            events.push("closeDb");
+          }),
+        exit: (code) => {
+          exitCode = code;
+          events.push(`exit:${code}`);
+        },
+      }),
+    );
+    expect(exitCode).toBe(0);
+    expect(events).toEqual([
+      "interruptScheduler",
+      "interruptOrca",
+      "postStoppedStatus",
+      "stopHttp",
+      "stopErrorReporter",
+      "closeDb",
+      "exit:0",
+    ]);
+    expect(logs.some((line) => line.includes("deadline exceeded"))).toBe(true);
+  });
+
+  it("waits for an active cycle before interrupting and cleans up in order", async () => {
+    const events: string[] = [];
+    let now = 0;
+    let inFlight = true;
+    await Effect.runPromise(
+      runGracefulShutdown({
+        signal: "SIGTERM",
+        isCycleInFlight: () => inFlight,
+        deadlineMs: 1_000,
+        pollIntervalMs: 100,
+        now: () => now,
+        sleep: (ms) =>
+          Effect.sync(() => {
+            now += ms;
+            if (now >= 200) inFlight = false;
+          }),
+        log: (message) => events.push(`log:${message}`),
+        interruptScheduler: () =>
+          Effect.sync(() => {
+            events.push("interruptScheduler");
+          }),
+        interruptOrca: () =>
+          Effect.sync(() => {
+            events.push("interruptOrca");
+          }),
+        postStoppedStatus: () => Effect.void,
+        stopHttp: () => Effect.void,
+        stopErrorReporter: () => Effect.void,
+        closeDb: () => Effect.void,
+        exit: (code) => events.push(`exit:${code}`),
+      }),
+    );
+    expect(events.some((e) => e.startsWith("log:Shutdown drain complete"))).toBe(true);
+    expect(events.indexOf("interruptScheduler")).toBeGreaterThan(
+      events.findIndex((e) => e.startsWith("log:Shutdown drain complete")),
+    );
+    expect(events).toContain("exit:0");
+  });
+
+  it("registers SIGTERM/SIGINT handlers before the initial scan cycle", () => {
+    const source = readFileSync("engine/program.ts", "utf8");
+    const handlerIndex = source.indexOf('process.on("SIGTERM"');
+    const initialCycleIndex = source.indexOf("yield* runScanCycle();");
+    expect(handlerIndex).toBeGreaterThan(-1);
+    expect(initialCycleIndex).toBeGreaterThan(-1);
+    expect(handlerIndex).toBeLessThan(initialCycleIndex);
+  });
+});

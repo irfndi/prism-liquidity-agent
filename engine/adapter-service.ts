@@ -125,14 +125,18 @@ import {
   type EntryRangeSupportInput,
 } from "./entry-range-guard.js";
 import {
+  AUTH_QUOTA_QUARANTINE_MS,
   CircuitBreaker,
   CircuitBreakerOpenError,
+  isAuthOrQuotaError,
   isRateLimitError,
   isRpcNetworkError,
+  isSendRpcFailoverError,
   RateLimitCooldown,
   retryEffectWithBackoff,
 } from "./adapter-retry.js";
 import { jupiterFetch } from "./jupiter-client.js";
+import { redactRpcText, redactRpcUrl } from "./rpc-url.js";
 import { fetchDefillamaCoins, type DefillamaCoinData } from "./defillama-service.js";
 import { getDexscreenerTokenPrices } from "./dexscreener-service.js";
 import { resolveHeliusEnhancedHost } from "./helius-host.js";
@@ -535,9 +539,10 @@ const DELTA_SNAPSHOT_RATE_LIMIT_BASE_DELAY_MS = 150;
 const DELTA_SNAPSHOT_RATE_LIMIT_MAX_DELAY_MS = 1_000;
 const RPC_MIN_INTERVAL_MS = 50;
 const RPC_REQUEST_TIMEOUT_MS = 15_000;
-const CONFIRMATION_POLL_INTERVAL_MS = 300;
+const CONFIRMATION_POLL_BACKOFF_MS = [300, 600, 1_200, 1_500] as const;
 const CONFIRMATION_TIMEOUT_MS = 60_000;
 const CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS = 4;
+const MINT_DECIMALS_BATCH_SIZE = 100;
 
 /** BR25a: 72-byte SPL token-account header slice request config. */
 // SAFETY: web3's _buildArgs spreads the config object verbatim into the RPC
@@ -3472,12 +3477,6 @@ function buildRewardClaimSlots(
   ].filter((s) => Number.isFinite(s.amountAtomic) && s.amountAtomic > 0);
 }
 
-function makeSendTxConnection(configUrl: string | undefined): Connection | null {
-  const sendTxRpcUrl = parseRpcPoolUrls(configUrl ?? "", "")[0] ?? "";
-  if (sendTxRpcUrl === "") return null;
-  return new Connection(sendTxRpcUrl, { commitment: "confirmed", fetch: meteredFetch });
-}
-
 interface TxGuardConfig {
   readonly priorityFeeMicroLamports: number;
   readonly exitPriorityFeeMicroLamports: number;
@@ -3522,7 +3521,10 @@ export const makeAdapterLive = (
       const config = yield* ConfigService;
       const db = yield* DbService;
 
+      const rpcPrimaryUrls = parseRpcPoolUrls(config.solanaRpcUrl, "");
       const rpcPoolUrls = parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl);
+      const rpcPrimaryUrlSet = new Set(rpcPrimaryUrls);
+      const sendTxRpcUrls = parseRpcPoolUrls(config.solanaSendTxRpcUrl ?? "", "");
       const {
         priorityFeeMicroLamports,
         exitPriorityFeeMicroLamports,
@@ -3530,25 +3532,33 @@ export const makeAdapterLive = (
         jitoDontFrontEnabled,
         outboundGuardsEnabled,
       } = resolveTxGuardConfig(config);
-      // Env-only dedicated private submission endpoint: sendRawTransaction
-      // routes here while every read/confirm stays on the read RPC pool.
-      const sendTxConnection = makeSendTxConnection(config.solanaSendTxRpcUrl);
       interface RpcEndpoint {
         readonly url: string;
         readonly conn: Connection;
         readonly breaker: CircuitBreaker;
         readonly rateLimitCooldown: RateLimitCooldown;
+        readonly tier: "primary" | "fallback" | "send";
         nextRpcStartAt: number;
       }
-      const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) => ({
+      const createRpcEndpoint = (url: string, tier: RpcEndpoint["tier"]): RpcEndpoint => ({
         url,
         // Metered fetch: every RPC byte (including SDK-internal DLMM reads
         // on this connection) is counted into the wire-bytes snapshot.
         conn: new Connection(url, { commitment: "confirmed", fetch: meteredFetch }),
         breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
         rateLimitCooldown: new RateLimitCooldown(),
+        tier,
         nextRpcStartAt: 0,
-      }));
+      });
+      const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) =>
+        createRpcEndpoint(url, rpcPrimaryUrlSet.has(url) ? "primary" : "fallback"),
+      );
+      // Dedicated private submission pool (env-only): sendRawTransaction tries
+      // these first and falls back to the read RPC pool only when every send
+      // leg is unavailable, reusing the exact signed transaction bytes.
+      const sendRpcEndpoints: RpcEndpoint[] = sendTxRpcUrls.map((url) =>
+        createRpcEndpoint(url, "send"),
+      );
       const wallet = config.walletPrivateKey
         ? yield* Effect.try({
             try: () => Keypair.fromSecretKey(bs58.decode(config.walletPrivateKey)),
@@ -3583,7 +3593,8 @@ export const makeAdapterLive = (
         return paceRpc(endpoint);
       }
 
-      function pickRpcEndpoint(
+      function pickRpcEndpointInTier(
+        tier: RpcEndpoint["tier"],
         excluded: ReadonlySet<RpcEndpoint>,
         allowCooling: boolean,
       ): RpcEndpoint | null {
@@ -3594,6 +3605,7 @@ export const makeAdapterLive = (
         for (let offset = 0; offset < rpcEndpoints.length; offset += 1) {
           const index = (rpcRoundRobinCursor + offset) % rpcEndpoints.length;
           const endpoint = rpcEndpoints[index]!;
+          if (endpoint.tier !== tier) continue;
           if (
             excluded.has(endpoint) ||
             endpoint.breaker.getState() === "OPEN" ||
@@ -3610,6 +3622,21 @@ export const makeAdapterLive = (
         }
         if (best !== null) rpcRoundRobinCursor = (bestIndex + 1) % rpcEndpoints.length;
         return best;
+      }
+
+      /**
+       * Sticky-primary endpoint selection: 100% of healthy traffic stays on
+       * the primary leg(s); fallback legs are consulted only while every
+       * primary leg is cooling/open. As soon as a primary leg recovers
+       * (cooldown expires / breaker goes HALF_OPEN) traffic returns to it.
+       */
+      function pickRpcEndpoint(
+        excluded: ReadonlySet<RpcEndpoint>,
+        allowCooling: boolean,
+      ): RpcEndpoint | null {
+        const primary = pickRpcEndpointInTier("primary", excluded, allowCooling);
+        if (primary !== null) return primary;
+        return pickRpcEndpointInTier("fallback", excluded, allowCooling);
       }
 
       function selectRpcEndpoint(
@@ -3678,21 +3705,23 @@ export const makeAdapterLive = (
             return run(endpoint).pipe(
               Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
               Effect.catch((err) => {
-                // AX-X 429 dampening: park a rate-limited leg for its
-                // Retry-After window (fallback 30s) so later pools skip it
-                // instead of re-hammering it serially. A success above
-                // clears the window; all-legs-cooling fails fast with the
-                // CircuitBreakerOpenError below, preserving every caller's
-                // existing fail-open handling.
+                // AX-X 429 dampening + long 401/402/403 quarantine +
+                // capability rotation: park a bad leg for its Retry-After
+                // window (fallback 30s) so later pools skip it instead of
+                // re-hammering it serially. A success above clears the window;
+                // all-legs-cooling fails fast with the CircuitBreakerOpenError
+                // below, preserving every caller's existing fail-open handling.
                 if (isRateLimitError(err)) {
                   recordRpc429Hit();
                   endpoint.rateLimitCooldown.trip(err);
+                } else if (isAuthOrQuotaError(err)) {
+                  endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
                 }
                 if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                   return Effect.sync(() =>
                     logger.warn("RPC endpoint failed, rotating to next", {
-                      url: endpoint.url.replace(/api[-_]key=[^&]+/gi, "api-key=[REDACTED]"),
-                      error: err instanceof Error ? err.message : String(err),
+                      url: redactRpcUrl(endpoint.url),
+                      error: redactRpcText(err instanceof Error ? err.message : String(err)),
                     }),
                   ).pipe(Effect.andThen(tryBestEndpoint()));
                 }
@@ -3763,7 +3792,11 @@ export const makeAdapterLive = (
                 new Error(`Transaction ${signature} confirmation timed out`),
               );
             }
-            yield* Effect.sleep(CONFIRMATION_POLL_INTERVAL_MS);
+            const pollDelayMs =
+              CONFIRMATION_POLL_BACKOFF_MS[
+                Math.min(polls, CONFIRMATION_POLL_BACKOFF_MS.length - 1)
+              ] ?? 1_500;
+            yield* Effect.sleep(pollDelayMs);
             polls += 1;
           }
         });
@@ -3793,22 +3826,69 @@ export const makeAdapterLive = (
         return Effect.fail(new AdapterError({ message }));
       }
 
+      function runSendOnEndpoint(
+        endpoint: RpcEndpoint,
+        serialized: Uint8Array | Buffer,
+        options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+      ): Effect.Effect<string, Error> {
+        return endpoint.breaker.execute(
+          paceRpc(endpoint).pipe(
+            Effect.andThen(
+              withRpcTimeout(
+                Effect.tryPromise({
+                  try: () => endpoint.conn.sendRawTransaction(serialized, options),
+                  // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+                  catch: (cause) => cause as Error,
+                }),
+              ),
+            ),
+          ),
+          isSendRpcFailoverError,
+        );
+      }
+
       function sendRawTransaction(
         serialized: Uint8Array | Buffer,
         options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
       ): Effect.Effect<string, Error> {
         return Effect.gen(function* () {
           yield* assertSerializedTxSize(serialized, "sendRawTransaction");
-          if (sendTxConnection === null) {
+          if (sendRpcEndpoints.length === 0) {
             return yield* rpcCall((conn) => conn.sendRawTransaction(serialized, options));
           }
-          return yield* withRpcTimeout(
-            Effect.tryPromise({
-              try: () => sendTxConnection.sendRawTransaction(serialized, options),
-              // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-              catch: (cause) => cause as Error,
-            }),
-          );
+          const fallbackToReadPool = (): Effect.Effect<string, Error> =>
+            rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+          const tried = new Set<RpcEndpoint>();
+          const trySendEndpoint = (): Effect.Effect<string, Error> =>
+            Effect.suspend(() => {
+              const now = Date.now();
+              const endpoint = sendRpcEndpoints.find(
+                (candidate) =>
+                  !tried.has(candidate) &&
+                  candidate.breaker.getState() !== "OPEN" &&
+                  !candidate.rateLimitCooldown.isCooling(now),
+              );
+              if (endpoint === undefined) return fallbackToReadPool();
+              tried.add(endpoint);
+              return runSendOnEndpoint(endpoint, serialized, options).pipe(
+                Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
+                Effect.catch((err) => {
+                  if (isRateLimitError(err)) {
+                    endpoint.rateLimitCooldown.trip(err);
+                  } else if (isAuthOrQuotaError(err)) {
+                    endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
+                  }
+                  if (!isSendRpcFailoverError(err)) return Effect.fail(err);
+                  logger.warn("Send-tx RPC endpoint failed — trying next send leg / read pool", {
+                    url: redactRpcUrl(endpoint.url),
+                    error: redactRpcText(err instanceof Error ? err.message : String(err)),
+                  });
+                  if (tried.size < sendRpcEndpoints.length) return trySendEndpoint();
+                  return fallbackToReadPool();
+                }),
+              );
+            });
+          return yield* trySendEndpoint();
         });
       }
 
@@ -5906,7 +5986,7 @@ export const makeAdapterLive = (
         return Effect.gen(function* () {
           const primary = buildJupiterPriceRequest(chunk);
           const primaryRes = yield* Effect.tryPromise(() =>
-            jupiterFetch(primary.url, primary.requestInit),
+            jupiterFetch(primary.url, primary.requestInit, "advisory"),
           );
           if (primaryRes.ok) {
             // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -6528,29 +6608,32 @@ export const makeAdapterLive = (
             ),
           ];
           if (missingMints.length === 0) return;
-          const infos = yield* rpcCall((conn) =>
-            conn.getMultipleAccountsInfo(
-              missingMints.map((mint) => new PublicKey(mint)),
-              { dataSlice: { offset: SPL_MINT_DECIMALS_OFFSET, length: 1 } },
-            ),
-          );
-          if (infos.length !== missingMints.length) {
-            return yield* Effect.fail(
-              new WalletHoldingsDecodeError(
-                `Mint decimals batch returned ${infos.length} accounts for ${missingMints.length} mints`,
+          for (let start = 0; start < missingMints.length; start += MINT_DECIMALS_BATCH_SIZE) {
+            const chunk = missingMints.slice(start, start + MINT_DECIMALS_BATCH_SIZE);
+            const infos = yield* rpcCall((conn) =>
+              conn.getMultipleAccountsInfo(
+                chunk.map((mint) => new PublicKey(mint)),
+                { dataSlice: { offset: SPL_MINT_DECIMALS_OFFSET, length: 1 } },
               ),
             );
-          }
-          for (let index = 0; index < missingMints.length; index += 1) {
-            const mint = missingMints[index]!;
-            const decimals = readMintDecimalsFromInfo(infos[index]);
-            if (decimals === null) {
+            if (infos.length !== chunk.length) {
               return yield* Effect.fail(
-                new WalletHoldingsDecodeError(`Mint decimals unavailable for ${mint}`),
+                new WalletHoldingsDecodeError(
+                  `Mint decimals batch returned ${infos.length} accounts for ${chunk.length} mints`,
+                ),
               );
             }
-            walletMintDecimalsCache.set(mint, decimals);
-            trimOldestCacheEntries(walletMintDecimalsCache, 5000);
+            for (let index = 0; index < chunk.length; index += 1) {
+              const mint = chunk[index]!;
+              const decimals = readMintDecimalsFromInfo(infos[index]);
+              if (decimals === null) {
+                return yield* Effect.fail(
+                  new WalletHoldingsDecodeError(`Mint decimals unavailable for ${mint}`),
+                );
+              }
+              walletMintDecimalsCache.set(mint, decimals);
+              trimOldestCacheEntries(walletMintDecimalsCache, 5000);
+            }
           }
         });
       }
@@ -7102,6 +7185,7 @@ export const makeAdapterLive = (
             jupiterFetch(
               `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false`,
               { headers: jupiterHeaders(), signal: AbortSignal.timeout(10_000) },
+              request.jupiterLane === "advisory" ? "advisory" : "execution",
             ),
           );
           if (!response.ok) {
@@ -9686,6 +9770,18 @@ export const makeAdapterLive = (
               duration: RPC_REQUEST_TIMEOUT_MS,
               orElse: () => Effect.succeed(null),
             }),
+          ),
+
+        // Direct single-account presence probe for pending-close resolution:
+        // works even when the wallet-wide getProgramAccounts crawl fails and
+        // reconcile falls back to the Data API.
+        getPositionAccountExists: (positionPubKey) =>
+          rpcCall((conn) =>
+            conn
+              .getAccountInfo(new PublicKey(positionPubKey), {
+                dataSlice: { offset: 0, length: 1 },
+              })
+              .then((info) => info !== null && info.owner.equals(DLMM_PROGRAM_ID)),
           ),
 
         // BR3: same sliced discovery wallet-wide. Replaces

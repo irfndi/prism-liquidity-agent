@@ -31,7 +31,6 @@ import {
 import {
   normalizeHeliusUrl,
   normalizeHeliusUrlList,
-  maskHeliusUrl,
   parseRpcPoolUrls,
   resolveRpcFallbackUrl,
   isSolanaLabsPublicRpcUrl,
@@ -44,6 +43,7 @@ import {
   ConfigLive,
   type AppConfig,
 } from "../engine/config-service.js";
+import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "../engine/rpc-url.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
@@ -129,11 +129,19 @@ interface RpcEnv {
 }
 
 function readRpcEnv(): RpcEnv {
+  const fallbackParts = [
+    process.env.SOLANA_RPC_FALLBACK_URL?.trim() ?? "",
+    process.env.SOLANA_RPC_FALLBACK_URLS?.trim() ?? "",
+  ].filter((part) => part !== "");
   return {
     primary: process.env.SOLANA_RPC_URL?.trim() ?? "",
     helius: process.env.HELIUS_API_KEY?.trim() ?? "",
-    fallback: process.env.SOLANA_RPC_FALLBACK_URL?.trim() ?? "",
+    fallback: fallbackParts.join(","),
   };
+}
+
+function redactDoctorText(text: string): string {
+  return redactConfiguredSecrets(redactRpcText(text), RPC_SECRET_ENV_KEYS);
 }
 
 export function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {
@@ -282,13 +290,13 @@ async function readHealthPayload(
     return {
       ok: false,
       status,
-      error: maskHeliusUrl(
+      error: redactDoctorText(
         `Invalid JSON response: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
       ),
     };
   }
   if (json.error) {
-    return { ok: false, status, error: maskHeliusUrl(json.error.message ?? "RPC error") };
+    return { ok: false, status, error: redactDoctorText(json.error.message ?? "RPC error") };
   }
   if (json.result !== "ok") {
     return {
@@ -324,7 +332,7 @@ async function probeRpcEndpoint(
     return {
       ok: false,
       status: 0,
-      error: maskHeliusUrl(err instanceof Error ? err.message : String(err)),
+      error: redactDoctorText(err instanceof Error ? err.message : String(err)),
     };
   }
 }

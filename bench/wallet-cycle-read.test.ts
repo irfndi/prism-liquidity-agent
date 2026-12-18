@@ -111,6 +111,22 @@ function makeAdapter(walletBalanceUsd: () => Effect.Effect<number, Error>): Adap
 
 const datapi: MeteoraDatapiApi = { getPoolData: () => Effect.succeed(null) };
 
+function exitTvlDatapi(poolAddress: string, tvlUsd = 60_000): MeteoraDatapiApi {
+  return {
+    getPoolData: (addr: string) =>
+      Effect.succeed(
+        addr === poolAddress
+          ? enterableDatapi({
+              address: addr,
+              tvlUsd,
+              volume24hUsd: 30_000,
+              fees24hUsd: 0,
+            })
+          : null,
+      ),
+  };
+}
+
 function enterableDatapi(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPoolStats {
   // A strong, positionless-pool-friendly stats payload: high enough TVL/volume
   // authenticity and fee/IL that the ENTER slot both opens AND passes the
@@ -331,12 +347,16 @@ describe("mid-cycle position close excludes the row from the portfolio sum", () 
   }
 
   it("a position that exits this cycle is not counted in the same cycle's portfolio", async () => {
-    const layer = makeTestLayer(makeExitingAdapter(), {
-      watchlistPools: [POOL],
-      paperTrading: true,
-      paperPortfolioUsd: PAPER,
-      tvlDropExitPct: 0.3,
-    });
+    const layer = makeTestLayer(
+      makeExitingAdapter(),
+      {
+        watchlistPools: [POOL],
+        paperTrading: true,
+        paperPortfolioUsd: PAPER,
+        tvlDropExitPct: 0.3,
+      },
+      exitTvlDatapi(POOL),
+    );
     const previousSnapshot: PoolSnapshot = {
       poolAddress: POOL,
       timestamp: Date.now() - 600_000,
@@ -349,6 +369,7 @@ describe("mid-cycle position close excludes the row from the portfolio sum", () 
       binStep: 10,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     };
 
@@ -514,12 +535,16 @@ describe("live wallet-read entry gate", () => {
       // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
       getPositions: () => Effect.succeed([{ id: POS_PUBKEY }] as never),
     } as AdapterApi;
-    const layer = makeTestLayer(adapter, {
-      watchlistPools: [EXIT_POOL],
-      paperTrading: false,
-      paperPortfolioUsd: 10_000,
-      tvlDropExitPct: 0.3,
-    });
+    const layer = makeTestLayer(
+      adapter,
+      {
+        watchlistPools: [EXIT_POOL],
+        paperTrading: false,
+        paperPortfolioUsd: 10_000,
+        tvlDropExitPct: 0.3,
+      },
+      exitTvlDatapi(EXIT_POOL),
+    );
 
     const previousSnapshot: PoolSnapshot = {
       poolAddress: EXIT_POOL,
@@ -533,6 +558,7 @@ describe("live wallet-read entry gate", () => {
       binStep: 10,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     };
 
@@ -620,6 +646,7 @@ describe("intra-cycle wallet re-capture after a live mutation", () => {
         binStep: 10,
         tokenXSymbol: "SOL",
         tokenYSymbol: "USDC",
+        statsSource: "datapi",
         binArray: makeBinArray(),
       });
     });
@@ -670,12 +697,16 @@ describe("intra-cycle wallet re-capture after a live mutation", () => {
       // lower post-withdrawal balance.
       return balanceCalls === 1 ? Effect.succeed(CYCLE_TOP) : Effect.succeed(POST_MUTATION);
     });
-    const layer = makeTestLayer(exitingAdapter(balance), {
-      watchlistPools: [POOL],
-      paperTrading: false,
-      paperPortfolioUsd: CYCLE_TOP,
-      tvlDropExitPct: 0.3,
-    });
+    const layer = makeTestLayer(
+      exitingAdapter(balance),
+      {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        paperPortfolioUsd: CYCLE_TOP,
+        tvlDropExitPct: 0.3,
+      },
+      exitTvlDatapi(POOL),
+    );
 
     // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
     const { decisions, snapshot } = await runRecaptureCycle(layer as never);
@@ -701,12 +732,16 @@ describe("intra-cycle wallet re-capture after a live mutation", () => {
         ? Effect.succeed(CYCLE_TOP)
         : Effect.fail(new Error("re-read down"));
     });
-    const layer = makeTestLayer(exitingAdapter(balance), {
-      watchlistPools: [POOL],
-      paperTrading: false,
-      paperPortfolioUsd: CYCLE_TOP,
-      tvlDropExitPct: 0.3,
-    });
+    const layer = makeTestLayer(
+      exitingAdapter(balance),
+      {
+        watchlistPools: [POOL],
+        paperTrading: false,
+        paperPortfolioUsd: CYCLE_TOP,
+        tvlDropExitPct: 0.3,
+      },
+      exitTvlDatapi(POOL),
+    );
 
     // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
     const { decisions, snapshot } = await runRecaptureCycle(layer as never);
@@ -866,11 +901,20 @@ describe("post-ENTER wallet-refresh failure blocks further entries (fail-closed)
       // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
       getPositions: () => Effect.succeed([{ id: POS_PUBKEY }] as never),
     } as AdapterApi;
-    // Datapi null for the EXIT pool so its 60k TVL survives enrichment and the
-    // TVL-drop exit fires; the ENTER pool gets strong stats so it can enter.
+    // Datapi measured stats for both pools (EXIT 60k vs 100k previous snapshot
+    // for the TVL-drop exit; ENTER pool strong stats so it can enter).
     const splitDatapi: MeteoraDatapiApi = {
       getPoolData: (addr: string) =>
-        addr === POOL_EXIT ? Effect.succeed(null) : Effect.succeed(enterableDatapi()),
+        addr === POOL_EXIT
+          ? Effect.succeed(
+              enterableDatapi({
+                address: addr,
+                tvlUsd: 60_000,
+                volume24hUsd: 30_000,
+                fees24hUsd: 300,
+              }),
+            )
+          : Effect.succeed(enterableDatapi()),
     };
     const layer = makeTestLayer(
       adapter,
@@ -909,6 +953,7 @@ describe("post-ENTER wallet-refresh failure blocks further entries (fail-closed)
         binStep: 10,
         tokenXSymbol: "SOL",
         tokenYSymbol: "USDC",
+        statsSource: "datapi",
         binArray: makeBinArray(),
       });
       yield* runProgramCycle(program);
@@ -983,13 +1028,17 @@ describe("hybrid live EXIT keeps paper sizing paper-pure", () => {
       // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
       getPositions: () => Effect.succeed([{ id: POS_PUBKEY }] as never),
     } as AdapterApi;
-    const layer = makeTestLayer(adapter, {
-      watchlistPools: [POOL_EXIT, POOL_PAPER],
-      paperTrading: true,
-      paperModeExitLive: true,
-      paperPortfolioUsd: PAPER,
-      tvlDropExitPct: 0.3,
-    });
+    const layer = makeTestLayer(
+      adapter,
+      {
+        watchlistPools: [POOL_EXIT, POOL_PAPER],
+        paperTrading: true,
+        paperModeExitLive: true,
+        paperPortfolioUsd: PAPER,
+        tvlDropExitPct: 0.3,
+      },
+      exitTvlDatapi(POOL_EXIT),
+    );
 
     const test = Effect.gen(function* () {
       const db = yield* DbService;
@@ -1016,6 +1065,7 @@ describe("hybrid live EXIT keeps paper sizing paper-pure", () => {
         binStep: 10,
         tokenXSymbol: "SOL",
         tokenYSymbol: "USDC",
+        statsSource: "datapi",
         binArray: makeBinArray(),
       });
       yield* runProgramCycle(program);

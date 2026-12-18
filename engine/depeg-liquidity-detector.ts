@@ -1,4 +1,5 @@
 import type { PoolSnapshot, PoolState } from "./types.js";
+import { hasCompatibleMeasuredStatsSource } from "./types.js";
 
 export interface DepegLiquidityConfig {
   readonly stablecoinMints?: ReadonlySet<string>;
@@ -58,7 +59,9 @@ function referenceAt(
 }
 
 function relativeChange(current: number, reference: number): number | null {
-  if (!finitePositive(reference)) return null;
+  // Both sides must be finite positives: a fetch-failure `tvlUsd: 0` (or
+  // volume 0) fallback must never be read as a -100% rug drop.
+  if (!finitePositive(reference) || !finitePositive(current)) return null;
   return (current - reference) / reference;
 }
 
@@ -90,9 +93,12 @@ export function detectDepegAndLiquidityDrain(
 
   const lookback = Math.max(1, Math.floor(config.liquidityDrainLookbackSnapshots ?? 2));
   const reference = referenceAt(history, lookback);
-  const tvlPct = reference === undefined ? null : relativeChange(pool.tvlUsd, reference.tvlUsd);
-  const volumePct =
-    reference === undefined ? null : relativeChange(pool.volume24hUsd, reference.volume24hUsd);
+  const comparable =
+    reference !== undefined &&
+    finitePositive(pool.tvlUsd) &&
+    hasCompatibleMeasuredStatsSource(pool.statsSource, reference.statsSource);
+  const tvlPct = comparable ? relativeChange(pool.tvlUsd, reference.tvlUsd) : null;
+  const volumePct = comparable ? relativeChange(pool.volume24hUsd, reference.volume24hUsd) : null;
   const liquidityDrain = drainSignal(tvlPct, volumePct, config.liquidityDrainPct ?? 0.5);
 
   return { depeg, liquidityDrain };

@@ -1387,6 +1387,10 @@ export function computePassiveBenchmarks(
   return Object.fromEntries(byPool);
 }
 
+function tickStatsSource(tick: HistoryTick | undefined): PoolState["statsSource"] {
+  return tick?.pool.statsSource;
+}
+
 export function runBacktestFromTicks(
   ticks: ReadonlyArray<HistoryTick>,
   cfg: BacktestConfig,
@@ -2320,6 +2324,7 @@ export function runBacktestFromTicks(
           ? { currentPrice: previousTick.pool.currentPrice, timestamp: previousTick.pool.timestamp }
           : undefined,
       ),
+      tickStatsSource(previousTick),
     );
     // Match computeMetrics' wiring so this standalone auth score stays consistent
     // with metrics.volumeAuthenticity: fees are measured only under the Data API.

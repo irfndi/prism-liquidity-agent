@@ -4,6 +4,7 @@ import { gzipSync } from "node:zlib";
 import { format } from "node:util";
 import { stringifySafe } from "./bigint-json.js";
 import { getPrismLogsPath } from "./paths.js";
+import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -171,7 +172,6 @@ const SECRET_ENV_KEYS = [
   "SYSTEMONE_API_KEY",
   "TELEGRAM_BOT_TOKEN",
   "BOT_API_SECRET",
-  "SOLANA_SEND_TX_RPC_URL",
   "JUPITER_API_KEY",
   "COINGECKO_API_KEY",
   "GOPLUS_API_KEY",
@@ -180,6 +180,7 @@ const SECRET_ENV_KEYS = [
   "COPY_SIGNALS_TOKEN",
   "GITHUB_TOKEN",
   "PRISM_API_KEY",
+  ...RPC_SECRET_ENV_KEYS,
 ] as const;
 
 /** Redact common credential shapes: explicit env secrets and URL query secrets. */
@@ -187,14 +188,8 @@ const URL_SECRET_PARAM_RE =
   /([?&](?:api[-_]?key|apikey|access[-_]?token|token|secret|key)=)[^&\s"'\\]+/gi;
 
 export function redactSecrets(text: string): string {
-  let out = text.replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
-  for (const key of SECRET_ENV_KEYS) {
-    const secret = process.env[key];
-    // Very short values would redact ordinary words; real keys are long.
-    if (secret !== undefined && secret.length >= 8 && out.includes(secret)) {
-      out = out.split(secret).join("[REDACTED]");
-    }
-  }
+  let out = redactRpcText(text).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
+  out = redactConfiguredSecrets(out, SECRET_ENV_KEYS);
   return out.replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
 }
 
