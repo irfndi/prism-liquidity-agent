@@ -46,6 +46,11 @@ const SIM_CYCLES = 30;
 const TOKEN_RISK_TTL_CYCLES = 30;
 const UNIVERSE_REFRESH_CYCLES = 10;
 const BINS_WINDOW_REFETCH_CYCLES = 2;
+const GECKO_POOL_STRIDE = 20;
+// Production getGeckoPoolStats caches successful pool stats for 300 s
+// (engine/gecko-terminal-service.ts GECKO_STATS_CACHE_TTL_MS) = 5 cycles at
+// the 60 s scan cadence modeled here.
+const GECKO_STATS_CACHE_TTL_CYCLES = 5;
 
 const LEGACY_TOKEN_PROGRAM = TOKEN_PROGRAM_ID.toBase58();
 const TOKEN_2022_PROGRAM = TOKEN_2022_PROGRAM_ID.toBase58();
@@ -591,10 +596,14 @@ async function simulatePoolCycle(
         `/ohlcv/day?aggregate=1&limit=30&currency=token`,
     );
   }
-  if (poolIndex % 20 === 0) {
-    await meteredFetch(
-      `https://${GECKO_HOST}/api/v2/networks/solana/pools/${poolAddress(poolIndex)}`,
-    );
+  if (poolIndex % GECKO_POOL_STRIDE === 0) {
+    if (cycle % GECKO_STATS_CACHE_TTL_CYCLES === 0) {
+      await meteredFetch(
+        `https://${GECKO_HOST}/api/v2/networks/solana/pools/${poolAddress(poolIndex)}`,
+      );
+    } else {
+      await meteredCacheHit(target, GECKO_HOST);
+    }
   }
 }
 
@@ -764,6 +773,12 @@ function mbPerDay(bytes: number): number {
   return ((bytes / SIM_CYCLES) * CYCLES_PER_DAY) / (1024 * 1024);
 }
 
+function expectedGeckoCacheHits(profile: ProfileFixture): number {
+  const selectedPools = Math.floor((profile.pools - 1) / GECKO_POOL_STRIDE) + 1;
+  const missesPerPool = SIM_CYCLES / GECKO_STATS_CACHE_TTL_CYCLES;
+  return selectedPools * (SIM_CYCLES - missesPerPool);
+}
+
 function methodWireBytes(row: WireMethodStats): number {
   return row.requestWireBytes + row.responseWireBytes + row.wsSentBytes + row.wsReceivedBytes;
 }
@@ -896,6 +911,7 @@ describe("BR18 full-cycle wire benchmark baseline", () => {
     expect(snap.byHost[JUPITER_HOST]?.calls).toBeGreaterThan(0);
     expect(snap.byHost[GOPLUS_HOST]?.calls).toBeGreaterThan(0);
     expect(snap.byHost[GECKO_HOST]?.calls).toBeGreaterThan(0);
+    expect(snap.byHost[GECKO_HOST]?.cacheHits).toBe(expectedGeckoCacheHits(PROFILES[0]!));
     expect(snap.totals.cacheHits).toBeGreaterThan(0);
     expect(snap.totals.responseWireBytes).toBeLessThan(snap.totals.decodedResponseBytes);
     expect(snap.totals.wireBytes).toBeLessThan(
@@ -909,6 +925,7 @@ describe("BR18 full-cycle wire benchmark baseline", () => {
     expect(snap.byHost[RPC_HOST]?.calls).toBeGreaterThan(snap.byHost[DATAPI_HOST]?.calls ?? 0);
     expect(snap.byHost[GOPLUS_HOST]?.calls).toBeGreaterThan(0);
     expect(snap.byHost[GECKO_HOST]?.calls).toBeGreaterThan(0);
+    expect(snap.byHost[GECKO_HOST]?.cacheHits).toBe(expectedGeckoCacheHits(PROFILES[1]!));
     expect(snap.byHost[RPC_HOST]?.cacheHits).toBeGreaterThan(0);
     expect(snap.byRpcMethod[`${RPC_HOST}|getTokenAccountsByOwner`]?.calls).toBeGreaterThan(0);
     expect(snap.byRpcMethod[`${RPC_HOST}|getAccountInfo`]?.calls).toBeGreaterThan(0);

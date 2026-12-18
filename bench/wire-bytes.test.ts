@@ -507,6 +507,90 @@ describe("wire meter", () => {
     }
   });
 
+  it("keeps decoding an in-flight raw-capture response after raw mode is disabled", async () => {
+    const original = JSON.stringify({ ok: true, payload: "x".repeat(600) });
+    const originalBytes = encoder.encode(original);
+    const raw = new Uint8Array(gzipSync(originalBytes));
+    let fetchStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    let releaseFetch: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let seenDecompress: boolean | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const initWithOption: RequestInit & { decompress?: boolean } = init ?? {};
+        seenDecompress = initWithOption.decompress;
+        fetchStarted?.();
+        await gate;
+        return new Response(raw, {
+          status: 200,
+          headers: {
+            "content-encoding": "gzip",
+            "content-length": String(raw.byteLength),
+          },
+        });
+      }),
+    );
+    setWireMeterRawCaptureEnabled(true);
+    const pending = meteredFetch("https://api.example.com/raw-in-flight");
+    await started;
+    expect(seenDecompress).toBe(false);
+    setWireMeterRawCaptureEnabled(false);
+    releaseFetch?.();
+
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(original);
+    const stats = snapshotAndResetWireBytes().byKey["api.example.com|GET|/raw-in-flight"];
+    expect(stats?.decodedResponseBytes).toBe(originalBytes.byteLength);
+    expect(stats?.responseWireBytes).toBe(raw.byteLength);
+  });
+
+  it("returns a raw-captured streaming response before its delayed body finishes", async () => {
+    const original = "streamed-raw-capture ".repeat(200);
+    const originalBytes = encoder.encode(original);
+    const raw = new Uint8Array(gzipSync(originalBytes));
+    let releaseChunk: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseChunk = resolve;
+    });
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await gate;
+        controller.enqueue(raw);
+        controller.close();
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () => new Response(body, { status: 200, headers: { "content-encoding": "gzip" } }),
+      ),
+    );
+    setWireMeterRawCaptureEnabled(true);
+    const pending = meteredFetch("https://api.example.com/raw-streamed");
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const settledBeforeRelease = settled;
+    releaseChunk?.();
+    expect(settledBeforeRelease).toBe(true);
+
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(original);
+    const stats = snapshotAndResetWireBytes().byKey["api.example.com|GET|/raw-streamed"];
+    expect(stats?.decodedResponseBytes).toBe(originalBytes.byteLength);
+    expect(stats?.responseWireBytes).toBe(raw.byteLength);
+  });
+
   it("meters WebSocket bytes alongside HTTP and excludes loopback", () => {
     recordWebSocketBytes("rpc.example.com", "sent", 120);
     recordWebSocketBytes("rpc.example.com", "received", 300);

@@ -1,11 +1,4 @@
 import { isIP } from "node:net";
-import {
-  brotliDecompressSync,
-  gunzipSync,
-  inflateRawSync,
-  inflateSync,
-  zstdDecompressSync,
-} from "node:zlib";
 
 /**
  * Wire-byte meter (BR0, upgraded in BR18): counts BOTH decoded and true
@@ -27,10 +20,12 @@ import {
  *   length — conservative (claims no compression savings). For exact true
  *   wire bytes when HTTP/2 omits `Content-Length`, callers can opt into raw
  *   capture (`setWireMeterRawCaptureEnabled(true)`): fetch runs with
- *   `decompress: false`, the raw bytes are counted as wire bytes, and the
- *   body is decompressed locally (gzip/deflate/br/zstd) before returning a
- *   response whose body/status/headers match normal fetch — zero behaviour
- *   change for callers.
+ *   `decompress: false`, raw chunks are counted as wire bytes as they arrive,
+ *   and the body is decompressed incrementally (gzip/deflate/br/zstd) through
+ *   a streaming body whose status/headers match normal fetch — callers receive
+ *   the Response before end-of-stream and can read or cancel it normally.
+ *   The mode is sampled once per request so toggling it mid-flight never
+ *   changes how an in-flight response is handled.
  * - Request bytes track both `requestBodyBytes` (encoded body) and
  *   `requestWireBytes` (body + explicit headers + URL/method + realistic
  *   request-line + Bun default header overhead). Stream bodies are not
@@ -419,45 +414,105 @@ function encodingsFor(header: string | null): ReadonlyArray<string> | null {
   return encodings.every((encoding) => supported.has(encoding)) ? encodings : null;
 }
 
-function decompressOnce(encoding: string, bytes: Uint8Array): Uint8Array {
+type DecompressionFormat = "gzip" | "brotli" | "deflate" | "zstd";
+
+function decompressionFormat(encoding: string): DecompressionFormat | null {
   switch (encoding) {
     case "gzip":
     case "x-gzip":
-      return new Uint8Array(gunzipSync(bytes));
+      return "gzip";
     case "br":
-      return new Uint8Array(brotliDecompressSync(bytes));
-    case "zstd":
-      return new Uint8Array(zstdDecompressSync(bytes));
+      return "brotli";
     case "deflate":
-      try {
-        return new Uint8Array(inflateSync(bytes));
-      } catch {
-        return new Uint8Array(inflateRawSync(bytes));
-      }
+      return "deflate";
+    case "zstd":
+      return "zstd";
     default:
-      return bytes;
-  }
-}
-
-function decodeEncodedBody(raw: Uint8Array, header: string | null): Uint8Array | null {
-  const encodings = encodingsFor(header);
-  if (encodings === null) return null;
-  let decoded = raw;
-  for (let index = encodings.length - 1; index >= 0; index -= 1) {
-    const encoding = encodings[index];
-    if (encoding === undefined) continue;
-    try {
-      decoded = decompressOnce(encoding, decoded);
-    } catch {
       return null;
-    }
   }
-  return decoded;
 }
 
-function rebuildResponse(body: Uint8Array, original: Response): Response {
-  // Copy into a fresh ArrayBuffer-backed view so BodyInit accepts the bytes.
-  const rebuilt = new Response(new Uint8Array(body), {
+function createDecompressionStream(
+  format: DecompressionFormat,
+): ReadableWritablePair<Uint8Array, Uint8Array> {
+  // SAFETY: Bun and Node accept "brotli"/"zstd" at runtime; the DOM type only
+  // enumerates the standard gzip/deflate formats.
+  const streamFormat = format as CompressionFormat;
+  // SAFETY: DecompressionStream accepts these formats and yields Uint8Array
+  // chunks; its DOM type models BufferSource writable chunks.
+  return new DecompressionStream(streamFormat) as ReadableWritablePair<Uint8Array, Uint8Array>;
+}
+
+function rawCountingStream(
+  target: WireTarget,
+  body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (next.done) {
+          controller.close();
+          return;
+        }
+        recordResponse(target, next.value.byteLength, 0);
+        controller.enqueue(next.value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+    },
+  });
+}
+
+function decodedCountingStream(target: WireTarget): TransformStream<Uint8Array, Uint8Array> {
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      recordResponse(target, 0, chunk.byteLength);
+      controller.enqueue(chunk);
+    },
+  });
+}
+
+function trackStreamCompletion(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let markDone: (() => void) | undefined;
+  const measurement = new Promise<void>((resolve) => {
+    markDone = resolve;
+  });
+  pendingResponseMeasurements.add(measurement);
+  void measurement.then(() => pendingResponseMeasurements.delete(measurement));
+  const done = (): void => {
+    markDone?.();
+    markDone = undefined;
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (next.done) {
+          done();
+          controller.close();
+          return;
+        }
+        controller.enqueue(next.value);
+      } catch (error) {
+        done();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      done();
+      await reader.cancel(reason);
+    },
+  });
+}
+
+function rebuildResponse(body: BodyInit, original: Response): Response {
+  const rebuilt = new Response(body, {
     status: original.status,
     statusText: original.statusText,
     headers: original.headers,
@@ -481,11 +536,22 @@ function canCaptureRaw(response: Response, method: string): boolean {
   return encodings !== null && encodings.length > 0;
 }
 
-async function captureRawResponse(meta: RequestMeta, response: Response): Promise<Response> {
-  const raw = new Uint8Array(await response.arrayBuffer());
-  const decoded = decodeEncodedBody(raw, response.headers.get("content-encoding"));
-  recordResponse(meta.target, raw.byteLength, decoded?.byteLength ?? raw.byteLength);
-  return rebuildResponse(decoded ?? raw, response);
+function captureRawResponse(
+  meta: RequestMeta,
+  body: ReadableStream<Uint8Array>,
+  response: Response,
+): Response {
+  const encodings = encodingsFor(response.headers.get("content-encoding")) ?? [];
+  let stream = rawCountingStream(meta.target, body);
+  for (let index = encodings.length - 1; index >= 0; index -= 1) {
+    const encoding = encodings[index];
+    if (encoding === undefined) continue;
+    const format = decompressionFormat(encoding);
+    if (format === null) continue;
+    stream = stream.pipeThrough(createDecompressionStream(format));
+  }
+  stream = stream.pipeThrough(decodedCountingStream(meta.target));
+  return rebuildResponse(trackStreamCompletion(stream), response);
 }
 
 type BunFetchInit = RequestInit & { readonly decompress?: boolean };
@@ -508,9 +574,12 @@ async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): P
     return fetchImpl(input, init);
   }
   recordRequest(meta);
-  const response = await fetchImpl(input, rawCaptureEnabled ? rawCaptureInit(init) : init);
-  if (rawCaptureEnabled && canCaptureRaw(response, meta.method)) {
-    return captureRawResponse(meta, response);
+  // Sample raw capture once per request: fetch options and response handling
+  // must agree even if the setting is toggled while the request is in flight.
+  const rawCapture = rawCaptureEnabled;
+  const response = await fetchImpl(input, rawCapture ? rawCaptureInit(init) : init);
+  if (rawCapture && canCaptureRaw(response, meta.method) && response.body !== null) {
+    return captureRawResponse(meta, response.body, response);
   }
   trackResponseBody(meta, response);
   return response;
