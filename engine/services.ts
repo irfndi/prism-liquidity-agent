@@ -1735,8 +1735,12 @@ export interface DbApi {
    * `raydium_pool_snapshots`) older than the cutoff; returns total deleted.
    */
   readonly pruneSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
-  /** Delete audit decision rows older than the cutoff (storage lifecycle). */
+  /** Delete audit decision rows older than the cutoff in bounded chunks. */
   readonly pruneAudit: (olderThanMs: number) => Effect.Effect<number, Error>;
+  /** Delete signal_snapshots rows older than the cutoff in bounded chunks. */
+  readonly pruneSignalSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
+  /** Periodic WAL checkpoint + optimize + incremental vacuum (auto_vacuum=2). */
+  readonly runLifecycleMaintenance: () => Effect.Effect<void, Error>;
   /**
    * One-time price-scale backfill: rescale legacy raw (pricePerLamport)
    * `entry_price_usd` and `current_price` rows to real (pricePerToken) units

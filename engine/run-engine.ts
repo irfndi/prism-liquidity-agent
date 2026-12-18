@@ -1,11 +1,18 @@
 import "./load-env.js";
 import fs from "fs";
 import path from "path";
+import { gzipSync } from "node:zlib";
 import { Effect } from "effect";
 import { program, buildLayer } from "./program.js";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "./config-conflicts.js";
-import { createLogger } from "./logger.js";
+import {
+  AUDIT_LOG_MAX_FILES,
+  AUDIT_TRAIL_MAX_BYTES,
+  createLogger,
+  installOutputRedaction,
+  redactSecrets,
+} from "./logger.js";
 import { installWireMeter, setWireMeterEnabled } from "./wire-meter.js";
 import { errorReporter } from "./error-reporter.js";
 import { getCurrentVersion } from "./version.js";
@@ -17,21 +24,86 @@ import {
   getPrismLogsDir,
 } from "./paths.js";
 
+function rotateEngineLog(logPath: string): void {
+  // Bounded startup rotation, gzip-compressed and count-capped like the
+  // audit trail so engine.log can never accumulate unbounded disk space.
+  try {
+    if (fs.statSync(logPath).size < AUDIT_TRAIL_MAX_BYTES) return;
+  } catch {
+    return; // Absent on first run.
+  }
+  try {
+    if (AUDIT_LOG_MAX_FILES === 0) {
+      fs.rmSync(logPath, { force: true });
+      return;
+    }
+    const compressed = gzipSync(fs.readFileSync(logPath));
+    fs.rmSync(`${logPath}.${AUDIT_LOG_MAX_FILES}.gz`, { force: true });
+    for (let index = AUDIT_LOG_MAX_FILES - 1; index >= 1; index -= 1) {
+      const source = `${logPath}.${index}.gz`;
+      const destination = `${logPath}.${index + 1}.gz`;
+      if (!fs.existsSync(source)) continue;
+      fs.renameSync(source, destination);
+      try {
+        fs.chmodSync(destination, 0o600);
+      } catch {
+        // Best-effort permission hardening.
+      }
+    }
+    const archived = `${logPath}.1.gz`;
+    const staging = `${archived}.tmp`;
+    fs.writeFileSync(staging, compressed, { mode: 0o600 });
+    try {
+      fs.chmodSync(staging, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
+    fs.renameSync(staging, archived);
+    try {
+      fs.chmodSync(archived, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
+    fs.rmSync(logPath, { force: true });
+  } catch {
+    // Rotation unavailable — append proceeds.
+  }
+}
+
+function isStringStreamChunk(chunk: string | Uint8Array): chunk is string {
+  return Object.prototype.toString.call(chunk) === "[object String]";
+}
+
+function redactStreamChunk(chunk: string | Uint8Array, encoding?: BufferEncoding): string {
+  try {
+    if (isStringStreamChunk(chunk)) return redactSecrets(chunk);
+    const buffer = Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    return redactSecrets(buffer.toString(encoding ?? "utf8"));
+  } catch {
+    return isStringStreamChunk(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
+  }
+}
+
 function redirectStdoutStderrToFile(): void {
   const logsDir = getPrismLogsDir();
   fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   const logPath = path.join(logsDir, "engine.log");
-  // AX-PERF/storage: engine.log was the only unbounded file (append forever,
-  // mirroring every logger line). Rotate once at startup past 256 MB to a
-  // single .1 backup, mirroring the audit-trail lifecycle.
+  rotateEngineLog(logPath);
   try {
-    if (fs.statSync(logPath).size >= 256 * 1024 * 1024) {
-      fs.renameSync(logPath, `${logPath}.1`);
-    }
+    const fd = fs.openSync(logPath, "a", 0o600);
+    fs.closeSync(fd);
+    fs.chmodSync(logPath, 0o600);
   } catch {
-    // Absent on first run (or rotation unavailable) — append proceeds.
+    // Best-effort: stream creation below reports real failures.
   }
-  const stream = fs.createWriteStream(logPath, { flags: "a" });
+  const stream = fs.createWriteStream(logPath, { flags: "a", mode: 0o600 });
+  try {
+    fs.chmodSync(logPath, 0o600);
+  } catch {
+    // Best-effort permission hardening.
+  }
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   const originalStdoutWrite = process.stdout.write.bind(process.stdout) as (
@@ -66,7 +138,7 @@ function redirectStdoutStderrToFile(): void {
   });
 
   function safeStreamWrite(
-    chunk: string | Uint8Array,
+    chunk: string,
     encoding?: BufferEncoding,
     cb?: (error?: Error | null) => void,
   ): void {
@@ -84,8 +156,9 @@ function redirectStdoutStderrToFile(): void {
     encoding?: BufferEncoding,
     cb?: (error?: Error | null) => void,
   ): boolean {
-    safeStreamWrite(chunk, encoding, cb);
-    return originalStdoutWrite(chunk, encoding, cb);
+    const redacted = redactStreamChunk(chunk, encoding);
+    safeStreamWrite(redacted, encoding, cb);
+    return originalStdoutWrite(redacted, encoding, cb);
   } as typeof process.stdout.write;
 
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -94,11 +167,13 @@ function redirectStdoutStderrToFile(): void {
     encoding?: BufferEncoding,
     cb?: (error?: Error | null) => void,
   ): boolean {
-    safeStreamWrite(chunk, encoding, cb);
-    return originalStderrWrite(chunk, encoding, cb);
+    const redacted = redactStreamChunk(chunk, encoding);
+    safeStreamWrite(redacted, encoding, cb);
+    return originalStderrWrite(redacted, encoding, cb);
   } as typeof process.stdout.write;
 }
 
+installOutputRedaction();
 redirectStdoutStderrToFile();
 
 function ensureError(cause: unknown): Error {

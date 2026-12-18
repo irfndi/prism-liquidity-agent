@@ -1,0 +1,559 @@
+import { Database } from "bun:sqlite";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { gunzipSync } from "node:zlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
+import {
+  attachVecExtension,
+  createDatabase,
+  hasVecMemoryTable,
+  SQLITE_JOURNAL_SIZE_LIMIT,
+} from "../engine/db.js";
+import {
+  DbLive,
+  RETENTION_DELETE_CHUNK_SIZE,
+  RETENTION_MAX_CHUNKS_PER_PRUNE,
+  VEC_MEMORY_MAX_AGE_MS,
+} from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
+import { createBackup, restoreBackup } from "../engine/backup.js";
+import { compactDatabase, compactLegacyAuditMetricsJson } from "../cli/db-maintenance.js";
+
+const tempDirs: string[] = [];
+
+function scratchDir(label: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `prism-db-logs-${label}-`));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function run<T, R>(effect: Effect.Effect<T, Error, R>, layer: Layer.Layer<R, never, never>): T {
+  // SAFETY: test fixture provides the required service layer and expects no defects.
+  return Effect.runSync(Effect.provide(effect, layer) as Effect.Effect<T, Error, never>);
+}
+
+function seedLegacyAudit(db: Database, count: number, nowMs: number): void {
+  const bins = Array.from({ length: 70 }, (_, index) => ({
+    binId: index,
+    reserveX: "1234567890123456789012345",
+    reserveY: "1234567890123456789012345",
+    liquiditySupply: "999999999999999999",
+  }));
+  const metrics = JSON.stringify({
+    feeIlRatio: 2.75,
+    volumeAuthenticity: 0.91,
+    binUtilization: 0.42,
+    tvlUsd: 123_456.78,
+    binArray: {
+      lowerBinId: -12,
+      upperBinId: 14,
+      activeBinId: 3,
+      binStep: 20,
+      reservesKnown: true,
+      bins,
+    },
+  });
+  const statement = db.prepare(
+    `INSERT INTO audit (id, timestamp, cycle_id, pool_address, action, confidence, reasoning, metrics_json, risk_result_json, executed, paper_trading)
+     VALUES (?, ?, ?, ?, 'HOLD', 0.5, 'legacy', ?, '{}', 0, 1)`,
+  );
+  db.transaction(() => {
+    for (let index = 0; index < count; index += 1) {
+      statement.run(`legacy-${index}`, nowMs - index, `cycle-${index}`, "LegacyPool", metrics);
+    }
+  })();
+}
+
+function makeArchiveDb(dbPath: string): void {
+  const db = createDatabase(dbPath);
+  try {
+    db.run(
+      `INSERT INTO positions (position_id, pool_address, deposited_usd, current_value_usd, timestamp, cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd)
+       VALUES ('pos-1', 'PoolA', 20, 21, 1780000000000, 0, 0)`,
+    );
+    db.run(
+      `INSERT INTO audit (id, timestamp, cycle_id, pool_address, action, executed)
+       VALUES ('aud-1', ?, 'cycle-1', 'PoolA', 'HOLD', 1)`,
+      [Date.now()],
+    );
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db.close();
+  }
+}
+
+interface SpawnCliResult {
+  readonly status: number;
+  readonly output: string;
+}
+
+function spawnCli(args: string[], env: Record<string, string>): SpawnCliResult {
+  const result = Bun.spawnSync(
+    [process.execPath, path.join(process.cwd(), "cli", "index.ts"), ...args],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, NO_COLOR: "1", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60_000,
+    },
+  );
+  const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+  return { status: result.exitCode ?? -1, output: decode(result.stdout) + decode(result.stderr) };
+}
+
+const ORIGINAL_ENV = {
+  PRISM_LOGS_DIR: process.env.PRISM_LOGS_DIR,
+  PRISM_AUDIT_LOG_MAX_MB: process.env.PRISM_AUDIT_LOG_MAX_MB,
+  PRISM_AUDIT_LOG_MAX_FILES: process.env.PRISM_AUDIT_LOG_MAX_FILES,
+  HELIUS_API_KEY: process.env.HELIUS_API_KEY,
+  WALLET_PRIVATE_KEY: process.env.WALLET_PRIVATE_KEY,
+};
+
+afterEach(() => {
+  for (const [key, value] of Object.entries(ORIGINAL_ENV)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+  vi.resetModules();
+});
+
+describe("chunked SQLite retention pruning", () => {
+  it("drains >2,500 old audit rows across bounded chunks without losing recent rows", () => {
+    const dir = scratchDir("audit-chunk");
+    const dbPath = path.join(dir, "prism.db");
+    const nowMs = Date.now();
+    const oldCount = RETENTION_DELETE_CHUNK_SIZE * RETENTION_MAX_CHUNKS_PER_PRUNE + 2500;
+    const seed = createDatabase(dbPath);
+    try {
+      const statement = seed.prepare(
+        `INSERT INTO audit (id, timestamp, cycle_id, pool_address, action, executed)
+         VALUES (?, ?, 'cycle', 'OldPool', 'HOLD', 0)`,
+      );
+      seed.transaction(() => {
+        for (let index = 0; index < oldCount; index += 1) {
+          statement.run(`old-${index}`, nowMs - 40 * 86_400_000 - index);
+        }
+        for (let index = 0; index < 25; index += 1) {
+          statement.run(`fresh-${index}`, nowMs - index);
+        }
+      })();
+    } finally {
+      seed.close();
+    }
+    const layer = DbLive(dbPath);
+    const first = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        return yield* db.pruneAudit(nowMs - 30 * 86_400_000);
+      }),
+      layer,
+    );
+    expect(first).toBe(RETENTION_DELETE_CHUNK_SIZE * RETENTION_MAX_CHUNKS_PER_PRUNE);
+    const second = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const pruned = yield* db.pruneAudit(nowMs - 30 * 86_400_000);
+        const recent = yield* db.getRecentAudit(100);
+        return { pruned, ids: recent.map((row) => row.id) };
+      }),
+      layer,
+    );
+    expect(second.pruned).toBe(oldCount - first);
+    expect(second.ids).toHaveLength(25);
+    expect(second.ids.every((id) => id.startsWith("fresh-"))).toBe(true);
+  });
+
+  it("chunk-prunes pool_snapshots and signal_snapshots while keeping recent rows", () => {
+    const dir = scratchDir("snapshot-signal");
+    const dbPath = path.join(dir, "prism.db");
+    const nowMs = Date.now();
+    const cutoff = nowMs - 30 * 86_400_000;
+    const seed = createDatabase(dbPath);
+    try {
+      const insertSnapshot = seed.prepare(
+        `INSERT INTO pool_snapshots (pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd, fees_24h_usd, apr, current_price, bin_step, bin_array_json)
+         VALUES (?, ?, 0, 1, 1, 1, 1, 1, 20, '{}')`,
+      );
+      const insertSignal = seed.prepare(
+        `INSERT INTO signal_snapshots (pool_address, timestamp, fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd, tvl_velocity, volatility_stddev, bin_step, action, confidence)
+         VALUES (?, ?, 1, 1, 1, 1, 0, 0, 20, 'HOLD', 0.5)`,
+      );
+      seed.transaction(() => {
+        for (let index = 0; index < 2505; index += 1) {
+          insertSnapshot.run("OldPool", cutoff - index - 1);
+          insertSignal.run("OldPool", cutoff - index - 1);
+        }
+        for (let index = 0; index < 4; index += 1) {
+          insertSnapshot.run("FreshPool", nowMs - index);
+          insertSignal.run("FreshPool", nowMs - index);
+        }
+      })();
+    } finally {
+      seed.close();
+    }
+    const layer = DbLive(dbPath);
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const snapshots = yield* db.pruneSnapshots(cutoff);
+        const signals = yield* db.pruneSignalSnapshots(cutoff);
+        return {
+          snapshots,
+          signals,
+          oldSnapshots: yield* db.getSnapshotCount("OldPool"),
+          freshSnapshots: yield* db.getSnapshotCount("FreshPool"),
+          oldSignals: yield* db.getSignalSnapshots("OldPool", 0, nowMs + 1),
+          freshSignals: yield* db.getSignalSnapshots("FreshPool", 0, nowMs + 1),
+        };
+      }),
+      layer,
+    );
+    expect(result.snapshots).toBe(2505);
+    expect(result.signals).toBe(2505);
+    expect(result.oldSnapshots).toBe(0);
+    expect(result.freshSnapshots).toBe(4);
+    expect(result.oldSignals).toEqual([]);
+    expect(result.freshSignals).toHaveLength(4);
+  });
+
+  it("prunes expired and over-age legacy vec_memory rows and clamps insert TTL", () => {
+    const dir = scratchDir("vec-age");
+    const dbPath = path.join(dir, "prism.db");
+    const nowMs = Date.now();
+    const seed = createDatabase(dbPath);
+    try {
+      if (!hasVecMemoryTable(seed)) return;
+      const insert = seed.prepare(
+        `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
+         VALUES (vec_f32(?), ?, 'pattern', ?, ?, ?)`,
+      );
+      const vector = new Float32Array(384).fill(0.01);
+      insert.run(vector, "expired", "expired row", nowMs - 2 * 86_400_000, nowMs - 1000);
+      insert.run(
+        vector,
+        "legacy",
+        "legacy over-age row",
+        nowMs - 60 * 86_400_000,
+        nowMs + 30 * 86_400_000,
+      );
+      insert.run(vector, "recent", "recent row", nowMs - 1000, nowMs + 86_400_000);
+    } finally {
+      seed.close();
+    }
+    const layer = DbLive(dbPath);
+    const pruned = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const removed = yield* db.pruneMemory();
+        yield* db.insertMemory({ content: "outcome row", category: "outcome" });
+        return removed;
+      }),
+      layer,
+    );
+    expect(pruned).toBe(2);
+    const check = new Database(dbPath, { readonly: true });
+    attachVecExtension(check);
+    try {
+      // SAFETY: vec_memory rows expose a TEXT content column.
+      const rows = check.query("SELECT content FROM vec_memory ORDER BY content").all() as Array<{
+        content: string;
+      }>;
+      const contents = rows.map((row) => row.content);
+      expect(contents).toEqual(["outcome row", "recent row"]);
+      // SAFETY: vec_memory auxiliary columns are stored as DOUBLE/INTEGER values.
+      const outcome = check
+        .query("SELECT createdAt, expiresAt FROM vec_memory WHERE content = 'outcome row'")
+        .get() as { createdAt: number; expiresAt: number };
+      expect(outcome.expiresAt).toBeGreaterThan(outcome.createdAt);
+      expect(VEC_MEMORY_MAX_AGE_MS).toBe(30 * 86_400_000);
+    } finally {
+      check.close();
+    }
+  });
+});
+
+describe("SQLite lifecycle pragmas and permissions", () => {
+  it("applies journal_size_limit and 0600 permissions on DB open", () => {
+    const dir = scratchDir("open-pragmas");
+    const dbPath = path.join(dir, "prism.db");
+    const db = createDatabase(dbPath);
+    try {
+      // SAFETY: PRAGMA journal_size_limit returns one integer column.
+      const row = db.query("PRAGMA journal_size_limit").get() as {
+        journal_size_limit: number;
+      };
+      expect(row.journal_size_limit).toBe(SQLITE_JOURNAL_SIZE_LIMIT);
+      expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("prism db compact", () => {
+  it("compacts legacy audit metrics_json, shrinks the file, and enables incremental auto_vacuum", () => {
+    const dir = scratchDir("compact");
+    const dbPath = path.join(dir, "prism.db");
+    const lockfilePath = path.join(dir, "dev.lock");
+    const nowMs = Date.now();
+    const seed = createDatabase(dbPath);
+    try {
+      seedLegacyAudit(seed, 20, nowMs);
+      seed.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      seed.close();
+    }
+    const beforeBytes = fs.statSync(dbPath).size;
+
+    const dryRun = compactDatabase({ dbPath, lockfilePath, dryRun: true, nowMs });
+    expect(dryRun.dryRun).toBe(true);
+    expect(dryRun.compactedLegacyAuditRows).toBe(20);
+    expect(fs.statSync(dbPath).size).toBe(beforeBytes);
+    expect(dryRun.after.autoVacuum).toBe(0);
+
+    const report = compactDatabase({ dbPath, lockfilePath, nowMs });
+    expect(report.compactedLegacyAuditRows).toBe(20);
+    expect(report.after.bytes).toBeLessThan(beforeBytes);
+    expect(report.after.autoVacuum).toBe(2);
+    expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
+
+    const check = new Database(dbPath, { readonly: true });
+    try {
+      // SAFETY: read-only audit query selects the TEXT metrics_json column for one row.
+      const row = check.query("SELECT metrics_json FROM audit WHERE id = 'legacy-0'").get() as {
+        metrics_json: string;
+      };
+      // SAFETY: compacted audit metrics_json is a JSON object with the documented PoolMetrics shape.
+      const metrics = JSON.parse(row.metrics_json) as {
+        feeIlRatio: number;
+        volumeAuthenticity: number;
+        binUtilization: number;
+        tvlUsd: number;
+        binArray: {
+          lowerBinId: number;
+          upperBinId: number;
+          activeBinId: number;
+          binStep: number;
+          reservesKnown: boolean;
+          bins: unknown[];
+        };
+      };
+      expect(metrics.feeIlRatio).toBe(2.75);
+      expect(metrics.volumeAuthenticity).toBe(0.91);
+      expect(metrics.binUtilization).toBe(0.42);
+      expect(metrics.tvlUsd).toBe(123_456.78);
+      expect(metrics.binArray.lowerBinId).toBe(-12);
+      expect(metrics.binArray.upperBinId).toBe(14);
+      expect(metrics.binArray.activeBinId).toBe(3);
+      expect(metrics.binArray.binStep).toBe(20);
+      expect(metrics.binArray.reservesKnown).toBe(true);
+      expect(metrics.binArray.bins).toEqual([]);
+      // SAFETY: COUNT(*) returns a single integer row.
+      const count = check.query("SELECT COUNT(*) AS n FROM audit").get() as { n: number };
+      expect(count.n).toBe(20);
+      // SAFETY: PRAGMA auto_vacuum returns a single integer row.
+      const autoVacuum = check.query("PRAGMA auto_vacuum").get() as { auto_vacuum: number };
+      expect(autoVacuum.auto_vacuum).toBe(2);
+    } finally {
+      check.close();
+    }
+    expect(compactLegacyAuditMetricsJson('{"binArray":{"bins":[]}}')).toBeNull();
+  });
+
+  it("refuses to run while dev.lock names a live daemon", () => {
+    const dir = scratchDir("compact-lock");
+    const dbPath = path.join(dir, "prism.db");
+    const lockfilePath = path.join(dir, "dev.lock");
+    const nowMs = Date.now();
+    const seed = createDatabase(dbPath);
+    try {
+      seedLegacyAudit(seed, 2, nowMs);
+      seed.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      seed.close();
+    }
+    fs.writeFileSync(lockfilePath, JSON.stringify({ pid: process.pid, timestamp: Date.now() }), {
+      mode: 0o600,
+    });
+    const sizeBefore = fs.statSync(dbPath).size;
+    expect(() => compactDatabase({ dbPath, lockfilePath, nowMs })).toThrow(
+      /refusing to run offline DB maintenance: prism dev is running/,
+    );
+    expect(fs.statSync(dbPath).size).toBe(sizeBefore);
+
+    const configDir = path.join(dir, "config");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "dev.lock"),
+      JSON.stringify({ pid: process.pid, timestamp: Date.now() }),
+      { mode: 0o600 },
+    );
+    const cli = spawnCli(["db", "compact", "--db", dbPath, "--json"], {
+      PRISM_CONFIG_DIR: configDir,
+      PRISM_LOGS_DIR: path.join(dir, "logs"),
+    });
+    expect(cli.status).toBe(1);
+    expect(cli.output).toContain("refusing to run offline DB maintenance");
+  });
+});
+
+describe("backup safety, rotation, and permissions", () => {
+  it("rotates old backup archives with --keep N and writes 0600 files", async () => {
+    const dir = scratchDir("backup-keep");
+    const dbPath = path.join(dir, "live", "prism.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    makeArchiveDb(dbPath);
+    const parent = path.join(dir, "archives");
+    fs.mkdirSync(parent, { recursive: true });
+    const results = [];
+    for (let index = 0; index < 3; index += 1) {
+      const outDir = path.join(parent, `prism-backup-${index + 1}`);
+      results.push(
+        await createBackup({
+          sources: [{ path: dbPath }],
+          outDir,
+          now: 1_790_000_000_000 + index,
+          keep: 2,
+        }),
+      );
+    }
+    const remaining = fs
+      .readdirSync(parent)
+      .filter((name) => name.startsWith("prism-backup-"))
+      .sort();
+    expect(remaining).toEqual(["prism-backup-2", "prism-backup-3"]);
+    for (const result of results.slice(1)) {
+      const manifest = path.join(result.dir, "manifest.json");
+      const checksums = path.join(result.dir, "SHA256SUMS");
+      expect(fs.statSync(manifest).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(checksums).mode & 0o777).toBe(0o600);
+      for (const entry of result.manifest.databases) {
+        expect(fs.statSync(path.join(result.dir, entry.artifact)).mode & 0o777).toBe(0o600);
+      }
+    }
+  });
+
+  it("refuses restore while dev.lock is active unless --force is passed", async () => {
+    const dir = scratchDir("restore-lock");
+    const dbPath = path.join(dir, "live", "prism.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    makeArchiveDb(dbPath);
+    const archive = await createBackup({
+      sources: [{ path: dbPath }],
+      outDir: path.join(dir, "archive"),
+      now: 1_790_000_000_000,
+    });
+    const configDir = path.join(dir, "config");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "dev.lock"),
+      JSON.stringify({ pid: process.pid, timestamp: Date.now() }),
+      { mode: 0o600 },
+    );
+    const target = path.join(dir, "restored");
+    const env = {
+      PRISM_CONFIG_DIR: configDir,
+      PRISM_LOGS_DIR: path.join(dir, "logs"),
+    };
+    const blocked = spawnCli(["restore", archive.dir, "--target-dir", target, "--json"], env);
+    expect(blocked.status).toBe(1);
+    expect(blocked.output).toContain("refusing to restore while prism dev is running");
+
+    const forced = spawnCli(
+      ["restore", archive.dir, "--target-dir", target, "--force", "--json"],
+      env,
+    );
+    expect(forced.status).toBe(0);
+    expect(forced.output).toContain("WARNING: prism dev is running");
+    expect(fs.existsSync(path.join(target, archive.manifest.databases[0]!.artifact))).toBe(true);
+  });
+
+  it("still restores cleanly into a fresh directory when no lock is active", async () => {
+    const dir = scratchDir("restore-ok");
+    const dbPath = path.join(dir, "live", "prism.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    makeArchiveDb(dbPath);
+    const archive = await createBackup({
+      sources: [{ path: dbPath }],
+      outDir: path.join(dir, "archive"),
+      now: 1_790_000_000_000,
+    });
+    const report = await restoreBackup({
+      archiveDir: archive.dir,
+      targetDir: path.join(dir, "restored"),
+      now: 1_790_000_000_100,
+    });
+    expect(report.problems).toEqual([]);
+    expect(report.entries).toHaveLength(1);
+  });
+});
+
+describe("audit logger rotation, compression, permissions, and redaction", () => {
+  it("rotates to gzip archives, caps rotated count, enforces 0600, and redacts secrets", async () => {
+    const dir = scratchDir("logger");
+    const secret = "SuperSecretHeliusKey1234567890";
+    process.env.PRISM_LOGS_DIR = dir;
+    process.env.PRISM_AUDIT_LOG_MAX_MB = "0.002";
+    process.env.PRISM_AUDIT_LOG_MAX_FILES = "2";
+    process.env.HELIUS_API_KEY = secret;
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.resetModules();
+    const { createLogger } = await import("../engine/logger.js");
+    const logger = createLogger("test");
+    for (let index = 0; index < 80; index += 1) {
+      logger.info(`line-${index} key ${secret} https://rpc.helius.xyz/?api-key=querySecret123`, {
+        heliusKey: secret,
+      });
+    }
+    const logPath = path.join(dir, "audit-trail.jsonl");
+    const current = fs.readFileSync(logPath, "utf8");
+    expect(current).toContain("line-79");
+    expect(current).not.toContain(secret);
+    expect(current).not.toContain("querySecret123");
+    expect(current).toContain("[REDACTED]");
+    expect(fs.statSync(logPath).mode & 0o777).toBe(0o600);
+
+    const archive1 = `${logPath}.1.gz`;
+    const archive2 = `${logPath}.2.gz`;
+    const archive3 = `${logPath}.3.gz`;
+    expect(fs.existsSync(archive1)).toBe(true);
+    expect(fs.existsSync(archive2)).toBe(true);
+    expect(fs.existsSync(archive3)).toBe(false);
+    for (const archive of [archive1, archive2]) {
+      expect(fs.statSync(archive).mode & 0o777).toBe(0o600);
+      const decompressed = gunzipSync(fs.readFileSync(archive)).toString("utf8");
+      expect(decompressed).not.toContain(secret);
+      expect(decompressed).not.toContain("querySecret123");
+      expect(decompressed).toContain("[REDACTED]");
+    }
+    const echoed = [...consoleSpy.mock.calls, ...warnSpy.mock.calls, ...errorSpy.mock.calls]
+      .map((call) => call.map(String).join(" "))
+      .join("\n");
+    expect(echoed).not.toContain(secret);
+    expect(echoed).not.toContain("querySecret123");
+  });
+
+  it("redacts secrets on raw console output via installOutputRedaction", () => {
+    const dir = scratchDir("console-redact");
+    const secret = "SuperSecretConsoleKey1234567890";
+    const script = `import { installOutputRedaction } from "./engine/logger.ts"; installOutputRedaction(); console.log("key=" + process.env.HELIUS_API_KEY); console.error("url https://mainnet.helius-rpc.com/?api-key=" + process.env.HELIUS_API_KEY);`;
+    const result = Bun.spawnSync([process.execPath, "-e", script], {
+      cwd: process.cwd(),
+      env: { ...process.env, HELIUS_API_KEY: secret, PRISM_LOGS_DIR: dir, NO_COLOR: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    });
+    const output =
+      new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+    expect(output).not.toContain(secret);
+    expect(output).toContain("[REDACTED]");
+  });
+});

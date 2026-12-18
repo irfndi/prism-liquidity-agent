@@ -194,6 +194,9 @@ function verifyVecMemoryTable(db: Database, vecLoaded: boolean): void {
   sqliteVecEverFailed = true;
 }
 
+/** WAL ceiling (64 MiB): retained pages are reused instead of letting the WAL grow unbounded. */
+export const SQLITE_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024;
+
 function chmodDbFiles(dbPath: string): void {
   // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
   // metadata; on multi-user boxes they must not be world-readable (sqlite
@@ -208,9 +211,51 @@ function chmodDbFiles(dbPath: string): void {
   }
 }
 
+/** Pre-create the DB path with 0600 so there is no world-readable window. */
+function ensurePrivateDbFile(dbPath: string): void {
+  if (dbPath === ":memory:") return;
+  try {
+    const fd = fs.openSync(dbPath, "a", 0o600);
+    fs.closeSync(fd);
+    fs.chmodSync(dbPath, 0o600);
+  } catch {
+    // Best-effort: database open will surface real errors.
+  }
+}
+
+/**
+ * Periodic SQLite lifecycle maintenance after retention runs:
+ * `PRAGMA optimize`, `PRAGMA incremental_vacuum(200)` when the database uses
+ * INCREMENTAL auto_vacuum, and a passive WAL checkpoint. Best-effort — a
+ * maintenance failure must never break the scan cycle.
+ */
+export function runDbLifecycleMaintenance(db: Database): void {
+  try {
+    db.exec("PRAGMA optimize;");
+  } catch {
+    // Best-effort optimizer statistics/query-plan refresh.
+  }
+  try {
+    // SAFETY: PRAGMA auto_vacuum returns a single row with an `auto_vacuum` integer column.
+    const row = db.query("PRAGMA auto_vacuum").get() as { readonly auto_vacuum: number } | null;
+    const autoVacuum = row === null ? 0 : Number(row.auto_vacuum ?? 0);
+    if (autoVacuum === 2) {
+      db.exec("PRAGMA incremental_vacuum(200);");
+    }
+  } catch {
+    // Best-effort incremental page reclaim.
+  }
+  try {
+    db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+  } catch {
+    // Best-effort WAL checkpoint.
+  }
+}
+
 export function createDatabase(dbPath = "./prism.db"): Database {
   setupCustomSQLite();
-  fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+  ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
   // AX-PERF: explicit WAL tuning (previously only WAL was set, leaving
@@ -228,6 +273,8 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   db.exec("PRAGMA temp_store = MEMORY;");
   db.exec("PRAGMA mmap_size = 268435456;");
   db.exec("PRAGMA wal_autocheckpoint = 4000;");
+  // A 1.46 GB DB on a 1.9 GB box must not grow an unbounded WAL beside it.
+  db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
   runMigrations(db);
@@ -1601,6 +1648,20 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
         !hasColumn(db, "settlement_jobs", "chunk_remainder_atomic")
       ) {
         db.exec("ALTER TABLE settlement_jobs ADD COLUMN chunk_remainder_atomic TEXT");
+      }
+    },
+  },
+  {
+    // Retention pruning for signal_snapshots is timestamp-based and chunked;
+    // the existing indexes lead with pool_address (or outcome_recorded_at),
+    // so a global age delete would full-scan the largest table on every tick.
+    version: 46,
+    name: "signal_snapshots_timestamp_index",
+    up(db) {
+      if (hasTable(db, "signal_snapshots")) {
+        db.exec(
+          "CREATE INDEX IF NOT EXISTS idx_signal_snapshots_timestamp ON signal_snapshots(timestamp)",
+        );
       }
     },
   },

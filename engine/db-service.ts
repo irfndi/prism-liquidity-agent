@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { createDatabase, hasVecMemoryTable } from "./db.js";
+import { createDatabase, hasVecMemoryTable, runDbLifecycleMaintenance } from "./db.js";
 import { getEmbedding } from "./embeddings.js";
 import type {
   MemoryEntry,
@@ -244,6 +244,39 @@ function runOne(db: Database, sql: string, ...params: unknown[]): number {
 
 function requireOneChange(changes: number, entity: string): void {
   if (changes !== 1) throw new Error(`${entity} affected ${changes} rows; expected exactly one`);
+}
+
+/** Chunked retention pruning: bounded transactions keep WAL/RAM flat on small hosts. */
+export const RETENTION_DELETE_CHUNK_SIZE = 2000;
+export const RETENTION_MAX_CHUNKS_PER_PRUNE = 5;
+
+/** Hard lifetime cap for vec_memory rows: legacy rows beyond category TTLs are still reclaimed. */
+export const VEC_MEMORY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** Hard table row cap for vec_memory (~7.5 MB at 384-dim embeddings + text). */
+export const VEC_MEMORY_MAX_ROWS = 5000;
+export const VEC_MEMORY_PRUNE_CHUNK_SIZE = 1000;
+export const VEC_MEMORY_PRUNE_MAX_CHUNKS = 5;
+
+function deleteChunkedByRowid(
+  db: Database,
+  table: string,
+  whereSql: string,
+  params: ReadonlyArray<SQLQueryBindings>,
+  chunkSize = RETENTION_DELETE_CHUNK_SIZE,
+  maxChunks = RETENTION_MAX_CHUNKS_PER_PRUNE,
+): number {
+  let total = 0;
+  for (let chunk = 0; chunk < maxChunks; chunk += 1) {
+    const changes = runOne(
+      db,
+      `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${whereSql} LIMIT ?)`,
+      ...params,
+      chunkSize,
+    );
+    total += changes;
+    if (changes < chunkSize) break;
+  }
+  return total;
 }
 
 function isVecMemoryMissingError(e: Error): boolean {
@@ -1356,6 +1389,9 @@ export const DbLive = (dbPath?: string) =>
                     now,
                   );
                   if ((duplicate?.n ?? 0) > 0) return;
+                  // Category TTL is the baseline; pruneMemory additionally
+                  // prunes anything older than VEC_MEMORY_MAX_AGE_MS so legacy
+                  // 60–90d rows can never pin hundreds of MB forever.
                   const expiresAt = now + ttlMs(entry.category);
                   const embedding = yield* getEmbedding(entry.content);
                   yield* Effect.try({
@@ -1537,17 +1573,55 @@ export const DbLive = (dbPath?: string) =>
             ? Effect.catch(
                 Effect.sync(() => {
                   const now = Date.now();
-                  // sqlite-vec doesn't support DELETE with WHERE on virtual tables directly in all versions,
-                  // so we find expired IDs and delete them
-                  const rows = queryAll<{ rowid: number }>(
-                    db,
-                    "SELECT rowid FROM vec_memory WHERE expiresAt <= ?",
-                    now,
-                  );
-                  for (const { rowid } of rows) {
-                    runOne(db, "DELETE FROM vec_memory WHERE rowid = ?", rowid);
+                  const maxAgeCutoff = now - VEC_MEMORY_MAX_AGE_MS;
+                  let deleted = 0;
+                  // sqlite-vec doesn't support DELETE with WHERE on virtual
+                  // tables directly in all versions, so select rowids and
+                  // delete them in bounded chunks/transactions. Prune both
+                  // expired rows and legacy rows older than the hard max age
+                  // (60–90d rows otherwise hold hundreds of MB forever).
+                  for (let chunk = 0; chunk < VEC_MEMORY_PRUNE_MAX_CHUNKS; chunk += 1) {
+                    const rows = queryAll<{ rowid: number }>(
+                      db,
+                      "SELECT rowid FROM vec_memory WHERE expiresAt <= ? OR createdAt <= ? LIMIT ?",
+                      now,
+                      maxAgeCutoff,
+                      VEC_MEMORY_PRUNE_CHUNK_SIZE,
+                    );
+                    if (rows.length === 0) break;
+                    db.transaction(() => {
+                      for (const { rowid } of rows) {
+                        runOne(db, "DELETE FROM vec_memory WHERE rowid = ?", rowid);
+                      }
+                    })();
+                    deleted += rows.length;
+                    if (rows.length < VEC_MEMORY_PRUNE_CHUNK_SIZE) break;
                   }
-                  return rows.length;
+                  // Bounded row cap: delete oldest rows beyond VEC_MEMORY_MAX_ROWS.
+                  let totalRows =
+                    queryOne<{ n: number }>(db, "SELECT COUNT(*) as n FROM vec_memory")?.n ?? 0;
+                  for (
+                    let chunk = 0;
+                    chunk < VEC_MEMORY_PRUNE_MAX_CHUNKS && totalRows > VEC_MEMORY_MAX_ROWS;
+                    chunk += 1
+                  ) {
+                    const excess = totalRows - VEC_MEMORY_MAX_ROWS;
+                    const take = Math.min(VEC_MEMORY_PRUNE_CHUNK_SIZE, excess);
+                    const rows = queryAll<{ rowid: number }>(
+                      db,
+                      "SELECT rowid FROM vec_memory ORDER BY createdAt ASC LIMIT ?",
+                      take,
+                    );
+                    if (rows.length === 0) break;
+                    db.transaction(() => {
+                      for (const { rowid } of rows) {
+                        runOne(db, "DELETE FROM vec_memory WHERE rowid = ?", rowid);
+                      }
+                    })();
+                    deleted += rows.length;
+                    totalRows -= rows.length;
+                  }
+                  return deleted;
                 }),
                 (e) => (isVecMemoryMissingError(e) ? Effect.succeed(0) : Effect.fail(e)),
               )
@@ -1924,15 +1998,14 @@ export const DbLive = (dbPath?: string) =>
         pruneSnapshots: (olderThanMs) =>
           Effect.try({
             try: () => {
-              const poolChanges = runOne(
-                db,
-                "DELETE FROM pool_snapshots WHERE timestamp < ?",
+              const poolChanges = deleteChunkedByRowid(db, "pool_snapshots", "timestamp < ?", [
                 olderThanMs,
-              );
-              const raydiumChanges = runOne(
+              ]);
+              const raydiumChanges = deleteChunkedByRowid(
                 db,
-                "DELETE FROM raydium_pool_snapshots WHERE timestamp < ?",
-                olderThanMs,
+                "raydium_pool_snapshots",
+                "timestamp < ?",
+                [olderThanMs],
               );
               return poolChanges + raydiumChanges;
             },
@@ -1940,10 +2013,16 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         pruneAudit: (olderThanMs) =>
+          Effect.sync(() => deleteChunkedByRowid(db, "audit", "timestamp < ?", [olderThanMs])),
+
+        pruneSignalSnapshots: (olderThanMs) =>
+          Effect.sync(() =>
+            deleteChunkedByRowid(db, "signal_snapshots", "timestamp < ?", [olderThanMs]),
+          ),
+
+        runLifecycleMaintenance: () =>
           Effect.sync(() => {
-            runOne(db, "DELETE FROM audit WHERE timestamp < ?", olderThanMs);
-            const row = queryOne<{ n: number }>(db, "SELECT changes() as n");
-            return row?.n ?? 0;
+            runDbLifecycleMaintenance(db);
           }),
 
         applyPriceScaleMigration: (updates) =>
@@ -3516,7 +3595,7 @@ function ttlMs(category: MemoryCategory): number {
   // Storage lifecycle (AX-T): warning writes arrive per gated decision per
   // cycle (~10k/day on a 60s scan), so TTL is the only bound on table growth.
   // Consumers read only recent warnings/patterns, hence the short windows;
-  // outcomes keep a longer tail for forensics.
+  // callers clamp the outcome tail to VEC_MEMORY_MAX_AGE_MS (30d) + row cap.
   switch (category) {
     case "pattern":
       return 30 * 24 * 60 * 60 * 1000;

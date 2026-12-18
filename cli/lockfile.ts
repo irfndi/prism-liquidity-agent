@@ -41,12 +41,20 @@ export function readLockfile(lockfilePath = LOCKFILE_PATH): LockfileData | null 
 }
 
 export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch {
     return false;
   }
+}
+
+/** The live daemon lock record, or null when absent/stale/dead. */
+export function activeDaemonLock(lockfilePath = LOCKFILE_PATH): LockfileData | null {
+  const lock = readLockfile(lockfilePath);
+  if (lock === null) return null;
+  return isProcessAlive(lock.pid) ? lock : null;
 }
 
 const EXCLUDED_PATTERNS = [

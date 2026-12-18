@@ -2,6 +2,9 @@
 import "../engine/load-env.js";
 import { Command } from "commander";
 import { getCurrentVersion } from "../engine/version.js";
+import { installOutputRedaction } from "../engine/logger.js";
+
+installOutputRedaction();
 
 /**
  * Lazy command registration (cold-start): only the invoked command's module
@@ -417,6 +420,16 @@ const GROUPS: readonly CommandGroup[] = [
       const m = await import("./backup.js");
       return [m.backupCommand, m.restoreCommand];
     }),
+  },
+  {
+    tokens: ["db"],
+    stubs: [
+      {
+        name: "db",
+        description: "SQLite database maintenance (offline compaction, retention pruning)",
+      },
+    ],
+    load: exported(async () => [(await import("./db-maintenance.js")).dbCommand]),
   },
   {
     tokens: ["copy-feed"],

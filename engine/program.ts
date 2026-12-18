@@ -445,6 +445,7 @@ import {
   nextEntryFailureBackoff,
   type EntryFailureBackoff,
 } from "./entry-backoff.js";
+import { addBoundedSet, setBoundedMap, trimOldestMapEntries } from "./bounded-collections.js";
 import { computeCooldownForExit, nextOorExitCount } from "./cooldown.js";
 import {
   applyEmptyReapBaselineCorrection,
@@ -488,6 +489,14 @@ import { resolveHeliusEnhancedHost } from "./helius-host.js";
 const logger = createLogger("program");
 const idleRedeployLogger = createLogger("idle-redeploy");
 const statusLogger = createLogger("engine-status");
+
+// Process-lifetime eviction caps for long-running daemons: rotating pool
+// universes/tokens must not grow these maps/sets past a small host's memory.
+const MAX_TRACKED_POOL_STATE = 1000;
+const MAX_WARNED_POOLS = 2000;
+const MAX_ENTRY_BACKOFF_ENTRIES = 2000;
+const MAX_CANDIDATE_CACHE_ENTRIES = 5000;
+const MAX_CANDIDATE_POOL_ENTRIES = 2000;
 
 /**
  * Run a DB persistence effect, logging (not swallowing) failures so a desync
@@ -1914,7 +1923,7 @@ function reportUnadoptedExternalPosition(
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     if (unadoptedExternalWarnedPubkeys.has(onChainPos.positionPubKey)) return;
-    unadoptedExternalWarnedPubkeys.add(onChainPos.positionPubKey);
+    addBoundedSet(unadoptedExternalWarnedPubkeys, onChainPos.positionPubKey, MAX_WARNED_POOLS);
     console.warn(
       `Reconciling: skipping external position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} (pool not in scan set and RECONCILE_ADOPT_EXTERNAL_POSITIONS=false) — not adding to tracking`,
     );
@@ -4765,7 +4774,9 @@ function warnUnpricedExit(
   decision: AgentDecision,
   pos: PositionRecord,
 ): Effect.Effect<void, never> {
-  deps.unpricedExitWarnedPools?.add(decision.poolAddress);
+  if (deps.unpricedExitWarnedPools !== undefined) {
+    addBoundedSet(deps.unpricedExitWarnedPools, decision.poolAddress, MAX_WARNED_POOLS);
+  }
   logger.warn(
     "EXIT closed without USD pricing (price feeds unresolved) — realized PnL recorded as n/a; raw amounts in event metadata",
     { pool: decision.poolAddress, position: pos.positionId },
@@ -7817,9 +7828,9 @@ function loadPersistedCandidates(
       .listTokenCandidates(walletAddress, config.agentInstanceId)
       .pipe(Effect.catch(() => Effect.succeed([])));
     for (const candidate of persistedCandidates) {
-      candidates.set(candidate.id, candidate);
-      candidatePools.add(candidate.poolAddress);
-      candidatePoolAddresses.add(candidate.poolAddress);
+      setBoundedMap(candidates, candidate.id, candidate, MAX_CANDIDATE_CACHE_ENTRIES);
+      addBoundedSet(candidatePools, candidate.poolAddress, MAX_CANDIDATE_CACHE_ENTRIES);
+      addBoundedSet(candidatePoolAddresses, candidate.poolAddress, MAX_CANDIDATE_CACHE_ENTRIES);
     }
   });
 }
@@ -7929,7 +7940,7 @@ function refreshWashEvidence(
     for (let i = 0; i < topK.length; i++) {
       const evidence = evidences[i];
       if (evidence !== null && evidence !== undefined) {
-        washEvidenceByPool.set(topK[i]!.pool.address, evidence);
+        setBoundedMap(washEvidenceByPool, topK[i]!.pool.address, evidence, MAX_TRACKED_POOL_STATE);
       }
     }
   });
@@ -8482,7 +8493,12 @@ export const program = Effect.gen(function* () {
   };
   const writeRouteProbeCache = (key: string, available: boolean): void => {
     if (available) {
-      routeProbeResults.set(key, { available, expiresAt: Date.now() + routeProbeCacheTtlMs });
+      setBoundedMap(
+        routeProbeResults,
+        key,
+        { available, expiresAt: Date.now() + routeProbeCacheTtlMs },
+        5000,
+      );
     }
   };
   const pushBinHistory = (poolAddress: string, activeBinId: number): void => {
@@ -8496,8 +8512,8 @@ export const program = Effect.gen(function* () {
     if (lastPushAt !== undefined && now - lastPushAt > maxGapMs) arr.length = 0;
     arr.push(activeBinId);
     while (arr.length > binHistoryCap) arr.shift();
-    binHistory.set(poolAddress, arr);
-    binHistoryLastPushAt.set(poolAddress, now);
+    setBoundedMap(binHistory, poolAddress, arr, MAX_TRACKED_POOL_STATE);
+    setBoundedMap(binHistoryLastPushAt, poolAddress, now, MAX_TRACKED_POOL_STATE);
   };
 
   // F6: paper-trading day counter — persisted in metadata table so it
@@ -8879,7 +8895,12 @@ export const program = Effect.gen(function* () {
             minObservationMs: config.candidateMinObservationMs,
           },
         );
-        autonomousCandidates.set(rejectedCandidate.id, rejectedCandidate);
+        setBoundedMap(
+          autonomousCandidates,
+          rejectedCandidate.id,
+          rejectedCandidate,
+          MAX_CANDIDATE_CACHE_ENTRIES,
+        );
         // catchCause, not catch: saveTokenCandidate wraps Effect.sync, so a
         // SQLite throw surfaces as a DEFECT and would kill the scheduler fiber.
         // The in-memory rejection stands regardless — the row is advisory.
@@ -9171,7 +9192,12 @@ export const program = Effect.gen(function* () {
               minObservationMs: config.candidateMinObservationMs,
             });
             if (advancedCandidate === candidate) continue;
-            autonomousCandidates.set(advancedCandidate.id, advancedCandidate);
+            setBoundedMap(
+              autonomousCandidates,
+              advancedCandidate.id,
+              advancedCandidate,
+              MAX_CANDIDATE_CACHE_ENTRIES,
+            );
             yield* db.saveTokenCandidate(advancedCandidate).pipe(Effect.catch(() => Effect.void));
           }
         });
@@ -9293,11 +9319,20 @@ export const program = Effect.gen(function* () {
         maxMarketDataAgeMs: config.maxMarketDataAgeMs,
       });
       for (const candidate of advanced.updatedCandidates) {
-        autonomousCandidatePoolAddresses.add(candidate.poolAddress);
+        addBoundedSet(
+          autonomousCandidatePoolAddresses,
+          candidate.poolAddress,
+          MAX_CANDIDATE_CACHE_ENTRIES,
+        );
         yield* db.saveTokenCandidate(candidate).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              autonomousCandidates.set(candidate.id, candidate);
+              setBoundedMap(
+                autonomousCandidates,
+                candidate.id,
+                candidate,
+                MAX_CANDIDATE_CACHE_ENTRIES,
+              );
             }),
           ),
           Effect.catch((error) =>
@@ -9385,10 +9420,15 @@ export const program = Effect.gen(function* () {
       fallenAngelSignals.clear();
       for (const qualified of result.qualified) {
         fallenAngelCandidatePools.add(qualified.poolAddress);
-        fallenAngelSignals.set(qualified.poolAddress, {
-          assetMint: qualified.assetMint,
-          drawdownPct: qualified.drawdownPct,
-        });
+        setBoundedMap(
+          fallenAngelSignals,
+          qualified.poolAddress,
+          {
+            assetMint: qualified.assetMint,
+            drawdownPct: qualified.drawdownPct,
+          },
+          MAX_CANDIDATE_POOL_ENTRIES,
+        );
         if (!poolsToScan.includes(qualified.poolAddress)) {
           poolsToScan.push(qualified.poolAddress);
         }
@@ -10460,7 +10500,12 @@ export const program = Effect.gen(function* () {
     return Effect.gen(function* () {
       if (isEntryFundingConditionError(executionError)) {
         const backoff = nextEntryFailureBackoff(entryFailureBackoff.get(candidate.poolAddress));
-        entryFailureBackoff.set(candidate.poolAddress, backoff);
+        setBoundedMap(
+          entryFailureBackoff,
+          candidate.poolAddress,
+          backoff,
+          MAX_ENTRY_BACKOFF_ENTRIES,
+        );
       } else if (executed) {
         entryFailureBackoff.delete(candidate.poolAddress);
         if (autonomousExecution) {
@@ -10476,7 +10521,12 @@ export const program = Effect.gen(function* () {
                 minObservationMs: config.candidateMinObservationMs,
               },
             );
-            autonomousCandidates.set(enteredCandidate.id, enteredCandidate);
+            setBoundedMap(
+              autonomousCandidates,
+              enteredCandidate.id,
+              enteredCandidate,
+              MAX_CANDIDATE_CACHE_ENTRIES,
+            );
             yield* db.saveTokenCandidate(enteredCandidate).pipe(Effect.catch(() => Effect.void));
           }
         }
@@ -11278,6 +11328,18 @@ export const program = Effect.gen(function* () {
           retentionDays: auditRetentionDays,
         });
       }
+      const signalRetentionDays = config.signalSnapshotRetentionDays ?? 30;
+      const signalCutoff = nowForPrune - signalRetentionDays * 86_400_000;
+      const signalPruned = yield* db
+        .pruneSignalSnapshots(signalCutoff)
+        .pipe(Effect.catch(() => Effect.succeed(0)));
+      if (signalPruned > 0) {
+        console.info("[signal-retention] Pruned old signal snapshots", {
+          pruned: signalPruned,
+          retentionDays: signalRetentionDays,
+        });
+      }
+      yield* db.runLifecycleMaintenance().pipe(Effect.catch(() => Effect.void));
     });
 
   // ─── Rotation metrics (session-scoped) ─────────────────────────────────
@@ -12481,12 +12543,17 @@ export const program = Effect.gen(function* () {
     never
   > {
     return Effect.gen(function* () {
-      poolFeeAprByAddress.set(poolAddress, {
-        feeAprPct: poolFeeAprPct,
-        tvlUsd,
-        measured,
-        scanCount,
-      });
+      setBoundedMap(
+        poolFeeAprByAddress,
+        poolAddress,
+        {
+          feeAprPct: poolFeeAprPct,
+          tvlUsd,
+          measured,
+          scanCount,
+        },
+        MAX_TRACKED_POOL_STATE,
+      );
       // Without runner or rotation no consumer reads these (isMarketRunner checks
       // enabled; mult doubles only on outlier) — stay at fail-closed defaults.
       const runnerTracking =
@@ -12593,7 +12660,7 @@ export const program = Effect.gen(function* () {
       // safety-rejected pool with no held positions needs no bins,
       // snapshot, or metrics (saves 1-2 Solana RPC per rejected pool).
       pushBinHistory(poolAddress, rawPool.activeBinId);
-      binStepByAddress.set(poolAddress, rawPool.binStep);
+      setBoundedMap(binStepByAddress, poolAddress, rawPool.binStep, MAX_TRACKED_POOL_STATE);
       function fetchSecondaryPoolStats(priceFeeRate: number) {
         return Effect.gen(function* () {
           const dexscreenerStats =
@@ -14665,6 +14732,7 @@ export const program = Effect.gen(function* () {
           pos.positionId,
           currentFees1hUsd,
         );
+        trimOldestMapEntries(launchPeakFees1h, MAX_TRACKED_POOL_STATE);
         return { currentFees1hUsd, peakFees1hUsd };
       }
 
@@ -15547,7 +15615,7 @@ export const program = Effect.gen(function* () {
             return 0;
           }
           const breaches = (trailingStopBreachCount.get(pos.positionId) ?? 0) + 1;
-          trailingStopBreachCount.set(pos.positionId, breaches);
+          setBoundedMap(trailingStopBreachCount, pos.positionId, breaches, MAX_WARNED_POOLS);
           return breaches;
         }
 
@@ -20566,7 +20634,12 @@ export const program = Effect.gen(function* () {
                   minObservationMs: config.candidateMinObservationMs,
                 },
               );
-              autonomousCandidates.set(enteredCandidate.id, enteredCandidate);
+              setBoundedMap(
+                autonomousCandidates,
+                enteredCandidate.id,
+                enteredCandidate,
+                MAX_CANDIDATE_CACHE_ENTRIES,
+              );
               yield* db.saveTokenCandidate(enteredCandidate).pipe(Effect.catch(() => Effect.void));
             });
           }
@@ -20667,7 +20740,12 @@ export const program = Effect.gen(function* () {
                     minObservationMs: config.candidateMinObservationMs,
                   },
                 );
-                autonomousCandidates.set(coolingCandidate.id, coolingCandidate);
+                setBoundedMap(
+                  autonomousCandidates,
+                  coolingCandidate.id,
+                  coolingCandidate,
+                  MAX_CANDIDATE_CACHE_ENTRIES,
+                );
                 yield* db
                   .saveTokenCandidate(coolingCandidate)
                   .pipe(Effect.catch(() => Effect.void));
@@ -20692,7 +20770,7 @@ export const program = Effect.gen(function* () {
             return Effect.gen(function* () {
               if (decision.action === "ENTER" && isEntryFundingConditionError(executionError)) {
                 const backoff = nextEntryFailureBackoff(entryFailureBackoff.get(poolAddress));
-                entryFailureBackoff.set(poolAddress, backoff);
+                setBoundedMap(entryFailureBackoff, poolAddress, backoff, MAX_ENTRY_BACKOFF_ENTRIES);
                 logger.warn("Entry suppressed after entry funding condition", {
                   pool: poolAddress,
                   retryAfterMs: backoff.nextAttemptAt - Date.now(),

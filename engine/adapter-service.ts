@@ -59,6 +59,7 @@ import { AdapterError, PositionCloseError, underlyingErrorMessage } from "./erro
 import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
+import { addBoundedSet } from "./bounded-collections.js";
 import { isStableOrSol } from "./market-gate.js";
 import { meteredFetch } from "./wire-meter.js";
 import {
@@ -811,7 +812,7 @@ function warnUnpricedWalletMintOnce(
   },
 ): void {
   if (warnedUnpricedWalletMints.has(mint)) return;
-  warnedUnpricedWalletMints.add(mint);
+  addBoundedSet(warnedUnpricedWalletMints, mint, 1000);
   const amountHuman =
     opts?.amountAtomic !== undefined && opts?.decimals !== undefined
       ? formatTokenAmount(opts.amountAtomic, opts.decimals)
@@ -3400,6 +3401,7 @@ export const makeAdapterLive = (
           ),
         );
         dlmmCacheEntries.set(poolAddress, entry);
+        trimOldestCacheEntries(dlmmCacheEntries, 300);
         return entry;
       }
 
@@ -3584,6 +3586,7 @@ export const makeAdapterLive = (
       yield* loadPersistedCache(db, TOKEN_META_NAMESPACE).pipe(
         Effect.andThen((map) => {
           for (const [mint, entry] of map) tokenMetaCache.set(mint, entry);
+          trimOldestCacheEntries(tokenMetaCache, 5000);
           return Effect.void;
         }),
         Effect.catch(() => Effect.void),
@@ -3651,6 +3654,7 @@ export const makeAdapterLive = (
         const now = Date.now();
         pruneBinsAroundMemo(now);
         binsAroundMemo.set(key, { halfRange, bins, fetchedAt: now });
+        trimOldestCacheEntries(binsAroundMemo, 2000);
       }
 
       // Opportunistic eviction: pools rotate out of the active set, and in
@@ -3735,6 +3739,7 @@ export const makeAdapterLive = (
           binStep: slice.binStep,
           expiresAt: now + Math.max(0, ttlMs),
         });
+        trimOldestCacheEntries(activeSliceMemo, 2000);
       }
 
       function cachedActiveSlice(
@@ -4214,6 +4219,7 @@ export const makeAdapterLive = (
         const existing = activeBinMemo.get(poolAddress);
         if (existing !== undefined && existing.fetchedAt > startedAt) return;
         activeBinMemo.set(poolAddress, entry);
+        trimOldestCacheEntries(activeBinMemo, 2000);
       }
 
       function memoizedActiveBin(
@@ -4511,6 +4517,7 @@ export const makeAdapterLive = (
           HELIUS_ASSET_CACHE_TTL_MS,
         );
         heliusAssetCacheEntries.set(mint, entry);
+        trimOldestCacheEntries(heliusAssetCacheEntries, 2000);
         return entry;
       }
 
@@ -4561,6 +4568,7 @@ export const makeAdapterLive = (
       function persistTokenMeta(mint: string, meta: TokenMeta): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           tokenMetaCache.set(mint, { meta, fetchedAt: Date.now() });
+          trimOldestCacheEntries(tokenMetaCache, 5000);
           const now = Date.now();
           if (now - lastTokenMetaPersistAt < TOKEN_META_PERSIST_MIN_INTERVAL_MS) return;
           yield* savePersistedCache(db, TOKEN_META_NAMESPACE, tokenMetaCache).pipe(
@@ -5191,6 +5199,7 @@ export const makeAdapterLive = (
           }
         }
         washEvidenceCache.set(poolAddress, { evidence, fetchedAt: now });
+        trimOldestCacheEntries(washEvidenceCache, 2000);
       }
       const positionDataCache = new Map<
         string,
@@ -5223,6 +5232,7 @@ export const makeAdapterLive = (
           );
           if (positionDataGeneration === startedGeneration) {
             positionDataCache.set(cacheKey, { position, fetchedAt: Date.now() });
+            trimOldestCacheEntries(positionDataCache, 5000);
           }
           return position;
         });
@@ -5305,6 +5315,7 @@ export const makeAdapterLive = (
             value: total,
             expiresAt: Date.now() + WALLET_BALANCE_CACHE_TTL_MS,
           });
+          trimOldestCacheEntries(tokenBalanceCache, 5000);
           return total;
         });
       }
@@ -6100,6 +6111,7 @@ export const makeAdapterLive = (
           const preparedAt = Date.now();
           prunePreparedState(preparedAt);
           preparedTransactions.set(signed.transactionBase64, preparedAt);
+          trimOldestCacheEntries(preparedTransactions, 5000);
           return { quote, ...signed, preparedAt };
         });
       }
@@ -6152,6 +6164,7 @@ export const makeAdapterLive = (
           const simulatedAt = Date.now();
           prunePreparedState(simulatedAt);
           simulatedTransactions.set(prepared.transactionBase64, simulatedAt);
+          trimOldestCacheEntries(simulatedTransactions, 5000);
           return {
             successful: true,
             logs: simulation.value.logs ?? [],
@@ -7727,6 +7740,7 @@ export const makeAdapterLive = (
                 // still hits the memo (the data is at most the assembly
                 // duration old). Hits are untouched.
                 activeBinMemo.set(poolAddress, { ...assembledMemo, fetchedAt: Date.now() });
+                trimOldestCacheEntries(activeBinMemo, 2000);
               }
             }
 
@@ -7939,6 +7953,7 @@ export const makeAdapterLive = (
             const valueUsd = xUsd + yUsd;
             if (!Number.isFinite(valueUsd) || valueUsd <= 0) return null;
             positionValueCache.set(cacheKey, { fetchedAt: Date.now(), value: valueUsd });
+            trimOldestCacheEntries(positionValueCache, 5000);
             return valueUsd;
           }).pipe(
             Effect.catch(() => {
