@@ -482,6 +482,10 @@ export interface AppConfig {
   readonly marketScanRunnerMinDriftBins?: number;
   readonly marketScanRotationEnabled?: boolean;
   readonly marketScanRotationAprMult?: number;
+  /** Normal-lane challenger rotation: when the portfolio is full, rotate the
+   *  worst measured normal position into a materially better normal candidate. */
+  readonly normalLaneRotationEnabled?: boolean;
+  readonly normalLaneRotationAprMult?: number;
   readonly marketScanRunnerConfirmCycles?: number;
   readonly marketScanRotationArmMs?: number;
   /** Regime-gate master switch: herding ENTER damper. Default false. */
@@ -1189,6 +1193,12 @@ export interface AppConfig {
   readonly maxPositionsPerPool: number;
   /** Hard USD ceiling per conservative entry (default 500; see MAX_ENTRY_SIZE_USD). */
   readonly maxEntrySizeUsd: number;
+  /** Fraction of wallet balance used by the conservative entry size (default
+   *  0.5; see ENTRY_SIZE_WALLET_FRACTION). */
+  readonly entrySizeWalletFraction?: number;
+  /** Fraction of pool TVL used by the conservative entry size (default 0.005;
+   *  see ENTRY_SIZE_TVL_FRACTION). */
+  readonly entrySizeTvlFraction?: number;
   /** Entry sizing algorithm: "wallet-fraction" (legacy default) or
    *  "slot-aware" (equal-slot small-equity sizing that avoids starving later
    *  slots). Defaults to "wallet-fraction" for backward compatibility. */
@@ -1564,6 +1574,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "ENTRY_MOMENTUM_SCORE_WEIGHT",
   "ENTRY_RANGE_HALF_WIDTH_BINS",
   "ENTRY_SIZE_FLOOR_USD",
+  "ENTRY_SIZE_TVL_FRACTION",
+  "ENTRY_SIZE_WALLET_FRACTION",
   "ENTRY_SIZING_MODE",
   "ENTRY_STRATEGY_TYPE",
   "EVOLUTION_INTERVAL",
@@ -1756,6 +1768,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "MIN_REENTRY_COOLDOWN_MS",
   "MIN_YIELD_EXIT_AGE_MS",
   "NORMAL_LANE_MAX_OPEN_POSITIONS",
+  "NORMAL_LANE_ROTATION_APR_MULT",
+  "NORMAL_LANE_ROTATION_ENABLED",
   "OOR_COOLDOWN_MS",
   "OOR_GRACE_PERIOD_CYCLES",
   "OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD",
@@ -3064,6 +3078,18 @@ const loadConfig = Effect.gen(function* () {
     ENTRY_SIZE_FLOOR_USD,
     50,
   );
+  const entrySizeWalletFraction = yield* validatedNumber(
+    "ENTRY_SIZE_WALLET_FRACTION",
+    0.01,
+    0.5,
+    1,
+  );
+  const entrySizeTvlFraction = yield* validatedNumber(
+    "ENTRY_SIZE_TVL_FRACTION",
+    0.0001,
+    0.005,
+    0.1,
+  );
   // AX-X min ticket: 0 = disabled (preserves legacy behavior exactly).
   const minEntrySizeUsd = yield* validatedNumber("MIN_ENTRY_SIZE_USD", 0, 0, 100_000);
   // Dynamic ticket bounds: fractions of current equity; 0 = off (static
@@ -3520,6 +3546,8 @@ const loadConfig = Effect.gen(function* () {
   );
   const marketScanRotationEnabled = yield* validatedBoolean("MARKET_SCAN_ROTATION_ENABLED", false);
   const marketScanRotationAprMult = yield* validatedNumber("MARKET_SCAN_ROTATION_APR_MULT", 1, 5);
+  const normalLaneRotationEnabled = yield* validatedBoolean("NORMAL_LANE_ROTATION_ENABLED", false);
+  const normalLaneRotationAprMult = yield* validatedNumber("NORMAL_LANE_ROTATION_APR_MULT", 1, 3);
   // Runner admission + rotation superiority must persist across this many
   // consecutive above-floor APR observations (rule: no single-cycle spikes).
   const marketScanRunnerConfirmCycles = yield* validatedNumber(
@@ -4356,6 +4384,8 @@ const loadConfig = Effect.gen(function* () {
     marketScanRunnerMinDriftBins,
     marketScanRotationEnabled,
     marketScanRotationAprMult,
+    normalLaneRotationEnabled,
+    normalLaneRotationAprMult,
     marketScanRunnerConfirmCycles,
     marketScanRotationArmMs,
     yieldRegressionExitPct,
@@ -4626,6 +4656,8 @@ const loadConfig = Effect.gen(function* () {
     maxEntrySizePct,
     entrySizingMode,
     entrySizeFloorUsd,
+    entrySizeWalletFraction,
+    entrySizeTvlFraction,
     minEntrySizeUsd,
     minEntrySizePct,
     exitImpactEnabled,

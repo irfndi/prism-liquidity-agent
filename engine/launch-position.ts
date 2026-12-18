@@ -99,14 +99,30 @@ export interface LaunchEntrySizeInput {
   walletUsd: number;
   poolTvlUsd: number;
   maxSizeUsd: number;
+  walletFraction?: number | undefined;
+  tvlFraction?: number | undefined;
 }
 
 /**
- * Launch entry sizing: min(maxSizeUsd, 0.005 x pool TVL, 0.5 x wallet),
- * floored at 0 so degenerate/negative inputs never size a position.
+ * Launch entry sizing: min(maxSizeUsd, tvlFraction x pool TVL,
+ * walletFraction x wallet), floored at 0 so degenerate/negative inputs never
+ * size a position.
  */
 export function launchEntrySizeUsd(input: LaunchEntrySizeInput): number {
-  return Math.max(0, Math.min(input.maxSizeUsd, 0.005 * input.poolTvlUsd, 0.5 * input.walletUsd));
+  const walletFraction =
+    input.walletFraction !== undefined &&
+    Number.isFinite(input.walletFraction) &&
+    input.walletFraction > 0
+      ? input.walletFraction
+      : 0.5;
+  const tvlFraction =
+    input.tvlFraction !== undefined && Number.isFinite(input.tvlFraction) && input.tvlFraction > 0
+      ? input.tvlFraction
+      : 0.005;
+  return Math.max(
+    0,
+    Math.min(input.maxSizeUsd, tvlFraction * input.poolTvlUsd, walletFraction * input.walletUsd),
+  );
 }
 
 export interface MintAuthorityRunnerCapResult {

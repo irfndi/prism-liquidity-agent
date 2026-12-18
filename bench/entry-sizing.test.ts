@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeEntrySizeUsd,
+  computeIdleRedeploySizeUsd,
+  computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
@@ -89,6 +92,84 @@ describe("effectiveMinEntrySizeUsd", () => {
   it("ignores non-finite/negative inputs", () => {
     expect(effectiveMinEntrySizeUsd(Number.NaN, Number.NaN)).toBe(0);
     expect(effectiveMinEntrySizeUsd(-1, -5)).toBe(0);
+  });
+});
+
+describe("configurable entry-size fractions (capital efficiency)", () => {
+  it("preserves the legacy 0.5 wallet / 0.005 TVL defaults when omitted", () => {
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 1_000, tvlUsd: 100_000 })).toBe(500);
+    expect(computeEntrySizeUsd({ walletBalanceUsd: 1_000, tvlUsd: 100_000, maxSizeUsd: 500 })).toBe(
+      500,
+    );
+  });
+
+  it("raises the wallet share when configured closer to full deployment", () => {
+    // wallet 1000, TVL 1M (TVL share 5000), max 1500 -> wallet fraction binds.
+    expect(
+      computeEntrySizeUsd({
+        walletBalanceUsd: 1_000,
+        tvlUsd: 1_000_000,
+        maxSizeUsd: 1_500,
+        walletFraction: 0.8,
+      }),
+    ).toBe(800);
+  });
+
+  it("raises or lowers the TVL share when configured", () => {
+    expect(
+      computeEntrySizeUsd({
+        walletBalanceUsd: 10_000,
+        tvlUsd: 100_000,
+        maxSizeUsd: 5_000,
+        tvlFraction: 0.01,
+      }),
+    ).toBe(1_000);
+    expect(
+      computeEntrySizeUsd({
+        walletBalanceUsd: 10_000,
+        tvlUsd: 100_000,
+        maxSizeUsd: 5_000,
+        tvlFraction: 0.001,
+      }),
+    ).toBe(100);
+  });
+
+  it("applies the wallet fraction to idle redeploy sizing too", () => {
+    expect(
+      computeIdleRedeploySizeUsd({
+        idleCapitalUsd: 1_000,
+        portfolioValueUsd: 10_000,
+        maxPerPoolAllocationPct: 0.4,
+        maxSizeUsd: 2_000,
+      }),
+    ).toBe(500);
+    expect(
+      computeIdleRedeploySizeUsd({
+        idleCapitalUsd: 1_000,
+        portfolioValueUsd: 10_000,
+        maxPerPoolAllocationPct: 0.4,
+        maxSizeUsd: 2_000,
+        walletFraction: 0.8,
+      }),
+    ).toBe(800);
+  });
+
+  it("threads the configured TVL fraction into slot-aware sizing", () => {
+    const base = {
+      walletBalanceUsd: 10_000,
+      gasReserveUsd: 0,
+      remainingSlots: 3,
+      minTicketUsd: 10,
+      maxEntryUsd: 5_000,
+      maxPoolAllocationUsd: 5_000,
+      poolTvlUsd: 100_000,
+    };
+    // default TVL fraction 0.005 -> $500 cap
+    expect(computeSlotAwareEntrySizeUsd(base)).toBe(500);
+    // configured 1% TVL fraction -> $1,000 cap
+    expect(computeSlotAwareEntrySizeUsd({ ...base, tvlFraction: 0.01 })).toBe(1_000);
+    // configured 0.1% TVL fraction -> $100 cap
+    expect(computeSlotAwareEntrySizeUsd({ ...base, tvlFraction: 0.001 })).toBe(100);
   });
 });
 

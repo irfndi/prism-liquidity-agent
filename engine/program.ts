@@ -119,8 +119,10 @@ import {
 } from "./systemone-gate.js";
 import {
   activeShareEstimate,
+  compoundAllocationHeadroomUsd,
   effectiveMinRebalanceNetBenefitUsd,
   expectedEnterProfitUsd,
+  resolveCompoundTargetUsd,
   resolveEnterDailyFeesUsd,
   liveCloseCostsUsd,
   liveCloseSwapComponentUsd,
@@ -253,7 +255,6 @@ import {
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
   ENTRY_SIZE_FLOOR_USD,
-  ENTRY_SIZE_TVL_FRACTION,
   isBelowMinTicket,
   splitTwoSidedEntryLegsUsd,
 } from "./entry-sizing.js";
@@ -1215,6 +1216,31 @@ export function estimatePositionValue(pos: PositionRecord, pool: PoolState): num
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Holding period (days) the expected-profit gate prices fee accrual over. */
+function resolveExpectedProfitHoldingDays(config: {
+  readonly expectedProfitHoldingMs?: number | null | undefined;
+  readonly minYieldExitAgeMs?: number | undefined;
+  readonly minRebalanceIntervalMs?: number | undefined;
+}): number {
+  const override = config.expectedProfitHoldingMs;
+  if (override != null && override > 0) return override / DAY_MS;
+  return (
+    Math.max(config.minYieldExitAgeMs ?? 43_200_000, config.minRebalanceIntervalMs ?? 86_400_000) /
+    DAY_MS
+  );
+}
+
+/** True when a paper compound attempt is due (in range, pending > 0, cadence elapsed). */
+function paperCompoundDue(
+  inRange: boolean,
+  pendingUsd: number,
+  lastCompoundAt: number,
+  intervalMs: number,
+  now: number,
+): boolean {
+  return inRange && pendingUsd > 0 && now - lastCompoundAt >= intervalMs;
+}
 
 /** Bound on the TA-exhaustion pending-income reads: a stalled RPC must never
  *  hold the TA vote (and the loss-side exits queued behind it); a timeout is
@@ -3130,6 +3156,46 @@ function paperRebalanceCostsUsd(
   return total;
 }
 
+interface PaperCompoundMetadata {
+  readonly kind?: string;
+  readonly compoundedFeesUsd?: number;
+}
+
+function parsePaperCompoundMetadata(raw: string): PaperCompoundMetadata | null {
+  try {
+    // SAFETY: Metadata is written by the paper auto-compound path; the kind and numeric fields are validated before arithmetic.
+    return JSON.parse(raw) as PaperCompoundMetadata;
+  } catch {
+    return null;
+  }
+}
+
+function paperCompoundEventFeesUsd(event: PaperPositionEvent, positionId: string): number {
+  if (event.event !== "COMPOUND") return 0;
+  if (event.positionId !== positionId) return 0;
+  if (event.metadata === null) return 0;
+  const compoundMetadata = parsePaperCompoundMetadata(event.metadata);
+  if (compoundMetadata?.kind !== "paper_compound") return 0;
+  const compoundedFeesUsd = compoundMetadata.compoundedFeesUsd;
+  if (compoundedFeesUsd === undefined) return 0;
+  return finiteNonNegativeNumber(compoundedFeesUsd) ? compoundedFeesUsd : 0;
+}
+
+function paperRebalanceCompoundedFeesUsd(
+  event: PaperPositionEvent,
+  positionId: string,
+  launchRunner: boolean,
+): number {
+  const metadata = paperRebalanceMetadataFor(event, positionId);
+  if (metadata === null) return 0;
+  const compounded =
+    metadata.compounded === true || (metadata.scaleIn === true && launchRunner === false);
+  if (!compounded) return 0;
+  const topUpUsd = metadata.topUpUsd;
+  if (topUpUsd === undefined) return 0;
+  return finiteNonNegativeNumber(topUpUsd) ? topUpUsd : 0;
+}
+
 function paperCompoundedFeesUsd(
   events: ReadonlyArray<PaperPositionEvent>,
   positionId: string,
@@ -3137,13 +3203,15 @@ function paperCompoundedFeesUsd(
 ): number {
   let total = 0;
   for (const event of events) {
-    const metadata = paperRebalanceMetadataFor(event, positionId);
-    if (metadata === null) continue;
-    const compounded =
-      metadata.compounded === true || (metadata.scaleIn === true && launchRunner === false);
-    const topUpUsd = metadata.topUpUsd;
-    if (!compounded || topUpUsd === undefined || !finiteNonNegativeNumber(topUpUsd)) continue;
-    total += topUpUsd;
+    // Paper auto-compound moves accrued fees into cost basis/value WITHOUT a
+    // ledger claim debit; cumulative_fees_claimed_usd still carries them, so
+    // they must be excluded from liquid fees or the exit cash credit
+    // double-counts them (once via currentValue, once via liquid fees).
+    if (event.event === "COMPOUND") {
+      total += paperCompoundEventFeesUsd(event, positionId);
+    } else {
+      total += paperRebalanceCompoundedFeesUsd(event, positionId, launchRunner);
+    }
   }
   return total;
 }
@@ -4117,7 +4185,10 @@ interface RotationArmDeps {
   readonly db: LiveExecDeps["db"];
   readonly rotationArmMs?: number | undefined;
   readonly poolAprByAddress?:
-    | ReadonlyMap<string, { feeAprPct: number; measured?: boolean | undefined }>
+    | ReadonlyMap<
+        string,
+        { feeAprPct: number; tvlUsd?: number | undefined; measured?: boolean | undefined }
+      >
     | undefined;
   readonly runnerMinFeeApr?: number | undefined;
 }
@@ -9368,6 +9439,10 @@ export const program = Effect.gen(function* () {
   // Paper notional-fee accrual clock keyed by stable ledger identity so range
   // updates and rebalances keep the same elapsed-time baseline.
   const paperFeeAccrualAt = new Map<string, number>();
+  // Paper auto-compound simulation state: accrued-not-yet-compounded fees and
+  // the last simulated compound timestamp, keyed by ledger identity.
+  const paperPendingCompoundFeesUsd = new Map<string, number>();
+  const paperLastCompoundAt = new Map<string, number>();
   // Session-local one-time warning memory marks for unhedgeable paper mints.
   const hedgeShadowUnhedgeableNoted = new Set<string>();
   function pruneClosedPaperFeeAccruals(): void {
@@ -9376,6 +9451,12 @@ export const program = Effect.gen(function* () {
         paperFeeAccrualAt.delete(positionId);
         hedgeShadowUnhedgeableNoted.delete(positionId);
       }
+    }
+    for (const positionId of paperPendingCompoundFeesUsd.keys()) {
+      if (!trackedPositions.has(positionId)) paperPendingCompoundFeesUsd.delete(positionId);
+    }
+    for (const positionId of paperLastCompoundAt.keys()) {
+      if (!trackedPositions.has(positionId)) paperLastCompoundAt.delete(positionId);
     }
   }
   // Trailing-stop phantom-EXIT guard (#153): consecutive cycles the drawdown
@@ -10093,6 +10174,7 @@ export const program = Effect.gen(function* () {
         portfolioValueUsd: ctx.portfolioValueUsd,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
         maxSizeUsd: config.idleRedeployMaxSizeUsd,
+        walletFraction: config.entrySizeWalletFraction,
       });
       if (proposedSizeUsd < entrySizeFloorUsd) {
         yield* recordRedeploySkip(
@@ -14896,6 +14978,133 @@ export const program = Effect.gen(function* () {
           if (equityValueUsd > highest) {
             pos.highestValueUsd = equityValueUsd;
           }
+          // Paper auto-compound simulation helpers (see accruePaperPositionFees).
+          function paperAutoCompoundActive(): boolean {
+            return (
+              config.autoCompoundFees === true &&
+              (config.feeDestination ?? "compound") === "compound"
+            );
+          }
+          function paperCompoundSnapshot() {
+            const open = Array.from(trackedPositions.values());
+            const portfolioValueUsd =
+              Math.max(paperCashUsd, 0) +
+              open.reduce((sum, tracked) => sum + Math.max(tracked.currentValueUsd, 0), 0);
+            const poolExposureUsd = open
+              .filter((tracked) => tracked.poolAddress === poolAddress)
+              .reduce((sum, tracked) => sum + Math.max(tracked.currentValueUsd, 0), 0);
+            return { portfolioValueUsd, poolExposureUsd };
+          }
+          function scalePaperCompoundBasis(targetUsd: number): void {
+            const anchorValueBefore = pos.valuationAnchorValueUsd ?? pos.depositedUsd;
+            const compounded = applyCompoundToCostBasis({
+              depositedUsd: pos.depositedUsd,
+              currentValueUsd: pos.currentValueUsd,
+              highestValueUsd: pos.highestValueUsd,
+              compoundedFeesUsd: targetUsd,
+            });
+            pos.depositedUsd = compounded.depositedUsd;
+            pos.currentValueUsd = compounded.currentValueUsd;
+            pos.highestValueUsd = compounded.highestValueUsd;
+            if (pos.valuationAnchorValueUsd != null) {
+              pos.valuationAnchorValueUsd += targetUsd;
+            }
+            if (
+              pos.entryAmountXUsd == null ||
+              pos.entryAmountYUsd == null ||
+              !(anchorValueBefore > 0)
+            ) {
+              return;
+            }
+            const scale = (anchorValueBefore + targetUsd) / anchorValueBefore;
+            pos.entryAmountXUsd *= scale;
+            pos.entryAmountYUsd *= scale;
+          }
+          function applyPaperCompound(
+            targetUsd: number,
+            remainingPendingUsd: number,
+            now: number,
+            headroomUsd: number,
+            thresholdUsd: number,
+          ): Effect.Effect<void, never> {
+            return Effect.gen(function* () {
+              yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+              yield* db
+                .savePositionEvent({
+                  id: randomUUID(),
+                  poolAddress,
+                  positionPubKey: pos.positionPubKey,
+                  positionId: pos.positionId,
+                  event: "COMPOUND",
+                  valueUsd: targetUsd,
+                  feesUsd: null,
+                  price: pool.currentPrice,
+                  metadata: {
+                    kind: "paper_compound",
+                    compoundedFeesUsd: targetUsd,
+                    deferredFeesUsd: remainingPendingUsd,
+                    headroomUsd,
+                    thresholdUsd,
+                  },
+                  createdAt: now,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            });
+          }
+          function paperMapNumber(map: ReadonlyMap<string, number>, key: string): number {
+            return map.get(key) ?? 0;
+          }
+          function trackPaperCompoundFeeDelta(deltaFeesUsd: number): void {
+            if (!paperAutoCompoundActive()) return;
+            paperPendingCompoundFeesUsd.set(
+              pos.positionId,
+              paperMapNumber(paperPendingCompoundFeesUsd, pos.positionId) + deltaFeesUsd,
+            );
+          }
+          function maybeCompoundPaperFees(
+            inRange: boolean,
+            now: number,
+          ): Effect.Effect<void, never> {
+            if (!paperAutoCompoundActive()) return Effect.void;
+            return Effect.gen(function* () {
+              const pendingUsd = paperMapNumber(paperPendingCompoundFeesUsd, pos.positionId);
+              const lastCompoundAt = paperMapNumber(paperLastCompoundAt, pos.positionId);
+              const compoundIntervalMs = config.feeClaimIntervalMs ?? 0;
+              if (!paperCompoundDue(inRange, pendingUsd, lastCompoundAt, compoundIntervalMs, now)) {
+                return;
+              }
+              const { portfolioValueUsd, poolExposureUsd } = paperCompoundSnapshot();
+              const headroomUsd = compoundAllocationHeadroomUsd({
+                portfolioValueUsd,
+                maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+                poolExposureUsd,
+              });
+              const targetUsd = resolveCompoundTargetUsd({
+                netFeesUsd: pendingUsd,
+                headroomUsd,
+              });
+              const gate = evaluateCompoundGate({
+                netFeesUsd: targetUsd,
+                minCompoundFeesUsd: config.minCompoundFeesUsd,
+                compoundGasBufferUsd: config.compoundGasBufferUsd,
+                rebalanceGasCostUsd:
+                  config.rebalanceGasCostSol *
+                  effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
+              });
+              if (!gate.approved) return;
+              scalePaperCompoundBasis(targetUsd);
+              const remainingPendingUsd = Math.max(pendingUsd - targetUsd, 0);
+              paperPendingCompoundFeesUsd.set(pos.positionId, remainingPendingUsd);
+              paperLastCompoundAt.set(pos.positionId, now);
+              yield* applyPaperCompound(
+                targetUsd,
+                remainingPendingUsd,
+                now,
+                headroomUsd,
+                gate.thresholdUsd,
+              );
+            });
+          }
           // Paper notional-fee accrual (parity with live, #324): a paper
           // position never claims on-chain, so accrue its MEASURED share of
           // the pool's real fees while the active bin sits in range — the
@@ -14943,36 +15152,41 @@ export const program = Effect.gen(function* () {
                 valuedBins,
               });
               const deltaFeesUsd = detail.accrualUsd;
-              if (deltaFeesUsd <= 0 || detail.resolution === null) return;
               const resolution = detail.resolution;
-              pos.cumulativeFeesClaimedUsd += deltaFeesUsd;
-              const accrualMetadata: PaperAccrualEventMetadata = {
-                kind: "paper_accrual",
-                share: resolution.share,
-                baseFeesUsd: resolution.baseFeesUsd,
-                source: resolution.source,
-                poolPerBinUsd: resolution.poolPerBinUsd,
-                rangeBinsUsd: resolution.rangeBinsUsd,
-                positionPerBinUsd: resolution.positionPerBinUsd,
-                concentration: resolution.concentration,
-              };
-              if (binsFallbackReason != null) {
-                accrualMetadata.binsFallbackReason = binsFallbackReason;
+              if (deltaFeesUsd > 0 && resolution !== null) {
+                pos.cumulativeFeesClaimedUsd += deltaFeesUsd;
+                const accrualMetadata: PaperAccrualEventMetadata = {
+                  kind: "paper_accrual",
+                  share: resolution.share,
+                  baseFeesUsd: resolution.baseFeesUsd,
+                  source: resolution.source,
+                  poolPerBinUsd: resolution.poolPerBinUsd,
+                  rangeBinsUsd: resolution.rangeBinsUsd,
+                  positionPerBinUsd: resolution.positionPerBinUsd,
+                  concentration: resolution.concentration,
+                };
+                if (binsFallbackReason != null) {
+                  accrualMetadata.binsFallbackReason = binsFallbackReason;
+                }
+                yield* db
+                  .savePositionEvent({
+                    id: randomUUID(),
+                    poolAddress,
+                    positionPubKey: pos.positionPubKey,
+                    positionId: pos.positionId,
+                    event: "CLAIM",
+                    valueUsd: deltaFeesUsd,
+                    feesUsd: deltaFeesUsd,
+                    price: pool.currentPrice,
+                    metadata: accrualMetadata,
+                    createdAt: now,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+                trackPaperCompoundFeeDelta(deltaFeesUsd);
+                yield* maybeCompoundPaperFees(inRange, now);
+                return;
               }
-              yield* db
-                .savePositionEvent({
-                  id: randomUUID(),
-                  poolAddress,
-                  positionPubKey: pos.positionPubKey,
-                  positionId: pos.positionId,
-                  event: "CLAIM",
-                  valueUsd: deltaFeesUsd,
-                  feesUsd: deltaFeesUsd,
-                  price: pool.currentPrice,
-                  metadata: accrualMetadata,
-                  createdAt: now,
-                })
-                .pipe(Effect.catch(() => Effect.void));
+              yield* maybeCompoundPaperFees(inRange, now);
             });
           }
 
@@ -18184,6 +18398,8 @@ export const program = Effect.gen(function* () {
                 tvlUsd: pool.tvlUsd,
                 maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
                 floorUsd: entrySizeFloorUsd,
+                walletFraction: config.entrySizeWalletFraction,
+                tvlFraction: config.entrySizeTvlFraction,
               }),
               volatilityStddev,
               netDriftBins,
@@ -18587,6 +18803,8 @@ export const program = Effect.gen(function* () {
             tvlUsd: pool.tvlUsd,
             maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
             floorUsd: entrySizeFloorUsd,
+            walletFraction: config.entrySizeWalletFraction,
+            tvlFraction: config.entrySizeTvlFraction,
           });
           if (faProposedSizeUsd < entrySizeFloorUsd) {
             yield* audit
@@ -19014,6 +19232,8 @@ export const program = Effect.gen(function* () {
                 portfolioValueUsd,
                 poolExposureUsd: runnerPoolExposureUsd,
                 maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+                walletFraction: config.entrySizeWalletFraction,
+                tvlFraction: config.entrySizeTvlFraction,
               });
               if (!(runnerSizeUsd > 0)) return;
               const harvestCostUsd = rotationCosts.harvestCostUsd;
@@ -19298,6 +19518,8 @@ export const program = Effect.gen(function* () {
               walletUsd: walletBalanceUsd,
               poolTvlUsd: pool.tvlUsd,
               maxSizeUsd: config.launchPositionMaxSizeUsd ?? 100,
+              walletFraction: config.entrySizeWalletFraction,
+              tvlFraction: config.entrySizeTvlFraction,
             });
             // [mint-authority-cap] AX-R: a runner entry exempted past the
             // renounce gate (live mint authority on a non-trusted leg) is
@@ -19692,13 +19914,15 @@ export const program = Effect.gen(function* () {
             rawDecisions.push(decision);
           }
 
-          function proposedNormalEntrySizeUsd(): number {
+          function normalEntrySizeUsdForSlots(remainingSlots: number): number {
             if (config.entrySizingMode !== "slot-aware") {
               return computeEntrySizeUsd({
                 walletBalanceUsd,
                 tvlUsd: pool.tvlUsd,
                 maxSizeUsd: maxEntrySizeUsdFor(portfolioValueUsd),
                 floorUsd: entrySizeFloorUsd,
+                walletFraction: config.entrySizeWalletFraction,
+                tvlFraction: config.entrySizeTvlFraction,
               });
             }
             const currentPoolExposureUsd = openPositions
@@ -19711,15 +19935,245 @@ export const program = Effect.gen(function* () {
             return computeSlotAwareEntrySizeUsd({
               walletBalanceUsd,
               gasReserveUsd,
-              remainingSlots: Math.max(0, (config.maxOpenPositions ?? 3) - trackedPositions.size),
+              remainingSlots,
               minTicketUsd: minEntrySizeUsdFor(portfolioValueUsd),
               maxEntryUsd: maxEntrySizeUsdFor(portfolioValueUsd),
               maxPoolAllocationUsd: Math.max(
                 0,
                 portfolioValueUsd * config.maxPerPoolAllocationPct - currentPoolExposureUsd,
               ),
-              tvlCapUsd: pool.tvlUsd * ENTRY_SIZE_TVL_FRACTION,
+              poolTvlUsd: pool.tvlUsd,
+              tvlFraction: config.entrySizeTvlFraction,
             });
+          }
+
+          function proposedNormalEntrySizeUsd(): number {
+            return normalEntrySizeUsdForSlots(
+              Math.max(0, (config.maxOpenPositions ?? 3) - trackedPositions.size),
+            );
+          }
+
+          function proposedNormalRotationSizeUsd(): number {
+            // The incumbent EXIT frees exactly one slot, so a globally-full book
+            // sizes the replacement against that freed slot (slot-aware mode
+            // returns 0 when remainingSlots = 0 and would otherwise block rotation).
+            return normalEntrySizeUsdForSlots(
+              Math.max(1, (config.maxOpenPositions ?? 3) - trackedPositions.size + 1),
+            );
+          }
+
+          function timeInRangePctForPosition(position: PositionRecord): number {
+            const realized = resolvePositionRealizedTimeInRangePct(position.positionId);
+            if (realized !== null) return realized;
+            const series = binHistory.get(position.poolAddress) ?? [];
+            const halfWidth = Math.max(
+              1,
+              Math.floor((position.upperBinId - position.lowerBinId) / 2),
+            );
+            return resolveEmpiricalTimeInRangePct(series, halfWidth);
+          }
+
+          interface NormalRotationVetting {
+            readonly vetted: boolean;
+            readonly candidateTimeInRangePct: number;
+          }
+
+          // Normal-lane challenger vetting (expected-profit + token-risk gates).
+          function normalCandidateRotationVetted(
+            sizeUsd: number,
+          ): Effect.Effect<NormalRotationVetting, never> {
+            return Effect.gen(function* () {
+              const dailyFeesUsd = resolveEnterDailyFeesUsd(
+                datapiStats,
+                pool.tvlUsd,
+                pool.statsSource,
+                pool.fees24hUsd,
+              );
+              if (dailyFeesUsd == null) return { vetted: false, candidateTimeInRangePct: 0 };
+              const supportRangePlan = yield* resolveSupportRangePlanForPool();
+              const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
+                supportRangePlan,
+                rangeHalfWidth,
+              );
+              const candidateTimeInRangePct = resolveEmpiricalTimeInRangePct(
+                recentBins,
+                expectedProfitHalfWidthBins,
+              );
+              const expected = expectedEnterProfitUsd({
+                dailyFeesUsd,
+                positionSizeUsd: sizeUsd,
+                poolTvlUsd: pool.tvlUsd,
+                rangeHalfWidthBins: expectedProfitHalfWidthBins,
+                binStep: pool.binStep,
+                volatilityStddev,
+                holdingDays: resolveExpectedProfitHoldingDays(config),
+                swapCostPct: config.runnerSwapCostPct,
+                harvestCostUsd: config.feeCaptureHarvestCostUsd,
+                conversionCostPct: config.feeCaptureConversionCostPct,
+                txCostUsd: config.harvestTxCostUsdEst,
+                timeInRangePct: candidateTimeInRangePct,
+              });
+              if (expected == null || expected <= microSol.expectedProfitMinNetUsd) {
+                return { vetted: false, candidateTimeInRangePct };
+              }
+              if (config.jupiterTokenRiskEnabled === false) {
+                return { vetted: true, candidateTimeInRangePct };
+              }
+              const enterRisk = yield* Effect.promise(() =>
+                consultTokenRisks([pool.tokenX, pool.tokenY], config),
+              );
+              const riskReasons = [
+                resolveLegRiskReason(enterRisk, pool.tokenX, pool.tokenXSymbol),
+                resolveLegRiskReason(enterRisk, pool.tokenY, pool.tokenYSymbol),
+              ].filter((reason): reason is string => reason !== null);
+              return { vetted: riskReasons.length === 0, candidateTimeInRangePct };
+            });
+          }
+
+          // Which normal holder to evict and whether the candidate clears the
+          // configured NET-APR multiple; null when no rotation should fire.
+          function resolveNormalRotationPlan(
+            proposedSizeUsd: number,
+            candidateTimeInRangePct: number,
+          ) {
+            const normalIncumbents = Array.from(trackedPositions.values()).filter(
+              (position) => !position.positionMode,
+            );
+            if (normalIncumbents.length === 0) return null;
+            const candidatePoolExposureUsd = Array.from(trackedPositions.values())
+              .filter((position) => position.poolAddress === poolAddress)
+              .reduce((sum, position) => sum + Math.max(position.currentValueUsd, 0), 0);
+            const perPoolHeadroomUsd = Math.max(
+              portfolioValueUsd * config.maxPerPoolAllocationPct - candidatePoolExposureUsd,
+              0,
+            );
+            const candidateSizeUsd = Math.min(proposedSizeUsd, perPoolHeadroomUsd);
+            if (!(candidateSizeUsd > 0)) return null;
+            const rotationCosts = resolveRotationCosts(
+              config.feeCaptureHarvestCostUsd,
+              config.feeCaptureConversionCostPct,
+              config.minYieldExitAgeMs,
+            );
+            const incumbentNetAprs = incumbentNetAprByPositionId(
+              trackedPositions.values(),
+              poolAddress,
+              poolFeeAprByAddress,
+              rotationCosts.harvestCostUsd,
+              rotationCosts.conversionCostPct,
+              timeInRangePctForPosition,
+            );
+            const worst = lowestAprHeldPosition(
+              normalIncumbents.map((position) => ({
+                positionId: position.positionId,
+                poolAddress: position.poolAddress,
+                openedAt: position.timestamp,
+              })),
+              poolFeeAprByAddress,
+              poolAddress,
+              {
+                minAgeMs: rotationCosts.minAgeMs,
+                nowMs: Date.now(),
+                selectionScoreByPositionId: incumbentNetAprs,
+              },
+            );
+            if (!worst) return null;
+            const shareEstimate = pool.tvlUsd > 0 ? Math.min(candidateSizeUsd / pool.tvlUsd, 1) : 0;
+            const candidateNetApr = runnerNetAprPct({
+              grossAprPct: poolFeeAprPct,
+              poolTvlUsd: pool.tvlUsd,
+              shareEstimate,
+              harvestCostUsd: rotationCosts.harvestCostUsd,
+              conversionCostPct: rotationCosts.conversionCostPct,
+              positionSizeUsd: candidateSizeUsd,
+              timeInRangePct: candidateTimeInRangePct,
+            });
+            const rotationAprMult = config.normalLaneRotationAprMult ?? 3;
+            const worstTarget = {
+              positionId: worst.positionId,
+              poolAddress: worst.poolAddress,
+              feeAprPct: worst.feeAprPct,
+              tvlUsd: worst.tvlUsd,
+            };
+            if (!shouldRotate(candidateNetApr, worstTarget, rotationAprMult)) return null;
+            return {
+              worst,
+              candidateSizeUsd,
+              candidateNetApr,
+              candidateTimeInRangePct,
+              rotationAprMult,
+              rotationCosts,
+              requiredNetAprPct: worst.feeAprPct * rotationAprMult,
+            };
+          }
+
+          function maybeRotateForNormalCandidate(
+            portfolioFull: boolean,
+            proposedSizeUsd: number,
+          ): Effect.Effect<void, never> {
+            if (
+              !portfolioFull ||
+              config.normalLaneRotationEnabled !== true ||
+              pool.statsSource !== "datapi" ||
+              !(poolFeeAprPct > 0)
+            ) {
+              return Effect.void;
+            }
+            return Effect.gen(function* () {
+              // Rotation is a full replacement decision: vet the candidate with
+              // the same final normal-lane gates (expected profit + token risk)
+              // before evicting a real position.
+              const vetting = yield* normalCandidateRotationVetted(proposedSizeUsd);
+              if (!vetting.vetted) return;
+              const plan = resolveNormalRotationPlan(
+                proposedSizeUsd,
+                vetting.candidateTimeInRangePct,
+              );
+              if (plan === null) return;
+              rawDecisions.push({
+                action: "EXIT",
+                poolAddress: plan.worst.poolAddress,
+                positionId: plan.worst.positionId,
+                confidence: 1,
+                reasoning: taggedExitReason(
+                  "rotation",
+                  `normal candidate net ${plan.candidateNetApr.toFixed(0)}% APR >= ${plan.rotationAprMult.toFixed(0)}x held net ${plan.worst.feeAprPct.toFixed(0)}%`,
+                ),
+              });
+              yield* db
+                .setMetadata(
+                  `rotarm:${plan.worst.poolAddress}`,
+                  JSON.stringify({
+                    runner: poolAddress,
+                    at: Date.now(),
+                    apr: poolFeeAprPct,
+                    kind: "normal",
+                    requiredNetAprPct: plan.requiredNetAprPct,
+                    challengerSizeUsd: plan.candidateSizeUsd,
+                    harvestCostUsd: plan.rotationCosts.harvestCostUsd,
+                    conversionCostPct: plan.rotationCosts.conversionCostPct,
+                    timeInRangePct: plan.candidateTimeInRangePct,
+                  }),
+                )
+                .pipe(Effect.catch(() => Effect.void));
+            });
+          }
+
+          function maybeRotateNormalAtLaneCap(): Effect.Effect<void, never> {
+            if (config.normalLaneRotationEnabled !== true) return Effect.void;
+            if (trackedPositions.size < (config.maxOpenPositions ?? 3)) return Effect.void;
+            const rotationProposedSizeUsd = proposedNormalRotationSizeUsd();
+            return maybeRotateForNormalCandidate(true, rotationProposedSizeUsd);
+          }
+
+          function maybeRotateNormalOnAllocationRejection(
+            allocationReason: string,
+            proposedSizeUsd: number,
+          ): Effect.Effect<void, never> {
+            if (config.normalLaneRotationEnabled !== true) return Effect.void;
+            if (!allocationReason.startsWith("Max open positions reached")) return Effect.void;
+            const rotationSizeUsd =
+              proposedSizeUsd > 0 ? proposedSizeUsd : proposedNormalRotationSizeUsd();
+            return maybeRotateForNormalCandidate(true, rotationSizeUsd);
           }
 
           function checkNormalRangeWidthGate(halfWidthBins: number): Effect.Effect<boolean, never> {
@@ -19779,6 +20233,7 @@ export const program = Effect.gen(function* () {
                   paperTrading: config.paperTrading,
                 })
                 .pipe(Effect.catch(() => Effect.void));
+              yield* maybeRotateNormalAtLaneCap();
               return true;
             });
           }
@@ -19793,6 +20248,10 @@ export const program = Effect.gen(function* () {
             // and skip its warning-memory upsert (transient wallet state,
             // not a pattern). Audit row only.
             if (proposedSizeUsd < entrySizeFloorUsd) {
+              // Slot-aware sizing returns 0 when the global open-position cap
+              // is full; give normal-lane rotation its chance before treating
+              // the zero size as a dust-floor skip.
+              yield* maybeRotateNormalAtLaneCap();
               yield* audit
                 .recordDecision({
                   timestamp: Date.now(),
@@ -19847,6 +20306,12 @@ export const program = Effect.gen(function* () {
                   paperTrading: config.paperTrading,
                 })
                 .pipe(Effect.catch(() => Effect.void));
+              // Normal-lane slot rotation: only when the block is the global
+              // open-position cap (not a same-pool cap/headroom rejection), so
+              // a better normal candidate can replace the worst normal
+              // incumbent instead of being skipped. The candidate is vetted
+              // inside the helper before any EXIT is emitted.
+              yield* maybeRotateNormalOnAllocationRejection(allocation.reason, proposedSizeUsd);
               // Idle-redeploy capture: candidate conditions + score passed
               // but allocation has no headroom (typically MAX_OPEN_POSITIONS
               // reached — a slot can free mid-cycle when a LATER pool exits).
@@ -22213,37 +22678,144 @@ export const program = Effect.gen(function* () {
       }
 
       // G4 economic harvest gate (rule: never spend $0.80 to realize $1.00).
-      // Returns false when the on-chain claim must be skipped this cycle.
-      function checkHarvestGate(pos: PositionRecord): Effect.Effect<boolean, never> {
+      // Returns proceed=false when the on-chain claim must be skipped this
+      // cycle, plus the pending USD figure (when a reader exists) so the
+      // compound pre-check can reuse the same read without another RPC call.
+      interface HarvestGateCheck {
+        readonly proceed: boolean;
+        readonly pendingUsd: number | null;
+        readonly hasPendingReader: boolean;
+      }
+      function checkHarvestGate(pos: PositionRecord): Effect.Effect<HarvestGateCheck, never> {
         const poolAddress = pos.poolAddress;
         const positionPubKey = pos.positionPubKey;
-        if (!positionPubKey) return Effect.succeed(true);
+        if (!positionPubKey) {
+          return Effect.succeed({ proceed: true, pendingUsd: null, hasPendingReader: false });
+        }
+        const getClaimableFeesUsd = adapter.getClaimableFeesUsd;
+        if (!getClaimableFeesUsd) {
+          return Effect.succeed({ proceed: true, pendingUsd: null, hasPendingReader: false });
+        }
         return Effect.gen(function* () {
-          const gate = adapter.getClaimableFeesUsd
-            ? yield* adapter.getClaimableFeesUsd(poolAddress, positionPubKey).pipe(
-                Effect.map((netUsd) => evaluateHarvestGate(netUsd, config)),
-                Effect.catch(() =>
-                  Effect.succeed({
-                    approved: false,
-                    reason:
-                      "[harvest-gate] pending read failed — claim skipped this cycle (poll backs off ≤1h; exit sweep still credits)",
-                  }),
-                ),
-              )
-            : null;
-          if (gate && !gate.approved) {
+          const read = yield* getClaimableFeesUsd(poolAddress, positionPubKey).pipe(
+            Effect.map((netUsd) => ({ ok: true as const, netUsd })),
+            Effect.catch(() => Effect.succeed({ ok: false as const, netUsd: null })),
+          );
+          if (!read.ok) {
+            console.warn(
+              `[harvest-gate] claim skipped on ${poolAddress} (${pos.positionId}): pending read failed — claim skipped this cycle (poll backs off ≤1h; exit sweep still credits)`,
+            );
+            return { proceed: false, pendingUsd: null, hasPendingReader: true };
+          }
+          const gate = evaluateHarvestGate(read.netUsd, config);
+          if (!gate.approved) {
             console.warn(
               `[harvest-gate] claim skipped on ${poolAddress} (${pos.positionId}): ${gate.reason}`,
             );
-            return false;
+            return { proceed: false, pendingUsd: read.netUsd, hasPendingReader: true };
           }
-          return true;
+          return { proceed: true, pendingUsd: read.netUsd, hasPendingReader: true };
         });
       }
 
       // One position's full claim cycle: rewards, harvest gate, swap-fee
       // claim, optional accumulation destination, optional auto-compound.
       function claimPositionFees(pos: PositionRecord): Effect.Effect<void, never> {
+        const feeDestination = config.feeDestination ?? "compound";
+        const autoCompoundMode =
+          config.autoCompoundFees === true &&
+          config.paperTrading === false &&
+          feeDestination === "compound";
+        function compoundRebalanceGasCostUsd(): number {
+          return (
+            config.rebalanceGasCostSol * effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd)
+          );
+        }
+        function compoundHeadroomUsdFor(): number {
+          const poolExposureUsd = Array.from(trackedPositions.values())
+            .filter((tracked) => tracked.poolAddress === pos.poolAddress)
+            .reduce((sum, tracked) => sum + Math.max(tracked.currentValueUsd, 0), 0);
+          const openPositionsForHeadroom = Array.from(trackedPositions.values()).map(
+            toRiskPosition,
+          );
+          const portfolioValueUsd = resolveRedeployPortfolioValueUsd(
+            config.paperTrading === true,
+            adapter.hasWallet(),
+            paperCashUsd,
+            lastWalletBalanceUsd,
+            openPositionsForHeadroom,
+          );
+          return compoundAllocationHeadroomUsd({
+            portfolioValueUsd,
+            maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+            poolExposureUsd,
+          });
+        }
+        interface CompoundPrecheckDecision {
+          readonly proceed: boolean;
+          readonly reason: string;
+        }
+        function compoundPrecheck(
+          pendingUsd: number | null,
+          hasPendingReader: boolean,
+          headroomUsd: number,
+        ): CompoundPrecheckDecision {
+          if (!autoCompoundMode) return { proceed: true, reason: "" };
+          if (pos.outOfRangeSince !== null) {
+            return {
+              proceed: false,
+              reason: "position out of range — fees stay pending until in range or exit sweep",
+            };
+          }
+          if (pos.valueMarkKnown === false) {
+            return { proceed: false, reason: "position mark unknown/stale — compounding skipped" };
+          }
+          if (headroomUsd <= 0) {
+            return {
+              proceed: false,
+              reason: "per-pool allocation headroom exhausted — fees stay pending",
+            };
+          }
+          if (hasPendingReader && pendingUsd != null) {
+            const targetUsd = resolveCompoundTargetUsd({
+              netFeesUsd: pendingUsd,
+              headroomUsd,
+            });
+            const gate = evaluateCompoundGate({
+              netFeesUsd: targetUsd,
+              minCompoundFeesUsd: config.minCompoundFeesUsd,
+              compoundGasBufferUsd: config.compoundGasBufferUsd,
+              rebalanceGasCostUsd: compoundRebalanceGasCostUsd(),
+            });
+            if (!gate.approved) {
+              return { proceed: false, reason: gate.reason };
+            }
+          }
+          return { proceed: true, reason: "" };
+        }
+        interface CompoundClaimCheck {
+          readonly skip: boolean;
+          readonly headroomUsd: number;
+        }
+        function maybeSkipCompoundClaim(
+          harvest: HarvestGateCheck,
+        ): Effect.Effect<CompoundClaimCheck, never> {
+          return Effect.gen(function* () {
+            if (!autoCompoundMode) return { skip: false, headroomUsd: 0 };
+            const headroomUsd = compoundHeadroomUsdFor();
+            const precheck = compoundPrecheck(
+              harvest.pendingUsd,
+              harvest.hasPendingReader,
+              headroomUsd,
+            );
+            if (precheck.proceed) return { skip: false, headroomUsd };
+            console.info(
+              `[compound-wait] swap-fee claim skipped on ${pos.poolAddress} (${pos.positionId}) — ${precheck.reason}`,
+            );
+            yield* stampClaimPoll(pos.positionId);
+            return { skip: true, headroomUsd };
+          });
+        }
         // Fire-and-forget platform-fee report; a delivery failure never blocks the cycle.
         function reportCollectedFees(
           poolAddress: string,
@@ -22349,118 +22921,127 @@ export const program = Effect.gen(function* () {
 
         // F3: fee compounding — if AUTO_COMPOUND_FEES is on and the net
         // fees cleared the cost threshold, redeposit them into the same range.
+        // The top-up is capped at the remaining per-pool allocation headroom;
+        // any fees beyond the cap stay in the wallet (already credited).
         function compoundPositionFees(
           poolAddress: string,
           netFeesUsd: number,
           netFeeX: number,
           netFeeY: number,
+          headroomUsd: number,
         ): Effect.Effect<void, never> {
           return Effect.gen(function* () {
             const positionPubKey = pos.positionPubKey;
-            if (!positionPubKey) return;
-            if (config.autoCompoundFees && config.paperTrading === false) {
-              const rebalanceGasCostUsd =
-                config.rebalanceGasCostSol *
-                effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd);
-              const compoundGate = evaluateCompoundGate({
-                netFeesUsd,
-                minCompoundFeesUsd: config.minCompoundFeesUsd,
-                compoundGasBufferUsd: config.compoundGasBufferUsd,
-                rebalanceGasCostUsd,
-              });
-              if (compoundGate.approved) {
-                console.info(
-                  `[compound] Redeeming fees back into ${poolAddress} — ${compoundGate.reason}`,
-                );
-                // Atomic rebalance into the same range with the just-claimed
-                // net fees as top-up, so the claimed fees become new liquidity
-                // in the preserved position (no close+reopen).
-                const topUp = {
-                  amountXAtomic: BigInt(Math.max(Math.trunc(netFeeX), 0)),
-                  amountYAtomic: BigInt(Math.max(Math.trunc(netFeeY), 0)),
-                };
-                const compoundResult =
-                  topUp.amountXAtomic === 0n && topUp.amountYAtomic === 0n
-                    ? null
-                    : yield* adapter
-                        .rebalancePosition(
-                          poolAddress,
-                          positionPubKey,
-                          pos.lowerBinId,
-                          pos.upperBinId,
-                          topUp,
-                          preservedEntryDistribution(pos),
-                        )
-                        .pipe(
-                          Effect.tap((r) =>
-                            Effect.sync(() =>
-                              console.info("Compound rebalance succeeded", {
-                                pool: poolAddress,
-                                position: r.positionPubKey,
-                              }),
-                            ),
-                          ),
-                          Effect.catch((err) => {
-                            console.warn("Compound rebalance failed", {
-                              pool: poolAddress,
-                              err: err instanceof Error ? err.message : String(err),
-                            });
-                            return Effect.succeed(null);
+            if (!positionPubKey || !autoCompoundMode) return;
+            const compoundUsd = resolveCompoundTargetUsd({ netFeesUsd, headroomUsd });
+            const compoundGate = evaluateCompoundGate({
+              netFeesUsd: compoundUsd,
+              minCompoundFeesUsd: config.minCompoundFeesUsd,
+              compoundGasBufferUsd: config.compoundGasBufferUsd,
+              rebalanceGasCostUsd: compoundRebalanceGasCostUsd(),
+            });
+            if (!compoundGate.approved) {
+              console.warn(
+                `[compound] skipped for ${poolAddress} (${pos.positionId}): ${compoundGate.reason}`,
+              );
+              return;
+            }
+            const scale = netFeesUsd > 0 ? compoundUsd / netFeesUsd : 0;
+            console.info(
+              `[compound] Redeeming ${compoundUsd.toFixed(2)} of ${netFeesUsd.toFixed(2)} fees back into ${poolAddress} — ${compoundGate.reason}`,
+            );
+            // Atomic rebalance into the same range with the just-claimed
+            // net fees as top-up, so the claimed fees become new liquidity
+            // in the preserved position (no close+reopen).
+            const topUp = {
+              amountXAtomic: BigInt(Math.max(Math.floor(netFeeX * scale), 0)),
+              amountYAtomic: BigInt(Math.max(Math.floor(netFeeY * scale), 0)),
+            };
+            const compoundResult =
+              topUp.amountXAtomic === 0n && topUp.amountYAtomic === 0n
+                ? null
+                : yield* adapter
+                    .rebalancePosition(
+                      poolAddress,
+                      positionPubKey,
+                      pos.lowerBinId,
+                      pos.upperBinId,
+                      topUp,
+                      preservedEntryDistribution(pos),
+                    )
+                    .pipe(
+                      Effect.tap((r) =>
+                        Effect.sync(() =>
+                          console.info("Compound rebalance succeeded", {
+                            pool: poolAddress,
+                            position: r.positionPubKey,
                           }),
-                        );
-                if (compoundResult) {
-                  if (compoundResult.positionPubKey !== pos.positionId) {
-                    // Defensive re-key (same contract as the atomic rebalance
-                    // path): the identity and its row move with the pubkey.
-                    trackedPositions.delete(pos.positionId);
-                    yield* persist(
-                      `deletePosition ${pos.positionId}`,
-                      db.deletePosition(pos.positionId),
+                        ),
+                      ),
+                      Effect.catch((err) => {
+                        console.warn("Compound rebalance failed", {
+                          pool: poolAddress,
+                          err: err instanceof Error ? err.message : String(err),
+                        });
+                        return Effect.succeed(null);
+                      }),
                     );
-                    pos.positionId = compoundResult.positionPubKey;
-                    trackedPositions.set(pos.positionId, pos);
-                  }
-                  pos.positionPubKey = compoundResult.positionPubKey;
-                  pos.lastRebalanceAt = Date.now();
-                  // Compounded fees become new cost basis; currentValue/highest
-                  // adjust in lockstep so PnL and the trailing stop stay honest
-                  // (see applyCompoundToCostBasis in engine/pnl.ts).
-                  const compounded = applyCompoundToCostBasis({
-                    depositedUsd: pos.depositedUsd,
-                    currentValueUsd: pos.currentValueUsd,
-                    highestValueUsd: pos.highestValueUsd,
-                    compoundedFeesUsd: netFeesUsd,
-                  });
-                  pos.depositedUsd = compounded.depositedUsd;
-                  pos.currentValueUsd = compounded.currentValueUsd;
-                  pos.highestValueUsd = compounded.highestValueUsd;
-                  yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
-                  yield* db
-                    .savePositionEvent({
-                      id: randomUUID(),
-                      poolAddress,
-                      positionPubKey: pos.positionPubKey,
-                      positionId: pos.positionId,
-                      event: "COMPOUND",
-                      valueUsd: netFeesUsd,
-                      feesUsd: null,
-                      price: null,
-                      metadata: {
-                        savingsUsd: compoundGate.savingsUsd,
-                        txSignatures: compoundResult.txSignatures,
-                      },
-                      createdAt: Date.now(),
-                    })
-                    .pipe(Effect.catch(() => Effect.void));
-                  yield* memory
-                    .upsert({
-                      category: "pattern",
-                      content: `Auto-compounded $${netFeesUsd.toFixed(2)} fees into ${poolAddress} (savings $${compoundGate.savingsUsd.toFixed(2)})`,
-                      poolAddress,
-                    })
-                    .pipe(Effect.catch(() => Effect.void));
-                }
+            if (compoundResult) {
+              if (compoundResult.positionPubKey !== pos.positionId) {
+                // Defensive re-key (same contract as the atomic rebalance
+                // path): the identity and its row move with the pubkey.
+                trackedPositions.delete(pos.positionId);
+                yield* persist(
+                  `deletePosition ${pos.positionId}`,
+                  db.deletePosition(pos.positionId),
+                );
+                pos.positionId = compoundResult.positionPubKey;
+                trackedPositions.set(pos.positionId, pos);
               }
+              pos.positionPubKey = compoundResult.positionPubKey;
+              pos.lastRebalanceAt = Date.now();
+              // Compounded fees become new cost basis; currentValue/highest
+              // adjust in lockstep so PnL and the trailing stop stay honest
+              // (see applyCompoundToCostBasis in engine/pnl.ts). Only the
+              // compounded portion joins basis; the uncapped remainder stays
+              // credited to cumulative fees.
+              const compounded = applyCompoundToCostBasis({
+                depositedUsd: pos.depositedUsd,
+                currentValueUsd: pos.currentValueUsd,
+                highestValueUsd: pos.highestValueUsd,
+                compoundedFeesUsd: compoundUsd,
+              });
+              pos.depositedUsd = compounded.depositedUsd;
+              pos.currentValueUsd = compounded.currentValueUsd;
+              pos.highestValueUsd = compounded.highestValueUsd;
+              yield* persist(`savePosition ${pos.positionId}`, db.savePosition(pos));
+              yield* db
+                .savePositionEvent({
+                  id: randomUUID(),
+                  poolAddress,
+                  positionPubKey: pos.positionPubKey,
+                  positionId: pos.positionId,
+                  event: "COMPOUND",
+                  valueUsd: compoundUsd,
+                  feesUsd: null,
+                  price: null,
+                  metadata: {
+                    savingsUsd: compoundGate.savingsUsd,
+                    compoundedFeesUsd: compoundUsd,
+                    deferredFeesUsd: Math.max(netFeesUsd - compoundUsd, 0),
+                    headroomUsd,
+                    txSignatures: compoundResult.txSignatures,
+                  },
+                  createdAt: Date.now(),
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* memory
+                .upsert({
+                  category: "pattern",
+                  content: `Auto-compounded $${compoundUsd.toFixed(2)} fees into ${poolAddress} (savings $${compoundGate.savingsUsd.toFixed(2)})`,
+                  poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
             }
           });
         }
@@ -22476,12 +23057,18 @@ export const program = Effect.gen(function* () {
             // lastFeeClaimAt=now, which would make the ≤1h poll stamp moot
             // (next eligibility = max(interval, poll) = 24h default) and
             // delay the fee claim a full interval whenever rewards claimed.
-            const proceed = yield* checkHarvestGate(pos);
-            if (!proceed) {
+            const harvest = yield* checkHarvestGate(pos);
+            if (!harvest.proceed) {
               yield* stampClaimPoll(pos.positionId);
               return;
             }
             yield* settlePositionRewards(pos);
+            // Auto-compound pre-check: skip the swap-fee claim entirely while
+            // the fees are too small to compound (or the position is out of
+            // range / at its per-pool cap) so they stay pending in the
+            // position instead of being swept to the wallet on every interval.
+            const compoundCheck = yield* maybeSkipCompoundClaim(harvest);
+            if (compoundCheck.skip) return;
             const result = yield* adapter
               .claimFees(
                 poolAddress,
@@ -22545,7 +23132,6 @@ export const program = Effect.gen(function* () {
 
             yield* reportCollectedFees(poolAddress, result);
             yield* alertSvc.recordFeeClaim(poolAddress, netFeesUsdForGates);
-            const feeDestination = config.feeDestination ?? "compound";
             if (feeDestination !== "compound") {
               yield* convertClaimedFees(poolAddress, result, feeDestination, netFeesUsdForGates);
               return;
@@ -22555,6 +23141,7 @@ export const program = Effect.gen(function* () {
               netFeesUsdForGates,
               result.netFeeX,
               result.netFeeY,
+              compoundCheck.headroomUsd,
             );
           }
         });

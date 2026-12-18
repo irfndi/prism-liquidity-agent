@@ -113,6 +113,10 @@ export function dynamicMaxEntrySizeUsd(input: {
   return Math.min(staticMax, dynamicMax);
 }
 
+function validFraction(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0;
+}
+
 export interface EntrySizeInput {
   readonly walletBalanceUsd: number;
   readonly tvlUsd: number;
@@ -121,21 +125,31 @@ export interface EntrySizeInput {
   /** Dust floor; defaults to ENTRY_SIZE_FLOOR_USD ($10). Micro profiles pass
    *  the configured ENTRY_SIZE_FLOOR_USD so the floor follows the profile. */
   readonly floorUsd?: number | undefined;
+  /** Override for ENTRY_SIZE_WALLET_FRACTION (default 0.5). */
+  readonly walletFraction?: number | undefined;
+  /** Override for ENTRY_SIZE_TVL_FRACTION (default 0.005). */
+  readonly tvlFraction?: number | undefined;
 }
 
 /**
- * Conservative base entry size: the tightest of half the wallet balance,
- * 0.5% of pool TVL, and the ceiling (ENTRY_SIZE_CAP_USD by default, or the
- * caller's `maxSizeUsd`), floored at the dust floor — except the floor is
- * itself capped by the wallet/TVL shares, so a wallet that cannot fund the
- * floor sizes at what it CAN fund (often 0) and lets the downstream dust
- * gates reject, instead of fabricating an unfundable $10. The wider
- * redeploy size is computed separately (see computeIdleRedeploySizeUsd)
- * and still re-capped by every risk gate downstream.
+ * Conservative base entry size: the tightest of walletFraction × wallet
+ * balance, tvlFraction × pool TVL, and the ceiling (ENTRY_SIZE_CAP_USD by
+ * default, or the caller's `maxSizeUsd`), floored at the dust floor — except
+ * the floor is itself capped by the wallet/TVL shares, so a wallet that cannot
+ * fund the floor sizes at what it CAN fund (often 0) and lets the downstream
+ * dust gates reject, instead of fabricating an unfundable $10. The wider
+ * redeploy size is computed separately (see computeIdleRedeploySizeUsd) and
+ * still re-capped by every risk gate downstream.
  */
 export function computeEntrySizeUsd(input: EntrySizeInput): number {
-  const walletHalfUsd = input.walletBalanceUsd * ENTRY_SIZE_WALLET_FRACTION;
-  const tvlShareUsd = input.tvlUsd * ENTRY_SIZE_TVL_FRACTION;
+  const walletFraction = validFraction(input.walletFraction)
+    ? input.walletFraction
+    : ENTRY_SIZE_WALLET_FRACTION;
+  const tvlFraction = validFraction(input.tvlFraction)
+    ? input.tvlFraction
+    : ENTRY_SIZE_TVL_FRACTION;
+  const walletHalfUsd = input.walletBalanceUsd * walletFraction;
+  const tvlShareUsd = input.tvlUsd * tvlFraction;
   const maxPositionSize = Math.min(
     walletHalfUsd,
     tvlShareUsd,
@@ -162,8 +176,12 @@ export interface SlotAwareEntrySizeInput {
   readonly maxEntryUsd: number;
   /** Remaining per-pool allocation headroom in USD (optional = unbounded). */
   readonly maxPoolAllocationUsd?: number | null | undefined;
-  /** 0.5% of pool TVL cap in USD (optional = unbounded). */
+  /** Explicit TVL cap in USD (optional = unbounded). Wins over poolTvlUsd × tvlFraction. */
   readonly tvlCapUsd?: number | null | undefined;
+  /** Pool TVL in USD, paired with `tvlFraction` to derive the TVL cap. */
+  readonly poolTvlUsd?: number | null | undefined;
+  /** Override for ENTRY_SIZE_TVL_FRACTION (default 0.005) applied to `poolTvlUsd`. */
+  readonly tvlFraction?: number | undefined;
 }
 
 function finiteNonNegativeOrInfinity(value: number | null | undefined): number {
@@ -236,13 +254,20 @@ export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): nu
   const maxEntry = Math.max(0, input.maxEntryUsd);
   const slotsToFill = resolveSlotsToFill(spendable, remainingSlots, minTicket);
   if (slotsToFill <= 0) return 0;
+  const resolvedTvlCap =
+    input.tvlCapUsd != null
+      ? input.tvlCapUsd
+      : input.poolTvlUsd != null
+        ? input.poolTvlUsd *
+          (validFraction(input.tvlFraction) ? input.tvlFraction : ENTRY_SIZE_TVL_FRACTION)
+        : undefined;
   return resolveEqualSlotSize({
     spendable,
     slotsToFill,
     minTicket,
     maxEntry,
     maxPoolAllocation: finiteNonNegativeOrInfinity(input.maxPoolAllocationUsd),
-    tvlCap: finiteNonNegativeOrInfinity(input.tvlCapUsd),
+    tvlCap: finiteNonNegativeOrInfinity(resolvedTvlCap),
   });
 }
 
@@ -271,6 +296,8 @@ export interface IdleRedeploySizeInput {
   readonly maxPerPoolAllocationPct: number;
   /** IDLE_REDEPLOY_MAX_SIZE_USD — the configured hard ceiling on one redeploy. */
   readonly maxSizeUsd: number;
+  /** Override for ENTRY_SIZE_WALLET_FRACTION (default 0.5). */
+  readonly walletFraction?: number | undefined;
 }
 
 /**
@@ -283,9 +310,12 @@ export interface IdleRedeploySizeInput {
  * widens the CEILING without ever breaching a cap.
  */
 export function computeIdleRedeploySizeUsd(input: IdleRedeploySizeInput): number {
+  const walletFraction = validFraction(input.walletFraction)
+    ? input.walletFraction
+    : ENTRY_SIZE_WALLET_FRACTION;
   return Math.max(
     Math.min(
-      input.idleCapitalUsd * ENTRY_SIZE_WALLET_FRACTION,
+      input.idleCapitalUsd * walletFraction,
       input.portfolioValueUsd * input.maxPerPoolAllocationPct,
       input.maxSizeUsd,
     ),

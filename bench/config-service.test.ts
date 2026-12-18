@@ -505,6 +505,10 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.marketScanRunnerMinFeeApr).toBe(500);
     expect(cfg.marketScanRotationEnabled).toBe(false);
     expect(cfg.marketScanRotationAprMult).toBe(5);
+    expect(cfg.normalLaneRotationEnabled).toBe(false);
+    expect(cfg.normalLaneRotationAprMult).toBe(3);
+    expect(cfg.entrySizeWalletFraction).toBe(0.5);
+    expect(cfg.entrySizeTvlFraction).toBe(0.005);
 
     vi.stubEnv("MARKET_SCAN_ENABLED", "true");
     vi.stubEnv("MARKET_SCAN_TOP_K", "5");
@@ -515,6 +519,10 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     vi.stubEnv("MARKET_SCAN_RUNNER_MIN_FEE_APR", "1000");
     vi.stubEnv("MARKET_SCAN_ROTATION_ENABLED", "true");
     vi.stubEnv("MARKET_SCAN_ROTATION_APR_MULT", "10");
+    vi.stubEnv("NORMAL_LANE_ROTATION_ENABLED", "true");
+    vi.stubEnv("NORMAL_LANE_ROTATION_APR_MULT", "4");
+    vi.stubEnv("ENTRY_SIZE_WALLET_FRACTION", "0.8");
+    vi.stubEnv("ENTRY_SIZE_TVL_FRACTION", "0.01");
     const overridden = await loadConfig();
     expect(overridden.marketScanEnabled).toBe(true);
     expect(overridden.marketScanTopK).toBe(5);
@@ -525,6 +533,10 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(overridden.marketScanRunnerMinFeeApr).toBe(1000);
     expect(overridden.marketScanRotationEnabled).toBe(true);
     expect(overridden.marketScanRotationAprMult).toBe(10);
+    expect(overridden.normalLaneRotationEnabled).toBe(true);
+    expect(overridden.normalLaneRotationAprMult).toBe(4);
+    expect(overridden.entrySizeWalletFraction).toBe(0.8);
+    expect(overridden.entrySizeTvlFraction).toBe(0.01);
   });
 });
 

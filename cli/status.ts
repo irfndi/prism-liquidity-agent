@@ -16,6 +16,7 @@ import {
   type PortfolioSummary,
 } from "./portfolio.js";
 import { loadDailyEquityBaseline } from "../engine/autonomous-runtime.js";
+import { computeCapitalEfficiency, type CapitalEfficiency } from "../engine/capital-efficiency.js";
 import { drawdownPct } from "../engine/sol-equity.js";
 import { createLogger } from "../engine/logger.js";
 import { readLockfile, isProcessAlive, findRunningEngineProcess } from "./lockfile.js";
@@ -133,6 +134,8 @@ export interface StatusJsonOutput {
     approved: number;
   };
   portfolio: PortfolioSummary;
+  /** Deployed/idle capital and slot utilization for the active book. */
+  capitalEfficiency: CapitalEfficiency;
   /**
    * SOL-denominated equity/drawdown twin (null fields = unknown: no live
    * SOL price at query time, or no SOL baseline seeded for today).
@@ -430,6 +433,20 @@ export function solDailyStatusLinesFor(view: SolEquityStatusView): string[] {
   return lines;
 }
 
+function formatCapitalEfficiencyStatusLine(efficiency: CapitalEfficiency): string {
+  const pct = (value: number | null): string => (value === null ? "n/a" : `${value.toFixed(1)}%`);
+  const idle = efficiency.idleCashUsd === null ? "n/a" : `$${efficiency.idleCashUsd.toFixed(2)}`;
+  const largest =
+    efficiency.largestPositionSharePct === null
+      ? "n/a"
+      : `${efficiency.largestPositionSharePct.toFixed(1)}%`;
+  return (
+    `  Capital:     deployed $${efficiency.deployedUsd.toFixed(2)} (${pct(efficiency.deploymentPct)}), ` +
+    `idle cash ${idle}, slots ${efficiency.slotsUsed}/${efficiency.slotsMax} (${pct(efficiency.slotUtilizationPct)}), ` +
+    `largest position ${largest}`
+  );
+}
+
 export const statusCommand = new Command("status")
   .description("Show current agent status for humans and agent runtimes")
   .option("-j, --json", "Output as JSON for agent consumption")
@@ -536,6 +553,13 @@ network; with no stranded settlements it is fully offline.`,
           const pendingClosePositions = activePositions.filter(
             (position) => position.closePendingVerificationAt != null,
           );
+          const capitalEfficiency = computeCapitalEfficiency({
+            positions: activePositions,
+            totalEquityUsd: summary.totalEquityUsd,
+            walletBalanceUsd: summary.walletBalanceUsd,
+            walletKnown: summary.walletKnown,
+            slotsMax: config.maxOpenPositions,
+          });
 
           function loadSnapshotPrices(): Effect.Effect<Map<string, number>> {
             return Effect.gen(function* () {
@@ -576,6 +600,7 @@ network; with no stranded settlements it is fully offline.`,
                 approved: approvedProposals,
               },
               portfolio: summary,
+              capitalEfficiency,
               solEquity: solEquityView,
               positions: toJsonOutput(activePositions, prices, null, null, shadowHedgeByPositionId)
                 .positions,
@@ -684,6 +709,11 @@ network; with no stranded settlements it is fully offline.`,
                 ? [`Wallet:    $${(summary.walletBalanceUsd ?? 0).toFixed(2)}`]
                 : []),
               `Equity:    $${summary.totalEquityUsd.toFixed(2)}`,
+              ...(capitalEfficiency.deploymentPct !== null
+                ? [
+                    `Deployed:  ${capitalEfficiency.deploymentPct.toFixed(1)}% (${capitalEfficiency.slotsUsed}/${capitalEfficiency.slotsMax} slots)`,
+                  ]
+                : []),
               `Fees:      $${summary.totalFeesClaimedUsd.toFixed(2)}`,
               ...(summary.totalRewardsClaimedUsd > 0
                 ? [`Rewards:   $${summary.totalRewardsClaimedUsd.toFixed(2)}`]
@@ -995,6 +1025,7 @@ network; with no stranded settlements it is fully offline.`,
                 walletAddress,
               ),
               ...solDailyStatusLines,
+              formatCapitalEfficiencyStatusLine(capitalEfficiency),
               ...walletErrorStatusLines(effectiveWallet),
               ...entryCapConflicts.map(
                 (conflict) => `  Entry cap:   WARNING — ${formatEntryCapConflict(conflict)}`,
