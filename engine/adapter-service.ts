@@ -66,6 +66,7 @@ import { createLogger } from "./logger.js";
 import { addBoundedSet } from "./bounded-collections.js";
 import { isStableOrSol } from "./market-gate.js";
 import { meteredFetch } from "./wire-meter.js";
+import { recordRpc429Hit } from "./cycle-health.js";
 import {
   appendJitoDontFrontAccount,
   buildCappedPriorityFeeInstructions,
@@ -3683,7 +3684,10 @@ export const makeAdapterLive = (
                 // clears the window; all-legs-cooling fails fast with the
                 // CircuitBreakerOpenError below, preserving every caller's
                 // existing fail-open handling.
-                if (isRateLimitError(err)) endpoint.rateLimitCooldown.trip(err);
+                if (isRateLimitError(err)) {
+                  recordRpc429Hit();
+                  endpoint.rateLimitCooldown.trip(err);
+                }
                 if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                   return Effect.sync(() =>
                     logger.warn("RPC endpoint failed, rotating to next", {

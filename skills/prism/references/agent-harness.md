@@ -39,11 +39,17 @@ top-K, eligible candidates, launch radar, held).
 
 ## MCP tools (`prism mcp`, stdio, DB-backed, no wallet key)
 
-Read-only: `prism_status`, `prism_positions`, `prism_decisions`,
-`prism_policy` (mode + hard caps), `prism_pending_proposals`.
-Write: `prism_propose` (idempotent via `proposalId`).
+Read-only: `prism_status`, `prism_positions`, `prism_decisions` (filters:
+`poolAddress`, `action`, `limit`), `prism_policy`, `prism_pending_proposals`,
+`prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`.
+Write: `prism_propose` (idempotent via `proposalId`, optional `sourceAgent`
+attribution, structured `approved_exists` conflict metadata),
+`prism_feedback` (sanitized GitHub report/draft; submits only with
+`submit: true` and authenticated `gh`).
 **No approve tool** — approval is `prism approve` CLI only, so a loop
-cannot self-approve.
+cannot self-approve. Read-only tools never prune/mutate SQLite; structured
+errors return `isError: true` with `{ ok: false, code, error, remediation,
+instanceId, paperTrading }`.
 
 Harness wiring (stdio command is always `prism mcp`; exclude
 `WALLET_PRIVATE_KEY` from the server env):
@@ -62,7 +68,11 @@ Any other MCP client: launch `prism mcp` as a stdio server with no special
 arguments; it reads the same SQLite DB the daemon uses.
 
 Read-only HTTP fallback (`AGENT_HTTP_PORT`, loopback, GET-only):
-`/health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy`.
+`/health` (heartbeat freshness + DB readability), `/status` (realized PnL
+from SQLite), `/positions`, `/decisions`, `/proposals`, `/diagnostics`,
+`/settlements`, `/config`, `/agent-policy`. Every surface shares the unified
+read model (`instanceId`, `paperTrading`, safety pause, proposals,
+settlements, lastCycle).
 
 ## Safety order on apply
 

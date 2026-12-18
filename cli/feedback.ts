@@ -1,17 +1,32 @@
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
-import { ConfigService, ConfigLive } from "../engine/config-service.js";
-import { DbLive } from "../engine/db-service.js";
-import { FeedbackLive } from "../engine/feedback-service.js";
+import { Effect } from "effect";
+import { ConfigService } from "../engine/config-service.js";
 import {
-  FeedbackService,
+  DbService,
   type AgentFeedback,
   type FeedbackCategory,
   type FeedbackResult,
   type FeedbackSeverity,
 } from "../engine/services.js";
+import { FeedbackService } from "../engine/services.js";
 import { createLogger } from "../engine/logger.js";
-import { getPrismDbPath } from "../engine/paths.js";
+import {
+  GITHUB_FEEDBACK_CATEGORIES,
+  buildGithubFeedbackReport,
+  collectFeedbackDiagnostics,
+  isGithubFeedbackCategory,
+  sanitizeFeedbackText,
+  submitGithubIssue,
+  type FeedbackDiagnosticsBundle,
+  type GithubFeedbackCategory,
+} from "../engine/github-feedback.js";
+import { readHarnessReadModel } from "../engine/harness-read-model.js";
+import {
+  buildCliDbConfigLayer,
+  buildCliFeedbackLayer,
+  loadCliMetaSafe,
+  resolveCliDbPath,
+} from "./runtime.js";
 
 const logger = createLogger("feedback-cli");
 
@@ -33,6 +48,16 @@ function parseCategory(raw: string | undefined, fallback: FeedbackCategory): Fee
   return value as FeedbackCategory;
 }
 
+function parseGithubCategory(raw: string | undefined): GithubFeedbackCategory {
+  const value = (raw ?? "improvement").trim().toLowerCase();
+  if (!isGithubFeedbackCategory(value)) {
+    throw new Error(
+      `Invalid --category '${value}'. Valid for --github: ${GITHUB_FEEDBACK_CATEGORIES.join(", ")}`,
+    );
+  }
+  return value;
+}
+
 function parseSeverity(raw: string | undefined, fallback: FeedbackSeverity): FeedbackSeverity {
   const value = raw ?? fallback;
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
@@ -41,16 +66,6 @@ function parseSeverity(raw: string | undefined, fallback: FeedbackSeverity): Fee
   }
   // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
   return value as FeedbackSeverity;
-}
-
-function buildProgram(): Layer.Layer<FeedbackService | ConfigService, Error, never> {
-  return Layer.merge(
-    Layer.provide(
-      FeedbackLive,
-      Layer.merge(ConfigLive, DbLive(process.env.SQLITE_DB_PATH ?? getPrismDbPath())),
-    ),
-    ConfigLive,
-  );
 }
 
 function formatResult(result: FeedbackResult): string {
@@ -79,14 +94,20 @@ function printResult(result: FeedbackResult): void {
 }
 
 interface SubmitOptions {
-  summary: string;
-  category: string | undefined;
-  severity: string | undefined;
-  details: string | undefined;
-  file: string | string[] | undefined;
+  summary?: string | undefined;
+  category?: string | undefined;
+  severity?: string | undefined;
+  details?: string | undefined;
+  file?: string | string[] | undefined;
+  github?: boolean | undefined;
+  title?: string | undefined;
+  body?: string | undefined;
+  dryRun?: boolean | undefined;
+  json?: boolean | undefined;
+  includeConfig?: boolean | undefined;
 }
 
-function buildFeedback(opts: SubmitOptions): AgentFeedback {
+function buildFeedback(opts: SubmitOptions & { summary: string }): AgentFeedback {
   const relatedFiles: string[] = Array.isArray(opts.file)
     ? opts.file
     : opts.file
@@ -107,7 +128,7 @@ function buildFeedback(opts: SubmitOptions): AgentFeedback {
 }
 
 async function runSubmit(feedback: AgentFeedback): Promise<FeedbackResult> {
-  const program = buildProgram();
+  const program = buildCliFeedbackLayer(resolveCliDbPath());
   return Effect.runPromise(
     Effect.gen(function* () {
       const service = yield* FeedbackService;
@@ -120,25 +141,155 @@ async function runSubmit(feedback: AgentFeedback): Promise<FeedbackResult> {
   });
 }
 
+interface GithubFeedbackEnvelope {
+  readonly ok: true;
+  readonly instanceId: string;
+  readonly paperTrading: boolean;
+  readonly category: GithubFeedbackCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly markdown: string;
+  readonly url: string;
+  readonly prefilledUrl: string;
+  readonly submitted: boolean;
+  readonly mode: "submitted" | "draft" | "gh_unavailable";
+  readonly issueUrl: string | null;
+  readonly reason?: string;
+  readonly diagnostics: FeedbackDiagnosticsBundle;
+}
+
+interface GithubRequestFields {
+  readonly title: string;
+  readonly body: string;
+}
+
+function firstNonEmpty(candidates: ReadonlyArray<string | undefined>): string | undefined {
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed !== undefined && trimmed.length > 0) return trimmed;
+  }
+  return undefined;
+}
+
+function githubRequestFields(opts: SubmitOptions): GithubRequestFields {
+  const firstBodyLine = opts.body?.split("\n")[0];
+  const title = firstNonEmpty([opts.title, firstBodyLine, opts.summary]) ?? "Prism feedback";
+  return { title, body: opts.body ?? opts.details ?? opts.summary ?? "" };
+}
+
+function submissionFor(
+  opts: SubmitOptions,
+  report: { readonly title: string; readonly markdown: string },
+): ReturnType<typeof submitGithubIssue> | null {
+  if (opts.github !== true || opts.dryRun === true) return null;
+  return submitGithubIssue({ title: report.title, markdown: report.markdown });
+}
+
+function buildGithubEnvelope(
+  model: { readonly instanceId: string; readonly paperTrading: boolean },
+  report: ReturnType<typeof buildGithubFeedbackReport>,
+  submission: ReturnType<typeof submitGithubIssue> | null,
+): GithubFeedbackEnvelope {
+  const base = {
+    ok: true as const,
+    instanceId: model.instanceId,
+    paperTrading: model.paperTrading,
+    category: report.category,
+    title: report.title,
+    body: report.body,
+    markdown: report.markdown,
+    url: report.url,
+    prefilledUrl: report.prefilledUrl,
+    submitted: submission?.submitted ?? false,
+    mode: submission?.mode ?? ("draft" as const),
+    issueUrl: submission?.issueUrl ?? null,
+    diagnostics: report.diagnostics,
+  };
+  return submission?.reason !== undefined ? { ...base, reason: submission.reason } : base;
+}
+
+async function runGithubFeedback(opts: SubmitOptions): Promise<GithubFeedbackEnvelope> {
+  const category = parseGithubCategory(opts.category);
+  const { title, body } = githubRequestFields(opts);
+  const dbPath = resolveCliDbPath();
+  const layer = buildCliDbConfigLayer(dbPath);
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* DbService;
+      const config = yield* ConfigService;
+      const model = yield* readHarnessReadModel({ db, config, dbPath, decisionLimit: 5 });
+      const diagnostics = collectFeedbackDiagnostics({
+        model,
+        config,
+        includeConfig: opts.includeConfig === true,
+      });
+      const report = buildGithubFeedbackReport({ category, title, body, diagnostics });
+      const submission = submissionFor(opts, report);
+      return buildGithubEnvelope(model, report, submission);
+    }).pipe(Effect.provide(layer)),
+  );
+}
+
+function printGithubFeedback(envelope: GithubFeedbackEnvelope): void {
+  console.log(envelope.markdown);
+  console.log("");
+  console.log(`Pre-filled GitHub issue URL: ${envelope.url}`);
+  if (envelope.submitted && envelope.issueUrl !== null) {
+    console.log(`Created issue: ${envelope.issueUrl}`);
+    return;
+  }
+  if (envelope.mode === "gh_unavailable") {
+    console.log(
+      `Not submitted: ${envelope.reason ?? "gh CLI unavailable or unauthenticated"} (draft shown above).`,
+    );
+    return;
+  }
+  if (envelope.reason !== undefined) {
+    console.log(`Not submitted: ${envelope.reason} (draft shown above).`);
+    return;
+  }
+  console.log("Preview only — pass --github to submit when the gh CLI is authenticated.");
+}
+
 export const feedbackCommand = new Command("feedback")
   .description("Submit or manage agent feedback (friction, suggestions, observations, praise)")
   .argument("[summary]", "One-line summary when no subcommand is used")
+  .option(
+    "--github",
+    "Build a sanitized GitHub issue report; submit via gh when installed + authenticated",
+  )
+  .option(
+    "-c, --category <category>",
+    "Cloud: friction|suggestion|observation|praise · --github: bug|improvement|profitability|ux|ax",
+  )
+  .option("--title <title>", "GitHub issue title (defaults to summary / first body line)")
+  .option("--body <body>", "GitHub issue description")
+  .option("--dry-run", "Preview only — never submit even when --github is passed")
+  .option("--json", "Emit the sanitized report as JSON")
+  .option("--include-config", "Include a sanitized non-secret config summary")
+  .option("-s, --severity <severity>", "low | medium | high (cloud feedback)", "medium")
+  .option("-d, --details <details>", "Full description of the feedback")
   .addHelpText(
     "after",
     `\nExamples:
   $ prism feedback "The install process requires manual Bun install" --category friction
   $ prism feedback "Add --yes flag to skip setup prompts" --category suggestion
-  $ prism feedback "Scan cycle is 30s on first run" --category observation
+  $ prism feedback --github --category bug --title "Status JSON leaks logs" --body "..." --dry-run --json
+  $ prism feedback --github --category improvement --title "..." --body "..."  # submits when gh is authenticated
   $ prism feedback status
   $ prism feedback list
   $ prism feedback disable
+
+GitHub issues are sanitized first: API keys, URLs with query tokens/userinfo,
+wallet private keys/pubkeys/addresses, exact USD balances, and local
+usernames/home paths (~) are redacted before preview or submission.
 
 Environment:
   PRISM_API_URL             Cloud feedback endpoint override
   PRISM_FEEDBACK_OPT_OUT    Set to 'true' to disable automatic feedback
 
-Feedback requires a registered Prism account. Submissions are stored in the
-Prism Cloud D1 feedback store, with local storage used only during an outage.`,
+Cloud feedback requires a registered Prism account. GitHub issue reporting
+works locally with no account; submission uses the authenticated gh CLI.`,
   );
 
 feedbackCommand
@@ -164,7 +315,7 @@ feedbackCommand
   .command("status")
   .description("Show this agent's feedback history and rate-limit state")
   .action(async () => {
-    const program = buildProgram();
+    const program = buildCliFeedbackLayer(resolveCliDbPath());
     await Effect.runPromise(
       Effect.gen(function* () {
         const feedback = yield* FeedbackService;
@@ -190,7 +341,7 @@ feedbackCommand
   .command("list")
   .description("Alias for 'status'")
   .action(async () => {
-    const program = buildProgram();
+    const program = buildCliFeedbackLayer(resolveCliDbPath());
     await Effect.runPromise(
       Effect.gen(function* () {
         const feedback = yield* FeedbackService;
@@ -211,7 +362,7 @@ feedbackCommand
   .command("disable")
   .description("Disable automatic feedback for this agent")
   .action(async () => {
-    const program = buildProgram();
+    const program = buildCliFeedbackLayer(resolveCliDbPath());
     await Effect.runPromise(
       Effect.gen(function* () {
         const feedback = yield* FeedbackService;
@@ -225,7 +376,7 @@ feedbackCommand
   .command("enable")
   .description("Re-enable automatic feedback for this agent")
   .action(async () => {
-    const program = buildProgram();
+    const program = buildCliFeedbackLayer(resolveCliDbPath());
     await Effect.runPromise(
       Effect.gen(function* () {
         const feedback = yield* FeedbackService;
@@ -235,13 +386,112 @@ feedbackCommand
     );
   });
 
-// Default action: if `prism feedback "summary"` is run, behave like `submit`.
-feedbackCommand.action(async (summary: string | undefined, opts: SubmitOptions) => {
+function isGithubFeedbackInvocation(opts: SubmitOptions): boolean {
+  const category = opts.category?.trim().toLowerCase();
+  return (
+    opts.github === true ||
+    opts.dryRun === true ||
+    opts.title !== undefined ||
+    opts.body !== undefined ||
+    opts.includeConfig === true ||
+    (category !== undefined && isGithubFeedbackCategory(category))
+  );
+}
+
+function errorMessage(error: Error | string): string {
+  return error instanceof Error ? error.message : error;
+}
+
+async function failGithubFeedback(opts: SubmitOptions, error: Error | string): Promise<void> {
+  const message = sanitizeFeedbackText(errorMessage(error));
+  if (opts.json === true) {
+    const meta = await loadCliMetaSafe();
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          instanceId: meta.instanceId,
+          paperTrading: meta.paperTrading,
+          code: "feedback_error",
+          error: message,
+          remediation:
+            "Check --category (bug|improvement|profitability|ux|ax) and the local database path (SQLITE_DB_PATH).",
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.error(`✗ GitHub feedback failed: ${message}`);
+  }
+  process.exitCode = 1;
+}
+
+async function runGithubFeedbackCommand(
+  summary: string | undefined,
+  opts: SubmitOptions,
+): Promise<void> {
+  try {
+    const envelope = await runGithubFeedback({ ...opts, summary });
+    if (opts.json === true) {
+      console.log(JSON.stringify(envelope, null, 2));
+    } else {
+      printGithubFeedback(envelope);
+    }
+  } catch (error) {
+    await failGithubFeedback(opts, error instanceof Error ? error : String(error));
+  }
+}
+
+async function runCloudFeedbackJson(result: FeedbackResult): Promise<void> {
+  const meta = await loadCliMetaSafe();
+  const base = {
+    ok: result.kind !== "error",
+    instanceId: meta.instanceId,
+    paperTrading: meta.paperTrading,
+    result,
+  };
+  if (result.kind === "error") {
+    console.log(
+      JSON.stringify(
+        {
+          ...base,
+          code: "feedback_error",
+          error: result.error,
+          remediation: "Run prism login or check network/PRISM_API_URL.",
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  console.log(JSON.stringify(base, null, 2));
+}
+
+async function runCloudFeedbackCommand(
+  summary: string | undefined,
+  opts: SubmitOptions,
+): Promise<void> {
   if (summary === undefined) {
     feedbackCommand.help();
     process.exitCode = 1;
     return;
   }
   const result = await runSubmit(buildFeedback({ ...opts, summary }));
-  printResult(result);
+  if (opts.json === true) {
+    await runCloudFeedbackJson(result);
+  } else {
+    printResult(result);
+  }
+}
+
+// Default action: if `prism feedback "summary"` is run, behave like `submit`;
+// with --github build/submit the sanitized GitHub issue report.
+feedbackCommand.action(async (summary: string | undefined, opts: SubmitOptions) => {
+  if (isGithubFeedbackInvocation(opts)) {
+    await runGithubFeedbackCommand(summary, opts);
+    return;
+  }
+  await runCloudFeedbackCommand(summary, opts);
 });

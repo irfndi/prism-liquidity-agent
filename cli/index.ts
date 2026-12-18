@@ -2,7 +2,7 @@
 import "../engine/load-env.js";
 import { Command } from "commander";
 import { getCurrentVersion } from "../engine/version.js";
-import { installOutputRedaction } from "../engine/logger.js";
+import { installOutputRedaction, setLoggerConsoleTarget } from "../engine/logger.js";
 
 installOutputRedaction();
 
@@ -180,6 +180,7 @@ const GROUPS: readonly CommandGroup[] = [
       {
         name: "feedback",
         args: "[summary]",
+        options: true,
         description:
           "Submit or manage agent feedback (friction, suggestions, observations, praise)",
       },
@@ -325,6 +326,18 @@ const GROUPS: readonly CommandGroup[] = [
       },
     ],
     load: exported(async () => [(await import("./audit-replay.js")).auditReplayCommand]),
+  },
+  {
+    tokens: ["audit-ledger"],
+    stubs: [
+      {
+        name: "audit-ledger",
+        options: true,
+        description:
+          "Read-only ledger audit: PnL identity drift, rent provenance + rule attribution. Exits 1 on drift.",
+      },
+    ],
+    load: exported(async () => [(await import("./audit-ledger.js")).auditLedgerCommand]),
   },
   {
     tokens: ["scan-diag"],
@@ -622,7 +635,12 @@ Exit codes: 0 = ok · 1 = failure (doctor: any FAIL) · 2 = update applied,
 restart required.`,
   );
 
-const selected = selectGroup(process.argv.slice(2));
+const cliArgs = process.argv.slice(2);
+if (cliArgs.includes("--json") || cliArgs.includes("-j")) {
+  setLoggerConsoleTarget("stderr");
+}
+
+const selected = selectGroup(cliArgs);
 for (const group of GROUPS) {
   if (selected === "all" || selected === group) {
     await group.load(program);
@@ -654,7 +672,9 @@ try {
         message: err instanceof Error ? err.message : String(err),
       }),
     );
-  } else if (err instanceof Error && err.message.length > 0) {
+  } else if (!(err instanceof Error)) {
+    console.error(String(err));
+  } else if (err.name !== "CommanderError" && err.message.length > 0) {
     console.error(`error: ${err.message}`);
   }
   process.exit(1);

@@ -309,6 +309,11 @@ import {
 } from "./support-range.js";
 import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "./config-conflicts.js";
 import {
+  CYCLE_HEALTH_METADATA_KEY,
+  serializeCycleHealth,
+  takeRpc429Count,
+} from "./cycle-health.js";
+import {
   AdapterService,
   StrategyService,
   MemoryService,
@@ -2397,9 +2402,10 @@ function buildAgentStateLayer(): Layer.Layer<AgentStateService, never, never> {
 function resolveHttpLayer(
   cfg: AppConfig | undefined,
   agentStateLayer: Layer.Layer<AgentStateService, never, never>,
+  dbLayer: Layer.Layer<DbService, never, never>,
 ): Layer.Layer<HttpStatusServerService, never, never> {
   if (cfg && cfg.agentHttpPort > 0) {
-    return Layer.provide(HttpStatusServerLive(cfg), agentStateLayer);
+    return Layer.provide(HttpStatusServerLive(cfg), Layer.merge(agentStateLayer, dbLayer));
   }
   return Layer.succeed(HttpStatusServerService, {
     start: () => Effect.void,
@@ -2455,7 +2461,7 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
 
   const agentStateLayer = buildAgentStateLayer();
 
-  const httpLayer = resolveHttpLayer(cfg, agentStateLayer);
+  const httpLayer = resolveHttpLayer(cfg, agentStateLayer, dbLayer);
 
   const merged13 = Layer.merge(merged11f, agentStateLayer);
   const merged15 = Layer.merge(merged13, httpLayer);
@@ -10522,6 +10528,9 @@ export const program = Effect.gen(function* () {
         ? Math.max(paperCashUsd, 0)
         : lastWalletBalanceUsd;
       const reportedLockedRentUsd = config.paperTrading ? paperRentLockedUsd : 0;
+      const realizedPnlUsd = yield* db.getRealizedPnlTotal !== undefined
+        ? db.getRealizedPnlTotal().pipe(Effect.catch(() => Effect.succeed(0)))
+        : Effect.succeed(0);
 
       yield* agentState.updateSnapshot({
         scanCount,
@@ -10529,7 +10538,7 @@ export const program = Effect.gen(function* () {
         portfolio: {
           totalValueUsd: reportedWalletBalanceUsd + reportedLockedRentUsd + positionsValueUsd,
           unrealizedPnlUsd,
-          realizedPnlUsd: 0,
+          realizedPnlUsd,
           openPositions: trackedPositions.size,
           maxPositions: config.maxOpenPositions,
           walletBalanceUsd: reportedWalletBalanceUsd,
@@ -10551,6 +10560,29 @@ export const program = Effect.gen(function* () {
           lastProposalAt,
         },
       });
+    });
+
+  /** Persist the per-cycle heartbeat consumed by every harness status surface. */
+  const persistCycleHealth = (cycle: AgentCycle): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      const reportedWalletBalanceUsd = config.paperTrading
+        ? Math.max(paperCashUsd, 0)
+        : lastWalletBalanceUsd;
+      const sol = effectiveSolPriceForEquity();
+      yield* persistMetadataIfSupported(
+        db,
+        CYCLE_HEALTH_METADATA_KEY,
+        serializeCycleHealth({
+          timestamp: Date.now(),
+          budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
+          rpc429s: takeRpc429Count(),
+          scanCount,
+          walletBalanceUsd: Number.isFinite(reportedWalletBalanceUsd)
+            ? reportedWalletBalanceUsd
+            : null,
+          solPriceUsd: sol !== null && Number.isFinite(sol) ? sol : null,
+        }),
+      );
     });
 
   // ─── Idle-capital auto-redeploy pass (opt-in) ─────────────────────────────
@@ -12923,8 +12955,8 @@ export const program = Effect.gen(function* () {
       );
       const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
-        entrySizeFloorUsd: config.entrySizeFloorUsd,
         minEntrySizeUsd: config.minEntrySizeUsd,
+        entrySizeFloorUsd,
         minEntrySizePct: config.minEntrySizePct,
         maxOpenPositions: config.maxOpenPositions,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
@@ -13307,6 +13339,7 @@ export const program = Effect.gen(function* () {
           );
         }
       }
+      yield* persistCycleHealth(cycle);
       scanCount += 1;
       yield* refreshAgentState();
     });
@@ -13501,6 +13534,7 @@ export const program = Effect.gen(function* () {
         yield* scheduleRaydiumPaperRefresh(Date.now());
         yield* scheduleOrcaPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
+        yield* persistCycleHealth(cycle);
         return;
       }
 

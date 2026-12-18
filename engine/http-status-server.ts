@@ -1,16 +1,27 @@
 import { Effect, Layer } from "effect";
-import { createLogger } from "./logger.js";
+import { createLogger, redactSecrets } from "./logger.js";
 import type { AgentStateApi } from "./services.js";
-import { AgentStateService, HttpStatusServerService, type JsonValue } from "./services.js";
+import {
+  AgentStateService,
+  DbService,
+  HttpStatusServerService,
+  type DbApi,
+  type JsonValue,
+} from "./services.js";
 import type { AppConfig } from "./config-service.js";
 import type { PrismStateSnapshot } from "./state-service.js";
+import type { HarnessProposalSummary, HarnessReadModel } from "./harness-read-model.js";
+import { readHarnessReadModel } from "./harness-read-model.js";
 import { getCurrentVersion } from "./version.js";
+import { getPrismDbPath } from "./paths.js";
+import { computeCapitalEfficiency } from "./capital-efficiency.js";
 
 /**
  * Read-only loopback status API (GET /health, /status, /positions,
- * /decisions, /config, /agent-policy). Writes moved to the DB-backed
- * proposal queue: `prism propose|approve` (CLI) and `prism mcp` — this
- * server never mutates. Binds 127.0.0.1 only; reads rely on loopback trust.
+ * /decisions, /proposals, /diagnostics, /settlements, /config, /agent-policy).
+ * Writes moved to the DB-backed proposal queue: `prism propose|approve` (CLI)
+ * and `prism mcp` — this server never mutates. Binds 127.0.0.1 only; reads
+ * rely on loopback trust.
  */
 const logger = createLogger("HttpStatusServer");
 
@@ -61,16 +72,6 @@ function isAllowedOriginHeader(origin: string | null): boolean {
     return false;
   }
 }
-
-/** Open liveness probe body. */
-function buildHealthResponse(snapshot: PrismStateSnapshot): Response {
-  return Response.json({
-    ok: true,
-    uptimeMs: Date.now() - snapshot.programStartTime,
-    version: getCurrentVersion(),
-  });
-}
-
 /** Parse the /decisions limit query param, clamped to [0, 100]. */
 function parseDecisionsLimit(rawLimit: string | null): number {
   const parsed = parseInt(rawLimit ?? "10", 10);
@@ -78,70 +79,390 @@ function parseDecisionsLimit(rawLimit: string | null): number {
   return Math.min(Math.max(0, sane), 100);
 }
 
-function statusResponse(snapshot: PrismStateSnapshot): Response {
-  return Response.json({
-    uptimeMs: Date.now() - snapshot.programStartTime,
-    scanCount: snapshot.scanCount,
-    lastCycleAt: snapshot.lastCycleAt,
-    portfolio: snapshot.portfolio,
-  });
-}
-
-function positionsResponse(snapshot: PrismStateSnapshot, pool: string | null): Response {
-  const positions = pool
-    ? snapshot.positions.filter((p) => p.poolAddress === pool)
-    : snapshot.positions;
-  return Response.json({ positions });
-}
-
-function decisionsResponse(
-  snapshot: PrismStateSnapshot,
-  pool: string | null,
-  limit: number,
-): Response {
-  const decisions = pool
-    ? snapshot.recentDecisions.filter((d) => d.poolAddress === pool)
-    : snapshot.recentDecisions;
-  return Response.json({ decisions: decisions.slice(0, limit) });
-}
-
 /** Shared JSON error envelope: every non-2xx route response has the same shape. */
 function jsonErrorResponse(status: number, error: string, message: string): Response {
-  return new Response(JSON.stringify({ error, message }), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+  return new Response(
+    JSON.stringify({ ok: false, code: error, error, message: redactSecrets(message) }),
+    {
+      status,
+      headers: { "Content-Type": "application/json" },
+    },
+  );
 }
+
+export type ReadModelProvider = (options?: {
+  readonly decisionLimit?: number;
+}) => Effect.Effect<HarnessReadModel, Error>;
+
+export interface HttpStatusServerDeps {
+  readonly readModel?: ReadModelProvider | undefined;
+  readonly db?: DbApi | undefined;
+}
+
+function mapProposalSummary(p: {
+  readonly proposalId: string;
+  readonly poolAddress: string;
+  readonly action: HarnessProposalSummary["action"];
+  readonly confidence: number;
+  readonly source: HarnessProposalSummary["source"];
+  readonly sourceAgent?: string | undefined;
+  readonly proposedAt: number;
+  readonly expiresAt: number;
+  readonly status: HarnessProposalSummary["status"];
+}): HarnessProposalSummary {
+  const base: HarnessProposalSummary = {
+    proposalId: p.proposalId,
+    poolAddress: p.poolAddress,
+    action: p.action,
+    confidence: p.confidence,
+    source: p.source,
+    proposedAt: new Date(p.proposedAt).toISOString(),
+    expiresAt: new Date(p.expiresAt).toISOString(),
+    status: p.status,
+  };
+  return p.sourceAgent !== undefined ? { ...base, sourceAgent: p.sourceAgent } : base;
+}
+
+function readModelInput(
+  config: AppConfig,
+  db: DbApi,
+  dbPath: string,
+  decisionLimit?: number,
+): Parameters<typeof readHarnessReadModel>[0] {
+  const base = { db, config, dbPath };
+  return decisionLimit !== undefined ? { ...base, decisionLimit } : base;
+}
+
+const EMPTY_FALLBACK_PORTFOLIO = {
+  totalValueUsd: 0,
+  unrealizedPnlUsd: 0,
+  walletBalanceUsd: 0,
+  realizedPnlUsd: 0,
+  openPositions: 0,
+} as const;
 
 export class HttpStatusServer {
   private server: ReturnType<typeof Bun.serve> | null = null;
+  private readonly readModel: ReadModelProvider | undefined;
 
   constructor(
     private readonly config: AppConfig,
     private readonly state: AgentStateApi,
-  ) {}
-
-  private readEndpointResponse(url: URL, snapshot: PrismStateSnapshot): Response | null {
-    if (url.pathname === "/status") {
-      return statusResponse(snapshot);
+    deps: HttpStatusServerDeps = {},
+  ) {
+    if (deps.readModel !== undefined) {
+      this.readModel = deps.readModel;
+      return;
     }
+    if (deps.db !== undefined) {
+      const db = deps.db;
+      const dbPath =
+        this.config.sqliteDbPath.trim() !== ""
+          ? this.config.sqliteDbPath
+          : (process.env.SQLITE_DB_PATH ?? getPrismDbPath());
+      this.readModel = (options) =>
+        readHarnessReadModel(readModelInput(this.config, db, dbPath, options?.decisionLimit));
+      return;
+    }
+    this.readModel = undefined;
+  }
+
+  private readModelEffect(options?: {
+    readonly decisionLimit?: number;
+  }): Effect.Effect<HarnessReadModel, Error> | null {
+    if (this.readModel === undefined) return null;
+    return this.readModel(options);
+  }
+
+  /** Snapshot-derived fallback for unit constructions without a DB provider. */
+  private fallbackModel(snapshot: PrismStateSnapshot): HarnessReadModel {
+    const pendingProposals = snapshot.pendingProposals ?? [];
+    const recentDecisions = snapshot.recentDecisions ?? [];
+    const portfolio = snapshot.portfolio ?? EMPTY_FALLBACK_PORTFOLIO;
+    const totalValueUsd = portfolio.totalValueUsd;
+    const unrealizedPnlUsd = portfolio.unrealizedPnlUsd;
+    const walletBalanceUsd = portfolio.walletBalanceUsd;
+    const realizedPnlUsd = portfolio.realizedPnlUsd;
+    const openPositions = portfolio.openPositions;
+    const lastCycleAt = snapshot.lastCycleAt ?? null;
+    const scanCount = snapshot.scanCount ?? 0;
+    const cycleTimestamp = lastCycleAt === null ? null : new Date(lastCycleAt).toISOString();
+    return {
+      ok: true,
+      instanceId: `snapshot:${this.config.paperTrading ? "paper" : "live"}:${this.config.agentInstanceId}`,
+      paperTrading: this.config.paperTrading,
+      running: lastCycleAt !== null,
+      stale: false,
+      dbPath: "",
+      timestamp: new Date().toISOString(),
+      proposals: {
+        mode: this.config.agentProposalMode,
+        pending: pendingProposals.filter((p) => p.status === "pending").length,
+        approved: pendingProposals.filter((p) => p.status === "approved").length,
+        pendingSummary: pendingProposals
+          .filter((p) => p.status === "pending")
+          .map(mapProposalSummary),
+      },
+      portfolio: {
+        totalDepositedUsd: 0,
+        totalCurrentValueUsd: totalValueUsd,
+        totalUnrealizedPnlUsd: unrealizedPnlUsd,
+        totalUnrealizedPnlPct: 0,
+        totalFeesClaimedUsd: 0,
+        totalRewardsClaimedUsd: 0,
+        positionCount: openPositions,
+        walletBalanceUsd,
+        totalEquityUsd: totalValueUsd,
+        walletKnown: true,
+        realizedPnlUsd,
+        netIfClosedUsd: realizedPnlUsd + unrealizedPnlUsd,
+      },
+      capitalEfficiency: computeCapitalEfficiency({
+        positions: [],
+        totalEquityUsd: totalValueUsd,
+        walletBalanceUsd,
+        walletKnown: true,
+        slotsMax: this.config.maxOpenPositions,
+      }),
+      solEquity: {
+        priceUsd: null,
+        equitySol: null,
+        baselineDay: null,
+        baselineSol: null,
+        dailyDrawdownPctSol: null,
+        gateEnabled: false,
+        maxDailyDrawdownPctSol: 0,
+      },
+      positions: [],
+      recentDecisions: recentDecisions.map((d) => ({
+        timestamp: new Date(d.timestamp).toISOString(),
+        cycleId: d.cycleId,
+        action: d.action,
+        pool: d.poolAddress,
+        poolAddress: d.poolAddress,
+        confidence: d.confidence,
+        reasoning: d.reasoning,
+        executed: d.executed,
+        paperTrading: this.config.paperTrading,
+        positionId: null,
+        error: null,
+        ruleIds: [],
+      })),
+      diagnostics: [],
+      safetyPause: null,
+      settlements: { pendingCount: 0, pendingNotionalUsd: 0, totalCount: 0 },
+      lastCycle: {
+        timestamp: cycleTimestamp,
+        timestampMs: lastCycleAt,
+        budgetSkipped: 0,
+        rpc429s: 0,
+        stale: false,
+        staleAfterMs: Math.max((this.config.scanIntervalMs ?? 600_000) * 2, 60_000),
+        scanCount,
+        source: lastCycleAt === null ? "none" : "heartbeat",
+      },
+      managedPools: [],
+      autonomous: {
+        mode: this.config.autonomousTokenMode,
+        walletAddress: null,
+        agentInstanceId: this.config.agentInstanceId,
+        candidates: [],
+        operations: [],
+        settlements: [],
+        safetyPause: null,
+      },
+      realizedPnlUsd,
+      netIfClosedUsd: realizedPnlUsd + unrealizedPnlUsd,
+    };
+  }
+
+  private async resolveModel(
+    snapshot: PrismStateSnapshot,
+    options?: { readonly decisionLimit?: number },
+  ): Promise<HarnessReadModel> {
+    const provider = this.readModelEffect(options);
+    if (provider === null) return this.fallbackModel(snapshot);
+    return Effect.runPromise(provider);
+  }
+
+  private async healthResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    try {
+      const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
+      const healthy = !model.lastCycle.stale;
+      return Response.json({
+        ok: healthy,
+        healthy,
+        dbReadable: true,
+        stale: model.lastCycle.stale,
+        uptimeMs: Date.now() - snapshot.programStartTime,
+        version: getCurrentVersion(),
+        instanceId: model.instanceId,
+        paperTrading: model.paperTrading,
+        running: model.running,
+        lastCycle: model.lastCycle,
+        safetyPause: model.safetyPause,
+        ...(this.readModel === undefined ? { source: "snapshot" } : { source: "db" }),
+      });
+    } catch (error) {
+      return Response.json(
+        {
+          ok: false,
+          healthy: false,
+          dbReadable: false,
+          stale: null,
+          error: error instanceof Error ? error.message : String(error),
+          version: getCurrentVersion(),
+        },
+        { status: 503 },
+      );
+    }
+  }
+
+  private async statusResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.resolveModel(snapshot, { decisionLimit: 20 });
+    const legacyPortfolio = {
+      ...model.portfolio,
+      totalValueUsd: model.portfolio.totalEquityUsd,
+      unrealizedPnlUsd: model.portfolio.totalUnrealizedPnlUsd,
+      realizedPnlUsd: model.realizedPnlUsd,
+      openPositions: model.positions.length,
+      maxPositions: this.config.maxOpenPositions,
+      walletBalanceUsd: model.portfolio.walletBalanceUsd ?? 0,
+    };
+    return Response.json({
+      ...model,
+      uptimeMs: Date.now() - snapshot.programStartTime,
+      scanCount: snapshot.scanCount,
+      lastCycleAt: snapshot.lastCycleAt,
+      portfolio: legacyPortfolio,
+    });
+  }
+
+  private async positionsResponse(
+    snapshot: PrismStateSnapshot,
+    pool: string | null,
+  ): Promise<Response> {
+    if (this.readModel === undefined) {
+      const positions = pool
+        ? snapshot.positions.filter((p) => p.poolAddress === pool)
+        : snapshot.positions;
+      return Response.json({ ok: true, positions });
+    }
+    const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
+    const positions =
+      pool !== null ? model.positions.filter((p) => p.poolAddress === pool) : model.positions;
+    return Response.json({
+      ok: true,
+      instanceId: model.instanceId,
+      paperTrading: model.paperTrading,
+      positions,
+    });
+  }
+
+  private async decisionsResponse(
+    snapshot: PrismStateSnapshot,
+    pool: string | null,
+    limit: number,
+  ): Promise<Response> {
+    if (this.readModel === undefined) {
+      const decisions = pool
+        ? snapshot.recentDecisions.filter((d) => d.poolAddress === pool)
+        : snapshot.recentDecisions;
+      return Response.json({ decisions: decisions.slice(0, limit) });
+    }
+    const model = await this.resolveModel(snapshot, { decisionLimit: Math.max(1, limit) });
+    const decisions =
+      pool !== null
+        ? model.recentDecisions.filter((d) => d.poolAddress === pool)
+        : model.recentDecisions;
+    return Response.json({
+      ok: true,
+      instanceId: model.instanceId,
+      paperTrading: model.paperTrading,
+      decisions: decisions.slice(0, limit),
+    });
+  }
+
+  private async proposalsResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
+    return Response.json({
+      ok: true,
+      instanceId: model.instanceId,
+      paperTrading: model.paperTrading,
+      mode: model.proposals.mode,
+      pending: model.proposals.pending,
+      approved: model.proposals.approved,
+      pendingSummary: model.proposals.pendingSummary,
+      proposals: model.proposals.pendingSummary,
+    });
+  }
+
+  private async diagnosticsResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
+    return Response.json({
+      ok: true,
+      instanceId: model.instanceId,
+      paperTrading: model.paperTrading,
+      stale: model.stale,
+      safetyPause: model.safetyPause,
+      diagnostics: model.diagnostics,
+      lastCycle: model.lastCycle,
+    });
+  }
+
+  private async settlementsResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
+    return Response.json({
+      ok: true,
+      instanceId: model.instanceId,
+      paperTrading: model.paperTrading,
+      summary: model.settlements,
+      settlements: model.autonomous.settlements,
+    });
+  }
+
+  private staticEndpointResponse(url: URL, snapshot: PrismStateSnapshot): Response | null {
+    if (url.pathname === "/config") return Response.json(sanitizeConfig(this.config));
+    if (url.pathname === "/agent-policy") return Response.json(snapshot.agentPolicy);
+    return null;
+  }
+
+  private async dynamicEndpointResponse(
+    url: URL,
+    snapshot: PrismStateSnapshot,
+  ): Promise<Response | null> {
+    if (url.pathname === "/status") return this.statusResponse(snapshot);
     if (url.pathname === "/positions") {
-      return positionsResponse(snapshot, url.searchParams.get("pool"));
+      return this.positionsResponse(snapshot, url.searchParams.get("pool"));
     }
     if (url.pathname === "/decisions") {
-      return decisionsResponse(
+      return this.decisionsResponse(
         snapshot,
         url.searchParams.get("pool"),
         parseDecisionsLimit(url.searchParams.get("limit")),
       );
     }
-    if (url.pathname === "/config") {
-      return Response.json(sanitizeConfig(this.config));
-    }
-    if (url.pathname === "/agent-policy") {
-      return Response.json(snapshot.agentPolicy);
-    }
+    if (url.pathname === "/proposals") return this.proposalsResponse(snapshot);
+    if (url.pathname === "/diagnostics") return this.diagnosticsResponse(snapshot);
+    if (url.pathname === "/settlements") return this.settlementsResponse(snapshot);
     return null;
+  }
+
+  private async readEndpointResponse(
+    url: URL,
+    snapshot: PrismStateSnapshot,
+  ): Promise<Response | null> {
+    try {
+      const staticResponse = this.staticEndpointResponse(url, snapshot);
+      if (staticResponse !== null) return staticResponse;
+      return await this.dynamicEndpointResponse(url, snapshot);
+    } catch (error) {
+      return jsonErrorResponse(
+        503,
+        "read_model_unavailable",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
   }
 
   private routeFetch(request: Request, url: URL): Effect.Effect<Response, never> {
@@ -150,15 +471,14 @@ export class HttpStatusServer {
     }
     // Snapshot loads lazily: 400/404/405 paths never touch engine state.
     return this.state.getSnapshot().pipe(
-      Effect.map((snapshot: PrismStateSnapshot) => {
+      Effect.flatMap((snapshot: PrismStateSnapshot) => {
         if (url.pathname === "/health") {
-          return buildHealthResponse(snapshot);
+          return Effect.promise(() => this.healthResponse(snapshot));
         }
-        const readResponse = this.readEndpointResponse(url, snapshot);
-        if (readResponse !== null) {
-          return readResponse;
-        }
-        return jsonErrorResponse(404, "not_found", "Not found");
+        return Effect.promise(async () => {
+          const response = await this.readEndpointResponse(url, snapshot);
+          return response ?? jsonErrorResponse(404, "not_found", "Not found");
+        });
       }),
     );
   }
@@ -232,12 +552,19 @@ export class HttpStatusServer {
 
 export function HttpStatusServerLive(
   config: AppConfig,
-): Layer.Layer<HttpStatusServerService, never, AgentStateService> {
+): Layer.Layer<HttpStatusServerService, never, AgentStateService | DbService> {
   return Layer.effect(
     HttpStatusServerService,
     Effect.gen(function* () {
       const state = yield* AgentStateService;
-      const server = new HttpStatusServer(config, state);
+      const db = yield* DbService;
+      const dbPath =
+        config.sqliteDbPath.trim() !== ""
+          ? config.sqliteDbPath
+          : (process.env.SQLITE_DB_PATH ?? getPrismDbPath());
+      const readModel: ReadModelProvider = (options) =>
+        readHarnessReadModel(readModelInput(config, db, dbPath, options?.decisionLimit));
+      const server = new HttpStatusServer(config, state, { readModel });
       return {
         start: () =>
           server.start().pipe(

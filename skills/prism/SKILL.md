@@ -66,15 +66,19 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 
 | Command | Purpose |
 |---------|---------|
-| `prism status --json` | JSON snapshot for agents/skills |
-| `prism status --message` | Markdown summary for messaging apps |
+| `prism status --json` | Unified read-model JSON snapshot for agents/skills (`--offline` = zero-RPC, `--limit` bounds decisions) |
+| `prism status --message` | Markdown summary for messaging apps (includes safety-pause/proposal banners) |
+| `prism watch` / `prism tui` | Live dashboards (last-good frame + stale badge) |
 | `prism dev` | Start the trading agent |
 | `prism backtest --days 7` | Run historical simulation |
 | `prism backtest --source replay --days 7 --pools <addr>` | Replay on-chain snapshots |
 | `prism portfolio` | Open positions and PnL summary |
 | `prism config profile <path.toml>` | Install a strategy profile into `config.toml` |
 | `prism wallet show` | Print wallet public key (stdout = pubkey only) |
-| `prism doctor` | Config/RPC/wallet health checks (exit 1 on FAIL) |
+| `prism doctor` | Config/RPC/wallet/SQLite/lock/permissions/tx-history health checks (exit 1 on FAIL; `--fix` honest) |
+| `prism forensics --json` | Read-only rule/pool attribution + hold buckets |
+| `prism audit-replay --json` | Read-only ledger drift replay audit (exit 1 on drift) |
+| `prism feedback --github ...` | Sanitized GitHub issue report/draft (redacts secrets/addresses/balances/paths) |
 | `prism update --check-only --json` | Machine-readable update check |
 | `prism whoami` | Show account info |
 
@@ -106,10 +110,14 @@ prism close <positionId>
 Proposal JSON: `action` (`ENTER`/`EXIT`/`REBALANCE`/`HOLD`), `poolAddress`,
 `confidence` (0–1), optional `positionSizeUsd` (required for `ENTER`),
 optional `rebalanceParams` (`{lowerBinId, upperBinId}`, required for
-`REBALANCE`), optional `reasoning`. Propose only managed pools (watchlist,
-market-scan top-K, eligible candidates, launch radar, held positions).
-Re-proposing a pool replaces its pending row; it never cancels a
-human-approved row.
+`REBALANCE`), optional `reasoning`, optional `sourceAgent` (also
+`--source-agent` on the CLI) for multi-harness attribution. Propose only
+managed pools (watchlist, market-scan top-K, eligible candidates, launch
+radar, held positions). Re-proposing a pool replaces its pending row; it
+never cancels a human-approved row — a conflicting propose returns
+`code: "approved_exists"` with structured `conflict` metadata naming the
+blocking approved row and a `remediation` hint. Envelopes carry `ok`,
+`instanceId`, `paperTrading`, `code`, `remediation`.
 
 Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`):
 
@@ -153,16 +161,26 @@ material):
 
 | Tool | Kind | Purpose |
 |------|------|---------|
-| `prism_status` | read-only | Paper mode, proposal mode, open/queued counts |
-| `prism_positions` | read-only | Open positions (optional `pool` filter) |
-| `prism_decisions` | read-only | Recent audit decisions (optional `pool`/`limit`) |
+| `prism_status` | read-only | Unified read model: instance/mode, safety pause, positions (active + pending close), realized PnL, proposals, settlements, lastCycle, diagnostics |
+| `prism_positions` | read-only | Active + pending-close positions (optional `pool`/`poolAddress` filter) |
+| `prism_decisions` | read-only | Compact recent decisions (optional `poolAddress`, `action`, `limit`) |
 | `prism_policy` | read-only | Mode + hard caps a proposal must satisfy |
-| `prism_propose` | write | Enqueue a proposal; supply `proposalId` for idempotent retries |
-| `prism_pending_proposals` | read-only | Pending + approved queue (optional `pool` filter) |
+| `prism_propose` | write | Enqueue a proposal (`proposalId` idempotent, `sourceAgent` attribution, structured `approved_exists` conflict metadata) |
+| `prism_pending_proposals` | read-only | Active pending + approved queue (filtered in SQL, never pruned by a read) |
+| `prism_diagnostics` | read-only | Diagnostics warnings, safety pause, last-cycle health |
+| `prism_health` | read-only | DB readability, heartbeat freshness (`stale`), running flag, version |
+| `prism_settlements` | read-only | Settlement jobs + pending count/notional summary |
+| `prism_managed_pools` | read-only | Managed pools with sources + lane flags |
+| `prism_feedback` | write (external) | Sanitized GitHub issue report/draft; submits only with `submit: true` + authenticated `gh` |
 
-There is **no approve tool** by design. The read-only HTTP API
-(`AGENT_HTTP_PORT`, GET-only `/health` `/status` `/positions` `/decisions`
-`/config` `/agent-policy`) is the fallback for harnesses without MCP.
+Read-only MCP tools never mutate SQLite (expired rows filtered in SELECT,
+never pruned during reads); errors return `isError: true` with
+`{ ok: false, code, error, remediation, instanceId, paperTrading }`. There is
+**no approve tool** by design. The read-only HTTP API (`AGENT_HTTP_PORT`,
+GET-only `/health` `/status` `/positions` `/decisions` `/proposals`
+`/diagnostics` `/settlements` `/config` `/agent-policy`) mirrors the same
+read model for harnesses without MCP; `/health` reports heartbeat freshness
+and DB readability, `/status` carries real SQLite `realizedPnlUsd`.
 
 ## Decision flow
 
@@ -245,6 +263,7 @@ channel.
 - [references/meteora-dlmm.md](references/meteora-dlmm.md) — Meteora DLMM concepts.
 - [references/env-vars.md](references/env-vars.md) — Common environment variables (full reference: `docs/environment.md`).
 - [references/agent-harness.md](references/agent-harness.md) — Proposal queue, modes, MCP tools, safety order.
+- [references/operator-playbooks.md](references/operator-playbooks.md) — Daily forensics/drift, multi-harness proposals (`sourceAgent`/conflicts), System One calibration/promotion, sanitized feedback reports.
 - [scripts/prism-status.sh](scripts/prism-status.sh) — Helper to fetch status JSON.
 - [scripts/prism-checkin.sh](scripts/prism-checkin.sh) — Helper to fetch the chat-ready status summary.
 - Repo truth: `docs/environment.md` (human env reference) and

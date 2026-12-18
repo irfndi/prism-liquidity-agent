@@ -35,6 +35,8 @@ const RebalanceParamsSchema = Schema.Struct({
   ),
 );
 
+const SOURCE_AGENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}$/;
+
 const ProposalJsonSchema = Schema.Struct({
   action: ActionTypeSchema,
   // Pool addresses are Solana pubkeys (base58, 32-44 chars) — anything else
@@ -48,6 +50,12 @@ const ProposalJsonSchema = Schema.Struct({
   ),
   rebalanceParams: Schema.optional(RebalanceParamsSchema),
   reasoning: Schema.optional(Schema.String),
+  // Harness identity for multi-harness coexistence audits (T3 Code, OpenCode,
+  // Claude Code, Hermes, Muse, ...). Stored in the metadata table keyed by
+  // proposal id — no SQLite migration.
+  sourceAgent: Schema.optional(
+    Schema.String.pipe(Schema.check(Schema.isPattern(SOURCE_AGENT_PATTERN))),
+  ),
 });
 
 type DecodedProposalJson = Schema.Schema.Type<typeof ProposalJsonSchema>;
@@ -129,15 +137,47 @@ function decodeProposalJson(raw: string): Effect.Effect<DecodedProposalJson, Pro
   });
 }
 
+function resolveSourceAgent(
+  decoded: DecodedProposalJson,
+  override: string | undefined,
+): string | undefined {
+  const resolved = override?.trim() || decoded.sourceAgent?.trim();
+  if (resolved !== undefined && !SOURCE_AGENT_PATTERN.test(resolved)) {
+    throw new ProposalParseError({
+      message: "sourceAgent must be 1-64 chars of [A-Za-z0-9._:@/-]",
+    });
+  }
+  return resolved !== undefined && resolved.length > 0 ? resolved : undefined;
+}
+
+function addActionParams(base: AgentProposal, decoded: DecodedProposalJson): AgentProposal {
+  if (decoded.action === "ENTER" && decoded.positionSizeUsd !== undefined) {
+    return { ...base, positionSizeUsd: decoded.positionSizeUsd };
+  }
+  if (decoded.action === "REBALANCE" && decoded.rebalanceParams !== undefined) {
+    return {
+      ...base,
+      rebalanceParams: {
+        newLowerBinId: decoded.rebalanceParams.lowerBinId,
+        newUpperBinId: decoded.rebalanceParams.upperBinId,
+        slippageBps: 0,
+      },
+    };
+  }
+  return base;
+}
+
 function buildProposal(
   decoded: DecodedProposalJson,
   proposalId: string,
   source: "cli" | "mcp",
   originalAction: ActionType | undefined,
   staleMs: number,
+  sourceAgentOverride: string | undefined,
 ): AgentProposal {
   const now = Date.now();
-  return {
+  const sourceAgent = resolveSourceAgent(decoded, sourceAgentOverride);
+  const base: AgentProposal = {
     proposalId,
     source,
     action: decoded.action,
@@ -147,23 +187,10 @@ function buildProposal(
     proposedAt: now,
     expiresAt: now + staleMs,
     status: "pending",
-    ...(originalAction !== undefined && { originalAction }),
-    // Executable params apply only to their own action; strip anything else so
-    // a template echo cannot attach irrelevant params that would then fail
-    // validation or the confidence-floor waiver.
-    ...(decoded.action === "ENTER" &&
-      decoded.positionSizeUsd !== undefined && {
-        positionSizeUsd: decoded.positionSizeUsd,
-      }),
-    ...(decoded.action === "REBALANCE" &&
-      decoded.rebalanceParams !== undefined && {
-        rebalanceParams: {
-          newLowerBinId: decoded.rebalanceParams.lowerBinId,
-          newUpperBinId: decoded.rebalanceParams.upperBinId,
-          slippageBps: 0,
-        },
-      }),
   };
+  const withOriginal = originalAction !== undefined ? { ...base, originalAction } : base;
+  const withParams = addActionParams(withOriginal, decoded);
+  return sourceAgent !== undefined ? { ...withParams, sourceAgent } : withParams;
 }
 
 /**
@@ -176,8 +203,20 @@ export function parseQueuedProposal(
   proposalId: string,
   source: "cli" | "mcp",
   staleMs: number = PROPOSAL_TTL_MS,
+  sourceAgent?: string,
 ): Effect.Effect<AgentProposal, ProposalParseError> {
   return decodeProposalJson(raw).pipe(
-    Effect.map((decoded) => buildProposal(decoded, proposalId, source, undefined, staleMs)),
+    Effect.flatMap((decoded) =>
+      Effect.try({
+        try: () => buildProposal(decoded, proposalId, source, undefined, staleMs, sourceAgent),
+        catch: (cause) =>
+          cause instanceof ProposalParseError
+            ? cause
+            : new ProposalParseError({
+                message: cause instanceof Error ? cause.message : String(cause),
+                cause,
+              }),
+      }),
+    ),
   );
 }

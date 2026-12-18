@@ -389,6 +389,37 @@ interface ProposalRow {
   status: string;
   proposed_at: number;
   expires_at: number;
+  source_agent?: string | null;
+}
+
+const PROPOSAL_AGENT_META_PREFIX = "proposal_agent:";
+
+function proposalAgentMetaKey(proposalId: string): string {
+  return `${PROPOSAL_AGENT_META_PREFIX}${proposalId}`;
+}
+
+/** Proposal SELECT with harness attribution joined from the metadata table (no migration). */
+function queryProposalRows(
+  db: Database,
+  whereSql: string,
+  params: ReadonlyArray<SQLQueryBindings>,
+  orderSql: string,
+): ProposalRow[] {
+  return queryAll<ProposalRow>(
+    db,
+    `SELECT p.*, m.value AS source_agent
+       FROM proposals p
+       LEFT JOIN metadata m ON m.key = ('proposal_agent:' || p.proposal_id)
+       ${whereSql} ${orderSql}`,
+    ...params,
+  );
+}
+
+function cleanupOrphanProposalAgents(db: Database): void {
+  runOne(
+    db,
+    "DELETE FROM metadata WHERE key LIKE 'proposal_agent:%' AND substr(key, 16) NOT IN (SELECT proposal_id FROM proposals)",
+  );
 }
 
 function narrowProposalStatus(status: string): AgentProposal["status"] {
@@ -431,7 +462,8 @@ function proposalOptionalFields(
 }
 
 function rowToProposal(row: ProposalRow): AgentProposal {
-  return {
+  const sourceAgent = row.source_agent?.trim();
+  const base: AgentProposal = {
     proposalId: row.proposal_id,
     source: narrowProposalSource(row.source),
     poolAddress: row.pool_address,
@@ -442,6 +474,31 @@ function rowToProposal(row: ProposalRow): AgentProposal {
     expiresAt: Number(row.expires_at),
     status: narrowProposalStatus(row.status),
     ...proposalOptionalFields(row),
+  };
+  return sourceAgent !== undefined && sourceAgent.length > 0 ? { ...base, sourceAgent } : base;
+}
+
+function approvedExistsResult(
+  approved: ProposalRow,
+  proposal: AgentProposal,
+): EnqueueProposalResult {
+  const approvedSourceAgent = approved.source_agent?.trim() || null;
+  return {
+    status: "rejected",
+    reason: "approved_exists",
+    conflict: {
+      poolAddress: proposal.poolAddress,
+      existingProposalId: approved.proposal_id,
+      existingStatus: "approved",
+      existingSource: narrowProposalSource(approved.source),
+      existingSourceAgent: approvedSourceAgent,
+      existingAction: narrowProposalAction(approved.action),
+      existingConfidence: Number(approved.confidence),
+      existingProposedAt: Number(approved.proposed_at),
+      existingExpiresAt: Number(approved.expires_at),
+      requestedSource: proposal.source,
+      requestedSourceAgent: proposal.sourceAgent ?? null,
+    },
   };
 }
 
@@ -664,6 +721,54 @@ function applySettlementActualization(
     deltaUsd,
     fields: actualizedClaimEventFields(db, input.positionId, exit),
   });
+}
+
+function insertProposalInTransaction(
+  db: Database,
+  proposal: AgentProposal,
+  maxQueueSize: number,
+  staleMs: number,
+  now: number,
+): EnqueueProposalResult {
+  const existing = queryProposalRows(db, "WHERE p.proposal_id = ?", [proposal.proposalId], "")[0];
+  if (existing !== undefined) return { status: "exists" };
+  runOne(
+    db,
+    "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
+    now,
+    staleMs,
+    now,
+  );
+  const samePool = queryProposalRows(
+    db,
+    "WHERE p.pool_address = ? AND p.status IN ('pending', 'approved') AND p.expires_at >= ? AND p.proposed_at + ? >= ?",
+    [proposal.poolAddress, now, staleMs, now],
+    "ORDER BY p.proposed_at ASC",
+  );
+  const approved = samePool.find((row) => row.status === "approved");
+  if (approved !== undefined) return approvedExistsResult(approved, proposal);
+  const replacedIds = samePool
+    .filter((row) => row.status === "pending")
+    .map((row) => row.proposal_id);
+  const otherCount = countActiveProposals(db, now, staleMs) - replacedIds.length;
+  if (otherCount >= maxQueueSize) return { status: "rejected", reason: "queue_full" };
+  for (const id of replacedIds) {
+    runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", id);
+    runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(id));
+  }
+  const changes = insertProposalRow(db, proposal, now);
+  if (changes > 0 && proposal.sourceAgent !== undefined) {
+    runOne(
+      db,
+      "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
+      proposalAgentMetaKey(proposal.proposalId),
+      proposal.sourceAgent,
+      now,
+    );
+  }
+  cleanupOrphanProposalAgents(db);
+  if (changes === 0) return { status: "exists" };
+  return replacedIds.length > 0 ? { status: "replaced", replacedIds } : { status: "enqueued" };
 }
 
 export const DbLive = (dbPath?: string) =>
@@ -948,6 +1053,21 @@ export const DbLive = (dbPath?: string) =>
                    AND realized_pnl_usd IS NOT NULL
                    AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
                 dayStartMs,
+              );
+              return Number(row?.s ?? 0);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getRealizedPnlTotal: () =>
+          Effect.try({
+            try: () => {
+              const row = queryOne<{ s: number }>(
+                db,
+                `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                 WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                   AND realized_pnl_usd IS NOT NULL
+                   AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
               );
               return Number(row?.s ?? 0);
             },
@@ -2207,55 +2327,7 @@ export const DbLive = (dbPath?: string) =>
                 // Idempotency race: a concurrent retry with the same client
                 // id may have landed between the caller's existence check
                 // and this insert — report the stored row, never defect.
-                const existing = queryOne<ProposalRow>(
-                  db,
-                  "SELECT * FROM proposals WHERE proposal_id = ?",
-                  proposal.proposalId,
-                );
-                if (existing !== null && existing !== undefined) {
-                  result = { status: "exists" };
-                  return;
-                }
-                // Expired pending rows (unified staleness predicate) never block.
-                runOne(
-                  db,
-                  "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
-                  now,
-                  staleMs,
-                  now,
-                );
-                const samePool = queryAll<ProposalRow>(
-                  db,
-                  "SELECT * FROM proposals WHERE pool_address = ? AND status IN ('pending', 'approved') AND expires_at >= ? AND proposed_at + ? >= ?",
-                  proposal.poolAddress,
-                  now,
-                  staleMs,
-                  now,
-                );
-                // Human-approved proposals are the supervised-mode boundary: a
-                // proposer must not silently cancel them by re-proposing.
-                if (samePool.some((p) => p.status === "approved")) {
-                  result = { status: "rejected", reason: "approved_exists" };
-                  return;
-                }
-                const replacedIds = samePool
-                  .filter((p) => p.status === "pending")
-                  .map((p) => p.proposal_id);
-                const otherCount = countActiveProposals(db, now, staleMs) - replacedIds.length;
-                if (otherCount >= maxQueueSize) {
-                  result = { status: "rejected", reason: "queue_full" };
-                  return;
-                }
-                for (const id of replacedIds) {
-                  runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", id);
-                }
-                const changes = insertProposalRow(db, proposal, now);
-                result =
-                  changes === 0
-                    ? { status: "exists" }
-                    : replacedIds.length > 0
-                      ? { status: "replaced", replacedIds }
-                      : { status: "enqueued" };
+                result = insertProposalInTransaction(db, proposal, maxQueueSize, staleMs, now);
               })();
               return result;
             },
@@ -2268,28 +2340,28 @@ export const DbLive = (dbPath?: string) =>
             const clauses: string[] = [];
             const params: SQLQueryBindings[] = [];
             if (filter?.poolAddress !== undefined) {
-              clauses.push("pool_address = ?");
+              clauses.push("p.pool_address = ?");
               params.push(filter.poolAddress);
             }
             if (filter?.statuses !== undefined && filter.statuses.length > 0) {
-              clauses.push(`status IN (${filter.statuses.map(() => "?").join(", ")})`);
+              clauses.push(`p.status IN (${filter.statuses.map(() => "?").join(", ")})`);
               params.push(...filter.statuses);
             }
+            if (filter?.activeOnly !== undefined) {
+              clauses.push(
+                "p.status IN ('pending', 'approved') AND p.expires_at >= ? AND p.proposed_at + ? >= ?",
+              );
+              params.push(filter.activeOnly.now, filter.activeOnly.staleMs, filter.activeOnly.now);
+            }
             const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-            return queryAll<ProposalRow>(
-              db,
-              `SELECT * FROM proposals${where} ORDER BY proposed_at ASC`,
-              ...params,
-            ).map(rowToProposal);
+            return queryProposalRows(db, where, params, "ORDER BY p.proposed_at ASC").map(
+              rowToProposal,
+            );
           }),
 
         getProposal: (proposalId) =>
           Effect.sync(() => {
-            const row = queryOne<ProposalRow>(
-              db,
-              "SELECT * FROM proposals WHERE proposal_id = ?",
-              proposalId,
-            );
+            const row = queryProposalRows(db, "WHERE p.proposal_id = ?", [proposalId], "")[0];
             return row ? rowToProposal(row) : null;
           }),
 
@@ -2315,6 +2387,7 @@ export const DbLive = (dbPath?: string) =>
         deleteProposal: (proposalId) =>
           Effect.sync(() => {
             runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", proposalId);
+            runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(proposalId));
           }),
 
         pruneProposals: (now, staleMs) =>
@@ -2333,6 +2406,7 @@ export const DbLive = (dbPath?: string) =>
               staleMs,
               now,
             );
+            cleanupOrphanProposalAgents(db);
           }),
 
         saveFeeClaim: (claim) =>

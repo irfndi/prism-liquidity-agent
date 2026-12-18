@@ -1,44 +1,62 @@
 import { Command } from "commander";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, ManagedRuntime } from "effect";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { randomUUID } from "crypto";
-import { AuditLive } from "../engine/audit-service.js";
-import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
-import { DbLive } from "../engine/db-service.js";
-import {
-  AuditService,
-  DbService,
-  type AuditApi,
-  type DbApi,
-  type JsonValue,
-} from "../engine/services.js";
-import { getPrismDbPath } from "../engine/paths.js";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
+import { DbService, type AuditApi, type DbApi, type JsonValue } from "../engine/services.js";
+import { AuditService } from "../engine/services.js";
 import { parseQueuedProposal, ProposalParseError } from "../engine/proposal-schema.js";
+import { redactSecrets } from "../engine/logger.js";
 import { getCurrentVersion } from "../engine/version.js";
 import type { AgentProposal } from "../engine/types.js";
+import {
+  computeHarnessInstanceId,
+  filterHarnessDecisions,
+  projectHarnessDecision,
+  readHarnessReadModel,
+  type HarnessReadModel,
+} from "../engine/harness-read-model.js";
+import {
+  GITHUB_FEEDBACK_CATEGORIES,
+  buildGithubFeedbackReport,
+  collectFeedbackDiagnostics,
+  isGithubFeedbackCategory,
+  submitGithubIssue,
+  type GithubFeedbackCategory,
+} from "../engine/github-feedback.js";
+import { buildCliAuditLayer, resolveCliConfigDir, resolveCliDbPath } from "./runtime.js";
 
 /**
  * `prism mcp` — MCP stdio subprocess server (official SDK), DB-backed.
  *
- * Spawned by the harness (opencode/pi/Claude Code…), never by the daemon:
- * reads work with the daemon stopped, writes land in the proposals table
- * the daemon polls next cycle. Stdout carries ONLY JSON-RPC frames.
- * No approve tool: approval is the human boundary (`prism approve` CLI).
- * The wallet key is never needed here — proposals cannot sign or execute.
+ * Spawned by the harness (opencode/pi/Claude Code/T3 Code/Hermes/Muse…),
+ * never by the daemon: reads work with the daemon stopped, writes land in the
+ * proposals table the daemon polls next cycle. Stdout carries ONLY JSON-RPC
+ * frames. No approve tool: approval is the human boundary (`prism approve`
+ * CLI). Read-only tools never mutate SQLite (expired proposal rows are
+ * filtered SQL-side, not pruned). The wallet key is never needed here —
+ * proposals cannot sign or execute.
  */
 
 interface McpContext {
   readonly db: DbApi;
   readonly audit: AuditApi;
   readonly config: AppConfig;
+  readonly dbPath: string;
+  readonly instanceId: string;
 }
 
 /** JSON round-trip for DB/audit rows crossing into MCP structured content. */
 function jsonOf<T>(value: T): JsonValue {
   // SAFETY: values passed here are plain DB/audit row objects (no bigint/function/cycles); the round-trip yields a JsonValue graph by construction.
   return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
+}
+
+function jsonRecordOf<T>(value: T): { readonly [key: string]: JsonValue } {
+  // SAFETY: the callers pass plain read-model records whose JSON round-trip is an object graph.
+  return JSON.parse(JSON.stringify(value ?? null)) as { readonly [key: string]: JsonValue };
 }
 
 function buildProposeRaw(input: ProposeInput): string {
@@ -49,14 +67,61 @@ function buildProposeRaw(input: ProposeInput): string {
     ...(input.positionSizeUsd !== undefined && { positionSizeUsd: input.positionSizeUsd }),
     ...(input.rebalanceParams !== undefined && { rebalanceParams: input.rebalanceParams }),
     ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+    ...(input.sourceAgent !== undefined && { sourceAgent: input.sourceAgent }),
   });
 }
 
-function jsonResult(payload: { readonly [key: string]: JsonValue }) {
-  return {
+function jsonResult(
+  payload: { readonly [key: string]: JsonValue },
+  options: { readonly isError?: boolean } = {},
+) {
+  const result = {
     content: [{ type: "text" as const, text: JSON.stringify(payload) }],
     structuredContent: payload,
   };
+  return options.isError === true ? { ...result, isError: true as const } : result;
+}
+
+interface ErrorExtra {
+  readonly [key: string]: JsonValue;
+}
+
+function structuredErrorResult(
+  ctx: McpContext,
+  code: string,
+  error: string,
+  remediation: string,
+  extra: ErrorExtra = {},
+) {
+  const safeError = redactSecrets(error);
+  return jsonResult(
+    {
+      ok: false,
+      code,
+      error: safeError,
+      message: safeError,
+      remediation,
+      instanceId: ctx.instanceId,
+      paperTrading: ctx.config.paperTrading,
+      ...extra,
+    },
+    { isError: true },
+  );
+}
+
+function remediationForCode(code: string): string {
+  switch (code) {
+    case "invalid_proposal":
+      return "Fix the proposal fields (ENTER needs positionSizeUsd; REBALANCE needs rebalanceParams; poolAddress must be a Solana pubkey) and retry.";
+    case "approved_exists":
+      return "An approved proposal already exists for this pool; inspect prism_pending_proposals / `prism proposals --pool <pool>` and let it execute or reject it.";
+    case "queue_full":
+      return "Inspect pending proposals and reject stale rows, or raise AGENT_PROPOSAL_MAX_QUEUE_SIZE.";
+    case "db_unreadable":
+      return "Check SQLITE_DB_PATH / PRISM_DATA_DIR and run `prism doctor --json`.";
+    default:
+      return "Inspect `prism doctor --json` and the tool error message.";
+  }
 }
 
 interface ProposeInput {
@@ -69,60 +134,145 @@ interface ProposeInput {
     | undefined;
   readonly reasoning: string | undefined;
   readonly proposalId: string | undefined;
+  readonly sourceAgent: string | undefined;
 }
 
 interface PromiseRunner {
   readonly runPromise: <A, E>(effect: Effect.Effect<A, E, never>) => Promise<A>;
 }
 
+type ProposeMcpOutcome =
+  | { readonly kind: "ok"; readonly payload: { readonly [key: string]: JsonValue } }
+  | {
+      readonly kind: "error";
+      readonly code: string;
+      readonly error: string;
+      readonly extra: ErrorExtra;
+    };
+
+function okOutcome(payload: { readonly [key: string]: JsonValue }): ProposeMcpOutcome {
+  return { kind: "ok", payload };
+}
+
+interface RejectedInput {
+  readonly reason: string;
+  readonly conflict?: JsonValue | undefined;
+}
+
+function rejectedOutcome(inserted: RejectedInput): ProposeMcpOutcome {
+  const base = {
+    kind: "error" as const,
+    code: inserted.reason,
+    error: `Proposal rejected: ${inserted.reason}`,
+  };
+  return inserted.conflict !== undefined
+    ? { ...base, extra: { conflict: inserted.conflict } }
+    : { ...base, extra: {} };
+}
+
+function insertedSuccessPayload(
+  proposalId: string,
+  proposal: AgentProposal,
+  inserted: { readonly status: string; readonly replacedIds?: ReadonlyArray<string> },
+  mode: AppConfig["agentProposalMode"],
+) {
+  const base = {
+    ok: true,
+    proposalId,
+    sourceAgent: proposal.sourceAgent ?? null,
+    status: inserted.status,
+  };
+  const withReplaced =
+    inserted.status === "replaced" && inserted.replacedIds !== undefined
+      ? { ...base, replacedIds: jsonOf(inserted.replacedIds) }
+      : base;
+  if (mode === "supervised") return withReplaced;
+  return {
+    ...withReplaced,
+    notice: "AGENT_PROPOSAL_MODE is not supervised: proposal stored but will not be applied.",
+  };
+}
+
+async function parseMcpProposal(
+  raw: string,
+  proposalId: string,
+  input: ProposeInput,
+  staleMs: number,
+): Promise<
+  | { readonly ok: true; readonly proposal: AgentProposal }
+  | { readonly ok: false; readonly error: string }
+> {
+  try {
+    const proposal = await Effect.runPromise(
+      parseQueuedProposal(raw, proposalId, "mcp", staleMs, input.sourceAgent),
+    );
+    return { ok: true, proposal };
+  } catch (err) {
+    if (!(err instanceof ProposalParseError)) throw err;
+    return { ok: false, error: err.message };
+  }
+}
+
 async function proposeViaMcp(
   runtime: PromiseRunner,
   ctx: McpContext,
   input: ProposeInput,
-): Promise<{ readonly [key: string]: JsonValue }> {
+): Promise<ProposeMcpOutcome> {
   const { db, config } = ctx;
   const proposalId = input.proposalId ?? randomUUID();
   const existing: AgentProposal | null = await runtime.runPromise(db.getProposal(proposalId));
   if (existing !== null) {
-    return { ok: true, proposalId, status: existing.status, idempotent: true };
-  }
-  const raw = buildProposeRaw(input);
-  let proposal: AgentProposal;
-  try {
-    proposal = await Effect.runPromise(
-      parseQueuedProposal(raw, proposalId, "mcp", config.agentProposalStaleMs),
+    const base = { ok: true, proposalId, status: existing.status, idempotent: true };
+    return okOutcome(
+      existing.sourceAgent !== undefined ? { ...base, sourceAgent: existing.sourceAgent } : base,
     );
-  } catch (err) {
-    if (err instanceof ProposalParseError) {
-      return { ok: false, code: "invalid_proposal", message: err.message };
-    }
-    throw err;
+  }
+  const parsed = await parseMcpProposal(
+    buildProposeRaw(input),
+    proposalId,
+    input,
+    config.agentProposalStaleMs,
+  );
+  if (!parsed.ok) {
+    return { kind: "error", code: "invalid_proposal", error: parsed.error, extra: {} };
   }
   const inserted = await runtime.runPromise(
-    db.insertProposal(proposal, config.agentProposalMaxQueueSize, config.agentProposalStaleMs),
+    db.insertProposal(
+      parsed.proposal,
+      config.agentProposalMaxQueueSize,
+      config.agentProposalStaleMs,
+    ),
   );
   if (inserted.status === "exists") {
-    return { ok: true, proposalId, status: "exists", idempotent: true };
+    return okOutcome({ ok: true, proposalId, status: "exists", idempotent: true });
   }
   if (inserted.status === "rejected") {
-    return { ok: false, code: inserted.reason, proposalId };
+    const conflict = inserted.conflict !== undefined ? jsonOf(inserted.conflict) : undefined;
+    return rejectedOutcome({ reason: inserted.reason, conflict });
   }
-  return {
-    ok: true,
-    proposalId,
-    status: inserted.status,
-    ...(inserted.status === "replaced" && { replacedIds: jsonOf(inserted.replacedIds) }),
-    ...(config.agentProposalMode !== "supervised" && {
-      notice: "AGENT_PROPOSAL_MODE is not supervised: proposal stored but will not be applied.",
-    }),
-  };
+  return okOutcome(
+    insertedSuccessPayload(proposalId, parsed.proposal, inserted, config.agentProposalMode),
+  );
 }
 
-function errorResult(message: string) {
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true as const,
-  };
+function readModel(
+  runtime: PromiseRunner,
+  ctx: McpContext,
+  options: { readonly decisionLimit?: number } = {},
+): Promise<HarnessReadModel> {
+  return runtime.runPromise(
+    readHarnessReadModel({
+      db: ctx.db,
+      config: ctx.config,
+      dbPath: ctx.dbPath,
+      configDir: resolveCliConfigDir(),
+      decisionLimit: options.decisionLimit ?? 20,
+    }),
+  );
+}
+
+function mcpErrorMessage(err: Error | null): string {
+  return err === null ? "unknown error" : err.message;
 }
 
 async function main(): Promise<void> {
@@ -136,16 +286,25 @@ async function main(): Promise<void> {
   console.info = (...args: unknown[]) => {
     console.error(...args);
   };
-  const dbLayer = DbLive(process.env.SQLITE_DB_PATH ?? getPrismDbPath());
-  const auditLayer = Layer.provide(AuditLive, dbLayer);
-  const layer = Layer.mergeAll(dbLayer, auditLayer, ConfigLive);
+  const dbPath = resolveCliDbPath();
+  const layer = buildCliAuditLayer(dbPath);
   const runtime = ManagedRuntime.make(layer);
   const ctx: McpContext = await runtime.runPromise(
     Effect.gen(function* () {
+      const db = yield* DbService;
+      const audit = yield* AuditService;
+      const config = yield* ConfigService;
       return {
-        db: yield* DbService,
-        audit: yield* AuditService,
-        config: yield* ConfigService,
+        db,
+        audit,
+        config,
+        dbPath,
+        instanceId: computeHarnessInstanceId({
+          configDir: resolveCliConfigDir(),
+          dbPath,
+          agentInstanceId: config.agentInstanceId,
+          paperTrading: config.paperTrading,
+        }),
       };
     }),
   );
@@ -158,26 +317,34 @@ async function main(): Promise<void> {
     {
       title: "Prism status",
       description:
-        "Portfolio/proposal snapshot from the local DB: paper mode, proposal mode, open position count, queued proposal counts.",
+        "Unified DB-backed harness snapshot: instance profile, paper/live mode, safety pause, active + pending-close positions, real realized PnL from SQLite, queued proposals, settlements, last-cycle health, diagnostics.",
+      inputSchema: {
+        limit: z.number().int().min(1).max(100).optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    async () => {
+    async ({ limit }) => {
       try {
-        const positions = await runtime.runPromise(db.getAllPositions());
-        await runtime.runPromise(db.pruneProposals(Date.now(), config.agentProposalStaleMs));
-        const queued = await runtime.runPromise(
-          db.listProposals({ statuses: ["pending", "approved"] }),
+        const model = await readModel(
+          runtime,
+          ctx,
+          limit !== undefined ? { decisionLimit: limit } : {},
         );
         return jsonResult({
-          paperTrading: config.paperTrading,
+          ...jsonRecordOf(model),
           proposalMode: config.agentProposalMode,
-          openPositions: positions.length,
+          openPositions: model.positions.length,
           maxOpenPositions: config.maxOpenPositions,
-          pendingProposals: queued.filter((p) => p.status === "pending").length,
-          approvedProposals: queued.filter((p) => p.status === "approved").length,
+          pendingProposals: model.proposals.pending,
+          approvedProposals: model.proposals.approved,
         });
       } catch (err) {
-        return errorResult(err instanceof Error ? err.message : String(err));
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
       }
     },
   );
@@ -186,30 +353,35 @@ async function main(): Promise<void> {
     "prism_positions",
     {
       title: "Prism positions",
-      description: "Open positions from the local DB (optionally filtered by pool address).",
-      inputSchema: { pool: z.string().optional() },
+      description:
+        "Active + pending-close open positions from the unified DB read model (optionally filtered by pool address).",
+      inputSchema: {
+        pool: z.string().optional(),
+        poolAddress: z.string().optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ pool }) => {
+    async ({ pool, poolAddress }) => {
       try {
-        const positions = await runtime.runPromise(db.getAllPositions());
-        const filtered =
-          pool !== undefined ? positions.filter((p) => p.poolAddress === pool) : positions;
+        const model = await readModel(runtime, ctx);
+        const filter = poolAddress ?? pool;
+        const positions =
+          filter !== undefined
+            ? model.positions.filter((p) => p.poolAddress === filter)
+            : model.positions;
         return jsonResult({
-          positions: filtered.map((p) => ({
-            positionId: p.positionId,
-            poolAddress: p.poolAddress,
-            pair: `${p.tokenXSymbol}/${p.tokenYSymbol}`,
-            depositedUsd: p.depositedUsd,
-            currentValueUsd: p.currentValueUsd,
-            activeBinId: p.activeBinId,
-            lowerBinId: p.lowerBinId,
-            upperBinId: p.upperBinId,
-            openedAt: p.timestamp,
-          })),
+          ok: true,
+          instanceId: model.instanceId,
+          paperTrading: model.paperTrading,
+          positions: jsonOf(positions),
         });
       } catch (err) {
-        return errorResult(err instanceof Error ? err.message : String(err));
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
       }
     },
   );
@@ -218,22 +390,52 @@ async function main(): Promise<void> {
     "prism_decisions",
     {
       title: "Prism recent decisions",
-      description: "Most recent engine decisions from the audit trail (optionally pool-filtered).",
+      description:
+        "Compact recent audit decisions, filterable by action and poolAddress (max 100; default 20).",
       inputSchema: {
         pool: z.string().optional(),
+        poolAddress: z.string().optional(),
+        action: z.string().optional(),
         limit: z.number().int().min(1).max(100).optional(),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ pool, limit }) => {
+    async ({ pool, poolAddress, action, limit }) => {
       try {
-        // Filter BEFORE limiting: fetch the audit cap, filter by pool, then slice.
-        const decisions = await runtime.runPromise(audit.getRecentDecisions(100));
-        const filtered =
-          pool !== undefined ? decisions.filter((d) => d.poolAddress === pool) : decisions;
-        return jsonResult({ decisions: jsonOf(filtered.slice(0, limit ?? 20)) });
+        const rows = await runtime.runPromise(audit.getRecentDecisions(100));
+        const compact = rows.map((row) =>
+          projectHarnessDecision({
+            timestamp: row.timestamp,
+            cycleId: row.cycleId,
+            poolAddress: row.poolAddress,
+            action: row.action,
+            confidence: row.confidence,
+            reasoning: row.reasoning,
+            executed: row.executed,
+            paperTrading: row.paperTrading,
+            error: row.error ?? null,
+            ruleIdsJson: row.ruleIds !== undefined ? JSON.stringify(row.ruleIds) : null,
+            positionId: row.positionId ?? null,
+          }),
+        );
+        const filtered = filterHarnessDecisions(compact, {
+          action: action === undefined ? undefined : action.toUpperCase(),
+          poolAddress: poolAddress ?? pool,
+        }).slice(0, limit ?? 20);
+        return jsonResult({
+          ok: true,
+          instanceId: ctx.instanceId,
+          paperTrading: ctx.config.paperTrading,
+          decisions: jsonOf(filtered),
+          count: filtered.length,
+        });
       } catch (err) {
-        return errorResult(err instanceof Error ? err.message : String(err));
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
       }
     },
   );
@@ -248,6 +450,9 @@ async function main(): Promise<void> {
     },
     async () =>
       jsonResult({
+        ok: true,
+        instanceId: ctx.instanceId,
+        paperTrading: ctx.config.paperTrading,
         mode: config.agentProposalMode,
         hardCaps: {
           maxPositionSizePct: config.agentProposalMaxPositionSizePct,
@@ -256,6 +461,7 @@ async function main(): Promise<void> {
           proposalStaleMs: config.agentProposalStaleMs,
         },
         maxQueueSize: config.agentProposalMaxQueueSize,
+        sourceAgent: "Pass sourceAgent on prism_propose for multi-harness attribution.",
       }),
   );
 
@@ -264,7 +470,7 @@ async function main(): Promise<void> {
     {
       title: "Propose a Prism decision",
       description:
-        "Enqueue a decision proposal (ENTER/EXIT/REBALANCE/HOLD) for one pool. INERT until a human runs `prism approve <id>` (supervised mode) and the engine re-validates it against hard floors + risk gates next cycle. Pool must be managed by Prism (watchlist, market-scan top-K, eligible candidate, or held). Supply proposalId for idempotent retries. Autonomous mode stores but never applies proposals.",
+        "Enqueue a decision proposal (ENTER/EXIT/REBALANCE/HOLD) for one pool. INERT until a human runs `prism approve <id>` (supervised mode) and the engine re-validates it against hard floors + risk gates next cycle. Pool must be managed by Prism (watchlist, market-scan top-K, eligible candidate, or held). Supply proposalId for idempotent retries and sourceAgent (e.g. t3-code, opencode, claude-code, hermes, muse) for attribution. Autonomous mode stores but never applies proposals.",
       inputSchema: {
         action: z.enum(["ENTER", "EXIT", "REBALANCE", "HOLD"]),
         poolAddress: z.string().min(1),
@@ -278,6 +484,7 @@ async function main(): Promise<void> {
           .optional(),
         reasoning: z.string().optional(),
         proposalId: z.string().optional(),
+        sourceAgent: z.string().min(1).max(64).optional(),
       },
       annotations: {
         readOnlyHint: false,
@@ -288,9 +495,37 @@ async function main(): Promise<void> {
     },
     async (input) => {
       try {
-        return jsonResult(await proposeViaMcp(runtime, ctx, input));
+        const outcome = await proposeViaMcp(runtime, ctx, {
+          action: input.action,
+          poolAddress: input.poolAddress,
+          confidence: input.confidence,
+          positionSizeUsd: input.positionSizeUsd,
+          rebalanceParams: input.rebalanceParams,
+          reasoning: input.reasoning,
+          proposalId: input.proposalId,
+          sourceAgent: input.sourceAgent,
+        });
+        if (outcome.kind === "error") {
+          return structuredErrorResult(
+            ctx,
+            outcome.code,
+            outcome.error,
+            remediationForCode(outcome.code),
+            outcome.extra,
+          );
+        }
+        return jsonResult({
+          ...outcome.payload,
+          instanceId: ctx.instanceId,
+          paperTrading: ctx.config.paperTrading,
+        });
       } catch (err) {
-        return errorResult(err instanceof Error ? err.message : String(err));
+        return structuredErrorResult(
+          ctx,
+          "error",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("error"),
+        );
       }
     },
   );
@@ -299,22 +534,212 @@ async function main(): Promise<void> {
     "prism_pending_proposals",
     {
       title: "Pending Prism proposals",
-      description: "Queued pending + approved proposals (optionally pool-filtered).",
-      inputSchema: { pool: z.string().optional() },
+      description:
+        "Queued active pending + approved proposals (optionally pool-filtered). Read-only: expired rows are filtered in SQL, never pruned by a read.",
+      inputSchema: { pool: z.string().optional(), poolAddress: z.string().optional() },
       annotations: { readOnlyHint: true },
     },
-    async ({ pool }) => {
+    async ({ pool, poolAddress }) => {
       try {
-        await runtime.runPromise(db.pruneProposals(Date.now(), config.agentProposalStaleMs));
+        const filter = poolAddress ?? pool;
         const proposals = await runtime.runPromise(
           db.listProposals({
             statuses: ["pending", "approved"],
-            ...(pool !== undefined && { poolAddress: pool }),
+            activeOnly: { now: Date.now(), staleMs: config.agentProposalStaleMs },
+            ...(filter !== undefined && { poolAddress: filter }),
           }),
         );
-        return jsonResult({ proposals: jsonOf(proposals) });
+        return jsonResult({
+          ok: true,
+          instanceId: ctx.instanceId,
+          paperTrading: ctx.config.paperTrading,
+          proposals: jsonOf(proposals),
+        });
       } catch (err) {
-        return errorResult(err instanceof Error ? err.message : String(err));
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_diagnostics",
+    {
+      title: "Prism diagnostics",
+      description:
+        "Safety pause, diagnostics warnings, last-cycle health (budgetSkipped, rpc429s, stale), and instance metadata from the unified read model.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const model = await readModel(runtime, ctx);
+        return jsonResult({
+          ok: true,
+          instanceId: model.instanceId,
+          paperTrading: model.paperTrading,
+          stale: model.stale,
+          safetyPause: jsonOf(model.safetyPause),
+          diagnostics: jsonOf(model.diagnostics),
+          lastCycle: jsonOf(model.lastCycle),
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_health",
+    {
+      title: "Prism health",
+      description:
+        "Read-only health probe: DB readability, heartbeat freshness (stale), engine running flag, version, and safety pause.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const model = await readModel(runtime, ctx, { decisionLimit: 1 });
+        return jsonResult({
+          ok: !model.lastCycle.stale,
+          healthy: !model.lastCycle.stale,
+          dbReadable: true,
+          version: getCurrentVersion(),
+          instanceId: model.instanceId,
+          paperTrading: model.paperTrading,
+          running: model.running,
+          stale: model.lastCycle.stale,
+          lastCycle: jsonOf(model.lastCycle),
+          safetyPause: jsonOf(model.safetyPause),
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+          { healthy: false, dbReadable: false },
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_settlements",
+    {
+      title: "Prism settlements",
+      description: "Settlement jobs + pending count/notional summary from the unified read model.",
+      inputSchema: {
+        status: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ status }) => {
+      try {
+        const model = await readModel(runtime, ctx);
+        const settlements =
+          status !== undefined
+            ? model.autonomous.settlements.filter((s) => s.status === status)
+            : model.autonomous.settlements;
+        return jsonResult({
+          ok: true,
+          instanceId: model.instanceId,
+          paperTrading: model.paperTrading,
+          summary: jsonOf(model.settlements),
+          settlements: jsonOf(settlements),
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_managed_pools",
+    {
+      title: "Prism managed pools",
+      description:
+        "Managed pool addresses with their sources (watchlist, held positions, eligible candidates) plus lane flags.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const model = await readModel(runtime, ctx, { decisionLimit: 1 });
+        return jsonResult({
+          ok: true,
+          instanceId: model.instanceId,
+          paperTrading: model.paperTrading,
+          pools: jsonOf(model.managedPools),
+          laneFlags: {
+            marketScanEnabled: config.marketScanEnabled === true,
+            launchScanEnabled: config.launchScanEnabled === true,
+            hotWindowEnabled: config.hotWindowEnabled === true,
+            autonomousTokenMode: config.autonomousTokenMode,
+          },
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "db_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_feedback",
+    {
+      title: "Report Prism feedback",
+      description:
+        "Build a strictly sanitized GitHub improvement/bug report from local diagnostics (secrets, wallet addresses, balances, and local paths redacted). submit=true creates the issue via authenticated gh CLI; otherwise returns the sanitized markdown + pre-filled GitHub issue URL.",
+      inputSchema: {
+        category: z.enum(GITHUB_FEEDBACK_CATEGORIES),
+        title: z.string().min(1),
+        body: z.string().optional(),
+        submit: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+        includeConfig: z.boolean().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ category, title, body, submit, dryRun, includeConfig }) => {
+      try {
+        return jsonResult(
+          await runFeedbackTool(runtime, ctx, {
+            category,
+            title,
+            body,
+            submit: submit === true,
+            dryRun: dryRun === true,
+            includeConfig: includeConfig === true,
+          }),
+        );
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "feedback_error",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          "Check category (bug|improvement|profitability|ux|ax) and local DB path; for submission run `gh auth login`.",
+        );
       }
     },
   );
@@ -328,6 +753,66 @@ async function main(): Promise<void> {
     void runtime.dispose().finally(() => process.exit(0));
   });
   process.stderr.write("prism mcp: stdio server ready\n");
+}
+
+interface FeedbackToolInput {
+  readonly category: string;
+  readonly title: string;
+  readonly body: string | undefined;
+  readonly submit: boolean;
+  readonly dryRun: boolean;
+  readonly includeConfig: boolean;
+}
+
+function resolveFeedbackCategory(category: string): GithubFeedbackCategory {
+  if (!isGithubFeedbackCategory(category)) {
+    throw new Error(`invalid feedback category: ${category}`);
+  }
+  return category;
+}
+
+function buildFeedbackToolPayload(
+  model: HarnessReadModel,
+  report: ReturnType<typeof buildGithubFeedbackReport>,
+  submission: ReturnType<typeof submitGithubIssue> | null,
+) {
+  const base = {
+    ok: true,
+    instanceId: model.instanceId,
+    paperTrading: model.paperTrading,
+    category: report.category,
+    title: report.title,
+    body: report.body,
+    markdown: report.markdown,
+    url: report.url,
+    prefilledUrl: report.prefilledUrl,
+    submitted: submission?.submitted ?? false,
+    mode: submission?.mode ?? "draft",
+    issueUrl: submission?.issueUrl ?? null,
+    diagnostics: jsonOf(report.diagnostics),
+  };
+  return submission?.reason !== undefined ? { ...base, reason: submission.reason } : base;
+}
+
+async function runFeedbackTool(runtime: PromiseRunner, ctx: McpContext, input: FeedbackToolInput) {
+  const model = await readModel(runtime, ctx, { decisionLimit: 1 });
+  const diagnostics = collectFeedbackDiagnostics({
+    model,
+    config: ctx.config,
+    includeConfig: input.includeConfig,
+  });
+  const category = resolveFeedbackCategory(input.category);
+  const report = buildGithubFeedbackReport({
+    category,
+    title: input.title,
+    body: input.body,
+    diagnostics,
+  });
+  const submission =
+    input.submit && !input.dryRun
+      ? submitGithubIssue({ title: report.title, markdown: report.markdown })
+      : null;
+  return buildFeedbackToolPayload(model, report, submission);
 }
 
 export const mcpCommand = new Command("mcp")
