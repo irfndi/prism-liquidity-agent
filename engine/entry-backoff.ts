@@ -18,6 +18,18 @@ export function isInsufficientTokenBalanceError(error: string | undefined): bool
   );
 }
 
+/**
+ * Pre-chain entry-funding conditions that should back off the pool (and, in
+ * SOL-funded mode, never arm the execution_failures pause): insufficient
+ * wallet balance/SOL OR a swap quote that cannot cover the token deficit
+ * (`SWAP_QUOTE_FAILED`). Both fail before any transaction is submitted.
+ */
+export function isEntryFundingConditionError(error: string | undefined): boolean {
+  if (isInsufficientTokenBalanceError(error)) return true;
+  if (!error) return false;
+  return error.toLowerCase().includes("swap_quote_failed");
+}
+
 export function nextEntryFailureBackoff(
   previous: EntryFailureBackoff | undefined,
   now = Date.now(),

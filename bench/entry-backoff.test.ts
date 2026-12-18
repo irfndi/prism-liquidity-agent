@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isEntryFundingConditionError,
   isInsufficientTokenBalanceError,
   nextEntryFailureBackoff,
 } from "../engine/entry-backoff.js";
@@ -22,6 +23,26 @@ describe("entry failure backoff", () => {
     expect(isInsufficientTokenBalanceError("Insufficient SOL for gas — skipping ENTER")).toBe(true);
     expect(isInsufficientTokenBalanceError("RPC 429 Too Many Requests")).toBe(false);
     expect(isInsufficientTokenBalanceError(undefined)).toBe(false);
+  });
+
+  it("classifies pre-chain swap-quote funding failures as capacity conditions", () => {
+    expect(
+      isEntryFundingConditionError(
+        "Entry token preparation failed: [SWAP_QUOTE_FAILED] Guaranteed output for SKHYhSjuRWHgikq8eRKbtBbpABgJSkd7ytQV14i9EQ3 is below its deficit",
+      ),
+    ).toBe(true);
+    expect(
+      isEntryFundingConditionError(
+        "Entry token preparation failed: [INSUFFICIENT_BALANCE_AFTER_SWAP] Balances still insufficient after swap",
+      ),
+    ).toBe(true);
+    expect(
+      isEntryFundingConditionError(
+        "Entry token preparation failed: [SWAP_TRANSACTION_FAILED] Failed to submit swap",
+      ),
+    ).toBe(false);
+    expect(isEntryFundingConditionError("RPC 429 Too Many Requests")).toBe(false);
+    expect(isEntryFundingConditionError(undefined)).toBe(false);
   });
 
   it("increases the retry delay and caps it", () => {
