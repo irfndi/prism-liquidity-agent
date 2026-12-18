@@ -1,7 +1,7 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { execFile } from "node:child_process"
 import { basename } from "node:path"
-import { createSignal, onCleanup } from "solid-js"
+import { Show, createSignal, onCleanup } from "solid-js"
 
 /**
  * Prism TUI plugin for OpenCode: renders `prism status --json --offline` (the
@@ -270,8 +270,8 @@ function Dashboard() {
   return (
     <box flexDirection="column" padding={1}>
       <text fg={context.theme.text.base}>
-        Prism dashboard — {loading() ? "loading…" : "r to refresh"} · {current()?.instanceId ?? "no snapshot"} ·{" "}
-        {current()?.paperTrading === false ? "LIVE" : "PAPER"}
+        Prism dashboard — {loading() ? "loading…" : "r to refresh"} ·{" "}
+        {current() === null ? "no snapshot" : `${current()?.instanceId} · ${current()?.paperTrading === false ? "LIVE" : "PAPER"}`}
       </text>
       {state().staleSince !== null ? (
         <text>
@@ -292,12 +292,14 @@ function Dashboard() {
       {current()?.stale === true ? (
         <text>⚠ Engine heartbeat stale (last cycle {current()?.lastCycleAt ?? "never"})</text>
       ) : null}
-      <text>
-        Engine: {current()?.running === true ? "running" : "stopped"} · Unrealized:{" "}
-        {signedUsd(current()?.totalUnrealizedPnlUsd ?? 0)} · Realized:{" "}
-        {signedUsd(current()?.realizedPnlUsd ?? 0)} · Net if closed:{" "}
-        {signedUsd(current()?.netIfClosedUsd ?? 0)} · Open: {current()?.openCount ?? 0}
-      </text>
+      <Show when={current()}>
+        <text>
+          Engine: {current()?.running === true ? "running" : "stopped"} · Unrealized:{" "}
+          {signedUsd(current()?.totalUnrealizedPnlUsd ?? 0)} · Realized:{" "}
+          {signedUsd(current()?.realizedPnlUsd ?? 0)} · Net if closed:{" "}
+          {signedUsd(current()?.netIfClosedUsd ?? 0)} · Open: {current()?.openCount ?? 0}
+        </text>
+      </Show>
       <text> </text>
       {current() === null && !loading() ? (
         <text> Status payload unavailable — waiting for the engine DB to respond.</text>

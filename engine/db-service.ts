@@ -45,6 +45,19 @@ import type { VenueId } from "./venue.js";
  */
 export const PRICE_SCALE_MIGRATION_KEY = "price_scale_v2";
 
+/**
+ * One read-transaction view of the position ledger consumed by the harness
+ * read model: active rows, pending-close rows, and the closed-ledger realized
+ * totals all come from the same SQLite snapshot so a concurrent close can
+ * neither double-count nor disappear mid-read.
+ */
+export interface HarnessPositionSnapshot {
+  readonly activePositions: ReadonlyArray<PositionRecord>;
+  readonly pendingClosePositions: ReadonlyArray<PositionRecord>;
+  readonly closedRealizedPnlUsd: number;
+  readonly closedRealizedPnlSol: number | null;
+}
+
 export interface PositionRecord {
   /**
    * Position identity and primary key: the on-chain position pubkey for live
@@ -732,6 +745,17 @@ function insertProposalInTransaction(
 ): EnqueueProposalResult {
   const existing = queryProposalRows(db, "WHERE p.proposal_id = ?", [proposal.proposalId], "")[0];
   if (existing !== undefined) return { status: "exists" };
+  // Expiry sweep: drop each expired pending row TOGETHER with its agent
+  // attribution in this same transaction, before any rejection return. A
+  // later submission reusing an expired id without sourceAgent must not
+  // inherit the previous agent from an orphaned metadata row.
+  const expiredIds = queryAll<{ proposal_id: string }>(
+    db,
+    "SELECT proposal_id FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
+    now,
+    staleMs,
+    now,
+  ).map((row) => row.proposal_id);
   runOne(
     db,
     "DELETE FROM proposals WHERE status = 'pending' AND (expires_at < ? OR proposed_at + ? < ?)",
@@ -739,6 +763,9 @@ function insertProposalInTransaction(
     staleMs,
     now,
   );
+  for (const expiredId of expiredIds) {
+    runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(expiredId));
+  }
   const samePool = queryProposalRows(
     db,
     "WHERE p.pool_address = ? AND p.status IN ('pending', 'approved') AND p.expires_at >= ? AND p.proposed_at + ? >= ?",
@@ -1071,6 +1098,47 @@ export const DbLive = (dbPath?: string) =>
               );
               return Number(row?.s ?? 0);
             },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        readHarnessPositionSnapshot: () =>
+          Effect.try({
+            try: () =>
+              db.transaction(() => {
+                const activeRows = queryAll<DbRow>(
+                  db,
+                  "SELECT * FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL AND close_pending_verification_at IS NULL",
+                );
+                const pendingRows = queryAll<DbRow>(
+                  db,
+                  "SELECT * FROM positions WHERE close_pending_verification_at IS NOT NULL AND closed_at IS NULL AND paper_exited_at IS NULL",
+                );
+                const usdRow = queryOne<{ s: number }>(
+                  db,
+                  `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                   WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                     AND realized_pnl_usd IS NOT NULL
+                     AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+                );
+                const solRow = queryOne<{ s: number | null; n: number }>(
+                  db,
+                  `SELECT SUM(realized_pnl_sol) AS s, COUNT(realized_pnl_sol) AS n FROM positions
+                   WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                     AND realized_pnl_sol IS NOT NULL
+                     AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
+                );
+                const solKnown =
+                  solRow !== null && Number(solRow.n) > 0 && solRow.s !== null
+                    ? Number(solRow.s)
+                    : null;
+                return {
+                  activePositions: activeRows.map(rowToPosition),
+                  pendingClosePositions: pendingRows.map(rowToPosition),
+                  closedRealizedPnlUsd: Number(usdRow?.s ?? 0),
+                  closedRealizedPnlSol:
+                    solKnown !== null && Number.isFinite(solKnown) ? solKnown : null,
+                };
+              })(),
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
@@ -2385,9 +2453,17 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         deleteProposal: (proposalId) =>
-          Effect.sync(() => {
-            runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", proposalId);
-            runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(proposalId));
+          Effect.try({
+            try: () => {
+              // Atomic: a concurrent enqueue can reuse the id between two
+              // separate deletes, and the second delete would then strip the
+              // NEW proposal's attribution instead of the old one's.
+              db.transaction(() => {
+                runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", proposalId);
+                runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(proposalId));
+              })();
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         pruneProposals: (now, staleMs) =>

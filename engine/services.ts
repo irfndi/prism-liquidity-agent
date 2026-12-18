@@ -28,6 +28,7 @@ import type {
   TokenCandidateRecord,
 } from "./types.js";
 import type { PrismStateSnapshot } from "./state-service.js";
+import type { HarnessPositionSnapshot } from "./db-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
 import type { RaydiumPoolObservation, RaydiumPoolTypeFilter } from "./raydium-market-service.js";
@@ -1595,6 +1596,13 @@ export interface DbApi {
    * (the harness read model falls back to summing getClosedPositions).
    */
   readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
+  /**
+   * Consistent position ledger snapshot (active + pending-close rows and the
+   * closed-ledger realized totals) from ONE SQLite read transaction, so a
+   * close committing mid-read can neither double-count nor vanish. Optional;
+   * the harness read model falls back to separate reads when absent.
+   */
+  readonly readHarnessPositionSnapshot?: () => Effect.Effect<HarnessPositionSnapshot, Error>;
   /**
    * SUM(realized_pnl_sol) over rows with closed_at >= dayStartMs (SOL twin
    * of getDailyRealizedPnlSum, for the SOL daily baseline seed). Optional so

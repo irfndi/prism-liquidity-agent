@@ -77,7 +77,7 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 | `prism wallet show` | Print wallet public key (stdout = pubkey only) |
 | `prism doctor` | Config/RPC/wallet/SQLite/lock/permissions/tx-history health checks (exit 1 on FAIL; `--fix` honest) |
 | `prism forensics --json` | Read-only rule/pool attribution + hold buckets |
-| `prism audit-replay --json` | Read-only ledger drift replay audit (exit 1 on drift) |
+| `prism audit-ledger --json` | Read-only ledger audit (identity drift + attribution, exit 1 on drift) |
 | `prism feedback --github ...` | Sanitized GitHub issue report/draft (redacts secrets/addresses/balances/paths) |
 | `prism update --check-only --json` | Machine-readable update check |
 | `prism whoami` | Show account info |

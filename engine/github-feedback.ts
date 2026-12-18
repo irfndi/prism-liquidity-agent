@@ -117,6 +117,7 @@ const SECRET_ENV_KEYS: ReadonlyArray<string> = [
   "PRISM_API_KEY",
   "SOLANA_RPC_URL",
   "SOLANA_RPC_FALLBACK_URL",
+  "SOLANA_SEND_TX_RPC_URL",
   "TX_HISTORY_RPC_URL",
   "TX_HISTORY_RPC_FALLBACK_URL",
 ];
@@ -151,9 +152,12 @@ function redactUrls(text: string): string {
     const candidate = trailing.length > 0 ? raw.slice(0, -trailing.length) : raw;
     try {
       const url = new URL(candidate);
-      // Drop userinfo, query strings and fragments entirely; keep only
-      // scheme + host + path (never credentials or query tokens).
-      return `${url.protocol}//${url.host}${url.pathname}${trailing}`;
+      // Drop userinfo, path, query and fragment entirely. URL PATHS are not
+      // assumed non-secret: QuickNode/Triton/Alchemy-style endpoints embed the
+      // API key as a path segment (`…/<uuid>/`, `/v2/<key>`), so only
+      // scheme + host survive redaction.
+      const port = url.port.length > 0 ? `:${url.port}` : "";
+      return `${url.protocol}//${url.hostname}${port}${trailing}`;
     } catch {
       return `[REDACTED_URL]${trailing}`;
     }
@@ -185,9 +189,15 @@ function redactCredentialTokens(text: string): string {
     /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/g,
     "[REDACTED_KEY]",
   );
-  // key=value / header-shaped secrets (including RPC query params).
+  // Quoted JSON credential fields: `"apiKey":"..."` / `'token': '...'`.
+  // A quote between the field name and the separator defeated the bare rule.
   out = out.replace(
-    /\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|secret|password|passwd|authorization|private[-_]?key)\s*([:=])\s*[^\s&"',]+/gi,
+    /(["'])(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|secret|password|passwd|authorization|private[-_]?key)\1\s*:\s*("[^"]*"|'[^']*'|[^\s,}]+)/gi,
+    "$1$2$1:[REDACTED]",
+  );
+  // Bare key=value / header-shaped secrets (including RPC query params).
+  out = out.replace(
+    /\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|secret|password|passwd|authorization|private[-_]?key)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s&"',}]+)/gi,
     "$1$2[REDACTED]",
   );
   // JSON integer key arrays ([12,34,...] 32+ bytes) and long base58 keys.
@@ -347,6 +357,51 @@ export function collectFeedbackDiagnostics(input: {
   return baseDiagnosticsBundle(input);
 }
 
+/** Sanitize every string field of the diagnostics bundle before serializing. */
+function sanitizeDiagnosticsBundle(bundle: FeedbackDiagnosticsBundle): FeedbackDiagnosticsBundle {
+  const cycle = {
+    lastCycleAt:
+      bundle.cycle.lastCycleAt === null ? null : sanitizeFeedbackText(bundle.cycle.lastCycleAt),
+    stale: bundle.cycle.stale,
+    budgetSkipped: bundle.cycle.budgetSkipped,
+    rpc429s: bundle.cycle.rpc429s,
+  };
+  const safetyPause =
+    bundle.safetyPause === null
+      ? null
+      : {
+          active: bundle.safetyPause.active,
+          reason: sanitizeFeedbackText(bundle.safetyPause.reason),
+        };
+  const diagnostics = bundle.diagnostics.map((entry) => {
+    const sanitized = {
+      code: sanitizeFeedbackText(entry.code),
+      message: sanitizeFeedbackText(entry.message),
+    };
+    return entry.severity === undefined ? sanitized : { ...sanitized, severity: entry.severity };
+  });
+  const base: FeedbackDiagnosticsBundle = {
+    prismVersion: sanitizeFeedbackText(bundle.prismVersion),
+    installMethod: sanitizeFeedbackText(bundle.installMethod),
+    platform: sanitizeFeedbackText(bundle.platform),
+    runtime: sanitizeFeedbackText(bundle.runtime),
+    mode: bundle.mode,
+    instanceId: sanitizeFeedbackText(bundle.instanceId),
+    cycle,
+    safetyPause,
+    diagnostics,
+  };
+  if (bundle.config === undefined) return base;
+  return {
+    ...base,
+    config: {
+      ...bundle.config,
+      agentProposalMode: sanitizeFeedbackText(bundle.config.agentProposalMode),
+      autonomousTokenMode: sanitizeFeedbackText(bundle.config.autonomousTokenMode),
+    },
+  };
+}
+
 function issueUrl(title: string, body: string): string {
   const params = new URLSearchParams();
   params.set("title", title);
@@ -363,11 +418,10 @@ export function buildGithubFeedbackReport(input: {
 }): SanitizedGithubFeedbackReport {
   const cleanTitle = sanitizeFeedbackText(input.title).trim().slice(0, 200) || "Prism feedback";
   const cleanBody = sanitizeFeedbackText(input.body ?? "").trim();
-  // SAFETY: the JSON round-trip starts from FeedbackDiagnosticsBundle data and
-  // only applies string redaction, so the resulting graph keeps that shape.
-  const safeDiagnostics = JSON.parse(
-    sanitizeFeedbackText(JSON.stringify(input.diagnostics, null, 2)),
-  ) as FeedbackDiagnosticsBundle;
+  // Sanitize string VALUES before serializing. Redacting already-serialized
+  // JSON can consume an escape sequence (`token=abc\"def`) and leave
+  // unbalanced quotes, which would make the preview/submission fail to parse.
+  const safeDiagnostics = sanitizeDiagnosticsBundle(input.diagnostics);
   const markdown = [
     `## ${cleanTitle}`,
     "",

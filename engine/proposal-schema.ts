@@ -52,10 +52,10 @@ const ProposalJsonSchema = Schema.Struct({
   reasoning: Schema.optional(Schema.String),
   // Harness identity for multi-harness coexistence audits (T3 Code, OpenCode,
   // Claude Code, Hermes, Muse, ...). Stored in the metadata table keyed by
-  // proposal id — no SQLite migration.
-  sourceAgent: Schema.optional(
-    Schema.String.pipe(Schema.check(Schema.isPattern(SOURCE_AGENT_PATTERN))),
-  ),
+  // proposal id — no SQLite migration. Decoded as free text; the single
+  // EFFECTIVE identifier (override > body, trimmed) is validated afterwards so
+  // a `--source-agent` override wins over a legacy body label with spaces.
+  sourceAgent: Schema.optional(Schema.String),
 });
 
 type DecodedProposalJson = Schema.Schema.Type<typeof ProposalJsonSchema>;

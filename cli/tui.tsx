@@ -1,6 +1,6 @@
 import { createCliRenderer } from "@opentui/core";
 import { render, useKeyboard } from "@opentui/solid";
-import { createSignal, onCleanup } from "solid-js";
+import { Show, createSignal, onCleanup } from "solid-js";
 import {
   INITIAL_WATCH_STATE,
   applyWatchResult,
@@ -83,92 +83,114 @@ function DecisionRow(props: { readonly decision: WatchStatus["recentDecisions"][
 }
 
 function SummaryLine(props: { readonly status: WatchStatus | null }) {
-  const figures = summaryFigures(props.status);
-  const tint = figures.pnl >= 0 ? GREEN : RED;
+  // Read the changing prop INSIDE JSX expressions: a component-body read runs
+  // once and would pin the first snapshot forever.
+  const figures = () => summaryFigures(props.status);
   return (
     <text>
       Unrealized:{" "}
-      <span style={{ fg: tint }}>
-        {signedUsd(figures.pnl)} ({figures.pnlPct.toFixed(1)}%)
+      <span style={{ fg: figures().pnl >= 0 ? GREEN : RED }}>
+        {signedUsd(figures().pnl)} ({figures().pnlPct.toFixed(1)}%)
       </span>{" "}
-      · Realized: {signedUsd(figures.realized)} · Net if closed: {signedUsd(figures.netIfClosed)} ·
-      Open: {figures.open}
+      · Realized: {signedUsd(figures().realized)} · Net if closed:{" "}
+      {signedUsd(figures().netIfClosed)} · Open: {figures().open}
     </text>
   );
 }
 
 function StaleBanner(props: { readonly state: WatchState }) {
-  const since = props.state.staleSince;
-  if (since === null) return null;
-  const age = Math.max(0, Math.round((Date.now() - since) / 1000));
   return (
-    <text fg={YELLOW}>
-      STALE: poll failing for {age}s — showing last good snapshot (retrying; r refresh)
-    </text>
+    <Show when={props.state.staleSince}>
+      {(since) => (
+        <text fg={YELLOW}>
+          STALE: poll failing for {Math.max(0, Math.round((Date.now() - since()) / 1000))}s —
+          showing last good snapshot (retrying; r refresh)
+        </text>
+      )}
+    </Show>
   );
 }
 
 function SafetyBanner(props: { readonly status: WatchStatus | null }) {
-  if (props.status?.safetyPaused !== true) return null;
-  const reason = props.status.safetyPauseReason || "unknown reason";
-  return <text fg={RED}>⚠ SAFETY PAUSE ACTIVE: {reason} — inspect then `prism resume`</text>;
+  return (
+    <Show when={props.status?.safetyPaused === true}>
+      <text fg={RED}>
+        ⚠ SAFETY PAUSE ACTIVE: {props.status?.safetyPauseReason || "unknown reason"} — inspect then
+        `prism resume`
+      </text>
+    </Show>
+  );
 }
 
 function PendingProposalBanner(props: { readonly status: WatchStatus | null }) {
-  const pending = props.status?.pendingProposals ?? 0;
-  if (pending <= 0) return null;
-  const approved = props.status?.approvedProposals ?? 0;
   return (
-    <text fg={YELLOW}>
-      ⚠ Pending proposals: {pending} pending / {approved} approved — run `prism proposals`
-    </text>
+    <Show when={(props.status?.pendingProposals ?? 0) > 0}>
+      <text fg={YELLOW}>
+        ⚠ Pending proposals: {props.status?.pendingProposals ?? 0} pending /{" "}
+        {props.status?.approvedProposals ?? 0} approved — run `prism proposals`
+      </text>
+    </Show>
   );
 }
 
 function HeartbeatBanner(props: { readonly status: WatchStatus | null }) {
-  if (props.status?.stale !== true) return null;
   return (
-    <text fg={YELLOW}>
-      ⚠ Engine heartbeat stale (last cycle {props.status.lastCycleAt ?? "never"})
-    </text>
+    <Show when={props.status?.stale === true}>
+      <text fg={YELLOW}>
+        ⚠ Engine heartbeat stale (last cycle {props.status?.lastCycleAt ?? "never"})
+      </text>
+    </Show>
   );
 }
 
 function Header(props: { readonly loading: boolean; readonly status: WatchStatus | null }) {
-  const mode = props.status?.paperTrading === false ? "LIVE" : "PAPER";
-  const running = props.status?.running === true ? "running" : "stopped";
   return (
     <>
       <text fg={GREEN}>
         Prism{props.loading ? " — loading…" : ""} · {props.status?.instanceId ?? "no snapshot"} ·{" "}
-        {mode}
+        {props.status?.paperTrading === false ? "LIVE" : "PAPER"}
       </text>
       <text fg={DIM}>
-        Engine: {running} · DB: {props.status?.dbPath ?? "?"}
+        Engine: {props.status?.running === true ? "running" : "stopped"} · DB:{" "}
+        {props.status?.dbPath ?? "?"}
       </text>
     </>
   );
 }
 
 function PositionsPanel(props: { readonly status: WatchStatus | null }) {
-  if (props.status === null) {
-    return <text fg={DIM}>Status payload unavailable — waiting for the engine DB to respond.</text>;
-  }
-  const positions = props.status.positions;
-  const decisions = props.status.recentDecisions.slice(0, 5);
+  // Reactive conditional: the first successful poll must replace the
+  // unavailable message, so the null branch cannot be a component-body return.
   return (
-    <>
-      {positions.map((pos) => (
-        <PositionRow pos={pos} />
-      ))}
-      {positions.length === 0 ? <text> No open positions.</text> : null}
-      <text> </text>
-      <text fg={DIM}>Recent decisions:</text>
-      {decisions.map((d) => (
-        <DecisionRow decision={d} />
-      ))}
-      {decisions.length === 0 ? <text> No recent decisions.</text> : null}
-    </>
+    <Show
+      when={props.status}
+      fallback={
+        <text fg={DIM}>Status payload unavailable — waiting for the engine DB to respond.</text>
+      }
+    >
+      {(status) => {
+        const positions = () => status().positions;
+        const decisions = () => status().recentDecisions.slice(0, 5);
+        return (
+          <>
+            {positions().map((pos) => (
+              <PositionRow pos={pos} />
+            ))}
+            <Show when={positions().length === 0}>
+              <text> No open positions.</text>
+            </Show>
+            <text> </text>
+            <text fg={DIM}>Recent decisions:</text>
+            {decisions().map((d) => (
+              <DecisionRow decision={d} />
+            ))}
+            <Show when={decisions().length === 0}>
+              <text> No recent decisions.</text>
+            </Show>
+          </>
+        );
+      }}
+    </Show>
   );
 }
 

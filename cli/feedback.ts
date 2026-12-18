@@ -192,7 +192,10 @@ function buildGithubEnvelope(
 ): GithubFeedbackEnvelope {
   const base = {
     ok: true as const,
-    instanceId: model.instanceId,
+    // The REPORT's instanceId is the sanitized one (address-bearing
+    // AGENT_INSTANCE_ID redacted); never echo the raw model id into the
+    // preview envelope.
+    instanceId: report.diagnostics.instanceId,
     paperTrading: model.paperTrading,
     category: report.category,
     title: report.title,
@@ -410,7 +413,7 @@ async function failGithubFeedback(opts: SubmitOptions, error: Error | string): P
       JSON.stringify(
         {
           ok: false,
-          instanceId: meta.instanceId,
+          instanceId: sanitizeFeedbackText(meta.instanceId),
           paperTrading: meta.paperTrading,
           code: "feedback_error",
           error: message,
@@ -447,17 +450,20 @@ async function runCloudFeedbackJson(result: FeedbackResult): Promise<void> {
   const meta = await loadCliMetaSafe();
   const base = {
     ok: result.kind !== "error",
-    instanceId: meta.instanceId,
+    instanceId: sanitizeFeedbackText(meta.instanceId),
     paperTrading: meta.paperTrading,
     result,
   };
   if (result.kind === "error") {
+    // JSON mode bypasses printResult, which sets the failure status; scripts
+    // must still see a non-zero exit for kind:"error".
+    process.exitCode = 1;
     console.log(
       JSON.stringify(
         {
           ...base,
           code: "feedback_error",
-          error: result.error,
+          error: sanitizeFeedbackText(result.error),
           remediation: "Run prism login or check network/PRISM_API_URL.",
         },
         null,

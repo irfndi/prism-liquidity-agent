@@ -233,6 +233,11 @@ export class HttpStatusServer {
         gateEnabled: false,
         maxDailyDrawdownPctSol: 0,
       },
+      paperFidelity: {
+        isParity: false,
+        mode: "idealized-sandbox",
+        banner: "Paper fidelity: unavailable (snapshot fallback)",
+      },
       positions: [],
       recentDecisions: recentDecisions.map((d) => ({
         timestamp: new Date(d.timestamp).toISOString(),
@@ -250,7 +255,14 @@ export class HttpStatusServer {
       })),
       diagnostics: [],
       safetyPause: null,
-      settlements: { pendingCount: 0, pendingNotionalUsd: 0, totalCount: 0 },
+      safetyPauseReadFailed: false,
+      settlements: {
+        pendingCount: 0,
+        pendingNotionalUsd: 0,
+        pendingUnpricedCount: 0,
+        totalCount: 0,
+        readFailed: false,
+      },
       lastCycle: {
         timestamp: cycleTimestamp,
         timestampMs: lastCycleAt,
@@ -288,12 +300,19 @@ export class HttpStatusServer {
   private async healthResponse(snapshot: PrismStateSnapshot): Promise<Response> {
     try {
       const model = await this.resolveModel(snapshot, { decisionLimit: 1 });
-      const healthy = !model.lastCycle.stale;
+      // A missing heartbeat is not health: `healthy` needs a KNOWN, fresh
+      // cycle, and a failed safety-pause/settlement read leaves state unknown
+      // rather than proving it clear. dbReadable stays true for a readable DB.
+      const readFailed = model.safetyPauseReadFailed || model.settlements.readFailed;
+      const healthy = model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
       return Response.json({
         ok: healthy,
         healthy,
         dbReadable: true,
         stale: model.lastCycle.stale,
+        readFailed,
+        safetyPauseReadFailed: model.safetyPauseReadFailed,
+        settlementsReadFailed: model.settlements.readFailed,
         uptimeMs: Date.now() - snapshot.programStartTime,
         version: getCurrentVersion(),
         instanceId: model.instanceId,
@@ -370,7 +389,10 @@ export class HttpStatusServer {
         : snapshot.recentDecisions;
       return Response.json({ decisions: decisions.slice(0, limit) });
     }
-    const model = await this.resolveModel(snapshot, { decisionLimit: Math.max(1, limit) });
+    // Filter BEFORE slicing: a pool-filtered request must not be starved by
+    // newer decisions from other pools. The read model fetches its bounded
+    // recent window (<=100); the pool filter applies inside that window.
+    const model = await this.resolveModel(snapshot, { decisionLimit: 100 });
     const decisions =
       pool !== null
         ? model.recentDecisions.filter((d) => d.poolAddress === pool)

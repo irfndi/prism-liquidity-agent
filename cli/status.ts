@@ -147,6 +147,15 @@ function parseStatusLimit(raw: string | undefined): number {
   return Math.min(100, Math.max(1, parsed));
 }
 
+function settlementStatusLine(summary: HarnessReadModel["settlements"]): string {
+  if (summary.readFailed) return "unreadable (settlement state unknown)";
+  const notional =
+    summary.pendingNotionalUsd === null
+      ? `n/a (${summary.pendingUnpricedCount} unpriced)`
+      : `$${summary.pendingNotionalUsd.toFixed(2)}`;
+  return `${summary.totalCount} (${summary.pendingCount} pending ≈ ${notional})`;
+}
+
 function formatSafetyPauseStatus(safetyPause: HarnessSafetyPauseView | null): string {
   if (safetyPause === null) return "none";
   return safetyPause.active ? `ACTIVE (${safetyPause.reason})` : `resolved (${safetyPause.reason})`;
@@ -238,8 +247,8 @@ function statusDiagnosticLines(model: HarnessReadModel): string[] {
     `  Last cycle:  ${model.lastCycle.timestamp ?? "never"} · skipped ${model.lastCycle.budgetSkipped} · rpc429s ${model.lastCycle.rpc429s}`,
     `  Candidates:  ${model.autonomous.candidates.length}`,
     `  Operations:  ${model.autonomous.operations.length}`,
-    `  Settlements: ${model.settlements.totalCount} (${model.settlements.pendingCount} pending ≈ $${model.settlements.pendingNotionalUsd.toFixed(2)})`,
-    `  Safety pause: ${formatSafetyPauseStatus(model.safetyPause)}`,
+    `  Settlements: ${settlementStatusLine(model.settlements)}`,
+    `  Safety pause: ${model.safetyPauseReadFailed ? "unknown (read failed)" : formatSafetyPauseStatus(model.safetyPause)}`,
   ];
 }
 
@@ -320,7 +329,7 @@ function messageSummaryLines(
     `Current:   $${summary.totalCurrentValueUsd.toFixed(2)}`,
     ...walletLine,
     `Equity:    $${summary.totalEquityUsd.toFixed(2)}`,
-    `Deployed:  ${(model.capitalEfficiency.deploymentPct ?? 0).toFixed(1)}% (${model.capitalEfficiency.slotsUsed}/${model.capitalEfficiency.slotsMax} slots)`,
+    `Deployed:  ${model.capitalEfficiency.deploymentPct === null ? "n/a" : `${model.capitalEfficiency.deploymentPct.toFixed(1)}%`} (${model.capitalEfficiency.slotsUsed}/${model.capitalEfficiency.slotsMax} slots)`,
     `Fees:      $${summary.totalFeesClaimedUsd.toFixed(2)}`,
     ...rewardLine,
     `Unrealized: ${pnlEmoji} $${summary.totalUnrealizedPnlUsd.toFixed(2)} (${summary.totalUnrealizedPnlPct.toFixed(2)}%)`,
@@ -372,7 +381,10 @@ function formatSettlementNotificationLines(buckets: SettlementLineBuckets): stri
     lines.push(
       `  Overdue:     ${buckets.overdue.length} settlement(s) past the max-pending window and not final (${buckets.overdue
         .slice(0, 3)
-        .map((s) => `${s.id.slice(0, 8)} ${((Date.now() - s.createdAt) / 3_600_000).toFixed(1)}h`)
+        .map(
+          (s) =>
+            `${s.id.slice(0, 8)} ${s.status} ${((Date.now() - s.createdAt) / 3_600_000).toFixed(1)}h${s.error ? ` (${s.error})` : ""}`,
+        )
         .join(", ")}) — monitor for recovery`,
     );
   }
@@ -626,15 +638,18 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
           Effect.gen(function* () {
             const db = yield* DbService;
             const config = yield* ConfigService;
-            const walletRead = offline ? null : yield* readCliWalletBalance();
-            const solRead = offline ? null : yield* readCliSolPriceUsd();
+            // Online reads keep null = FAILED (unknown) so a timed-out wallet
+            // read does not silently fall back to a stale heartbeat balance;
+            // only offline mode (undefined) falls back to stored values.
+            const walletRead = offline ? undefined : yield* readCliWalletBalance();
+            const solRead = offline ? undefined : yield* readCliSolPriceUsd();
             const model = yield* readHarnessReadModel({
               db,
               config,
               dbPath: resolveCliDbPath(),
               decisionLimit: limit,
-              walletBalanceUsd: walletRead ?? undefined,
-              solPriceUsd: solRead ?? undefined,
+              walletBalanceUsd: walletRead,
+              solPriceUsd: solRead,
             });
             if (opts.json === true) {
               console.log(JSON.stringify(model, null, 2));

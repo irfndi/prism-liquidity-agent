@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import type { AppConfig } from "./config-service.js";
-import type { PositionRecord } from "./db-service.js";
+import type { HarnessPositionSnapshot, PositionRecord } from "./db-service.js";
 import type {
   AgentProposal,
   ExecutionOperationRecord,
@@ -30,6 +29,7 @@ import { parseRuleIdsJson } from "./rule-attribution.js";
 import { computeCapitalEfficiency, type CapitalEfficiency } from "./capital-efficiency.js";
 import { isPaperParityProfile } from "./execution-reality.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
+import { activeDaemonLock } from "./lock-record.js";
 
 /**
  * Unified, read-only harness projection shared by `prism status --json`,
@@ -77,8 +77,17 @@ export interface HarnessProposalSummary {
 
 export interface HarnessSettlementSummary {
   readonly pendingCount: number;
-  readonly pendingNotionalUsd: number;
+  /**
+   * Sum of the pending jobs' position marks; null when any pending job has no
+   * priced position (an orphan/unpriced sweep) — $0.00 would claim the notional
+   * is known to be zero.
+   */
+  readonly pendingNotionalUsd: number | null;
+  /** Pending jobs whose notional could not be valued. */
+  readonly pendingUnpricedCount: number;
   readonly totalCount: number;
+  /** True when the settlement-job read itself failed (empty ≠ healthy). */
+  readonly readFailed: boolean;
 }
 
 export interface HarnessManagedPool {
@@ -251,6 +260,8 @@ export interface HarnessReadModel {
   readonly recentDecisions: ReadonlyArray<HarnessDecisionJson>;
   readonly diagnostics: ReadonlyArray<HarnessDiagnostic>;
   readonly safetyPause: HarnessSafetyPauseView | null;
+  /** True when the safety-pause read failed (absence is then unknown). */
+  readonly safetyPauseReadFailed: boolean;
   readonly settlements: HarnessSettlementSummary;
   readonly lastCycle: HarnessLastCycle;
   readonly managedPools: ReadonlyArray<HarnessManagedPool>;
@@ -310,40 +321,16 @@ function deriveWalletAddress(config: AppConfig): string | null {
   }
 }
 
-function readLockPid(configDir: string): number | null {
-  try {
-    const raw = readFileSync(path.join(configDir, "dev.lock"), "utf8");
-    // SAFETY: dev.lock is our own JSON write ({pid,timestamp}); only pid is read and validated below.
-    const parsed = JSON.parse(raw) as { readonly pid?: number | string | null };
-    const pid = Number(parsed.pid);
-    return Number.isFinite(pid) && pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
-}
-
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function computeHarnessSummary(
   positions: ReadonlyArray<PositionRecord>,
   walletBalanceUsd: number | null,
   solPriceUsd: number | null,
   realizedPnlUsd: number,
+  realizedPnlSol: number | null,
 ): HarnessPortfolioSummary {
   const equity = computePortfolioEquity({ walletBalanceUsd, positions });
   const totalUnrealizedPnlPct =
     equity.totalDepositedUsd > 0 ? (equity.unrealizedPnlUsd / equity.totalDepositedUsd) * 100 : 0;
-  const knownSol = positions
-    .map((p) => p.realizedPnlSol)
-    .filter((v): v is number => v != null && Number.isFinite(v));
-  const totalRealizedPnlSol = knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null;
   const summary: HarnessPortfolioSummary = {
     totalDepositedUsd: equity.totalDepositedUsd,
     totalCurrentValueUsd: equity.positionsValueUsd,
@@ -355,7 +342,7 @@ function computeHarnessSummary(
     walletBalanceUsd: equity.walletKnown ? equity.walletBalanceUsd : null,
     totalEquityUsd: equity.totalEquityUsd,
     walletKnown: equity.walletKnown,
-    totalRealizedPnlSol,
+    totalRealizedPnlSol: realizedPnlSol,
     realizedPnlUsd,
     netIfClosedUsd: realizedPnlUsd + equity.unrealizedPnlUsd,
   };
@@ -477,6 +464,29 @@ function enrichPositions(
 /** Active + pending-close positions (consistent across every surface). */
 export function readHarnessPositions(db: DbApi): Effect.Effect<PositionRecord[], never> {
   return Effect.gen(function* () {
+    const snapshot = yield* readPositionSnapshot(db);
+    return yield* enrichPositions(db, [
+      ...snapshot.activePositions,
+      ...snapshot.pendingClosePositions,
+    ]);
+  });
+}
+
+/**
+ * One consistent position-ledger read. Prefers the DB's single-transaction
+ * snapshot (active + pending-close rows and the closed-ledger realized
+ * totals); falls back to separate reads for lightweight DbApi mocks.
+ */
+export function readPositionSnapshot(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  const atomic = db.readHarnessPositionSnapshot;
+  if (atomic !== undefined) {
+    return atomic().pipe(Effect.catch(() => readPositionSnapshotFallback(db)));
+  }
+  return readPositionSnapshotFallback(db);
+}
+
+function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  return Effect.gen(function* () {
     const active = yield* db.getAllPositions().pipe(Effect.catch(() => Effect.succeed([])));
     const pendingIds = yield* db
       .getPendingCloseVerificationPositions()
@@ -485,47 +495,31 @@ export function readHarnessPositions(db: DbApi): Effect.Effect<PositionRecord[],
     for (const positionId of pendingIds) {
       if (active.some((row) => row.positionId === positionId)) continue;
       const row = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
-      if (row !== null) {
-        // SAFETY: DbApi.getPosition returns the persisted position row shape; PositionRecord adds optional venue fields absent on legacy rows.
-        pending.push(row as PositionRecord);
-      }
+      if (row === null) continue;
+      // A close can commit between the id list and this fetch: a row that is
+      // already closed/paper-exited is NOT open exposure.
+      if (row.closedAt != null || row.paperExitedAt != null) continue;
+      // SAFETY: DbApi.getPosition returns the persisted position row shape; PositionRecord adds optional venue fields absent on legacy rows.
+      pending.push(row as PositionRecord);
     }
-    return yield* enrichPositions(db, [...active, ...pending]);
-  });
-}
-
-function readRealizedPnlUsd(db: DbApi): Effect.Effect<number, never> {
-  const direct = db.getRealizedPnlTotal;
-  if (direct !== undefined) {
-    return direct().pipe(
-      Effect.catch(() =>
-        db.getClosedPositions().pipe(
-          Effect.map((rows) =>
-            rows.reduce(
-              (sum, row) =>
-                row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
-                  ? sum + row.realizedPnlUsd
-                  : sum,
-              0,
-            ),
-          ),
-          Effect.catch(() => Effect.succeed(0)),
-        ),
-      ),
+    const closed = yield* db.getClosedPositions().pipe(Effect.catch(() => Effect.succeed([])));
+    const closedRealizedPnlUsd = closed.reduce(
+      (sum, row) =>
+        row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
+          ? sum + row.realizedPnlUsd
+          : sum,
+      0,
     );
-  }
-  return db.getClosedPositions().pipe(
-    Effect.map((rows) =>
-      rows.reduce(
-        (sum, row) =>
-          row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
-            ? sum + row.realizedPnlUsd
-            : sum,
-        0,
-      ),
-    ),
-    Effect.catch(() => Effect.succeed(0)),
-  );
+    const knownSol = closed
+      .map((row) => row.realizedPnlSol)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    return {
+      activePositions: active,
+      pendingClosePositions: pending,
+      closedRealizedPnlUsd,
+      closedRealizedPnlSol: knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null,
+    };
+  });
 }
 
 function readSnapshotPrices(
@@ -711,20 +705,36 @@ function mapSettlements(rows: ReadonlyArray<SettlementJobRecord>): HarnessSettle
 function readSettlementSummary(
   db: DbApi,
   rows: ReadonlyArray<SettlementJobRecord>,
+  readFailed: boolean,
 ): Effect.Effect<HarnessSettlementSummary, never> {
   return Effect.gen(function* () {
     const pending = rows.filter((row) => row.status !== "confirmed" && row.status !== "terminal");
     const positionIds = [...new Set(pending.map((row) => row.positionId))];
     let pendingNotionalUsd = 0;
+    let pendingUnpricedCount = 0;
     for (const positionId of positionIds) {
       const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
-      if (pos !== null && Number.isFinite(pos.currentValueUsd))
+      // Only an OPEN row prices the sweep; a closed/paper-exited row's 0 mark
+      // does not value tokens that are still pending sale.
+      const priced =
+        pos !== null &&
+        pos.closedAt == null &&
+        pos.paperExitedAt == null &&
+        Number.isFinite(pos.currentValueUsd);
+      if (priced) {
         pendingNotionalUsd += pos.currentValueUsd;
+        continue;
+      }
+      // A pending job with no priced position is an unknown notional, not $0.
+      const jobs = pending.filter((row) => row.positionId === positionId).length;
+      pendingUnpricedCount += jobs;
     }
     return {
       pendingCount: pending.length,
-      pendingNotionalUsd,
+      pendingNotionalUsd: pendingUnpricedCount > 0 ? null : pendingNotionalUsd,
+      pendingUnpricedCount,
       totalCount: rows.length,
+      readFailed,
     };
   });
 }
@@ -804,6 +814,8 @@ function buildDiagnostics(
   lastCycle: HarnessLastCycle,
   safetyPause: HarnessSafetyPauseView | null,
   now: number,
+  safetyPauseReadFailed: boolean,
+  settlementsReadFailed: boolean,
 ): HarnessDiagnostic[] {
   const equityForEntryCap = config.paperTrading
     ? config.paperPortfolioUsd
@@ -844,6 +856,30 @@ function buildDiagnostics(
       recommendations: [
         "Check that `prism dev` is running for this profile (`prism status --offline`)",
         "Inspect logs/engine.log for crashes or RPC outages",
+      ],
+    });
+  }
+  if (safetyPauseReadFailed) {
+    diagnostics.push({
+      code: "safety-pause-unreadable",
+      severity: "warn",
+      message:
+        "Safety-pause state could not be read; an active pause may be hidden and engine health is unknown",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable; do not assume the engine is unpaused",
+      ],
+    });
+  }
+  if (settlementsReadFailed) {
+    diagnostics.push({
+      code: "settlements-unreadable",
+      severity: "warn",
+      message:
+        "Settlement jobs could not be read; an empty list here does not prove there is no pending sweep",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable before concluding settlements are clear",
       ],
     });
   }
@@ -920,7 +956,9 @@ interface AutonomousState {
   readonly candidates: ReadonlyArray<TokenCandidateRecord>;
   readonly operations: ReadonlyArray<ExecutionOperationRecord>;
   readonly settlements: ReadonlyArray<SettlementJobRecord>;
+  readonly settlementsReadFailed: boolean;
   readonly safetyPauseRaw: SafetyPauseRecord | null;
+  readonly safetyPauseReadFailed: boolean;
 }
 
 function resolveStoredWalletBalance(
@@ -984,30 +1022,37 @@ function readAutonomousState(
   config: AppConfig,
   walletAddress: string,
 ): Effect.Effect<AutonomousState, never> {
-  return Effect.all(
-    [
-      db
-        .listTokenCandidates(walletAddress, config.agentInstanceId)
-        .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<TokenCandidateRecord>>([]))),
-      db
-        .listExecutionOperations(walletAddress, config.agentInstanceId)
-        .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<ExecutionOperationRecord>>([]))),
-      db
-        .listSettlementJobs(walletAddress, config.agentInstanceId)
-        .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<SettlementJobRecord>>([]))),
-      db
-        .getSafetyPause(walletAddress, config.agentInstanceId)
-        .pipe(Effect.catch(() => Effect.succeed(null))),
-    ],
-    { concurrency: 1 },
-  ).pipe(
-    Effect.map(([candidates, operations, settlements, safetyPauseRaw]) => ({
+  return Effect.gen(function* () {
+    const candidates = yield* db
+      .listTokenCandidates(walletAddress, config.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<TokenCandidateRecord>>([])));
+    const operations = yield* db
+      .listExecutionOperations(walletAddress, config.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<ExecutionOperationRecord>>([])));
+    // A failed read is NOT an empty queue: preserve the failure so health and
+    // diagnostics can say "unknown" instead of "nothing pending".
+    const settlementsRead = yield* db
+      .listSettlementJobs(walletAddress, config.agentInstanceId)
+      .pipe(
+        Effect.map((rows) => ({ ok: true as const, rows })),
+        Effect.catch(() =>
+          // SAFETY: the empty array is the failure payload for ReadonlyArray<SettlementJobRecord>; the ok:false flag records that the read failed.
+          Effect.succeed({ ok: false as const, rows: [] as ReadonlyArray<SettlementJobRecord> }),
+        ),
+      );
+    const safetyPauseRead = yield* db.getSafetyPause(walletAddress, config.agentInstanceId).pipe(
+      Effect.map((pause) => ({ ok: true as const, pause })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, pause: null })),
+    );
+    return {
       candidates,
       operations,
-      settlements,
-      safetyPauseRaw,
-    })),
-  );
+      settlements: settlementsRead.rows,
+      settlementsReadFailed: !settlementsRead.ok,
+      safetyPauseRaw: safetyPauseRead.pause,
+      safetyPauseReadFailed: !safetyPauseRead.ok,
+    };
+  });
 }
 
 function readSolEquityView(
@@ -1051,19 +1096,33 @@ export function readHarnessReadModel(
     const walletAddress = deriveWalletAddress(config);
     const autonomousWalletAddress = walletAddress ?? "paper";
 
-    const positions = yield* readHarnessPositions(db);
+    const positionSnapshot = yield* readPositionSnapshot(db);
+    const positions = yield* enrichPositions(db, [
+      ...positionSnapshot.activePositions,
+      ...positionSnapshot.pendingClosePositions,
+    ]);
     const prices = yield* readSnapshotPrices(db, positions);
     const shadows = yield* readShadowHedgeStates(db, positions);
-    const realizedPnlUsd = yield* readRealizedPnlUsd(db);
+    const realizedPnlUsd = positionSnapshot.closedRealizedPnlUsd;
     const cycleState = yield* readCycleState(db, config, decisionLimit, now);
     const health = cycleState.health;
     const walletBalanceUsd = resolveStoredWalletBalance(input, health);
     const solPriceUsd = resolveStoredSolPrice(input, health);
-    const summary = computeHarnessSummary(positions, walletBalanceUsd, solPriceUsd, realizedPnlUsd);
+    const summary = computeHarnessSummary(
+      positions,
+      walletBalanceUsd,
+      solPriceUsd,
+      realizedPnlUsd,
+      positionSnapshot.closedRealizedPnlSol,
+    );
     const proposalCounts = yield* readProposalCounts(db, config, now);
     const autonomous = yield* readAutonomousState(db, config, autonomousWalletAddress);
     const safetyPause = normalizeSafetyPause(autonomous.safetyPauseRaw);
-    const settlementSummary = yield* readSettlementSummary(db, autonomous.settlements);
+    const settlementSummary = yield* readSettlementSummary(
+      db,
+      autonomous.settlements,
+      autonomous.settlementsReadFailed,
+    );
     const solEquity = yield* readSolEquityView(
       db,
       config,
@@ -1075,11 +1134,20 @@ export function readHarnessReadModel(
     const projectedPositions = projectPositions(positions, prices, shadows, now);
     const candidatesJson = mapCandidates(autonomous.candidates);
     const lastCycle = cycleState.lastCycle;
-    const lockPid = readLockPid(configDir);
-    const running =
-      (lockPid !== null && isPidAlive(lockPid)) ||
-      (lastCycle.timestampMs !== null && !lastCycle.stale);
-    const diagnostics = buildDiagnostics(config, summary, lastCycle, safetyPause, now);
+    // PID liveness alone is not ownership: the OS can recycle a dead
+    // daemon's PID. The shared identity-aware check (boot id + process start
+    // time + engine command line) is what doctor/backup/update use too.
+    const lock = activeDaemonLock(path.join(configDir, "dev.lock"));
+    const running = lock !== null || (lastCycle.timestampMs !== null && !lastCycle.stale);
+    const diagnostics = buildDiagnostics(
+      config,
+      summary,
+      lastCycle,
+      safetyPause,
+      now,
+      autonomous.safetyPauseReadFailed,
+      autonomous.settlementsReadFailed,
+    );
     const capitalEfficiency = computeCapitalEfficiency({
       positions,
       totalEquityUsd: summary.totalEquityUsd,
@@ -1118,6 +1186,7 @@ export function readHarnessReadModel(
       recentDecisions: mapRecentDecisions(cycleState.auditRows, decisionLimit),
       diagnostics,
       safetyPause,
+      safetyPauseReadFailed: autonomous.safetyPauseReadFailed,
       settlements: settlementSummary,
       lastCycle,
       managedPools: buildManagedPools(config, projectedPositions, candidatesJson),

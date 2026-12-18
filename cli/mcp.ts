@@ -114,7 +114,7 @@ function remediationForCode(code: string): string {
     case "invalid_proposal":
       return "Fix the proposal fields (ENTER needs positionSizeUsd; REBALANCE needs rebalanceParams; poolAddress must be a Solana pubkey) and retry.";
     case "approved_exists":
-      return "An approved proposal already exists for this pool; inspect prism_pending_proposals / `prism proposals --pool <pool>` and let it execute or reject it.";
+      return "An approved proposal already exists for this pool; inspect prism_pending_proposals / `prism proposals --pool <pool>` and wait for it to execute or expire (an approved row cannot be rejected).";
     case "queue_full":
       return "Inspect pending proposals and reject stale rows, or raise AGENT_PROPOSAL_MAX_QUEUE_SIZE.";
     case "db_unreadable":
@@ -608,10 +608,19 @@ async function main(): Promise<void> {
     async () => {
       try {
         const model = await readModel(runtime, ctx, { decisionLimit: 1 });
+        // Absence of a heartbeat is not health: `healthy` requires evidence of
+        // a KNOWN, fresh cycle, and a failed safety-pause/settlement read
+        // leaves state unknown. dbReadable stays true for a readable DB.
+        const readFailed = model.safetyPauseReadFailed || model.settlements.readFailed;
+        const healthy =
+          model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
         return jsonResult({
-          ok: !model.lastCycle.stale,
-          healthy: !model.lastCycle.stale,
+          ok: healthy,
+          healthy,
           dbReadable: true,
+          readFailed,
+          safetyPauseReadFailed: model.safetyPauseReadFailed,
+          settlementsReadFailed: model.settlements.readFailed,
           version: getCurrentVersion(),
           instanceId: model.instanceId,
           paperTrading: model.paperTrading,

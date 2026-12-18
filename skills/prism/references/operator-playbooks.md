@@ -9,15 +9,18 @@ and logger/startup noise routes to stderr.
 
 ## 1. Daily forensics & drift check
 
-Run the same DB-only checklist every day (or per shift). `--offline` skips
-RPC reads for instant inspection; `prism audit-replay` is zero-RPC as well.
+Run the same checklist every day (or per shift). `--offline` skips RPC reads
+for instant inspection, and `prism audit-replay` / `prism audit-ledger` /
+`prism forensics` / `prism audit-pnl` are zero-RPC as well. `prism doctor
+--json` is NOT DB-only: it probes RPC, Helius and public-data endpoints. Pass
+`--skip-network` to skip those probes when you need a local-only checklist.
 
 ```bash
 prism status --json --offline --limit 50   # instance/profile, safety pause, proposals, lastCycle
-prism doctor --json                        # local checks (sqlite quick_check, lock, perms, config, rpc/tx)
+prism doctor --json                        # local checks + network probes (rpc/tx/history); add --skip-network for DB-only
 prism forensics --json                     # per-rule / per-pool attribution + hold buckets
 prism audit-pnl --json                     # realized PnL identity + rent provenance
-prism audit-replay --json                  # combined read-only ledger replay audit (exit 1 on drift)
+prism audit-ledger --json                  # combined read-only ledger audit (exit 1 on drift)
 ```
 
 What to verify:
@@ -30,7 +33,7 @@ What to verify:
   `diagnostics` before resolving (`prism resume` does NOT execute trades).
 - `proposals.pending` is 0 unless a human-approved proposal is queued.
 - `settlements.pendingCount` has no overdue/stranded surprises.
-- `audit-replay --json` returns `ok: true`; exit 1 means ledger drift —
+- `audit-ledger --json` returns `ok: true`; exit 1 means ledger drift —
   escalate and inspect `ledger.driftFindings` before opening new positions.
 
 ## 2. Supervised proposal & multi-harness coexistence
@@ -108,7 +111,7 @@ Human and agent operators file reports locally; nothing is sent until
 # Preview only (default): sanitized markdown + pre-filled GitHub issue URL
 prism feedback --github --category bug --title "Status JSON polluted" \
   --body "logger info lines..." --dry-run --json
-prism feedback --github --category ax --title "..." --body "..." --json
+prism feedback --github --category ax --title "..." --body "..." --dry-run --json
 # Submit when gh is authenticated:
 prism feedback --github --category profitability --title "..." --body "..."
 ```
@@ -117,7 +120,10 @@ MCP equivalent: `prism_feedback { category, title, body, submit?, dryRun?,
 includeConfig? }` (categories: `bug`, `improvement`, `profitability`, `ux`,
 `ax`).
 
-Redaction guarantees before preview / URL / submission:
+Redaction is best-effort (not a guarantee): the shapes below are handled,
+but unusual formats can survive — read the preview and strip anything
+sensitive before submitting. `--dry-run` prevents submission, not disclosure
+in the returned draft. Handled before preview / URL / submission:
 
 - API keys / tokens / bearer headers / private keys and credential-shaped
   `key=value` pairs are removed; URLs lose userinfo, query strings, fragments.

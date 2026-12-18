@@ -20,10 +20,14 @@ import {
   getPrismEnvPath,
   getPrismLogsDir,
   getPrismLogsPath,
-  getPrismUserConfigDir,
 } from "../engine/paths.js";
 import { isSourceInstall } from "../engine/install-method.js";
-import { probeVecAvailability, vecRemediationHint, type VecProbeResult } from "../engine/db.js";
+import {
+  probeVecAvailability,
+  setupCustomSQLite,
+  vecRemediationHint,
+  type VecProbeResult,
+} from "../engine/db.js";
 import {
   normalizeHeliusUrl,
   normalizeHeliusUrlList,
@@ -47,7 +51,7 @@ import { loadConfigTomlValues, parseDotEnvText } from "../engine/config-toml.js"
 import { loadKeystoreSecretKeyBase58 } from "../engine/wallet-keystore.js";
 import { getApiBaseUrl, prismApiPost, readCredentials } from "./api.js";
 import { readTelemetryPreference } from "../engine/telemetry-preference.js";
-import { isProcessAlive, readLockfile } from "./lockfile.js";
+import { activeDaemonLock, readLockfile } from "./lockfile.js";
 import { redactSecrets } from "../engine/logger.js";
 import { nearestKnownKey } from "./config.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -123,7 +127,7 @@ function readRpcEnv(): RpcEnv {
   };
 }
 
-function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {
+export function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {
   try {
     const existed = existsSync(directory);
     let repaired = false;
@@ -134,7 +138,7 @@ function checkDirectory(name: string, directory: string, fix: boolean): DoctorCh
     }
     if (fix) {
       const mode = statSync(directory).mode & 0o777;
-      if ((mode & 0o077) !== 0) {
+      if (mode !== 0o700) {
         chmodSync(directory, 0o700);
         repaired = true;
       }
@@ -763,6 +767,7 @@ export function checkSqliteIntegrity(dbPath: string = getPrismDbPath()): DoctorC
     // Read-write handle: PRAGMA quick_check performs no writes, and Bun's
     // custom-SQLite (extension-capable) binding rejects readonly opens of
     // WAL databases on macOS with SQLITE_CANTOPEN.
+    setupCustomSQLite();
     const db = new Database(dbPath);
     try {
       const rows = db.query<{ quick_check: string }, []>("PRAGMA quick_check").all();
@@ -789,8 +794,11 @@ export function checkSqliteIntegrity(dbPath: string = getPrismDbPath()): DoctorC
   }
 }
 
-/** Stale dev.lock detection (lock PID no longer alive). Manual-only. */
-export function checkStaleLockfile(configDir: string = getPrismUserConfigDir()): DoctorCheck {
+/** Stale dev.lock detection (lock owner no longer the live engine). Manual-only. */
+export function checkStaleLockfile(configDir: string = getPrismConfigDir()): DoctorCheck {
+  // Resolve the SAME directory the engine writes its lock into
+  // (getPrismConfigDir handles a source checkout with a local .env);
+  // getPrismUserConfigDir would miss that lock.
   const lockfilePath = path.join(configDir, "dev.lock");
   if (!existsSync(lockfilePath)) {
     return check("dev-lockfile", "pass", "No dev.lock present (engine not running)");
@@ -804,13 +812,13 @@ export function checkStaleLockfile(configDir: string = getPrismUserConfigDir()):
       { manual: true },
     );
   }
-  if (isProcessAlive(lock.pid)) {
+  if (activeDaemonLock(lockfilePath) !== null) {
     return check("dev-lockfile", "pass", `Engine lock held by running process pid ${lock.pid}`);
   }
   return check(
     "dev-lockfile",
     "warn",
-    `Stale dev.lock: pid ${lock.pid} is not running (${lockfilePath}); remove it manually or start a new engine (not auto-fixed)`,
+    `Stale dev.lock: pid ${lock.pid} is not the running engine (${lockfilePath}); remove it manually or start a new engine (not auto-fixed)`,
     { manual: true },
   );
 }
@@ -944,12 +952,10 @@ export function checkTxHistoryRpcConfig(config: TxHistoryDoctorConfig): DoctorCh
       "TX_HISTORY_RECONCILE_ENABLED is disabled (opt-in sweep)",
     );
   }
-  const urls = [
+  const urls = parseRpcPoolUrls(
     config.txHistoryRpcUrl ?? config.solanaRpcUrl ?? "",
-    ...(config.txHistoryRpcFallbackUrl ?? config.solanaRpcFallbackUrl ?? "").split(","),
-  ]
-    .map((url) => url.trim())
-    .filter((url) => url.length > 0);
+    config.txHistoryRpcFallbackUrl ?? config.solanaRpcFallbackUrl ?? "",
+  );
   const publicHosts = [
     ...new Set(urls.map(publicRpcHost).filter((host): host is string => host !== null)),
   ];

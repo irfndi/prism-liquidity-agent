@@ -10562,12 +10562,21 @@ export const program = Effect.gen(function* () {
       });
     });
 
-  /** Persist the per-cycle heartbeat consumed by every harness status surface. */
+  /**
+   * Persist the per-cycle heartbeat consumed by every harness status surface.
+   * Live mode publishes null until a real wallet read has succeeded — the
+   * paper seed is a sizing input, not a measured balance. A diagnostic write
+   * failure must never abort the cycle tail (scan count/agent refresh), so the
+   * whole body is isolated with catchCause (DbLive.setMetadata runs in
+   * Effect.sync, whose SQLite defects Effect.catch would not recover).
+   */
   const persistCycleHealth = (cycle: AgentCycle): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       const reportedWalletBalanceUsd = config.paperTrading
         ? Math.max(paperCashUsd, 0)
-        : lastWalletBalanceUsd;
+        : walletEverReadSuccessfully
+          ? lastWalletBalanceUsd
+          : null;
       const sol = effectiveSolPriceForEquity();
       yield* persistMetadataIfSupported(
         db,
@@ -10577,13 +10586,20 @@ export const program = Effect.gen(function* () {
           budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
           rpc429s: takeRpc429Count(),
           scanCount,
-          walletBalanceUsd: Number.isFinite(reportedWalletBalanceUsd)
-            ? reportedWalletBalanceUsd
-            : null,
+          walletBalanceUsd:
+            reportedWalletBalanceUsd !== null && Number.isFinite(reportedWalletBalanceUsd)
+              ? reportedWalletBalanceUsd
+              : null,
           solPriceUsd: sol !== null && Number.isFinite(sol) ? sol : null,
         }),
       );
-    });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("Cycle health write failed", { cause: String(cause) });
+        }),
+      ),
+    );
 
   // ─── Idle-capital auto-redeploy pass (opt-in) ─────────────────────────────
 
@@ -13339,8 +13355,10 @@ export const program = Effect.gen(function* () {
           );
         }
       }
-      yield* persistCycleHealth(cycle);
       scanCount += 1;
+      // Persist AFTER the increment so the stored heartbeat reports the
+      // completed scan count (the first scan used to store 0).
+      yield* persistCycleHealth(cycle);
       yield* refreshAgentState();
     });
   }

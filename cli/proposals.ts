@@ -77,7 +77,7 @@ function remediationForCode(code: string): string {
     case "stale":
       return "Re-propose with a fresh proposal and approve it before AGENT_PROPOSAL_STALE_MS elapses.";
     case "approved_exists":
-      return "An approved proposal already exists for this pool: inspect `prism proposals --pool <pool>`; let it execute or reject it before re-proposing.";
+      return "An approved proposal already exists for this pool: inspect `prism proposals --pool <pool>`; wait for it to execute or expire before re-proposing (an approved row cannot be rejected).";
     case "queue_full":
       return "Inspect `prism proposals` and reject/consume stale rows, or raise AGENT_PROPOSAL_MAX_QUEUE_SIZE.";
     case "not_found":

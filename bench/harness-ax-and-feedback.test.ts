@@ -25,6 +25,7 @@ import {
   parseWatchStatus,
 } from "../cli/watch.js";
 import {
+  checkDirectory,
   checkEntryCapConfig,
   checkFilePermissions,
   checkSqliteIntegrity,
@@ -222,6 +223,9 @@ function isolatedEnv(home: string, overrides: Readonly<Record<string, string>> =
     ...process.env,
     NO_COLOR: "1",
     HOME: home,
+    // Subprocess fixtures assume paper mode regardless of the developer's
+    // shell; a caller that wants live mode still overrides it below.
+    PAPER_TRADING: "true",
     PRISM_INSTALL_DIR: path.join(home, "install"),
     PRISM_CONFIG_DIR: path.join(home, ".config", "prism"),
     PRISM_DATA_DIR: path.join(home, ".local", "share", "prism"),
@@ -334,7 +338,8 @@ describe("unified harness read model", () => {
     expect(model.proposals.pendingSummary.map((p) => p.proposalId)).toEqual(["p-active"]);
     expect(model.proposals.pendingSummary[0]?.sourceAgent).toBe("opencode");
     expect(model.settlements).toMatchObject({ pendingCount: 1, totalCount: 1 });
-    expect(model.settlements.pendingNotionalUsd).toBe(0);
+    expect(model.settlements.pendingNotionalUsd).toBeNull();
+    expect(model.settlements.pendingUnpricedCount).toBe(1);
     expect(model.lastCycle.stale).toBe(true);
     expect(model.lastCycle).toMatchObject({ budgetSkipped: 3, rpc429s: 7, scanCount: 12 });
     expect(model.diagnostics.map((d) => d.code)).toEqual(
@@ -643,7 +648,112 @@ async function exerciseMcpFeedback(client: McpClient, home: string, secret: stri
   expect(stringOf(payload["prefilledUrl"])).toContain("github.com/irfndi/prism-liquidity-agent");
 }
 
+describe("harness read model ledger truth", () => {
+  it("reads realized USD+SOL from the closed ledger and drops a just-closed pending row", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-read-model-"));
+    const dbPath = path.join(home, "prism.db");
+    await withDb(dbPath, (db) =>
+      Effect.gen(function* () {
+        yield* db.savePosition(
+          makePosition({
+            positionId: "pending-open",
+            poolAddress: POOL_A,
+            timestamp: NOW - 3_600_000,
+          }),
+        );
+        yield* db.markClosePendingVerification("pending-open", NOW - 500);
+        yield* db.savePosition(
+          makePosition({
+            positionId: "pending-closed",
+            poolAddress: POOL_B,
+            timestamp: NOW - 3_600_000,
+          }),
+        );
+        yield* db.markClosePendingVerification("pending-closed", NOW - 500);
+        // Committed close AFTER the pending list was written: the read model
+        // must not report it as open exposure again.
+        yield* db.closePosition("pending-closed", 7.5, 0.05);
+        yield* db.savePosition(
+          makePosition({
+            positionId: "closed-usd-only",
+            poolAddress: POOL_C,
+            closedAt: NOW - 1_000,
+            realizedPnlUsd: 42.5,
+            realizedPnlSol: null,
+          }),
+        );
+        // An orphan sweep: pending, nonzero amount, and no positions row. Its
+        // notional is UNKNOWN, not /bin/zsh.00.
+        yield* db.saveSettlementJob({
+          id: "settle-orphan",
+          walletAddress: "paper",
+          agentInstanceId: "primary",
+          positionId: "ghost-position",
+          poolAddress: POOL_D,
+          tokenMint: POOL_NEW,
+          amountAtomic: "5000",
+          destinationAsset: "SOL",
+          status: "retryable",
+          attempts: 1,
+          nextRetryAt: null,
+          txSignature: null,
+          confirmedOutputAtomic: null,
+          outputUsd: null,
+          executionCostUsd: null,
+          finalizedAt: null,
+          realizedPnlUsd: null,
+          expiresAt: NOW + 3_600_000,
+          error: null,
+          createdAt: NOW - 1_000,
+          updatedAt: NOW - 1_000,
+        });
+      }),
+    );
+    const model = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        return yield* readHarnessReadModel({
+          db,
+          config: defaultAppConfig({ paperTrading: true, sqliteDbPath: dbPath }),
+          dbPath,
+          now: NOW,
+        });
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const ids = model.positions.map((row) => row.positionId);
+    expect(ids).toContain("pending-open");
+    expect(ids).not.toContain("pending-closed");
+    // USD realized includes both closes; SOL aggregates ONLY the closed
+    // ledger's known figure (0.05), never the open rows (which have none).
+    expect(model.portfolio.realizedPnlUsd).toBeCloseTo(50, 5);
+    expect(model.portfolio.totalRealizedPnlSol).toBeCloseTo(0.05, 8);
+    expect(model.settlements.pendingNotionalUsd).toBeNull();
+    expect(model.settlements.pendingUnpricedCount).toBe(1);
+  });
+});
+
 describe("MCP + agent HTTP hardening", () => {
+  it("prism_health is NOT healthy on a fresh DB without cycle evidence", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-mcp-fresh-"));
+    fs.mkdirSync(path.join(home, "install"), { recursive: true });
+    const client = startMcpClient(isolatedEnv(home));
+    try {
+      await initMcp(client);
+      const health = toolPayload(
+        await client.call(2, "tools/call", { name: "prism_health", arguments: {} }),
+      );
+      expect(health).toMatchObject({
+        healthy: false,
+        ok: false,
+        dbReadable: true,
+        running: false,
+      });
+      expect(recordOf(health["lastCycle"]).source).toBe("none");
+    } finally {
+      await client.kill();
+    }
+  });
+
   it("MCP read tools never prune, new tools work, sourceAgent/conflict + sanitized prism_feedback", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-mcp-ax-"));
     fs.mkdirSync(path.join(home, "install"), { recursive: true });
@@ -823,13 +933,16 @@ function fakeGhRunner(input: {
 }
 
 describe("feedback sanitization + GitHub reporting", () => {
-  it("strictly redacts secrets, URL query/userinfo, addresses/keys, USD balances, home paths/usernames", () => {
+  it("strictly redacts secrets, URL query/userinfo/paths, quoted JSON keys, addresses, USD balances, home paths", () => {
     const secret = "helius-api-secret-0123456789";
     const wallet = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     const userInfo = ["alice", "hunter2"].join(":");
+    const sendTxKey = "8f2e1c00-1234-4567-890a-abcdef012345";
     const sample = [
       `key ${secret}`,
       `url https://${userInfo}@mainnet.helius-rpc.com/?api-key=${secret}&x=1`,
+      `send-tx https://rpc.example/${sendTxKey}/`,
+      `body {"apiKey":"${secret}"}`,
       `wallet ${wallet} private ${"5".repeat(88)}`,
       `arr [${Array.from({ length: 64 }, (_, i) => i).join(",")}]`,
       "balance $1,234.56 and 42.5 USDC, equity: 999.99",
@@ -850,9 +963,14 @@ describe("feedback sanitization + GitHub reporting", () => {
       "42.5",
       "999.99",
       "5".repeat(88),
+      sendTxKey,
     ]) {
       expect(sanitized).not.toContain(leak);
     }
+    // URL paths are not assumed non-secret: the host survives, the path does not.
+    expect(sanitized).toContain("rpc.example");
+    expect(sanitized).not.toContain("/8f2e");
+    expect(sanitized).toContain('"apiKey":[REDACTED]');
     expect(sanitized).toContain("~");
     expect(sanitized).toContain("[REDACTED");
     const report = withEnvValue("HELIUS_API_KEY", secret, () =>
@@ -871,6 +989,30 @@ describe("feedback sanitization + GitHub reporting", () => {
     expect(decodeURIComponent(report.url)).not.toContain(wallet);
     expect(report.diagnostics.config?.paperTrading).toBe(true);
     expect(report.prefilledUrl).toBe(report.url);
+  });
+
+  it("sanitizes diagnostics VALUES before serialization (escaped quotes stay valid JSON)", () => {
+    const report = buildGithubFeedbackReport({
+      category: "bug",
+      title: "quote escape",
+      body: 'pasted body token=abc"def',
+      diagnostics: {
+        prismVersion: "0.7.3",
+        installMethod: "source",
+        platform: "darwin-arm64",
+        runtime: "bun test",
+        mode: "paper",
+        instanceId: 'token=abc"def',
+        cycle: { lastCycleAt: null, stale: false, budgetSkipped: 0, rpc429s: 0 },
+        safetyPause: null,
+        diagnostics: [{ code: "x", message: 'boom "quoted" token=abc"def' }],
+      },
+    });
+    expect(report.diagnostics.instanceId).toContain("[REDACTED]");
+    const jsonBlock = report.markdown.split("```json\n")[1]?.split("\n```")[0] ?? "";
+    const parsed = JSON.parse(jsonBlock);
+    expect(parsed.instanceId).toBe(report.diagnostics.instanceId);
+    expect(parsed.instanceId).not.toContain('abc"def');
   });
 
   it("submits via gh argv array only when authenticated, otherwise returns draft", () => {
@@ -972,12 +1114,31 @@ describe("expanded prism doctor diagnostics", () => {
       JSON.stringify({ pid: process.pid, timestamp: NOW }),
     );
     expect(checkStaleLockfile(configDir).status).toBe("pass");
+    // PID reuse: a live pid whose recorded start time does not match is NOT
+    // the daemon that wrote the lock.
+    fs.writeFileSync(
+      path.join(configDir, "dev.lock"),
+      JSON.stringify({
+        pid: process.pid,
+        timestamp: NOW,
+        processStartTime: "ps:not-the-owner",
+      }),
+    );
+    expect(checkStaleLockfile(configDir).status).toBe("warn");
     const txPublic = checkTxHistoryRpcConfig({
       txHistoryReconcileEnabled: true,
       txHistoryRpcUrl: "https://api.mainnet-beta.solana.com",
     });
     expect(txPublic.status).toBe("warn");
     expect(txPublic.message).toContain("public RPC");
+    // Comma-separated pools are classified per URL, not as one string.
+    expect(
+      checkTxHistoryRpcConfig({
+        txHistoryReconcileEnabled: true,
+        txHistoryRpcUrl: "https://rpc.private.example,https://api.mainnet-beta.solana.com",
+        txHistoryRpcFallbackUrl: "https://fallback.private.example",
+      }).status,
+    ).toBe("warn");
     expect(
       checkTxHistoryRpcConfig({
         txHistoryReconcileEnabled: true,
@@ -1017,6 +1178,17 @@ describe("expanded prism doctor diagnostics", () => {
     });
     expect(hot.status).toBe("warn");
     expect(hot.message).toContain("HOT_WINDOW_ENTRY_SIZE_USD");
+  });
+
+  it("repairs a directory that lost owner permissions (0500), not just group/other bits", () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-doctor-dir-"));
+    fs.chmodSync(dir, 0o500);
+    expect(checkDirectory("config-dir", dir, false).status).toBe("fail");
+    const repaired = checkDirectory("config-dir", dir, true);
+    expect(repaired.status).toBe("pass");
+    expect(repaired.fixed).toBe(true);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
   });
 
   it("warns on loose file permissions and repairs only with --fix (honest fixed flag)", () => {
