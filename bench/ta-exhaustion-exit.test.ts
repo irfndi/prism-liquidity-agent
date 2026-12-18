@@ -290,8 +290,11 @@ describe("TA-exhaustion E2E (#237, profit-only)", () => {
   }, 15_000);
 
   it("uses the configured harvest tx estimate in both the projection and settlement", async () => {
-    // $100 fees − ($10 swaps + 2 × $15 txs + 5% conversion $5) ≈ +$55.
-    // With the default $0.001 tx estimate it would project ≈ +$85.
+    // W3-FIDELITY: $100 fees − (entry swap $5 + entry/exit txs 2×$15 = $30 +
+    // priority $0.001; SOL/USDC major-only → no exit swap/shortfall, fee
+    // conversion 0 under the default compound destination) ≈ +$64.999.
+    // Old model charged a 5% conversion + exit swap → +$55. Projection and
+    // settlement now use the same execution-reality model.
     const { decisions, closed } = await runCycle({
       currentPrice: 100,
       seededFeesUsd: 100,
@@ -301,10 +304,10 @@ describe("TA-exhaustion E2E (#237, profit-only)", () => {
     const exit = taExit(decisions);
     expect(exit).toBeDefined();
     expect(exit?.reasoning).toContain("profit-exhaustion");
-    expect(exit?.reasoning).toContain("+$55.0");
+    expect(exit?.reasoning).toContain("+$65.0");
     const realized = settledRealized(closed);
     expect(realized).not.toBeNull();
-    expect(realized!).toBeCloseTo(55, 1);
+    expect(realized!).toBeCloseTo(65, 1);
   }, 15_000);
 
   it("a fallback live mark is UNKNOWN (never profit-exhaustion)", async () => {

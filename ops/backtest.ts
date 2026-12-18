@@ -14,6 +14,7 @@
  *   bun run ops/backtest.ts --source replay --db ./prism.db
  */
 import { Effect } from "effect";
+import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
 import { createLogger } from "../engine/logger.js";
 import {
   DLMMStrategy,
@@ -40,13 +41,41 @@ import {
 } from "../engine/hot-window.js";
 import { clampEvolvedThresholds, type EvolvableThresholds } from "../engine/strategy-service.js";
 import {
+  cappedConcentrationShare,
   liveCloseCostsUsd,
-  paperCloseCostsUsd,
   resolveEnterDailyFeesUsd,
   resolvePaperAccrualShare,
   stableDailyFeesUsd,
   type ValuedBinUsd,
 } from "../engine/fee-capture.js";
+import {
+  decomposePnl,
+  isMajorLeg,
+  isPaperParityProfile,
+  modelEntryOverhead,
+  modelExitSettlementShortfall,
+  modelFeeConversionCost,
+  resolveNonMajorLegValueUsd,
+  DEFAULT_FEE_CONVERSION_COST_PCT,
+  DEFAULT_MAX_EXIT_IMPACT_PCT,
+  DEFAULT_PAPER_EXIT_SHORTFALL_BPS,
+  DEFAULT_PAPER_PRIORITY_FEE_USD,
+  DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
+  DEFAULT_PAPER_SWAP_COST_PCT,
+  DEFAULT_PAPER_TX_COST_USD,
+  DEFAULT_SOL_PRICE_USD,
+  type EntryOverhead,
+  type PnlDecomposition,
+} from "../engine/execution-reality.js";
+import {
+  blockBootstrapNetPnlCi,
+  blockBootstrapProfitFactorCi,
+  buildStressGrid,
+  summarizeTradeOutcomes,
+  walkForwardSplit,
+  type MetricBootstrapCi,
+  type StressScenario,
+} from "../engine/fidelity-calibration.js";
 import { resolveTaExhaustionPolicy } from "../engine/ta-exhaustion.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-policy.js";
 import { snapshotPriceDrift } from "../engine/scan-set.js";
@@ -75,6 +104,8 @@ interface CliArgs {
   trailingStopConfirmCycles?: number;
   /** AX-P: enable the hot-window lane in replay (default off — golden-safe). */
   hotWindow?: boolean;
+  /** Emit one structured JSON report (W3-FIDELITY). */
+  json: boolean;
 }
 
 export const MAX_SYNTHETIC_SWEEP_SEEDS = 32;
@@ -268,6 +299,21 @@ const ARG_HANDLERS: ArgHandlerTable = {
     out.hotWindow = true;
     return 0;
   },
+  "--json": (out, next) => {
+    if (next === "false") {
+      out.json = false;
+      return 1;
+    }
+    if (next === "true") {
+      out.json = true;
+      return 1;
+    }
+    if (next !== undefined && !next.startsWith("--")) {
+      throw new Error(`Invalid --json value: ${next}. Expected a boolean flag.`);
+    }
+    out.json = true;
+    return 0;
+  },
 };
 
 export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
@@ -276,6 +322,7 @@ export function parseArgs(argv: ReadonlyArray<string>): CliArgs {
     pools: ["5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"],
     source: "synthetic",
     dbPath: "./prism.db",
+    json: false,
     // Cost flags absent by default: unset means modeled paper close costs
     // (see resolveCloseCostUsd); pass --entry-cost-bps/--exit-cost-bps/
     // --fixed-action-cost-usd (including explicit 0) for the legacy path.
@@ -681,6 +728,151 @@ export interface BacktestConfig {
   hotWindowMaxTripsPerDay?: number | undefined;
   hotWindowDailyLossHaltUsd?: number | undefined;
   hotWindowMaxOpen?: number | undefined;
+  /** W3-FIDELITY: execution-reality model knobs (shared with paper trading). */
+  paperSwapCostPct?: number | undefined;
+  paperTxCostUsd?: number | undefined;
+  paperPriorityFeeUsd?: number | undefined;
+  paperRentLockLamports?: number | undefined;
+  paperExitShortfallBps?: number | undefined;
+  paperHarvestCostUsd?: number | undefined;
+  paperConversionCostPct?: number | undefined;
+  paperFeeDestination?: string | undefined;
+  paperUseLiveSolPrice?: boolean | undefined;
+  maxExitImpactPct?: number | undefined;
+  solPriceUsd?: number | undefined;
+  /** Stress multipliers: slippage scales swap/shortfall legs; haircut scales fees. */
+  slippageMultiplier?: number | undefined;
+  feeHaircutPct?: number | undefined;
+  /** Live risk/range parameters loaded from AppConfig (B4). */
+  stopLossPct?: number | undefined;
+  maxPerPoolAllocationPct?: number | undefined;
+  maxRebalanceRangeBins?: number | undefined;
+}
+
+function definedPartial<T extends object>(
+  entries: ReadonlyArray<readonly [keyof T, T[keyof T] | undefined]>,
+): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [key, value] of entries) {
+    if (value !== undefined) {
+      // SAFETY: each tuple is built adjacent to its owning property with that property's value type.
+      out[key] = value as T[keyof T];
+    }
+  }
+  return out;
+}
+
+/**
+ * B4: map the real AppConfig risk/range/execution parameters into replay
+ * defaults so the backtest cannot silently diverge from the live engine's
+ * configured gates and cost model.
+ */
+export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestConfig> {
+  return definedPartial<BacktestConfig>([
+    ["stopLossPct", app.stopLossPct],
+    ["maxPerPoolAllocationPct", app.maxPerPoolAllocationPct],
+    ["maxRebalanceRangeBins", app.maxRebalanceRangeBins],
+    ["minFeeIlRatio", app.minFeeIlRatio],
+    ["weightedEntryScoreThreshold", app.weightedEntryScoreThreshold],
+    ["confidenceThreshold", app.confidenceThreshold],
+    ["volumeAuthThreshold", app.volumeAuthThreshold],
+    ["minBinUtilization", app.minBinUtilization],
+    ["maxEntrySizeUsd", app.maxEntrySizeUsd],
+    ["maxEntrySizePct", app.maxEntrySizePct],
+    ["entrySizeFloorUsd", app.entrySizeFloorUsd],
+    ["minEntrySizeUsd", app.minEntrySizeUsd],
+    ["minEntrySizePct", app.minEntrySizePct],
+    ["maxNegativeDriftBins", app.marketScanMaxNegativeDriftBins],
+    ["minPoolTvlUsd", app.minPoolTvlUsd],
+    ["momentumReferenceBins", app.entryMomentumReferenceBins],
+    ["momentumConfBoost", app.entryMomentumConfBoost],
+    ["trailingStopPct", app.trailingStopPct],
+    ["trailingStopConfirmCycles", app.trailingStopConfirmCycles],
+    ["minYieldExitAgeMs", app.minYieldExitAgeMs],
+    ["yieldRegressionPct", app.yieldRegressionExitPct],
+    ["ilProtectionEnabled", app.ilProtectionEnabled],
+    ["ilDominanceExitFactor", app.ilDominanceExitFactor],
+    ["ilDominanceMinUsd", app.ilDominanceMinUsd],
+    ["minRebalanceIntervalMs", app.minRebalanceIntervalMs],
+    ["minPriceCoveragePct", app.minRangeHalfWidthPct],
+    ["taExhaustionEnabled", app.taExhaustionEnabled],
+    ["taRsiThreshold", app.taExhaustionRsiThreshold],
+    ["taMinHoldMs", app.taExhaustionMinHoldMs],
+    ["taMaturityFloor", app.taExhaustionMaturityFloor],
+    ["expectedProfitMinNetUsd", app.expectedProfitMinNetUsd],
+    ["expectedProfitHoldingMs", app.expectedProfitHoldingMs],
+    ["taRoundTripSwapCostPct", app.runnerSwapCostPct],
+    ["taRoundTripHarvestCostUsd", app.feeCaptureHarvestCostUsd],
+    ["taRoundTripTxCostUsd", app.harvestTxCostUsdEst],
+    ["taConversionCostPct", app.feeCaptureConversionCostPct],
+    ["paperSwapCostPct", app.runnerSwapCostPct],
+    ["paperTxCostUsd", app.harvestTxCostUsdEst],
+    ["paperPriorityFeeUsd", app.paperPriorityFeeUsd],
+    ["paperRentLockLamports", app.paperRentLockLamports],
+    ["paperExitShortfallBps", app.paperExitShortfallBps],
+    ["paperHarvestCostUsd", app.feeCaptureHarvestCostUsd],
+    ["paperConversionCostPct", app.feeCaptureConversionCostPct],
+    ["paperFeeDestination", app.feeDestination],
+    ["paperUseLiveSolPrice", app.paperUseLiveSolPrice],
+    ["maxExitImpactPct", app.settlementMaxImpactPct],
+    ["solPriceUsd", app.solPriceUsd],
+  ]);
+}
+
+/** Merge AppConfig defaults under explicit cfg fields (undefined cfg never shadows). */
+export function mergeBacktestDefaults(
+  cfg: BacktestConfig,
+  defaults: Partial<BacktestConfig>,
+): BacktestConfig {
+  return { ...defaults, ...cfg };
+}
+
+async function loadLiveBacktestDefaults(): Promise<Partial<BacktestConfig>> {
+  try {
+    const app = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          return yield* ConfigService;
+        }),
+        ConfigLive,
+      ),
+    );
+    return backtestDefaultsFromAppConfig(app);
+  } catch (err) {
+    log.warn("Failed to load live AppConfig defaults — static replay defaults apply", {
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return {};
+  }
+}
+
+export interface RebalanceRebase {
+  readonly markDeltaUsd: number;
+  readonly newPositionSizeUsd: number;
+  readonly equityDeltaUsd: number;
+}
+
+/**
+ * Pure B1 conservation kernel: a rebalance realizes the full mark-to-market
+ * delta (directional + IL) and the rebalance cost, then rebases the embedded
+ * position size to the post-cost value. Equity is conserved:
+ * equityDelta === markDelta − cost, and oldSize + equityDelta === newSize.
+ */
+export function rebaseAfterEconomicRebalance(input: {
+  readonly positionSizeUsd: number;
+  readonly lpValueUsd: number;
+  readonly costUsd: number;
+}): RebalanceRebase {
+  const oldSize = Number.isFinite(input.positionSizeUsd) ? Math.max(0, input.positionSizeUsd) : 0;
+  const lpValue = Number.isFinite(input.lpValueUsd) ? Math.max(0, input.lpValueUsd) : 0;
+  const cost = Number.isFinite(input.costUsd) ? Math.max(0, input.costUsd) : 0;
+  const markDeltaUsd = lpValue - oldSize;
+  const newPositionSizeUsd = Math.max(0, lpValue - cost);
+  return {
+    markDeltaUsd,
+    newPositionSizeUsd,
+    equityDeltaUsd: newPositionSizeUsd - oldSize,
+  };
 }
 
 export interface NamedBacktestResult {
@@ -702,6 +894,10 @@ export interface NamedBacktestResult {
  */
 export type BacktestResultWithPassiveBenchmarks = BacktestResult & {
   readonly passiveBenchmarks: PassiveBenchmarksByPool;
+  /** W3-FIDELITY explicit 4-part PnL decomposition (invariant-enforcing). */
+  readonly pnlDecomposition: PnlDecomposition;
+  /** Dynamic replay trades so callers can bootstrap CIs over closed outcomes. */
+  readonly tradePnls: ReadonlyArray<number>;
 };
 
 export interface SeededBacktestResult extends NamedBacktestResult {
@@ -940,11 +1136,6 @@ function shouldExitOnDrift(binDrift: number, hasPosition: boolean): boolean {
   return binDrift > 0.9 && hasPosition;
 }
 
-/** Calm-pool re-entry gate: flat after an exit and the drift has settled. */
-function shouldReenterAfterDrift(hasPosition: boolean, binDrift: number): boolean {
-  return !hasPosition && binDrift < 0.3;
-}
-
 /**
  * Replay fee share + daily fee base for one tick (#324 parity). Parity mode
  * (real replay ticks) resolves through the SAME chain as live paper accrual
@@ -973,6 +1164,7 @@ export function resolveReplayFeeShare(input: {
   readonly activeBinId?: number | undefined;
   readonly stableDailyFeesUsd?: number | null | undefined;
   readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  readonly entryDistribution?: string | null | undefined;
 }): ReplayFeeShareResolution {
   if (input.cfg.accrueUnmeasuredFees === true || input.cfg.feeShareDilutionRefWidth) {
     return {
@@ -994,7 +1186,24 @@ export function resolveReplayFeeShare(input: {
     rangeHalfWidthBins: input.effectiveHalfWidth,
     binStep: input.binStep,
     valuedBins: input.valuedBins ?? null,
+    entryDistribution: input.entryDistribution,
   });
+  // B2: when bin depth is missing, never fall back to the uncapped 5×–15×
+  // concentration model — cap conservatively at PAPER_ACCRUAL_MAX_CONCENTRATION
+  // (the same cap the stable-capped tier uses) so a thin-data replay cannot
+  // fabricate fee capture magnitudes live cannot collect.
+  if (resolution.source === "legacy") {
+    const cappedShare = cappedConcentrationShare({
+      positionSizeUsd: input.sizeUsd,
+      poolTvlUsd: input.tvlUsd,
+      rangeHalfWidthBins: input.effectiveHalfWidth,
+      binStep: input.binStep,
+    });
+    return {
+      share: Math.min(resolution.share, cappedShare),
+      baseFeesUsd: resolution.baseFeesUsd,
+    };
+  }
   return { share: resolution.share, baseFeesUsd: resolution.baseFeesUsd };
 }
 
@@ -1188,6 +1397,10 @@ export function runBacktestFromTicks(
   let rebalances = 0;
   let totalFees = 0;
   let totalIl = 0;
+  let totalSlippageAndShortfallUsd = 0;
+  let totalGasAndRentUsd = 0;
+  let positionRealizedPnlOffsetUsd = 0;
+  const tradePnls: number[] = [];
 
   requireNonEmptyTicks(ticks.length);
 
@@ -1210,11 +1423,10 @@ export function runBacktestFromTicks(
   let currentLowerBinId = ticks[0]!.pool.activeBinId - effectiveHalfWidth;
   let currentUpperBinId = ticks[0]!.pool.activeBinId + effectiveHalfWidth;
   let hasPosition = false;
-  // Set on any EXIT this tick: live forbids exit-and-reenter in one pass;
-  // the drift-reenter below must not resurrect the position same-tick.
-  let exitedThisTick = false;
   let positionSizeUsd = 0;
   let positionPeakUsd = 0;
+  // Refundable rent lock debited while a position is open (W3-FIDELITY).
+  let positionRentLockUsd = 0;
   // Consecutive trailing-stop breach cycles (live trailingStopBreachCount):
   // the kernel computes the next count; the driver persists it across ticks.
   let trailingBreachCount = 0;
@@ -1302,6 +1514,9 @@ export function runBacktestFromTicks(
     // A win = the hold realized (position value at exit + fees earned during
     // the hold) at least the deposited amount.
     if (realizedValueUsd >= entryDepositedUsd) exitWins[reason] = (exitWins[reason] ?? 0) + 1;
+    if (entryDepositedUsd > 0) {
+      tradePnls.push(realizedValueUsd - entryDepositedUsd + positionRealizedPnlOffsetUsd);
+    }
     const holdHours =
       entryTimestamp > 0 ? (ticks[atTick]!.pool.timestamp - entryTimestamp) / 3_600_000 : 0;
     (exitHoldHours[reason] ??= []).push(Math.max(0, holdHours));
@@ -1309,49 +1524,215 @@ export function runBacktestFromTicks(
     entryDepositedUsd = 0;
     positionFeesUsd = 0;
     positionRebalanceCostsUsd = 0;
+    positionEntryCostUsd = 0;
+    positionRealizedPnlOffsetUsd = 0;
     entryAprPct = 0;
     positionMode = "normal";
   }
 
-  /**
-   * Close-cost debit for an EXIT. Default (no explicit bps/fixed flags):
-   * the live PAPER modeled close costs (`paperCloseCostsUsd` at measured
-   * defaults — round-trip swaps, txs, harvest/day, conversion on gross
-   * fees) so replay realized PnL is net like live paper, never gross.
-   * Explicit `--exit-cost-bps`/`--fixed-action-cost-usd` keep the legacy
-   * bps-of-notional sweep override.
-   */
-  function resolveCloseCostUsd(args: {
-    readonly positionSizeUsd: number;
-    readonly exitNotionalUsd: number;
-    readonly grossFeesUsd: number;
-    readonly tickTimestampMs: number;
-  }): number {
-    if (cfg.exitCostBps !== undefined || cfg.fixedActionCostUsd !== undefined) {
-      return executionCostUsd(args.exitNotionalUsd, cfg.exitCostBps);
-    }
-    const ageDays =
-      entryTimestamp > 0 ? Math.max(0, (args.tickTimestampMs - entryTimestamp) / 86_400_000) : 0;
-    return paperCloseCostsUsd({
-      positionSizeUsd: args.positionSizeUsd,
-      ageDays,
-      cumulativeGrossFeesUsd: args.grossFeesUsd,
-      swapCostPct: 0.005,
-      harvestCostUsd: 0.01,
-      conversionCostPct: 0.05,
-      txCostUsd: 0.001,
-    });
+  function slippageMultiplier(): number {
+    const raw = cfg.slippageMultiplier;
+    return raw !== undefined && Number.isFinite(raw) && raw > 0 ? raw : 1;
   }
 
-  function executionCostUsd(notionalUsd: number, costBps: number | undefined): number {
+  function feeHaircutScale(): number {
+    const raw = cfg.feeHaircutPct;
+    return raw !== undefined && Number.isFinite(raw) ? Math.min(Math.max(1 - raw, 0), 1) : 1;
+  }
+
+  function paperSwapCostPct(): number {
+    return (cfg.paperSwapCostPct ?? DEFAULT_PAPER_SWAP_COST_PCT) * slippageMultiplier();
+  }
+
+  interface CostSplit {
+    readonly total: number;
+    readonly slippage: number;
+    readonly gasAndRent: number;
+  }
+
+  function splitLegacyCost(
+    notionalUsd: number,
+    costBps: number | undefined,
+    includeFixed: boolean,
+  ): CostSplit {
     const rateBps = costBps !== undefined && Number.isFinite(costBps) && costBps >= 0 ? costBps : 0;
+    const bpsCost = Math.max(0, notionalUsd) * (rateBps / 10_000);
     const fixedCost =
+      includeFixed &&
       cfg.fixedActionCostUsd !== undefined &&
       Number.isFinite(cfg.fixedActionCostUsd) &&
       cfg.fixedActionCostUsd >= 0
         ? cfg.fixedActionCostUsd
         : 0;
-    return Math.max(0, notionalUsd) * (rateBps / 10_000) + fixedCost;
+    return { total: bpsCost + fixedCost, slippage: bpsCost, gasAndRent: fixedCost };
+  }
+
+  function entryCostIsLegacy(): boolean {
+    return cfg.entryCostBps !== undefined || cfg.fixedActionCostUsd !== undefined;
+  }
+
+  function exitCostIsLegacy(): boolean {
+    return cfg.exitCostBps !== undefined || cfg.fixedActionCostUsd !== undefined;
+  }
+
+  interface EntryExecution {
+    readonly nonRefundable: CostSplit;
+    readonly rentLockUsd: number;
+    readonly totalCashOutUsd: number;
+    readonly model: EntryOverhead | null;
+  }
+
+  /** W3-FIDELITY entry overhead: shared model by default; legacy flags override. */
+  function resolveEntryExecution(notionalUsd: number): EntryExecution {
+    if (entryCostIsLegacy()) {
+      const split = splitLegacyCost(notionalUsd, cfg.entryCostBps, true);
+      return {
+        nonRefundable: split,
+        rentLockUsd: 0,
+        totalCashOutUsd: split.total,
+        model: null,
+      };
+    }
+    const model = modelEntryOverhead({
+      positionSizeUsd: notionalUsd,
+      swapCostPct: paperSwapCostPct(),
+      txCostUsd: cfg.paperTxCostUsd ?? DEFAULT_PAPER_TX_COST_USD,
+      priorityFeeUsd: cfg.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
+      rentLockLamports: cfg.paperRentLockLamports ?? DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
+      solPriceUsd: cfg.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
+    });
+    const split: CostSplit = {
+      total: model.nonRefundableUsd,
+      slippage: model.swapCostUsd,
+      gasAndRent: model.txGasUsd + model.priorityFeeUsd,
+    };
+    return {
+      nonRefundable: split,
+      rentLockUsd: model.rentLockUsd,
+      totalCashOutUsd: model.nonRefundableUsd + model.rentLockUsd,
+      model,
+    };
+  }
+
+  interface ExitAccounting {
+    readonly exit: ExitExecution;
+    readonly rentRefundUsd: number;
+  }
+
+  interface ExitExecution {
+    readonly total: number;
+    readonly slippage: number;
+    readonly gasAndRent: number;
+    readonly shortfallBps: number;
+    readonly shortfallUsd: number;
+    readonly chunks: number;
+  }
+
+  /**
+   * W3-FIDELITY exit costs. Default: shared execution-reality model —
+   * non-major-leg settlement shortfall + dyadic chunking + exit tx +
+   * harvest + conditional fee conversion; explicit bps/fixed flags keep the
+   * legacy sweep override.
+   */
+  function resolveExitExecution(args: {
+    readonly exitNotionalUsd: number;
+    readonly grossFeesUsd: number;
+    readonly tickTimestampMs: number;
+    readonly pool: HistoryTick["pool"];
+  }): ExitExecution {
+    if (exitCostIsLegacy()) {
+      const split = splitLegacyCost(args.exitNotionalUsd, cfg.exitCostBps, true);
+      return {
+        total: split.total,
+        slippage: split.slippage,
+        gasAndRent: split.gasAndRent,
+        shortfallBps: 0,
+        shortfallUsd: 0,
+        chunks: 1,
+      };
+    }
+    const ageDays =
+      entryTimestamp > 0 ? Math.max(0, (args.tickTimestampMs - entryTimestamp) / 86_400_000) : 0;
+    const pool = args.pool;
+    const nonMajorLegUsd = resolveNonMajorLegValueUsd({
+      positionValueUsd: args.exitNotionalUsd,
+      tokenXSymbol: pool.tokenXSymbol,
+      tokenYSymbol: pool.tokenYSymbol,
+    });
+    const txCostUsd = cfg.paperTxCostUsd ?? DEFAULT_PAPER_TX_COST_USD;
+    const exitModel = modelExitSettlementShortfall({
+      positionValueUsd: args.exitNotionalUsd,
+      nonMajorLegValueUsd: nonMajorLegUsd,
+      poolTvlUsd: pool.tvlUsd,
+      binStep: pool.binStep,
+      swapCostPct: paperSwapCostPct(),
+      baseShortfallBps:
+        (cfg.paperExitShortfallBps ?? DEFAULT_PAPER_EXIT_SHORTFALL_BPS) * slippageMultiplier(),
+      maxImpactPct: cfg.maxExitImpactPct ?? DEFAULT_MAX_EXIT_IMPACT_PCT,
+      txCostUsd,
+    });
+    const harvestCostUsd = (cfg.paperHarvestCostUsd ?? 0.01) * ageDays;
+    const bothLegsMajor =
+      isMajorLeg(undefined, pool.tokenXSymbol) && isMajorLeg(undefined, pool.tokenYSymbol);
+    const conversion = modelFeeConversionCost({
+      grossFeesUsd: args.grossFeesUsd,
+      conversionCostPct: cfg.paperConversionCostPct ?? DEFAULT_FEE_CONVERSION_COST_PCT,
+      feeDestination: cfg.paperFeeDestination ?? "compound",
+      harvestedFeesMajorOnly: bothLegsMajor,
+    });
+    const slippage = exitModel.totalSlippageAndShortfallUsd + conversion.conversionCostUsd;
+    const gasAndRent = txCostUsd + exitModel.extraSettlementTxCostUsd + harvestCostUsd;
+    return {
+      total: slippage + gasAndRent,
+      slippage,
+      gasAndRent,
+      shortfallBps: exitModel.shortfallBps,
+      shortfallUsd: exitModel.shortfallUsd,
+      chunks: exitModel.chunks,
+    };
+  }
+
+  function resolveCloseCostUsd(args: {
+    readonly positionSizeUsd: number;
+    readonly exitNotionalUsd: number;
+    readonly grossFeesUsd: number;
+    readonly tickTimestampMs: number;
+    readonly pool: HistoryTick["pool"];
+  }): number {
+    return resolveExitExecution(args).total;
+  }
+
+  /**
+   * Book entry overhead + rent lock into the decomposition accumulators and
+   * return the total cash debit. Callers set position identity fields.
+   */
+  function bookEntryAccounting(tick: HistoryTick, sizeUsd: number): number {
+    const entry = resolveEntryExecution(sizeUsd);
+    totalSlippageAndShortfallUsd += entry.nonRefundable.slippage;
+    totalGasAndRentUsd += entry.nonRefundable.gasAndRent;
+    positionEntryCostUsd = entry.nonRefundable.total;
+    positionRentLockUsd = entry.rentLockUsd;
+    entryTimestamp = tick.pool.timestamp;
+    entryDepositedUsd = sizeUsd + entry.nonRefundable.total;
+    positionFeesUsd = 0;
+    positionRebalanceCostsUsd = 0;
+    positionRealizedPnlOffsetUsd = 0;
+    return entry.totalCashOutUsd;
+  }
+
+  /** Book exit costs (and refundable rent-lock return) into the decomposition. */
+  function bookExitAccounting(tick: HistoryTick, exitNotionalUsd: number): ExitAccounting {
+    const exit = resolveExitExecution({
+      exitNotionalUsd,
+      grossFeesUsd: positionFeesUsd,
+      tickTimestampMs: tick.pool.timestamp,
+      pool: tick.pool,
+    });
+    totalSlippageAndShortfallUsd += exit.slippage;
+    totalGasAndRentUsd += exit.gasAndRent;
+    const rentRefundUsd = positionRentLockUsd;
+    positionRentLockUsd = 0;
+    return { exit, rentRefundUsd };
   }
 
   const strategyReturns: number[] = [0];
@@ -1389,7 +1770,7 @@ export function runBacktestFromTicks(
       tick.pool,
       auth.score,
       metrics.binUtilization,
-      50_000,
+      cfg.minPoolTvlUsd ?? 50_000,
       authThreshold,
       binUtilThreshold,
       // Mirror the live call: unknown metrics skip their gate instead of
@@ -1409,6 +1790,7 @@ export function runBacktestFromTicks(
   // Helper: compute position's share of pool fees for this tick.
   // fees24hUsd is a 24h aggregate; scale it by the actual elapsed time since
   // the preceding snapshot, then apply the position share of pool TVL.
+  // oxlint-disable-next-line complexity -- fee base/share/dilution/haircut composition.
   function feesForTick(tickIndex: number): number {
     const tick = ticks[tickIndex]!;
     const tvl = tick.pool.tvlUsd;
@@ -1418,14 +1800,18 @@ export function runBacktestFromTicks(
     if (tick.pool.statsSource !== "datapi" && cfg.accrueUnmeasuredFees !== true) return 0;
     const elapsedMs =
       tickIndex > 0 ? ticks[tickIndex]!.pool.timestamp - ticks[tickIndex - 1]!.pool.timestamp : 0;
-    // Live paper cap (resolvePaperAccrualWindowMs): first cycle one scan
-    // interval, later gaps capped at 2× — a recording gap must not credit
-    // hours of fees live paper never books (BR9 review).
-    const intervalMs = elapsedMs > 0 ? Math.min(elapsedMs, 2 * tickIntervalMs) : tickIntervalMs;
+    // P2 first-tick fix: zero elapsed time (tick 0 / duplicate timestamp)
+    // must accrue zero — never a free scan-interval fee credit.
+    if (!(Number.isFinite(elapsedMs) && elapsedMs > 0)) return 0;
+    // Live paper cap (resolvePaperAccrualWindowMs): gaps capped at 2× scan
+    // interval — a recording gap must not credit hours of fees live paper
+    // never books (BR9 review).
+    const intervalMs = Math.min(elapsedMs, 2 * tickIntervalMs);
     const ticksPerYearForInterval = (365 * 24 * 60 * 60 * 1000) / intervalMs;
-    // Fee share is the deployed position size, not the whole portfolio; fall
-    // back to the portfolio value when no position size is recorded yet.
-    const size = positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
+    // Current position value (mark-to-market), distribution-aware share.
+    const markedValue = hasPosition ? markPositionValue(tick) : 0;
+    const size =
+      markedValue > 0 ? markedValue : positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
     // #324 parity: same resolution chain as live accrual. Ticks carry no
     // token decimals/prices, so valuedBins stays null (stable-capped tier
     // when the tick has fee windows, legacy otherwise).
@@ -1441,6 +1827,7 @@ export function runBacktestFromTicks(
       activeBinId: tick.pool.activeBinId,
       stableDailyFeesUsd: stableDailyFeesUsd(tick.pool.feeYieldWindows, tvl),
       valuedBins: null,
+      entryDistribution: "spot",
     });
     // Concentration-aware dilution: a position spread over `effectiveHalfWidth`
     // bins captures ~(refWidth ÷ effectiveWidth) of the fee income the
@@ -1451,7 +1838,9 @@ export function runBacktestFromTicks(
       cfg.feeShareDilutionRefWidth && cfg.feeShareDilutionRefWidth > 0 && effectiveHalfWidth > 0
         ? Math.min(1, cfg.feeShareDilutionRefWidth / effectiveHalfWidth)
         : 1;
-    return (baseFeesUsd / ticksPerYearForInterval) * 365 * positionShare * dilution;
+    return (
+      (baseFeesUsd / ticksPerYearForInterval) * 365 * positionShare * dilution * feeHaircutScale()
+    );
   }
 
   // In-range fee accrual for the tick: portfolio + held-position fees.
@@ -1608,6 +1997,7 @@ export function runBacktestFromTicks(
       exitNotionalUsd: replayPosition?.currentValueUsd ?? positionSizeUsd,
       grossFeesUsd: positionFeesUsd,
       tickTimestampMs: ticks[tickIndex]!.pool.timestamp,
+      pool: ticks[tickIndex]!.pool,
     });
     return {
       taCloses: collectTaCloses(tickIndex),
@@ -1699,19 +2089,14 @@ export function runBacktestFromTicks(
     trailingBreachCount = 0;
     currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
     currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
-    const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
-    positionEntryCostUsd = entryCostUsd;
+    const totalCashOutUsd = bookEntryAccounting(tick, sizeUsd);
     entryAprPct = captureEntryAprPct(tick);
     admitted++;
     enterAttempts++;
     hotTripsByDay.set(dayKey, (hotTripsByDay.get(dayKey) ?? 0) + 1);
-    entryTimestamp = tick.pool.timestamp;
-    entryDepositedUsd = positionSizeUsd + entryCostUsd;
-    positionFeesUsd = 0;
-    positionRebalanceCostsUsd = 0;
     referencePrice = tick.pool.currentPrice;
     referenceBinId = tick.pool.activeBinId;
-    return portfolioValueUsd - entryCostUsd;
+    return portfolioValueUsd - totalCashOutUsd;
   }
 
   /** BR9: economic maturity (live economicExitMature composition). */
@@ -1795,6 +2180,7 @@ export function runBacktestFromTicks(
     };
   }
 
+  // oxlint-disable-next-line complexity -- kernel input assembly across replay gates.
   function runReplayKernel(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
@@ -1834,9 +2220,11 @@ export function runBacktestFromTicks(
       minEntrySizePct: cfg.minEntrySizePct,
       risk: {
         confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
-        maxRebalanceRangeBins: effectiveHalfWidth * 2,
-        stopLossPct: 0.15,
-        maxPerPoolAllocationPct: 0.4,
+        // B4: real AppConfig risk/range params (CLI loads them) instead of
+        // hardcoded divergent defaults; absent fields keep legacy fallbacks.
+        maxRebalanceRangeBins: cfg.maxRebalanceRangeBins ?? effectiveHalfWidth * 2,
+        stopLossPct: cfg.stopLossPct ?? 0.15,
+        maxPerPoolAllocationPct: cfg.maxPerPoolAllocationPct ?? 0.4,
         maxPositionsPerPool: cfg.maxPositionsPerPool,
       },
       proposedSizeUsd: Math.min(portfolioValueUsd * 0.2, 2_000),
@@ -1908,7 +2296,6 @@ export function runBacktestFromTicks(
   }
 
   for (let i = 0; i < ticks.length; i++) {
-    exitedThisTick = false;
     const tick = ticks[i]!;
     while (
       driftWindowAnchorIdx < i &&
@@ -1994,16 +2381,11 @@ export function runBacktestFromTicks(
       // an old price — instant-OOR or wrong-shape IL arbitrarily far from live.
       currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
       currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
-      const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
-      positionEntryCostUsd = entryCostUsd;
+      const totalCashOutUsd = bookEntryAccounting(tick, positionSizeUsd);
       entryAprPct = captureEntryAprPct(tick);
-      value -= entryCostUsd;
+      value -= totalCashOutUsd;
       admitted++;
       enterAttempts++;
-      entryTimestamp = tick.pool.timestamp;
-      entryDepositedUsd = positionSizeUsd + entryCostUsd;
-      positionFeesUsd = 0;
-      positionRebalanceCostsUsd = 0;
       referencePrice = tick.pool.currentPrice;
       referenceBinId = tick.pool.activeBinId;
       return value;
@@ -2013,12 +2395,7 @@ export function runBacktestFromTicks(
       // the unbounded OOR bleed instead of waiting for a drawn-down breach.
       // (Exit-kind census tags derive from the reasoning in exitReasonTag.)
       const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
-      const exitCostUsd = resolveCloseCostUsd({
-        positionSizeUsd,
-        exitNotionalUsd,
-        grossFeesUsd: positionFeesUsd,
-        tickTimestampMs: tick.pool.timestamp,
-      });
+      const { exit, rentRefundUsd } = bookExitAccounting(tick, exitNotionalUsd);
       // Settle the position at its exit value on EVERY exit kind: the
       // portfolio was never marked down during the hold (fees accrue in,
       // price moves don't), so the full (exitNotional − size) delta — token
@@ -2034,16 +2411,15 @@ export function runBacktestFromTicks(
       if (isHotHeld()) {
         bookHotRealized(
           tick.pool.timestamp,
-          exitNotionalUsd + positionFeesUsd - exitCostUsd - entryDepositedUsd,
+          exitNotionalUsd + positionFeesUsd - exit.total - entryDepositedUsd,
         );
       }
-      value += exitNotionalUsd - positionSizeUsd - exitCostUsd;
+      value += exitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
       recordExit(
         exitReasonTag(replay.decision.reasoning),
         tickIndex,
-        exitNotionalUsd + positionFeesUsd - exitCostUsd,
+        exitNotionalUsd + positionFeesUsd - exit.total,
       );
-      exitedThisTick = true;
       hasPosition = false;
       positionSizeUsd = 0;
       positionPeakUsd = 0;
@@ -2056,8 +2432,13 @@ export function runBacktestFromTicks(
   }
 
   /**
-   * Economic rebalance execution (extracted for BR9 complexity): realize
-   * IL + swap cost when expected fees ahead cover them.
+   * B1 fix: economic rebalance must realize the FULL mark-to-market move
+   * (directional price change + IL) and the swap/tx rebalance cost, then
+   * REBASE the position size to the post-cost value. The old code debited only
+   * V_HODL − V_LP + a 5bp-of-portfolio charge while leaving positionSizeUsd
+   * and the price anchor unchanged-sized — erasing every directional loss on
+   * a −10% rebalance. Equity conservation: value delta === markDelta − cost,
+   * and the embedded position is exactly newSize.
    */
   function applyEconomicRebalance(
     tick: HistoryTick,
@@ -2065,10 +2446,6 @@ export function runBacktestFromTicks(
     feesThisTick: number,
     value: number,
   ): number {
-    let nextValue = value;
-    // Real IL vs the HODL benchmark. The position is a concentrated DLMM
-    // range: IL = V_HODL − V_LP, which grows UNBOUNDED once price exits the
-    // range (LP stuck in one token while HODL keeps appreciating).
     const val = clmmPositionValue({
       sizeUsd: positionSizeUsd,
       anchorPrice: referencePrice,
@@ -2079,31 +2456,58 @@ export function runBacktestFromTicks(
       binStep: tick.pool.binStep,
     });
     const ilCost = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
-    const swapCost = value * 0.0005;
-    const totalCost = ilCost + swapCost;
+    // Realistic rebalance cost (shared execution-reality model unless legacy
+    // explicit bps flags are in play). No rent lock: the position account is
+    // preserved by the atomic rebalance.
+    const costSplit: CostSplit = entryCostIsLegacy()
+      ? splitLegacyCost(Math.max(0, val.lpValueUsd), cfg.entryCostBps, true)
+      : (() => {
+          const model = modelEntryOverhead({
+            positionSizeUsd: Math.max(0, val.lpValueUsd),
+            swapCostPct: paperSwapCostPct(),
+            txCostUsd: cfg.paperTxCostUsd ?? DEFAULT_PAPER_TX_COST_USD,
+            priorityFeeUsd: cfg.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
+            rentLockLamports: 0,
+            solPriceUsd: cfg.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
+          });
+          return {
+            total: model.nonRefundableUsd,
+            slippage: model.swapCostUsd,
+            gasAndRent: model.txGasUsd + model.priorityFeeUsd,
+          };
+        })();
+    const totalCost = costSplit.total;
     const expectedFeesAhead = feesThisTick * cfg.minHoldTicks * 0.7;
-    const netBenefit = expectedFeesAhead - totalCost;
+    const netBenefit = expectedFeesAhead - (ilCost + totalCost);
+    if (!(netBenefit > cfg.minNetBenefitUsd)) return value;
 
-    if (netBenefit > cfg.minNetBenefitUsd) {
-      rebalances++;
-      totalIl += totalCost;
-      nextValue -= totalCost;
-      positionRebalanceCostsUsd += totalCost;
-      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
-      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
-      referencePrice = tick.pool.currentPrice;
-      referenceBinId = tick.pool.activeBinId;
-      lastRebalanceTick = tickIndex;
-      // No lookahead win labeling: the old code peeked at future ticks'
-      // fees to count rebalance "wins", contaminating the ranking
-      // tiebreak with hindsight. winRate stays 0 (inert tiebreak);
-      // exit quality is reported via Exit WR from realized outcomes.
-    }
+    const rebase = rebaseAfterEconomicRebalance({
+      positionSizeUsd,
+      lpValueUsd: val.lpValueUsd,
+      costUsd: totalCost,
+    });
+    const nextValue = value + rebase.equityDeltaUsd;
+    rebalances++;
+    totalIl += ilCost;
+    totalSlippageAndShortfallUsd += costSplit.slippage;
+    totalGasAndRentUsd += costSplit.gasAndRent;
+    positionRealizedPnlOffsetUsd += rebase.equityDeltaUsd;
+    positionRebalanceCostsUsd += totalCost + Math.max(0, -rebase.markDeltaUsd);
+    // Shift the equity peak by the same realized delta so the trailing stop
+    // measures drawdown on the rebased position, never an erased loss.
+    positionPeakUsd = Math.max(rebase.newPositionSizeUsd, positionPeakUsd + rebase.equityDeltaUsd);
+    positionSizeUsd = rebase.newPositionSizeUsd;
+    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
+    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    lastRebalanceTick = tickIndex;
     return nextValue;
   }
 
-  // Post-decision drift handling: economic rebalance (IL + swap cost vs
-  // expected fees), drift exit, or automatic re-entry on a calm pool.
+  // Post-decision drift handling: economic rebalance (full mark + cost vs
+  // expected fees) or drift exit. B11: the invented `shouldReenterAfterDrift`
+  // heuristic was removed — live only enters through the decision kernel.
   function applyRebalanceDriftOrReenter(
     tick: HistoryTick,
     tickIndex: number,
@@ -2130,9 +2534,6 @@ export function runBacktestFromTicks(
       return applyEconomicRebalance(tick, tickIndex, feesThisTick, value);
     }
     if (shouldExitOnDrift(binDrift, hasPosition)) {
-      // Drift exit realizes the same range-aware IL vs HODL, plus a small exit
-      // cost — apply it BEFORE classifying the win so an at-cost exit never
-      // records as a win.
       const val = clmmPositionValue({
         sizeUsd: positionSizeUsd,
         anchorPrice: referencePrice,
@@ -2144,58 +2545,16 @@ export function runBacktestFromTicks(
       });
       const driftIlUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
       const driftExitNotionalUsd = hasPosition ? markPositionValue(tick) : positionSizeUsd;
-      const configuredExitCostUsd = resolveCloseCostUsd({
-        positionSizeUsd,
-        exitNotionalUsd: driftExitNotionalUsd,
-        grossFeesUsd: positionFeesUsd,
-        tickTimestampMs: tick.pool.timestamp,
-      });
-      // The invented 5bp-of-portfolio drift charge applies only on the
-      // legacy explicit-bps path; modeled close costs replace it by default.
-      const existingDriftExitCostUsd =
-        cfg.exitCostBps === undefined && cfg.fixedActionCostUsd === undefined ? 0 : value * 0.0005;
-      const driftExitRealizedUsd =
-        driftExitNotionalUsd + positionFeesUsd - existingDriftExitCostUsd - configuredExitCostUsd;
+      const { exit, rentRefundUsd } = bookExitAccounting(tick, driftExitNotionalUsd);
+      const driftExitRealizedUsd = driftExitNotionalUsd + positionFeesUsd - exit.total;
       totalIl += driftIlUsd;
-      // Settle at exit value like the EXIT branch: the full
-      // (notional − size) delta lands here, IL is reporting-only — deducting
-      // IL alone (the old code) left token depreciation unbooked.
-      value +=
-        driftExitNotionalUsd - positionSizeUsd - existingDriftExitCostUsd - configuredExitCostUsd;
+      value += driftExitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
       recordExit("drift", tickIndex, driftExitRealizedUsd);
       hasPosition = false;
       positionSizeUsd = 0;
       positionPeakUsd = 0;
       trailingBreachCount = 0;
       return value;
-    }
-    if (shouldReenterAfterDrift(hasPosition, binDrift) && !exitedThisTick) {
-      hasPosition = true;
-      positionMode = "normal";
-      // Census: a drift re-entry is a real entry (the old code opened it
-      // uncounted, under-reporting Admits when it fired).
-      admitted++;
-      enterAttempts++;
-      // Same proposed size the replay ENTER path uses, so position value and
-      // fee accrual stay consistent after an automatic re-entry.
-      positionSizeUsd = Math.min(value * 0.2, 2_000);
-      positionPeakUsd = positionSizeUsd;
-      trailingBreachCount = 0;
-      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
-      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
-      lastRebalanceTick = tickIndex;
-      // ponytail: unreachable while the replay ENTER admits every no-position
-      // tick, but keep the census hold-trackers correct if that ever changes.
-      entryTimestamp = tick.pool.timestamp;
-      const entryCostUsd = executionCostUsd(positionSizeUsd, cfg.entryCostBps);
-      positionEntryCostUsd = entryCostUsd;
-      entryAprPct = captureEntryAprPct(tick);
-      value -= entryCostUsd;
-      entryDepositedUsd = positionSizeUsd + entryCostUsd;
-      positionFeesUsd = 0;
-      positionRebalanceCostsUsd = 0;
-      referencePrice = tick.pool.currentPrice;
-      referenceBinId = tick.pool.activeBinId;
     }
     return value;
   }
@@ -2208,6 +2567,16 @@ export function runBacktestFromTicks(
     exitHoldHours,
   );
   const totalExits = Object.values(exitCounts).reduce((sum, n) => sum + n, 0);
+  const netPnlUsd = portfolioValue - initialValue;
+  const ilAndLvrUsd = netPnlUsd - totalFees + totalSlippageAndShortfallUsd + totalGasAndRentUsd;
+  const pnlDecomposition = decomposePnl({
+    grossFeesUsd: totalFees,
+    swapFeesUsd: totalFees,
+    farmRewardsUsd: 0,
+    ilAndLvrUsd,
+    slippageAndShortfallUsd: totalSlippageAndShortfallUsd,
+    gasAndRentUsd: totalGasAndRentUsd,
+  });
 
   return {
     poolAddress: ticks[0]!.pool.address,
@@ -2217,7 +2586,7 @@ export function runBacktestFromTicks(
     finalValueUsd: portfolioValue,
     totalFeesUsd: totalFees,
     totalIlUsd: totalIl,
-    netPnlUsd: portfolioValue - initialValue,
+    netPnlUsd,
     totalRebalances: rebalances,
     // Realized-exit win rate (no lookahead): share of closed positions whose
     // realized value covered their deposited basis incl. entry cost.
@@ -2231,6 +2600,8 @@ export function runBacktestFromTicks(
     winrateByExitReason,
     avgHoldHoursByExitReason,
     passiveBenchmarks: computePassiveBenchmarks(ticks, cfg),
+    pnlDecomposition,
+    tradePnls,
   };
 }
 
@@ -2389,7 +2760,10 @@ function withBacktestExecutionCosts(
   trailingStopPct?: number,
   trailingStopConfirmCycles?: number,
 ): BacktestConfig {
-  const out: BacktestConfig = { ...cfg, entryCostBps, exitCostBps, fixedActionCostUsd };
+  const out: BacktestConfig = { ...cfg };
+  if (entryCostBps !== undefined) out.entryCostBps = entryCostBps;
+  if (exitCostBps !== undefined) out.exitCostBps = exitCostBps;
+  if (fixedActionCostUsd !== undefined) out.fixedActionCostUsd = fixedActionCostUsd;
   if (feeShareDilutionRefWidth !== undefined) {
     out.feeShareDilutionRefWidth = feeShareDilutionRefWidth;
   }
@@ -2521,29 +2895,139 @@ async function loadBacktestTicks(
   days: number,
   dbPath: string,
   seed: number | undefined,
+  jsonMode = false,
 ): Promise<HistoryTick[] | null> {
   if (source === "synthetic") {
     const [random, endMs] = resolveSyntheticRandomness(seed);
     const ticks = generateMockHistory(poolAddress, days, 100_000, random, endMs);
-    if (seed !== undefined) {
+    if (!jsonMode && seed !== undefined) {
       log.info(`  synthetic seed=${seed}`);
     }
     return ticks;
   }
   const snaps = await loadSnapshots(dbPath, poolAddress, Date.now(), days);
   if (snaps.length === 0) {
-    log.info(
-      `  no snapshots for ${poolAddress} in last ${days}d (db=${dbPath}). ` +
-        `Did you run the agent with ENABLE_SNAPSHOT_CAPTURE=true?`,
-    );
+    if (!jsonMode) {
+      log.info(
+        `  no snapshots for ${poolAddress} in last ${days}d (db=${dbPath}). ` +
+          `Did you run the agent with ENABLE_SNAPSHOT_CAPTURE=true?`,
+      );
+    }
     return null;
   }
   const ticks = snapshotsToTicks(snaps);
-  log.info(`  loaded ${snaps.length} snapshots from ${dbPath}`);
+  if (!jsonMode) log.info(`  loaded ${snaps.length} snapshots from ${dbPath}`);
   return ticks;
 }
 
+export interface StressScenarioResult {
+  readonly scenario: StressScenario;
+  readonly netPnlUsd: number;
+  readonly totalFeesUsd: number;
+  readonly profitFactor: number | null;
+}
+
+/** B10: run the full 3×3 slippage × fee-haircut stress grid on one config. */
+export function runStressGrid(
+  ticks: ReadonlyArray<HistoryTick>,
+  cfg: BacktestConfig,
+  scenarios: ReadonlyArray<StressScenario> = buildStressGrid(),
+): ReadonlyArray<StressScenarioResult> {
+  if (ticks.length === 0) return [];
+  return scenarios.map((scenario) => {
+    const result = runBacktestFromTicks(ticks, {
+      ...cfg,
+      slippageMultiplier: scenario.slippageMultiplier,
+      feeHaircutPct: scenario.feeHaircutPct,
+    });
+    return {
+      scenario,
+      netPnlUsd: result.netPnlUsd,
+      totalFeesUsd: result.totalFeesUsd,
+      profitFactor: summarizeTradeOutcomes(result.tradePnls).profitFactor,
+    };
+  });
+}
+
+export interface WalkForwardBacktest {
+  readonly splitIndex: number;
+  readonly trainTicks: number;
+  readonly testTicks: number;
+  readonly selectedConfig: string;
+  readonly trainResult: BacktestResult | null;
+  readonly testResult: BacktestResult | null;
+}
+
+/**
+ * B6: walk-forward evaluation with NO lookahead — config selection happens
+ * strictly on the chronological train split; the winning config is frozen and
+ * evaluated once on the held-out test split.
+ */
+export function runWalkForwardBacktest(
+  ticks: ReadonlyArray<HistoryTick>,
+  configs: ReadonlyArray<{ readonly name: string; readonly cfg: BacktestConfig }>,
+  trainRatio = 0.7,
+): WalkForwardBacktest {
+  const split = walkForwardSplit(ticks, trainRatio);
+  if (configs.length === 0) {
+    return {
+      splitIndex: split.splitIndex,
+      trainTicks: split.train.length,
+      testTicks: split.test.length,
+      selectedConfig: "",
+      trainResult: null,
+      testResult: null,
+    };
+  }
+  const trainRuns =
+    split.train.length > 0
+      ? configs.map(({ name, cfg }) => ({
+          name,
+          cfg,
+          result: runBacktestFromTicks(split.train, cfg),
+        }))
+      : [];
+  const ranked = rankBacktestResults(
+    trainRuns.map(({ name, result }) => ({
+      name,
+      result,
+      passiveBenchmarks: result.passiveBenchmarks,
+    })),
+  );
+  const bestName = ranked[0]?.name ?? configs[0]!.name;
+  const best = configs.find((c) => c.name === bestName) ?? configs[0]!;
+  const trainRun = trainRuns.find((r) => r.name === bestName);
+  const testResult = split.test.length > 0 ? runBacktestFromTicks(split.test, best.cfg) : null;
+  return {
+    splitIndex: split.splitIndex,
+    trainTicks: split.train.length,
+    testTicks: split.test.length,
+    selectedConfig: bestName,
+    trainResult: trainRun?.result ?? null,
+    testResult,
+  };
+}
+
+export interface BacktestConfigReport {
+  readonly name: string;
+  readonly result: BacktestResultWithPassiveBenchmarks;
+  readonly netPnlCi: MetricBootstrapCi;
+  readonly profitFactorCi: MetricBootstrapCi;
+  readonly stressGrid: ReadonlyArray<StressScenarioResult>;
+}
+
+export interface BacktestPoolReport {
+  readonly poolAddress: string;
+  readonly source: "synthetic" | "replay";
+  readonly days: number;
+  readonly tickCount: number;
+  readonly configs: ReadonlyArray<BacktestConfigReport>;
+  readonly walkForward: WalkForwardBacktest | null;
+  readonly bestConfig: string;
+}
+
 /** Full sweep for one pool: load ticks, run every config, log the table. */
+// oxlint-disable-next-line complexity -- CLI reporting orchestrates table/CI/stress/walk-forward output.
 async function processBacktestPool(
   poolAddress: string,
   source: "synthetic" | "replay",
@@ -2552,20 +3036,22 @@ async function processBacktestPool(
   seeds: ReadonlyArray<number> | undefined,
   seed: number | undefined,
   configs: ReadonlyArray<NamedBacktestConfig>,
-): Promise<void> {
-  log.info(`\n=== Pool: ${poolAddress} (source=${source}, days=${days}) ===\n`);
+  jsonMode = false,
+): Promise<BacktestPoolReport | null> {
+  if (!jsonMode) log.info(`\n=== Pool: ${poolAddress} (source=${source}, days=${days}) ===\n`);
   if (source === "synthetic" && seeds !== undefined) {
     runSeededSweep(poolAddress, days, seeds, configs);
-    return;
+    return null;
   }
-  const ticks = await loadBacktestTicks(poolAddress, source, days, dbPath, seed);
-  if (ticks === null) return;
-  const results = configs.map(({ name, cfg }) => {
-    const result = runBacktestFromTicks(
-      ticks,
-      source === "synthetic" ? { ...cfg, accrueUnmeasuredFees: true } : cfg,
-    );
-    return { name, result, passiveBenchmarks: result.passiveBenchmarks };
+  const ticks = await loadBacktestTicks(poolAddress, source, days, dbPath, seed, jsonMode);
+  if (ticks === null) return null;
+  const effectiveConfigs = configs.map(({ name, cfg }) => ({
+    name,
+    cfg: source === "synthetic" ? { ...cfg, accrueUnmeasuredFees: true } : cfg,
+  }));
+  const results = effectiveConfigs.map(({ name, cfg }) => {
+    const result = runBacktestFromTicks(ticks, cfg);
+    return { name, cfg, result };
   });
   const table = results.map(({ name, result: r }) => ({
     Config: name,
@@ -2580,33 +3066,103 @@ async function processBacktestPool(
     "Exit WR": summarizeCounts(r.winrateByExitReason, (v) => `${(v * 100).toFixed(0)}%`),
     "Hold(h)": summarizeCounts(r.avgHoldHoursByExitReason, (v) => v.toFixed(1)),
   }));
-  log.info(`Results table: ${JSON.stringify(table)}`);
-  const [best] = rankBacktestResults(results);
-  if (!best) throw new Error(`No backtest result for ${poolAddress}`);
-  log.info("Best config", {
-    pool: poolAddress,
-    config: best.name,
-    netPnlUsd: best.result.netPnlUsd.toFixed(2),
-    winRate: (best.result.winRate * 100).toFixed(1) + "%",
-    rebalances: best.result.totalRebalances,
+  if (!jsonMode) log.info(`Results table: ${JSON.stringify(table)}`);
+  const configReports: BacktestConfigReport[] = results.map(({ name, cfg, result }) => {
+    const netPnlCi = blockBootstrapNetPnlCi(result.tradePnls);
+    const profitFactorCi = blockBootstrapProfitFactorCi(result.tradePnls);
+    const stressGrid = runStressGrid(ticks, cfg);
+    if (!jsonMode) {
+      log.info(`Pnl decomposition [${name}]: ${JSON.stringify(result.pnlDecomposition)}`);
+      log.info(
+        `Bootstrap 95% CI [${name}]: netPnl=$${fmtMetric(netPnlCi.point)} [${fmtMetric(netPnlCi.low)}, ${fmtMetric(netPnlCi.high)}]; PF=${fmtMetric(profitFactorCi.point)} [${fmtMetric(profitFactorCi.low)}, ${fmtMetric(profitFactorCi.high)}]`,
+      );
+    }
+    return {
+      name,
+      result,
+      netPnlCi,
+      profitFactorCi,
+      stressGrid,
+    };
   });
-  log.info(`  Best: ${best.name} (net=$${best.result.netPnlUsd.toFixed(0)})`);
+  const walkForward =
+    ticks.length >= 2
+      ? runWalkForwardBacktest(
+          ticks,
+          effectiveConfigs.map(({ name, cfg }) => ({ name, cfg })),
+        )
+      : null;
+  if (walkForward !== null && !jsonMode) {
+    log.info(
+      `Walk-forward (no-lookahead): selected=${walkForward.selectedConfig} ` +
+        `split=${walkForward.splitIndex} trainTicks=${walkForward.trainTicks} testTicks=${walkForward.testTicks}`,
+    );
+    if (walkForward.trainResult !== null && walkForward.testResult !== null) {
+      log.info(
+        `Walk-forward OOS result: ${JSON.stringify({
+          Config: walkForward.selectedConfig,
+          "Train Net PnL": `$${walkForward.trainResult.netPnlUsd.toFixed(0)}`,
+          "OOS Net PnL": `$${walkForward.testResult.netPnlUsd.toFixed(0)}`,
+          "OOS Win %": `${(walkForward.testResult.winRate * 100).toFixed(0)}%`,
+          "OOS Sharpe": walkForward.testResult.sharpeRatio.toFixed(2),
+        })}`,
+      );
+    }
+  }
+  const [best] = rankBacktestResults(
+    results.map(({ name, result }) => ({
+      name,
+      result,
+      passiveBenchmarks: result.passiveBenchmarks,
+    })),
+  );
+  if (!best) throw new Error(`No backtest result for ${poolAddress}`);
+  const bestReport = configReports.find((c) => c.name === best.name);
+  if (!jsonMode) {
+    log.info("Best config", {
+      pool: poolAddress,
+      config: best.name,
+      netPnlUsd: best.result.netPnlUsd.toFixed(2),
+      winRate: (best.result.winRate * 100).toFixed(1) + "%",
+      rebalances: best.result.totalRebalances,
+    });
+    log.info(`  Best: ${best.name} (net=$${best.result.netPnlUsd.toFixed(0)})`);
+    if (bestReport !== undefined) {
+      log.info(`Stress grid [${best.name}]: ${JSON.stringify(bestReport.stressGrid)}`);
+    }
+  }
+  return {
+    poolAddress,
+    source,
+    days,
+    tickCount: ticks.length,
+    configs: configReports,
+    walkForward,
+    bestConfig: best.name,
+  };
+}
+
+function fmtMetric(value: number | null): string {
+  return value == null ? "n/a" : value.toFixed(2);
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────────
 
+// oxlint-disable-next-line complexity -- CLI entrypoint parses options, loads defaults, and emits human/JSON reports.
 async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
   const args = parseArgs(argv);
 
-  logReplayLimitations();
-  logSyntheticLimitations(args.source, args.seeds, args.seed);
-  log.warn("  • clmmPositionValue marks price movement and token depreciation");
-  log.warn("    through the range-aware LP/HODL valuation. It does not model");
-  log.warn("    live-only execution effects such as slippage, gas, or oracle");
-  log.warn("    outages; those remain outside this replay.");
-  logExecutionCostWarning(args.entryCostBps, args.exitCostBps, args.fixedActionCostUsd);
-  logFeeDilutionWarning(args.feeShareDilutionRefWidth);
-  log.warn("═══════════════════════════════════════════════════════════════");
+  if (!args.json) {
+    logReplayLimitations();
+    logSyntheticLimitations(args.source, args.seeds, args.seed);
+    log.warn("  • clmmPositionValue marks price movement and token depreciation");
+    log.warn("    through the range-aware LP/HODL valuation. Execution-reality");
+    log.warn("    costs (entry overhead, exit shortfall/chunking, rent lock,");
+    log.warn("    conditional fee conversion) are modeled by default.");
+    logExecutionCostWarning(args.entryCostBps, args.exitCostBps, args.fixedActionCostUsd);
+    logFeeDilutionWarning(args.feeShareDilutionRefWidth);
+    log.warn("═══════════════════════════════════════════════════════════════");
+  }
 
   // Mirror the live config-service default (BACKTEST_TOLERATE_EMPTY_BINS,
   // default true) so `bun run backtest` admits empty-bin snapshots exactly
@@ -2621,6 +3177,26 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
     args.trailingStopPct,
     args.trailingStopConfirmCycles,
   );
+  // B4: load real AppConfig risk/range/execution parameters under explicit
+  // sweep/CLI values so replay defaults cannot silently diverge from live.
+  const liveDefaults = await loadLiveBacktestDefaults();
+  const parity = isPaperParityProfile({
+    paperTrading: true,
+    runnerSwapCostPct: liveDefaults.paperSwapCostPct,
+    paperExitShortfallBps: liveDefaults.paperExitShortfallBps,
+    paperRentLockLamports: liveDefaults.paperRentLockLamports,
+    paperPriorityFeeUsd: liveDefaults.paperPriorityFeeUsd,
+    paperUseLiveSolPrice: liveDefaults.paperUseLiveSolPrice,
+    solPriceUsd: liveDefaults.solPriceUsd,
+    harvestTxCostUsdEst: liveDefaults.paperTxCostUsd,
+    feeCaptureHarvestCostUsd: liveDefaults.paperHarvestCostUsd,
+    feeCaptureConversionCostPct: liveDefaults.paperConversionCostPct,
+  });
+  if (!args.json) log.warn(`  • ${parity.banner}`);
+  configs = configs.map(({ name, cfg }) => ({
+    name,
+    cfg: mergeBacktestDefaults(cfg, liveDefaults),
+  }));
   if (args.hotWindow !== undefined) {
     const hotWindowEnabled = args.hotWindow;
     configs = configs.map(({ name, cfg }) => ({
@@ -2628,30 +3204,32 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
       cfg: { ...cfg, hotWindowEnabled },
     }));
   }
-  // AX-P evolved thresholds: replay-source runs consume the DB's evolved
-  // metadata (clamped like live) as cfg inputs, falling back to statics.
+  // B6: evolved/optimized thresholds must never be applied from full-history
+  // metadata to an out-of-sample evaluation. Config selection is fit on the
+  // train split by runWalkForwardBacktest and frozen for the test split; the
+  // DB evolved values are informational only here (lookahead eliminated).
   if (args.source === "replay") {
     const evolved = await loadEvolvedReplayThresholds(args.dbPath);
-    if (evolved !== null) {
-      log.info("Replay thresholds source: evolved DB metadata", {
-        dbPath: args.dbPath,
-        minFeeIlRatio: evolved.minFeeIlRatio,
-        volumeAuthThreshold: evolved.volumeAuthThreshold,
-        minBinUtilization: evolved.minBinUtilization,
-      });
-      configs = configs.map(({ name, cfg }) => ({
-        name,
-        cfg: applyEvolvedThresholds(cfg, evolved),
-      }));
-    } else {
-      log.info("Replay thresholds source: static defaults (no evolved thresholds in DB)", {
-        dbPath: args.dbPath,
-      });
+    if (!args.json) {
+      log.info(
+        evolved !== null
+          ? "Replay thresholds: DB evolved metadata loaded but withheld from OOS walk-forward evaluation (train-fit config selection only)"
+          : "Replay thresholds source: static defaults (no evolved thresholds in DB)",
+        evolved !== null
+          ? {
+              dbPath: args.dbPath,
+              minFeeIlRatio: evolved.minFeeIlRatio,
+              volumeAuthThreshold: evolved.volumeAuthThreshold,
+              minBinUtilization: evolved.minBinUtilization,
+            }
+          : { dbPath: args.dbPath },
+      );
     }
   }
 
+  const poolReports: BacktestPoolReport[] = [];
   for (const pool of args.pools) {
-    await processBacktestPool(
+    const report = await processBacktestPool(
       pool,
       args.source,
       args.days,
@@ -2659,6 +3237,26 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
       args.seeds,
       args.seed,
       configs,
+      args.json,
+    );
+    if (report !== null) poolReports.push(report);
+  }
+  if (args.json) {
+    console.log(
+      JSON.stringify(
+        {
+          source: args.source,
+          days: args.days,
+          paperFidelity: {
+            isParity: parity.isParity,
+            mode: parity.mode,
+            banner: parity.banner,
+          },
+          pools: poolReports,
+        },
+        null,
+        2,
+      ),
     );
   }
 }

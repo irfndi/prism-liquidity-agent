@@ -256,18 +256,66 @@ function poolLiquidityPerBin(
   return { poolPerBinUsd: rangeBinsUsd / inRangeBins.length, poolPerBinSource: "range-mean" };
 }
 
+/**
+ * Share of the position's liquidity sitting at the active bin for a deposit
+ * distribution. `spot` (and unknown distributions) spread uniformly; `curve`
+ * concentrates near the active bin; `bidask` weights the range edges (the
+ * below-market dip ladder) so the active-bin weight is lower. Returns the
+ * fraction of total position value at the active bin (weight sums to 1 over
+ * the range). Fail-closed uniform on invalid inputs.
+ */
+export function distributionActiveBinWeight(params: {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly entryDistribution?: string | null | undefined;
+}): number {
+  const rangeBins = params.upperBinId - params.lowerBinId + 1;
+  if (!(rangeBins >= 1) || !Number.isFinite(params.activeBinId)) return 0;
+  if (params.activeBinId < params.lowerBinId || params.activeBinId > params.upperBinId) {
+    return 0;
+  }
+  const centroid = (params.lowerBinId + params.upperBinId) / 2;
+  const halfSpan = Math.max((params.upperBinId - params.lowerBinId) / 2, 1);
+  const distribution = params.entryDistribution?.toLowerCase();
+  const rawWeight = (binId: number): number => {
+    if (distribution === "curve") {
+      const dist = Math.abs(binId - centroid) / Math.max(halfSpan / 2, 1);
+      return 1 / (1 + dist * dist * 4);
+    }
+    if (distribution === "bidask") {
+      const edge = Math.abs(binId - centroid) / halfSpan;
+      return 0.25 + edge * edge * 2.5;
+    }
+    return 1;
+  };
+  let total = 0;
+  for (let binId = params.lowerBinId; binId <= params.upperBinId; binId++) {
+    total += rawWeight(binId);
+  }
+  if (!(total > 0) || !Number.isFinite(total)) return 1 / rangeBins;
+  return rawWeight(params.activeBinId) / total;
+}
+
 export function measuredActiveShare(params: {
   readonly positionSizeUsd: number;
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly activeBinId: number;
   readonly valuedBins: ReadonlyArray<ValuedBinUsd>;
+  readonly entryDistribution?: string | null | undefined;
 }): MeasuredActiveShare | null {
   if (!validMeasuredShareInputs(params)) return null;
   const { positionSizeUsd, lowerBinId, upperBinId, activeBinId, valuedBins } = params;
   const rangeBins = upperBinId - lowerBinId + 1;
   if (!(rangeBins >= 1)) return null;
-  const positionPerBinUsd = positionSizeUsd / rangeBins;
+  const activeWeight = distributionActiveBinWeight({
+    lowerBinId,
+    upperBinId,
+    activeBinId,
+    entryDistribution: params.entryDistribution,
+  });
+  const positionPerBinUsd = positionSizeUsd * activeWeight;
   const inRangeBins = valuedBins.filter((b) => b.binId >= lowerBinId && b.binId <= upperBinId);
   const rangeBinsUsd = inRangeBins.reduce((sum, b) => sum + b.usd, 0);
   if (!Number.isFinite(rangeBinsUsd)) return null;
@@ -344,6 +392,8 @@ export interface PaperAccrualShareInput {
   readonly rangeHalfWidthBins?: number | undefined;
   readonly binStep?: number | undefined;
   readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  /** Entry distribution shape ("spot" | "curve" | "bidask") for active-bin weighting. */
+  readonly entryDistribution?: string | null | undefined;
 }
 
 interface AccrualTierContext {
@@ -404,11 +454,25 @@ function measuredTierResolution(
     upperBinId: input.upperBinId,
     activeBinId: input.activeBinId,
     valuedBins,
+    entryDistribution: input.entryDistribution,
   });
   if (measured === null) return null;
+  // P2 fidelity: a single 24h print can be spike-inflated. When the
+  // multi-window stable estimate is available, book the conservative
+  // min(raw24h, stable) basis; fall back to the raw 24h print only when the
+  // stable windows are unavailable/unusable. A measured zero stays zero.
+  const raw =
+    Number.isFinite(input.fees24hUsd) && input.fees24hUsd >= 0
+      ? input.fees24hUsd
+      : Number.POSITIVE_INFINITY;
+  const stable = usableStableBase(input.stableDailyFeesUsd)
+    ? input.stableDailyFeesUsd
+    : Number.POSITIVE_INFINITY;
+  const baseFeesUsd = Math.min(raw, stable);
+  if (!Number.isFinite(baseFeesUsd)) return null;
   return {
     share: measured.share,
-    baseFeesUsd: input.fees24hUsd,
+    baseFeesUsd,
     source: "measured",
     poolPerBinUsd: measured.poolPerBinUsd,
     rangeBinsUsd: measured.rangeBinsUsd,
@@ -478,6 +542,27 @@ export function resolvePaperAccrualShare(input: PaperAccrualShareInput): PaperAc
     stableTierResolution(input, ctx) ??
     legacyTierResolution(input, ctx)
   );
+}
+
+/**
+ * Optional paper farm-reward accrual, kept strictly separate from swap-fee
+ * accrual (never mixed into fee base/share). Annualized `farmAprPct` applied
+ * to the current position value while in range. Fail-closed 0 when no
+ * farm/APR/value/elapsed.
+ */
+export function paperFarmRewardsAccrualUsd(input: {
+  readonly farmAprPct: number | null | undefined;
+  readonly positionValueUsd: number;
+  readonly inRange: boolean;
+  readonly elapsedMs: number;
+}): number {
+  if (input.inRange !== true) return 0;
+  const apr = input.farmAprPct;
+  if (apr == null || !Number.isFinite(apr) || apr <= 0) return 0;
+  if (!finitePositive(input.positionValueUsd)) return 0;
+  if (!(Number.isFinite(input.elapsedMs) && input.elapsedMs > 0)) return 0;
+  const yearMs = 365 * 24 * 60 * 60 * 1000;
+  return (input.positionValueUsd * (apr / 100) * input.elapsedMs) / yearMs;
 }
 
 /**

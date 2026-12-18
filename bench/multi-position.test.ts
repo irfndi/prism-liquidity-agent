@@ -1747,12 +1747,12 @@ describe("program — multiple positions per pool", () => {
     expect(active.map((p) => p.positionId)).toContain("seeded-B");
     const closedA = closed[0]!;
     expect(closedA.closedAt).not.toBeNull();
-    // Net realized = gross (HODL 778.7 − basis 1000 = −221.3) minus modeled
-    // lifetime costs: round trip 2×0.005×1000 + 2×0.005 = 10.01 (seconds
-    // old, so harvest ~0; OOR so no accrued fees, conversion 0).
-    // A4 paper fee accrual is active for this pool (fees24h 300 > 0) but A
-    // is OUT of range (inRange = 0) so it accrued nothing.
-    expect(closedA.realizedPnlUsd).toBeCloseTo(-231, 0);
+    // Net realized = gross (HODL ≈ −221.3) minus execution-reality costs
+    // (~5.03: entry swap 5 + entry/exit tx + priority; SOL/USDC major-only so
+    // no exit swap/shortfall and conversion 0 under compound; old model
+    // charged a 10.01 round trip). A4 accrual is active but A is OOR so zero
+    // fees accrued.
+    expect(closedA.realizedPnlUsd).toBeCloseTo(-226.34, 1);
     // A's OOR cycles accumulated independently; B never left range.
     expect(closedA.oorCycleCount).toBeGreaterThanOrEqual(1);
     expect(active[0]!.oorCycleCount).toBe(0);

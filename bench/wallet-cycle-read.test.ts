@@ -390,9 +390,12 @@ describe("mid-cycle position close excludes the row from the portfolio sum", () 
       (d) => d.action === "EXIT" && d.reasoning.includes("TVL dropped"),
     );
     expect(exited, "the seeded position must exit on the TVL drop").toBe(true);
-    // Paper EXIT returns the marked value to cash, less the unified round-trip
-    // costs; the closed position itself must not remain in the sum.
-    const expectedPaperCash = PAPER - (2 * 0.005 * POSITION_VALUE + 2 * 0.001);
+    // Paper EXIT returns the marked value to cash, less the execution-reality
+    // costs. For this legacy seeded row (no ENTER metadata) the close models
+    // entry swap + entry tx + priority + exit tx = 5.003; SOL/USDC is
+    // major-only so there is no exit swap/shortfall and conversion is 0 under
+    // the default compound destination (old model charged 10.002 round trip).
+    const expectedPaperCash = PAPER - (0.005 * POSITION_VALUE + 0.001 + 0.001 + 0.001);
     expect(
       snapshot.portfolio.totalValueUsd,
       "closed row must be excluded from the sum",
