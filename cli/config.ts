@@ -253,8 +253,10 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
   const paperTrading = layerBoolean("PAPER_TRADING", layers, true);
   const paperPortfolioUsd = layerNumber("PAPER_PORTFOLIO_USD", layers, 10_000);
   const conflicts = diagnoseEntryCapConflicts({
+    entrySizeFloorUsd: layerNumber("ENTRY_SIZE_FLOOR_USD", layers, 10),
     minEntrySizeUsd,
     minEntrySizePct,
+    maxOpenPositions: layerNumber("MAX_OPEN_POSITIONS", layers, 3),
     maxEntrySizeUsd: layerNumber("MAX_ENTRY_SIZE_USD", layers, 500),
     maxEntrySizePct: layerNumber("MAX_ENTRY_SIZE_PCT", layers, 0),
     maxPerPoolAllocationPct: layerNumber("MAX_PER_POOL_ALLOCATION_PCT", layers, 0.4),

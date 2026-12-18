@@ -9,8 +9,9 @@
  * truthful; this gate prevents entering at all when the worst-case exit
  * leg cannot be sold near spot.
  *
- * The probe applies ONLY to `hot-window` and `launch` (runner) ENTERs —
- * the normal lane is unchanged. Sizing is already finalized when the
+ * The probe applies to `hot-window` and `launch` (runner) ENTERs by default;
+ * the normal lane is opt-in via `EXIT_IMPACT_NORMAL_LANE_ENABLED=true`
+ * (default false). Sizing is already finalized when the
  * probe runs; the worst-case sellable amount is the token leg the entry
  * could be holding at exit:
  *   - single-sided shapes (forced single-sided dip band, or a SOL-funded
@@ -32,11 +33,21 @@ import { routeProbeAmountAtomic } from "./route-probe.js";
 import type { AdapterApi, SwapQuote } from "./services.js";
 
 /** Lanes the exit-impact probe applies to. Everything else never probes. */
-export type ExitImpactLane = "hot-window" | "launch";
+export type ExitImpactLane = "hot-window" | "launch" | "normal";
 
 export interface ExitImpactProbeInput {
-  /** Decision lane (`AgentDecision.positionMode`). */
+  /** Decision lane (`AgentDecision.positionMode`, or "normal" for the normal lane). */
   readonly lane: string | undefined;
+  /**
+   * Opt-in normal-lane probe (`EXIT_IMPACT_NORMAL_LANE_ENABLED`, default
+   * false): thin normal-lane alt pools can be probed too. Hot-window/launch
+   * are always probed regardless of this flag.
+   */
+  readonly normalLaneEnabled?: boolean | undefined;
+  /** Env-key-shaped alias for the same opt-in flag. */
+  readonly exitImpactNormalLaneEnabled?: boolean | undefined;
+  /** Alias for callers preferring an allow-style flag. */
+  readonly allowNormalLane?: boolean | undefined;
   /** Finalized entry size in USD (post risk-cap / allocation / SOL resize). */
   readonly positionSizeUsd: number | undefined;
   /** Forced single-sided entry shape (runner dip / TA limit proxy). */
@@ -68,8 +79,13 @@ export interface ExitImpactProbe {
   readonly buyPriceUsd: number | null;
 }
 
-function isExitImpactLane(lane: string | undefined): lane is ExitImpactLane {
-  return lane === "hot-window" || lane === "launch";
+function isExitImpactLane(
+  lane: string | undefined,
+  normalLaneEnabled: boolean | undefined,
+): lane is ExitImpactLane {
+  if (lane === "hot-window" || lane === "launch") return true;
+  if (lane === "normal" || lane === undefined) return normalLaneEnabled === true;
+  return false;
 }
 
 function legPrice(
@@ -108,7 +124,11 @@ function worstCaseSellUsd(input: ExitImpactProbeInput): number | null {
  * "no probe", and the entry proceeds untouched.
  */
 export function resolveExitImpactProbe(input: ExitImpactProbeInput): ExitImpactProbe | null {
-  if (!isExitImpactLane(input.lane)) return null;
+  const normalLaneEnabled =
+    input.normalLaneEnabled === true ||
+    input.exitImpactNormalLaneEnabled === true ||
+    input.allowNormalLane === true;
+  if (!isExitImpactLane(input.lane, normalLaneEnabled)) return null;
   const legs = pickSellLeg(input);
   if (legs === null) return null;
   const sellLeg = legPrice(input, legs.sell);

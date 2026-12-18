@@ -255,6 +255,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     volumeAuthThreshold: 0.7,
     minRebalanceIntervalMs: 86_400_000,
     minRebalanceNetBenefitUsd: 10,
+    minRebalanceNetBenefitPct: 0,
     confidenceThreshold: 0.65,
     paperPortfolioUsd: 10_000,
     minBinUtilization: 0.3,
@@ -269,6 +270,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     discoveryMinTvlUsd: 100_000,
     discoveryMinFeeRatio: 1.5,
     marketScanEnabled: false,
+    marketScanExcludeStablePairs: false,
     marketScanRefreshIntervalMs: 1_800_000,
     marketScanUniversePages: 3,
     marketScanMinTvlUsd: 250_000,
@@ -321,6 +323,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     // spends a Jupiter quote in the existing program suites; feature tests
     // enable it explicitly.
     exitImpactEnabled: false,
+    exitImpactNormalLaneEnabled: false,
     exitImpactMaxPct: 0.05,
     dustExitUsd: 5,
     // Pinned false (production default is true) so the token-risk overlay never
@@ -357,6 +360,8 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     maxOpenPositions: 3,
     maxPositionsPerPool: 2,
     maxEntrySizeUsd: 500,
+    entrySizingMode: "wallet-fraction",
+    expectedProfitColdStartInRangePct: 0.65,
     paperValidationMinDays: 7,
     paperValidationEnforce: false,
     agentHttpPort: 18_790,

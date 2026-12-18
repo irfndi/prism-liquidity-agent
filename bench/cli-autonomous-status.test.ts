@@ -276,6 +276,9 @@ describe("autonomous CLI operator surface", () => {
       {
         code: "min-ticket-unreachable",
       },
+      {
+        code: "min-ticket-open-positions",
+      },
     ]);
   });
 

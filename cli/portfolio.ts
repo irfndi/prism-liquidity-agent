@@ -3,9 +3,14 @@ import { Effect, Layer } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type DbApi, AdapterService } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
-import { ConfigLive } from "../engine/config-service.js";
+import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
-import { computePositionAnalytics, computePortfolioEquity } from "../engine/pnl.js";
+import {
+  computePositionAnalytics,
+  computePortfolioEquity,
+  type PositionCloseCostInput,
+} from "../engine/pnl.js";
+import { parsePositionRangeStats, positionRangeStatsMetadataKey } from "../engine/range-stats.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { usdToSol } from "../engine/sol-equity.js";
 import { createLogger } from "../engine/logger.js";
@@ -151,11 +156,38 @@ export function enrichPositions(
   );
 }
 
-function buildProgram(): Layer.Layer<DbService | AdapterService, Error, never> {
+function buildProgram(): Layer.Layer<DbService | AdapterService | ConfigService, Error, never> {
   const dbPath = process.env.SQLITE_DB_PATH ?? getPrismDbPath();
   const dbLayer = DbLive(dbPath);
   const adapterLayer = Layer.provide(AdapterLive, Layer.merge(ConfigLive, dbLayer));
-  return Layer.mergeAll(dbLayer, adapterLayer);
+  return Layer.mergeAll(dbLayer, adapterLayer, ConfigLive);
+}
+
+function closeCostModelFromConfig(config: AppConfig): PositionCloseCostInput {
+  return {
+    paperTrading: config.paperTrading,
+    swapCostPct: config.runnerSwapCostPct ?? 0.005,
+    harvestCostUsd: config.feeCaptureHarvestCostUsd ?? 0.01,
+    conversionCostPct: config.feeCaptureConversionCostPct ?? 0.05,
+    txCostUsd: config.harvestTxCostUsdEst ?? 0.001,
+  };
+}
+
+function hydratePositionRangeStats(
+  db: DbApi,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<PositionRecord[], never> {
+  return Effect.forEach(positions, (pos) =>
+    db.getMetadata(positionRangeStatsMetadataKey(pos.positionId)).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+      Effect.map((raw) => {
+        const stats = parsePositionRangeStats(raw);
+        return stats === null
+          ? pos
+          : { ...pos, inRangeMs: stats.inRangeMs, trackedRangeMs: stats.trackedRangeMs };
+      }),
+    ),
+  ).pipe(Effect.catch(() => Effect.succeed([...positions])));
 }
 
 /**
@@ -178,7 +210,8 @@ export function readPositionsWithPending(db: DbApi): Effect.Effect<PositionRecor
           position !== null && !seen.has(position.positionId),
       ),
     ];
-    return yield* enrichPositions(db, positions);
+    const enriched = yield* enrichPositions(db, positions);
+    return yield* hydratePositionRangeStats(db, enriched);
   });
 }
 
@@ -373,7 +406,11 @@ function colorize(text: string, colorCode: string): string {
   return `${colorCode}${text}\x1b[0m`;
 }
 
-export function formatPosition(pos: PositionRecord, currentPriceUsd: number | null): string {
+export function formatPosition(
+  pos: PositionRecord,
+  currentPriceUsd: number | null,
+  closeCosts?: PositionCloseCostInput,
+): string {
   const analytics = computePositionAnalytics(
     {
       depositedUsd: pos.depositedUsd,
@@ -385,6 +422,9 @@ export function formatPosition(pos: PositionRecord, currentPriceUsd: number | nu
       entryAmountYUsd: pos.entryAmountYUsd,
       openedAtMs: pos.timestamp,
       outOfRangeSinceMs: pos.outOfRangeSince,
+      inRangeMs: pos.inRangeMs,
+      trackedRangeMs: pos.trackedRangeMs,
+      ...(closeCosts !== undefined ? { closeCosts } : undefined),
     },
     currentPriceUsd,
     Date.now(),
@@ -415,6 +455,7 @@ export function formatPosition(pos: PositionRecord, currentPriceUsd: number | nu
     `    Deposited:  ${formatCurrency(pos.depositedUsd)}`,
     `    Current:    ${formatCurrency(pos.currentValueUsd)}`,
     `    P&L:        ${coloredPnl}`,
+    `    Net if closed: ${formatCurrency(analytics.netIfClosedPnlUsd)} (est. close cost ${formatCurrency(analytics.estimatedCloseCostUsd)})`,
     `    Fees:       ${formatCurrency(analytics.feesClaimedUsd)}`,
     analytics.rewardsClaimedUsd > 0
       ? `    Rewards:    ${formatCurrency(analytics.rewardsClaimedUsd)}`
@@ -486,6 +527,7 @@ function formatSol(value: number): string {
 function formatPositionsList(
   positions: ReadonlyArray<PositionRecord>,
   prices: ReadonlyMap<string, number>,
+  closeCosts?: PositionCloseCostInput,
 ): string {
   if (positions.length === 0) {
     return "No active positions.\n";
@@ -497,13 +539,13 @@ function formatPositionsList(
   if (active.length > 0) {
     lines.push(`Active Positions (${active.length})`, "=".repeat(40));
     for (const pos of active) {
-      lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null), "");
+      lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null, closeCosts), "");
     }
   }
   if (pending.length > 0) {
     lines.push(`Pending Close Verification (${pending.length})`, "=".repeat(40));
     for (const pos of pending) {
-      lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null), "");
+      lines.push(formatPosition(pos, prices.get(pos.poolAddress) ?? null, closeCosts), "");
     }
   }
 
@@ -1437,6 +1479,8 @@ export interface PortfolioJsonOutput {
     currentValueUsd: number;
     unrealizedPnlUsd: number;
     unrealizedPnlPct: number;
+    estimatedCloseCostUsd: number;
+    netIfClosedPnlUsd: number;
     entryPriceUsd: number | null;
     feesClaimedUsd: number;
     rewardsClaimedUsd: number;
@@ -1467,6 +1511,7 @@ export function toJsonOutput(
   walletBalanceUsd: number | null = null,
   solPriceUsd: number | null = null,
   shadowHedgeByPositionId?: ReadonlyMap<string, ShadowHedgePositionSummary>,
+  closeCosts?: PositionCloseCostInput,
 ): PortfolioJsonOutput {
   return {
     wallet: {
@@ -1490,6 +1535,9 @@ export function toJsonOutput(
           entryAmountYUsd: pos.entryAmountYUsd,
           openedAtMs: pos.timestamp,
           outOfRangeSinceMs: pos.outOfRangeSince,
+          inRangeMs: pos.inRangeMs,
+          trackedRangeMs: pos.trackedRangeMs,
+          ...(closeCosts !== undefined ? { closeCosts } : undefined),
         },
         prices.get(pos.poolAddress) ?? null,
         Date.now(),
@@ -1505,6 +1553,8 @@ export function toJsonOutput(
         currentValueUsd: pos.currentValueUsd,
         unrealizedPnlUsd: analytics.unrealizedPnlUsd,
         unrealizedPnlPct: analytics.unrealizedPnlPct,
+        estimatedCloseCostUsd: analytics.estimatedCloseCostUsd,
+        netIfClosedPnlUsd: analytics.netIfClosedPnlUsd,
         entryPriceUsd: pos.entryPriceUsd,
         feesClaimedUsd: analytics.feesClaimedUsd,
         rewardsClaimedUsd: analytics.rewardsClaimedUsd,
@@ -1561,6 +1611,8 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
     await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
+        const config = yield* ConfigService;
+        const closeCosts = closeCostModelFromConfig(config);
         const positions = yield* readPositionsWithPending(db);
         const prices = yield* latestPrices(db, positions);
         const walletBalanceUsd = yield* readCliWalletBalance();
@@ -1576,6 +1628,7 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
                 walletBalanceUsd,
                 solPriceUsd,
                 shadowHedgeByPositionId,
+                closeCosts,
               ),
               null,
               2,
@@ -1584,7 +1637,7 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
           return;
         }
 
-        console.log(formatPositionsList(positions, prices));
+        console.log(formatPositionsList(positions, prices, closeCosts));
         console.log(
           formatSummary(computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd)),
         );

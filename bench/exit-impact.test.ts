@@ -66,10 +66,28 @@ describe("resolveExitImpactProbe (lane + worst-case leg)", () => {
     });
   });
 
-  it("never probes the normal or fallen-angel lane", () => {
+  it("never probes the normal or fallen-angel lane by default", () => {
     expect(resolveExitImpactProbe(baseInput({ lane: "normal" }))).toBeNull();
     expect(resolveExitImpactProbe(baseInput({ lane: "fallen-angel" }))).toBeNull();
     expect(resolveExitImpactProbe(baseInput({ lane: undefined }))).toBeNull();
+  });
+
+  it("probes the normal lane only when the opt-in flag is set", () => {
+    const normal = resolveExitImpactProbe(baseInput({ lane: "normal", normalLaneEnabled: true }));
+    expect(normal?.sellMint).toBe(MEME_MINT);
+    expect(normal?.sellAmountUsd).toBe(15);
+    expect(normal).toEqual(
+      resolveExitImpactProbe(baseInput({ lane: "normal", allowNormalLane: true })),
+    );
+    // Undefined lane is the normal lane too when opted in.
+    expect(
+      resolveExitImpactProbe(baseInput({ lane: undefined, normalLaneEnabled: true })),
+    ).not.toBeNull();
+    // Hot/launch remain probed without the normal-lane flag; fallen-angel stays off.
+    expect(resolveExitImpactProbe(baseInput({ lane: "hot-window" }))).not.toBeNull();
+    expect(
+      resolveExitImpactProbe(baseInput({ lane: "fallen-angel", normalLaneEnabled: true })),
+    ).toBeNull();
   });
 
   it("probes a launch entry at 100% when single-sided", () => {
@@ -404,6 +422,85 @@ describe("exit-impact gate in the program tail (hot-window lane)", () => {
     const decisions = await runOnce(layer);
     expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(true);
     expect(quoteSpy).not.toHaveBeenCalled();
+  }, 15_000);
+});
+
+describe("exit-impact gate in the program tail (normal lane opt-in)", () => {
+  const NORMAL_POOL = "PoolExitImpactNormal111111111111111111111111";
+  function normalLayer(opts: {
+    quote: (request: SwapRequest) => Effect.Effect<SwapQuote, Error>;
+    normalLaneEnabled: boolean;
+  }) {
+    const enterSpy = vi.fn((_pool: string, _lower: number, _upper: number, sizeUsd: number) =>
+      Effect.succeed({
+        positionPubKey: "mock-normal-pos",
+        txSignature: "mock-tx",
+        depositMode: "two-sided" as const,
+        amountXUsd: sizeUsd / 2,
+        amountYUsd: sizeUsd / 2,
+        entryOverheadUsd: 2.96,
+      }),
+    );
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        {
+          [NORMAL_POOL]: makePool({
+            address: NORMAL_POOL,
+            tokenXPriceUsd: 150,
+            tokenYPriceUsd: 2,
+            tvlUsd: 100_000,
+            fees24hUsd: 300,
+            volume24hUsd: 30_000,
+          }),
+        },
+        {
+          quoteSwap: opts.quote,
+          enterPosition: enterSpy,
+          getTokenDecimals: () => Effect.succeed(9),
+        },
+      ),
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: NORMAL_POOL,
+              tvlUsd: 200_000,
+              volume24hUsd: 40_000,
+              fees24hUsd: 400,
+              tokenXPriceUsd: 150,
+              tokenYPriceUsd: 2,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [NORMAL_POOL],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        minPoolTvlUsd: 10_000,
+        exitImpactEnabled: true,
+        exitImpactNormalLaneEnabled: opts.normalLaneEnabled,
+        exitImpactMaxPct: 0.05,
+      },
+    });
+    return { layer, enterSpy };
+  }
+
+  it("does not probe the normal lane when the opt-in flag is off", async () => {
+    const quoteSpy = vi.fn(impactQuote(0.843));
+    const { layer } = normalLayer({ quote: quoteSpy, normalLaneEnabled: false });
+    const decisions = await runOnce(layer);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(true);
+    expect(quoteSpy).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("skips a thin normal-lane alt ENTER when the opt-in probe sees high impact", async () => {
+    const quoteSpy = vi.fn(impactQuote(0.843));
+    const { layer, enterSpy } = normalLayer({ quote: quoteSpy, normalLaneEnabled: true });
+    const decisions = await runOnce(layer);
+    expect(decisions.some((d) => d.reasoning.includes("[exit-impact]"))).toBe(true);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    expect(enterSpy).not.toHaveBeenCalled();
+    expect(quoteSpy).toHaveBeenCalledTimes(1);
   }, 15_000);
 });
 

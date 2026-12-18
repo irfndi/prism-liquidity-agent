@@ -430,6 +430,7 @@ function genEnterInput(rng: Rng): EnterInput {
     harvestCostUsd: genCost(rng, 5),
     conversionCostPct: genCost(rng, 2),
     txCostUsd: genCost(rng, 10),
+    timeInRangePct: rng(),
   };
 }
 
@@ -492,6 +493,7 @@ describe("fuzz: expectedEnterProfitUsd", () => {
       harvestCostUsd: undefined,
       conversionCostPct: undefined,
       txCostUsd: undefined,
+      timeInRangePct: 1,
     });
     expect(result).not.toBeNull();
     expect(result ?? Number.NaN).toBeCloseTo(-1.002, 12);
@@ -510,6 +512,7 @@ describe("fuzz: expectedEnterProfitUsd", () => {
       harvestCostUsd: 0.01,
       conversionCostPct: 0.05,
       txCostUsd: 0.001,
+      timeInRangePct: 0.7,
     };
     const invalids: readonly EnterInput[] = [
       { ...base, dailyFeesUsd: Number.NaN },
@@ -520,6 +523,7 @@ describe("fuzz: expectedEnterProfitUsd", () => {
       { ...base, txCostUsd: Infinity },
       { ...base, harvestCostUsd: Number.NaN },
       { ...base, conversionCostPct: -Infinity },
+      { ...base, timeInRangePct: Number.NaN },
     ];
     for (const input of invalids) {
       expect(expectedEnterProfitUsd(input), JSON.stringify(input)).toBeNull();

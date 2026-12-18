@@ -553,8 +553,10 @@ export function checkConfigWarnings(
 export interface EntryCapDoctorConfig {
   readonly paperTrading: boolean;
   readonly paperPortfolioUsd: number;
+  readonly entrySizeFloorUsd?: number | undefined;
   readonly minEntrySizeUsd?: number | undefined;
   readonly minEntrySizePct?: number | undefined;
+  readonly maxOpenPositions?: number | undefined;
   readonly maxEntrySizeUsd: number;
   readonly maxEntrySizePct?: number | undefined;
   readonly maxPerPoolAllocationPct: number;
@@ -611,8 +613,12 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   const minTicketPct = config.minEntrySizePct ?? 0;
   const equityUsd = config.paperTrading ? config.paperPortfolioUsd : undefined;
   const conflicts = diagnoseEntryCapConflicts({
+    entrySizeFloorUsd: config.entrySizeFloorUsd,
     minEntrySizeUsd: minTicket,
     minEntrySizePct: minTicketPct,
+    ...(config.maxOpenPositions !== undefined
+      ? { maxOpenPositions: config.maxOpenPositions }
+      : undefined),
     maxEntrySizeUsd: config.maxEntrySizeUsd,
     maxEntrySizePct: config.maxEntrySizePct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
@@ -727,8 +733,10 @@ async function checkConfig(): Promise<DoctorCheck[]> {
       checkEntryCapConfig({
         paperTrading: config.paperTrading,
         paperPortfolioUsd: config.paperPortfolioUsd,
+        entrySizeFloorUsd: config.entrySizeFloorUsd,
         minEntrySizeUsd: config.minEntrySizeUsd,
         minEntrySizePct: config.minEntrySizePct,
+        maxOpenPositions: config.maxOpenPositions,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
         maxEntrySizePct: config.maxEntrySizePct,
         maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,

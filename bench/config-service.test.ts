@@ -98,6 +98,42 @@ describe("ConfigService EXIT_IMPACT (AX-X exit-impact probe)", () => {
   });
 });
 
+describe("ConfigService entry sizing / OOR truth / exit-impact / stable-pair knobs", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults preserve legacy behavior (wallet-fraction, opt-in toggles off, 0.65 prior)", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.entrySizingMode).toBe("wallet-fraction");
+    expect(cfg.exitImpactNormalLaneEnabled).toBe(false);
+    expect(cfg.marketScanExcludeStablePairs).toBe(false);
+    expect(cfg.expectedProfitColdStartInRangePct).toBe(0.65);
+    expect(cfg.minRebalanceNetBenefitPct).toBe(0);
+  });
+
+  it("reads and clamps the new knobs", async () => {
+    vi.stubEnv("ENTRY_SIZING_MODE", "slot-aware");
+    vi.stubEnv("EXIT_IMPACT_NORMAL_LANE_ENABLED", "true");
+    vi.stubEnv("MARKET_SCAN_EXCLUDE_STABLE_PAIRS", "true");
+    vi.stubEnv("EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT", "0.8");
+    vi.stubEnv("MIN_REBALANCE_NET_BENEFIT_PCT", "0.05");
+    const cfg = await loadConfig();
+    expect(cfg.entrySizingMode).toBe("slot-aware");
+    expect(cfg.exitImpactNormalLaneEnabled).toBe(true);
+    expect(cfg.marketScanExcludeStablePairs).toBe(true);
+    expect(cfg.expectedProfitColdStartInRangePct).toBe(0.8);
+    expect(cfg.minRebalanceNetBenefitPct).toBe(0.05);
+
+    vi.stubEnv("EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT", "2");
+    expect((await loadConfig()).expectedProfitColdStartInRangePct).toBe(0.99);
+    vi.stubEnv("MIN_REBALANCE_NET_BENEFIT_PCT", "2");
+    expect((await loadConfig()).minRebalanceNetBenefitPct).toBe(1);
+    vi.stubEnv("ENTRY_SIZING_MODE", "bogus");
+    expect((await loadConfig()).entrySizingMode).toBe("wallet-fraction");
+  });
+});
+
 describe("ConfigService MARKET_SCAN_RUNNER_CONFIRM_CYCLES", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

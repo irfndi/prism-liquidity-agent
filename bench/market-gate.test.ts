@@ -5,6 +5,7 @@ import {
   effectiveMarketMinFeeApr,
   gateAndRankMarketPools,
   isMajorPair,
+  isStableStablePair,
   marketLegPasses,
   mintAuthorityRejectReason,
   isMintAuthorityRunnerExemptLeg,
@@ -52,6 +53,50 @@ const config: MarketGateConfig = {
   maxBinStep: 200,
   stablecoinMints: new Set([USDC, USDT]),
 };
+
+describe("isStableStablePair + MARKET_SCAN_EXCLUDE_STABLE_PAIRS", () => {
+  it("detects only pairs where both legs are allowlisted stablecoins", () => {
+    const stables = new Set([USDC, USDT]);
+    expect(isStableStablePair(USDC, USDT, stables)).toBe(true);
+    expect(isStableStablePair(USDC, SOL, stables)).toBe(false);
+    expect(isStableStablePair(SOL, USDT, stables)).toBe(false);
+    // Unknown tokens are not stables even if one leg is stable.
+    expect(isStableStablePair(USDC, "Meme111111111111111111111111111111111111111", stables)).toBe(
+      false,
+    );
+  });
+
+  it("excludes stable-stable pairs only when opted in", () => {
+    const stablePool = makePool({
+      address: "stable-stable",
+      tokenX: USDC,
+      tokenY: USDT,
+      tokenXSymbol: "USDC",
+      tokenYSymbol: "USDT",
+    });
+    const solMeme = makePool({
+      address: "sol-meme",
+      tokenX: SOL,
+      tokenY: "Meme111111111111111111111111111111111111111",
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "MEME",
+    });
+    const defaultResult = gateAndRankMarketPools([stablePool, solMeme], config);
+    expect(defaultResult.ranked.map((r) => r.pool.address)).toEqual(
+      expect.arrayContaining(["stable-stable", "sol-meme"]),
+    );
+    const excluded = gateAndRankMarketPools([stablePool, solMeme], {
+      ...config,
+      excludeStablePairs: true,
+    });
+    expect(excluded.ranked.map((r) => r.pool.address)).toEqual(["sol-meme"]);
+    expect(
+      excluded.rejected.some(
+        (r) => r.address === "stable-stable" && r.reason.includes("stable-stable"),
+      ),
+    ).toBe(true);
+  });
+});
 
 describe("gateAndRankMarketPools", () => {
   it("admits a liquid fee-dense verified pool and ranks by fee APR", () => {

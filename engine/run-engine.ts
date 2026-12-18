@@ -225,8 +225,10 @@ export function runEngine(): Promise<void> {
   // Startup entry-cap diagnostic (config-only/paper-basis; live equity is
   // checked once per process from the reconciled wallet inside program.ts).
   for (const conflict of diagnoseEntryCapConflicts({
+    entrySizeFloorUsd: config.entrySizeFloorUsd,
     minEntrySizeUsd: config.minEntrySizeUsd,
     minEntrySizePct: config.minEntrySizePct,
+    maxOpenPositions: config.maxOpenPositions,
     maxEntrySizeUsd: config.maxEntrySizeUsd,
     maxEntrySizePct: config.maxEntrySizePct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,

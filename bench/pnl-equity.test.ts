@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   clmmPositionValue,
   computePortfolioEquity,
+  computePositionAnalytics,
   paperClmmMarkDetailsUsd,
   paperClmmMarkUsd,
   type PaperClmmMarkInput,
@@ -114,6 +115,95 @@ describe("computePortfolioEquity (issue #149)", () => {
     expect(result.unrealizedPnlUsd).toBe(0);
     expect(result.unrealizedPnlPct).toBe(0);
     expect(result.walletKnown).toBe(true);
+  });
+});
+
+describe("computePositionAnalytics net-if-closed economics", () => {
+  const now = 1_700_000_000_000;
+  const base = {
+    depositedUsd: 1_000,
+    currentValueUsd: 1_050,
+    cumulativeFeesClaimedUsd: 20,
+    entryPriceUsd: 100,
+    entryAmountXUsd: 500,
+    entryAmountYUsd: 500,
+    openedAtMs: now - 2 * 24 * 60 * 60 * 1000,
+    outOfRangeSinceMs: null,
+  };
+
+  it("netIfClosedPnlUsd === unrealizedPnlUsd − estimatedCloseCostUsd", () => {
+    const paper = computePositionAnalytics(
+      {
+        ...base,
+        closeCosts: {
+          paperTrading: true,
+          swapCostPct: 0.005,
+          harvestCostUsd: 0.01,
+          conversionCostPct: 0.05,
+          txCostUsd: 0.001,
+        },
+      },
+      null,
+      now,
+    );
+    expect(paper.estimatedCloseCostUsd).toBeGreaterThan(0);
+    expect(paper.netIfClosedPnlUsd).toBeCloseTo(
+      paper.unrealizedPnlUsd - paper.estimatedCloseCostUsd,
+      10,
+    );
+    expect(paper.netIfClosedPnlUsd).toBeLessThan(paper.unrealizedPnlUsd);
+
+    const live = computePositionAnalytics(
+      {
+        ...base,
+        closeCosts: {
+          paperTrading: false,
+          swapCostPct: 0.005,
+          harvestCostUsd: 0.01,
+          conversionCostPct: 0.05,
+          txCostUsd: 0.001,
+        },
+      },
+      null,
+      now,
+    );
+    expect(live.estimatedCloseCostUsd).toBeGreaterThan(0);
+    expect(live.netIfClosedPnlUsd).toBeCloseTo(
+      live.unrealizedPnlUsd - live.estimatedCloseCostUsd,
+      10,
+    );
+    // Live charges one exit swap leg + no paper conversion haircut.
+    expect(live.estimatedCloseCostUsd).toBeLessThan(paper.estimatedCloseCostUsd);
+  });
+
+  it("leaves estimatedCloseCostUsd at 0 when no cost model is supplied", () => {
+    const analytics = computePositionAnalytics(base, null, now);
+    expect(analytics.estimatedCloseCostUsd).toBe(0);
+    expect(analytics.netIfClosedPnlUsd).toBe(analytics.unrealizedPnlUsd);
+  });
+
+  it("uses realized lifetime counters when present and legacy stint otherwise", () => {
+    const withCounters = computePositionAnalytics(
+      {
+        ...base,
+        outOfRangeSinceMs: now - 50_000,
+        inRangeMs: 90_000,
+        trackedRangeMs: 100_000,
+      },
+      null,
+      now,
+    );
+    expect(withCounters.timeInRangePct).toBeCloseTo(90, 6);
+    const legacy = computePositionAnalytics(
+      {
+        ...base,
+        openedAtMs: now - 100_000,
+        outOfRangeSinceMs: now - 50_000,
+      },
+      null,
+      now,
+    );
+    expect(legacy.timeInRangePct).toBeCloseTo(50, 6);
   });
 });
 
