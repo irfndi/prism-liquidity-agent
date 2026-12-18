@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
+  DEFAULT_HOURLY_OHLCV_LIMIT,
+  DEFAULT_MINUTE_OHLCV_LIMIT,
+  DEFAULT_OHLCV_LIMIT,
+  aggregateGeckoOhlcvBars,
+  defaultOhlcvLimitForTimeframe,
   parseGeckoOhlcv,
   parseGeckoOhlcvMeta,
   summarizeGeckoOhlcv,
@@ -9,6 +14,7 @@ import {
   type GeckoOhlcvBar,
   type GeckoOhlcvSignals,
 } from "../engine/gecko-ohlcv-service.js";
+import { computeSupertrendState } from "../engine/ta-signals.js";
 
 beforeEach(() => resetGeckoOhlcvCache());
 // Live-verified payload fragment (2026-08-05, pool 54Vp27uLaw4wNLo5n7r4fcC6zLamoQc28xBARjss4EUJ).
@@ -285,6 +291,82 @@ describe("getGeckoPoolOhlcv", () => {
     expect(result!.baseTokenAddress).toBe("TOKEN_X_MINT");
     expect(result!.quoteTokenAddress).toBe("TOKEN_Y_MINT");
     expect(urls[0]).toContain("/ohlcv/hour?limit=60&currency=token");
+  });
+
+  it("BR25b trims intraday defaults to the Supertrend warm-up lookbacks", () => {
+    expect(DEFAULT_OHLCV_LIMIT).toBe(180);
+    expect(DEFAULT_HOURLY_OHLCV_LIMIT).toBe(36);
+    expect(DEFAULT_MINUTE_OHLCV_LIMIT).toBe(180);
+    expect(defaultOhlcvLimitForTimeframe("day")).toBe(180);
+    expect(defaultOhlcvLimitForTimeframe("hour")).toBe(36);
+    expect(defaultOhlcvLimitForTimeframe("minute")).toBe(180);
+  });
+
+  it("BR25b hour/minute requests without an explicit limit use the trimmed counts", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (input: string | URL | Request) => {
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      urls.push(String(input as unknown));
+      return new Response(JSON.stringify(LIVE_OHLCV), { status: 200 });
+    };
+    await getGeckoPoolOhlcv("trim-hour", {
+      fetchImpl,
+      baseUrl: "https://x.example/api/v2",
+      timeframe: "hour",
+    });
+    await getGeckoPoolOhlcv("trim-minute", {
+      fetchImpl,
+      baseUrl: "https://x.example/api/v2",
+      timeframe: "minute",
+    });
+    expect(urls[0]).toContain("/ohlcv/hour?limit=36");
+    expect(urls[1]).toContain("/ohlcv/minute?limit=180");
+  });
+
+  it("BR25b trimmed intraday series still satisfy every Supertrend timeframe warm-up", () => {
+    const base = 1_800_000_000; // divisible by 900 and 7200
+    function makeBars(count: number, stepSec: number): GeckoOhlcvBar[] {
+      return Array.from({ length: count }, (_, i) => {
+        const close = 100 + Math.sin(i / 3) * 2 + i * 0.05;
+        return {
+          timestampSec: base + i * stepSec,
+          open: close - 0.1,
+          high: close + 0.4,
+          low: close - 0.5,
+          close,
+          volumeQuote: 1000 + i,
+        };
+      });
+    }
+    const minuteBars = makeBars(DEFAULT_MINUTE_OHLCV_LIMIT, 60);
+    const fifteenMinute = aggregateGeckoOhlcvBars(minuteBars, 900);
+    expect(fifteenMinute.length).toBeGreaterThanOrEqual(11);
+    expect(
+      computeSupertrendState(
+        fifteenMinute.map((b) => b.close),
+        fifteenMinute.map((b) => b.high),
+        fifteenMinute.map((b) => b.low),
+      ),
+    ).not.toBeNull();
+
+    const hourlyBars = makeBars(DEFAULT_HOURLY_OHLCV_LIMIT, 3600);
+    const twoHour = aggregateGeckoOhlcvBars(hourlyBars, 7_200);
+    expect(hourlyBars.length).toBeGreaterThanOrEqual(11);
+    expect(twoHour.length).toBeGreaterThanOrEqual(11);
+    expect(
+      computeSupertrendState(
+        hourlyBars.map((b) => b.close),
+        hourlyBars.map((b) => b.high),
+        hourlyBars.map((b) => b.low),
+      ),
+    ).not.toBeNull();
+    expect(
+      computeSupertrendState(
+        twoHour.map((b) => b.close),
+        twoHour.map((b) => b.high),
+        twoHour.map((b) => b.low),
+      ),
+    ).not.toBeNull();
   });
 
   it("keeps USD and token-denominated cache entries separate", async () => {

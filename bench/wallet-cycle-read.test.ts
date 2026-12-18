@@ -143,6 +143,10 @@ function enterableDatapi(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     tokenXSymbol: null,
     tokenYSymbol: null,
     ...overrides,
+    tokenXMint: overrides.tokenXMint ?? null,
+    tokenYMint: overrides.tokenYMint ?? null,
+    tokenXDecimals: overrides.tokenXDecimals ?? null,
+    tokenYDecimals: overrides.tokenYDecimals ?? null,
     tokenXPriceUsd: overrides.tokenXPriceUsd ?? null,
     tokenYPriceUsd: overrides.tokenYPriceUsd ?? null,
   };

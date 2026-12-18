@@ -947,6 +947,7 @@ function makeHotDiscoveredPool(address: string): DiscoveredPool {
     feeYield1hPct: 5,
     baseFeePct: 2,
     createdAtMs: now - 3_600_000,
+    isBlacklisted: false,
     tokenX: "So11111111111111111111111111111111111111112",
     tokenY: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     tokenXSymbol: "SOL",

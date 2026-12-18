@@ -467,6 +467,40 @@ async function mergeGoPlusHardRisk(
 }
 
 /**
+ * Resolve the Jupiter half of the overlay into `result` (TTL cache + batched
+ * in-flight refresh + fail-open). Extracted so the eager scan-set prefetch
+ * can warm Jupiter WITHOUT eagerly calling GoPlus (BR24); GoPlus is deferred
+ * to the lazy per-pool gate consult.
+ */
+async function resolveJupiterSignals(
+  uniqueMints: ReadonlyArray<string>,
+  config: TokenRiskConfigLike,
+  options: { readonly fetchImpl?: FetchLike },
+  result: Map<string, TokenRiskSignal>,
+): Promise<void> {
+  if (config.jupiterTokenRiskEnabled === false) return;
+  const ttlMs = (config.jupiterTokenRiskCacheTtlMin ?? DEFAULT_CACHE_TTL_MIN) * 60_000;
+  const now = Date.now();
+  const toFetch = collectCachedSignals(uniqueMints, ttlMs, now, result);
+  if (toFetch.length > 0) {
+    const ownMints = toFetch.filter((mint) => !inFlightRefreshes.has(mint));
+    const sharedMints = toFetch.filter((mint) => inFlightRefreshes.has(mint));
+    // Register (and start) our own refresh FIRST: refreshTokensTracked's
+    // synchronous prefix publishes its in-flight entries before its first
+    // await, so a concurrent consult shares instead of duplicating.
+    const ownRefreshPromise =
+      ownMints.length > 0
+        ? refreshTokensTracked(ownMints, buildJupiterFetchOptions(options), result)
+        : null;
+    if (sharedMints.length > 0) {
+      await awaitSharedRefreshes(sharedMints, ttlMs, result);
+    }
+    if (ownRefreshPromise !== null) await ownRefreshPromise;
+  }
+  pruneExpiredCacheEntries(ttlMs, now);
+}
+
+/**
  * Resolve signals for a set of mints. NEVER throws and NEVER blocks the scan
  * cycle: fresh cache hits are served without fetching; on any fetch failure the
  * last known (possibly stale) signals are served — unknown mints fall through
@@ -479,31 +513,9 @@ export async function consultTokenRisks(
   config: TokenRiskConfigLike,
   options: { readonly fetchImpl?: FetchLike; readonly goPlusFetchImpl?: FetchLike } = {},
 ): Promise<Map<string, TokenRiskSignal>> {
-  const jupiterEnabled = config.jupiterTokenRiskEnabled !== false;
-  const ttlMs = (config.jupiterTokenRiskCacheTtlMin ?? DEFAULT_CACHE_TTL_MIN) * 60_000;
-  const now = Date.now();
-
   const result = new Map<string, TokenRiskSignal>();
   const uniqueMints = [...new Set(mints)];
-  if (jupiterEnabled) {
-    const toFetch = collectCachedSignals(uniqueMints, ttlMs, now, result);
-    if (toFetch.length > 0) {
-      const ownMints = toFetch.filter((mint) => !inFlightRefreshes.has(mint));
-      const sharedMints = toFetch.filter((mint) => inFlightRefreshes.has(mint));
-      // Register (and start) our own refresh FIRST: refreshTokensTracked's
-      // synchronous prefix publishes its in-flight entries before its first
-      // await, so a concurrent consult shares instead of duplicating.
-      const ownRefreshPromise =
-        ownMints.length > 0
-          ? refreshTokensTracked(ownMints, buildJupiterFetchOptions(options), result)
-          : null;
-      if (sharedMints.length > 0) {
-        await awaitSharedRefreshes(sharedMints, ttlMs, result);
-      }
-      if (ownRefreshPromise !== null) await ownRefreshPromise;
-    }
-    pruneExpiredCacheEntries(ttlMs, now);
-  }
+  await resolveJupiterSignals(uniqueMints, config, options, result);
 
   await mergeGoPlusHardRisk(
     uniqueMints,
@@ -522,14 +534,17 @@ export async function consultTokenRisks(
 export const MAX_TOKEN_RISK_PREFETCH_MINTS = 200;
 
 /**
- * Warm the cache for a union of mints (the cycle-start scan-set legs) in as
- * few batched requests as the 100-mint Jupiter chunking allows, instead of
- * one paced request per pool inside the sequential scan loop. Fire-and-forget
- * by design: NEVER throws, fetches only uncached/expired mints, and preserves
- * every consult semantic (TTLs, negative caching, stale-on-failure serving,
- * GoPlus merge) by delegating to {@link consultTokenRisks}. Callers must not
- * await it on any latency-sensitive path — fork it and let per-pool consults
- * share the in-flight refresh.
+ * Warm the Jupiter cache for a union of mints (the cycle-start scan-set legs)
+ * in as few batched requests as the 100-mint Jupiter chunking allows, instead
+ * of one paced request per pool inside the sequential scan loop. BR24: GoPlus
+ * is deliberately NOT consulted here — GoPlus responses average ~2.5 KB per
+ * mint (mostly unused holder arrays) and the hard-risk check is only needed
+ * for pools that actually reach a token-risk/freeze adjudication gate, so it
+ * stays lazy on {@link consultTokenRisks} with its own 30-minute cache.
+ * Fire-and-forget by design: NEVER throws, fetches only uncached/expired
+ * Jupiter mints, and preserves TTLs, negative caching and stale-on-failure
+ * serving. Callers must not await it on any latency-sensitive path — fork it
+ * and let per-pool consults share the in-flight refresh.
  */
 export async function prefetchTokenRisks(
   mints: ReadonlyArray<string>,
@@ -538,8 +553,16 @@ export async function prefetchTokenRisks(
 ): Promise<void> {
   const uniqueMints = [...new Set(mints)].slice(0, MAX_TOKEN_RISK_PREFETCH_MINTS);
   if (uniqueMints.length === 0) return;
+  if (config.jupiterTokenRiskEnabled === false) return;
   try {
-    await consultTokenRisks(uniqueMints, config, options);
+    // `goPlusFetchImpl` is intentionally ignored: GoPlus never runs eagerly.
+    const result = new Map<string, TokenRiskSignal>();
+    await resolveJupiterSignals(
+      uniqueMints,
+      config,
+      options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl },
+      result,
+    );
   } catch {
     // Warming only: a prefetch failure must never surface anywhere. The
     // per-pool consults remain the fail-open safety net.

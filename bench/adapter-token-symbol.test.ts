@@ -282,6 +282,49 @@ describe("token symbol resolution order", () => {
       ),
     );
   });
+
+  it("BR25b hydrated Data API metadata skips DefiLlama and RPC single-mint probes", async () => {
+    const metadataFetchUrls: string[] = [];
+    fetchState.handler = async (url) => {
+      metadataFetchUrls.push(url);
+      return new Response("unexpected metadata probe", { status: 500 });
+    };
+    const parsedSpy = vi
+      .spyOn(Connection.prototype, "getParsedAccountInfo")
+      .mockImplementation(() =>
+        asOwner<never>(
+          Promise.resolve({
+            value: { data: { parsed: { info: { decimals: 6 } } } },
+          }),
+        ),
+      );
+    const layer = makeAdapterLayer({ heliusApiKey: "test-key", defillamaEnabled: true });
+
+    const result = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          expect(adapter.hydrateTokenMetadata).toBeDefined();
+          yield* adapter.hydrateTokenMetadata!([
+            { mint: STONK_MINT, symbol: "HYDRATED", decimals: 6 },
+          ]);
+          const pool = yield* adapter.getPoolState(POOL_ADDRESS, { skipStats: true });
+          const decimals = yield* adapter.getTokenDecimals(STONK_MINT);
+          return { symbol: pool.tokenXSymbol, decimals };
+        }),
+        layer,
+      ),
+    );
+
+    expect(result).toEqual({ symbol: "HYDRATED", decimals: 6 });
+    expect(
+      metadataFetchUrls.filter(
+        (url) => url.includes("coins.llama.fi") || url.includes("helius-rpc.com"),
+      ),
+    ).toEqual([]);
+    expect(heliusCalls.count).toBe(0);
+    expect(parsedSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("symbol resolution helpers", () => {

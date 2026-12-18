@@ -31,8 +31,24 @@ const DEFAULT_BASE_URL = "https://api.geckoterminal.com/api/v2";
 const REQUEST_TIMEOUT_MS = 10_000;
 /** Default window of daily candles (raw limit, not a calendar span). */
 export const DEFAULT_OHLCV_LIMIT = 180;
+/**
+ * Intraday limits sized to the Supertrend support lanes (BR25b):
+ * - hour: 2h aggregation needs >= 11 bars (11 × 2h = 22h); 36 gives up to 18
+ *   2h buckets plus 36 1h bars — plenty of warm-up margin at 40% of 60.
+ * - minute: 15m aggregation needs >= 11 bars (11 × 15m = 165m); 180 gives
+ *   12 15m buckets (+1 margin) at 36% of the old 500-bar fetch.
+ */
+export const DEFAULT_HOURLY_OHLCV_LIMIT = 36;
+export const DEFAULT_MINUTE_OHLCV_LIMIT = 180;
 /** GeckoTerminal OHLCV timeframe path segment. */
 export type OhlcvTimeframe = "day" | "hour" | "minute";
+
+/** Default bar count for a timeframe when the caller omits `limit`. */
+export function defaultOhlcvLimitForTimeframe(timeframe: OhlcvTimeframe): number {
+  if (timeframe === "hour") return DEFAULT_HOURLY_OHLCV_LIMIT;
+  if (timeframe === "minute") return DEFAULT_MINUTE_OHLCV_LIMIT;
+  return DEFAULT_OHLCV_LIMIT;
+}
 /**
  * How long a last-good OHLCV series is served without re-fetching (#154).
  * Daily candles move at most once a day, so 6h is a safe reuse window and it
@@ -618,7 +634,7 @@ function resolveOhlcvRequest(
   const timeframe = options.timeframe ?? "day";
   const currency = options.currency ?? "usd";
   const effectiveBase = resolveOhlcvBaseUrl(options.baseUrl, process.env.GECKO_TERMINAL_API_URL);
-  const limit = options.limit ?? DEFAULT_OHLCV_LIMIT;
+  const limit = options.limit ?? defaultOhlcvLimitForTimeframe(timeframe);
   const currencyParam = currency === "token" ? "&currency=token" : "";
   return {
     fetchImpl: options.fetchImpl ?? fetch,

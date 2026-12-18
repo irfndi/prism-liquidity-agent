@@ -41,6 +41,7 @@ import {
 } from "./helpers.js";
 import { stringifySafe } from "../engine/bigint-json.js";
 import { clearTokenRiskCache } from "../engine/token-risk-service.js";
+import { clearGoPlusCache } from "../engine/goplus-token-security.js";
 
 // ─── Wave 2: blacklist unswallow + safety screening ──────────────────────────
 
@@ -165,6 +166,10 @@ function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     tokenXSymbol: null,
     tokenYSymbol: null,
     ...overrides,
+    tokenXMint: overrides.tokenXMint ?? null,
+    tokenYMint: overrides.tokenYMint ?? null,
+    tokenXDecimals: overrides.tokenXDecimals ?? null,
+    tokenYDecimals: overrides.tokenYDecimals ?? null,
     tokenXPriceUsd: overrides.tokenXPriceUsd ?? null,
     tokenYPriceUsd: overrides.tokenYPriceUsd ?? null,
   };
@@ -754,6 +759,7 @@ describe("freeze-authority allowlist + smart screening (Wave 17)", () => {
 // every test starts from an empty cache (TOKEN_X/TOKEN_Y are reused constants).
 beforeEach(() => {
   clearTokenRiskCache();
+  clearGoPlusCache();
 });
 
 describe("token-risk overlay + freeze screening (Wave 18)", () => {
@@ -1088,6 +1094,73 @@ describe("token-risk overlay + freeze screening (Wave 18)", () => {
       expect(forPool).toHaveLength(1);
       expect(forPool[0]!.riskResult.approved).toBe(false);
       expect(forPool[0]!.reasoning.toLowerCase()).toContain("blacklist");
+    } finally {
+      restore();
+    }
+  }, 15_000);
+
+  it("(17) BR24 lazy GoPlus hard-risk rejects before the Data-API verified exemption", async () => {
+    let goPlusTokenCalls = 0;
+    let goPlusSecurityCalls = 0;
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      const target = String(url as unknown);
+      if (target.includes("api.jup.ag")) {
+        return new Response(
+          JSON.stringify([
+            {
+              address: TOKEN_Y,
+              audit: { isSus: false },
+              isVerified: true,
+              organicScoreLabel: "high",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (target.includes("api.gopluslabs.io/api/v1/token")) {
+        goPlusTokenCalls += 1;
+        return new Response(JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }), {
+          status: 200,
+        });
+      }
+      if (target.includes("/api/v1/solana/token_security")) {
+        goPlusSecurityCalls += 1;
+        return new Response(JSON.stringify({ result: { [TOKEN_Y]: { none_transferable: "1" } } }), {
+          status: 200,
+        });
+      }
+      return new Response("[]", { status: 200 });
+    });
+    try {
+      const layer = makeTestLayer({
+        adapter: freezeOnLegY(),
+        blacklist: noBlacklist,
+        datapi: {
+          getPoolData: () =>
+            Effect.succeed(
+              makeDatapiStats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: true }),
+            ),
+        },
+        configOverrides: {
+          jupiterTokenRiskEnabled: true,
+          goPlusTokenRiskEnabled: true,
+          goPlusApiKey: "app-key",
+          goPlusApiSecret: "app-secret",
+          goPlusTokenRiskCacheTtlMin: 30,
+        },
+      });
+
+      const decisions = await runOneCycle(layer);
+      const forPool = decisions.filter((d) => d.poolAddress === POOL);
+      expect(goPlusTokenCalls).toBe(1);
+      expect(goPlusSecurityCalls).toBe(1);
+      expect(forPool).toHaveLength(1);
+      expect(forPool[0]!.riskResult.approved).toBe(false);
+      const reasoning = forPool[0]!.reasoning.toLowerCase();
+      expect(reasoning).toContain("goplus");
+      expect(reasoning).toContain(TOKEN_Y.toLowerCase());
+      expect(reasoning).toContain("contract-level risk");
     } finally {
       restore();
     }

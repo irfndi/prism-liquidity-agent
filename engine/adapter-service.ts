@@ -1410,6 +1410,19 @@ function applyPoolMarketCaps(
   }
 }
 
+function applyPoolTokenDecimals(
+  result: MutableDiscoveredPool,
+  tokenXDecimals: number,
+  tokenYDecimals: number,
+): void {
+  if (Number.isInteger(tokenXDecimals) && tokenXDecimals >= 0 && tokenXDecimals <= 255) {
+    result.tokenXDecimals = tokenXDecimals;
+  }
+  if (Number.isInteger(tokenYDecimals) && tokenYDecimals >= 0 && tokenYDecimals <= 255) {
+    result.tokenYDecimals = tokenYDecimals;
+  }
+}
+
 function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   const { token_x: tokenX, token_y: tokenY } = p;
   // Rolling-window curves (30m/1h/2h/4h/12h/24h) for the radar's
@@ -1450,6 +1463,7 @@ function toDiscoveredPool(p: MeteoraPool): DiscoveredPool {
   applyPoolBaseFee(result, p.pool_config.base_fee_pct);
   applyPoolMarketCaps(result, tokenX.market_cap, tokenY.market_cap);
   applyPoolTokenPrices(result, tokenX.price, tokenY.price);
+  applyPoolTokenDecimals(result, tokenX.decimals, tokenY.decimals);
   return result;
 }
 
@@ -6849,6 +6863,33 @@ export const makeAdapterLive = (
 
         getTokenDecimals: (mintAddress: string) =>
           getTokenMeta(mintAddress).pipe(Effect.map((m) => m.decimals)),
+
+        hydrateTokenMetadata: (entries) =>
+          Effect.gen(function* () {
+            for (const entry of entries) {
+              const symbol = entry.symbol.trim();
+              if (
+                entry.mint.length === 0 ||
+                symbol.length === 0 ||
+                !Number.isInteger(entry.decimals) ||
+                entry.decimals < 0 ||
+                entry.decimals > 255
+              ) {
+                continue;
+              }
+              const existing = tokenMetaCache.get(entry.mint);
+              // A real cached symbol is already authoritative; never downgrade
+              // it with another row. Prefix/absent entries upgrade in place,
+              // preserving any cached price fields.
+              if (existing !== undefined && !isMintPrefixSymbol(existing.meta.symbol, entry.mint)) {
+                continue;
+              }
+              const meta: TokenMeta = existing
+                ? { ...existing.meta, symbol, decimals: entry.decimals }
+                : { symbol, decimals: entry.decimals };
+              yield* persistTokenMeta(entry.mint, meta);
+            }
+          }),
 
         getMintAuthorities: (mintAddress: string) => getMintAuthorities(mintAddress),
 

@@ -140,6 +140,10 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       tokenYVerified: null,
       tokenXSymbol: null,
       tokenYSymbol: null,
+      tokenXMint: null,
+      tokenYMint: null,
+      tokenXDecimals: null,
+      tokenYDecimals: null,
       tokenXPriceUsd: null,
       tokenYPriceUsd: null,
     };
