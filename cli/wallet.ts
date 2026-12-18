@@ -52,16 +52,21 @@ function writeWalletFile(keypair: Keypair): string {
   return walletData.pubkey;
 }
 
-function syncWalletToCloud(pubkey: string, command: string): void {
+async function syncWalletToCloud(pubkey: string, command: string): Promise<void> {
   const creds = readCredentials();
   if (!creds) return;
-  void prismApiPost("/v1/wallet", { pubkey }, { apiKey: creds.apiKey }).then((result) => {
+  try {
+    const result = await prismApiPost("/v1/wallet", { pubkey }, { apiKey: creds.apiKey });
     if (!result.ok) {
       console.warn(
         `Warning: Could not sync wallet to cloud. Run 'prism wallet ${command}' again if needed.`,
       );
     }
-  });
+  } catch (err) {
+    console.warn(
+      `Warning: Could not sync wallet to cloud (${err instanceof Error ? err.message : String(err)}). Run 'prism wallet ${command}' again if needed.`,
+    );
+  }
 }
 
 function loadKeypairFile(resolvedPath: string, displayPath: string): number[] {
@@ -170,14 +175,14 @@ export const walletCommand = new Command("wallet")
     new Command("generate")
       .description("Generate a new Solana keypair")
       .option("--force", "Overwrite existing wallet")
-      .action((options) => {
+      .action(async (options) => {
         ensureWalletDir();
         guardWalletAbsent(options.force);
         const pubkey = writeWalletFile(Keypair.generate());
         console.log("✓ New wallet created");
         console.log(`  Pubkey: ${pubkey}`);
         console.log(`  Saved to: ${WALLET_FILE}`);
-        syncWalletToCloud(pubkey, "generate");
+        await syncWalletToCloud(pubkey, "generate");
       }),
   )
   .addCommand(
@@ -235,48 +240,70 @@ Examples:
         const pubkey = writeWalletFile(buildImportKeypair(secretKey));
         console.log("✓ Wallet imported");
         console.log(`  Pubkey: ${pubkey}`);
-        syncWalletToCloud(pubkey, "import");
+        await syncWalletToCloud(pubkey, "import");
       }),
   );
 
-function readStdin(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    if (process.stdin.isTTY) {
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) {
+    let echoDisabled = false;
+    const restoreEcho = (): void => {
+      if (!echoDisabled) return;
+      echoDisabled = false;
       try {
-        Bun.spawnSync(["stty", "-echo"], { stdin: "inherit", stdout: "inherit" });
+        Bun.spawnSync(["stty", "echo"], { stdin: "inherit", stdout: "inherit" });
       } catch {
-        /* non-POSIX shell */
+        /* restore best-effort */
       }
-      const rl = readline.createInterface({
-        input: process.stdin,
-        output: process.stdout,
-        terminal: false,
-      });
-      rl.on("close", () => {
-        try {
-          Bun.spawnSync(["stty", "echo"], { stdin: "inherit", stdout: "inherit" });
-        } catch {
-          /* restore best-effort */
-        }
-      });
-      rl.question("Paste keypair JSON and press Enter (input hidden): ", (answer) => {
-        rl.close();
-        process.stdout.write("\n");
-        resolve(answer.trim());
-      });
-    } else {
-      let data = "";
-      process.stdin.setEncoding("utf-8");
-      process.stdin.on("data", (chunk) => {
-        data += chunk;
-      });
-      process.stdin.on("end", () => {
-        resolve(data.trim());
-      });
-      process.stdin.on("error", (err) => {
-        reject(err);
-      });
-      process.stdin.resume();
+    };
+    const onSigint = (): void => {
+      restoreEcho();
+      process.exit(130);
+    };
+    const onSigterm = (): void => {
+      restoreEcho();
+      process.exit(143);
+    };
+    try {
+      Bun.spawnSync(["stty", "-echo"], { stdin: "inherit", stdout: "inherit" });
+      echoDisabled = true;
+    } catch {
+      /* non-POSIX shell */
     }
+    process.once("SIGINT", onSigint);
+    process.once("SIGTERM", onSigterm);
+    try {
+      return await new Promise<string>((resolve) => {
+        const rl = readline.createInterface({
+          input: process.stdin,
+          output: process.stdout,
+          terminal: false,
+        });
+        rl.on("close", () => restoreEcho());
+        rl.question("Paste keypair JSON and press Enter (input hidden): ", (answer) => {
+          rl.close();
+          process.stdout.write("\n");
+          resolve(answer.trim());
+        });
+      });
+    } finally {
+      restoreEcho();
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    }
+  }
+  return await new Promise<string>((resolve, reject) => {
+    let data = "";
+    process.stdin.setEncoding("utf-8");
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on("end", () => {
+      resolve(data.trim());
+    });
+    process.stdin.on("error", (err) => {
+      reject(err);
+    });
+    process.stdin.resume();
   });
 }

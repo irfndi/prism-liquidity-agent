@@ -1854,6 +1854,10 @@ export interface DbApi {
     Error
   >;
   readonly getMetadata: (key: string) => Effect.Effect<string | null, Error>;
+  /** Batch metadata lookup by key prefix (single query, e.g. `config.%`). */
+  readonly getMetadataByPrefix: (
+    prefix: string,
+  ) => Effect.Effect<ReadonlyMap<string, string>, Error>;
   readonly setMetadata: (key: string, value: string) => Effect.Effect<void, Error>;
   /** Delete a metadata row if present (used by `prism config unset`). */
   readonly deleteMetadata: (key: string) => Effect.Effect<void, Error>;

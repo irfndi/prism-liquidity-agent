@@ -1,21 +1,21 @@
 # Small-host systemd preset: the Rust shadow (prismd)
-
-The shadow mirrors the TS verify profile's decisions without executing, so it is
-the first thing to cap when RAM is tight: it costs ~10 MB and informs, it does
-not trade.
-
-Install:
-
-```sh
-sudo cp systemd/prismd-shadow.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now prismd-shadow.service
-journalctl -u prismd-shadow.service -f
-```
-
-The profile path is positional (`ExecStart=.../prismd /root/.prismd/shadow.env`);
-see `docs/plan/box-prismd-deploy.md` §7 for the env-mirror recipe that makes the
-shadow read the SAME book as the profile it shadows.
+#
+# The shadow mirrors the TS verify profile's decisions without executing, so it is
+# the first thing to cap when RAM is tight: it costs ~10 MB and informs, it does
+# not trade.
+#
+# Install:
+#
+# ```sh
+# sudo cp systemd/prismd-shadow.service /etc/systemd/system/
+# sudo systemctl daemon-reload
+# sudo systemctl enable --now prismd-shadow.service
+# journalctl -u prismd-shadow.service -f
+# ```
+#
+# The profile path is positional (`ExecStart=.../prismd /root/.prismd/shadow.env`);
+# see `docs/plan/box-prismd-deploy.md` §7 for the env-mirror recipe that makes the
+# shadow read the SAME book as the profile it shadows.
 
 [Unit]
 Description=Prism shadow (prismd) — read-only decision mirror

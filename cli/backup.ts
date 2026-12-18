@@ -19,6 +19,7 @@ interface SourceOptions {
 
 function collectSources(options: SourceOptions): BackupSource[] {
   const sources: BackupSource[] = [];
+  const standardDataRoot = join(homedir(), ".local", "share");
   if (options.db !== undefined && options.db.length > 0) {
     sources.push({ path: options.db });
   }
@@ -28,20 +29,23 @@ function collectSources(options: SourceOptions): BackupSource[] {
     const named = options.profile;
     const directory = named.includes("/") ? named : join(homedir(), ".config", named);
     sources.push(
-      ...discoverProfileDatabases(join(directory, "..")).filter((source) =>
+      ...discoverProfileDatabases(join(directory, ".."), standardDataRoot).filter((source) =>
         (source.profileDir ?? "").endsWith(named.replace(/\/$/, "")),
       ),
     );
   }
   if (sources.length === 0) {
-    // Default: the active database, plus every profile under ~/.config/prism-*.
+    // Default: the active database (SQLITE_DB_PATH / PRISM_DATA_DIR), plus
+    // every profile under ~/.config/prism-* and standard data dirs
+    // (~/.local/share/prism*/prism.db, PRISM_DATA_DIR).
     sources.push({ path: getPrismDbPath() });
-    sources.push(...discoverProfileDatabases(join(homedir(), ".config")));
+    sources.push(...discoverProfileDatabases(join(homedir(), ".config"), standardDataRoot));
   }
   return sources;
 }
 
 function printBackup(result: Awaited<ReturnType<typeof createBackup>>): void {
+  for (const warning of result.warnings) console.warn(`⚠ ${warning}`);
   console.log(`Archive: ${result.dir}`);
   console.log(
     `Prism ${result.manifest.prismVersion} · SQLite ${result.manifest.sqliteVersion} · ${result.manifest.platform}`,

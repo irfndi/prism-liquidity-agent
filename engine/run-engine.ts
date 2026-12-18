@@ -2,7 +2,7 @@ import "./load-env.js";
 import fs from "fs";
 import path from "path";
 import { gzipSync } from "node:zlib";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { program, buildLayer } from "./program.js";
 import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "./config-conflicts.js";
@@ -194,14 +194,30 @@ export function runEngine(): Promise<void> {
     `Resolved paths: installDir=${process.env.PRISM_INSTALL_DIR ?? "(not set)"} configDir=${getPrismConfigDir()} dataDir=${getPrismDataDir()} envPath=${getPrismEnvPath()} dbPath=${getPrismDbPath()} logsDir=${getPrismLogsDir()}`,
   );
 
+  let fatalExitScheduled = false;
+  const flushAndExit = (exitCode: number): void => {
+    if (fatalExitScheduled) return;
+    fatalExitScheduled = true;
+    setImmediate(() =>
+      Effect.runFork(
+        errorReporter
+          .flushEffect(2_000)
+          .pipe(Effect.ensuring(Effect.sync(() => process.exit(exitCode)))),
+      ),
+    );
+  };
+
   process.on("uncaughtException", (err) => {
     errorReporter.report(ensureError(err), { severity: "critical" });
     console.error("Uncaught exception:", err);
-    setImmediate(() =>
-      Effect.runFork(
-        errorReporter.flushEffect(2_000).pipe(Effect.ensuring(Effect.sync(() => process.exit(1)))),
-      ),
-    );
+    flushAndExit(1);
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    const err = ensureError(reason);
+    errorReporter.report(err, { severity: "critical" });
+    console.error("Unhandled promise rejection:", err);
+    flushAndExit(1);
   });
 
   let config: AppConfig;
@@ -256,17 +272,19 @@ export function runEngine(): Promise<void> {
   return Effect.runPromise(
     program.pipe(
       Effect.provide(buildLayer(config)),
-      Effect.catch((err) =>
+      // catchCause (not catch) also handles Fiber.join interruption when
+      // graceful SIGTERM interrupts the scheduler: exit cleanly instead of
+      // rejecting runEngine and racing process.exit(1) via unhandledRejection.
+      Effect.catchCause((cause) =>
         Effect.sync(() => {
-          errorReporter.report(ensureError(err), { severity: "critical" });
+          if (Cause.hasInterruptsOnly(cause)) {
+            logger.info("Engine interrupted — exiting cleanly");
+            return;
+          }
+          const err = ensureError(Cause.squash(cause));
+          errorReporter.report(err, { severity: "critical" });
           console.error("Fatal error:", err);
-          setImmediate(() =>
-            Effect.runFork(
-              errorReporter
-                .flushEffect(2_000)
-                .pipe(Effect.ensuring(Effect.sync(() => process.exit(1)))),
-            ),
-          );
+          flushAndExit(1);
         }),
       ),
     ),

@@ -377,7 +377,9 @@ log_step "Installing Prism to ${INSTALL_DIR}"
 mkdir -p "$BIN_DIR" "$INSTALL_DIR"
 PRESERVE_DIR="${TMP_DIR}/preserve"
 mkdir -p "$PRESERVE_DIR"
-for _state_file in .env prism.db; do
+# Legacy in-dir DBs use WAL: keep prism.db-wal / prism.db-shm beside prism.db
+# or the restored database loses committed-but-uncheckpointed transactions.
+for _state_file in .env prism.db prism.db-wal prism.db-shm; do
   if [ -e "${INSTALL_DIR}/${_state_file}" ]; then
     cp -p "${INSTALL_DIR}/${_state_file}" "${PRESERVE_DIR}/${_state_file}"
   fi
@@ -385,10 +387,21 @@ done
 if [ -d "${INSTALL_DIR}/logs" ]; then
   cp -R "${INSTALL_DIR}/logs" "${PRESERVE_DIR}/logs"
 fi
+# Preserve a sibling rollback copy of the previous install before replacing it.
+ROLLBACK_DIR=""
+if [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+  ROLLBACK_DIR="${INSTALL_DIR}.bak-$(date -u +%Y%m%d%H%M%S)"
+  if cp -R "$INSTALL_DIR" "$ROLLBACK_DIR"; then
+    log_step "Previous install preserved for rollback at ${ROLLBACK_DIR}"
+  else
+    log_warn "Could not preserve a rollback copy of ${INSTALL_DIR}; continuing install."
+    ROLLBACK_DIR=""
+  fi
+fi
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 tar -xzf "${TMP_DIR}/${TARBALL_NAME}" -C "$INSTALL_DIR"
-for _state_file in .env prism.db; do
+for _state_file in .env prism.db prism.db-wal prism.db-shm; do
   if [ -e "${PRESERVE_DIR}/${_state_file}" ]; then
     cp -p "${PRESERVE_DIR}/${_state_file}" "${INSTALL_DIR}/${_state_file}"
   fi
@@ -403,7 +416,11 @@ if [ ! -e "${CONFIG_DIR}/.env" ] && [ -e "${INSTALL_DIR}/.env" ]; then
   cp -p "${INSTALL_DIR}/.env" "${CONFIG_DIR}/.env"
 fi
 if [ ! -e "${DATA_DIR}/prism.db" ] && [ -e "${INSTALL_DIR}/prism.db" ]; then
-  cp -p "${INSTALL_DIR}/prism.db" "${DATA_DIR}/prism.db"
+  for _state_file in prism.db prism.db-wal prism.db-shm; do
+    if [ -e "${INSTALL_DIR}/${_state_file}" ]; then
+      cp -p "${INSTALL_DIR}/${_state_file}" "${DATA_DIR}/${_state_file}"
+    fi
+  done
 fi
 if [ ! -d "${DATA_DIR}/logs" ] && [ -d "${INSTALL_DIR}/logs" ]; then
   cp -R "${INSTALL_DIR}/logs" "${DATA_DIR}/logs"

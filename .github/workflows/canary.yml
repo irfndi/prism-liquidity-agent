@@ -290,33 +290,36 @@ jobs:
             echo "current=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish rolling canary GitHub prerelease (assets first)
+      - name: Stage candidate canary assets for validation
         if: steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
           FULL_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
         run: |
-          # Recreate the rolling tag from THIS commit so it can never point at
-          # a stale SHA. Assets are uploaded WITHOUT manifest.json: a client
-          # may see bundles before the manifest, never a manifest before its
-          # bundles — the manifest upload below is the pointer flip.
-          gh release delete canary --cleanup-tag --yes || true
+          # Upload candidate assets to the existing rolling release under their
+          # new versioned names WITHOUT touching its manifest.json: the working
+          # canary keeps serving its old manifest/old assets while the new
+          # candidate URLs become reachable for validation below. If the rolling
+          # release does not exist yet, create it empty-manifest now.
+          if ! gh release view canary >/dev/null 2>&1; then
+            gh release create canary \
+              --target "${FULL_SHA}" \
+              --prerelease \
+              --title "canary ${VERSION}" \
+              --notes "Rolling main-branch canary build ${VERSION} (commit ${FULL_SHA}). manifest.json is uploaded last; its appearance is the publish flip."
+          fi
           cd canary-assets
           assets=$(ls | grep -v '^manifest\.json$')
-          gh release create canary \
-            --target "${FULL_SHA}" \
-            --prerelease \
-            --title "canary ${VERSION}" \
-            --notes "Rolling main-branch canary build ${VERSION} (commit ${FULL_SHA}). manifest.json is uploaded last; its appearance is the publish flip." \
-            ${assets}
+          gh release upload canary ${assets} --clobber
           cd ..
 
-      - name: Validate canary bundles are reachable (HEAD)
+      - name: Validate candidate assets are reachable (follow redirects)
         if: steps.freshness.outputs.current == 'true'
-        # The pointer flip below publishes the manifest to every `prism update
-        # --canary` client, so EVERY embedded bundle URL must be confirmed
-        # reachable (HTTP 2xx) first — a dead upload must never be flipped live.
+        # Must run BEFORE deleting/replacing the canary release: a dead upload
+        # must never wipe the working canary. `-L` follows GitHub's redirect to
+        # the asset CDN; the old `curl -fsSI` stopped at the 302 and never
+        # checked the real target.
         run: |
           if ! count=$(jq -e '.bundles | length' canary-assets/manifest.json 2>/dev/null); then
             echo "::error::could not read bundle count from canary manifest"
@@ -328,10 +331,33 @@ jobs:
           fi
           while IFS= read -r URL; do
             [ -z "$URL" ] && continue
-            echo "→ HEAD ${URL}"
-            curl -fsSI --max-time 30 "$URL" >/dev/null || { echo "::error::canary bundle unreachable: ${URL}"; exit 1; }
-          done < <(jq -r '.bundles[].url' canary-assets/manifest.json)
-          echo "→ OK: all ${count} canary bundles reachable"
+            echo "→ GET ${URL}"
+            curl -fsSL --max-time 60 -o /dev/null "$URL" || { echo "::error::canary asset unreachable: ${URL}"; exit 1; }
+          done < <(jq -r '[.tarball_url, .sha256_url, (.bundles[] | .url, .sha256_url)] | .[]' canary-assets/manifest.json)
+          echo "→ OK: all candidate assets for ${count} bundles reachable"
+
+      - name: Publish rolling canary GitHub prerelease (assets first)
+        if: steps.freshness.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
+          FULL_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
+        run: |
+          # Recreate the rolling tag from THIS commit so it can never point at
+          # a stale SHA. Validation above already proved the candidate assets
+          # are downloadable; recreation keeps assets WITHOUT manifest.json:
+          # a client may see bundles before the manifest, never a manifest
+          # before its bundles — the manifest upload below is the pointer flip.
+          gh release delete canary --cleanup-tag --yes || true
+          cd canary-assets
+          assets=$(ls | grep -v '^manifest\.json$')
+          gh release create canary \
+            --target "${FULL_SHA}" \
+            --prerelease \
+            --title "canary ${VERSION}" \
+            --notes "Rolling main-branch canary build ${VERSION} (commit ${FULL_SHA}). manifest.json is uploaded last; its appearance is the publish flip." \
+            ${assets}
+          cd ..
 
       - name: Publish canary manifest (pointer flip)
         if: steps.freshness.outputs.current == 'true'

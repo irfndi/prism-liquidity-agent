@@ -214,6 +214,7 @@ describe("executeLive", () => {
       getLastFeedbackForAgent: () => Effect.succeed(null),
       listFeedbackForAgent: () => Effect.succeed([]),
       getMetadata: () => Effect.succeed(null),
+      getMetadataByPrefix: () => Effect.succeed(new Map<string, string>()),
       setMetadata: () => Effect.void,
       deleteMetadata: () => Effect.void,
       setMetadataBatch: () => Effect.void,
@@ -659,6 +660,7 @@ describe("executePaper paper/live parity", () => {
       savePosition: () => Effect.void,
       savePositionEvent: () => Effect.void,
       getMetadata: () => Effect.succeed(null),
+      getMetadataByPrefix: () => Effect.succeed(new Map<string, string>()),
       setMetadata: () => Effect.void,
     });
     const trackedPositions = new Map();

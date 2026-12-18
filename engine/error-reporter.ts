@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from "fs";
 import { Effect } from "effect";
 import { join } from "path";
 import { getPrismUserConfigDir } from "./paths.js";
+import { isSecureEndpointUrl } from "./endpoint-url.js";
 import { readTelemetryPreference } from "./telemetry-preference.js";
 import type { JsonValue } from "./services.js";
 
@@ -233,9 +234,16 @@ function resolveReporterEndpoint(
   explicitEndpoint: string | undefined,
   active: boolean,
 ): string | undefined {
-  if (explicitEndpoint !== undefined) return explicitEndpoint;
-  if (active) return DEFAULT_ERROR_ENDPOINT;
-  return undefined;
+  const candidate =
+    explicitEndpoint !== undefined ? explicitEndpoint : active ? DEFAULT_ERROR_ENDPOINT : undefined;
+  if (candidate === undefined || candidate.trim() === "") return undefined;
+  if (!isSecureEndpointUrl(candidate)) {
+    console.warn(
+      `[ErrorReporter] Refusing insecure error endpoint (https required; http only for loopback): ${candidate}`,
+    );
+    return undefined;
+  }
+  return candidate;
 }
 
 function resolveAgentId(configAgentId: string | undefined, envAgentId: string | undefined): string {

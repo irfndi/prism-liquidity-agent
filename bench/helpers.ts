@@ -709,6 +709,7 @@ export function makeDb(overrides: Partial<DbApi> = {}): DbApi {
     getLastFeedbackForAgent: () => unmocked("getLastFeedbackForAgent"),
     listFeedbackForAgent: () => unmocked("listFeedbackForAgent"),
     getMetadata: () => unmocked("getMetadata"),
+    getMetadataByPrefix: () => unmocked("getMetadataByPrefix"),
     setMetadata: () => unmocked("setMetadata"),
     deleteMetadata: () => unmocked("deleteMetadata"),
     setMetadataBatch: () => unmocked("setMetadataBatch"),

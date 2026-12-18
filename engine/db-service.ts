@@ -1,6 +1,11 @@
 import { Effect, Layer } from "effect";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { createDatabase, hasVecMemoryTable, runDbLifecycleMaintenance } from "./db.js";
+import {
+  createDatabase,
+  hasVecMemoryTable,
+  runDbLifecycleMaintenance,
+  setupCustomSQLite,
+} from "./db.js";
 import { getEmbedding } from "./embeddings.js";
 import type {
   MemoryEntry,
@@ -2146,6 +2151,16 @@ export const DbLive = (dbPath?: string) =>
             return row?.value ?? null;
           }),
 
+        getMetadataByPrefix: (prefix) =>
+          Effect.sync(() => {
+            const rows = queryAll<{ key: string; value: string }>(
+              db,
+              "SELECT key, value FROM metadata WHERE key LIKE ?",
+              `${prefix}%`,
+            );
+            return new Map(rows.map((row) => [row.key, row.value]));
+          }),
+
         setMetadata: (key, value) =>
           Effect.sync(() => {
             runOne(
@@ -3316,6 +3331,10 @@ export function readLatestRaydiumSnapshotsReadOnly(
   dbPath: string,
   options: { readonly limit?: number; readonly poolAddress?: string } = {},
 ): ReadonlyArray<RaydiumPoolSnapshot> {
+  // Match the writer's SQLite library before opening a WAL database read-only;
+  // Bun's bundled SQLite cannot reliably open WAL files written by the custom
+  // extension-capable library selected by setupCustomSQLite().
+  setupCustomSQLite();
   const db = new Database(dbPath, { readonly: true });
   try {
     const table = queryOne<{ name: string }>(

@@ -4,17 +4,18 @@ import type { DbApi } from "./services.js";
 import { fetchLatestRelease, compareVersions, type ReleaseInfo } from "./update-utils.js";
 import { getCurrentVersion } from "./version.js";
 import { createLogger } from "./logger.js";
+import { getPrismConfigDir } from "./paths.js";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { homedir } from "os";
 
 const log = createLogger("update-check");
 
 const MS_PER_DAY = 86_400_000;
 
-function getVersionInstalledAtFromFile(): number | null {
+/** Read `<config-dir>/version-installed-at` (profile-scoped, not hardcoded). */
+export function readVersionInstalledAtFile(): number | null {
   try {
-    const filePath = join(homedir(), ".config", "prism", "version-installed-at");
+    const filePath = join(getPrismConfigDir(), "version-installed-at");
     const content = readFileSync(filePath, "utf-8").trim();
     const ts = Number(content);
     return Number.isFinite(ts) && ts > 0 ? ts : null;
@@ -121,7 +122,7 @@ export function checkForAutoUpdate(config: AppConfig, db: DbApi): Effect.Effect<
     const installedAtMs = yield* resolveInstalledAtMs(
       db,
       storedInstalledAt,
-      getVersionInstalledAtFromFile(),
+      readVersionInstalledAtFile(),
       now,
     );
 
