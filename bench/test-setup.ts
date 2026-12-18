@@ -1,6 +1,13 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
+
+// Program-cycle tests do not stub GeckoTerminal OHLCV (they rely on the live
+// request failing fast and the caller failing open). The shared keyless pacer
+// would otherwise sleep 2.1s between those test requests and push a scan cycle
+// past runProgramCycle's fallback timeout. Pacing tests set their own interval.
+setGeckoRequestIntervalMsForTest(0);
 
 // AX-PERF: tests previously appended every log line to the LIVE
 // logs/audit-trail.jsonl (the polluted 41 MB trail in the dev checkout is

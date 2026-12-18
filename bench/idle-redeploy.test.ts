@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Effect, Layer } from "effect";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { program, computeIdleRedeployConfidence } from "../engine/program.js";
 import {
@@ -48,12 +49,14 @@ import { defaultAppConfig, makePool, makeBinArray, asOwner, runProgramCycle } fr
 // 404 and reset the module cache around every test.
 beforeEach(() => {
   resetGeckoOhlcvCache();
+  setGeckoRequestIntervalMsForTest(0);
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}, { status: 404 }));
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   resetGeckoOhlcvCache();
+  setGeckoRequestIntervalMsForTest(2_100);
 });
 
 // ─── Pure entry sizing ───────────────────────────────────────────────────────

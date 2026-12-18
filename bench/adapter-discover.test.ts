@@ -870,3 +870,195 @@ describe("Meteora discovery pagination", () => {
     expect(page).toBeNull();
   });
 });
+
+describe("BR28 server-side discovery filters with graceful filter_by fallback", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const emptyEnvelope = JSON.stringify({
+    total: 0,
+    pages: 0,
+    current_page: 1,
+    page_size: 0,
+    data: [],
+  });
+
+  it("discoverHotPools pushes is_blacklisted+tvl+volume_1h into filter_by and retries unfiltered on 400", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = asFetchUrl(input);
+      requestedUrls.push(url);
+      if (new URL(url).searchParams.has("filter_by")) {
+        return new Response("bad filter", { status: 400 });
+      }
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverHotPools!(200);
+      });
+      const result = await Effect.runPromise(
+        Effect.provide(
+          program,
+          buildAdapterLayer({
+            launchScanMinTvlUsd: 12_345,
+            launchScanMinVolume1hUsd: 67_890,
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(2);
+      const filtered = new URL(requestedUrls[0]!).searchParams;
+      expect(filtered.get("filter_by")).toBe(
+        "is_blacklisted=false && tvl>=12345 && volume_1h>=67890",
+      );
+      expect(filtered.get("sort_by")).toBe("fee_tvl_ratio_24h:desc");
+      const fallback = new URL(requestedUrls[1]!).searchParams;
+      expect(fallback.has("filter_by")).toBe(false);
+      expect(fallback.get("sort_by")).toBe("fee_tvl_ratio_24h:desc");
+      expect(fallback.get("page_size")).toBe("200");
+    } finally {
+      restore();
+    }
+  });
+
+  it("discoverPoolsTopPages retries without filter_by when the filtered request fails", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = asFetchUrl(input);
+      requestedUrls.push(url);
+      if (new URL(url).searchParams.has("filter_by")) {
+        return new Response("bad filter", { status: 400 });
+      }
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      const program = Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+      });
+      const result = await Effect.runPromise(
+        Effect.provide(
+          program,
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(2);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "is_blacklisted=false && tvl>=30000",
+      );
+      const fallback = new URL(requestedUrls[1]!).searchParams;
+      expect(fallback.has("filter_by")).toBe(false);
+      expect(fallback.get("page_size")).toBe("100");
+      expect(fallback.get("sort_by")).toBe("fee_tvl_ratio_24h:desc");
+    } finally {
+      restore();
+    }
+  });
+
+  it("discoverPoolsTopPages preserves an operator filter_by on fallback", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = asFetchUrl(input);
+      requestedUrls.push(url);
+      const filter = new URL(url).searchParams.get("filter_by") ?? "";
+      if (filter.includes("tvl>=")) return new Response("bad filter", { status: 400 });
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=volume_1h%3E%3D1000",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(2);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "volume_1h>=1000 && is_blacklisted=false && tvl>=30000",
+      );
+      expect(new URL(requestedUrls[1]!).searchParams.get("filter_by")).toBe("volume_1h>=1000");
+    } finally {
+      restore();
+    }
+  });
+
+  it("discoverPoolsTopPages declines an unfiltered replacement when the operator filter cannot be dropped", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      requestedUrls.push(asFetchUrl(input));
+      return new Response("bad filter", { status: 400 });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverPoolsTopPages!(1, 100, 30_000);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl:
+              "https://example.test/pools?filter_by=tvl>50000%20%26%26%20is_blacklisted=false",
+            marketScanUniverseCreatedAxis: false,
+            marketScanUniverseSort: "fee",
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(1);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "tvl>50000 && is_blacklisted=false",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("discoverHotPools preserves an operator filter_by on fallback", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = asFetchUrl(input);
+      requestedUrls.push(url);
+      const filter = new URL(url).searchParams.get("filter_by") ?? "";
+      if (filter.includes("tvl>=")) return new Response("bad filter", { status: 400 });
+      return new Response(emptyEnvelope, { status: 200 });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.discoverHotPools!(200);
+          }),
+          buildAdapterLayer({
+            meteoraPoolsUrl: "https://example.test/pools?filter_by=volume_1h%3E%3D20000",
+            launchScanMinTvlUsd: 12_345,
+            launchScanMinVolume1hUsd: 67_890,
+          }),
+        ),
+      );
+      expect(result).toEqual([]);
+      expect(requestedUrls).toHaveLength(2);
+      expect(new URL(requestedUrls[0]!).searchParams.get("filter_by")).toBe(
+        "volume_1h>=20000 && is_blacklisted=false && tvl>=12345",
+      );
+      expect(new URL(requestedUrls[1]!).searchParams.get("filter_by")).toBe("volume_1h>=20000");
+    } finally {
+      restore();
+    }
+  });
+});

@@ -415,6 +415,196 @@ describe("enrichPoolWithDatapi", () => {
   });
 });
 
+describe("MeteoraDatapiService.getPoolsData batching (BR28)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const poolRow = (address: string) => ({ ...SAMPLE_POOL_RESPONSE, address });
+
+  it("batches comma-delimited pool_address filters at 100 pools per call and warms the cache", async () => {
+    const requestedUrls: string[] = [];
+    const restore = mockFetch((input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const match = /pool_address=\[([^\]]*)\]/.exec(url);
+      const addresses = match === null ? [] : match[1]!.split(",");
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: addresses.map(poolRow) }), { status: 200 }),
+      );
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          const batch = yield* datapi.getPoolsData!(["PoolBatchA", "PoolBatchB"]);
+          const single = yield* datapi.getPoolData("PoolBatchA");
+          return {
+            batchSize: batch.size,
+            batchAddresses: [...batch.keys()],
+            singleAddress: single?.address ?? null,
+          };
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(requestedUrls).toHaveLength(1);
+      expect(requestedUrls[0]).toContain("page=1&page_size=100");
+      expect(requestedUrls[0]).toContain("filter_by=pool_address=[PoolBatchA,PoolBatchB]");
+      expect(result.batchSize).toBe(2);
+      expect(result.batchAddresses).toEqual(["PoolBatchA", "PoolBatchB"]);
+      expect(result.singleAddress).toBe("PoolBatchA");
+    } finally {
+      restore();
+    }
+  });
+
+  it("chunks more than 100 addresses into multiple batch requests", async () => {
+    const requestedUrls: string[] = [];
+    const addresses = Array.from({ length: 101 }, (_, index) => `ChunkPool${index}`);
+    const restore = mockFetch((input) => {
+      requestedUrls.push(String(input));
+      return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          yield* datapi.getPoolsData!(addresses);
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(requestedUrls).toHaveLength(2);
+      const first = /pool_address=\[([^\]]*)\]/.exec(requestedUrls[0]!)![1]!.split(",");
+      const second = /pool_address=\[([^\]]*)\]/.exec(requestedUrls[1]!)![1]!.split(",");
+      expect(first).toHaveLength(100);
+      expect(second).toEqual(["ChunkPool100"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("never trips the breaker for addresses missing from a successful batch response", async () => {
+    let calls = 0;
+    const restore = mockFetch((input) => {
+      const url = String(input);
+      calls += 1;
+      if (url.includes("/pools?")) {
+        const data = url.includes("PoolABC111") ? [SAMPLE_POOL_RESPONSE] : [];
+        return Promise.resolve(new Response(JSON.stringify({ data }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(SAMPLE_POOL_RESPONSE), { status: 200 }));
+    });
+    try {
+      const found = await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          for (const address of ["Missing1", "Missing2", "Missing3", "Missing4"]) {
+            yield* datapi.getPoolsData!([address]);
+          }
+          const batch = yield* datapi.getPoolsData!(["PoolABC111"]);
+          return batch.get("PoolABC111") ?? null;
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(found?.address).toBe("PoolABC111");
+      expect(calls).toBe(5);
+    } finally {
+      restore();
+    }
+  });
+
+  it("falls back to single-pool fetches when a batch request fails", async () => {
+    const urls: string[] = [];
+    const restore = mockFetch((input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("/pools?")) {
+        return Promise.resolve(new Response("bad request", { status: 400 }));
+      }
+      const match = /\/pools\/([^/?]+)$/.exec(url);
+      const address = match?.[1] ?? "PoolABC111";
+      return Promise.resolve(
+        new Response(JSON.stringify({ ...SAMPLE_POOL_RESPONSE, address }), { status: 200 }),
+      );
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          return yield* datapi.getPoolsData!(["FallbackA", "FallbackB"]);
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(result.get("FallbackA")?.address).toBe("FallbackA");
+      expect(result.get("FallbackB")?.address).toBe("FallbackB");
+      expect(urls.some((url) => url.includes("/pools?"))).toBe(true);
+      expect(urls.filter((url) => url.includes("/pools/Fallback"))).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the single-pool breaker closed when the batch endpoint rejects filters", async () => {
+    const urls: string[] = [];
+    const restore = mockFetch((input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("/pools?")) {
+        return Promise.resolve(new Response("bad filter", { status: 400 }));
+      }
+      const match = /\/pools\/([^/?]+)$/.exec(url);
+      const address = match?.[1] ?? "PoolABC111";
+      if (address.startsWith("Missing")) {
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ...SAMPLE_POOL_RESPONSE, address }), { status: 200 }),
+      );
+    });
+    try {
+      const healthy = await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          yield* datapi.getPoolsData!(["Missing1"]);
+          yield* datapi.getPoolsData!(["Missing2"]);
+          return yield* datapi.getPoolsData!(["HealthyPool"]);
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(healthy.get("HealthyPool")?.address).toBe("HealthyPool");
+      expect(urls.some((url) => url.includes("/pools/HealthyPool"))).toBe(true);
+      expect(urls.filter((url) => url.includes("/pools?")).length).toBeLessThanOrEqual(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stops issuing batch chunks after an earlier chunk rejects filters", async () => {
+    const urls: string[] = [];
+    const addresses = Array.from({ length: 101 }, (_, index) => `ChunkFallback${index}`);
+    const restore = mockFetch((input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("/pools?")) {
+        return Promise.resolve(new Response("bad filter", { status: 400 }));
+      }
+      const match = /\/pools\/([^/?]+)$/.exec(url);
+      const address = match?.[1] ?? "ChunkFallback0";
+      return Promise.resolve(
+        new Response(JSON.stringify({ ...SAMPLE_POOL_RESPONSE, address }), { status: 200 }),
+      );
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          return yield* datapi.getPoolsData!(addresses);
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(result.size).toBe(101);
+      expect(urls.filter((url) => url.includes("/pools?")).length).toBe(1);
+      expect(urls.filter((url) => url.includes("/pools/ChunkFallback"))).toHaveLength(101);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("Data API token metadata hydration (BR25b)", () => {
   it("extracts complete mint/symbol/decimals hints from detail stats", () => {
     const stats = parseMeteoraPoolStats(SAMPLE_POOL_RESPONSE);

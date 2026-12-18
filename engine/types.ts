@@ -226,6 +226,14 @@ export interface PoolState {
    */
   baseFeePct?: number | null | undefined;
   /**
+   * Exact local base-fee fraction from the loaded DLMM client's zero-RPC
+   * `getFeeInfo()` (or `DLMM.calculateFeeInfo`). Feeds modeled secondary/
+   * heuristic fee estimates instead of the crude `0.0025 + binStep/1e4`
+   * fallback. Never marks fees as measured — `hasMeasuredFees` stays
+   * Data-API-only.
+   */
+  baseFeeRate?: number | null | undefined;
+  /**
    * Fee/TVL ratio windows (percent per window) from the Data API stats:
    * keys "30m" | "1h" | "2h" | "4h" | "12h" | "24h" when present. Feeds the
    * stable-fee (min-across-windows) computations; absent entries are

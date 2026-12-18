@@ -9,6 +9,7 @@ import {
   parseMajorSpotPrices,
   priceMissTtlForMint,
   resolveMetadataPriceLayer,
+  resolveDlmmBaseFeeRate,
   MAJOR_PRICE_MISS_CACHE_TTL_MS,
   getUnpricedWalletMintCount,
 } from "../engine/adapter-service.js";
@@ -94,6 +95,21 @@ function mockTokenAccountsByProgram(
   });
 }
 
+interface HeliusRpcBodyFixture {
+  readonly id?: string;
+  readonly method?: string;
+  readonly params?: { readonly id?: string; readonly ids?: ReadonlyArray<string> };
+}
+
+function parseFetchJsonBody(init: RequestInit | undefined): HeliusRpcBodyFixture {
+  const body = init?.body;
+  if (Object.prototype.toString.call(body) !== "[object String]") return {};
+  // SAFETY: the String tag check above establishes a runtime string body.
+  const text = body as string;
+  // SAFETY: test fixture parses the JSON body constructed by the adapter under test.
+  return JSON.parse(text) as HeliusRpcBodyFixture;
+}
+
 function mockJupiterPrices(prices: Record<string, number>): () => void {
   return mockFetch(async (url: string | URL | Request) => {
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
@@ -141,6 +157,41 @@ function buildAdapterLayerWithWallet(
     Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(":memory:"))),
   ) as Layer.Layer<AdapterService, never, never>;
 }
+
+describe("DLMM local base fee resolution (BR28)", () => {
+  it("reads exact base fee fraction from getFeeInfo without RPC", () => {
+    expect(
+      resolveDlmmBaseFeeRate({
+        getFeeInfo: () => ({ baseFeeRatePercentage: { toNumber: () => 0.25 } }),
+        lbPair: {
+          activeId: 0,
+          binStep: 100,
+          tokenXMint: PublicKey.default,
+          tokenYMint: PublicKey.default,
+          reserveX: PublicKey.default,
+          reserveY: PublicKey.default,
+          rewardInfos: [],
+        },
+      }),
+    ).toBeCloseTo(0.0025);
+  });
+
+  it("falls back to null when neither getFeeInfo nor lbPair.parameters exist", () => {
+    expect(
+      resolveDlmmBaseFeeRate({
+        lbPair: {
+          activeId: 0,
+          binStep: 100,
+          tokenXMint: PublicKey.default,
+          tokenYMint: PublicKey.default,
+          reserveX: PublicKey.default,
+          reserveY: PublicKey.default,
+          rewardInfos: [],
+        },
+      }),
+    ).toBeNull();
+  });
+});
 
 describe("major spot price helpers", () => {
   it("parses CoinGecko simple/price rows onto known mints", () => {
@@ -692,6 +743,179 @@ describe("AdapterService getTokenPrices fallback behavior", () => {
         dexscreenerEnabled: true,
       });
       expect(prices[EXOTIC_MINT]).toBe(5);
+    } finally {
+      restore();
+    }
+  });
+
+  it("BR28 chunks Jupiter Price v3 requests at 50 ids (75 mints → 50 + 25, zero truncation)", async () => {
+    const mints = Array.from({ length: 75 }, (_, index) => `JupChunkMint${index}`);
+    const jupiterRequests: Array<ReadonlyArray<string>> = [];
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (href.includes("api.jup.ag/price/v3")) {
+        const ids = (new URL(href).searchParams.get("ids") ?? "")
+          .split(",")
+          .filter((id) => id.length > 0);
+        jupiterRequests.push(ids);
+        const body: Record<string, { usdPrice: number }> = {};
+        for (const id of ids) body[id] = { usdPrice: Number(id.replace("JupChunkMint", "")) + 1 };
+        return new Response(JSON.stringify(body), { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    try {
+      const prices = await readTokenPrices(mints, false, {
+        defillamaEnabled: false,
+        dexscreenerEnabled: false,
+        heliusApiKey: "",
+      });
+      expect(jupiterRequests).toHaveLength(2);
+      expect(jupiterRequests[0]).toHaveLength(50);
+      expect(jupiterRequests[1]).toHaveLength(25);
+      expect(jupiterRequests[0]![0]).toBe("JupChunkMint0");
+      expect(jupiterRequests[1]![24]).toBe("JupChunkMint74");
+      for (const mint of mints) {
+        expect(prices[mint]).toBeGreaterThan(0);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("BR28 batches Helius price lookups through one getAssetBatch JSON-RPC call", async () => {
+    const mints = [UNKNOWN_MINT_ONE, UNKNOWN_MINT_TWO, EXOTIC_MINT];
+    const heliusBodies: HeliusRpcBodyFixture[] = [];
+    const restore = mockFetch(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (href.includes("api.jup.ag/price/v3") || href.includes("lite-api.jup.ag/price/v3")) {
+        return new Response("{}", { status: 200 });
+      }
+      if (href.includes("helius-rpc.com")) {
+        const body = parseFetchJsonBody(init);
+        heliusBodies.push(body);
+        const ids = body.params?.ids ?? [];
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: ids.map((id, index) => ({
+              id,
+              token_info: {
+                decimals: 6,
+                price_info: { price_per_token: 10 + index, currency: "USD" },
+              },
+            })),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      const prices = await readTokenPrices(mints, false, {
+        heliusApiKey: "test-key",
+        defillamaEnabled: false,
+        dexscreenerEnabled: false,
+      });
+      expect(heliusBodies.filter((body) => body.method === "getAssetBatch")).toHaveLength(1);
+      expect(heliusBodies.filter((body) => body.method === "getAsset")).toHaveLength(0);
+      expect(heliusBodies[0]?.params?.ids).toEqual(mints);
+      expect(prices[UNKNOWN_MINT_ONE]).toBe(10);
+      expect(prices[UNKNOWN_MINT_TWO]).toBe(11);
+      expect(prices[EXOTIC_MINT]).toBe(12);
+    } finally {
+      restore();
+    }
+  });
+
+  it("BR28 rejects getAssetBatch rows that identify a mint outside the requested chunk", async () => {
+    const mints = [UNKNOWN_MINT_ONE, UNKNOWN_MINT_TWO];
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (href.includes("api.jup.ag/price/v3") || href.includes("lite-api.jup.ag/price/v3")) {
+        return new Response("{}", { status: 200 });
+      }
+      if (href.includes("helius-rpc.com")) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "get-asset-batch",
+            result: [
+              {
+                id: EXOTIC_MINT,
+                token_info: {
+                  decimals: 6,
+                  price_info: { price_per_token: 99, currency: "USD" },
+                },
+              },
+              {
+                id: UNKNOWN_MINT_TWO,
+                token_info: {
+                  decimals: 6,
+                  price_info: { price_per_token: 11, currency: "USD" },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      const prices = await readTokenPrices(mints, false, {
+        heliusApiKey: "test-key",
+        defillamaEnabled: false,
+        dexscreenerEnabled: false,
+      });
+      expect(prices[UNKNOWN_MINT_ONE]).toBe(0);
+      expect(prices[UNKNOWN_MINT_TWO]).toBe(11);
+    } finally {
+      restore();
+    }
+  });
+
+  it("BR28 falls back to single getAsset when getAssetBatch errors", async () => {
+    const mints = [UNKNOWN_MINT_ONE, UNKNOWN_MINT_TWO];
+    const methods: string[] = [];
+    const restore = mockFetch(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (href.includes("api.jup.ag/price/v3") || href.includes("lite-api.jup.ag/price/v3")) {
+        return new Response("{}", { status: 200 });
+      }
+      if (href.includes("helius-rpc.com")) {
+        const body = parseFetchJsonBody(init);
+        methods.push(body.method ?? "");
+        if (body.method === "getAssetBatch") {
+          return new Response("batch down", { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              token_info: {
+                decimals: 6,
+                price_info: { price_per_token: 7, currency: "USD" },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      const prices = await readTokenPrices(mints, false, {
+        heliusApiKey: "test-key",
+        defillamaEnabled: false,
+        dexscreenerEnabled: false,
+      });
+      expect(methods.filter((method) => method === "getAssetBatch")).toHaveLength(1);
+      expect(methods.filter((method) => method === "getAsset")).toHaveLength(2);
+      expect(prices[UNKNOWN_MINT_ONE]).toBe(7);
+      expect(prices[UNKNOWN_MINT_TWO]).toBe(7);
     } finally {
       restore();
     }

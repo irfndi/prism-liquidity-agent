@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import {
   parseGeckoPoolStats,
+  parseGeckoPoolsStats,
   enrichPoolFromGecko,
   getGeckoPoolStats,
+  getGeckoPoolsStats,
+  clearGeckoCacheForTest,
   setGeckoRequestIntervalMsForTest,
   type FetchLike,
 } from "../engine/gecko-terminal-service.js";
@@ -257,6 +260,212 @@ describe("getGeckoPoolStats request pacing", () => {
     } finally {
       setGeckoRequestIntervalMsForTest(2_100);
     }
+  });
+});
+
+describe("GeckoTerminal multi-pool batch + ETag revalidation (BR28)", () => {
+  beforeEach(() => {
+    clearGeckoCacheForTest();
+    setGeckoRequestIntervalMsForTest(0);
+  });
+
+  afterEach(() => {
+    setGeckoRequestIntervalMsForTest(2_100);
+    vi.restoreAllMocks();
+  });
+
+  function multiPool(address: string, volume: string) {
+    return {
+      id: `solana_${address}`,
+      type: "pool",
+      attributes: {
+        volume_usd: { h24: volume },
+        reserve_in_usd: "100000",
+        pool_fee_percentage: null,
+        base_token_price_usd: "2",
+        quote_token_price_usd: "1",
+      },
+    };
+  }
+
+  it("chunks 31 pools into 30+1 requests and maps by solana_<pool> id", async () => {
+    const addresses = Array.from({ length: 31 }, (_, index) => `MultiPool${index}`);
+    const urls: string[] = [];
+    const fetchImpl = vi.fn((input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      const chunk = decodeURIComponent(url.split("/pools/multi/")[1]!).split(",");
+      const data = [...chunk]
+        .reverse()
+        .map((address) =>
+          multiPool(address, String(Number(address.replace("MultiPool", "")) + 100)),
+        );
+      return Promise.resolve(new Response(JSON.stringify({ data }), { status: 200 }));
+    });
+    const result = await getGeckoPoolsStats(addresses, {
+      baseFeeRates: { MultiPool0: 0.01 },
+      fetchImpl,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(urls[0]).toContain("/networks/solana/pools/multi/MultiPool0,MultiPool1,");
+    expect(result.size).toBe(31);
+    expect(result.get("MultiPool0")?.volume24hUsd).toBe(100);
+    expect(result.get("MultiPool0")?.fees24hUsd).toBeCloseTo(1);
+    expect(result.get("MultiPool1")?.fees24hUsd).toBeCloseTo(101 * 0.0025);
+  });
+
+  it("skips addresses that cannot be URI-encoded and preserves valid peers", async () => {
+    const urls: string[] = [];
+    const fetchImpl: FetchLike = (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      const chunk = decodeURIComponent(url.split("/pools/multi/")[1]!).split(",");
+      const data = chunk.map((address) => multiPool(address, "1000"));
+      return Promise.resolve(new Response(JSON.stringify({ data }), { status: 200 }));
+    };
+    const result = await getGeckoPoolsStats(["GoodPoolA", "\uD800", "GoodPoolB"], { fetchImpl });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain("/pools/multi/GoodPoolA,GoodPoolB");
+    expect([...result.keys()]).toEqual(["GoodPoolA", "GoodPoolB"]);
+  });
+
+  it("does not let a superseded 304 overwrite newer cached stats", async () => {
+    let nowMs = 4_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    let call = 0;
+    let resolveStale: ((response: Response) => void) | null = null;
+    const fetchImpl: FetchLike = () => {
+      call += 1;
+      if (call === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify(LIVE_RESPONSE), {
+            status: 200,
+            headers: { ETag: '"v1"' },
+          }),
+        );
+      }
+      if (call === 2) {
+        return new Promise<Response>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                ...LIVE_RESPONSE.data.attributes,
+                volume_usd: { h24: "999" },
+              },
+            },
+          }),
+          { status: 200, headers: { ETag: '"v2"' } },
+        ),
+      );
+    };
+    const first = await getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(first?.volume24hUsd).toBeCloseTo(23_551_730.4205602);
+    nowMs += 300_001;
+    const stalePromise = getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const superseding = await getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(superseding?.volume24hUsd).toBe(999);
+    resolveStale!(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+    const stale = await stalePromise;
+    expect(stale?.volume24hUsd).toBe(999);
+    const after = await getGeckoPoolStats("OverlapPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(after?.volume24hUsd).toBe(999);
+  });
+
+  it("ignores non-solana/unrequested ids and pools without usable reserve", () => {
+    const parsed = parseGeckoPoolsStats(
+      {
+        data: [
+          multiPool("PoolA", "1000"),
+          { id: "eth_0xabc", attributes: multiPool("PoolA", "1000").attributes },
+          multiPool("PoolNoReserve", "1000"),
+        ].map((row) =>
+          row.id === "solana_PoolNoReserve"
+            ? { ...row, attributes: { ...row.attributes, reserve_in_usd: "0" } }
+            : row,
+        ),
+      },
+      { PoolA: 0.5 },
+    );
+    expect([...parsed.keys()]).toEqual(["PoolA"]);
+    expect(parsed.get("PoolA")?.fees24hUsd).toBeCloseTo(500);
+  });
+
+  it("revalidates with If-None-Match and serves cached stats on HTTP 304", async () => {
+    let nowMs = 2_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    const inits: Array<RequestInit | undefined> = [];
+    const fetchImpl: FetchLike = (_input, init) => {
+      inits.push(init);
+      if (inits.length === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify(LIVE_RESPONSE), {
+            status: 200,
+            headers: { ETag: '"gecko-v1"' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 304, headers: { ETag: '"gecko-v1"' } }));
+    };
+    const first = await getGeckoPoolStats("GeckoEtagPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    nowMs += 300_001;
+    const second = await getGeckoPoolStats("GeckoEtagPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(inits).toHaveLength(2);
+    expect(new Headers(inits[1]?.headers).get("if-none-match")).toBe('"gecko-v1"');
+    expect(second).toEqual(first);
+  });
+
+  it("serves cached multi-pool stats on a 304 after TTL expiry", async () => {
+    let nowMs = 3_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    const urls: string[] = [];
+    const inits: Array<RequestInit | undefined> = [];
+    const fetchImpl: FetchLike = (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      urls.push(url);
+      inits.push(init);
+      if (urls.length === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ data: [multiPool("MultiEtag", "5000")] }), {
+            status: 200,
+            headers: { ETag: '"gecko-multi-v1"' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(null, { status: 304, headers: { ETag: '"gecko-multi-v1"' } }),
+      );
+    };
+    const first = await getGeckoPoolsStats(["MultiEtag"], { fetchImpl });
+    nowMs += 300_001;
+    const second = await getGeckoPoolsStats(["MultiEtag"], { fetchImpl });
+    expect(urls).toHaveLength(2);
+    expect(new Headers(inits[1]?.headers).get("if-none-match")).toBe('"gecko-multi-v1"');
+    expect(first.get("MultiEtag")?.volume24hUsd).toBe(5_000);
+    expect(second.get("MultiEtag")?.volume24hUsd).toBe(5_000);
   });
 });
 

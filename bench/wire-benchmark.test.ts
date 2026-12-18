@@ -324,16 +324,28 @@ function rpcInfo(bodyText: string) {
   }
 }
 
-function responseSpecFor(url: URL, method: string, bodyText: string): ResponseSpec {
-  if (url.hostname === DATAPI_HOST) {
-    if (url.pathname === "/pools") {
-      const pageSize = Number(url.searchParams.get("page_size"));
-      return universePageSpec(Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 195);
-    }
+function datapiResponseSpec(url: URL): ResponseSpec {
+  if (url.pathname !== "/pools") {
     return brSpec(
       MEASURED.datapiDetailDecoded,
       MEASURED.datapiDetailWire / MEASURED.datapiDetailDecoded,
     );
+  }
+  // BR28: `filter_by=pool_address=[a,b,...]` batch detail request returns
+  // one list-schema row per requested pool, not a full page.
+  const filter = url.searchParams.get("filter_by") ?? "";
+  const batchMatch = /pool_address=\[([^\]]*)\]/.exec(filter);
+  if (batchMatch !== null) {
+    const rows = batchMatch[1]!.split(",").filter((entry) => entry.length > 0).length;
+    return universePageSpec(Math.max(rows, 1));
+  }
+  const pageSize = Number(url.searchParams.get("page_size"));
+  return universePageSpec(Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 195);
+}
+
+function responseSpecFor(url: URL, method: string, bodyText: string): ResponseSpec {
+  if (url.hostname === DATAPI_HOST) {
+    return datapiResponseSpec(url);
   }
   if (url.hostname === JUPITER_HOST) {
     return jupiterSpecFor(url.pathname, url.searchParams);
@@ -661,7 +673,7 @@ async function simulateCycle(
   }
 }
 
-// ─── Post-BR19/20/21/22/23/24/25/27 optimized pipeline simulation ──────────
+// ─── Post-BR19/20/21/22/23/24/25/27/28 optimized pipeline simulation ───────
 // Models the actual production RPC/HTTP shapes after the BR stack:
 //   • BR19/21: one batched 6 B active-slice getMultipleAccounts per cycle and
 //     cached immutable bin prices (cold 144 B active-slot slice only once).
@@ -674,6 +686,8 @@ async function simulateCycle(
 //   • BR27: confirmations are bounded HTTP getSignatureStatuses (no unmetered
 //     wss:// handshakes); steady-state scan cycles without transactions have
 //     zero confirmation bytes on both sides, so the fixture adds none.
+//   • BR28: held/detail pool stats arrive in one `filter_by=pool_address=[…]`
+//     list-schema batch per cycle, serving the per-pool cache reads for free.
 
 function isOptimizedPreRpcRejected(profile: ProfileFixture, poolIndex: number): boolean {
   // Held/detail pools are never positionless; reject ~1/7 of the rest.
@@ -790,6 +804,21 @@ async function simulateOptimizedTokenRiskRefresh(profile: ProfileFixture): Promi
   }
 }
 
+function optimizedDetailBatchUrl(profile: ProfileFixture): string {
+  const addresses = Array.from({ length: profile.detailPools }, (_, index) => poolAddress(index));
+  return (
+    `https://${DATAPI_HOST}/pools?page=1&page_size=100` +
+    `&filter_by=pool_address=[${addresses.join(",")}]`
+  );
+}
+
+async function simulateOptimizedDetailBatch(profile: ProfileFixture): Promise<void> {
+  if (profile.detailPools === 0) return;
+  // BR28: one batched detail fetch warms the per-pool stats cache for every
+  // held/detail pool before the sequential scan loop.
+  await meteredFetch(optimizedDetailBatchUrl(profile));
+}
+
 async function simulateOptimizedPoolCycle(
   target: ExpectedAccounting,
   profile: ProfileFixture,
@@ -803,11 +832,9 @@ async function simulateOptimizedPoolCycle(
     return;
   }
   await simulateOptimizedPoolRpc(target, poolIndex, cycle);
-  if (poolIndex < profile.detailPools) {
-    await meteredFetch(`https://${DATAPI_HOST}/pools/${poolAddress(poolIndex)}`);
-  } else {
-    await meteredCacheHit(target, DATAPI_HOST);
-  }
+  // BR28: detail pools were prefetched in one batch above (cache hit here);
+  // positionless pools reuse the fresh discovery row.
+  await meteredCacheHit(target, DATAPI_HOST);
   if (profile.livePositions > 0 && poolIndex < profile.livePositions) {
     await meteredCacheHit(target, JUPITER_HOST);
   } else {
@@ -845,6 +872,7 @@ async function simulateOptimizedCycle(
   }
   await meteredFetch("http://127.0.0.1:18793/status");
   await simulateOptimizedPrefetch(profile);
+  await simulateOptimizedDetailBatch(profile);
   for (let poolIndex = 0; poolIndex < profile.pools; poolIndex += 1) {
     await simulateOptimizedPoolCycle(target, profile, poolIndex, cycle);
   }
@@ -1027,7 +1055,7 @@ function printComponentTable(
 ): void {
   const componentOrder = [DATAPI_HOST, RPC_HOST, JUPITER_HOST, GOPLUS_HOST, GECKO_HOST];
   console.log(
-    `\n=== ${variant === "baseline" ? "BR18 wire baseline" : "post-BR19..27 optimized wire"} — ${profile.name} (${profile.pools} pools, ` +
+    `\n=== ${variant === "baseline" ? "BR18 wire baseline" : "post-BR19..28 optimized wire"} — ${profile.name} (${profile.pools} pools, ` +
       `${profile.livePositions} live positions, ${profile.atas} ATAs, ` +
       `${SIM_CYCLES}-cycle fixture @ ${CYCLES_PER_DAY} cycles/day) ===`,
   );
@@ -1147,7 +1175,7 @@ function printComparisonTable(
   console.log(
     pad("metric", 28) +
       padLeft("pre-BR18 baseline", 18) +
-      padLeft("post-BR19..27", 16) +
+      padLeft("post-BR19..28", 16) +
       padLeft("delta", 14),
   );
   console.log(
@@ -1238,7 +1266,7 @@ function assertHostWireReduced(
   expect(after ?? 0).toBeLessThan(before ?? 0);
 }
 
-describe("BR wire reduction proof (pre-BR18 baseline vs post-BR19/20/21/22/23/24/25/27)", () => {
+describe("BR wire reduction proof (pre-BR18 baseline vs post-BR19/20/21/22/23/24/25/27/28)", () => {
   for (const profile of PROFILES) {
     it(`${profile.name}: total external wire bytes drop by >=50%`, async () => {
       const baseline = await runProfile(profile, "baseline");
