@@ -2,11 +2,11 @@
  * End-to-end golden test: spawn the real CLI (`prism backtest` synthetic,
  * fixed seed) as a subprocess and verify the full path — CLI parsing →
  * ops/backtest synthetic generation → replay kernel → report — produces a
- * repeatable, byte-stable result.
+ * repeatable, structurally equal result.
  *
  * The verifiable artifact is the runtime copy written to
  * `bench/tmp-e2e/backtest-seed42.json` plus explicit value assertions and a
- * byte-identical repeatability check.
+ * structurally equal results check across repeat runs.
  */
 import { describe, it, expect } from "vitest";
 import fs from "fs";
@@ -125,7 +125,7 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     const artifact = `${JSON.stringify(first.rows, null, 2)}\n`;
     fs.writeFileSync(path.join(ARTIFACT_DIR, "backtest-seed42.json"), artifact);
 
-    // Repeatability: a second seeded run is byte-identical.
+    // Repeatability: a second seeded run produces structurally equal results.
     const second = runSeededBacktest();
     expect(second.exitCode).toBe(0);
     expect(second.rows).toEqual(first.rows);

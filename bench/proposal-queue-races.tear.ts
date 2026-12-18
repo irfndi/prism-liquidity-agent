@@ -69,6 +69,7 @@ function makeProposal(
   now: number,
   freshness: Freshness,
 ): AgentProposal {
+  const proposedAt = freshness === "stale" ? now - STALE_MS - 5_000 : now;
   return {
     proposalId: id,
     source: "cli",
@@ -77,8 +78,8 @@ function makeProposal(
     confidence: 0.8,
     positionSizeUsd: 100,
     reasoning: "tear queue race",
-    proposedAt: freshness === "stale" ? now - STALE_MS - 5_000 : now,
-    expiresAt: freshness === "stale" ? now - 1_000 : now + 10_000,
+    proposedAt,
+    expiresAt: freshness === "stale" ? proposedAt - 1_000 : now + 10_000,
     status: "pending",
   };
 }
@@ -95,6 +96,7 @@ const queueHost = host<AppState, Act, Reply, Snap>({
   act: async (app, action) => {
     if (action.op === "advance") {
       app.now += action.byMs;
+      app.lastOutcome = null;
       return { op: "advance" };
     }
     if (action.op === "prune") {
@@ -257,7 +259,11 @@ function assertStaleApprovalUnmutated(lastOutcome: Outcome, byId: ProposalById):
 function assertOutcomeConsistency(snap: Snap, byId: ProposalById, activeCount: number): void {
   const { lastOutcome, proposals } = snap;
   if (lastOutcome === null) return;
-  if (lastOutcome.status === "approved_exists") {
+  if (
+    lastOutcome.op === "enqueue" &&
+    lastOutcome.status === "rejected" &&
+    lastOutcome.reason === "approved_exists"
+  ) {
     assert(
       proposals.some((p) => p.poolAddress === lastOutcome.pool && p.status === "approved"),
       "approved-exists-keeps-approved-row",
@@ -267,7 +273,11 @@ function assertOutcomeConsistency(snap: Snap, byId: ProposalById, activeCount: n
     assertReplacedRowsDeleted(lastOutcome, byId);
   } else if (lastOutcome.status === "stale") {
     assertStaleApprovalUnmutated(lastOutcome, byId);
-  } else if (lastOutcome.status === "queue_full") {
+  } else if (
+    lastOutcome.op === "enqueue" &&
+    lastOutcome.status === "rejected" &&
+    lastOutcome.reason === "queue_full"
+  ) {
     assert(
       activeCount >= MAX_QUEUE,
       "queue-full-only-at-capacity",

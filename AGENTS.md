@@ -489,7 +489,7 @@ isolated, read-only data path and are never added to `marketScanPools`,
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.
 - Notable suites beyond the unit/property bulk: `bench/e2e-backtest.test.ts` spawns the real
-  CLI (seeded synthetic backtest), checks explicit values and byte-identical repeatability, and
+  CLI (seeded synthetic backtest), checks explicit values and structurally equal results across repeat runs, and
   writes a runtime artifact in `bench/tmp-e2e/`; `bench/e2e-multi-cycle-restart.test.ts` runs
   real multi-cycle restart/settlement persistence against a file-backed SQLite DB;
   `bench/pnl-cycle-audit.test.ts` covers the per-cycle ledger invariant; `bench/launch-helpers.test.ts`

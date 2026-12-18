@@ -202,6 +202,7 @@ const BASELINE_TESTS: ReadonlyArray<string> = [
   "bench/ta-exhaustion.test.ts",
   "bench/proposals-db.test.ts",
   "bench/multi-position.test.ts",
+  "bench/property-invariants-and-api-fuzz.test.ts",
 ];
 
 interface RunOutcome {

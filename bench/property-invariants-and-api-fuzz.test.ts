@@ -724,28 +724,32 @@ describe("property: external API parsers fail closed on arbitrary/malformed payl
           expect([true, false, null]).toContain(signal.isVerified);
         }
 
+        let rows: Awaited<ReturnType<typeof fetchEnhancedTransactions>> = [];
+        let requestFailed = false;
         try {
-          const rows = await fetchEnhancedTransactions({
+          rows = await fetchEnhancedTransactions({
             enhancedHost: "api-mainnet.helius-rpc.com",
             apiKey: "fuzz-key",
             signatures: [SIGNATURE],
             fetchImpl: async () => makeResponse(),
           });
-          expect(Array.isArray(rows)).toBe(true);
-          for (const row of rows) {
-            expect(row.signature).toBeTypeOf("string");
-            expect(Number.isFinite(row.timestampMs)).toBe(true);
-            expect(row.feeLamports).toBeTypeOf("bigint");
-            for (const transfer of row.nativeTransfers) {
-              expect(transfer.amountLamports).toBeTypeOf("bigint");
-            }
-            for (const transfer of row.tokenTransfers) {
-              expect(transfer.amountAtomic).toBeTypeOf("bigint");
-              expect(Number.isInteger(transfer.decimals)).toBe(true);
-            }
-          }
         } catch (error) {
+          requestFailed = true;
           expect(error).toBeInstanceOf(Error);
+        }
+        if (requestFailed) return;
+        expect(Array.isArray(rows)).toBe(true);
+        for (const row of rows) {
+          expect(row.signature).toBeTypeOf("string");
+          expect(Number.isFinite(row.timestampMs)).toBe(true);
+          expect(row.feeLamports).toBeTypeOf("bigint");
+          for (const transfer of row.nativeTransfers) {
+            expect(transfer.amountLamports).toBeTypeOf("bigint");
+          }
+          for (const transfer of row.tokenTransfers) {
+            expect(transfer.amountAtomic).toBeTypeOf("bigint");
+            expect(Number.isInteger(transfer.decimals)).toBe(true);
+          }
         }
       }),
       { numRuns: 40 },

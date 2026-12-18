@@ -364,14 +364,10 @@ function rotationArmTimeInRangeOk(arm: RotationArmMetadata): boolean {
   );
 }
 
-/**
- * G2 rotation-arm validity: the incumbent EXIT executes only while its arm is
- * fresh AND the runner still qualifies (measured APR at/above the floor, and
- * any captured time-in-range fraction is positive).
- */
-export function isRotationArmValid(input: RotationArmValidityInput): boolean {
-  const arm = parseRotationArm(input.raw);
-  if (arm === null) return false;
+function rotationArmPassesRunnerGate(
+  arm: RotationArmMetadata,
+  input: RotationArmValidityInput,
+): boolean {
   const armFresh = input.nowMs - arm.at < (input.armTtlMs ?? 1_800_000);
   const runnerStats = input.poolAprByAddress?.get(arm.runner);
   const runnerApr = runnerStats?.feeAprPct ?? 0;
@@ -381,4 +377,14 @@ export function isRotationArmValid(input: RotationArmValidityInput): boolean {
     runnerApr >= (input.runnerMinFeeApr ?? 500) &&
     rotationArmTimeInRangeOk(arm)
   );
+}
+
+/**
+ * G2 rotation-arm validity: the incumbent EXIT executes only while its arm is
+ * fresh AND the runner still qualifies (measured APR at/above the floor, and
+ * any captured time-in-range fraction is positive).
+ */
+export function isRotationArmValid(input: RotationArmValidityInput): boolean {
+  const arm = parseRotationArm(input.raw);
+  return arm !== null && rotationArmPassesRunnerGate(arm, input);
 }

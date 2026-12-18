@@ -61,6 +61,8 @@ interface LastRotation {
   readonly executed: boolean;
   readonly canceled: boolean;
   readonly armRawAfter: string | null;
+  readonly preset: ArmPreset | null;
+  readonly armAt: number | null;
   readonly positionOpenAfter: boolean;
   readonly now: number;
 }
@@ -77,6 +79,8 @@ interface AppState {
   cooldownUntil: number;
   cooldownReason: string | null;
   armRaw: string | null;
+  armPreset: ArmPreset | null;
+  armAt: number | null;
   armApr: number;
   armMeasured: boolean;
   positionOpen: boolean;
@@ -101,28 +105,34 @@ interface Snap {
 
 function applyArmPreset(app: AppState, preset: ArmPreset): void {
   app.positionOpen = true;
+  app.armPreset = preset;
   switch (preset) {
     case "freshQualified":
-      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.now - 1_000 });
+      app.armAt = app.now - 1_000;
+      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.armAt });
       app.armApr = 1_000;
       app.armMeasured = true;
       break;
     case "staleQualified":
-      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.now - ARM_TTL_MS - 1 });
+      app.armAt = app.now - ARM_TTL_MS - 1;
+      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.armAt });
       app.armApr = 1_000;
       app.armMeasured = true;
       break;
     case "freshLowApr":
-      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.now - 1_000 });
+      app.armAt = app.now - 1_000;
+      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.armAt });
       app.armApr = 100;
       app.armMeasured = true;
       break;
     case "freshUnmeasured":
-      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.now - 1_000 });
+      app.armAt = app.now - 1_000;
+      app.armRaw = JSON.stringify({ runner: RUNNER_POOL, at: app.armAt });
       app.armApr = 1_000;
       app.armMeasured = false;
       break;
     case "malformed":
+      app.armAt = app.now - 1_000;
       app.armRaw = "{not-json";
       app.armApr = 1_000;
       app.armMeasured = true;
@@ -137,6 +147,8 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
     cooldownUntil: 0,
     cooldownReason: null,
     armRaw: null,
+    armPreset: null,
+    armAt: null,
     armApr: 0,
     armMeasured: true,
     positionOpen: false,
@@ -171,7 +183,11 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
           ]),
           runnerMinFeeApr: RUNNER_MIN_APR,
         });
+      const preset = app.armPreset;
+      const armAt = app.armAt;
       app.armRaw = null;
+      app.armPreset = null;
+      app.armAt = null;
       if (valid) {
         app.positionOpen = false;
         app.rotationExecutions += 1;
@@ -180,6 +196,8 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
         executed: valid,
         canceled: !valid,
         armRawAfter: app.armRaw,
+        preset,
+        armAt,
         positionOpenAfter: app.positionOpen,
         now: app.now,
       };
@@ -222,6 +240,41 @@ const rotationHost = host<AppState, Act, Reply, Snap>({
   }),
 });
 
+function assertRotationConsistency(snap: Snap): void {
+  if (snap.lastRotation === null) return;
+  const rotation = snap.lastRotation;
+  assert(
+    rotation.armRawAfter === null && rotation.executed !== rotation.canceled,
+    "rotation-arm-cleared-and-terminal-outcome",
+    JSON.stringify(rotation),
+  );
+  const fresh = rotation.armAt !== null && rotation.now - rotation.armAt < ARM_TTL_MS;
+  const expectedExecuted = rotation.preset === "freshQualified" && fresh;
+  assert(
+    rotation.executed === expectedExecuted && rotation.canceled === !expectedExecuted,
+    "rotation-validity-matches-freshness-and-qualification",
+    JSON.stringify(rotation),
+  );
+  if (expectedExecuted) {
+    assert(
+      !rotation.positionOpenAfter,
+      "executed-rotation-closes-incumbent",
+      `positionOpenAfter=${rotation.positionOpenAfter}`,
+    );
+    assert(
+      snap.rotationExecutions >= 1,
+      "execution-count-positive",
+      `executions=${snap.rotationExecutions}`,
+    );
+  } else {
+    assert(
+      rotation.positionOpenAfter,
+      "canceled-rotation-preserves-incumbent",
+      `positionOpenAfter=${rotation.positionOpenAfter}`,
+    );
+  }
+}
+
 export default test<Act, undefined, { rotation: typeof rotationHost }>({
   id: "oor-cooldown-rotation-escalation-density-arm-ttl",
   description:
@@ -238,6 +291,7 @@ export default test<Act, undefined, { rotation: typeof rotationHost }>({
       choice<Act>({ op: "exit", trigger: "low-yield", density: "null" }, 2),
       choice<Act>({ op: "exit", trigger: "low-yield", density: "nan" }, 1),
       choice<Act>({ op: "enterAttempt" }, 3),
+      choice<Act>({ op: "advance", byMs: 10 * 60_000 }, 2),
       choice<Act>({ op: "advance", byMs: HOUR }, 2),
       choice<Act>({ op: "advance", byMs: 13 * HOUR }, 2),
       choice<Act>({ op: "armRotation", preset: "freshQualified" }, 3),
@@ -304,31 +358,6 @@ export default test<Act, undefined, { rotation: typeof rotationHost }>({
         `now=${attempt.now} cooldownUntil=${attempt.cooldownUntil} blocked=${attempt.blocked}`,
       );
     }
-    if (snap.lastRotation !== null) {
-      const rotation = snap.lastRotation;
-      assert(
-        rotation.armRawAfter === null && rotation.executed !== rotation.canceled,
-        "rotation-arm-cleared-and-terminal-outcome",
-        JSON.stringify(rotation),
-      );
-      if (rotation.executed) {
-        assert(
-          !rotation.positionOpenAfter,
-          "executed-rotation-closes-incumbent",
-          `positionOpenAfter=${rotation.positionOpenAfter}`,
-        );
-        assert(
-          snap.rotationExecutions >= 1,
-          "execution-count-positive",
-          `executions=${snap.rotationExecutions}`,
-        );
-      } else {
-        assert(
-          rotation.positionOpenAfter,
-          "canceled-rotation-preserves-incumbent",
-          `positionOpenAfter=${rotation.positionOpenAfter}`,
-        );
-      }
-    }
+    assertRotationConsistency(snap);
   },
 });
