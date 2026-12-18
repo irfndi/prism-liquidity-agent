@@ -764,6 +764,10 @@ function baseStats(): MeteoraPoolStats {
     tokenYVerified: true,
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
+    tokenXMint: SAMPLE_POOL_RESPONSE.token_x.address,
+    tokenYMint: SAMPLE_POOL_RESPONSE.token_y.address,
+    tokenXDecimals: 9,
+    tokenYDecimals: 6,
     tokenXPriceUsd: 150,
     tokenYPriceUsd: 1,
   };

@@ -227,6 +227,65 @@ describe("goplus-token-security", () => {
     expect(securityCalls).toBe(1);
   });
 
+  it("(8b) huge unused holder arrays are ignored; only the risk flags decide", async () => {
+    const holders = Array.from({ length: 60 }, (_, i) => ({
+      address: `Holder${i}111111111111111111111111111111111`,
+      tag: "",
+      is_contract: 0,
+      balance: "123456789",
+      percent: "0.01",
+      is_locked: 0,
+    }));
+    const payload = JSON.stringify({
+      result: {
+        [USDC_MINT]: {
+          none_transferable: "1",
+          closable: { status: "0" },
+          balance_mutable_authority: { status: "0" },
+          freezable: { status: "1" },
+          mintable: { status: "0" },
+          transfer_hook: [],
+          trusted_token: 0,
+          holders,
+          lp_holders: holders,
+        },
+      },
+    });
+    const result = await consultGoPlusTokenSecurity([USDC_MINT], CONFIG, {
+      fetchImpl: async (input) => {
+        // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+        const url = String(input as unknown);
+        if (url.includes("/api/v1/token")) {
+          return new Response(
+            JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }),
+            {
+              status: 200,
+            },
+          );
+        }
+        return new Response(payload, { status: 200 });
+      },
+    });
+    expect(result.get(USDC_MINT)?.noneTransferable).toBe(true);
+    expect(result.get(USDC_MINT)?.trusted).toBe(false);
+  });
+
+  it("(8c) stale hard-risk signals survive a failed refresh after the 30-minute TTL (fail-open)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await consultGoPlusTokenSecurity([USDC_MINT], CONFIG, {
+        fetchImpl: goPlusFetch({ [USDC_MINT]: { none_transferable: "1" } }),
+      });
+      vi.setSystemTime(Date.now() + 31 * 60_000);
+      const stale = await consultGoPlusTokenSecurity([USDC_MINT], CONFIG, {
+        fetchImpl: failFetch(),
+      });
+      expect(stale.get(USDC_MINT)?.noneTransferable).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("(9) the cached access token is reused before expiry and re-fetched after", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

@@ -291,9 +291,10 @@ import {
 } from "./services.js";
 import {
   MeteoraDatapiLive,
-  datapiStatsFromDiscovered,
+  datapiTokenMetadataHints,
   enrichPoolWithDatapi,
 } from "./meteora-datapi-service.js";
+import { DiscoveredStatsCache } from "./discovered-stats-cache.js";
 import { GeckoTerminalLive, enrichPoolFromGecko } from "./gecko-terminal-service.js";
 import { DexScreenerLive } from "./dexscreener-service.js";
 import {
@@ -333,6 +334,8 @@ import { evaluateFallenAngelDiscovery } from "./fallen-angel-discovery.js";
 import { identifyAssetMint } from "./fallen-angel-service.js";
 import { buildTpLadder, evaluateTpLadder, parseTpLadder, serializeTpLadder } from "./tp-ladder.js";
 import {
+  DEFAULT_HOURLY_OHLCV_LIMIT,
+  DEFAULT_MINUTE_OHLCV_LIMIT,
   aggregateGeckoOhlcvBars,
   getGeckoPoolOhlcv,
   normalizeGeckoOhlcvToPoolPrice,
@@ -8820,14 +8823,11 @@ export const program = Effect.gen(function* () {
   // AX-PERF: address index over marketRankedPools, rebuilt at each refresh
   // assignment — runnerExemptMintSet previously linear-scanned per pool.
   let marketRankedByAddress = new Map<string, MarketPoolRank>();
-  // BR7: universe-row stats cache for per-pool detail reuse (positionless
-  // pools only — see resolvePoolStats). Rebuilt on each successful refresh;
-  // entries carry the refresh timestamp so reuse is age-bounded and the
-  // runner ring can dedupe by print time.
-  const universeStatsByAddress = new Map<
-    string,
-    { readonly stats: MeteoraPoolStats; readonly fetchedAtMs: number }
-  >();
+  // BR7/BR22: discovery-row stats cache shared by the market universe and
+  // launch radar refreshes (positionless pools only — see resolvePoolStats).
+  // Entries carry the refresh timestamp + source-specific staleness bound so
+  // reuse is age-bounded and the runner ring can dedupe by print time.
+  const discoveredStatsCache = new DiscoveredStatsCache();
   let lastMarketRefreshAt = 0;
   // Raw merged size of the last successful universe fetch: a later fetch
   // merging at <50% of it is a partial-page-failure incident (the adapter
@@ -10602,13 +10602,12 @@ export const program = Effect.gen(function* () {
       if (shouldKeepLastUniverse(discovered.length)) return;
       lastUniverseFetchCount = discovered.length;
       // BR7: snapshot this print's rows for per-pool detail reuse.
-      universeStatsByAddress.clear();
-      for (const row of discovered) {
-        universeStatsByAddress.set(row.address, {
-          stats: datapiStatsFromDiscovered(row),
-          fetchedAtMs: now,
-        });
-      }
+      discoveredStatsCache.replaceSource(
+        "market",
+        discovered,
+        now,
+        config.marketScanRefreshIntervalMs ?? 1_800_000,
+      );
       const { ranked, rejected } = gateAndRankMarketPools(
         discovered,
         resolveMarketScanConfig(config),
@@ -10678,6 +10677,11 @@ export const program = Effect.gen(function* () {
         handleEmptyLaunchUniverse();
         return;
       }
+      // BR22: launch-radar rows are also Data API pool objects — cache them
+      // with the tight launch-refresh staleness bound so positionless launch
+      // pools reuse the row instead of issuing per-pool detail GETs every
+      // scan cycle. Held positions still bypass the cache and fetch fresh.
+      discoveredStatsCache.replaceSource("launch", discovered, now, intervalMs);
       const gateResult = gateAndRankLaunchPools(discovered, launchGateConfig(config, now));
       // The radar's observable answer to "why nothing admitted": top
       // rejection reasons with counts. A 100%-rejection universe is
@@ -12379,13 +12383,9 @@ export const program = Effect.gen(function* () {
    * runner-ring dedupe (null = fetched just now).
    */
   function shouldPreserveCachedBlacklist(
-    entry: { stats: MeteoraPoolStats; fetchedAtMs: number } | undefined,
+    entry: { readonly stats: MeteoraPoolStats } | undefined,
   ): boolean {
-    return (
-      entry !== undefined &&
-      entry.stats.isBlacklisted !== false &&
-      Date.now() - entry.fetchedAtMs < (config.marketScanRefreshIntervalMs ?? 1_800_000)
-    );
+    return entry !== undefined && entry.stats.isBlacklisted !== false;
   }
 
   function resolveDatapiStats(
@@ -12398,28 +12398,30 @@ export const program = Effect.gen(function* () {
       const hasTrackedPosition = [...trackedPositions.values()].some(
         (pos) => pos.poolAddress === poolAddress,
       );
-      const universeEntry = hasTrackedPosition
+      // Held positions always fetch fresh per-pool detail; positionless
+      // pools reuse a fresh discovery row within its source staleness bound.
+      const cachedEntry = hasTrackedPosition
         ? undefined
-        : universeStatsByAddress.get(poolAddress);
+        : discoveredStatsCache.getFresh(poolAddress, Date.now());
       // Completeness gate: a row without the 24h fee window is a partial
       // payload (schema drift or synthetic fixture) — detail-fetch instead
       // of synthesizing stats the gates would misread.
-      const reuseUniverseStats =
-        universeEntry !== undefined &&
-        universeEntry.stats.isBlacklisted === false &&
-        universeEntry.stats.feeTvlRatio24h !== null &&
-        Date.now() - universeEntry.fetchedAtMs < (config.marketScanRefreshIntervalMs ?? 1_800_000);
-      if (reuseUniverseStats) {
-        return { stats: universeEntry.stats, observedAtMs: universeEntry.fetchedAtMs };
+      const reuseCachedStats =
+        cachedEntry !== undefined &&
+        cachedEntry.stats.isBlacklisted === false &&
+        cachedEntry.stats.feeTvlRatio24h !== null;
+      if (reuseCachedStats) {
+        return { stats: cachedEntry.stats, observedAtMs: cachedEntry.fetchedAtMs };
       }
       const stats = yield* meteoraDatapi.getPoolData(poolAddress);
       // Failed refresh of a suspicious cached row (blacklist flag true or
       // unknown): preserve the cached verdict entry-blocking instead of
       // failing open to secondary stats. The caller treats cached verdicts
       // as non-terminal (no candidate quarantine) — a later successful
-      // detail response with explicit false clears the restriction.
-      if (stats === null && shouldPreserveCachedBlacklist(universeEntry)) {
-        return { stats: universeEntry!.stats, observedAtMs: universeEntry!.fetchedAtMs };
+      // detail response with explicit false clears the restriction. The
+      // entry is already inside its source staleness bound (getFresh).
+      if (stats === null && shouldPreserveCachedBlacklist(cachedEntry)) {
+        return { stats: cachedEntry!.stats, observedAtMs: cachedEntry!.fetchedAtMs };
       }
       return { stats, observedAtMs: null };
     });
@@ -12431,6 +12433,14 @@ export const program = Effect.gen(function* () {
       // check it FIRST so the adapter skips its reserve + price reads entirely.
       const { stats: datapiStats, observedAtMs: statsObservedAtMs } =
         yield* resolveDatapiStats(poolAddress);
+      // BR25b: hydrate the adapter token-metadata cache from the already-
+      // fetched Data API row (mint + symbol + decimals) before getPoolState
+      // resolves metadata, so known tokens skip DefiLlama/RPC single-mint
+      // probes. Missing/partial hints are ignored fail-open.
+      if (datapiStats !== null && adapter.hydrateTokenMetadata !== undefined) {
+        const hints = datapiTokenMetadataHints(datapiStats);
+        if (hints.length > 0) yield* adapter.hydrateTokenMetadata(hints);
+      }
       const rawPool = yield* adapter.getPoolState(
         poolAddress,
         datapiStats !== null ? { skipStats: true } : undefined,
@@ -15703,8 +15713,12 @@ export const program = Effect.gen(function* () {
           const daily = yield* loadTaSignal(true);
           const [hourly, minute] = yield* Effect.all(
             [
-              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "hour", limit: 60 })),
-              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "minute", limit: 500 })),
+              Effect.promise(() =>
+                loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
+              ),
+              Effect.promise(() =>
+                loadPoolPriceOhlcv({ timeframe: "minute", limit: DEFAULT_MINUTE_OHLCV_LIMIT }),
+              ),
             ],
             { concurrency: 2 },
           );
@@ -15730,8 +15744,12 @@ export const program = Effect.gen(function* () {
           const dailySignal = yield* loadTaSignal(true);
           const [hourly, minute] = yield* Effect.all(
             [
-              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "hour", limit: 60 })),
-              Effect.promise(() => loadPoolPriceOhlcv({ timeframe: "minute", limit: 500 })),
+              Effect.promise(() =>
+                loadPoolPriceOhlcv({ timeframe: "hour", limit: DEFAULT_HOURLY_OHLCV_LIMIT }),
+              ),
+              Effect.promise(() =>
+                loadPoolPriceOhlcv({ timeframe: "minute", limit: DEFAULT_MINUTE_OHLCV_LIMIT }),
+              ),
             ],
             { concurrency: 2 },
           );

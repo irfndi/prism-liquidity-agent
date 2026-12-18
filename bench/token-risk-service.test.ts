@@ -516,4 +516,89 @@ describe("token-risk-service", () => {
     );
     expect(calls).toBe(0);
   });
+
+  it("(20) BR24 prefetch warms Jupiter only — GoPlus stays lazy until the gate consult, then applies hard risk", async () => {
+    const counter: EchoCounter = { calls: 0, queries: [] };
+    const jupiterFetch = echoFetch(counter);
+    let goPlusTokenCalls = 0;
+    let goPlusSecurityCalls = 0;
+    const goPlusFetch: FetchLike = async (input) => {
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      const url = String(input as unknown);
+      if (url.includes("/api/v1/token")) {
+        goPlusTokenCalls += 1;
+        return new Response(JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }), {
+          status: 200,
+        });
+      }
+      goPlusSecurityCalls += 1;
+      return new Response(
+        JSON.stringify({ result: { [USDC_MINT]: { closable: { status: "1" } } } }),
+        { status: 200 },
+      );
+    };
+    const config: TokenRiskConfigLike = {
+      ...ENABLED,
+      goPlusApiKey: "app-key",
+      goPlusApiSecret: "app-secret",
+      goPlusTokenRiskEnabled: true,
+      goPlusTokenRiskCacheTtlMin: 30,
+    };
+
+    await prefetchTokenRisks([USDC_MINT], config, {
+      fetchImpl: jupiterFetch,
+      goPlusFetchImpl: goPlusFetch,
+    });
+    expect(counter.calls).toBe(1);
+    expect(goPlusTokenCalls).toBe(0);
+    expect(goPlusSecurityCalls).toBe(0);
+
+    // The gate consult reuses the prefetched Jupiter cache (zero extra
+    // Jupiter fetch) and queries GoPlus lazily for the first time.
+    const gateResult = await consultTokenRisks([USDC_MINT], config, {
+      fetchImpl: failFetch(),
+      goPlusFetchImpl: goPlusFetch,
+    });
+    expect(counter.calls).toBe(1);
+    expect(goPlusTokenCalls).toBe(1);
+    expect(goPlusSecurityCalls).toBe(1);
+    expect(gateResult.get(USDC_MINT)?.isVerified).toBe(true);
+    expect(gateResult.get(USDC_MINT)?.goPlusHardRisk).toBe(
+      "closable program (assets can be eliminated)",
+    );
+
+    // Same 30-minute GoPlus cache: a second consult performs zero new calls.
+    await consultTokenRisks([USDC_MINT], config, {
+      fetchImpl: failFetch(),
+      goPlusFetchImpl: goPlusFetch,
+    });
+    expect(counter.calls).toBe(1);
+    expect(goPlusTokenCalls).toBe(1);
+    expect(goPlusSecurityCalls).toBe(1);
+  });
+
+  it("(21) BR24 prefetch with Jupiter disabled performs zero Jupiter AND zero GoPlus fetches", async () => {
+    let jupiterCalls = 0;
+    let goPlusCalls = 0;
+    const jupiterFetch: FetchLike = async () => {
+      jupiterCalls += 1;
+      return new Response("[]", { status: 200 });
+    };
+    const goPlusFetch: FetchLike = async () => {
+      goPlusCalls += 1;
+      return new Response(JSON.stringify({ result: {} }), { status: 200 });
+    };
+    await prefetchTokenRisks(
+      [USDC_MINT],
+      {
+        jupiterTokenRiskEnabled: false,
+        goPlusApiKey: "app-key",
+        goPlusApiSecret: "app-secret",
+        goPlusTokenRiskEnabled: true,
+      },
+      { fetchImpl: jupiterFetch, goPlusFetchImpl: goPlusFetch },
+    );
+    expect(jupiterCalls).toBe(0);
+    expect(goPlusCalls).toBe(0);
+  });
 });

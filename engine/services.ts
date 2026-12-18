@@ -101,6 +101,10 @@ export interface DiscoveredPool {
   // safety screen (blacklist/freeze/token-risk overlay) still runs on ENTER.
   readonly tokenXSymbol?: string;
   readonly tokenYSymbol?: string;
+  /** Token decimals from the list payload; optional so legacy fixtures keep
+   *  compiling. Used to hydrate the adapter metadata cache without probes. */
+  readonly tokenXDecimals?: number;
+  readonly tokenYDecimals?: number;
   readonly tokenXVerified?: boolean;
   readonly tokenYVerified?: boolean;
   readonly tokenXFreezeDisabled?: boolean;
@@ -179,6 +183,13 @@ export interface WalletValuationSnapshot {
   readonly solPriceUsd: number | null;
 }
 
+/** One token-metadata hint derived from a Data API pool row. */
+export interface TokenMetadataHint {
+  readonly mint: string;
+  readonly symbol: string;
+  readonly decimals: number;
+}
+
 export interface AdapterApi {
   readonly hasWallet: () => boolean;
   readonly getWalletAddress: () => string | null;
@@ -221,6 +232,15 @@ export interface AdapterApi {
    * of 1 (no-op).
    */
   readonly getPriceScale?: (poolAddress: string) => Effect.Effect<number, Error>;
+  /**
+   * Hydrate the adapter token-metadata cache from already-fetched Meteora
+   * Data API rows (`symbol` + `decimals`). Known mints then resolve through
+   * the cache and skip DefiLlama/RPC single-mint metadata probes. Optional so
+   * legacy test doubles stay valid; invalid entries are ignored fail-open.
+   */
+  readonly hydrateTokenMetadata?: (
+    entries: ReadonlyArray<TokenMetadataHint>,
+  ) => Effect.Effect<void, never>;
   /**
    * Fetch the top-N pages (1000 pools each) of the TVL-ranked Meteora
    * universe in ONE call — the market-scan universe refresh. Unlike the
@@ -848,6 +868,13 @@ export interface MeteoraPoolStats {
    *  on PoolState. Required: both production constructors always set them. */
   readonly tokenXSymbol: string | null;
   readonly tokenYSymbol: string | null;
+  /** Data API token mint addresses (`token_x/y.address`); null when omitted. */
+  readonly tokenXMint: string | null;
+  readonly tokenYMint: string | null;
+  /** Data API token decimals (`token_x/y.decimals`); null when omitted or
+   *  invalid. Consumed to hydrate the adapter token-metadata cache. */
+  readonly tokenXDecimals: number | null;
+  readonly tokenYDecimals: number | null;
   /** Per-token USD prices (`token_x/y.price`, #325); null when the payload
    *  omits them or they are not finite-positive. The Y price is the quote
    *  price paper marks convert with. Required: both production constructors

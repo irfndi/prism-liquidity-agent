@@ -2,12 +2,15 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
 import {
   MeteoraDatapiLive,
+  datapiStatsFromDiscovered,
+  datapiTokenMetadataHints,
   enrichPoolWithDatapi,
   parseMeteoraPoolStats,
+  readTokenDecimals,
 } from "../engine/meteora-datapi-service.js";
 import { MeteoraDatapiService } from "../engine/services.js";
 import { ConfigService } from "../engine/config-service.js";
-import { defaultAppConfig, makePool, mockFetch } from "./helpers.js";
+import { defaultAppConfig, makeDatapiStats, makePool, mockFetch } from "./helpers.js";
 
 const SAMPLE_POOL_RESPONSE = {
   address: "PoolABC111",
@@ -15,6 +18,7 @@ const SAMPLE_POOL_RESPONSE = {
   token_x: {
     address: "So11111111111111111111111111111111111111112",
     symbol: "SOL",
+    decimals: 9,
     price: 151.25,
     freeze_authority_disabled: true,
     is_verified: false,
@@ -22,6 +26,7 @@ const SAMPLE_POOL_RESPONSE = {
   token_y: {
     address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     symbol: "USDC",
+    decimals: 6,
     price: 1,
     freeze_authority_disabled: false,
     is_verified: true,
@@ -88,6 +93,10 @@ describe("MeteoraDatapiService", () => {
       expect(stats!.tokenYVerified).toBe(true);
       expect(stats!.tokenXPriceUsd).toBeCloseTo(151.25);
       expect(stats!.tokenYPriceUsd).toBe(1);
+      expect(stats!.tokenXMint).toBe(SAMPLE_POOL_RESPONSE.token_x.address);
+      expect(stats!.tokenYMint).toBe(SAMPLE_POOL_RESPONSE.token_y.address);
+      expect(stats!.tokenXDecimals).toBe(9);
+      expect(stats!.tokenYDecimals).toBe(6);
     } finally {
       restore();
     }
@@ -319,6 +328,10 @@ describe("enrichPoolWithDatapi", () => {
       tokenYVerified: true,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      tokenXMint: SAMPLE_POOL_RESPONSE.token_x.address,
+      tokenYMint: SAMPLE_POOL_RESPONSE.token_y.address,
+      tokenXDecimals: 9,
+      tokenYDecimals: 6,
       tokenXPriceUsd: 151.25,
       tokenYPriceUsd: 1,
     });
@@ -399,5 +412,73 @@ describe("enrichPoolWithDatapi", () => {
       token_x: { address: FAUCAT_MINT, symbol: "  FAUCAT " },
     });
     expect(padded?.tokenXSymbol).toBe("FAUCAT");
+  });
+});
+
+describe("Data API token metadata hydration (BR25b)", () => {
+  it("extracts complete mint/symbol/decimals hints from detail stats", () => {
+    const stats = parseMeteoraPoolStats(SAMPLE_POOL_RESPONSE);
+    expect(stats).not.toBeNull();
+    expect(datapiTokenMetadataHints(stats)).toEqual([
+      {
+        mint: SAMPLE_POOL_RESPONSE.token_x.address,
+        symbol: "SOL",
+        decimals: 9,
+      },
+      {
+        mint: SAMPLE_POOL_RESPONSE.token_y.address,
+        symbol: "USDC",
+        decimals: 6,
+      },
+    ]);
+  });
+
+  it("drops partial or invalid hints instead of caching guessed metadata", () => {
+    expect(datapiTokenMetadataHints(null)).toEqual([]);
+    expect(datapiTokenMetadataHints(makeDatapiStats())).toEqual([]);
+    const partial = parseMeteoraPoolStats({
+      ...SAMPLE_POOL_RESPONSE,
+      token_x: { ...SAMPLE_POOL_RESPONSE.token_x, symbol: "   " },
+      token_y: { ...SAMPLE_POOL_RESPONSE.token_y, decimals: "6" },
+    });
+    expect(partial?.tokenYDecimals).toBeNull();
+    expect(datapiTokenMetadataHints(partial)).toEqual([]);
+  });
+
+  it("carries decimals and mints from a discovered universe/launch row", () => {
+    const stats = datapiStatsFromDiscovered({
+      address: "PoolBR25b",
+      tvlUsd: 250_000,
+      volume24hUsd: 80_000,
+      fees24hUsd: 400,
+      apr: 58,
+      binStep: 10,
+      tokenX: "MintX",
+      tokenY: "MintY",
+      tokenXSymbol: "XTOK",
+      tokenYSymbol: "YTOK",
+      tokenXDecimals: 6,
+      tokenYDecimals: 9,
+      feeYieldWindows: { "24h": 0.16 },
+      isBlacklisted: false,
+    });
+    expect(stats.tokenXMint).toBe("MintX");
+    expect(stats.tokenYMint).toBe("MintY");
+    expect(stats.tokenXDecimals).toBe(6);
+    expect(stats.tokenYDecimals).toBe(9);
+    expect(datapiTokenMetadataHints(stats)).toEqual([
+      { mint: "MintX", symbol: "XTOK", decimals: 6 },
+      { mint: "MintY", symbol: "YTOK", decimals: 9 },
+    ]);
+  });
+
+  it("validates decimals bounds (0..255 integers only)", () => {
+    expect(readTokenDecimals(0)).toBe(0);
+    expect(readTokenDecimals(255)).toBe(255);
+    expect(readTokenDecimals(-1)).toBeNull();
+    expect(readTokenDecimals(256)).toBeNull();
+    expect(readTokenDecimals(6.5)).toBeNull();
+    expect(readTokenDecimals("6")).toBeNull();
+    expect(readTokenDecimals(null)).toBeNull();
   });
 });

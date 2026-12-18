@@ -5,6 +5,7 @@ import {
   type DiscoveredPool,
   type MeteoraDatapiApi,
   type MeteoraPoolStats,
+  type TokenMetadataHint,
 } from "./services.js";
 import { positivePriceOrNull, type PoolState } from "./types.js";
 import { createLogger } from "./logger.js";
@@ -28,9 +29,11 @@ interface RawWindowMap {
 }
 
 interface RawDatapiToken {
+  readonly address: unknown;
   readonly freeze_authority_disabled: unknown;
   readonly is_verified: unknown;
   readonly symbol: unknown;
+  readonly decimals: unknown;
   readonly price: unknown;
 }
 
@@ -138,6 +141,25 @@ function readTokenSymbol(token: RawDatapiToken | null): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/** Read a token mint address (trimmed), or null when absent/empty. */
+function readTokenMint(token: RawDatapiToken | null): string | null {
+  if (token === null) return null;
+  const trimmed = (readString(token.address) ?? "").trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Read a token decimals integer in [0, 255], else null (unknown/invalid). */
+export function readTokenDecimals<T>(value: T): number | null {
+  const decimals = readNumber(value);
+  return decimals !== null && Number.isInteger(decimals) && decimals >= 0 && decimals <= 255
+    ? decimals
+    : null;
+}
+
+function readTokenDecimalsField(token: RawDatapiToken | null): number | null {
+  return token === null ? null : readTokenDecimals(token.decimals);
+}
+
 /** Read a token USD price (#325): finite-positive number only, else null. */
 function readTokenPrice(token: RawDatapiToken | null): number | null {
   if (token === null) return null;
@@ -195,9 +217,44 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     tokenYVerified: readTokenFlag(tokenY, "is_verified"),
     tokenXSymbol: readTokenSymbol(tokenX),
     tokenYSymbol: readTokenSymbol(tokenY),
+    tokenXMint: readTokenMint(tokenX),
+    tokenYMint: readTokenMint(tokenY),
+    tokenXDecimals: readTokenDecimalsField(tokenX),
+    tokenYDecimals: readTokenDecimalsField(tokenY),
     tokenXPriceUsd: readTokenPrice(tokenX),
     tokenYPriceUsd: readTokenPrice(tokenY),
   };
+}
+
+/**
+ * Extract complete token-metadata hints (`mint`, `symbol`, `decimals`) from
+ * already-fetched Data API stats. Partial rows (missing mint/symbol/decimals)
+ * are skipped — the adapter then keeps its normal lookup path instead of
+ * caching a fabricated or prefix-only name.
+ */
+export function datapiTokenMetadataHints(
+  stats: Pick<
+    MeteoraPoolStats,
+    | "tokenXMint"
+    | "tokenYMint"
+    | "tokenXSymbol"
+    | "tokenYSymbol"
+    | "tokenXDecimals"
+    | "tokenYDecimals"
+  > | null,
+): ReadonlyArray<TokenMetadataHint> {
+  if (stats === null) return [];
+  const hints: TokenMetadataHint[] = [];
+  const add = (mint: string | null, symbol: string | null, decimals: number | null): void => {
+    const trimmedSymbol = (symbol ?? "").trim();
+    if (mint === null || trimmedSymbol.length === 0) return;
+    const validDecimals = readTokenDecimals(decimals);
+    if (validDecimals === null) return;
+    hints.push({ mint, symbol: trimmedSymbol, decimals: validDecimals });
+  };
+  add(stats.tokenXMint, stats.tokenXSymbol, stats.tokenXDecimals);
+  add(stats.tokenYMint, stats.tokenYSymbol, stats.tokenYDecimals);
+  return hints;
 }
 
 /**
@@ -243,6 +300,10 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     tokenYVerified: row.tokenYVerified ?? null,
     tokenXSymbol: symbols.tokenXSymbol,
     tokenYSymbol: symbols.tokenYSymbol,
+    tokenXMint: row.tokenX,
+    tokenYMint: row.tokenY,
+    tokenXDecimals: readTokenDecimals(row.tokenXDecimals),
+    tokenYDecimals: readTokenDecimals(row.tokenYDecimals),
     tokenXPriceUsd: positivePriceOrNull(row.tokenXPriceUsd),
     tokenYPriceUsd: positivePriceOrNull(row.tokenYPriceUsd),
   };

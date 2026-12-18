@@ -275,6 +275,10 @@ function makeDatapiStats(): MeteoraPoolStats {
     tokenYVerified: null,
     tokenXSymbol: null,
     tokenYSymbol: null,
+    tokenXMint: null,
+    tokenYMint: null,
+    tokenXDecimals: null,
+    tokenYDecimals: null,
     tokenXPriceUsd: null,
     tokenYPriceUsd: null,
   };
