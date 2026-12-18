@@ -115,8 +115,10 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // → $-47. The equity trailing stop with 2-cycle confirmation (PR3) then
     // delays one synthetic exit by a tick → $-46. TA-exhaustion parity
     // (BR8) exits one synthetic position at exhaustion instead of bleeding
-    // to the trailing stop → $-44.)
-    expect(first.rows[0]?.["Net PnL"]).toBe("$-44");
+    // to the trailing stop → $-44. W3-FIDELITY then added execution-reality
+    // entry overhead / exit costs + capped replay fee share (B2) and
+    // AppConfig-derived risk/range defaults (B4) → $-46.)
+    expect(first.rows[0]?.["Net PnL"]).toBe("$-46");
     expect(first.rows[0]?.Admits).toBe("4/119");
     expect(first.rows[0]?.Rebal).toBe(0);
 

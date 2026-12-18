@@ -27,7 +27,8 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BacktestResult } from "../engine/types.js";
 import { makeBinArray } from "./helpers.js";
-import { activeShareEstimate, paperCloseCostsUsd } from "../engine/fee-capture.js";
+import { activeShareEstimate } from "../engine/fee-capture.js";
+import { modelEntryOverhead } from "../engine/execution-reality.js";
 import type { PoolSnapshot } from "../engine/types.js";
 
 function makeSnapshot(overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
@@ -470,18 +471,19 @@ describe("backtest replay fidelity", () => {
 
     it("preserves the existing fee amount for fixed 10-minute cadence", () => {
       const result = runFeeHistory([tenMinutes, tenMinutes]);
-      // Parity share (datapi ticks): live-paper concentration model, not the
-      // old flat size/TVL slice. Size now comes from computeEntrySizeUsd
-      // (min(5000, 500, 500) = $500); halfWidth 10 @ binStep 10 → span 0.02%
-      // → concentration 100 → share = 500/100000×100 = 0.5.
-      const parityShare = activeShareEstimate({
+      // B2: with bin depth missing, replay caps the concentration share at
+      // 5× (PAPER_ACCRUAL_MAX_CONCENTRATION) instead of the old uncapped
+      // activeShareEstimate (which credited 100× here). Size $500 / TVL 100k
+      // → 0.005 × 5 = 0.025.
+      const uncapped = activeShareEstimate({
         positionSizeUsd: 500,
         poolTvlUsd: 100_000,
         rangeHalfWidthBins: BASE_CONFIG.halfWidth,
         binStep: 10,
       });
+      const cappedShare = Math.min(uncapped, (500 / 100_000) * 5);
       const expectedFeePerTick =
-        (300 / ((365 * 24 * 60 * 60 * 1000) / tenMinutes)) * 365 * parityShare;
+        (300 / ((365 * 24 * 60 * 60 * 1000) / tenMinutes)) * 365 * cappedShare;
 
       expect(result.totalFeesUsd).toBe(expectedFeePerTick * 2);
     });
@@ -507,15 +509,19 @@ describe("backtest replay fidelity", () => {
         exitCostBps: 0,
         fixedActionCostUsd: 0,
       });
-      const expectedCloseCosts = paperCloseCostsUsd({
+      // W3-FIDELITY: entry overhead is the execution-reality model
+      // (swap+tx+priority; rent lock refunded net 0), exit is one tx +
+      // harvest over age; SOL/USDC is major-only so shortfall/conversion 0.
+      const ageDays = (3 * tenMinutes) / 86_400_000;
+      const expectedEntryOverhead = modelEntryOverhead({
         positionSizeUsd: 500,
-        ageDays: (3 * tenMinutes) / 86_400_000,
-        cumulativeGrossFeesUsd: defaulted.totalFeesUsd,
         swapCostPct: 0.005,
-        harvestCostUsd: 0.01,
-        conversionCostPct: 0.05,
         txCostUsd: 0.001,
-      });
+        priorityFeeUsd: 0.001,
+        rentLockLamports: 0,
+        solPriceUsd: 150,
+      }).nonRefundableUsd;
+      const expectedCloseCosts = expectedEntryOverhead + 0.001 + 0.01 * ageDays;
       expect(expectedCloseCosts).toBeGreaterThan(0);
       expect(zeroCost.netPnlUsd - defaulted.netPnlUsd).toBeCloseTo(expectedCloseCosts, 6);
     }, 15_000);
@@ -610,12 +616,10 @@ describe("backtest replay fidelity", () => {
         ...BASE_CONFIG,
         minHoldTicks: 1,
       });
-      // Parity share at size $500 (computeEntrySizeUsd), halfWidth 10/
-      // binStep 10: share 0.5 → ~$1.04/tick in-range. First segment alone is
-      // ~2 accrual ticks (~$2); post-re-entry accrual (5 ticks) must dominate
-      // for the total to clear this bar — the stale-range bug accrued ~0
-      // after re-entry.
-      expect(result.totalFeesUsd).toBeGreaterThan(5);
+      // B2 caps the no-bins share at 5× (0.005×5 = 0.025 → ~$0.052/tick
+      // in-range). Post-re-entry accrual (5 ticks) must dominate over the
+      // stale-range bug that accrued ~0 after re-entry.
+      expect(result.totalFeesUsd).toBeGreaterThan(0.2);
     }, 15_000);
   });
 
@@ -627,7 +631,19 @@ describe("backtest replay fidelity", () => {
     // ratchets with fees too, so covering needs fees AFTER peak formation,
     // hence the shallower dip + longer accrual runway. Volume scales with
     // fees (1% fee rate) to stay inside the authenticity band.
-    const dipTicks = (fees24hUsd: number) => {
+    const dipTicks = (
+      fees24hUsd: number,
+      opts: {
+        tvlUsd?: number;
+        volume24hUsd?: number;
+        dipPrice?: number;
+        dipBin?: number;
+      } = {},
+    ) => {
+      const tvlUsd = opts.tvlUsd ?? 100_000;
+      const volume24hUsd = opts.volume24hUsd ?? fees24hUsd * 100;
+      const dipPrice = opts.dipPrice ?? 128;
+      const dipBin = opts.dipBin ?? 4840;
       const seg = (from: number, count: number, price: number, activeBinId: number) =>
         Array.from({ length: count }, (_, k) =>
           makeSnapshot({
@@ -635,13 +651,14 @@ describe("backtest replay fidelity", () => {
             currentPrice: price,
             activeBinId,
             fees24hUsd,
-            volume24hUsd: fees24hUsd * 100,
+            tvlUsd,
+            volume24hUsd,
             binArray: makeBinArray(activeBinId),
           }),
         );
       return snapshotsToTicks([
         ...seg(1_800_000_000_000, 6, 150, 5000),
-        ...seg(1_800_000_000_000 + 6 * 600_000, 1, 128, 4840),
+        ...seg(1_800_000_000_000 + 6 * 600_000, 1, dipPrice, dipBin),
         ...seg(1_800_000_000_000 + 7 * 600_000, 3, 150, 5000),
       ]);
     };
@@ -665,7 +682,17 @@ describe("backtest replay fidelity", () => {
     it("banked fees covering the dip suppress the equity trailing stop", () => {
       // Same dip, but fees24hUsd large enough that accrued banked fees keep
       // the EQUITY drawdown under the stop (mark-only DD ≈ 20% would fire).
-      const feeCovered = runBacktestFromTicks(dipTicks(7_200), dipConfig(1));
+      // B2 caps the no-bins share at 5× (vs the old uncapped 100×), so this
+      // fixture uses the maximum fee rate inside the authenticity bands
+      // (fees/TVL 20%, 2% fee-rate, volume/TVL 10×) and a shallow 2% dip to
+      // keep the fee-coverage intent: without fees the 0.5% stop fires; with
+      // banked fees the same dip is suppressed.
+      const dipOpts = { volume24hUsd: 1_000_000, dipPrice: 147, dipBin: 4995 };
+      const feeConfig = { ...dipConfig(1), trailingStopPct: 0.005 };
+      const noFees = runBacktestFromTicks(dipTicks(300, dipOpts), feeConfig);
+      expect(noFees.exitsByReason?.["trailing-stop"] ?? 0).toBeGreaterThan(0);
+
+      const feeCovered = runBacktestFromTicks(dipTicks(20_000, dipOpts), feeConfig);
       expect(feeCovered.exitsByReason?.["trailing-stop"] ?? 0).toBe(0);
       expect(feeCovered.totalFeesUsd).toBeGreaterThan(0);
     }, 15_000);
@@ -1173,16 +1200,16 @@ describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
     activeBinId: 5000,
   };
 
-  it("measured tier matches the live chain (valued bins → share 0.5)", () => {
-    // Position per-bin = 1000/11; active bin holds the same → share 0.5,
-    // base = trailing-24h 300 (identical to resolvePaperAccrualShare).
+  it("measured tier matches the live chain (valued bins → share 0.5, conservative stable base)", () => {
+    // Position per-bin = 1000/11; active bin holds the same → share 0.5.
+    // P2: conservative min(raw 24h 300, stable 120) = 120 when stable exists.
     const r = resolveReplayFeeShare({
       ...parityBase,
       stableDailyFeesUsd: 120,
       valuedBins: [{ binId: 5000, usd: 1000 / 11 }],
     });
     expect(r.share).toBeCloseTo(0.5, 12);
-    expect(r.baseFeesUsd).toBe(300);
+    expect(r.baseFeesUsd).toBe(120);
   });
 
   it("stable-capped tier matches live when ticks carry fee windows but no bins", () => {
@@ -1197,13 +1224,15 @@ describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
     expect(r.baseFeesUsd).toBe(120);
   });
 
-  it("legacy tier unchanged with neither bins nor stable fees", () => {
+  it("legacy tier is capped conservatively (B2: no uncapped 5x-15x fallback)", () => {
+    // Neither bins nor stable fees: capped at PAPER_ACCRUAL_MAX_CONCENTRATION=5
+    // → share = (1000/1e6) × 5 = 0.005 on raw 24h 300 (old uncapped was 0.05).
     const r = resolveReplayFeeShare({
       ...parityBase,
       stableDailyFeesUsd: null,
       valuedBins: null,
     });
-    expect(r.share).toBeCloseTo(0.05, 12);
+    expect(r.share).toBeCloseTo(0.005, 12);
     expect(r.baseFeesUsd).toBe(300);
   });
 

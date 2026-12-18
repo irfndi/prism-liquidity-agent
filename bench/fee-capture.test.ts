@@ -650,7 +650,8 @@ describe("resolvePaperAccrualShare fallback chain (#324)", () => {
 
   it("measured tier: valued bins win over stable + legacy inputs", () => {
     // Position per-bin = 1000/11 ≈ 90.9; active bin $90.9 → share 0.5.
-    // Base stays the trailing-24h print (300), NOT the stable estimate.
+    // P2 fidelity: with multi-window stable fees available the conservative
+    // min(raw24h=300, stable=120) basis wins over the raw spike print.
     const r = resolvePaperAccrualShare({
       ...base,
       stableDailyFeesUsd: 120,
@@ -658,8 +659,18 @@ describe("resolvePaperAccrualShare fallback chain (#324)", () => {
     });
     expect(r.source).toBe("measured");
     expect(r.share).toBeCloseTo(0.5, 12);
-    expect(r.baseFeesUsd).toBe(300);
+    expect(r.baseFeesUsd).toBe(120);
     expect(r.poolPerBinUsd).toBeCloseTo(1000 / 11, 12);
+  });
+
+  it("measured tier: raw 24h print is used only when stable multi-window is unavailable", () => {
+    const r = resolvePaperAccrualShare({
+      ...base,
+      stableDailyFeesUsd: null,
+      valuedBins: [{ binId: 5000, usd: 1000 / 11 }],
+    });
+    expect(r.source).toBe("measured");
+    expect(r.baseFeesUsd).toBe(300);
   });
 
   it("stable-capped tier: concentration capped at 5 on the stable base", () => {

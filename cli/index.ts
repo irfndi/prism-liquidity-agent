@@ -304,6 +304,18 @@ const GROUPS: readonly CommandGroup[] = [
     }),
   },
   {
+    tokens: ["audit-replay"],
+    stubs: [
+      {
+        name: "audit-replay",
+        options: true,
+        description:
+          "Compare paper/backtest modeled PnL vs closed live positions (calibration bias)",
+      },
+    ],
+    load: exported(async () => [(await import("./audit-replay.js")).auditReplayCommand]),
+  },
+  {
     tokens: ["scan-diag"],
     stubs: [
       {
@@ -631,6 +643,8 @@ try {
         message: err instanceof Error ? err.message : String(err),
       }),
     );
+  } else if (err instanceof Error && err.message.length > 0) {
+    console.error(`error: ${err.message}`);
   }
   process.exit(1);
 }

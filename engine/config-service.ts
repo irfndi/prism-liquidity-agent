@@ -417,6 +417,14 @@ export interface AppConfig {
   readonly redistributionFlipBufferBins?: number;
   readonly confidenceThreshold: number;
   readonly paperPortfolioUsd: number;
+  /** Paper-only exit settlement shortfall base bps for non-major legs (default 50; 0 = idealized). */
+  readonly paperExitShortfallBps?: number | undefined;
+  /** Paper-only refundable position/bin-array/ATA rent lock in lamports (default 45_000_000; 0 = off). */
+  readonly paperRentLockLamports?: number | undefined;
+  /** Paper-only per-transaction priority fee in USD (default 0.001). */
+  readonly paperPriorityFeeUsd?: number | undefined;
+  /** Paper-only: use the cycle's live SOL price for rent-lock/close valuation (default true). */
+  readonly paperUseLiveSolPrice?: boolean | undefined;
   readonly minBinUtilization: number;
   readonly maxRebalanceRangeBins: number;
   readonly watchlistPools: ReadonlyArray<string>;
@@ -1803,9 +1811,13 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "ORCA_PAPER_STOP_LOSS_PCT",
   "ORCA_PAPER_TAKE_PROFIT_PCT",
   "ORCA_PAPER_TOP_K",
+  "PAPER_EXIT_SHORTFALL_BPS",
   "PAPER_MODE_EXIT_LIVE",
   "PAPER_PORTFOLIO_USD",
+  "PAPER_PRIORITY_FEE_USD",
+  "PAPER_RENT_LOCK_LAMPORTS",
   "PAPER_TRADING",
+  "PAPER_USE_LIVE_SOL_PRICE",
   "PAPER_VALIDATION_ENFORCE",
   "PAPER_VALIDATION_MIN_DAYS",
   "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
@@ -2783,6 +2795,17 @@ const loadConfig = Effect.gen(function* () {
   );
   const confidenceThreshold = yield* validatedNumber("CONFIDENCE_THRESHOLD", 0, 0.65, 1);
   const paperPortfolioUsd = yield* validatedNumber("PAPER_PORTFOLIO_USD", 1, 10_000);
+  // W3-FIDELITY paper execution-reality knobs. Defaults match live-parity
+  // (`isPaperParityProfile`); 0 selects the idealized-sandbox behavior.
+  const paperExitShortfallBps = yield* validatedNumber("PAPER_EXIT_SHORTFALL_BPS", 0, 50, 1000);
+  const paperRentLockLamports = yield* validatedNumber(
+    "PAPER_RENT_LOCK_LAMPORTS",
+    0,
+    45_000_000,
+    1_000_000_000,
+  );
+  const paperPriorityFeeUsd = yield* validatedNumber("PAPER_PRIORITY_FEE_USD", 0, 0.001, 10);
+  const paperUseLiveSolPrice = yield* validatedBoolean("PAPER_USE_LIVE_SOL_PRICE", true);
   const minBinUtilization = yield* validatedNumber("MIN_BIN_UTILIZATION", 0, 0.3, 1);
   const maxRebalanceRangeBins = yield* validatedNumber("MAX_REBALANCE_RANGE_BINS", 1, 200, 200);
   // Paper-only SOL deep-bid research lane (engine/sol-bid-research.ts). The
@@ -4370,6 +4393,10 @@ const loadConfig = Effect.gen(function* () {
     redistributionFlipBufferBins,
     confidenceThreshold,
     paperPortfolioUsd,
+    paperExitShortfallBps,
+    paperRentLockLamports,
+    paperPriorityFeeUsd,
+    paperUseLiveSolPrice,
     minBinUtilization,
     maxRebalanceRangeBins,
     watchlistPools,

@@ -1,4 +1,5 @@
 import { Effect, Fiber, Layer } from "effect";
+import { z } from "zod";
 import {
   ConfigService,
   ConfigLive,
@@ -128,6 +129,7 @@ import {
   liveCloseSwapComponentUsd,
   type LiveCloseCostsParams,
   paperCloseCostsUsd,
+  paperFarmRewardsAccrualUsd,
   resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
@@ -136,6 +138,24 @@ import {
   type PaperAccrualResolution,
   type ValuedBinUsd,
 } from "./fee-capture.js";
+import {
+  decomposePnl,
+  modelEntryOverhead,
+  modelExitSettlementShortfall,
+  modelFeeConversionCost,
+  isMajorLeg,
+  resolveNonMajorLegValueUsd,
+  DEFAULT_FEE_CONVERSION_COST_PCT,
+  DEFAULT_MAX_EXIT_IMPACT_PCT,
+  DEFAULT_PAPER_EXIT_SHORTFALL_BPS,
+  DEFAULT_PAPER_PRIORITY_FEE_USD,
+  DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
+  DEFAULT_PAPER_SWAP_COST_PCT,
+  DEFAULT_PAPER_TX_COST_USD,
+  DEFAULT_SOL_PRICE_USD,
+  type EntryOverhead,
+  type PnlDecomposition,
+} from "./execution-reality.js";
 import { advanceScreenedCandidates } from "./candidate-discovery.js";
 import {
   countUniversePageRequests,
@@ -1293,6 +1313,8 @@ export interface PaperFeeAccrualInput {
    * not fetched or could not be priced — the measured tier then falls back.
    */
   readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  /** Entry distribution ("spot" | "curve" | "bidask") for active-bin weighting. */
+  readonly entryDistribution?: string | null | undefined;
 }
 
 /** CLAIM-event metadata recorded for every paper accrual (#324 auditability). */
@@ -1339,6 +1361,7 @@ export function computePaperFeeAccrualDetailed(input: PaperFeeAccrualInput): Pap
     rangeHalfWidthBins: input.rangeHalfWidthBins,
     binStep: input.binStep,
     valuedBins: input.valuedBins,
+    entryDistribution: input.entryDistribution,
   });
   // Non-measured shares divide by TVL: dead TVL accrues nothing (legacy guard).
   // The measured tier competes against bin reserves, so TVL is not consulted.
@@ -1357,15 +1380,21 @@ export function computePaperFeeAccrualUsd(input: PaperFeeAccrualInput): number {
   return computePaperFeeAccrualDetailed(input).accrualUsd;
 }
 
-/** Accrual window: one scan interval on the first cycle, capped at 2× after (0 when invalid). */
+/**
+ * Accrual window: zero when no time has actually elapsed (tick 0 / duplicate
+ * timestamp must never grant a free fee interval); otherwise one scan interval
+ * on the first cycle, capped at 2× after (0 when invalid).
+ */
 function resolvePaperAccrualWindowMs(input: {
   readonly firstCycle: boolean;
   readonly elapsedMs: number;
   readonly scanIntervalMs: number;
 }): number {
+  if (!(Number.isFinite(input.elapsedMs) && input.elapsedMs > 0)) return 0;
+  if (!(Number.isFinite(input.scanIntervalMs) && input.scanIntervalMs > 0)) return 0;
   const dtMs = input.firstCycle
     ? input.scanIntervalMs
-    : Math.min(Math.max(input.elapsedMs, 0), 2 * input.scanIntervalMs);
+    : Math.min(input.elapsedMs, 2 * input.scanIntervalMs);
   return dtMs > 0 ? dtMs : 0;
 }
 
@@ -2798,6 +2827,48 @@ function strategyIdOf(pos: PositionRecord): string {
   return pos.positionMode ?? "normal";
 }
 
+/**
+ * Paper entry reality (W3-FIDELITY): deterministic swap cost + tx gas +
+ * priority fee + refundable rent lock. `solBidResearch` entries are single-
+ * sided quote-funded (no entry swap) so only gas/priority/rent apply.
+ */
+interface PaperEntryRealityDeps {
+  readonly runnerSwapCostPct?: number | undefined;
+  readonly harvestTxCostUsdEst?: number | undefined;
+  readonly paperPriorityFeeUsd?: number | undefined;
+  readonly paperRentLockLamports?: number | undefined;
+  readonly solPriceUsd?: number | undefined;
+  readonly solBidResearch?: boolean | undefined;
+  readonly solBidResearchExitSwapCostPct?: number | undefined;
+}
+
+function resolvePaperEntryReality(
+  deps: PaperEntryRealityDeps,
+  positionSizeUsd: number,
+): EntryOverhead {
+  return modelEntryOverhead({
+    positionSizeUsd,
+    swapCostPct: deps.runnerSwapCostPct ?? DEFAULT_PAPER_SWAP_COST_PCT,
+    txCostUsd: deps.harvestTxCostUsdEst ?? DEFAULT_PAPER_TX_COST_USD,
+    priorityFeeUsd: deps.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
+    rentLockLamports: deps.paperRentLockLamports ?? DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
+    solPriceUsd: deps.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
+    swapRequired: deps.solBidResearch !== true && deps.solBidResearchExitSwapCostPct === undefined,
+  });
+}
+
+/** ENTER-event audit fields for the execution-reality components. */
+function paperEntryRealityMetadata(overhead: EntryOverhead) {
+  return {
+    entryOverheadUsd: overhead.nonRefundableUsd,
+    entrySwapCostUsd: overhead.swapCostUsd,
+    entryTxGasUsd: overhead.txGasUsd,
+    entryPriorityFeeUsd: overhead.priorityFeeUsd,
+    rentLockLamports: overhead.rentLockLamports,
+    rentLockUsd: overhead.rentLockUsd,
+  };
+}
+
 /** Persist one paper ladder leg (record + baseline + ENTER event). */
 function savePaperLadderLeg(
   deps: PaperExecDeps,
@@ -2832,7 +2903,9 @@ function savePaperLadderLeg(
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
-    deps.debitPaperCash?.(halfSize);
+    const entryReality = resolvePaperEntryReality(deps, halfSize);
+    deps.debitPaperCash?.(halfSize + entryReality.totalCashOutUsd);
+    deps.lockPaperRent?.(entryReality.rentLockUsd);
     if (pos.positionMode !== "launch") {
       yield* persistMetadataIfSupported(
         deps.db,
@@ -2857,6 +2930,8 @@ function savePaperLadderLeg(
           strategyId: strategyIdOf(pos),
           ladder: label,
           pairId,
+          entryDistribution: entryStrategySpec,
+          ...paperEntryRealityMetadata(entryReality),
         },
         createdAt: Date.now(),
       })
@@ -2965,7 +3040,9 @@ function finalizePaperEnterPosition(
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
-    deps.debitPaperCash?.(args.positionSizeUsd);
+    const entryReality = resolvePaperEntryReality(deps, args.positionSizeUsd);
+    deps.debitPaperCash?.(args.positionSizeUsd + entryReality.totalCashOutUsd);
+    deps.lockPaperRent?.(entryReality.rentLockUsd);
     if (pos.positionMode !== "launch") {
       yield* persistMetadataIfSupported(
         deps.db,
@@ -2989,6 +3066,8 @@ function finalizePaperEnterPosition(
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
           pairId: pos.positionId,
+          entryDistribution: entryStrategySpec,
+          ...paperEntryRealityMetadata(entryReality),
           ...supportRangeEventFields(decision),
         },
         createdAt: Date.now(),
@@ -3101,10 +3180,11 @@ function checkRotationArm(
 }
 
 /**
- * Paper close settlement: close-time costs plus modeled rebalance costs
- * persisted in REBALANCE event metadata. Rebalance costs are charged to paper
- * cash when the rebalance succeeds; the close path only credits close-time
- * costs again.
+ * Paper close settlement (W3-FIDELITY): entry overhead paid at ENTER (stored
+ * on the ENTER event, legacy rows fall back to the current model), exit
+ * settlement shortfall/chunking + conditional fee conversion + tx/harvest
+ * costs, modeled rebalance costs, exact refundable rent-lock return, and the
+ * explicit 4-part PnL decomposition.
  */
 interface PaperExitSettlement {
   realizedPnlUsd: number;
@@ -3112,8 +3192,76 @@ interface PaperExitSettlement {
   realizedPnlSol: number | null;
   /** All modeled costs included in realized PnL. */
   modeledCostsUsd: number;
-  /** Close-only costs still due from paper cash at EXIT. */
+  /** Exit-only costs still due from paper cash at EXIT (plus legacy entry overhead). */
   closeCostsUsd: number;
+  /** Exact refundable rent lock returned to paper cash at close. */
+  rentLockRefundUsd: number;
+  entryOverheadUsd: number;
+  entrySwapCostUsd: number;
+  entryTxGasUsd: number;
+  entryPriorityFeeUsd: number;
+  exitSlippageUsd: number;
+  exitShortfallUsd: number;
+  exitShortfallBps: number;
+  exitChunks: number;
+  extraSettlementTxCostUsd: number;
+  feeConversionCostUsd: number;
+  harvestCostUsd: number;
+  pnlDecomposition: PnlDecomposition;
+}
+
+interface PaperEnterRealityMeta {
+  readonly entryOverheadUsd: number;
+  readonly swapCostUsd: number;
+  readonly txGasUsd: number;
+  readonly priorityFeeUsd: number;
+  readonly rentLockLamports: number;
+  readonly rentLockUsd: number;
+}
+
+const PaperEnterRealityMetaSchema = z.object({
+  entryOverheadUsd: z.number().finite().nonnegative().optional(),
+  entrySwapCostUsd: z.number().finite().nonnegative().optional(),
+  entryTxGasUsd: z.number().finite().nonnegative().optional(),
+  entryPriorityFeeUsd: z.number().finite().nonnegative().optional(),
+  rentLockLamports: z.number().finite().nonnegative().optional(),
+  rentLockUsd: z.number().finite().nonnegative().optional(),
+});
+
+function parseJsonMetadata(raw: string): JsonValue | null {
+  try {
+    // SAFETY: JSON.parse returns JSON-shaped values; callers validate with zod schemas.
+    return JSON.parse(raw) as JsonValue;
+  } catch {
+    return null;
+  }
+}
+
+// oxlint-disable-next-line complexity -- ENTER metadata field fallback chain.
+function parsePaperEnterRealityMeta(
+  events: ReadonlyArray<PaperPositionEvent>,
+  positionId: string,
+): PaperEnterRealityMeta | null {
+  for (const event of events) {
+    if (event.event !== "ENTER" || event.positionId !== positionId || event.metadata === null) {
+      continue;
+    }
+    const parsed = parseJsonMetadata(event.metadata);
+    if (parsed === null) continue;
+    const result = PaperEnterRealityMetaSchema.safeParse(parsed);
+    if (!result.success) continue;
+    const meta = result.data;
+    if (meta.entryOverheadUsd === undefined) continue;
+    return {
+      entryOverheadUsd: meta.entryOverheadUsd,
+      swapCostUsd: meta.entrySwapCostUsd ?? meta.entryOverheadUsd,
+      txGasUsd: meta.entryTxGasUsd ?? 0,
+      priorityFeeUsd: meta.entryPriorityFeeUsd ?? 0,
+      rentLockLamports: Math.floor(meta.rentLockLamports ?? 0),
+      rentLockUsd: meta.rentLockUsd ?? 0,
+    };
+  }
+  return null;
 }
 
 interface PaperRebalanceMetadata {
@@ -3247,6 +3395,12 @@ type PaperCloseCostDeps = Pick<
   | "harvestTxCostUsdEst"
   | "solPriceUsd"
   | "solBidResearchExitSwapCostPct"
+  | "paperExitShortfallBps"
+  | "paperRentLockLamports"
+  | "paperPriorityFeeUsd"
+  | "settlementMaxImpactPct"
+  | "feeDestination"
+  | "stablecoinMints"
 >;
 
 function resolvePaperCloseCostsUsd(
@@ -3278,6 +3432,7 @@ function resolvePaperCloseCostsUsd(
   });
 }
 
+// oxlint-disable-next-line complexity -- config-to-executor dep mapping across optional knobs.
 function paperCloseCostDepsFromConfig(config: AppConfig): PaperCloseCostDeps {
   return {
     solPriceUsd: config.solPriceUsd,
@@ -3292,6 +3447,24 @@ function paperCloseCostDepsFromConfig(config: AppConfig): PaperCloseCostDeps {
       : undefined),
     ...(config.harvestTxCostUsdEst !== undefined
       ? { harvestTxCostUsdEst: config.harvestTxCostUsdEst }
+      : undefined),
+    ...(config.paperExitShortfallBps !== undefined
+      ? { paperExitShortfallBps: config.paperExitShortfallBps }
+      : undefined),
+    ...(config.paperRentLockLamports !== undefined
+      ? { paperRentLockLamports: config.paperRentLockLamports }
+      : undefined),
+    ...(config.paperPriorityFeeUsd !== undefined
+      ? { paperPriorityFeeUsd: config.paperPriorityFeeUsd }
+      : undefined),
+    ...(config.settlementMaxImpactPct !== undefined
+      ? { settlementMaxImpactPct: config.settlementMaxImpactPct }
+      : undefined),
+    ...(config.feeDestination !== undefined
+      ? { feeDestination: config.feeDestination }
+      : undefined),
+    ...(config.stablecoinMints !== undefined
+      ? { stablecoinMints: config.stablecoinMints }
       : undefined),
     ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
       ? {
@@ -3510,27 +3683,114 @@ function updatePaperShadowHedgeForPosition(
   });
 }
 
+// oxlint-disable-next-line complexity -- settlement composes entry reality, exit shortfall/chunking, conditional conversion, and decomposition.
 function resolvePaperExitSettlement(
   pos: PositionRecord,
   deps: PaperCloseCostDeps,
   rebalanceCostsUsd = 0,
   solBidXLegValueUsd = 0,
+  context?: {
+    readonly positionEvents: ReadonlyArray<PaperPositionEvent>;
+    readonly pool: Pick<
+      PaperExecPool,
+      "binStep" | "currentPrice" | "tokenX" | "tokenY" | "tokenXSymbol" | "tokenYSymbol" | "tvlUsd"
+    >;
+  },
 ): PaperExitSettlement {
-  const grossRealizedPnlUsd = computeRealizedPnlUsd(
-    pos.currentValueUsd,
-    pos.cumulativeFeesClaimedUsd,
-    pos.depositedUsd,
-    pos.cumulativeRewardsClaimedUsd,
-  );
   const ageDays = Math.max(Date.now() - pos.timestamp, 0) / DAY_MS;
-  const closeCostsUsd = resolvePaperCloseCostsUsd(pos, deps, ageDays, solBidXLegValueUsd);
-  const modeledCostsUsd = closeCostsUsd + Math.max(rebalanceCostsUsd, 0);
-  const realizedPnlUsd = grossRealizedPnlUsd - modeledCostsUsd;
+  const storedEntry =
+    context === undefined
+      ? null
+      : parsePaperEnterRealityMeta(context.positionEvents, pos.positionId);
+  const fallbackEntry = resolvePaperEntryReality(deps, pos.depositedUsd);
+  // New entries recorded the exact non-refundable overhead + rent lock on the
+  // ENTER event (and debited paper cash). Legacy rows have no ENTER metadata:
+  // model the overhead at close (still deducted from the cash credit).
+  const entrySwapCostUsd = storedEntry?.swapCostUsd ?? fallbackEntry.swapCostUsd;
+  const entryTxGasUsd = storedEntry?.txGasUsd ?? fallbackEntry.txGasUsd;
+  const entryPriorityFeeUsd = storedEntry?.priorityFeeUsd ?? fallbackEntry.priorityFeeUsd;
+  const entryOverheadUsd = entrySwapCostUsd + entryTxGasUsd + entryPriorityFeeUsd;
+  const rentLockRefundUsd = storedEntry?.rentLockUsd ?? 0;
+
+  const pool = context?.pool;
+  const solBid = deps.solBidResearchExitSwapCostPct !== undefined;
+  const nonMajorLegValueUsd = resolveNonMajorLegValueUsd({
+    positionValueUsd: pos.currentValueUsd,
+    entryAmountXUsd: pos.entryAmountXUsd,
+    entryAmountYUsd: pos.entryAmountYUsd,
+    tokenX: pool?.tokenX ?? pos.tokenXMint,
+    tokenY: pool?.tokenY ?? pos.tokenYMint,
+    tokenXSymbol: pool?.tokenXSymbol ?? pos.tokenXSymbol,
+    tokenYSymbol: pool?.tokenYSymbol ?? pos.tokenYSymbol,
+    stablecoinMints: deps.stablecoinMints,
+  });
+  const txCostUsd = deps.harvestTxCostUsdEst ?? DEFAULT_PAPER_TX_COST_USD;
+  const exitModel = modelExitSettlementShortfall({
+    positionValueUsd: pos.currentValueUsd,
+    nonMajorLegValueUsd: solBid ? solBidXLegValueUsd : nonMajorLegValueUsd,
+    poolTvlUsd: pool?.tvlUsd ?? null,
+    binStep: pool?.binStep ?? null,
+    swapCostPct: solBid
+      ? deps.solBidResearchExitSwapCostPct
+      : (deps.runnerSwapCostPct ?? DEFAULT_PAPER_SWAP_COST_PCT),
+    baseShortfallBps: solBid ? 0 : (deps.paperExitShortfallBps ?? DEFAULT_PAPER_EXIT_SHORTFALL_BPS),
+    maxImpactPct: solBid ? 100 : (deps.settlementMaxImpactPct ?? DEFAULT_MAX_EXIT_IMPACT_PCT),
+    txCostUsd,
+  });
+  const harvestCostUsd = (deps.feeCaptureHarvestCostUsd ?? 0.01) * ageDays;
+  const bothLegsMajor =
+    isMajorLeg(
+      pool?.tokenX ?? pos.tokenXMint,
+      pool?.tokenXSymbol ?? pos.tokenXSymbol,
+      deps.stablecoinMints,
+    ) &&
+    isMajorLeg(
+      pool?.tokenY ?? pos.tokenYMint,
+      pool?.tokenYSymbol ?? pos.tokenYSymbol,
+      deps.stablecoinMints,
+    );
+  const conversion = modelFeeConversionCost({
+    grossFeesUsd: pos.cumulativeFeesClaimedUsd,
+    conversionCostPct: deps.feeCaptureConversionCostPct ?? DEFAULT_FEE_CONVERSION_COST_PCT,
+    feeDestination: deps.feeDestination ?? "compound",
+    harvestedFeesMajorOnly: bothLegsMajor,
+  });
+  const exitTxCostUsd = txCostUsd;
+  const exitSlippageUsd = exitModel.slippageUsd;
+  const exitCostsUsd =
+    exitModel.totalSlippageAndShortfallUsd +
+    exitModel.extraSettlementTxCostUsd +
+    exitTxCostUsd +
+    harvestCostUsd +
+    conversion.conversionCostUsd;
+  const rebalanceUsd = finiteNonNegativeNumber(rebalanceCostsUsd) ? rebalanceCostsUsd : 0;
+  const modeledCostsUsd = entryOverheadUsd + exitCostsUsd + rebalanceUsd;
+  const rewardsUsd = finiteNonNegativeNumber(pos.cumulativeRewardsClaimedUsd)
+    ? pos.cumulativeRewardsClaimedUsd
+    : 0;
+  const decomposition = decomposePnl({
+    grossFeesUsd: pos.cumulativeFeesClaimedUsd + rewardsUsd,
+    swapFeesUsd: pos.cumulativeFeesClaimedUsd,
+    farmRewardsUsd: rewardsUsd,
+    ilAndLvrUsd: pos.currentValueUsd - pos.depositedUsd,
+    slippageAndShortfallUsd:
+      entrySwapCostUsd + exitModel.totalSlippageAndShortfallUsd + conversion.conversionCostUsd,
+    gasAndRentUsd:
+      entryTxGasUsd +
+      entryPriorityFeeUsd +
+      exitTxCostUsd +
+      exitModel.extraSettlementTxCostUsd +
+      harvestCostUsd +
+      rebalanceUsd,
+  });
+  const realizedPnlUsd = decomposition.netPnlUsd;
+  // Legacy rows never debited entry overhead at ENTER: subtract it from the
+  // close cash credit too so cash and realized stay like-measured.
+  const closeCostsUsd = exitCostsUsd + (storedEntry === null ? entryOverheadUsd : 0);
   // SOL twin of the paper identity above: proceeds = currentValue + fees +
   // rewards − modeled costs (the exact USD numerator), basis = depositedUsd
-  // (paper rows carry no entry overhead). Exit SOL price = the same config
-  // SOL price paper entries stamp, so paper SOL PnL is USD PnL rescaled —
-  // it documents the denomination without inventing a live SOL move.
+  // (paper rows carry no entry overhead). Exit SOL price = the cycle/effective
+  // SOL price when available, so paper SOL PnL tracks the live price.
   const realizedPnlSol = computeRealizedPnlSol({
     proceedsUsd: realizedPnlUsd + pos.depositedUsd,
     basisUsd: pos.depositedUsd,
@@ -3542,7 +3802,42 @@ function resolvePaperExitSettlement(
     realizedPnlSol,
     modeledCostsUsd,
     closeCostsUsd,
+    rentLockRefundUsd,
+    entryOverheadUsd,
+    entrySwapCostUsd,
+    entryTxGasUsd,
+    entryPriorityFeeUsd,
+    exitSlippageUsd,
+    exitShortfallUsd: exitModel.shortfallUsd,
+    exitShortfallBps: exitModel.shortfallBps,
+    exitChunks: exitModel.chunks,
+    extraSettlementTxCostUsd: exitModel.extraSettlementTxCostUsd,
+    feeConversionCostUsd: conversion.conversionCostUsd,
+    harvestCostUsd,
+    pnlDecomposition: decomposition,
   };
+}
+
+/**
+ * TA-exhaustion paper projection must price the same exit the settlement
+ * path will book (W3-FIDELITY shared execution-reality): entry overhead paid
+ * at ENTER (or legacy modeled) + exit settlement shortfall/chunking +
+ * conditional fee conversion + tx/harvest. Returns the non-rebalance portion
+ * because the TA projection subtracts prior rebalance costs separately.
+ */
+function resolvePaperTaProjectionCloseCostsUsd(
+  pos: PositionRecord,
+  deps: PaperCloseCostDeps,
+  rebalanceCostsUsd: number,
+  positionEvents: ReadonlyArray<PaperPositionEvent>,
+  pool: PaperExecPool,
+): number {
+  const settlement = resolvePaperExitSettlement(pos, deps, rebalanceCostsUsd, 0, {
+    positionEvents,
+    pool,
+  });
+  const rebalance = finiteNonNegativeNumber(rebalanceCostsUsd) ? rebalanceCostsUsd : 0;
+  return Math.max(0, settlement.modeledCostsUsd - rebalance);
 }
 
 function resolveSolBidCurrentXLegValueUsd(
@@ -3737,6 +4032,7 @@ function executePaperExit(
   decision: AgentDecision,
   pool: PaperExecPool,
 ): Effect.Effect<DecisionExecutionResult, never> {
+  // oxlint-disable-next-line complexity -- close settlement, event metadata, rug arm, and cash ledger in one ordered effect.
   return Effect.gen(function* () {
     const pos = resolveTargetPosition(deps.trackedPositions, decision);
     if (!pos) {
@@ -3771,8 +4067,14 @@ function executePaperExit(
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
     const solBidXLegValueUsd = resolveSolBidExitXLegValueUsd(pos, pool, deps);
-    const settlement = resolvePaperExitSettlement(pos, deps, rebalanceCostsUsd, solBidXLegValueUsd);
-    const { realizedPnlUsd, realizedPnlSol, modeledCostsUsd } = settlement;
+    const settlement = resolvePaperExitSettlement(
+      pos,
+      deps,
+      rebalanceCostsUsd,
+      solBidXLegValueUsd,
+      { positionEvents, pool },
+    );
+    const { realizedPnlUsd, realizedPnlSol, modeledCostsUsd, pnlDecomposition } = settlement;
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
@@ -3799,6 +4101,27 @@ function executePaperExit(
           realizedPnlSol,
           modeledCostsUsd,
           exitReason: decision.reasoning,
+          entryOverheadUsd: settlement.entryOverheadUsd,
+          entrySwapCostUsd: settlement.entrySwapCostUsd,
+          entryTxGasUsd: settlement.entryTxGasUsd,
+          entryPriorityFeeUsd: settlement.entryPriorityFeeUsd,
+          rentLockRefundUsd: settlement.rentLockRefundUsd,
+          exitShortfallBps: settlement.exitShortfallBps,
+          exitShortfallUsd: settlement.exitShortfallUsd,
+          exitSlippageUsd: settlement.exitSlippageUsd,
+          exitChunks: settlement.exitChunks,
+          extraSettlementTxCostUsd: settlement.extraSettlementTxCostUsd,
+          feeConversionCostUsd: settlement.feeConversionCostUsd,
+          harvestCostUsd: settlement.harvestCostUsd,
+          pnlDecomposition: {
+            grossFeesUsd: pnlDecomposition.grossFeesUsd,
+            swapFeesUsd: pnlDecomposition.swapFeesUsd,
+            farmRewardsUsd: pnlDecomposition.farmRewardsUsd,
+            ilAndLvrUsd: pnlDecomposition.ilAndLvrUsd,
+            slippageAndShortfallUsd: pnlDecomposition.slippageAndShortfallUsd,
+            gasAndRentUsd: pnlDecomposition.gasAndRentUsd,
+            netPnlUsd: pnlDecomposition.netPnlUsd,
+          },
           ...shadowHedgeExit.fields,
           ...(exitPrice.markInvalid
             ? { markInvalid: true, settlementMarkSource: "cost-basis" }
@@ -3829,13 +4152,15 @@ function executePaperExit(
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     yield* persist(`markPaperExited ${pos.positionId}`, deps.db.markPaperExited(pos.positionId));
     deps.trackedPositions.delete(pos.positionId);
+    deps.releasePaperRent?.(settlement.rentLockRefundUsd);
     deps.creditPaperCash?.(
       pos.currentValueUsd +
         liquidFeesUsd +
         (finiteNonNegativeNumber(pos.cumulativeRewardsClaimedUsd)
           ? pos.cumulativeRewardsClaimedUsd
           : 0) -
-        cashCostsUsd,
+        cashCostsUsd +
+        settlement.rentLockRefundUsd,
     );
     return { executed: true, error: undefined };
   });
@@ -4043,6 +4368,16 @@ export function executePaper(
     runnerSwapCostPct?: number;
     feeCaptureHarvestCostUsd?: number;
     feeCaptureConversionCostPct?: number;
+    /** W3-FIDELITY: exit settlement shortfall base bps for non-major legs. */
+    paperExitShortfallBps?: number | undefined;
+    /** W3-FIDELITY: refundable position rent lock in lamports. */
+    paperRentLockLamports?: number | undefined;
+    /** W3-FIDELITY: per-transaction priority fee USD. */
+    paperPriorityFeeUsd?: number | undefined;
+    /** Settlement sale-impact cap percent (SETTLEMENT_MAX_IMPACT_PCT). */
+    settlementMaxImpactPct?: number | undefined;
+    /** FEE_DESTINATION: conditional fee-conversion cost (compound = 0). */
+    feeDestination?: string | undefined;
     /** Paper-mode modeled gas/rent cost per successful rebalance. */
     rebalanceCostUsd?: number;
     /**
@@ -4051,6 +4386,9 @@ export function executePaper(
      */
     debitPaperCash?: ((sizeUsd: number) => void) | undefined;
     creditPaperCash?: ((netCreditUsd: number) => void) | undefined;
+    /** W3-FIDELITY rent-lock ledger hooks (locked asset, not PnL cost). */
+    lockPaperRent?: ((rentLockUsd: number) => void) | undefined;
+    releasePaperRent?: ((rentLockUsd: number) => void) | undefined;
     rugExitLossPct?: number;
     rugTokenBlockMs?: number;
     stablecoinMints?: ReadonlySet<string>;
@@ -4076,6 +4414,8 @@ export function executePaper(
     tokenXPriceUsd?: number | null | undefined;
     /** Quote-token (token Y) USD price (#325); absent/null = unknown. */
     tokenYPriceUsd?: number | null | undefined;
+    /** Pool TVL USD when known (exit settlement shortfall depth model). */
+    tvlUsd?: number | null | undefined;
     currentPrice: number;
   },
   signalTimestamp?: number,
@@ -8418,7 +8758,27 @@ interface PaperLedgerCapital {
   entryUsd: number;
   scaleInUsd: number;
   rebalanceCostUsd: number;
+  entryOverheadUsd: number;
+  rentLockUsd: number;
   hasEntry: boolean;
+}
+
+interface PaperEnterCapitalMeta {
+  readonly entryOverheadUsd: number;
+  readonly rentLockUsd: number;
+}
+
+function parsePaperEnterCapitalMeta(raw: string | null): PaperEnterCapitalMeta {
+  const empty: PaperEnterCapitalMeta = { entryOverheadUsd: 0, rentLockUsd: 0 };
+  if (raw === null) return empty;
+  const parsed = parseJsonMetadata(raw);
+  if (parsed === null) return empty;
+  const result = PaperEnterRealityMetaSchema.safeParse(parsed);
+  if (!result.success) return empty;
+  return {
+    entryOverheadUsd: result.data.entryOverheadUsd ?? 0,
+    rentLockUsd: result.data.rentLockUsd ?? 0,
+  };
 }
 
 function finiteNonNegativeValue(value: number | null | undefined): number | null {
@@ -8448,6 +8808,9 @@ function applyPaperCapitalEvent(
       capital.entryUsd += entryUsd;
       capital.hasEntry = true;
     }
+    const meta = parsePaperEnterCapitalMeta(event.metadata);
+    capital.entryOverheadUsd += meta.entryOverheadUsd;
+    capital.rentLockUsd += meta.rentLockUsd;
     return;
   }
   if (event.event !== "REBALANCE" || event.metadata === null) return;
@@ -8471,6 +8834,8 @@ function replayPaperCapitalEvents(
       entryUsd: 0,
       scaleInUsd: 0,
       rebalanceCostUsd: 0,
+      entryOverheadUsd: 0,
+      rentLockUsd: 0,
       hasEntry: false,
     };
     applyPaperCapitalEvent(capital, event, openPaperById.get(positionId));
@@ -8484,7 +8849,9 @@ function committedPaperCapitalUsd(
 ): number {
   if (!Number.isFinite(position.depositedUsd)) return 0;
   const committedUsd =
-    capital?.hasEntry === true ? capital.entryUsd + capital.scaleInUsd : position.depositedUsd;
+    capital?.hasEntry === true
+      ? capital.entryUsd + capital.scaleInUsd + capital.entryOverheadUsd + capital.rentLockUsd
+      : position.depositedUsd;
   return Number.isFinite(committedUsd) ? committedUsd : position.depositedUsd;
 }
 
@@ -8493,11 +8860,17 @@ function paperRebalanceCostForPosition(capital: PaperLedgerCapital | undefined):
   return finiteNonNegativeNumber(costUsd) ? costUsd : 0;
 }
 
+interface PaperCashLedgerState {
+  readonly cashUsd: number;
+  /** Refundable rent locked by open paper positions (asset, not spendable cash). */
+  readonly lockedRentUsd: number;
+}
+
 function loadPaperCashLedger(
   db: DbApi,
   seedUsd: number,
   allPositions: ReadonlyArray<PositionRecord>,
-): Effect.Effect<number, never, never> {
+): Effect.Effect<PaperCashLedgerState, never, never> {
   return Effect.gen(function* () {
     // AX-PERF: SQL SUM over closed paper rows (the JS reduce below only
     // needed the total, not every closed row).
@@ -8522,10 +8895,17 @@ function loadPaperCashLedger(
       (sum, pos) => sum + paperRebalanceCostForPosition(capitalByPosition.get(pos.positionId)),
       0,
     );
-    return Math.max(
-      seedUsd + closedPaperRealizedUsd - openPaperCapitalUsd - openPaperRebalanceCostsUsd,
-      0,
-    );
+    const lockedRentUsd = openPaperPositions.reduce((sum, pos) => {
+      const rent = capitalByPosition.get(pos.positionId)?.rentLockUsd ?? 0;
+      return sum + (finiteNonNegativeNumber(rent) ? rent : 0);
+    }, 0);
+    return {
+      cashUsd: Math.max(
+        seedUsd + closedPaperRealizedUsd - openPaperCapitalUsd - openPaperRebalanceCostsUsd,
+        0,
+      ),
+      lockedRentUsd,
+    };
   });
 }
 
@@ -8862,8 +9242,11 @@ export const program = Effect.gen(function* () {
   // idle-capital, allocation and drawdown read cash + open marks — never
   // seed + open marks (the old double-count inflated a 40% cap to 52%).
   let paperCashUsd = config.paperPortfolioUsd;
+  let paperRentLockedUsd = 0;
   if (config.paperTrading) {
-    paperCashUsd = yield* loadPaperCashLedger(db, config.paperPortfolioUsd, allPositions);
+    const ledger = yield* loadPaperCashLedger(db, config.paperPortfolioUsd, allPositions);
+    paperCashUsd = ledger.cashUsd;
+    paperRentLockedUsd = ledger.lockedRentUsd;
   }
   // False until the first SUCCESSFUL live chain wallet read. The session-local
   // seed (config.paperPortfolioUsd, default $10,000) is fictional for live mode;
@@ -9578,9 +9961,17 @@ export const program = Effect.gen(function* () {
   // expected-profit ENTER gate assumes, so the ledger and the gate agree.
   const paperCostDispatchDeps = () => {
     const hedgeShadow = shadowHedgeExecConfigFromConfig(config);
+    // W3-FIDELITY: use the live cycle SOL price (floored at config) when
+    // PAPER_USE_LIVE_SOL_PRICE is on; never stamp a hardcoded constant when a
+    // live cycle price is available.
+    const paperSolPriceUsd =
+      config.paperUseLiveSolPrice !== false
+        ? effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd)
+        : config.solPriceUsd;
     return {
       // Shared selected paper close-cost wiring (same helper feeds TA projection).
       ...paperCloseCostDepsFromConfig(config),
+      solPriceUsd: paperSolPriceUsd,
       ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
         ? { solBidResearch: true }
         : undefined),
@@ -9592,6 +9983,14 @@ export const program = Effect.gen(function* () {
       },
       creditPaperCash: (netCreditUsd: number): void => {
         if (Number.isFinite(netCreditUsd)) paperCashUsd += netCreditUsd;
+      },
+      lockPaperRent: (rentLockUsd: number): void => {
+        if (finiteNonNegativeNumber(rentLockUsd)) paperRentLockedUsd += rentLockUsd;
+      },
+      releasePaperRent: (rentLockUsd: number): void => {
+        if (finiteNonNegativeNumber(rentLockUsd)) {
+          paperRentLockedUsd = Math.max(paperRentLockedUsd - rentLockUsd, 0);
+        }
       },
     };
   };
@@ -10048,12 +10447,13 @@ export const program = Effect.gen(function* () {
       const reportedWalletBalanceUsd = config.paperTrading
         ? Math.max(paperCashUsd, 0)
         : lastWalletBalanceUsd;
+      const reportedLockedRentUsd = config.paperTrading ? paperRentLockedUsd : 0;
 
       yield* agentState.updateSnapshot({
         scanCount,
         lastCycleAt: now,
         portfolio: {
-          totalValueUsd: reportedWalletBalanceUsd + positionsValueUsd,
+          totalValueUsd: reportedWalletBalanceUsd + reportedLockedRentUsd + positionsValueUsd,
           unrealizedPnlUsd,
           realizedPnlUsd: 0,
           openPositions: trackedPositions.size,
@@ -11193,7 +11593,7 @@ export const program = Effect.gen(function* () {
       const portfolioValueUsd = resolveRedeployPortfolioValueUsd(
         config.paperTrading,
         adapter.hasWallet(),
-        paperCashUsd,
+        paperCashUsd + paperRentLockedUsd,
         lastWalletBalanceUsd,
         openPositions,
       );
@@ -15237,6 +15637,7 @@ export const program = Effect.gen(function* () {
           // unrealized PnL already sums claimed fees (pnl.ts), so crediting
           // the value column too would double-add.
           function accruePaperPositionFees(): Effect.Effect<void, never> {
+            // oxlint-disable-next-line complexity -- fee + optional farm-reward accrual with provenance metadata.
             return Effect.gen(function* () {
               if (!(
                 config.paperTrading &&
@@ -15246,7 +15647,16 @@ export const program = Effect.gen(function* () {
                 return;
               }
               const now = Date.now();
-              const lastAccrualAt = paperFeeAccrualAt.get(pos.positionId);
+              const storedAccrualAt = paperFeeAccrualAt.get(pos.positionId);
+              // P2 first-tick fix: fall back to the position's entry timestamp
+              // so elapsed <= 0 accrues zero, while a pre-existing/seeded
+              // position still accrues for real time held on its first cycle.
+              const lastAccrualAt =
+                storedAccrualAt !== undefined
+                  ? storedAccrualAt
+                  : Number.isFinite(pos.timestamp) && pos.timestamp > 0
+                    ? pos.timestamp
+                    : now;
               paperFeeAccrualAt.set(pos.positionId, now);
               const inRange =
                 pool.activeBinId >= pos.lowerBinId && pool.activeBinId <= pos.upperBinId;
@@ -15257,21 +15667,62 @@ export const program = Effect.gen(function* () {
                 valuedBins = resolved.valuedBins;
                 binsFallbackReason = resolved.binsFallbackReason;
               }
+              // Current position value (not immutable deposit) drives both
+              // active-bin share and optional farm-reward accrual.
+              const accrualPositionValueUsd =
+                Number.isFinite(pos.currentValueUsd) && pos.currentValueUsd > 0
+                  ? pos.currentValueUsd
+                  : pos.depositedUsd;
               const detail = computePaperFeeAccrualDetailed({
                 fees24hUsd: pool.fees24hUsd,
                 tvlUsd: pool.tvlUsd,
-                depositedUsd: pos.depositedUsd,
+                depositedUsd: accrualPositionValueUsd,
                 activeBinId: pool.activeBinId,
                 lowerBinId: pos.lowerBinId,
                 upperBinId: pos.upperBinId,
-                firstCycle: lastAccrualAt == null,
-                elapsedMs: lastAccrualAt == null ? 0 : now - lastAccrualAt,
+                firstCycle: storedAccrualAt === undefined,
+                elapsedMs: Math.max(0, now - lastAccrualAt),
                 scanIntervalMs: config.scanIntervalMs,
                 rangeHalfWidthBins: Math.max((pos.upperBinId - pos.lowerBinId) / 2, 0),
                 binStep: pool.binStep,
                 stableDailyFeesUsd: stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd),
                 valuedBins,
+                entryDistribution: pos.entryDistribution ?? null,
               });
+              // Optional farm rewards accrue on a separate ledger line (never
+              // folded into swap-fee base/share) and are skipped cleanly when
+              // the pool has no farm / APR.
+              const farmRewardsUsd =
+                config.farmRewardsEnabled !== false && pool.hasFarm === true && detail.windowMs > 0
+                  ? paperFarmRewardsAccrualUsd({
+                      farmAprPct: pool.farmAprPct,
+                      positionValueUsd: accrualPositionValueUsd,
+                      inRange,
+                      elapsedMs: detail.windowMs,
+                    })
+                  : 0;
+              if (farmRewardsUsd > 0) {
+                pos.cumulativeRewardsClaimedUsd += farmRewardsUsd;
+                yield* db
+                  .savePositionEvent({
+                    id: randomUUID(),
+                    poolAddress,
+                    positionPubKey: pos.positionPubKey,
+                    positionId: pos.positionId,
+                    event: "CLAIM",
+                    valueUsd: farmRewardsUsd,
+                    feesUsd: null,
+                    price: pool.currentPrice,
+                    metadata: {
+                      kind: "paper_farm_accrual",
+                      farmAprPct: pool.farmAprPct ?? 0,
+                      positionValueUsd: accrualPositionValueUsd,
+                      elapsedMs: detail.windowMs,
+                    },
+                    createdAt: now,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+              }
               const deltaFeesUsd = detail.accrualUsd;
               const resolution = detail.resolution;
               if (deltaFeesUsd > 0 && resolution !== null) {
@@ -15865,6 +16316,7 @@ export const program = Effect.gen(function* () {
             .reduce((sum, p) => sum + p.currentValueUsd, 0);
           const portfolioValueUsd =
             cashUsd +
+            (config.paperTrading ? paperRentLockedUsd : 0) +
             Array.from(trackedPositions.values()).reduce((sum, p) => sum + p.currentValueUsd, 0);
           const poolCapUsd = Math.max(
             0,
@@ -16107,15 +16559,7 @@ export const program = Effect.gen(function* () {
           // (paperRebalanceCostsUsd over the position's REBALANCE events), so
           // the projection must debit them too. A live-executed close does not
           // charge them; a read failure matches the close path (caught → 0).
-          function readTaRebalanceCosts(position: PositionRecord): Effect.Effect<number, never> {
-            if (taLiveAccounting(position)) return Effect.succeed(0);
-            // AX-PERF: this position's events only (position_id index) —
-            // the pool-wide history read grew with every pool round-trip.
-            return db.getPositionEventsByPosition(position.positionId).pipe(
-              Effect.map((events) => paperRebalanceCostsUsd(events, position.positionId)),
-              Effect.catch(() => Effect.succeed(0)),
-            );
-          }
+
           // A live close withdraws pending swap fees and sweeps pending LM
           // rewards; the mark (position holdings) includes neither. Reads are
           // bounded so a stalled RPC can never hold the TA vote (and the
@@ -16186,6 +16630,7 @@ export const program = Effect.gen(function* () {
             closes: readonly number[],
             position: PositionRecord,
           ): Effect.Effect<AgentDecision | null, never> {
+            // oxlint-disable-next-line complexity -- TA projection reads events/pending income and prices the shared settlement model.
             return Effect.gen(function* () {
               // TA-exhaustion projects realized P&L from the mark: a stale
               // (blind fallback) mark must never trigger it (2026-12-14).
@@ -16196,7 +16641,14 @@ export const program = Effect.gen(function* () {
               // when the confluence would actually vote.
               if (taExhaustionVote({ closes, ageMs, policy }) === null) return null;
               const liveAccounting = taLiveAccounting(position);
-              const rebalanceCostsUsd = yield* readTaRebalanceCosts(position);
+              const taEvents = liveAccounting
+                ? []
+                : yield* db
+                    .getPositionEventsByPosition(position.positionId)
+                    .pipe(Effect.catch(() => Effect.succeed([])));
+              const rebalanceCostsUsd = liveAccounting
+                ? 0
+                : paperRebalanceCostsUsd(taEvents, position.positionId);
               const [pendingFeesUsd, pendingRewardsUsd, netAmountsKnown] = yield* Effect.all(
                 [
                   readTaPendingFeesUsd(position),
@@ -16206,6 +16658,20 @@ export const program = Effect.gen(function* () {
                 { concurrency: 3 },
               );
               const researchCloseCostsUsd = researchTaCloseCostsUsd(position, ageMs);
+              const paperProjectionCloseCostsUsd =
+                !liveAccounting && researchCloseCostsUsd === undefined
+                  ? resolvePaperTaProjectionCloseCostsUsd(
+                      position,
+                      paperCloseCostDepsFromConfig(config),
+                      rebalanceCostsUsd,
+                      taEvents,
+                      pool,
+                    )
+                  : undefined;
+              const selectedCloseCostsUsd =
+                researchCloseCostsUsd !== undefined
+                  ? researchCloseCostsUsd
+                  : paperProjectionCloseCostsUsd;
               return maybeTaExhaustionExit({
                 poolAddress,
                 positionId: position.positionId,
@@ -16232,8 +16698,8 @@ export const program = Effect.gen(function* () {
                   harvestCostUsd: config.feeCaptureHarvestCostUsd,
                   conversionCostPct: config.feeCaptureConversionCostPct,
                   txCostUsd: config.harvestTxCostUsdEst,
-                  ...(researchCloseCostsUsd !== undefined
-                    ? { closeCostsUsd: researchCloseCostsUsd }
+                  ...(selectedCloseCostsUsd !== undefined
+                    ? { closeCostsUsd: selectedCloseCostsUsd }
                     : undefined),
                 }),
                 policy,
@@ -17359,7 +17825,7 @@ export const program = Effect.gen(function* () {
       const portfolioValueUsd = resolveRedeployPortfolioValueUsd(
         config.paperTrading,
         adapter.hasWallet(),
-        paperCashUsd,
+        paperCashUsd + paperRentLockedUsd,
         walletBalanceUsd,
         openPositions,
       );
@@ -22695,7 +23161,7 @@ export const program = Effect.gen(function* () {
       const postPortfolioValueUsd = resolveRedeployPortfolioValueUsd(
         config.paperTrading,
         adapter.hasWallet(),
-        paperCashUsd,
+        paperCashUsd + paperRentLockedUsd,
         postWalletBalanceUsd,
         postOpenPositions,
       );

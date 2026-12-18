@@ -964,10 +964,14 @@ describe("program — idle-redeploy follow-up fidelity (post-merge review)", () 
     const poolPositions = positions.filter((p) => p.poolAddress === POOL);
     const redeployPosition = poolPositions.find((p) => p.depositedUsd > 500);
     expect(redeployPosition).toBeDefined();
-    expect(redeployPosition!.depositedUsd).toBe(3500);
-    // POOL aggregate = 500 + 3_500 = $4,000 = exactly 40% of the $10k seed. The
-    // pre-fix formula evaluated the portfolio as seed + deployed ($12,000) and
-    // grew POOL to $4,500 (45% of the real paper portfolio).
+    // W3-FIDELITY: the normal $500 paper ENTER pays real entry overhead
+    // (0.5% swap + tx + priority = $2.502; rent lock is a locked asset, still
+    // equity), so equity = $9,997.498 → 40% cap $3,998.9992 − $500 = $3,498.9992.
+    const expectedRedeployUsd = 0.4 * (10_000 - (0.005 * 500 + 0.001 + 0.001)) - 500;
+    expect(redeployPosition!.depositedUsd).toBeCloseTo(expectedRedeployUsd, 4);
+    // POOL aggregate stays under 40% of the real paper equity. The pre-fix
+    // formula evaluated the portfolio as seed + deployed ($12,000) and grew
+    // POOL to $4,500 (45% of the real paper portfolio).
     const poolAggregate = poolPositions.reduce((sum, p) => sum + p.depositedUsd, 0);
     expect(poolAggregate).toBeLessThanOrEqual(0.4 * 10_000);
   }, 15_000);

@@ -18,6 +18,7 @@ import {
 import { loadDailyEquityBaseline } from "../engine/autonomous-runtime.js";
 import { computeCapitalEfficiency, type CapitalEfficiency } from "../engine/capital-efficiency.js";
 import { drawdownPct } from "../engine/sol-equity.js";
+import { isPaperParityProfile } from "../engine/execution-reality.js";
 import { createLogger } from "../engine/logger.js";
 import { readLockfile, isProcessAlive, findRunningEngineProcess } from "./lockfile.js";
 import { getPrismDbPath } from "../engine/paths.js";
@@ -141,6 +142,12 @@ export interface StatusJsonOutput {
    * SOL price at query time, or no SOL baseline seeded for today).
    */
   solEquity: SolEquityStatusView;
+  /** W3-FIDELITY paper-profile banner (live-parity vs idealized sandbox). */
+  paperFidelity: {
+    isParity: boolean;
+    mode: "live-parity" | "idealized-sandbox";
+    banner: string;
+  };
   positions: ReturnType<typeof toJsonOutput>["positions"];
   recentDecisions: Array<{
     timestamp: string;
@@ -541,6 +548,7 @@ network; with no stranded settlements it is fully offline.`,
             maxDailyDrawdownPctSol: config.maxSolDailyDrawdownPct,
           });
           const solDailyStatusLines = solDailyStatusLinesFor(solEquityView);
+          const paperFidelity = isPaperParityProfile(config);
 
           yield* db.pruneProposals(Date.now(), config.agentProposalStaleMs);
           const queuedProposals = yield* db.listProposals({
@@ -602,6 +610,11 @@ network; with no stranded settlements it is fully offline.`,
               portfolio: summary,
               capitalEfficiency,
               solEquity: solEquityView,
+              paperFidelity: {
+                isParity: paperFidelity.isParity,
+                mode: paperFidelity.mode,
+                banner: paperFidelity.banner,
+              },
               positions: toJsonOutput(activePositions, prices, null, null, shadowHedgeByPositionId)
                 .positions,
               recentDecisions: recentAudit.slice(0, 10).map((d) => ({
@@ -1026,6 +1039,7 @@ network; with no stranded settlements it is fully offline.`,
               ),
               ...solDailyStatusLines,
               formatCapitalEfficiencyStatusLine(capitalEfficiency),
+              ...(config.paperTrading ? [`  ${paperFidelity.banner}`] : []),
               ...walletErrorStatusLines(effectiveWallet),
               ...entryCapConflicts.map(
                 (conflict) => `  Entry cap:   WARNING — ${formatEntryCapConflict(conflict)}`,

@@ -34,14 +34,15 @@ export const backtestCommand = new Command("backtest")
     "Consecutive breach cycles before the trailing stop fires (1-10); default replay 2 (live default)",
   )
   .option("--hot-window", "Enable the hot-window lane in replay (default off)")
+  .option("--json", "Emit a structured JSON report (decomposition, walk-forward, CI, stress grid)")
   .action(async () => {
     // Deferred: ops/backtest pulls the replay kernel graph; importing it
     // here keeps `prism backtest --help` light.
     const { runBacktest } = await import("../ops/backtest.js");
-    logger.info("Starting backtest...");
     // Filter out the subcommand name so the underlying backtest parser sees only
     // its own flags (e.g. --days, --pools).
     const args = process.argv.slice(2).filter((a) => a !== "backtest");
+    if (!args.includes("--json")) logger.info("Starting backtest...");
     try {
       await runBacktest(args);
     } catch (err) {

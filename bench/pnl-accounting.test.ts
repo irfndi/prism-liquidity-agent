@@ -38,6 +38,7 @@ import {
 import { makeMemory, makePosition, type RecordedMemory } from "./helpers.js";
 import { auditRow, deriveRealizedUsd } from "../engine/pnl-audit.js";
 import { PositionCloseError } from "../engine/errors.js";
+import { modelEntryOverhead } from "../engine/execution-reality.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -801,7 +802,23 @@ describe("paper lifecycle PnL accounting", () => {
     );
 
     expect(outcome.result.executed).toBe(true);
-    expect(outcome.cashFlows).toEqual([-1000]);
+    // W3-FIDELITY: ENTER debits position size + non-refundable entry overhead
+    // (swap 0.5% + tx + priority) + refundable rent lock (0.045 SOL @ $150).
+    const entryReality = modelEntryOverhead({
+      positionSizeUsd: 1000,
+      swapCostPct: 0.005,
+      txCostUsd: 0.001,
+      priorityFeeUsd: 0.001,
+      rentLockLamports: 45_000_000,
+      solPriceUsd: 150,
+    });
+    expect(outcome.cashFlows).toEqual([
+      -(1000 + entryReality.nonRefundableUsd + entryReality.rentLockUsd),
+    ]);
+    expect(outcome.events[0]!.metadata).toContain(
+      `"entryOverheadUsd":${entryReality.nonRefundableUsd}`,
+    );
+    expect(outcome.events[0]!.metadata).toContain(`"rentLockUsd":${entryReality.rentLockUsd}`);
     expect(outcome.pos).not.toBeNull();
     expect(outcome.pos!.entryPriceUsd).toBe(100);
     expect(outcome.pos!.entryAmountXUsd).toBeCloseTo(500, 8);
@@ -949,18 +966,32 @@ describe("paper lifecycle PnL accounting", () => {
     );
 
     expect(outcome.exitResult.executed).toBe(true);
-    expect(outcome.cashFlows[0]).toBe(-1000);
-    // Cash returns the marked principal, accrued paper fees/rewards, and
-    // subtracts the same modeled lifetime costs used by realized PnL.
-    expect(outcome.cashFlows[1]).toBeCloseTo(1113.748, 2);
+    const expectedEntry = modelEntryOverhead({
+      positionSizeUsd: 1000,
+      swapCostPct: 0.005,
+      txCostUsd: 0.001,
+      priorityFeeUsd: 0.001,
+      rentLockLamports: 45_000_000,
+      solPriceUsd: 150,
+    });
+    expect(outcome.cashFlows[0]).toBeCloseTo(
+      -(1000 + expectedEntry.nonRefundableUsd + expectedEntry.rentLockUsd),
+      8,
+    );
+    // W3-FIDELITY: exit returns marked principal + fees − exit costs
+    // (SOL/USDC is major-only: no settlement shortfall/swap; FEE_DESTINATION
+    // defaults to compound so conversion is 0) + exact rent-lock refund.
+    expect(outcome.cashFlows[1]).toBeCloseTo(1100 + 25 - 0.001 + expectedEntry.rentLockUsd, 2);
     expect(outcome.active).toHaveLength(0);
     expect(outcome.closed).toHaveLength(1);
 
     const closed = outcome.closed[0]!;
-    // Net realized = gross (1100 + 25 − 1000 = 125) minus modeled lifetime
-    // costs: round trip 2×0.005×1000 + 2×0.001 = 10.002, harvest ~0 (seconds
-    // old), conversion 0.05×25 = 1.25 → 125 − 11.252 = 113.748.
-    expect(closed.realizedPnlUsd).toBeCloseTo(113.748, 2);
+    // Old behavior folded both swaps + unconditional 5% fee conversion into
+    // close costs (113.748). New invariant: gross income 25 + ilAndLvr 100 −
+    // slippage 5 − gas/rent 0.003 = 119.997 (entry overhead paid at enter,
+    // conversion 0 under compound); decomposition recorded on EXIT metadata.
+    expect(closed.realizedPnlUsd).toBeCloseTo(119.997, 2);
+    expect(outcome.events[2]!.metadata).toContain('"pnlDecomposition"');
     expect(closed.closedAt).not.toBeNull();
 
     expect(outcome.events.map((e) => e.event)).toEqual(["ENTER", "CLAIM", "EXIT"]);
@@ -1228,6 +1259,11 @@ describe("paper lifecycle PnL accounting", () => {
           feeCaptureHarvestCostUsd: 0,
           feeCaptureConversionCostPct: 0,
           harvestTxCostUsdEst: 0,
+          // Explicitly zero the W3-FIDELITY components for the isolated
+          // rebalance-cost test.
+          paperPriorityFeeUsd: 0,
+          paperRentLockLamports: 0,
+          paperExitShortfallBps: 0,
           debitPaperCash: (sizeUsd: number): void => {
             cashFlows.push(-sizeUsd);
           },
@@ -1314,6 +1350,9 @@ describe("paper lifecycle PnL accounting", () => {
           feeCaptureHarvestCostUsd: 0,
           feeCaptureConversionCostPct: 0,
           harvestTxCostUsdEst: 0,
+          paperPriorityFeeUsd: 0,
+          paperRentLockLamports: 0,
+          paperExitShortfallBps: 0,
           debitPaperCash: (sizeUsd: number): void => {
             cashFlows.push(-sizeUsd);
           },
@@ -3144,7 +3183,9 @@ describe("computePaperFeeAccrualUsd", () => {
     lowerBinId: 4980,
     upperBinId: 5020,
     firstCycle: true,
-    elapsedMs: 0,
+    // P2: zero elapsed time must accrue zero (tick-0 free-credit fix), so
+    // the positive accrual fixture carries one real scan interval elapsed.
+    elapsedMs: 600_000,
     scanIntervalMs: 600_000,
   };
 
@@ -3181,6 +3222,12 @@ describe("computePaperFeeAccrualUsd", () => {
   it("uses one scan interval on the first cycle regardless of elapsed", () => {
     const first = computePaperFeeAccrualUsd({ ...base, firstCycle: true, elapsedMs: 999_999_999 });
     expect(first).toBeCloseTo(computePaperFeeAccrualUsd(base), 12);
+  });
+
+  it("accrues zero on tick 0 / when elapsed time is non-positive (P2 free-credit fix)", () => {
+    expect(computePaperFeeAccrualUsd({ ...base, firstCycle: true, elapsedMs: 0 })).toBe(0);
+    expect(computePaperFeeAccrualUsd({ ...base, firstCycle: false, elapsedMs: 0 })).toBe(0);
+    expect(computePaperFeeAccrualUsd({ ...base, firstCycle: true, elapsedMs: -5 })).toBe(0);
   });
 
   it("accrues more per dollar for a narrow range than a wide one (same size, pool, cycle)", () => {

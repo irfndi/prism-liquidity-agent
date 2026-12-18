@@ -1,4 +1,5 @@
 import { Effect, Layer } from "effect";
+import { existsSync } from "node:fs";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import {
   createDatabase,
@@ -3327,6 +3328,44 @@ function rowToRaydiumSnapshot(row: DbRow): RaydiumPoolSnapshot {
  * WITHOUT migrations, WAL switching, chmod, or any write. Used by the CLI
  * `--stored` path. A missing table (pre-v41 database) returns [].
  */
+function readLatestRaydiumSnapshotsFromDb(
+  db: Database,
+  options: { readonly limit?: number; readonly poolAddress?: string },
+): ReadonlyArray<RaydiumPoolSnapshot> {
+  const table = queryOne<{ name: string }>(
+    db,
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'raydium_pool_snapshots'",
+  );
+  if (table === null) return [];
+  if (options.poolAddress !== undefined) {
+    const row = queryOne<DbRow>(
+      db,
+      `SELECT * FROM raydium_pool_snapshots
+       WHERE pool_address = ?
+       ORDER BY timestamp DESC, id DESC
+       LIMIT 1`,
+      options.poolAddress,
+    );
+    return row === null ? [] : [rowToRaydiumSnapshot(row)];
+  }
+  const boundedLimit = Math.max(0, Math.trunc(options.limit ?? 100));
+  if (boundedLimit === 0) return [];
+  const rows = queryAll<DbRow>(
+    db,
+    `SELECT r.* FROM raydium_pool_snapshots r
+     JOIN (
+       SELECT pool_address, MAX(timestamp) AS max_ts
+       FROM raydium_pool_snapshots
+       GROUP BY pool_address
+     ) latest
+     ON r.pool_address = latest.pool_address AND r.timestamp = latest.max_ts
+     ORDER BY r.timestamp DESC, r.id DESC
+     LIMIT ?`,
+    boundedLimit,
+  );
+  return rows.map(rowToRaydiumSnapshot);
+}
+
 export function readLatestRaydiumSnapshotsReadOnly(
   dbPath: string,
   options: { readonly limit?: number; readonly poolAddress?: string } = {},
@@ -3335,42 +3374,26 @@ export function readLatestRaydiumSnapshotsReadOnly(
   // Bun's bundled SQLite cannot reliably open WAL files written by the custom
   // extension-capable library selected by setupCustomSQLite().
   setupCustomSQLite();
-  const db = new Database(dbPath, { readonly: true });
+  // A WAL-mode DB whose writer closed can intermittently refuse a readonly
+  // connection/read on macOS ("unable to open database file") when the -shm
+  // sidecar is absent. Fall back to a plain read-only *query* connection
+  // (never writes) only when the file exists; legacy/readonly paths keep the
+  // strict readonly behavior.
   try {
-    const table = queryOne<{ name: string }>(
-      db,
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'raydium_pool_snapshots'",
-    );
-    if (table === null) return [];
-    if (options.poolAddress !== undefined) {
-      const row = queryOne<DbRow>(
-        db,
-        `SELECT * FROM raydium_pool_snapshots
-         WHERE pool_address = ?
-         ORDER BY timestamp DESC, id DESC
-         LIMIT 1`,
-        options.poolAddress,
-      );
-      return row === null ? [] : [rowToRaydiumSnapshot(row)];
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return readLatestRaydiumSnapshotsFromDb(db, options);
+    } finally {
+      db.close();
     }
-    const boundedLimit = Math.max(0, Math.trunc(options.limit ?? 100));
-    if (boundedLimit === 0) return [];
-    const rows = queryAll<DbRow>(
-      db,
-      `SELECT r.* FROM raydium_pool_snapshots r
-       JOIN (
-         SELECT pool_address, MAX(timestamp) AS max_ts
-         FROM raydium_pool_snapshots
-         GROUP BY pool_address
-       ) latest
-       ON r.pool_address = latest.pool_address AND r.timestamp = latest.max_ts
-       ORDER BY r.timestamp DESC, r.id DESC
-       LIMIT ?`,
-      boundedLimit,
-    );
-    return rows.map(rowToRaydiumSnapshot);
-  } finally {
-    db.close();
+  } catch (err) {
+    if (!existsSync(dbPath)) throw err;
+    const db = new Database(dbPath);
+    try {
+      return readLatestRaydiumSnapshotsFromDb(db, options);
+    } finally {
+      db.close();
+    }
   }
 }
 
