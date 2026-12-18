@@ -5,6 +5,12 @@ market data provider (`engine/raydium-market-service.ts`). It is a prototype
 to observe whether Raydium opportunities would have been worth entering — it
 is **not** a live trading venue and cannot sign or submit transactions.
 
+The pure mark/fee/exit/book math lives in the shared CLMM paper kernel
+(`engine/venues/clmm-paper-kernel.ts`, also used by the Orca Whirlpool lane);
+`engine/raydium-paper-service.ts` keeps only Raydium-specific admission and
+row mapping. `engine/venues/registry.ts` declares `raydium-clmm` `paper-only`
+by construction.
+
 ## Safety boundary
 
 - **Paper only.** The lane refuses to run unless BOTH

@@ -9,6 +9,12 @@ venue and cannot sign or submit transactions. Per the multi-venue ADR
 ranged/NFT semantic match to DLMM, which is why it follows the Raydium paper
 lane's shape.
 
+The shared mark/fee/exit/book math lives in the CLMM paper kernel
+(`engine/venues/clmm-paper-kernel.ts`, also used by the Raydium CLMM lane);
+`engine/orca-paper-service.ts` keeps only Orca-specific admission, tick-bound
+shaping, and row mapping. `engine/venues/registry.ts` declares
+`orca-whirlpool` `paper-only` by construction.
+
 ## Safety boundary
 
 - **Paper only.** The lane refuses to run unless BOTH

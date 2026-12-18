@@ -40,12 +40,19 @@ overstates returns and poisons promotion decisions.
 
 ## Where the property lives
 
-- `engine/orca-paper-service.ts` — pure simulation + book:
-  `evaluateOrcaPaperLane`, `advanceOpenPositionBook`,
-  `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`,
-  `evaluateOrcaPaperExit`, `computeOrcaPaperFeeAccrual`,
-  `computeOrcaClmmFeeShare`, `isOrcaPaperCandidate`,
-  `orcaPaperConfigFrom`, `summarizeOrcaPaperBook`.
+- `engine/venues/clmm-paper-kernel.ts` — shared pure CLMM simulation + book
+  kernel (also used by the Raydium lane): `evaluateClmmPaperLane`,
+  `advanceOpenPositionBook`, `computePaperEntryCapacity`,
+  `openPaperCandidates`, `updateOpenPosition`, `evaluateClmmPaperExit`,
+  `computeClmmPaperFeeAccrual`, `computeClmmFeeShare`,
+  `normalizeClmmPaperObservation`, `priceBandAround`,
+  `alignedTickRangeForPriceBand`, `summarizeClmmPaperBook`.
+- `engine/orca-paper-service.ts` — Orca-specific admission/tick-bound/row
+  mapping facade over the kernel:
+  `evaluateOrcaPaperLane`, `evaluateOrcaPaperExit`,
+  `computeOrcaPaperFeeAccrual`, `computeOrcaClmmFeeShare`,
+  `isOrcaPaperCandidate`, `orcaPaperConfigFrom`,
+  `summarizeOrcaPaperBook` (pure math re-exported from the kernel).
 - `engine/program.ts` — `refreshOrcaPaperLane` / `scheduleOrcaPaperRefresh`
   and helpers (`resolveOrcaPaperObservations`, `persistOrcaPaperRows`,
   `logOrcaPaperChanges`): background fire-and-forget scheduling off the
@@ -184,7 +191,7 @@ Revert scratch breaks and re-run the command above.
 
 | Covered files                                                                                               | Covered symbols                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine/orca-paper-service.ts`                                                                           | `evaluateOrcaPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateOrcaPaperExit`, `computeOrcaPaperFeeAccrual`, `computeOrcaClmmFeeShare`, `isOrcaPaperCandidate`, `orcaPaperConfigFrom`, `summarizeOrcaPaperBook` |
+| `engine/orca-paper-service.ts` + `engine/venues/clmm-paper-kernel.ts`                                    | `evaluateOrcaPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateOrcaPaperExit`, `computeOrcaPaperFeeAccrual`, `computeOrcaClmmFeeShare`, `isOrcaPaperCandidate`, `orcaPaperConfigFrom`, `summarizeOrcaPaperBook`, shared kernel geometry/mark/fee/book helpers |
 | `engine/program.ts`                                                                                         | `refreshOrcaPaperLane`, `resolveOrcaPaperObservations`, `persistOrcaPaperRows`, `logOrcaPaperChanges`                                                                                                                                                                                            |
 | `engine/db.ts`, `engine/db-service.ts`                                                                      | migration v44 `orca_paper_positions` + partial unique index; `saveOrcaPaperPosition`, `getOrcaPaperPositions`, `readOrcaPaperBookReadOnly`                                                                                                                                                       |
 | `engine/config-service.ts`                                                                                  | `ORCA_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
@@ -192,6 +199,6 @@ Revert scratch breaks and re-run the command above.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `orca_*` kernels, 54 laws, 3 parity blocks                                                                                                                                                                                                                                                              |
 | `bench/orca-paper-service.test.ts`, `bench/orca-paper-e2e.test.ts`, `bench/orca-paper-cli.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, CLI formatting)                                                                                                                                                                                  |
 
-Last confirmed in sync at commit: `085e9e8`. Move that marker forward only
+Last confirmed in sync at commit: `55081f4`. Move that marker forward only
 after re-running the check and reading the cited code/TLA/Lean sources to
 confirm the models still describe them.

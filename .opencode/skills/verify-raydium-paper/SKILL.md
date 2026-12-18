@@ -38,12 +38,19 @@ overstates returns and poisons promotion decisions.
 
 ## Where the property lives
 
-- `engine/raydium-paper-service.ts` — pure simulation + book:
-  `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`,
-  `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`,
-  `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`,
-  `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`,
-  `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook`.
+- `engine/venues/clmm-paper-kernel.ts` — shared pure CLMM simulation + book
+  kernel (also used by the Orca lane): `evaluateClmmPaperLane`,
+  `advanceOpenPositionBook`, `computePaperEntryCapacity`,
+  `openPaperCandidates`, `updateOpenPosition`, `evaluateClmmPaperExit`,
+  `computeClmmPaperFeeAccrual`, `computeClmmFeeShare`,
+  `normalizeClmmPaperObservation`, `priceBandAround`,
+  `alignedTickRangeForPriceBand`, `summarizeClmmPaperBook`.
+- `engine/raydium-paper-service.ts` — Raydium-specific admission/row mapping
+  facade over the kernel:
+  `evaluateRaydiumPaperLane`, `evaluateRaydiumPaperExit`,
+  `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`,
+  `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`,
+  `summarizeRaydiumPaperBook` (pure math re-exported from the kernel).
 - `engine/program.ts` — `refreshRaydiumPaperLane` / `scheduleRaydiumPaperRefresh`
   and helpers (`resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`,
   `logRaydiumPaperChanges`): background fire-and-forget scheduling off the
@@ -182,7 +189,7 @@ Revert scratch breaks and re-run the command above.
 
 | Covered files                                                                                               | Covered symbols                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine/raydium-paper-service.ts`                                                                           | `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook` |
+| `engine/raydium-paper-service.ts` + `engine/venues/clmm-paper-kernel.ts`                                    | `evaluateRaydiumPaperLane`, `advanceOpenPositionBook`, `computePaperEntryCapacity`, `openPaperCandidates`, `updateOpenPosition`, `evaluateRaydiumPaperExit`, `computeRaydiumPaperFeeAccrual`, `computeRaydiumClmmFeeShare`, `isRaydiumPaperCandidate`, `raydiumPaperConfigFrom`, `summarizeRaydiumPaperBook`, shared kernel geometry/mark/fee/book helpers |
 | `engine/program.ts`                                                                                         | `refreshRaydiumPaperLane`, `resolveRaydiumPaperObservations`, `persistRaydiumPaperRows`, `logRaydiumPaperChanges`                                                                                                                                                                                            |
 | `engine/db.ts`, `engine/db-service.ts`                                                                      | migration v43 `raydium_paper_positions` + partial unique index; `saveRaydiumPaperPosition`, `getRaydiumPaperPositions`, `readRaydiumPaperBookReadOnly`                                                                                                                                                       |
 | `engine/config-service.ts`                                                                                  | `RAYDIUM_PAPER_*` loaders/defaults/bounds                                                                                                                                                                                                                                                                    |
@@ -190,6 +197,6 @@ Revert scratch breaks and re-run the command above.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts`   | `raydium_*` kernels, 52 laws, 54 parity vectors                                                                                                                                                                                                                                                              |
 | `bench/raydium-paper-service.test.ts`, `bench/raydium-paper-e2e.test.ts`, `bench/raydium-paper-cli.test.ts` | real-code companion tests (math/exit boundaries/quote scaling, program/DB isolation, capacity skip, timebox, CLI formatting)                                                                                                                                                                                  |
 
-Last confirmed in sync at commit: `085e9e8`. Move that marker forward only
+Last confirmed in sync at commit: `55081f4`. Move that marker forward only
 after re-running the check and reading the cited code/TLA/Lean sources to
 confirm the models still describe them.

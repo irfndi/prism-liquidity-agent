@@ -17,6 +17,7 @@ export { INTENTIONAL_EMPTY_KEYS };
 import type { RebalanceDirection } from "./rebalance-policy.js";
 import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
+import { isLiveExecutionSupported } from "./venues/registry.js";
 
 const logger = createLogger("ConfigService");
 
@@ -41,6 +42,18 @@ export function clearConfigWarnings(): void {
 function recordConfigWarning(name: string, raw: string, applied: string): void {
   configWarnings.push({ name, raw, applied });
   logger.warn("Config value overridden", { name, raw, applied });
+}
+
+/**
+ * The venue protocol registry marks Raydium CLMM paper-only by construction;
+ * a stray RAYDIUM_LIVE_ENABLED=true env flag can never resolve into a
+ * live-enabled config.
+ */
+function resolveRaydiumLiveEnabled(requested: boolean): boolean {
+  if (!requested) return false;
+  if (isLiveExecutionSupported("raydium-clmm")) return true;
+  recordConfigWarning("RAYDIUM_LIVE_ENABLED", "true", "false");
+  return false;
 }
 
 /**
@@ -3975,7 +3988,9 @@ const loadConfig = Effect.gen(function* () {
   const orcaPaperPoolsRaw = yield* Config.String("ORCA_PAPER_POOLS").pipe(
     Effect.orElseSucceed(() => ""),
   );
-  const raydiumLiveEnabled = yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false);
+  const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
+    yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false),
+  );
 
   // ─── Launch Mode v2: execution lane ───────────────────────────────────────
   // Launch EXECUTION is opt-in on top of the launch radar; both switches must
