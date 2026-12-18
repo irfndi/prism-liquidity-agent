@@ -337,4 +337,29 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       "a real on-chain drain must still trigger the TVL-drop EXIT",
     ).toBe(true);
   }, 15_000);
+
+  it("reuses the fresh cycle poolState for TVL-drop corroboration (no extra getPoolState call)", async () => {
+    // The cycle already fetched getPoolState with a usable tvlUsd; the
+    // corroboration guard must consume that read instead of issuing a second
+    // adapter.getPoolState RPC for the same pool-cycle.
+    let getPoolStateCalls = 0;
+    const adapter: AdapterApi = {
+      ...makeAdapter(),
+      getPoolState: () => {
+        getPoolStateCalls++;
+        return Effect.succeed(
+          makePool({ address: POOL, tvlUsd: 100_000, currentPrice: 150, fees24hUsd: 300 }),
+        );
+      },
+    };
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: () => Effect.succeed(datapiStats(60_000)),
+    };
+    const decisions = await runHeldTvlCycle(adapter, datapi);
+    expect(
+      decisions.some((d) => d.action === "EXIT" && d.reasoning.includes("TVL dropped")),
+      "fresh on-chain TVL (100k) contradicts the Data API drop",
+    ).toBe(false);
+    expect(getPoolStateCalls).toBe(1);
+  }, 15_000);
 });

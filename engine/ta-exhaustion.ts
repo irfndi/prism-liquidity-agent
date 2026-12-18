@@ -52,13 +52,17 @@ export interface TaExhaustionPolicy {
   readonly rsiThreshold: number;
   /** Minimum position age before the exit may fire. 0 disables. Default 0. */
   readonly minHoldMs: number;
+  /** Required projected net P&L buffer above modeled close costs, USD.
+   *  Default 0 (non-negative). Set positive to require a profit cushion. */
+  readonly minNetUsd: number;
 }
 
-/** Defaults: on, RSI > 90, no static hold floor (profit-only is invariant). */
+/** Defaults: on, RSI > 90, no static hold floor, non-negative net P&L. */
 export const TA_EXHAUSTION_DEFAULT_POLICY: TaExhaustionPolicy = {
   enabled: true,
   rsiThreshold: TA_RSI_OVERBOUGHT,
   minHoldMs: 0,
+  minNetUsd: 0,
 };
 
 /**
@@ -69,12 +73,14 @@ export function resolveTaExhaustionPolicy(overrides: {
   readonly enabled?: boolean | undefined;
   readonly rsiThreshold?: number | undefined;
   readonly minHoldMs?: number | undefined;
+  readonly minNetUsd?: number | undefined;
 }): TaExhaustionPolicy {
   const defaults = TA_EXHAUSTION_DEFAULT_POLICY;
   return {
     enabled: overrides.enabled ?? defaults.enabled,
     rsiThreshold: finiteOr(overrides.rsiThreshold, defaults.rsiThreshold),
     minHoldMs: Math.max(finiteOr(overrides.minHoldMs, defaults.minHoldMs), 0),
+    minNetUsd: Math.max(finiteOr(overrides.minNetUsd, defaults.minNetUsd), 0),
   };
 }
 
@@ -373,11 +379,13 @@ export function taExhaustionReasoning(signals: TaExhaustionSignals, netPnlUsd: n
 
 /**
  * Profit-only P&L gate: the TA exit is admitted only when the projected
- * realized P&L is KNOWN (finite) and non-negative. Losses and unknown
- * projections fail closed — pool fee/IL is never an alternative permission.
+ * realized P&L is KNOWN (finite) and at/above the configured minimum net
+ * buffer (default 0 = non-negative). Losses and unknown projections fail
+ * closed — pool fee/IL is never an alternative permission.
  */
-export function taExhaustionPnlGateSatisfied(netPnlUsd: number): boolean {
-  return Number.isFinite(netPnlUsd) && netPnlUsd >= 0;
+export function taExhaustionPnlGateSatisfied(netPnlUsd: number, minNetUsd = 0): boolean {
+  const minimum = Number.isFinite(minNetUsd) ? Math.max(minNetUsd, 0) : 0;
+  return Number.isFinite(netPnlUsd) && netPnlUsd >= minimum;
 }
 
 export interface TaExhaustionExitInput {
@@ -424,7 +432,8 @@ export function taExhaustionVote(input: TaExhaustionVoteInput): TaExhaustionSign
 export function maybeTaExhaustionExit(input: TaExhaustionExitInput): AgentDecision | null {
   const signals = taExhaustionVote(input);
   if (signals === null) return null;
-  if (!taExhaustionPnlGateSatisfied(input.netPnlUsd)) {
+  const policy = input.policy ?? TA_EXHAUSTION_DEFAULT_POLICY;
+  if (!taExhaustionPnlGateSatisfied(input.netPnlUsd, policy.minNetUsd)) {
     return null;
   }
   return {

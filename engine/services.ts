@@ -1456,8 +1456,9 @@ export interface DbApi {
     poolAddress: string,
     sinceMs: number,
   ) => Effect.Effect<number | null, Error>;
-  /** Count of CLOSED rows for one pool opened in [dayStartMs, +1d) — the
-   *  closed half of the churn-guard daily entry count. */
+  /** Count of CLOSED non-hot-window rows for one pool opened in
+   *  [dayStartMs, +1d) — the closed half of the churn-guard daily entry
+   *  count (hot-window positions are exempt from the churn guard). */
   readonly countPoolClosedEntriesOpenedOnDay: (
     poolAddress: string,
     dayStartMs: number,

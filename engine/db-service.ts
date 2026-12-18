@@ -938,11 +938,15 @@ export const DbLive = (dbPath?: string) =>
 
         countPoolClosedEntriesOpenedOnDay: (poolAddress, dayStartMs) =>
           Effect.sync(() => {
+            // Hot-window closes are exempt from the churn guard (program.ts
+            // explicitly skips them for open rows too); keep NULL and every
+            // other position_mode counted.
             const row = queryOne<{ n: number }>(
               db,
               `SELECT COUNT(*) AS n FROM positions
                WHERE pool_address = ?
                  AND (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND (position_mode IS NULL OR position_mode <> 'hot-window')
                  AND timestamp >= ? AND timestamp < ?`,
               poolAddress,
               dayStartMs,

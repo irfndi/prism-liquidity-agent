@@ -406,3 +406,107 @@ describe("exit-impact gate in the program tail (hot-window lane)", () => {
     expect(quoteSpy).not.toHaveBeenCalled();
   }, 15_000);
 });
+
+describe("exit-impact SOL-budget reservation (SOL-funded canary)", () => {
+  const POOL_IMPACT = "PoolExitImpactBudgetA111111111111111111111";
+  const POOL_OK = "PoolExitImpactBudgetB111111111111111111111";
+  const OTHER_SELL_MINT = "OtherToken11111111111111111111111111111111";
+  const WALLET = "WalletExitImpactBudget1111111111111111111";
+
+  it("a skipped exit-impact ENTER does not consume the remaining cycle SOL budget", async () => {
+    // $30 entry at $150/SOL needs 0.18 + 0.202 + 0.05 = 0.432 SOL. Free SOL
+    // is 0.5 SOL (0.52 − 0.02 gas reserve): exactly one full entry fits. If
+    // the skipped first pool leaked its reservation, pool B would be resized
+    // to zero / [wallet-reserve]-skipped instead of entering.
+    const enterSpy = vi.fn((poolAddress: string, _lower: number, _upper: number, sizeUsd: number) =>
+      Effect.succeed({
+        positionPubKey: poolAddress === POOL_IMPACT ? "pos-impact" : "pos-ok",
+        txSignature: "mock-tx",
+        depositMode: "two-sided" as const,
+        amountXUsd: sizeUsd / 2,
+        amountYUsd: sizeUsd / 2,
+        entryOverheadUsd: 2.96,
+      }),
+    );
+    const quote = (request: SwapRequest): Effect.Effect<SwapQuote, Error> => {
+      // SOL-funded probe sells the full $30 deposit ($2 token): spot out is
+      // $30/$150 SOL = 0.2 SOL = 200_000_000 lamports (amountAtomic * 2 / 150).
+      const spotLamports = (Number(request.amountAtomic) * 2) / 150;
+      const fraction = request.inputMint === SELL_MINT ? 0.843 : 0.99;
+      return Effect.succeed(quoteFor(request, BigInt(Math.round(spotLamports * fraction))));
+    };
+    const adapter = makeAdapter(
+      {
+        [POOL_IMPACT]: makePool({
+          address: POOL_IMPACT,
+          tokenXPriceUsd: 150,
+          tokenY: SELL_MINT,
+          tokenYPriceUsd: 2,
+        }),
+        [POOL_OK]: makePool({
+          address: POOL_OK,
+          tokenXPriceUsd: 150,
+          tokenY: OTHER_SELL_MINT,
+          tokenYPriceUsd: 2,
+        }),
+      },
+      {
+        hasWallet: () => true,
+        getWalletAddress: () => WALLET,
+        getWalletBalanceUsd: () => Effect.succeed(10_000),
+        getWalletHoldings: () => Effect.succeed(new Map()),
+        getNativeSolBalance: () => Effect.succeed(520_000_000n),
+        getTokenPrices: () =>
+          Effect.succeed({ [SOL_MINT]: 150, [SELL_MINT]: 2, [OTHER_SELL_MINT]: 2 }),
+        getAllWalletPositions: () => Effect.succeed([]),
+        quoteSwap: quote,
+        enterPosition: enterSpy,
+        getTokenDecimals: () => Effect.succeed(9),
+      },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: 5_000,
+              feeTvlRatio1h: 2,
+              tokenXPriceUsd: 150,
+              tokenYPriceUsd: 2,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [POOL_IMPACT, POOL_OK],
+        paperTrading: false,
+        autonomousTokenMode: "canary",
+        hotWindowEnabled: true,
+        hotWindowEntrySizeUsd: 30,
+        minPoolTvlUsd: 50_000,
+        exitImpactEnabled: true,
+        exitImpactMaxPct: 0.05,
+      },
+    });
+    const decisions = await runOnce(layer);
+    expect(
+      decisions.some((d) => d.poolAddress === POOL_IMPACT && d.reasoning.includes("[exit-impact]")),
+    ).toBe(true);
+    expect(
+      decisions.some((d) => d.poolAddress === POOL_IMPACT && d.action === "ENTER" && d.executed),
+    ).toBe(false);
+    expect(
+      decisions.some((d) => d.poolAddress === POOL_OK && d.reasoning.includes("[wallet-reserve]")),
+    ).toBe(false);
+    expect(
+      decisions.some((d) => d.poolAddress === POOL_OK && d.action === "ENTER" && d.executed),
+      JSON.stringify(
+        decisions.map((d) => `${d.poolAddress}:${d.action}:${d.executed}:${d.reasoning}`),
+      ),
+    ).toBe(true);
+    expect(enterSpy).toHaveBeenCalledTimes(1);
+    expect(enterSpy.mock.calls[0]?.[0]).toBe(POOL_OK);
+    expect(enterSpy.mock.calls[0]?.[3]).toBe(30);
+  }, 15_000);
+});

@@ -570,6 +570,7 @@ describe("evaluateReplayPool", () => {
     enabled: true,
     rsiThreshold: 90,
     minHoldMs: 0,
+    minNetUsd: 0,
   } as const;
 
   it("fires a TA-exhaustion EXIT at confidence 1 on confluence + maturity", () => {

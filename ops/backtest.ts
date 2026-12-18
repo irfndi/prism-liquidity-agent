@@ -1742,12 +1742,15 @@ export function runBacktestFromTicks(
    * volatility over the trailing ≤12-tick ring (live ring semantics).
    */
   function buildExpectedProfitInputs(tick: HistoryTick, tickIndex: number) {
-    const windows = tick.pool.feeYieldWindows;
+    const windows = tick.pool.feeYieldWindows ?? {};
     const dailyFeesUsd = resolveEnterDailyFeesUsd(
       {
-        feeTvlRatio1h: windows?.["1h"],
-        feeTvlRatio12h: windows?.["12h"],
-        feeTvlRatio24h: windows?.["24h"],
+        feeTvlRatio30m: windows["30m"],
+        feeTvlRatio1h: windows["1h"],
+        feeTvlRatio2h: windows["2h"],
+        feeTvlRatio4h: windows["4h"],
+        feeTvlRatio12h: windows["12h"],
+        feeTvlRatio24h: windows["24h"],
       },
       tick.pool.tvlUsd,
       tick.pool.statsSource,

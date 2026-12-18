@@ -877,11 +877,18 @@ export function isKnownConfigField(field: string, base: AppConfig): boolean {
  * normalized (max raised to min) with a warning. Returns a new object
  * (never mutates `base`).
  */
+function defaultDbFieldString(spec: DbConfigSpec): string {
+  if (spec.kind === "enum") return spec.values?.[0] ?? "default";
+  if (spec.default !== undefined) return String(spec.default);
+  return "default";
+}
+
 function applySingleDbOverride(
   next: AppConfig,
   spec: DbConfigSpec,
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
+  reportWarning?: (name: string, raw: string, applied: string) => void,
 ): AppConfig {
   // Env wins over the DB, always — but an EMPTY env value is "unset" and
   // falls through to the DB row, except INTENTIONAL_EMPTY_KEYS where ""
@@ -906,6 +913,7 @@ function applySingleDbOverride(
   const value = parseDbConfigValue(spec, raw);
   if (value === null) {
     logger.warn("Skipping malformed DB config row", { key: spec.envKey, raw });
+    reportWarning?.(spec.envKey, raw, defaultDbFieldString(spec));
     return next;
   }
   return writeDbConfigValue(next, spec, value);
@@ -980,10 +988,11 @@ function normalizeBinStepRange(next: AppConfig, overrides: ReadonlyMap<string, s
 export function applyDbConfigOverrides(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
+  reportWarning?: (name: string, raw: string, applied: string) => void,
 ): AppConfig {
   let next: AppConfig = base;
   for (const spec of DB_CONFIG_KEYS) {
-    next = applySingleDbOverride(next, spec, base, overrides);
+    next = applySingleDbOverride(next, spec, base, overrides, reportWarning);
   }
   return normalizeBinStepRange(next, overrides);
 }
