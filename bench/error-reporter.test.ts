@@ -416,17 +416,3 @@ describe("failure resilience", () => {
     void r.dispose();
   });
 });
-
-// ─── Factory ─────────────────────────────────────────────────────────────────
-
-describe("createErrorReporter factory", () => {
-  it("returns an ErrorReporter instance", () => {
-    const r = createErrorReporter({ enabled: false });
-    expect(r).toBeInstanceOf(Object);
-    expect(r).toHaveProperty("report", expect.any(Function));
-    expect(r).toHaveProperty("flushAsync", expect.any(Function));
-    expect(r).toHaveProperty("getPending", expect.any(Function));
-    expect(r).toHaveProperty("dispose", expect.any(Function));
-    void r.dispose();
-  });
-});

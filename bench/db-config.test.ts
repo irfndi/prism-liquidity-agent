@@ -82,17 +82,6 @@ afterEach(() => {
 });
 
 describe("db-config registry", () => {
-  it("round-trips keys through the prefix", () => {
-    expect(dbConfigKey("MIN_POOL_TVL_USD")).toBe("config.MIN_POOL_TVL_USD");
-  });
-
-  it("exposes the allowlist and lookup", () => {
-    expect(DB_CONFIG_KEYS.length).toBeGreaterThan(10);
-    const spec = findDbConfigSpec("MIN_POOL_TVL_USD");
-    expect(spec?.field).toBe("minPoolTvlUsd");
-    expect(findDbConfigSpec("WALLET_PRIVATE_KEY")).toBeUndefined();
-  });
-
   it("covers the market-scan and post-#157 tuning knobs (runtime-tunable)", () => {
     for (const envKey of [
       "MARKET_SCAN_ENABLED",

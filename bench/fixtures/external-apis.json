@@ -1,0 +1,362 @@
+{
+  "meteoraDatapi": {
+    "address": "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+    "name": "SOL-USDC",
+    "token_x": {
+      "address": "So11111111111111111111111111111111111111112",
+      "symbol": "SOL",
+      "price": 151.25,
+      "freeze_authority_disabled": true,
+      "is_verified": false
+    },
+    "token_y": {
+      "address": "__USDC_MINT__",
+      "symbol": "USDC",
+      "price": 1,
+      "freeze_authority_disabled": false,
+      "is_verified": true
+    },
+    "pool_config": {
+      "bin_step": 10,
+      "base_fee_pct": 0.2,
+      "max_fee_pct": 0,
+      "protocol_fee_pct": 5
+    },
+    "dynamic_fee_pct": 0.05,
+    "tvl": 1234567.89,
+    "current_price": 151.25,
+    "apr": 0.0042,
+    "apy": 4.63,
+    "has_farm": true,
+    "farm_apr": 0,
+    "farm_apy": 0,
+    "volume": {
+      "30m": 10,
+      "1h": 20,
+      "2h": 40,
+      "4h": 80,
+      "12h": 200,
+      "24h": 456789.12
+    },
+    "fees": {
+      "30m": 1,
+      "1h": 2,
+      "2h": 4,
+      "4h": 8,
+      "12h": 20,
+      "24h": 1234.56
+    },
+    "fee_tvl_ratio": {
+      "30m": 0.0001,
+      "1h": 0.0002,
+      "2h": 0.0004,
+      "4h": 0.0008,
+      "12h": 0.002,
+      "24h": 0.001
+    },
+    "is_blacklisted": false,
+    "launchpad": "",
+    "tags": []
+  },
+  "dexscreener": {
+    "pool": {
+      "schemaVersion": "1.0.0",
+      "pairs": [
+        {
+          "chainId": "solana",
+          "dexId": "meteora",
+          "pairAddress": "FXc1BVyNDmqwSKbYD8JwMGq5uqsUov4BCjqnATAeyARk",
+          "labels": ["DLMM"],
+          "baseToken": {
+            "address": "XSTuo1fV7HHMhs4BYiwtrWSLsMCJNrooH2AssWTYZqP",
+            "symbol": "XST"
+          },
+          "quoteToken": {
+            "address": "So11111111111111111111111111111111111111112",
+            "symbol": "SOL"
+          },
+          "priceUsd": "0.05429",
+          "priceNative": "0.00036",
+          "volume": {
+            "h24": 4204820.6,
+            "h6": 1587627.93
+          },
+          "liquidity": {
+            "usd": 52747.44,
+            "base": 42261,
+            "quote": 665.6066
+          }
+        }
+      ]
+    },
+    "notFound": {
+      "schemaVersion": "1.0.0",
+      "pairs": null,
+      "pair": null
+    },
+    "tokenPairs": [
+      {
+        "chainId": "solana",
+        "pairAddress": "FXc1BVyNDmqwSKbYD8JwMGq5uqsUov4BCjqnATAeyARk",
+        "baseToken": {
+          "address": "XSTuo1fV7HHMhs4BYiwtrWSLsMCJNrooH2AssWTYZqP"
+        },
+        "quoteToken": {
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        "priceUsd": "0.05429",
+        "priceNative": "0.00036",
+        "liquidity": {
+          "usd": 52747.44
+        }
+      }
+    ]
+  },
+  "geckoTerminal": {
+    "pool": {
+      "data": {
+        "id": "solana_5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+        "type": "pool",
+        "attributes": {
+          "base_token_price_usd": "77.597230959542796772209534429859017020595617284",
+          "quote_token_price_usd": "1.00166858397201897729759463448169660137218581327066171017749108",
+          "address": "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+          "name": "SOL / USDC",
+          "pool_fee_percentage": null,
+          "volume_usd": {
+            "h24": "23551730.4205602",
+            "h6": "5510857.90179431"
+          },
+          "reserve_in_usd": "4947464.8465"
+        }
+      }
+    }
+  },
+  "jupiter": {
+    "quote": {
+      "inputMint": "__USDC_MINT__",
+      "outputMint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "inAmount": "5000000",
+      "outAmount": "100000000000000",
+      "otherAmountThreshold": "99000000000000",
+      "slippageBps": 50,
+      "priceImpactPct": "0.001",
+      "routePlan": [
+        {
+          "swapInfo": {
+            "inputMint": "__USDC_MINT__",
+            "outputMint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+          }
+        }
+      ]
+    },
+    "tokenRisk": [
+      {
+        "address": "__USDC_MINT__",
+        "symbol": "USDC",
+        "isVerified": true,
+        "organicScore": 100,
+        "organicScoreLabel": "high",
+        "mintAuthority": null,
+        "freezeAuthority": "7dGbFreezeAuthorityAddress1111111111111111",
+        "audit": {
+          "topHoldersPercentage": 26.84,
+          "devBalancePercentage": 2.6e-7,
+          "isSus": false
+        }
+      },
+      {
+        "address": "XSTuo1fV7HHMhs4BYiwtrWSLsMCJNrooH2AssWTYZqP",
+        "symbol": "XST",
+        "isVerified": false,
+        "organicScore": 10,
+        "organicScoreLabel": "low",
+        "mintAuthority": "BJE5MintAuthorityAddress111111111111111111",
+        "freezeAuthority": null,
+        "audit": {
+          "isSus": true
+        }
+      }
+    ]
+  },
+  "pyth": {
+    "priceUpdate": {
+      "binary": {
+        "encoding": "hex",
+        "data": ["504e4155"]
+      },
+      "parsed": [
+        {
+          "id": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+          "price": {
+            "price": "15125000000",
+            "conf": "52057000",
+            "expo": -8,
+            "publish_time": 1787000000
+          },
+          "ema_price": {
+            "price": "15124000000",
+            "conf": "98077000",
+            "expo": -8,
+            "publish_time": 1787000000
+          }
+        }
+      ]
+    }
+  },
+  "helius": {
+    "wallet": "WalletFixture1111111111111111111111111111",
+    "transactions": [
+      {
+        "signature": "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
+        "timestamp": 1787000000,
+        "fee": 5000,
+        "feePayer": "WalletFixture1111111111111111111111111111",
+        "source": "METEORA",
+        "type": "UNKNOWN",
+        "nativeTransfers": [
+          {
+            "fromUserAccount": "WalletFixture1111111111111111111111111111",
+            "toUserAccount": "VaultFixture11111111111111111111111111111",
+            "amount": 2000000000
+          },
+          {
+            "fromUserAccount": "VaultFixture11111111111111111111111111111",
+            "toUserAccount": "WalletFixture1111111111111111111111111111",
+            "amount": 1500000000
+          }
+        ],
+        "tokenTransfers": [
+          {
+            "mint": "__USDC_MINT__",
+            "fromUserAccount": "WalletFixture1111111111111111111111111111",
+            "toUserAccount": "VaultFixture11111111111111111111111111111",
+            "tokenAmount": "10.25",
+            "decimals": 6
+          },
+          {
+            "mint": "__USDC_MINT__",
+            "fromUserAccount": "VaultFixture11111111111111111111111111111",
+            "toUserAccount": "WalletFixture1111111111111111111111111111",
+            "tokenAmount": 8.5,
+            "decimals": 6
+          }
+        ]
+      }
+    ]
+  },
+  "raydium": {
+    "pool": {
+      "id": "7DF8soLq55dX77YJEbr2tAzHqNZ745Fo94zCtqfeYoRJ",
+      "type": "Concentrated",
+      "programId": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+      "pooltype": ["RWA", "Clmm"],
+      "price": 1.262121604770368,
+      "feeRate": 0.0015,
+      "openTime": "0",
+      "tvl": 20831.87,
+      "day": {
+        "volume": 213202.05033261311,
+        "volumeQuote": 3797.6028288718685,
+        "volumeFee": 503.3241920564201,
+        "apr": 881.89,
+        "feeApr": 881.89,
+        "priceMin": 1.2206004218342152,
+        "priceMax": 1.7301007316157444,
+        "rewardApr": []
+      },
+      "config": {
+        "id": "J8u7HvA1g1p2CdhBFdsnTxDzGkekRpdw4GrL9MKU2D3U",
+        "index": 11,
+        "protocolFeeRate": 120000,
+        "tradeFeeRate": 1500,
+        "tickSpacing": 10,
+        "fundFeeRate": 40000
+      },
+      "hasDynamicFee": true,
+      "feeOn": "TokenB",
+      "marketId": null,
+      "mintA": {
+        "address": "RBLXDGRD64AtRamHMFVcjqne3Ar7NLWtFtYNtsrf1cE",
+        "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        "symbol": "RBLX",
+        "name": "Roblox - Backpack Securities",
+        "decimals": 6,
+        "tags": ["hasFreeze"]
+      },
+      "mintB": {
+        "address": "So11111111111111111111111111111111111111112",
+        "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "symbol": "WSOL",
+        "name": "Wrapped SOL",
+        "decimals": 9,
+        "tags": []
+      }
+    },
+    "dexPairs": {
+      "pairs": [
+        {
+          "chainId": "solana",
+          "dexId": "raydium",
+          "pairAddress": "7DF8soLq55dX77YJEbr2tAzHqNZ745Fo94zCtqfeYoRJ",
+          "labels": ["CLMM"],
+          "baseToken": {
+            "address": "RBLXDGRD64AtRamHMFVcjqne3Ar7NLWtFtYNtsrf1cE",
+            "name": "Roblox - Backpack Securities",
+            "symbol": "RBLX"
+          },
+          "quoteToken": {
+            "address": "So11111111111111111111111111111111111111112",
+            "name": "Wrapped SOL",
+            "symbol": "SOL"
+          },
+          "priceNative": "1.2629",
+          "priceUsd": "69.91",
+          "volume": {
+            "h24": 173675.58
+          },
+          "liquidity": {
+            "base": 103.4109,
+            "quote": 245.1657,
+            "usd": 20802.43
+          },
+          "pairCreatedAt": 1788982442000
+        }
+      ]
+    }
+  },
+  "orca": {
+    "pool": {
+      "address": "Czfq3xZZDmsdGdUyrNLtRhGnm1nVRnSfZf4ZrF7G6LkS",
+      "tokenMintA": "So11111111111111111111111111111111111111112",
+      "tokenMintB": "__USDC_MINT__",
+      "tokenA": {
+        "address": "So11111111111111111111111111111111111111112",
+        "symbol": "SOL",
+        "decimals": 9,
+        "price": 151.25
+      },
+      "tokenB": {
+        "address": "__USDC_MINT__",
+        "symbol": "USDC",
+        "decimals": 6,
+        "price": 1
+      },
+      "tvlUsdc": "100000",
+      "feeRate": 3000,
+      "tickSpacing": 64,
+      "tickCurrentIndex": 100,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1000000000",
+      "adaptiveFeeEnabled": false,
+      "hasWarning": false,
+      "blocked": false,
+      "stats": {
+        "24h": {
+          "volume": "50000",
+          "fees": "500"
+        }
+      }
+    }
+  }
+}

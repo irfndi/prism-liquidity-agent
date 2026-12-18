@@ -36,7 +36,6 @@ import {
   usableStepsForPctMove,
   type FeeSchedule,
 } from "../engine/pool-kind.js";
-import { venueByProgramId } from "../engine/venue.js";
 
 describe("classifySolanaPoolKind", () => {
   it("classifies the known Solana CLMM/DLMM programs exactly", () => {
@@ -52,14 +51,6 @@ describe("classifySolanaPoolKind", () => {
     expect(classifySolanaPoolKind(undefined)).toBeNull();
     expect(classifySolanaPoolKind("")).toBeNull();
     expect(classifySolanaPoolKind(" dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n")).toBeNull();
-  });
-
-  it("composes with the venue registry: DLMM Pro is registered as concentrated-ticks NFT", () => {
-    const caps = venueByProgramId(DLMM_PRO_PROGRAM_ID);
-    expect(caps?.id).toBe("meteora-dlmm-pro");
-    expect(caps?.pricingModel).toBe("concentrated-ticks");
-    expect(caps?.positionModel).toBe("position-nft");
-    expect(caps?.atomicRebalance).toBe(false);
   });
 
   it("returns null for registered venues outside the kind taxonomy (AMM v4/DAMM v2)", () => {

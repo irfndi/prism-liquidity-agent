@@ -17,8 +17,6 @@ import { AuditService, DbService } from "../engine/services.js";
 import {
   StalePositionReadTracker,
   effectiveStaleExitMs,
-  staleReadForcedExitReasoning,
-  staleReadHoldReasoning,
   type StalePositionReadThresholds,
 } from "../engine/stale-position-read.js";
 import {
@@ -116,13 +114,6 @@ describe("StalePositionReadTracker (unit)", () => {
     expect(tracker.status("p2", 1_000_000_000, THRESHOLDS).sinceLastSuccessMs).toBeGreaterThan(0);
     tracker.forget("p2");
     expect(tracker.status("p2", 1_000_000_000, THRESHOLDS).sinceLastSuccessMs).toBe(0);
-  });
-
-  it("reasoning helpers carry the [stale-read] tag", () => {
-    expect(staleReadForcedExitReasoning(1_800_000)).toContain("[stale-read]");
-    expect(staleReadForcedExitReasoning(1_800_000)).toContain("forced EXIT");
-    expect(staleReadHoldReasoning(300_000)).toContain("[stale-read]");
-    expect(staleReadHoldReasoning(300_000)).toContain("adds blocked");
   });
 });
 

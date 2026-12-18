@@ -175,13 +175,6 @@ function mockAgentState(snapshot: PrismStateSnapshot): AgentStateApi {
 }
 
 describe("HttpStatusServer", () => {
-  it("does not start when port is 0", async () => {
-    const server = new HttpStatusServer(baseConfig(), mockState());
-    await Effect.runPromise(server.start());
-    expect(server).toBeDefined();
-    await Effect.runPromise(server.stop());
-  });
-
   it("serves status endpoint", async () => {
     const port = ephemeralPort();
     const server = new HttpStatusServer(

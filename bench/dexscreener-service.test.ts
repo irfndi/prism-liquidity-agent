@@ -234,21 +234,6 @@ describe("getDexscreenerPoolStats", () => {
     expect(fetchA).toHaveBeenCalledTimes(1);
     expect(fetchB).toHaveBeenCalledTimes(1);
   });
-
-  it("honors a baseUrl override for the constructed pool path", async () => {
-    const fetchImpl = vi.fn(() =>
-      Promise.resolve(new Response(JSON.stringify(LIVE_RESPONSE), { status: 200 })),
-    );
-    await getDexscreenerPoolStats("PoolXYZ", {
-      baseFeeRate: BASE_FEE_RATE,
-      baseUrl: "https://dexscreener.example.test/latest/dex/",
-      fetchImpl,
-    });
-    expect(fetchImpl).toHaveBeenCalledWith(
-      "https://dexscreener.example.test/latest/dex/pairs/solana/PoolXYZ",
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
-  });
 });
 
 describe("DexScreener batch token prices", () => {

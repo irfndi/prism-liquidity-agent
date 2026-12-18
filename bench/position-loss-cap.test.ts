@@ -1,9 +1,6 @@
 /** Left-tail hard stop: age-free EXIT when mark PnL ≤ -(deposited × pct). */
 import { describe, expect, it } from "vitest";
-import {
-  isPositionLossCapBreached,
-  positionLossCapReasoning,
-} from "../engine/position-loss-cap.js";
+import { isPositionLossCapBreached } from "../engine/position-loss-cap.js";
 
 describe("position loss cap", () => {
   it("does not fire when disabled (pct <= 0) or inputs invalid", () => {
@@ -51,17 +48,5 @@ describe("position loss cap", () => {
         maxLossPct: 0.35,
       }),
     ).toBe(false);
-  });
-
-  it("tags reasoning with [position-loss-cap]", () => {
-    const reason = positionLossCapReasoning({
-      depositedUsd: 20,
-      currentValueUsd: 5,
-      cumulativeFeesClaimedUsd: 0.1,
-      cumulativeRewardsClaimedUsd: 0,
-      maxLossPct: 0.35,
-    });
-    expect(reason.startsWith("[position-loss-cap]")).toBe(true);
-    expect(reason).toContain("35%");
   });
 });

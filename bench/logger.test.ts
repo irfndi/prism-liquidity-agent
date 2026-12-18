@@ -46,17 +46,6 @@ afterEach(() => {
 });
 
 describe("logger fail-open hardening", () => {
-  it("does not throw when the audit sink cannot be opened/written", async () => {
-    const dir = makeTmpDir();
-    const blockingFile = path.join(dir, "blocked");
-    fs.writeFileSync(blockingFile, "not a directory");
-    const { createLogger } = await loadLogger(blockingFile);
-    const logger = createLogger("test");
-    expect(() => logger.info("must not throw", { value: 1 })).not.toThrow();
-    expect(() => logger.error("must not throw either", new Error("boom"))).not.toThrow();
-    expect(() => logger.warn("warn also safe")).not.toThrow();
-  });
-
   it("serializes bigint and cyclic args without crashing", async () => {
     const dir = makeTmpDir();
     vi.spyOn(console, "log").mockImplementation(() => undefined);

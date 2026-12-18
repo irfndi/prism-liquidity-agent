@@ -321,3 +321,64 @@ export function consecutiveAboveFloorObservations(
   }
   return count;
 }
+
+/** G2 rotation-arm metadata written beside a cross-pool rotation EXIT. */
+export interface RotationArmMetadata {
+  readonly runner: string;
+  readonly at: number;
+  /** Empirical/realized time-in-range fraction captured when the arm was written. */
+  readonly timeInRangePct?: number | undefined;
+}
+
+/** Minimal dependency surface for the rotation-arm validity check. */
+export interface RotationArmValidityInput {
+  readonly raw: string;
+  readonly nowMs: number;
+  readonly armTtlMs?: number | undefined;
+  readonly poolAprByAddress?:
+    | ReadonlyMap<string, { feeAprPct: number; measured?: boolean | undefined }>
+    | undefined;
+  readonly runnerMinFeeApr?: number | undefined;
+}
+
+function parseRotationArm(raw: string): RotationArmMetadata | null {
+  try {
+    // SAFETY: Rotation metadata is written by the engine; primitive fields are checked before use.
+    const arm = JSON.parse(raw) as RotationArmMetadata;
+    if (
+      Object.prototype.toString.call(arm.runner) !== "[object String]" ||
+      !Number.isFinite(arm.at)
+    ) {
+      return null;
+    }
+    return arm;
+  } catch {
+    return null;
+  }
+}
+
+function rotationArmTimeInRangeOk(arm: RotationArmMetadata): boolean {
+  return (
+    arm.timeInRangePct === undefined ||
+    (Number.isFinite(arm.timeInRangePct) && arm.timeInRangePct > 0)
+  );
+}
+
+/**
+ * G2 rotation-arm validity: the incumbent EXIT executes only while its arm is
+ * fresh AND the runner still qualifies (measured APR at/above the floor, and
+ * any captured time-in-range fraction is positive).
+ */
+export function isRotationArmValid(input: RotationArmValidityInput): boolean {
+  const arm = parseRotationArm(input.raw);
+  if (arm === null) return false;
+  const armFresh = input.nowMs - arm.at < (input.armTtlMs ?? 1_800_000);
+  const runnerStats = input.poolAprByAddress?.get(arm.runner);
+  const runnerApr = runnerStats?.feeAprPct ?? 0;
+  return (
+    armFresh &&
+    runnerStats?.measured !== false &&
+    runnerApr >= (input.runnerMinFeeApr ?? 500) &&
+    rotationArmTimeInRangeOk(arm)
+  );
+}

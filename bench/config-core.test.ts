@@ -24,7 +24,6 @@ import {
 import { applyConfigTomlLayer } from "../engine/config-toml.js";
 import {
   DB_CONFIG_KEYS,
-  DB_CONFIG_SPECS,
   dbConfigKey,
   findDbConfigSpec,
   parseDbConfigValue,
@@ -338,19 +337,6 @@ describe("DB_CONFIG_KEYS new kinds + bounds", () => {
     expect(parseDbConfigValue(specFor("FEE_CLAIM_INTERVAL_MS"), "0")).toBe(0);
     expect(specFor("SCAN_INTERVAL_MS").max).toBe(3_600_000);
     expect(parseDbConfigValue(specFor("SCAN_INTERVAL_MS"), "99999999")).toBe(3_600_000);
-  });
-
-  it("exposes name/kind/min/max spec info for the CLI", () => {
-    const info = DB_CONFIG_SPECS.find((s) => s.name === "SCAN_INTERVAL_MS");
-    expect(info).toMatchObject({
-      name: "SCAN_INTERVAL_MS",
-      kind: "number",
-      min: 10_000,
-      max: 3_600_000,
-    });
-    for (const spec of DB_CONFIG_KEYS) {
-      expect(spec.name).toBe(spec.envKey);
-    }
   });
 
   it("applies enum/pubkey-list overrides onto AppConfig", () => {

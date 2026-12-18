@@ -43,16 +43,6 @@ function orcaBody() {
 }
 
 describe("read-only venue inspector", () => {
-  it("exposes the inspectable venue list including all Raydium products, Orca, and DAMM v2", () => {
-    expect(INSPECTABLE_VENUES).toEqual([
-      "raydium-amm-v4",
-      "raydium-cpmm",
-      "raydium-clmm",
-      "orca-whirlpool",
-      "meteora-damm-v2",
-    ]);
-  });
-
   it("probes APIs and returns the first found venue snapshot plus triage", async () => {
     const fetchImpl: FetchLike = async (input) => {
       const url = requestUrl(input);

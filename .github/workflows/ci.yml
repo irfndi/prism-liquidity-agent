@@ -137,6 +137,9 @@ jobs:
       - name: Run tests with coverage gate
         run: bun run coverage
 
+      - name: Run deterministic Tear models
+        run: bun run test:tear
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

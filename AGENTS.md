@@ -489,8 +489,9 @@ isolated, read-only data path and are never added to `marketScanPools`,
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.
 - Notable suites beyond the unit/property bulk: `bench/e2e-backtest.test.ts` spawns the real
-  CLI (seeded synthetic backtest) and checks the committed E2E regression artifact in
-  `bench/__snapshots__/e2e-backtest-seed42.json` plus a runtime artifact in `bench/tmp-e2e/`;
+  CLI (seeded synthetic backtest), checks explicit values and byte-identical repeatability, and
+  writes a runtime artifact in `bench/tmp-e2e/`; `bench/e2e-multi-cycle-restart.test.ts` runs
+  real multi-cycle restart/settlement persistence against a file-backed SQLite DB;
   `bench/pnl-cycle-audit.test.ts` covers the per-cycle ledger invariant; `bench/launch-helpers.test.ts`
   covers the helpers extracted from `program.ts` into `engine/cycle/launch-helpers.ts`.
 - Agent-facing prose is gated too: `bun run docs:audit` checks that documented paths, scripts and env vars still exist (word-boundary env matches), that `CLAUDE.md`/`GEMINI.md` stay symlinks to `AGENTS.md`, that active docs carry no removed Effect v3 API tokens, and that profiles/env docs match config truth. Add a check there instead of restating code in a doc.

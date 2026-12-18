@@ -5,8 +5,9 @@
  * Stryker cannot run on this repo's pinned TypeScript 7 (`tsc`'s
  * `parseConfigFileTextToJson` API was removed; Stryker's tsconfig
  * preprocessor crashes on it). So instead of a general mutator, this script
- * applies a small set of CURATED semantic mutants to the pure kernels
- * (pnl / fee-capture / cooldown), runs each mutant's targeted tests, and
+ * applies a set of CURATED semantic mutants across the pure kernels and safety
+ * boundaries (pnl / fee-capture / cooldown / sizing / risk / TA / settlement /
+ * proposal queue), runs each mutant's targeted tests, and
  * requires every mutant to be KILLED (at least one targeted test fails).
  * A surviving mutant means the targeted suite would not catch that exact
  * regression — the same signal a full mutation run exists to produce, for
@@ -115,6 +116,79 @@ const MUTANTS: ReadonlyArray<Mutant> = [
     replace: "const directLegUsd = null;",
     tests: ["bench/program-autonomous-token.test.ts"],
   },
+  {
+    name: "min-ticket boundary: equal-to-minimum ticket rejected (strict < becomes <=)",
+    file: "engine/entry-sizing.ts",
+    search: "return sizeUsd < minTicketUsd;",
+    replace: "return sizeUsd <= minTicketUsd;",
+    tests: ["bench/entry-sizing.test.ts"],
+  },
+  {
+    name: "dynamic max-pct cap: inverted from min to max (breaches equity percentage ceiling)",
+    file: "engine/entry-sizing.ts",
+    search: "return Math.min(staticMax, dynamicMax);",
+    replace: "return Math.max(staticMax, dynamicMax);",
+    tests: ["bench/entry-sizing.test.ts"],
+  },
+  {
+    name: "dynamic min-pct floor: multiplies instead of divides by equity*pct",
+    file: "engine/entry-sizing.ts",
+    search: "const dynamicMin = pct > 0 && equity > 0 ? equity * pct : 0;",
+    replace: "const dynamicMin = pct > 0 && equity > 0 ? equity / pct : 0;",
+    tests: ["bench/entry-sizing.test.ts"],
+  },
+  {
+    name: "safety pause: EXIT blocked alongside new-capital actions",
+    file: "engine/autonomous-runtime.ts",
+    search: 'return action === "EXIT" || action === "HOLD";',
+    replace: 'return action === "HOLD";',
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
+  {
+    name: "safety pause: shadow mode starts blocking decisions",
+    file: "engine/autonomous-runtime.ts",
+    search: 'if (autonomousMode === "shadow") return null;',
+    replace: 'if (autonomousMode === "shadow" && false) return null;',
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
+  {
+    name: "settlement both-legs-or-NULL: $0-output positive-intent leg accepted",
+    file: "engine/autonomous-runtime.ts",
+    search: "(!jobHasPositiveIntent(job) || job.outputUsd > 0)",
+    replace: "(!jobHasPositiveIntent(job) || job.outputUsd >= 0)",
+    tests: [
+      "bench/program-autonomous-token.test.ts",
+      "bench/property-invariants-and-api-fuzz.test.ts",
+    ],
+  },
+  {
+    name: "settlement both-legs-or-NULL: unpriced direct leg treated as priced",
+    file: "engine/autonomous-runtime.ts",
+    search: "const directPriced = directProceedsUsd !== null;",
+    replace: "const directPriced = true;",
+    tests: ["bench/program-autonomous-token.test.ts"],
+  },
+  {
+    name: "TA profit-only gate: admits losing projected P&L",
+    file: "engine/ta-exhaustion.ts",
+    search: "return Number.isFinite(netPnlUsd) && netPnlUsd >= minimum;",
+    replace: "return Number.isFinite(netPnlUsd);",
+    tests: ["bench/ta-exhaustion.test.ts"],
+  },
+  {
+    name: "proposal approved-protection: same-pool insert replaces a human-approved row",
+    file: "engine/db-service.ts",
+    search: 'if (samePool.some((p) => p.status === "approved")) {',
+    replace: 'if (samePool.some((p) => p.status === "rejected")) {',
+    tests: ["bench/proposals-db.test.ts"],
+  },
+  {
+    name: "risk position size cap: ignores existing pool exposure (doubles headroom)",
+    file: "engine/risk-service.ts",
+    search: "if (decision.positionSizeUsd <= maxSize) {",
+    replace: "if (decision.positionSizeUsd <= maxSize * 2) {",
+    tests: ["bench/multi-position.test.ts"],
+  },
 ];
 
 const BASELINE_TESTS: ReadonlyArray<string> = [
@@ -124,6 +198,10 @@ const BASELINE_TESTS: ReadonlyArray<string> = [
   "bench/property-cooldown.test.ts",
   "bench/risk-exit-precedence.test.ts",
   "bench/program-autonomous-token.test.ts",
+  "bench/entry-sizing.test.ts",
+  "bench/ta-exhaustion.test.ts",
+  "bench/proposals-db.test.ts",
+  "bench/multi-position.test.ts",
 ];
 
 interface RunOutcome {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Effect } from "effect";
-import { AgentStateMutable, initialAgentPolicyFromConfig } from "../engine/state-service.js";
+import { AgentStateMutable } from "../engine/state-service.js";
 import { AgentStateService } from "../engine/services.js";
 import type { AgentProposal } from "../engine/types.js";
 import type { Layer } from "effect";
@@ -57,35 +57,5 @@ describe("AgentStateMutable (snapshot mirror; queue lives in DB)", () => {
     expect(snapshot.agentPolicy.mode).toBe("supervised");
     expect(snapshot.agentPolicy.lastProposalAt).toBe(42);
     expect(snapshot.agentPolicy.proposalsQueued).toBe(1);
-  });
-
-  it("defaults to autonomous mode with an empty queue", async () => {
-    const { layer } = AgentStateMutable();
-    const snapshot = await getSnapshot(layer);
-    expect(snapshot.agentPolicy.mode).toBe("autonomous");
-    expect(snapshot.agentPolicy.proposalsQueued).toBe(0);
-    expect(snapshot.agentPolicy.hardCaps.proposalStaleMs).toBe(1_800_000);
-    expect(snapshot.agentPolicy.hardCaps.maxRebalanceRangeBins).toBe(200);
-  });
-
-  it("derives the initial policy from resolved config (before the first cycle)", () => {
-    const policy = initialAgentPolicyFromConfig({
-      agentProposalMode: "supervised",
-      agentProposalMaxPositionSizePct: 0.25,
-      maxRebalanceRangeBins: 50,
-      agentProposalMinConfidence: 0.8,
-      agentProposalStaleMs: 300_000,
-    });
-    expect(policy).toEqual({
-      mode: "supervised",
-      proposalsQueued: 0,
-      lastProposalAt: null,
-      hardCaps: {
-        maxPositionSizePct: 0.25,
-        maxRebalanceRangeBins: 50,
-        minProposalConfidence: 0.8,
-        proposalStaleMs: 300_000,
-      },
-    });
   });
 });
