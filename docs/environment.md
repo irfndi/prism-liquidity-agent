@@ -315,7 +315,7 @@ that profile vs the mass features above).
 | `SYSTEMONE_MAX_QUESTIONS_PER_CALL` | `0`                                                           | Operator override for max questions per provider call (0 = model profile cap: 64 Clef-2, 1000 Gemini Decision 2 etc.). |
 | `SYSTEMONE_MAX_CONTEXT_TOKENS` | `0`                                                               | Operator override for context-window token budget (0 = model profile cap). |
 | `SYSTEMONE_MAX_CALLS_PER_HOUR` | `120`                                                             | Rolling hourly call cap; over-limit calls fail open with `budget` and make no network request. |
-| `SYSTEMONE_DAILY_BUDGET_USD`  | `5`                                                                | Daily estimated USD spend cap (0 = unlimited). |
+| `SYSTEMONE_DAILY_BUDGET_USD`  | `5`                                                                | Daily estimated USD spend cap (0 = unlimited; unpriced remote models require a catalog price unless this cap is explicitly 0). |
 | `CLOUDFLARE_ACCOUNT_ID`       | `""`                                                               | Cloudflare account id for the Workers AI System One endpoint. Empty = System One skipped. |
 | `CLOUDFLARE_API_TOKEN`        | `""`                                                               | Cloudflare API token (Workers AI). Empty = System One skipped. |
 | `AUTO_UPDATE`                 | `true`                                                             | Check for releases periodically.                                                                                   |

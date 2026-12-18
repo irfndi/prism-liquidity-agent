@@ -17,7 +17,6 @@ const BREAKER_MAX_COOLDOWN_MS = 60 * 60_000;
 const DEFAULT_MAX_CALLS_PER_HOUR = 120;
 const DEFAULT_DAILY_BUDGET_USD = SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
 const HOUR_MS = 60 * 60_000;
-const LOCAL_REFUSAL_HEADER = "x-systemone-local-refusal";
 export const SYSTEMONE_BREAKER_STATE_METADATA_KEY = "systemone:breaker_state";
 const FAILURE_LOG_THROTTLE_MS = 5 * 60_000;
 const DEFAULT_MAX_CACHE_ENTRIES = 512;
@@ -71,22 +70,14 @@ function baseCooldownMs(): number {
   return testBaseCooldownMs !== undefined ? testBaseCooldownMs : BREAKER_BASE_COOLDOWN_MS;
 }
 
-function syntheticRateLimitedResponse(): Response {
-  return new Response(
-    JSON.stringify({ code: 429, message: "SystemOne rate limited (breaker open)" }),
-    {
-      status: 429,
-      headers: {
-        "Content-Type": "application/json",
-        [LOCAL_REFUSAL_HEADER]: "breaker",
-      },
-    },
-  );
-}
+/** Internal refusal thrown by the local gate (not a provider response). */
+export class SystemOneLocalRefusalError extends Error {
+  readonly failure = "rate_limited";
 
-/** True for the synthetic 429 returned by the local gate (not a provider response). */
-export function isSystemOneLocalRefusalResponse(response: Response): boolean {
-  return response.headers.get(LOCAL_REFUSAL_HEADER) === "breaker";
+  constructor() {
+    super("SystemOne rate limited (breaker open)");
+    this.name = "SystemOneLocalRefusalError";
+  }
 }
 
 function escalateBreaker(nowMs: number): void {
@@ -300,27 +291,23 @@ export function releaseSystemOneBudgetReservation(input: {
  */
 export interface SystemOneBudgetRecord {
   readonly timestamp: number;
+  /** Reservation timestamp charged before transport (falls back to completion timestamp). */
+  readonly budgetReservedAtMs?: number | null | undefined;
+  /** Distinct request identity shared by verdict rows from one batch call. */
+  readonly requestId?: string | null | undefined;
   readonly fromCache: boolean;
   readonly providerAttempted?: boolean | undefined;
   readonly estimatedCostUsd?: number | null | undefined;
 }
 
-function isBillableAttempt(record: SystemOneBudgetRecord, nowMs: number): boolean {
-  return (
-    !record.fromCache &&
-    record.providerAttempted === true &&
-    Number.isFinite(record.timestamp) &&
-    record.timestamp <= nowMs
-  );
-}
-
-function billableCostForDay(
-  record: SystemOneBudgetRecord,
-  dayStart: number,
-  nowMs: number,
-): number {
-  if (!isBillableAttempt(record, nowMs) || record.timestamp < dayStart) return 0;
-  return finiteNonNegativeNumber(record.estimatedCostUsd) ?? 0;
+function billableAttemptTimestamp(record: SystemOneBudgetRecord, nowMs: number): number | null {
+  if (record.fromCache || record.providerAttempted !== true) return null;
+  const reserved = record.budgetReservedAtMs;
+  const effective =
+    reserved !== null && reserved !== undefined && Number.isFinite(reserved)
+      ? reserved
+      : record.timestamp;
+  return Number.isFinite(effective) && effective <= nowMs ? effective : null;
 }
 
 export function hydrateSystemOneBudgetFromRecords(
@@ -329,16 +316,28 @@ export function hydrateSystemOneBudgetFromRecords(
 ): void {
   const cutoff = nowMs - HOUR_MS;
   const dayStart = Date.parse(`${utcDay(nowMs)}T00:00:00.000Z`);
-  const billable = records.filter((record) => isBillableAttempt(record, nowMs));
-  callTimestamps = billable
-    .filter((record) => record.timestamp > cutoff)
-    .map((record) => record.timestamp)
-    .sort((a, b) => a - b);
+  const billable: Array<{ readonly record: SystemOneBudgetRecord; readonly at: number }> = [];
+  for (const record of records) {
+    const at = billableAttemptTimestamp(record, nowMs);
+    if (at === null) continue;
+    billable.push({ record, at });
+  }
+  const seenRequestIds = new Set<string>();
+  const callTimes: number[] = [];
+  for (const entry of billable) {
+    const requestId = entry.record.requestId;
+    if (requestId !== null && requestId !== undefined && requestId !== "") {
+      if (seenRequestIds.has(requestId)) continue;
+      seenRequestIds.add(requestId);
+    }
+    if (entry.at > cutoff) callTimes.push(entry.at);
+  }
+  callTimestamps = callTimes.sort((a, b) => a - b);
   spendDay = utcDay(nowMs);
-  spendTodayUsd = billable.reduce(
-    (sum, record) => sum + billableCostForDay(record, dayStart, nowMs),
-    0,
-  );
+  spendTodayUsd = billable.reduce((sum, entry) => {
+    if (entry.at < dayStart) return sum;
+    return sum + (finiteNonNegativeNumber(entry.record.estimatedCostUsd) ?? 0);
+  }, 0);
 }
 
 export interface SystemOneGateStats {
@@ -400,7 +399,7 @@ export async function systemOneFetch(
   init?: RequestInit,
 ): Promise<Response> {
   if (Date.now() < breakerCooldownUntil) {
-    return syntheticRateLimitedResponse();
+    throw new SystemOneLocalRefusalError();
   }
   const claimed = claimSystemOneSlot();
   if (claimed.waitMs > 0) {
@@ -417,7 +416,7 @@ export async function systemOneFetch(
       signal?.addEventListener("abort", onAbort, { once: true });
     });
     if (Date.now() < breakerCooldownUntil) {
-      return syntheticRateLimitedResponse();
+      throw new SystemOneLocalRefusalError();
     }
   }
   return fetch(input, init);
@@ -554,6 +553,17 @@ export function systemOneCachedVerdict(
   negativeTtlMs: number = SYSTEMONE_NEGATIVE_VERDICT_TTL_MS,
 ): SystemOneJudgments | null {
   return systemOneCachedVerdictWithAge(key, nowMs, ttlMs, negativeTtlMs)?.judgments ?? null;
+}
+
+/** Fresh successful cache entry for a key, ignoring negative entries. */
+export function systemOneCachedSuccessVerdict(
+  key: string,
+  nowMs = Date.now(),
+  ttlMs: number = 45 * 60_000,
+): SystemOneJudgments | null {
+  const row = systemOneVerdictCache.get(key);
+  if (row === undefined || !row.judgments.ok) return null;
+  return nowMs - row.at < ttlMs ? row.judgments : null;
 }
 
 export function systemOneStoreVerdict(

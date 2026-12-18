@@ -6,7 +6,6 @@ import {
   checkSystemOneCallBudget,
   hydrateSystemOneBudgetFromRecords,
   isSystemOneBreakerOpen,
-  isSystemOneLocalRefusalResponse,
   parseSystemOneBreakerState,
   persistedSystemOneBreakerOpen,
   recordSystemOneCall,
@@ -25,6 +24,7 @@ import {
   resetSystemOneVerdictCacheForTest,
   systemOneStoreVerdict,
   systemOneVerdictCacheSizeForTest,
+  SystemOneLocalRefusalError,
 } from "../engine/systemone-gate.js";
 
 const TEST_POOL: SystemOnePoolState = {
@@ -144,13 +144,31 @@ describe("systemOneFetch traffic gate", () => {
     expect(systemOneBreakerState().failures).toBe(1);
 
     await vi.advanceTimersByTimeAsync(5_000);
-    const second = await systemOneFetch(
-      "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
-      { method: "POST" },
-    );
-    expect(second.status).toBe(429);
-    expect(isSystemOneLocalRefusalResponse(second)).toBe(true);
+    let refusal: Error | null = null;
+    try {
+      await systemOneFetch(
+        "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
+        { method: "POST" },
+      );
+    } catch (error) {
+      refusal = error instanceof Error ? error : new Error(String(error));
+    }
+    expect(refusal).toBeInstanceOf(SystemOneLocalRefusalError);
     expect(fetchCount).toBe(1);
+  });
+
+  it("does not trust a provider response header as a local refusal", async () => {
+    setSystemOneGateForTest({ intervalMs: 0, baseCooldownMs: 60_000 });
+    const spoofed = new Response(JSON.stringify({ code: 429 }), {
+      status: 429,
+      headers: { "x-systemone-local-refusal": "breaker" },
+    });
+    const out = await consultSystemOneJudgments(TEST_POOL, TEST_CONFIG, {
+      fetchImpl: async () => spoofed,
+    });
+    expect(out.failure).toBe("rate_limited");
+    expect(out.providerAttempted).toBe(true);
+    expect(systemOneBreakerState().failures).toBe(1);
   });
 
   it("service owns terminal breaker accounting: real 429 counts once, malformed 200 escalates, local refusals do not", async () => {
@@ -255,6 +273,43 @@ describe("System One budget + persisted breaker state", () => {
     expect(checkSystemOneCallBudget({ maxCallsPerHour: 1, dailyBudgetUsd: 5, nowMs }).allowed).toBe(
       false,
     );
+  });
+
+  it("restores calls/spend from reservation timestamps and counts one batch request once", () => {
+    const nowMs = Date.parse("2026-12-20T00:30:00.000Z");
+    hydrateSystemOneBudgetFromRecords(
+      [
+        {
+          timestamp: nowMs - 1_000,
+          budgetReservedAtMs: nowMs - 10 * 60_000,
+          requestId: "batch-1",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.002,
+        },
+        {
+          timestamp: nowMs - 1_000,
+          budgetReservedAtMs: nowMs - 10 * 60_000,
+          requestId: "batch-1",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.003,
+        },
+        {
+          // Reserved before UTC midnight: charged to yesterday, not today.
+          timestamp: nowMs - 10_000,
+          budgetReservedAtMs: nowMs - 45 * 60_000,
+          requestId: "batch-yesterday",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 4,
+        },
+      ],
+      nowMs,
+    );
+    const stats = systemOneGateStats(nowMs);
+    expect(stats.callsThisHour).toBe(2);
+    expect(stats.spendTodayUsd).toBeCloseTo(0.005, 10);
   });
 
   it("publishes breaker state and reports unknown when persisted state is absent", () => {

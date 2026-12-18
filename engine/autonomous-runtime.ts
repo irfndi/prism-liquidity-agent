@@ -2775,9 +2775,17 @@ export function sweepOrphanSettlements(
       }),
     );
     const terminalByMint = terminalOrphanByMint(existingJobs);
-    const closedPositions = yield* input.db
-      .getClosedPositions()
-      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<OrphanAttributionPosition>>([])));
+    const closedLedger = yield* input.db.getClosedPositions().pipe(
+      Effect.map((rows) => ({ available: true as const, rows })),
+      Effect.catch((error) => {
+        logger.warn("Orphan settlement sweep deferred — closed-position ledger unavailable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed({ available: false as const, rows: [] });
+      }),
+    );
+    if (!closedLedger.available) return [];
+    const closedPositions = closedLedger.rows;
     const jobs: SettlementJobRecord[] = [];
     for (const [mint, holding] of holdings) {
       const attribution = matchOrphanMintToClosedPosition(closedPositions, mint, input.now);

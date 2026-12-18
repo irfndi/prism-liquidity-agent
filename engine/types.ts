@@ -859,6 +859,12 @@ export interface SystemOneVerdictInput {
    *  Omitted on legacy callers defaults to true (a saved verdict normally
    *  represents a provider call); local refusals explicitly record false. */
   readonly providerAttempted?: boolean | undefined;
+  /** Distinct provider-request identity shared by batch verdict rows. */
+  readonly requestId?: string | null | undefined;
+  /** Timestamp when the budget reservation was charged before transport. */
+  readonly budgetReservedAtMs?: number | null | undefined;
+  /** Shared paper ladder pair id when this verdict is linked to a ladder entry. */
+  readonly ladderPairId?: string | null | undefined;
 }
 
 export interface SystemOneVerdictRecord extends SystemOneVerdictInput {

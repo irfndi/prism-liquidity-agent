@@ -2055,14 +2055,18 @@ export const DbLive = (dbPath?: string) =>
                 }
               )(
                 `INSERT INTO systemone_verdicts (
-                   timestamp, cycle_id, pool_address, position_id, provider, model, contract_version,
+                   timestamp, budget_reserved_at_ms, request_id, cycle_id, pool_address,
+                   position_id, ladder_pair_id, provider, model, contract_version,
                    stats_source, fees_measured, from_cache, cache_age_ms, judgments_json, failure,
                    estimated_cost_usd, halve_applied, stress_score, threshold, provider_attempted
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 record.timestamp,
+                record.budgetReservedAtMs ?? null,
+                record.requestId ?? null,
                 record.cycleId,
                 record.poolAddress,
                 record.positionId,
+                record.ladderPairId ?? null,
                 record.provider,
                 record.model,
                 record.contractVersion,
@@ -2086,22 +2090,16 @@ export const DbLive = (dbPath?: string) =>
         updateSystemOneVerdictConsumption: (input) =>
           Effect.try({
             try: () => {
-              const changes = runOne(
+              return runOne(
                 db,
                 `UPDATE systemone_verdicts
                  SET halve_applied = ?, stress_score = ?, threshold = ?
-                 WHERE id = (
-                   SELECT id FROM systemone_verdicts
-                   WHERE pool_address = ? AND cycle_id = ? AND from_cache = 0
-                   ORDER BY id DESC LIMIT 1
-                 )`,
+                 WHERE id = ?`,
                 input.halveApplied ? 1 : 0,
                 input.stressScore,
                 input.threshold,
-                input.poolAddress,
-                input.cycleId,
+                input.verdictId,
               );
-              return changes;
             },
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
@@ -2111,15 +2109,12 @@ export const DbLive = (dbPath?: string) =>
             try: () => {
               return runOne(
                 db,
-                `UPDATE systemone_verdicts SET position_id = ?
-                 WHERE id = (
-                   SELECT id FROM systemone_verdicts
-                   WHERE pool_address = ? AND cycle_id = ? AND position_id IS NULL
-                   ORDER BY id DESC LIMIT 1
-                 )`,
+                `UPDATE systemone_verdicts
+                 SET position_id = ?, ladder_pair_id = COALESCE(?, ladder_pair_id)
+                 WHERE id = ? AND position_id IS NULL`,
                 input.positionId,
-                input.poolAddress,
-                input.cycleId,
+                input.ladderPairId ?? null,
+                input.verdictId,
               );
             },
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
@@ -2173,7 +2168,8 @@ export const DbLive = (dbPath?: string) =>
             try: () => {
               const row = queryOne<{ calls: number | null; spend: number | null }>(
                 db,
-                `SELECT COUNT(*) AS calls, COALESCE(SUM(estimated_cost_usd), 0) AS spend
+                `SELECT COUNT(DISTINCT COALESCE(request_id, 'verdict:' || id)) AS calls,
+                        COALESCE(SUM(estimated_cost_usd), 0) AS spend
                  FROM systemone_verdicts
                  WHERE timestamp >= ? AND from_cache = 0 AND provider_attempted = 1`,
                 sinceMs,
@@ -3401,6 +3397,9 @@ function rowToSystemOneVerdict(row: DbRow): SystemOneVerdictRecord {
   return {
     id: Number(row.id),
     timestamp: Number(row.timestamp ?? 0),
+    budgetReservedAtMs: nullableNumberColumn(row.budget_reserved_at_ms),
+    requestId: nullableTextColumn(row.request_id),
+    ladderPairId: nullableTextColumn(row.ladder_pair_id),
     cycleId: nullableTextColumn(row.cycle_id) ?? "",
     poolAddress: String(row.pool_address ?? ""),
     positionId: nullableTextColumn(row.position_id),

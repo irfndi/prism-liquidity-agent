@@ -1678,9 +1678,12 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
         CREATE TABLE IF NOT EXISTS systemone_verdicts (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           timestamp INTEGER NOT NULL,
+          budget_reserved_at_ms INTEGER,
+          request_id TEXT,
           cycle_id TEXT,
           pool_address TEXT NOT NULL,
           position_id TEXT,
+          ladder_pair_id TEXT,
           provider TEXT NOT NULL,
           model TEXT NOT NULL,
           contract_version TEXT NOT NULL,

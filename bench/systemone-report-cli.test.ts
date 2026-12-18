@@ -17,9 +17,14 @@ import {
   resetSystemOneBudgetForTest,
   resetSystemOneGateForTest,
   resetSystemOneVerdictCacheForTest,
+  systemOneCacheKey,
+  systemOneCachedVerdictWithAge,
+  systemOneStoreVerdict,
 } from "../engine/systemone-gate.js";
 import { resolveNormalEnterSize } from "../engine/program.js";
-import { makeBinArray, makePool } from "./helpers.js";
+import { resolveSystemOneTarget } from "../engine/systemone-service.js";
+import { SYSTEMONE_CONTRACT_VERSION } from "../engine/systemone-contract.js";
+import { makeBinArray, makePool, makePosition } from "./helpers.js";
 import type { PoolMetrics } from "../engine/types.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
@@ -143,6 +148,12 @@ describe("prism systemone report CLI options + effective budget", () => {
     }
   });
 
+  it("rejects lookbacks beyond the verdict retention window", () => {
+    const result = runCli(env, ["systemone", "report", "--db", dbPath, "--days", "120"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("90");
+  });
+
   it("defaults daily budget to $5 when unset/blank and preserves explicit 0 as unlimited", () => {
     const unset = reportEnvelope(env);
     expect(unset.exitCode).toBe(0);
@@ -240,6 +251,151 @@ describe("System One DB stats + status summary", () => {
     const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
     expect(result.calls).toBe(1);
     expect(result.estimatedSpendUsd).toBeCloseTo(0.001, 10);
+  });
+
+  it("counts a batched request once in callsToday while summing split spend", async () => {
+    const baseRecord = {
+      timestamp: Date.now(),
+      budgetReservedAtMs: Date.now() - 1_000,
+      cycleId: "cycle-batch",
+      positionId: null,
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      contractVersion: "2026-12-18.v2",
+      statsSource: "datapi",
+      feesMeasured: true,
+      fromCache: false,
+      cacheAgeMs: null,
+      judgmentsJson: "{}",
+      failure: null,
+      halveApplied: false,
+      stressScore: null,
+      threshold: null,
+      providerAttempted: true,
+    };
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const save = db.saveSystemOneVerdict;
+      const stats = db.getSystemOneDailyStats;
+      const verdicts = db.getSystemOneVerdicts;
+      if (save === undefined || stats === undefined || verdicts === undefined) {
+        throw new Error("missing db methods");
+      }
+      yield* save({
+        ...baseRecord,
+        poolAddress: "PoolBatchStats1111111111111111111111111111",
+        requestId: "batch-request-1",
+        estimatedCostUsd: 0.002,
+      });
+      yield* save({
+        ...baseRecord,
+        poolAddress: "PoolBatchStats2111111111111111111111111111",
+        requestId: "batch-request-1",
+        estimatedCostUsd: 0.003,
+      });
+      yield* save({
+        ...baseRecord,
+        poolAddress: "PoolSingleStats111111111111111111111111111",
+        requestId: "single-request-1",
+        estimatedCostUsd: 0.001,
+      });
+      return { stats: yield* stats(0), verdicts: yield* verdicts(0) };
+    });
+    const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+    expect(result.stats.calls).toBe(2);
+    expect(result.stats.estimatedSpendUsd).toBeCloseTo(0.006, 10);
+    expect(result.verdicts[0]?.requestId).toBe("batch-request-1");
+    expect(result.verdicts[0]?.budgetReservedAtMs).toBe(baseRecord.budgetReservedAtMs);
+  });
+
+  it("aggregates both legs of a linked paper ladder pair as one outcome", async () => {
+    const pairId = "paper-pool-ladder-pair-1";
+    const now = Date.now();
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const saveVerdict = db.saveSystemOneVerdict;
+      const link = db.linkSystemOneVerdictsToPosition;
+      if (saveVerdict === undefined || link === undefined) throw new Error("missing db methods");
+      yield* db.savePosition(
+        makePosition({
+          positionId: "paper-pool-ladder-tight",
+          poolAddress: "PoolLadder1111111111111111111111111111111111",
+          depositedUsd: 50,
+          realizedPnlUsd: 12,
+          realizedPnlSol: 0.01,
+          timestamp: now - 3_600_000,
+          closedAt: now - 60_000,
+          paperExitedAt: now - 60_000,
+        }),
+      );
+      yield* db.savePosition(
+        makePosition({
+          positionId: "paper-pool-ladder-wide",
+          poolAddress: "PoolLadder1111111111111111111111111111111111",
+          depositedUsd: 50,
+          realizedPnlUsd: -20,
+          realizedPnlSol: -0.02,
+          timestamp: now - 3_600_000,
+          closedAt: now - 30_000,
+          paperExitedAt: now - 30_000,
+        }),
+      );
+      yield* db.savePositionEvent({
+        id: "enter-tight",
+        poolAddress: "PoolLadder1111111111111111111111111111111111",
+        positionPubKey: null,
+        positionId: "paper-pool-ladder-tight",
+        event: "ENTER",
+        valueUsd: 50,
+        feesUsd: null,
+        price: 1,
+        metadata: { ladder: "tight", pairId },
+        createdAt: now - 3_600_000,
+      });
+      yield* db.savePositionEvent({
+        id: "enter-wide",
+        poolAddress: "PoolLadder1111111111111111111111111111111111",
+        positionPubKey: null,
+        positionId: "paper-pool-ladder-wide",
+        event: "ENTER",
+        valueUsd: 50,
+        feesUsd: null,
+        price: 1,
+        metadata: { ladder: "wide", pairId },
+        createdAt: now - 3_600_000,
+      });
+      const verdictId = yield* saveVerdict({
+        timestamp: now - 2_000,
+        cycleId: "cycle-ladder",
+        poolAddress: "PoolLadder1111111111111111111111111111111111",
+        positionId: null,
+        provider: "cloudflare-workers-ai",
+        model: "clef-2",
+        contractVersion: "2026-12-18.v2",
+        statsSource: "datapi",
+        feesMeasured: true,
+        fromCache: false,
+        cacheAgeMs: null,
+        judgmentsJson: "{}",
+        failure: null,
+        estimatedCostUsd: 0.001,
+        halveApplied: false,
+        stressScore: 0.5,
+        threshold: 0.35,
+        providerAttempted: true,
+      });
+      yield* link({
+        verdictId,
+        positionId: "paper-pool-ladder-tight",
+        ladderPairId: pairId,
+      });
+    });
+    await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+    const rows = readSystemOneReportRows(dbPath, 0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.position?.realizedPnlUsd).toBeCloseTo(-8, 10);
+    expect(rows[0]?.position?.realizedPnlSol).toBeCloseTo(-0.01, 10);
+    expect(rows[0]?.position?.depositedUsd).toBe(100);
   });
 
   it("reports null breaker state as unknown rather than closed", () => {
@@ -347,5 +503,88 @@ describe("resolveNormalEnterSize failed refresh fallback", () => {
     expect(result?.failedRefreshJudgments?.ok).toBe(false);
     expect(result?.failedRefreshJudgments?.failure).toBe("error");
     expect(result?.failedRefreshJudgments?.providerAttempted).toBe(true);
+  });
+
+  it("keeps an unexpired successful cache entry when the ENTER refresh fails", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("upstream down", { status: 500 }));
+    const pool = makePool({ address: "PoolRefreshPreserve111111111111111111111111" });
+    const metrics: PoolMetrics = {
+      pool,
+      binArray: makeBinArray(),
+      tvlVelocity: 0,
+      feeIlRatio: 2,
+      volumeAuthenticity: 0.9,
+      binUtilization: 0.5,
+      provenance: "datapi",
+      binUtilizationKnown: true,
+      farmAprPct: null,
+      netDriftBins: 2,
+    };
+    const config = {
+      systemOneEnabled: true,
+      systemOneProvider: "cloudflare-workers-ai",
+      systemOneModel: "clef-2",
+      cloudflareAccountId: "acct",
+      cloudflareApiToken: "tok",
+    } as const;
+    const cachedJudgments = {
+      depositPick: "curve",
+      depositConfidence: 0.8,
+      depositShapeClearNoul: 0.7,
+      toxicFlowNoul: 0.1,
+      recoveryHoldNoul: 0.8,
+      oorMeanRevertNoul: 0.7,
+      drainRiskNoul: 0.5,
+      washManipulationNoul: 0.1,
+      spikeExhaustionNoul: 0.1,
+      regimeStressNoul: 0.5,
+      rotationWorthChurnNoul: 0.2,
+      tokenLegitAmbiguousNoul: 0.7,
+      proposalSanityNoul: 0.8,
+      alertSeverity: "info",
+      ok: true,
+      failure: null,
+      estimatedCostUsd: 0.001,
+      providerAttempted: true,
+    } as const;
+    const target = resolveSystemOneTarget(config);
+    const cacheKey = systemOneCacheKey({
+      provider: target.provider,
+      model: target.model,
+      contractVersion: SYSTEMONE_CONTRACT_VERSION,
+      poolAddress: pool.address,
+      statsSource: pool.statsSource,
+      netDriftBins: 2,
+      volatilityStddev: 1,
+      binUtilizationKnown: true,
+      feeIlRatioKnown: true,
+      volumeAuthenticityKnown: true,
+      oorState: null,
+    });
+    const startedAt = Date.now();
+    systemOneStoreVerdict(cacheKey, cachedJudgments, startedAt);
+    const result = await Effect.runPromise(
+      resolveNormalEnterSize({
+        poolAddress: pool.address,
+        pool,
+        metrics,
+        volatilityStddev: 1,
+        netDriftBins: 2,
+        recentBinCount: 4,
+        fullSizeUsd: 100,
+        systemOneConsult: { fromCache: true },
+        systemOneJudgments: cachedJudgments,
+        paperTrading: true,
+        halveEnabled: true,
+        threshold: 0.35,
+        systemOneConfig: config,
+        checkExpectedProfit: () => Effect.succeed(false),
+      }),
+    );
+    expect(result?.halved).toBe(true);
+    expect(result?.failedRefreshJudgments?.ok).toBe(false);
+    const preserved = systemOneCachedVerdictWithAge(cacheKey, Date.now(), 45 * 60_000);
+    expect(preserved?.judgments.ok).toBe(true);
+    expect(preserved?.judgments.regimeStressNoul).toBe(0.5);
   });
 });

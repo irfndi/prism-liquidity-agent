@@ -24,8 +24,10 @@ import {
   type SystemOnePoolState,
 } from "../engine/systemone-contract.js";
 import {
+  buildSystemOneEnvelope,
   consultSystemOneBatch,
   consultSystemOneJudgments,
+  resolveSystemOneTarget,
   type SystemOneConfigLike,
 } from "../engine/systemone-service.js";
 import {
@@ -245,6 +247,63 @@ describe("models.dev capability + limit guardrails", () => {
     expect(fallback.maxQuestionsPerCall).toBe(1_000);
     expect(fallback.contextWindowTokens).toBe(262_144);
     expect(fallback.inputUsdPerMillion).toBe(0.1);
+  });
+
+  it("prefers the selected provider identity and carries catalog output pricing", () => {
+    // SAFETY: JSON.parse yields a JSON value graph by definition.
+    const catalog = parseModelsDevCatalog(
+      JSON.parse(
+        JSON.stringify({
+          openrouter: {
+            id: "openrouter",
+            models: {
+              "shared-model": {
+                id: "shared-model",
+                limit: { context: 1_000 },
+                cost: { input: 1, output: 5 },
+              },
+            },
+          },
+          ollama: {
+            id: "ollama",
+            models: {
+              "shared-model": {
+                id: "shared-model",
+                limit: { context: 2_000 },
+                cost: { input: 0.1, output: 0.4 },
+              },
+            },
+          },
+        }),
+      ) as JsonValue,
+    );
+    const ollama = resolveSystemOneModelCapabilities("ollama", "shared-model", {
+      modelsDev: catalog,
+    });
+    expect(ollama.contextWindowTokens).toBe(2_000);
+    expect(ollama.inputUsdPerMillion).toBe(0.1);
+    expect(ollama.outputUsdPerMillion).toBe(0.4);
+    const openrouter = resolveSystemOneModelCapabilities("openrouter", "shared-model", {
+      modelsDev: catalog,
+    });
+    expect(openrouter.contextWindowTokens).toBe(1_000);
+    expect(openrouter.inputUsdPerMillion).toBe(1);
+    expect(openrouter.outputUsdPerMillion).toBe(5);
+
+    const target = resolveSystemOneTarget({
+      systemOneEnabled: true,
+      systemOneProvider: "openrouter",
+      systemOneModel: "shared-model",
+      systemOneApiKey: "key",
+    });
+    const envelope = buildSystemOneEnvelope({
+      target,
+      caps: openrouter,
+      contractPayload: { probe: true },
+      questionCount: 1,
+    });
+    const expected = (envelope.estimatedInputTokens * 1 + 1 * 16 * 5) / 1_000_000;
+    expect(envelope.estimatedCostUsd).toBeCloseTo(expected, 12);
   });
 
   it("lazy-fetches models.dev with a 24h disk cache and fail-open behavior", async () => {
@@ -571,6 +630,130 @@ describe("multi-provider adapters + strict validation", () => {
     expect(seenModel).toBe("acme/custom-decision");
   });
 
+  it("resolves explicit provider aliases before model inference and keeps chat query strings", async () => {
+    let seenUrl = "";
+    let seenBody = "";
+    const fetchImpl: FetchLike = async (input, init) => {
+      seenUrl = inputUrl(input);
+      // SAFETY: service serializes a JSON string body.
+      seenBody = init?.body as string;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ answers: baseAnswers() }) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const openrouter = await consultSystemOneJudgments(
+      makeSystemOnePool(),
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "openrouter",
+        systemOneModel: "jev-1.14",
+        systemOneApiKey: "or-key",
+      },
+      { fetchImpl },
+    );
+    expect(openrouter.ok).toBe(true);
+    expect(seenUrl).toBe("https://openrouter.ai/api/v1/chat/completions");
+    const openrouterBody = parseJson<{ messages?: unknown }>(seenBody);
+    expect(Array.isArray(openrouterBody.messages)).toBe(true);
+
+    const queried = await consultSystemOneJudgments(
+      makeSystemOnePool(),
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "openrouter",
+        systemOneModel: "gpt-6-luna",
+        systemOneBaseUrl: "https://compat.example/v1/chat/completions/?route=blue",
+        systemOneApiKey: "or-key",
+      },
+      { fetchImpl },
+    );
+    expect(queried.ok).toBe(true);
+    expect(seenUrl).toBe("https://compat.example/v1/chat/completions/?route=blue");
+    const queriedBody = parseJson<{ messages?: unknown }>(seenBody);
+    expect(Array.isArray(queriedBody.messages)).toBe(true);
+  });
+
+  it("rejects cleartext credential-bearing endpoints while keeping keyless loopback", async () => {
+    let calls = 0;
+    const out = await consultSystemOneJudgments(
+      makeSystemOnePool(),
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "openrouter",
+        systemOneModel: "gpt-6-luna",
+        systemOneBaseUrl: "http://remote.example/v1/chat/completions",
+        systemOneApiKey: "secret-key",
+      },
+      {
+        fetchImpl: async () => {
+          calls += 1;
+          return okResponse(baseAnswers());
+        },
+      },
+    );
+    expect(calls).toBe(0);
+    expect(out.ok).toBe(false);
+    expect(out.providerAttempted).toBe(false);
+    expect(out.failure).toBe("insecure_url");
+
+    const loopback = await consultSystemOneJudgments(
+      makeSystemOnePool(),
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "ollama",
+        systemOneModel: "custom-local",
+        systemOneBaseUrl: "http://127.0.0.1:11434/v1/chat/completions",
+      },
+      {
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: JSON.stringify({ answers: baseAnswers() }) } }],
+            }),
+            { status: 200 },
+          ),
+      },
+    );
+    expect(loopback.ok).toBe(true);
+  });
+
+  it("requires a price estimate (or explicit zero daily budget) for unpriced remote models", async () => {
+    let calls = 0;
+    const fetchImpl: FetchLike = async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ answers: baseAnswers() }) } }],
+        }),
+        { status: 200 },
+      );
+    };
+    const config: SystemOneConfigLike = {
+      systemOneEnabled: true,
+      systemOneProvider: "openrouter",
+      systemOneModel: "acme/unpriced-model",
+      systemOneBaseUrl: "https://compat.example/v1/chat/completions",
+      systemOneApiKey: "key",
+    };
+    const blocked = await consultSystemOneJudgments(makeSystemOnePool(), config, { fetchImpl });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.failure).toBe("budget");
+    expect(blocked.providerAttempted).toBe(false);
+    expect(calls).toBe(0);
+    resetSystemOneGateForTest();
+    resetSystemOneBudgetForTest();
+    const optedOut = await consultSystemOneJudgments(
+      makeSystemOnePool(),
+      { ...config, systemOneDailyBudgetUsd: 0 },
+      { fetchImpl },
+    );
+    expect(optedOut.ok).toBe(true);
+    expect(calls).toBe(1);
+  });
+
   it("keeps Gemini endpoint query strings while checking the pathname", async () => {
     let seenUrl = "";
     const fetchImpl: FetchLike = async (input, init) => {
@@ -693,6 +876,35 @@ describe("state payload hygiene", () => {
     expect(measured.feeIlRatioKnown).toBe(true);
   });
 
+  it("sends null volume to the model when volume authenticity is unknown", () => {
+    const pool: PoolState = makePool({ statsSource: "heuristic", volume24hUsd: 123_456 });
+    const metrics: PoolMetrics = {
+      pool,
+      binArray: makeBinArray(),
+      tvlVelocity: 0,
+      feeIlRatio: 2,
+      volumeAuthenticity: 0.9,
+      binUtilization: 0.5,
+      provenance: "heuristic",
+      binUtilizationKnown: true,
+      farmAprPct: null,
+      netDriftBins: 3,
+    };
+    const state = buildSystemOneShadowState({
+      poolAddress: pool.address,
+      pool,
+      metrics,
+      volatilityStddev: 1.2,
+      netDriftBins: 3,
+      recentBinCount: 4,
+    });
+    expect(state.volumeAuthenticityKnown).toBe(false);
+    const request = buildSystemOneSingleRequest(state, "clef-2");
+    const poolRecord = fieldRecord(fieldRecord(asRecord(request), "state"), "pool");
+    expect(poolRecord?.volume24hUsd).toBeNull();
+    expect(fieldRecord(poolRecord, "measured")?.volumeAuthenticityKnown).toBe(false);
+  });
+
   it("preserves unknown token flags and omits an unmeasured loss streak", () => {
     const pool: PoolState = makePool({ statsSource: "datapi" });
     const metrics: PoolMetrics = {
@@ -787,6 +999,33 @@ describe("single-pass multi-pool batching + guardrails", () => {
     expect(fullBody.state.pools.p0.heuristic.feeIlRatio).toBe(2);
     expect(fullBody.state.pools.p0.heuristic.volumeAuthenticity).toBe(0.9);
     expect(fullBody.state.pools.p0.heuristic.binUtilization).toBe(0.5);
+  });
+
+  it("shares one requestId and reservation timestamp across a batch chunk", async () => {
+    const fetchImpl: FetchLike = async (_input, init) => {
+      // SAFETY: service serializes a JSON string body.
+      const body = parseJson<{ state: { pools: JsonRecord } }>(init?.body as string);
+      const answers: Record<string, JsonValue> = {};
+      for (const prefix of Object.keys(body.state.pools)) {
+        Object.assign(answers, baseAnswers({}, `${prefix}__`));
+      }
+      return okResponse(answers);
+    };
+    const pools = [
+      makeSystemOnePool({ poolAddress: "PoolRequestId11111111111111111111111111111" }),
+      makeSystemOnePool({ poolAddress: "PoolRequestId21111111111111111111111111111" }),
+    ];
+    const reservedAt = Date.parse("2026-12-19T12:00:00.000Z");
+    const outcome = await consultSystemOneBatch(pools, cloudflareConfig, {
+      fetchImpl,
+      nowMs: reservedAt,
+    });
+    expect(outcome.results).toHaveLength(2);
+    expect(outcome.results.every((result) => result.ok)).toBe(true);
+    const requestId = outcome.results[0]?.requestId;
+    expect(requestId).toBeTruthy();
+    expect(outcome.results.every((result) => result.requestId === requestId)).toBe(true);
+    expect(outcome.results.every((result) => result.budgetReservedAtMs === reservedAt)).toBe(true);
   });
 
   it("auto-chunks 6 pools differently for Clef-2 (2 calls) vs Gemini Decision 2 (1 call)", async () => {
@@ -1088,7 +1327,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
             regimeStressNoul: sample.stress,
             ok: true,
           };
-          yield* saveVerdict({
+          const verdictId = yield* saveVerdict({
             timestamp: now - 5_000,
             cycleId: sample.cycleId,
             poolAddress: sample.poolAddress,
@@ -1109,8 +1348,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
             providerAttempted: true,
           });
           const linked = yield* link({
-            poolAddress: sample.poolAddress,
-            cycleId: sample.cycleId,
+            verdictId,
             positionId: sample.positionId,
           });
           if (linked !== 1) throw new Error(`expected 1 linked verdict, got ${linked}`);
@@ -1183,10 +1421,13 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       expect(parsed.readyForPromotion).toBe(true);
 
       // Pure builder matches CLI (verification artifact is repeated in JSON).
+      // Pin the pure report clock well away from UTC midnight so spendToday
+      // never depends on when this test runs.
+      const fixedNow = Date.parse("2026-12-18T12:00:00.000Z");
       const rows: ReadonlyArray<SystemOneReportVerdictRow> = [
         {
           id: 1,
-          timestamp: now - 5_000,
+          timestamp: fixedNow - 5_000,
           poolAddress: samples[0]!.poolAddress,
           positionId: samples[0]!.positionId,
           provider: "cloudflare-workers-ai",
@@ -1207,8 +1448,8 @@ describe("SQLite persistence + prism systemone report E2E", () => {
           position: {
             realizedPnlUsd: 10,
             realizedPnlSol: 0.01,
-            openedAt: now - 3_600_000,
-            closedAt: now - 60_000,
+            openedAt: fixedNow - 3_600_000,
+            closedAt: fixedNow - 60_000,
             exitReason: null,
             positionMode: null,
             depositedUsd: 100,
@@ -1220,7 +1461,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         minSamples: 1,
         threshold: 0.35,
         dailyBudgetUsd: 5,
-        nowMs: now,
+        nowMs: fixedNow,
       });
       expect(oneSample.calibration.available).toBe(false);
       expect(oneSample.brier.regime_stress).toBeNull();
@@ -1237,7 +1478,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         minSamples: 1,
         threshold: 0.35,
         dailyBudgetUsd: 5,
-        nowMs: now,
+        nowMs: fixedNow,
       });
       expect(labelled.calibration.available).toBe(true);
       expect(labelled.brier.drain_risk).toBeCloseTo(0.01, 10);
@@ -1248,13 +1489,13 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       // Cached verdicts never add to window/today spend; local refusals are excluded.
       const cachedRow: SystemOneReportVerdictRow = {
         ...rows[0]!,
-        timestamp: now - 1_000,
+        timestamp: fixedNow - 1_000,
         fromCache: true,
         estimatedCostUsd: 0.25,
       };
       const localRow: SystemOneReportVerdictRow = {
         ...rows[0]!,
-        timestamp: now - 500,
+        timestamp: fixedNow - 500,
         fromCache: false,
         providerAttempted: false,
         failure: "budget",
@@ -1265,7 +1506,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         minSamples: 1,
         threshold: 0.35,
         dailyBudgetUsd: 5,
-        nowMs: now,
+        nowMs: fixedNow,
       });
       expect(spendReport.verdicts.estimatedSpendUsd).toBeCloseTo(0.001, 10);
       expect(spendReport.verdicts.spendTodayUsd).toBeCloseTo(0.001, 10);
@@ -1296,7 +1537,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         minSamples: 2,
         threshold: 0.35,
         dailyBudgetUsd: 5,
-        nowMs: now,
+        nowMs: fixedNow,
       });
       expect(lossless.expectancy.high.profitFactor).toBeNull();
       expect(lossless.expectancy.low.profitFactor).toBeNull();

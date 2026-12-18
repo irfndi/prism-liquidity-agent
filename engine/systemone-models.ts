@@ -34,6 +34,7 @@ export interface SystemOneModelProfile {
   readonly contextWindowTokens: number;
   readonly scoreLevels: number;
   readonly inputUsdPerMillion: number | null;
+  readonly outputUsdPerMillion?: number | null | undefined;
   readonly cachedInputUsdPerMillion?: number | null | undefined;
   readonly zeroDataRetention: boolean;
   readonly local?: boolean | undefined;
@@ -486,22 +487,38 @@ function catalogEntries(catalog: ModelsDevCatalog): ReadonlyArray<ModelsDevModel
   return entries;
 }
 
-function providerAliases(provider: SystemOneProtocol): ReadonlyArray<string> {
-  if (provider === "cloudflare-workers-ai") {
-    return ["cloudflare-workers-ai", "cloudflare", "workers-ai", "cf"];
+function normalizeProviderIdentity(raw: string): string {
+  return raw.trim().toLowerCase().replace(/_/g, "-");
+}
+
+function providerAliases(
+  provider: SystemOneProtocol,
+  providerIdentity: string,
+): ReadonlyArray<string> {
+  const base =
+    provider === "cloudflare-workers-ai"
+      ? ["cloudflare-workers-ai", "cloudflare", "workers-ai", "cf"]
+      : provider === "gemini-decisions"
+        ? ["gemini-decisions", "google", "gemini", "google-ai-studio", "google-ai"]
+        : [
+            "systemone-compat",
+            "typesafe",
+            "openrouter",
+            "ollama",
+            "openai",
+            "openai-compatible",
+            "local",
+          ];
+  const selected = normalizeProviderIdentity(providerIdentity);
+  if (selected === "") return base;
+  if (provider === "systemone-compat") {
+    const generic =
+      selected === "systemone-compat" || selected === "compat" || selected === "openai-compatible";
+    // Explicit compat providers (ollama/openrouter/typesafe/openai) must not
+    // inherit another provider's catalog pricing or limits.
+    return generic ? base : [selected];
   }
-  if (provider === "gemini-decisions") {
-    return ["gemini-decisions", "google", "gemini", "google-ai-studio", "google-ai"];
-  }
-  return [
-    "systemone-compat",
-    "typesafe",
-    "openrouter",
-    "ollama",
-    "openai",
-    "openai-compatible",
-    "local",
-  ];
+  return [selected, ...base.filter((alias) => alias !== selected)];
 }
 
 function catalogModelIdsForLookup(model: string): ReadonlyArray<string> {
@@ -520,24 +537,22 @@ function catalogModelIdsForLookup(model: string): ReadonlyArray<string> {
 function findModelsDevInfo(
   catalog: ModelsDevCatalog,
   provider: SystemOneProtocol,
+  providerIdentity: string,
   model: string,
 ): ModelsDevModelInfo | null {
   const ids = catalogModelIdsForLookup(model);
-  for (const providerId of providerAliases(provider)) {
+  const aliases = providerAliases(provider, providerIdentity);
+  for (const providerId of aliases) {
     for (const id of ids) {
       const hit = catalog[`${providerId}::${id}`];
       if (hit !== undefined) return hit;
     }
   }
-  const aliases = new Set(providerAliases(provider));
+  const aliasSet = new Set(aliases);
   for (const info of catalogEntries(catalog)) {
     const modelId = info.modelId.toLowerCase();
     if (!ids.includes(modelId)) continue;
-    if (aliases.has(info.providerId.toLowerCase())) return info;
-  }
-  for (const info of catalogEntries(catalog)) {
-    const modelId = info.modelId.toLowerCase();
-    if (ids.includes(modelId)) return info;
+    if (aliasSet.has(info.providerId.toLowerCase())) return info;
   }
   return null;
 }
@@ -558,12 +573,14 @@ export function resolveSystemOneModelCapabilities(
   overrides: SystemOneCapabilityOverrides = {},
 ): SystemOneResolvedCapabilities {
   const resolvedProvider = normalizeSystemOneProvider(provider);
+  const providerIdentity = normalizeProviderIdentity(provider) || resolvedProvider;
   const originalModelId = model.trim();
   const builtIn =
     builtInSystemOneModelProfile(model) ??
     fallbackProfileForProvider(resolvedProvider, originalModelId);
   const catalog = overrides.modelsDev ?? null;
-  const dev = catalog === null ? null : findModelsDevInfo(catalog, resolvedProvider, model);
+  const dev =
+    catalog === null ? null : findModelsDevInfo(catalog, resolvedProvider, providerIdentity, model);
   const base: SystemOneModelProfile = {
     ...builtIn,
     provider: builtIn.provider,
@@ -581,6 +598,10 @@ export function resolveSystemOneModelCapabilities(
       dev?.inputUsdPerMillion !== null && dev?.inputUsdPerMillion !== undefined
         ? dev.inputUsdPerMillion
         : builtIn.inputUsdPerMillion,
+    outputUsdPerMillion:
+      dev?.outputUsdPerMillion !== null && dev?.outputUsdPerMillion !== undefined
+        ? dev.outputUsdPerMillion
+        : (builtIn.outputUsdPerMillion ?? null),
     cachedInputUsdPerMillion:
       dev?.cachedInputUsdPerMillion !== null && dev?.cachedInputUsdPerMillion !== undefined
         ? dev.cachedInputUsdPerMillion

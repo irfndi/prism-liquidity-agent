@@ -20,11 +20,10 @@ import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
 import { isLiveExecutionSupported } from "./venues/registry.js";
 import {
   defaultSystemOneModelForProvider,
-  normalizeSystemOneModelId,
   normalizeSystemOneProvider,
-  resolveSystemOneModelCapabilities,
 } from "./systemone-models.js";
 import { SYSTEMONE_DEFAULT_DAILY_BUDGET_USD } from "./systemone-contract.js";
+import { resolveSystemOneTarget } from "./systemone-service.js";
 
 const logger = createLogger("ConfigService");
 
@@ -2513,7 +2512,6 @@ interface SystemOneSettings {
   readonly systemOneDailyBudgetUsd: number;
 }
 
-// oxlint-disable-next-line complexity -- provider credential matrix + local-host exception.
 function systemOneMissingCredentials(
   provider: string,
   model: string,
@@ -2523,28 +2521,19 @@ function systemOneMissingCredentials(
   apiKey: string,
   geminiKey: string,
 ): ReadonlyArray<string> {
-  const normalizedProvider = normalizeSystemOneProvider(provider);
-  if (normalizedProvider === "cloudflare-workers-ai") {
-    const missing: string[] = [];
-    if (cloudflareAccountId === "") missing.push("CLOUDFLARE_ACCOUNT_ID");
-    if (cloudflareApiToken === "") missing.push("CLOUDFLARE_API_TOKEN");
-    return missing;
-  }
-  if (normalizedProvider === "gemini-decisions") {
-    return geminiKey || apiKey ? [] : ["GEMINI_API_KEY"];
-  }
-  const profile = resolveSystemOneModelCapabilities(provider, model);
-  let local = profile.local === true;
-  if (!local) {
-    try {
-      const host = new URL(baseUrl).hostname.toLowerCase();
-      local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-    } catch {
-      local = false;
-    }
-  }
-  const isLocalModel = normalizeSystemOneModelId(model).startsWith("nemotron");
-  return !local && !isLocalModel && apiKey === "" ? ["SYSTEMONE_API_KEY"] : [];
+  return resolveSystemOneTarget(
+    {
+      systemOneEnabled: true,
+      systemOneProvider: provider,
+      systemOneModel: model,
+      systemOneBaseUrl: baseUrl,
+      cloudflareAccountId,
+      cloudflareApiToken,
+      systemOneApiKey: apiKey,
+      geminiApiKey: geminiKey,
+    },
+    {},
+  ).missingCredentials;
 }
 
 /**

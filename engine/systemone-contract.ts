@@ -218,6 +218,10 @@ export interface SystemOneJudgments {
   /** True only when a provider request was actually attempted (false for
    *  disabled/budget/limit/local-breaker refusals and cache hits). */
   readonly providerAttempted: boolean;
+  /** Distinct provider-request identity shared by every verdict in one batch call. */
+  readonly requestId?: string | null | undefined;
+  /** Timestamp when the budget reservation was charged (may precede completion). */
+  readonly budgetReservedAtMs?: number | null | undefined;
 }
 
 export const SYSTEMONE_DISABLED: SystemOneJudgments = {
@@ -243,7 +247,12 @@ export const SYSTEMONE_DISABLED: SystemOneJudgments = {
 
 export function disabledJudgments(
   failure: string,
-  overrides: Partial<Pick<SystemOneJudgments, "providerAttempted" | "estimatedCostUsd">> = {},
+  overrides: Partial<
+    Pick<
+      SystemOneJudgments,
+      "providerAttempted" | "estimatedCostUsd" | "requestId" | "budgetReservedAtMs"
+    >
+  > = {},
 ): SystemOneJudgments {
   return { ...SYSTEMONE_DISABLED, failure, ...overrides };
 }
@@ -252,7 +261,7 @@ export interface SystemOnePoolStatePayload {
   readonly address: string;
   readonly pair: string;
   readonly tvlUsd: number;
-  readonly volume24hUsd: number;
+  readonly volume24hUsd: number | null;
   readonly fees24hUsd: number | null;
   readonly statsSource: string;
   readonly feeYieldWindows: JsonValue;
@@ -278,6 +287,10 @@ function finiteOrNull(value: number | null | undefined): number | null {
   return value !== undefined && value !== null && Number.isFinite(value) ? value : null;
 }
 
+function measuredOrNull(known: boolean, value: number | null | undefined): number | null {
+  return known ? finiteOrNull(value) : null;
+}
+
 function feeWindowsPayload(
   windows: Readonly<Partial<Record<string, number>>> | null | undefined,
 ): JsonValue {
@@ -301,8 +314,8 @@ export function buildSystemOnePoolStatePayload(
     address: pool.poolAddress,
     pair: `${pool.tokenXSymbol}/${pool.tokenYSymbol}`,
     tvlUsd: pool.tvlUsd,
-    volume24hUsd: pool.volume24hUsd,
-    fees24hUsd: feesKnown ? finiteOrNull(pool.fees24hUsd) : null,
+    volume24hUsd: measuredOrNull(pool.volumeAuthenticityKnown === true, pool.volume24hUsd),
+    fees24hUsd: measuredOrNull(feesKnown, pool.fees24hUsd),
     statsSource: pool.statsSource ?? "unknown",
     feeYieldWindows: feeWindowsPayload(pool.feeYieldWindows),
     tvlVelocity: finiteOrNull(pool.tvlVelocity),
@@ -348,7 +361,7 @@ export interface SystemOneStatePayload {
 
 export const SYSTEMONE_STATE_UNITS = {
   tvlUsd: "USD",
-  volume24hUsd: "USD per 24h",
+  volume24hUsd: "USD per 24h (null when modeled/unmeasured)",
   fees24hUsd: "USD per 24h (null when fees are modeled/unmeasured)",
   feeYieldWindows: "fee/TVL percent per rolling window",
   tvlVelocity: "fractional TVL change since previous snapshot",

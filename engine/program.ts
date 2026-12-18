@@ -114,6 +114,7 @@ import {
   type SolBidBandOk,
 } from "./sol-bid-research.js";
 import {
+  consultSystemOneBatch,
   consultSystemOneJudgments,
   resolveSystemOneTarget,
   type SystemOneConfigLike,
@@ -132,9 +133,11 @@ import {
   shouldLogSystemOneFailure,
   SYSTEMONE_BREAKER_STATE_METADATA_KEY,
   systemOneCacheKey,
+  systemOneCachedSuccessVerdict,
   systemOneCachedVerdictWithAge,
   systemOneStoreVerdict,
 } from "./systemone-gate.js";
+import { SYSTEMONE_VERDICT_RETENTION_DAYS } from "./systemone-report.js";
 import {
   activeShareEstimate,
   compoundAllocationHeadroomUsd,
@@ -1040,6 +1043,17 @@ interface SystemOneShadowLogRow {
   readonly binUtilization: number;
 }
 
+interface PendingSystemOneConsult {
+  readonly poolAddress: string;
+  readonly cacheKey: string;
+  readonly state: SystemOnePoolState;
+  readonly heuristic: SystemOneShadowHeuristic;
+  readonly metrics: SystemOneShadowLogRow;
+  readonly statsSource: string | null;
+  readonly feesMeasured: boolean;
+  readonly threshold: number;
+}
+
 function logSystemOneShadowVerdict(
   poolAddress: string,
   judgments: SystemOneJudgments,
@@ -1099,6 +1113,8 @@ export interface SystemOneFetchInput {
   readonly cooldownActive?: boolean | undefined;
   readonly recentPoolLossStreak?: number | undefined;
   readonly exitImpactPct?: number | null | undefined;
+  /** Failed refreshes keep an unexpired successful cache entry in place. */
+  readonly refreshCachePolicy?: "replace" | "preserve-success" | undefined;
 }
 
 /** Single SystemOne consult + cache store under the coarse regime key.
@@ -1139,6 +1155,7 @@ export function fetchSystemOneVerdict(
     Effect.catch(() => Effect.succeed(null)),
     Effect.map((judgments) => {
       if (judgments === null) return null;
+      const cacheTtlMs = input.systemOneConfig.systemOneCacheTtlMs ?? 45 * 60_000;
       if (!judgments.ok) {
         if (
           shouldLogSystemOneFailure(`fresh:${input.poolAddress}:${judgments.failure ?? "error"}`)
@@ -1150,7 +1167,10 @@ export function fetchSystemOneVerdict(
             failure: judgments.failure ?? "error",
           });
         }
-        systemOneStoreVerdict(cacheKey, judgments);
+        const preserveSuccess =
+          input.refreshCachePolicy === "preserve-success" &&
+          systemOneCachedSuccessVerdict(cacheKey, Date.now(), cacheTtlMs) !== null;
+        if (!preserveSuccess) systemOneStoreVerdict(cacheKey, judgments);
         return judgments;
       }
       systemOneStoreVerdict(cacheKey, judgments);
@@ -1170,6 +1190,8 @@ export interface NormalEnterSizeInput {
   readonly fullSizeUsd: number;
   readonly systemOneConsult: { readonly fromCache: boolean };
   readonly systemOneJudgments: SystemOneJudgments | null;
+  /** False while the persisted budget ledger is unreadable (defer paid calls). */
+  readonly paidConsultAllowed?: boolean | undefined;
   readonly paperTrading: boolean | undefined;
   readonly halveEnabled: boolean | undefined;
   readonly threshold: number;
@@ -1219,6 +1241,7 @@ export function resolveNormalEnterSize(
     let consultedFresh = false;
     let failedRefreshJudgments: SystemOneJudgments | null = null;
     const reconsultAllowed =
+      input.paidConsultAllowed !== false &&
       input.paperTrading === true &&
       input.halveEnabled === true &&
       input.systemOneConsult.fromCache &&
@@ -1239,6 +1262,7 @@ export function resolveNormalEnterSize(
         cooldownActive: input.cooldownActive,
         recentPoolLossStreak: input.recentPoolLossStreak,
         exitImpactPct: input.exitImpactPct,
+        refreshCachePolicy: "preserve-success",
       });
       if (fresh !== null) {
         if (fresh.ok) {
@@ -1309,6 +1333,8 @@ function persistSystemOneVerdict(
     stressScore: input.judgments.regimeStressNoul,
     threshold: input.threshold,
     providerAttempted: input.judgments.providerAttempted,
+    requestId: input.fromCache ? null : (input.judgments.requestId ?? null),
+    budgetReservedAtMs: input.fromCache ? null : (input.judgments.budgetReservedAtMs ?? null),
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
@@ -1319,32 +1345,71 @@ function persistSystemOneGateState(db: DbApi): Effect.Effect<void, never> {
     .pipe(Effect.catch(() => Effect.void));
 }
 
-function hydrateSystemOneGateState(db: DbApi): Effect.Effect<void, never> {
+interface SystemOneGateHydration {
+  budgetHydrated: boolean;
+  breakerRestored: boolean;
+}
+
+function systemOneGateNeedsHydration(state: SystemOneGateHydration): boolean {
+  return !state.budgetHydrated || !state.breakerRestored;
+}
+
+function hydrateSystemOneGateState(
+  db: DbApi,
+  state: SystemOneGateHydration,
+): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const nowMs = Date.now();
-    const getVerdicts = db.getSystemOneVerdicts;
-    if (getVerdicts !== undefined) {
-      const hourCutoff = nowMs - 60 * 60_000;
-      const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
-      const sinceMs = Math.min(hourCutoff, dayStart);
-      const records = yield* getVerdicts(sinceMs).pipe(Effect.catch(() => Effect.succeed([])));
-      hydrateSystemOneBudgetFromRecords(records, nowMs);
+    if (!state.budgetHydrated) {
+      const getVerdicts = db.getSystemOneVerdicts;
+      if (getVerdicts === undefined) {
+        state.budgetHydrated = true;
+      } else {
+        const hourCutoff = nowMs - 60 * 60_000;
+        const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+        const sinceMs = Math.min(hourCutoff, dayStart);
+        const read = yield* getVerdicts(sinceMs).pipe(
+          Effect.map((rows) => ({ ok: true as const, rows })),
+          Effect.catch((error) => {
+            logger.warn("SystemOne budget hydration failed — paid consultations deferred", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return Effect.succeed({ ok: false as const, rows: [] });
+          }),
+        );
+        if (read.ok) {
+          hydrateSystemOneBudgetFromRecords(read.rows, nowMs);
+          state.budgetHydrated = true;
+        }
+      }
     }
-    if (db.getMetadata != null) {
-      const raw = yield* db
-        .getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      const parsed = parseSystemOneBreakerState(raw);
-      if (parsed !== null) restoreSystemOneBreakerState(parsed, nowMs);
+    if (!state.breakerRestored) {
+      if (db.getMetadata == null) {
+        state.breakerRestored = true;
+      } else {
+        const read = yield* db.getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY).pipe(
+          Effect.map((raw) => ({ ok: true as const, raw })),
+          Effect.catch((error) => {
+            logger.warn("SystemOne breaker state restore failed — preserving persisted state", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return Effect.succeed({ ok: false as const, raw: null });
+          }),
+        );
+        if (read.ok) {
+          const parsed = parseSystemOneBreakerState(read.raw);
+          if (parsed !== null) restoreSystemOneBreakerState(parsed, nowMs);
+          state.breakerRestored = true;
+        }
+      }
     }
-    yield* persistSystemOneGateState(db);
+    if (state.breakerRestored) yield* persistSystemOneGateState(db);
   });
 }
 
 function stampSystemOneVerdictConsumption(input: {
   readonly db: DbApi;
-  readonly poolAddress: string;
-  readonly cycleId: string;
+  readonly verdictId: number;
   readonly halveApplied: boolean;
   readonly stressScore: number | null;
   readonly threshold: number;
@@ -1352,8 +1417,7 @@ function stampSystemOneVerdictConsumption(input: {
   const update = input.db.updateSystemOneVerdictConsumption;
   if (update === undefined) return Effect.void;
   return update({
-    poolAddress: input.poolAddress,
-    cycleId: input.cycleId,
+    verdictId: input.verdictId,
     halveApplied: input.halveApplied,
     stressScore: input.stressScore,
     threshold: input.threshold,
@@ -3253,6 +3317,7 @@ interface DecisionExecutionResult {
   skipped?: boolean | undefined;
   pendingVerification?: boolean | undefined;
   positionIds?: readonly string[] | undefined;
+  ladderPairId?: string | undefined;
 }
 
 /** Paper ladder ENTER: tight+wide pair under one shared pair id. */
@@ -3300,7 +3365,7 @@ function executePaperLadderEnter(
         ),
       );
     }
-    return { executed: true, error: undefined, positionIds };
+    return { executed: true, error: undefined, positionIds, ladderPairId: pairId };
   });
 }
 
@@ -12633,7 +12698,7 @@ export const program = Effect.gen(function* () {
       yield* db.runLifecycleMaintenance().pipe(Effect.catch(() => Effect.void));
       const pruneSystemOne = db.pruneSystemOneVerdicts;
       if (pruneSystemOne !== undefined) {
-        const systemOneRetentionDays = 90;
+        const systemOneRetentionDays = SYSTEMONE_VERDICT_RETENTION_DAYS;
         const systemOneCutoff = nowForPrune - systemOneRetentionDays * 86_400_000;
         const systemOnePruned = yield* pruneSystemOne(systemOneCutoff).pipe(
           Effect.catch(() => Effect.succeed(0)),
@@ -12653,7 +12718,126 @@ export const program = Effect.gen(function* () {
   // at the end of every cycle so throughput is measurable, not guessed.
   let sessionEntriesExecuted = 0;
   let sessionExitsExecuted = 0;
-  let systemOneGateHydrated = false;
+  const systemOneGateHydration: SystemOneGateHydration = {
+    budgetHydrated: false,
+    breakerRestored: false,
+  };
+  let systemOneBatchQueue: Map<string, PendingSystemOneConsult> | null = null;
+  const systemOneCycleEnteredPositions = new Map<
+    string,
+    { readonly positionId: string; readonly ladderPairId: string | null }
+  >();
+  const persistSystemOneGateStateIfReady = (): Effect.Effect<void, never> =>
+    systemOneGateHydration.breakerRestored ? persistSystemOneGateState(db) : Effect.void;
+
+  function logPendingSystemOneFailure(
+    item: PendingSystemOneConsult,
+    judgments: SystemOneJudgments,
+    outcome: { readonly provider: string; readonly model: string },
+  ): void {
+    if (judgments.ok) return;
+    const failure = judgments.failure ?? "error";
+    if (!shouldLogSystemOneFailure(`fresh:${item.poolAddress}:${failure}`)) return;
+    logger.info("SystemOne shadow consult skipped/failed", {
+      pool: item.poolAddress,
+      provider: outcome.provider,
+      model: outcome.model,
+      failure,
+    });
+  }
+
+  function persistAndLinkFlushedVerdict(input: {
+    readonly cycleId: string;
+    readonly item: PendingSystemOneConsult;
+    readonly judgments: SystemOneJudgments;
+  }): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      const savedId = yield* persistSystemOneVerdict(
+        {
+          db,
+          cycleId: input.cycleId,
+          poolAddress: input.item.poolAddress,
+          statsSource: input.item.statsSource,
+          feesMeasured: input.item.feesMeasured,
+          fromCache: false,
+          cacheAgeMs: null,
+          judgments: input.judgments,
+          halveApplied: false,
+          threshold: input.item.threshold,
+        },
+        config,
+      );
+      if (
+        !input.judgments.ok ||
+        savedId === null ||
+        db.linkSystemOneVerdictsToPosition === undefined
+      ) {
+        return;
+      }
+      const entered = systemOneCycleEnteredPositions.get(
+        `${input.cycleId}:${input.item.poolAddress}`,
+      );
+      if (entered === undefined) return;
+      yield* db
+        .linkSystemOneVerdictsToPosition({
+          verdictId: savedId,
+          positionId: entered.positionId,
+          ladderPairId: entered.ladderPairId,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    });
+  }
+
+  function logFlushedSystemOneSuccess(
+    item: PendingSystemOneConsult,
+    judgments: SystemOneJudgments,
+  ): Effect.Effect<void, never> {
+    if (!judgments.ok) return Effect.void;
+    const disagrees = systemOneShadowDisagrees(judgments, item.heuristic);
+    logSystemOneShadowVerdict(item.poolAddress, judgments, item.heuristic, item.metrics, disagrees);
+    if (!disagrees) return Effect.void;
+    return memory
+      .upsert({
+        category: "pattern",
+        content: `SystemOne shadow disagree ${item.poolAddress}: systemOne-deposit=${judgments.depositPick} heuristic-deposit=${item.heuristic.deposit} toxic=${judgments.toxicFlowNoul} stress=${judgments.regimeStressNoul}`,
+        poolAddress: item.poolAddress,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+  }
+
+  const flushSystemOneBatchQueue = (cycleId: string): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      const pending = systemOneBatchQueue;
+      systemOneBatchQueue = null;
+      if (pending === null || pending.size === 0) return;
+      if (systemOneGateNeedsHydration(systemOneGateHydration)) return;
+      const items = [...pending.values()];
+      const target = resolveSystemOneTarget(config);
+      const outcome = yield* Effect.promise(async () => {
+        if (items.length === 1 && items[0] !== undefined) {
+          const single = await consultSystemOneJudgments(items[0].state, {
+            ...config,
+            systemOneEnabled: true,
+          });
+          return { results: [single], provider: target.provider, model: target.model };
+        }
+        return consultSystemOneBatch(
+          items.map((item) => item.state),
+          { ...config, systemOneEnabled: true },
+        );
+      }).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (outcome === null) return;
+      for (let index = 0; index < items.length; index++) {
+        const item = items[index];
+        const judgments = outcome.results[index];
+        if (item === undefined || judgments === undefined) continue;
+        logPendingSystemOneFailure(item, judgments, outcome);
+        systemOneStoreVerdict(item.cacheKey, judgments);
+        yield* persistAndLinkFlushedVerdict({ cycleId, item, judgments });
+        yield* logFlushedSystemOneSuccess(item, judgments);
+      }
+      yield* persistSystemOneGateStateIfReady();
+    });
 
   // ─── Scan cycle ────────────────────────────────────────────────────────
 
@@ -13363,6 +13547,10 @@ export const program = Effect.gen(function* () {
     };
     return Effect.gen(function* () {
       let budgetSkipped = 0;
+      // Single-pool scans keep the immediate consult (same-cycle soft gate);
+      // multi-pool scans batch eligible cache misses at the scan boundary.
+      systemOneBatchQueue =
+        poolsToScan.length > 1 ? new Map<string, PendingSystemOneConsult>() : null;
       const candidatePoolAddresses = poolsToScan.filter(
         (poolAddress) => !heldPoolAddresses.has(poolAddress),
       );
@@ -13433,6 +13621,10 @@ export const program = Effect.gen(function* () {
           (positionlessCandidateCursor + evaluatedPositionlessCandidates) %
           candidatePoolAddresses.length;
       }
+      // Scan-boundary batch flush: all deterministic exits/decisions for this
+      // cycle have run; one batched request covers every eligible cache miss
+      // and each result is cached, persisted, and linked back to its pool.
+      yield* flushSystemOneBatchQueue(cycle.cycleId);
       recordBudgetSkips(budgetSkipped);
     });
   }
@@ -13704,10 +13896,10 @@ export const program = Effect.gen(function* () {
         if (entry.scanCount < scanCount - 1) poolFeeAprByAddress.delete(addr);
       }
       assessCycleHerding();
-      if (!systemOneGateHydrated) {
-        systemOneGateHydrated = true;
-        yield* hydrateSystemOneGateState(db);
+      if (systemOneGateNeedsHydration(systemOneGateHydration)) {
+        yield* hydrateSystemOneGateState(db, systemOneGateHydration);
       }
+      systemOneCycleEnteredPositions.clear();
       const closedLedgerForCycle = yield* readClosedLedgerForCycle();
       const closedPositionsForCycle = closedLedgerForCycle.rows;
       const systemOneLossStreaks = closedLedgerForCycle.available
@@ -15470,6 +15662,35 @@ export const program = Effect.gen(function* () {
    * is gone for the next, and executions mutate tracking deterministically
    * (per-position decisions first, ENTER last). An empty hold short-circuits.
    */
+  function recordEnteredPositionForSystemOne(input: {
+    readonly cycleId: string;
+    readonly poolAddress: string;
+    readonly positionIds: readonly string[];
+    readonly ladderPairId: string | undefined;
+    readonly sizingVerdictId: number | null;
+  }): Effect.Effect<void, never> {
+    const enteredPositionId = input.positionIds[0];
+    if (enteredPositionId === undefined) return Effect.void;
+    const ladderPairId = input.ladderPairId ?? null;
+    systemOneCycleEnteredPositions.set(`${input.cycleId}:${input.poolAddress}`, {
+      positionId: enteredPositionId,
+      ladderPairId,
+    });
+    if (input.sizingVerdictId === null || db.linkSystemOneVerdictsToPosition === undefined) {
+      return Effect.void;
+    }
+    return db
+      .linkSystemOneVerdictsToPosition({
+        verdictId: input.sizingVerdictId,
+        positionId: enteredPositionId,
+        ladderPairId,
+      })
+      .pipe(
+        Effect.map(() => undefined),
+        Effect.catch(() => Effect.void),
+      );
+  }
+
   function processDecisionTail(
     rawDecisions: ReadonlyArray<AgentDecision>,
     _poolAddress: string,
@@ -15508,6 +15729,7 @@ export const program = Effect.gen(function* () {
         executionSkipped: boolean;
         movedLiveFunds: boolean;
         positionIds: readonly string[];
+        ladderPairId?: string | undefined;
         targetPool: DecisionExecPool;
       },
       Error
@@ -15534,6 +15756,7 @@ export const program = Effect.gen(function* () {
       targetPool: DecisionExecPool,
     ) => Effect.Effect<void, Error>,
     cycleId: string,
+    systemOneSizingVerdictId: number | null,
   ): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
       for (const rawDecision of rawDecisions) {
@@ -15582,22 +15805,14 @@ export const program = Effect.gen(function* () {
           execResult.positionIds,
           execResult.targetPool,
         );
-        if (
-          execResult.executed &&
-          decision.action === "ENTER" &&
-          execResult.positionIds.length > 0 &&
-          db.linkSystemOneVerdictsToPosition !== undefined
-        ) {
-          const enteredPositionId = execResult.positionIds[0];
-          if (enteredPositionId !== undefined) {
-            yield* db
-              .linkSystemOneVerdictsToPosition({
-                poolAddress: decision.poolAddress,
-                cycleId: cycleId,
-                positionId: enteredPositionId,
-              })
-              .pipe(Effect.catch(() => Effect.void));
-          }
+        if (execResult.executed && decision.action === "ENTER") {
+          yield* recordEnteredPositionForSystemOne({
+            cycleId,
+            poolAddress: decision.poolAddress,
+            positionIds: execResult.positionIds,
+            ladderPairId: execResult.ladderPairId,
+            sizingVerdictId: systemOneSizingVerdictId,
+          });
         }
         finalDecisions.push(decision);
       }
@@ -17634,7 +17849,14 @@ export const program = Effect.gen(function* () {
         readonly judgments: SystemOneJudgments | null;
         readonly fromCache: boolean;
         readonly cacheAgeMs: number | null;
+        readonly verdictId: number | null;
       }
+      const idleSystemOneConsult: SystemOneConsult = {
+        judgments: null,
+        fromCache: false,
+        cacheAgeMs: null,
+        verdictId: null,
+      };
       let systemOneOorState: string | null = null;
       let systemOneCooldownActive = false;
       // Module-scope fetch (below): consult + store under one cache key so
@@ -17652,7 +17874,7 @@ export const program = Effect.gen(function* () {
               maxOpenPositions: config.maxOpenPositions,
             })
           )
-            return { judgments: null, fromCache: false, cacheAgeMs: null };
+            return idleSystemOneConsult;
           systemOneOorState =
             poolPositions.length === 0
               ? null
@@ -17683,7 +17905,11 @@ export const program = Effect.gen(function* () {
               judgments: cached.judgments,
               fromCache: true,
               cacheAgeMs: cached.ageMs,
+              verdictId: null,
             };
+          }
+          if (!systemOneGateHydration.budgetHydrated || !systemOneGateHydration.breakerRestored) {
+            return idleSystemOneConsult;
           }
           const heuristic = buildSystemOneShadowHeuristic({
             entryStrategyType: config.entryStrategyType,
@@ -17692,6 +17918,37 @@ export const program = Effect.gen(function* () {
             netDriftBins,
             maxNegativeDriftBins: config.marketScanMaxNegativeDriftBins,
           });
+          if (systemOneBatchQueue !== null) {
+            const state = buildSystemOneShadowState({
+              poolAddress,
+              pool,
+              metrics,
+              volatilityStddev,
+              netDriftBins,
+              recentBinCount: recentBins.length,
+              datapiStats,
+              oorState: systemOneOorState,
+              rangeHalfWidthBins: rangeHalfWidth,
+              cooldownActive: systemOneCooldownActive,
+              recentPoolLossStreak: systemOneLossStreak ?? undefined,
+              exitImpactPct: null,
+            });
+            systemOneBatchQueue.set(cacheKey, {
+              poolAddress,
+              cacheKey,
+              state,
+              heuristic,
+              metrics: {
+                feeIlRatio: metrics.feeIlRatio,
+                volumeAuthenticity: metrics.volumeAuthenticity,
+                binUtilization: metrics.binUtilization,
+              },
+              statsSource: pool.statsSource ?? null,
+              feesMeasured: hasMeasuredFees(metrics),
+              threshold: config.systemOneStressHalveThreshold ?? 0.35,
+            });
+            return idleSystemOneConsult;
+          }
           const judgments = yield* fetchSystemOneVerdict({
             poolAddress,
             pool,
@@ -17707,9 +17964,9 @@ export const program = Effect.gen(function* () {
             recentPoolLossStreak: systemOneLossStreak ?? undefined,
             exitImpactPct: null,
           });
-          yield* persistSystemOneGateState(db);
-          if (judgments === null) return { judgments: null, fromCache: false, cacheAgeMs: null };
-          yield* persistSystemOneVerdict(
+          yield* persistSystemOneGateStateIfReady();
+          if (judgments === null) return idleSystemOneConsult;
+          const verdictId = yield* persistSystemOneVerdict(
             {
               db,
               cycleId,
@@ -17725,11 +17982,13 @@ export const program = Effect.gen(function* () {
             config,
           );
           if (!judgments.ok) {
-            return { judgments, fromCache: false, cacheAgeMs: null };
+            return { judgments, fromCache: false, cacheAgeMs: null, verdictId };
           }
           const disagrees = systemOneShadowDisagrees(judgments, heuristic);
           logSystemOneShadowVerdict(poolAddress, judgments, heuristic, metrics, disagrees);
-          if (!disagrees) return { judgments, fromCache: false, cacheAgeMs: null };
+          if (!disagrees) {
+            return { judgments, fromCache: false, cacheAgeMs: null, verdictId };
+          }
           yield* memory
             .upsert({
               category: "pattern",
@@ -17737,7 +17996,7 @@ export const program = Effect.gen(function* () {
               poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
-          return { judgments, fromCache: false, cacheAgeMs: null };
+          return { judgments, fromCache: false, cacheAgeMs: null, verdictId };
         });
       }
 
@@ -18167,6 +18426,7 @@ export const program = Effect.gen(function* () {
       // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
       // every position on the pool; the trailing stop is per position.
       const rawDecisions: AgentDecision[] = [...(hotLane ?? [])];
+      let systemOneSizingVerdictIdForEnter: number | null = null;
       let poolExitFired = rawDecisions.some((decision) => decision.action === "EXIT");
 
       yield* alertW15Signals();
@@ -19646,12 +19906,43 @@ export const program = Effect.gen(function* () {
       }
 
       // F7: pool cooldown check — skip ENTER if this pool is on cooldown.
+      // Fail CLOSED on a cooldown read error: an unread active cooldown must
+      // block new ENTERs (a DB read outage cannot safely admit them).
       function checkEnterCooldownGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
         if (enterGateRejected) return Effect.succeed(true);
         return Effect.gen(function* () {
-          const cooldown = yield* db
-            .getPoolCooldown(poolAddress)
-            .pipe(Effect.catch(() => Effect.succeed(null)));
+          const cooldownRead = yield* db.getPoolCooldown(poolAddress).pipe(
+            Effect.map((cooldown) => ({ ok: true as const, cooldown })),
+            Effect.catch((error) => {
+              logger.warn("[cooldown-gate] cooldown read failed — ENTER rejected fail-closed", {
+                pool: poolAddress,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return Effect.succeed({ ok: false as const, cooldown: null });
+            }),
+          );
+          if (!cooldownRead.ok) {
+            yield* audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId,
+                poolAddress,
+                action: "ENTER",
+                confidence: 0,
+                reasoning:
+                  "[cooldown-gate] cooldown ledger unreadable — ENTER rejected fail-closed",
+                metrics,
+                riskResult: {
+                  approved: false,
+                  reason: "[cooldown-gate] cooldown ledger unavailable",
+                },
+                executed: false,
+                paperTrading: config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return true;
+          }
+          const cooldown = cooldownRead.cooldown;
           if (cooldown && Date.now() < cooldown.cooldownUntil) {
             const remainingH = ((cooldown.cooldownUntil - Date.now()) / 3_600_000).toFixed(1);
             console.info(
@@ -21607,6 +21898,8 @@ export const program = Effect.gen(function* () {
                 fullSizeUsd: allocation.adjustedDepositUsd,
                 systemOneConsult,
                 systemOneJudgments,
+                paidConsultAllowed:
+                  systemOneGateHydration.budgetHydrated && systemOneGateHydration.breakerRestored,
                 paperTrading: config.paperTrading,
                 halveEnabled: config.systemOneStressHalveEnabled,
                 threshold: config.systemOneStressHalveThreshold ?? 0.35,
@@ -21620,7 +21913,7 @@ export const program = Effect.gen(function* () {
                 minSizeUsd: entrySizeFloorUsd,
                 checkExpectedProfit,
               });
-              yield* persistSystemOneGateState(db);
+              yield* persistSystemOneGateStateIfReady();
               if (enterSize === null) return true;
               const systemOneThreshold = config.systemOneStressHalveThreshold ?? 0.35;
               if (enterSize.failedRefreshJudgments !== null) {
@@ -21640,9 +21933,10 @@ export const program = Effect.gen(function* () {
                   config,
                 );
               }
+              let sizingVerdictId: number | null = null;
               if (enterSize.judgments !== null) {
                 if (enterSize.consultedFresh) {
-                  yield* persistSystemOneVerdict(
+                  sizingVerdictId = yield* persistSystemOneVerdict(
                     {
                       db,
                       cycleId,
@@ -21658,7 +21952,7 @@ export const program = Effect.gen(function* () {
                     config,
                   );
                 } else if (systemOneConsult.fromCache) {
-                  yield* persistSystemOneVerdict(
+                  sizingVerdictId = yield* persistSystemOneVerdict(
                     {
                       db,
                       cycleId,
@@ -21673,17 +21967,18 @@ export const program = Effect.gen(function* () {
                     },
                     config,
                   );
-                } else {
+                } else if (systemOneConsult.verdictId !== null) {
                   yield* stampSystemOneVerdictConsumption({
                     db,
-                    poolAddress,
-                    cycleId,
+                    verdictId: systemOneConsult.verdictId,
                     halveApplied: enterSize.halved,
                     stressScore: enterSize.judgments?.regimeStressNoul ?? null,
                     threshold: systemOneThreshold,
                   });
+                  sizingVerdictId = systemOneConsult.verdictId;
                 }
               }
+              systemOneSizingVerdictIdForEnter = sizingVerdictId;
               const positionSizeUsd = enterSize.positionSizeUsd;
               // Halved sizes carry the [systemone-stress-halve] reasoning tag below —
               // no separate log branch (keeps the generator under the
@@ -22479,6 +22774,7 @@ export const program = Effect.gen(function* () {
           executionSkipped: boolean;
           movedLiveFunds: boolean;
           positionIds: readonly string[];
+          ladderPairId?: string | undefined;
           targetPool: DecisionExecPool;
         },
         Error
@@ -22525,6 +22821,7 @@ export const program = Effect.gen(function* () {
           let executionError: string | undefined = undefined;
           let executionSkipped = false;
           let positionIds: readonly string[] = [];
+          let ladderPairId: string | undefined = undefined;
 
           // F6: paper-trading validation gate — only blocks ENTER, runs only in live mode
           const enterPrep = yield* prepareEnterExecution(decision, appliedQueuedProposalId);
@@ -22642,6 +22939,7 @@ export const program = Effect.gen(function* () {
               executed = paperResult.executed;
               executionError = paperResult.error;
               positionIds = paperResult.positionIds ?? [];
+              ladderPairId = paperResult.ladderPairId;
             });
           }
 
@@ -22909,6 +23207,7 @@ export const program = Effect.gen(function* () {
             executionSkipped,
             movedLiveFunds,
             positionIds,
+            ladderPairId,
             targetPool,
           };
         });
@@ -23731,6 +24030,7 @@ export const program = Effect.gen(function* () {
         recordPostExecutionAudit,
         updatePostExecutionBookkeeping,
         cycleId,
+        systemOneSizingVerdictIdForEnter,
       );
       // Stored drawdown must reflect post-execution equity: an empty-reap
       // baseline correction or a live close can change both baseline and

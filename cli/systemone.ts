@@ -13,6 +13,7 @@ import {
   SYSTEMONE_REPORT_DEFAULT_DAYS,
   SYSTEMONE_REPORT_DEFAULT_MIN_SAMPLES,
   SYSTEMONE_REPORT_DEFAULT_THRESHOLD,
+  SYSTEMONE_VERDICT_RETENTION_DAYS,
   type SystemOneReport,
 } from "../engine/systemone-report.js";
 
@@ -25,6 +26,16 @@ function parsePositiveIntOption(raw: string): number {
     throw new InvalidArgumentError("must be a positive integer");
   }
   return Math.floor(parsed);
+}
+
+function parseLookbackDaysOption(raw: string): number {
+  const days = parsePositiveIntOption(raw);
+  if (days > SYSTEMONE_VERDICT_RETENTION_DAYS) {
+    throw new InvalidArgumentError(
+      `must be <= ${SYSTEMONE_VERDICT_RETENTION_DAYS} (System One verdict retention limit)`,
+    );
+  }
+  return days;
 }
 
 function parseNonNegativeIntOption(raw: string): number {
@@ -126,8 +137,8 @@ export const reportCommand = new Command("report")
   .option("-j, --json", "Emit JSON")
   .option(
     "--days <n>",
-    `Lookback window in days (default ${SYSTEMONE_REPORT_DEFAULT_DAYS})`,
-    parsePositiveIntOption,
+    `Lookback window in days (default ${SYSTEMONE_REPORT_DEFAULT_DAYS}, max ${SYSTEMONE_VERDICT_RETENTION_DAYS} retention)`,
+    parseLookbackDaysOption,
   )
   .option(
     "--min-samples <n>",

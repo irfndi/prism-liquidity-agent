@@ -165,6 +165,25 @@ describe("doctor system-one check", () => {
     });
     expect(result.status).toBe("pass");
   });
+
+  it("uses the effective runtime configuration selected by the DB sidecar", () => {
+    const env = { SYSTEMONE_ENABLED: "true", GEMINI_API_KEY: "gem-key" };
+    const result = checkSystemOne(env, {
+      systemOneEnabled: true,
+      systemOneProvider: "gemini-decisions",
+      systemOneModel: "gemini-decision-2",
+      systemOneBaseUrl: "",
+      systemOneApiKey: "",
+      geminiApiKey: "gem-key",
+      cloudflareAccountId: "",
+      cloudflareApiToken: "",
+      systemOneStressHalveEnabled: false,
+      systemOneCacheTtlMs: 2_700_000,
+      paperTrading: true,
+    });
+    expect(result.status).toBe("pass");
+    expect(result.message).toContain("gemini-decisions");
+  });
 });
 
 describe("doctor native-bindings check", () => {

@@ -550,6 +550,7 @@ interface DbReportRow {
   readonly timestamp: number;
   readonly pool_address: string;
   readonly position_id: string | null;
+  readonly ladder_pair_id: string | null;
   readonly provider: string;
   readonly model: string;
   readonly contract_version: string;
@@ -584,6 +585,147 @@ function toNumberOrNull(value: number | null | undefined): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
 
+interface LadderLegRow {
+  readonly realized_pnl_usd: number | null;
+  readonly realized_pnl_sol: number | null;
+  readonly opened_at: number | null;
+  readonly closed_at: number | null;
+  readonly position_mode: string | null;
+  readonly deposited_usd: number | null;
+  readonly enter_metadata: string | null;
+}
+
+function metadataPairId(raw: string | null): string | null {
+  const record = parseJudgmentsRecord(raw);
+  const value = record?.pairId;
+  if (value === undefined || value === null) return null;
+  if (Object.prototype.toString.call(value) !== "[object String]") return null;
+  // SAFETY: String-tag check above establishes a string JSON value.
+  return (value as string).length > 0 ? (value as string) : null;
+}
+
+function minFinite(values: ReadonlyArray<number | null>): number | null {
+  const finite = values.filter(
+    (value): value is number => value !== null && Number.isFinite(value),
+  );
+  return finite.length === 0 ? null : Math.min(...finite);
+}
+
+function maxFinite(values: ReadonlyArray<number | null>): number | null {
+  const finite = values.filter(
+    (value): value is number => value !== null && Number.isFinite(value),
+  );
+  return finite.length === 0 ? null : Math.max(...finite);
+}
+
+function closedLegPnlUsd(leg: LadderLegRow): number | null {
+  if (toNumberOrNull(leg.closed_at) === null) return null;
+  const pnl = toNumberOrNull(leg.realized_pnl_usd);
+  return pnl !== null && Number.isFinite(pnl) ? pnl : null;
+}
+
+function sumFiniteNumbers(values: ReadonlyArray<number | null>): number | null {
+  if (values.some((value) => value === null || !Number.isFinite(value))) return null;
+  return values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+}
+
+function sumDepositedUsd(legs: ReadonlyArray<LadderLegRow>): number | null {
+  const values = legs
+    .map((leg) => toNumberOrNull(leg.deposited_usd))
+    .filter((value): value is number => value !== null && Number.isFinite(value));
+  return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0);
+}
+
+function aggregateLadderLegs(legs: ReadonlyArray<LadderLegRow>): SystemOneReportPosition {
+  const legPnls = legs.map(closedLegPnlUsd);
+  const realizedPnlUsd = sumFiniteNumbers(legPnls);
+  const solPnls = legs.map((leg) => toNumberOrNull(leg.realized_pnl_sol));
+  const realizedPnlSol = realizedPnlUsd === null ? null : sumFiniteNumbers(solPnls);
+  return {
+    realizedPnlUsd,
+    realizedPnlSol,
+    openedAt: minFinite(legs.map((leg) => toNumberOrNull(leg.opened_at))),
+    closedAt: maxFinite(legs.map((leg) => toNumberOrNull(leg.closed_at))),
+    exitReason: null,
+    positionMode:
+      legs.map((leg) => leg.position_mode).find((mode): mode is string => mode !== null) ?? null,
+    depositedUsd: sumDepositedUsd(legs),
+  };
+}
+
+function loadLadderPairPositions(
+  db: Database,
+  pairIds: ReadonlySet<string>,
+): Map<string, SystemOneReportPosition> {
+  const out = new Map<string, SystemOneReportPosition>();
+  if (pairIds.size === 0) return out;
+  const stmt = db.query(
+    `SELECT p.realized_pnl_usd, p.realized_pnl_sol,
+            p.timestamp AS opened_at,
+            COALESCE(p.closed_at, p.paper_exited_at) AS closed_at,
+            p.position_mode, p.deposited_usd,
+            e.metadata AS enter_metadata
+     FROM positions p
+     JOIN position_events e ON e.position_id = p.position_id AND e.event = 'ENTER'
+     WHERE e.metadata LIKE ? ESCAPE '\\'`,
+  );
+  for (const pairId of pairIds) {
+    const escaped = pairId.replace(/[\\%_]/g, "\\$&");
+    // SAFETY: the SELECT projects exactly the LadderLegRow columns.
+    const rows = stmt.all(`%"pairId":"${escaped}"%`) as ReadonlyArray<LadderLegRow>;
+    const legs = rows.filter((row) => metadataPairId(row.enter_metadata) === pairId);
+    if (legs.length === 0) continue;
+    out.set(pairId, aggregateLadderLegs(legs));
+  }
+  return out;
+}
+
+function reportPositionFromRow(
+  row: DbReportRow,
+  ladderPosition: SystemOneReportPosition | undefined,
+): SystemOneReportPosition | null {
+  if (row.position_id === null) return null;
+  if (ladderPosition !== undefined) return ladderPosition;
+  return {
+    realizedPnlUsd: toNumberOrNull(row.pos_realized_pnl_usd),
+    realizedPnlSol: toNumberOrNull(row.pos_realized_pnl_sol),
+    openedAt: toNumberOrNull(row.pos_opened_at),
+    closedAt: toNumberOrNull(row.pos_closed_at),
+    exitReason: parseExitReasonFromEventMetadata(
+      row.pos_exit_metadata === null ? null : String(row.pos_exit_metadata),
+    ),
+    positionMode: row.pos_position_mode === null ? null : String(row.pos_position_mode),
+    depositedUsd: toNumberOrNull(row.pos_deposited_usd),
+  };
+}
+
+function mapReportRow(
+  row: DbReportRow,
+  ladderPositions: Map<string, SystemOneReportPosition>,
+): SystemOneReportVerdictRow {
+  const ladderPairId =
+    row.ladder_pair_id === null || row.ladder_pair_id === "" ? null : String(row.ladder_pair_id);
+  const ladderPosition = ladderPairId === null ? undefined : ladderPositions.get(ladderPairId);
+  return {
+    id: Number(row.id),
+    timestamp: Number(row.timestamp),
+    poolAddress: String(row.pool_address),
+    positionId: row.position_id === null ? null : String(row.position_id),
+    provider: String(row.provider),
+    model: String(row.model),
+    contractVersion: String(row.contract_version),
+    fromCache: Number(row.from_cache ?? 0) !== 0,
+    providerAttempted: Number(row.provider_attempted ?? 0) !== 0,
+    failure: row.failure === null ? null : String(row.failure),
+    estimatedCostUsd: toNumberOrNull(row.estimated_cost_usd),
+    judgmentsJson: row.judgments_json === null ? null : String(row.judgments_json),
+    stressScore: toNumberOrNull(row.stress_score),
+    threshold: toNumberOrNull(row.threshold),
+    halveApplied: Number(row.halve_applied ?? 0) !== 0,
+    position: reportPositionFromRow(row, ladderPosition),
+  };
+}
+
 /** Read-only loader for the CLI report. Missing DB/table -> empty rows. */
 function isMissingReportTableOrDbError(error: Error): boolean {
   const message = error.message.toLowerCase();
@@ -610,7 +752,8 @@ export function readSystemOneReportRows(
     // SAFETY: the SELECT below projects exactly the DbReportRow columns.
     const rows = db
       .query(
-        `SELECT v.id, v.timestamp, v.pool_address, v.position_id, v.provider, v.model,
+        `SELECT v.id, v.timestamp, v.pool_address, v.position_id, v.ladder_pair_id,
+                v.provider, v.model,
                 v.contract_version, v.from_cache, v.provider_attempted, v.failure,
                 v.estimated_cost_usd, v.judgments_json, v.stress_score, v.threshold,
                 v.halve_applied,
@@ -629,37 +772,13 @@ export function readSystemOneReportRows(
          ORDER BY v.timestamp ASC, v.id ASC`,
       )
       .all(sinceMs) as ReadonlyArray<DbReportRow>;
-    return rows.map((row) => ({
-      id: Number(row.id),
-      timestamp: Number(row.timestamp),
-      poolAddress: String(row.pool_address),
-      positionId: row.position_id === null ? null : String(row.position_id),
-      provider: String(row.provider),
-      model: String(row.model),
-      contractVersion: String(row.contract_version),
-      fromCache: Number(row.from_cache ?? 0) !== 0,
-      providerAttempted: Number(row.provider_attempted ?? 0) !== 0,
-      failure: row.failure === null ? null : String(row.failure),
-      estimatedCostUsd: toNumberOrNull(row.estimated_cost_usd),
-      judgmentsJson: row.judgments_json === null ? null : String(row.judgments_json),
-      stressScore: toNumberOrNull(row.stress_score),
-      threshold: toNumberOrNull(row.threshold),
-      halveApplied: Number(row.halve_applied ?? 0) !== 0,
-      position:
-        row.position_id === null
-          ? null
-          : {
-              realizedPnlUsd: toNumberOrNull(row.pos_realized_pnl_usd),
-              realizedPnlSol: toNumberOrNull(row.pos_realized_pnl_sol),
-              openedAt: toNumberOrNull(row.pos_opened_at),
-              closedAt: toNumberOrNull(row.pos_closed_at),
-              exitReason: parseExitReasonFromEventMetadata(
-                row.pos_exit_metadata === null ? null : String(row.pos_exit_metadata),
-              ),
-              positionMode: row.pos_position_mode === null ? null : String(row.pos_position_mode),
-              depositedUsd: toNumberOrNull(row.pos_deposited_usd),
-            },
-    }));
+    const ladderPairIds = new Set(
+      rows
+        .map((row) => row.ladder_pair_id)
+        .filter((pairId): pairId is string => pairId !== null && pairId !== ""),
+    );
+    const ladderPositions = loadLadderPairPositions(db, ladderPairIds);
+    return rows.map((row) => mapReportRow(row, ladderPositions));
   } catch (error) {
     if (error instanceof Error && isMissingReportTableOrDbError(error)) return [];
     throw error;
@@ -696,6 +815,7 @@ export function buildSystemOneStatusSummary(input: {
   };
 }
 
+export const SYSTEMONE_VERDICT_RETENTION_DAYS = 90;
 export const SYSTEMONE_REPORT_DEFAULT_DAYS = 30;
 export const SYSTEMONE_REPORT_DEFAULT_MIN_SAMPLES = 30;
 export const SYSTEMONE_REPORT_DEFAULT_THRESHOLD = SYSTEMONE_DEFAULT_HALVE_THRESHOLD;

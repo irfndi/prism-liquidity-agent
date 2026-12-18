@@ -33,6 +33,7 @@ import {
   type ConfigWarning,
   ConfigService,
   ConfigLive,
+  type AppConfig,
 } from "../engine/config-service.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
@@ -696,9 +697,14 @@ export /**
  * the .env file exists. This catches broken values that would otherwise only
  * surface at engine startup.
  */
-async function checkConfig(): Promise<DoctorCheck[]> {
+interface LoadedDoctorConfig {
+  readonly config: AppConfig | null;
+  readonly error: unknown;
+}
+
+async function loadEffectiveDoctorConfig(): Promise<LoadedDoctorConfig> {
+  clearConfigWarnings();
   try {
-    clearConfigWarnings();
     const config = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
@@ -707,6 +713,17 @@ async function checkConfig(): Promise<DoctorCheck[]> {
         ConfigLive,
       ),
     );
+    return { config, error: null };
+  } catch (error) {
+    return { config: null, error };
+  }
+}
+
+async function checkConfig(loaded?: LoadedDoctorConfig): Promise<DoctorCheck[]> {
+  try {
+    const loadedConfig = loaded ?? (await loadEffectiveDoctorConfig());
+    if (loadedConfig.config === null) throw loadedConfig.error;
+    const config = loadedConfig.config;
     // MARKET_SCAN_* is forward-declared config that lands on AppConfig with
     // the market-scan feature branch; this base does not declare it. Report
     // the effective toggle with the engine's env > DB > default precedence:
@@ -796,33 +813,30 @@ function isTruthyEnvFlag(raw: string | undefined): boolean {
   return ["1", "true", "yes", "on"].includes((raw ?? "").trim().toLowerCase());
 }
 
-function doctorSystemOneMissingCredentials(
-  rawProvider: string,
-  model: string,
-  baseUrl: string,
-  env: Readonly<Record<string, string | undefined>>,
-): ReadonlyArray<string> {
-  return resolveSystemOneTarget(
-    {
-      systemOneEnabled: true,
-      systemOneProvider: rawProvider,
-      systemOneModel: model,
-      systemOneBaseUrl: baseUrl,
-      systemOneApiKey: env.SYSTEMONE_API_KEY,
-      geminiApiKey: env.GEMINI_API_KEY,
-      cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID,
-      cloudflareApiToken: env.CLOUDFLARE_API_TOKEN,
-    },
-    env,
-  ).missingCredentials;
+export interface DoctorSystemOneRuntimeConfig {
+  readonly systemOneEnabled?: boolean | undefined;
+  readonly systemOneProvider?: string | undefined;
+  readonly systemOneModel?: string | undefined;
+  readonly systemOneBaseUrl?: string | undefined;
+  readonly systemOneApiKey?: string | undefined;
+  readonly geminiApiKey?: string | undefined;
+  readonly cloudflareAccountId?: string | undefined;
+  readonly cloudflareApiToken?: string | undefined;
+  readonly systemOneStressHalveEnabled?: boolean | undefined;
+  readonly systemOneCacheTtlMs?: number | undefined;
+  readonly paperTrading?: boolean | undefined;
 }
 
 // oxlint-disable-next-line complexity -- provider/live-halve/credential doctor branches.
 export function checkSystemOne(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  effective?: DoctorSystemOneRuntimeConfig,
 ): DoctorCheck {
-  const truthy = isTruthyEnvFlag(env.SYSTEMONE_ENABLED);
-  if (!truthy) {
+  const enabled =
+    effective !== undefined
+      ? effective.systemOneEnabled === true
+      : isTruthyEnvFlag(env.SYSTEMONE_ENABLED);
+  if (!enabled) {
     return check(
       "system-one",
       "pass",
@@ -830,12 +844,26 @@ export function checkSystemOne(
     );
   }
   const rawProvider =
-    (env.SYSTEMONE_PROVIDER ?? "cloudflare-workers-ai").trim() || "cloudflare-workers-ai";
+    (effective?.systemOneProvider ?? env.SYSTEMONE_PROVIDER ?? "cloudflare-workers-ai").trim() ||
+    "cloudflare-workers-ai";
   const provider = normalizeSystemOneProvider(rawProvider);
-  const modelRaw = (env.SYSTEMONE_MODEL ?? "").trim();
+  const modelRaw = (effective?.systemOneModel ?? env.SYSTEMONE_MODEL ?? "").trim();
   const model = modelRaw === "" ? defaultSystemOneModelForProvider(provider) : modelRaw;
-  const baseUrl = (env.SYSTEMONE_BASE_URL ?? "").trim();
-  const missing = doctorSystemOneMissingCredentials(rawProvider, model, baseUrl, env);
+  const baseUrl = (effective?.systemOneBaseUrl ?? env.SYSTEMONE_BASE_URL ?? "").trim();
+  const target = resolveSystemOneTarget(
+    {
+      systemOneEnabled: true,
+      systemOneProvider: rawProvider,
+      systemOneModel: model,
+      systemOneBaseUrl: baseUrl,
+      systemOneApiKey: effective?.systemOneApiKey ?? env.SYSTEMONE_API_KEY,
+      geminiApiKey: effective?.geminiApiKey ?? env.GEMINI_API_KEY,
+      cloudflareAccountId: effective?.cloudflareAccountId ?? env.CLOUDFLARE_ACCOUNT_ID,
+      cloudflareApiToken: effective?.cloudflareApiToken ?? env.CLOUDFLARE_API_TOKEN,
+    },
+    env,
+  );
+  const missing = target.missingCredentials;
   if (missing.length > 0) {
     return check(
       "system-one",
@@ -843,17 +871,25 @@ export function checkSystemOne(
       `SYSTEMONE_ENABLED=true but ${missing.join(", ")} missing in .env — shadow consults are skipped (fail-open); add them to .env`,
     );
   }
-  if (
-    isTruthyEnvFlag(env.SYSTEMONE_STRESS_HALVE_ENABLED) &&
-    parseConfigBoolean(env.PAPER_TRADING ?? "") === false
-  ) {
+  const stressHalveEnabled =
+    effective !== undefined
+      ? effective.systemOneStressHalveEnabled === true
+      : isTruthyEnvFlag(env.SYSTEMONE_STRESS_HALVE_ENABLED);
+  const paperTrading =
+    effective !== undefined
+      ? effective.paperTrading !== false
+      : parseConfigBoolean(env.PAPER_TRADING ?? "") !== false;
+  if (stressHalveEnabled && !paperTrading) {
     return check(
       "system-one",
       "warn",
       `SYSTEMONE_STRESS_HALVE_ENABLED=true is paper-only and ignored in live mode (PAPER_TRADING=false); System One remains shadow-only`,
     );
   }
-  const ttl = (env.SYSTEMONE_CACHE_TTL_MS ?? "2700000").trim();
+  const ttl =
+    effective?.systemOneCacheTtlMs !== undefined
+      ? String(effective.systemOneCacheTtlMs)
+      : (env.SYSTEMONE_CACHE_TTL_MS ?? "2700000").trim();
   return check(
     "system-one",
     "pass",
@@ -885,6 +921,7 @@ function checkTelemetry(): DoctorCheck {
 async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   const fix = options.fix === true;
   const checks = collectLocalChecks(fix, isSourceInstall(getPrismConfigDir()));
+  const loadedConfig = await loadEffectiveDoctorConfig();
   if (options.skipNetwork === true) {
     // Offline/sandbox runs: live probes would FAIL on connectivity alone.
     // Report them as skipped warns so the local verdict stays meaningful.
@@ -903,8 +940,8 @@ async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   }
   checks.push(checkPriceProviders());
   checks.push(checkWallet());
-  checks.push(checkSystemOne());
-  checks.push(...(await checkConfig()));
+  checks.push(checkSystemOne(process.env, loadedConfig.config ?? undefined));
+  checks.push(...(await checkConfig(loadedConfig)));
   checks.push(await checkRegistration());
   checks.push(checkTelemetry());
 

@@ -13,10 +13,12 @@
  * one shared cycle state + namespaced questions, chunked by model limits.
  */
 
+import { randomUUID } from "node:crypto";
 import type { FetchLike } from "./token-risk-service.js";
 import type { JsonValue } from "./services.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,
+  SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
   SYSTEMONE_POOL_QUESTION_IDS,
   buildSystemOneBatchRequest,
   buildSystemOneSingleRequest,
@@ -31,13 +33,13 @@ import {
 import {
   checkSystemOneCallBudget,
   isSystemOneBreakerOpen,
-  isSystemOneLocalRefusalResponse,
   recordSystemOneCall,
   recordSystemOneFailure,
   recordSystemOneSpend,
   recordSystemOneSuccess,
   releaseSystemOneBudgetReservation,
   systemOneFetch,
+  SystemOneLocalRefusalError,
 } from "./systemone-gate.js";
 import {
   chunkSystemOneQuestions,
@@ -114,6 +116,8 @@ export function resolveSystemOneCredentials(env: SystemOneEnv = process.env): Sy
 export interface ResolvedSystemOneTarget {
   readonly enabled: boolean;
   readonly provider: SystemOneProtocol;
+  /** Selected provider alias before protocol normalization (e.g. ollama/openrouter). */
+  readonly providerIdentity: string;
   readonly protocol: SystemOneProtocol;
   readonly model: string;
   readonly baseUrl: string;
@@ -155,18 +159,18 @@ function envBoolDefault(
   return fallback;
 }
 
-// oxlint-disable-next-line complexity -- provider alias + model-family default endpoint mapping.
+// oxlint-disable-next-line complexity -- explicit alias precedence + model-family default endpoint mapping.
 function compatDefaultBaseUrl(model: string, rawProviderHint: string): string {
   const hint = rawProviderHint.trim().toLowerCase().replace(/_/g, "-");
+  if (hint.includes("ollama")) return "http://127.0.0.1:11434/v1/chat/completions";
+  if (hint.includes("typesafe")) return "https://api.typesafe.ai/v1/systemone";
+  if (hint.includes("openrouter")) return "https://openrouter.ai/api/v1/chat/completions";
   const id = normalizeSystemOneModelId(model);
-  if (hint.includes("ollama") || id === "nemotron-3.5-decision" || id.startsWith("ollama")) {
+  if (id === "nemotron-3.5-decision" || id.startsWith("ollama")) {
     return "http://127.0.0.1:11434/v1/chat/completions";
   }
-  if (hint.includes("typesafe") || id === "jev-1.14") {
-    return "https://api.typesafe.ai/v1/systemone";
-  }
+  if (id === "jev-1.14") return "https://api.typesafe.ai/v1/systemone";
   if (
-    hint.includes("openrouter") ||
     id === "gpt-6-luna" ||
     id.startsWith("glide") ||
     id.startsWith("subq") ||
@@ -204,6 +208,7 @@ export function resolveSystemOneTarget(
   env: SystemOneEnv = process.env,
 ): ResolvedSystemOneTarget {
   const rawProvider = config.systemOneProvider ?? env.SYSTEMONE_PROVIDER ?? "cloudflare-workers-ai";
+  const providerIdentity = rawProvider.trim().toLowerCase().replace(/_/g, "-");
   const provider = normalizeSystemOneProvider(rawProvider);
   const rawModel = trimField(config.systemOneModel, env, "SYSTEMONE_MODEL");
   const model = rawModel === "" ? defaultSystemOneModelForProvider(provider) : rawModel;
@@ -242,7 +247,7 @@ export function resolveSystemOneTarget(
   } else if (provider === "gemini-decisions") {
     if (apiKey === "") missing.push("GEMINI_API_KEY");
   } else {
-    const modelProfile = resolveSystemOneModelCapabilities(provider, model);
+    const modelProfile = resolveSystemOneModelCapabilities(rawProvider, model);
     const local = modelProfile.local === true || isLocalBaseUrl(baseUrl);
     if (!local && apiKey === "") missing.push("SYSTEMONE_API_KEY");
     if (baseUrl === "") missing.push("SYSTEMONE_BASE_URL");
@@ -251,6 +256,7 @@ export function resolveSystemOneTarget(
   return {
     enabled,
     provider,
+    providerIdentity: providerIdentity === "" ? provider : providerIdentity,
     protocol: provider,
     model,
     baseUrl,
@@ -297,7 +303,13 @@ function buildRequestUrl(target: ResolvedSystemOneTarget, caps: SystemOneModelPr
 }
 
 function compatIsChatCompletions(target: ResolvedSystemOneTarget): boolean {
-  return target.provider === "systemone-compat" && /\/chat\/completions\/?$/.test(target.baseUrl);
+  if (target.provider !== "systemone-compat") return false;
+  try {
+    const parsed = new URL(target.baseUrl);
+    return parsed.pathname.replace(/\/+$/, "").endsWith("/chat/completions");
+  } catch {
+    return false;
+  }
 }
 
 function buildCompatChatBody(model: string, contractPayload: JsonValue): JsonValue {
@@ -336,9 +348,11 @@ function estimateCostUsd(
   caps: SystemOneModelProfile,
   inputTokens: number,
   outputTokens: number,
+  knownFreeLocal: boolean,
 ): number | null {
-  if (caps.inputUsdPerMillion === null) return null;
-  return ((inputTokens + outputTokens) * caps.inputUsdPerMillion) / 1_000_000;
+  if (caps.inputUsdPerMillion === null) return knownFreeLocal ? 0 : null;
+  const outputRate = caps.outputUsdPerMillion ?? caps.inputUsdPerMillion;
+  return (inputTokens * caps.inputUsdPerMillion + outputTokens * outputRate) / 1_000_000;
 }
 
 function authHeadersFor(
@@ -374,7 +388,13 @@ export function buildSystemOneEnvelope(input: {
   const bodyText = JSON.stringify(body);
   const estimatedInputTokens = estimateTokens(bodyText);
   const estimatedOutputTokens = input.questionCount * 16;
-  const estimatedCostUsd = estimateCostUsd(input.caps, estimatedInputTokens, estimatedOutputTokens);
+  const knownFreeLocal = input.caps.local === true || isLocalBaseUrl(input.target.baseUrl);
+  const estimatedCostUsd = estimateCostUsd(
+    input.caps,
+    estimatedInputTokens,
+    estimatedOutputTokens,
+    knownFreeLocal,
+  );
   return { url, headers, bodyText, estimatedInputTokens, estimatedCostUsd };
 }
 
@@ -533,7 +553,35 @@ interface ExecuteTransportOutcome {
   readonly providerAttempted: boolean;
 }
 
+function headersCarryCredentials(headers: SystemOneHeaders): boolean {
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if ((lower === "authorization" || lower === "x-goog-api-key") && value.trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function transportSecurityFailure(url: string, headers: SystemOneHeaders): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "insecure_url";
+  }
+  if (parsed.protocol === "https:") return null;
+  if (parsed.protocol === "http:" && isLocalBaseUrl(url) && !headersCarryCredentials(headers)) {
+    return null;
+  }
+  return "insecure_url";
+}
+
 async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTransportOutcome> {
+  const securityFailure = transportSecurityFailure(input.envelope.url, input.envelope.headers);
+  if (securityFailure !== null) {
+    return { failure: securityFailure, answers: null, providerAttempted: false };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), input.timeoutMs);
   try {
@@ -543,9 +591,6 @@ async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTr
       signal: controller.signal,
       body: input.envelope.bodyText,
     });
-    if (isSystemOneLocalRefusalResponse(response)) {
-      return { failure: "rate_limited", answers: null, providerAttempted: false };
-    }
     const statusFailure = failureForStatus(response.status);
     if (statusFailure !== null) {
       return { failure: statusFailure, answers: null, providerAttempted: true };
@@ -561,6 +606,9 @@ async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTr
     }
     return { failure: null, answers: parsed.answers, providerAttempted: true };
   } catch (error) {
+    if (error instanceof SystemOneLocalRefusalError) {
+      return { failure: "rate_limited", answers: null, providerAttempted: false };
+    }
     const timedOut =
       controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
     const failure = timedOut ? "timeout" : "error";
@@ -623,7 +671,7 @@ async function resolveCapabilitiesForConsult(
     ),
     modelsDev: catalog,
   };
-  const caps = resolveSystemOneModelCapabilities(target.provider, target.model, overrides);
+  const caps = resolveSystemOneModelCapabilities(target.providerIdentity, target.model, overrides);
   return { caps, timeoutMs: target.timeoutMs };
 }
 
@@ -659,16 +707,29 @@ interface ConsumeBudgetResult {
   readonly reservedCostUsd: number | null;
 }
 
+function normalizedCostEstimate(estimatedCostUsd: number | null): number | null {
+  return estimatedCostUsd !== null && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0
+    ? estimatedCostUsd
+    : null;
+}
+
+function unpricedRemoteBlocked(inputs: SystemOneBudgetInputs, estimate: number | null): boolean {
+  const effectiveDailyBudget = inputs.dailyBudgetUsd ?? SYSTEMONE_DEFAULT_DAILY_BUDGET_USD;
+  // Unpriced remote models cannot be charged against a positive spend cap;
+  // allow them only when the operator explicitly disabled the daily cap (0).
+  return estimate === null && effectiveDailyBudget > 0;
+}
+
 function tryConsumeCallBudget(
   config: SystemOneConfigLike,
   nowMs: number,
   estimatedCostUsd: number | null,
 ): ConsumeBudgetResult {
   const inputs = budgetInputsFor(config);
-  const estimate =
-    estimatedCostUsd !== null && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0
-      ? estimatedCostUsd
-      : null;
+  const estimate = normalizedCostEstimate(estimatedCostUsd);
+  if (unpricedRemoteBlocked(inputs, estimate)) {
+    return { allowed: false, reservedCostUsd: null };
+  }
   const status = checkSystemOneCallBudget({
     maxCallsPerHour: inputs.maxCallsPerHour,
     dailyBudgetUsd: inputs.dailyBudgetUsd,
@@ -715,6 +776,7 @@ export async function consultSystemOneJudgments(
   const nowMs = options.nowMs ?? Date.now();
   const budget = tryConsumeCallBudget(config, nowMs, envelope.estimatedCostUsd);
   if (!budget.allowed) return budgetBlockedJudgments();
+  const requestId = randomUUID();
   const outcome = await executeTransport({
     envelope,
     fetchImpl: fetchImplFor(options),
@@ -730,6 +792,8 @@ export async function consultSystemOneJudgments(
     return disabledJudgments(failure, {
       providerAttempted: true,
       estimatedCostUsd: envelope.estimatedCostUsd,
+      requestId,
+      budgetReservedAtMs: nowMs,
     });
   }
   const judgments = parseSystemOneJudgmentsAnswers(outcome.answers, envelope.estimatedCostUsd);
@@ -741,6 +805,8 @@ export async function consultSystemOneJudgments(
       failure,
       providerAttempted: true,
       estimatedCostUsd: envelope.estimatedCostUsd,
+      requestId,
+      budgetReservedAtMs: nowMs,
     };
   }
   recordSystemOneSuccess();
@@ -748,6 +814,8 @@ export async function consultSystemOneJudgments(
     ...judgments,
     providerAttempted: true,
     estimatedCostUsd: envelope.estimatedCostUsd,
+    requestId,
+    budgetReservedAtMs: nowMs,
   };
 }
 
@@ -762,6 +830,7 @@ function fallbackTargetForPlan(caps: SystemOneResolvedCapabilities): ResolvedSys
   return {
     enabled: true,
     provider: caps.provider,
+    providerIdentity: caps.provider,
     protocol: caps.protocol,
     model: caps.id,
     baseUrl: "",
@@ -940,6 +1009,7 @@ export async function consultSystemOneBatch(
       }
       continue;
     }
+    const requestId = randomUUID();
     const outcome = await executeTransport({
       envelope,
       fetchImpl: fetchImplFor(options),
@@ -963,13 +1033,16 @@ export async function consultSystemOneBatch(
       envelope.estimatedCostUsd === null
         ? null
         : envelope.estimatedCostUsd / chunk.poolIndices.length;
+    const requestAttribution = {
+      providerAttempted: true,
+      estimatedCostUsd: perPoolCost,
+      requestId,
+      budgetReservedAtMs: dispatchAtMs,
+    } as const;
     if (outcome.failure !== null || outcome.answers === null) {
       const failure = outcome.failure ?? "error";
       recordSystemOneFailure(failure);
-      const failed = disabledJudgments(failure, {
-        providerAttempted: true,
-        estimatedCostUsd: perPoolCost,
-      });
+      const failed = disabledJudgments(failure, requestAttribution);
       for (const poolIndex of chunk.poolIndices) results[poolIndex] = failed;
       continue;
     }
@@ -983,27 +1056,19 @@ export async function consultSystemOneBatch(
       }
       chunkResults.push({
         ...parsed,
-        providerAttempted: true,
-        estimatedCostUsd: perPoolCost,
+        ...requestAttribution,
       });
     }
     if (!chunkOk) {
       recordSystemOneFailure("invalid");
-      const invalid = disabledJudgments("invalid", {
-        providerAttempted: true,
-        estimatedCostUsd: perPoolCost,
-      });
+      const invalid = disabledJudgments("invalid", requestAttribution);
       for (const poolIndex of chunk.poolIndices) results[poolIndex] = invalid;
       continue;
     }
     recordSystemOneSuccess();
     chunk.poolIndices.forEach((poolIndex, position) => {
       results[poolIndex] =
-        chunkResults[position] ??
-        disabledJudgments("invalid", {
-          providerAttempted: true,
-          estimatedCostUsd: perPoolCost,
-        });
+        chunkResults[position] ?? disabledJudgments("invalid", requestAttribution);
     });
   }
   return {

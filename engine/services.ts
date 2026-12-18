@@ -1842,19 +1842,18 @@ export interface DbApi {
    * by ENTER/halve). Returns the inserted row id.
    */
   readonly saveSystemOneVerdict?: (record: SystemOneVerdictInput) => Effect.Effect<number, Error>;
-  /** Stamp halve consumption on the latest fresh row for a pool-cycle. */
+  /** Stamp halve consumption on the saved sizing verdict row. */
   readonly updateSystemOneVerdictConsumption?: (input: {
-    readonly poolAddress: string;
-    readonly cycleId: string;
+    readonly verdictId: number;
     readonly halveApplied: boolean;
     readonly stressScore: number | null;
     readonly threshold: number | null;
   }) => Effect.Effect<number, Error>;
-  /** Link unlinked verdict rows for a pool-cycle to the executed position id. */
+  /** Link the saved sizing verdict row to the executed position (and ladder pair). */
   readonly linkSystemOneVerdictsToPosition?: (input: {
-    readonly poolAddress: string;
-    readonly cycleId: string;
+    readonly verdictId: number;
     readonly positionId: string;
+    readonly ladderPairId?: string | null | undefined;
   }) => Effect.Effect<number, Error>;
   /** Chunked retention pruning for systemone_verdicts (olderThanMs cutoff). */
   readonly pruneSystemOneVerdicts?: (
