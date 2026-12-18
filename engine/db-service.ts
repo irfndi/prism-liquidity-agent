@@ -30,6 +30,7 @@ import type {
   TokenCandidateState,
   ActionType,
   AgentProposal,
+  SystemOneVerdictRecord,
 } from "./types.js";
 import { DbService, type DbApi, type EnqueueProposalResult, type JsonValue } from "./services.js";
 import { bigintReplacer } from "./bigint-json.js";
@@ -897,14 +898,17 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getClosedPositions: () =>
-          Effect.sync(() => {
-            const rows = queryAll<DbRow>(
-              db,
-              `SELECT * FROM positions
-               WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
-               ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
-            );
-            return rows.map(rowToPosition);
+          Effect.try({
+            try: () => {
+              const rows = queryAll<DbRow>(
+                db,
+                `SELECT * FROM positions
+                 WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
+              );
+              return rows.map(rowToPosition);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         // AX-PERF: SQL-side window for the rolling halt — newest known
@@ -2038,6 +2042,150 @@ export const DbLive = (dbPath?: string) =>
             runDbLifecycleMaintenance(db);
           }),
 
+        saveSystemOneVerdict: (record) =>
+          Effect.try({
+            try: () => {
+              // SAFETY: bun:sqlite run returns {lastInsertRowid} at runtime; named helper shape.
+              const result = (
+                db.run as (
+                  sql: string,
+                  ...params: unknown[]
+                ) => {
+                  lastInsertRowid: number | bigint;
+                }
+              )(
+                `INSERT INTO systemone_verdicts (
+                   timestamp, cycle_id, pool_address, position_id, provider, model, contract_version,
+                   stats_source, fees_measured, from_cache, cache_age_ms, judgments_json, failure,
+                   estimated_cost_usd, halve_applied, stress_score, threshold, provider_attempted
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                record.timestamp,
+                record.cycleId,
+                record.poolAddress,
+                record.positionId,
+                record.provider,
+                record.model,
+                record.contractVersion,
+                record.statsSource,
+                record.feesMeasured ? 1 : 0,
+                record.fromCache ? 1 : 0,
+                record.cacheAgeMs,
+                record.judgmentsJson,
+                record.failure,
+                record.estimatedCostUsd,
+                record.halveApplied ? 1 : 0,
+                record.stressScore,
+                record.threshold,
+                record.providerAttempted === false ? 0 : 1,
+              );
+              return Number(result.lastInsertRowid);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        updateSystemOneVerdictConsumption: (input) =>
+          Effect.try({
+            try: () => {
+              const changes = runOne(
+                db,
+                `UPDATE systemone_verdicts
+                 SET halve_applied = ?, stress_score = ?, threshold = ?
+                 WHERE id = (
+                   SELECT id FROM systemone_verdicts
+                   WHERE pool_address = ? AND cycle_id = ? AND from_cache = 0
+                   ORDER BY id DESC LIMIT 1
+                 )`,
+                input.halveApplied ? 1 : 0,
+                input.stressScore,
+                input.threshold,
+                input.poolAddress,
+                input.cycleId,
+              );
+              return changes;
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        linkSystemOneVerdictsToPosition: (input) =>
+          Effect.try({
+            try: () => {
+              return runOne(
+                db,
+                `UPDATE systemone_verdicts SET position_id = ?
+                 WHERE id = (
+                   SELECT id FROM systemone_verdicts
+                   WHERE pool_address = ? AND cycle_id = ? AND position_id IS NULL
+                   ORDER BY id DESC LIMIT 1
+                 )`,
+                input.positionId,
+                input.poolAddress,
+                input.cycleId,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        pruneSystemOneVerdicts: (olderThanMs, chunkSize) =>
+          Effect.try({
+            try: () => {
+              const limit = Number.isFinite(chunkSize)
+                ? Math.max(1, Math.floor(chunkSize ?? 5000))
+                : 5000;
+              let total = 0;
+              while (true) {
+                const changes = runOne(
+                  db,
+                  `DELETE FROM systemone_verdicts
+                   WHERE id IN (
+                     SELECT id FROM systemone_verdicts
+                     WHERE timestamp < ?
+                     ORDER BY id ASC
+                     LIMIT ?
+                   )`,
+                  olderThanMs,
+                  limit,
+                );
+                total += changes;
+                if (changes < limit) break;
+              }
+              return total;
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getSystemOneVerdicts: (sinceMs) =>
+          Effect.try({
+            try: () => {
+              const rows = queryAll<DbRow>(
+                db,
+                `SELECT * FROM systemone_verdicts
+                 WHERE timestamp >= ?
+                 ORDER BY timestamp ASC, id ASC`,
+                sinceMs,
+              );
+              return rows.map(rowToSystemOneVerdict);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        getSystemOneDailyStats: (sinceMs) =>
+          Effect.try({
+            try: () => {
+              const row = queryOne<{ calls: number | null; spend: number | null }>(
+                db,
+                `SELECT COUNT(*) AS calls, COALESCE(SUM(estimated_cost_usd), 0) AS spend
+                 FROM systemone_verdicts
+                 WHERE timestamp >= ? AND from_cache = 0 AND provider_attempted = 1`,
+                sinceMs,
+              );
+              return {
+                calls: Number(row?.calls ?? 0),
+                estimatedSpendUsd: Number(row?.spend ?? 0),
+              };
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
         applyPriceScaleMigration: (updates) =>
           Effect.try({
             try: () => {
@@ -2639,37 +2787,46 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getPoolCooldown: (poolAddress) =>
-          Effect.sync(() => {
-            const row = queryOne<DbRow>(
-              db,
-              "SELECT * FROM pool_cooldowns WHERE pool_address = ?",
-              poolAddress,
-            );
-            if (!row) return null;
-            return {
-              poolAddress: String(row.pool_address),
-              cooldownUntil: Number(row.cooldown_until),
-              reason: String(row.reason),
-              consecutiveOorExits: Number(row.consecutive_oor_exits),
-            };
+          Effect.try({
+            try: () => {
+              const row = queryOne<DbRow>(
+                db,
+                "SELECT * FROM pool_cooldowns WHERE pool_address = ?",
+                poolAddress,
+              );
+              if (!row) return null;
+              return {
+                poolAddress: String(row.pool_address),
+                cooldownUntil: Number(row.cooldown_until),
+                reason: String(row.reason),
+                consecutiveOorExits: Number(row.consecutive_oor_exits),
+              };
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         setPoolCooldown: (cooldown) =>
-          Effect.sync(() => {
-            runOne(
-              db,
-              `INSERT OR REPLACE INTO pool_cooldowns (pool_address, cooldown_until, reason, consecutive_oor_exits)
-               VALUES (?, ?, ?, ?)`,
-              cooldown.poolAddress,
-              cooldown.cooldownUntil,
-              cooldown.reason,
-              cooldown.consecutiveOorExits,
-            );
+          Effect.try({
+            try: () => {
+              runOne(
+                db,
+                `INSERT OR REPLACE INTO pool_cooldowns (pool_address, cooldown_until, reason, consecutive_oor_exits)
+                 VALUES (?, ?, ?, ?)`,
+                cooldown.poolAddress,
+                cooldown.cooldownUntil,
+                cooldown.reason,
+                cooldown.consecutiveOorExits,
+              );
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         clearPoolCooldown: (poolAddress) =>
-          Effect.sync(() => {
-            runOne(db, "DELETE FROM pool_cooldowns WHERE pool_address = ?", poolAddress);
+          Effect.try({
+            try: () => {
+              runOne(db, "DELETE FROM pool_cooldowns WHERE pool_address = ?", poolAddress);
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         saveTokenCandidate: (candidate) =>
@@ -3236,6 +3393,31 @@ function rowToPosition(row: DbRow): PositionRecord {
     liquidityAtomic: nullableTextColumn(row.liquidity_atomic),
     lockedLiquidityAtomic: nullableTextColumn(row.locked_liquidity_atomic),
     exitBlockedReason: nullableTextColumn(row.exit_blocked_reason),
+  };
+}
+
+// oxlint-disable-next-line complexity -- flat row projection (18 nullable columns).
+function rowToSystemOneVerdict(row: DbRow): SystemOneVerdictRecord {
+  return {
+    id: Number(row.id),
+    timestamp: Number(row.timestamp ?? 0),
+    cycleId: nullableTextColumn(row.cycle_id) ?? "",
+    poolAddress: String(row.pool_address ?? ""),
+    positionId: nullableTextColumn(row.position_id),
+    provider: String(row.provider ?? ""),
+    model: String(row.model ?? ""),
+    contractVersion: String(row.contract_version ?? ""),
+    statsSource: nullableTextColumn(row.stats_source),
+    feesMeasured: Number(row.fees_measured ?? 0) !== 0,
+    fromCache: Number(row.from_cache ?? 0) !== 0,
+    cacheAgeMs: nullableNumberColumn(row.cache_age_ms),
+    judgmentsJson: nullableTextColumn(row.judgments_json) ?? "",
+    failure: nullableTextColumn(row.failure),
+    estimatedCostUsd: nullableNumberColumn(row.estimated_cost_usd),
+    halveApplied: Number(row.halve_applied ?? 0) !== 0,
+    stressScore: nullableNumberColumn(row.stress_score),
+    threshold: nullableNumberColumn(row.threshold),
+    providerAttempted: Number(row.provider_attempted ?? 0) !== 0,
   };
 }
 

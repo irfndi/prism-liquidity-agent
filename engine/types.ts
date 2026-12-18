@@ -834,3 +834,33 @@ export interface RevenueStatsResponse {
     createdAt: string;
   }>;
 }
+
+// ─── System One verdict persistence ─────────────────────────────────────────
+
+export interface SystemOneVerdictInput {
+  readonly timestamp: number;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly positionId: string | null;
+  readonly provider: string;
+  readonly model: string;
+  readonly contractVersion: string;
+  readonly statsSource: string | null;
+  readonly feesMeasured: boolean;
+  readonly fromCache: boolean;
+  readonly cacheAgeMs: number | null;
+  readonly judgmentsJson: string;
+  readonly failure: string | null;
+  readonly estimatedCostUsd: number | null;
+  readonly halveApplied: boolean;
+  readonly stressScore: number | null;
+  readonly threshold: number | null;
+  /** True only when a provider request was attempted (not cache/local block).
+   *  Omitted on legacy callers defaults to true (a saved verdict normally
+   *  represents a provider call); local refusals explicitly record false. */
+  readonly providerAttempted?: boolean | undefined;
+}
+
+export interface SystemOneVerdictRecord extends SystemOneVerdictInput {
+  readonly id: number;
+}

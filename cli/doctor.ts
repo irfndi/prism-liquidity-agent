@@ -44,6 +44,11 @@ import { readTelemetryPreference } from "../engine/telemetry-preference.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { parseDefillamaCoinData } from "../engine/defillama-service.js";
 import { parseDexscreenerTokenPrices } from "../engine/dexscreener-service.js";
+import {
+  defaultSystemOneModelForProvider,
+  normalizeSystemOneProvider,
+} from "../engine/systemone-models.js";
+import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import type { JsonValue } from "../engine/services.js";
 import { Effect } from "effect";
 import bs58 from "bs58";
@@ -787,12 +792,36 @@ function collectLocalChecks(fix: boolean, sourceInstall: boolean): DoctorCheck[]
   return checks;
 }
 
+function isTruthyEnvFlag(raw: string | undefined): boolean {
+  return ["1", "true", "yes", "on"].includes((raw ?? "").trim().toLowerCase());
+}
+
+function doctorSystemOneMissingCredentials(
+  rawProvider: string,
+  model: string,
+  baseUrl: string,
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  return resolveSystemOneTarget(
+    {
+      systemOneEnabled: true,
+      systemOneProvider: rawProvider,
+      systemOneModel: model,
+      systemOneBaseUrl: baseUrl,
+      systemOneApiKey: env.SYSTEMONE_API_KEY,
+      geminiApiKey: env.GEMINI_API_KEY,
+      cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID,
+      cloudflareApiToken: env.CLOUDFLARE_API_TOKEN,
+    },
+    env,
+  ).missingCredentials;
+}
+
+// oxlint-disable-next-line complexity -- provider/live-halve/credential doctor branches.
 export function checkSystemOne(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): DoctorCheck {
-  const truthy = ["1", "true", "yes", "on"].includes(
-    (env.SYSTEMONE_ENABLED ?? "").trim().toLowerCase(),
-  );
+  const truthy = isTruthyEnvFlag(env.SYSTEMONE_ENABLED);
   if (!truthy) {
     return check(
       "system-one",
@@ -800,10 +829,13 @@ export function checkSystemOne(
       "Disabled by default (shadow consult off); set SYSTEMONE_ENABLED=true + CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN in .env to enable",
     );
   }
-  const missing = [
-    ...(env.CLOUDFLARE_ACCOUNT_ID?.trim() ? [] : ["CLOUDFLARE_ACCOUNT_ID"]),
-    ...(env.CLOUDFLARE_API_TOKEN?.trim() ? [] : ["CLOUDFLARE_API_TOKEN"]),
-  ];
+  const rawProvider =
+    (env.SYSTEMONE_PROVIDER ?? "cloudflare-workers-ai").trim() || "cloudflare-workers-ai";
+  const provider = normalizeSystemOneProvider(rawProvider);
+  const modelRaw = (env.SYSTEMONE_MODEL ?? "").trim();
+  const model = modelRaw === "" ? defaultSystemOneModelForProvider(provider) : modelRaw;
+  const baseUrl = (env.SYSTEMONE_BASE_URL ?? "").trim();
+  const missing = doctorSystemOneMissingCredentials(rawProvider, model, baseUrl, env);
   if (missing.length > 0) {
     return check(
       "system-one",
@@ -811,11 +843,21 @@ export function checkSystemOne(
       `SYSTEMONE_ENABLED=true but ${missing.join(", ")} missing in .env — shadow consults are skipped (fail-open); add them to .env`,
     );
   }
+  if (
+    isTruthyEnvFlag(env.SYSTEMONE_STRESS_HALVE_ENABLED) &&
+    parseConfigBoolean(env.PAPER_TRADING ?? "") === false
+  ) {
+    return check(
+      "system-one",
+      "warn",
+      `SYSTEMONE_STRESS_HALVE_ENABLED=true is paper-only and ignored in live mode (PAPER_TRADING=false); System One remains shadow-only`,
+    );
+  }
   const ttl = (env.SYSTEMONE_CACHE_TTL_MS ?? "2700000").trim();
   return check(
     "system-one",
     "pass",
-    `Enabled (Clef-2 via Workers AI REST, verdict-cache TTL ${ttl}ms)`,
+    `Enabled (${model} via ${provider}, verdict-cache TTL ${ttl}ms)`,
   );
 }
 

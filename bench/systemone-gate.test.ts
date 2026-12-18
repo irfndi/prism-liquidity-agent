@@ -1,15 +1,58 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SYSTEMONE_DISABLED } from "../engine/systemone-service.js";
+import { consultSystemOneJudgments, SYSTEMONE_DISABLED } from "../engine/systemone-service.js";
+import type { SystemOnePoolState } from "../engine/systemone-contract.js";
 import { asFetch } from "./helpers.js";
 import {
+  checkSystemOneCallBudget,
+  hydrateSystemOneBudgetFromRecords,
+  isSystemOneBreakerOpen,
+  isSystemOneLocalRefusalResponse,
+  parseSystemOneBreakerState,
+  persistedSystemOneBreakerOpen,
+  recordSystemOneCall,
+  recordSystemOneFailure,
+  recordSystemOneSpend,
+  releaseSystemOneBudgetReservation,
+  resetSystemOneBudgetForTest,
+  serializeSystemOneBreakerState,
+  setSystemOneGateForTest,
+  systemOneBreakerState,
   systemOneCacheKey,
   systemOneCachedVerdict,
   systemOneFetch,
+  systemOneGateStats,
   resetSystemOneGateForTest,
   resetSystemOneVerdictCacheForTest,
   systemOneStoreVerdict,
-  setSystemOneGateForTest,
+  systemOneVerdictCacheSizeForTest,
 } from "../engine/systemone-gate.js";
+
+const TEST_POOL: SystemOnePoolState = {
+  poolAddress: "PoolGate111111111111111111111111111111111111",
+  tokenXSymbol: "SOL",
+  tokenYSymbol: "USDC",
+  tvlUsd: 100_000,
+  volume24hUsd: 50_000,
+  fees24hUsd: 100,
+  statsSource: "datapi",
+  volumeAuthenticityKnown: true,
+  feeIlRatioKnown: true,
+  binUtilizationKnown: true,
+  feeIlRatio: 2,
+  volumeAuthenticity: 0.9,
+  binUtilization: 0.5,
+  volatilityStddev: 1.5,
+  netDriftBins: 2,
+  binStep: 20,
+};
+
+const TEST_CONFIG = {
+  systemOneEnabled: true,
+  systemOneProvider: "cloudflare-workers-ai",
+  systemOneModel: "clef-2",
+  cloudflareAccountId: "acct",
+  cloudflareApiToken: "tok",
+} as const;
 
 function mockFetchOnce(
   impl: (url: string | URL | Request, init?: RequestInit) => Response | Promise<Response>,
@@ -95,6 +138,10 @@ describe("systemOneFetch traffic gate", () => {
     );
     expect(first.status).toBe(429);
     expect(fetchCount).toBe(1);
+    // The HTTP layer no longer updates the breaker: the service owns terminal
+    // accounting. Simulate that single failure record.
+    recordSystemOneFailure("rate_limited");
+    expect(systemOneBreakerState().failures).toBe(1);
 
     await vi.advanceTimersByTimeAsync(5_000);
     const second = await systemOneFetch(
@@ -102,34 +149,249 @@ describe("systemOneFetch traffic gate", () => {
       { method: "POST" },
     );
     expect(second.status).toBe(429);
+    expect(isSystemOneLocalRefusalResponse(second)).toBe(true);
     expect(fetchCount).toBe(1);
+  });
+
+  it("service owns terminal breaker accounting: real 429 counts once, malformed 200 escalates, local refusals do not", async () => {
+    setSystemOneGateForTest({ intervalMs: 0, baseCooldownMs: 60_000 });
+    let mode: "429" | "invalid" = "429";
+    mockFetchOnce(() =>
+      mode === "429"
+        ? rateLimitedResponse()
+        : new Response(JSON.stringify({ answers: {} }), { status: 200 }),
+    );
+    const first = await consultSystemOneJudgments(TEST_POOL, TEST_CONFIG);
+    expect(first.failure).toBe("rate_limited");
+    expect(first.providerAttempted).toBe(true);
+    expect(systemOneBreakerState().failures).toBe(1);
+    expect(isSystemOneBreakerOpen()).toBe(true);
+
+    // Local breaker refusal is not a provider response and must not extend the streak.
+    const refused = await consultSystemOneJudgments(TEST_POOL, TEST_CONFIG);
+    expect(refused.failure).toBe("rate_limited");
+    expect(refused.providerAttempted).toBe(false);
+    expect(refused.estimatedCostUsd).toBeNull();
+    expect(systemOneBreakerState().failures).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(isSystemOneBreakerOpen()).toBe(false);
+    mode = "invalid";
+    const malformed = await consultSystemOneJudgments(TEST_POOL, TEST_CONFIG);
+    expect(malformed.failure).toBe("invalid");
+    expect(malformed.providerAttempted).toBe(true);
+    expect(malformed.estimatedCostUsd).not.toBeNull();
+    // A 200 with malformed answers must not clear then re-arm the streak;
+    // one more failure advances the escalation tier (2 instead of 1).
+    expect(systemOneBreakerState().failures).toBe(2);
+  });
+});
+
+describe("System One budget + persisted breaker state", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetSystemOneGateForTest();
+    resetSystemOneBudgetForTest();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetSystemOneGateForTest();
+    resetSystemOneBudgetForTest();
+  });
+
+  it("checks projected spend and reserves synchronously with admission release", () => {
+    const nowMs = Date.parse("2026-12-19T12:00:00.000Z");
+    recordSystemOneCall(nowMs);
+    recordSystemOneSpend(4.999, nowMs);
+    const blocked = checkSystemOneCallBudget({
+      dailyBudgetUsd: 5,
+      nowMs,
+      estimatedCostUsd: 0.002,
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("daily_budget");
+
+    releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: 4.999 });
+    expect(systemOneGateStats(nowMs).callsThisHour).toBe(0);
+    expect(systemOneGateStats(nowMs).spendTodayUsd).toBe(0);
+  });
+
+  it("hydrates rolling-hour calls and today's spend from attempted persisted records only", () => {
+    const nowMs = Date.parse("2026-12-19T12:00:00.000Z");
+    hydrateSystemOneBudgetFromRecords(
+      [
+        {
+          timestamp: nowMs - 10 * 60_000,
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 2,
+        },
+        {
+          timestamp: nowMs - 5 * 60_000,
+          fromCache: true,
+          providerAttempted: true,
+          estimatedCostUsd: 2,
+        },
+        {
+          timestamp: nowMs - 4 * 60_000,
+          fromCache: false,
+          providerAttempted: false,
+          estimatedCostUsd: null,
+        },
+        {
+          timestamp: nowMs - 2 * 60 * 60_000,
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 1,
+        },
+      ],
+      nowMs,
+    );
+    const stats = systemOneGateStats(nowMs);
+    expect(stats.callsThisHour).toBe(1);
+    expect(stats.spendTodayUsd).toBeCloseTo(3, 10);
+    expect(checkSystemOneCallBudget({ maxCallsPerHour: 1, dailyBudgetUsd: 5, nowMs }).allowed).toBe(
+      false,
+    );
+  });
+
+  it("publishes breaker state and reports unknown when persisted state is absent", () => {
+    const nowMs = Date.parse("2026-12-19T12:00:00.000Z");
+    expect(persistedSystemOneBreakerOpen(null, nowMs)).toBeNull();
+    expect(persistedSystemOneBreakerOpen("not-json", nowMs)).toBeNull();
+    expect(parseSystemOneBreakerState(null)).toBeNull();
+    expect(persistedSystemOneBreakerOpen(serializeSystemOneBreakerState(), nowMs)).toBe(false);
+    vi.setSystemTime(nowMs);
+    recordSystemOneFailure("rate_limited");
+    const serialized = serializeSystemOneBreakerState();
+    expect(persistedSystemOneBreakerOpen(serialized, nowMs + 1_000)).toBe(true);
+    expect(isSystemOneBreakerOpen(nowMs + 61_000)).toBe(false);
   });
 });
 
 describe("systemOne verdict cache", () => {
   beforeEach(() => {
     resetSystemOneVerdictCacheForTest();
+    resetSystemOneGateForTest();
   });
 
   afterEach(() => {
     resetSystemOneVerdictCacheForTest();
+    resetSystemOneGateForTest();
   });
 
-  it("misses empty, hits stored, expires past TTL", () => {
-    const key = systemOneCacheKey("poolA", "datapi", 7, 5000);
+  const okJudgments = {
+    ...SYSTEMONE_DISABLED,
+    ok: true,
+    failure: null,
+    regimeStressNoul: 0.2,
+  };
+
+  it("misses empty, hits stored ok:true, expires past TTL", () => {
+    const key = systemOneCacheKey({
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      poolAddress: "poolA",
+      statsSource: "datapi",
+      netDriftBins: 7,
+    });
     expect(systemOneCachedVerdict(key, 1_000)).toBeNull();
-    systemOneStoreVerdict(key, SYSTEMONE_DISABLED, 1_000);
-    expect(systemOneCachedVerdict(key, 1_000 + 44 * 60_000)).toBe(SYSTEMONE_DISABLED);
+    systemOneStoreVerdict(key, okJudgments, 1_000);
+    expect(systemOneCachedVerdict(key, 1_000 + 44 * 60_000)).toEqual(okJudgments);
     expect(systemOneCachedVerdict(key, 1_000 + 46 * 60_000)).toBeNull();
   });
 
-  it("buckets regimes: drift/active-bin/source moves re-consult", () => {
-    const base = systemOneCacheKey("poolA", "datapi", 7, 5000);
-    expect(systemOneCacheKey("poolA", "datapi", 9, 5000)).toBe(base);
-    expect(systemOneCacheKey("poolA", "datapi", 13, 5000)).not.toBe(base);
-    expect(systemOneCacheKey("poolA", "datapi", 7, 5001)).not.toBe(base);
-    expect(systemOneCacheKey("poolA", "geckoterminal", 7, 5000)).not.toBe(base);
-    expect(systemOneCacheKey("poolA", "datapi", null, 5000)).not.toBe(base);
-    expect(systemOneCacheKey("poolB", "datapi", 7, 5000)).not.toBe(base);
+  it("negative-caches failures with a short TTL and never as ok:true", () => {
+    const key = systemOneCacheKey({
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      poolAddress: "poolFail",
+      statsSource: "datapi",
+      netDriftBins: 1,
+    });
+    const failed = { ...SYSTEMONE_DISABLED, failure: "invalid", ok: false };
+    systemOneStoreVerdict(key, failed, 1_000);
+    expect(systemOneCachedVerdict(key, 1_000 + 30_000)).toEqual(failed);
+    expect(systemOneCachedVerdict(key, 1_000 + 30_000)?.ok).toBe(false);
+    expect(systemOneCachedVerdict(key, 1_000 + 3 * 60_000)).toBeNull();
+  });
+
+  it("key is provider:model:contractVersion:pool:coarseFingerprint; 1-bin ticks survive", () => {
+    const base = systemOneCacheKey({
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      contractVersion: "v2",
+      poolAddress: "poolA",
+      statsSource: "datapi",
+      netDriftBins: 7,
+      volatilityStddev: 1.5,
+      binUtilizationKnown: true,
+      feeIlRatioKnown: true,
+      volumeAuthenticityKnown: true,
+    });
+    expect(base.startsWith("cloudflare-workers-ai:clef-2:v2:poolA:")).toBe(true);
+    // Same coarse bucket (bin tick does not enter the key at all).
+    expect(
+      systemOneCacheKey({
+        provider: "cloudflare-workers-ai",
+        model: "clef-2",
+        contractVersion: "v2",
+        poolAddress: "poolA",
+        statsSource: "datapi",
+        netDriftBins: 9,
+        volatilityStddev: 1.5,
+        binUtilizationKnown: true,
+        feeIlRatioKnown: true,
+        volumeAuthenticityKnown: true,
+      }),
+    ).toBe(base);
+    expect(
+      systemOneCacheKey({
+        provider: "cloudflare-workers-ai",
+        model: "clef-2",
+        contractVersion: "v2",
+        poolAddress: "poolA",
+        statsSource: "datapi",
+        netDriftBins: 13,
+        volatilityStddev: 1.5,
+        binUtilizationKnown: true,
+        feeIlRatioKnown: true,
+        volumeAuthenticityKnown: true,
+      }),
+    ).not.toBe(base);
+    expect(
+      systemOneCacheKey({
+        provider: "gemini-decisions",
+        model: "gemini-decision-2",
+        contractVersion: "v2",
+        poolAddress: "poolA",
+        statsSource: "datapi",
+        netDriftBins: 7,
+      }),
+    ).not.toBe(base);
+    expect(
+      systemOneCacheKey({
+        provider: "cloudflare-workers-ai",
+        model: "clef-2",
+        contractVersion: "v2",
+        poolAddress: "poolA",
+        statsSource: "geckoterminal",
+        netDriftBins: 7,
+      }),
+    ).not.toBe(base);
+  });
+
+  it("bounds the cache LRU instead of clearing the whole map at 1000", () => {
+    setSystemOneGateForTest({ maxCacheEntries: 2 });
+    systemOneStoreVerdict("k1", okJudgments, 1_000);
+    systemOneStoreVerdict("k2", okJudgments, 1_000);
+    // Touch k1 so k2 becomes the oldest.
+    expect(systemOneCachedVerdict("k1", 2_000)).toEqual(okJudgments);
+    systemOneStoreVerdict("k3", okJudgments, 2_000);
+    expect(systemOneVerdictCacheSizeForTest()).toBe(2);
+    expect(systemOneCachedVerdict("k1", 2_000)).toEqual(okJudgments);
+    expect(systemOneCachedVerdict("k2", 2_000)).toBeNull();
   });
 });

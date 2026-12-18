@@ -115,12 +115,24 @@ import {
 } from "./sol-bid-research.js";
 import {
   consultSystemOneJudgments,
-  type SystemOneJudgments,
-  type SystemOnePoolState,
+  resolveSystemOneTarget,
+  type SystemOneConfigLike,
 } from "./systemone-service.js";
 import {
+  SYSTEMONE_CONTRACT_VERSION,
+  SYSTEMONE_THRESHOLDS,
+  type SystemOneJudgments,
+  type SystemOnePoolState,
+} from "./systemone-contract.js";
+import {
+  hydrateSystemOneBudgetFromRecords,
+  parseSystemOneBreakerState,
+  restoreSystemOneBreakerState,
+  serializeSystemOneBreakerState,
+  shouldLogSystemOneFailure,
+  SYSTEMONE_BREAKER_STATE_METADATA_KEY,
   systemOneCacheKey,
-  systemOneCachedVerdict,
+  systemOneCachedVerdictWithAge,
   systemOneStoreVerdict,
 } from "./systemone-gate.js";
 import {
@@ -252,6 +264,7 @@ import {
   rollingRealizedPnlHaltedSolFromCloses as rollingRealizedPnlHaltSignalSol,
 } from "./pnl-halt.js";
 import {
+  consecutiveLossStreaksByPool,
   findConsecutiveLossTrips,
   findPoolPnlKillSwitchTrips,
   type PoolPnlObservation,
@@ -709,50 +722,117 @@ export function shouldHoldForSupervisedApproval(
  * fresh, it just pays one call instead of riding a skip).
  */
 function systemOneShadowSkipped(input: {
-  readonly enabled: boolean | undefined;
-  readonly cloudflareAccountId: string | undefined;
-  readonly cloudflareApiToken: string | undefined;
+  readonly ready: boolean;
   readonly entryEligible: boolean;
   readonly poolExitFired: boolean;
   readonly openPositionCount: number;
   readonly maxOpenPositions: number | undefined;
 }): boolean {
-  if (input.enabled !== true) return true;
-  if (!input.cloudflareAccountId || !input.cloudflareApiToken) return true;
+  if (!input.ready) return true;
   if (!input.entryEligible || input.poolExitFired) return true;
   return input.openPositionCount >= (input.maxOpenPositions ?? 3);
 }
 
 /** Owner contract for SystemOne shadow inputs (pool + metrics + drift context). */
-interface SystemOneShadowInputs {
+export interface SystemOneShadowInputs {
   readonly poolAddress: string;
   readonly pool: PoolState;
   readonly metrics: PoolMetrics;
   readonly volatilityStddev: number;
   readonly netDriftBins: number;
   readonly recentBinCount: number;
+  readonly datapiStats?:
+    | Pick<
+        MeteoraPoolStats,
+        | "tokenXVerified"
+        | "tokenYVerified"
+        | "tokenXFreezeAuthorityDisabled"
+        | "tokenYFreezeAuthorityDisabled"
+      >
+    | null
+    | undefined;
+  readonly oorState?: string | null | undefined;
+  readonly rangeHalfWidthBins?: number | null | undefined;
+  readonly cooldownActive?: boolean | undefined;
+  readonly recentPoolLossStreak?: number | undefined;
+  readonly exitImpactPct?: number | null | undefined;
+  readonly poolAgeHours?: number | null | undefined;
+  readonly holders?: number | null | undefined;
 }
 
-function buildSystemOneShadowState(inputs: SystemOneShadowInputs): SystemOnePoolState {
+// oxlint-disable-next-line complexity -- measured-only state projection with optional safety signals.
+export function buildSystemOneShadowState(inputs: SystemOneShadowInputs): SystemOnePoolState {
+  const feesMeasured = hasMeasuredFees(inputs.metrics);
+  const stats = inputs.datapiStats ?? null;
+  const aggregateLegFlag = (
+    tokenXFlag: boolean | null | undefined,
+    tokenYFlag: boolean | null | undefined,
+  ): boolean | null => {
+    if (tokenXFlag === false || tokenYFlag === false) return false;
+    if (tokenXFlag === true && tokenYFlag === true) return true;
+    return null;
+  };
+  const isVerified =
+    stats === null ? null : aggregateLegFlag(stats.tokenXVerified, stats.tokenYVerified);
+  const freezeDisabled =
+    stats === null
+      ? null
+      : aggregateLegFlag(stats.tokenXFreezeAuthorityDisabled, stats.tokenYFreezeAuthorityDisabled);
   return {
     poolAddress: inputs.poolAddress,
     tokenXSymbol: inputs.pool.tokenXSymbol,
     tokenYSymbol: inputs.pool.tokenYSymbol,
     tvlUsd: inputs.pool.tvlUsd,
     volume24hUsd: inputs.pool.volume24hUsd,
-    fees24hUsd: inputs.pool.fees24hUsd,
+    // MEASURED-ONLY discipline: modeled/unmeasured fees never leave as facts.
+    fees24hUsd: feesMeasured ? inputs.pool.fees24hUsd : null,
     statsSource: inputs.pool.statsSource,
     volumeAuthenticityKnown: hasMeasuredVolume(inputs.metrics),
-    feeIlRatioKnown: hasMeasuredFees(inputs.metrics),
+    feeIlRatioKnown: feesMeasured,
     binUtilizationKnown: inputs.metrics.binUtilizationKnown,
-    feeIlRatio: inputs.metrics.feeIlRatio,
+    feeIlRatio: feesMeasured ? inputs.metrics.feeIlRatio : null,
     volumeAuthenticity: inputs.metrics.volumeAuthenticity,
     binUtilization: inputs.metrics.binUtilization,
     volatilityStddev: inputs.volatilityStddev,
     netDriftBins: inputs.recentBinCount >= 2 ? inputs.netDriftBins : null,
-    activeBinId: inputs.pool.activeBinId,
     binStep: inputs.pool.binStep,
+    tvlVelocity: inputs.metrics.tvlVelocity,
+    feeYieldWindows: inputs.pool.feeYieldWindows ?? null,
+    poolAgeHours: inputs.poolAgeHours ?? null,
+    holders: inputs.holders ?? null,
+    isVerified,
+    freezeDisabled,
+    recentPoolLossStreak: inputs.recentPoolLossStreak,
+    cooldownActive: inputs.cooldownActive === true,
+    recentBinCount: inputs.recentBinCount,
+    oorState: inputs.oorState ?? null,
+    rangeHalfWidthBins: inputs.rangeHalfWidthBins ?? null,
+    exitImpactPct: inputs.exitImpactPct ?? null,
   };
+}
+
+function systemOneCacheKeyForPool(input: {
+  readonly config: SystemOneConfigLike;
+  readonly pool: PoolState;
+  readonly metrics: PoolMetrics;
+  readonly netDriftBins: number;
+  readonly volatilityStddev: number;
+  readonly oorState: string | null;
+}): string {
+  const target = resolveSystemOneTarget(input.config);
+  return systemOneCacheKey({
+    provider: target.provider,
+    model: target.model,
+    contractVersion: SYSTEMONE_CONTRACT_VERSION,
+    poolAddress: input.pool.address,
+    statsSource: input.pool.statsSource,
+    netDriftBins: input.netDriftBins,
+    volatilityStddev: input.volatilityStddev,
+    binUtilizationKnown: input.metrics.binUtilizationKnown,
+    feeIlRatioKnown: hasMeasuredFees(input.metrics),
+    volumeAuthenticityKnown: hasMeasuredVolume(input.metrics),
+    oorState: input.oorState,
+  });
 }
 
 /** Owner contract for the heuristic side of the shadow comparison. */
@@ -768,8 +848,8 @@ function systemOneShadowDisagrees(
   heuristic: SystemOneShadowHeuristic,
 ): boolean {
   if (judgments.depositPick !== heuristic.deposit) return true;
-  if ((judgments.toxicFlowNoul ?? 0) >= 0.2) return true;
-  if ((judgments.regimeStressNoul ?? 0) >= 0.23) return true;
+  if ((judgments.toxicFlowNoul ?? 0) >= SYSTEMONE_THRESHOLDS.toxicFlowDisagree) return true;
+  if ((judgments.regimeStressNoul ?? 0) >= SYSTEMONE_THRESHOLDS.regimeStressDisagree) return true;
   return heuristic.driftReject;
 }
 
@@ -971,9 +1051,19 @@ function logSystemOneShadowVerdict(
     pool: poolAddress,
     depositPick: judgments.depositPick,
     depositConfidence: judgments.depositConfidence,
+    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- versioned contract field name.
+    depositShapeClearNoul: judgments.depositShapeClearNoul,
     toxicFlowNoul: judgments.toxicFlowNoul,
     recoveryHoldNoul: judgments.recoveryHoldNoul,
+    oorMeanRevertNoul: judgments.oorMeanRevertNoul,
+    drainRiskNoul: judgments.drainRiskNoul,
+    washManipulationNoul: judgments.washManipulationNoul,
+    spikeExhaustionNoul: judgments.spikeExhaustionNoul,
     regimeStressNoul: judgments.regimeStressNoul,
+    rotationWorthChurnNoul: judgments.rotationWorthChurnNoul,
+    tokenLegitAmbiguousNoul: judgments.tokenLegitAmbiguousNoul,
+    proposalSanityNoul: judgments.proposalSanityNoul,
+    alertSeverity: judgments.alertSeverity,
     heuristic: {
       deposit: heuristic.deposit,
       driftReject: heuristic.driftReject,
@@ -993,54 +1083,77 @@ export interface SystemOneFetchInput {
   readonly volatilityStddev: number;
   readonly netDriftBins: number;
   readonly recentBinCount: number;
-  readonly cloudflareAccountId: string | undefined;
-  readonly cloudflareApiToken: string | undefined;
-  readonly systemOneTimeoutMs: number | undefined;
+  readonly systemOneConfig: SystemOneConfigLike;
+  readonly datapiStats?:
+    | Pick<
+        MeteoraPoolStats,
+        | "tokenXVerified"
+        | "tokenYVerified"
+        | "tokenXFreezeAuthorityDisabled"
+        | "tokenYFreezeAuthorityDisabled"
+      >
+    | null
+    | undefined;
+  readonly oorState?: string | null | undefined;
+  readonly rangeHalfWidthBins?: number | null | undefined;
+  readonly cooldownActive?: boolean | undefined;
+  readonly recentPoolLossStreak?: number | undefined;
+  readonly exitImpactPct?: number | null | undefined;
 }
 
-/** Single SystemOne consult + cache store under the regime key. Shared by the
- *  shadow path (observability) and the ENTER-slot fresh re-consult (the
- *  validated halve gate). Returns null on any failure (fail-open). */
+/** Single SystemOne consult + cache store under the coarse regime key.
+ *  Returns null on transport/parse failure; failed verdicts are negative
+ *  cached (short TTL) and NEVER stored as ok:true. */
 export function fetchSystemOneVerdict(
   input: SystemOneFetchInput,
 ): Effect.Effect<SystemOneJudgments | null, never> {
+  const state = buildSystemOneShadowState({
+    poolAddress: input.poolAddress,
+    pool: input.pool,
+    metrics: input.metrics,
+    volatilityStddev: input.volatilityStddev,
+    netDriftBins: input.netDriftBins,
+    recentBinCount: input.recentBinCount,
+    datapiStats: input.datapiStats,
+    oorState: input.oorState,
+    rangeHalfWidthBins: input.rangeHalfWidthBins,
+    cooldownActive: input.cooldownActive,
+    recentPoolLossStreak: input.recentPoolLossStreak,
+    exitImpactPct: input.exitImpactPct,
+  });
+  const target = resolveSystemOneTarget(input.systemOneConfig);
+  const cacheKey = systemOneCacheKeyForPool({
+    config: input.systemOneConfig,
+    pool: input.pool,
+    metrics: input.metrics,
+    netDriftBins: input.netDriftBins,
+    volatilityStddev: input.volatilityStddev,
+    oorState: input.oorState ?? null,
+  });
   return Effect.promise(() =>
-    consultSystemOneJudgments(
-      buildSystemOneShadowState({
-        poolAddress: input.poolAddress,
-        pool: input.pool,
-        metrics: input.metrics,
-        volatilityStddev: input.volatilityStddev,
-        netDriftBins: input.netDriftBins,
-        recentBinCount: input.recentBinCount,
-      }),
-      {
-        systemOneEnabled: true,
-        cloudflareAccountId: input.cloudflareAccountId,
-        cloudflareApiToken: input.cloudflareApiToken,
-        systemOneTimeoutMs: input.systemOneTimeoutMs,
-      },
-    ),
+    consultSystemOneJudgments(state, {
+      ...input.systemOneConfig,
+      systemOneEnabled: true,
+    }),
   ).pipe(
     Effect.catch(() => Effect.succeed(null)),
     Effect.map((judgments) => {
       if (judgments === null) return null;
       if (!judgments.ok) {
-        logger.info("SystemOne shadow consult skipped/failed", {
-          pool: input.poolAddress,
-          failure: judgments.failure ?? "error",
-        });
-        return null;
+        if (
+          shouldLogSystemOneFailure(`fresh:${input.poolAddress}:${judgments.failure ?? "error"}`)
+        ) {
+          logger.info("SystemOne shadow consult skipped/failed", {
+            pool: input.poolAddress,
+            provider: target.provider,
+            model: target.model,
+            failure: judgments.failure ?? "error",
+          });
+        }
+        systemOneStoreVerdict(cacheKey, judgments);
+        return judgments;
       }
-      systemOneStoreVerdict(
-        systemOneCacheKey(
-          input.poolAddress,
-          input.pool.statsSource,
-          input.netDriftBins,
-          input.pool.activeBinId,
-        ),
-        judgments,
-      );
+      systemOneStoreVerdict(cacheKey, judgments);
       return judgments;
     }),
   );
@@ -1060,9 +1173,22 @@ export interface NormalEnterSizeInput {
   readonly paperTrading: boolean | undefined;
   readonly halveEnabled: boolean | undefined;
   readonly threshold: number;
-  readonly cloudflareAccountId: string | undefined;
-  readonly cloudflareApiToken: string | undefined;
-  readonly systemOneTimeoutMs: number | undefined;
+  readonly systemOneConfig: SystemOneConfigLike;
+  readonly datapiStats?:
+    | Pick<
+        MeteoraPoolStats,
+        | "tokenXVerified"
+        | "tokenYVerified"
+        | "tokenXFreezeAuthorityDisabled"
+        | "tokenYFreezeAuthorityDisabled"
+      >
+    | null
+    | undefined;
+  readonly oorState?: string | null | undefined;
+  readonly rangeHalfWidthBins?: number | null | undefined;
+  readonly cooldownActive?: boolean | undefined;
+  readonly recentPoolLossStreak?: number | undefined;
+  readonly exitImpactPct?: number | null | undefined;
   /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
   readonly minSizeUsd?: number | undefined;
   readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
@@ -1073,19 +1199,32 @@ export interface NormalEnterSize {
   readonly positionSizeUsd: number;
   readonly halved: boolean;
   readonly stress: number;
+  readonly judgments: SystemOneJudgments | null;
+  readonly consultedFresh: boolean;
+  /** Failed fresh re-consult verdict (kept for persistence, never sized the entry). */
+  readonly failedRefreshJudgments: SystemOneJudgments | null;
 }
 
 /** Normal-lane ENTER sizing: expected-profit on the FULL size (null = blocked),
- *  then the paper-only SystemOne stress halve with a fresh re-consult when the
- *  shadow verdict came from cache. Pure sequencing — the validated halve
- *  keeps today's inputs while the shadow path rides the TTL cache. */
+ *  then the paper-only SystemOne stress halve. Fresh re-consult ONLY when
+ *  paperTrading === true && halveEnabled === true — pure shadow mode and live
+ *  mode never spend an extra call. */
 export function resolveNormalEnterSize(
   input: NormalEnterSizeInput,
 ): Effect.Effect<NormalEnterSize | null, never> {
+  // oxlint-disable-next-line complexity -- expected-profit + cached/fresh re-consult + halve sequence.
   return Effect.gen(function* () {
     if (yield* input.checkExpectedProfit(input.fullSizeUsd)) return null;
     let halveJudgments = input.systemOneJudgments;
-    if (input.systemOneConsult.fromCache && input.systemOneJudgments !== null) {
+    let consultedFresh = false;
+    let failedRefreshJudgments: SystemOneJudgments | null = null;
+    const reconsultAllowed =
+      input.paperTrading === true &&
+      input.halveEnabled === true &&
+      input.systemOneConsult.fromCache &&
+      input.systemOneJudgments !== null &&
+      input.systemOneJudgments.ok;
+    if (reconsultAllowed) {
       const fresh = yield* fetchSystemOneVerdict({
         poolAddress: input.poolAddress,
         pool: input.pool,
@@ -1093,11 +1232,22 @@ export function resolveNormalEnterSize(
         volatilityStddev: input.volatilityStddev,
         netDriftBins: input.netDriftBins,
         recentBinCount: input.recentBinCount,
-        cloudflareAccountId: input.cloudflareAccountId,
-        cloudflareApiToken: input.cloudflareApiToken,
-        systemOneTimeoutMs: input.systemOneTimeoutMs,
+        systemOneConfig: input.systemOneConfig,
+        datapiStats: input.datapiStats,
+        oorState: input.oorState,
+        rangeHalfWidthBins: input.rangeHalfWidthBins,
+        cooldownActive: input.cooldownActive,
+        recentPoolLossStreak: input.recentPoolLossStreak,
+        exitImpactPct: input.exitImpactPct,
       });
-      if (fresh !== null) halveJudgments = fresh;
+      if (fresh !== null) {
+        if (fresh.ok) {
+          halveJudgments = fresh;
+          consultedFresh = true;
+        } else {
+          failedRefreshJudgments = fresh;
+        }
+      }
     }
     const halve = resolveSystemOneStressHalve({
       paperTrading: input.paperTrading,
@@ -1111,8 +1261,106 @@ export function resolveNormalEnterSize(
       positionSizeUsd: halve.positionSizeUsd,
       halved: halve.halved,
       stress: halveJudgments?.regimeStressNoul ?? 0,
+      judgments: halveJudgments,
+      consultedFresh,
+      failedRefreshJudgments,
     };
   });
+}
+
+interface SystemOneVerdictPersistInput {
+  readonly db: DbApi;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly statsSource: string | null;
+  readonly feesMeasured: boolean;
+  readonly fromCache: boolean;
+  readonly cacheAgeMs: number | null;
+  readonly judgments: SystemOneJudgments;
+  readonly halveApplied: boolean;
+  readonly threshold: number;
+}
+
+/** Persist one fresh/cached System One verdict row (fail-open; zero writes when
+ *  System One is inactive because callers only reach this with a verdict). */
+function persistSystemOneVerdict(
+  input: SystemOneVerdictPersistInput,
+  config: SystemOneConfigLike,
+): Effect.Effect<number | null, never> {
+  const save = input.db.saveSystemOneVerdict;
+  if (save === undefined) return Effect.succeed(null);
+  const target = resolveSystemOneTarget(config);
+  return save({
+    timestamp: Date.now(),
+    cycleId: input.cycleId,
+    poolAddress: input.poolAddress,
+    positionId: null,
+    provider: target.provider,
+    model: target.model,
+    contractVersion: SYSTEMONE_CONTRACT_VERSION,
+    statsSource: input.statsSource,
+    feesMeasured: input.feesMeasured,
+    fromCache: input.fromCache,
+    cacheAgeMs: input.cacheAgeMs,
+    judgmentsJson: JSON.stringify(input.judgments),
+    failure: input.judgments.failure,
+    estimatedCostUsd: input.judgments.estimatedCostUsd,
+    halveApplied: input.halveApplied,
+    stressScore: input.judgments.regimeStressNoul,
+    threshold: input.threshold,
+    providerAttempted: input.judgments.providerAttempted,
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
+}
+
+function persistSystemOneGateState(db: DbApi): Effect.Effect<void, never> {
+  if (db.setMetadata == null) return Effect.void;
+  return db
+    .setMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY, serializeSystemOneBreakerState())
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+function hydrateSystemOneGateState(db: DbApi): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const nowMs = Date.now();
+    const getVerdicts = db.getSystemOneVerdicts;
+    if (getVerdicts !== undefined) {
+      const hourCutoff = nowMs - 60 * 60_000;
+      const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+      const sinceMs = Math.min(hourCutoff, dayStart);
+      const records = yield* getVerdicts(sinceMs).pipe(Effect.catch(() => Effect.succeed([])));
+      hydrateSystemOneBudgetFromRecords(records, nowMs);
+    }
+    if (db.getMetadata != null) {
+      const raw = yield* db
+        .getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const parsed = parseSystemOneBreakerState(raw);
+      if (parsed !== null) restoreSystemOneBreakerState(parsed, nowMs);
+    }
+    yield* persistSystemOneGateState(db);
+  });
+}
+
+function stampSystemOneVerdictConsumption(input: {
+  readonly db: DbApi;
+  readonly poolAddress: string;
+  readonly cycleId: string;
+  readonly halveApplied: boolean;
+  readonly stressScore: number | null;
+  readonly threshold: number;
+}): Effect.Effect<void, never> {
+  const update = input.db.updateSystemOneVerdictConsumption;
+  if (update === undefined) return Effect.void;
+  return update({
+    poolAddress: input.poolAddress,
+    cycleId: input.cycleId,
+    halveApplied: input.halveApplied,
+    stressScore: input.stressScore,
+    threshold: input.threshold,
+  }).pipe(
+    Effect.map(() => undefined),
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
 }
 
 // Consume an applied queued proposal only once its outcome is final: after
@@ -12383,6 +12631,20 @@ export const program = Effect.gen(function* () {
         });
       }
       yield* db.runLifecycleMaintenance().pipe(Effect.catch(() => Effect.void));
+      const pruneSystemOne = db.pruneSystemOneVerdicts;
+      if (pruneSystemOne !== undefined) {
+        const systemOneRetentionDays = 90;
+        const systemOneCutoff = nowForPrune - systemOneRetentionDays * 86_400_000;
+        const systemOnePruned = yield* pruneSystemOne(systemOneCutoff).pipe(
+          Effect.catch(() => Effect.succeed(0)),
+        );
+        if (systemOnePruned > 0) {
+          console.info("[systemone-retention] Pruned old System One verdicts", {
+            pruned: systemOnePruned,
+            retentionDays: systemOneRetentionDays,
+          });
+        }
+      }
     });
 
   // ─── Rotation metrics (session-scoped) ─────────────────────────────────
@@ -12391,25 +12653,34 @@ export const program = Effect.gen(function* () {
   // at the end of every cycle so throughput is measurable, not guessed.
   let sessionEntriesExecuted = 0;
   let sessionExitsExecuted = 0;
+  let systemOneGateHydrated = false;
 
   // ─── Scan cycle ────────────────────────────────────────────────────────
 
   /** Once-per-cycle closed-ledger snapshot for the PnL guards (fail-open read). */
   function readClosedLedgerForCycle(): Effect.Effect<
-    Effect.Success<ReturnType<typeof db.getClosedPositions>>,
+    {
+      readonly rows: Effect.Success<ReturnType<typeof db.getClosedPositions>>;
+      readonly available: boolean;
+    },
     never
   > {
     // AX-PERF: the full closed ledger (unbounded history, ~40 cols/row) is
-    // fetched only for the pool-local PnL kill switches, which genuinely
-    // need per-pool history. The rolling halt reads its newest-window
-    // realizations directly in SQL (getRecentClosedRealizations). A read
-    // failure fails open here; it must not prevent existing positions from
-    // reaching EXIT evaluation.
+    // fetched only for the pool-local PnL kill switches and the System One
+    // measured loss-streak input, which genuinely need per-pool history. The
+    // rolling halt reads its newest-window realizations directly in SQL
+    // (getRecentClosedRealizations). A read failure fails open here (and
+    // marks the streak unavailable/unknown); it must not prevent existing
+    // positions from reaching EXIT evaluation.
     const needsClosedLedger =
       (config.poolPnlKillSwitchEnabled ?? false) ||
-      (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
-    if (!needsClosedLedger) return Effect.succeed([]);
-    return db.getClosedPositions().pipe(Effect.catch(() => Effect.succeed([])));
+      (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0 ||
+      config.systemOneEnabled === true;
+    if (!needsClosedLedger) return Effect.succeed({ rows: [], available: false });
+    return db.getClosedPositions().pipe(
+      Effect.map((rows) => ({ rows, available: true })),
+      Effect.catch(() => Effect.succeed({ rows: [], available: false })),
+    );
   }
 
   // ── Regime gate: once-per-cycle herding assessment ──────────────────
@@ -13068,6 +13339,7 @@ export const program = Effect.gen(function* () {
     cycle: AgentCycle,
     idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
+    systemOneLossStreaks: ReadonlyMap<string, number> | null,
   ): Effect.Effect<void, never, EntryPrepService> {
     // AX-X cycle budget: poolsToScan is held-first (buildActiveScanSet), so
     // EXIT-relevant work on open positions runs before the new-candidate
@@ -13127,6 +13399,7 @@ export const program = Effect.gen(function* () {
           cycle,
           idleRedeployCandidates,
           executedExitPools,
+          systemOneLossStreaks,
         ).pipe(
           Effect.catch((err) => {
             cycle.poolsFailed++;
@@ -13431,7 +13704,15 @@ export const program = Effect.gen(function* () {
         if (entry.scanCount < scanCount - 1) poolFeeAprByAddress.delete(addr);
       }
       assessCycleHerding();
-      const closedPositionsForCycle = yield* readClosedLedgerForCycle();
+      if (!systemOneGateHydrated) {
+        systemOneGateHydrated = true;
+        yield* hydrateSystemOneGateState(db);
+      }
+      const closedLedgerForCycle = yield* readClosedLedgerForCycle();
+      const closedPositionsForCycle = closedLedgerForCycle.rows;
+      const systemOneLossStreaks = closedLedgerForCycle.available
+        ? consecutiveLossStreaksByPool(closedPositionsForCycle)
+        : null;
       const cycleRealizedPnlHalted = yield* evaluateCycleRealizedPnlHalt();
       yield* runPoolPnlKillSwitch(closedPositionsForCycle);
 
@@ -13527,7 +13808,12 @@ export const program = Effect.gen(function* () {
       executionFailuresThisCycle = 0;
       cycleWalletPositionHeads = null;
 
-      yield* decidePoolsInCycle(cycle, idleRedeployCandidates, executedExitPools);
+      yield* decidePoolsInCycle(
+        cycle,
+        idleRedeployCandidates,
+        executedExitPools,
+        systemOneLossStreaks,
+      );
 
       yield* finalizeScanCycle(
         cycle,
@@ -15247,6 +15533,7 @@ export const program = Effect.gen(function* () {
       positionIds: readonly string[],
       targetPool: DecisionExecPool,
     ) => Effect.Effect<void, Error>,
+    cycleId: string,
   ): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
       for (const rawDecision of rawDecisions) {
@@ -15295,6 +15582,23 @@ export const program = Effect.gen(function* () {
           execResult.positionIds,
           execResult.targetPool,
         );
+        if (
+          execResult.executed &&
+          decision.action === "ENTER" &&
+          execResult.positionIds.length > 0 &&
+          db.linkSystemOneVerdictsToPosition !== undefined
+        ) {
+          const enteredPositionId = execResult.positionIds[0];
+          if (enteredPositionId !== undefined) {
+            yield* db
+              .linkSystemOneVerdictsToPosition({
+                poolAddress: decision.poolAddress,
+                cycleId: cycleId,
+                positionId: enteredPositionId,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+          }
+        }
         finalDecisions.push(decision);
       }
     });
@@ -15305,6 +15609,7 @@ export const program = Effect.gen(function* () {
     cycle: AgentCycle,
     idleRedeployCandidates: IdleRedeployCandidate[],
     executedExitPools: Set<string>,
+    systemOneLossStreaks: ReadonlyMap<string, number> | null,
   ): Effect.Effect<ReadonlyArray<AgentDecision>, Error, EntryPrepService> =>
     // oxlint-disable-next-line complexity -- decision-loop orchestration intentionally keeps all gates in one ordered effect.
     Effect.gen(function* () {
@@ -15315,6 +15620,8 @@ export const program = Effect.gen(function* () {
         config.solBidResearchEnabled,
         config.paperTrading,
       );
+      const systemOneLossStreak =
+        systemOneLossStreaks === null ? null : (systemOneLossStreaks.get(poolAddress) ?? 0);
       // Issue #232: position maintenance is independent of entry eligibility.
       // The gate phase (pool state + datapi metrics) throws for a pool whose
       // fetch fails — a delisted pool 404s on every cycle — and this generator
@@ -17326,35 +17633,58 @@ export const program = Effect.gen(function* () {
       interface SystemOneConsult {
         readonly judgments: SystemOneJudgments | null;
         readonly fromCache: boolean;
+        readonly cacheAgeMs: number | null;
       }
+      let systemOneOorState: string | null = null;
+      let systemOneCooldownActive = false;
       // Module-scope fetch (below): consult + store under one cache key so
       // the shadow path and the ENTER-slot fresh re-consult share it.
       function runSystemOneShadowLog(): Effect.Effect<SystemOneConsult, never> {
+        // oxlint-disable-next-line complexity -- guard/cache/fetch/persist/disagreement logging sequence.
         return Effect.gen(function* () {
+          const target = resolveSystemOneTarget(config);
           if (
             systemOneShadowSkipped({
-              enabled: config.systemOneEnabled,
-              cloudflareAccountId: config.cloudflareAccountId,
-              cloudflareApiToken: config.cloudflareApiToken,
+              ready: target.ready,
               entryEligible,
               poolExitFired,
               openPositionCount: trackedPositions.size,
               maxOpenPositions: config.maxOpenPositions,
             })
           )
-            return { judgments: null, fromCache: false };
-          const cacheKey = systemOneCacheKey(
-            poolAddress,
-            pool.statsSource,
+            return { judgments: null, fromCache: false, cacheAgeMs: null };
+          systemOneOorState =
+            poolPositions.length === 0
+              ? null
+              : poolPositions.some(
+                    (p) => pool.activeBinId < p.lowerBinId || pool.activeBinId > p.upperBinId,
+                  )
+                ? "out_of_range"
+                : "in_range";
+          const cooldown = yield* db
+            .getPoolCooldown(poolAddress)
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          systemOneCooldownActive = cooldown !== null && cooldown.cooldownUntil > Date.now();
+          const cacheKey = systemOneCacheKeyForPool({
+            config,
+            pool,
+            metrics,
             netDriftBins,
-            pool.activeBinId,
-          );
-          const cached = systemOneCachedVerdict(
+            volatilityStddev,
+            oorState: systemOneOorState,
+          });
+          const cached = systemOneCachedVerdictWithAge(
             cacheKey,
             Date.now(),
             config.systemOneCacheTtlMs ?? 45 * 60_000,
           );
-          if (cached !== null) return { judgments: cached, fromCache: true };
+          if (cached !== null) {
+            return {
+              judgments: cached.judgments,
+              fromCache: true,
+              cacheAgeMs: cached.ageMs,
+            };
+          }
           const heuristic = buildSystemOneShadowHeuristic({
             entryStrategyType: config.entryStrategyType,
             volatilityStddev,
@@ -17369,14 +17699,37 @@ export const program = Effect.gen(function* () {
             volatilityStddev,
             netDriftBins,
             recentBinCount: recentBins.length,
-            cloudflareAccountId: config.cloudflareAccountId,
-            cloudflareApiToken: config.cloudflareApiToken,
-            systemOneTimeoutMs: config.systemOneTimeoutMs,
+            systemOneConfig: config,
+            datapiStats,
+            oorState: systemOneOorState,
+            rangeHalfWidthBins: rangeHalfWidth,
+            cooldownActive: systemOneCooldownActive,
+            recentPoolLossStreak: systemOneLossStreak ?? undefined,
+            exitImpactPct: null,
           });
-          if (judgments === null) return { judgments: null, fromCache: false };
+          yield* persistSystemOneGateState(db);
+          if (judgments === null) return { judgments: null, fromCache: false, cacheAgeMs: null };
+          yield* persistSystemOneVerdict(
+            {
+              db,
+              cycleId,
+              poolAddress,
+              statsSource: pool.statsSource ?? null,
+              feesMeasured: hasMeasuredFees(metrics),
+              fromCache: false,
+              cacheAgeMs: null,
+              judgments,
+              halveApplied: false,
+              threshold: config.systemOneStressHalveThreshold ?? 0.35,
+            },
+            config,
+          );
+          if (!judgments.ok) {
+            return { judgments, fromCache: false, cacheAgeMs: null };
+          }
           const disagrees = systemOneShadowDisagrees(judgments, heuristic);
           logSystemOneShadowVerdict(poolAddress, judgments, heuristic, metrics, disagrees);
-          if (!disagrees) return { judgments, fromCache: false };
+          if (!disagrees) return { judgments, fromCache: false, cacheAgeMs: null };
           yield* memory
             .upsert({
               category: "pattern",
@@ -17384,7 +17737,7 @@ export const program = Effect.gen(function* () {
               poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
-          return { judgments, fromCache: false };
+          return { judgments, fromCache: false, cacheAgeMs: null };
         });
       }
 
@@ -20991,6 +21344,7 @@ export const program = Effect.gen(function* () {
             });
           }
 
+          // oxlint-disable-next-line complexity -- normal-lane ENTER gate chain + System One consumption persistence.
           return Effect.gen(function* () {
             tpRearmPlan = yield* loadTpRearmPlan();
             if (yield* checkNormalLaneCap()) return true;
@@ -21256,13 +21610,80 @@ export const program = Effect.gen(function* () {
                 paperTrading: config.paperTrading,
                 halveEnabled: config.systemOneStressHalveEnabled,
                 threshold: config.systemOneStressHalveThreshold ?? 0.35,
-                cloudflareAccountId: config.cloudflareAccountId,
-                cloudflareApiToken: config.cloudflareApiToken,
-                systemOneTimeoutMs: config.systemOneTimeoutMs,
+                systemOneConfig: config,
+                datapiStats,
+                oorState: systemOneOorState,
+                rangeHalfWidthBins: rangeHalfWidth,
+                cooldownActive: systemOneCooldownActive,
+                recentPoolLossStreak: systemOneLossStreak ?? undefined,
+                exitImpactPct: null,
                 minSizeUsd: entrySizeFloorUsd,
                 checkExpectedProfit,
               });
+              yield* persistSystemOneGateState(db);
               if (enterSize === null) return true;
+              const systemOneThreshold = config.systemOneStressHalveThreshold ?? 0.35;
+              if (enterSize.failedRefreshJudgments !== null) {
+                yield* persistSystemOneVerdict(
+                  {
+                    db,
+                    cycleId,
+                    poolAddress,
+                    statsSource: pool.statsSource ?? null,
+                    feesMeasured: hasMeasuredFees(metrics),
+                    fromCache: false,
+                    cacheAgeMs: null,
+                    judgments: enterSize.failedRefreshJudgments,
+                    halveApplied: false,
+                    threshold: systemOneThreshold,
+                  },
+                  config,
+                );
+              }
+              if (enterSize.judgments !== null) {
+                if (enterSize.consultedFresh) {
+                  yield* persistSystemOneVerdict(
+                    {
+                      db,
+                      cycleId,
+                      poolAddress,
+                      statsSource: pool.statsSource ?? null,
+                      feesMeasured: hasMeasuredFees(metrics),
+                      fromCache: false,
+                      cacheAgeMs: null,
+                      judgments: enterSize.judgments,
+                      halveApplied: enterSize.halved,
+                      threshold: systemOneThreshold,
+                    },
+                    config,
+                  );
+                } else if (systemOneConsult.fromCache) {
+                  yield* persistSystemOneVerdict(
+                    {
+                      db,
+                      cycleId,
+                      poolAddress,
+                      statsSource: pool.statsSource ?? null,
+                      feesMeasured: hasMeasuredFees(metrics),
+                      fromCache: true,
+                      cacheAgeMs: systemOneConsult.cacheAgeMs,
+                      judgments: enterSize.judgments,
+                      halveApplied: enterSize.halved,
+                      threshold: systemOneThreshold,
+                    },
+                    config,
+                  );
+                } else {
+                  yield* stampSystemOneVerdictConsumption({
+                    db,
+                    poolAddress,
+                    cycleId,
+                    halveApplied: enterSize.halved,
+                    stressScore: enterSize.judgments?.regimeStressNoul ?? null,
+                    threshold: systemOneThreshold,
+                  });
+                }
+              }
               const positionSizeUsd = enterSize.positionSizeUsd;
               // Halved sizes carry the [systemone-stress-halve] reasoning tag below —
               // no separate log branch (keeps the generator under the
@@ -23309,6 +23730,7 @@ export const program = Effect.gen(function* () {
         refreshPostExecutionWallet,
         recordPostExecutionAudit,
         updatePostExecutionBookkeeping,
+        cycleId,
       );
       // Stored drawdown must reflect post-execution equity: an empty-reap
       // baseline correction or a live close can change both baseline and

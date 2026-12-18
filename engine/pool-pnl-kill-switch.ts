@@ -93,6 +93,46 @@ function knownRealized(observation: PoolPnlObservation): number | null {
 }
 
 /**
+ * Measured consecutive priced-losing-close streak for one pool, newest-first.
+ * Unknown/NULL closes are skipped (neither count nor break); a priced non-loss
+ * (win or flat ≥ 0) ends the streak. Returns 0 when no losing close leads the
+ * pool's known history.
+ */
+export function consecutiveLossStreakForPool(
+  observations: ReadonlyArray<PoolPnlObservation>,
+  poolAddress: string,
+): number {
+  let streak = 0;
+  for (const observation of observations) {
+    if (observation.poolAddress !== poolAddress) continue;
+    const realized = knownRealized(observation);
+    if (realized === null) continue;
+    if (realized >= 0) break;
+    streak += 1;
+  }
+  return streak;
+}
+
+/** Batch form of consecutiveLossStreakForPool for a newest-first ledger. */
+export function consecutiveLossStreaksByPool(
+  observations: ReadonlyArray<PoolPnlObservation>,
+): ReadonlyMap<string, number> {
+  const streaks = new Map<string, number>();
+  const finished = new Set<string>();
+  for (const observation of observations) {
+    if (finished.has(observation.poolAddress)) continue;
+    const realized = knownRealized(observation);
+    if (realized === null) continue;
+    if (realized >= 0) {
+      finished.add(observation.poolAddress);
+      continue;
+    }
+    streaks.set(observation.poolAddress, (streaks.get(observation.poolAddress) ?? 0) + 1);
+  }
+  return streaks;
+}
+
+/**
  * AX-X per-pool consecutive-loss breaker (separate counter from the
  * trailing-sum trip above; same newest-first observation order and the
  * same valued-only invariant). Unknown/non-finite realized values are

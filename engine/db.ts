@@ -1665,6 +1665,52 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // System One verdict persistence + outcome linkage: every fresh verdict
+    // and every verdict consumed by an ENTER/halve lands here (from_cache
+    // distinguishes cached consumption), linked to positions.position_id when
+    // an ENTER executes so `prism systemone report` can compute Brier scores
+    // and expectancy lift against closed realized PnL.
+    version: 47,
+    name: "systemone_verdicts",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS systemone_verdicts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          timestamp INTEGER NOT NULL,
+          cycle_id TEXT,
+          pool_address TEXT NOT NULL,
+          position_id TEXT,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          contract_version TEXT NOT NULL,
+          stats_source TEXT,
+          fees_measured INTEGER NOT NULL DEFAULT 0,
+          from_cache INTEGER NOT NULL DEFAULT 0,
+          cache_age_ms INTEGER,
+          judgments_json TEXT,
+          failure TEXT,
+          estimated_cost_usd REAL,
+          halve_applied INTEGER NOT NULL DEFAULT 0,
+          stress_score REAL,
+          threshold REAL,
+          provider_attempted INTEGER NOT NULL DEFAULT 1
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_pool_time
+          ON systemone_verdicts(pool_address, timestamp);
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_position
+          ON systemone_verdicts(position_id);
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_timestamp
+          ON systemone_verdicts(timestamp);
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

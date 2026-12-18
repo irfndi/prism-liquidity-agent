@@ -56,6 +56,8 @@ function baseConfig(): AppConfig {
     idleRedeployThresholdUsd: 500,
     idleRedeployMaxSizeUsd: 2_000,
     systemOneEnabled: false,
+    systemOneProvider: "cloudflare-workers-ai",
+    systemOneModel: "clef-2",
     systemOneTimeoutMs: 10_000,
     systemOneCacheTtlMs: 2_700_000,
     systemOneStressHalveEnabled: false,
@@ -242,6 +244,32 @@ describe("parseDbConfigValue", () => {
     expect(applied.systemOneCacheTtlMs).toBe(60_000);
     expect(applied.agentProposalMode).toBe("supervised");
     expect(applied.agentProposalStaleMs).toBe(600_000);
+  });
+
+  it("resolves the provider-default model after a DB provider override", () => {
+    const base = baseConfig();
+    const applied = applyDbConfigOverrides(
+      base,
+      new Map([[dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"]]),
+    );
+    expect(applied.systemOneProvider).toBe("gemini-decisions");
+    expect(applied.systemOneModel).toBe("gemini-decision-2");
+
+    const explicitBase = { ...baseConfig(), systemOneModel: "custom-model" };
+    const explicitApplied = applyDbConfigOverrides(
+      explicitBase,
+      new Map([[dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"]]),
+    );
+    expect(explicitApplied.systemOneModel).toBe("custom-model");
+
+    const dbModelApplied = applyDbConfigOverrides(
+      base,
+      new Map([
+        [dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"],
+        [dbConfigKey("SYSTEMONE_MODEL"), "custom-db-model"],
+      ]),
+    );
+    expect(dbModelApplied.systemOneModel).toBe("custom-db-model");
   });
 });
 

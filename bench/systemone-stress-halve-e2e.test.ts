@@ -1,3 +1,4 @@
+// oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
 /**
  * System One stress-halve PROGRAM wiring E2E.
  *
@@ -44,9 +45,17 @@ function workersAiResponse(stress: number | null, ok = true): Response {
         model: "clef-2",
         answers: {
           deposit_pick: { type: "choice", choice: "curve", confidence: 0.9 },
+          deposit_shape_clear: { type: "noul", noul: 0.8 },
           toxic_flow: { type: "noul", noul: 0.05 },
           recovery_hold: { type: "noul", noul: 0.8 },
-          regime_stress: { type: "noul", noul: stress },
+          oor_mean_revert: { type: "noul", noul: 0.7 },
+          drain_risk: { type: "noul", noul: stress },
+          wash_manipulation: { type: "noul", noul: 0 },
+          spike_exhaustion: { type: "noul", noul: 0 },
+          rotation_worth_churn: { type: "noul", noul: 0.2 },
+          token_legit_ambiguous: { type: "noul", noul: 0.7 },
+          proposal_sanity: { type: "noul", noul: 0.8 },
+          alert_severity: { type: "choice", choice: "info" },
         },
       },
     }),

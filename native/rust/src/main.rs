@@ -1967,11 +1967,11 @@ mod lean {
 /// - `SCAN_INTERVAL_MS`: default 600_000, fail-closed outside [10_000, 3_600_000].
 /// - `SQLITE_DB_PATH` (canonical; legacy `SQLITE_PATH` fallback): default `prism.db`.
 /// - `PAPER_PORTFOLIO_USD`: default 10_000, fail-closed below 1.
-/// - `HELIUS_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
-///   `SYSTEMONE_TIMEOUT_MS`: passthrough only — read from env, never logged;
-///   startup reports set/unset at most. The System One endpoint is derived
-///   from `CLOUDFLARE_ACCOUNT_ID` (Cloudflare Clef-2 Workers AI REST).
+/// - `HELIUS_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`:
+///   passthrough only — read from env, never logged; startup reports set/unset
+///   at most.
 /// - `SYSTEMONE_ENABLED`, `LEAN_BIN` (default `prism-kernels`): as before.
+///   System One is TS-owned; prismd makes no per-tick consult.
 ///
 /// Absent = documented default; present-but-garbage = `Err` (fail-closed:
 /// `main` exits non-zero rather than shadowing with a guessed value).
@@ -2173,7 +2173,6 @@ mod config {
         pub systemone_enabled: bool,
         pub cloudflare_account_id: String,
         pub cloudflare_api_token: String,
-        pub systemone_timeout_ms: u64,
         pub lean_bin: String,
         pub min_yield_exit_age_ms: i64,
         pub paper_trading: bool,
@@ -2312,22 +2311,6 @@ mod config {
     /// `CLOUDFLARE_API_TOKEN`); absent/blank resolves to empty = no credentials.
     pub fn parse_cloudflare_credential(raw: Option<&str>) -> String {
         raw.map(str::trim).unwrap_or_default().to_string()
-    }
-
-    /// Mirrors engine/config-service.ts validatedNumber("SYSTEMONE_TIMEOUT_MS", 1_000, 10_000, 60_000).
-    pub fn parse_systemone_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
-        let Some(value) = raw else {
-            return Ok(10_000);
-        };
-        let parsed: u64 = value
-            .trim()
-            .parse()
-            .map_err(|_| format!("SYSTEMONE_TIMEOUT_MS={value:?} is not a number"))?;
-        if (1_000..=60_000).contains(&parsed) {
-            Ok(parsed)
-        } else {
-            Err("SYSTEMONE_TIMEOUT_MS must be between 1000 and 60000".into())
-        }
     }
 
     /// `PAPER_TRADING`: true unless explicitly set to a recognized false
@@ -3244,9 +3227,6 @@ mod config {
                 cloudflare_api_token: parse_cloudflare_credential(
                     env::var("CLOUDFLARE_API_TOKEN").ok().as_deref(),
                 ),
-                systemone_timeout_ms: parse_systemone_timeout_ms(
-                    env::var("SYSTEMONE_TIMEOUT_MS").ok().as_deref(),
-                )?,
                 lean_bin: env::var("LEAN_BIN").unwrap_or_else(|_| "prism-kernels".into()),
                 min_yield_exit_age_ms: parse_min_yield_exit_age_ms(
                     env::var("MIN_YIELD_EXIT_AGE_MS").ok().as_deref(),
@@ -3400,265 +3380,6 @@ mod config {
                 )?,
                 ticks: None,
             })
-        }
-    }
-}
-
-/// System One advisory client (Cloudflare Clef-2 via Workers AI REST).
-/// Shadow-only: every failure collapses to `None`, and no score can veto
-/// ENTER or EXIT. Mirrors `engine/systemone-service.ts`: endpoint derived
-/// from the Cloudflare account id, Bearer token auth, and the REST
-/// `{result:{answers}}` envelope (direct `{answers}` also accepted).
-mod systemone {
-    use serde_json::{json, Value};
-    use std::time::Duration;
-
-    /// Clef-2 model id, mirroring `SYSTEMONE_MODEL` in engine/systemone-service.ts.
-    pub const SYSTEMONE_MODEL: &str = "clef-2";
-
-    /// Workers AI REST endpoint for Clef-2, mirroring `systemOneEndpoint` in TS.
-    pub fn systemone_endpoint(account_id: &str) -> String {
-        format!(
-            "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/@cf/cloudflare/{SYSTEMONE_MODEL}",
-            account_id.trim()
-        )
-    }
-
-    /// Advisory score consult: `Some(score)` in [0,1], or `None` = no opinion.
-    pub trait SystemOneClient {
-        fn consult(&self, positions: i64) -> Option<f64>;
-    }
-
-    pub struct HttpSystemOne {
-        enabled: bool,
-        endpoint: String,
-        api_token: String,
-        max_positions: i64,
-        timeout: Duration,
-    }
-
-    impl HttpSystemOne {
-        /// Build from Cloudflare credentials; the endpoint is derived from
-        /// `account_id`. Missing credentials (blank account id or token)
-        /// leave the client disabled — `consult` is a no-op `None`, never HTTP.
-        pub fn new(
-            enabled: bool,
-            account_id: &str,
-            api_token: &str,
-            timeout_ms: u64,
-            max_positions: i64,
-        ) -> Self {
-            let endpoint = if account_id.trim().is_empty() {
-                String::new()
-            } else {
-                systemone_endpoint(account_id)
-            };
-            Self::with_endpoint(enabled, &endpoint, api_token, timeout_ms, max_positions)
-        }
-
-        /// Build against an explicit endpoint (loopback test stubs, mirroring
-        /// the TS injectable-fetch seam). Same credential gating as `new`.
-        pub fn with_endpoint(
-            enabled: bool,
-            endpoint: &str,
-            api_token: &str,
-            timeout_ms: u64,
-            max_positions: i64,
-        ) -> Self {
-            Self {
-                enabled,
-                endpoint: endpoint.trim().to_string(),
-                api_token: api_token.trim().to_string(),
-                max_positions,
-                timeout: Duration::from_millis(timeout_ms),
-            }
-        }
-    }
-
-    fn stress_score(body: Value) -> Option<f64> {
-        // Workers AI REST wraps the model output in `result`; the binding
-        // returns it directly. Accept both envelopes (TS parseSystemOneBody).
-        let result = body
-            .get("result")
-            .filter(|value| value.is_object())
-            .unwrap_or(&body);
-        let answers = result.get("answers")?.as_object()?;
-        let answer = answers.get("regime_stress")?.as_object()?;
-        let score = answer.get("noul")?.as_f64()?;
-        (score.is_finite() && (0.0..=1.0).contains(&score)).then_some(score)
-    }
-
-    impl SystemOneClient for HttpSystemOne {
-        fn consult(&self, positions: i64) -> Option<f64> {
-            if !self.enabled
-                || self.api_token.is_empty()
-                || self.endpoint.is_empty()
-                || positions >= self.max_positions
-            {
-                return None;
-            }
-            let client = crate::shared_http_client().ok()?;
-            // Same four questions/criteria as engine/systemone-service.ts.
-            // The Rust shadow only has portfolio-level state to send and
-            // consumes the regime_stress noul, exactly as before.
-            let body = json!({
-                "model": SYSTEMONE_MODEL,
-                "state": { "portfolio": { "openPositions": positions } },
-                "questions": {
-                    "deposit_pick": {
-                        "type": "choice",
-                        "instructions": "Which DLMM deposit distribution best fits this pool regime?",
-                        "criteria": {
-                            "spot": "Uniform distribution; high-volatility chop or no clear trend",
-                            "curve": "Concentrated around the active bin; calm/mean-reverting",
-                            "bidask": "Edge-weighted; dominant directional trend",
-                        },
-                    },
-                    "toxic_flow": {
-                        "type": "noul",
-                        "instructions": "Is current volume toxic directional flow LPs should avoid (rather than organic fee-rich trading)?",
-                    },
-                    "recovery_hold": {
-                        "type": "noul",
-                        "instructions": "If out of range, is near-term mean reversion back into range likely enough to hold rather than rebalance?",
-                    },
-                    "regime_stress": {
-                        "type": "noul",
-                        "instructions": "Is this pool in systemic stress (manipulation, drain, spike shape) where new capital should pause?",
-                    },
-                }
-            });
-            let response = client
-                .post(&self.endpoint)
-                .timeout(self.timeout)
-                .bearer_auth(&self.api_token)
-                .json(&body)
-                .send()
-                .ok()?;
-            if !response.status().is_success() {
-                return None;
-            }
-            stress_score(response.json().ok()?)
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::thread;
-
-        fn serve_once(status: &str, body: &str) -> String {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-            let address = listener.local_addr().expect("address");
-            let status = status.to_string();
-            let body = body.to_string();
-            thread::spawn(move || {
-                let (mut socket, _) = listener.accept().expect("accept");
-                let mut request = [0u8; 4096];
-                let read = socket.read(&mut request).expect("read");
-                let request = String::from_utf8_lossy(&request[..read]);
-                assert!(request.starts_with("POST "));
-                assert!(request
-                    .to_lowercase()
-                    .contains("authorization: bearer secret"));
-                let content_length = request
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(0);
-                let header_end = request.find("\r\n\r\n").expect("header end");
-                let received = request.len() - header_end - 4;
-                let mut full_request = request.into_owned();
-                if received < content_length {
-                    let mut remaining = vec![0u8; content_length - received];
-                    socket.read_exact(&mut remaining).expect("read body");
-                    full_request.push_str(&String::from_utf8_lossy(&remaining));
-                }
-                // Clef-2 body: model id + the four-question set (TS parity).
-                assert!(full_request.contains("\"clef-2\""), "body: {full_request}");
-                assert!(
-                    full_request.contains("deposit_pick"),
-                    "body: {full_request}"
-                );
-                assert!(full_request.contains("toxic_flow"), "body: {full_request}");
-                assert!(
-                    full_request.contains("recovery_hold"),
-                    "body: {full_request}"
-                );
-                assert!(
-                    full_request.contains("regime_stress"),
-                    "body: {full_request}"
-                );
-                write!(
-                    socket,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .expect("write");
-            });
-            format!("http://{}", address)
-        }
-
-        #[test]
-        fn http_consult_parses_rest_envelope_and_fails_open() {
-            // Workers AI REST envelope: {result:{answers:{...}}}
-            let url = serve_once(
-                "200 OK",
-                r#"{"result":{"answers":{"regime_stress":{"noul":0.72}}}}"#,
-            );
-            let client = HttpSystemOne::with_endpoint(true, &url, "secret", 1_000, 3);
-            assert_eq!(client.consult(1), Some(0.72));
-            assert_eq!(client.consult(3), None);
-
-            // Direct envelope (no result wrapper) still parses.
-            let url = serve_once("200 OK", r#"{"answers":{"regime_stress":{"noul":0.5}}}"#);
-            let client = HttpSystemOne::with_endpoint(true, &url, "secret", 1_000, 3);
-            assert_eq!(client.consult(1), Some(0.5));
-
-            let invalid = serve_once(
-                "200 OK",
-                r#"{"result":{"answers":{"regime_stress":{"noul":2}}}}"#,
-            );
-            let client = HttpSystemOne::with_endpoint(true, &invalid, "secret", 1_000, 3);
-            assert_eq!(client.consult(1), None);
-
-            let limited = serve_once("429 Too Many Requests", "{}");
-            let client = HttpSystemOne::with_endpoint(true, &limited, "secret", 1_000, 3);
-            assert_eq!(client.consult(1), None);
-        }
-
-        #[test]
-        fn endpoint_derives_from_account_id() {
-            assert_eq!(
-                systemone_endpoint("acct123"),
-                "https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/cloudflare/clef-2"
-            );
-            assert_eq!(
-                systemone_endpoint("  acct123  "),
-                systemone_endpoint("acct123")
-            );
-        }
-
-        #[test]
-        fn disabled_or_missing_credentials_never_calls_http() {
-            // Disabled flag.
-            let client = HttpSystemOne::new(false, "acct", "secret", 10, 3);
-            assert_eq!(client.consult(1), None);
-            // Missing account id (endpoint cannot be derived).
-            let client = HttpSystemOne::new(true, "", "secret", 10, 3);
-            assert_eq!(client.consult(1), None);
-            // Missing API token.
-            let client = HttpSystemOne::new(true, "acct", "", 10, 3);
-            assert_eq!(client.consult(1), None);
-            // Blank-whitespace credentials trim to missing.
-            let client = HttpSystemOne::new(true, "  ", "  ", 10, 3);
-            assert_eq!(client.consult(1), None);
         }
     }
 }
@@ -4623,20 +4344,13 @@ fn fee_il_shadows_capped(
 }
 
 fn tick(cfg: &config::Config, n: u64) {
-    use crate::systemone::SystemOneClient;
     let count = positions_count(&cfg.sqlite_path);
-    // System One soft consult. Full-book and disabled/missing-credential cases skip HTTP.
-    let systemone: Option<f64> = systemone::HttpSystemOne::new(
-        cfg.systemone_enabled,
-        &cfg.cloudflare_account_id,
-        &cfg.cloudflare_api_token,
-        cfg.systemone_timeout_ms,
-        cfg.max_open_positions,
-    )
-    .consult(count);
+    // System One is owned by the TS engine until Rust shares the versioned
+    // systemone-contract.ts contract; no blocking per-tick HTTP call here
+    // (the old call sent empty portfolio-only state with no pool data).
     // EXIT path stays ungated regardless of soft signals.
     debug_assert!(exit_approved());
-    println!("[prismd] tick={n} positions={count} systemone={systemone:?} exit_free=true");
+    println!("[prismd] tick={n} positions={count} systemone=ts-owned exit_free=true");
     // Rolling-PnL halt shadow (gate 2a): computed ONCE per tick from the
     // closed-position ledger like TS `evaluateCycleRealizedPnlHalt` — while
     // halted, TS pauses every new-capital ENTER (EXIT/REBALANCE stay free).
@@ -8925,21 +8639,6 @@ mod tests {
     }
 
     #[test]
-    fn systemone_timeout_defaults_and_fails_closed() {
-        use super::config::parse_systemone_timeout_ms;
-        // Mirrors validatedNumber("SYSTEMONE_TIMEOUT_MS", 1_000, 10_000, 60_000).
-        assert_eq!(parse_systemone_timeout_ms(None), Ok(10_000));
-        assert_eq!(parse_systemone_timeout_ms(Some("1000")), Ok(1_000)); // min edge
-        assert_eq!(parse_systemone_timeout_ms(Some("60000")), Ok(60_000)); // max edge
-        for bad in ["", "abc", "0", "999", "60001", "-1"] {
-            assert!(
-                parse_systemone_timeout_ms(Some(bad)).is_err(),
-                "systemone timeout {bad:?} must fail closed"
-            );
-        }
-    }
-
-    #[test]
     fn config_garbage_fails_closed() {
         use super::config::*;
         for bad in ["", "abc", "30s", "-1", "0", "9999", "9_999_999"] {
@@ -10554,7 +10253,6 @@ mod tests {
             systemone_enabled: false,
             cloudflare_account_id: String::new(),
             cloudflare_api_token: String::new(),
-            systemone_timeout_ms: 10_000,
             lean_bin: "definitely-not-a-real-binary".to_string(),
             min_yield_exit_age_ms: 43_200_000,
             paper_trading: true,

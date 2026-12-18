@@ -155,6 +155,16 @@ describe("doctor system-one check", () => {
     expect(result.status).toBe("pass");
     expect(result.message).toContain("60000ms");
   });
+
+  it("recognizes bracketed IPv6 loopback endpoints as local", () => {
+    const result = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      SYSTEMONE_PROVIDER: "ollama",
+      SYSTEMONE_MODEL: "custom-decision",
+      SYSTEMONE_BASE_URL: "http://[::1]:11434/v1/chat/completions",
+    });
+    expect(result.status).toBe("pass");
+  });
 });
 
 describe("doctor native-bindings check", () => {

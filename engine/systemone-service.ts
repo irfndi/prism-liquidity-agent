@@ -1,106 +1,100 @@
 /**
- * System One judgment service (Clef-2 decision model) — shadow/advisory only.
+ * System One judgment service — multi-provider, versioned contract, shadow-only.
  *
- * Four narrow judgments, one per existing heuristic gate. Every judgment has
- * a deterministic fallback that the engine keeps using; System One output is
- * logged alongside the fallback for calibration and NEVER drives ENTER/EXIT.
+ * Protocols:
+ * - cloudflare-workers-ai: Clef-2/flash/omni via Workers AI REST
+ * - gemini-decisions: Gemini Decision 1/2 via POST /v1beta/decisions
+ * - systemone-compat: TypeSafe / OpenRouter / Ollama / OpenAI-compatible
  *
- * - depositPick (Choice spot|curve|bidask) ↔ recommendStrategy
- * - toxicFlow (Noul) ↔ checkVolumeAuthenticity / fee-rate outlier
- * - recoveryHold (Noul) ↔ shouldHoldForRecovery
- * - regimeStress (Noul) ↔ regime-gate assessHerding/herdingBlocksEntry
- *
- * Provider: Cloudflare Clef-2 via the Workers AI REST endpoint, called
- * directly from this process (no Worker deployment, no AI Gateway — the
- * direct REST path preserves zero-data-retention). The model's effective
- * cadence is decoupled from the engine scan loop by the verdict cache in
- * systemone-gate.ts (TTL = SYSTEMONE_CACHE_TTL_MS, default 45 min): cycles
- * read cached verdicts, only misses spend input tokens.
- *
- * Pure module (like market-gate.ts / token-risk-service.ts): no Effect
- * Context.Tag, injectable fetchImpl, fail-open (unknown/error → caller keeps
- * its deterministic verdict). Credentials resolve from config, else
- * CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN in env.
+ * Never drives ENTER/EXIT directly and never overrides hard EXITs. Output is
+ * fail-open: any transport/parse/budget failure returns ok:false with a short
+ * failure class; malformed or incomplete answers are "invalid" and never
+ * cached as ok:true. Single-pass multi-pool batching packs candidate pools into
+ * one shared cycle state + namespaced questions, chunked by model limits.
  */
 
-import type { JsonValue } from "./services.js";
 import type { FetchLike } from "./token-risk-service.js";
-import type { EntryStrategySpec } from "./types.js";
-import { systemOneFetch } from "./systemone-gate.js";
+import type { JsonValue } from "./services.js";
+import {
+  SYSTEMONE_CONTRACT_VERSION,
+  SYSTEMONE_POOL_QUESTION_IDS,
+  buildSystemOneBatchRequest,
+  buildSystemOneSingleRequest,
+  disabledJudgments,
+  parseSystemOneBatchJudgments,
+  parseSystemOneJudgmentsAnswers,
+  SYSTEMONE_DISABLED,
+  type SystemOneJudgments,
+  type SystemOnePoolState,
+  type SystemOneQuestionId,
+} from "./systemone-contract.js";
+import {
+  checkSystemOneCallBudget,
+  isSystemOneBreakerOpen,
+  isSystemOneLocalRefusalResponse,
+  recordSystemOneCall,
+  recordSystemOneFailure,
+  recordSystemOneSpend,
+  recordSystemOneSuccess,
+  releaseSystemOneBudgetReservation,
+  systemOneFetch,
+} from "./systemone-gate.js";
+import {
+  chunkSystemOneQuestions,
+  defaultSystemOneModelForProvider,
+  loadModelsDevCapabilities,
+  normalizeSystemOneModelId,
+  normalizeSystemOneProvider,
+  resolveSystemOneModelCapabilities,
+  type ModelsDevCatalog,
+  type SystemOneCapabilityOverrides,
+  type SystemOneModelProfile,
+  type SystemOneProtocol,
+  type SystemOneResolvedCapabilities,
+} from "./systemone-models.js";
+
+export { SYSTEMONE_DISABLED } from "./systemone-contract.js";
+export type { SystemOneJudgments, SystemOnePoolState } from "./systemone-contract.js";
 
 export const SYSTEMONE_MODEL = "clef-2";
 export const SYSTEMONE_DEFAULT_TIMEOUT_MS = 10_000;
 
-export function systemOneEndpoint(accountId: string): string {
-  return `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/cloudflare/${SYSTEMONE_MODEL}`;
+export function systemOneEndpoint(accountId: string, model: string = SYSTEMONE_MODEL): string {
+  const trimmed = model.trim();
+  const modelPath = trimmed.startsWith("@")
+    ? trimmed
+    : `@cf/cloudflare/${trimmed === "" ? SYSTEMONE_MODEL : trimmed}`;
+  return `https://api.cloudflare.com/client/v4/accounts/${accountId.trim()}/ai/run/${modelPath}`;
 }
-
-export interface SystemOnePoolState {
-  readonly poolAddress: string;
-  readonly tokenXSymbol: string;
-  readonly tokenYSymbol: string;
-  readonly tvlUsd: number;
-  readonly volume24hUsd: number;
-  readonly fees24hUsd: number;
-  readonly statsSource: string | undefined;
-  readonly volumeAuthenticityKnown: boolean;
-  readonly feeIlRatioKnown: boolean;
-  readonly binUtilizationKnown: boolean;
-  readonly feeIlRatio: number;
-  readonly volumeAuthenticity: number;
-  readonly binUtilization: number;
-  readonly volatilityStddev: number;
-  readonly netDriftBins: number | null;
-  readonly activeBinId: number;
-  readonly binStep: number;
-}
-
-/** The deposit-distribution Choice answer: distribution + confidence. */
-export interface DepositChoice {
-  readonly distribution: EntryStrategySpec | null;
-  readonly confidence: number | null;
-}
-
-export interface SystemOneJudgments {
-  readonly depositPick: EntryStrategySpec | null;
-  readonly depositConfidence: number | null;
-  readonly toxicFlowNoul: number | null;
-  readonly recoveryHoldNoul: number | null;
-  readonly regimeStressNoul: number | null;
-  /** True when the call succeeded and judgments are usable for logging. */
-  readonly ok: boolean;
-  /** Short failure class for logs: disabled|error|timeout|rate_limited|invalid. */
-  readonly failure: string | null;
-}
+const TEST_ENV = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
 export interface SystemOneConfigLike {
   readonly systemOneEnabled?: boolean | undefined;
+  readonly systemOneProvider?: string | undefined;
+  readonly systemOneModel?: string | undefined;
+  readonly systemOneBaseUrl?: string | undefined;
+  readonly systemOneApiKey?: string | undefined;
+  readonly geminiApiKey?: string | undefined;
   readonly cloudflareAccountId?: string | undefined;
   readonly cloudflareApiToken?: string | undefined;
   readonly systemOneTimeoutMs?: number | undefined;
+  readonly systemOneModelsDevEnabled?: boolean | undefined;
+  readonly systemOneMaxQuestionsPerCall?: number | undefined;
+  readonly systemOneMaxContextTokens?: number | undefined;
+  readonly systemOneMaxCallsPerHour?: number | undefined;
+  readonly systemOneDailyBudgetUsd?: number | undefined;
+  readonly systemOneCacheTtlMs?: number | undefined;
 }
 
-/** Resolved endpoint triple: account-scoped URL + per-attempt timeout. */
-export interface SystemOneEndpoint {
-  readonly url: string;
-  readonly accountId: string;
-  readonly timeoutMs: number;
-}
-
-export const SYSTEMONE_DISABLED: SystemOneJudgments = {
-  depositPick: null,
-  depositConfidence: null,
-  toxicFlowNoul: null,
-  recoveryHoldNoul: null,
-  regimeStressNoul: null,
-  ok: false,
-  failure: "disabled",
-};
-
-/** Minimal env surface for credential resolution (process.env satisfies this). */
 export interface SystemOneEnv {
   readonly CLOUDFLARE_ACCOUNT_ID?: string | undefined;
   readonly CLOUDFLARE_API_TOKEN?: string | undefined;
+  readonly GEMINI_API_KEY?: string | undefined;
+  readonly SYSTEMONE_API_KEY?: string | undefined;
+  readonly SYSTEMONE_PROVIDER?: string | undefined;
+  readonly SYSTEMONE_MODEL?: string | undefined;
+  readonly SYSTEMONE_BASE_URL?: string | undefined;
+  readonly SYSTEMONE_MODELS_DEV_ENABLED?: string | undefined;
   readonly [key: string]: string | undefined;
 }
 
@@ -109,7 +103,7 @@ export interface SystemOneCredentials {
   readonly apiToken: string;
 }
 
-/** Resolve credentials from env: CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN. */
+/** Legacy Cloudflare credential resolver (kept for doctor/tests). */
 export function resolveSystemOneCredentials(env: SystemOneEnv = process.env): SystemOneCredentials {
   return {
     accountId: (env.CLOUDFLARE_ACCOUNT_ID ?? "").trim(),
@@ -117,225 +111,910 @@ export function resolveSystemOneCredentials(env: SystemOneEnv = process.env): Sy
   };
 }
 
+export interface ResolvedSystemOneTarget {
+  readonly enabled: boolean;
+  readonly provider: SystemOneProtocol;
+  readonly protocol: SystemOneProtocol;
+  readonly model: string;
+  readonly baseUrl: string;
+  readonly accountId: string;
+  readonly apiToken: string;
+  readonly apiKey: string;
+  readonly timeoutMs: number;
+  readonly missingCredentials: ReadonlyArray<string>;
+  readonly ready: boolean;
+}
+
+function trimField(configured: string | undefined, env: SystemOneEnv, envKey: string): string {
+  if (configured !== undefined) return configured.trim();
+  return (env[envKey] ?? "").trim();
+}
+
+function envNumberOverride(
+  configured: number | undefined,
+  env: SystemOneEnv,
+  envKey: string,
+): number | undefined {
+  if (configured !== undefined) return configured;
+  const raw = (env[envKey] ?? "").trim();
+  if (raw === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function envBoolDefault(
+  configured: boolean | undefined,
+  env: SystemOneEnv,
+  envKey: string,
+  fallback: boolean,
+): boolean {
+  if (configured !== undefined) return configured;
+  const raw = (env[envKey] ?? "").trim().toLowerCase();
+  if (["1", "true", "yes", "on", "y"].includes(raw)) return true;
+  if (["0", "false", "no", "off", "n"].includes(raw)) return false;
+  return fallback;
+}
+
+// oxlint-disable-next-line complexity -- provider alias + model-family default endpoint mapping.
+function compatDefaultBaseUrl(model: string, rawProviderHint: string): string {
+  const hint = rawProviderHint.trim().toLowerCase().replace(/_/g, "-");
+  const id = normalizeSystemOneModelId(model);
+  if (hint.includes("ollama") || id === "nemotron-3.5-decision" || id.startsWith("ollama")) {
+    return "http://127.0.0.1:11434/v1/chat/completions";
+  }
+  if (hint.includes("typesafe") || id === "jev-1.14") {
+    return "https://api.typesafe.ai/v1/systemone";
+  }
+  if (
+    hint.includes("openrouter") ||
+    id === "gpt-6-luna" ||
+    id.startsWith("glide") ||
+    id.startsWith("subq") ||
+    id.startsWith("drex") ||
+    id.startsWith("perplexity")
+  ) {
+    return "https://openrouter.ai/api/v1/chat/completions";
+  }
+  return "https://api.typesafe.ai/v1/systemone";
+}
+
+function defaultBaseUrl(
+  provider: SystemOneProtocol,
+  model: string,
+  rawProviderHint: string,
+): string {
+  if (provider === "gemini-decisions") return "https://generativelanguage.googleapis.com";
+  if (provider === "systemone-compat") return compatDefaultBaseUrl(model, rawProviderHint);
+  return "";
+}
+
+function isLocalBaseUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+// oxlint-disable-next-line complexity -- provider matrix: credentials/base-url/readiness resolution in one place.
+export function resolveSystemOneTarget(
+  config: SystemOneConfigLike,
+  env: SystemOneEnv = process.env,
+): ResolvedSystemOneTarget {
+  const rawProvider = config.systemOneProvider ?? env.SYSTEMONE_PROVIDER ?? "cloudflare-workers-ai";
+  const provider = normalizeSystemOneProvider(rawProvider);
+  const rawModel = trimField(config.systemOneModel, env, "SYSTEMONE_MODEL");
+  const model = rawModel === "" ? defaultSystemOneModelForProvider(provider) : rawModel;
+  const accountId =
+    config.cloudflareAccountId === undefined
+      ? (env.CLOUDFLARE_ACCOUNT_ID ?? "").trim()
+      : config.cloudflareAccountId.trim();
+  const apiToken =
+    config.cloudflareApiToken === undefined
+      ? (env.CLOUDFLARE_API_TOKEN ?? "").trim()
+      : config.cloudflareApiToken.trim();
+  const genericKey = trimField(config.systemOneApiKey, env, "SYSTEMONE_API_KEY");
+  const geminiKey =
+    config.geminiApiKey === undefined
+      ? (env.GEMINI_API_KEY ?? "").trim()
+      : config.geminiApiKey.trim();
+  const apiKey =
+    provider === "gemini-decisions"
+      ? geminiKey || genericKey
+      : provider === "cloudflare-workers-ai"
+        ? apiToken
+        : genericKey;
+  const configuredBase = trimField(config.systemOneBaseUrl, env, "SYSTEMONE_BASE_URL");
+  const baseUrl =
+    configuredBase === "" ? defaultBaseUrl(provider, model, rawProvider) : configuredBase;
+  const timeoutMs =
+    config.systemOneTimeoutMs !== undefined &&
+    Number.isFinite(config.systemOneTimeoutMs) &&
+    config.systemOneTimeoutMs > 0
+      ? config.systemOneTimeoutMs
+      : SYSTEMONE_DEFAULT_TIMEOUT_MS;
+  const missing: string[] = [];
+  if (provider === "cloudflare-workers-ai") {
+    if (accountId === "") missing.push("CLOUDFLARE_ACCOUNT_ID");
+    if (apiToken === "") missing.push("CLOUDFLARE_API_TOKEN");
+  } else if (provider === "gemini-decisions") {
+    if (apiKey === "") missing.push("GEMINI_API_KEY");
+  } else {
+    const modelProfile = resolveSystemOneModelCapabilities(provider, model);
+    const local = modelProfile.local === true || isLocalBaseUrl(baseUrl);
+    if (!local && apiKey === "") missing.push("SYSTEMONE_API_KEY");
+    if (baseUrl === "") missing.push("SYSTEMONE_BASE_URL");
+  }
+  const enabled = config.systemOneEnabled === true;
+  return {
+    enabled,
+    provider,
+    protocol: provider,
+    model,
+    baseUrl,
+    accountId,
+    apiToken,
+    apiKey,
+    timeoutMs,
+    missingCredentials: missing,
+    ready: enabled && missing.length === 0,
+  };
+}
+
+export interface ResolvedSystemOneCapabilities extends SystemOneResolvedCapabilities {
+  readonly timeoutMs: number;
+  readonly baseUrl: string;
+}
+
+function buildRequestUrl(target: ResolvedSystemOneTarget, caps: SystemOneModelProfile): string {
+  if (target.provider === "cloudflare-workers-ai") {
+    if (target.baseUrl !== "") return target.baseUrl;
+    const modelId = caps.upstreamModelId.startsWith("@")
+      ? caps.upstreamModelId
+      : `@cf/cloudflare/${caps.upstreamModelId}`;
+    return `https://api.cloudflare.com/client/v4/accounts/${target.accountId}/ai/run/${modelId}`;
+  }
+  if (target.provider === "gemini-decisions") {
+    try {
+      const parsed = new URL(target.baseUrl);
+      const cleanPath = parsed.pathname.replace(/\/+$/, "");
+      const nextPath = cleanPath.endsWith("/decisions")
+        ? cleanPath
+        : cleanPath.endsWith("/v1beta")
+          ? `${cleanPath}/decisions`
+          : `${cleanPath}/v1beta/decisions`;
+      return `${parsed.origin}${nextPath}${parsed.search}`;
+    } catch {
+      const base = target.baseUrl.replace(/\/+$/, "");
+      if (base.endsWith("/decisions")) return base;
+      if (base.endsWith("/v1beta")) return `${base}/decisions`;
+      return `${base}/v1beta/decisions`;
+    }
+  }
+  return target.baseUrl;
+}
+
+function compatIsChatCompletions(target: ResolvedSystemOneTarget): boolean {
+  return target.provider === "systemone-compat" && /\/chat\/completions\/?$/.test(target.baseUrl);
+}
+
+function buildCompatChatBody(model: string, contractPayload: JsonValue): JsonValue {
+  // model is the public System One model id (e.g. gpt-6-luna / jev-1.14).
+  return {
+    model,
+    temperature: 0,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "system",
+        content:
+          'You are the System One judgment model. Answer every question in the supplied contract. Return ONLY a JSON object shaped {"answers":{"<question_id>":{"type":"noul","noul":0..1} | {"type":"choice","choice":"...","confidence":0..1}}}.',
+      },
+      { role: "user", content: JSON.stringify(contractPayload) },
+    ],
+  };
+}
+
+export type SystemOneHeaders = Readonly<Record<string, string>>;
+
+export interface SystemOneRequestEnvelope {
+  readonly url: string;
+  readonly headers: SystemOneHeaders;
+  readonly bodyText: string;
+  readonly estimatedInputTokens: number;
+  readonly estimatedCostUsd: number | null;
+}
+
+function estimateTokens(value: JsonValue | string): number {
+  const text = isStringLike(value) ? value : JSON.stringify(value);
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function estimateCostUsd(
+  caps: SystemOneModelProfile,
+  inputTokens: number,
+  outputTokens: number,
+): number | null {
+  if (caps.inputUsdPerMillion === null) return null;
+  return ((inputTokens + outputTokens) * caps.inputUsdPerMillion) / 1_000_000;
+}
+
+function authHeadersFor(
+  target: ResolvedSystemOneTarget,
+  caps: SystemOneModelProfile,
+): SystemOneHeaders {
+  const headers = new Map<string, string>([["Content-Type", "application/json"]]);
+  if (target.provider === "cloudflare-workers-ai") {
+    headers.set("Authorization", `Bearer ${target.apiToken}`);
+  } else if (target.provider === "gemini-decisions") {
+    headers.set("x-goog-api-key", target.apiKey);
+    headers.set("Authorization", `Bearer ${target.apiKey}`);
+  } else {
+    if (target.apiKey !== "") headers.set("Authorization", `Bearer ${target.apiKey}`);
+    if (caps.cachedInputUsdPerMillion !== undefined && caps.cachedInputUsdPerMillion !== null) {
+      headers.set("X-SystemOne-Cached-Input-Usd-Per-M", String(caps.cachedInputUsdPerMillion));
+    }
+  }
+  return Object.fromEntries(headers);
+}
+
+export function buildSystemOneEnvelope(input: {
+  readonly target: ResolvedSystemOneTarget;
+  readonly caps: SystemOneModelProfile;
+  readonly contractPayload: JsonValue;
+  readonly questionCount: number;
+}): SystemOneRequestEnvelope {
+  const url = buildRequestUrl(input.target, input.caps);
+  const headers = authHeadersFor(input.target, input.caps);
+  const body: JsonValue = compatIsChatCompletions(input.target)
+    ? buildCompatChatBody(input.caps.id, input.contractPayload)
+    : input.contractPayload;
+  const bodyText = JSON.stringify(body);
+  const estimatedInputTokens = estimateTokens(bodyText);
+  const estimatedOutputTokens = input.questionCount * 16;
+  const estimatedCostUsd = estimateCostUsd(input.caps, estimatedInputTokens, estimatedOutputTokens);
+  return { url, headers, bodyText, estimatedInputTokens, estimatedCostUsd };
+}
+
 interface UnknownRecord {
-  readonly [key: string]: JsonValue;
+  readonly [key: string]: JsonValue | undefined;
 }
 
 function isObject<T>(value: T): value is UnknownRecord & T {
-  return value !== null && value instanceof Object && !(value instanceof Function);
+  return (
+    value !== null &&
+    value instanceof Object &&
+    !(value instanceof Function) &&
+    !Array.isArray(value)
+  );
 }
 
 function isStringLike<T>(value: T): value is string & T {
   return Object.prototype.toString.call(value) === "[object String]";
 }
 
-function isNumberLike<T>(value: T): value is number & T {
-  return Object.prototype.toString.call(value) === "[object Number]";
+export type SystemOneAnswersRecord = { readonly [key: string]: JsonValue };
+
+function asJsonRecord(value: JsonValue | undefined): SystemOneAnswersRecord | null {
+  if (value === undefined || !isObject(value)) return null;
+  // SAFETY: isObject proved a non-array non-function object; JsonValue objects are record maps.
+  return value as SystemOneAnswersRecord;
 }
 
-function depositFromChoice<T>(choice: T): EntryStrategySpec | null {
-  if (!isStringLike(choice)) return null;
-  if (choice === "spot") return "spot";
-  if (choice === "curve") return "curve";
-  if (choice === "bidask") return "bidask";
-  return null;
-}
-
-function readFiniteOrNull<T>(value: T): number | null {
-  if (!isNumberLike(value)) return null;
-  if (!Number.isFinite(value)) return null;
-  return value;
-}
-
-function readDepositChoice<T>(answer: T): DepositChoice {
-  if (!isObject(answer)) return { distribution: null, confidence: null };
-  const choice = "choice" in answer ? answer.choice : null;
-  const rawConfidence = readFiniteOrNull("confidence" in answer ? answer.confidence : null);
-  const confidence =
-    rawConfidence !== null && rawConfidence >= 0 && rawConfidence <= 1 ? rawConfidence : null;
-  return { distribution: depositFromChoice(choice), confidence };
-}
-
-function readNoulAnswer<T>(answer: T): number | null {
-  if (!isObject(answer)) return null;
-  const raw = "noul" in answer ? answer.noul : null;
-  const n = readFiniteOrNull(raw);
-  if (n === null || n < 0 || n > 1) return null;
-  return n;
-}
-
-function credentialsFor(config: SystemOneConfigLike): SystemOneCredentials {
-  // Explicit empty credential = disabled (Bun auto-loads .env into
-  // process.env, so falling back to ambient env here would make an explicit
-  // "" non-hermetic). Only resolve ambient env for fields the caller omitted.
-  const env = resolveSystemOneCredentials();
-  return {
-    accountId:
-      config.cloudflareAccountId === undefined ? env.accountId : config.cloudflareAccountId.trim(),
-    apiToken:
-      config.cloudflareApiToken === undefined ? env.apiToken : config.cloudflareApiToken.trim(),
-  };
-}
-
-function buildSystemOneBody(pool: SystemOnePoolState) {
-  return {
-    model: SYSTEMONE_MODEL,
-    state: {
-      pool: {
-        address: pool.poolAddress,
-        pair: `${pool.tokenXSymbol}/${pool.tokenYSymbol}`,
-        tvlUsd: pool.tvlUsd,
-        volume24hUsd: pool.volume24hUsd,
-        fees24hUsd: pool.fees24hUsd,
-        statsSource: pool.statsSource ?? "unknown",
-        measured: {
-          volumeAuthenticityKnown: pool.volumeAuthenticityKnown,
-          feeIlRatioKnown: pool.feeIlRatioKnown,
-          binUtilizationKnown: pool.binUtilizationKnown,
-        },
-      },
-      heuristic: {
-        feeIlRatio: pool.feeIlRatio,
-        volumeAuthenticity: pool.volumeAuthenticity,
-        binUtilization: pool.binUtilization,
-        volatilityStddevBins: pool.volatilityStddev,
-        netDriftBins: pool.netDriftBins,
-      },
-      chain: { activeBinId: pool.activeBinId, binStep: pool.binStep },
-    },
-    questions: {
-      deposit_pick: {
-        type: "choice",
-        instructions: "Which DLMM deposit distribution best fits this pool regime?",
-        criteria: {
-          spot: "Uniform distribution; high-volatility chop or no clear trend",
-          curve: "Concentrated around the active bin; calm/mean-reverting",
-          bidask: "Edge-weighted; dominant directional trend",
-        },
-      },
-      toxic_flow: {
-        type: "noul",
-        instructions:
-          "Is current volume toxic directional flow LPs should avoid (rather than organic fee-rich trading)?",
-      },
-      recovery_hold: {
-        type: "noul",
-        instructions:
-          "If out of range, is near-term mean reversion back into range likely enough to hold rather than rebalance?",
-      },
-      regime_stress: {
-        type: "noul",
-        instructions:
-          "Is this pool in systemic stress (manipulation, drain, spike shape) where new capital should pause?",
-      },
-    },
-  };
-}
-
-async function postSystemOneRequest(
-  fetchImpl: FetchLike,
-  url: string,
-  apiToken: string,
-  bodyText: string,
-  signal: AbortSignal,
-): Promise<Response> {
-  return fetchImpl(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
-    signal,
-    body: bodyText,
-  });
-}
-
-function parseSystemOneAnswers(answers: UnknownRecord): SystemOneJudgments {
-  const depositAnswer = "deposit_pick" in answers ? answers.deposit_pick : null;
-  const deposit = readDepositChoice(depositAnswer);
-  return {
-    depositPick: deposit.distribution,
-    depositConfidence: deposit.confidence,
-    toxicFlowNoul: readNoulAnswer("toxic_flow" in answers ? answers.toxic_flow : null),
-    recoveryHoldNoul: readNoulAnswer("recovery_hold" in answers ? answers.recovery_hold : null),
-    regimeStressNoul: readNoulAnswer("regime_stress" in answers ? answers.regime_stress : null),
-    ok: true,
-    failure: null,
-  };
-}
-
-function failureForStatus(response: Response): SystemOneJudgments | null {
-  if (response.status === 429) return { ...SYSTEMONE_DISABLED, ok: false, failure: "rate_limited" };
-  if (!response.ok) return { ...SYSTEMONE_DISABLED, ok: false, failure: "error" };
-  return null;
-}
-
-function parseSystemOneBody<T>(body: T): SystemOneJudgments {
-  if (!isObject(body)) return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
-  // Workers AI REST wraps the model output in `result`; the binding returns
-  // it directly. Accept both envelopes. An explicit success:false envelope
-  // is an API error, not a judgment.
-  if ("success" in body && body.success === false) {
-    return { ...SYSTEMONE_DISABLED, ok: false, failure: "error" };
-  }
-  const result = "result" in body && isObject(body.result) ? body.result : body;
-  const answers = "answers" in result ? result.answers : null;
-  if (!isObject(answers) || Array.isArray(answers)) {
-    return { ...SYSTEMONE_DISABLED, ok: false, failure: "invalid" };
-  }
-  return parseSystemOneAnswers(answers);
-}
-
-/**
- * One batched Clef-2 call for the four shadow judgments. NEVER throws: any
- * transport/parse failure returns ok:false so the caller keeps its
- * deterministic verdict. 429 is fail-open (no retry loop — the scan cycle
- * must never stall on an advisory call).
- */
-async function executeSystemOneConsult(
-  pool: SystemOnePoolState,
-  endpoint: SystemOneEndpoint,
-  apiToken: string,
-  fetchImpl: FetchLike,
-): Promise<SystemOneJudgments> {
-  const bodyText = JSON.stringify(buildSystemOneBody(pool));
-  // The timeout covers the WHOLE operation — fetch promise AND body read:
-  // fetch resolves at headers, so clearing the timer there would let a
-  // trickling body stall the sequential scan loop indefinitely.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), endpoint.timeoutMs);
+function extractJsonObjectFromText(text: string): JsonValue | null {
+  const trimmed = text.trim();
   try {
-    const response = await postSystemOneRequest(
-      fetchImpl,
-      endpoint.url,
-      apiToken,
-      bodyText,
-      controller.signal,
-    );
-    const failed = failureForStatus(response);
-    if (failed !== null) return failed;
-    return parseSystemOneBody(await response.json());
+    // SAFETY: JSON.parse yields a JSON value graph by definition.
+    return JSON.parse(trimmed) as JsonValue;
+  } catch {
+    const first = trimmed.indexOf("{");
+    const last = trimmed.lastIndexOf("}");
+    if (first < 0 || last <= first) return null;
+    try {
+      // SAFETY: JSON.parse yields a JSON value graph by definition.
+      return JSON.parse(trimmed.slice(first, last + 1)) as JsonValue;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function answersFromRecord(record: SystemOneAnswersRecord): SystemOneAnswersRecord | null {
+  const answers = asJsonRecord(record.answers);
+  if (answers !== null) return answers;
+  const result = asJsonRecord(record.result);
+  if (result !== null) {
+    const nested = asJsonRecord(result.answers);
+    if (nested !== null) return nested;
+  }
+  const decisions = asJsonRecord(record.decisions);
+  if (decisions !== null) {
+    const nested = asJsonRecord(decisions.answers);
+    if (nested !== null) return nested;
+  }
+  const response = asJsonRecord(record.response);
+  if (response !== null) {
+    const nested = asJsonRecord(response.answers);
+    if (nested !== null) return nested;
+  }
+  const output = asJsonRecord(record.output);
+  if (output !== null) {
+    const nested = asJsonRecord(output.answers);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
+
+function answersFromChatCompletions(record: SystemOneAnswersRecord): SystemOneAnswersRecord | null {
+  const choices = record.choices;
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const first = asJsonRecord(choices[0]);
+  const message = first === null ? null : asJsonRecord(first.message);
+  const content = message === null ? undefined : message.content;
+  if (!isStringLike(content)) return null;
+  const parsed = extractJsonObjectFromText(content);
+  const parsedRecord = asJsonRecord(parsed ?? undefined);
+  return parsedRecord === null ? null : answersFromRecord(parsedRecord);
+}
+
+// oxlint-disable-next-line complexity -- nested optional Gemini candidate envelope walk.
+function answersFromGeminiCandidates(
+  record: SystemOneAnswersRecord,
+): SystemOneAnswersRecord | null {
+  const candidates = record.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const first = asJsonRecord(candidates[0]);
+  const content = first === null ? null : asJsonRecord(first.content);
+  const parts = content === null ? null : content.parts;
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+  const part = asJsonRecord(parts[0]);
+  const text = part === null ? undefined : part.text;
+  if (!isStringLike(text)) return null;
+  const parsed = extractJsonObjectFromText(text);
+  const parsedRecord = asJsonRecord(parsed ?? undefined);
+  return parsedRecord === null ? null : answersFromRecord(parsedRecord);
+}
+
+export type SystemOneEnvelopeParse =
+  | { readonly ok: true; readonly answers: SystemOneAnswersRecord }
+  | { readonly ok: false; readonly failure: "invalid" | "error" };
+
+/** Extract the answers map from any supported provider envelope. */
+// oxlint-disable-next-line complexity -- envelope variants (direct/result/chat/gemini/responses).
+export function extractSystemOneAnswers(body: JsonValue): SystemOneEnvelopeParse {
+  const record = asJsonRecord(body);
+  if (record === null) return { ok: false, failure: "invalid" };
+  if (record.success === false) return { ok: false, failure: "error" };
+  const direct = answersFromRecord(record);
+  if (direct !== null) return { ok: true, answers: direct };
+  const chat = answersFromChatCompletions(record);
+  if (chat !== null) return { ok: true, answers: chat };
+  const gemini = answersFromGeminiCandidates(record);
+  if (gemini !== null) return { ok: true, answers: gemini };
+  // OpenAI Responses API style: output[0].content[0].text
+  const output = record.output;
+  if (Array.isArray(output)) {
+    for (const item of output) {
+      const itemRecord = asJsonRecord(item);
+      const content = itemRecord === null ? null : itemRecord.content;
+      if (!Array.isArray(content)) continue;
+      for (const part of content) {
+        const partRecord = asJsonRecord(part);
+        const text = partRecord === null ? undefined : partRecord.text;
+        if (!isStringLike(text)) continue;
+        const parsed = extractJsonObjectFromText(text);
+        const parsedRecord = asJsonRecord(parsed ?? undefined);
+        if (parsedRecord === null) continue;
+        const nested = answersFromRecord(parsedRecord);
+        if (nested !== null) return { ok: true, answers: nested };
+      }
+    }
+  }
+  return { ok: false, failure: "invalid" };
+}
+
+function failureForStatus(status: number): string | null {
+  if (status === 429) return "rate_limited";
+  if (status >= 400) return "error";
+  return null;
+}
+
+interface ExecuteTransportInput {
+  readonly envelope: SystemOneRequestEnvelope;
+  readonly fetchImpl: FetchLike;
+  readonly timeoutMs: number;
+}
+
+interface ExecuteTransportOutcome {
+  readonly failure: string | null;
+  readonly answers: SystemOneAnswersRecord | null;
+  readonly providerAttempted: boolean;
+}
+
+async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTransportOutcome> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), input.timeoutMs);
+  try {
+    const response = await input.fetchImpl(input.envelope.url, {
+      method: "POST",
+      headers: input.envelope.headers,
+      signal: controller.signal,
+      body: input.envelope.bodyText,
+    });
+    if (isSystemOneLocalRefusalResponse(response)) {
+      return { failure: "rate_limited", answers: null, providerAttempted: false };
+    }
+    const statusFailure = failureForStatus(response.status);
+    if (statusFailure !== null) {
+      return { failure: statusFailure, answers: null, providerAttempted: true };
+    }
+    if (!response.ok) {
+      return { failure: "error", answers: null, providerAttempted: true };
+    }
+    // SAFETY: extractSystemOneAnswers validates the decoded envelope structurally.
+    const body = (await response.json()) as JsonValue;
+    const parsed = extractSystemOneAnswers(body);
+    if (!parsed.ok) {
+      return { failure: parsed.failure, answers: null, providerAttempted: true };
+    }
+    return { failure: null, answers: parsed.answers, providerAttempted: true };
   } catch (error) {
     const timedOut =
       controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
-    return { ...SYSTEMONE_DISABLED, ok: false, failure: timedOut ? "timeout" : "error" };
+    const failure = timedOut ? "timeout" : "error";
+    return { failure, answers: null, providerAttempted: true };
   } finally {
     clearTimeout(timer);
   }
 }
 
+export interface SystemOneConsultOptions {
+  readonly fetchImpl?: FetchLike | undefined;
+  readonly modelsDevCatalog?: ModelsDevCatalog | null | undefined;
+  readonly modelsDevFetchImpl?: FetchLike | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+export interface SystemOneBatchOutcome {
+  readonly results: ReadonlyArray<SystemOneJudgments>;
+  readonly provider: SystemOneProtocol;
+  readonly model: string;
+  readonly contractVersion: string;
+  readonly calls: number;
+  readonly chunks: number;
+  readonly estimatedCostUsd: number | null;
+}
+
+async function resolveCapabilitiesForConsult(
+  config: SystemOneConfigLike,
+  target: ResolvedSystemOneTarget,
+  options: SystemOneConsultOptions,
+  env: SystemOneEnv = process.env,
+): Promise<{ readonly caps: SystemOneResolvedCapabilities; readonly timeoutMs: number }> {
+  let catalog = options.modelsDevCatalog ?? null;
+  const modelsDevEnabled = envBoolDefault(
+    config.systemOneModelsDevEnabled,
+    env,
+    "SYSTEMONE_MODELS_DEV_ENABLED",
+    true,
+  );
+  if (
+    catalog === null &&
+    modelsDevEnabled &&
+    target.ready &&
+    (options.modelsDevFetchImpl !== undefined || (options.fetchImpl === undefined && !TEST_ENV))
+  ) {
+    catalog = await loadModelsDevCapabilities(
+      options.modelsDevFetchImpl === undefined ? {} : { fetchImpl: options.modelsDevFetchImpl },
+    );
+  }
+  const overrides: SystemOneCapabilityOverrides = {
+    maxQuestionsPerCall: envNumberOverride(
+      config.systemOneMaxQuestionsPerCall,
+      env,
+      "SYSTEMONE_MAX_QUESTIONS_PER_CALL",
+    ),
+    maxContextTokens: envNumberOverride(
+      config.systemOneMaxContextTokens,
+      env,
+      "SYSTEMONE_MAX_CONTEXT_TOKENS",
+    ),
+    modelsDev: catalog,
+  };
+  const caps = resolveSystemOneModelCapabilities(target.provider, target.model, overrides);
+  return { caps, timeoutMs: target.timeoutMs };
+}
+
+interface SystemOneBudgetInputs {
+  readonly maxCallsPerHour: number | undefined;
+  readonly dailyBudgetUsd: number | undefined;
+}
+
+function budgetInputsFor(
+  config: SystemOneConfigLike,
+  env: SystemOneEnv = process.env,
+): SystemOneBudgetInputs {
+  return {
+    maxCallsPerHour: envNumberOverride(
+      config.systemOneMaxCallsPerHour,
+      env,
+      "SYSTEMONE_MAX_CALLS_PER_HOUR",
+    ),
+    dailyBudgetUsd: envNumberOverride(
+      config.systemOneDailyBudgetUsd,
+      env,
+      "SYSTEMONE_DAILY_BUDGET_USD",
+    ),
+  };
+}
+
+function budgetBlockedJudgments(): SystemOneJudgments {
+  return disabledJudgments("budget");
+}
+
+interface ConsumeBudgetResult {
+  readonly allowed: boolean;
+  readonly reservedCostUsd: number | null;
+}
+
+function tryConsumeCallBudget(
+  config: SystemOneConfigLike,
+  nowMs: number,
+  estimatedCostUsd: number | null,
+): ConsumeBudgetResult {
+  const inputs = budgetInputsFor(config);
+  const estimate =
+    estimatedCostUsd !== null && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0
+      ? estimatedCostUsd
+      : null;
+  const status = checkSystemOneCallBudget({
+    maxCallsPerHour: inputs.maxCallsPerHour,
+    dailyBudgetUsd: inputs.dailyBudgetUsd,
+    nowMs,
+    estimatedCostUsd: estimate,
+  });
+  if (!status.allowed) return { allowed: false, reservedCostUsd: null };
+  recordSystemOneCall(nowMs);
+  const reservedCostUsd = estimate !== null && estimate > 0 ? estimate : null;
+  if (reservedCostUsd !== null) recordSystemOneSpend(reservedCostUsd, nowMs);
+  return { allowed: true, reservedCostUsd };
+}
+
+function fetchImplFor(options: SystemOneConsultOptions): FetchLike {
+  return options.fetchImpl ?? ((input, init) => systemOneFetch(input, init));
+}
+
+/** Single-pool consult (existing API) using the unified versioned contract. */
+// oxlint-disable-next-line complexity -- guard/limit/budget/transport/parse sequence mirrors batch semantics.
 export async function consultSystemOneJudgments(
   pool: SystemOnePoolState,
   config: SystemOneConfigLike,
-  options: { readonly fetchImpl?: FetchLike } = {},
+  options: SystemOneConsultOptions = {},
 ): Promise<SystemOneJudgments> {
-  if (config.systemOneEnabled === false) return SYSTEMONE_DISABLED;
-  const credentials = credentialsFor(config);
-  if (!credentials.accountId || !credentials.apiToken) return SYSTEMONE_DISABLED;
-  const endpoint: SystemOneEndpoint = {
-    url: systemOneEndpoint(credentials.accountId),
-    accountId: credentials.accountId,
-    timeoutMs: config.systemOneTimeoutMs ?? SYSTEMONE_DEFAULT_TIMEOUT_MS,
+  if (config.systemOneEnabled !== true) return SYSTEMONE_DISABLED;
+  const target = resolveSystemOneTarget(config);
+  if (!target.ready) return SYSTEMONE_DISABLED;
+  if (isSystemOneBreakerOpen()) return disabledJudgments("rate_limited");
+  const { caps, timeoutMs } = await resolveCapabilitiesForConsult(config, target, options);
+  const questionCount = SYSTEMONE_POOL_QUESTION_IDS.length;
+  const payload = buildSystemOneSingleRequest(pool, caps.id);
+  const envelope = buildSystemOneEnvelope({
+    target,
+    caps,
+    contractPayload: payload,
+    questionCount,
+  });
+  if (
+    questionCount > caps.maxQuestionsPerCall ||
+    envelope.estimatedInputTokens > caps.contextWindowTokens
+  ) {
+    return disabledJudgments("limit");
+  }
+  const nowMs = options.nowMs ?? Date.now();
+  const budget = tryConsumeCallBudget(config, nowMs, envelope.estimatedCostUsd);
+  if (!budget.allowed) return budgetBlockedJudgments();
+  const outcome = await executeTransport({
+    envelope,
+    fetchImpl: fetchImplFor(options),
+    timeoutMs,
+  });
+  if (!outcome.providerAttempted) {
+    releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: budget.reservedCostUsd });
+    return disabledJudgments(outcome.failure ?? "rate_limited");
+  }
+  if (outcome.failure !== null || outcome.answers === null) {
+    const failure = outcome.failure ?? "error";
+    recordSystemOneFailure(failure);
+    return disabledJudgments(failure, {
+      providerAttempted: true,
+      estimatedCostUsd: envelope.estimatedCostUsd,
+    });
+  }
+  const judgments = parseSystemOneJudgmentsAnswers(outcome.answers, envelope.estimatedCostUsd);
+  if (!judgments.ok) {
+    const failure = judgments.failure ?? "invalid";
+    recordSystemOneFailure(failure);
+    return {
+      ...judgments,
+      failure,
+      providerAttempted: true,
+      estimatedCostUsd: envelope.estimatedCostUsd,
+    };
+  }
+  recordSystemOneSuccess();
+  return {
+    ...judgments,
+    providerAttempted: true,
+    estimatedCostUsd: envelope.estimatedCostUsd,
   };
-  // Injected fakes (tests, offline replay) bypass the process-wide gate;
-  // live traffic paces through systemOneFetch.
-  const fetchImpl = options.fetchImpl ?? systemOneFetch;
-  return executeSystemOneConsult(pool, endpoint, credentials.apiToken, fetchImpl);
 }
+
+export interface SystemOneBatchChunk {
+  readonly poolIndices: ReadonlyArray<number>;
+  readonly payload: JsonValue;
+  readonly estimatedTokens: number;
+  readonly questionCount: number;
+}
+
+function fallbackTargetForPlan(caps: SystemOneResolvedCapabilities): ResolvedSystemOneTarget {
+  return {
+    enabled: true,
+    provider: caps.provider,
+    protocol: caps.protocol,
+    model: caps.id,
+    baseUrl: "",
+    accountId: "",
+    apiToken: "",
+    apiKey: "",
+    timeoutMs: 0,
+    missingCredentials: [],
+    ready: true,
+  };
+}
+
+export interface SystemOneBatchPlan {
+  readonly chunks: ReadonlyArray<SystemOneBatchChunk>;
+  readonly limitFailedIndices: ReadonlyArray<number>;
+}
+
+function chunkPoolsForBatch(
+  pools: ReadonlyArray<SystemOnePoolState>,
+  caps: SystemOneResolvedCapabilities,
+  generatedAtMs: number,
+  model: string,
+  target: ResolvedSystemOneTarget = fallbackTargetForPlan(caps),
+): SystemOneBatchPlan {
+  const questionsPerPool = SYSTEMONE_POOL_QUESTION_IDS.length;
+  const poolsByQuestionLimit = Math.floor(caps.maxQuestionsPerCall / questionsPerPool);
+  if (poolsByQuestionLimit < 1) {
+    return {
+      chunks: [],
+      limitFailedIndices: pools.map((_pool, index) => index),
+    };
+  }
+  const chunks: SystemOneBatchChunk[] = [];
+  const limitFailedIndices: number[] = [];
+  const poolsAt = (indices: ReadonlyArray<number>): SystemOnePoolState[] => {
+    const out: SystemOnePoolState[] = [];
+    for (const poolIndex of indices) {
+      const pool = pools[poolIndex];
+      if (pool !== undefined) out.push(pool);
+    }
+    return out;
+  };
+  const envelopeFor = (indices: ReadonlyArray<number>, payload: JsonValue) =>
+    buildSystemOneEnvelope({
+      target,
+      caps,
+      contractPayload: payload,
+      questionCount: indices.length * questionsPerPool,
+    });
+  const fits = (indices: ReadonlyArray<number>, payload: JsonValue): boolean => {
+    const envelope = envelopeFor(indices, payload);
+    return (
+      indices.length * questionsPerPool <= caps.maxQuestionsPerCall &&
+      envelope.estimatedInputTokens <= caps.contextWindowTokens
+    );
+  };
+  let current: number[] = [];
+  let currentPayload: JsonValue | null = null;
+  let currentTokens = 0;
+  const flush = (): void => {
+    if (current.length === 0 || currentPayload === null) return;
+    chunks.push({
+      poolIndices: [...current],
+      payload: currentPayload,
+      estimatedTokens: currentTokens,
+      questionCount: current.length * questionsPerPool,
+    });
+    current = [];
+    currentPayload = null;
+    currentTokens = 0;
+  };
+  for (let index = 0; index < pools.length; index++) {
+    const pool = pools[index];
+    if (pool === undefined) continue;
+    const singlePayload = buildSystemOneBatchRequest([pool], model, generatedAtMs);
+    if (!fits([index], singlePayload)) {
+      limitFailedIndices.push(index);
+      continue;
+    }
+    if (current.length > 0) {
+      const candidateIndices = [...current, index];
+      const candidatePayload = buildSystemOneBatchRequest(
+        poolsAt(candidateIndices),
+        model,
+        generatedAtMs,
+      );
+      if (fits(candidateIndices, candidatePayload)) {
+        current = candidateIndices;
+        currentPayload = candidatePayload;
+        currentTokens = envelopeFor(candidateIndices, candidatePayload).estimatedInputTokens;
+        continue;
+      }
+      flush();
+    }
+    current = [index];
+    currentPayload = singlePayload;
+    currentTokens = envelopeFor([index], singlePayload).estimatedInputTokens;
+  }
+  flush();
+  return { chunks, limitFailedIndices };
+}
+
+/** Expose chunking plan for tests/tooling (pure; no IO). */
+export function planSystemOneBatchChunks(
+  pools: ReadonlyArray<SystemOnePoolState>,
+  caps: SystemOneResolvedCapabilities,
+  generatedAtMs: number,
+  model: string,
+): ReadonlyArray<SystemOneBatchChunk> {
+  return chunkPoolsForBatch(pools, caps, generatedAtMs, model).chunks;
+}
+
+/**
+ * Single-pass multi-pool consult: all pools in a chunk share ONE cycle state
+ * and namespaced questions (p0__drain_risk, ...). Chunked automatically by
+ * caps.maxQuestionsPerCall and bounded by caps.contextWindowTokens.
+ */
+// oxlint-disable-next-line complexity -- chunk loop with breaker/budget/transport/parse failure paths.
+export async function consultSystemOneBatch(
+  pools: ReadonlyArray<SystemOnePoolState>,
+  config: SystemOneConfigLike,
+  options: SystemOneConsultOptions = {},
+): Promise<SystemOneBatchOutcome> {
+  const target = resolveSystemOneTarget(config);
+  const base = {
+    provider: target.provider,
+    model: target.model,
+    contractVersion: SYSTEMONE_CONTRACT_VERSION,
+  };
+  if (config.systemOneEnabled !== true || !target.ready || pools.length === 0) {
+    return {
+      ...base,
+      results: pools.map(() => SYSTEMONE_DISABLED),
+      calls: 0,
+      chunks: 0,
+      estimatedCostUsd: null,
+    };
+  }
+  const { caps, timeoutMs } = await resolveCapabilitiesForConsult(config, target, options);
+  const generatedAtMs = options.nowMs ?? Date.now();
+  const plan = chunkPoolsForBatch(pools, caps, generatedAtMs, caps.id, target);
+  const results: SystemOneJudgments[] = pools.map(() => SYSTEMONE_DISABLED);
+  for (const poolIndex of plan.limitFailedIndices) {
+    results[poolIndex] = disabledJudgments("limit");
+  }
+  let calls = 0;
+  let totalCost = 0;
+  let sawCost = false;
+  for (const chunk of plan.chunks) {
+    if (isSystemOneBreakerOpen()) {
+      for (const poolIndex of chunk.poolIndices) {
+        results[poolIndex] = disabledJudgments("rate_limited");
+      }
+      continue;
+    }
+    const dispatchAtMs = options.nowMs ?? Date.now();
+    const envelope = buildSystemOneEnvelope({
+      target,
+      caps,
+      contractPayload: chunk.payload,
+      questionCount: chunk.questionCount,
+    });
+    if (
+      chunk.questionCount > caps.maxQuestionsPerCall ||
+      envelope.estimatedInputTokens > caps.contextWindowTokens
+    ) {
+      for (const poolIndex of chunk.poolIndices) {
+        results[poolIndex] = disabledJudgments("limit");
+      }
+      continue;
+    }
+    const budget = tryConsumeCallBudget(config, dispatchAtMs, envelope.estimatedCostUsd);
+    if (!budget.allowed) {
+      for (const poolIndex of chunk.poolIndices) {
+        results[poolIndex] = budgetBlockedJudgments();
+      }
+      continue;
+    }
+    const outcome = await executeTransport({
+      envelope,
+      fetchImpl: fetchImplFor(options),
+      timeoutMs,
+    });
+    if (!outcome.providerAttempted) {
+      releaseSystemOneBudgetReservation({
+        nowMs: dispatchAtMs,
+        estimatedCostUsd: budget.reservedCostUsd,
+      });
+      const refused = disabledJudgments(outcome.failure ?? "rate_limited");
+      for (const poolIndex of chunk.poolIndices) results[poolIndex] = refused;
+      continue;
+    }
+    calls += 1;
+    if (envelope.estimatedCostUsd !== null) {
+      sawCost = true;
+      totalCost += envelope.estimatedCostUsd;
+    }
+    const perPoolCost =
+      envelope.estimatedCostUsd === null
+        ? null
+        : envelope.estimatedCostUsd / chunk.poolIndices.length;
+    if (outcome.failure !== null || outcome.answers === null) {
+      const failure = outcome.failure ?? "error";
+      recordSystemOneFailure(failure);
+      const failed = disabledJudgments(failure, {
+        providerAttempted: true,
+        estimatedCostUsd: perPoolCost,
+      });
+      for (const poolIndex of chunk.poolIndices) results[poolIndex] = failed;
+      continue;
+    }
+    let chunkOk = true;
+    const chunkResults: SystemOneJudgments[] = [];
+    for (let position = 0; position < chunk.poolIndices.length; position++) {
+      const parsed = parseSystemOneBatchJudgments(outcome.answers, position, perPoolCost);
+      if (!parsed.ok) {
+        chunkOk = false;
+        break;
+      }
+      chunkResults.push({
+        ...parsed,
+        providerAttempted: true,
+        estimatedCostUsd: perPoolCost,
+      });
+    }
+    if (!chunkOk) {
+      recordSystemOneFailure("invalid");
+      const invalid = disabledJudgments("invalid", {
+        providerAttempted: true,
+        estimatedCostUsd: perPoolCost,
+      });
+      for (const poolIndex of chunk.poolIndices) results[poolIndex] = invalid;
+      continue;
+    }
+    recordSystemOneSuccess();
+    chunk.poolIndices.forEach((poolIndex, position) => {
+      results[poolIndex] =
+        chunkResults[position] ??
+        disabledJudgments("invalid", {
+          providerAttempted: true,
+          estimatedCostUsd: perPoolCost,
+        });
+    });
+  }
+  return {
+    ...base,
+    results,
+    calls,
+    chunks: plan.chunks.length,
+    estimatedCostUsd: sawCost ? totalCost : null,
+  };
+}
+
+/** Re-export chunking helper for callers building custom question batches. */
+export { chunkSystemOneQuestions };
+export type { SystemOneQuestionId };

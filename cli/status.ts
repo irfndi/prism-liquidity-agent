@@ -19,6 +19,15 @@ import { loadDailyEquityBaseline } from "../engine/autonomous-runtime.js";
 import { computeCapitalEfficiency, type CapitalEfficiency } from "../engine/capital-efficiency.js";
 import { drawdownPct } from "../engine/sol-equity.js";
 import { isPaperParityProfile } from "../engine/execution-reality.js";
+import {
+  persistedSystemOneBreakerOpen,
+  SYSTEMONE_BREAKER_STATE_METADATA_KEY,
+} from "../engine/systemone-gate.js";
+import {
+  buildSystemOneStatusSummary,
+  type SystemOneStatusSummary,
+} from "../engine/systemone-report.js";
+import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { createLogger } from "../engine/logger.js";
 import { readLockfile, isProcessAlive, findRunningEngineProcess } from "./lockfile.js";
 import { getPrismDbPath } from "../engine/paths.js";
@@ -134,6 +143,7 @@ export interface StatusJsonOutput {
     pending: number;
     approved: number;
   };
+  systemOne: SystemOneStatusSummary;
   portfolio: PortfolioSummary;
   /** Deployed/idle capital and slot utilization for the active book. */
   capitalEfficiency: CapitalEfficiency;
@@ -251,6 +261,15 @@ function lastDecisionTimestamp(recentAudit: ReadonlyArray<DecisionRecord>): numb
 }
 
 /** Portfolio section of the human status output (database through autonomy). */
+function systemOneStatusLines(systemOne: SystemOneStatusSummary): ReadonlyArray<string> {
+  if (!systemOne.enabled) return [];
+  const breaker =
+    systemOne.breakerOpen === null ? "unknown" : systemOne.breakerOpen ? "open" : "closed";
+  return [
+    `  System One:  ${systemOne.provider}/${systemOne.model} — callsToday=${systemOne.callsToday} spendToday=$${systemOne.estimatedSpendUsd.toFixed(4)} breaker=${breaker}`,
+  ];
+}
+
 function buildPortfolioStatusLines(
   dbPath: string,
   activeCount: number,
@@ -475,6 +494,7 @@ network; with no stranded settlements it is fully offline.`,
     try {
       const program = buildProgram();
       await Effect.runPromise(
+        // oxlint-disable-next-line complexity -- status report assembly across DB, portfolio, autonomy, System One.
         Effect.gen(function* () {
           const db = yield* DbService;
           const audit = yield* AuditService;
@@ -584,6 +604,27 @@ network; with no stranded settlements it is fully offline.`,
           const prices = yield* loadSnapshotPrices();
           const shadowHedgeByPositionId = yield* readShadowHedgeStates(db, activePositions);
           const dbPath = process.env.SQLITE_DB_PATH ?? getPrismDbPath();
+          const systemOneTarget = resolveSystemOneTarget(config);
+          const systemOneDayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+          const systemOneStats = db.getSystemOneDailyStats
+            ? yield* db
+                .getSystemOneDailyStats(systemOneDayStart)
+                .pipe(Effect.catch(() => Effect.succeed({ calls: 0, estimatedSpendUsd: 0 })))
+            : { calls: 0, estimatedSpendUsd: 0 };
+          const persistedBreakerRaw =
+            db.getMetadata != null
+              ? yield* db
+                  .getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY)
+                  .pipe(Effect.catch(() => Effect.succeed(null)))
+              : null;
+          const systemOne = buildSystemOneStatusSummary({
+            enabled: config.systemOneEnabled === true,
+            provider: systemOneTarget.provider,
+            model: systemOneTarget.model,
+            callsToday: systemOneStats.calls,
+            estimatedSpendUsd: systemOneStats.estimatedSpendUsd,
+            breakerOpen: persistedSystemOneBreakerOpen(persistedBreakerRaw, Date.now()),
+          });
 
           const hasDb = positions.length > 0 || recentAudit.length > 0;
           const lastActivityAt = lastDecisionTimestamp(recentAudit);
@@ -607,6 +648,7 @@ network; with no stranded settlements it is fully offline.`,
                 pending: pendingProposals,
                 approved: approvedProposals,
               },
+              systemOne,
               portfolio: summary,
               capitalEfficiency,
               solEquity: solEquityView,
@@ -1040,6 +1082,7 @@ network; with no stranded settlements it is fully offline.`,
               ...solDailyStatusLines,
               formatCapitalEfficiencyStatusLine(capitalEfficiency),
               ...(config.paperTrading ? [`  ${paperFidelity.banner}`] : []),
+              ...systemOneStatusLines(systemOne),
               ...walletErrorStatusLines(effectiveWallet),
               ...entryCapConflicts.map(
                 (conflict) => `  Entry cap:   WARNING — ${formatEntryCapConflict(conflict)}`,

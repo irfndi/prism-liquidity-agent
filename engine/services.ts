@@ -25,6 +25,8 @@ import type {
   SafetyPauseRecord,
   SettlementJobRecord,
   TokenCandidateRecord,
+  SystemOneVerdictInput,
+  SystemOneVerdictRecord,
 } from "./types.js";
 import type { PrismStateSnapshot } from "./state-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
@@ -1835,6 +1837,38 @@ export interface DbApi {
   readonly pruneSignalSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
   /** Periodic WAL checkpoint + optimize + incremental vacuum (auto_vacuum=2). */
   readonly runLifecycleMaintenance: () => Effect.Effect<void, Error>;
+  /**
+   * Persist one System One verdict row (fresh call OR cached verdict consumed
+   * by ENTER/halve). Returns the inserted row id.
+   */
+  readonly saveSystemOneVerdict?: (record: SystemOneVerdictInput) => Effect.Effect<number, Error>;
+  /** Stamp halve consumption on the latest fresh row for a pool-cycle. */
+  readonly updateSystemOneVerdictConsumption?: (input: {
+    readonly poolAddress: string;
+    readonly cycleId: string;
+    readonly halveApplied: boolean;
+    readonly stressScore: number | null;
+    readonly threshold: number | null;
+  }) => Effect.Effect<number, Error>;
+  /** Link unlinked verdict rows for a pool-cycle to the executed position id. */
+  readonly linkSystemOneVerdictsToPosition?: (input: {
+    readonly poolAddress: string;
+    readonly cycleId: string;
+    readonly positionId: string;
+  }) => Effect.Effect<number, Error>;
+  /** Chunked retention pruning for systemone_verdicts (olderThanMs cutoff). */
+  readonly pruneSystemOneVerdicts?: (
+    olderThanMs: number,
+    chunkSize?: number,
+  ) => Effect.Effect<number, Error>;
+  /** Verdict rows since a cutoff, oldest first (report/status consumers). */
+  readonly getSystemOneVerdicts?: (
+    sinceMs: number,
+  ) => Effect.Effect<ReadonlyArray<SystemOneVerdictRecord>, Error>;
+  /** Fresh-call count + estimated spend since a cutoff (status summary). */
+  readonly getSystemOneDailyStats?: (
+    sinceMs: number,
+  ) => Effect.Effect<{ readonly calls: number; readonly estimatedSpendUsd: number }, Error>;
   /**
    * One-time price-scale backfill: rescale legacy raw (pricePerLamport)
    * `entry_price_usd` and `current_price` rows to real (pricePerToken) units
