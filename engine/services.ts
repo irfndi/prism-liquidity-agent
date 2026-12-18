@@ -216,6 +216,13 @@ export interface AdapterApi {
     Error
   >;
   readonly getNativeSolBalance: () => Effect.Effect<bigint, Error>;
+  /**
+   * BR19b: warm the 6-byte active-bin slice memo for the scan set with one
+   * batched getMultipleAccounts read per ≤100 pools at the top of a cycle.
+   * Fail-open (never errors): missing/invalid entries or a batch failure fall
+   * back to individual active-slice reads. Optional so test mocks stay valid.
+   */
+  readonly prefetchActiveSlices?: (poolAddresses: readonly string[]) => Effect.Effect<void, never>;
   readonly getPoolState: (
     poolAddress: string,
     // skipStats: datapi-hit path — tvl/volume/fees get overwritten by the
