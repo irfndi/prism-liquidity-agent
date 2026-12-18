@@ -79,6 +79,11 @@ A check you have never seen fail proves nothing.
   approval.
 - The model is the real function. There is no hand-written model to drift from
   the code, which is why this check is a property test rather than TLA+.
+- Complementary temporal model: `native/tla/PositionsRisk.tla` (fixed +
+  `PositionsRiskExitGateBuggy.cfg` / `PositionsRiskRebalanceGateBuggy.cfg`)
+  checks EXIT is approved under hostile ENTER-only gates and those gates never
+  block REBALANCE across the multi-pool position state machine; see the
+  `verify-positions-risk` skill.
 
 ## Coverage record
 
@@ -87,8 +92,9 @@ A check you have never seen fail proves nothing.
 | `engine/risk-service.ts` | `evaluateRisk`, the seven `check*Gate` helpers |
 | `engine/services.ts` | `RiskContext` |
 | `engine/types.ts` | `AgentDecision`, `Position` |
+| `native/tla/PositionsRisk.tla` + configs | complementary EXIT/REBALANCE hostile-gate model |
 
-Last confirmed in sync at commit: `82f04a9`.
+Last confirmed in sync at commit: `085e9e8`.
 
 Move that commit forward only after re-running the check **and** reading
 `evaluateRisk` to confirm the EXIT branch still precedes every gate. If the gate

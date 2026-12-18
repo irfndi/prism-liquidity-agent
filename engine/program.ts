@@ -6451,7 +6451,7 @@ function walletRefreshFailureBlocksEntries(decision: AgentDecision): boolean {
  * conservative-lane-only (docs/environment.md); the percentage cap is the
  * cross-lane growth control.
  */
-function applyEntryPercentageCeiling(
+export function applyEntryPercentageCeiling(
   sizeUsd: number,
   equityUsd: number,
   maxEntrySizePct: number | undefined,
@@ -6470,7 +6470,7 @@ function applyEntryPercentageCeiling(
   return sizeUsd > maxUsd ? maxUsd : sizeUsd;
 }
 
-function capEntrySizeToPercentageCeiling(
+export function capEntrySizeToPercentageCeiling(
   decision: AgentDecision,
   equityUsd: number,
   maxEntrySizePct: number | undefined,

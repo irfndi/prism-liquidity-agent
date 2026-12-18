@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
-# TLA+ verification with everystate (no Java): the ledger/halt model (incl.
-# the v35 settlement-proceeds composition), the
-# EXIT/HOLD/ROTATE policy model, the RPC retry/circuit-breaker model, the
-# TA-exhaustion gate model (incl. the minimum-hold-floor control), the
-# tx-history backfill watermark model, the anchor-relative redistribution
-# (Reshape) model, the stale-position-read guard (StaleRead) model, and
-# the paper-only Raydium CLMM lane (RaydiumPaper) model —
-# each with the negative control that proves the model still detects the
-# defect it was written for. (Also called by scripts/verify.sh and CI.)
+# TLA+ verification with everystate (100% native, ZERO Java): the ledger/halt
+# model (incl. the v35 settlement-proceeds composition), the Settlement model
+# (v39 direct-leg + v35 fallback, sibling-wait finalization, actualization
+# residual identity, dyadic chunk conservation), PositionsRisk (multi-pool x
+# multi-position caps/exposure/cooldown/EXIT precedence), Proposals (queue
+# transitions/expiry/replace/queue-full/structural gates/mode application),
+# Cooldown (OOR escalation, fee-density band, breaker/kill-switch horizon
+# merge, cooldown ENTER-only blocking), the EXIT/HOLD/ROTATE policy model,
+# the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
+# the minimum-hold-floor control), the tx-history backfill watermark model,
+# the anchor-relative redistribution (Reshape) model, the stale-position-read
+# guard (StaleRead) model, the paper-only Raydium/Orca lanes, the Raydium
+# CLMM live seam, and Venue — each with the negative control that proves the
+# model still detects the defect it was written for. (Also called by
+# scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
-# involved.
+# involved. Every .cfg under native/tla/ MUST be registered and executed here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 TLA_DIR="$ROOT/native/tla"
 EVERYSTATE="$ROOT/node_modules/.bin/everystate"
+EXECUTED_CFGS=()
 
 if [ ! -x "$EVERYSTATE" ]; then
   echo "FAIL: everystate not found at $EVERYSTATE (run: bun install)"
@@ -30,6 +37,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 run_must_pass() {
   local spec="$1" cfg="$2" label="$3"
+  EXECUTED_CFGS+=("$cfg")
   local log="$WORK/${cfg%.cfg}-pass.log"
   echo "== TLA+ $label (must pass) =="
   if ! (cd "$TLA_DIR" && "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1); then
@@ -42,6 +50,7 @@ run_must_pass() {
 
 run_must_fail() {
   local spec="$1" cfg="$2" label="$3" invariant="$4"
+  EXECUTED_CFGS+=("$cfg")
   local log="$WORK/${cfg%.cfg}-fail.log"
   echo "== TLA+ $label (must fail) =="
   set +e
@@ -126,3 +135,47 @@ run_must_pass Venue.tla VenueFixed.cfg "VenueFixed (embedded-fee no double count
 run_must_pass Venue.tla VenueClaimableFixed.cfg "VenueClaimableFixed (claimable-fee mode credits claimed + accrued fees)"
 run_must_fail Venue.tla VenueEmbeddedFeeBuggy.cfg "buggy embedded-fee accounting" EmbeddedFeeNoDoubleCount
 run_must_fail Venue.tla VenuePartialCloseBuggy.cfg "buggy locked/partial exit" ClosedOnlyAfterCleanExit
+
+run_must_pass Settlement.tla SettlementFixed.cfg "SettlementFixed (v39/v35 direct-leg once, sibling wait, actualization residual, dyadic chunks)"
+run_must_fail Settlement.tla SettlementDoubleCountBuggy.cfg "buggy settlement double-count" SettledCompositionMatches
+run_must_fail Settlement.tla SettlementSiblingBuggy.cfg "buggy settlement premature sibling finalization" NoPrematureFinalization
+run_must_fail Settlement.tla SettlementChunkBuggy.cfg "buggy settlement chunk drift" ChunkConservation
+
+run_must_pass PositionsRisk.tla PositionsRiskFixed.cfg "PositionsRiskFixed (per-pool/global caps, aggregate exposure, EXIT precedence, cooldown, no re-entry)"
+run_must_fail PositionsRisk.tla PositionsRiskPoolCapBuggy.cfg "buggy positions per-pool cap" PoolCountWithinCap
+run_must_fail PositionsRisk.tla PositionsRiskExposureBuggy.cfg "buggy positions exposure cap" PoolExposureWithinCap
+run_must_fail PositionsRisk.tla PositionsRiskExitGateBuggy.cfg "buggy positions EXIT gate" ExitAlwaysAllowed
+run_must_fail PositionsRisk.tla PositionsRiskRebalanceGateBuggy.cfg "buggy positions REBALANCE gate" EnterOnlyGatesNeverBlockRebalance
+run_must_fail PositionsRisk.tla PositionsRiskCooldownBuggy.cfg "buggy positions cooldown ENTER" CooldownBlocksEnter
+run_must_fail PositionsRisk.tla PositionsRiskReentryBuggy.cfg "buggy positions same-cycle re-entry" NoSameCycleReentry
+
+run_must_pass Proposals.tla ProposalsFixed.cfg "ProposalsFixed (queue transitions/expiry/replace/queue-full, structural gates, mode rule)"
+run_must_fail Proposals.tla ProposalsStaleApproveBuggy.cfg "buggy proposals stale approve" StaleProposalNeverApproved
+run_must_fail Proposals.tla ProposalsReplaceApprovedBuggy.cfg "buggy proposals replace approved" ApprovedProposalNeverReplaced
+run_must_fail Proposals.tla ProposalsQueueFullBuggy.cfg "buggy proposals queue overflow" QueueFullRejectsInsert
+run_must_fail Proposals.tla ProposalsExitDowngradeBuggy.cfg "buggy proposals EXIT downgrade" ExitNeverDowngraded
+run_must_fail Proposals.tla ProposalsNonEnterPromotionBuggy.cfg "buggy proposals non-ENTER promotion" NonEnterNeverPromoted
+run_must_fail Proposals.tla ProposalsAutonomousApplyBuggy.cfg "buggy proposals autonomous apply" AutonomousNeverApplies
+
+run_must_pass Cooldown.tla CooldownFixed.cfg "CooldownFixed (OOR escalation, density band, OOR count preserved, max horizon merge, ENTER-only block)"
+run_must_fail Cooldown.tla CooldownOorEscalationBuggy.cfg "buggy cooldown OOR escalation" OorEscalationEscalates
+run_must_fail Cooldown.tla CooldownLowYieldResetBuggy.cfg "buggy cooldown low-yield OOR reset" LowYieldPreservesOorCount
+run_must_fail Cooldown.tla CooldownDensityBandBuggy.cfg "buggy cooldown density band" FeeDensityBandMonotone
+run_must_fail Cooldown.tla CooldownHorizonBuggy.cfg "buggy cooldown horizon merge" HorizonMergeIsMax
+run_must_fail Cooldown.tla CooldownEnterBuggy.cfg "buggy cooldown ENTER block" CooldownBlocksEnter
+run_must_fail Cooldown.tla CooldownExitBuggy.cfg "buggy cooldown EXIT block" CooldownNeverBlocksExit
+
+# Registry completeness: every .cfg under native/tla/ must be registered and
+# executed above. An unregistered config would silently drop a model or a
+# negative control from the gate.
+ACTUAL_CFGS="$(cd "$TLA_DIR" && ls -1 *.cfg | LC_ALL=C sort)"
+REGISTERED_CFGS="$(printf '%s\n' "${EXECUTED_CFGS[@]}" | LC_ALL=C sort)"
+if [ "$ACTUAL_CFGS" != "$REGISTERED_CFGS" ]; then
+  echo "FAIL: native/tla/ configs and scripts/tla-verify.sh registrations differ"
+  echo "--- on disk ---"
+  printf '%s\n' "$ACTUAL_CFGS"
+  echo "--- registered ---"
+  printf '%s\n' "$REGISTERED_CFGS"
+  exit 1
+fi
+echo "== TLA+ registry complete: ${#EXECUTED_CFGS[@]} configs executed, 0 Java =="

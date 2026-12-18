@@ -21,7 +21,7 @@
 \*
 \* The observation is enumerated exhaustively, like Policy.tla: every
 \* (breaker, trial, attempt, kind, strikes) input is explored from Init and the
-\* invariants constrain the policy's chosen action. TLC therefore checks the
+\* invariants constrain the policy's chosen action. everystate therefore checks the
 \* whole decision table, not samples of it.
 \*
 \* AX-X additions stay WITHIN these modeled bounds (no equation changes):
@@ -107,7 +107,7 @@ Init ==
   /\ opens = OpensNow
 
 \* Single-shot decision: every observation is explored from Init, and Next only
-\* applies the policy. (A stutter keeps TLC from reporting a deadlock.)
+\* applies the policy. (A stutter keeps everystate from reporting a deadlock.)
 Next ==
   /\ decision' = Decide
   /\ opens' = OpensNow

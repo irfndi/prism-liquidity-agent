@@ -4,7 +4,10 @@ import PrismFormal.Kernels
 # prism-kernels probe CLI
 
 Replaces the former Bend subprocess probes (`bend probe.bend` importing
-kernels.bend). One native binary, argv in/out:
+kernels.bend). Internal Lean-only helpers (`natCmp`, an Ordering helper used
+by `nudge_thr`, and `main_pin`, exposed as the `main` pin probe) have no
+separate TS counterpart; every TS-backed kernel is dispatched below. One
+native binary, argv in/out:
 
   prism-kernels <kernel> <args...>
 
@@ -33,6 +36,22 @@ private def parseSigned (s : String) : Option Int :=
       (parseNat body).map fun n => 0 - Int.ofNat n
   else
     (parseNat s).map fun n => Int.ofNat n
+
+/-- Proposal execution modes (`AgentProposalMode`): string form used by the probe CLI. -/
+private def parseProposalMode (s : String) : Option ProposalMode :=
+  match s with
+  | "autonomous" => some ProposalMode.autonomous
+  | "supervised" => some ProposalMode.supervised
+  | _ => none
+
+/-- Decision actions (`ActionType`): string form used by the probe CLI. -/
+private def parseAction (s : String) : Option Action :=
+  match s with
+  | "ENTER" => some Action.ENTER
+  | "REBALANCE" => some Action.REBALANCE
+  | "EXIT" => some Action.EXIT
+  | "HOLD" => some Action.HOLD
+  | _ => none
 
 private def parseNatList : List String → Option (List Nat)
   | [] => some []
@@ -744,6 +763,147 @@ private def runKernel : String → List String → Option String
       let upper ← parseNat b
       let maxWidth ← parseNat c
       return toString (support_range_width_ok lower upper maxWidth)
+  -- Dynamic entry-ticket bounds + percentage ceiling.
+  | "dynamic_min_ticket_cents", [a, b, c] => do
+      let staticMin ← parseNat a
+      let equity ← parseNat b
+      let pctBps ← parseNat c
+      return toString (dynamic_min_ticket_cents staticMin equity pctBps)
+  | "dynamic_max_ticket_cents", [a, b, c] => do
+      let staticMax ← parseNat a
+      let equity ← parseNat b
+      let pctBps ← parseNat c
+      return toString (dynamic_max_ticket_cents staticMax equity pctBps)
+  | "cap_entry_size_pct_c", [a, b, c] => do
+      let size ← parseNat a
+      let equity ← parseNat b
+      let pctBps ← parseNat c
+      return toString (cap_entry_size_pct_c size equity pctBps)
+  -- Supervised proposal hold, entry range compatibility, halt override, metric gates.
+  | "supervisedHold", [a, b, c] => do
+      let mode ← parseProposalMode a
+      let approved ← parseBool b
+      let act ← parseAction c
+      return toString (supervisedHold mode approved act)
+  | "entryRangeCompatible", [a, b, c, d] => do
+      let mode ← parseNat a
+      let active ← parseSigned b
+      let lower ← parseSigned c
+      let upper ← parseSigned d
+      return toString (entryRangeCompatible mode active lower upper)
+  | "halt_armed_since", [a, b, c, d] => do
+      let hasPost ← parseBool a
+      let rollingNeg ← parseBool b
+      let rollingMag ← parseNat c
+      let thresholdMag ← parseNat d
+      return toString (halt_armed_since hasPost rollingNeg rollingMag thresholdMag)
+  | "enter_gate", [a, b] => do
+      let known ← parseBool a
+      let passes ← parseBool b
+      return toString (enter_gate known passes)
+  | "mark_exit_fires", [a, b] => do
+      let known ← parseBool a
+      let cond ← parseBool b
+      return toString (mark_exit_fires known cond)
+  -- Multi-venue capability / fee accounting / exit locks.
+  | "venue_can_rebalance", [a, b] => do
+      let ranged ← parseBool a
+      let atomic ← parseBool b
+      return toString (venue_can_rebalance ranged atomic)
+  | "venue_can_select_range", [a] => do
+      let ranged ← parseBool a
+      return toString (venue_can_select_range ranged)
+  | "venue_capability_known", [a, b] => do
+      let known ← parseBool a
+      let cap ← parseBool b
+      return toString (venue_capability_known known cap)
+  | "prior_fee_credit", [a, b, c] => do
+      let embedded ← parseBool a
+      let embeddedFees ← parseNat b
+      let claimedFees ← parseNat c
+      return toString (prior_fee_credit embedded embeddedFees claimedFees)
+  | "venue_realized_gain_c", [a, b, c, d, e, f, g] => do
+      let embedded ← parseBool a
+      let gross ← parseNat b
+      let overhead ← parseNat c
+      let embeddedFees ← parseNat d
+      let claimedFees ← parseNat e
+      let rewards ← parseNat f
+      let deposit ← parseNat g
+      return toString
+        (venue_realized_gain_c embedded gross overhead embeddedFees claimedFees rewards deposit)
+  | "position_closable", [a, b] => do
+      let blocked ← parseBool a
+      let remaining ← parseBool b
+      return toString (position_closable blocked remaining)
+  | "booked_closed", [a, b] => do
+      let blocked ← parseBool a
+      let remaining ← parseBool b
+      return toString (booked_closed blocked remaining)
+  -- Weighted entry score unknown-fee exclusion.
+  | "fee_score_term_milli", [a, b, c] => do
+      let measured ← parseBool a
+      let ratio ← parseNat b
+      let weight ← parseNat c
+      return toString (fee_score_term_milli measured ratio weight)
+  | "weighted_entry_score_milli", [a, b, c, d] => do
+      let measured ← parseBool a
+      let ratio ← parseNat b
+      let weight ← parseNat c
+      let base ← parseNat d
+      return toString (weighted_entry_score_milli measured ratio weight base)
+  -- Settlement quote shortfall + dyadic chunk conservation.
+  | "settlement_shortfall_bps", [a, b] => do
+      let spot ← parseNat a
+      let quoted ← parseNat b
+      return toString (settlement_shortfall_bps spot quoted)
+  | "settlement_shortfall_blocks", [a, b, c] => do
+      let spot ← parseNat a
+      let quoted ← parseNat b
+      let maxBps ← parseNat c
+      return toString (settlement_shortfall_blocks spot quoted maxBps)
+  | "dyadic_chunk", [a, b] => do
+      let amount ← parseNat a
+      let divisor ← parseNat b
+      return toString (dyadic_chunk amount divisor)
+  | "dyadic_remainder", [a, b] => do
+      let amount ← parseNat a
+      let divisor ← parseNat b
+      return toString (dyadic_remainder amount divisor)
+  | "probe_chunk_usable", [a, b, c] => do
+      let chunk ← parseNat a
+      let amount ← parseNat b
+      let previous ← parseNat c
+      return toString (probe_chunk_usable chunk amount previous)
+  -- Exit cooldown + OOR escalation counter.
+  | "cooldown_low_yield_ms", [a, b, c, d, e, f, g] => do
+      let enabled ← parseBool a
+      let densityKnown ← parseBool b
+      let density ← parseNat c
+      let oorMs ← parseNat d
+      let minMs ← parseNat e
+      let high ← parseNat f
+      let low ← parseNat g
+      return toString (cooldown_low_yield_ms enabled densityKnown density oorMs minMs high low)
+  | "cooldown_ms", [a, b, c, d, e, f, g, h, i, j, k] => do
+      let isOor ← parseBool a
+      let existing ← parseNat b
+      let oorMs ← parseNat c
+      let repeatMs ← parseNat d
+      let maxExits ← parseNat e
+      let feeEnabled ← parseBool f
+      let densityKnown ← parseBool g
+      let density ← parseNat h
+      let minMs ← parseNat i
+      let high ← parseNat j
+      let low ← parseNat k
+      return toString
+        (cooldown_ms isOor existing oorMs repeatMs maxExits feeEnabled densityKnown density
+          minMs high low)
+  | "next_oor_exit_count", [a, b] => do
+      let isOor ← parseBool a
+      let existing ← parseNat b
+      return toString (next_oor_exit_count isOor existing)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

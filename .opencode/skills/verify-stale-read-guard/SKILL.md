@@ -66,9 +66,15 @@ the TLA run reports `ok` with the three negative controls violating exactly
 `BlindMarkExitNeverFires`, `BootGraceAnchorsAtFirstFailure`, and
 `NoStaleAdds`.
 
-Read every TLA+ result with the pstack `/statechart` skill: it renders an
-invariant violation as its shortest path in plain words and draws the state
-graph when the model passes.
+Read every TLA+ result with everystate's native diagnostics (zero Java): run
+`node_modules/.bin/everystate -json -config native/tla/StaleReadFixed.cfg native/tla/StaleRead.tla`
+for the machine-readable verdict/counterexample, and add
+`-dump projected:VAR <out>` to inspect the reachable state graph projected on a
+variable (`since`, `stale`, `forced`, `firstFailAt`, …) as JSON. The runtime
+trace conformance test `bench/everystate-trace-conformance.test.ts` records a
+real `StalePositionReadTracker` JSONL trace and runs
+`node_modules/.bin/everystate conform -trace ... -config ... StaleRead.tla`
+(exit 0 conforms, exit 20 does not conform).
 
 ## If it fails
 
@@ -129,14 +135,17 @@ exactly their named invariant violated.
 | `native/tla/StaleRead.tla`, `StaleReadFixed.cfg`, `StaleReadBuggy.cfg`, `StaleReadBootBuggy.cfg`, `StaleReadAddBuggy.cfg` | tracker/threshold/suppression invariants and negative controls |
 | `scripts/tla-verify.sh` | `StaleRead*` fixed-pass and buggy-must-fail entries |
 | `bench/stale-position-read.test.ts` | tracker unit + live program-loop scenarios |
+| `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `82f04a9`.
+Last confirmed in sync at commit: `085e9e8`.
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead` guards in
 `engine/program.ts` to confirm the model still describes them. If the guard
 list, thresholds, or a new lane (for example a new mark-dependent exit) was
-added, update `StaleRead.tla` and the cfgs first.
+added, update `StaleRead.tla` and the cfgs first. The runtime trace conformance
+test (`bench/everystate-trace-conformance.test.ts`) is part of the coverage
+record and must be kept in step with tracker state/action names.
 
 For bringing this back in line after changes that did not recheck it, use the
 `/maintain-formal-verification-skill` skill.

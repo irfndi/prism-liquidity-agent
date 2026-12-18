@@ -32,14 +32,25 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
   invariants `HaltImpliesLoss`, `OverrideClearsHalt`, `PostOverrideRearm`,
   `LedgerMatchesTruePnl`, `NoPhantomProfit`. Module header lines 42–68 state
   exactly which engine algebra is modeled (the v35 close-SOL composition).
+- `native/tla/Settlement.tla` — extended settlement model: v39 direct-leg
+  total with v35 close-SOL fallback (`DirectSources`, `DirectValue`,
+  `ExpectedComposition`, `SettledCompositionMatches`), sibling-wait
+  finalization (`NoPrematureFinalization`, `FinalizeRequiresConfirmedJobs`),
+  actualization residual identity (`ActualizationResidualIdentity`), and
+  dyadic sale-impact chunk conservation/⅛ progress (`ChunkConservation`,
+  `ChunkDustFloorProgress`). `SettlementFixed.cfg` passes; negative controls
+  `SettlementDoubleCountBuggy.cfg` (`SettledCompositionMatches`),
+  `SettlementSiblingBuggy.cfg` (`NoPrematureFinalization`), and
+  `SettlementChunkBuggy.cfg` (`ChunkConservation`) fail exactly one each.
 - `native/tla/LedgerSettlementFixed.cfg` (must pass) and
   `native/tla/LedgerSettlementBuggy.cfg` (must fail
   `SettledMatchesComponents` via `DoubleCountCloseSol = TRUE`);
   `LedgerFixed.cfg`, `LedgerBuggy.cfg`, `LedgerOverheadBuggy.cfg` cover the
   rolling halt and entry-overhead identity.
-- `scripts/tla-verify.sh` registers all five ledger runs; `run_must_fail`
-  requires exit 12 and exactly one invariant-violation line naming the
-  expected invariant.
+- `scripts/tla-verify.sh` registers all Ledger and Settlement runs;
+  `run_must_fail` requires exit 12 and exactly one invariant-violation line
+  naming the expected invariant; the registry check fails if any `.cfg` under
+  `native/tla/` is unregistered.
 - Engine source the model mirrors (read alongside any change):
   `engine/autonomous-runtime.ts` `settlementGroupRealizedUsd`,
   `settlementDirectProceedsUsd`, `settlementJobsFullyPriced`,
@@ -61,9 +72,12 @@ Pass: `LedgerFixed`, `LedgerSettlementFixed`, and the halt/overhead runs hold;
 exactly `LedgerMatchesTruePnl`, `LedgerSettlementBuggy` exactly
 `SettledMatchesComponents`; the settlement/program tests pass.
 
-Read every TLA+ result with the pstack `/statechart` skill: it renders each
-invariant violation as its shortest path in plain words and draws the state
-graph when the model passes.
+Read every TLA+ result with everystate's native diagnostics (zero Java):
+`node_modules/.bin/everystate -json -config native/tla/SettlementFixed.cfg native/tla/Settlement.tla`
+(or the matching `Ledger*` config) prints the result/counterexample as one JSON
+object, and `-dump projected:VAR <out>` writes the reachable state graph
+projected on a variable (for example `settled`, `finalizations`, `actualized`,
+`chunks`) as JSON.
 
 ## If it fails
 
@@ -80,10 +94,11 @@ graph when the model passes.
    delete a negative control to get green. If a new settlement feature is
    intended, extend the model and add fixed + buggy configs for it (and keep
    prior controls passing).
-4. **Known coverage gap, not a pass:** the model does **not** cover the v39
-   direct-leg column, actualization, sibling-wait, or SOL denomination — a
-   change there cannot be validated by this command's TLA step; rely on the
-   companion tests and flag the gap here until `Ledger.tla` is extended.
+4. **Extended coverage:** `Settlement.tla` covers the v39 direct-leg column
+   with v35 fallback, actualization residual identity, sibling-wait
+   finalization, and dyadic chunk conservation/⅛ floor progress. SOL
+   denomination (`computeRealizedPnlSol`) and DB persistence remain outside
+   the TLA model; they stay covered by the companion tests.
 
 ## Prove the check still works
 
@@ -132,19 +147,20 @@ graph when the model passes.
 | --- | --- |
 | `native/tla/Ledger.tla` | settlement lane: `JobKinds`, `JobPriced`, `FullyPriced`, `ComponentSum`, `SettledRealized`, `CloseSettled`, `SettledMatchesComponents`; rolling halt: `WindowSeq`, `RollingHalted`, `HaltUpdate`, `HaltImpliesLoss`, `OverrideClearsHalt`, `PostOverrideRearm`, `LedgerMatchesTruePnl` |
 | `native/tla/LedgerSettlementFixed.cfg`, `LedgerSettlementBuggy.cfg`, `LedgerFixed.cfg`, `LedgerBuggy.cfg`, `LedgerOverheadBuggy.cfg` | fixed and negative-control constant sets |
-| `scripts/tla-verify.sh` | ledger fixed-pass and buggy-must-fail entries |
-| `engine/autonomous-runtime.ts` | reviewed invariants target: `settlementGroupRealizedUsd`, `settlementDirectProceedsUsd`, `settlementJobsFullyPriced`, `effectiveSettlementRealized`, `finalizeOneSettlementGroup` (only the v35 composition algebra is modeled; see Scope and limits) |
+| `native/tla/Settlement.tla`, `SettlementFixed.cfg`, `SettlementDoubleCountBuggy.cfg`, `SettlementSiblingBuggy.cfg`, `SettlementChunkBuggy.cfg` | v39/v35 direct-leg composition, sibling-wait, actualization residual, dyadic chunk invariants and negative controls |
+| `scripts/tla-verify.sh` | ledger/settlement fixed-pass and buggy-must-fail entries + .cfg registry completeness check |
+| `engine/autonomous-runtime.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup`, `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (v39/v35 composition, residual, sibling/wait, and chunk conservation are modeled; SOL denomination/DB persistence are not) |
 | `engine/pnl.ts` | `computeNetRealizedPnlUsd` (ledger identity) |
-| `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts` | real-code companion tests (not formal) |
+| `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
 
-Last confirmed in sync at commit: `82f04a9`.
+Last confirmed in sync at commit: `085e9e8`.
 
 Move that commit forward only after re-running the check **and** reading
-`settlementGroupRealizedUsd` in `engine/autonomous-runtime.ts` and
-`Ledger.tla`'s settlement lane to confirm the model still describes them.
-If the settlement composition changed (for example v39 direct-leg or
-actualization), extend the model and add the corresponding buggy control
-first; do not claim coverage that is not in `Ledger.tla`.
+`settlementGroupRealizedUsd` in `engine/autonomous-runtime.ts`, `Ledger.tla`'s
+settlement lane, and `Settlement.tla` to confirm the models still describe them.
+If the settlement composition changed, extend the model and add the
+corresponding buggy control first; do not claim coverage that is not in the
+models.
 
 For bringing this back in line after changes that did not recheck it, use the
 `/maintain-formal-verification-skill` skill.

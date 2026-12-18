@@ -286,6 +286,15 @@ export function composeDirectLegProceedsUsd(
  * unmeasured (null/0/non-finite), or gross < overhead — a priced gross
  * below the overhead resolves to NULL, never the floored $0.
  */
+/**
+ * A position may be booked closed only when exit is unblocked (no lock or
+ * vesting) AND no liquidity remains after the withdrawal. Locked or partially
+ * withdrawn positions stay open (DAMM v2 / Whirlpool lock semantics).
+ */
+export function positionClosable(exitBlocked: boolean, liquidityRemaining: boolean): boolean {
+  return !exitBlocked && !liquidityRemaining;
+}
+
 export function netWithdrawnAfterOverheadUsd(
   grossWithdrawnUsd: number | null,
   entryOverheadUsd: number | null | undefined,

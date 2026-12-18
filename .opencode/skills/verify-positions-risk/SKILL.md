@@ -1,0 +1,178 @@
+---
+name: verify-positions-risk
+description: Check the multi-pool × multi-position risk state machine (per-pool and global position caps, aggregate per-pool exposure headroom, EXIT always approved under hostile gates, ENTER-only gates never block REBALANCE, cooldown blocks ENTER only, no same-cycle re-entry) with native everystate TLA+ fixed/buggy configs and complementary risk-gate tests. Use when touching engine/risk-service.ts evaluateRisk/evaluatePerPoolAllocation, engine/program.ts ENTER/EXIT/REBALANCE/cooldown branches, native/tla/PositionsRisk*, or the risk-gate Lean kernels/parity.
+---
+
+# Verify positions & risk state machine
+
+## The promise
+
+Across multiple pools and multiple positions per pool:
+
+- ENTER is gated by the hostile gate state (rolling PnL halt / drawdown /
+  confidence), `MAX_POSITIONS_PER_POOL`, `MAX_OPEN_POSITIONS`, aggregate
+  per-pool exposure headroom (`Σ currentValue + newDeposit <= cap`), the pool
+  cooldown, and the same-cycle re-entry ban;
+- EXIT is **always approved** while a position exists, under every hostile
+  gate state (capital protection is first in `evaluateRisk`);
+- ENTER-only gates (halt/hostile, caps, cooldown, re-entry) **never block
+  REBALANCE**;
+- a cooldown blocks ENTER only and never EXIT;
+- a pool that exited in a cycle cannot re-enter in the same cycle.
+
+If this breaks, the agent blocks loss-cutting exits, over-deploys capital past
+the per-pool/global caps, re-enters a just-exited pool (churn bleed), or blocks
+position reshaping during a halt.
+
+## Where the property lives
+
+- `native/tla/PositionsRisk.tla` — the temporal model: actions
+  `AttemptEnter(p, deposit)`, `AttemptExit(p, withdrawal)`,
+  `AttemptRebalance(p)`, `Tick`, `SetHostile`; invariants `TypeInvariant`,
+  `PoolCountWithinCap`, `TotalOpenWithinCap`, `PoolExposureWithinCap`,
+  `ExitAlwaysAllowed`, `EnterOnlyGatesNeverBlockRebalance`,
+  `CooldownBlocksEnter`, `NoSameCycleReentry`.
+- Configs under `native/tla/`:
+  - `PositionsRiskFixed.cfg` (must pass);
+  - negative controls (must fail exactly one invariant):
+    `PositionsRiskPoolCapBuggy.cfg` (`PoolCountWithinCap`),
+    `PositionsRiskExposureBuggy.cfg` (`PoolExposureWithinCap`),
+    `PositionsRiskExitGateBuggy.cfg` (`ExitAlwaysAllowed`),
+    `PositionsRiskRebalanceGateBuggy.cfg`
+    (`EnterOnlyGatesNeverBlockRebalance`),
+    `PositionsRiskCooldownBuggy.cfg` (`CooldownBlocksEnter`),
+    `PositionsRiskReentryBuggy.cfg` (`NoSameCycleReentry`).
+- `scripts/tla-verify.sh` registers the model and all seven configs; its
+  registry check fails if any `.cfg` in `native/tla/` is unregistered.
+- Engine source the model mirrors (read alongside any change):
+  `engine/risk-service.ts` — `evaluateRisk`, `checkRollingPnlHaltGate`,
+  `checkPerPoolPositionCapGate`, `checkDrawdownGate`, `checkPositionSizeGate`,
+  `evaluatePerPoolAllocation`; `engine/program.ts` —
+  `checkEnterCooldownGate`, the same-cycle exit/re-entry guards, and the EXIT
+  branch ahead of risk evaluation.
+- Complementary Lean kernels + parity (pure subsets):
+  `native/lean/PrismFormal/Kernels.lean` — `alloc_approved_c`,
+  `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`,
+  `pool_count_blocks_enter`, `enter_gate`, `mark_exit_fires`; laws in
+  `Laws.lean`; differential parity in `bench/lean-parity.test.ts`.
+- Real-code property test: `bench/risk-exit-precedence.test.ts`
+  (`verify-exit-precedence` skill).
+
+## Tool and why
+
+TLA+ checked by the native **everystate** model checker (single Rust binary
+from the lockfile-pinned devDependency; **zero Java**, no TLC/JDK/mutable jar).
+TLC-style state exploration is the cheapest tool for event-ordering properties
+(interleaved ENTER/EXIT/REBALANCE/Tick/hostile), while the pure gate arrows
+are proved in Lean and checked by differential parity tests.
+
+## Run the check
+
+```bash
+bun run verify:tla
+```
+
+Pass:
+
+- `PositionsRiskFixed` reports `ok: … holds`;
+- each of the six negative controls exits 12 and violates **exactly** its named
+  invariant;
+- all other TLA+ models still pass and the script reports the complete `.cfg`
+  registry (`69 configs executed, 0 Java` at the time of writing).
+
+Diagnose a counterexample without Java using everystate's native output:
+
+```bash
+node_modules/.bin/everystate -json -config native/tla/PositionsRiskFixed.cfg native/tla/PositionsRisk.tla
+node_modules/.bin/everystate -json -config native/tla/PositionsRiskFixed.cfg native/tla/PositionsRisk.tla -dump projected:poolCount /tmp/positions-risk-poolcount
+```
+
+`-json` prints the verdict/counterexample as one JSON object; `-dump
+projected:VAR FILE` writes the reachable state graph merged on `VAR` as JSON.
+Read every TLA+ result with this native everystate output (no Java tooling).
+
+## If it fails
+
+1. **Read the failing invariant or test name.**
+   - `PoolCountWithinCap` → `checkPerPoolPositionCapGate` /
+     `evaluatePerPoolAllocation` per-pool count cap drifted, or the TLA
+     `IgnorePoolCap` path was taken; restore the cap check.
+   - `TotalOpenWithinCap` → `MAX_OPEN_POSITIONS` guard in allocation drifted.
+   - `PoolExposureWithinCap` → aggregate per-pool exposure headroom formula
+     (`portfolioValueUsd × maxPerPoolAllocationPct − existingPoolExposureUsd`
+     across all positions of the pool, floored at 0) drifted, or gate 6 stopped
+     clamping/rejecting.
+   - `ExitAlwaysAllowed` → a gate moved above the `decision.action === "EXIT"`
+     return in `evaluateRisk`, or a new gate blocks EXIT. Restore precedence.
+   - `EnterOnlyGatesNeverBlockRebalance` → halt/cooldown/caps/same-cycle guards
+     leaked onto REBALANCE. Only the separate stop-loss gate may reject a
+     REBALANCE.
+   - `CooldownBlocksEnter` → cooldown active check allowed ENTER
+     (`checkEnterCooldownGate` / `Date.now() < cooldownUntil`).
+   - `NoSameCycleReentry` → an EXIT in the cycle no longer suppresses the same
+     pool's ENTER (the per-cycle exit-and-reenter guard).
+   - A buggy config passing (exit 0) → the model stopped detecting its defect;
+     fix the model/config before trusting green.
+2. **Confirm against real code**, not only the model. Open the cited TS
+   functions and check `PositionsRisk.tla` still describes them. If behavior
+   intentionally changed, update model + fixed/buggy configs + script
+   registrations together with the code and state the new promise here.
+3. **Real bug = restore the guard/ordering.** Never weaken an invariant, delete
+   a negative control, or lower a Lean law to get green.
+
+## Prove the check still works
+
+The negative controls run on every `verify:tla`. To exercise the real-code
+companion check on a scratch edit:
+
+1. Move `checkConfidenceGate` above the EXIT branch in `evaluateRisk` →
+   `bench/risk-exit-precedence.test.ts` fails; the `PositionsRiskExitGateBuggy`
+   model class shows the same defect.
+2. Remove the same-cycle exclusion or cooldown guard in `engine/program.ts` →
+   the corresponding engine test fails and the TLA negative control still
+   demonstrates the invariant is detectable.
+3. Revert the scratch edit and re-run the command above.
+
+A check you have never seen fail proves nothing.
+
+## Scope and limits
+
+- **Modeled (TLA+)**: 2 pools, bounded `MaxPerPool=2`, `MaxOpen=3`,
+  `ExposureCap=1000`, deposit set {100, 600}, bounded clock (2 cycles),
+  hostile gate toggle, cooldown arms on EXIT (`cycle + CooldownLen`),
+  aggregate exposure per pool, ghost flags for REJECT/REBALANCE/cooldown/
+  re-entry violations. EXIT/REBALANCE attempts require an open position.
+- **Modeled (Lean, pure)**: allocation headroom/approval, gate 6 size verdict,
+  halt/pool-count ENTER-only predicates, measured-metric gates (`enter_gate`,
+  `mark_exit_fires`), with `bench/lean-parity.test.ts` differential vectors.
+- **Not modeled**: actual on-chain execution/slippage, fee/IL/volume/auth
+  arithmetic (covered by engine tests and other Lean kernels), the separate
+  stop-loss gate's REBALANCE rejection (intentional), drawdown numeric math,
+  multi-wallet/portfolio composition, and persistence of `pool_cooldowns`.
+- **Not covered**: execution failures after approval, reconcile adoption of
+  external positions, and the full decision tree (covered by
+  `bench/multi-position.test.ts`, `bench/risk-exit-precedence.test.ts`,
+  `bench/lean-parity.test.ts`).
+
+## Coverage record
+
+| Covered files | Covered symbols |
+| --- | --- |
+| `native/tla/PositionsRisk.tla` | `AttemptEnter`, `AttemptExit`, `AttemptRebalance`, `Tick`, `SetHostile`; invariants `PoolCountWithinCap`, `TotalOpenWithinCap`, `PoolExposureWithinCap`, `ExitAlwaysAllowed`, `EnterOnlyGatesNeverBlockRebalance`, `CooldownBlocksEnter`, `NoSameCycleReentry`, `TypeInvariant` |
+| `native/tla/PositionsRisk*.cfg` | fixed + six negative-control constant sets |
+| `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check |
+| `engine/risk-service.ts` | reviewed target: `evaluateRisk`, `checkRollingPnlHaltGate`, `checkPerPoolPositionCapGate`, `checkDrawdownGate`, `checkPositionSizeGate`, `evaluatePerPoolAllocation` |
+| `engine/program.ts` | reviewed target: ENTER cooldown gate, same-cycle exit/re-entry exclusion, EXIT precedence path |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `alloc_approved_c`, `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`, `pool_count_blocks_enter`, `enter_gate`, `mark_exit_fires` + parity |
+| `bench/risk-exit-precedence.test.ts` | constructive real-function EXIT-precedence matrix (companion test) |
+
+Last confirmed in sync at commit: `085e9e8`.
+
+Move that commit forward only after re-running `bun run verify:tla` and reading
+`PositionsRisk.tla` against the cited `evaluateRisk`/ENTER/EXIT/REBALANCE/
+cooldown code to confirm the model still describes it. If a gate moves or a new
+hostile gate/position cap appears, update the model and add a buggy control
+first.
+
+For bringing this back in line after changes that did not recheck it, use the
+user-level `/maintain-formal-verification-skill` skill.
