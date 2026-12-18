@@ -59,6 +59,7 @@ import { registerExplorerCommands } from "../cli/explorer.js";
 import { forensicsCommand } from "../cli/forensics.js";
 import { venueCommand } from "../cli/venue.js";
 import { backupCommand, restoreCommand } from "../cli/backup.js";
+import { dbCommand } from "../cli/db-maintenance.js";
 import { copyFeedCommand } from "../cli/copy-feed.js";
 import {
   proposeCommand,
@@ -114,6 +115,7 @@ function buildFullProgram(): Command {
   program.addCommand(venueCommand);
   program.addCommand(backupCommand);
   program.addCommand(restoreCommand);
+  program.addCommand(dbCommand);
   program.addCommand(copyFeedCommand);
   program.addCommand(proposeCommand);
   program.addCommand(proposalsCommand);

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LoggableData } from "../engine/logger.js";
 
@@ -109,7 +110,7 @@ describe("logger fail-open hardening", () => {
     }
   });
 
-  it("rotates the audit trail to .1 and starts a fresh file after the byte cap", async () => {
+  it("rotates the audit trail to .1.gz and starts a fresh file after the byte cap", async () => {
     const dir = makeTmpDir();
     const { createLogger, AUDIT_TRAIL_MAX_BYTES } = await loadLogger(dir);
     const logPath = path.join(dir, "audit-trail.jsonl");
@@ -121,8 +122,9 @@ describe("logger fail-open hardening", () => {
     const content = await waitForFileContent(logPath);
     expect(content).toContain("after rotation");
     expect(content).not.toContain("\u0000");
-    const rotated = `${logPath}.1`;
+    const rotated = `${logPath}.1.gz`;
     expect(fs.existsSync(rotated)).toBe(true);
-    expect(fs.statSync(rotated).size).toBe(AUDIT_TRAIL_MAX_BYTES);
+    expect(fs.statSync(rotated).mode & 0o777).toBe(0o600);
+    expect(gunzipSync(fs.readFileSync(rotated)).length).toBe(AUDIT_TRAIL_MAX_BYTES);
   });
 });

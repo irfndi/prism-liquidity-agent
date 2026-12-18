@@ -10,6 +10,7 @@ import {
   type RestoreReport,
 } from "../engine/backup.js";
 import { getPrismDbPath } from "../engine/paths.js";
+import { activeDaemonLock } from "./lockfile.js";
 
 interface SourceOptions {
   readonly db?: string;
@@ -58,6 +59,27 @@ function printBackup(result: Awaited<ReturnType<typeof createBackup>>): void {
   console.log(`\nVerify this archive with: prism restore ${result.dir} --verify-only`);
 }
 
+function guardRestoreWhileDaemonActive(force: boolean | undefined): void {
+  const activeLock = activeDaemonLock();
+  if (activeLock === null) return;
+  if (force !== true) {
+    throw new Error(
+      `refusing to restore while prism dev is running (PID ${activeLock.pid}). Stop it first or pass --force to override.`,
+    );
+  }
+  console.warn(
+    `WARNING: prism dev is running (PID ${activeLock.pid}); restoring anyway because --force was passed.`,
+  );
+}
+
+function parseKeepOption(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`--keep must be a positive integer (got ${value})`);
+  }
+  return parsed;
+}
+
 function printRestore(report: RestoreReport): void {
   const verdict = report.problems.length === 0 ? "OK" : "FAILED";
   console.log(`${report.verifiedOnly ? "Verified" : "Restored"} ${report.archiveDir} — ${verdict}`);
@@ -92,22 +114,40 @@ export const backupCommand = new Command("backup")
     "Profile directory (or ~/.config/prism-* name) whose .env names the database",
   )
   .option("-o, --out <dir>", "Archive directory (default: ./prism-backup-<timestamp>)")
+  .option(
+    "--keep <n>",
+    "Keep only the newest N backup archives in the archive parent directory (rotate old ones)",
+    parseKeepOption,
+  )
   .option("-j, --json", "Print the manifest as JSON")
-  .action(async (options: SourceOptions & { readonly out?: string; readonly json?: boolean }) => {
-    const now = Date.now();
-    const outDir = options.out ?? join(process.cwd(), `prism-backup-${now}`);
-    try {
-      const result = await createBackup({ sources: collectSources(options), outDir, now });
-      if (options.json === true) {
-        console.log(JSON.stringify(result.manifest, null, 2));
-      } else {
-        printBackup(result);
+  .action(
+    async (
+      options: SourceOptions & {
+        readonly out?: string;
+        readonly keep?: number;
+        readonly json?: boolean;
+      },
+    ) => {
+      const now = Date.now();
+      const outDir = options.out ?? join(process.cwd(), `prism-backup-${now}`);
+      try {
+        const result = await createBackup({
+          sources: collectSources(options),
+          outDir,
+          now,
+          ...(options.keep !== undefined && { keep: options.keep }),
+        });
+        if (options.json === true) {
+          console.log(JSON.stringify(result.manifest, null, 2));
+        } else {
+          printBackup(result);
+        }
+      } catch (error) {
+        console.error(`backup failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
       }
-    } catch (error) {
-      console.error(`backup failed: ${error instanceof Error ? error.message : String(error)}`);
-      process.exitCode = 1;
-    }
-  });
+    },
+  );
 
 export const restoreCommand = new Command("restore")
   .description("Verify and restore a Prism backup archive")
@@ -136,6 +176,7 @@ export const restoreCommand = new Command("restore")
         // A manifest-only read first: a wrong directory fails with a clear
         // message instead of a partial restore.
         readBackupManifest(archive);
+        guardRestoreWhileDaemonActive(options.force);
         const report = await restoreBackup({
           archiveDir: archive,
           now: Date.now(),

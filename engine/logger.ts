@@ -1,5 +1,7 @@
 import fs from "fs";
 import path from "path";
+import { gzipSync } from "node:zlib";
+import { format } from "node:util";
 import { stringifySafe } from "./bigint-json.js";
 import { getPrismLogsPath } from "./paths.js";
 
@@ -34,36 +36,67 @@ function getAuditPath(): string {
   auditPath ??= getPrismLogsPath();
   return auditPath;
 }
-let auditStream: fs.WriteStream | null = null;
+
+function envNumber(name: string, fallback: number, min: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < min) return fallback;
+  return parsed;
+}
+
+function envInteger(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
 
 /**
- * Audit-trail size cap (AX-T storage lifecycle): at 256MB the trail rotates
- * to `<path>.1` (previous backup overwritten) and a fresh file starts, so
- * the on-disk footprint is bounded at ~512MB per profile on small boxes.
- * Fail-open: rotation/write errors never break logging.
+ * Audit-trail size cap (storage lifecycle): at PRISM_AUDIT_LOG_MAX_MB
+ * (default 64 MiB) the trail is gzip-compressed to `<path>.1.gz` and a fresh
+ * file starts. Up to PRISM_AUDIT_LOG_MAX_FILES rotated archives (default 3)
+ * are kept; older `.gz` files are deleted so the footprint stays bounded on
+ * small boxes. Every file is mode 0600. Fail-open: rotation/write errors
+ * never break logging.
  */
-export const AUDIT_TRAIL_MAX_BYTES = 256 * 1024 * 1024;
+export const AUDIT_TRAIL_MAX_BYTES = Math.max(
+  1,
+  Math.floor(envNumber("PRISM_AUDIT_LOG_MAX_MB", 64, 0.0001) * 1024 * 1024),
+);
+export const AUDIT_LOG_MAX_FILES = envInteger("PRISM_AUDIT_LOG_MAX_FILES", 3, 0, 50);
 let auditBytesWritten = 0;
+let auditFd: number | null = null;
 
-function getAuditStream(): fs.WriteStream | null {
-  if (auditStream) return auditStream;
+function closeAuditFd(): void {
+  if (auditFd === null) return;
+  try {
+    fs.closeSync(auditFd);
+  } catch {
+    // Best-effort close.
+  }
+  auditFd = null;
+}
+
+function getAuditFd(): number | null {
+  if (auditFd !== null) return auditFd;
   try {
     const auditPathNow = getAuditPath();
     fs.mkdirSync(path.dirname(auditPathNow), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(auditPathNow, "a", 0o600);
     try {
-      auditBytesWritten = Math.max(auditBytesWritten, fs.statSync(auditPathNow).size);
+      fs.chmodSync(auditPathNow, 0o600);
     } catch {
-      // File does not exist yet (fresh or just rotated): keep the running count.
+      // Best-effort permission hardening.
     }
-    const stream = fs.createWriteStream(auditPathNow, { flags: "a" });
-    // Async open/write failures (EPIPE, ENOSPC, EACCES) arrive here; drop the
-    // stream so the next emit retries and the error never becomes an uncaught
-    // exception. The audit trail is best-effort observability.
-    stream.on("error", () => {
-      if (auditStream === stream) auditStream = null;
-    });
-    auditStream = stream;
-    return stream;
+    try {
+      auditBytesWritten = fs.statSync(auditPathNow).size;
+    } catch {
+      // Stat failure: keep the running count.
+    }
+    auditFd = fd;
+    return fd;
   } catch {
     return null;
   }
@@ -71,19 +104,48 @@ function getAuditStream(): fs.WriteStream | null {
 
 function rotateAuditTrailIfNeeded(): void {
   if (auditBytesWritten < AUDIT_TRAIL_MAX_BYTES) return;
-  const current = auditStream;
-  auditStream = null;
+  closeAuditFd();
   try {
-    // End (flush) the old stream before renaming; POSIX rename keeps any
-    // already-queued writes on the old inode (`<path>.1`), so the new file at
-    // `<path>` never receives pre-rotation bytes.
-    current?.end();
     const auditPathNow = getAuditPath();
-    fs.renameSync(auditPathNow, `${auditPathNow}.1`);
+    if (fs.existsSync(auditPathNow)) {
+      if (AUDIT_LOG_MAX_FILES === 0) {
+        fs.rmSync(auditPathNow, { force: true });
+      } else {
+        // Compress synchronously so the old inode's bytes are captured before
+        // the fresh file starts; write to a temp path then rename atomically.
+        const compressed = gzipSync(fs.readFileSync(auditPathNow));
+        fs.rmSync(`${auditPathNow}.${AUDIT_LOG_MAX_FILES}.gz`, { force: true });
+        for (let index = AUDIT_LOG_MAX_FILES - 1; index >= 1; index -= 1) {
+          const source = `${auditPathNow}.${index}.gz`;
+          const destination = `${auditPathNow}.${index + 1}.gz`;
+          if (!fs.existsSync(source)) continue;
+          fs.renameSync(source, destination);
+          try {
+            fs.chmodSync(destination, 0o600);
+          } catch {
+            // Best-effort permission hardening.
+          }
+        }
+        const archived = `${auditPathNow}.1.gz`;
+        const staging = `${archived}.tmp`;
+        fs.writeFileSync(staging, compressed, { mode: 0o600 });
+        try {
+          fs.chmodSync(staging, 0o600);
+        } catch {
+          // Best-effort permission hardening.
+        }
+        fs.renameSync(staging, archived);
+        try {
+          fs.chmodSync(archived, 0o600);
+        } catch {
+          // Best-effort permission hardening.
+        }
+        fs.rmSync(auditPathNow, { force: true });
+      }
+      auditBytesWritten = 0;
+    }
   } catch {
-    // Rotation failed: keep the path appendable; the next emit reopens it.
-  } finally {
-    auditBytesWritten = 0;
+    // Rotation failed: the next emit reopens the current file and retries.
   }
 }
 
@@ -107,13 +169,21 @@ const SECRET_ENV_KEYS = [
   "CLOUDFLARE_API_TOKEN",
   "TELEGRAM_BOT_TOKEN",
   "BOT_API_SECRET",
+  "JUPITER_API_KEY",
+  "COINGECKO_API_KEY",
+  "GOPLUS_API_KEY",
+  "GOPLUS_API_SECRET",
+  "PYTH_API_KEY",
+  "COPY_SIGNALS_TOKEN",
+  "GITHUB_TOKEN",
+  "PRISM_API_KEY",
 ] as const;
 
 /** Redact common credential shapes: explicit env secrets and URL query secrets. */
 const URL_SECRET_PARAM_RE =
-  /([?&](?:api[-_]?key|apikey|access[-_]?token|token|secret)=)[^&\s"'\\]+/gi;
+  /([?&](?:api[-_]?key|apikey|access[-_]?token|token|secret|key)=)[^&\s"'\\]+/gi;
 
-function redactSecrets(text: string): string {
+export function redactSecrets(text: string): string {
   let out = text.replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
   for (const key of SECRET_ENV_KEYS) {
     const secret = process.env[key];
@@ -123,6 +193,90 @@ function redactSecrets(text: string): string {
     }
   }
   return out;
+}
+
+function isStringChunk(chunk: string | Uint8Array): chunk is string {
+  return Object.prototype.toString.call(chunk) === "[object String]";
+}
+
+function redactOutputChunk(chunk: string | Uint8Array, encoding?: BufferEncoding): string {
+  try {
+    if (isStringChunk(chunk)) return redactSecrets(chunk);
+    const buffer = Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    return redactSecrets(buffer.toString(encoding ?? "utf8"));
+  } catch {
+    return isStringChunk(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
+  }
+}
+
+let outputRedactionInstalled = false;
+
+function formatRedactedConsoleArgs(args: readonly unknown[]): string {
+  try {
+    return redactSecrets(format(...args));
+  } catch {
+    return args.map((arg) => redactSecrets(String(arg))).join(" ");
+  }
+}
+
+function installConsoleRedaction(): void {
+  // Bun's console.* writes directly to the stdio fd (bypassing
+  // process.stdout.write), so wrap the console methods themselves and route
+  // redacted lines through the streams (which run-engine redirects to
+  // engine.log).
+  const stdoutMethods = ["log", "info", "debug"] as const;
+  const stderrMethods = ["warn", "error"] as const;
+  for (const method of stdoutMethods) {
+    // SAFETY: console.log/info/debug accept any args and return void.
+    console[method] = (...args: unknown[]): void => {
+      process.stdout.write(`${formatRedactedConsoleArgs(args)}\n`);
+    };
+  }
+  for (const method of stderrMethods) {
+    // SAFETY: console.warn/error accept any args and return void.
+    console[method] = (...args: unknown[]): void => {
+      process.stderr.write(`${formatRedactedConsoleArgs(args)}\n`);
+    };
+  }
+}
+
+/**
+ * Wrap process.stdout/stderr writes and console methods so raw console/setup/
+ * engine output can never print an API key or credential URL in plaintext.
+ * Idempotent, fail-open.
+ */
+export function installOutputRedaction(): void {
+  if (outputRedactionInstalled) return;
+  outputRedactionInstalled = true;
+  for (const stream of [process.stdout, process.stderr]) {
+    // SAFETY: WriteStream.write carries these overloads; we preserve its signature.
+    const original = stream.write.bind(stream) as (
+      chunk: string | Uint8Array,
+      encodingOrCb?: BufferEncoding | ((error?: Error | null) => void),
+      cb?: (error?: Error | null) => void,
+    ) => boolean;
+    // SAFETY: The wrapper preserves the WriteStream.write overload contract above.
+    stream.write = function (
+      chunk: string | Uint8Array,
+      encodingOrCb?: BufferEncoding | ((error?: Error | null) => void),
+      cb?: (error?: Error | null) => void,
+    ): boolean {
+      try {
+        if (encodingOrCb instanceof Function) {
+          const redacted = redactOutputChunk(chunk);
+          return original(redacted, encodingOrCb);
+        }
+        const redacted = redactOutputChunk(chunk, encodingOrCb);
+        if (encodingOrCb === undefined && cb === undefined) return original(redacted);
+        return original(redacted, encodingOrCb, cb);
+      } catch {
+        return original(chunk, encodingOrCb, cb);
+      }
+    } as typeof stream.write;
+  }
+  installConsoleRedaction();
 }
 
 function sanitizeError(value: Error): LoggableData {
@@ -265,18 +419,18 @@ function formatConsoleLine(entry: LogEntry): string {
 }
 
 function writeAuditLine(entry: LogEntry): void {
-  // Ensure the stream exists (which seeds the byte count from an existing
-  // file) before deciding whether this emit needs to rotate.
-  getAuditStream();
+  // Ensure the fd exists (which seeds the byte count from an existing file)
+  // before deciding whether this emit needs to rotate.
+  if (getAuditFd() === null) return;
   rotateAuditTrailIfNeeded();
   const lineOut = serializeEntry(entry) + "\n";
-  auditBytesWritten += Buffer.byteLength(lineOut, "utf8");
-  const stream = getAuditStream();
-  if (stream === null) return;
+  const fd = getAuditFd();
+  if (fd === null) return;
   try {
-    stream.write(lineOut);
+    fs.writeSync(fd, lineOut);
+    auditBytesWritten += Buffer.byteLength(lineOut, "utf8");
   } catch {
-    if (auditStream === stream) auditStream = null;
+    closeAuditFd();
   }
 }
 

@@ -150,10 +150,14 @@ prism backup                                   # active DB + every ~/.config/pri
 prism backup --db /path/to/prism.db            # one explicit database
 prism backup --profile ~/.config/prism-paper-bin20
 prism backup --out /root/prism-archive-20261128
+prism backup --out /root/prism-archive-20261128 --keep 3   # keep newest 3 archives
 ```
 
 The archive holds `manifest.json` (source paths, byte sizes, SHA-256, schema
-versions, per-table row counts, `PRAGMA quick_check`) and `SHA256SUMS`.
+versions, per-table row counts, `PRAGMA quick_check`) and `SHA256SUMS`; all files
+are mode `0600` in a `0700` archive directory. `--keep <n>` rotates older Prism
+backup archives in the archive's parent directory (newest N kept, including the
+new archive) so backup history cannot grow unbounded.
 
 ### `prism restore <archive>`
 
@@ -166,8 +170,31 @@ prism restore ./prism-archive-20261128 --target-dir /new/root
 ```
 
 Restore refuses a file whose hash, size, integrity or row counts do not match the
-manifest. Existing databases are moved aside, not deleted. See
+manifest. Existing databases are moved aside, not deleted. Restore also refuses
+to run while a live `prism dev` daemon holds `dev.lock`; stop the daemon first,
+or pass `--force` to override with an explicit warning. See
 [`migration-2gb-host.md`](migration-2gb-host.md).
+
+### `prism db compact`
+
+Offline-safe SQLite maintenance for a large or bloated database. Refuses to run
+while a live `prism dev` daemon holds `dev.lock` (prevents split-brain / fd
+displacement); stop the daemon first.
+
+```bash
+prism db compact --dry-run                              # inspect before/after size + per-table stats
+prism db compact --json                                 # compact + report as JSON
+prism db compact --db /path/to/prism.db --max-vec-age-days 30
+prism db compact --compact-legacy-audit                 # compact oversized legacy audit.metrics_json
+```
+
+In non-dry-run mode it compacts oversized legacy `audit.metrics_json` rows
+(>3 KB with embedded bin arrays) in bounded chunks while preserving every scalar
+field, prunes expired/over-age `vec_memory` and old `signal_snapshots`, switches
+to `PRAGMA auto_vacuum = INCREMENTAL`, runs `VACUUM` + `PRAGMA optimize`, and
+enforces `0600` permissions. `--dry-run` reports before/after database bytes,
+per-table sizes (via `dbstat` when available, else row counts), `freelist_count`
+and `auto_vacuum` mode without changing anything.
 
 ### `prism forensics`
 

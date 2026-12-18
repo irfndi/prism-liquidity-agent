@@ -38,7 +38,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { Schema } from "effect";
-import { attachVecExtension } from "./db.js";
+import { attachVecExtension, setupCustomSQLite } from "./db.js";
 import { getCurrentVersion } from "./version.js";
 
 export const BACKUP_MANIFEST_VERSION = 1;
@@ -245,6 +245,7 @@ async function backupOne(
   // VACUUM INTO fails when the destination exists; a re-run must be clean.
   rmSync(destination, { force: true });
 
+  setupCustomSQLite();
   const db = new Database(sourcePath);
   try {
     // vec0 virtual tables cannot be counted without the extension; the source is
@@ -326,22 +327,136 @@ export function discoverProfileDatabases(configRoot: string): BackupSource[] {
  * Sources are de-duplicated by resolved path so two profiles sharing one
  * database do not archive it twice.
  */
+export interface BackupRotationResult {
+  readonly kept: readonly string[];
+  readonly removed: readonly string[];
+}
+
+interface BackupCandidate {
+  readonly path: string;
+  readonly mtimeMs: number;
+  readonly name: string;
+}
+
+function validateKeep(keep: number): void {
+  if (!Number.isInteger(keep) || keep < 1) {
+    throw new Error(`backup --keep must be a positive integer (got ${String(keep)})`);
+  }
+}
+
+function isBackupCandidate(
+  parent: string,
+  entry: { readonly name: string; isDirectory(): boolean },
+  current: string,
+): boolean {
+  const entryPath = resolve(parent, entry.name);
+  if (entryPath === current) return true;
+  if (entry.name.startsWith("prism-backup-")) return true;
+  return entry.isDirectory() && existsSync(join(entryPath, MANIFEST_FILE));
+}
+
+function collectBackupCandidates(parent: string, current: string): BackupCandidate[] {
+  const candidates: BackupCandidate[] = [];
+  for (const entry of readdirSync(parent, { withFileTypes: true })) {
+    if (!isBackupCandidate(parent, entry, current)) continue;
+    const entryPath = resolve(parent, entry.name);
+    try {
+      candidates.push({ path: entryPath, mtimeMs: statSync(entryPath).mtimeMs, name: entry.name });
+    } catch {
+      // Vanished between readdir and stat — ignore.
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Keep only the newest `keep` Prism backup entries in `parentDir` (including
+ * `currentDir`). Candidates are directories containing `manifest.json` plus
+ * entries named `prism-backup-*`; unrelated files are never touched.
+ */
+export function rotateBackupArchives(
+  parentDir: string,
+  keep: number,
+  currentDir: string,
+): BackupRotationResult {
+  validateKeep(keep);
+  const parent = resolve(parentDir);
+  const current = resolve(currentDir);
+  if (!existsSync(parent)) return { kept: [], removed: [] };
+  const candidates = collectBackupCandidates(parent, current);
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  // Current archive is always written fresh, always kept, and counts toward
+  // `keep`; older siblings fill the remaining slots newest-first.
+  const kept: string[] = [current];
+  const removed: string[] = [];
+  for (const candidate of candidates) {
+    if (candidate.path === current) continue;
+    if (kept.length < keep) {
+      kept.push(candidate.path);
+      continue;
+    }
+    rmSync(candidate.path, { recursive: true, force: true });
+    removed.push(candidate.path);
+  }
+  return { kept, removed };
+}
+
+function prepareBackupDir(outDir: string): string {
+  const dir = resolve(outDir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Best-effort privacy hardening.
+  }
+  return dir;
+}
+
+function uniqueBackupSources(sources: readonly BackupSource[]): Map<string, BackupSource> {
+  const unique = new Map<string, BackupSource>();
+  for (const source of sources) {
+    const key = resolve(source.path);
+    if (!unique.has(key)) unique.set(key, source);
+  }
+  return unique;
+}
+
+function writeManifestFiles(
+  dir: string,
+  manifest: BackupManifest,
+  databases: readonly DatabaseBackupEntry[],
+): string {
+  const manifestPath = join(dir, MANIFEST_FILE);
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+  const checksumsPath = join(dir, CHECKSUMS_FILE);
+  writeFileSync(
+    checksumsPath,
+    `${databases.map((entry) => `${entry.sha256}  ${entry.artifact}`).join("\n")}\n`,
+    { mode: 0o600 },
+  );
+  for (const path of [manifestPath, checksumsPath]) {
+    try {
+      chmodSync(path, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
+  }
+  return manifestPath;
+}
+
 export async function createBackup(input: {
   readonly sources: readonly BackupSource[];
   readonly outDir: string;
   readonly now: number;
+  /** Keep only the newest N backup archives in the archive parent dir. */
+  readonly keep?: number;
 }): Promise<BackupResult> {
   if (input.sources.length === 0) {
     throw new Error("no databases to back up (pass --db or --profile)");
   }
-  const dir = resolve(input.outDir);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-
-  const unique = new Map<string, BackupSource>();
-  for (const source of input.sources) {
-    const key = resolve(source.path);
-    if (!unique.has(key)) unique.set(key, source);
-  }
+  if (input.keep !== undefined) validateKeep(input.keep);
+  const dir = prepareBackupDir(input.outDir);
+  const unique = uniqueBackupSources(input.sources);
 
   const used = new Set<string>();
   const databases: DatabaseBackupEntry[] = [];
@@ -357,13 +472,10 @@ export async function createBackup(input: {
     platform: `${process.platform}-${process.arch}`,
     databases,
   };
-  const manifestPath = join(dir, MANIFEST_FILE);
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
-  writeFileSync(
-    join(dir, CHECKSUMS_FILE),
-    `${databases.map((entry) => `${entry.sha256}  ${entry.artifact}`).join("\n")}\n`,
-    { mode: 0o600 },
-  );
+  const manifestPath = writeManifestFiles(dir, manifest, databases);
+  if (input.keep !== undefined) {
+    rotateBackupArchives(dirname(dir), input.keep, dir);
+  }
   return { dir, manifestPath, manifest };
 }
 
@@ -417,6 +529,7 @@ interface InspectedArtifact {
  * is intact, but the operator needs to know before starting a profile.
  */
 function inspectDatabase(path: string): InspectedArtifact {
+  setupCustomSQLite();
   const db = new Database(path, { readonly: true });
   attachVecExtension(db);
   try {

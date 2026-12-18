@@ -890,6 +890,8 @@ export interface AppConfig {
   readonly snapshotRetentionDays: number;
   /** Days of audit decision rows to keep; older rows are pruned daily with the snapshot prune. Default 30; optional like other late additions so standalone fixtures omitting it keep compiling. */
   readonly auditRetentionDays?: number;
+  /** Days of signal_snapshots rows to keep; older rows are pruned daily in chunks. Default 30. */
+  readonly signalSnapshotRetentionDays?: number;
   // Auto-update settings
   readonly autoUpdate: boolean;
   readonly updateCheckIntervalMs: number;
@@ -1793,6 +1795,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SETTLEMENT_DUST_USD",
   "SETTLEMENT_MAX_IMPACT_PCT",
   "SETTLEMENT_MAX_PENDING_MS",
+  "SIGNAL_SNAPSHOT_RETENTION_DAYS",
   "SIGNAL_WEIGHT_BOOST_FACTOR",
   "SIGNAL_WEIGHT_CEILING",
   "SIGNAL_WEIGHT_DECAY_FACTOR",
@@ -3973,6 +3976,12 @@ const loadConfig = Effect.gen(function* () {
   const enableSnapshotCapture = yield* validatedBoolean("ENABLE_SNAPSHOT_CAPTURE", false);
   const snapshotRetentionDays = yield* validatedNumber("SNAPSHOT_RETENTION_DAYS", 1, 14);
   const auditRetentionDays = yield* validatedNumber("AUDIT_RETENTION_DAYS", 1, 30, 365);
+  const signalSnapshotRetentionDays = yield* validatedNumber(
+    "SIGNAL_SNAPSHOT_RETENTION_DAYS",
+    1,
+    30,
+    365,
+  );
 
   // Auto-update config
   const autoUpdate = yield* validatedBoolean("AUTO_UPDATE", true);
@@ -4379,6 +4388,7 @@ const loadConfig = Effect.gen(function* () {
     enableSnapshotCapture,
     snapshotRetentionDays,
     auditRetentionDays,
+    signalSnapshotRetentionDays,
     autoUpdate,
     updateCheckIntervalMs,
     updateChannel,
