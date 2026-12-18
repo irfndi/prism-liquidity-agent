@@ -196,10 +196,26 @@ import {
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
   paperClmmMarkDetailsUsd,
-  paperClmmMarkUsd,
   quoteAdjustedUsdValue,
   solPriceOrNull,
 } from "./pnl.js";
+import {
+  accrueHedgeFunding,
+  closeShadowHedge,
+  computeHedgedNetPnl,
+  computeTargetShortTokenQty,
+  createHedgeShadowState,
+  evaluateHedgeRebalance,
+  hedgeShadowActive,
+  hedgeShadowMetaKey,
+  HEDGE_SHADOW_DEFAULTS,
+  isHedgeableMint,
+  parseHedgeShadowState,
+  resolveHedgeMarkPriceUsd,
+  serializeHedgeShadowState,
+  type HedgeShadowConfig,
+  type HedgeShadowState,
+} from "./hedge-model.js";
 import {
   parseRealizedPnlHaltOverrideBaseline,
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
@@ -3208,6 +3224,214 @@ function paperCloseCostDepsFromConfig(config: AppConfig): PaperCloseCostDeps {
   };
 }
 
+function hedgeShadowConfigFromConfig(config: AppConfig): HedgeShadowConfig {
+  return {
+    hedgeRatio: config.hedgeShadowRatio ?? HEDGE_SHADOW_DEFAULTS.ratio,
+    rebalanceBandPct: config.hedgeShadowRebalanceBandPct ?? HEDGE_SHADOW_DEFAULTS.rebalanceBandPct,
+    fundingAprPct: config.hedgeShadowFundingAprPct ?? HEDGE_SHADOW_DEFAULTS.fundingAprPct,
+    feeBps: config.hedgeShadowFeeBps ?? HEDGE_SHADOW_DEFAULTS.feeBps,
+    slippageBps: config.hedgeShadowSlippageBps ?? HEDGE_SHADOW_DEFAULTS.slippageBps,
+    minNotionalUsd: config.hedgeShadowMinNotionalUsd ?? HEDGE_SHADOW_DEFAULTS.minNotionalUsd,
+  };
+}
+
+interface ShadowHedgeExecConfig {
+  readonly config: HedgeShadowConfig;
+  readonly allowlistMints: ReadonlySet<string>;
+}
+
+function shadowHedgeExecConfigFromConfig(config: AppConfig): ShadowHedgeExecConfig | undefined {
+  if (!hedgeShadowActive(config.hedgeShadowEnabled, config.paperTrading)) return undefined;
+  return {
+    config: hedgeShadowConfigFromConfig(config),
+    allowlistMints: config.hedgeShadowAllowlistMints ?? new Set<string>(),
+  };
+}
+
+interface PaperShadowHedgeMarkDetails {
+  readonly xLegUsd: number;
+  readonly totalUsd: number;
+}
+
+interface PaperShadowHedgeUpdateInput {
+  readonly db: DbApi;
+  readonly memory: MemoryApi;
+  readonly config: AppConfig;
+  readonly pos: PositionRecord;
+  readonly pool: PoolState;
+  readonly poolAddress: string;
+  readonly markDetails: PaperShadowHedgeMarkDetails | null;
+  readonly notedUnhedgeable: Set<string>;
+}
+
+type PaperHedgeObservation =
+  | { readonly kind: "skip" }
+  | { readonly kind: "unhedgeable"; readonly mint: string }
+  | {
+      readonly kind: "update";
+      readonly mint: string;
+      readonly markPriceUsd: number;
+      readonly tokenXQty: number;
+      readonly shadowHedge: ShadowHedgeExecConfig;
+    };
+
+type PaperHedgeUpdatePlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "corrupt" }
+  | {
+      readonly kind: "updated";
+      readonly state: HedgeShadowState;
+      readonly rebalanced: boolean;
+      readonly targetQty: number;
+    };
+
+function resolvePaperHedgeTokenXQty(
+  pos: PositionRecord,
+  markDetails: PaperShadowHedgeMarkDetails | null,
+  markPriceUsd: number,
+): number | null {
+  if (markDetails !== null) {
+    const xLegUsd = markDetails.xLegUsd;
+    if (!Number.isFinite(xLegUsd) || xLegUsd < 0) return null;
+    return xLegUsd / markPriceUsd;
+  }
+  if (pos.entryAmountXUsd !== 0) return null;
+  const yUsd = pos.entryAmountYUsd;
+  return yUsd != null && Number.isFinite(yUsd) && yUsd > 0 ? 0 : null;
+}
+
+function resolvePaperHedgeObservation(input: {
+  readonly config: AppConfig;
+  readonly pos: PositionRecord;
+  readonly pool: PoolState;
+  readonly markDetails: PaperShadowHedgeMarkDetails | null;
+}): PaperHedgeObservation {
+  if (!hedgeShadowActive(input.config.hedgeShadowEnabled, input.config.paperTrading)) {
+    return { kind: "skip" };
+  }
+  if (input.pos.positionPubKey != null) return { kind: "skip" };
+  const shadowHedge = shadowHedgeExecConfigFromConfig(input.config);
+  if (shadowHedge === undefined) return { kind: "skip" };
+  const mint = input.pool.tokenX;
+  if (!isHedgeableMint(mint, shadowHedge.allowlistMints)) {
+    return { kind: "unhedgeable", mint };
+  }
+  const markPriceUsd = resolveHedgeMarkPriceUsd({
+    tokenXPriceUsd: input.pool.tokenXPriceUsd,
+    currentPrice: input.pool.currentPrice,
+    tokenYPriceUsd: input.pool.tokenYPriceUsd,
+  });
+  if (markPriceUsd === null) return { kind: "skip" };
+  const tokenXQty = resolvePaperHedgeTokenXQty(input.pos, input.markDetails, markPriceUsd);
+  if (tokenXQty === null || !Number.isFinite(tokenXQty) || tokenXQty < 0) {
+    return { kind: "skip" };
+  }
+  return { kind: "update", mint, markPriceUsd, tokenXQty, shadowHedge };
+}
+
+function planPaperShadowHedgeUpdate(input: {
+  readonly raw: string | null;
+  readonly observation: Extract<PaperHedgeObservation, { readonly kind: "update" }>;
+  readonly positionId: string;
+  readonly nowMs: number;
+}): PaperHedgeUpdatePlan {
+  const parsed = parseHedgeShadowState(input.raw);
+  if (parsed === null && input.raw !== null && input.raw.trim() !== "") {
+    return { kind: "corrupt" };
+  }
+  const state =
+    parsed ??
+    createHedgeShadowState({
+      positionId: input.positionId,
+      mint: input.observation.mint,
+      nowMs: input.nowMs,
+    });
+  const last = state.lastUpdatedAtMs;
+  const dtMs = last !== null && last > 0 ? Math.max(0, input.nowMs - last) : 0;
+  const accrued = accrueHedgeFunding(
+    state,
+    input.observation.markPriceUsd,
+    dtMs,
+    input.observation.shadowHedge.config.fundingAprPct,
+  );
+  const targetQty = computeTargetShortTokenQty(
+    input.observation.tokenXQty,
+    input.observation.shadowHedge.config.hedgeRatio,
+  );
+  const next = evaluateHedgeRebalance(
+    accrued,
+    targetQty,
+    input.observation.markPriceUsd,
+    input.observation.shadowHedge.config,
+  );
+  return {
+    kind: "updated",
+    state: { ...next, lastUpdatedAtMs: input.nowMs },
+    rebalanced: next.orderCount > accrued.orderCount,
+    targetQty,
+  };
+}
+
+function noteUnhedgeablePaperHedgeMint(
+  input: PaperShadowHedgeUpdateInput,
+  mint: string,
+): Effect.Effect<void, never> {
+  if (input.notedUnhedgeable.has(input.pos.positionId)) return Effect.void;
+  input.notedUnhedgeable.add(input.pos.positionId);
+  const content =
+    `[hedge-shadow] skipped ${input.pos.positionId} on ${input.poolAddress}: token X mint ` +
+    `${mint === "" ? "unknown" : mint} is not in HEDGE_SHADOW_ALLOWLIST_MINTS — unhedgeable mint left unhedged`;
+  logger.info(content, {
+    pool: input.poolAddress,
+    position: input.pos.positionId,
+    mint,
+  });
+  return input.memory
+    .upsert({ category: "warning", content, poolAddress: input.poolAddress })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+function updatePaperShadowHedgeForPosition(
+  input: PaperShadowHedgeUpdateInput,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const observation = resolvePaperHedgeObservation(input);
+    if (observation.kind === "skip") return;
+    if (observation.kind === "unhedgeable") {
+      yield* noteUnhedgeablePaperHedgeMint(input, observation.mint);
+      return;
+    }
+    const key = hedgeShadowMetaKey(input.pos.positionId);
+    const raw = yield* input.db.getMetadata(key).pipe(Effect.catch(() => Effect.succeed(null)));
+    const plan = planPaperShadowHedgeUpdate({
+      raw,
+      observation,
+      positionId: input.pos.positionId,
+      nowMs: Date.now(),
+    });
+    if (plan.kind === "none") return;
+    if (plan.kind === "corrupt") {
+      logger.warn("[hedge-shadow] unreadable persisted state — skipping update", {
+        pool: input.poolAddress,
+        position: input.pos.positionId,
+      });
+      return;
+    }
+    if (plan.rebalanced) {
+      logger.info("[hedge-shadow] simulated rebalance", {
+        pool: input.poolAddress,
+        position: input.pos.positionId,
+        markPriceUsd: observation.markPriceUsd,
+        targetShortQty: plan.targetQty,
+        currentShortQty: plan.state.currentShortQty,
+        orders: plan.state.orderCount,
+        hedgeCostsUsd: plan.state.hedgeCostsUsd,
+      });
+    }
+    yield* persistMetadataIfSupported(input.db, key, serializeHedgeShadowState(plan.state));
+  });
+}
+
 function resolvePaperExitSettlement(
   pos: PositionRecord,
   deps: PaperCloseCostDeps,
@@ -3301,6 +3525,134 @@ function resolvePaperExitEventPrice(poolPrice: number): PaperExitEventPrice {
     : { price: validPrice, markInvalid: false };
 }
 
+function paperMarkTotalUsd(details: { readonly totalUsd: number } | null): number | null {
+  return details === null ? null : details.totalUsd;
+}
+
+function clearPaperShadowHedgeState(db: DbApi, key: string | null): Effect.Effect<void, never> {
+  if (key === null) return Effect.void;
+  return persistMetadataIfSupported(db, key, "");
+}
+
+/** Paper EXIT shadow-hedge attribution fields + metadata key cleanup target. */
+interface PaperShadowHedgeExit {
+  readonly fields: Record<string, JsonValue>;
+  readonly stateKeyToClear: string | null;
+}
+
+function buildPaperShadowHedgeExit(input: {
+  readonly state: HedgeShadowState;
+  readonly key: string;
+  readonly mint: string;
+  readonly pool: {
+    readonly tokenXPriceUsd?: number | null | undefined;
+    readonly tokenYPriceUsd?: number | null | undefined;
+    readonly currentPrice: number;
+  };
+  readonly realizedPnlUsd: number;
+  readonly shadowHedge: ShadowHedgeExecConfig;
+}): PaperShadowHedgeExit {
+  if (!isHedgeableMint(input.mint, input.shadowHedge.allowlistMints)) {
+    return {
+      fields: {
+        lpPnlUsd: input.realizedPnlUsd,
+        hedgedNetPnlUsd: null,
+        hedgeAttributionSkipped: "unhedgeable-mint",
+      },
+      stateKeyToClear: input.key,
+    };
+  }
+  const markPriceUsd = resolveHedgeMarkPriceUsd({
+    tokenXPriceUsd: input.pool.tokenXPriceUsd,
+    currentPrice: input.pool.currentPrice,
+    tokenYPriceUsd: input.pool.tokenYPriceUsd,
+  });
+  const summary =
+    markPriceUsd === null
+      ? null
+      : closeShadowHedge(input.state, markPriceUsd, input.shadowHedge.config);
+  if (summary === null) {
+    return {
+      fields: {
+        lpPnlUsd: input.realizedPnlUsd,
+        hedgePnlUsd: null,
+        fundingNetUsd: input.state.fundingNetUsd,
+        hedgeCostsUsd: input.state.hedgeCostsUsd,
+        hedgedNetPnlUsd: null,
+        hedgeOrderCount: input.state.orderCount,
+        hedgeAttributionUnpriced: true,
+      },
+      stateKeyToClear: input.key,
+    };
+  }
+  const hedgedNetPnlUsd = computeHedgedNetPnl({
+    lpPnlUsd: input.realizedPnlUsd,
+    hedgeRealizedPnlUsd: summary.hedgePnlUsd,
+    hedgeUnrealizedPnlUsd: 0,
+    fundingNetUsd: summary.fundingNetUsd,
+    hedgeCostsUsd: summary.hedgeCostsUsd,
+  });
+  return {
+    fields: {
+      lpPnlUsd: input.realizedPnlUsd,
+      hedgePnlUsd: summary.hedgePnlUsd,
+      fundingNetUsd: summary.fundingNetUsd,
+      hedgeCostsUsd: summary.hedgeCostsUsd,
+      hedgedNetPnlUsd,
+      hedgeOrderCount: summary.orderCount,
+      hedgeTradedNotionalUsd: summary.tradedNotionalUsd,
+      hedgeMaxShortNotionalUsd: summary.maxShortNotionalUsd,
+      ...(hedgedNetPnlUsd === null ? { hedgeAttributionUnpriced: true } : undefined),
+    },
+    stateKeyToClear: input.key,
+  };
+}
+
+/**
+ * Close the paper shadow short (if any) at position exit and derive the
+ * net-after-hedge attribution fields for the EXIT event metadata. The unhedged
+ * realized_pnl_usd baseline is passed in untouched as `lpPnlUsd`. Fail-closed:
+ * an unpriceable open short stamps null attribution rather than guessing; an
+ * unhedgeable mint is skipped without closing anything. Never touches live
+ * execution or signing — pure paper simulation only.
+ */
+function resolvePaperShadowHedgeExit(input: {
+  readonly db: DbApi;
+  readonly pos: PositionRecord;
+  readonly pool: {
+    readonly tokenX?: string | undefined;
+    readonly tokenXPriceUsd?: number | null | undefined;
+    readonly tokenYPriceUsd?: number | null | undefined;
+    readonly currentPrice: number;
+  };
+  readonly realizedPnlUsd: number;
+  readonly shadowHedge: ShadowHedgeExecConfig | undefined;
+}): Effect.Effect<PaperShadowHedgeExit, never> {
+  const empty: PaperShadowHedgeExit = { fields: {}, stateKeyToClear: null };
+  const shadowHedge = input.shadowHedge;
+  if (shadowHedge === undefined) return Effect.succeed(empty);
+  const key = hedgeShadowMetaKey(input.pos.positionId);
+  const read =
+    input.db.getMetadata != null
+      ? input.db.getMetadata(key).pipe(Effect.catch(() => Effect.succeed(null)))
+      : Effect.succeed(null);
+  return read.pipe(
+    Effect.map((raw) => {
+      const state = parseHedgeShadowState(raw);
+      if (state === null) return empty;
+      const mint = input.pool.tokenX ?? state.mint;
+      return buildPaperShadowHedgeExit({
+        state,
+        key,
+        mint,
+        pool: input.pool,
+        realizedPnlUsd: input.realizedPnlUsd,
+        shadowHedge,
+      });
+    }),
+  );
+}
+
 /** Paper EXIT: rotation-arm gate, live-position guard, ledger close + rug arm. */
 function executePaperExit(
   deps: PaperExecDeps,
@@ -3347,6 +3699,13 @@ function executePaperExit(
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
     const exitPrice = resolvePaperExitEventPrice(pool.currentPrice);
+    const shadowHedgeExit = yield* resolvePaperShadowHedgeExit({
+      db: deps.db,
+      pos,
+      pool,
+      realizedPnlUsd,
+      shadowHedge: deps.hedgeShadow,
+    });
     yield* deps.db
       .savePositionEvent({
         id: randomUUID(),
@@ -3362,6 +3721,7 @@ function executePaperExit(
           realizedPnlSol,
           modeledCostsUsd,
           exitReason: decision.reasoning,
+          ...shadowHedgeExit.fields,
           ...(exitPrice.markInvalid
             ? { markInvalid: true, settlementMarkSource: "cost-basis" }
             : undefined),
@@ -3373,6 +3733,7 @@ function executePaperExit(
       `closePosition ${pos.positionId}`,
       deps.db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol),
     );
+    yield* clearPaperShadowHedgeState(deps.db, shadowHedgeExit.stateKeyToClear);
     // Rug detection: a paper position closed at a catastrophic loss arms
     // `token_rug_block` for its non-stable legs so the engine never
     // re-enters a drained token (mirrors the live executor's gate).
@@ -3608,6 +3969,9 @@ export function executePaper(
     /** Paper-only SOL deep-bid research lane active (disables ladder splitting
      *  and clears anchor-scoped fill markers on re-anchor). */
     solBidResearch?: boolean | undefined;
+    /** Paper-only shadow hedge attribution overlay (active only when config
+     *  enabled + paper trading; never present for live execution). */
+    hedgeShadow?: ShadowHedgeExecConfig | undefined;
   },
   decision: AgentDecision,
   pool: {
@@ -3617,6 +3981,8 @@ export function executePaper(
     tokenYSymbol: string;
     tokenX?: string;
     tokenY?: string;
+    /** Token-X USD price when known (paper-only shadow hedge marks). */
+    tokenXPriceUsd?: number | null | undefined;
     /** Quote-token (token Y) USD price (#325); absent/null = unknown. */
     tokenYPriceUsd?: number | null | undefined;
     currentPrice: number;
@@ -8919,9 +9285,14 @@ export const program = Effect.gen(function* () {
   // Paper notional-fee accrual clock keyed by stable ledger identity so range
   // updates and rebalances keep the same elapsed-time baseline.
   const paperFeeAccrualAt = new Map<string, number>();
+  // Session-local one-time warning memory marks for unhedgeable paper mints.
+  const hedgeShadowUnhedgeableNoted = new Set<string>();
   function pruneClosedPaperFeeAccruals(): void {
     for (const positionId of paperFeeAccrualAt.keys()) {
-      if (!trackedPositions.has(positionId)) paperFeeAccrualAt.delete(positionId);
+      if (!trackedPositions.has(positionId)) {
+        paperFeeAccrualAt.delete(positionId);
+        hedgeShadowUnhedgeableNoted.delete(positionId);
+      }
     }
   }
   // Trailing-stop phantom-EXIT guard (#153): consecutive cycles the drawdown
@@ -9023,21 +9394,25 @@ export const program = Effect.gen(function* () {
   // behavior-identical).
   // Paper close-time cost wiring (paperCloseCostsUsd): the same cost knobs the
   // expected-profit ENTER gate assumes, so the ledger and the gate agree.
-  const paperCostDispatchDeps = () => ({
-    // Shared selected paper close-cost wiring (same helper feeds TA projection).
-    ...paperCloseCostDepsFromConfig(config),
-    ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
-      ? { solBidResearch: true }
-      : undefined),
-    rebalanceCostUsd:
-      config.rebalanceGasCostSol * effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
-    debitPaperCash: (sizeUsd: number): void => {
-      if (finiteNonNegativeNumber(sizeUsd)) paperCashUsd -= sizeUsd;
-    },
-    creditPaperCash: (netCreditUsd: number): void => {
-      if (Number.isFinite(netCreditUsd)) paperCashUsd += netCreditUsd;
-    },
-  });
+  const paperCostDispatchDeps = () => {
+    const hedgeShadow = shadowHedgeExecConfigFromConfig(config);
+    return {
+      // Shared selected paper close-cost wiring (same helper feeds TA projection).
+      ...paperCloseCostDepsFromConfig(config),
+      ...(solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)
+        ? { solBidResearch: true }
+        : undefined),
+      ...(hedgeShadow !== undefined ? { hedgeShadow } : undefined),
+      rebalanceCostUsd:
+        config.rebalanceGasCostSol * effectiveSolPriceUsd(entrySolPriceUsd, config.solPriceUsd),
+      debitPaperCash: (sizeUsd: number): void => {
+        if (finiteNonNegativeNumber(sizeUsd)) paperCashUsd -= sizeUsd;
+      },
+      creditPaperCash: (netCreditUsd: number): void => {
+        if (Number.isFinite(netCreditUsd)) paperCashUsd += netCreditUsd;
+      },
+    };
+  };
   // blacklist/freeze/token-risk, metrics, pre-filter, risk tail — plus the
   // launch-specific ENTER criteria.
   const launchScanPools = new Set<string>();
@@ -14224,9 +14599,9 @@ export const program = Effect.gen(function* () {
           // mark them with the range-aware CLMM value (out-of-range IL shows
           // up in unrealized PnL instead of hiding behind the HODL flat);
           // live fallback stays HODL-anchored.
-          const paperMark =
+          const paperMarkDetails =
             pos.positionPubKey == null
-              ? paperClmmMarkUsd({
+              ? paperClmmMarkDetailsUsd({
                   depositedUsd: pos.depositedUsd,
                   entryPriceUsd: pos.entryPriceUsd,
                   anchorBinId: pos.activeBinId,
@@ -14244,6 +14619,7 @@ export const program = Effect.gen(function* () {
                   allowSingleSidedOutsideAnchor: solBidResearch,
                 })
               : null;
+          const paperMark = paperMarkTotalUsd(paperMarkDetails);
           const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
           const estimatedValue = realMark !== null ? realMark : fallbackMark;
           pos.currentValueUsd = estimatedValue;
@@ -14347,6 +14723,22 @@ export const program = Effect.gen(function* () {
             });
           }
 
+          /** Paper-only shadow hedge overlay; logic lives in top-level helpers. */
+          function updatePaperShadowHedge(
+            markDetails: PaperShadowHedgeMarkDetails | null,
+          ): Effect.Effect<void, never> {
+            return updatePaperShadowHedgeForPosition({
+              db,
+              memory,
+              config,
+              pos,
+              pool,
+              poolAddress,
+              markDetails,
+              notedUnhedgeable: hedgeShadowUnhedgeableNoted,
+            });
+          }
+
           /**
            * USD-valued bin reserves for the measured accrual share (#324):
            * this cycle's fetched bins priced with the pool's per-leg token
@@ -14394,6 +14786,7 @@ export const program = Effect.gen(function* () {
           }
 
           yield* accruePaperPositionFees();
+          yield* updatePaperShadowHedge(paperMarkDetails);
           // AX-PERF: narrow cycle-state write (mark/peak/fees/OOR) instead
           // of the 39-column savePosition upsert for every held position
           // every cycle. Lifecycle transitions keep using savePosition.
