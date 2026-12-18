@@ -1,43 +1,38 @@
 import { Effect, Layer, Context } from "effect";
 import { Hono } from "hono";
+import { isRecord, readJsonObjectBody } from "../shared/http";
+import { isValidSolanaPublicKey, timingSafeEqual } from "../shared/security";
 
-// Environment bindings interface
+export { timingSafeEqual };
+
+// Environment bindings interface (matches alchemy.run.ts for the API worker).
 export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
-  BACKUPS: R2Bucket;
   TELEMETRY_ARCHIVE?: R2Bucket;
-  MEMORY: VectorizeIndex;
-  FEE_WALLET_ADDRESS: string;
-  TELEGRAM_BOT_TOKEN: string;
+  ENVIRONMENT?: string;
+  FEE_WALLET_ADDRESS?: string;
   ADMIN_API_KEY?: string;
   // Shared secret the Telegram bot worker presents as X-Bot-Api-Secret for
   // telegram_id-keyed endpoints. Unset means those endpoints fail closed.
   BOT_API_SECRET?: string;
-  // Base URL of the telegram-bot worker used to push alert deliveries
-  // (POST {TELEGRAM_BOT_URL}/internal/deliver-alert). Unset disables push.
-  TELEGRAM_BOT_URL?: string;
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  // Compare over max length (no early return) so the loop — and therefore the
-  // comparison duration — does not depend on where the strings differ or on the
-  // secret's length. Out-of-range indices read 0, not NaN.
-  const maxLen = Math.max(a.length, b.length);
-  let mismatch = a.length === b.length ? 0 : 1;
-  for (let i = 0; i < maxLen; i++) {
-    const ca = i < a.length ? a.charCodeAt(i) : 0;
-    const cb = i < b.length ? b.charCodeAt(i) : 0;
-    mismatch |= ca ^ cb;
-  }
-  return mismatch === 0;
-}
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+const MAX_ERROR_BATCH_BODY_BYTES = 1024 * 1024;
+const MAX_PLATFORM_FEE_RATE = 0.1;
 
 // Telegram-bot shared-secret check. Fails closed: an unset server secret
-// rejects everything, and comparison is constant-time.
-function isBotAuthorized(env: Env, headerSecret: string | undefined): boolean {
+// rejects everything, and comparison is constant-time over fixed-size digests.
+async function isBotAuthorized(env: Env, headerSecret: string | undefined): Promise<boolean> {
   if (!env.BOT_API_SECRET || !headerSecret) return false;
-  return constantTimeEqual(headerSecret, env.BOT_API_SECRET);
+  return timingSafeEqual(headerSecret, env.BOT_API_SECRET);
+}
+
+// Admin bearer-token check. Fails closed when ADMIN_API_KEY is unset.
+async function isAdminAuthorized(env: Env, token: string | undefined): Promise<boolean> {
+  if (!env.ADMIN_API_KEY || !token) return false;
+  return timingSafeEqual(token, env.ADMIN_API_KEY);
 }
 
 const MAX_ERROR_MESSAGE_LENGTH = 4096;
@@ -88,16 +83,6 @@ const generateApiKey = () => {
     .join("")}`;
 };
 
-function readJsonBody<T>(request: { json: () => Promise<unknown> }): Effect.Effect<T, never> {
-  return Effect.tryPromise({
-    try: () => request.json(),
-    catch: (cause) => cause,
-  }).pipe(
-    Effect.map((body) => body as T),
-    Effect.catch(() => Effect.succeed({} as T)),
-  );
-}
-
 const cacheGet = (cache: KVNamespace, key: string) => Effect.tryPromise(() => cache.get(key));
 
 const cachePut = (
@@ -114,25 +99,14 @@ const cachePut = (
 // The one-hour window is anchored at the last ACCEPTED request: accepted
 // increments refresh updated_at, rejected increments leave it untouched, so
 // hammering rejected requests cannot slide the window forward. Counts reset
-// one hour after the last accepted increment (mirroring the old KV
-// expirationTtl: 3600), and the table is created idempotently on first use so
-// the counter works even before the migration has been applied (e.g. test
-// databases).
-const rateLimitHit = (
+// one hour after the last accepted increment. The table is owned by migration
+// 0016 — the hot path issues only the counter statement, never DDL.
+export const rateLimitHit = (
   db: D1Database,
   key: string,
   max: number,
 ): Effect.Effect<boolean, unknown> =>
   Effect.tryPromise(async () => {
-    await db
-      .prepare(
-        `CREATE TABLE IF NOT EXISTS rate_limits (
-           key TEXT PRIMARY KEY,
-           count INTEGER NOT NULL DEFAULT 0,
-           updated_at INTEGER NOT NULL DEFAULT (unixepoch())
-         )`,
-      )
-      .run();
     const { results } = await db
       .prepare(
         `INSERT INTO rate_limits (key, count, updated_at) VALUES (?, 1, unixepoch())
@@ -188,25 +162,27 @@ class TelemetryValidationError extends Error {
 }
 
 function normalizeErrorReport(
-  report: {
-    readonly id?: string;
-    readonly agentId?: string;
-    readonly errorType?: string;
-    readonly category?: string;
-    readonly message?: string;
-    readonly stackTrace?: string;
-    readonly stack?: string;
-    readonly prismVersion?: string;
-    readonly platform?: string;
-    readonly severity?: string;
-    readonly isRecoverable?: number;
-  },
+  report: unknown,
   batchVersion?: string,
 ): Effect.Effect<NormalizedErrorReport, Error> {
   return Effect.gen(function* () {
-    const errorType = report.errorType ?? report.category;
-    const prismVersion = report.prismVersion ?? batchVersion ?? "unknown";
-    if (!report.id || !errorType || !report.message || !prismVersion) {
+    if (!isRecord(report)) {
+      return yield* Effect.fail(
+        new TelemetryValidationError("Each report must be a JSON object"),
+      );
+    }
+    const rawErrorType = report.errorType ?? report.category;
+    const rawPrismVersion = report.prismVersion ?? batchVersion ?? "unknown";
+    if (
+      typeof report.id !== "string" ||
+      report.id.length === 0 ||
+      typeof rawErrorType !== "string" ||
+      rawErrorType.length === 0 ||
+      typeof report.message !== "string" ||
+      report.message.length === 0 ||
+      typeof rawPrismVersion !== "string" ||
+      rawPrismVersion.length === 0
+    ) {
       return yield* Effect.fail(
         new TelemetryValidationError("Each report requires id, message, and error type/version"),
       );
@@ -216,25 +192,56 @@ function normalizeErrorReport(
         new TelemetryValidationError(`message exceeds ${MAX_ERROR_MESSAGE_LENGTH} characters`),
       );
     }
-    if (errorType.length > MAX_ERROR_TYPE_LENGTH) {
+    if (rawErrorType.length > MAX_ERROR_TYPE_LENGTH) {
       return yield* Effect.fail(
         new TelemetryValidationError(`error type exceeds ${MAX_ERROR_TYPE_LENGTH} characters`),
       );
     }
+
+    const rawAgentId = report.agentId;
+    if (rawAgentId !== undefined && typeof rawAgentId !== "string") {
+      return yield* Effect.fail(new TelemetryValidationError("agentId must be a string"));
+    }
+    const rawPlatform = report.platform;
+    if (rawPlatform !== undefined && rawPlatform !== null && typeof rawPlatform !== "string") {
+      return yield* Effect.fail(new TelemetryValidationError("platform must be a string"));
+    }
+    const rawSeverity = report.severity;
+    if (rawSeverity !== undefined && typeof rawSeverity !== "string") {
+      return yield* Effect.fail(new TelemetryValidationError("severity must be a string"));
+    }
+    const rawIsRecoverable = report.isRecoverable;
+    if (
+      rawIsRecoverable !== undefined &&
+      typeof rawIsRecoverable !== "number" &&
+      typeof rawIsRecoverable !== "boolean"
+    ) {
+      return yield* Effect.fail(
+        new TelemetryValidationError("isRecoverable must be a number or boolean"),
+      );
+    }
+
     const rawStack = report.stackTrace ?? report.stack ?? null;
-    const fingerprint = yield* hashKey(`${errorType}:${report.message.trim().toLowerCase()}`).pipe(
+    if (rawStack !== null && typeof rawStack !== "string") {
+      return yield* Effect.fail(new TelemetryValidationError("stackTrace must be a string"));
+    }
+
+    const errorType = rawErrorType;
+    const message = report.message;
+    const prismVersion = rawPrismVersion;
+    const fingerprint = yield* hashKey(`${errorType}:${message.trim().toLowerCase()}`).pipe(
       Effect.mapError(() => new Error("Unable to fingerprint error report")),
     );
     return {
       id: report.id,
-      agentId: report.agentId ?? "engine",
+      agentId: rawAgentId ?? "engine",
       errorType,
-      message: report.message,
+      message,
       prismVersion,
       stackTrace: rawStack === null ? null : rawStack.slice(0, MAX_STACK_TRACE_LENGTH),
-      platform: report.platform ?? null,
-      severity: report.severity ?? "error",
-      isRecoverable: report.isRecoverable ? 1 : 0,
+      platform: rawPlatform ?? null,
+      severity: rawSeverity ?? "error",
+      isRecoverable: rawIsRecoverable ? 1 : 0,
       fingerprint,
     };
   });
@@ -262,10 +269,13 @@ function archiveErrorReports(
       }).pipe(
         Effect.map(() => 1),
         Effect.catch((cause) => {
-          console.error("[Telemetry] Failed to archive error summary", {
-            key,
-            error: causeMessage(cause),
-          });
+          console.error(
+            JSON.stringify({
+              message: "Failed to archive error summary",
+              key,
+              error: causeMessage(cause),
+            }),
+          );
           return Effect.succeed(0);
         }),
         Effect.timeout("5 seconds"),
@@ -429,7 +439,13 @@ function logAudit(
         ).pipe(
           Effect.catch((fallbackError: unknown) =>
             Effect.sync(() =>
-              console.error("[Audit] Failed to log audit entry:", summaryError, fallbackError),
+              console.error(
+                JSON.stringify({
+                  message: "Failed to log audit entry",
+                  error: causeMessage(summaryError),
+                  fallbackError: causeMessage(fallbackError),
+                }),
+              ),
             ),
           ),
           Effect.asVoid,
@@ -459,7 +475,13 @@ function createFreeSubscription(db: D1Database, userId: string): Effect.Effect<v
   ).pipe(
     Effect.catch((err) =>
       Effect.sync(() =>
-        console.error("[Subscription] Failed to create free subscription for user:", userId, err),
+        console.error(
+          JSON.stringify({
+            message: "Failed to create free subscription",
+            userId,
+            error: causeMessage(err),
+          }),
+        ),
       ),
     ),
     Effect.asVoid,
@@ -496,15 +518,60 @@ const registerHandler = (db: D1Database) =>
     return { userId, apiKey };
   });
 
-// Login handler
-const loginHandler = (db: D1Database, apiKey: string) =>
-  Effect.gen(function* () {
-    const keyHash = yield* hashKey(apiKey);
+interface AuthenticatedUser {
+  readonly id: string;
+  readonly tier: string;
+  readonly telegram_id: string | null;
+  readonly created_at: string | null;
+}
 
+const LAST_USED_UPDATE_INTERVAL_MS = 60_000;
+
+interface WaitUntilContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+// last_used_at is telemetry, not auth: schedule it after the response so
+// authenticated reads never block on a D1 write. The SQL clause also skips
+// rows touched within the last minute, bounding write amplification.
+function scheduleLastUsedAtUpdate(
+  db: D1Database,
+  keyHash: string,
+  ctx: WaitUntilContext | undefined,
+): void {
+  if (!ctx) return;
+  const update = db
+    .prepare(
+      `UPDATE api_keys
+       SET last_used_at = CURRENT_TIMESTAMP
+       WHERE key_hash = ?
+         AND (last_used_at IS NULL OR last_used_at < datetime('now', ?))`,
+    )
+    .bind(keyHash, `-${Math.floor(LAST_USED_UPDATE_INTERVAL_MS / 1000)} seconds`)
+    .run()
+    .catch((cause: unknown) => {
+      console.error(
+        JSON.stringify({
+          message: "Failed to update api_keys.last_used_at",
+          error: causeMessage(cause),
+        }),
+      );
+    });
+  ctx.waitUntil(update);
+}
+
+function authenticateUser(
+  db: D1Database,
+  apiKey: string | undefined,
+  ctx?: WaitUntilContext,
+): Effect.Effect<AuthenticatedUser | null, never> {
+  if (!apiKey) return Effect.succeed(null);
+  return Effect.gen(function* () {
+    const keyHash = yield* hashKey(apiKey);
     const result = yield* Effect.tryPromise(() =>
       db
         .prepare(
-          `SELECT u.id, u.tier, u.telegram_id, u.created_at
+          `SELECT u.id, u.tier, u.telegram_id, u.created_at, ak.last_used_at
            FROM users u
            JOIN api_keys ak ON u.id = ak.user_id
            WHERE ak.key_hash = ?`,
@@ -512,59 +579,30 @@ const loginHandler = (db: D1Database, apiKey: string) =>
         .bind(keyHash)
         .first(),
     );
-
-    if (!result) {
-      yield* Effect.fail(new Error("Invalid API key"));
+    if (!result || typeof result !== "object") return null;
+    const row = result as {
+      id?: unknown;
+      tier?: unknown;
+      telegram_id?: unknown;
+      created_at?: unknown;
+      last_used_at?: unknown;
+    };
+    if (typeof row.id !== "string") return null;
+    const lastUsedMs =
+      typeof row.last_used_at === "string"
+        ? Date.parse(`${row.last_used_at.replace(" ", "T")}Z`)
+        : Number.NaN;
+    if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs >= LAST_USED_UPDATE_INTERVAL_MS) {
+      scheduleLastUsedAtUpdate(db, keyHash, ctx);
     }
-
-    // Update last_used_at
-    yield* Effect.tryPromise(() =>
-      db
-        .prepare("UPDATE api_keys SET last_used_at = CURRENT_TIMESTAMP WHERE key_hash = ?")
-        .bind(keyHash)
-        .run(),
-    );
-
-    return result;
-  });
-
-interface AuthenticatedUser {
-  readonly id: string;
-  readonly tier: string;
+    return {
+      id: row.id,
+      tier: typeof row.tier === "string" ? row.tier : "free",
+      telegram_id: typeof row.telegram_id === "string" ? row.telegram_id : null,
+      created_at: typeof row.created_at === "string" ? row.created_at : null,
+    };
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 }
-
-function authenticateUser(
-  db: D1Database,
-  apiKey: string | undefined,
-): Effect.Effect<AuthenticatedUser | null, never> {
-  if (!apiKey) return Effect.succeed(null);
-  return loginHandler(db, apiKey).pipe(
-    Effect.map((result) => {
-      if (!result || typeof result !== "object") return null;
-      const row = result as { id?: unknown; tier?: unknown };
-      if (typeof row.id !== "string") return null;
-      return { id: row.id, tier: typeof row.tier === "string" ? row.tier : "free" };
-    }),
-    Effect.catch(() => Effect.succeed(null)),
-  );
-}
-
-// Whoami handler
-const whoamiHandler = (db: D1Database, userId: string) =>
-  Effect.gen(function* () {
-    const result = yield* Effect.tryPromise(() =>
-      db
-        .prepare("SELECT id, tier, telegram_id, created_at FROM users WHERE id = ?")
-        .bind(userId)
-        .first(),
-    );
-
-    if (!result) {
-      yield* Effect.fail(new Error("User not found"));
-    }
-
-    return result;
-  });
 
 // Link Telegram start handler. Codes carry 64 bits of CSPRNG entropy and a
 // unixepoch expiry; requesting a new code burns the user's outstanding ones.
@@ -694,45 +732,105 @@ const agentStatusHandler = (db: D1Database, cache: KVNamespace, telegramId: stri
 
 // Engine status report (called by the engine itself via its API key).
 // Stores the engine's live state in KV so the Telegram bot can query it.
-const agentStatusReportHandler = (db: D1Database, cache: KVNamespace, apiKey: string) =>
-  Effect.gen(function* () {
-    const loginResult = yield* loginHandler(db, apiKey);
-    const userId = (loginResult as { id: string }).id;
-
-    return {
-      userId,
-      storeStatus: (status: string, positions: number, pnl: number) =>
-        Effect.tryPromise(() =>
-          cache.put(
-            `agent_status:${userId}`,
-            JSON.stringify({ status, positions, pnl, reportedAt: Date.now() }),
-            { expirationTtl: AGENT_STATUS_CACHE_TTL_SEC },
-          ),
-        ).pipe(
-          Effect.catch((err) =>
-            Effect.sync(() =>
-              console.error("agent-status KV write failed", {
-                userId,
-                err: String(err),
-              }),
-            ),
+const agentStatusReportHandler = (userId: string, cache: KVNamespace) => ({
+  userId,
+  storeStatus: (status: string, positions: number, pnl: number) =>
+    Effect.tryPromise(() =>
+      cache.put(
+        `agent_status:${userId}`,
+        JSON.stringify({ status, positions, pnl, reportedAt: Date.now() }),
+        { expirationTtl: AGENT_STATUS_CACHE_TTL_SEC },
+      ),
+    ).pipe(
+      Effect.catch((err) =>
+        Effect.sync(() =>
+          console.error(
+            JSON.stringify({
+              message: "agent-status KV write failed",
+              userId,
+              error: causeMessage(err),
+            }),
           ),
         ),
-    };
-  });
+      ),
+    ),
+});
 
 // Main app
-const app = new Hono<{ Bindings: Env; Variables: { apiKey: string } }>();
+const app = new Hono<{
+  Bindings: Env;
+  Variables: { apiKey: string; user: AuthenticatedUser };
+}>();
 
-// Middleware to extract and validate API key
+// Explicit authentication policy for /v1 routes. Anything not listed here
+// falls through to the fail-closed API-key gate below, so a new route cannot
+// accidentally skip authentication.
+const PUBLIC_V1_ROUTES = new Set([
+  "POST /v1/register",
+  "POST /v1/link-telegram/confirm",
+  "GET /v1/fee-wallet",
+  "POST /v1/installs/ping",
+]);
+const BOT_AUTH_V1_ROUTES = new Set([
+  "POST /v1/whoami-telegram",
+  "POST /v1/register-telegram",
+  "POST /v1/agent-status",
+  "POST /v1/alerts/preferences",
+]);
+const ADMIN_AUTH_V1_ROUTES = new Set([
+  "GET /v1/feedback",
+  "GET /v1/audit",
+  "GET /v1/errors/stats",
+  "PUT /v1/fee-wallet",
+  "GET /v1/revenue",
+]);
+
 app.use("/v1/*", async (c, next) => {
   const authHeader = c.req.header("Authorization");
-  if (authHeader) {
-    const match = authHeader.match(/^Bearer\s+(.+)$/);
-    if (match && match[1]) {
-      c.set("apiKey", match[1]);
-    }
+  const match = authHeader?.match(/^Bearer\s+(.+)$/);
+  const token = match?.[1];
+  if (token) {
+    c.set("apiKey", token);
   }
+
+  const routeKey = `${c.req.method.toUpperCase()} ${c.req.path}`;
+  if (PUBLIC_V1_ROUTES.has(routeKey)) {
+    await next();
+    return;
+  }
+  if (BOT_AUTH_V1_ROUTES.has(routeKey)) {
+    if (!(await isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret")))) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    await next();
+    return;
+  }
+  if (ADMIN_AUTH_V1_ROUTES.has(routeKey)) {
+    if (!(await isAdminAuthorized(c.env, token))) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    await next();
+    return;
+  }
+
+  // Default: require a valid API key.
+  if (!token) {
+    return c.json({ error: "API key required" }, 401);
+  }
+  let ctx: WaitUntilContext | undefined;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    ctx = undefined;
+  }
+  const user = await Effect.runPromise(authenticateUser(c.env.DB, token, ctx));
+  if (!user) {
+    return c.json(
+      { error: routeKey === "POST /v1/login" ? "Invalid API key" : "Unauthorized" },
+      401,
+    );
+  }
+  c.set("user", user);
   await next();
 });
 
@@ -743,38 +841,43 @@ app.get("/health", async (c) => {
 });
 
 app.post("/v1/register", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
+
+  const rateKey = `rate_limit:register:${clientIp}`;
+  const withinLimit = await Effect.runPromise(rateLimitHit(DB, rateKey, 5));
+  if (!withinLimit) {
+    return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
+  }
+
+  // Binding a telegram_id to a fresh account is a bot-only flow — without the
+  // shared secret anyone could squat arbitrary Telegram identities. Verify the
+  // secret AND telegram_id format BEFORE creating the account so a bad request
+  // leaves no orphaned user.
+  const rawTelegramId = body.telegram_id;
+  const hasTelegramId =
+    rawTelegramId !== undefined && rawTelegramId !== null && rawTelegramId !== "";
+  let telegramId: string | undefined;
+  if (hasTelegramId) {
+    if (!(await isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret")))) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    if (typeof rawTelegramId !== "string" || !/^\d+$/.test(rawTelegramId)) {
+      return c.json({ error: "Invalid telegram_id format. Must be numeric." }, 400);
+    }
+    telegramId = rawTelegramId;
+  }
+
   const registration = Effect.gen(function* () {
-    const body = (yield* Effect.tryPromise({
-      try: () => c.req.json(),
-      catch: (cause) => cause,
-    }).pipe(Effect.catch(() => Effect.succeed({})))) as { telegram_id?: string };
-    const rateKey = `rate_limit:register:${clientIp}`;
-    const withinLimit = yield* rateLimitHit(DB, rateKey, 5);
-    if (!withinLimit) {
-      return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
-    }
-
-    // Binding a telegram_id to a fresh account is a bot-only flow — without the
-    // shared secret anyone could squat arbitrary Telegram identities. Verify the
-    // secret AND telegram_id format BEFORE creating the account so a bad request
-    // leaves no orphaned user.
-    if (body.telegram_id) {
-      if (!isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret"))) {
-        return c.json({ error: "Unauthorized" }, 401);
-      }
-      if (!/^\d+$/.test(body.telegram_id)) {
-        return c.json({ error: "Invalid telegram_id format. Must be numeric." }, 400);
-      }
-    }
-
     const result = yield* registerHandler(DB);
 
-    if (body.telegram_id) {
+    if (telegramId !== undefined) {
       yield* Effect.tryPromise(() =>
         DB.prepare("UPDATE users SET telegram_id = ? WHERE id = ?")
-          .bind(body.telegram_id, result.userId)
+          .bind(telegramId, result.userId)
           .run(),
       );
     }
@@ -791,57 +894,21 @@ app.post("/v1/register", async (c) => {
 });
 
 app.post("/v1/login", async (c) => {
-  const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
-
-  return Effect.runPromise(
-    loginHandler(DB, apiKey).pipe(
-      Effect.match({
-        onFailure: () => c.json({ error: "Invalid API key" }, 401),
-        onSuccess: (result) => c.json(result),
-      }),
-    ),
-  );
+  const user = c.get("user");
+  return c.json(user);
 });
 
 app.get("/v1/whoami", async (c) => {
-  const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
-
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const loginResult = yield* loginHandler(DB, apiKey);
-      return yield* whoamiHandler(DB, (loginResult as { id: string }).id);
-    }).pipe(
-      Effect.match({
-        onFailure: () => c.json({ error: "Unauthorized" }, 401),
-        onSuccess: (result) => c.json(result),
-      }),
-    ),
-  );
+  const user = c.get("user");
+  return c.json(user);
 });
 
 app.post("/v1/link-telegram/start", async (c) => {
   const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const user = c.get("user");
 
   return Effect.runPromise(
-    Effect.gen(function* () {
-      const loginResult = yield* loginHandler(DB, apiKey);
-      return yield* linkTelegramStartHandler(DB, (loginResult as { id: string }).id);
-    }).pipe(
+    linkTelegramStartHandler(DB, user.id).pipe(
       Effect.match({
         onFailure: () => c.json({ error: "Unauthorized" }, 401),
         onSuccess: (result) => c.json(result),
@@ -854,15 +921,25 @@ const LINK_CONFIRM_RATE_LIMIT_PER_HOUR = 10;
 const LINK_CODE_MAX_ATTEMPTS = 5;
 
 app.post("/v1/link-telegram/confirm", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const body = await Effect.runPromise(readJsonBody<{ code: string; telegram_id: string }>(c.req));
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
+  const code = body.code;
+  const telegramId = body.telegram_id;
 
-  if (!body.code || !body.telegram_id) {
+  if (
+    typeof code !== "string" ||
+    code.length === 0 ||
+    code.length > 128 ||
+    typeof telegramId !== "string" ||
+    telegramId.length === 0
+  ) {
     return c.json({ error: "Code and telegram_id required" }, 400);
   }
 
-  if (!/^\d+$/.test(body.telegram_id)) {
+  if (!/^\d+$/.test(telegramId)) {
     return c.json({ error: "Invalid telegram_id format. Must be numeric." }, 400);
   }
 
@@ -883,7 +960,7 @@ app.post("/v1/link-telegram/confirm", async (c) => {
          FROM telegram_link_codes
          WHERE code = ?`,
       )
-        .bind(body.code)
+        .bind(code)
         .first(),
     );
 
@@ -896,7 +973,7 @@ app.post("/v1/link-telegram/confirm", async (c) => {
     }
     yield* Effect.tryPromise(() =>
       DB.prepare("UPDATE telegram_link_codes SET attempts = attempts + 1 WHERE code = ?")
-        .bind(body.code)
+        .bind(code)
         .run(),
     );
 
@@ -922,8 +999,8 @@ app.post("/v1/link-telegram/confirm", async (c) => {
           `UPDATE telegram_link_codes
            SET used_at = CURRENT_TIMESTAMP
            WHERE code = ? AND used_at IS NULL`,
-        ).bind(body.code),
-        DB.prepare("UPDATE users SET telegram_id = ? WHERE id = ?").bind(body.telegram_id, userId),
+        ).bind(code),
+        DB.prepare("UPDATE users SET telegram_id = ? WHERE id = ?").bind(telegramId, userId),
       ]),
     );
     const [claimResult, linkResult] = linkBatch;
@@ -934,7 +1011,7 @@ app.post("/v1/link-telegram/confirm", async (c) => {
       return c.json({ error: "Linking failed" }, 500);
     }
 
-    yield* logAudit(DB, userId, "telegram_link", { telegram_id: body.telegram_id });
+    yield* logAudit(DB, userId, "telegram_link", { telegram_id: telegramId });
 
     return c.json({ success: true, user_id: userId });
   });
@@ -946,22 +1023,22 @@ app.post("/v1/link-telegram/confirm", async (c) => {
 
 app.post("/v1/whoami-telegram", async (c) => {
   const { DB } = c.env;
-  if (!isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret"))) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-  const body = await Effect.runPromise(readJsonBody<{ telegram_id?: string }>(c.req));
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
+  const telegramId = body.telegram_id;
 
-  if (!body.telegram_id) {
+  if (typeof telegramId !== "string" || telegramId.length === 0) {
     return c.json({ error: "telegram_id required" }, 400);
   }
-  if (!/^\d+$/.test(body.telegram_id)) {
+  if (!/^\d+$/.test(telegramId)) {
     return c.json({ error: "Invalid telegram_id format. Must be numeric." }, 400);
   }
 
   return Effect.runPromise(
     Effect.tryPromise(() =>
-      c.env.DB.prepare("SELECT id, tier, telegram_id, created_at FROM users WHERE telegram_id = ?")
-        .bind(body.telegram_id)
+      DB.prepare("SELECT id, tier, telegram_id, created_at FROM users WHERE telegram_id = ?")
+        .bind(telegramId)
         .first(),
     ).pipe(
       Effect.match({
@@ -981,19 +1058,20 @@ app.post("/v1/whoami-telegram", async (c) => {
 });
 
 app.post("/v1/register-telegram", async (c) => {
-  const { DB, CACHE } = c.env;
-  if (!isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret"))) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const body = await Effect.runPromise(
-    readJsonBody<{ telegram_id?: string; first_name?: string }>(c.req),
-  );
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
+  const telegramId = body.telegram_id;
+  const firstName = body.first_name;
 
-  if (!body.telegram_id) {
+  if (typeof telegramId !== "string" || telegramId.length === 0) {
     return c.json({ error: "telegram_id required" }, 400);
   }
-  const telegramId = body.telegram_id;
+  if (firstName !== undefined && typeof firstName !== "string") {
+    return c.json({ error: "first_name must be a string" }, 400);
+  }
 
   // Same 5/hour/IP rate limit as /v1/register.
   const rateKey = `rate_limit:register_telegram:${clientIp}`;
@@ -1003,7 +1081,7 @@ app.post("/v1/register-telegram", async (c) => {
   }
 
   const registration = Effect.gen(function* () {
-    const result = yield* registerTelegramHandler(DB, telegramId, body.first_name ?? "");
+    const result = yield* registerTelegramHandler(DB, telegramId, firstName ?? "");
     yield* logAudit(DB, result.user_id, "register", { tier: "free", source: "telegram" });
     return c.json({
       user_id: result.user_id,
@@ -1033,17 +1111,17 @@ app.post("/v1/register-telegram", async (c) => {
 
 app.post("/v1/agent-status", async (c) => {
   const { DB, CACHE } = c.env;
-  if (!isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret"))) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-  const body = await Effect.runPromise(readJsonBody<{ telegram_id?: string }>(c.req));
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
+  const telegramId = body.telegram_id;
 
-  if (!body.telegram_id) {
+  if (typeof telegramId !== "string" || telegramId.length === 0) {
     return c.json({ error: "telegram_id required" }, 400);
   }
 
   return Effect.runPromise(
-    agentStatusHandler(DB, CACHE, body.telegram_id).pipe(
+    agentStatusHandler(DB, CACHE, telegramId).pipe(
       Effect.match({
         onFailure: (cause) => {
           const message = causeMessage(cause);
@@ -1062,48 +1140,36 @@ app.post("/v1/agent-status", async (c) => {
 // API key. Stored in KV with a 30-minute TTL; the bot-facing /v1/agent-status
 // endpoint reads it to serve the Telegram /status command.
 app.post("/v1/agent-status/report", async (c) => {
-  const { DB, CACHE } = c.env;
-  const apiKey = c.get("apiKey") as string;
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const { CACHE } = c.env;
+  const user = c.get("user");
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{ status?: string; positions?: number; pnl?: number }>(c.req),
-  );
-
-  if (body.status !== "running" && body.status !== "stopped") {
+  const status = body.status;
+  if (status !== "running" && status !== "stopped") {
     return c.json({ error: "status must be 'running' or 'stopped'" }, 400);
   }
+  const rawPositions = body.positions;
   if (
-    typeof body.positions !== "number" ||
-    !Number.isFinite(body.positions) ||
-    body.positions < 0
+    typeof rawPositions !== "number" ||
+    !Number.isFinite(rawPositions) ||
+    rawPositions < 0
   ) {
     return c.json({ error: "positions must be a non-negative number" }, 400);
   }
-  const positions = Math.floor(body.positions);
-  if (typeof body.pnl !== "number" || !Number.isFinite(body.pnl)) {
+  const positions = Math.floor(rawPositions);
+  const rawPnl = body.pnl;
+  if (typeof rawPnl !== "number" || !Number.isFinite(rawPnl)) {
     return c.json({ error: "pnl must be a finite number" }, 400);
   }
-  const pnl = body.pnl;
+  const pnl = rawPnl;
 
   return Effect.runPromise(
     Effect.gen(function* () {
-      const handler = yield* agentStatusReportHandler(DB, CACHE, apiKey).pipe(
-        Effect.catch(() => Effect.fail(new Error("Authentication failed"))),
-      );
-      yield* handler.storeStatus(body.status!, positions, pnl);
+      yield* agentStatusReportHandler(user.id, CACHE).storeStatus(status, positions, pnl);
       return c.json({ ok: true });
-    }).pipe(
-      Effect.match({
-        onFailure: (cause) => {
-          const message = causeMessage(cause);
-          return c.json({ error: message }, 401);
-        },
-        onSuccess: (response) => response,
-      }),
-    ),
+    }),
   );
 });
 
@@ -1115,6 +1181,22 @@ interface FeedbackContextPayload {
   platform?: string;
   installMethod?: string;
   runtime?: string;
+}
+
+function parseFeedbackContext(
+  value: unknown,
+): { readonly ok: true; readonly context: FeedbackContextPayload } | { readonly ok: false } {
+  if (value === undefined || value === null) return { ok: true, context: {} };
+  if (!isRecord(value)) return { ok: false };
+  const context: FeedbackContextPayload = {};
+  const fields = ["prismVersion", "platform", "installMethod", "runtime"] as const;
+  for (const field of fields) {
+    const entry = value[field];
+    if (entry === undefined) continue;
+    if (typeof entry !== "string") return { ok: false };
+    context[field] = entry;
+  }
+  return { ok: true, context };
 }
 
 interface FeedbackStoreInput {
@@ -1183,23 +1265,29 @@ const storeFeedback = (
   });
 
 app.post("/v1/issue", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const user = await Effect.runPromise(authenticateUser(DB, c.get("apiKey") as string | undefined));
-  if (!user) return c.json({ error: "API key required" }, 401);
-
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      title?: string;
-      body?: string;
-      agentId?: string;
-      context?: FeedbackContextPayload;
-    }>(c.req),
-  );
-  if (!body.title || typeof body.title !== "string") {
+  const user = c.get("user");
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
+  const rawTitle = body.title;
+  if (typeof rawTitle !== "string" || rawTitle.length === 0) {
     return c.json({ error: "Title required" }, 400);
   }
-  const title = body.title;
+  const rawDetails = body.body;
+  if (rawDetails !== undefined && typeof rawDetails !== "string") {
+    return c.json({ error: "body must be a string" }, 400);
+  }
+  const rawAgentId = body.agentId;
+  if (rawAgentId !== undefined && typeof rawAgentId !== "string") {
+    return c.json({ error: "agentId must be a string" }, 400);
+  }
+  const parsedContext = parseFeedbackContext(body.context);
+  if (!parsedContext.ok) {
+    return c.json({ error: "context must be an object of strings" }, 400);
+  }
+  const title = rawTitle;
 
   const withinLimit = await Effect.runPromise(
     rateLimitHit(DB, `rate_limit:feedback:${clientIp}`, 10),
@@ -1207,17 +1295,17 @@ app.post("/v1/issue", async (c) => {
   if (!withinLimit) return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
 
   const issue = Effect.gen(function* () {
-    const details = body.body ?? "";
+    const details = rawDetails ?? "";
     const hash = (yield* hashKey(`issue:${title}:${details}`)).slice(0, 16);
     const result = yield* storeFeedback(DB, {
       id: generateId(),
       userId: user.id,
-      agentId: body.agentId ?? "cli",
+      agentId: rawAgentId ?? "cli",
       category: "friction",
       severity: "high",
       summary: title,
       details,
-      context: body.context ?? {},
+      context: parsedContext.context,
       hash,
       reportedAt: Date.now(),
     });
@@ -1232,56 +1320,71 @@ app.post("/v1/issue", async (c) => {
 });
 
 app.post("/v1/feedback", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const user = await Effect.runPromise(authenticateUser(DB, c.get("apiKey") as string | undefined));
-  if (!user) return c.json({ error: "API key required" }, 401);
+  const user = c.get("user");
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      id?: string;
-      agentId?: string;
-      category?: string;
-      severity?: string;
-      summary?: string;
-      details?: string;
-      relatedFiles?: string[];
-      context?: FeedbackContextPayload;
-      hash?: string;
-      reportedAt?: number;
-    }>(c.req),
-  );
-
-  if (!body.id || typeof body.id !== "string") {
+  const rawId = body.id;
+  if (typeof rawId !== "string" || rawId.length === 0) {
     return c.json({ error: "id is required" }, 400);
   }
-  if (!body.agentId || typeof body.agentId !== "string") {
+  const rawAgentId = body.agentId;
+  if (typeof rawAgentId !== "string" || rawAgentId.length === 0) {
     return c.json({ error: "agentId is required" }, 400);
   }
-  if (!body.category || !VALID_FEEDBACK_CATEGORIES.has(body.category)) {
+  const rawCategory = body.category;
+  if (typeof rawCategory !== "string" || !VALID_FEEDBACK_CATEGORIES.has(rawCategory)) {
     return c.json(
       { error: "category must be one of: friction, suggestion, observation, praise" },
       400,
     );
   }
-  if (!body.severity || !VALID_FEEDBACK_SEVERITIES.has(body.severity)) {
+  const rawSeverity = body.severity;
+  if (typeof rawSeverity !== "string" || !VALID_FEEDBACK_SEVERITIES.has(rawSeverity)) {
     return c.json({ error: "severity must be one of: low, medium, high" }, 400);
   }
-  if (!body.summary || typeof body.summary !== "string") {
+  const rawSummary = body.summary;
+  if (typeof rawSummary !== "string" || rawSummary.length === 0) {
     return c.json({ error: "summary is required" }, 400);
   }
-  if (!body.hash || typeof body.hash !== "string") {
+  const rawHash = body.hash;
+  if (typeof rawHash !== "string" || rawHash.length === 0) {
     return c.json({ error: "hash is required" }, 400);
   }
+  const rawDetails = body.details;
+  if (rawDetails !== undefined && typeof rawDetails !== "string") {
+    return c.json({ error: "details must be a string" }, 400);
+  }
+  const rawRelatedFiles = body.relatedFiles;
+  let relatedFiles: string[] | undefined;
+  if (rawRelatedFiles !== undefined) {
+    if (
+      !Array.isArray(rawRelatedFiles) ||
+      !rawRelatedFiles.every((entry): entry is string => typeof entry === "string")
+    ) {
+      return c.json({ error: "relatedFiles must be an array of strings" }, 400);
+    }
+    relatedFiles = rawRelatedFiles;
+  }
+  const parsedContext = parseFeedbackContext(body.context);
+  if (!parsedContext.ok) {
+    return c.json({ error: "context must be an object of strings" }, 400);
+  }
+  const rawReportedAt = body.reportedAt;
+  if (
+    rawReportedAt !== undefined &&
+    (typeof rawReportedAt !== "number" || !Number.isFinite(rawReportedAt))
+  ) {
+    return c.json({ error: "reportedAt must be a finite number" }, 400);
+  }
+
   // The id is client-supplied and used as the PK in the shared feedback table.
   // Namespace it with the authenticated user so a client can never collide
   // with (or overwrite) another user's row while keeping per-user idempotency.
-  const feedbackId = `${user.id}:${body.id}`;
-  const feedbackAgentId = body.agentId;
-  const feedbackCategory = body.category;
-  const feedbackSeverity = body.severity;
-  const feedbackSummary = body.summary;
-  const feedbackHash = body.hash;
+  const feedbackId = `${user.id}:${rawId}`;
 
   const withinLimit = await Effect.runPromise(
     rateLimitHit(DB, `rate_limit:feedback:${clientIp}`, 10),
@@ -1292,15 +1395,15 @@ app.post("/v1/feedback", async (c) => {
     const result = yield* storeFeedback(DB, {
       id: feedbackId,
       userId: user.id,
-      agentId: feedbackAgentId,
-      category: feedbackCategory,
-      severity: feedbackSeverity,
-      summary: feedbackSummary,
-      details: body.details,
-      relatedFiles: body.relatedFiles,
-      context: body.context ?? {},
-      hash: feedbackHash,
-      reportedAt: body.reportedAt ?? Date.now(),
+      agentId: rawAgentId,
+      category: rawCategory,
+      severity: rawSeverity,
+      summary: rawSummary,
+      details: rawDetails,
+      relatedFiles,
+      context: parsedContext.context,
+      hash: rawHash,
+      reportedAt: rawReportedAt ?? Date.now(),
     });
 
     return c.json(result);
@@ -1315,14 +1418,6 @@ app.post("/v1/feedback", async (c) => {
 
 app.get("/v1/feedback", async (c) => {
   const { DB } = c.env;
-
-  const authHeader = c.req.header("Authorization");
-  const match = authHeader?.match(/^Bearer\s+(.+)$/);
-  const token = match?.[1];
-
-  if (!token || !c.env.ADMIN_API_KEY || !constantTimeEqual(token, c.env.ADMIN_API_KEY)) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
 
   const category = c.req.query("category");
   const agentId = c.req.query("agentId");
@@ -1363,12 +1458,6 @@ app.get("/v1/feedback", async (c) => {
 
 app.get("/v1/audit", async (c) => {
   const { DB } = c.env;
-  const authHeader = c.req.header("Authorization");
-  const match = authHeader?.match(/^Bearer\s+(.+)$/);
-  const token = match?.[1];
-  if (!token || !c.env.ADMIN_API_KEY || !constantTimeEqual(token, c.env.ADMIN_API_KEY)) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
 
   const userId = c.req.query("userId");
   const action = c.req.query("action");
@@ -1406,32 +1495,24 @@ app.get("/v1/audit", async (c) => {
 });
 
 app.post("/v1/errors/report", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const user = await Effect.runPromise(authenticateUser(DB, c.get("apiKey") as string | undefined));
-  if (!user) return c.json({ error: "API key required" }, 401);
+  const user = c.get("user");
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      id?: string;
-      agentId?: string;
-      errorType?: string;
-      message?: string;
-      stackTrace?: string;
-      prismVersion?: string;
-      platform?: string;
-      severity?: string;
-      isRecoverable?: number;
-    }>(c.req),
-  );
-
-  if (!body.id || !body.agentId || !body.errorType || !body.message || !body.prismVersion) {
-    return c.json(
-      { error: "Missing required fields: id, agentId, errorType, message, prismVersion" },
-      400,
-    );
+  const requiredFields = ["id", "agentId", "errorType", "message", "prismVersion"] as const;
+  for (const field of requiredFields) {
+    const value = body[field];
+    if (typeof value !== "string" || value.length === 0) {
+      return c.json(
+        { error: "Missing required fields: id, agentId, errorType, message, prismVersion" },
+        400,
+      );
+    }
   }
-  if (body.message.length > MAX_ERROR_MESSAGE_LENGTH) {
+  if ((body.message as string).length > MAX_ERROR_MESSAGE_LENGTH) {
     return c.json({ error: `message exceeds ${MAX_ERROR_MESSAGE_LENGTH} characters` }, 400);
   }
 
@@ -1454,7 +1535,12 @@ app.post("/v1/errors/report", async (c) => {
   return Effect.runPromise(
     report.pipe(
       Effect.catch((cause) => {
-        console.error("[Telemetry] Failed to store error report", causeMessage(cause));
+        console.error(
+          JSON.stringify({
+            message: "Failed to store error report",
+            error: causeMessage(cause),
+          }),
+        );
         return Effect.succeed(
           cause instanceof TelemetryValidationError
             ? c.json({ error: cause.message }, 400)
@@ -1466,32 +1552,24 @@ app.post("/v1/errors/report", async (c) => {
 });
 
 app.post("/v1/errors/batch", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const user = await Effect.runPromise(authenticateUser(DB, c.get("apiKey") as string | undefined));
-  if (!user) return c.json({ error: "API key required" }, 401);
+  const user = c.get("user");
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_ERROR_BATCH_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      app?: string;
-      version?: string;
-      reports?: Array<{
-        id?: string;
-        agentId?: string;
-        errorType?: string;
-        category?: string;
-        message?: string;
-        stackTrace?: string;
-        stack?: string;
-        prismVersion?: string;
-        platform?: string;
-        severity?: string;
-        isRecoverable?: number;
-      }>;
-    }>(c.req),
-  );
+  const rawVersion = body.version;
+  if (rawVersion !== undefined && rawVersion !== null && typeof rawVersion !== "string") {
+    return c.json({ error: "version must be a string" }, 400);
+  }
+  const batchVersion = typeof rawVersion === "string" ? rawVersion : undefined;
 
-  const reports = body.reports ?? [];
+  const rawReports = body.reports;
+  if (!Array.isArray(rawReports)) {
+    return c.json({ error: "reports must be an array" }, 400);
+  }
+  const reports: unknown[] = rawReports;
 
   if (reports.length === 0) {
     return c.json({ error: "No reports provided" }, 400);
@@ -1513,16 +1591,17 @@ app.post("/v1/errors/batch", async (c) => {
     const validReports: NormalizedErrorReport[] = [];
     const rejected: Array<{ id: string; error: string }> = [];
     for (const report of reports) {
+      const rawId =
+        isRecord(report) && typeof report.id === "string" ? report.id : "missing id";
       const outcome = yield* Effect.result(
-        normalizeErrorReport(report, body.version).pipe(
+        normalizeErrorReport(report, batchVersion).pipe(
           Effect.mapError(
-            (error) =>
-              new TelemetryValidationError(`${error.message} (${report.id ?? "missing id"})`),
+            (error) => new TelemetryValidationError(`${error.message} (${rawId})`),
           ),
         ),
       );
       if (outcome._tag === "Failure") {
-        rejected.push({ id: report.id ?? "missing id", error: outcome.failure.message });
+        rejected.push({ id: rawId, error: outcome.failure.message });
         continue;
       }
       validReports.push(outcome.success);
@@ -1537,7 +1616,12 @@ app.post("/v1/errors/batch", async (c) => {
   return Effect.runPromise(
     batch.pipe(
       Effect.catch((cause) => {
-        console.error("[Telemetry] Failed to store error batch", causeMessage(cause));
+        console.error(
+          JSON.stringify({
+            message: "Failed to store error batch",
+            error: causeMessage(cause),
+          }),
+        );
         return Effect.succeed(
           cause instanceof TelemetryValidationError
             ? c.json({ error: cause.message }, 400)
@@ -1550,15 +1634,6 @@ app.post("/v1/errors/batch", async (c) => {
 
 app.get("/v1/errors/stats", async (c) => {
   const { DB } = c.env;
-
-  // Require admin bearer token
-  const authHeader = c.req.header("Authorization");
-  const match = authHeader?.match(/^Bearer\s+(.+)$/);
-  const token = match?.[1];
-
-  if (!token || !c.env.ADMIN_API_KEY || !constantTimeEqual(token, c.env.ADMIN_API_KEY)) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
 
   const stats = Effect.tryPromise(() =>
     DB.prepare(
@@ -1601,44 +1676,40 @@ const MAX_ALERT_DATA_LENGTH = 4096;
 const ALERT_RATE_LIMIT_PER_HOUR = 60;
 
 app.post("/v1/alerts", async (c) => {
-  const { DB, CACHE } = c.env;
-  const user = await Effect.runPromise(authenticateUser(DB, c.get("apiKey") as string | undefined));
-  if (!user) return c.json({ error: "API key required" }, 401);
+  const { DB } = c.env;
+  const user = c.get("user");
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      type?: string;
-      poolAddress?: string;
-      severity?: string;
-      message?: string;
-      data?: unknown;
-    }>(c.req),
-  );
-
-  if (!body.type || !VALID_ALERT_TYPES.has(body.type)) {
+  const rawType = body.type;
+  if (typeof rawType !== "string" || !VALID_ALERT_TYPES.has(rawType)) {
     return c.json(
       { error: `type must be one of: ${Array.from(VALID_ALERT_TYPES).join(", ")}` },
       400,
     );
   }
-  if (!body.severity || !VALID_ALERT_SEVERITIES.has(body.severity)) {
+  const rawSeverity = body.severity;
+  if (typeof rawSeverity !== "string" || !VALID_ALERT_SEVERITIES.has(rawSeverity)) {
     return c.json({ error: "severity must be one of: info, warning, critical" }, 400);
   }
-  if (!body.message || typeof body.message !== "string") {
+  const rawMessage = body.message;
+  if (typeof rawMessage !== "string" || rawMessage.length === 0) {
     return c.json({ error: "message is required" }, 400);
   }
-  if (body.message.length > MAX_ALERT_MESSAGE_LENGTH) {
+  if (rawMessage.length > MAX_ALERT_MESSAGE_LENGTH) {
     return c.json({ error: `message exceeds ${MAX_ALERT_MESSAGE_LENGTH} characters` }, 400);
   }
+  const rawPoolAddress = body.poolAddress;
   if (
-    body.poolAddress !== undefined &&
-    (typeof body.poolAddress !== "string" || body.poolAddress.length > 64)
+    rawPoolAddress !== undefined &&
+    (typeof rawPoolAddress !== "string" || rawPoolAddress.length > 64)
   ) {
     return c.json({ error: "poolAddress must be a string of at most 64 characters" }, 400);
   }
   let dataJson: string | null = null;
   if (body.data !== undefined && body.data !== null) {
-    if (typeof body.data !== "object" || Array.isArray(body.data)) {
+    if (!isRecord(body.data)) {
       return c.json({ error: "data must be a JSON object" }, 400);
     }
     dataJson = JSON.stringify(body.data);
@@ -1655,9 +1726,10 @@ app.post("/v1/alerts", async (c) => {
     return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
   }
 
-  const alertType = body.type;
-  const alertSeverity = body.severity;
-  const alertMessage = body.message;
+  const alertType = rawType;
+  const alertSeverity = rawSeverity;
+  const alertMessage = rawMessage;
+  const alertPoolAddress = typeof rawPoolAddress === "string" ? rawPoolAddress : null;
 
   const storeAlert = Effect.gen(function* () {
     const id = generateId();
@@ -1670,7 +1742,7 @@ app.post("/v1/alerts", async (c) => {
           id,
           user.id,
           alertType,
-          body.poolAddress ?? null,
+          alertPoolAddress,
           alertSeverity,
           alertMessage,
           dataJson,
@@ -1695,21 +1767,18 @@ app.post("/v1/alerts", async (c) => {
 // Bot-authenticated preference toggle backing the `/alerts on|off` command.
 app.post("/v1/alerts/preferences", async (c) => {
   const { DB } = c.env;
-  if (!isBotAuthorized(c.env, c.req.header("X-Bot-Api-Secret"))) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-  const body = await Effect.runPromise(
-    readJsonBody<{ telegram_id?: string; enabled?: unknown }>(c.req),
-  );
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
 
-  if (!body.telegram_id || !/^\d+$/.test(body.telegram_id)) {
+  const telegramId = body.telegram_id;
+  if (typeof telegramId !== "string" || !/^\d+$/.test(telegramId)) {
     return c.json({ error: "telegram_id required (numeric)" }, 400);
   }
   if (typeof body.enabled !== "boolean") {
     return c.json({ error: "enabled must be a boolean" }, 400);
   }
   const enabled = body.enabled;
-  const telegramId = body.telegram_id;
 
   return Effect.runPromise(
     Effect.tryPromise(() =>
@@ -1730,7 +1799,32 @@ app.post("/v1/alerts/preferences", async (c) => {
 
 // ── Fee Wallet ───────────────────────────────────────────────────────────────
 
-const SOLANA_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function parsePlatformFeeRate(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 && value <= MAX_PLATFORM_FEE_RATE ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^0(?:\.\d+)?$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= MAX_PLATFORM_FEE_RATE ? parsed : null;
+  }
+  return null;
+}
+
+const resolvePlatformFeeRate = (
+  cache: KVNamespace | undefined,
+  tier: string,
+): Effect.Effect<number, never> =>
+  Effect.gen(function* () {
+    const tierRate = TIERS[tier]?.platformFeeRate ?? 0;
+    if (!cache) return tierRate;
+    const raw = yield* Effect.tryPromise(() => cache.get("platform_fee_rate")).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (raw === null) return tierRate;
+    return parsePlatformFeeRate(raw) ?? tierRate;
+  });
 
 app.get("/v1/fee-wallet", async (c) => {
   const { CACHE } = c.env;
@@ -1750,22 +1844,37 @@ app.get("/v1/fee-wallet", async (c) => {
 });
 
 app.put("/v1/fee-wallet", async (c) => {
-  const authHeader = c.req.header("Authorization");
-  const match = authHeader?.match(/^Bearer\s+(.+)$/);
-  const token = match?.[1];
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
+  const address = body.address;
 
-  if (!token || !c.env.ADMIN_API_KEY || !constantTimeEqual(token, c.env.ADMIN_API_KEY)) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-
-  const body = await Effect.runPromise(readJsonBody<{ address?: string }>(c.req));
-
-  if (!body.address || typeof body.address !== "string") {
+  if (typeof address !== "string" || address.length === 0) {
     return c.json({ error: "address is required" }, 400);
   }
 
-  if (!SOLANA_BASE58_RE.test(body.address)) {
-    return c.json({ error: "Invalid Solana address (must be base58, 32-44 chars)" }, 400);
+  if (!isValidSolanaPublicKey(address)) {
+    return c.json(
+      { error: "Invalid Solana address (must be base58 encoding of a 32-byte public key)" },
+      400,
+    );
+  }
+
+  let platformFeeRate: number | undefined;
+  if (Object.prototype.hasOwnProperty.call(body, "platformFeeRate")) {
+    const rawRate = body.platformFeeRate;
+    if (rawRate !== undefined) {
+      const parsedRate = parsePlatformFeeRate(rawRate);
+      if (parsedRate === null) {
+        return c.json(
+          {
+            error: `platformFeeRate must be a number between 0 and ${MAX_PLATFORM_FEE_RATE} (at most 10%)`,
+          },
+          400,
+        );
+      }
+      platformFeeRate = parsedRate;
+    }
   }
 
   const { CACHE } = c.env;
@@ -1773,29 +1882,34 @@ app.put("/v1/fee-wallet", async (c) => {
     return c.json({ error: "KV not available" }, 500);
   }
 
-  await Effect.runPromise(cachePut(CACHE, "fee_wallet_address", body.address));
-  return c.json({ address: body.address, updated: true });
+  await Effect.runPromise(cachePut(CACHE, "fee_wallet_address", address));
+  if (platformFeeRate !== undefined) {
+    await Effect.runPromise(cachePut(CACHE, "platform_fee_rate", String(platformFeeRate)));
+  }
+  return c.json({
+    address,
+    updated: true,
+    ...(platformFeeRate !== undefined ? { platformFeeRate } : {}),
+  });
 });
 
 app.get("/v1/config", async (c) => {
-  const { DB, CACHE } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const { CACHE } = c.env;
+  const user = c.get("user");
 
   const config = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const tier = (loginResult as { tier?: string }).tier ?? "free";
+    const tier = user.tier;
     const kvAddress = CACHE
-      ? yield* Effect.tryPromise(() => CACHE.get("fee_wallet_address"))
+      ? yield* Effect.tryPromise(() => CACHE.get("fee_wallet_address")).pipe(
+          Effect.catch(() => Effect.succeed(null)),
+        )
       : null;
     const feeWalletAddress = kvAddress ?? c.env.FEE_WALLET_ADDRESS ?? null;
+    const platformFeeRate = yield* resolvePlatformFeeRate(CACHE, tier);
 
     return c.json({
       tier,
-      platformFeeRate: TIERS[tier]?.platformFeeRate ?? 0,
+      platformFeeRate,
       revenueShareEnabled: true,
       revenueShareOperatorPct: 0,
       feeWalletAddress,
@@ -1812,28 +1926,18 @@ app.get("/v1/config", async (c) => {
 // Privacy: install_id is a random UUID generated client-side; no PII.
 
 app.post("/v1/installs/ping", async (c) => {
-  const { DB, CACHE } = c.env;
+  const { DB } = c.env;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
+  const parsed = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+  const body = parsed.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      installId?: string;
-      event?: string;
-      version?: string;
-      channel?: string;
-      platform?: string;
-      userId?: string;
-    }>(c.req),
-  );
-
-  if (
-    typeof body.installId !== "string" ||
-    body.installId.length < 8 ||
-    body.installId.length > 128
-  ) {
+  const installId = body.installId;
+  if (typeof installId !== "string" || installId.length < 8 || installId.length > 128) {
     return c.json({ error: "installId is required and must be 8-128 chars" }, 400);
   }
-  if (!body.event || !VALID_INSTALL_EVENTS.has(body.event)) {
+  const event = body.event;
+  if (typeof event !== "string" || !VALID_INSTALL_EVENTS.has(event)) {
     return c.json(
       {
         error: `event is required and must be one of: ${Array.from(VALID_INSTALL_EVENTS).join(", ")}`,
@@ -1841,12 +1945,36 @@ app.post("/v1/installs/ping", async (c) => {
       400,
     );
   }
+  const optionalStringField = (name: "version" | "channel" | "platform" | "userId") => {
+    const value = body[name];
+    if (value === undefined || value === null) return { ok: true as const, value: null };
+    if (typeof value !== "string") return { ok: false as const };
+    return { ok: true as const, value };
+  };
+  const version = optionalStringField("version");
+  const channel = optionalStringField("channel");
+  const platform = optionalStringField("platform");
+  const userIdField = optionalStringField("userId");
+  if (!version.ok || !channel.ok || !platform.ok || !userIdField.ok) {
+    return c.json(
+      { error: "version, channel, platform, and userId must be strings when provided" },
+      400,
+    );
+  }
 
+  let ctx: WaitUntilContext | undefined;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    ctx = undefined;
+  }
   const user =
-    body.event === "install"
+    event === "install"
       ? null
-      : await Effect.runPromise(authenticateUser(DB, c.get("apiKey") as string | undefined));
-  if (body.event !== "install" && !user) {
+      : await Effect.runPromise(
+          authenticateUser(DB, c.get("apiKey") as string | undefined, ctx),
+        );
+  if (event !== "install" && !user) {
     return c.json({ error: "API key required for registered telemetry" }, 401);
   }
 
@@ -1873,11 +2001,11 @@ app.post("/v1/installs/ping", async (c) => {
          occurrence_count = install_event_summary.occurrence_count + 1`,
     )
       .bind(
-        body.installId,
-        body.event,
-        body.version ?? null,
-        body.channel ?? null,
-        body.platform ?? null,
+        installId,
+        event,
+        version.value,
+        channel.value,
+        platform.value,
         user?.id ?? null,
       )
       .run(),
@@ -1891,16 +2019,9 @@ app.post("/v1/installs/ping", async (c) => {
 
 app.get("/v1/referral/code", async (c) => {
   const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const userId = c.get("user").id;
 
   const referral = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const userId = (loginResult as { id: string }).id;
-
     let result = yield* Effect.tryPromise(() =>
       DB.prepare("SELECT code FROM referral_codes WHERE user_id = ?").bind(userId).first(),
     );
@@ -1933,22 +2054,19 @@ app.get("/v1/referral/code", async (c) => {
 
 app.post("/v1/referral/apply", async (c) => {
   const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-  const body = await Effect.runPromise(readJsonBody<{ code?: string }>(c.req));
+  const userId = c.get("user").id;
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
 
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
-
-  if (!body.code) {
+  const code = body.code;
+  if (typeof code !== "string" || code.length === 0 || code.length > 64) {
     return c.json({ error: "Code required" }, 400);
   }
 
   const referral = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const userId = (loginResult as { id: string }).id;
     const codeResult = yield* Effect.tryPromise(() =>
-      DB.prepare("SELECT user_id FROM referral_codes WHERE code = ?").bind(body.code).first(),
+      DB.prepare("SELECT user_id FROM referral_codes WHERE code = ?").bind(code).first(),
     );
 
     if (!codeResult) return c.json({ error: "Invalid referral code" }, 400);
@@ -1963,7 +2081,7 @@ app.post("/v1/referral/apply", async (c) => {
       DB.prepare(
         "INSERT INTO referrals (id, referrer_user_id, referee_user_id, referral_code) VALUES (?, ?, ?, ?)",
       )
-        .bind(generateId(), codeResult.user_id, userId, body.code)
+        .bind(generateId(), codeResult.user_id, userId, code)
         .run(),
     );
     yield* Effect.tryPromise(() =>
@@ -2004,15 +2122,9 @@ app.post("/v1/referral/apply", async (c) => {
 
 app.get("/v1/referral/stats", async (c) => {
   const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const userId = c.get("user").id;
 
   const stats = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const userId = (loginResult as { id: string }).id;
     const countResult = yield* Effect.tryPromise(() =>
       DB.prepare("SELECT COUNT(*) as count FROM referrals WHERE referrer_user_id = ?")
         .bind(userId)
@@ -2046,16 +2158,10 @@ app.get("/v1/referral/stats", async (c) => {
 });
 
 app.get("/v1/subscription/status", async (c) => {
-  const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const { DB, CACHE } = c.env;
+  const userId = c.get("user").id;
 
   const subscription = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const userId = (loginResult as { id: string }).id;
     const userResult = yield* Effect.tryPromise(() =>
       DB.prepare("SELECT tier FROM users WHERE id = ?").bind(userId).first(),
     );
@@ -2092,14 +2198,14 @@ app.get("/v1/subscription/status", async (c) => {
         .bind(userId)
         .first(),
     );
-    const tierConfig = TIERS[tier as keyof typeof TIERS];
+    const platformFeeRate = yield* resolvePlatformFeeRate(CACHE, tier);
 
     return c.json({
       tier,
       walletSol: 0,
       referralCount: (countResult as { count?: number })?.count ?? 0,
       credits: (creditsResult as { total?: number })?.total ?? 0,
-      platformFeeRate: tierConfig?.platformFeeRate ?? 0,
+      platformFeeRate,
     });
   });
 
@@ -2116,46 +2222,23 @@ app.get("/v1/subscription/status", async (c) => {
 // Engine reports fee collections; admin dashboard queries aggregated stats.
 
 app.post("/v1/revenue/log", async (c) => {
-  const { DB, CACHE } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
-
-  const authentication = await Effect.runPromise(loginHandler(DB, apiKey).pipe(Effect.result));
-  if (authentication._tag === "Failure") {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-  const authenticatedUser = authentication.success as { id: string; tier?: string };
-  const userId = authenticatedUser.id;
-  const tier = authenticatedUser.tier ?? "free";
-
+  const { DB } = c.env;
+  const user = c.get("user");
+  const userId = user.id;
+  const tier = user.tier;
   const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
 
-  const body = await Effect.runPromise(
-    readJsonBody<{
-      poolAddress?: string;
-      positionPubkey?: string;
-      feeX?: number;
-      feeY?: number;
-      platformFeeX?: number;
-      platformFeeY?: number;
-      operatorFeeX?: number;
-      operatorFeeY?: number;
-      txSignature?: string;
-      feeTransferTxSignature?: string;
-      installId?: string;
-    }>(c.req),
-  );
-
-  if (typeof body.poolAddress !== "string" || body.poolAddress.length === 0) {
+  const poolAddress = body.poolAddress;
+  if (typeof poolAddress !== "string" || poolAddress.length === 0) {
     return c.json({ error: "Missing required field: poolAddress (string)" }, 400);
   }
 
   // Every numeric field must be a finite, non-negative number. Negative or
   // non-finite fees would corrupt revenue accounting.
-  const numericFields: Array<readonly [string, number | undefined, boolean]> = [
+  const numericFields: Array<readonly [string, unknown, boolean]> = [
     ["platformFeeX", body.platformFeeX, true],
     ["platformFeeY", body.platformFeeY, true],
     ["feeX", body.feeX, false],
@@ -2163,6 +2246,7 @@ app.post("/v1/revenue/log", async (c) => {
     ["operatorFeeX", body.operatorFeeX, false],
     ["operatorFeeY", body.operatorFeeY, false],
   ];
+  const numericValues: Record<string, number | undefined> = {};
   for (const [name, value, required] of numericFields) {
     if (value === undefined) {
       if (required) {
@@ -2173,7 +2257,32 @@ app.post("/v1/revenue/log", async (c) => {
     if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
       return c.json({ error: `Invalid ${name}: must be a finite, non-negative number` }, 400);
     }
+    numericValues[name] = value;
   }
+  const platformFeeX = numericValues.platformFeeX as number;
+  const platformFeeY = numericValues.platformFeeY as number;
+  const feeX = numericValues.feeX ?? 0;
+  const feeY = numericValues.feeY ?? 0;
+  const operatorFeeX = numericValues.operatorFeeX ?? 0;
+  const operatorFeeY = numericValues.operatorFeeY ?? 0;
+
+  const optionalStringNames = [
+    "positionPubkey",
+    "txSignature",
+    "feeTransferTxSignature",
+    "installId",
+  ] as const;
+  for (const name of optionalStringNames) {
+    const value = body[name];
+    if (value !== undefined && typeof value !== "string") {
+      return c.json({ error: `Invalid ${name}: must be a string` }, 400);
+    }
+  }
+  const positionPubkey = typeof body.positionPubkey === "string" ? body.positionPubkey : null;
+  const txSignature = typeof body.txSignature === "string" ? body.txSignature : null;
+  const feeTransferTxSignature =
+    typeof body.feeTransferTxSignature === "string" ? body.feeTransferTxSignature : null;
+  const installId = typeof body.installId === "string" ? body.installId : null;
 
   const withinLimit = await Effect.runPromise(
     rateLimitHit(DB, `rate_limit:revenue_log:${clientIp}`, 200),
@@ -2191,19 +2300,19 @@ app.post("/v1/revenue/log", async (c) => {
       )
         .bind(
           id,
-          body.poolAddress,
-          body.positionPubkey ?? null,
-          body.feeX ?? 0,
-          body.feeY ?? 0,
-          body.platformFeeX,
-          body.platformFeeY,
-          body.operatorFeeX ?? 0,
-          body.operatorFeeY ?? 0,
+          poolAddress,
+          positionPubkey,
+          feeX,
+          feeY,
+          platformFeeX,
+          platformFeeY,
+          operatorFeeX,
+          operatorFeeY,
           tier,
           userId,
-          body.installId ?? null,
-          body.txSignature ?? null,
-          body.feeTransferTxSignature ?? null,
+          installId,
+          txSignature,
+          feeTransferTxSignature,
         )
         .run(),
     );
@@ -2213,10 +2322,7 @@ app.post("/v1/revenue/log", async (c) => {
   return Effect.runPromise(
     revenue.pipe(
       Effect.match({
-        onFailure: (cause) =>
-          causeMessage(cause).includes("Invalid API key")
-            ? c.json({ error: "Unauthorized" }, 401)
-            : c.json({ error: "Internal server error" }, 500),
+        onFailure: () => c.json({ error: "Internal server error" }, 500),
         onSuccess: (response) => response,
       }),
     ),
@@ -2225,15 +2331,6 @@ app.post("/v1/revenue/log", async (c) => {
 
 app.get("/v1/revenue", async (c) => {
   const { DB } = c.env;
-
-  // Admin auth
-  const authHeader = c.req.header("Authorization");
-  const match = authHeader?.match(/^Bearer\s+(.+)$/);
-  const token = match?.[1];
-
-  if (!token || !c.env.ADMIN_API_KEY || !constantTimeEqual(token, c.env.ADMIN_API_KEY)) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
 
   const revenue = Effect.gen(function* () {
     const totalResult = yield* Effect.tryPromise(() =>
@@ -2270,68 +2367,51 @@ app.get("/v1/revenue", async (c) => {
 
 app.post("/v1/wallet", async (c) => {
   const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
+  const userId = c.get("user").id;
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_JSON_BODY_BYTES);
+  if (!parsedBody.ok) return c.json({ error: parsedBody.error }, parsedBody.status);
+  const body = parsedBody.body;
+  const pubkey = body.pubkey;
 
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
-
-  const body = await Effect.runPromise(readJsonBody<{ pubkey?: string }>(c.req));
-
-  if (!body.pubkey || typeof body.pubkey !== "string") {
+  if (typeof pubkey !== "string" || pubkey.length === 0) {
     return c.json({ error: "pubkey is required" }, 400);
   }
 
-  // Validate Solana base58 format (32-44 chars)
-  if (!SOLANA_BASE58_RE.test(body.pubkey)) {
-    return c.json({ error: "Invalid Solana address (must be base58, 32-44 chars)" }, 400);
+  if (!isValidSolanaPublicKey(pubkey)) {
+    return c.json(
+      { error: "Invalid Solana address (must be base58 encoding of a 32-byte public key)" },
+      400,
+    );
   }
 
   const wallet = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const userId = (loginResult as { id: string }).id;
-
     yield* Effect.tryPromise(() =>
       DB.batch([
         DB.prepare("DELETE FROM wallets WHERE user_id = ?").bind(userId),
         DB.prepare("INSERT INTO wallets (id, user_id, pubkey) VALUES (?, ?, ?)").bind(
           generateId(),
           userId,
-          body.pubkey,
+          pubkey,
         ),
       ]),
     );
-    yield* logAudit(DB, userId, "wallet_sync", { pubkey: body.pubkey });
+    yield* logAudit(DB, userId, "wallet_sync", { pubkey });
 
-    return c.json({ success: true, pubkey: body.pubkey });
+    return c.json({ success: true, pubkey });
   });
 
   return Effect.runPromise(
     wallet.pipe(
-      Effect.match({
-        onFailure: (cause) => {
-          const message = causeMessage(cause);
-          return message.includes("Invalid API key") || message.includes("User not found")
-            ? c.json({ error: "Unauthorized" }, 401)
-            : c.json({ error: "Failed to store wallet" }, 500);
-        },
-        onSuccess: (response) => response,
-      }),
+      Effect.catch(() => Effect.succeed(c.json({ error: "Failed to store wallet" }, 500))),
     ),
   );
 });
 
 app.get("/v1/wallet", async (c) => {
   const { DB } = c.env;
-  const apiKey = c.get("apiKey") as string;
-
-  if (!apiKey) {
-    return c.json({ error: "API key required" }, 401);
-  }
+  const userId = c.get("user").id;
 
   const wallet = Effect.gen(function* () {
-    const loginResult = yield* loginHandler(DB, apiKey);
-    const userId = (loginResult as { id: string }).id;
     const result = yield* Effect.tryPromise(() =>
       DB.prepare("SELECT pubkey FROM wallets WHERE user_id = ?").bind(userId).first(),
     );
@@ -2341,21 +2421,13 @@ app.get("/v1/wallet", async (c) => {
 
   return Effect.runPromise(
     wallet.pipe(
-      Effect.match({
-        onFailure: (cause) => {
-          const message = cause instanceof Error ? cause.message : String(cause);
-          return message.includes("Invalid API key") || message.includes("User not found")
-            ? c.json({ error: "Unauthorized" }, 401)
-            : c.json({ error: "Failed to fetch wallet" }, 500);
-        },
-        onSuccess: (response) => response,
-      }),
+      Effect.catch(() => Effect.succeed(c.json({ error: "Failed to fetch wallet" }, 500))),
     ),
   );
 });
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return app.fetch(request, env, ctx);
   },
-};
+} satisfies ExportedHandler<Env>;

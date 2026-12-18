@@ -128,11 +128,7 @@ describe("Referral API", () => {
       expect(rows.results).toHaveLength(1);
     });
 
-    it("returns 500 for an unknown API key", async () => {
-      // Handler behavior: the loginHandler failure leaks into the generic
-      // catch, so an invalid key yields 500 here while /v1/login, /v1/whoami
-      // and /v1/config return 401. Asserting the REAL behavior; see the test
-      // report — this should be a 401.
+    it("returns 401 for an unknown API key", async () => {
       const response = await worker.fetch(
         buildRequest("GET", "/v1/referral/code", undefined, {
           Authorization: "Bearer sk-prism-unknown-key",
@@ -140,9 +136,9 @@ describe("Referral API", () => {
         testEnv,
         createExecutionContext(),
       );
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(401);
       const body = (await response.json()) as { error: string };
-      expect(body.error).toContain("Failed to get referral code");
+      expect(body.error).toContain("Unauthorized");
     });
   });
 

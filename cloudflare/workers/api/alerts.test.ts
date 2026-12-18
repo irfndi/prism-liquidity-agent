@@ -3,11 +3,9 @@ import { env, createExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
 
 const BOT_SECRET = "test-bot-api-secret";
-const BOT_URL = "https://bot.example.com";
 const testEnv = {
   ...env,
   BOT_API_SECRET: BOT_SECRET,
-  TELEGRAM_BOT_URL: BOT_URL,
 } as unknown as Env;
 
 function buildRequest(

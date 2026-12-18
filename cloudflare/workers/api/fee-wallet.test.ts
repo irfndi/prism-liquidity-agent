@@ -34,6 +34,7 @@ describe("Fee Wallet API", () => {
   beforeEach(async () => {
     // Clear KV entries
     await env.CACHE.delete("fee_wallet_address");
+    await env.CACHE.delete("platform_fee_rate");
   });
 
   // ── GET /v1/fee-wallet ──────────────────────────────────────────────────

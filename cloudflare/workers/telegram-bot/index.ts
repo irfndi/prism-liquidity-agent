@@ -1,8 +1,12 @@
 import { Effect, Layer, Context } from "effect";
 import { Hono } from "hono";
+import { isRecord, readJsonObjectBody } from "../shared/http";
+import { sanitizeErrorForLog, timingSafeEqual } from "../shared/security";
 
-// Environment bindings interface
-interface Env {
+export { timingSafeEqual };
+
+// Environment bindings interface (matches alchemy.run.ts for the bot worker).
+export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
   TELEGRAM_BOT_TOKEN: string;
@@ -18,18 +22,8 @@ interface Env {
   BOT_API_SECRET?: string;
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  // Constant-length comparison: the loop count depends only on the longer string,
-  // never on where the strings differ, so timing does not leak the secret.
-  const maxLen = Math.max(a.length, b.length);
-  let mismatch = a.length === b.length ? 0 : 1;
-  for (let i = 0; i < maxLen; i++) {
-    const ca = i < a.length ? a.charCodeAt(i) : 0;
-    const cb = i < b.length ? b.charCodeAt(i) : 0;
-    mismatch |= ca ^ cb;
-  }
-  return mismatch === 0;
-}
+const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
+const MAX_ALERT_DELIVERY_BODY_BYTES = 64 * 1024;
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -69,26 +63,19 @@ interface TelegramUpdate {
   };
 }
 
-function readJsonBody<T>(request: { json: () => Promise<unknown> }): Effect.Effect<T, never> {
-  return Effect.tryPromise(() => request.json()).pipe(
-    Effect.map((body) => body as T),
-    Effect.catch(() => Effect.succeed({} as T)),
-  );
-}
-
 function isTelegramUpdate(value: unknown): value is TelegramUpdate {
-  if (typeof value !== "object" || value === null) return false;
-  const message = (value as { message?: unknown }).message;
+  if (!isRecord(value) || typeof value.update_id !== "number") return false;
+  const message = value.message;
   if (message === undefined) return true;
-  if (typeof message !== "object" || message === null) return false;
-  const candidate = message as {
-    chat?: { id?: unknown };
-    from?: { id?: unknown; first_name?: unknown };
-  };
+  if (!isRecord(message)) return false;
+  if (message.text !== undefined && typeof message.text !== "string") return false;
+  const chat = message.chat;
+  const from = message.from;
+  if (!isRecord(chat) || !isRecord(from)) return false;
   return (
-    typeof candidate.chat?.id === "number" &&
-    typeof candidate.from?.id === "number" &&
-    typeof candidate.from?.first_name === "string"
+    typeof chat.id === "number" &&
+    typeof from.id === "number" &&
+    typeof from.first_name === "string"
   );
 }
 
@@ -116,13 +103,26 @@ function sendMessage(
       const errorBody = yield* Effect.tryPromise(() => response.text());
       yield* Effect.sync(() =>
         console.error(
-          `Telegram sendMessage failed: ${response.status} ${response.statusText}`,
-          errorBody,
+          JSON.stringify({
+            message: "Telegram sendMessage failed",
+            status: response.status,
+            statusText: response.statusText,
+            body: sanitizeErrorForLog(errorBody),
+          }),
         ),
       );
     }
   }).pipe(
-    Effect.catch((error) => Effect.sync(() => console.error("Telegram sendMessage failed", error))),
+    Effect.catch((error) =>
+      Effect.sync(() =>
+        console.error(
+          JSON.stringify({
+            message: "Telegram sendMessage failed",
+            error: sanitizeErrorForLog(error),
+          }),
+        ),
+      ),
+    ),
     Effect.asVoid,
   );
 }
@@ -181,7 +181,7 @@ function callPrismApi(
     Effect.catch((error) =>
       Effect.succeed({
         ok: false,
-        error: error instanceof Error ? error.message : "Unknown error",
+        error: sanitizeErrorForLog(error),
       }),
     ),
   );
@@ -212,7 +212,7 @@ function handleLink(botToken: string, chatId: number): Effect.Effect<void, never
     chatId,
     `To link your Telegram account:\n\n` +
       `1. Run <code>prism link-telegram</code> on your machine\n` +
-      `2. Send the 6-character code here\n\n` +
+      `2. Send the link code here (it starts with <code>LINK-</code>)\n\n` +
       `The code expires in 10 minutes.`,
   );
 }
@@ -539,16 +539,35 @@ app.post("/webhook", async (c) => {
   // Fail closed: an unset TELEGRAM_WEBHOOK_SECRET rejects every webhook POST.
   const webhookSecret = c.env.TELEGRAM_WEBHOOK_SECRET;
   const headerSecret = c.req.header("X-Telegram-Bot-Api-Secret-Token");
-  if (!webhookSecret || !headerSecret || !constantTimeEqual(headerSecret, webhookSecret)) {
+  if (
+    !webhookSecret ||
+    !headerSecret ||
+    !(await timingSafeEqual(headerSecret, webhookSecret))
+  ) {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_WEBHOOK_BODY_BYTES);
+  if (!parsedBody.ok) {
+    return c.json({ error: parsedBody.error }, parsedBody.status);
+  }
+  if (!isTelegramUpdate(parsedBody.body)) {
+    return c.json({ error: "Invalid Telegram update" }, 400);
+  }
+  const update = parsedBody.body;
+
   return await Effect.runPromise(
     Effect.gen(function* () {
-      const update = yield* readJsonBody<TelegramUpdate>(c.req);
       yield* processUpdate(c.env.DB, c.env, update).pipe(
         Effect.catchCause((cause) =>
-          Effect.sync(() => console.error("processUpdate failed", cause)),
+          Effect.sync(() =>
+            console.error(
+              JSON.stringify({
+                message: "processUpdate failed",
+                error: sanitizeErrorForLog(cause),
+              }),
+            ),
+          ),
         ),
       );
       return c.json({ ok: true });
@@ -632,7 +651,16 @@ function deliverTelegramMessage(
     if (!response.ok) {
       yield* Effect.tryPromise(() => response.text()).pipe(
         Effect.flatMap((errorBody) =>
-          Effect.sync(() => console.error(`Alert delivery failed: ${response.status}`, errorBody)),
+          Effect.sync(() =>
+            console.error(
+              JSON.stringify({
+                message: "Alert delivery failed",
+                status: response.status,
+                statusText: response.statusText,
+                body: sanitizeErrorForLog(errorBody),
+              }),
+            ),
+          ),
         ),
         Effect.catch(() => Effect.void),
       );
@@ -641,7 +669,14 @@ function deliverTelegramMessage(
     return true;
   }).pipe(
     Effect.catch((error) =>
-      Effect.sync(() => console.error("Alert delivery failed", error)).pipe(Effect.as(false)),
+      Effect.sync(() =>
+        console.error(
+          JSON.stringify({
+            message: "Alert delivery failed",
+            error: sanitizeErrorForLog(error),
+          }),
+        ),
+      ).pipe(Effect.as(false)),
     ),
   );
 }
@@ -650,11 +685,15 @@ app.post("/internal/deliver-alert", async (c) => {
   // Fail closed, mirroring the webhook secret check: unset secret rejects all.
   const botSecret = c.env.BOT_API_SECRET;
   const headerSecret = c.req.header("X-Bot-Api-Secret");
-  if (!botSecret || !headerSecret || !constantTimeEqual(headerSecret, botSecret)) {
+  if (!botSecret || !headerSecret || !(await timingSafeEqual(headerSecret, botSecret))) {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
-  const body = await Effect.runPromise(readJsonBody<DeliverAlertBody>(c.req));
+  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_ALERT_DELIVERY_BODY_BYTES);
+  if (!parsedBody.ok) {
+    return c.json({ error: parsedBody.error }, parsedBody.status);
+  }
+  const body: DeliverAlertBody = parsedBody.body;
 
   if (typeof body.telegram_id !== "string" || !/^\d+$/.test(body.telegram_id)) {
     return c.json({ error: "telegram_id required (numeric string)" }, 400);
@@ -703,7 +742,7 @@ const CLAIM_RECLAIM_MS = 5 * 60 * 1000;
 app.post("/internal/flush-alerts", async (c) => {
   const botSecret = c.env.BOT_API_SECRET;
   const headerSecret = c.req.header("X-Bot-Api-Secret");
-  if (!botSecret || !headerSecret || !constantTimeEqual(headerSecret, botSecret)) {
+  if (!botSecret || !headerSecret || !(await timingSafeEqual(headerSecret, botSecret))) {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
@@ -863,9 +902,14 @@ app.post("/internal/flush-alerts", async (c) => {
       return { ok: true, checked, delivered, failed, abandoned };
     }).pipe(
       Effect.catch((error) =>
-        Effect.sync(() => console.error("Alert flush failed", error)).pipe(
-          Effect.as({ ok: false, checked: 0, delivered: 0, failed: 0, abandoned: 0 }),
-        ),
+        Effect.sync(() =>
+          console.error(
+            JSON.stringify({
+              message: "Alert flush failed",
+              error: sanitizeErrorForLog(error),
+            }),
+          ),
+        ).pipe(Effect.as({ ok: false, checked: 0, delivered: 0, failed: 0, abandoned: 0 })),
       ),
     ),
   );
@@ -874,5 +918,7 @@ app.post("/internal/flush-alerts", async (c) => {
 });
 
 export default {
-  fetch: app.fetch,
-};
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return app.fetch(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;
