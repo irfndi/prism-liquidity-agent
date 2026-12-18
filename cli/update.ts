@@ -32,7 +32,9 @@ import { spawnSync } from "child_process";
 import { Effect } from "effect";
 import { RELEASE_GPG_PUBKEY } from "../engine/release-pubkey.js";
 import { createLogger } from "../engine/logger.js";
-import { findRunningEngineProcess, isProcessAlive, readLockfile } from "./lockfile.js";
+import { getPrismConfigDir } from "../engine/paths.js";
+import { requireSecureEndpointUrl } from "../engine/endpoint-url.js";
+import { activeDaemonLock, findRunningEngineProcess } from "./lockfile.js";
 
 if (!globalThis.Bun) {
   console.error("The prism update command requires the Bun runtime.");
@@ -48,6 +50,7 @@ interface UpdateOptions {
   canary?: boolean;
   skipSmokeTest?: boolean;
   json?: boolean;
+  force?: boolean;
 }
 
 const SMOKE_TIMEOUT_MS = 60_000;
@@ -132,7 +135,16 @@ function runCommandOutput(
   return result.stdout.toString().trim();
 }
 
+function assertSecureDownloadUrl(url: string, label: string): void {
+  try {
+    requireSecureEndpointUrl(url, label);
+  } catch (err) {
+    throw new UpdateAbort(err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function downloadFile(url: string, dest: string): Promise<void> {
+  assertSecureDownloadUrl(url, "Release download URL");
   const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
   if (!response.ok) {
     throw new UpdateAbort(`Download failed: ${response.status} ${response.statusText}`);
@@ -152,6 +164,7 @@ function verifyChecksum(bundlePath: string, expectedHash: string): void {
 }
 
 async function fetchAndValidateChecksum(url: string): Promise<string> {
+  assertSecureDownloadUrl(url, "Checksum URL");
   const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!response.ok) {
     throw new UpdateAbort(
@@ -326,24 +339,59 @@ function findBundleRoot(extractedDir: string): string {
   );
 }
 
-function atomicReplaceInstall(installDir: string, newDir: string): string {
-  const parent = dirname(installDir);
-  const backupDir = join(parent, `.prism-update-backup-${Date.now()}`);
-  if (existsSync(backupDir)) {
-    rmSync(backupDir, { recursive: true, force: true });
-  }
-  if (existsSync(installDir)) {
-    renameSync(installDir, backupDir);
-  }
+function removePathIfExists(targetPath: string): void {
+  if (existsSync(targetPath)) rmSync(targetPath, { recursive: true, force: true });
+}
+
+function stageInstallCopy(newDir: string, stagingDir: string): void {
+  removePathIfExists(stagingDir);
   try {
-    cpSync(newDir, installDir, { recursive: true });
+    cpSync(newDir, stagingDir, { recursive: true });
   } catch (err) {
-    if (existsSync(installDir)) {
-      rmSync(installDir, { recursive: true, force: true });
-    }
-    if (existsSync(backupDir)) {
+    removePathIfExists(stagingDir);
+    throw err;
+  }
+}
+
+function rollbackAtomicReplace(
+  installDir: string,
+  backupDir: string,
+  stagingDir: string,
+  movedOldInstall: boolean,
+): void {
+  try {
+    removePathIfExists(stagingDir);
+    if (movedOldInstall && existsSync(backupDir) && !existsSync(installDir)) {
       renameSync(backupDir, installDir);
     }
+  } catch (rollbackErr) {
+    logger.error("Failed to roll back atomic install replacement", {
+      error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+    });
+  }
+}
+
+function atomicReplaceInstall(installDir: string, newDir: string): string {
+  const parent = dirname(installDir);
+  if (!existsSync(parent)) {
+    mkdirSync(parent, { recursive: true });
+  }
+  const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const backupDir = join(parent, `.prism-update-backup-${Date.now()}`);
+  const stagingDir = join(parent, `.prism-update-staging-${suffix}`);
+  removePathIfExists(backupDir);
+  // Stage a complete sibling copy first: the live install is only touched once
+  // the new tree is fully materialized on the same filesystem.
+  stageInstallCopy(newDir, stagingDir);
+  let movedOldInstall = false;
+  try {
+    if (existsSync(installDir)) {
+      renameSync(installDir, backupDir);
+      movedOldInstall = true;
+    }
+    renameSync(stagingDir, installDir);
+  } catch (err) {
+    rollbackAtomicReplace(installDir, backupDir, stagingDir, movedOldInstall);
     throw err;
   }
   return backupDir;
@@ -872,14 +920,13 @@ function printReleaseSummary(release: ReleaseInfo): void {
  * needed" apart from "update failed".
  */
 function reportRestartRequired(): void {
-  const lock = readLockfile();
+  const lock = activeDaemonLock();
   const runningEngine = findRunningEngineProcess();
   // Prefer the process-scan result: it verifies the command line, so it
   // can never name a stale-lock PID that the OS reused for an unrelated
-  // process (the lockfile is only liveness-checked). The lockfile is the
-  // fallback for `prism dev` runs the scan misses.
-  const runningPid =
-    runningEngine?.pid ?? (lock !== null && isProcessAlive(lock.pid) ? lock.pid : null) ?? null;
+  // process. The validated lockfile is the fallback for `prism dev` runs the
+  // scan misses.
+  const runningPid = runningEngine?.pid ?? lock?.pid ?? null;
   if (runningPid === null) return;
   console.log("");
   console.log(
@@ -892,16 +939,38 @@ function reportRestartRequired(): void {
   process.exitCode = 2;
 }
 
-/** Reset version install timestamp for force-update tracking. */
-function markVersionInstallTimestamp(): void {
+/** Reset version install timestamp for force-update tracking (profile-scoped). */
+export function markVersionInstallTimestamp(): void {
   try {
-    const prismDir = join(homedir(), ".config", "prism");
+    const prismDir = getPrismConfigDir();
     if (!existsSync(prismDir)) mkdirSync(prismDir, { recursive: true, mode: 0o700 });
     const timestampFile = join(prismDir, "version-installed-at");
     writeFileSync(timestampFile, String(Date.now()), { mode: 0o600 });
+    try {
+      chmodSync(timestampFile, 0o600);
+    } catch {
+      // Best-effort permission hardening.
+    }
   } catch {
     // non-fatal: timestamp reset failure doesn't block update
   }
+}
+
+/** Refuse an update while a Prism engine holds the lock / is running unless --force. */
+function assertUpdateAllowedWhileStopped(force: boolean | undefined): void {
+  const runningEngine = findRunningEngineProcess();
+  const lock = activeDaemonLock();
+  const runningPid = runningEngine?.pid ?? lock?.pid ?? null;
+  if (runningPid === null) return;
+  if (force === true) {
+    console.warn(
+      `WARNING: Prism is running (PID ${runningPid}); updating anyway because --force was passed. Restart it to load the new version.`,
+    );
+    return;
+  }
+  throw new UpdateAbort(
+    `Refusing to update while Prism is running (PID ${runningPid}). Stop it first or pass --force to override.`,
+  );
 }
 
 function cleanupWorkDir(workDir: string | null): void {
@@ -1006,6 +1075,7 @@ export const updateCommand = new Command("update")
   .option("--channel <channel>", "Release channel (stable, beta, dev, canary)", "stable")
   .option("--canary", "Update to the latest canary build (latest main-branch build that passed CI)")
   .option("--skip-smoke-test", "Skip post-install smoke test")
+  .option("--force", "Update even while a Prism engine is running (restart required after)")
   .option(
     "--json",
     "Emit one JSON object {currentVersion,latestVersion,channel,updateAvailable,applied} (agents)",
@@ -1036,6 +1106,7 @@ export const updateCommand = new Command("update")
       const release = result.release;
       if (release === null) return;
 
+      assertUpdateAllowedWhileStopped(options.force);
       workDir = mkdtempSync(join(tmpdir(), "prism-update-"));
       const installRoot = resolveInstallRoot();
       if (isSourceInstall(installRoot)) {

@@ -210,10 +210,8 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
         }),
 
       jupiterApiKey: () =>
-        p.text({
-          message: "Jupiter API key (optional, improves price API limits)",
-          placeholder: "leave blank to use public fallback",
-          initialValue: process.env.JUPITER_API_KEY ?? "",
+        p.password({
+          message: "Jupiter API key (optional, improves price API limits; blank = public fallback)",
         }),
 
       walletKey: () =>
@@ -443,6 +441,12 @@ function validateLiveWalletKey(answers: SetupAnswers): void {
 function validateSetupAnswers(answers: SetupAnswers): void {
   validateRpcUrlList("SOLANA_RPC_URL", answers.rpcUrl);
   validateRpcUrlList("SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl);
+  if (!answers.paperTrading && answers.rpcUrl.trim() === "" && answers.heliusKey.trim() === "") {
+    console.error(
+      "Error: live trading (--no-paper-trading) requires an RPC — set SOLANA_RPC_URL or HELIUS_API_KEY (or pass --rpc-url/--helius-key).",
+    );
+    process.exit(1);
+  }
   validateWatchlistEntries(answers.watchlistPools);
   if (answers.poolSource === "watchlist" && answers.watchlistPools.trim() === "") {
     console.error(

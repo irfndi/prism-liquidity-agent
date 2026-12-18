@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import path from "path";
 import { compareVersions, isValidVersion } from "./semver-utils.js";
+import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 export { compareVersions, isValidVersion };
 
@@ -250,7 +251,11 @@ type ReleaseAsset = GitHubRelease["assets"][number];
 
 /** Download URL of a release asset, empty when the asset is absent (5 call sites). */
 function assetUrl(asset: ReleaseAsset | undefined): string {
-  return asset?.browser_download_url ?? "";
+  const url = asset?.browser_download_url ?? "";
+  if (url !== "" && !isSecureEndpointUrl(url)) {
+    throw new Error(`Release asset URL must use https: (${url})`);
+  }
+  return url;
 }
 
 function findTarballAsset(assets: GitHubRelease["assets"]): ReleaseAsset | undefined {
@@ -332,19 +337,28 @@ function findBundleSha256Asset(
   );
 }
 
+function secureManifestUrl(url: string | undefined, label: string): string {
+  const value = url ?? "";
+  if (value === "") return "";
+  if (!isSecureEndpointUrl(value)) {
+    throw new Error(`${label} must use https: (${value})`);
+  }
+  return value;
+}
+
 export function channelManifestToInfo(manifest: ChannelManifest): ReleaseInfo {
   const platformKey = getPlatformKey();
   const bundle = manifest.bundles?.[platformKey];
   return {
     version: manifest.version,
     channel: manifest.channel,
-    tarballUrl: manifest.tarball_url,
-    sha256Url: manifest.sha256_url,
-    signatureUrl: manifest.signature_url ?? "",
+    tarballUrl: secureManifestUrl(manifest.tarball_url, "Manifest tarball_url"),
+    sha256Url: secureManifestUrl(manifest.sha256_url, "Manifest sha256_url"),
+    signatureUrl: secureManifestUrl(manifest.signature_url, "Manifest signature_url"),
     publishedAt: manifest.published_at,
     minCliVersion: manifest.min_cli_version,
-    bundleUrl: bundle?.url ?? "",
-    bundleSha256Url: bundle?.sha256_url ?? "",
+    bundleUrl: secureManifestUrl(bundle?.url, "Manifest bundle url"),
+    bundleSha256Url: secureManifestUrl(bundle?.sha256_url, "Manifest bundle sha256_url"),
     commit: manifest.commit ?? "",
   };
 }

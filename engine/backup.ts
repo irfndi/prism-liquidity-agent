@@ -31,15 +31,18 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 import { Schema } from "effect";
 import { attachVecExtension, setupCustomSQLite } from "./db.js";
 import { getCurrentVersion } from "./version.js";
+import { getPrismConfigDir, getPrismDataDir, getPrismDbPath } from "./paths.js";
 
 export const BACKUP_MANIFEST_VERSION = 1;
 export const MANIFEST_FILE = "manifest.json";
@@ -92,6 +95,8 @@ export interface BackupResult {
   readonly dir: string;
   readonly manifestPath: string;
   readonly manifest: BackupManifest;
+  /** Non-fatal notes (e.g. optional profile sources skipped because missing). */
+  readonly warnings: readonly string[];
 }
 
 export interface RestoreReportEntry {
@@ -299,25 +304,117 @@ export function parseProfileEnv(contents: string): ProfileEnv {
   return out;
 }
 
+function addUniqueSource(sources: BackupSource[], seen: Set<string>, source: BackupSource): void {
+  const key = resolve(source.path);
+  if (seen.has(key)) return;
+  seen.add(key);
+  sources.push(source);
+}
+
+function profileDataRoots(configRoot: string, explicitDataRoot?: string): string[] {
+  const roots = new Set<string>();
+  if (explicitDataRoot !== undefined && explicitDataRoot.trim() !== "") {
+    roots.add(resolve(explicitDataRoot));
+  }
+  const envDataDir = process.env.PRISM_DATA_DIR;
+  if (envDataDir !== undefined && envDataDir.trim() !== "") {
+    const resolved = resolve(envDataDir);
+    roots.add(resolved);
+    roots.add(dirname(resolved));
+  }
+  const resolvedConfig = resolve(configRoot);
+  if (basename(resolvedConfig) === ".config") {
+    roots.add(join(dirname(resolvedConfig), ".local", "share"));
+  }
+  return [...roots];
+}
+
 /**
- * Databases named by the `prism-*` profile env files under `configRoot`.
+ * Databases named by the `prism-*` profile env files under `configRoot`, plus
+ * standard profile data dirs (PRISM_DATA_DIR and ~/.local/share/prism-... DBs).
  *
  * Profile files are a convenience, NOT ground truth: a stale profile can name a
  * database its process does not hold. The manifest records both the profile dir
  * and the resolved absolute path so the operator can compare them against
  * `/proc/<pid>/fd` before trusting a restore.
  */
-export function discoverProfileDatabases(configRoot: string): BackupSource[] {
+function declaredProfileDbPath(profileDir: string): string | null {
+  const envPath = join(profileDir, ".env");
+  if (!existsSync(envPath)) return null;
+  const declared = parseProfileEnv(readFileSync(envPath, "utf8")).SQLITE_DB_PATH;
+  if (declared === undefined || declared.length === 0) return null;
+  return resolve(profileDir, declared);
+}
+
+function discoverConfigProfileSource(
+  configRoot: string,
+  profileName: string,
+  dataRoots: readonly string[],
+  sources: BackupSource[],
+  seen: Set<string>,
+): void {
+  const profileDir = join(configRoot, profileName);
+  const declared = declaredProfileDbPath(profileDir);
+  if (declared !== null) {
+    addUniqueSource(sources, seen, { path: declared, profileDir });
+    return;
+  }
+  for (const root of dataRoots) {
+    const candidate = join(root, profileName, "prism.db");
+    if (existsSync(candidate)) {
+      addUniqueSource(sources, seen, { path: candidate, profileDir });
+    }
+  }
+}
+
+function discoverDataRootSources(
+  root: string,
+  configRoot: string,
+  sources: BackupSource[],
+  seen: Set<string>,
+): void {
+  if (!existsSync(root)) return;
+  const directDb = join(root, "prism.db");
+  if (existsSync(directDb)) {
+    addUniqueSource(sources, seen, { path: directDb });
+  }
+  let entries: Array<{ readonly name: string; isDirectory(): boolean }>;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const isPrismDir = entry.name === "prism" || entry.name.startsWith("prism-");
+    if (!isPrismDir) continue;
+    const candidate = join(root, entry.name, "prism.db");
+    if (!existsSync(candidate)) continue;
+    const source: BackupSource = { path: candidate };
+    const matchingConfig = join(configRoot, entry.name);
+    if (existsSync(matchingConfig)) {
+      addUniqueSource(sources, seen, { path: candidate, profileDir: matchingConfig });
+    } else {
+      addUniqueSource(sources, seen, source);
+    }
+  }
+}
+
+export function discoverProfileDatabases(configRoot: string, dataRoot?: string): BackupSource[] {
   if (!existsSync(configRoot)) return [];
   const sources: BackupSource[] = [];
+  const seen = new Set<string>();
+  const dataRoots = profileDataRoots(configRoot, dataRoot);
+
   for (const entry of readdirSync(configRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith("prism-")) continue;
-    const profileDir = join(configRoot, entry.name);
-    const envPath = join(profileDir, ".env");
-    if (!existsSync(envPath)) continue;
-    const declared = parseProfileEnv(readFileSync(envPath, "utf8")).SQLITE_DB_PATH;
-    if (declared === undefined || declared.length === 0) continue;
-    sources.push({ path: resolve(profileDir, declared), profileDir });
+    discoverConfigProfileSource(configRoot, entry.name, dataRoots, sources, seen);
+  }
+
+  // Standard data dirs without a matching prism-* config dir (e.g. an active
+  // profile launched with PRISM_DATA_DIR only).
+  for (const root of dataRoots) {
+    discoverDataRootSources(root, configRoot, sources, seen);
   }
   return sources;
 }
@@ -460,8 +557,21 @@ export async function createBackup(input: {
 
   const used = new Set<string>();
   const databases: DatabaseBackupEntry[] = [];
+  const warnings: string[] = [];
   for (const source of unique.values()) {
+    const resolved = resolve(source.path);
+    if (!existsSync(resolved)) {
+      const warning = `skipping missing database source: ${resolved}`;
+      warnings.push(warning);
+      console.warn(`⚠ ${warning}`);
+      continue;
+    }
     databases.push(await backupOne(source, dir, used));
+  }
+  if (databases.length === 0) {
+    throw new Error(
+      `no databases could be backed up${warnings.length > 0 ? ` (${warnings.join("; ")})` : ""}`,
+    );
   }
 
   const manifest: BackupManifest = {
@@ -476,7 +586,7 @@ export async function createBackup(input: {
   if (input.keep !== undefined) {
     rotateBackupArchives(dirname(dir), input.keep, dir);
   }
-  return { dir, manifestPath, manifest };
+  return { dir, manifestPath, manifest, warnings };
 }
 
 /** Wire format of `manifest.json`; decoded at the I/O boundary, then trusted. */
@@ -678,6 +788,123 @@ async function verifyArchiveArtifact(
   return [];
 }
 
+/** True when `candidate` resolves strictly inside `parentDir` (not equal). */
+function isStrictlyContained(parentDir: string, candidate: string): boolean {
+  const rel = relative(resolve(parentDir), resolve(candidate));
+  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function artifactNameProblem(artifact: string): string | null {
+  if (
+    artifact.length === 0 ||
+    artifact === "." ||
+    artifact === ".." ||
+    artifact !== basename(artifact) ||
+    artifact.includes("/") ||
+    artifact.includes("\\")
+  ) {
+    return `artifact name "${artifact}" must be a plain basename (path traversal rejected)`;
+  }
+  return null;
+}
+
+/** Resolve an archive artifact path, refusing traversal and symlink escapes. */
+function safeArchiveArtifactPath(
+  archiveDir: string,
+  artifact: string,
+):
+  | { readonly ok: true; readonly artifactPath: string }
+  | { readonly ok: false; readonly problem: string } {
+  const nameProblem = artifactNameProblem(artifact);
+  if (nameProblem !== null) return { ok: false, problem: nameProblem };
+  const artifactPath = resolve(archiveDir, artifact);
+  if (!isStrictlyContained(archiveDir, artifactPath)) {
+    return { ok: false, problem: `${artifact}: artifact escapes the archive directory` };
+  }
+  if (existsSync(artifactPath)) {
+    try {
+      const realArchive = realpathSync(archiveDir);
+      const realArtifact = realpathSync(artifactPath);
+      if (!isStrictlyContained(realArchive, realArtifact)) {
+        return {
+          ok: false,
+          problem: `${artifact}: artifact resolves outside the archive directory`,
+        };
+      }
+    } catch {
+      return { ok: false, problem: `${artifact}: artifact path could not be resolved safely` };
+    }
+  }
+  return { ok: true, artifactPath };
+}
+
+function isUnderStandardPrismProfileDir(resolved: string): boolean {
+  const home = homedir();
+  for (const base of [join(home, ".config"), join(home, ".local", "share")]) {
+    const rel = relative(resolve(base), resolved);
+    if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) continue;
+    const firstSegment = rel.split(/[\\/]/)[0] ?? "";
+    if (firstSegment === "prism" || firstSegment.startsWith("prism-")) return true;
+  }
+  return false;
+}
+
+function isAllowedSourceTargetPath(
+  targetPath: string,
+  extraRoots: readonly string[],
+  exactPaths: ReadonlySet<string>,
+): boolean {
+  const resolved = resolve(targetPath);
+  if (exactPaths.has(resolved)) return true;
+  const roots = [getPrismConfigDir(), getPrismDataDir(), ...extraRoots];
+  if (roots.some((root) => isStrictlyContained(root, resolved))) return true;
+  return isUnderStandardPrismProfileDir(resolved);
+}
+
+interface ResolvedRestoreTarget {
+  readonly ok: boolean;
+  readonly targetPath: string;
+  readonly problem: string | null;
+}
+
+function resolveRestoreTarget(
+  database: DatabaseBackupEntry,
+  input: {
+    readonly targetDir?: string;
+    readonly allowedTargetRoots?: readonly string[];
+    readonly allowedTargetPaths?: readonly string[];
+  },
+  verifiedOnly: boolean,
+): ResolvedRestoreTarget {
+  if (input.targetDir !== undefined) {
+    const targetRoot = resolve(input.targetDir);
+    const targetPath = resolve(targetRoot, database.artifact);
+    if (!isStrictlyContained(targetRoot, targetPath)) {
+      return {
+        ok: false,
+        targetPath,
+        problem: `${database.artifact}: target path escapes --target-dir`,
+      };
+    }
+    return { ok: true, targetPath, problem: null };
+  }
+  const targetPath = resolve(database.sourcePath);
+  if (verifiedOnly) return { ok: true, targetPath, problem: null };
+  const extraRoots = (input.allowedTargetRoots ?? []).map((root) => resolve(root));
+  const exactPaths = new Set<string>([
+    resolve(getPrismDbPath()),
+    ...(input.allowedTargetPaths ?? []).map((path) => resolve(path)),
+  ]);
+  if (!isAllowedSourceTargetPath(targetPath, extraRoots, exactPaths)) {
+    return {
+      ok: false,
+      targetPath,
+      problem: `${targetPath}: refusing to restore to sourcePath outside allowed Prism directories — pass --target-dir`,
+    };
+  }
+  return { ok: true, targetPath, problem: null };
+}
+
 /**
  * Restore an archive.
  *
@@ -685,14 +912,64 @@ async function verifyArchiveArtifact(
  * anything — the drill that must pass before a cutover. Otherwise each database
  * is written to a temp file, re-verified, and atomically renamed into place; an
  * existing file is moved aside, never deleted.
+ *
+ * Manifest paths are untrusted: artifact names must be plain basenames
+ * contained in the archive, `--target-dir` writes must stay inside that
+ * directory, and default sourcePath restores are refused unless the path is
+ * inside an allowed Prism directory or explicitly allowlisted by the caller.
  */
-export async function restoreBackup(input: {
+export interface RestoreOptions {
   readonly archiveDir: string;
   readonly targetDir?: string;
   readonly force?: boolean;
   readonly verifiedOnly?: boolean;
   readonly now: number;
-}): Promise<RestoreReport> {
+  /** Explicit extra roots allowed for default sourcePath restores. */
+  readonly allowedTargetRoots?: readonly string[];
+  /** Explicit exact paths allowed for default sourcePath restores. */
+  readonly allowedTargetPaths?: readonly string[];
+}
+
+async function restoreOneDatabase(
+  database: DatabaseBackupEntry,
+  archiveDir: string,
+  input: RestoreOptions,
+  verifiedOnly: boolean,
+): Promise<ArtifactOutcome> {
+  const safeArtifact = safeArchiveArtifactPath(archiveDir, database.artifact);
+  if (!safeArtifact.ok) {
+    return { entry: null, problems: [safeArtifact.problem] };
+  }
+  const artifactPath = safeArtifact.artifactPath;
+  const archiveProblems = await verifyArchiveArtifact(database, artifactPath);
+  if (archiveProblems.length > 0) {
+    return { entry: null, problems: archiveProblems };
+  }
+  const target = resolveRestoreTarget(database, input, verifiedOnly);
+  if (!target.ok) {
+    return {
+      entry: null,
+      problems: [target.problem ?? `${database.artifact}: unsafe restore target`],
+    };
+  }
+  const targetPath = target.targetPath;
+  if (verifiedOnly) {
+    const verified = verifyArtifact(database, artifactPath);
+    return {
+      entry: verified.entry === null ? null : { ...verified.entry, targetPath },
+      problems: verified.problems,
+    };
+  }
+  if (existsSync(targetPath) && input.force !== true) {
+    return {
+      entry: null,
+      problems: [`${targetPath}: exists — pass --force (or --target-dir) to overwrite`],
+    };
+  }
+  return installArtifact(database, artifactPath, targetPath, input.now);
+}
+
+export async function restoreBackup(input: RestoreOptions): Promise<RestoreReport> {
   const archiveDir = resolve(input.archiveDir);
   const manifest = readBackupManifest(archiveDir);
   const problems: string[] = [];
@@ -700,31 +977,7 @@ export async function restoreBackup(input: {
   const verifiedOnly = input.verifiedOnly === true;
 
   for (const database of manifest.databases) {
-    const artifactPath = join(archiveDir, database.artifact);
-    const archiveProblems = await verifyArchiveArtifact(database, artifactPath);
-    if (archiveProblems.length > 0) {
-      problems.push(...archiveProblems);
-      continue;
-    }
-
-    const targetPath =
-      input.targetDir === undefined
-        ? database.sourcePath
-        : join(resolve(input.targetDir), database.artifact);
-
-    if (verifiedOnly) {
-      const outcome = verifyArtifact(database, artifactPath);
-      problems.push(...outcome.problems);
-      if (outcome.entry !== null) entries.push({ ...outcome.entry, targetPath });
-      continue;
-    }
-
-    if (existsSync(targetPath) && input.force !== true) {
-      problems.push(`${targetPath}: exists — pass --force (or --target-dir) to overwrite`);
-      continue;
-    }
-
-    const outcome = installArtifact(database, artifactPath, targetPath, input.now);
+    const outcome = await restoreOneDatabase(database, archiveDir, input, verifiedOnly);
     problems.push(...outcome.problems);
     if (outcome.entry !== null) entries.push(outcome.entry);
   }

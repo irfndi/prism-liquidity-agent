@@ -1,6 +1,17 @@
 import fs from "fs";
 import path from "path";
 
+/**
+ * Compatible floor for manifest consumers: the current major.minor line at
+ * patch 0 (e.g. 0.7.4 / 0.7.4-canary.* -> "0.7.0"). Never advertise a future
+ * major like the old hardcoded "1.0.0" while shipping 0.7.x.
+ */
+export function deriveMinCliVersion(releaseVersion: string): string | null {
+  const match = /^v?(\d+)\.(\d+)\.\d+/.exec(releaseVersion.trim());
+  if (match === null) return null;
+  return `${match[1]}.${match[2]}.0`;
+}
+
 interface ReleaseBundle {
   readonly url: string;
   readonly sha256_url: string;
@@ -85,6 +96,8 @@ if (Object.keys(bundles).length === 0) {
 const tarballUrl = `${releaseBase}/${keyPrefix}/prism-v${version}.tar.gz`;
 const signatureUrl = `${tarballUrl}.asc`;
 const requireSignature = (process.env.REQUIRE_SIGNATURE ?? "false") === "true";
+const minCliVersion =
+  process.env.MIN_CLI_VERSION?.trim() || deriveMinCliVersion(version) || "0.7.0";
 
 // The manifest advertises these artifacts, so they must exist before we write
 // it — a manifest full of dead asset URLs is worse than a failed job. Same
@@ -114,7 +127,7 @@ let manifest: ReleaseManifest = {
   // must not point clients at a dead .asc URL (added below only when
   // REQUIRE_SIGNATURE is set).
   published_at: new Date().toISOString(),
-  min_cli_version: "1.0.0",
+  min_cli_version: minCliVersion,
   bundles,
 };
 if (commit !== undefined) {

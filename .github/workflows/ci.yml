@@ -371,8 +371,8 @@ jobs:
             echo "::error::prism-kernels main returned '$KERNEL_PIN' (expected 300)"
             exit 1
           fi
-          if grep -rn "sorry" native/lean/PrismFormal native/lean/Main.lean; then
-            echo "::error::sorry found in Lean formal sources"
+          if grep -rnE '\b(sorry|axiom|native_decide|unsafe|implemented_by|extern)\b' native/lean --include='*.lean'; then
+            echo "::error::forbidden soundness escape found in Lean formal sources"
             exit 1
           fi
 

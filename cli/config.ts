@@ -32,6 +32,7 @@ import { DbService } from "../engine/services.js";
 import { getPrismConfigDir, getPrismDbPath, getPrismEnvPath } from "../engine/paths.js";
 import {
   DB_CONFIG_KEYS,
+  DB_CONFIG_PREFIX,
   dbConfigKey,
   findDbConfigSpec,
   parseDbConfigValue,
@@ -169,12 +170,15 @@ function buildLayerMaps() {
   return Effect.gen(function* () {
     const db = yield* DbService;
     const { dotEnv, toml, tomlWarnings } = loadFileLayerMaps();
+    // One batch query for every DB-settable override (`WHERE key LIKE 'config.%'`)
+    // instead of 136 sequential point lookups on every show/get/list.
+    const rows = yield* db
+      .getMetadataByPrefix(DB_CONFIG_PREFIX)
+      .pipe(Effect.catch(() => Effect.succeed(new Map<string, string>())));
     const dbMap = new Map<string, string>();
     for (const spec of DB_CONFIG_KEYS) {
-      const value = yield* db
-        .getMetadata(dbConfigKey(spec.envKey))
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      if (value !== null) dbMap.set(spec.envKey, value);
+      const value = rows.get(dbConfigKey(spec.envKey));
+      if (value !== undefined) dbMap.set(spec.envKey, value);
     }
     return { dotEnv, toml, db: dbMap, tomlWarnings };
   });
@@ -1001,6 +1005,12 @@ interface MigrateAccum {
   readonly drop: Array<{ key: string; reason: string }>;
   readonly quarantine: Array<{ key: string; reason: string }>;
   readonly seen: Set<string>;
+  /** Keys dropped because their effective value equals the engine default. */
+  readonly defaultDropped: Map<
+    string,
+    { readonly source: "env" | "toml" | "yaml"; readonly value: string }
+  >;
+  readonly warnings: string[];
   readonly intentionalEmpty: ReadonlySet<string>;
   readonly watchlistPresent: boolean;
   changes: number;
@@ -1093,12 +1103,79 @@ function isDefaultEqualDrop(key: string, value: string, classified: string): boo
   return dflt !== undefined && value.trim() === dflt.trim();
 }
 
+function removeDropEntriesForKey(acc: MigrateAccum, key: string): void {
+  for (let index = acc.drop.length - 1; index >= 0; index -= 1) {
+    if (acc.drop[index]?.key === key) acc.drop.splice(index, 1);
+  }
+}
+
+/**
+ * A duplicate key arrives from a lower-precedence file (sys env/.env before
+ * config.toml). Normally earlier-layer-wins, EXCEPT when the earlier entry was
+ * dropped as default-equivalent: blindly dropping the lower layer then loses a
+ * real non-default setting (e.g. `.env AGENT_PROPOSAL_MODE=veto` mapping to the
+ * `autonomous` default while config.toml sets `supervised`). Preserve the
+ * lower-precedence non-default value and warn explicitly.
+ */
+function handleDuplicateMigrateEntry(
+  acc: MigrateAccum,
+  entry: MigrateInventoryEntry,
+  newKey: string,
+  renamedFrom: string | undefined,
+  valueMappedFrom: string | undefined,
+): void {
+  const priorDefaultDrop = acc.defaultDropped.get(newKey);
+  if (priorDefaultDrop === undefined) {
+    acc.drop.push({ key: entry.key, reason: "duplicate — earlier layer wins" });
+    return;
+  }
+  acc.defaultDropped.delete(newKey);
+  if (entry.value.trim() === "") {
+    acc.drop.push({
+      key: entry.key,
+      reason: "duplicate — earlier default-equivalent entry dropped",
+    });
+    return;
+  }
+  const classified: string = classifyConfigKeyForMigration(newKey);
+  if (classified === "unknown") {
+    acc.quarantine.push({
+      key: newKey,
+      reason: "unknown key — not read by engine; excluded",
+    });
+    acc.changes++;
+    return;
+  }
+  if (isDefaultEqualDrop(newKey, entry.value, classified)) {
+    acc.drop.push({ key: newKey, reason: "duplicate — default-equal value" });
+    return;
+  }
+  const commentIndex = acc.commentedDefaults.findIndex(
+    (entryDefault) => entryDefault.key === newKey,
+  );
+  if (commentIndex >= 0) acc.commentedDefaults.splice(commentIndex, 1);
+  removeDropEntriesForKey(acc, newKey);
+  placeMigrateKey(acc, newKey, entry.value, entry.source, renamedFrom, valueMappedFrom);
+  acc.warnings.push(
+    `${newKey}: higher-precedence ${sourceLabel(priorDefaultDrop.source)} value ` +
+      `"${priorDefaultDrop.value}" maps to the engine default and would be dropped; ` +
+      `preserving ${sourceLabel(entry.source)} value "${entry.value}" instead of silently losing it`,
+  );
+  acc.changes++;
+}
+
 function processMigrateEntry(acc: MigrateAccum, entry: MigrateInventoryEntry): void {
   const mapped = LEGACY_CONFIG_KEY_MAP[entry.key];
   const newKey = mapped !== undefined && mapped !== "" ? mapped : entry.key;
   const renamedFrom = newKey !== entry.key ? entry.key : undefined;
+  // Legacy enum values (AGENT_PROPOSAL_MODE veto/full/…) map onto the
+  // canonical literals before classification side-effects see the value.
+  const mappedValue = mapLegacyConfigValue(newKey, entry.value.trim());
+  const valueMappedFrom = mappedValue !== entry.value.trim() ? entry.value.trim() : undefined;
+  const effectiveEntry: MigrateInventoryEntry =
+    valueMappedFrom !== undefined ? { ...entry, value: mappedValue } : entry;
   if (acc.seen.has(newKey)) {
-    acc.drop.push({ key: entry.key, reason: "duplicate — earlier layer wins" });
+    handleDuplicateMigrateEntry(acc, effectiveEntry, newKey, renamedFrom, valueMappedFrom);
     return;
   }
   acc.seen.add(newKey);
@@ -1114,12 +1191,6 @@ function processMigrateEntry(acc: MigrateAccum, entry: MigrateInventoryEntry): v
     handleEmptyMigrateEntry(acc, entry, newKey, renamedFrom);
     return;
   }
-  // Legacy enum values (AGENT_PROPOSAL_MODE veto/full/…) map onto the
-  // canonical literals before classification side-effects see the value.
-  const mappedValue = mapLegacyConfigValue(newKey, entry.value.trim());
-  const valueMappedFrom = mappedValue !== entry.value.trim() ? entry.value.trim() : undefined;
-  const effectiveEntry: MigrateInventoryEntry =
-    valueMappedFrom !== undefined ? { ...entry, value: mappedValue } : entry;
   handleClassifiedEntry(acc, effectiveEntry, newKey, classified, renamedFrom, valueMappedFrom);
 }
 
@@ -1147,6 +1218,10 @@ function handleClassifiedEntry(
       reason: "equals engine default — kept as commented default in .env",
     });
     acc.commentedDefaults.push({ key: newKey, value: entry.value.trim() });
+    acc.defaultDropped.set(newKey, {
+      source: entry.source,
+      value: valueMappedFrom ?? entry.value.trim(),
+    });
     acc.changes++;
     return;
   }
@@ -1227,6 +1302,8 @@ export function buildMigratePlan(
     drop: [],
     quarantine: [],
     seen: new Set<string>(),
+    defaultDropped: new Map(),
+    warnings: [],
     intentionalEmpty: new Set<string>(INTENTIONAL_EMPTY_KEYS),
     watchlistPresent: entries.some((e) => e.key === "WATCHLIST_POOLS" && e.value.trim() !== ""),
     changes: 0,
@@ -1244,7 +1321,7 @@ export function buildMigratePlan(
     move: acc.move,
     drop: acc.drop,
     quarantine: acc.quarantine,
-    warnings: migratePlanWarnings(planned),
+    warnings: [...acc.warnings, ...migratePlanWarnings(planned)],
   };
   return {
     plan,
@@ -1386,9 +1463,12 @@ function appendInventoryEntries(
   values: ReadonlyMap<string, string>,
   source: "toml" | "yaml",
 ): void {
-  const seenKeys = new Set(entries.map((e) => e.key));
+  // Keep lower-precedence duplicates in the inventory: migration needs them
+  // when a higher-precedence (`.env`) entry turns out to be default-equal and
+  // gets dropped — silently stripping config.toml's non-default value loses
+  // the operator's effective setting.
   for (const [key, value] of values) {
-    if (!seenKeys.has(key)) entries.push({ key, value, source });
+    entries.push({ key, value, source });
   }
 }
 

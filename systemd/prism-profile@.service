@@ -33,6 +33,10 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# Secrets-only discipline: EnvironmentFile feeds process env, which outranks
+# .env > config.toml > DB > defaults. Put ONLY secrets/RPC credentials here
+# (API keys, wallet key, keyed RPC URLs); strategy tuning keys belong in
+# config.toml, or values here silently shadow the selected profile.
 # %i is the profile name, e.g. prism-paper-bin20 → ~/.config/prism-paper-bin20/.env
 EnvironmentFile=/root/.config/%i/.env
 # Profile isolation (one process per wallet/strategy): config, data, DB,
@@ -48,6 +52,9 @@ WorkingDirectory=/opt/prism
 
 Restart=always
 RestartSec=30
+# Give the engine time to flush its final cycle/report on SIGTERM before SIGKILL.
+KillSignal=SIGTERM
+TimeoutStopSec=180
 # Hard caps. MemoryMax (not MemoryHigh) because a slow memory leak must fail the
 # unit, and OOMPolicy=stop keeps systemd from silently restarting it in a loop.
 MemoryMax=384M

@@ -44,6 +44,24 @@ function parseRequestUrl(requestUrl: string): URL | null {
   }
 }
 
+/** Loopback-only Host header (DNS-rebinding defense). */
+function isAllowedHostHeader(host: string | null): boolean {
+  if (host === null) return false;
+  return /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/i.test(host.trim());
+}
+
+/** When present, Origin must also be a loopback HTTP(S) origin. */
+function isAllowedOriginHeader(origin: string | null): boolean {
+  if (origin === null) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+  } catch {
+    return false;
+  }
+}
+
 /** Open liveness probe body. */
 function buildHealthResponse(snapshot: PrismStateSnapshot): Response {
   return Response.json({
@@ -156,11 +174,39 @@ export class HttpStatusServer {
         hostname: "127.0.0.1",
         // Bun.serve is the runtime boundary: the Effect route handler runs once here.
         fetch: (request) => {
+          if (!isAllowedHostHeader(request.headers.get("host"))) {
+            return jsonErrorResponse(
+              403,
+              "forbidden_host",
+              "Host header must target 127.0.0.1 or localhost",
+            );
+          }
+          if (!isAllowedOriginHeader(request.headers.get("origin"))) {
+            return jsonErrorResponse(
+              403,
+              "forbidden_origin",
+              "Origin must target 127.0.0.1 or localhost",
+            );
+          }
           const url = parseRequestUrl(request.url);
           if (url === null) {
             return jsonErrorResponse(400, "bad_request", "Bad request");
           }
-          return Effect.runPromise(this.routeFetch(request, url));
+          const failInternal = (err: Error | string): Response => {
+            logger.error("HTTP status server request failed", {
+              error: err instanceof Error ? err.message : err,
+            });
+            return jsonErrorResponse(500, "internal_error", "Internal server error");
+          };
+          try {
+            // Defects from state.getSnapshot() reject the promise; convert them
+            // to HTTP 500 instead of leaving an unhandled rejection.
+            return Effect.runPromise(this.routeFetch(request, url)).catch(
+              (reason: Error | string) => failInternal(reason),
+            );
+          } catch (err) {
+            return failInternal(err instanceof Error ? err : String(err));
+          }
         },
       });
 
