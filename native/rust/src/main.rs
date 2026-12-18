@@ -6,6 +6,7 @@
 
 use std::env;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -1064,6 +1065,81 @@ pub fn systemone_soft_gate(enabled: bool, fetched: Result<f64, &str>) -> Option<
         return None;
     }
     fetched.ok()
+}
+
+/// Decode a base58 string (Bitcoin alphabet) into bytes. Rejects any
+/// character outside the alphabet and yields the canonical byte form with
+/// leading-zero `'1'`s preserved as leading zero bytes.
+pub fn base58_decode(s: &str) -> Result<Vec<u8>, String> {
+    const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut bytes: Vec<u8> = Vec::with_capacity(64);
+    for c in s.bytes() {
+        let Some(idx) = ALPHABET.iter().position(|&a| a == c) else {
+            return Err(format!("invalid base58 character: {:?}", c as char));
+        };
+        let mut carry = idx as u32;
+        for b in bytes.iter_mut() {
+            carry += (*b as u32) * 58;
+            *b = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push((carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let leading_zeros = s.bytes().take_while(|&b| b == b'1').count();
+    bytes.reverse();
+    let mut out = vec![0u8; leading_zeros];
+    out.extend_from_slice(&bytes);
+    Ok(out)
+}
+
+/// Encode bytes as base58 with leading zero bytes mapped to `'1'`.
+pub fn base58_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let leading_zeros = bytes.iter().take_while(|&&b| b == 0).count();
+    let mut digits: Vec<u8> = Vec::new();
+    for &byte in &bytes[leading_zeros..] {
+        let mut carry = byte as u32;
+        for d in digits.iter_mut() {
+            carry += (*d as u32) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut out = String::with_capacity(leading_zeros + digits.len());
+    for _ in 0..leading_zeros {
+        out.push('1');
+    }
+    for d in digits.iter().rev() {
+        out.push(ALPHABET[*d as usize] as char);
+    }
+    out
+}
+
+/// Shared process-wide blocking HTTP client (BR26).
+///
+/// One `reqwest::blocking::Client` keeps the connection pool, keep-alive and
+/// TLS sessions alive across every RPC / Data API / Gecko / Jupiter / System
+/// One request instead of paying a fresh TLS handshake per call. Built with
+/// reqwest's `gzip`, `brotli` and `zstd` features enabled, so requests
+/// automatically negotiate `Accept-Encoding: gzip, br, zstd` and decompress
+/// response bodies transparently. Per-call timeouts ride `RequestBuilder::timeout`.
+pub fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    crate::install_ring_provider();
+    let entry = CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .pool_max_idle_per_host(8)
+            .build()
+            .map_err(|e| format!("client build: {e}"))
+    });
+    entry.as_ref().map_err(|e| e.clone())
 }
 
 /// Lean subprocess bridge: shells the `prism-kernels` CLI (compiled from
@@ -2283,28 +2359,7 @@ mod config {
     /// cheap rejection; the length check is what rules out a well-formed but
     /// wrong-size string (TS's `PublicKey` constructor throws for both).
     fn is_base58_pubkey(s: &str) -> bool {
-        const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-        if !s.bytes().all(|b| ALPHABET.contains(&b)) {
-            return false;
-        }
-        let mut bytes: Vec<u8> = Vec::with_capacity(64);
-        for c in s.bytes() {
-            let idx = ALPHABET.iter().position(|&a| a == c).unwrap_or(0) as u32;
-            let mut carry = idx;
-            for b in bytes.iter_mut() {
-                carry += (*b as u32) * 58;
-                *b = (carry & 0xff) as u8;
-                carry >>= 8;
-            }
-            while carry > 0 {
-                bytes.push((carry & 0xff) as u8);
-                carry >>= 8;
-            }
-        }
-        // Leading '1's are leading zero bytes in base58.
-        let leading_zeros = s.bytes().take_while(|&b| b == b'1').count();
-        bytes.reverse();
-        leading_zeros + bytes.len() == 32
+        crate::base58_decode(s).is_ok_and(|bytes| bytes.len() == 32)
     }
 
     pub fn parse_gas_aware_min_days(raw: Option<&str>) -> Result<f64, String> {
@@ -2972,7 +3027,6 @@ mod config {
 /// from the Cloudflare account id, Bearer token auth, and the REST
 /// `{result:{answers}}` envelope (direct `{answers}` also accepted).
 mod systemone {
-    use reqwest::blocking::Client;
     use serde_json::{json, Value};
     use std::time::Duration;
 
@@ -2997,7 +3051,7 @@ mod systemone {
         endpoint: String,
         api_token: String,
         max_positions: i64,
-        client: Option<Client>,
+        timeout: Duration,
     }
 
     impl HttpSystemOne {
@@ -3028,21 +3082,12 @@ mod systemone {
             timeout_ms: u64,
             max_positions: i64,
         ) -> Self {
-            let client = if enabled && !endpoint.trim().is_empty() && !api_token.trim().is_empty() {
-                crate::install_ring_provider();
-                Client::builder()
-                    .timeout(Duration::from_millis(timeout_ms))
-                    .build()
-                    .ok()
-            } else {
-                None
-            };
             Self {
                 enabled,
                 endpoint: endpoint.trim().to_string(),
                 api_token: api_token.trim().to_string(),
                 max_positions,
-                client,
+                timeout: Duration::from_millis(timeout_ms),
             }
         }
     }
@@ -3069,7 +3114,7 @@ mod systemone {
             {
                 return None;
             }
-            let client = self.client.as_ref()?;
+            let client = crate::shared_http_client().ok()?;
             // Same four questions/criteria as engine/systemone-service.ts.
             // The Rust shadow only has portfolio-level state to send and
             // consumes the regime_stress noul, exactly as before.
@@ -3102,6 +3147,7 @@ mod systemone {
             });
             let response = client
                 .post(&self.endpoint)
+                .timeout(self.timeout)
                 .bearer_auth(&self.api_token)
                 .json(&body)
                 .send()
@@ -4591,7 +4637,14 @@ fn tick(cfg: &config::Config, n: u64) {
         };
         let active_id = bin_rings.get(p.as_str()).and_then(|r| r.last().copied());
         let slots = active_id.and_then(|a| {
-            rpc::get_bin_array(&cfg.solana_rpc_url, p, a, Duration::from_secs(10)).map(|(_, s)| s)
+            rpc::get_bin_array_with_ttl(
+                &cfg.solana_rpc_url,
+                p,
+                a,
+                Duration::from_secs(10),
+                rpc::resolve_bin_window_cache_ttl(cfg.scan_interval_ms),
+            )
+            .map(|(_, s)| s)
         });
         // Unknown array (TS reservesKnown=false) → empty → concentration 1.
         let concentration =
@@ -5617,17 +5670,12 @@ mod datapi {
         timeout: Duration,
     ) -> Result<Option<PoolStats>, String> {
         let url = format!("{}/pools/{}", base_url.trim_end_matches('/'), pool_address);
-        // The provider must be installed before ANY Client build.
-        // `main()` installs it at startup, but unit tests reach this path
-        // without going through main — and `install_default()` is Err-safe
-        // when one is already installed, so this keeps every entry point
-        // correct by construction.
-        crate::install_ring_provider();
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::shared_http_client()?;
+        let res = client
+            .get(&url)
             .timeout(timeout)
-            .build()
-            .map_err(|e| format!("client build: {e}"))?;
-        let res = client.get(&url).send().map_err(|e| format!("{url}: {e}"))?;
+            .send()
+            .map_err(|e| format!("{url}: {e}"))?;
         if !res.status().is_success() {
             if res.status().as_u16() == 429 {
                 // 429 text carries the rate-limit token so the retry leg
@@ -5836,7 +5884,8 @@ fn main() {
 /// (gecko overlay in TS leaves farm/verification/freeze null).
 mod gecko {
     use serde_json::Value;
-    use std::sync::Mutex;
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
 
     pub const DEFAULT_BASE_URL: &str = "https://api.geckoterminal.com/api/v2";
@@ -5845,6 +5894,112 @@ mod gecko {
     const REQUEST_INTERVAL: Duration = Duration::from_millis(2_100);
     /// Absolute instant the next request may start (TS nextGeckoRequestAt).
     static NEXT_SLOT: Mutex<Option<Instant>> = Mutex::new(None);
+    /// BR5 parity: Gecko successes cache 5 min; failures negative-cache 60s so
+    /// a datapi+Gecko outage doesn't pay a 2.1s pacing slot per pool per tick.
+    pub const CACHE_TTL: Duration = Duration::from_secs(300);
+    pub const MISS_CACHE_TTL: Duration = Duration::from_secs(60);
+    const CACHE_MAX_ENTRIES: usize = 512;
+    static STATS_CACHE: LazyLock<Mutex<HashMap<String, (GeckoStats, Instant)>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    static MISS_CACHE: LazyLock<Mutex<HashMap<String, Instant>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn cache_key(base_url: &str, pool: &str, base_fee_rate: f64) -> String {
+        format!(
+            "{}|{}|{:x}",
+            base_url.trim_end_matches('/'),
+            pool,
+            base_fee_rate.to_bits()
+        )
+    }
+
+    fn prune_stats_cache(map: &mut HashMap<String, (GeckoStats, Instant)>, now: Instant) {
+        map.retain(|_, (_, at)| now.duration_since(*at) < CACHE_TTL);
+        while map.len() >= CACHE_MAX_ENTRIES {
+            let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+    }
+
+    fn prune_miss_cache(map: &mut HashMap<String, Instant>, now: Instant) {
+        map.retain(|_, at| now.duration_since(*at) < MISS_CACHE_TTL);
+        while map.len() >= CACHE_MAX_ENTRIES {
+            let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, at)| *at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+    }
+
+    fn read_cached_stats(key: &str) -> Option<GeckoStats> {
+        let mut cache = STATS_CACHE.lock().ok()?;
+        match cache.get(key) {
+            Some((stats, at)) if at.elapsed() < CACHE_TTL => Some(stats.clone()),
+            Some(_) => {
+                cache.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn cached_miss(key: &str) -> bool {
+        let Ok(mut cache) = MISS_CACHE.lock() else {
+            return false;
+        };
+        match cache.get(key) {
+            Some(at) if at.elapsed() < MISS_CACHE_TTL => true,
+            Some(_) => {
+                cache.remove(key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn remember_miss(key: &str) {
+        if let Ok(mut cache) = MISS_CACHE.lock() {
+            let now = Instant::now();
+            prune_miss_cache(&mut cache, now);
+            cache.insert(key.to_string(), now);
+        }
+    }
+
+    fn store_stats(key: &str, stats: GeckoStats) {
+        if let Ok(mut cache) = STATS_CACHE.lock() {
+            let now = Instant::now();
+            prune_stats_cache(&mut cache, now);
+            cache.insert(key.to_string(), (stats, now));
+        }
+        if let Ok(mut misses) = MISS_CACHE.lock() {
+            misses.remove(key);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn cache_clear_for_test() {
+        if let Ok(mut cache) = STATS_CACHE.lock() {
+            cache.clear();
+        }
+        if let Ok(mut misses) = MISS_CACHE.lock() {
+            misses.clear();
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn cache_len_for_test() -> usize {
+        STATS_CACHE.lock().map(|m| m.len()).unwrap_or(0)
+    }
 
     /// Claim-slot arithmetic (TS claimGeckoRequestSlot, :182): wait until
     /// the reserved slot (or now), then push the slot one interval past
@@ -5889,6 +6044,7 @@ mod gecko {
 
     /// Usable GeckoTerminal pool stats (TS GeckoPoolStats): reserve and
     /// volume are non-null here because the parser rejects their absence.
+    #[derive(Debug, Clone)]
     pub struct GeckoStats {
         pub tvl_usd: f64,
         /// Carried for the fee-math proof in tests (fees derive from it);
@@ -5935,6 +6091,13 @@ mod gecko {
         base_fee_rate: f64,
         timeout: Duration,
     ) -> Option<GeckoStats> {
+        let key = cache_key(base_url, pool, base_fee_rate);
+        if let Some(cached) = read_cached_stats(&key) {
+            return Some(cached);
+        }
+        if cached_miss(&key) {
+            return None;
+        }
         claim_slot();
         let url = format!(
             "{}/networks/solana/pools/{}",
@@ -5942,15 +6105,20 @@ mod gecko {
             pool
         );
         match crate::rpc::get_json(&url, timeout, None) {
-            Ok(v) => {
-                let parsed = parse_pool_stats(&v, base_fee_rate);
-                if parsed.is_none() {
-                    eprintln!("[prismd] gecko payload unusable for {pool} (volume/reserve)");
+            Ok(v) => match parse_pool_stats(&v, base_fee_rate) {
+                Some(parsed) => {
+                    store_stats(&key, parsed.clone());
+                    Some(parsed)
                 }
-                parsed
-            }
+                None => {
+                    eprintln!("[prismd] gecko payload unusable for {pool} (volume/reserve)");
+                    remember_miss(&key);
+                    None
+                }
+            },
             Err(e) => {
                 eprintln!("[prismd] gecko fetch failed for {pool}: {e} (stats fall through)");
+                remember_miss(&key);
                 None
             }
         }
@@ -5971,6 +6139,7 @@ mod gecko {
 mod discovery {
     use serde_json::Value;
     use std::time::Duration;
+    use url::Url;
 
     /// TS `MAX_BIN_UTILIZATION_CHECKS` (screener-service.ts:24): only the
     /// top 10 by fee/TVL get the on-chain bin probe; the rest pass through
@@ -6422,6 +6591,84 @@ mod discovery {
         enable_pool_discovery && paper_trading
     }
 
+    /// BR6 parity: recurring discovery keeps at most 50 pools after the TVL
+    /// filter, so cap the server page size at 100 (2x slice headroom) instead
+    /// of the 1000-row default (~1.6 MB raw per tick).
+    pub const RECURRING_DISCOVERY_PAGE_SIZE_CAP: i64 = 100;
+
+    /// Resolve `page_size` from a discovery URL (default 1000); None when the
+    /// URL is malformed or the value is non-positive/non-integer.
+    pub fn safe_meteora_page_size(base_url: &str) -> Option<i64> {
+        Url::parse(base_url).ok()?;
+        let query = base_url
+            .split_once('?')
+            .map(|(_, q)| q.split('#').next().unwrap_or(q))
+            .unwrap_or("");
+        let mut raw: Option<&str> = None;
+        for part in query.split('&') {
+            if let Some((key, value)) = part.split_once('=') {
+                if key == "page_size" {
+                    raw = Some(value);
+                }
+            }
+        }
+        let configured = match raw {
+            Some(value) => value.parse::<i64>().ok()?,
+            None => 1000,
+        };
+        (configured > 0).then_some(configured)
+    }
+
+    /// Rewrite a discovery URL with the recurring page-size cap while
+    /// preserving every other query parameter and the operator URL's shape.
+    pub fn recurring_discovery_url(base_url: &str) -> String {
+        if Url::parse(base_url).is_err() {
+            return base_url.to_string();
+        }
+        let page_size = safe_meteora_page_size(base_url)
+            .unwrap_or(1000)
+            .min(RECURRING_DISCOVERY_PAGE_SIZE_CAP);
+        let (before_fragment, fragment) = match base_url.split_once('#') {
+            Some((before, frag)) => (before, Some(frag)),
+            None => (base_url, None),
+        };
+        let (base, query) = match before_fragment.split_once('?') {
+            Some((base, query)) => (base, Some(query)),
+            None => (before_fragment, None),
+        };
+        let mut parts: Vec<String> = query
+            .map(|q| {
+                q.split('&')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut found = false;
+        for part in parts.iter_mut() {
+            if part == "page_size" {
+                *part = format!("page_size={page_size}");
+                found = true;
+            } else if let Some((key, _)) = part.split_once('=') {
+                if key == "page_size" {
+                    *part = format!("page_size={page_size}");
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            parts.push(format!("page_size={page_size}"));
+        }
+        let mut out = base.to_string();
+        out.push('?');
+        out.push_str(&parts.join("&"));
+        if let Some(frag) = fragment {
+            out.push('#');
+            out.push_str(frag);
+        }
+        out
+    }
+
     /// One discovery pass per tick: fetch the LIST page, run the chain,
     /// emit TS's own console lines. Any transport/parse/envelope failure
     /// funnels into TS's single fallback warn (its DiscoverPoolsError
@@ -6431,7 +6678,8 @@ mod discovery {
     /// NOT yet consumed by the host loop (next wave) — logged only.
     pub fn run(cfg: &crate::config::Config) -> Vec<ScreenedPool> {
         let timeout = Duration::from_secs(10);
-        let url = cfg.meteora_pools_url.as_str();
+        let url = recurring_discovery_url(cfg.meteora_pools_url.as_str());
+        let url = url.as_str();
         let pools = match crate::rpc::get_json(url, timeout, None)
             .and_then(|v| adapter_discover(&v, url, cfg.discovery_min_tvl_usd))
         {
@@ -6605,11 +6853,12 @@ mod paper_enter {
         let active_bin_id = chain.map(|(active, _)| active);
         let concentration = active_bin_id
             .and_then(|active| {
-                crate::rpc::get_bin_array(
+                crate::rpc::get_bin_array_with_ttl(
                     &cfg.solana_rpc_url,
                     &candidate.address,
                     i64::from(active),
                     timeout,
+                    crate::rpc::resolve_bin_window_cache_ttl(cfg.scan_interval_ms),
                 )
                 .map(|(_, slots)| slots)
             })
@@ -6871,7 +7120,8 @@ mod paper_enter {
 mod rpc {
     use serde_json::{json, Value};
     use std::collections::HashMap;
-    use std::time::Duration;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
 
     /// Both token programs are enumerated by the wallet-valuation path (the
     /// tick reads legacy first, Token-2022 second — TS `readWalletHoldingsRaw`
@@ -6893,16 +7143,10 @@ mod rpc {
     }
 
     fn post(url: &str, body: Value, timeout: Duration) -> Result<Value, String> {
-        // Same boundary rule as the datapi tier: install the rustls provider
-        // here so unit tests reach a working Client without going through
-        // main(). `install_default` is Err-safe when already installed.
-        crate::install_ring_provider();
-        let client = reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|e| format!("client build: {e}"))?;
+        let client = crate::shared_http_client()?;
         let res = client
             .post(url)
+            .timeout(timeout)
             .json(&body)
             .send()
             .map_err(|e| format!("{url}: {e}"))?;
@@ -6940,6 +7184,7 @@ mod rpc {
 
     /// Anchor discriminator of the DLMM `LbPair` account (sighash of
     /// "account:LbPair", embedded in the IDL shipped with @meteora-ag/dlmm).
+    #[allow(dead_code)]
     pub const LB_PAIR_DISCRIMINATOR: [u8; 8] = [33, 11, 49, 98, 181, 101, 177, 13];
     /// Byte offset of `active_id` (i32 LE) inside a `LbPair` account:
     /// 8-byte discriminator + repr(C) walk of StaticParameters (size 32,
@@ -6951,11 +7196,17 @@ mod rpc {
     /// `pool_config.bin_step`. The IDL marks the type
     /// `serialization: "bytemuck"` (repr(C) POD), so the layout is fixed.
     pub const ACTIVE_ID_OFFSET: usize = 76;
+    #[allow(dead_code)]
     pub const BIN_STEP_OFFSET: usize = 80;
+    /// TS `LB_PAIR_ACTIVE_SLICE` (engine/bin-layout.ts): active_id i32 +
+    /// bin_step u16, the only LbPair bytes the tick consumes.
+    pub const LB_PAIR_ACTIVE_SLICE_OFFSET: usize = ACTIVE_ID_OFFSET;
+    pub const LB_PAIR_ACTIVE_SLICE_LEN: usize = 6;
 
     /// Pure parse of a raw `LbPair` account: discriminator check, then
     /// `(active_id, bin_step)`. TS reads the same pair off `lbPair`
     /// (adapter-service.ts:3729 for binStep).
+    #[allow(dead_code)]
     pub fn parse_lb_pair(data: &[u8]) -> Result<(i32, u16), String> {
         if data.len() < BIN_STEP_OFFSET + 2 {
             return Err(format!("lbPair account too short: {} bytes", data.len()));
@@ -6973,10 +7224,26 @@ mod rpc {
         Ok((active_id, bin_step))
     }
 
-    /// LIVE `(active_id, bin_step)` for the `lb_pair` account —
-    /// `getAccountInfo` (base64) then `parse_lb_pair`. Host twin of TS
-    /// `dlmm.getActiveBin()` + `lbPair.binStep` (adapter-service.ts:2200,
-    /// :3729): ONE RPC, no SDK.
+    /// Decode the 6-byte `LbPair` freshness slice (`active_id` i32 LE +
+    /// `bin_step` u16 LE). Any length mismatch is anomalous — a provider
+    /// ignoring `dataSlice` returns the full account and must not be
+    /// decoded at these offsets. Mirrors TS `decodeActiveSlice`.
+    pub fn decode_active_slice(data: &[u8]) -> Result<(i32, u16), String> {
+        if data.len() != LB_PAIR_ACTIVE_SLICE_LEN {
+            return Err(format!(
+                "active slice must be {LB_PAIR_ACTIVE_SLICE_LEN} bytes, got {}",
+                data.len()
+            ));
+        }
+        let active_id = i32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let bin_step = u16::from_le_bytes([data[4], data[5]]);
+        Ok((active_id, bin_step))
+    }
+
+    /// LIVE `(active_id, bin_step)` for the `lb_pair` account via the 6-byte
+    /// `dataSlice` at offset 76 (BR26) instead of downloading the full 904 B
+    /// LbPair account every tick. Host twin of TS `readActiveSlice`
+    /// (engine/adapter-service.ts:3520): ONE RPC, no SDK.
     pub fn get_lb_pair_state(
         url: &str,
         lb_pair: &str,
@@ -6986,7 +7253,14 @@ mod rpc {
             "jsonrpc": "2.0",
             "id": next_id(),
             "method": "getAccountInfo",
-            "params": [lb_pair, {"encoding": "base64", "commitment": "confirmed"}],
+            "params": [lb_pair, {
+                "encoding": "base64",
+                "commitment": "confirmed",
+                "dataSlice": {
+                    "offset": LB_PAIR_ACTIVE_SLICE_OFFSET,
+                    "length": LB_PAIR_ACTIVE_SLICE_LEN,
+                },
+            }],
         });
         let res = post(url, body, timeout)?;
         use base64::Engine as _;
@@ -7000,16 +7274,11 @@ mod rpc {
         let data = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| format!("{url}: base64: {e}"))?;
-        parse_lb_pair(&data)
+        decode_active_slice(&data)
     }
 
     /// Meteora DLMM program — owner of every `LbPair` and `BinArray` account.
-    /// LIVE-VALIDATED: a getProgramAccounts with this id returns 31
-    /// dataSize-10136 arrays for the captured pool (the look-alike
-    /// `LBUZKh…cCzhZhLSW1CzgNbcX` fails `-32602 WrongSize` — not a valid
-    /// pubkey). A wrong id degrades LOUDLY: zero arrays → the per-tick
-    /// "no BinArray" warn + concentration-1 fail-open, never a
-    /// wrong-positive ratio.
+    /// Program address: `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`.
     pub const DLMM_PROGRAM_ID: &str = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
     /// `MAX_BIN_PER_ARRAY` (SDK CONSTANTS table, live value "70").
     /// Test-only since the parser derives SIZE from the account itself — its
@@ -7018,21 +7287,22 @@ mod rpc {
     #[cfg(test)]
     pub const BIN_ARRAY_SIZE: i64 = 70;
     /// Anchor discriminator of a `BinArray` account.
+    #[allow(dead_code)]
     pub const BIN_ARRAY_DISCRIMINATOR: [u8; 8] = [92, 142, 92, 220, 5, 148, 70, 181];
-    /// `lb_pair` pubkey offset — the SDK's own `binArrayLbPairFilter` (8 + 16),
-    /// so the getProgramAccounts filter below mirrors the SDK path exactly.
-    pub const BIN_ARRAY_LB_PAIR_OFFSET: usize = 24;
-    const BIN_ARRAY_BINS_OFFSET: usize = 56; // disc8 + index i64 + version u8 + pad7 + lb_pair 32
+    pub const BIN_ARRAY_BINS_OFFSET: usize = 56; // disc8 + index i64 + version u8 + pad7 + lb_pair 32
     /// One `Bin` slot: repr(C) with u128 fields → 16-byte aligned; on the
     /// CI/host target (aarch64 + x86-64) u128 aligns to 16 → 144 bytes.
     /// Validated against the captured fixture (see `parse_bin_array` tests).
-    const BIN_SLOT_SIZE: usize = 144;
+    pub const BIN_SLOT_SIZE: usize = 144;
+    pub const BIN_ARRAY_BINS_PER_ARRAY: i64 = 70;
+    const BIN_MIN_FIELDS_END: usize = 48;
 
     /// One slot of a `BinArray`: `(bin_id, liquidity_supply)`. `bin_id`
     /// derives from the array's index (lower = index × 70, k-th slot =
     /// lower + k — the SDK's `getBinIdIndexInBinArray` inverts exactly
     /// this); `liquidity_supply` is the concentration weight TS's
     /// `computeConcentrationMultiplier` reads.
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct BinSlot {
         pub bin_id: i64,
         /// IDL `Bin.amount_x` (u64 LE, slot bytes 0..8) — the SDK's
@@ -7051,6 +7321,7 @@ mod rpc {
     /// full 144-byte records fit (the caller picks the account whose
     /// `[index×70, index×70+69]` range contains the active bin — the same
     /// containment test the SDK's `isBinIdWithinBinArray` performs).
+    #[allow(dead_code)]
     pub fn parse_bin_array(data: &[u8]) -> Result<(i64, Vec<BinSlot>), String> {
         if data.len() < BIN_ARRAY_BINS_OFFSET + BIN_SLOT_SIZE {
             return Err(format!("bin array account too short: {} bytes", data.len()));
@@ -7101,102 +7372,432 @@ mod rpc {
     /// the account itself, never derived from activeId). One definition for
     /// the picker below and the tests; negative indexes mirror the JS BN math
     /// exactly (−1 covers −70..−1).
+    #[allow(dead_code)]
     pub fn bin_array_contains(index: i64, active_id: i64, size: i64) -> bool {
         let lower = index.wrapping_mul(size);
         active_id >= lower && active_id < lower.wrapping_add(size)
     }
 
-    /// The pool's `BinArray` CONTAINING `active_id` — one
-    /// getProgramAccounts with the SDK's own lb_pair memcmp filter (offset
-    /// 24), then the SDK's containment test per result. Fail → None with a
-    /// warn (the estimator falls to its concentration-1 / binStep-proxy
-    /// arms, exactly TS's `reservesKnown: false` path).
-    /// Every `BinArray` account of the pool (the SDK's own memcmp filter),
-    /// parsed. Query/shape/parse failures print the diagnostic and Err —
-    /// `get_bin_array` maps that to its historical `None`, the screener's
-    /// window maps it to the pass-through.
-    pub fn gpa_bin_arrays(
+    // ── Sliced BinArray reads (BR4/BR26 parity) ───────────────────────────
+    // The TS engine reads only a ±20-bin window around the active bin via
+    // PDA-derived `BinArray` accounts + `dataSlice` (bin-layout.ts). The
+    // host used to download every BinArray of the pool with a full-account
+    // getProgramAccounts (~31 × 10 KB = ~314 KB per tick); the PDA window is
+    // at most 41 slots (~5.9 KB raw) and normally one getMultipleAccounts.
+
+    /// TS adapter `getBinArray` window: `getBinsAroundActiveBin(20, 20)`
+    /// filtered INCLUSIVE to `[active-20, active+20]` — up to 41 ids.
+    pub const BIN_WINDOW_HALF: i64 = 20;
+    /// TS BR15 bins-around memo bounds: scanInterval × 2 clamped to
+    /// [60s, 180s].
+    pub const BIN_WINDOW_CACHE_MIN_TTL_MS: u64 = 60_000;
+    pub const BIN_WINDOW_CACHE_MAX_TTL_MS: u64 = 180_000;
+    pub const DEFAULT_BIN_WINDOW_CACHE_TTL: Duration = Duration::from_secs(180);
+    const BIN_WINDOW_CACHE_MAX_ENTRIES: usize = 256;
+
+    pub fn resolve_bin_window_cache_ttl_ms(scan_interval_ms: u64) -> u64 {
+        scan_interval_ms
+            .saturating_mul(2)
+            .clamp(BIN_WINDOW_CACHE_MIN_TTL_MS, BIN_WINDOW_CACHE_MAX_TTL_MS)
+    }
+
+    pub fn resolve_bin_window_cache_ttl(scan_interval_ms: u64) -> Duration {
+        Duration::from_millis(resolve_bin_window_cache_ttl_ms(scan_interval_ms))
+    }
+
+    pub fn bin_array_index_for(bin_id: i64) -> i64 {
+        bin_id.div_euclid(BIN_ARRAY_BINS_PER_ARRAY)
+    }
+
+    #[allow(dead_code)]
+    pub fn slot_index_for(bin_id: i64, array_index: i64) -> i64 {
+        bin_id - array_index * BIN_ARRAY_BINS_PER_ARRAY
+    }
+
+    /// One `dataSlice` window inside one BinArray account (TS
+    /// `sliceWindowForArray`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ArraySliceWindow {
+        pub array_index: i64,
+        pub offset: usize,
+        pub length: usize,
+        pub start_bin_id: i64,
+        pub slot_count: usize,
+    }
+
+    pub fn slice_window_for_array(
+        lo_bin_id: i64,
+        hi_bin_id: i64,
+        array_index: i64,
+    ) -> Option<ArraySliceWindow> {
+        let array_lo = array_index * BIN_ARRAY_BINS_PER_ARRAY;
+        let array_hi = array_lo + BIN_ARRAY_BINS_PER_ARRAY - 1;
+        let start = lo_bin_id.max(array_lo);
+        let end = hi_bin_id.min(array_hi);
+        if end < start {
+            return None;
+        }
+        let start_slot = start - array_lo;
+        let slot_count = end - start + 1;
+        Some(ArraySliceWindow {
+            array_index,
+            offset: BIN_ARRAY_BINS_OFFSET + (start_slot as usize) * BIN_SLOT_SIZE,
+            length: (slot_count as usize) * BIN_SLOT_SIZE,
+            start_bin_id: start,
+            slot_count: slot_count as usize,
+        })
+    }
+
+    pub fn slice_windows_for_range(lo_bin_id: i64, hi_bin_id: i64) -> Vec<ArraySliceWindow> {
+        let first = bin_array_index_for(lo_bin_id);
+        let last = bin_array_index_for(hi_bin_id);
+        let mut out = Vec::new();
+        let mut index = first;
+        while index <= last {
+            if let Some(window) = slice_window_for_array(lo_bin_id, hi_bin_id, index) {
+                out.push(window);
+            }
+            if index == i64::MAX {
+                break;
+            }
+            index += 1;
+        }
+        out
+    }
+
+    /// Decode one 144 B (or prefix-minimum 48 B) bin slot slice. Mirrors TS
+    /// `decodeBinSlot`: amount_x @0, amount_y @8, supply u128 @32..48.
+    pub fn decode_bin_slot(data: &[u8], bin_id: i64) -> Result<BinSlot, String> {
+        if data.len() < BIN_MIN_FIELDS_END {
+            return Err(format!("bin slot too short: {} bytes", data.len()));
+        }
+        let reserve_x = u64::from_le_bytes(data[0..8].try_into().expect("8-byte slice"));
+        let reserve_y = u64::from_le_bytes(data[8..16].try_into().expect("8-byte slice"));
+        let liq_lo = u64::from_le_bytes(data[32..40].try_into().expect("8-byte slice"));
+        let liq_hi = u64::from_le_bytes(data[40..48].try_into().expect("8-byte slice"));
+        Ok(BinSlot {
+            bin_id,
+            reserve_x,
+            reserve_y,
+            liquidity_supply: u128::from(liq_lo) | (u128::from(liq_hi) << 64),
+        })
+    }
+
+    /// Decode one sliced BinArray window. `None` (uninitialized account)
+    /// zero-fills slots like TS `fetchSlicedArrayWindow`, except when the
+    /// window covers the active bin (anomalous → Err). Length mismatch is
+    /// rejected so a provider ignoring `dataSlice` can never be decoded.
+    pub fn decode_sliced_array_window(
+        bytes: Option<&[u8]>,
+        window: &ArraySliceWindow,
+        active_id: i64,
+    ) -> Result<Vec<BinSlot>, String> {
+        match bytes {
+            None => {
+                let end_bin = window.start_bin_id + window.slot_count as i64;
+                if active_id >= window.start_bin_id && active_id < end_bin {
+                    return Err(format!(
+                        "bin array {} missing while covering active bin {active_id}",
+                        window.array_index
+                    ));
+                }
+                Ok((0..window.slot_count)
+                    .map(|slot| BinSlot {
+                        bin_id: window.start_bin_id + slot as i64,
+                        reserve_x: 0,
+                        reserve_y: 0,
+                        liquidity_supply: 0,
+                    })
+                    .collect())
+            }
+            Some(data) => {
+                if data.len() != window.length {
+                    return Err(format!(
+                        "bin array slice length mismatch: expected {}, got {}",
+                        window.length,
+                        data.len()
+                    ));
+                }
+                let mut slots = Vec::with_capacity(window.slot_count);
+                for slot in 0..window.slot_count {
+                    let base = slot * BIN_SLOT_SIZE;
+                    let bin_id = window.start_bin_id + slot as i64;
+                    slots.push(decode_bin_slot(&data[base..base + BIN_SLOT_SIZE], bin_id)?);
+                }
+                Ok(slots)
+            }
+        }
+    }
+
+    /// Solana `create_program_address`: hash seeds + program id + marker and
+    /// reject candidates that decompress to an ed25519 curve point.
+    fn create_program_address(seeds: &[&[u8]], program_bytes: &[u8]) -> Result<[u8; 32], String> {
+        let mut buf = Vec::new();
+        for seed in seeds {
+            buf.extend_from_slice(seed);
+        }
+        buf.extend_from_slice(program_bytes);
+        buf.extend_from_slice(b"ProgramDerivedAddress");
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&buf);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        let point = curve25519_dalek::edwards::CompressedEdwardsY(out);
+        if point.decompress().is_some() {
+            return Err("PDA candidate lies on the ed25519 curve".to_string());
+        }
+        Ok(out)
+    }
+
+    /// Solana `find_program_address` bump search (255 down to 0).
+    pub fn find_program_address(seeds: &[&[u8]], program_id: &str) -> Result<(String, u8), String> {
+        let program = crate::base58_decode(program_id)?;
+        if program.len() != 32 {
+            return Err(format!("program id must be 32 bytes: {program_id}"));
+        }
+        if seeds.iter().any(|seed| seed.len() > 32) {
+            return Err("PDA seed exceeds 32 bytes".to_string());
+        }
+        for bump in (0u8..=255).rev() {
+            let bump_seed = [bump];
+            let mut with_bump = Vec::with_capacity(seeds.len() + 1);
+            with_bump.extend_from_slice(seeds);
+            with_bump.push(&bump_seed);
+            if let Ok(bytes) = create_program_address(&with_bump, &program) {
+                return Ok((crate::base58_encode(&bytes), bump));
+            }
+        }
+        Err("unable to find a viable program address bump".to_string())
+    }
+
+    /// Derive the DLMM `BinArray` PDA for `(lb_pair, array_index)` — SDK
+    /// `deriveBinArray` seeds `[b"bin_array", lb_pair, index_i64_le]`.
+    pub fn derive_bin_array_pda(lb_pair: &str, array_index: i64) -> Result<String, String> {
+        let pool = crate::base58_decode(lb_pair)?;
+        if pool.len() != 32 {
+            return Err(format!("lb_pair must be a 32-byte pubkey: {lb_pair}"));
+        }
+        let index_bytes = array_index.to_le_bytes();
+        let (address, _bump) = find_program_address(
+            &[b"bin_array", pool.as_slice(), index_bytes.as_slice()],
+            DLMM_PROGRAM_ID,
+        )?;
+        Ok(address)
+    }
+
+    /// `getMultipleAccounts` with one base64 `dataSlice` applied to all keys.
+    /// Returns one `Option<bytes>` per key in request order (`None` = missing
+    /// account). Mirrors TS `getMultipleAccountsInfo` slice reads.
+    fn get_multiple_accounts_slices(
         url: &str,
-        lb_pair: &str,
+        keys: &[String],
+        offset: usize,
+        length: usize,
         timeout: Duration,
-    ) -> Result<Vec<(i64, Vec<BinSlot>)>, String> {
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
         use base64::Engine as _;
         let body = json!({
             "jsonrpc": "2.0",
             "id": next_id(),
-            "method": "getProgramAccounts",
-            "params": [
-                DLMM_PROGRAM_ID,
-                {
-                    "encoding": "base64",
-                    "filters": [{"memcmp": {"offset": BIN_ARRAY_LB_PAIR_OFFSET, "bytes": lb_pair}}]
-                }
-            ],
+            "method": "getMultipleAccounts",
+            "params": [keys, {
+                "encoding": "base64",
+                "commitment": "confirmed",
+                "dataSlice": {"offset": offset, "length": length},
+            }],
         });
-        let res = post(url, body, timeout).map_err(|e| {
-            eprintln!("[prismd] bin-array query failed for {lb_pair}: {e}");
-            e
-        })?;
-        let Some(accounts) = res.get("result").and_then(Value::as_array) else {
-            let e = "unexpected getProgramAccounts result shape".to_string();
-            eprintln!("[prismd] bin-array query for {lb_pair}: {e}");
-            return Err(e);
-        };
-        let mut arrays = Vec::new();
-        for acct in accounts {
-            let Some(b64) = acct
-                .get("account")
-                .and_then(|a| a.get("data"))
+        let res = post(url, body, timeout)?;
+        let values = res
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{url}: getMultipleAccounts: missing result.value"))?;
+        if values.len() != keys.len() {
+            return Err(format!(
+                "{url}: getMultipleAccounts returned {} accounts for {} keys",
+                values.len(),
+                keys.len()
+            ));
+        }
+        let mut out = Vec::with_capacity(values.len());
+        for value in values {
+            if value.is_null() {
+                out.push(None);
+                continue;
+            }
+            let b64 = value
+                .get("data")
                 .and_then(|d| d.get(0))
                 .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-                continue;
-            };
-            match parse_bin_array(&raw) {
-                Ok((idx, slots)) => arrays.push((idx, slots)),
-                Err(e) => {
-                    // A parse failure on a memcmp-matched account means a
-                    // wrong program/layout: warn loudly and fail the fetch.
-                    eprintln!("[prismd] bin-array parse failed: {e}");
-                    return Err(e);
-                }
-            }
+                .ok_or_else(|| format!("{url}: getMultipleAccounts: missing data[0]"))?;
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map_err(|e| format!("{url}: base64: {e}"))?;
+            out.push(Some(raw));
         }
-        Ok(arrays)
+        Ok(out)
     }
 
+    fn fetch_sliced_window_slots(
+        url: &str,
+        lb_pair: &str,
+        active_id: i64,
+        timeout: Duration,
+    ) -> Result<Vec<BinSlot>, String> {
+        let lo = active_id.saturating_sub(BIN_WINDOW_HALF);
+        let hi = active_id.saturating_add(BIN_WINDOW_HALF);
+        let windows = slice_windows_for_range(lo, hi);
+        if windows.is_empty() {
+            return Err(format!("empty bin window for active bin {active_id}"));
+        }
+        let mut pdas = Vec::with_capacity(windows.len());
+        for window in &windows {
+            pdas.push(derive_bin_array_pda(lb_pair, window.array_index)?);
+        }
+        // getMultipleAccounts has a single dataSlice for all keys; group
+        // windows sharing the same slice config (normally one window = one
+        // RPC; a boundary-crossing window pays one per array).
+        let mut grouped: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (idx, window) in windows.iter().enumerate() {
+            grouped
+                .entry((window.offset, window.length))
+                .or_default()
+                .push(idx);
+        }
+        let mut fetched: Vec<Option<Vec<u8>>> = vec![None; windows.len()];
+        for ((offset, length), idxs) in grouped {
+            let keys: Vec<String> = idxs.iter().map(|&idx| pdas[idx].clone()).collect();
+            let values = get_multiple_accounts_slices(url, &keys, offset, length, timeout)
+                .map_err(|e| {
+                    eprintln!("[prismd] bin-array sliced query failed for {lb_pair}: {e}");
+                    e
+                })?;
+            for (pos, &idx) in idxs.iter().enumerate() {
+                fetched[idx] = values.get(pos).cloned().flatten();
+            }
+        }
+        let mut slots = Vec::new();
+        for (window, bytes) in windows.iter().zip(fetched.iter()) {
+            let mut decoded = decode_sliced_array_window(bytes.as_deref(), window, active_id)
+                .map_err(|e| {
+                    eprintln!("[prismd] bin-array slice decode failed for {lb_pair}: {e}");
+                    e
+                })?;
+            slots.append(&mut decoded);
+        }
+        Ok(slots)
+    }
+
+    struct CachedBinWindow {
+        lo: i64,
+        hi: i64,
+        slots: Vec<BinSlot>,
+        fetched_at: Instant,
+    }
+
+    static BIN_WINDOW_CACHE: LazyLock<Mutex<HashMap<String, CachedBinWindow>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn cached_bin_window(lb_pair: &str, active_id: i64, ttl: Duration) -> Option<Vec<BinSlot>> {
+        let mut cache = BIN_WINDOW_CACHE.lock().ok()?;
+        let now = Instant::now();
+        cache.retain(|_, entry| {
+            now.duration_since(entry.fetched_at)
+                < Duration::from_millis(BIN_WINDOW_CACHE_MAX_TTL_MS)
+        });
+        let entry = cache.get(lb_pair)?;
+        if now.duration_since(entry.fetched_at) >= ttl {
+            cache.remove(lb_pair);
+            return None;
+        }
+        // Bounded TTL reuse only while the active bin has not moved out of
+        // the cached window; a pool that walked away refetches immediately.
+        if active_id >= entry.lo && active_id <= entry.hi {
+            Some(entry.slots.clone())
+        } else {
+            None
+        }
+    }
+
+    fn store_bin_window(lb_pair: &str, active_id: i64, slots: &[BinSlot]) {
+        let Ok(mut cache) = BIN_WINDOW_CACHE.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        let max_ttl = Duration::from_millis(BIN_WINDOW_CACHE_MAX_TTL_MS);
+        cache.retain(|_, entry| now.duration_since(entry.fetched_at) < max_ttl);
+        while cache.len() >= BIN_WINDOW_CACHE_MAX_ENTRIES {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            lb_pair.to_string(),
+            CachedBinWindow {
+                lo: active_id.saturating_sub(BIN_WINDOW_HALF),
+                hi: active_id.saturating_add(BIN_WINDOW_HALF),
+                slots: slots.to_vec(),
+                fetched_at: now,
+            },
+        );
+    }
+
+    fn fetch_bin_window_cached(
+        url: &str,
+        lb_pair: &str,
+        active_id: i64,
+        timeout: Duration,
+        ttl: Duration,
+    ) -> Result<Vec<BinSlot>, String> {
+        if let Some(slots) = cached_bin_window(lb_pair, active_id, ttl) {
+            return Ok(slots);
+        }
+        let slots = fetch_sliced_window_slots(url, lb_pair, active_id, timeout)?;
+        store_bin_window(lb_pair, active_id, &slots);
+        Ok(slots)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn bin_window_cache_clear_for_test() {
+        if let Ok(mut cache) = BIN_WINDOW_CACHE.lock() {
+            cache.clear();
+        }
+    }
+
+    pub fn get_bin_array_with_ttl(
+        url: &str,
+        lb_pair: &str,
+        active_id: i64,
+        timeout: Duration,
+        ttl: Duration,
+    ) -> Option<(i64, Vec<BinSlot>)> {
+        match fetch_bin_window_cached(url, lb_pair, active_id, timeout, ttl) {
+            Ok(slots) => Some((bin_array_index_for(active_id), slots)),
+            Err(_) => None,
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn get_bin_array(
         url: &str,
         lb_pair: &str,
         active_id: i64,
         timeout: Duration,
     ) -> Option<(i64, Vec<BinSlot>)> {
-        let arrays = match gpa_bin_arrays(url, lb_pair, timeout) {
-            Ok(a) => a,
-            Err(_) => return None,
-        };
-        for (idx, slots) in arrays {
-            if bin_array_contains(idx, active_id, slots.len() as i64) {
-                return Some((idx, slots));
-            }
-        }
-        eprintln!("[prismd] no BinArray contains active bin {active_id} for {lb_pair}");
-        None
+        get_bin_array_with_ttl(
+            url,
+            lb_pair,
+            active_id,
+            timeout,
+            DEFAULT_BIN_WINDOW_CACHE_TTL,
+        )
     }
-
-    /// TS adapter `getBinArray` window: `getBinsAroundActiveBin(20, 20)`
-    /// filtered INCLUSIVE to `[active-20, active+20]` (adapter-service.ts
-    /// :4474 + :2297) — up to 41 ids. The denominator is the ids PRESENT in
-    /// the pool's own BinArrays within the span: accounts always carry all
-    /// their slots (the SDK's "zero placeholders" are those zero-liquidity
-    /// slots), and ids outside every array exist on neither side (the SDK
-    /// omits them too — known=true + zero bins is unreachable in TS
-    /// production). Err (no coverage / transport / parse) lands as the
-    /// screener's pass-through, exactly TS's null/!reservesKnown arm.
-    pub const BIN_WINDOW_HALF: i64 = 20;
 
     /// TS `computeBinUtilization`'s per-bin OR (strategy-service.ts:239):
     /// a bin is active when ANY leg holds value; unknown/empty report 0 and
@@ -7232,7 +7833,7 @@ mod rpc {
     }
 
     /// Live windowed utilization for a candidate pool: LbPair active id +
-    /// the pool's arrays → the ±20 window. The twin of TS's
+    /// the sliced ±20 window (same path as `getBinArray`). The twin of TS's
     /// `getBinArray(halfRange=20)` at the exact shape the screener needs.
     pub fn bin_window_utilization(
         url: &str,
@@ -7240,14 +7841,22 @@ mod rpc {
         timeout: Duration,
     ) -> Result<f64, String> {
         let (active_id, _bin_step) = get_lb_pair_state(url, lb_pair, timeout)?;
-        let arrays = gpa_bin_arrays(url, lb_pair, timeout)?;
-        window_utilization(&arrays, i64::from(active_id))
+        let active_id = i64::from(active_id);
+        let slots = fetch_bin_window_cached(
+            url,
+            lb_pair,
+            active_id,
+            timeout,
+            DEFAULT_BIN_WINDOW_CACHE_TTL,
+        )?;
+        let arrays = vec![(bin_array_index_for(active_id), slots)];
+        window_utilization(&arrays, active_id)
     }
 
-    /// One mint → atomic amount entry. `decimals` comes from the parsed
-    /// account (TS reads it from the same `tokenAmount` object,
-    /// `parseHoldingRow`). Zero-amount rent-only ATAs are skipped — the TS
-    /// path skips them too (the `amount <= 0` guard in readWalletSnapshot).
+    /// One mint → atomic amount entry. `decimals` is resolved from the mint
+    /// account (byte 44) and cached — SPL token accounts themselves do not
+    /// carry decimals. Zero-amount rent-only ATAs are skipped — the TS path
+    /// skips them too (the `amount <= 0` guard in readWalletSnapshot).
     #[derive(Debug, Clone, PartialEq)]
     pub struct Holding {
         pub mint: String,
@@ -7255,23 +7864,106 @@ mod rpc {
         pub decimals: u8,
     }
 
+    /// BR26 wallet slice: SPL token account base layout prefix needed for
+    /// holdings: mint 32 B @0, owner 32 B @32, amount u64 LE @64..72.
+    pub const TOKEN_ACCOUNT_SLICE_OFFSET: usize = 0;
+    pub const TOKEN_ACCOUNT_SLICE_LEN: usize = 72;
+    /// SPL mint decimals u8 offset (TS `SPL_MINT_DECIMALS_OFFSET`).
+    pub const SPL_MINT_DECIMALS_OFFSET: usize = 44;
+    const MINT_DECIMALS_CACHE_MAX_ENTRIES: usize = 5000;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DecodedTokenAccount {
+        pub mint: String,
+        pub owner: String,
+        pub amount_atomic: u64,
+    }
+
+    /// Decode the 72-byte base64 token-account slice locally instead of
+    /// asking the RPC to return the full ~500 B `jsonParsed` account JSON
+    /// per holding. Rejects short slices; a provider returning the full
+    /// 165 B+ account is accepted because the layout prefix is identical.
+    pub fn decode_token_account_slice(data: &[u8]) -> Result<DecodedTokenAccount, String> {
+        if data.len() < TOKEN_ACCOUNT_SLICE_LEN {
+            return Err(format!(
+                "token account slice too short: {} bytes (need {TOKEN_ACCOUNT_SLICE_LEN})",
+                data.len()
+            ));
+        }
+        Ok(DecodedTokenAccount {
+            mint: crate::base58_encode(&data[0..32]),
+            owner: crate::base58_encode(&data[32..64]),
+            amount_atomic: u64::from_le_bytes(data[64..72].try_into().expect("8-byte slice")),
+        })
+    }
+
+    static MINT_DECIMALS_CACHE: LazyLock<Mutex<HashMap<String, u8>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn cached_mint_decimals(mint: &str) -> Option<u8> {
+        MINT_DECIMALS_CACHE
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(mint).copied())
+    }
+
+    fn store_mint_decimals(mint: &str, decimals: u8) {
+        if let Ok(mut cache) = MINT_DECIMALS_CACHE.lock() {
+            while cache.len() >= MINT_DECIMALS_CACHE_MAX_ENTRIES {
+                let Some(oldest) = cache.keys().next().cloned() else {
+                    break;
+                };
+                cache.remove(&oldest);
+            }
+            cache.insert(mint.to_string(), decimals);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn mint_decimals_cache_clear_for_test() {
+        if let Ok(mut cache) = MINT_DECIMALS_CACHE.lock() {
+            cache.clear();
+        }
+    }
+
+    /// Resolve missing mint decimals in one batched `getMultipleAccounts`
+    /// dataSlice read (1 byte at offset 44) — immutable facts, cached forever
+    /// (bounded map). Mirrors TS `resolveMissingMintDecimals` (BR17).
+    fn fetch_mint_decimals(url: &str, mints: &[String], timeout: Duration) -> Result<(), String> {
+        if mints.is_empty() {
+            return Ok(());
+        }
+        let values =
+            get_multiple_accounts_slices(url, mints, SPL_MINT_DECIMALS_OFFSET, 1, timeout)?;
+        for (mint, value) in mints.iter().zip(values) {
+            let Some(bytes) = value else {
+                return Err(format!("{url}: mint decimals unavailable for {mint}"));
+            };
+            let decimals = match bytes.len() {
+                1 => bytes[0],
+                len if len >= SPL_MINT_DECIMALS_OFFSET + 1 => bytes[SPL_MINT_DECIMALS_OFFSET],
+                _ => return Err(format!("{url}: mint decimals slice malformed for {mint}")),
+            };
+            store_mint_decimals(mint, decimals);
+        }
+        Ok(())
+    }
+
     /// SPL holdings for `pubkey` under one token program. Mirrors
-    /// `readWalletHoldingsRaw` (adapter-service.ts:2857-2882): unfiltered
-    /// token-account enumeration (canonical `getTokenAccountsByOwner` +
-    /// `jsonParsed` — the `getParsedTokenAccountsByOwner` alias was dropped by
-    /// Agave 4.3, live-verified 2026-09-22: both Helius and mainnet-beta
-    /// answer it `-32601 Method not found`), accumulate per mint. A parse miss on
-    /// one account skips that account (TS's `isObject` guards do the same) —
-    /// it never fails the whole read.
-    /// Consumed by the wallet valuation: the tick reads both programs and
-    /// prices the union (either call failing degrades to native-only, TS
-    /// `readWalletSnapshot` :2921-2934).
+    /// `readWalletHoldingsUnparsed` (BR17) + `readWalletHoldingsRaw`
+    /// (adapter-service.ts:2857-2882): unfiltered `getTokenAccountsByOwner`
+    /// base64 with a 72-byte `dataSlice` (mint + owner + amount), decoded
+    /// locally, accumulate per mint; missing mint decimals resolve in one
+    /// batched `getMultipleAccounts` 1-byte slice. A malformed account is
+    /// skipped (never fails the whole read); missing decimals for a held mint
+    /// fails closed (caller degrades to native-only).
     pub fn get_spl_holdings(
         url: &str,
         pubkey: &str,
         program_id: &str,
         timeout: Duration,
     ) -> Result<Vec<Holding>, String> {
+        use base64::Engine as _;
         let body = json!({
             "jsonrpc": "2.0",
             "id": next_id(),
@@ -7279,7 +7971,13 @@ mod rpc {
             "params": [
                 pubkey,
                 { "programId": program_id },
-                { "encoding": "jsonParsed" },
+                {
+                    "encoding": "base64",
+                    "dataSlice": {
+                        "offset": TOKEN_ACCOUNT_SLICE_OFFSET,
+                        "length": TOKEN_ACCOUNT_SLICE_LEN,
+                    },
+                },
             ],
         });
         let res = post(url, body, timeout)?;
@@ -7287,45 +7985,58 @@ mod rpc {
             .get("result")
             .and_then(|r| r.get("value"))
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("{url}: getParsedTokenAccountsByOwner: missing result.value"))?;
-        let mut out: Vec<Holding> = Vec::new();
+            .ok_or_else(|| format!("{url}: getTokenAccountsByOwner: missing result.value"))?;
+        let mut raw: Vec<(String, u64)> = Vec::new();
         for account in accounts {
-            let Some(info) = account
-                .get("account")
-                .and_then(|a| a.get("data"))
-                .and_then(|d| d.get("parsed"))
-                .and_then(|p| p.get("info"))
+            let Some(acct) = account.get("account") else {
+                continue;
+            };
+            if let Some(owner) = acct.get("owner").and_then(Value::as_str) {
+                if owner != program_id {
+                    continue;
+                }
+            }
+            let Some(b64) = acct
+                .get("data")
+                .and_then(|d| d.get(0))
+                .and_then(Value::as_str)
             else {
                 continue;
             };
-            let Some(amount_obj) = info.get("tokenAmount") else {
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
                 continue;
             };
-            // `amount` is a decimal STRING in the parsed shape — parse as u128
-            // rather than f64 so a large balance never loses precision.
-            let Some(amount_str) = amount_obj.get("amount").and_then(Value::as_str) else {
+            let Ok(decoded) = decode_token_account_slice(&bytes) else {
                 continue;
             };
-            let Ok(amount_atomic) = amount_str.parse::<u128>() else {
-                continue;
-            };
-            if amount_atomic == 0 {
+            if decoded.amount_atomic == 0 {
                 continue;
             }
-            let Some(mint) = info.get("mint").and_then(Value::as_str) else {
-                continue;
+            raw.push((decoded.mint, decoded.amount_atomic));
+        }
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut missing: Vec<String> = Vec::new();
+        for (mint, _) in &raw {
+            if cached_mint_decimals(mint).is_none() && !missing.contains(mint) {
+                missing.push(mint.clone());
+            }
+        }
+        fetch_mint_decimals(url, &missing, timeout)?;
+        let mut out: Vec<Holding> = Vec::new();
+        for (mint, amount_atomic) in raw {
+            let Some(decimals) = cached_mint_decimals(&mint) else {
+                return Err(format!("{url}: mint decimals unavailable for {mint}"));
             };
-            let decimals = amount_obj
-                .get("decimals")
-                .and_then(Value::as_u64)
-                .and_then(|d| u8::try_from(d).ok())
-                .unwrap_or(0);
             if let Some(existing) = out.iter_mut().find(|h| h.mint == mint) {
-                existing.amount_atomic += amount_atomic;
+                existing.amount_atomic = existing
+                    .amount_atomic
+                    .saturating_add(u128::from(amount_atomic));
             } else {
                 out.push(Holding {
-                    mint: mint.to_string(),
-                    amount_atomic,
+                    mint,
+                    amount_atomic: u128::from(amount_atomic),
                     decimals,
                 });
             }
@@ -7362,12 +8073,8 @@ mod rpc {
     /// GET JSON without a JSON-RPC envelope. Same rustls-install boundary as
     /// `post`: unit tests reach a working Client without going through main().
     pub fn get_json(url: &str, timeout: Duration, api_key: Option<&str>) -> Result<Value, String> {
-        crate::install_ring_provider();
-        let client = reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|e| format!("client build: {e}"))?;
-        let mut req = client.get(url);
+        let client = crate::shared_http_client()?;
+        let mut req = client.get(url).timeout(timeout);
         if let Some(k) = api_key {
             req = req.header("x-api-key", k);
         }
@@ -11368,5 +12075,691 @@ mod tests {
         assert!(!should_discover(true, false));
         assert!(!should_discover(false, true));
         assert!(!should_discover(false, false));
+    }
+
+    // ── BR26: shared compressed HTTP client + sliced RPC reads ────────────
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    fn http_read_request(stream: &mut std::net::TcpStream) -> (String, String) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut tmp).expect("read headers");
+            if n == 0 {
+                panic!("eof before http headers");
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_length {
+            let n = stream.read(&mut tmp).expect("read body");
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        body.truncate(content_length);
+        (headers, String::from_utf8(body).expect("utf8 body"))
+    }
+
+    fn http_response(
+        status: &str,
+        content_type: &str,
+        extra_headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in extra_headers {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        out.push_str("\r\n");
+        let mut bytes = out.into_bytes();
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    struct StubServer {
+        url: String,
+        stop: Arc<AtomicBool>,
+        requests: Arc<Mutex<Vec<(String, String)>>>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl StubServer {
+        fn start<F>(responder: F) -> Self
+        where
+            F: Fn(&str, &str) -> Vec<u8> + Send + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let addr = listener.local_addr().expect("stub addr");
+            let stop = Arc::new(AtomicBool::new(false));
+            let requests: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            let stop_thread = stop.clone();
+            let requests_thread = requests.clone();
+            let handle = std::thread::spawn(move || {
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let (headers, body) = http_read_request(&mut stream);
+                            requests_thread
+                                .lock()
+                                .unwrap()
+                                .push((headers.clone(), body.clone()));
+                            let response = responder(&headers, &body);
+                            let _ = stream.write_all(&response);
+                            let _ = stream.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                url: format!("http://{addr}"),
+                stop,
+                requests,
+                handle: Some(handle),
+            }
+        }
+
+        fn request_count(&self) -> usize {
+            self.requests.lock().unwrap().len()
+        }
+
+        fn requests(&self) -> Vec<(String, String)> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for StubServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    /// gzip stream with a single stored DEFLATE block — enough to prove
+    /// reqwest's gzip feature decompresses an active Content-Encoding
+    /// response without adding a compression dev-dependency.
+    fn gzip_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff];
+        out.push(0x01); // BFINAL=1, BTYPE=stored
+        let len = data.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(data).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn shared_http_client_reused_and_compression_negotiated() {
+        let client_a = super::shared_http_client().expect("build shared client");
+        let client_b = super::shared_http_client().expect("build shared client");
+        assert!(
+            std::ptr::eq(client_a, client_b),
+            "shared client must be one OnceLock instance (keep-alive/TLS reuse)"
+        );
+
+        let payload = r#"{"ok":true,"encoding":"gzip"}"#;
+        let gz = gzip_stored(payload.as_bytes());
+        let server = StubServer::start(move |_headers, _body| {
+            http_response(
+                "200 OK",
+                "application/json",
+                &[("Content-Encoding", "gzip")],
+                &gz,
+            )
+        });
+        let res = client_a
+            .get(format!("{}/probe", server.url))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .expect("send");
+        assert!(res.status().is_success());
+        let text = res.text().expect("auto-decompressed body");
+        assert_eq!(text, payload);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let accept_encoding = requests[0]
+            .0
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("accept-encoding")
+                    .then(|| value.trim().to_lowercase())
+            })
+            .expect("Accept-Encoding header present");
+        for encoding in ["gzip", "br", "zstd"] {
+            assert!(
+                accept_encoding.contains(encoding),
+                "Accept-Encoding must negotiate {encoding}: {accept_encoding}"
+            );
+        }
+    }
+
+    #[test]
+    fn lb_pair_active_slice_matches_full_account_decoding() {
+        use super::rpc::{
+            decode_active_slice, parse_lb_pair, ACTIVE_ID_OFFSET, LB_PAIR_ACTIVE_SLICE_LEN,
+        };
+        let fixture = include_bytes!("lbpair_8eyb.bin");
+        assert_eq!(fixture.len(), 904);
+        let full = parse_lb_pair(fixture).expect("full fixture parses");
+        assert_eq!(full, (2461, 20));
+        let slice = &fixture[ACTIVE_ID_OFFSET..ACTIVE_ID_OFFSET + LB_PAIR_ACTIVE_SLICE_LEN];
+        assert_eq!(slice.len(), 6);
+        assert_eq!(
+            decode_active_slice(slice).expect("slice parses"),
+            full,
+            "6 B slice matches full 904 B LbPair decode"
+        );
+        // Wrong length (short or provider-ignored full account) fails closed.
+        assert!(decode_active_slice(&slice[..4]).is_err());
+        assert!(decode_active_slice(fixture).is_err());
+    }
+
+    #[test]
+    fn bin_layout_pda_and_sliced_window_match_full_account_bytes() {
+        use super::rpc::{
+            bin_array_index_for, decode_bin_slot, decode_sliced_array_window, derive_bin_array_pda,
+            parse_bin_array, slice_window_for_array, slot_index_for, BIN_ARRAY_BINS_OFFSET,
+            BIN_SLOT_SIZE, BIN_WINDOW_HALF,
+        };
+        // TS bench/bin-layout.test.ts vectors.
+        assert_eq!(bin_array_index_for(-6997), -100);
+        assert_eq!(slot_index_for(-6997, -100), 3);
+        assert_eq!(bin_array_index_for(5000), 71);
+        assert_eq!(slot_index_for(5000, 71), 30);
+        let w1 = slice_window_for_array(-7010, -6990, -101).expect("w1");
+        assert_eq!(w1.array_index, -101);
+        assert_eq!(w1.offset, BIN_ARRAY_BINS_OFFSET + 60 * BIN_SLOT_SIZE);
+        assert_eq!(w1.length, 10 * BIN_SLOT_SIZE);
+        assert_eq!(w1.start_bin_id, -7010);
+        let w2 = slice_window_for_array(-7010, -6990, -100).expect("w2");
+        assert_eq!(w2.start_bin_id, -7000);
+        assert_eq!(w2.length, 11 * BIN_SLOT_SIZE);
+        assert!(slice_window_for_array(-7010, -6990, -99).is_none());
+        let w3 = slice_window_for_array(4980, 5020, 71).expect("w3");
+        assert_eq!(w3.offset, BIN_ARRAY_BINS_OFFSET + 10 * BIN_SLOT_SIZE);
+        assert_eq!(w3.length, 41 * BIN_SLOT_SIZE);
+
+        // Live-validated PDA goldens (TS deriveBinArray).
+        let pool = "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6";
+        let pda = derive_bin_array_pda(pool, -100).expect("pda");
+        assert_eq!(pda, "FYuaTCtscMm819tP6Aekiz4zMUa5n4fjvkr9KqbK9f1Q");
+        assert_eq!(
+            pda,
+            derive_bin_array_pda(pool, -100).expect("deterministic")
+        );
+        assert_ne!(
+            pda,
+            derive_bin_array_pda(pool, -99).expect("distinct index")
+        );
+        let other = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+        assert_eq!(
+            derive_bin_array_pda(other, 71).expect("other pda"),
+            "ATHrZF6chh3C9m3HWi1sZUpahodHCSEnTNchfmv2ykDT"
+        );
+        assert_ne!(
+            derive_bin_array_pda(other, 71).expect("other"),
+            derive_bin_array_pda(pool, 71).expect("pool")
+        );
+
+        // Captured ZEC-SOL BinArray (index 35) decoded full vs sliced window.
+        let full_raw = include_bytes!("binarray_8eyb.bin");
+        let (index, full_slots) = parse_bin_array(full_raw).expect("fixture parses");
+        assert_eq!(index, 35);
+        let active = 2461i64;
+        let lo = active - BIN_WINDOW_HALF;
+        let hi = active + BIN_WINDOW_HALF;
+        let window35 = slice_window_for_array(lo, hi, 35).expect("window35");
+        let sliced = &full_raw[window35.offset..window35.offset + window35.length];
+        let decoded = decode_sliced_array_window(Some(sliced), &window35, active)
+            .expect("sliced window decodes");
+        let expected: Vec<_> = full_slots
+            .iter()
+            .filter(|slot| {
+                slot.bin_id >= window35.start_bin_id
+                    && slot.bin_id < window35.start_bin_id + window35.slot_count as i64
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            decoded, expected,
+            "±20 sliced window matches full-account decode slot-for-slot"
+        );
+        for (slot_idx, expected_slot) in expected.iter().enumerate() {
+            let base = slot_idx * BIN_SLOT_SIZE;
+            let direct = decode_bin_slot(&sliced[base..base + BIN_SLOT_SIZE], expected_slot.bin_id)
+                .expect("slot decodes");
+            assert_eq!(&direct, expected_slot);
+        }
+        // Strict length validation + missing-account semantics.
+        assert!(
+            decode_sliced_array_window(Some(&sliced[..sliced.len() - 1]), &window35, active)
+                .is_err()
+        );
+        assert!(decode_sliced_array_window(None, &window35, active).is_err());
+        let window34 = slice_window_for_array(lo, hi, 34).expect("window34");
+        let zeros = decode_sliced_array_window(None, &window34, active).expect("zero fill");
+        assert_eq!(zeros.len(), 9);
+        assert!(zeros.iter().all(|slot| !super::rpc::slot_active(slot)));
+    }
+
+    #[test]
+    fn token_account_72b_slice_decodes_like_json_parsed() {
+        use super::rpc::{
+            decode_token_account_slice, get_spl_holdings, mint_decimals_cache_clear_for_test,
+            TOKEN_ACCOUNT_SLICE_LEN, TOKEN_PROGRAM_ID,
+        };
+        let mint_str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+        let owner_str = "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6";
+        let mint = super::base58_decode(mint_str).expect("mint decode");
+        let owner = super::base58_decode(owner_str).expect("owner decode");
+        assert_eq!(mint.len(), 32);
+        assert_eq!(owner.len(), 32);
+        let amount: u64 = 123_456_789;
+        let mut full = vec![0u8; 165];
+        full[0..32].copy_from_slice(&mint);
+        full[32..64].copy_from_slice(&owner);
+        full[64..72].copy_from_slice(&amount.to_le_bytes());
+
+        let parsed = serde_json::json!({
+            "account": {
+                "data": {
+                    "parsed": {
+                        "type": "account",
+                        "info": {
+                            "mint": mint_str,
+                            "owner": owner_str,
+                            "tokenAmount": {
+                                "amount": amount.to_string(),
+                                "decimals": 6,
+                                "uiAmountString": "123.456789"
+                            }
+                        }
+                    },
+                    "program": "spl-token",
+                    "space": 165
+                },
+                "owner": TOKEN_PROGRAM_ID
+            }
+        });
+        let parsed_info = &parsed["account"]["data"]["parsed"]["info"];
+        let slice = &full[..TOKEN_ACCOUNT_SLICE_LEN];
+        assert_eq!(slice.len(), 72);
+        let decoded = decode_token_account_slice(slice).expect("72 B decode");
+        assert_eq!(decoded.mint, parsed_info["mint"].as_str().unwrap());
+        assert_eq!(decoded.owner, parsed_info["owner"].as_str().unwrap());
+        assert_eq!(
+            decoded.amount_atomic,
+            parsed_info["tokenAmount"]["amount"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        );
+        assert!(decode_token_account_slice(&slice[..71]).is_err());
+
+        // Wire-shape proof through rpc::get_spl_holdings: base64 + 72 B
+        // dataSlice, then a batched mint-decimals 1 B slice (offset 44).
+        use base64::Engine as _;
+        let b64_slice = base64::engine::general_purpose::STANDARD.encode(slice);
+        let mint_decimals_b64 = base64::engine::general_purpose::STANDARD.encode([6u8]);
+        mint_decimals_cache_clear_for_test();
+        let server = StubServer::start(move |_headers, body| {
+            let req: serde_json::Value = serde_json::from_str(body).expect("rpc json");
+            let id = req["id"].clone();
+            let result = match req["method"].as_str().expect("method") {
+                "getTokenAccountsByOwner" => {
+                    assert_eq!(req["params"][2]["encoding"], "base64");
+                    assert_eq!(req["params"][2]["dataSlice"]["offset"], 0);
+                    assert_eq!(req["params"][2]["dataSlice"]["length"], 72);
+                    assert!(!body.contains("jsonParsed"));
+                    serde_json::json!({
+                        "value": [{
+                            "pubkey": "acct",
+                            "account": {
+                                "owner": TOKEN_PROGRAM_ID,
+                                "data": [b64_slice.clone(), "base64"]
+                            }
+                        }]
+                    })
+                }
+                "getMultipleAccounts" => {
+                    assert_eq!(req["params"][1]["encoding"], "base64");
+                    assert_eq!(req["params"][1]["dataSlice"]["offset"], 44);
+                    assert_eq!(req["params"][1]["dataSlice"]["length"], 1);
+                    assert_eq!(req["params"][0][0], mint_str);
+                    serde_json::json!({
+                        "value": [{
+                            "owner": TOKEN_PROGRAM_ID,
+                            "data": [mint_decimals_b64.clone(), "base64"]
+                        }]
+                    })
+                }
+                other => panic!("unexpected method {other}"),
+            };
+            let payload = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })
+            .to_string();
+            http_response("200 OK", "application/json", &[], payload.as_bytes())
+        });
+        let holdings = get_spl_holdings(
+            &server.url,
+            owner_str,
+            TOKEN_PROGRAM_ID,
+            Duration::from_secs(5),
+        )
+        .expect("holdings decode through slices");
+        assert_eq!(
+            holdings,
+            vec![super::rpc::Holding {
+                mint: mint_str.to_string(),
+                amount_atomic: u128::from(amount),
+                decimals: 6,
+            }]
+        );
+        assert_eq!(
+            server.request_count(),
+            2,
+            "token accounts + mint decimals batch"
+        );
+        mint_decimals_cache_clear_for_test();
+    }
+
+    #[test]
+    fn sliced_bin_window_rpc_shape_cache_and_payload_reduction() {
+        use super::rpc::{
+            bin_window_cache_clear_for_test, derive_bin_array_pda, get_bin_array_with_ttl,
+            resolve_bin_window_cache_ttl_ms, BIN_ARRAY_BINS_OFFSET, BIN_SLOT_SIZE,
+        };
+        use base64::Engine as _;
+        bin_window_cache_clear_for_test();
+        let pool = "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6";
+        let pda71 = derive_bin_array_pda(pool, 71).expect("pda71");
+        let server = StubServer::start(move |_headers, body| {
+            let req: serde_json::Value = serde_json::from_str(body).expect("rpc json");
+            assert_eq!(req["method"], "getMultipleAccounts");
+            assert_eq!(req["params"][1]["encoding"], "base64");
+            let offset = req["params"][1]["dataSlice"]["offset"]
+                .as_u64()
+                .expect("offset") as usize;
+            let length = req["params"][1]["dataSlice"]["length"]
+                .as_u64()
+                .expect("length") as usize;
+            assert!(offset >= BIN_ARRAY_BINS_OFFSET);
+            assert!(length.is_multiple_of(BIN_SLOT_SIZE));
+            let slot_count = length / BIN_SLOT_SIZE;
+            let start_slot = (offset - BIN_ARRAY_BINS_OFFSET) / BIN_SLOT_SIZE;
+            let mut data = vec![0u8; length];
+            for slot in 0..slot_count {
+                let base = slot * BIN_SLOT_SIZE;
+                let tag = (start_slot + slot) as u64 + 1;
+                data[base..base + 8].copy_from_slice(&tag.to_le_bytes());
+                data[base + 8..base + 16].copy_from_slice(&(tag * 2).to_le_bytes());
+                let supply = u128::from(tag) * 1_000_000_000_000_000_000u128;
+                data[base + 32..base + 48].copy_from_slice(&supply.to_le_bytes());
+            }
+            let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+            let keys = req["params"][0].as_array().expect("keys");
+            let values: Vec<serde_json::Value> = keys
+                .iter()
+                .map(|_| {
+                    serde_json::json!({
+                        "owner": super::rpc::DLMM_PROGRAM_ID,
+                        "data": [b64.clone(), "base64"]
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {"value": values}
+            })
+            .to_string();
+            http_response("200 OK", "application/json", &[], payload.as_bytes())
+        });
+
+        let ttl = Duration::from_secs(60);
+        let first = get_bin_array_with_ttl(&server.url, pool, 5000, Duration::from_secs(5), ttl)
+            .expect("sliced window");
+        assert_eq!(first.0, 71);
+        assert_eq!(first.1.len(), 41);
+        assert_eq!(first.1.first().unwrap().bin_id, 4980);
+        assert_eq!(first.1.last().unwrap().bin_id, 5020);
+        assert_eq!(server.request_count(), 1, "single array window is one RPC");
+        let request: serde_json::Value = {
+            let requests = server.requests();
+            serde_json::from_str(&requests[0].1).expect("request json")
+        };
+        assert_eq!(request["params"][0][0], pda71);
+        assert_eq!(
+            request["params"][1]["dataSlice"]["offset"],
+            BIN_ARRAY_BINS_OFFSET + 10 * BIN_SLOT_SIZE
+        );
+        assert_eq!(
+            request["params"][1]["dataSlice"]["length"],
+            41 * BIN_SLOT_SIZE
+        );
+
+        // Same active (or still inside the cached window) within TTL = 0 RPC.
+        let warm = get_bin_array_with_ttl(&server.url, pool, 5005, Duration::from_secs(5), ttl)
+            .expect("cache hit");
+        assert_eq!(warm.1.len(), 41);
+        assert_eq!(server.request_count(), 1, "TTL cache hit issues no RPC");
+
+        // Active moves out of the cached window → refetch (crosses arrays 71/72).
+        let moved = get_bin_array_with_ttl(&server.url, pool, 5050, Duration::from_secs(5), ttl)
+            .expect("refetch after moving out of window");
+        assert_eq!(moved.1.len(), 41);
+        assert_eq!(moved.1.first().unwrap().bin_id, 5030);
+        assert_eq!(moved.1.last().unwrap().bin_id, 5070);
+        assert!(server.request_count() >= 2, "moving out refetches");
+        bin_window_cache_clear_for_test();
+
+        // TS BR15 TTL clamp parity.
+        assert_eq!(resolve_bin_window_cache_ttl_ms(10_000), 60_000);
+        assert_eq!(resolve_bin_window_cache_ttl_ms(60_000), 120_000);
+        assert_eq!(resolve_bin_window_cache_ttl_ms(600_000), 180_000);
+    }
+
+    #[test]
+    fn sliced_payload_sizes_show_wire_reduction() {
+        use super::rpc::{
+            slice_window_for_array, ACTIVE_ID_OFFSET, DLMM_PROGRAM_ID, LB_PAIR_ACTIVE_SLICE_LEN,
+            TOKEN_ACCOUNT_SLICE_LEN,
+        };
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+
+        // LbPair: full 904 B base64 vs 6 B slice base64.
+        let full_lb = include_bytes!("lbpair_8eyb.bin");
+        assert_eq!(full_lb.len(), 904);
+        let active_slice = &full_lb[ACTIVE_ID_OFFSET..ACTIVE_ID_OFFSET + LB_PAIR_ACTIVE_SLICE_LEN];
+        let lb_full_wire = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"context": {"slot": 1}, "value": {
+                "data": [b64.encode(full_lb), "base64"],
+                "owner": DLMM_PROGRAM_ID, "lamports": 1_000_000, "executable": false, "rentEpoch": 0
+            }}
+        })
+        .to_string();
+        let lb_sliced_wire = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"context": {"slot": 1}, "value": {
+                "data": [b64.encode(active_slice), "base64"],
+                "owner": DLMM_PROGRAM_ID, "lamports": 1_000_000, "executable": false, "rentEpoch": 0
+            }}
+        })
+        .to_string();
+        assert!(
+            lb_sliced_wire.len() * 5 < lb_full_wire.len(),
+            "lbPair wire {} vs full {}",
+            lb_sliced_wire.len(),
+            lb_full_wire.len()
+        );
+
+        // BinArray: old full gPA (31 accounts × 10,136 B) vs one ±20 window.
+        let full_array = include_bytes!("binarray_8eyb.bin");
+        assert_eq!(full_array.len(), 10_136);
+        let window = slice_window_for_array(4980, 5020, 71).expect("window");
+        let full_gpa_wire = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": (0..31).map(|_| serde_json::json!({
+                "pubkey": "pda",
+                "account": {
+                    "data": [b64.encode(full_array), "base64"],
+                    "owner": DLMM_PROGRAM_ID, "lamports": 1_000_000, "executable": false, "rentEpoch": 0
+                }
+            })).collect::<Vec<_>>()
+        })
+        .to_string();
+        let sliced_window_wire = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"context": {"slot": 1}, "value": [{
+                "data": [b64.encode(vec![0u8; window.length]), "base64"],
+                "owner": DLMM_PROGRAM_ID, "lamports": 1_000_000, "executable": false, "rentEpoch": 0
+            }]}
+        })
+        .to_string();
+        assert!(
+            sliced_window_wire.len() * 30 < full_gpa_wire.len(),
+            "bin window wire {} vs full gPA {}",
+            sliced_window_wire.len(),
+            full_gpa_wire.len()
+        );
+        assert!(sliced_window_wire.len() < 9_000);
+
+        // Wallet token account: jsonParsed JSON vs 72 B base64 slice.
+        let parsed_account = serde_json::json!({
+            "account": {
+                "data": {"parsed": {"info": {
+                    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "owner": "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+                    "tokenAmount": {"amount": "123456789", "decimals": 6, "uiAmount": 123.456789, "uiAmountString": "123.456789"}
+                }}, "program": "spl-token", "space": 165},
+                "owner": super::rpc::TOKEN_PROGRAM_ID,
+                "lamports": 2_039_280, "executable": false, "rentEpoch": 0
+            }
+        })
+        .to_string();
+        let sliced_account = serde_json::json!({
+            "account": {
+                "data": [b64.encode(vec![7u8; TOKEN_ACCOUNT_SLICE_LEN]), "base64"],
+                "owner": super::rpc::TOKEN_PROGRAM_ID,
+                "lamports": 2_039_280, "executable": false, "rentEpoch": 0
+            }
+        })
+        .to_string();
+        assert!(
+            sliced_account.len() * 5 < parsed_account.len() * 4,
+            "token account wire {} vs parsed {}",
+            sliced_account.len(),
+            parsed_account.len()
+        );
+        // Raw data bytes: 72 B slice vs 165 B base account (and ~60+ bytes gone).
+        assert_eq!(TOKEN_ACCOUNT_SLICE_LEN, 72);
+    }
+
+    #[test]
+    fn gecko_stats_fallback_is_ttl_cached() {
+        super::gecko::cache_clear_for_test();
+        let payload = serde_json::json!({
+            "data": {"attributes": {
+                "volume_usd": {"h24": "10000"},
+                "reserve_in_usd": "500000",
+                "pool_fee_percentage": null,
+                "base_token_price_usd": "2.5"
+            }}
+        })
+        .to_string();
+        let server = StubServer::start(move |_headers, _body| {
+            http_response("200 OK", "application/json", &[], payload.as_bytes())
+        });
+        let base = format!("{}/api/v2", server.url);
+        let first = super::gecko::get_pool_stats(&base, "poolA", 0.0045, Duration::from_secs(5))
+            .expect("gecko stats");
+        assert_eq!(first.tvl_usd, 500_000.0);
+        assert_eq!(server.request_count(), 1);
+        let second = super::gecko::get_pool_stats(&base, "poolA", 0.0045, Duration::from_secs(5))
+            .expect("cached gecko stats");
+        assert_eq!(second.fees_24h_usd, first.fees_24h_usd);
+        assert_eq!(server.request_count(), 1, "5-min cache hit issues no HTTP");
+        assert_eq!(super::gecko::cache_len_for_test(), 1);
+        super::gecko::cache_clear_for_test();
+    }
+
+    #[test]
+    fn discovery_url_page_size_is_right_sized() {
+        use super::discovery::{recurring_discovery_url, safe_meteora_page_size};
+        let default = super::config::DEFAULT_METEORA_POOLS_URL;
+        assert_eq!(safe_meteora_page_size(default), Some(1000));
+        let capped = recurring_discovery_url(default);
+        assert!(capped.contains("page_size=100"), "{capped}");
+        assert!(!capped.contains("page_size=1000"), "{capped}");
+        assert!(capped.contains("filter_by=is_blacklisted=false"));
+        assert!(capped.contains("sort_by=tvl:desc"));
+        // Operator smaller page_size kept; absent/malformed defaults to 100.
+        assert_eq!(
+            recurring_discovery_url("https://x.test/pools?page=1&page_size=50&x=1"),
+            "https://x.test/pools?page=1&page_size=50&x=1"
+        );
+        assert_eq!(
+            recurring_discovery_url("https://x.test/pools?page=1"),
+            "https://x.test/pools?page=1&page_size=100"
+        );
+        assert_eq!(
+            recurring_discovery_url("https://x.test/pools?page_size=bad"),
+            "https://x.test/pools?page_size=100"
+        );
+        assert_eq!(safe_meteora_page_size("not a url"), None);
+        assert_eq!(recurring_discovery_url("not a url"), "not a url");
     }
 }
