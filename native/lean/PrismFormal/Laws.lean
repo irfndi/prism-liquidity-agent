@@ -79,22 +79,17 @@ theorem ta_gate_broken_blocks : ∀ (e : Bool), (ta_enter_blocked (true) (true) 
 
 theorem ta_gate_calm_allows : (ta_enter_blocked (true) (true) (false) (false)) = false := by decide
 
+/-- TP-ladder hit strictly dominates TA-exhaustion and any loss-side signal. -/
 theorem exit_order_tp_wins_over_all : ∀ (ta loss : Bool), (exit_order (true) (ta) (loss)) = 1 := by decide
 
+/-- TA-exhaustion dominates a loss-side signal only when TP did not hit. -/
 theorem exit_order_ta_wins_without_tp : ∀ (loss : Bool), (exit_order (false) (true) (loss)) = 2 := by decide
 
+/-- A loss-side signal alone picks code 3. -/
 theorem exit_order_loss_only : (exit_order (false) (false) (true)) = 3 := by decide
 
-theorem exit_order_hold_none : (exit_order (false) (false) (false)) = 0 := by decide
-
-/-- TP-ladder hit strictly dominates TA-exhaustion and any loss-side signal. -/
-theorem exit_order_tp_precedence : ∀ (ta loss : Bool), (exit_order (true) (ta) (loss)) = 1 := by decide
-
-/-- TA-exhaustion dominates a loss-side signal only when TP did not hit. -/
-theorem exit_order_ta_over_loss : ∀ (loss : Bool), (exit_order (false) (true) (loss)) = 2 := by decide
-
 /-- No exit signal returns the hold code 0. -/
-theorem exit_order_none_is_hold : (exit_order (false) (false) (false)) = 0 := by decide
+theorem exit_order_hold_none : (exit_order (false) (false) (false)) = 0 := by decide
 
 /-- The exit-order projection is total and injective on its four outcomes. -/
 theorem exit_order_cases_exhaustive :
@@ -1626,3 +1621,685 @@ theorem support_range_width_too_narrow_rejected : (support_range_width_ok (2) (2
 theorem support_range_width_one_side_rejected : (support_range_width_ok (1) (2) (5)) = false := by decide
 
 theorem support_range_width_iff : ∀ (l u m : Nat), (support_range_width_ok (l) (u) (m)) = (decide (2 ≤ l) && decide (2 ≤ u) && decide (l + u + 1 ≤ m)) := by intro l u m; rfl
+
+/-! ## Previously unproven kernels: loss_magnitude_fires, dust_exit_fires,
+fee_ratio, fee_known, position_closable -/
+
+/-- Loss-magnitude floor semantics: fires iff the mark is negative and the
+floor magnitude is at-or-below the loss magnitude. -/
+theorem loss_magnitude_fires_iff : ∀ (neg : Bool) (mag floor_mag : Nat),
+    (loss_magnitude_fires (neg) (mag) (floor_mag)) =
+      (neg && decide (floor_mag ≤ mag)) := by
+  intro neg mag floor_mag
+  cases neg with
+  | false => rfl
+  | true => rfl
+
+theorem loss_magnitude_fires_profit_never : ∀ (mag floor_mag : Nat),
+    (loss_magnitude_fires (false) (mag) (floor_mag)) = false := by
+  intro mag floor_mag
+  rfl
+
+theorem loss_magnitude_fires_at_boundary : ∀ (mag : Nat),
+    (loss_magnitude_fires (true) (mag) (mag)) = true := by
+  intro mag
+  simp [loss_magnitude_fires]
+
+theorem loss_magnitude_fires_below_boundary_holds : ∀ (mag floor_mag : Nat),
+    floor_mag > mag → (loss_magnitude_fires (true) (mag) (floor_mag)) = false := by
+  intro mag floor_mag hgt
+  have hnot : ¬ (floor_mag ≤ mag) := by omega
+  simp [loss_magnitude_fires, hnot]
+
+/-- Dust-exit semantics: fires iff floor is on and the mark is strictly below
+the dust threshold. -/
+theorem dust_exit_fires_iff : ∀ (on : Bool) (mark floor : Nat),
+    (dust_exit_fires (on) (mark) (floor)) = (on && decide (mark < floor)) := by
+  intro on mark floor
+  rfl
+
+theorem dust_exit_fires_disabled_never : ∀ (mark floor : Nat),
+    (dust_exit_fires (false) (mark) (floor)) = false := by
+  intro mark floor
+  rfl
+
+theorem dust_exit_fires_at_floor_holds : ∀ (mark : Nat),
+    (dust_exit_fires (true) (mark) (mark)) = false := by
+  intro mark
+  simp [dust_exit_fires]
+
+/-- Fee/IL ratio kernel semantics: zero IL uses the fees-presence branch;
+positive IL floors `fees / il` and caps at MAX = 2000. -/
+theorem fee_ratio_zero_il : ∀ (fees : Nat),
+    (fee_ratio (fees) (0)) = (fee_ratio_zero fees) := by
+  intro fees
+  rfl
+
+theorem fee_ratio_positive_il : ∀ (fees il : Nat), 0 < il →
+    (fee_ratio (fees) (il)) = min (fees / il) 2000 := by
+  intro fees il hpos
+  cases il with
+  | zero => omega
+  | succ p => rfl
+
+theorem fee_ratio_zero_fees_zero_il : (fee_ratio (0) (0)) = 0 := by
+  decide
+
+theorem fee_ratio_positive_fees_zero_il : ∀ (fees : Nat), 0 < fees →
+    (fee_ratio (fees) (0)) = 2000 := by
+  intro fees hpos
+  cases fees with
+  | zero => omega
+  | succ p => rfl
+
+theorem fee_ratio_le_max : ∀ (fees il : Nat),
+    fee_ratio fees il ≤ 2000 := by
+  intro fees il
+  cases il with
+  | zero =>
+      cases fees with
+      | zero => simp [fee_ratio, fee_ratio_zero]
+      | succ f => simp [fee_ratio, fee_ratio_zero]
+  | succ p =>
+      unfold fee_ratio fee_ratio_nz
+      exact Nat.min_le_right (fees / (p + 1)) 2000
+
+/-- `fee_known` is the datapi-only measured flag, pure passthrough. -/
+theorem fee_known_iff : ∀ (datapi : Bool),
+    (fee_known (datapi)) = datapi := by
+  intro datapi
+  rfl
+
+theorem fee_known_datapi_true : (fee_known (true)) = true := by decide
+
+theorem fee_known_non_datapi_false : (fee_known (false)) = false := by decide
+
+/-- `position_closable`: closable iff exit is not blocked and no liquidity
+remains; `booked_closed` is the same predicate. -/
+theorem position_closable_iff : ∀ (exitBlocked liquidityRemaining : Bool),
+    (position_closable (exitBlocked) (liquidityRemaining)) =
+      (!exitBlocked && !liquidityRemaining) := by
+  intro exitBlocked liquidityRemaining
+  rfl
+
+theorem booked_closed_iff_position_closable : ∀ (exitBlocked liquidityRemaining : Bool),
+    (booked_closed (exitBlocked) (liquidityRemaining)) =
+      (position_closable (exitBlocked) (liquidityRemaining)) := by
+  intro exitBlocked liquidityRemaining
+  rfl
+
+/-! ## Paper-only shadow hedge (#493) -/
+
+theorem hedged_net_pnl_c_identity : ∀ (lp hr hu fn hc : Int),
+    (hedged_net_pnl_c (some lp) (some hr) (some hu) (some fn) (some hc)) =
+      some (lp + hr + hu + fn - hc) := by
+  intro lp hr hu fn hc
+  rfl
+
+theorem hedged_net_iff_all_known : ∀ (lp hr hu fn hc : Option Int),
+    ((hedged_net_pnl_c (lp) (hr) (hu) (fn) (hc)).isSome) =
+      (lp.isSome && (hr.isSome && (hu.isSome && (fn.isSome && hc.isSome)))) := by
+  intro lp hr hu fn hc
+  cases lp with
+  | none => simp [hedged_net_pnl_c]
+  | some a =>
+      cases hr with
+      | none => simp [hedged_net_pnl_c]
+      | some b =>
+          cases hu with
+          | none => simp [hedged_net_pnl_c]
+          | some c =>
+              cases fn with
+              | none => simp [hedged_net_pnl_c]
+              | some d =>
+                  cases hc with
+                  | none => simp [hedged_net_pnl_c]
+                  | some e => simp [hedged_net_pnl_c]
+
+theorem hedged_net_none_if_any_missing : ∀ (lp hr hu fn hc : Option Int),
+    (lp = none ∨ hr = none ∨ hu = none ∨ fn = none ∨ hc = none) →
+      hedged_net_pnl_c lp hr hu fn hc = none := by
+  intro lp hr hu fn hc h
+  rcases h with h | h | h | h | h <;> subst h <;> simp [hedged_net_pnl_c]
+
+theorem hedge_shadow_active_iff : ∀ (enabled paper : Bool),
+    hedge_shadow_active enabled paper = (enabled && paper) := by
+  intro enabled paper
+  rfl
+
+theorem hedge_shadow_active_never_live : ∀ (enabled : Bool),
+    hedge_shadow_active enabled false = false := by
+  intro enabled
+  cases enabled <;> rfl
+
+theorem hedge_shadow_active_disabled_never : ∀ (paper : Bool),
+    hedge_shadow_active false paper = false := by
+  intro paper
+  cases paper <;> rfl
+
+theorem hedge_shadow_active_paper_enabled : hedge_shadow_active true true = true := by
+  decide
+
+theorem target_short_qty_no_overhedge_le : ∀ (qty ratio : Nat),
+    target_short_qty_no_overhedge qty ratio ≤ qty := by
+  intro qty ratio
+  unfold target_short_qty_no_overhedge
+  by_cases h0 : ratio = 0
+  · simp [h0]
+  · by_cases hhi : 10000 < ratio
+    · simp [h0, hhi]
+    · have hle : ratio ≤ 10000 := by omega
+      have hnot : ¬ 10000 < ratio := hhi
+      simp [h0, hnot]
+      have hmul : qty * ratio ≤ qty * 10000 := Nat.mul_le_mul_left qty hle
+      have hdiv : (qty * ratio) / 10000 ≤ (qty * 10000) / 10000 :=
+        Nat.div_le_div_right hmul
+      have hcancel : (qty * 10000) / 10000 = qty := by
+        rw [Nat.mul_comm]
+        exact Nat.mul_div_cancel_left qty (by decide : 0 < 10000)
+      simpa [hcancel] using hdiv
+
+theorem target_short_qty_no_overhedge_zero_ratio : ∀ (qty : Nat),
+    target_short_qty_no_overhedge qty 0 = 0 := by
+  intro qty
+  rfl
+
+theorem target_short_qty_no_overhedge_invalid_ratio : ∀ (qty ratio : Nat),
+    10000 < ratio → target_short_qty_no_overhedge qty ratio = 0 := by
+  intro qty ratio hgt
+  have h0 : ratio ≠ 0 := by omega
+  simp [target_short_qty_no_overhedge, h0, hgt]
+
+theorem target_short_qty_no_overhedge_full_ratio : ∀ (qty : Nat),
+    target_short_qty_no_overhedge qty 10000 = qty := by
+  intro qty
+  have h0 : 10000 ≠ 0 := by decide
+  have hhi : ¬ 10000 < 10000 := by decide
+  simp [target_short_qty_no_overhedge, h0, hhi]
+
+private theorem option_min_some_left_le : ∀ (x : Nat) (b : Option Nat) (v : Nat),
+    option_min (some x) b = some v → v ≤ x := by
+  intro x b v h
+  cases b with
+  | none =>
+      simp [option_min] at h
+      omega
+  | some y =>
+      simp [option_min] at h
+      rw [← h]
+      exact Nat.min_le_left x y
+
+private theorem option_min_some_right_le : ∀ (a : Option Nat) (y v : Nat),
+    option_min a (some y) = some v → v ≤ y := by
+  intro a y v h
+  cases a with
+  | none =>
+      simp [option_min] at h
+      omega
+  | some x =>
+      simp [option_min] at h
+      rw [← h]
+      exact Nat.min_le_right x y
+
+theorem hedge_drift_exceeds_iff : ∀ (current target band_bps : Nat),
+    hedge_drift_exceeds current target band_bps = true ↔
+      (max current target ≠ 0 ∧
+        band_bps * max current target < nat_abs_diff current target * 10000) := by
+  intro current target band_bps
+  unfold hedge_drift_exceeds
+  by_cases h : max current target = 0
+  · simp [h]
+  · simp [h]
+
+theorem hedge_drift_exceeds_strict_boundary_holds :
+    hedge_drift_exceeds 90 100 1000 = false := by decide
+
+theorem hedge_drift_exceeds_beyond_boundary_fires :
+    hedge_drift_exceeds 89 100 1000 = true := by decide
+
+theorem hedge_trade_cost_c_monotone : ∀ (n1 n2 fee slip : Nat),
+    n1 ≤ n2 → hedge_trade_cost_c n1 fee slip ≤ hedge_trade_cost_c n2 fee slip := by
+  intro n1 n2 fee slip hle
+  unfold hedge_trade_cost_c
+  exact Nat.div_le_div_right (Nat.mul_le_mul_right (fee + slip) hle)
+
+theorem hedge_trade_cost_c_zero_rates : ∀ (notional : Nat),
+    hedge_trade_cost_c notional 0 0 = 0 := by
+  intro notional
+  simp [hedge_trade_cost_c]
+
+theorem hedge_rebalance_trigger_flat_false : ∀ (mark band min_notional : Nat),
+    hedge_rebalance_trigger 0 0 mark band min_notional = false := by
+  intro mark band min_notional
+  simp [hedge_rebalance_trigger]
+
+theorem hedge_rebalance_close_bypasses_min_notional :
+    ∀ (current mark band min_notional : Nat),
+      0 < current →
+      hedge_drift_exceeds current 0 band = true →
+      hedge_rebalance_trigger current 0 mark band min_notional = true := by
+  intro current mark band min_notional hpos hdrift
+  have hc : current ≠ 0 := by omega
+  simp [hedge_rebalance_trigger, hc, hdrift, hpos]
+
+theorem hedge_rebalance_trigger_requires_drift :
+    ∀ (current target mark band min_notional : Nat),
+      hedge_rebalance_trigger current target mark band min_notional = true →
+      hedge_drift_exceeds current target band = true := by
+  intro current target mark band min_notional h
+  cases hd : hedge_drift_exceeds current target band with
+  | true => rfl
+  | false =>
+      simp [hedge_rebalance_trigger, hd] at h
+
+theorem hedge_rebalance_cost_and_trigger_trigger_eq :
+    ∀ (current target mark band fee slip min_notional : Nat),
+      (hedge_rebalance_cost_and_trigger current target mark band fee slip min_notional).1 =
+        hedge_rebalance_trigger current target mark band min_notional := by
+  intro current target mark band fee slip min_notional
+  rfl
+
+theorem hedge_rebalance_cost_and_trigger_no_trigger_zero_cost :
+    ∀ (current target mark band fee slip min_notional : Nat),
+      hedge_rebalance_trigger current target mark band min_notional = false →
+      (hedge_rebalance_cost_and_trigger current target mark band fee slip min_notional).2 =
+        0 := by
+  intro current target mark band fee slip min_notional h
+  simp [hedge_rebalance_cost_and_trigger, h]
+
+/-! ## #490/#491 merged invariants -/
+
+theorem ta_pnl_gate_min_unknown_false : ∀ (neg : Bool) (mag min_c : Nat),
+    ta_pnl_gate_min false neg mag min_c = false := by
+  intro neg mag min_c
+  rfl
+
+theorem ta_pnl_gate_min_negative_fails : ∀ (known : Bool) (mag min_c : Nat),
+    0 < mag → ta_pnl_gate_min known true mag min_c = false := by
+  intro known mag min_c hpos
+  have hd : decide (0 < mag) = true := decide_eq_true hpos
+  simp [ta_pnl_gate_min, hd]
+
+theorem ta_pnl_gate_min_positive_buffer_blocks_below :
+    ∀ (known : Bool) (mag min_c : Nat),
+      0 < min_c → mag < min_c → ta_pnl_gate_min known false mag min_c = false := by
+  intro known mag min_c hpos hlt
+  have hd : decide (min_c ≤ mag) = false := decide_eq_false (by omega)
+  simp [ta_pnl_gate_min, hd]
+
+theorem ta_pnl_gate_min_at_buffer_passes : ∀ (known : Bool) (buf : Nat),
+    ta_pnl_gate_min known false buf buf = known := by
+  intro known buf
+  simp [ta_pnl_gate_min]
+
+theorem ta_pnl_gate_min_zero_buffer_matches_legacy :
+    ∀ (known : Bool) (neg : Bool) (mag : Nat),
+      ta_pnl_gate_min known neg mag 0 =
+        ta_pnl_gate known (ta_signed_loss_c neg mag) := by
+  intro known neg mag
+  cases known with
+  | false => rfl
+  | true =>
+      cases neg with
+      | false => simp [ta_pnl_gate_min, ta_signed_loss_c, ta_pnl_gate, ta_nonnegative]
+      | true =>
+          cases mag with
+          | zero => simp [ta_pnl_gate_min, ta_signed_loss_c, ta_pnl_gate, ta_nonnegative]
+          | succ m => simp [ta_pnl_gate_min, ta_signed_loss_c, ta_pnl_gate, ta_nonnegative]
+
+private theorem stable_fold_isSome_of_mem :
+    ∀ (tvl_c : Nat) (windows : List (Nat × Option Nat)) (factor r : Nat),
+      (factor, some r) ∈ windows →
+      (stable_fold tvl_c windows).isSome = true := by
+  intro tvl windows
+  induction windows with
+  | nil =>
+      intro factor r hmem
+      simp at hmem
+  | cons head rest ih =>
+      intro factor r hmem
+      rcases List.mem_cons.mp hmem with heq | htail
+      · cases heq
+        unfold stable_fold
+        cases stable_fold tvl rest with
+        | none => simp [option_min, window_daily_c]
+        | some v => simp [option_min, window_daily_c]
+      · obtain ⟨hf, hw⟩ := head
+        obtain ⟨hv, hhs⟩ : ∃ v, stable_fold tvl rest = some v := by
+          have hs := ih factor r htail
+          cases hrest : stable_fold tvl rest with
+          | none => rw [hrest] at hs; simp at hs
+          | some v => exact ⟨v, rfl⟩
+        unfold stable_fold
+        cases hw with
+        | none =>
+            simp [window_daily_c, option_min, hhs]
+        | some q =>
+            rw [hhs]
+            simp [window_daily_c, option_min]
+
+private theorem stable_fold_bound :
+    ∀ (tvl_c : Nat) (windows : List (Nat × Option Nat)) (factor r v : Nat),
+      (factor, some r) ∈ windows →
+      stable_fold tvl_c windows = some v →
+      v ≤ (r * tvl_c * factor) / 10000 := by
+  intro tvl windows
+  induction windows with
+  | nil =>
+      intro factor r v hmem
+      simp at hmem
+  | cons head rest ih =>
+      intro factor r v hmem h
+      rcases List.mem_cons.mp hmem with heq | htail
+      · cases heq
+        unfold stable_fold at h
+        exact option_min_some_left_le _ (stable_fold tvl rest) v h
+      · obtain ⟨hf, hw⟩ := head
+        cases hw with
+        | none =>
+            unfold stable_fold at h
+            simp [window_daily_c, option_min] at h
+            exact ih factor r v htail h
+        | some q =>
+            unfold stable_fold at h
+            have hs := stable_fold_isSome_of_mem tvl rest factor r htail
+            cases hrest : stable_fold tvl rest with
+            | none =>
+                rw [hrest] at hs
+                simp at hs
+            | some y =>
+                rw [hrest] at h
+                have hvle : v ≤ y := option_min_some_right_le _ y v h
+                have hyle := ih factor r y htail hrest
+                exact Nat.le_trans hvle hyle
+
+theorem stable_daily_fees_zero_tvl_none :
+    ∀ (w30 w1h w2h w4h w12h w24h : Option Nat),
+      stable_daily_fees 0 w30 w1h w2h w4h w12h w24h = none := by
+  intro w30 w1h w2h w4h w12h w24h
+  simp [stable_daily_fees]
+
+theorem stable_daily_fees_all_unknown_none : ∀ (tvl_c : Nat),
+    stable_daily_fees tvl_c none none none none none none = none := by
+  intro tvl_c
+  by_cases h : tvl_c = 0
+  · simp [stable_daily_fees, h]
+  · unfold stable_daily_fees
+    simp [h, stable_fold, window_daily_c, option_min]
+
+theorem stable_daily_fees_nonnegative :
+    ∀ (tvl_c : Nat) (w30 w1h w2h w4h w12h w24h : Option Nat) (v : Nat),
+      stable_daily_fees tvl_c w30 w1h w2h w4h w12h w24h = some v → 0 ≤ v := by
+  intro tvl_c w30 w1h w2h w4h w12h w24h v _h
+  exact Nat.zero_le v
+
+private def stable_windows (w30 w1h w2h w4h w12h w24h : Option Nat) :
+    List (Nat × Option Nat) :=
+  [(48, w30), (24, w1h), (12, w2h), (6, w4h), (2, w12h), (1, w24h)]
+
+private theorem stable_windows_30m_mem (r : Nat) (w1h w2h w4h w12h w24h : Option Nat) :
+    (48, some r) ∈ stable_windows (some r) w1h w2h w4h w12h w24h := by
+  simp [stable_windows]
+
+private theorem stable_windows_1h_mem (w30 : Option Nat) (r : Nat)
+    (w2h w4h w12h w24h : Option Nat) :
+    (24, some r) ∈ stable_windows w30 (some r) w2h w4h w12h w24h := by
+  simp [stable_windows]
+
+private theorem stable_windows_2h_mem (w30 w1h : Option Nat) (r : Nat)
+    (w4h w12h w24h : Option Nat) :
+    (12, some r) ∈ stable_windows w30 w1h (some r) w4h w12h w24h := by
+  simp [stable_windows]
+
+private theorem stable_windows_4h_mem (w30 w1h w2h : Option Nat) (r : Nat)
+    (w12h w24h : Option Nat) :
+    (6, some r) ∈ stable_windows w30 w1h w2h (some r) w12h w24h := by
+  simp [stable_windows]
+
+private theorem stable_windows_12h_mem (w30 w1h w2h w4h : Option Nat) (r : Nat)
+    (w24h : Option Nat) :
+    (2, some r) ∈ stable_windows w30 w1h w2h w4h (some r) w24h := by
+  simp [stable_windows]
+
+private theorem stable_windows_24h_mem (w30 w1h w2h w4h w12h : Option Nat) (r : Nat) :
+    (1, some r) ∈ stable_windows w30 w1h w2h w4h w12h (some r) := by
+  simp [stable_windows]
+
+private theorem stable_daily_fees_eq_fold (tvl_c : Nat)
+    (w30 w1h w2h w4h w12h w24h : Option Nat) (h : tvl_c ≠ 0) :
+    stable_daily_fees tvl_c w30 w1h w2h w4h w12h w24h =
+      stable_fold tvl_c (stable_windows w30 w1h w2h w4h w12h w24h) := by
+  unfold stable_daily_fees
+  simp [h, stable_windows]
+
+theorem stable_daily_fees_le_30m_window :
+    ∀ (tvl_c r v : Nat) (w1h w2h w4h w12h w24h : Option Nat),
+      stable_daily_fees tvl_c (some r) w1h w2h w4h w12h w24h = some v →
+      v ≤ (r * tvl_c * 48) / 10000 := by
+  intro tvl_c r v w1h w2h w4h w12h w24h h
+  by_cases ht : tvl_c = 0
+  · simp [stable_daily_fees, ht] at h
+  · rw [stable_daily_fees_eq_fold tvl_c (some r) w1h w2h w4h w12h w24h ht] at h
+    exact stable_fold_bound tvl_c _ 48 r v (stable_windows_30m_mem r w1h w2h w4h w12h w24h) h
+
+theorem stable_daily_fees_le_1h_window :
+    ∀ (tvl_c r v : Nat) (w30 w2h w4h w12h w24h : Option Nat),
+      stable_daily_fees tvl_c w30 (some r) w2h w4h w12h w24h = some v →
+      v ≤ (r * tvl_c * 24) / 10000 := by
+  intro tvl_c r v w30 w2h w4h w12h w24h h
+  by_cases ht : tvl_c = 0
+  · simp [stable_daily_fees, ht] at h
+  · rw [stable_daily_fees_eq_fold tvl_c w30 (some r) w2h w4h w12h w24h ht] at h
+    exact stable_fold_bound tvl_c _ 24 r v (stable_windows_1h_mem w30 r w2h w4h w12h w24h) h
+
+theorem stable_daily_fees_le_2h_window :
+    ∀ (tvl_c r v : Nat) (w30 w1h w4h w12h w24h : Option Nat),
+      stable_daily_fees tvl_c w30 w1h (some r) w4h w12h w24h = some v →
+      v ≤ (r * tvl_c * 12) / 10000 := by
+  intro tvl_c r v w30 w1h w4h w12h w24h h
+  by_cases ht : tvl_c = 0
+  · simp [stable_daily_fees, ht] at h
+  · rw [stable_daily_fees_eq_fold tvl_c w30 w1h (some r) w4h w12h w24h ht] at h
+    exact stable_fold_bound tvl_c _ 12 r v (stable_windows_2h_mem w30 w1h r w4h w12h w24h) h
+
+theorem stable_daily_fees_le_4h_window :
+    ∀ (tvl_c r v : Nat) (w30 w1h w2h w12h w24h : Option Nat),
+      stable_daily_fees tvl_c w30 w1h w2h (some r) w12h w24h = some v →
+      v ≤ (r * tvl_c * 6) / 10000 := by
+  intro tvl_c r v w30 w1h w2h w12h w24h h
+  by_cases ht : tvl_c = 0
+  · simp [stable_daily_fees, ht] at h
+  · rw [stable_daily_fees_eq_fold tvl_c w30 w1h w2h (some r) w12h w24h ht] at h
+    exact stable_fold_bound tvl_c _ 6 r v (stable_windows_4h_mem w30 w1h w2h r w12h w24h) h
+
+theorem stable_daily_fees_le_12h_window :
+    ∀ (tvl_c r v : Nat) (w30 w1h w2h w4h w24h : Option Nat),
+      stable_daily_fees tvl_c w30 w1h w2h w4h (some r) w24h = some v →
+      v ≤ (r * tvl_c * 2) / 10000 := by
+  intro tvl_c r v w30 w1h w2h w4h w24h h
+  by_cases ht : tvl_c = 0
+  · simp [stable_daily_fees, ht] at h
+  · rw [stable_daily_fees_eq_fold tvl_c w30 w1h w2h w4h (some r) w24h ht] at h
+    exact stable_fold_bound tvl_c _ 2 r v (stable_windows_12h_mem w30 w1h w2h w4h r w24h) h
+
+theorem stable_daily_fees_le_24h_window :
+    ∀ (tvl_c r v : Nat) (w30 w1h w2h w4h w12h : Option Nat),
+      stable_daily_fees tvl_c w30 w1h w2h w4h w12h (some r) = some v →
+      v ≤ (r * tvl_c * 1) / 10000 := by
+  intro tvl_c r v w30 w1h w2h w4h w12h h
+  by_cases ht : tvl_c = 0
+  · simp [stable_daily_fees, ht] at h
+  · rw [stable_daily_fees_eq_fold tvl_c w30 w1h w2h w4h w12h (some r) ht] at h
+    exact stable_fold_bound tvl_c _ 1 r v (stable_windows_24h_mem w30 w1h w2h w4h w12h r) h
+
+theorem scale_entry_legs_zero_anchor_none : ∀ (x y : Nat),
+    scale_entry_legs x y 0 = none := by
+  intro x y
+  simp [scale_entry_legs]
+
+theorem scale_entry_legs_zero_total_none : ∀ (anchor : Nat),
+    scale_entry_legs 0 0 anchor = none := by
+  intro anchor
+  unfold scale_entry_legs
+  by_cases ha : anchor = 0
+  · simp [ha]
+  · simp [ha]
+
+theorem scale_entry_legs_zero_totals_none : ∀ (x y anchor : Nat),
+    x + y = 0 → scale_entry_legs x y anchor = none := by
+  intro x y anchor htot
+  have hx : x = 0 := by omega
+  have hy : y = 0 := by omega
+  subst hx
+  subst hy
+  exact scale_entry_legs_zero_total_none anchor
+
+theorem scale_entry_legs_single_sided_x_zero : ∀ (y anchor : Nat),
+    0 < anchor →
+      scale_entry_legs 0 y anchor =
+        (if y = 0 then none else some (0, anchor)) := by
+  intro y anchor ha
+  unfold scale_entry_legs
+  by_cases hy : y = 0
+  · simp [hy]
+  · simp [hy]
+    omega
+
+theorem scale_entry_legs_single_sided_y_zero : ∀ (x anchor : Nat),
+    0 < anchor → 0 < x →
+      scale_entry_legs x 0 anchor = some (anchor, 0) := by
+  intro x anchor ha hx
+  have hx0 : x ≠ 0 := by omega
+  unfold scale_entry_legs
+  simp [hx0]
+  omega
+
+theorem scale_entry_legs_conserves_anchor :
+    ∀ (x y anchor sx sy : Nat),
+      scale_entry_legs x y anchor = some (sx, sy) →
+        sx + sy = anchor := by
+  intro x y anchor sx sy h
+  unfold scale_entry_legs at h
+  by_cases ha : anchor = 0
+  · simp [ha] at h
+  · by_cases htot : x + y = 0
+    · simp [ha, htot] at h
+    · by_cases hx : x = 0
+      · simp [ha, hx] at h
+        have hsx : sx = 0 := h.2.1.symm
+        have hsy : sy = anchor := h.2.2.symm
+        omega
+      · by_cases hy : y = 0
+        · simp [ha, hx, hy] at h
+          have hsx : sx = anchor := h.1.symm
+          have hsy : sy = 0 := h.2.symm
+          omega
+        · simp [ha, hx, hy] at h
+          have hsx : sx = (x * anchor) / (x + y) := h.1.symm
+          have hsy : sy = anchor - (x * anchor) / (x + y) := h.2.symm
+          have hle : (x * anchor) / (x + y) ≤ anchor := by
+            have hxle : x ≤ x + y := Nat.le_add_right x y
+            have hmul : x * anchor ≤ (x + y) * anchor :=
+              Nat.mul_le_mul_right anchor hxle
+            have hdiv : (x * anchor) / (x + y) ≤ ((x + y) * anchor) / (x + y) :=
+              Nat.div_le_div_right hmul
+            have hcancel : ((x + y) * anchor) / (x + y) = anchor :=
+              Nat.mul_div_cancel_left anchor (by omega : 0 < x + y)
+            simpa [hcancel] using hdiv
+          rw [hsx, hsy]
+          omega
+
+theorem hot_window_depth_band_empty_invalid_guard_false :
+    ∀ (max_present : Bool) (e mn mx : Int) (sh : Nat),
+      hot_window_depth_band_empty false max_present e mn mx sh = false := by
+  intro max_present e mn mx sh
+  simp [hot_window_depth_band_empty]
+
+theorem hot_window_depth_band_empty_share_ceiling_below_min :
+    ∀ (max_present : Bool) (e mn mx : Int) (sh : Nat),
+      e * 10000 < mn * (Int.ofNat sh) →
+      hot_window_depth_band_empty true max_present e mn mx sh = true := by
+  intro max_present e mn mx sh h
+  simp [hot_window_depth_band_empty]
+  exact Or.inl h
+
+theorem hot_window_depth_band_empty_max_below_min :
+    ∀ (e mn mx : Int) (sh : Nat),
+      ¬ (e * 10000 < mn * (Int.ofNat sh)) → mx < mn →
+      hot_window_depth_band_empty true true e mn mx sh = true := by
+  intro e mn mx sh _hnot hmax
+  simp [hot_window_depth_band_empty]
+  exact Or.inr hmax
+
+theorem hot_window_depth_band_empty_nonempty_false :
+    ∀ (e mn mx : Int) (sh : Nat),
+      ¬ (e * 10000 < mn * (Int.ofNat sh)) → ¬ (mx < mn) →
+      hot_window_depth_band_empty true true e mn mx sh = false := by
+  intro e mn mx sh hnot hmax
+  simp [hot_window_depth_band_empty, hmax]
+  exact Int.not_lt.mp hnot
+
+theorem needs_hot_window_stats_refresh_null_false :
+    ∀ (now max_age : Nat),
+      needs_hot_window_stats_refresh false 0 now max_age = false := by
+  intro now max_age
+  rfl
+
+theorem needs_hot_window_stats_refresh_boundary_false :
+    ∀ (observed_at max_age : Nat),
+      needs_hot_window_stats_refresh true observed_at (observed_at + max_age) max_age = false := by
+  intro observed_at max_age
+  simp [needs_hot_window_stats_refresh]
+
+theorem needs_hot_window_stats_refresh_one_ms_over_true :
+    ∀ (observed_at max_age : Nat),
+      needs_hot_window_stats_refresh true observed_at (observed_at + max_age + 1) max_age = true := by
+  intro observed_at max_age
+  simp [needs_hot_window_stats_refresh]
+
+theorem needs_hot_window_stats_refresh_future_observed_false :
+    ∀ (observed_at now max_age : Nat),
+      now ≤ observed_at →
+      needs_hot_window_stats_refresh true observed_at now max_age = false := by
+  intro observed_at now max_age hle
+  have hnot : ¬ (observed_at + max_age < now) := by omega
+  simp [needs_hot_window_stats_refresh, hnot]
+
+theorem resolve_universe_page_size_cap :
+    ∀ (active_floor : Nat) (configured_positive : Bool) (configured_floor expected : Nat),
+      resolve_universe_page_size active_floor configured_positive configured_floor expected ≤ 1000 := by
+  intro active cp cf expected
+  unfold resolve_universe_page_size
+  split
+  · exact Nat.min_le_left 1000 (max 1 cf)
+  · exact Nat.min_le_left 1000 (max 100 (ceil_div (max 150 (active * 3)) (max 1 expected)))
+
+theorem resolve_universe_page_size_configured_bounded :
+    ∀ (active_floor configured_floor expected : Nat),
+      1 ≤ resolve_universe_page_size active_floor true configured_floor expected ∧
+        resolve_universe_page_size active_floor true configured_floor expected ≤ 1000 := by
+  intro active cf expected
+  constructor
+  · unfold resolve_universe_page_size
+    simp
+    rw [Nat.le_min]
+    exact ⟨by decide, Nat.le_max_left 1 cf⟩
+  · exact resolve_universe_page_size_cap active true cf expected
+
+theorem resolve_universe_page_size_derived_bounded :
+    ∀ (active_floor configured_floor expected : Nat),
+      100 ≤ resolve_universe_page_size active_floor false configured_floor expected ∧
+        resolve_universe_page_size active_floor false configured_floor expected ≤ 1000 := by
+  intro active cf expected
+  constructor
+  · unfold resolve_universe_page_size
+    simp
+    rw [Nat.le_min]
+    exact ⟨by decide, Nat.le_max_left 100 (ceil_div (max 150 (active * 3)) (max 1 expected))⟩
+  · exact resolve_universe_page_size_cap active false cf expected
+
+theorem resolve_universe_page_size_concrete_floor : (resolve_universe_page_size 30 false 0 1) = 150 := by decide
+
+theorem resolve_universe_page_size_concrete_cap : (resolve_universe_page_size 500 false 0 1) = 1000 := by decide
+
+theorem resolve_universe_page_size_concrete_configured : (resolve_universe_page_size 30 true 250 7) = 250 := by decide

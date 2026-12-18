@@ -37,6 +37,24 @@ private def parseSigned (s : String) : Option Int :=
   else
     (parseNat s).map fun n => Int.ofNat n
 
+private def parseOptNat (s : String) : Option (Option Nat) :=
+  if s == "none" then some none else (parseNat s).map some
+
+private def parseOptSigned (s : String) : Option (Option Int) :=
+  if s == "none" then some none else (parseSigned s).map some
+
+private def renderOptNat : Option Nat → String
+  | none => "none"
+  | some n => toString n
+
+private def renderOptSigned : Option Int → String
+  | none => "none"
+  | some n => toString n
+
+private def renderOptPair : Option (Nat × Nat) → String
+  | none => "none"
+  | some (a, b) => s!"{a}:{b}"
+
 /-- Proposal execution modes (`AgentProposalMode`): string form used by the probe CLI. -/
 private def parseProposalMode (s : String) : Option ProposalMode :=
   match s with
@@ -904,6 +922,94 @@ private def runKernel : String → List String → Option String
       let isOor ← parseBool a
       let existing ← parseNat b
       return toString (next_oor_exit_count isOor existing)
+  -- Shadow hedge (#493) kernels.
+  | "hedged_net_pnl_c", [a, b, c, d, e] => do
+      let lp ← parseOptSigned a
+      let hr ← parseOptSigned b
+      let hu ← parseOptSigned c
+      let fn ← parseOptSigned d
+      let hc ← parseOptSigned e
+      return renderOptSigned (hedged_net_pnl_c lp hr hu fn hc)
+  | "hedge_shadow_active", [a, b] => do
+      let enabled ← parseBool a
+      let paper ← parseBool b
+      return toString (hedge_shadow_active enabled paper)
+  | "target_short_qty_no_overhedge", [a, b] => do
+      let qty ← parseNat a
+      let ratioBps ← parseNat b
+      return toString (target_short_qty_no_overhedge qty ratioBps)
+  | "hedge_drift_exceeds", [a, b, c] => do
+      let current ← parseNat a
+      let target ← parseNat b
+      let bandBps ← parseNat c
+      return toString (hedge_drift_exceeds current target bandBps)
+  | "hedge_trade_cost_c", [a, b, c] => do
+      let notional ← parseNat a
+      let feeBps ← parseNat b
+      let slipBps ← parseNat c
+      return toString (hedge_trade_cost_c notional feeBps slipBps)
+  | "hedge_rebalance_trigger", [a, b, c, d, e] => do
+      let current ← parseNat a
+      let target ← parseNat b
+      let markC ← parseNat c
+      let bandBps ← parseNat d
+      let minNotional ← parseNat e
+      return toString (hedge_rebalance_trigger current target markC bandBps minNotional)
+  | "hedge_rebalance_cost_and_trigger", [a, b, c, d, e, f, g] => do
+      let current ← parseNat a
+      let target ← parseNat b
+      let markC ← parseNat c
+      let bandBps ← parseNat d
+      let feeBps ← parseNat e
+      let slipBps ← parseNat f
+      let minNotional ← parseNat g
+      let result :=
+        hedge_rebalance_cost_and_trigger current target markC bandBps feeBps slipBps
+          minNotional
+      return toString result.1 ++ ":" ++ toString result.2
+  -- #490/#491 merged invariants.
+  | "ta_pnl_gate_min", [a, b, c, d] => do
+      let known ← parseBool a
+      let netNeg ← parseBool b
+      let netMag ← parseNat c
+      let minBuffer ← parseNat d
+      return toString (ta_pnl_gate_min known netNeg netMag minBuffer)
+  | "stable_daily_fees", [tvl, a, b, c, d, e, f] => do
+      let tvlC ← parseNat tvl
+      let w30 ← parseOptNat a
+      let w1 ← parseOptNat b
+      let w2 ← parseOptNat c
+      let w4 ← parseOptNat d
+      let w12 ← parseOptNat e
+      let w24 ← parseOptNat f
+      return renderOptNat (stable_daily_fees tvlC w30 w1 w2 w4 w12 w24)
+  | "scale_entry_legs", [a, b, c] => do
+      let xC ← parseNat a
+      let yC ← parseNat b
+      let anchorC ← parseNat c
+      return renderOptPair (scale_entry_legs xC yC anchorC)
+  | "hot_window_depth_band_empty", [a, b, c, d, e, f] => do
+      let guardsOk ← parseBool a
+      let maxPresent ← parseBool b
+      let entryC ← parseSigned c
+      let minTvlC ← parseSigned d
+      let maxTvlC ← parseSigned e
+      let shareBps ← parseNat f
+      return toString
+        (hot_window_depth_band_empty guardsOk maxPresent entryC minTvlC maxTvlC shareBps)
+  | "needs_hot_window_stats_refresh", [a, b, c, d] => do
+      let observedKnown ← parseBool a
+      let observedAt ← parseNat b
+      let now ← parseNat c
+      let maxAge ← parseNat d
+      return toString (needs_hot_window_stats_refresh observedKnown observedAt now maxAge)
+  | "resolve_universe_page_size", [a, b, c, d] => do
+      let active ← parseNat a
+      let configuredPositive ← parseBool b
+      let configuredFloor ← parseNat c
+      let expectedRequests ← parseNat d
+      return toString
+        (resolve_universe_page_size active configuredPositive configuredFloor expectedRequests)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

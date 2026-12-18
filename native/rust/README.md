@@ -61,13 +61,39 @@ System One HTTP consult (Cloudflare Clef-2 Workers AI REST endpoint derived from
 the account id). Full-book, disabled, missing-credentials, HTTP, timeout, and invalid
 responses return no opinion. Garbage numbers exit 2, never guess.
 
+## Host hardening
+
+- **Subprocess safety (`mod lean`):** `prism-kernels` is spawned directly (no
+  abandoned threads): a 10s timeout kills + reaps the child, trips a
+  process-wide 60s fail-open circuit breaker so the rest of the tick fails
+  immediately, and runs with a scrubbed environment (`.env_clear()`, only
+  `PATH`/`HOME` preserved — no API keys reach the child).
+- **SQLite policy:** centralized `open_read`/`open_write` helpers set
+  `busy_timeout = 5000` and `temp_store = MEMORY` on every connection; writes
+  add WAL, `synchronous = NORMAL`, `journal_size_limit = 67108864`,
+  `wal_autocheckpoint = 4000`, plus best-effort `0600` on DB/WAL/SHM and
+  `0700` on a private parent dir (Unix). `prismd_shadow_log` prunes on write
+  (14-day retention + 50,000-row cap); closed-ledger reads are bounded
+  (5,000 newest rows) and the pool observation ledger is read once per tick.
+- **Secret redaction:** `redact_url` strips userinfo, query, fragment, and
+  token-like path segments (long hex/token/secret names) while retaining
+  scheme + host + safe path prefix; every RPC/Data-API/Gecko/Discovery error
+  path uses it (reqwest errors drop their embedded URL).
+- **Wire/RPC hygiene:** response bodies are capped at 8 MiB (fail closed),
+  `getBalance`/`getTokenAccountsByOwner` send `commitment: "confirmed"`,
+  JSON-RPC `"error": null` is a success envelope, Jupiter prices batch at
+  most 50 mints/request, and `BIN_HISTORY` is pruned of closed pools with its
+  mutex released before network RPCs. Wallet warnings are bounded and SPL
+  holdings dedupe uses `HashSet`. The loopback status listener sets 500ms
+  read/write timeouts.
+
 ## Test
 
 ```sh
 cargo test
 ```
 
-78 tests (72 unconditional + 6 Lean-gated): discovery/screener gold parity (shared
+108 tests (102 unconditional + 6 Lean-gated): discovery/screener gold parity (shared
 fixture: envelope + pagination messages/arms, the seven row-shape checks, launchpad
 truthiness, created_at ms/seconds/absent branches, gate boundaries incl. the exact
 1.5 fee / 0.7 auth ties, top-10 fetch bound + fetch-fail pass-through, ±20 bin-window
@@ -78,7 +104,7 @@ CLI flags, `signal_lift` edges (empty/one-sided/non-finite→None), loss-cap
 tighter-cap monotone superset, open-count excludes-closed, per-pool groups-open-only, stop-loss veto guards, exposure sums-open-only, halt edges, drawdown guards, rebalance-range guards, gas-justified guards, recovery-hold guards, interval-paper guards, cooldown-free guards, compound-parked guards, vol-exit/stddev guards, entry-shape guards,
 range-width guards, il-dominance guards (live $6.65 fire + strict-> + None legs), drawdown-portfolio guards (Some(0) priced as measured $0, None = read-failed keeps config, end-to-end veto flips), wallet-pubkey + rpc-url guards (absent/empty/whitespace defaults, valid base58 round-trips, alphabet/length/space rejections), TA-indicator guards, EP-lane + supertrend twins (present-leg blocks / absent-leg abstains / junk floor disables / falling-ramp silent), shadow-log write seam (roundtrip + failure swallowed, both bounded to the metadata table), 4 unconditional bogus-binary fail-open/closed,
 `K.clamp_thr` kernel, `evolve_thr` banded leg, `ta_exhausted` 6/6 confluence
-combos, `exit_order` 5/5 precedence picks, loss-magnitude kernel legs (at-or-below fires / one-cent-above holds / profit-quiet / URANUS -$8.15-vs-$10.50 floor holds / pct>1 clamp / dust strict-below + at-floor + disabled-floor), tick-match shadow surface —
+combos, `exit_order` 5/5 precedence picks, loss-magnitude kernel legs (at-or-below fires / one-cent-above holds / profit-quiet / URANUS -$8.15-vs-$10.50 floor holds / pct>1 clamp / dust strict-below + at-floor + disabled-floor), Lean subprocess timeout kill+reap+breaker, child env scrubbing, SQLite busy_timeout/journal_size_limit/WAL pragmas + 0600/0700 permissions, concurrent WAL reader safety, shadow-log 14d/50k retention pruning, URL secret redaction (query/userinfo/path + error strings), bounded HTTP body fail-closed, RPC commitment + `error: null`, Jupiter 50-mint batching, tick-match shadow surface —
 skipped, not failed, when `prism-kernels` is absent). Deps: rusqlite
 (premade, bundled) + serde_json with the `preserve_order` + `float_roundtrip`
 features — the first pulls `indexmap` transitively (so `describe()`'s key order
@@ -88,17 +114,30 @@ divergence); Lean kernel calls shell the `prism-kernels`
 CLI via `std::process`; System One uses the reqwest blocking client with rustls and
 returns only a soft regime-stress score.
 
-## Lean kernel wiring (real, as of this wave)
-Sixteen wired shadows (capacity/decision/risk/sizing/halt/drawdown/band-health/gas/recovery/interval/paper/cooldown/vol-exit/entry-shape/range-width/il-dominance/loss-magnitude) + 12 per-tick Lean wrappers (drift_rejects, clamp_thr, evolve_thr, fee_known, fee_exit_fires, enter_blocked, capital_exit, ta_exhausted, accrual_allowed, exit_order dry-run, loss_magnitude_fires, dust_exit_fires) + startup health-check, PLUS four unit-tested-only twins with no tick call (`ep_lane_admits`, `supertrend_break_above`/`supertrend_atr`, `ep_exit_bypass` — see the bullet below) + loopback status (`AGENT_HTTP_PORT`, 0=disabled; `GET /health` open, `GET /status` static shape, loopback-only std listener, never blocks ticks) in `src/main.rs` shell the `prism-kernels` CLI (compiled from
+## Lean kernel wiring (real)
+Wired shadows (capacity/decision/risk/sizing/halt/drawdown/band-health/gas/recovery/interval/paper/cooldown/vol-exit/entry-shape/range-width/il-dominance/loss-magnitude) + per-tick Lean wrappers (drift_rejects, clamp_thr, evolve_thr, fee_known, fee_exit_fires, enter_blocked, capital_exit, ta_exhausted, accrual_allowed, exit_order dry-run with real TA vote, loss_magnitude_fires, dust_exit_fires) + startup health-check, PLUS four unit-tested-only twins with no tick call (`ep_lane_admits`, `supertrend_break_above`/`supertrend_atr`, `ep_exit_bypass` — see the bullet below) + loopback status (`AGENT_HTTP_PORT`, 0=disabled; `GET /health` open, `GET /status` static shape, loopback-only std listener, never blocks ticks) in `src/main.rs` shell the `prism-kernels` CLI (compiled from
 `native/lean/Main.lean`; the binary needs no on-disk kernel sources at
 runtime). Each mirrors `bench/lean-parity-harness.ts`: spawn with kernel
 name + argv args, parse stdout. Every subprocess call is bounded by a 10s
-timeout (thread + channel, no new deps) and fails OPEN on any error —
-timeout, missing binary, non-finite input, or a disagreeing kernel —
-collapsing to `None` so the caller falls back to the host's native value.
+timeout (kill + reap on timeout, process-wide fail-open breaker cooldown)
+and fails OPEN on any error — timeout, missing binary, non-finite input,
+or a disagreeing kernel — collapsing to `None` so the caller falls back to
+the host's native value.
 `main()` runs a one-shot startup health check (`lean_health_check`)
 confirming the deployed `prism-kernels` agrees with the proven
 `band_runaway` law (1392 → 300) before anything trusts it.
+
+All kernels used by the wired shadows carry universal `Laws.lean` proofs,
+including the previously unproven `loss_magnitude_fires`, `dust_exit_fires`,
+`fee_ratio`, `fee_known`, `position_closable`, and the deduplicated
+`exit_order` precedence laws. The #493 shadow-hedge kernels
+(`hedged_net_pnl_c`, `hedge_shadow_active`,
+`target_short_qty_no_overhedge`, `hedge_rebalance_cost_and_trigger`) and the
+merged #490/#491 invariants (`ta_pnl_gate_min`, `stable_daily_fees`,
+`scale_entry_legs`, `hot_window_depth_band_empty`,
+`needs_hot_window_stats_refresh`, `resolve_universe_page_size`) are proven
++ TS differential-parity tested in `bench/lean-parity.test.ts`; they are not
+tick-wired in prismd yet.
 
 Wired today — shadow-only, observational, never acted on. Tick call sites
 confirmed by grep; the four EP/Supertrend twins at the bottom of this list are
@@ -118,7 +157,9 @@ the exception: unit-tested, NOT wired.
 - `lean::exit_order` → `K.exit_order` (precedence gate: TP→TA→loss→none as 1n/2n/3n/0n;
   pure bool order, `decidePositionExit` shape WITHOUT wiring into `checkDeterministicExits`;
   exercised by native `exit_order_precedence` + lean-parity exit-order `it`,
-  laws pending; DRY-RUN wired per-tick with tp stubbed false + REAL TA vote (native triple) + stored loss legs
+  laws `exit_order_tp_wins_over_all` / `exit_order_ta_wins_without_tp` /
+  `exit_order_loss_only` / `exit_order_hold_none` / `exit_order_cases_exhaustive`;
+  DRY-RUN wired per-tick with tp stubbed false + REAL TA vote (native triple) + stored loss legs
   (`loss_hit = danger==Some(true) || stop_loss==Some(true)` → per-position `loss_hit/exit_order`
   + `decision … exit_order_loss_shadow` tally counting Some(3); tp leg still stubbed false, TA vote live; never acts).
 - `lean::fee_known` → proven `K.fee_known`, per position per tick (pure bool
@@ -154,12 +195,14 @@ the exception: unit-tested, NOT wired.
   `metadata` or config fallback × native `signal_lift` per leg; skips below
   `EVOLUTION_INTERVAL` outcomes like TS).
 
-Still native-only (no Lean twin yet): none — all 7 per-tick Lean consults (6 per-position fee_exit/accrual/enter/drift/capital/fee_known + per-tick evolve_thr; `clamp_fee_il` at tick is the native ENTER-floor clamp, not a kernel consult) have a proven
-Twin; `K.ta_exhausted` is proven by its three LAWS, while `K.exit_order` remains truth-table-probed with laws pending strategy review;
+Still native-only (no Lean twin yet): none — all per-tick Lean consults (6 per-position fee_exit/accrual/enter/drift/capital/fee_known + per-tick evolve_thr; `clamp_fee_il` at tick is the native ENTER-floor clamp, not a kernel consult) have a proven
+Twin; `K.ta_exhausted` is proven by its three LAWS and `K.exit_order` carries the
+full proven precedence law set (no longer truth-table-only);
 `K.fee_ratio` stays kernel-only: since wave 100 the host HAS the estimator
 context (chain bin array + drift) and computes the ratio natively, but the
 runtime agreement wrapper is deliberately unwired — honest USD magnitudes stay in native f64 (the kernel owns comparisons, not arithmetic); the
-kernel's contract stays covered by its bench parity vectors.
+kernel's contract stays covered by its universal Laws (`fee_ratio_zero_il` /
+`fee_ratio_positive_il` / `fee_ratio_le_max`) and bench parity vectors.
 
 - `rpc::get_balance_lamports` + `rpc::get_spl_holdings` + `rpc::get_jupiter_prices` (live mode, wallet set) → `wallet_total_usd` → `drawdown_portfolio_usd` → book-level `drawdown_veto`. The wallet value is TS `readWalletSnapshot`-shaped: native SOL + every SPL holding across Token + Token-2022 (both programs enumerated, zero-amount rent-only ATAs skipped) valued in ONE Jupiter price v3 batch (`api.jup.ag` primary with optional `JUPITER_API_KEY`, keyless `lite-api.jup.ag` fallback — live-verified 2026-09-22) under TS's skip-unpriced rule: an unpriceable asset contributes $0 and warns once per process, never a fallback price. **Divergences, all fail-safe (under-report → smaller denominator → veto sooner, entries pause; EXITs stay free):** (1) pricing tiers — TS chains Jupiter → CoinGecko batch → Helius DAS → CoinGecko majors-spot, so a Jupiter outage there is rescued; the host is Jupiter-only, so a Jupiter+lite outage prices nothing → measured `$0.0` → entries pause; (2) failed lamports read → configured portfolio, where TS retains `lastWalletBalanceUsd` (last-known, stale reuse + one-time warn, program.ts:8299) — the host has no retained figure; (3) one URL — TS also carries `SOLANA_RPC_FALLBACK_URL` (public RPC as second tier), which the host does not model. Failure ladder: SPL enumeration failure degrades to NATIVE SOL ONLY + one warn per tick (TS-identical, adapter-service.ts:2921-2934); price outage → empty map → skip-all → measured `$0.0`; `Some(0.0)` (empty wallet OR price outage) is always measured, never the config figure (`drawdown_portfolio_guards` + `wallet_total_usd_skips_unpriced_fail_closed` pin it). Paper mode and walletless live skip the chain read entirely (TS uses `paperPortfolioUsd` for both); `WALLET_PUBKEY` non-empty must be valid base58 32 bytes (alphabet + decoded-length check, fail-closed at config time). `sol_price_usd` no longer prices the wallet — it feeds only the rebalance gas-cost math.
 - `rpc::get_lb_pair_state` (live mode, one `getAccountInfo` per open pool per tick) → the host's own binHistory ring AND the chain `bin_step`: base64 account + a pure `LbPair` parse — 8-byte discriminator `[33,11,49,98,181,101,177,13]`, `i32` active_id LE at offset **76**, `u16` bin_step at **80** (repr(C)/bytemuck walk: StaticParameters 32 + VariableParameters 32 + seeds/pair_type → 8+32+32+1+2+1). Validated EXACT against TWO independent sources: the TS SDK's `DLMM.getActiveBin().binId` live (2463 == 2463) and the Data API's `pool_config.bin_step` (20 == 20); a captured account fixture pins both offline (`lbpair_8eyb.bin`). Wave 95: drift / recovery windows / vol windows / band containment / recovery drift-dist all derive from this chain-fed ring (TS's in-memory binHistory mechanism) — the persisted `pool_snapshots.active_bin_id` proxy and the stored position-row bin are both retired; wave 98: the same read supplies `bin_step` to the stats tiers (modeled-fee base + TS's own binStep source); cold start per process matches a restarted TS engine.
