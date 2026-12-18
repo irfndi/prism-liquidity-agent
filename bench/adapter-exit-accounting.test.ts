@@ -297,13 +297,16 @@ describe("computeDirectLegProceedsUsd", () => {
     ).toBeNull();
   });
 
-  it("nulls the total on a zero native delta against a positive SOL snapshot (stale cache)", () => {
+  it("falls back to the SOL snapshot when a zero native delta contradicts a positive snapshot (stale cache)", () => {
+    // R7: stale-zero RPC delta against a positive SOL position snapshot must
+    // not permanently null the direct leg; price the snapshot leg instead.
+    // 0.54 SOL × $100 = $54 + $6.72724 USDC = $60.72724.
     const result = computeDirectLegProceedsUsd({
       ...claudiaInput,
       afterNativeSol: 1_000_000_000n,
       solSnapshotAtomic: "540000000",
     });
-    expect(result).toBeNull();
+    expect(result).toBeCloseTo(54 + 6.72724, 8);
   });
 
   it("prices a zero stablecoin leg at zero without a price", () => {
@@ -456,9 +459,23 @@ describe("priceExitLegs", () => {
     });
   });
 
-  it("prices both totals only when both prices are usable", () => {
+  it("prices both totals only when both used prices are usable", () => {
     const result = priceExitLegs("1000000", "2000000", "500000", "1000000", 6, 6, 2, 1);
     expect(result.withdrawnUsd).toBeCloseTo(2 + 2, 8);
     expect(result.pendingFeeUsd).toBeCloseTo(1 + 1, 8);
+  });
+
+  it("does not require a price for an unused zero-amount leg (single-sided exit)", () => {
+    // X leg carries all value; Y leg is zero withdrawn & zero pending fee and
+    // its price lookup failed during a 429. The exit must still price.
+    expect(priceExitLegs("2000000", "0", "100000", "0", 6, 6, 1, undefined)).toEqual({
+      withdrawnUsd: 2,
+      pendingFeeUsd: 0.1,
+    });
+    // Symmetric Y-only exit with the X price missing.
+    expect(priceExitLegs("0", "3000000", "0", "200000", 6, 6, undefined, 2)).toEqual({
+      withdrawnUsd: 6,
+      pendingFeeUsd: 0.4,
+    });
   });
 });

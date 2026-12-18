@@ -4,6 +4,7 @@ import type {
   AgentPolicySnapshot,
   AgentProposal,
   BinArray,
+  DirectLegAtomics,
   EntryDepositMode,
   EntrySingleSidedSide,
   EntryStrategySpec,
@@ -261,6 +262,7 @@ export interface AdapterApi {
   readonly discoverPoolsTopPages?: (
     pages: number,
     pageSize?: number,
+    minTvlUsd?: number,
   ) => Effect.Effect<ReadonlyArray<DiscoveredPool>, never>;
   /**
    * Discover the hottest DLMM pools for the launch radar — the top of the
@@ -515,6 +517,8 @@ export interface AdapterApi {
        * (both-legs-or-NULL); absent only on legacy mocks / empty reaps.
        */
       directLegProceedsUsd?: number | null | undefined;
+      /** Raw direct-leg atomics behind `directLegProceedsUsd` (for repricing). */
+      directLegAtomics?: DirectLegAtomics | null | undefined;
       /** Measured entry overhead subtracted, or null/undefined when unknown. */
       entryOverheadUsd?: number | null | undefined;
       pendingFeeXAtomic?: string | undefined;
@@ -1173,6 +1177,8 @@ export interface DbApi {
     currentValueUsd: number;
     tokenXSymbol: string;
     tokenYSymbol: string;
+    tokenXMint?: string | null | undefined;
+    tokenYMint?: string | null | undefined;
     activeBinId: number;
     lowerBinId: number;
     upperBinId: number;
@@ -1215,6 +1221,7 @@ export interface DbApi {
     entryOverheadUsd?: number | null | undefined;
     settlementCloseSolProceedsUsd?: number | null | undefined;
     settlementDirectLegProceedsUsd?: number | null | undefined;
+    settlementDirectLegAtomicsJson?: string | null | undefined;
     entryDistribution?: string | null | undefined;
     redistributionAnchorBinId?: number | null | undefined;
   }) => Effect.Effect<void, Error>;
@@ -1227,6 +1234,8 @@ export interface DbApi {
       currentValueUsd: number;
       tokenXSymbol: string;
       tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
       activeBinId: number;
       lowerBinId: number;
       upperBinId: number;
@@ -1262,6 +1271,7 @@ export interface DbApi {
       entryOverheadUsd?: number | null | undefined;
       settlementCloseSolProceedsUsd?: number | null | undefined;
       settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
       entryDistribution?: string | null | undefined;
       redistributionAnchorBinId?: number | null | undefined;
@@ -1277,6 +1287,8 @@ export interface DbApi {
       currentValueUsd: number;
       tokenXSymbol: string;
       tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
       activeBinId: number;
       lowerBinId: number;
       upperBinId: number;
@@ -1310,6 +1322,9 @@ export interface DbApi {
       valuationAnchorValueUsd?: number | null;
       valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
     Error
@@ -1323,6 +1338,8 @@ export interface DbApi {
       currentValueUsd: number;
       tokenXSymbol: string;
       tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
       activeBinId: number;
       lowerBinId: number;
       upperBinId: number;
@@ -1356,6 +1373,9 @@ export interface DbApi {
       valuationAnchorValueUsd?: number | null;
       valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
     Error
@@ -1380,6 +1400,8 @@ export interface DbApi {
     readonly jobIds: ReadonlyArray<string>;
     readonly finalizedAt: number;
     readonly signalSnapshotId: number | null;
+    /** Repriced direct-leg USD (from persisted atomics) to persist alongside finalize. */
+    readonly settlementDirectLegProceedsUsd?: number | null | undefined;
     /**
      * Settlement actualization: the fully-confirmed group repriced a
      * non-null booked realized by more than the audit epsilon.
@@ -1408,6 +1430,8 @@ export interface DbApi {
       currentValueUsd: number;
       tokenXSymbol: string;
       tokenYSymbol: string;
+      tokenXMint?: string | null | undefined;
+      tokenYMint?: string | null | undefined;
       activeBinId: number;
       lowerBinId: number;
       upperBinId: number;
@@ -1441,6 +1465,9 @@ export interface DbApi {
       valuationAnchorValueUsd?: number | null;
       valuationAnchorQuotePriceUsd?: number | null;
       entryOverheadUsd?: number | null | undefined;
+      settlementCloseSolProceedsUsd?: number | null | undefined;
+      settlementDirectLegProceedsUsd?: number | null | undefined;
+      settlementDirectLegAtomicsJson?: string | null | undefined;
       closePendingVerificationAt?: number | null | undefined;
     }>,
     Error

@@ -12,6 +12,16 @@ export class AdapterError extends Data.TaggedError("AdapterError")<{
   readonly cause?: unknown;
 }> {}
 
+/** Pre/post wallet token deltas captured on a multi-tx partial close failure. */
+export interface PartialCloseWithdrawalEvidence {
+  readonly tokenXMint?: string | undefined;
+  readonly tokenYMint?: string | undefined;
+  readonly withdrawnXAtomic?: string | undefined;
+  readonly withdrawnYAtomic?: string | undefined;
+  readonly withdrawnXMeasured?: boolean | undefined;
+  readonly withdrawnYMeasured?: boolean | undefined;
+}
+
 export class PositionCloseError extends Data.TaggedError("PositionCloseError")<{
   readonly message: string;
   readonly poolAddress: string;
@@ -22,6 +32,7 @@ export class PositionCloseError extends Data.TaggedError("PositionCloseError")<{
   readonly submittedTxSignature: string | null;
   readonly failedIndex: number | null;
   readonly transactionCount: number;
+  readonly partialWithdrawal?: PartialCloseWithdrawalEvidence | undefined;
   readonly cause?: unknown;
 }> {}
 

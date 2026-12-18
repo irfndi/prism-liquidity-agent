@@ -19,6 +19,24 @@ export type StatsProvenance = StatsSource | "unknown";
 
 export type SettlementAsset = "SOL";
 
+/** One direct-cash leg returned by a close tx (stablecoin leg or reward). */
+export interface DirectLegAtomicLeg {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  readonly decimals?: number | undefined;
+}
+
+/**
+ * Raw atomics behind `directLegProceedsUsd`: native SOL net lamports +
+ * allowlisted-stablecoin legs/rewards that settlement jobs never sell. Stored
+ * at exit so a transient price outage can be repriced at finalization.
+ */
+export interface DirectLegAtomics {
+  readonly nativeSolAtomic: string;
+  readonly legs: ReadonlyArray<DirectLegAtomicLeg>;
+  readonly rewards: ReadonlyArray<DirectLegAtomicLeg>;
+}
+
 export type TokenCandidateState =
   | "discovered"
   | "observing"
@@ -98,6 +116,12 @@ export interface SettlementJobRecord {
   readonly executionCostUsd: number | null;
   readonly finalizedAt: number | null;
   readonly realizedPnlUsd: number | null;
+  /**
+   * Set when an impact-chunked sale's remainder job could not be persisted:
+   * the job carries the chunk proceeds but stays unconfirmed until the
+   * remainder job is durably queued (prevents premature partial finalization).
+   */
+  readonly chunkRemainderAtomic?: string | null | undefined;
   readonly expiresAt: number;
   readonly error: string | null;
   readonly createdAt: number;

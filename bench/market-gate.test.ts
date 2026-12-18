@@ -822,14 +822,40 @@ describe("resolveUniversePageSize (BR1 + BR14 wire reduction)", () => {
     expect(resolveUniversePageSize(500, undefined)).toBe(1000); // clamp ceiling
   });
 
-  it("divides the total row budget across the expected page requests (BR14)", () => {
-    // 3-page fee single-axis: budget 150 spread across 3 pages.
-    expect(resolveUniversePageSize(40, undefined, 3)).toBe(50);
-    // 3-page dual-axis + created axis = 7 requests; 150/7 → floor 25/page.
-    expect(resolveUniversePageSize(30, undefined, 7)).toBe(25);
-    expect(resolveUniversePageSize(40, undefined, 7)).toBe(25);
-    expect(resolveUniversePageSize(100, undefined, 7)).toBe(43);
-    expect(resolveUniversePageSize(200, undefined, 7)).toBe(86);
+  it("keeps healthy per-axis page depth instead of dividing the budget across 7 requests (R7)", () => {
+    // 3-page fee single-axis: budget 150 spread across 3 pages would be 50,
+    // but the per-page depth floor keeps 100 rows/page (≥300 rows on the axis).
+    expect(resolveUniversePageSize(40, undefined, 3)).toBe(100);
+    // 3-page dual-axis + created axis = 7 requests: the old 150/7 → 25/page
+    // collapsed the fetched universe to ~168 rows (dust-dominated, zero pools
+    // in the $20k–$100k sweet spot). Each axis now gets ≥100 rows/page.
+    expect(resolveUniversePageSize(30, undefined, 7)).toBe(100);
+    expect(resolveUniversePageSize(40, undefined, 7)).toBe(100);
+    expect(resolveUniversePageSize(100, undefined, 7)).toBe(100);
+    expect(resolveUniversePageSize(200, undefined, 7)).toBe(100);
+    // High budgets still scale above the depth floor.
+    expect(resolveUniversePageSize(300, undefined, 7)).toBe(129);
+    expect(resolveUniversePageSize(500, undefined, 7)).toBe(215);
+  });
+
+  it("gives every axis enough depth for the $20k–$100k sweet spot at the live profile shape", () => {
+    // Live profile: topK 60, 4 pages, dual-axis + created = 9 requests.
+    const pages = 4;
+    const pageRequests = countUniversePageRequests(pages, "tvl", true);
+    const pageSize = resolveUniversePageSize(60, undefined, pageRequests);
+    expect(pageRequests).toBe(9);
+    expect(pageSize).toBeGreaterThanOrEqual(100);
+    // Each primary axis gets pages × rows. A $20k-$100k band slice is not
+    // starved by a 25-row page size any more.
+    const perAxisRows = pages * pageSize;
+    expect(perAxisRows).toBeGreaterThanOrEqual(400);
+    // Simulate a 600-row TVL-desc universe where rows 300-500 are the sweet
+    // spot: 400 fetched rows from the TVL axis reach it; 75 old rows did not.
+    const sweetSpotStartIndex = 300;
+    const fetchedWithFix = perAxisRows;
+    const oldPerAxisRows = 3 * 25;
+    expect(fetchedWithFix).toBeGreaterThan(sweetSpotStartIndex);
+    expect(oldPerAxisRows).toBeLessThan(sweetSpotStartIndex);
   });
 
   it("counts page requests from the same axis shape the adapter fetches", () => {

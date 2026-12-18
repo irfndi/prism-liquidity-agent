@@ -1009,10 +1009,71 @@ function isSkippableSettlementJob(job: SettlementJobRecord, now: number): boolea
   if (job.nextRetryAt !== null && job.nextRetryAt > now) return true;
   return (
     job.status === "confirmed" &&
+    job.chunkRemainderAtomic == null &&
     job.confirmedOutputAtomic !== null &&
     job.outputUsd !== null &&
     job.executionCostUsd !== null
   );
+}
+
+/**
+ * Retries queueing the remainder of a chunked sale whose first persist failed.
+ * Until the remainder job is durably queued the parent job stays unconfirmed,
+ * so the settlement group can never finalize partial proceeds and leave the
+ * remainder to an unattributed orphan sweep.
+ */
+function retryPendingChunkRemainder(
+  input: SettlementProcessorInput,
+  job: SettlementJobRecord,
+): Effect.Effect<SettlementJobRecord, never> {
+  return Effect.gen(function* () {
+    const marker = job.chunkRemainderAtomic;
+    if (marker === null || marker === undefined) return job;
+    let remainderAtomic: bigint;
+    try {
+      remainderAtomic = BigInt(marker);
+    } catch {
+      return {
+        ...job,
+        status: "terminal" as const,
+        nextRetryAt: null,
+        chunkRemainderAtomic: null,
+        error: `Invalid chunk remainder marker: ${String(marker)} — requires operator reconciliation`,
+        updatedAt: input.now,
+      };
+    }
+    const remainder = buildSettlementRemainderJob(job, remainderAtomic, input.now);
+    const queued = yield* input.db.saveSettlementJob(remainder).pipe(
+      Effect.as(true),
+      Effect.catch((error) => {
+        logger.warn(
+          "[settlement-impact-chunk] remainder persist retry failed; holding group unconfirmed",
+          {
+            jobId: job.id,
+            remainderJobId: remainder.id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+        return Effect.succeed(false);
+      }),
+    );
+    if (!queued) {
+      return {
+        ...job,
+        attempts: job.attempts + 1,
+        nextRetryAt: nextSettlementRetryAt(input.now, job.attempts + 1),
+        updatedAt: input.now,
+      };
+    }
+    return {
+      ...job,
+      status: "confirmed" as const,
+      nextRetryAt: null,
+      chunkRemainderAtomic: null,
+      error: null,
+      updatedAt: input.now,
+    };
+  });
 }
 
 /** Terminal/exhausted and SOL fast-path results for the fresh-settlement path; null means continue to quoting. */
@@ -1291,36 +1352,50 @@ function resolveSettlementSaleChunk(
 }
 
 /**
- * Queues the unsold remainder of a chunked impact-guarded sale as a fresh
- * pending job on the same position/expiry, to be re-probed next cycle. Saved
- * only AFTER the chunk's confirmed output delta is known, so a broadcast
- * failure path never double-queues amounts. A persist failure is swallowed
- * (the orphan sweep re-creates the sale from wallet holdings next cycle) —
- * it must never fail the already-confirmed chunk.
+ * Builds the pending remainder job for a chunked impact-guarded sale. The id
+ * is deterministic (`<jobId>:remainder`) so a retry after a partial
+ * persistence failure upserts the same row instead of double-queuing.
  */
-function queueSettlementChunkRemainder(
-  input: SettlementProcessorInput,
+function buildSettlementRemainderJob(
   job: SettlementJobRecord,
-  amountAtomic: bigint,
-  sale: SettlementSaleProbe,
-): Effect.Effect<void, never> {
-  const remainderAtomic = settlementProbeRemainder(amountAtomic, sale.chunkAtomic);
-  const remainder: SettlementJobRecord = {
+  remainderAtomic: bigint,
+  now: number,
+): SettlementJobRecord {
+  return {
     ...job,
-    id: randomUUID(),
+    id: `${job.id}:remainder`,
     amountAtomic: remainderAtomic.toString(),
     status: "pending",
     attempts: job.attempts + 1,
-    nextRetryAt: input.now,
+    nextRetryAt: now,
     txSignature: null,
     confirmedOutputAtomic: null,
     outputUsd: null,
     executionCostUsd: null,
     finalizedAt: null,
     realizedPnlUsd: null,
+    chunkRemainderAtomic: null,
     error: "settlement impact chunk sold; remainder pending",
-    updatedAt: input.now,
+    updatedAt: now,
   };
+}
+
+/**
+ * Queues the unsold remainder of a chunked impact-guarded sale as a fresh
+ * pending job on the same position/expiry, to be re-probed next cycle. Saved
+ * only AFTER the chunk's confirmed output delta is known, so a broadcast
+ * failure path never double-queues amounts. Returns false when persistence
+ * failed: the caller then keeps the parent job unconfirmed with the raw
+ * remainder marker instead of finalizing a partial group.
+ */
+function queueSettlementChunkRemainder(
+  input: SettlementProcessorInput,
+  job: SettlementJobRecord,
+  amountAtomic: bigint,
+  sale: SettlementSaleProbe,
+): Effect.Effect<boolean, never> {
+  const remainderAtomic = settlementProbeRemainder(amountAtomic, sale.chunkAtomic);
+  const remainder = buildSettlementRemainderJob(job, remainderAtomic, input.now);
   logger.info("[settlement-impact-chunk] partial sale within impact cap; remainder re-queued", {
     jobId: job.id,
     positionId: job.positionId,
@@ -1328,16 +1403,17 @@ function queueSettlementChunkRemainder(
     remainderAtomic: remainderAtomic.toString(),
   });
   return input.db.saveSettlementJob(remainder).pipe(
+    Effect.as(true),
     Effect.catch((error) => {
       logger.warn(
-        "[settlement-impact-chunk] remainder persist failed; orphan sweep will re-queue from wallet holdings",
+        "[settlement-impact-chunk] remainder persist failed; holding group unconfirmed for retry",
         {
           jobId: job.id,
           remainderJobId: remainder.id,
           error: error instanceof Error ? error.message : String(error),
         },
       );
-      return Effect.void;
+      return Effect.succeed(false);
     }),
   );
 }
@@ -1414,7 +1490,20 @@ function quoteAndSubmitSettlement(
         input.now,
       );
       if (sale.partial && sale.chunkAtomic < amountAtomic) {
-        yield* queueSettlementChunkRemainder(input, job, amountAtomic, sale);
+        const queued = yield* queueSettlementChunkRemainder(input, job, amountAtomic, sale);
+        if (!queued) {
+          return {
+            ...confirmed,
+            status: "retryable" as const,
+            nextRetryAt: nextSettlementRetryAt(input.now, confirmed.attempts),
+            chunkRemainderAtomic: settlementProbeRemainder(
+              amountAtomic,
+              sale.chunkAtomic,
+            ).toString(),
+            error: "settlement chunk remainder persist failed — group held unconfirmed for retry",
+            updatedAt: input.now,
+          };
+        }
       }
       return confirmed;
     }).pipe(
@@ -1443,6 +1532,14 @@ function processOneSettlementJob(
   job: SettlementJobRecord,
 ): Effect.Effect<SettlementJobRecord | null, never> {
   return Effect.gen(function* () {
+    if (job.chunkRemainderAtomic != null && job.status !== "confirmed") {
+      const retried = yield* retryPendingChunkRemainder(input, job);
+      const persisted = yield* input.db.saveSettlementJob(retried).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      return persisted ? retried : null;
+    }
     if (isSkippableSettlementJob(job, input.now)) return job;
     const result = yield* Effect.gen(function* () {
       const broadcast = yield* resolveBroadcastSettlement(input, job);
@@ -1508,6 +1605,7 @@ interface EffectiveRealizedPosition {
   readonly entrySolPriceUsd?: number | null | undefined;
   readonly settlementCloseSolProceedsUsd?: number | null | undefined;
   readonly settlementDirectLegProceedsUsd?: number | null | undefined;
+  readonly settlementDirectLegAtomicsJson?: string | null | undefined;
 }
 
 /**
@@ -1779,6 +1877,182 @@ function isPricedCloseSolProceeds(value: number | null | undefined): boolean {
   return value != null && Number.isFinite(value) && value >= 0;
 }
 
+interface StoredDirectLegAtomicPart {
+  readonly mint: string;
+  readonly amountAtomic: string;
+  readonly decimals?: number | undefined;
+}
+
+interface StoredDirectLegAtomics {
+  readonly nativeSolAtomic: string;
+  readonly legs: ReadonlyArray<StoredDirectLegAtomicPart>;
+  readonly rewards: ReadonlyArray<StoredDirectLegAtomicPart>;
+}
+
+type JsonRecord = { readonly [key: string]: JsonValue };
+
+function asJsonRecord(value: JsonValue): JsonRecord | null {
+  if (Object.prototype.toString.call(value) !== "[object Object]") return null;
+  // SAFETY: The tag check above establishes a plain JSON object before indexing.
+  return value as JsonRecord;
+}
+
+function jsonString(value: JsonValue | undefined): string | null {
+  if (value === undefined || Object.prototype.toString.call(value) !== "[object String]") {
+    return null;
+  }
+  // SAFETY: The tag check above establishes a JSON string value.
+  return value as string;
+}
+
+function jsonNonNegativeInt(value: JsonValue | undefined): number | null {
+  if (value === undefined || Object.prototype.toString.call(value) !== "[object Number]") {
+    return null;
+  }
+  // SAFETY: The tag check above establishes a JSON number value.
+  const number = value as number;
+  if (!Number.isInteger(number) || number < 0 || number > 255) return null;
+  return number;
+}
+
+function parseNonNegativeAtomicString(value: JsonValue | undefined): bigint | null {
+  const text = jsonString(value);
+  if (text === null) return null;
+  try {
+    const amount = BigInt(text);
+    return amount >= 0n ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredDirectLegPart(item: JsonValue): StoredDirectLegAtomicPart | null {
+  const part = asJsonRecord(item);
+  if (part === null) return null;
+  const mint = jsonString(part.mint);
+  const amountAtomic = jsonString(part.amountAtomic);
+  if (mint === null || mint.length === 0 || amountAtomic === null) return null;
+  if (parseNonNegativeAtomicString(part.amountAtomic) === null) return null;
+  if (part.decimals === undefined || part.decimals === null) {
+    return { mint, amountAtomic };
+  }
+  const decimals = jsonNonNegativeInt(part.decimals);
+  if (decimals === null) return null;
+  return { mint, amountAtomic, decimals };
+}
+
+function parseStoredDirectLegParts(
+  value: JsonValue | undefined,
+): ReadonlyArray<StoredDirectLegAtomicPart> | null {
+  if (!Array.isArray(value)) return null;
+  const parts: StoredDirectLegAtomicPart[] = [];
+  for (const item of value) {
+    const part = parseStoredDirectLegPart(item);
+    if (part === null) return null;
+    parts.push(part);
+  }
+  return parts;
+}
+
+function parseStoredDirectLegAtomics(
+  json: string | null | undefined,
+): StoredDirectLegAtomics | null {
+  if (json == null || json === "") return null;
+  let parsed: JsonValue;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const record = asJsonRecord(parsed);
+  if (record === null) return null;
+  if (parseNonNegativeAtomicString(record.nativeSolAtomic) === null) return null;
+  const legs = parseStoredDirectLegParts(record.legs);
+  const rewards = parseStoredDirectLegParts(record.rewards);
+  if (legs === null || rewards === null) return null;
+  const nativeSolAtomic = jsonString(record.nativeSolAtomic);
+  if (nativeSolAtomic === null) return null;
+  return { nativeSolAtomic, legs, rewards };
+}
+
+function usableDirectPrice(price: number | undefined): number | null {
+  return price != null && Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function resolveRepriceSolPrice(
+  configuredSolPrice: number | undefined,
+  fetchedSolPrice: number | undefined,
+): number | null {
+  return usableDirectPrice(configuredSolPrice) ?? usableDirectPrice(fetchedSolPrice) ?? null;
+}
+
+function resolvePartDecimals(
+  input: SettlementProcessorInput,
+  part: StoredDirectLegAtomicPart,
+): Effect.Effect<number | null, never> {
+  if (part.decimals !== undefined) return Effect.succeed(part.decimals);
+  return input.adapter.getTokenDecimals(part.mint).pipe(
+    Effect.map((decimals) =>
+      Number.isInteger(decimals) && decimals >= 0 && decimals <= 255 ? decimals : null,
+    ),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+}
+
+function priceDirectAtomicPart(
+  input: SettlementProcessorInput,
+  part: StoredDirectLegAtomicPart,
+  fetchedPrices: Readonly<Record<string, number>>,
+): Effect.Effect<number | null, never> {
+  const amount = parseNonNegativeAtomicString(part.amountAtomic);
+  if (amount === null) return Effect.succeed(null);
+  if (amount === 0n) return Effect.succeed(0);
+  const price = usableDirectPrice(fetchedPrices[part.mint]);
+  if (price === null) return Effect.succeed(null);
+  return resolvePartDecimals(input, part).pipe(
+    Effect.map((decimals) => {
+      if (decimals === null) return null;
+      const usd = atomicUsd(amount, decimals, price);
+      return Number.isFinite(usd) && usd >= 0 ? usd : null;
+    }),
+  );
+}
+
+/**
+ * Reprices a direct leg whose exit-time USD was unpriceable from persisted
+ * atomics, or returns `undefined` when the existing direct-leg figure is
+ * already priced/absent (no override). Fetches mint prices via the adapter;
+ * any missing price/decimals yields null (both-legs-or-NULL), never partial.
+ */
+function repriceDirectLegFromAtomics(
+  input: SettlementProcessorInput,
+  position: EffectiveRealizedPosition,
+): Effect.Effect<number | null | undefined, never> {
+  if (isPricedCloseSolProceeds(position.settlementDirectLegProceedsUsd)) {
+    return Effect.succeed(undefined);
+  }
+  const atomics = parseStoredDirectLegAtomics(position.settlementDirectLegAtomicsJson);
+  if (atomics === null) return Effect.succeed(undefined);
+  const parts = [...atomics.legs, ...atomics.rewards];
+  const mints = [...new Set([SOL_MINT, ...parts.map((part) => part.mint)])];
+  return Effect.gen(function* () {
+    const fetched = yield* input.adapter
+      .getTokenPrices(mints, { useFallback: false })
+      .pipe(Effect.catch(() => Effect.succeed<Record<string, number>>({})));
+    const solPrice = resolveRepriceSolPrice(input.solPriceUsd, fetched[SOL_MINT]);
+    if (solPrice === null) return null;
+    const nativeAtomic = parseNonNegativeAtomicString(atomics.nativeSolAtomic);
+    if (nativeAtomic === null) return null;
+    let total = nativeAtomic > 0n ? atomicUsd(nativeAtomic, 9, solPrice) : 0;
+    for (const part of parts) {
+      const partUsd = yield* priceDirectAtomicPart(input, part, fetched);
+      if (partUsd === null) return null;
+      total += partUsd;
+    }
+    return Number.isFinite(total) && total >= 0 ? total : null;
+  });
+}
+
 /**
  * Direct-leg component of settlement proceeds: the v39 direct-leg total
  * (native SOL delta incl. rent refund + stablecoin legs) when present,
@@ -1929,37 +2203,113 @@ function hasUnconfirmedSettlementSibling(
   );
 }
 
-/** Finalizes one position's settlement group when every job confirmed with money fields. */
-function finalizeOneSettlementGroup(
+function collectSettlementGroupJobs(
+  input: SettlementProcessorInput,
+  positionId: string,
+  processedJobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return Effect.gen(function* () {
+    if (processedJobs.length === 0) return [];
+    const first = processedJobs[0]!;
+    // Include every durable job for this position (previously finalized jobs +
+    // newly attributed orphan jobs) so re-actualization composes the full
+    // proceeds picture instead of only the latest subset.
+    const listed = yield* input.db
+      .listSettlementJobs(first.walletAddress, first.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<SettlementJobRecord>>([])));
+    const byId = new Map<string, SettlementJobRecord>();
+    for (const job of [...listed, ...processedJobs]) {
+      if (job.positionId === positionId) byId.set(job.id, job);
+    }
+    return [...byId.values()];
+  });
+}
+
+function settlementGroupReady(jobs: ReadonlyArray<SettlementJobRecord>): boolean {
+  if (jobs.length === 0) return false;
+  if (jobs.every((job) => job.finalizedAt !== null)) return false;
+  return !jobs.some((job) => job.status !== "confirmed" || job.chunkRemainderAtomic != null);
+}
+
+function loadSettlementEvents(
+  input: SettlementProcessorInput,
+  positionId: string,
+): Effect.Effect<ReadonlyArray<StoredPositionEventView>, never> {
+  return input.db
+    .getPositionEventsByPosition(positionId)
+    .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<StoredPositionEventView>>([])));
+}
+
+function closeCostsForSettlement(
+  input: SettlementProcessorInput,
+  positionAgeMs: number,
+  depositedUsd: number,
+): number {
+  return liveCloseCostsUsd({
+    positionSizeUsd: depositedUsd,
+    ageDays: Math.max(positionAgeMs, 0) / 86_400_000,
+    swapCostPct: 0,
+    harvestCostUsd: input.liveClaimTxCostUsd ?? 0,
+    txCostUsd: input.liveCloseTxCostUsd ?? 0,
+  });
+}
+
+function buildFinalizeBase(
+  input: SettlementProcessorInput,
+  positionId: string,
+  position: NonNullable<Effect.Success<ReturnType<DbApi["getPosition"]>>>,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+  resolved: ReturnType<typeof resolveFinalizeRealized>,
+  repricedDirectLegUsd: number | null | undefined,
+) {
+  const base = {
+    positionId,
+    realizedPnlUsd: resolved.effectiveRealizedPnlUsd,
+    realizedPnlSol: resolved.realizedPnlSol,
+    jobIds: jobs.map((job) => job.id),
+    finalizedAt: input.now,
+    signalSnapshotId: position.entrySignalSnapshotId,
+  };
+  return repricedDirectLegUsd === undefined
+    ? base
+    : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+}
+
+function persistSettlementFinalize(
+  input: SettlementProcessorInput,
+  finalizeBase: ReturnType<typeof buildFinalizeBase>,
+  actualization: ReturnType<typeof resolveFinalizeRealized>["settlementActualization"],
+): Effect.Effect<void, never> {
+  const write = actualization
+    ? input.db.finalizeSettlementGroup({ ...finalizeBase, settlementActualization: actualization })
+    : input.db.finalizeSettlementGroup(finalizeBase);
+  return write.pipe(Effect.catch(() => Effect.void));
+}
+
+function finalizeSettlementPosition(
   input: SettlementProcessorInput,
   positionId: string,
   jobs: ReadonlyArray<SettlementJobRecord>,
+  completeJobs: ReadonlyArray<CompleteSettlementJob>,
+  position: NonNullable<Effect.Success<ReturnType<DbApi["getPosition"]>>>,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
-    if (jobs.every((job) => job.finalizedAt !== null)) return;
-    if (jobs.some((job) => job.status !== "confirmed")) return;
-    if (yield* hasUnconfirmedSettlementSibling(input, jobs)) return;
-    const completeJobs = completeConfirmedJobs(jobs);
-    if (completeJobs === null) return;
-    const position = yield* input.db
-      .getPosition(positionId)
-      .pipe(Effect.catch(() => Effect.succeed(null)));
-    if (!position) return;
-    const events = yield* input.db
-      .getPositionEventsByPosition(positionId)
-      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<StoredPositionEventView>>([])));
+    const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
+    const effectivePosition =
+      repricedDirectLegUsd === undefined
+        ? position
+        : { ...position, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+    const events = yield* loadSettlementEvents(input, positionId);
     const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
     const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
     const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
-    const closeCostsUsd = liveCloseCostsUsd({
-      positionSizeUsd: position.depositedUsd,
-      ageDays: Math.max(input.now - position.timestamp, 0) / 86_400_000,
-      swapCostPct: 0,
-      harvestCostUsd: input.liveClaimTxCostUsd ?? 0,
-      txCostUsd: input.liveCloseTxCostUsd ?? 0,
-    });
+    const closeCostsUsd = closeCostsForSettlement(
+      input,
+      input.now - position.timestamp,
+      position.depositedUsd,
+    );
     const settlementRealizedPnlUsd = settlementGroupRealizedUsd({
-      position,
+      position: effectivePosition,
       priorFeesUsd,
       priorRewardsUsd,
       jobs: completeJobs,
@@ -1969,29 +2319,40 @@ function finalizeOneSettlementGroup(
     });
     const resolved = resolveFinalizeRealized(
       input,
-      position,
+      effectivePosition,
       settlementRealizedPnlUsd,
       events,
       priorFeesUsd,
     );
-    const finalizeBase = {
+    const finalizeBase = buildFinalizeBase(
+      input,
       positionId,
-      realizedPnlUsd: resolved.effectiveRealizedPnlUsd,
-      realizedPnlSol: resolved.realizedPnlSol,
-      jobIds: jobs.map((job) => job.id),
-      finalizedAt: input.now,
-      signalSnapshotId: position.entrySignalSnapshotId,
-    };
-    if (resolved.settlementActualization) {
-      yield* input.db
-        .finalizeSettlementGroup({
-          ...finalizeBase,
-          settlementActualization: resolved.settlementActualization,
-        })
-        .pipe(Effect.catch(() => Effect.void));
-      return;
-    }
-    yield* input.db.finalizeSettlementGroup(finalizeBase).pipe(Effect.catch(() => Effect.void));
+      position,
+      jobs,
+      resolved,
+      repricedDirectLegUsd,
+    );
+    yield* persistSettlementFinalize(input, finalizeBase, resolved.settlementActualization);
+  });
+}
+
+/** Finalizes one position's settlement group when every job confirmed with money fields. */
+function finalizeOneSettlementGroup(
+  input: SettlementProcessorInput,
+  positionId: string,
+  processedJobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const jobs = yield* collectSettlementGroupJobs(input, positionId, processedJobs);
+    if (!settlementGroupReady(jobs)) return;
+    if (yield* hasUnconfirmedSettlementSibling(input, jobs)) return;
+    const completeJobs = completeConfirmedJobs(jobs);
+    if (completeJobs === null) return;
+    const position = yield* input.db
+      .getPosition(positionId)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!position) return;
+    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position);
   });
 }
 
@@ -2117,11 +2478,145 @@ function isDirectCashWalletMint(
 }
 
 /**
+ * Recently closed positions eligible for orphan-sweep attribution: a stranded
+ * token balance matching one of the position's persisted pool-leg mints can
+ * be attributed back to the originating close (and actualized) instead of
+ * being silently dropped under `orphan:<uuid>`.
+ */
+export const ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface OrphanAttributionPosition {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly positionPubKey: string | null;
+  readonly closedAt: number | null;
+  readonly tokenXMint?: string | null | undefined;
+  readonly tokenYMint?: string | null | undefined;
+}
+
+export interface OrphanAttributionTarget {
+  readonly positionId: string;
+  readonly poolAddress: string;
+}
+
+/**
+ * Unique closed-position match for an orphan-swept mint. Ambiguous matches
+ * (multiple recently closed positions with the same leg mint) fail closed to
+ * no attribution rather than guessing and double-crediting a position.
+ */
+export function matchOrphanMintToClosedPosition(
+  closedPositions: ReadonlyArray<OrphanAttributionPosition>,
+  mint: string,
+  now: number,
+  windowMs = ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS,
+): OrphanAttributionTarget | null {
+  const matches = closedPositions.filter(
+    (position) =>
+      position.positionPubKey !== null &&
+      !position.positionId.startsWith("paper-") &&
+      position.closedAt !== null &&
+      position.closedAt >= now - windowMs &&
+      (position.tokenXMint === mint || position.tokenYMint === mint),
+  );
+  if (matches.length !== 1) return null;
+  const match = matches[0]!;
+  return { positionId: match.positionId, poolAddress: match.poolAddress };
+}
+
+/**
  * Builds the sweep job for one wallet holding, or null when it must stay put
  * (direct-cash SOL/stablecoin, empty, owned by an active job, position-backed
  * without stranded-terminal evidence, or dust). A stranded-terminal row is
  * revived in place, selling what the wallet actually holds now.
  */
+function orphanHoldingSweepable(
+  mint: string,
+  holding: { readonly amountAtomic: bigint; readonly decimals: number },
+  activeJobMints: ReadonlySet<string>,
+  positionBackedMints: ReadonlySet<string>,
+  terminalByMint: ReadonlyMap<string, SettlementJobRecord>,
+  priceUsd: number,
+  settlementDustUsd: number,
+  stablecoinMints: ReadonlySet<string> | undefined,
+): boolean {
+  if (isDirectCashWalletMint(mint, stablecoinMints) || holding.amountAtomic <= 0n) return false;
+  if (activeJobMints.has(mint)) return false;
+  // A position-backed mint is still swept when a stranded-terminal job
+  // exists for it (issue #201): the terminal job's unspent balance is
+  // wallet-held excess the sweep must recover.
+  if (positionBackedMints.has(mint) && !terminalByMint.has(mint)) return false;
+  return !isOrphanDust(holding.amountAtomic, holding.decimals, priceUsd, settlementDustUsd);
+}
+
+function reviveOrphanJob(
+  terminal: SettlementJobRecord,
+  holding: { readonly amountAtomic: bigint },
+  now: number,
+  settlementMaxPendingMs: number,
+  attribution: OrphanAttributionTarget | null,
+): SettlementJobRecord {
+  const revived: SettlementJobRecord = {
+    ...terminal,
+    status: "pending",
+    attempts: terminal.attempts + 1,
+    // Sell what the wallet actually holds now, not the stale row amount.
+    amountAtomic: holding.amountAtomic.toString(),
+    nextRetryAt: now,
+    expiresAt: now + settlementMaxPendingMs,
+    // A revival is a new attempt generation with a fresh window. Keeping the
+    // ORIGINAL createdAt would make the overdue check (`now - createdAt`)
+    // report a brand-new job as hours stale and arm settlement_overdue for
+    // work that just started. `attempts` still carries over, so backoff keeps
+    // escalating across generations.
+    createdAt: now,
+    error: null,
+    updatedAt: now,
+  };
+  return terminal.positionId.startsWith("orphan:") && attribution !== null
+    ? {
+        ...revived,
+        positionId: attribution.positionId,
+        poolAddress: attribution.poolAddress,
+      }
+    : revived;
+}
+
+function newOrphanJob(input: {
+  readonly mint: string;
+  readonly holding: { readonly amountAtomic: bigint };
+  readonly walletAddress: string;
+  readonly agentInstanceId: string;
+  readonly settlementMaxPendingMs: number;
+  readonly now: number;
+  readonly attribution: OrphanAttributionTarget | null;
+}): SettlementJobRecord {
+  const id = randomUUID();
+  return {
+    id,
+    walletAddress: input.walletAddress,
+    agentInstanceId: input.agentInstanceId,
+    positionId: input.attribution?.positionId ?? `orphan:${id}`,
+    poolAddress: input.attribution?.poolAddress ?? "",
+    tokenMint: input.mint,
+    amountAtomic: input.holding.amountAtomic.toString(),
+    destinationAsset: "SOL",
+    status: "pending",
+    attempts: 0,
+    nextRetryAt: input.now,
+    txSignature: null,
+    confirmedOutputAtomic: null,
+    outputUsd: null,
+    executionCostUsd: null,
+    finalizedAt: null,
+    realizedPnlUsd: null,
+    chunkRemainderAtomic: null,
+    expiresAt: input.now + input.settlementMaxPendingMs,
+    error: null,
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
+}
+
 function nextOrphanSweepJob(
   mint: string,
   holding: { readonly amountAtomic: bigint; readonly decimals: number },
@@ -2135,60 +2630,32 @@ function nextOrphanSweepJob(
   settlementMaxPendingMs: number,
   now: number,
   stablecoinMints: ReadonlySet<string> | undefined,
+  attribution: OrphanAttributionTarget | null,
 ): SettlementJobRecord | null {
-  if (isDirectCashWalletMint(mint, stablecoinMints) || holding.amountAtomic <= 0n) return null;
-  if (activeJobMints.has(mint)) return null;
-  // A position-backed mint is still swept when a stranded-terminal job
-  // exists for it (issue #201): the terminal job's unspent balance is
-  // wallet-held excess the sweep must recover.
-  if (positionBackedMints.has(mint) && !terminalByMint.has(mint)) return null;
-  if (isOrphanDust(holding.amountAtomic, holding.decimals, priceUsd, settlementDustUsd)) {
-    return null;
-  }
+  const sweepable = orphanHoldingSweepable(
+    mint,
+    holding,
+    activeJobMints,
+    positionBackedMints,
+    terminalByMint,
+    priceUsd,
+    settlementDustUsd,
+    stablecoinMints,
+  );
+  if (!sweepable) return null;
   const terminal = terminalByMint.get(mint);
   if (terminal) {
-    return {
-      ...terminal,
-      status: "pending",
-      attempts: terminal.attempts + 1,
-      // Sell what the wallet actually holds now, not the stale row amount.
-      amountAtomic: holding.amountAtomic.toString(),
-      nextRetryAt: now,
-      expiresAt: now + settlementMaxPendingMs,
-      // A revival is a new attempt generation with a fresh window. Keeping the
-      // ORIGINAL createdAt would make the overdue check (`now - createdAt`)
-      // report a brand-new job as hours stale and arm settlement_overdue for
-      // work that just started. `attempts` still carries over, so backoff keeps
-      // escalating across generations.
-      createdAt: now,
-      error: null,
-      updatedAt: now,
-    };
+    return reviveOrphanJob(terminal, holding, now, settlementMaxPendingMs, attribution);
   }
-  const id = randomUUID();
-  return {
-    id,
+  return newOrphanJob({
+    mint,
+    holding,
     walletAddress,
     agentInstanceId,
-    positionId: `orphan:${id}`,
-    poolAddress: "",
-    tokenMint: mint,
-    amountAtomic: holding.amountAtomic.toString(),
-    destinationAsset: "SOL",
-    status: "pending",
-    attempts: 0,
-    nextRetryAt: now,
-    txSignature: null,
-    confirmedOutputAtomic: null,
-    outputUsd: null,
-    executionCostUsd: null,
-    finalizedAt: null,
-    realizedPnlUsd: null,
-    expiresAt: now + settlementMaxPendingMs,
-    error: null,
-    createdAt: now,
-    updatedAt: now,
-  };
+    settlementMaxPendingMs,
+    now,
+    attribution,
+  });
 }
 
 /**
@@ -2308,8 +2775,12 @@ export function sweepOrphanSettlements(
       }),
     );
     const terminalByMint = terminalOrphanByMint(existingJobs);
+    const closedPositions = yield* input.db
+      .getClosedPositions()
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<OrphanAttributionPosition>>([])));
     const jobs: SettlementJobRecord[] = [];
     for (const [mint, holding] of holdings) {
+      const attribution = matchOrphanMintToClosedPosition(closedPositions, mint, input.now);
       const swept = nextOrphanSweepJob(
         mint,
         holding,
@@ -2323,6 +2794,7 @@ export function sweepOrphanSettlements(
         input.settlementMaxPendingMs,
         input.now,
         input.stablecoinMints,
+        attribution,
       );
       if (swept) jobs.push(swept);
     }

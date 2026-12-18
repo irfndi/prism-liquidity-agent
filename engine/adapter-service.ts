@@ -95,6 +95,8 @@ import {
 } from "./wallet-account-layout.js";
 import type {
   BinData,
+  DirectLegAtomics,
+  DirectLegAtomicLeg,
   EntryDepositMode,
   EntrySingleSidedSide,
   EntryStrategySpec,
@@ -134,11 +136,29 @@ function safeMeteoraPageSize(baseUrl: string): number | null {
     return null;
   }
 }
+/** Market-scan discovery axis list for the configured sort/created-axis flags. */
+function marketScanUniverseSorts(
+  sort: "tvl" | "fee" | undefined,
+  includeCreatedAxis: boolean,
+): ReadonlyArray<"tvl" | "fee" | "created"> {
+  if (sort === "fee") return ["fee"];
+  return includeCreatedAxis ? ["tvl", "fee", "created"] : ["tvl", "fee"];
+}
+
+/** Effective min-TVL floor for the market-scan universe fetch (0/undefined = off). */
+function resolveDiscoveryMinTvl(
+  explicitMinTvlUsd: number | undefined,
+  configuredMinTvlUsd: number | undefined,
+): number | undefined {
+  return explicitMinTvlUsd ?? configuredMinTvlUsd;
+}
+
 function buildMarketScanPageUrl(
   baseUrl: string,
   page: number,
   sort: "tvl" | "fee" | "created",
   pageSize: number,
+  minTvlUsd?: number,
 ): string | null {
   try {
     const url = new URL(baseUrl);
@@ -152,6 +172,20 @@ function buildMarketScanPageUrl(
           ? "pool_created_at:desc"
           : "tvl:desc",
     );
+    // Server-side TVL floor: the Data API supports `filter_by=<expr> &&
+    // <expr>` with numeric operators. Push the market gate's TVL floor to the
+    // wire so dust rows below it never consume page budget/payload; preserve
+    // any operator-supplied filter (and never override an explicit tvl filter).
+    if (minTvlUsd !== undefined && Number.isFinite(minTvlUsd) && minTvlUsd > 0) {
+      const existing = (url.searchParams.get("filter_by") ?? "").trim();
+      if (!/\btvl\s*(?:>=|>|<=|<|=)/i.test(existing)) {
+        const floor = String(Math.ceil(minTvlUsd));
+        url.searchParams.set(
+          "filter_by",
+          existing.length > 0 ? `${existing} && tvl>=${floor}` : `tvl>=${floor}`,
+        );
+      }
+    }
     return url.toString();
   } catch {
     return null;
@@ -301,6 +335,9 @@ const RPC_RETRY_OPTIONS = {
   maxDelayMs: 30_000,
   rateLimitBaseDelayMs: 5_000,
 } as const;
+const DELTA_SNAPSHOT_RATE_LIMIT_MAX_RETRIES = 3;
+const DELTA_SNAPSHOT_RATE_LIMIT_BASE_DELAY_MS = 150;
+const DELTA_SNAPSHOT_RATE_LIMIT_MAX_DELAY_MS = 1_000;
 const RPC_MIN_INTERVAL_MS = 50;
 const RPC_REQUEST_TIMEOUT_MS = 15_000;
 // Bounded post-mutation fill-proof reads: a proven-bad verdict must repeat
@@ -2629,20 +2666,14 @@ export function applyExitEntryOverhead(
 }
 
 /**
- * All-or-nothing on the withdrawn/pending legs: ANY unresolved leg price
- * poisons both (a partial USD value would mis-state realized PnL). price<=0
+ * All-or-nothing on the USED withdrawn/pending legs: ANY unresolved price for
+ * a leg carrying a positive atomic amount poisons both (a partial USD value
+ * would mis-state realized PnL). An unused leg (zero withdrawn AND zero
+ * pending fee) needs no price — a single-sided exit must not become n/a just
+ * because the empty leg's price lookup failed during a rate-limit. price<=0
  * (incl. the negative-cache 0) counts as unresolved, as does a non-finite
  * price (NaN slips past a bare `<= 0` check and would book a NaN realized).
  */
-function usableExitPrices(
-  priceX: number | undefined,
-  priceY: number | undefined,
-): { readonly priceX: number; readonly priceY: number } | null {
-  const usableX = usablePrice(priceX);
-  const usableY = usablePrice(priceY);
-  return usableX === null || usableY === null ? null : { priceX: usableX, priceY: usableY };
-}
-
 interface ExitAtomics {
   readonly withdrawnX: bigint;
   readonly withdrawnY: bigint;
@@ -2676,22 +2707,27 @@ export function priceExitLegs(
   priceX: number | undefined,
   priceY: number | undefined,
 ): PricedExitLegs {
-  const prices = usableExitPrices(priceX, priceY);
   const atomics = parseExitAtomics(
     withdrawnXAtomic,
     withdrawnYAtomic,
     pendingFeeXAtomic,
     pendingFeeYAtomic,
   );
-  if (prices === null || atomics === null) {
+  if (atomics === null) {
+    return { withdrawnUsd: null, pendingFeeUsd: null };
+  }
+  // Only require a price for a leg that actually carries atomic value.
+  const resolvedX = atomics.withdrawnX > 0n || atomics.pendingFeeX > 0n ? usablePrice(priceX) : 0;
+  const resolvedY = atomics.withdrawnY > 0n || atomics.pendingFeeY > 0n ? usablePrice(priceY) : 0;
+  if (resolvedX === null || resolvedY === null) {
     return { withdrawnUsd: null, pendingFeeUsd: null };
   }
   const withdrawnUsd =
-    atomicToUnits(atomics.withdrawnX, decimalsX) * prices.priceX +
-    atomicToUnits(atomics.withdrawnY, decimalsY) * prices.priceY;
+    atomicToUnits(atomics.withdrawnX, decimalsX) * resolvedX +
+    atomicToUnits(atomics.withdrawnY, decimalsY) * resolvedY;
   const pendingFeeUsd =
-    atomicToUnits(atomics.pendingFeeX, decimalsX) * prices.priceX +
-    atomicToUnits(atomics.pendingFeeY, decimalsY) * prices.priceY;
+    atomicToUnits(atomics.pendingFeeX, decimalsX) * resolvedX +
+    atomicToUnits(atomics.pendingFeeY, decimalsY) * resolvedY;
   if (!Number.isFinite(withdrawnUsd) || !Number.isFinite(pendingFeeUsd)) {
     return { withdrawnUsd: null, pendingFeeUsd: null };
   }
@@ -2732,6 +2768,25 @@ function nativeNetDeltaAtomic(input: {
   return netDelta >= 0n ? netDelta : null;
 }
 
+function nativeDirectLegAtomic(input: {
+  readonly beforeNativeSol: bigint | null;
+  readonly afterNativeSol: bigint | null;
+  readonly solSnapshotAtomic: string;
+  readonly solRewardAtomic?: string | undefined;
+}): bigint | null {
+  const netDelta = nativeNetDeltaAtomic(input);
+  if (netDelta === null) return null;
+  if (netDelta === 0n) {
+    // An exact-zero RPC delta against a positive SOL position snapshot is
+    // the stale-cache signature (post-close read served the pre-close value).
+    // Fall back to the SDK snapshot amount, mirroring the withdrawn-leg
+    // measurement, instead of nulling the direct leg permanently.
+    if (!snapshotIsPositive(input.solSnapshotAtomic)) return 0n;
+    return parseNonNegativeAtomic(input.solSnapshotAtomic);
+  }
+  return netDelta;
+}
+
 function nativeDirectLegUsd(input: {
   readonly beforeNativeSol: bigint | null;
   readonly afterNativeSol: bigint | null;
@@ -2739,12 +2794,12 @@ function nativeDirectLegUsd(input: {
   readonly solPriceUsd: number | undefined;
   readonly solRewardAtomic?: string | undefined;
 }): number | null {
-  const netDelta = nativeNetDeltaAtomic(input);
-  if (netDelta === null) return null;
-  if (netDelta === 0n) return snapshotIsPositive(input.solSnapshotAtomic) ? null : 0;
+  const netAtomic = nativeDirectLegAtomic(input);
+  if (netAtomic === null) return null;
+  if (netAtomic === 0n) return 0;
   const price = usablePrice(input.solPriceUsd);
   if (price === null) return null;
-  const usd = atomicToUnits(netDelta, 9) * price;
+  const usd = atomicToUnits(netAtomic, 9) * price;
   return Number.isFinite(usd) && usd >= 0 ? usd : null;
 }
 
@@ -2851,6 +2906,8 @@ export interface DirectLegProceedsInput {
     readonly mint: string;
     readonly amountUsd: number | null;
   }>;
+  /** Exact swept-reward atomics + decimals (for direct-leg repricing persistence). */
+  readonly sweptRewardAtomics?: ReadonlyArray<DirectLegAtomicLeg> | undefined;
 }
 
 /**
@@ -2916,6 +2973,103 @@ function rewardAtomicForMint(rewardSlots: ReadonlyArray<ExitRewardSlot>, mint: s
     if (slot.mint === mint) total += BigInt(slot.amountAtomic.toString());
   }
   return total.toString();
+}
+
+/** Append one direct stablecoin leg's atomic descriptor when non-zero. */
+function pushStableLegAtomic(
+  target: DirectLegAtomicLeg[],
+  input: {
+    readonly mint: string;
+    readonly amountAtomic: string;
+    readonly decimals: number;
+    readonly stablecoinMints: ReadonlySet<string>;
+    readonly measured: boolean;
+  },
+): boolean {
+  if (input.mint === SOL_MINT || !input.stablecoinMints.has(input.mint)) return true;
+  if (!input.measured) return false;
+  let amount: bigint;
+  try {
+    amount = BigInt(input.amountAtomic);
+  } catch {
+    return false;
+  }
+  if (amount < 0n) return false;
+  if (amount > 0n) {
+    target.push({
+      mint: input.mint,
+      amountAtomic: amount.toString(),
+      decimals: input.decimals,
+    });
+  }
+  return true;
+}
+
+/**
+ * Raw atomics behind `computeDirectLegProceedsUsd`: complete (non-null) only
+ * when every direct component is MEASURABLE. Pricing is deliberately not
+ * required here — an unpriceable direct component nulls the USD total but the
+ * persisted atomics let settlement finalization reprice it later.
+ */
+function parseNonNegativeAtomicText(text: string): bigint | null {
+  try {
+    const amount = BigInt(text);
+    return amount >= 0n ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+function validAtomicDecimals(value: number | null | undefined): number | undefined {
+  if (value == null) return undefined;
+  if (!Number.isInteger(value) || value < 0 || value > 255) return undefined;
+  return value;
+}
+
+function makeAtomicLeg(
+  mint: string,
+  amount: bigint,
+  decimals: number | undefined,
+): DirectLegAtomicLeg {
+  return decimals === undefined
+    ? { mint, amountAtomic: amount.toString() }
+    : { mint, amountAtomic: amount.toString(), decimals };
+}
+
+function buildStableRewardAtomics(input: DirectLegProceedsInput): DirectLegAtomicLeg[] | null {
+  const rewards: DirectLegAtomicLeg[] = [];
+  for (const reward of input.sweptRewardAtomics ?? []) {
+    if (!input.stablecoinMints.has(reward.mint)) continue;
+    const amount = parseNonNegativeAtomicText(reward.amountAtomic);
+    if (amount === null) return null;
+    if (amount === 0n) continue;
+    rewards.push(makeAtomicLeg(reward.mint, amount, validAtomicDecimals(reward.decimals)));
+  }
+  return rewards;
+}
+
+export function computeDirectLegAtomics(input: DirectLegProceedsInput): DirectLegAtomics | null {
+  const nativeAtomic = nativeDirectLegAtomic(input);
+  if (nativeAtomic === null) return null;
+  const legs: DirectLegAtomicLeg[] = [];
+  const xOk = pushStableLegAtomic(legs, {
+    mint: input.tokenXMint,
+    amountAtomic: input.withdrawnXAtomic,
+    decimals: input.decimalsX,
+    stablecoinMints: input.stablecoinMints,
+    measured: input.withdrawnXMeasured ?? true,
+  });
+  const yOk = pushStableLegAtomic(legs, {
+    mint: input.tokenYMint,
+    amountAtomic: input.withdrawnYAtomic,
+    decimals: input.decimalsY,
+    stablecoinMints: input.stablecoinMints,
+    measured: input.withdrawnYMeasured ?? true,
+  });
+  if (!xOk || !yOk) return null;
+  const rewards = buildStableRewardAtomics(input);
+  if (rewards === null) return null;
+  return { nativeSolAtomic: nativeAtomic.toString(), legs, rewards };
 }
 
 /** SDK snapshot atomic of the SOL pool leg ("0" when neither leg is SOL). */
@@ -3097,7 +3251,10 @@ export const makeAdapterLive = (
         return paceRpc(endpoint);
       }
 
-      function selectRpcEndpoint(excluded: ReadonlySet<RpcEndpoint>): RpcEndpoint | null {
+      function pickRpcEndpoint(
+        excluded: ReadonlySet<RpcEndpoint>,
+        allowCooling: boolean,
+      ): RpcEndpoint | null {
         const now = Date.now();
         let best: RpcEndpoint | null = null;
         let bestIndex = -1;
@@ -3108,9 +3265,10 @@ export const makeAdapterLive = (
           if (
             excluded.has(endpoint) ||
             endpoint.breaker.getState() === "OPEN" ||
-            endpoint.rateLimitCooldown.isCooling(now)
-          )
+            (!allowCooling && endpoint.rateLimitCooldown.isCooling(now))
+          ) {
             continue;
+          }
           const waitMs = Math.max(0, endpoint.nextRpcStartAt - now);
           if (waitMs < bestWaitMs) {
             best = endpoint;
@@ -3120,6 +3278,15 @@ export const makeAdapterLive = (
         }
         if (best !== null) rpcRoundRobinCursor = (bestIndex + 1) % rpcEndpoints.length;
         return best;
+      }
+
+      function selectRpcEndpoint(
+        excluded: ReadonlySet<RpcEndpoint>,
+        allowRateLimitedEndpoints = false,
+      ): RpcEndpoint | null {
+        const fresh = pickRpcEndpoint(excluded, false);
+        if (fresh !== null || !allowRateLimitedEndpoints) return fresh;
+        return pickRpcEndpoint(excluded, true);
       }
 
       function paceHeliusRequest(): Effect.Effect<void> {
@@ -3140,7 +3307,14 @@ export const makeAdapterLive = (
         );
       }
 
-      function rpcCall<T>(fn: (conn: Connection) => Promise<T>): Effect.Effect<T, Error> {
+      function rpcCall<T>(
+        fn: (conn: Connection) => Promise<T>,
+        opts?: {
+          readonly allowRateLimitedEndpoints?: boolean;
+          readonly skipBackoffRetry?: boolean;
+        },
+      ): Effect.Effect<T, Error> {
+        const allowRateLimited = opts?.allowRateLimitedEndpoints === true;
         const run = (endpoint: RpcEndpoint): Effect.Effect<T, Error> =>
           endpoint.breaker.execute(
             paceRpc(endpoint).pipe(
@@ -3160,7 +3334,7 @@ export const makeAdapterLive = (
         const tried = new Set<RpcEndpoint>();
         const tryBestEndpoint = (): Effect.Effect<T, Error> =>
           Effect.suspend(() => {
-            const endpoint = selectRpcEndpoint(tried);
+            const endpoint = selectRpcEndpoint(tried, allowRateLimited);
             if (endpoint === null) {
               return Effect.fail(
                 new CircuitBreakerOpenError({
@@ -3199,7 +3373,9 @@ export const makeAdapterLive = (
           tried.clear();
           return tryBestEndpoint();
         });
-        return retryEffectWithBackoff(runPool, RPC_RETRY_OPTIONS);
+        return opts?.skipBackoffRetry === true
+          ? runPool
+          : retryEffectWithBackoff(runPool, RPC_RETRY_OPTIONS);
       }
 
       const dlmmCacheEntries = new Map<
@@ -5066,10 +5242,16 @@ export const makeAdapterLive = (
        * accounting needs the chain value at this exact instant (a stale
        * pre-tx value served again post-tx measures an exact-zero delta).
        */
-      function readTokenBalanceOnChain(mint: PublicKey): Effect.Effect<bigint, Error> {
+      function readTokenBalanceOnChain(
+        mint: PublicKey,
+        deltaRetry = false,
+      ): Effect.Effect<bigint, Error> {
         return Effect.gen(function* () {
           const activeWallet = wallet;
           if (!activeWallet) return 0n;
+          const rpcOpts = deltaRetry
+            ? { allowRateLimitedEndpoints: true, skipBackoffRetry: true }
+            : undefined;
           // BR5: unparsed read + local unpack (165 B/account on the wire vs
           // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
           // Query each token program by `{ programId }` and filter the mint
@@ -5080,8 +5262,9 @@ export const makeAdapterLive = (
           // partition by owner program, so summing both reads counts each once.
           let total = 0n;
           for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-            const accounts = yield* rpcCall((conn) =>
-              conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
+            const accounts = yield* rpcCall(
+              (conn) => conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
+              rpcOpts,
             );
             for (const account of accounts.value) {
               // Only accept accounts owned by this iteration's program: a
@@ -5128,6 +5311,7 @@ export const makeAdapterLive = (
 
       function readNativeSolBalance(opts?: {
         readonly force?: boolean;
+        readonly deltaRetry?: boolean;
       }): Effect.Effect<bigint, Error> {
         return Effect.gen(function* () {
           if (!wallet) return 0n;
@@ -5138,7 +5322,13 @@ export const makeAdapterLive = (
           ) {
             return nativeSolBalanceCache.value;
           }
-          const value = BigInt(yield* rpcCall((conn) => conn.getBalance(wallet.publicKey)));
+          const rpcOpts =
+            opts?.deltaRetry === true
+              ? { allowRateLimitedEndpoints: true, skipBackoffRetry: true }
+              : undefined;
+          const value = BigInt(
+            yield* rpcCall((conn) => conn.getBalance(wallet.publicKey), rpcOpts),
+          );
           nativeSolBalanceCache = {
             value,
             expiresAt: Date.now() + WALLET_BALANCE_CACHE_TTL_MS,
@@ -6622,6 +6812,36 @@ export const makeAdapterLive = (
       }
 
       /**
+       * Bounded extra retry for post-close wallet-delta reads when a burst of
+       * 429s outlasts the single inner RPC retry. Deliberately retries ONLY
+       * rate-limit errors (not generic timeouts/transport failures): a dead
+       * endpoint must fail open once without burning the circuit breaker.
+       */
+      function retryDeltaReadOnRateLimit<T>(
+        effect: Effect.Effect<T, Error>,
+      ): Effect.Effect<T, Error> {
+        const attempt = (attemptNumber: number): Effect.Effect<T, Error> =>
+          effect.pipe(
+            Effect.catch((err) => {
+              if (
+                attemptNumber >= DELTA_SNAPSHOT_RATE_LIMIT_MAX_RETRIES ||
+                !isRateLimitError(err)
+              ) {
+                return Effect.fail(err);
+              }
+              const delay = Math.min(
+                DELTA_SNAPSHOT_RATE_LIMIT_MAX_DELAY_MS,
+                DELTA_SNAPSHOT_RATE_LIMIT_BASE_DELAY_MS * 2 ** attemptNumber,
+              );
+              return Effect.sleep(delay).pipe(
+                Effect.andThen(Effect.suspend(() => attempt(attemptNumber + 1))),
+              );
+            }),
+          );
+        return Effect.suspend(() => attempt(0));
+      }
+
+      /**
        * Fresh wallet delta snapshot for entry/exit accounting: ONLY the
        * relevant non-SOL pool mints (both token programs) + a FORCED native
        * SOL read. Each branch has its own deadline and failure fallback so a
@@ -6638,7 +6858,9 @@ export const makeAdapterLive = (
         const uniqueMints = mints.filter(
           (entry, index) => mints.findIndex((other) => other.mint === entry.mint) === index,
         );
-        const nativeSolEffect = readNativeSolBalance({ force: true }).pipe(
+        const nativeSolEffect = retryDeltaReadOnRateLimit(
+          readNativeSolBalance({ force: true, deltaRetry: true }),
+        ).pipe(
           Effect.map((value): bigint | null => value),
           Effect.catch(() => Effect.succeed(null)),
           Effect.timeoutOrElse({
@@ -6656,7 +6878,9 @@ export const makeAdapterLive = (
               )
             : Effect.all(
                 uniqueMints.map((entry) =>
-                  readTokenBalanceOnChain(new PublicKey(entry.mint)).pipe(
+                  retryDeltaReadOnRateLimit(
+                    readTokenBalanceOnChain(new PublicKey(entry.mint), true),
+                  ).pipe(
                     Effect.map(
                       (amountAtomic) =>
                         [entry.mint, { amountAtomic, decimals: entry.decimals }] as const,
@@ -6884,23 +7108,37 @@ export const makeAdapterLive = (
 
       function priceSweptRewardSlot(slot: ExitRewardSlot, prices: TokenPriceMap) {
         return Effect.gen(function* () {
-          const amountAtomic = Number(slot.amountAtomic.toString());
-          if (slot.mint === null) return { mint: "unknown", amountAtomic, amountUsd: null };
-          const price = prices[slot.mint];
-          if (price === undefined || !Number.isFinite(price) || price <= 0) {
-            return { mint: slot.mint, amountAtomic, amountUsd: null };
+          const exactAtomic = slot.amountAtomic.toString();
+          const amountAtomic = Number(exactAtomic);
+          if (slot.mint === null) {
+            const reward: ClaimedReward = { mint: "unknown", amountAtomic, amountUsd: null };
+            const atomic: DirectLegAtomicLeg | null = null;
+            return { reward, atomic };
           }
-          const decimals = yield* getTokenMeta(slot.mint).pipe(
+          const mint = slot.mint;
+          const decimals = yield* getTokenMeta(mint).pipe(
             Effect.map((m) => m.decimals),
             Effect.catch(() => Effect.succeed(null)),
           );
-          if (decimals === null) return { mint: slot.mint, amountAtomic, amountUsd: null };
+          let atomic: DirectLegAtomicLeg | null = null;
+          if (BigInt(exactAtomic) > 0n) {
+            atomic =
+              decimals !== null && Number.isInteger(decimals) && decimals >= 0
+                ? { mint, amountAtomic: exactAtomic, decimals }
+                : { mint, amountAtomic: exactAtomic };
+          }
+          const price = prices[mint];
+          if (price === undefined || !Number.isFinite(price) || price <= 0 || decimals === null) {
+            const reward: ClaimedReward = { mint, amountAtomic, amountUsd: null };
+            return { reward, atomic };
+          }
           const amountUsd = atomicToUnits(BigInt(slot.amountAtomic), decimals) * price;
-          return {
-            mint: slot.mint,
+          const reward: ClaimedReward = {
+            mint,
             amountAtomic,
             amountUsd: finiteUsdOrNull(amountUsd),
           };
+          return { reward, atomic };
         });
       }
 
@@ -6910,10 +7148,13 @@ export const makeAdapterLive = (
       ) {
         return Effect.gen(function* () {
           const sweptRewards: ClaimedReward[] = [];
+          const rewardAtomics: DirectLegAtomicLeg[] = [];
           for (const slot of rewardSlots) {
-            sweptRewards.push(yield* priceSweptRewardSlot(slot, prices));
+            const priced = yield* priceSweptRewardSlot(slot, prices);
+            sweptRewards.push(priced.reward);
+            if (priced.atomic !== null) rewardAtomics.push(priced.atomic);
           }
-          return sweptRewards;
+          return { sweptRewards, rewardAtomics };
         });
       }
 
@@ -6964,7 +7205,9 @@ export const makeAdapterLive = (
             prices[tokenXMint],
             prices[tokenYMint],
           );
-          const sweptRewards = yield* priceSweptRewards(rewardSlots, prices);
+          const pricedRewards = yield* priceSweptRewards(rewardSlots, prices);
+          const sweptRewards = pricedRewards.sweptRewards;
+          const sweptRewardAtomics = pricedRewards.rewardAtomics;
           const directLegProceedsUsd = computeDirectLegProceedsUsd({
             beforeNativeSol: directLeg.beforeNativeSol,
             afterNativeSol: directLeg.afterNativeSol,
@@ -6983,6 +7226,26 @@ export const makeAdapterLive = (
             stablecoinMints: config.stablecoinMints ?? new Set<string>(),
             solRewardAtomic: directLeg.solRewardAtomic,
             sweptRewards,
+          });
+          const directLegAtomics = computeDirectLegAtomics({
+            beforeNativeSol: directLeg.beforeNativeSol,
+            afterNativeSol: directLeg.afterNativeSol,
+            solSnapshotAtomic: directLeg.solSnapshotAtomic,
+            tokenXMint,
+            tokenYMint,
+            withdrawnXAtomic,
+            withdrawnYAtomic,
+            withdrawnXMeasured: directLeg.withdrawnXMeasured,
+            withdrawnYMeasured: directLeg.withdrawnYMeasured,
+            decimalsX,
+            decimalsY,
+            priceX: prices[tokenXMint],
+            priceY: prices[tokenYMint],
+            solPriceUsd: prices[SOL_MINT],
+            stablecoinMints: config.stablecoinMints ?? new Set<string>(),
+            solRewardAtomic: directLeg.solRewardAtomic,
+            sweptRewards,
+            sweptRewardAtomics,
           });
           const nativeExtraUsd = nonSolNativeExitExtraUsd({
             tokenXMint,
@@ -7007,6 +7270,7 @@ export const makeAdapterLive = (
             pendingFeeUsd: legs.pendingFeeUsd,
             sweptRewards,
             directLegProceedsUsd,
+            directLegAtomics,
           };
         }).pipe(
           Effect.catch(() =>
@@ -7019,6 +7283,8 @@ export const makeAdapterLive = (
               sweptRewards: [] as ClaimedReward[],
               // SAFETY: The preceding branch establishes pricing failed closed, so the direct-leg total is null.
               directLegProceedsUsd: null as number | null,
+              // SAFETY: The preceding branch establishes pricing failed closed, so no atomics are persisted.
+              directLegAtomics: null as DirectLegAtomics | null,
             }),
           ),
         );
@@ -8323,18 +8589,66 @@ export const makeAdapterLive = (
               ),
             );
 
-            const txSignatures = yield* broadcastCloseTransactions(
-              txs,
-              positionPubkey.toBase58(),
-              poolAddress,
-            );
-
             const snapshotWithdrawnXAtomic = positionData.totalXAmountExcludeTransferFee
               .add(positionData.feeXExcludeTransferFee)
               .toString();
             const snapshotWithdrawnYAtomic = positionData.totalYAmountExcludeTransferFee
               .add(positionData.feeYExcludeTransferFee)
               .toString();
+            // Capture pre/post token deltas when a later close tx fails after
+            // an earlier one already confirmed: the partial withdrawal must be
+            // attributable instead of disappearing from the ledger.
+            const txSignatures = yield* broadcastCloseTransactions(
+              txs,
+              positionPubkey.toBase58(),
+              poolAddress,
+            ).pipe(
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  if (
+                    error instanceof PositionCloseError &&
+                    error.confirmedTxSignatures.length > 0
+                  ) {
+                    const postPartial = yield* readWalletDeltaSnapshot(exitMints);
+                    const partial = settleMeasuredWithdrawals(
+                      beforeHeld,
+                      beforeNativeSol,
+                      postPartial.held,
+                      postPartial.nativeSol,
+                      tokenXMint,
+                      tokenYMint,
+                      snapshotWithdrawnXAtomic,
+                      snapshotWithdrawnYAtomic,
+                      rewardSlots,
+                      positionPubkey.toBase58(),
+                    );
+                    return yield* Effect.fail(
+                      new PositionCloseError({
+                        message: error.message,
+                        poolAddress: error.poolAddress,
+                        positionPubKey: error.positionPubKey,
+                        outcome: error.outcome,
+                        stage: error.stage,
+                        confirmedTxSignatures: error.confirmedTxSignatures,
+                        submittedTxSignature: error.submittedTxSignature,
+                        failedIndex: error.failedIndex,
+                        transactionCount: error.transactionCount,
+                        partialWithdrawal: {
+                          tokenXMint,
+                          tokenYMint,
+                          withdrawnXAtomic: partial.withdrawnXAtomic,
+                          withdrawnYAtomic: partial.withdrawnYAtomic,
+                          withdrawnXMeasured: partial.withdrawnXMeasured,
+                          withdrawnYMeasured: partial.withdrawnYMeasured,
+                        },
+                        cause: error.cause,
+                      }),
+                    );
+                  }
+                  return yield* Effect.fail(error);
+                }),
+              ),
+            );
 
             // Prefer the measured wallet delta (post-close minus pre-close) per
             // leg. The delta includes swept fees/rewards (shouldClaimAndClose),
@@ -8414,6 +8728,7 @@ export const makeAdapterLive = (
               grossWithdrawnUsd,
               entryOverheadUsd,
               directLegProceedsUsd: accounting.directLegProceedsUsd,
+              directLegAtomics: accounting.directLegAtomics,
               pendingFeeXAtomic,
               pendingFeeYAtomic,
               pendingFeeUsd: accounting.pendingFeeUsd,
@@ -9011,7 +9326,7 @@ export const makeAdapterLive = (
         // with the Data API's token-safety metadata attached for the market
         // gate. Never fails: any page/network/parse problem logs a warning and
         // yields [] so the scan falls back to its last ranked set.
-        discoverPoolsTopPages: (pages, pageSize) =>
+        discoverPoolsTopPages: (pages, pageSize, minTvlUsd) =>
           Effect.gen(function* () {
             const baseUrl =
               config.meteoraPoolsUrl ||
@@ -9022,24 +9337,32 @@ export const makeAdapterLive = (
             // historical 1000.
             const effectivePageSize =
               pageSize !== undefined && pageSize > 0 ? Math.max(1, Math.floor(pageSize)) : 1000;
+            const effectiveMinTvlUsd = resolveDiscoveryMinTvl(
+              minTvlUsd,
+              config.marketScanMinTvlUsd,
+            );
             // Dual-axis fetch: TVL-sorted pages alone miss every fee-hot
             // pool below the ~3000th TVL rank (much of the profitable
             // 100-500k band); fee-sorted pages alone fill the slots with
             // micro-TVL pools the gate then rejects. The default `tvl`
             // sort now fetches BOTH axes (deduped by address below); an
             // explicit `fee` sort keeps the operator's single-axis choice.
-            const sorts: ReadonlyArray<"tvl" | "fee" | "created"> =
-              config.marketScanUniverseSort === "fee"
-                ? ["fee"]
-                : config.marketScanUniverseCreatedAxis === false
-                  ? ["tvl", "fee"]
-                  : ["tvl", "fee", "created"];
+            const sorts = marketScanUniverseSorts(
+              config.marketScanUniverseSort,
+              config.marketScanUniverseCreatedAxis !== false,
+            );
             const fetchPage = (
               page: number,
               sort: "tvl" | "fee" | "created",
             ): Effect.Effect<ReadonlyArray<DiscoveredPool>, Error> =>
               Effect.gen(function* () {
-                const url = buildMarketScanPageUrl(baseUrl, page, sort, effectivePageSize);
+                const url = buildMarketScanPageUrl(
+                  baseUrl,
+                  page,
+                  sort,
+                  effectivePageSize,
+                  effectiveMinTvlUsd,
+                );
                 if (url === null) return [];
                 const res = yield* Effect.tryPromise({
                   try: () => fetch(url.toString(), { signal: AbortSignal.timeout(15_000) }),
@@ -9112,6 +9435,7 @@ export const makeAdapterLive = (
               logger.info("Market scan: universe refresh complete", {
                 pages: pageCount,
                 pageSize: effectivePageSize,
+                minTvlUsd: effectiveMinTvlUsd ?? null,
                 sorts: sorts.join("+"),
                 pools: merged.length,
               });

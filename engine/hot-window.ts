@@ -303,6 +303,43 @@ function findDepthRejection(config: HotWindowConfig, tvl: number): string | null
   return null;
 }
 
+/**
+ * Detects a mathematically EMPTY hot-window depth band: the share-economics
+ * ceiling (`entrySizeUsd / minSharePct`, also bounded by `maxPoolTvlUsd`)
+ * sits below the minimum pool TVL, so no pool can ever satisfy both bounds.
+ * Returns an operator-readable reason or null when the band is non-empty.
+ */
+export function hotWindowEmptyDepthBandReason(input: {
+  readonly entrySizeUsd: number;
+  readonly minPoolTvlUsd: number;
+  readonly maxPoolTvlUsd?: number | undefined;
+  readonly minSharePct: number;
+}): string | null {
+  if (!isPositiveFinite(input.entrySizeUsd) || !isPositiveFinite(input.minSharePct)) {
+    return null;
+  }
+  if (!Number.isFinite(input.minPoolTvlUsd) || input.minPoolTvlUsd < 0) return null;
+  const maxShareTvl = input.entrySizeUsd / input.minSharePct;
+  if (maxShareTvl < input.minPoolTvlUsd) {
+    return (
+      `empty hot-window depth band: HOT_WINDOW_ENTRY_SIZE_USD $${input.entrySizeUsd.toFixed(2)} / ` +
+      `HOT_WINDOW_MIN_SHARE_PCT ${(input.minSharePct * 100).toFixed(2)}% = max TVL ` +
+      `$${maxShareTvl.toFixed(2)} < HOT_WINDOW_MIN_POOL_TVL_USD $${input.minPoolTvlUsd.toFixed(2)}`
+    );
+  }
+  if (
+    input.maxPoolTvlUsd !== undefined &&
+    Number.isFinite(input.maxPoolTvlUsd) &&
+    input.maxPoolTvlUsd < input.minPoolTvlUsd
+  ) {
+    return (
+      `empty hot-window depth band: HOT_WINDOW_MAX_POOL_TVL_USD $${input.maxPoolTvlUsd.toFixed(2)} < ` +
+      `HOT_WINDOW_MIN_POOL_TVL_USD $${input.minPoolTvlUsd.toFixed(2)}`
+    );
+  }
+  return null;
+}
+
 function isPositiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
@@ -337,6 +374,15 @@ export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnt
   }
   if (!areDepthConfigFieldsValid(c)) {
     return { qualify: false, sizeUsd: 0, rejectReason: "invalid hot-window depth config" };
+  }
+  const emptyDepthBand = hotWindowEmptyDepthBandReason({
+    entrySizeUsd: c.entrySizeUsd,
+    minPoolTvlUsd: c.minPoolTvlUsd,
+    maxPoolTvlUsd: c.maxPoolTvlUsd,
+    minSharePct: c.minSharePct,
+  });
+  if (emptyDepthBand !== null) {
+    return { qualify: false, sizeUsd: 0, rejectReason: emptyDepthBand };
   }
   const depthRejection = findDepthRejection(c, input.tvlUsd);
   if (depthRejection !== null) {
@@ -398,7 +444,20 @@ export function isHotLossReentryBlocked(input: {
   return input.nowMs - input.latestLossCloseAtMs < blockMs;
 }
 
-/** Date key used for the daily trip/pnl counters. */
+/** Max age of reused universe-row stats before a hot-window ENTER candidate
+ *  must re-fetch fresh pool detail (stale 10–30 min rows must not fire hot entries). */
+export const HOT_WINDOW_FRESH_STATS_MAX_AGE_MS = 120_000;
+
+/** True when reused stats are too stale for a hot-window ENTER decision. */
+export function needsHotWindowStatsRefresh(
+  observedAtMs: number | null,
+  nowMs: number,
+  maxAgeMs = HOT_WINDOW_FRESH_STATS_MAX_AGE_MS,
+): boolean {
+  if (observedAtMs === null || !Number.isFinite(observedAtMs)) return false;
+  return nowMs - observedAtMs > maxAgeMs;
+}
+
 export function hotWindowDayKey(now: number): string {
   const d = new Date(now);
   const pad = (n: number) => String(n).padStart(2, "0");

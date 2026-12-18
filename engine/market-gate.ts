@@ -896,17 +896,23 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
 }
 
 /**
- * Universe fetch page size (BR1 + BR14 wire reduction). A positive configured
+ * Universe fetch page size (BR1 + BR14/R7 depth floor). A positive configured
  * value is floored to an integer of at least one; otherwise derive from the
- * active-set size so the TOTAL rows fetched across the refresh cover ~3× the
- * slots actually kept (minimum 150, capped at 1000 per page).
+ * active-set size so the refresh covers ~3× the slots actually kept (minimum
+ * 150, capped at 1000 per page), and NEVER shrink a page below the per-page
+ * depth floor.
  *
- * BR14: the row budget used to be applied PER PAGE, so a 3-page dual-axis
- * fetch (plus the created-axis page) multiplied it by 7 — 1,050 records per
- * refresh to keep 30 pools. Dividing the budget across the expected page
- * requests (floor 25 rows/page) keeps the same total coverage at 1/6th the
- * bytes. Callers that pass no request count keep the BR1 per-page contract.
+ * BR14 divided the 150-row budget across every request (7 on the default
+ * dual-axis + created refresh → 25 rows/page). With the Meteora list sorted
+ * TVL-desc, 25 rows × 3 pages per axis never reached past the dust head, so
+ * the $20k–$100k sweet spot was empty even when the server had hundreds of
+ * qualifying pools. We now keep healthy per-axis depth (minimum 100 rows per
+ * page = ≥300 rows per axis on the default 3-page fetch) and push the TVL
+ * floor to the Data API via `filter_by=tvl>=…` so dust rows are not downloaded
+ * at all.
  */
+export const MIN_UNIVERSE_PAGE_ROWS = 100;
+
 export function resolveUniversePageSize(
   activeCount: number,
   configuredPageSize: number | undefined,
@@ -917,7 +923,7 @@ export function resolveUniversePageSize(
   }
   const budget = Math.max(150, Math.floor(activeCount) * 3);
   const requests = Math.max(1, Math.floor(expectedPageRequests));
-  return Math.min(1000, Math.max(25, Math.ceil(budget / requests)));
+  return Math.min(1000, Math.max(MIN_UNIVERSE_PAGE_ROWS, Math.ceil(budget / requests)));
 }
 
 /**

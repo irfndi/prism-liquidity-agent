@@ -1577,6 +1577,33 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       `);
     },
   },
+  {
+    // Leg mints + direct-leg atomics for accounting truth: orphan settlement
+    // attribution needs the pool's authoritative token mints on the closed
+    // row, and a direct-leg price outage at exit must not permanently null
+    // settlement actualization — the raw atomics are repriced at finalize.
+    // Additive; legacy rows stay NULL and keep the legacy fallbacks.
+    version: 45,
+    name: "position_leg_mints_and_direct_leg_atomics",
+    up(db) {
+      if (!hasTable(db, "positions")) return;
+      if (!hasColumn(db, "positions", "token_x_mint")) {
+        db.exec("ALTER TABLE positions ADD COLUMN token_x_mint TEXT");
+      }
+      if (!hasColumn(db, "positions", "token_y_mint")) {
+        db.exec("ALTER TABLE positions ADD COLUMN token_y_mint TEXT");
+      }
+      if (!hasColumn(db, "positions", "settlement_direct_leg_atomics_json")) {
+        db.exec("ALTER TABLE positions ADD COLUMN settlement_direct_leg_atomics_json TEXT");
+      }
+      if (
+        hasTable(db, "settlement_jobs") &&
+        !hasColumn(db, "settlement_jobs", "chunk_remainder_atomic")
+      ) {
+        db.exec("ALTER TABLE settlement_jobs ADD COLUMN chunk_remainder_atomic TEXT");
+      }
+    },
+  },
 ];
 
 function runMigrations(db: Database) {
