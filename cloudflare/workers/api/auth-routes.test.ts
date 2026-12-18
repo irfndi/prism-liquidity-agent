@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
-import { env, createExecutionContext } from "cloudflare:test";
+import { env, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
 import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
 
@@ -75,18 +75,20 @@ describe("Auth routes (login / whoami)", () => {
       expect(body.error).toContain("Invalid API key");
     });
 
-    it("stamps last_used_at on the key row after a successful login", async () => {
+    it("stamps last_used_at asynchronously via waitUntil after a successful login", async () => {
       const before = await env.DB.prepare("SELECT last_used_at FROM api_keys WHERE user_id = ?")
         .bind(userId)
         .first();
       expect(before?.last_used_at).toBeFalsy();
 
+      const ctx = createExecutionContext();
       const response = await worker.fetch(
         buildRequest("POST", "/v1/login", {}, { Authorization: `Bearer ${apiKey}` }),
         testEnv,
-        createExecutionContext(),
+        ctx,
       );
       expect(response.status).toBe(200);
+      await waitOnExecutionContext(ctx);
 
       const after = await env.DB.prepare("SELECT last_used_at FROM api_keys WHERE user_id = ?")
         .bind(userId)

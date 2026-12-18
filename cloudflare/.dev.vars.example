@@ -1,7 +1,7 @@
-# Local development secrets for `wrangler dev`. Copy to `.dev.vars` and fill in.
-# NEVER commit real values — production secrets go through `wrangler secret put`.
+# Local development secrets. Copy to `.dev.vars` and fill in.
+# NEVER commit real values — production secrets are supplied to Alchemy as env vars.
 
-# Telegram bot token from @BotFather (both workers)
+# Telegram bot token from @BotFather (telegram-bot worker only)
 TELEGRAM_BOT_TOKEN=
 
 # REQUIRED for the telegram-bot worker: Telegram setWebhook secret_token.
@@ -15,9 +15,3 @@ BOT_API_SECRET=
 # API worker only
 FEE_WALLET_ADDRESS=
 ADMIN_API_KEY=
-
-# API worker only, non-secret override for local dev: point at the locally
-# running telegram-bot worker so POST /v1/alerts can push deliveries to
-# {TELEGRAM_BOT_URL}/internal/deliver-alert. Production value lives in
-# wrangler.toml [vars].
-# TELEGRAM_BOT_URL=http://localhost:8788

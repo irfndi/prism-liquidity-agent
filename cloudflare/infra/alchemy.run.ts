@@ -1,8 +1,7 @@
 /**
  * Alchemy composition root (Infrastructure-as-Effects) for the Prism
- * Cloudflare subproject. Replaces the old `wrangler.toml` /
- * `wrangler.telegram.toml` deployment pipeline: one typed program declares
- * both Workers plus the D1 / KV / R2 / Vectorize resources they bind.
+ * Cloudflare subproject. One typed program declares both Workers plus the
+ * D1 / KV / R2 / Vectorize resources in the account.
  *
  * Docs (ground truth, v2 Effect line, npm `@alchemy.run/cloudflare@2.0.0-beta.88`):
  *  - Workers (async env prop): https://alchemy.run/cloudflare/compute/workers
@@ -54,26 +53,30 @@ export const cache = Cloudflare.KV.Namespace("cache", {
 });
 
 /**
- * R2: `prism-backups`, exposed as the `BACKUPS` binding.
+ * R2: `prism-backups`.
  *
  * NOTE: release/canary CI writes release bundles to this bucket OUT-OF-BAND
- * (`npx wrangler r2 object put` in release.yml / ci.yml). It is declared here
- * only so the binding exists — never run `alchemy destroy` / a replace against it.
+ * (`npx wrangler r2 object put` in release.yml / ci.yml). No Worker binds it;
+ * it stays declared here so the adopted bucket remains under stack management —
+ * never run `alchemy destroy` / a replace against it.
  */
 export const backups = Cloudflare.R2.Bucket("backups", {
   name: "prism-backups",
 });
 
+/** R2: `prism-telemetry`, bound as `TELEMETRY_ARCHIVE` on the API Worker. */
 export const telemetryArchive = Cloudflare.R2.Bucket("telemetryArchive", {
   name: "prism-telemetry",
 });
 
 /**
- * Vectorize: `prism-memory`. Bound as `MEMORY` for embeddings.
+ * Vectorize: `prism-memory`.
  *
- * `dimensions` and `metric` MUST match the live index: a Vectorize index is
- * immutable, and an adoption diff with either omitted would plan a REPLACE
- * (delete + recreate an EMPTY index, losing every embedding).
+ * No Worker binds this index anymore; it stays declared so the adopted index
+ * remains under stack management. `dimensions` and `metric` MUST match the
+ * live index: a Vectorize index is immutable, and an adoption diff with either
+ * omitted would plan a REPLACE (delete + recreate an EMPTY index, losing every
+ * embedding).
  */
 export const memory = Cloudflare.Vectorize.Index("memory", {
   name: "prism-memory",
@@ -101,10 +104,11 @@ const compatibility = {
   flags: ["nodejs_compat"],
 };
 
-// Mirrors wrangler.toml [observability]: master off, logs on (persisted,
-// invocation logs), traces off. Field names are the Cloudflare API camelCase.
+// Workers Observability: logs and traces enabled. Every invocation is logged;
+// traces are head-sampled at 10% to keep telemetry volume and cost bounded.
+// Field names are the Cloudflare API camelCase.
 const observability = {
-  enabled: false,
+  enabled: true,
   headSamplingRate: 1,
   logs: {
     enabled: true,
@@ -113,8 +117,8 @@ const observability = {
     invocationLogs: true,
   },
   traces: {
-    enabled: false,
-    headSamplingRate: 1,
+    enabled: true,
+    headSamplingRate: 0.1,
     persist: true,
   },
 };
@@ -127,18 +131,13 @@ export const api = Cloudflare.Worker("api", {
   compatibility,
   observability,
   env: {
-    // Native Cloudflare bindings (same binding names as wrangler.toml).
+    // Native Cloudflare bindings (least privilege: only what the API uses).
     DB: database,
     CACHE: cache,
-    BACKUPS: backups,
     TELEMETRY_ARCHIVE: telemetryArchive,
-    MEMORY: memory,
     // Plain vars (literal string -> `plain_text`).
     ENVIRONMENT: "production",
-    TELEGRAM_WEBHOOK_URL: "https://prism-telegram-bot.irfndi.workers.dev/webhook",
-    TELEGRAM_BOT_URL: "https://prism-telegram-bot.irfndi.workers.dev",
     // Secrets (Config.Redacted -> `secret_text`, read from CI env at deploy).
-    TELEGRAM_BOT_TOKEN: Config.Redacted("TELEGRAM_BOT_TOKEN"),
     BOT_API_SECRET: Config.Redacted("BOT_API_SECRET"),
     ADMIN_API_KEY: Config.Redacted("ADMIN_API_KEY"),
     FEE_WALLET_ADDRESS: Config.Redacted("FEE_WALLET_ADDRESS"),
@@ -187,7 +186,7 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     // Deploy data resources FIRST so the D1 migration tracking / adoption
     // resolves (and pending migrations apply) before the Workers that bind
-    // them — reproducing wrangler's migrations-then-deploy ordering.
+    // them.
     const db = yield* database;
     yield* cache;
     yield* backups;

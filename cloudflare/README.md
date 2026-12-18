@@ -17,24 +17,23 @@ cloudflare/
 │       └── telegram-bot.test.ts     # Bot tests (vitest-pool-workers)
 ├── infra/                           # Bun workspace package — Alchemy IaC (Effect 4 runtime)
 │   ├── alchemy.run.ts               # Alchemy composition root: both workers + D1/KV/R2/Vectorize
-│   ├── package.json                 # @prism-liquidity-agent/infra: alchemy (pinned) + effect@4 beta
+│   ├── package.json                 # @prism-liquidity-agent/infra: alchemy 2.0.0-beta.88 + effect 4.2.1
 │   └── tsconfig.json                # Strict config for the composition root
 ├── migrations/
 │   └── NNNN_*.sql                   # D1 schema migrations (users, api_keys, telegram_link_codes, …)
 ├── wrangler.telegram.test.toml      # Test-only config (vitest-pool-workers), never deployed
 ├── vitest.config.ts                 # Vitest config with @cloudflare/vitest-pool-workers
 ├── tsconfig.json                    # TypeScript strict config (workers)
-└── package.json                     # Workspace root; workers + infra on effect@4 beta; dev: wrangler, vitest
+└── package.json                     # Workspace root; workers + infra on effect 4.2.1 / hono 5; dev: wrangler, vitest
 ```
 
 > **One Effect runtime, one workspace.** All of `cloudflare/` (workers,
-> `hono`, and the Alchemy composition root) runs on `effect@4.0.0-beta.105`.
-> Alchemy v2 (`alchemy@2.0.0-beta.64`) requires the Effect 4 runtime
-> (`peerDependencies effect ">=4.0.0-beta.100 || >=4.0.0"`). The workers and
-> `infra/` are pinned to the same `4.0.0-beta.105` line, so a single `bun
-> install` at `cloudflare/` resolves one Effect tree for the whole
-> subproject. The worker `main` entries (`../workers/...`) are bundled by
-> Alchemy with a resolver rooted at the entry file.
+> `hono@5.0.3`, and the Alchemy composition root) runs on `effect@4.2.1`.
+> Alchemy v2 (`alchemy@2.0.0-beta.88` and `@alchemy.run/cloudflare@2.0.0-beta.88`)
+> peers on `effect "~4.2.0"`. The workers and `infra/` are pinned to the same
+> `4.2.1` line, so a single `bun install` at `cloudflare/` resolves one Effect
+> tree for the whole subproject. Worker entries are prebuilt with esbuild and
+> uploaded as-is (`bundle: false`).
 
 ## Live Deployment (Production)
 
@@ -47,7 +46,7 @@ cloudflare/
 
 ## Deploying via Alchemy
 
-Infrastructure is declared in TypeScript in `cloudflare/infra/alchemy.run.ts` (Alchemy v2, "Infrastructure-as-Effects"). One typed program declares both Workers plus the D1 / KV / R2 / Vectorize resources they bind, replacing the old `wrangler.toml` / `wrangler.telegram.toml` pipeline (both files are deleted). `wrangler` stays a devDependency of the workspace root only for the vitest-pool-workers test suite and the out-of-band release R2 writes; the Alchemy CLI ships in the `infra/` workspace package as the exact-pinned dependency `alchemy@2.0.0-beta.64` (with the Effect-4 runtime its peers require — see the workspace note above).
+Infrastructure is declared in TypeScript in `cloudflare/infra/alchemy.run.ts` (Alchemy v2, "Infrastructure-as-Effects"). One typed program declares both Workers plus the D1 / KV / R2 / Vectorize resources. `wrangler` stays a devDependency of the workspace root only for the vitest-pool-workers test suite and the out-of-band release R2 writes; the Alchemy CLI ships in the `infra/` workspace package as the exact-pinned dependencies `alchemy@2.0.0-beta.88` and `@alchemy.run/cloudflare@2.0.0-beta.88` (with the Effect 4.2.1 runtime its peers require — see the workspace note above).
 
 `cloudflare/infra/alchemy.run.ts` is the source of truth when this document and the code disagree. The docs it is grounded on:
 
@@ -62,13 +61,13 @@ Infrastructure is declared in TypeScript in `cloudflare/infra/alchemy.run.ts` (A
 
 The stack adopts pre-existing resources by their exact physical name on first deploy — no data migration, no new IDs — and creates any that do not exist yet.
 
-| Binding   | Resource | Physical name  | ID / config                                 |
-| --------- | -------- | -------------- | ------------------------------------------- |
-| `DB`      | D1       | `prism-db`     | `0657c2b3-fdea-4b33-b11b-8d0a7b27cbc8`      |
-| `CACHE`   | KV       | `prism-cache`  | `78d7fb5d3fab494dbc8f2940e524f22d`          |
-| `BACKUPS` | R2       | `prism-backups`|                                             |
-| `TELEMETRY_ARCHIVE` | R2 | `prism-telemetry` | Deduplicated error summaries — **created by the stack** if absent |
-| `MEMORY`  | Vectorize| `prism-memory` | 384 dimensions, cosine                      |
+| Binding | Resource | Physical name | ID / config |
+| ------- | -------- | ------------- | ----------- |
+| `DB` | D1 | `prism-db` | `0657c2b3-fdea-4b33-b11b-8d0a7b27cbc8` |
+| `CACHE` | KV | `prism-cache` | `78d7fb5d3fab494dbc8f2940e524f22d` |
+| `TELEMETRY_ARCHIVE` | R2 | `prism-telemetry` | Deduplicated error summaries — API Worker binding; **created by the stack** if absent |
+| — (not bound) | R2 | `prism-backups` | Release/canary bundles written out-of-band; adopted/managed only, never bound to a Worker |
+| — (not bound) | Vectorize | `prism-memory` | 384 dimensions, cosine; adopted/managed only, never bound to a Worker |
 
 Physical identity comes from these names, so the `prod` stage never renames anything; the stage only scopes the Alchemy state keyspace. Data resources adopt implicitly. The two WORKERS adopt explicitly: workers carry ownership tags, and these were created by wrangler (unowned), so the deploy scripts run with `--adopt` — a one-time takeover that tags them for this stack, and a no-op on every later deploy for resources the stack already owns.
 
@@ -78,7 +77,7 @@ Physical identity comes from these names, so the `prod` stage never renames anyt
 
 > **Never change a resource `name` / `title` in `alchemy.run.ts`.** The same goes for the D1 `jurisdiction` / location hint and the Vectorize `dimensions` / `metric`. All of them are creation-immutable, and editing any one breaks adoption and plans a **destructive REPLACE** (drop + recreate) of a production resource.
 >
-> The `prism-backups` R2 bucket is also written out-of-band by `release.yml` / `ci.yml` (`wrangler r2 object put`). It is declared here only so the `BACKUPS` binding exists. **Never run `alchemy destroy` against it.**
+> The `prism-backups` R2 bucket is also written out-of-band by `release.yml` / `ci.yml` (`wrangler r2 object put`). It stays declared only so the adopted bucket remains under stack management; no Worker binds it. The `prism-memory` Vectorize index is likewise declared only to keep the adopted index under management. **Never run `alchemy destroy` against either resource.**
 
 ### One-time bootstrap (before the first CI deploy)
 
@@ -97,9 +96,9 @@ Afterwards CI (`CI=true`, set automatically by GitHub Actions) resolves state-st
 
 Workers are built with **esbuild** before every deploy (`bun run build:workers` — the root `deploy` script chains it), producing one runtime-ready ESM module each under `cloudflare/dist/`. Alchemy uploads these with `bundle: false` (Wrangler's `no_bundle` contract: byte-for-byte, no rolldown, no transformation). This is deliberate: alchemy's beta rolldown pipeline produced successful-looking uploads whose bundles had the Hono route registrations stripped — deployed workers answered `404 Not Found` on every path. esbuild reproduces the wrangler-era bundling that served production.
 
-### Worker secrets (no longer `wrangler secret put`)
+### Worker secrets (Alchemy-managed)
 
-Worker secrets are declared as `Config.redacted("<NAME>")` in `alchemy.run.ts`. They resolve from environment variables **at deploy time** and are uploaded to the workers as `secret_text`. There is no separate secret-setting step. In CI they come from GitHub repo secrets (checklist under CI/CD below); for a manual local deploy, export the env vars in your shell first.
+Worker secrets are declared as `Config.Redacted("<NAME>")` in `alchemy.run.ts`. They resolve from environment variables **at deploy time** and are uploaded to the workers as `secret_text`. There is no separate secret-setting step. In CI they come from GitHub repo secrets (checklist under CI/CD below); for a manual local deploy, export the env vars in your shell first.
 
 The bot↔API contract is unchanged:
 
@@ -116,7 +115,7 @@ Alchemy applies `cloudflare/migrations/*.sql` on every deploy, using the wrangle
 ```bash
 git clone https://github.com/irfndi/prism-liquidity-agent.git
 cd prism-liquidity-agent/cloudflare
-bun install                        # workspace install: workers + infra (effect@4 beta)
+bun install                        # workspace install: workers + infra (effect 4.2.1)
 
 # Secrets resolve from env at deploy time (see above):
 export TELEGRAM_BOT_TOKEN=...
@@ -208,15 +207,15 @@ replies.
 
 ## Bindings
 
-- **DB** (D1): `prism-db` — accounts, feedback, errors, installs, audit summaries, and trading metadata
-- **CACHE** (KV): `prism-cache` — rate limits, session cache
-- **BACKUPS** (R2): `prism-backups` — database backups
-- **TELEMETRY_ARCHIVE** (R2): `prism-telemetry` — latest deduplicated error summaries
-- **MEMORY** (Vectorize): `prism-memory` — embeddings (384d, cosine)
+Least-privilege bindings per Worker:
+
+- **API worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`), **TELEMETRY_ARCHIVE** (R2, `prism-telemetry`: latest deduplicated error summaries)
+- **Telegram bot worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`), plus the `API_SERVICE` binding to the API worker
+- The adopted `prism-backups` R2 bucket and `prism-memory` Vectorize index stay declared for stack management but are **not bound** to either Worker.
 
 ## Observability
 
-Both workers have logs enabled (`invocation_logs: true`, `persist: true`). View logs with:
+Both workers run with Workers Observability enabled in `cloudflare/infra/alchemy.run.ts`: logs are on with full sampling (`headSamplingRate: 1`, persisted, invocation logs) and traces are on with 10% head sampling (`headSamplingRate: 0.1`, persisted). Runtime logs are emitted as structured JSON (`console.error(JSON.stringify({...}))`) and fetch error logs redact URLs, bearer tokens, and API/bot tokens before logging. View logs with:
 
 ```bash
 # Live tail
@@ -230,8 +229,9 @@ wrangler tail prism-telegram-bot
 Client errors are summarized in D1 by user and normalized error fingerprint;
 the summary tracks first seen, last seen, and occurrence count. The latest
 sanitized summary for each fingerprint is mirrored to the `prism-telemetry`
-R2 bucket under `telemetry/errors/`. Retries with the same report ID are
-idempotent and do not increment the occurrence count.
+R2 bucket (`TELEMETRY_ARCHIVE` binding) under `telemetry/errors/`. Retries
+with the same report ID are idempotent and do not increment the occurrence
+count.
 
 ## Testing
 
@@ -303,7 +303,7 @@ The GitHub Actions workflow at `.github/workflows/deploy-cloudflare.yml` runs on
 | --------------------------- | ------------ | ------------------------------------------------------------------------- |
 | `CLOUDFLARE_API_TOKEN`      | Existing     | Cloudflare API token (Workers, D1, KV, R2, Vectorize write); also Alchemy auth + remote state store |
 | `CLOUDFLARE_ACCOUNT_ID`     | Existing     | `a37da71c38a2f7ab732057d87d5d0f6e`                                        |
-| `TELEGRAM_BOT_TOKEN`        | **NEW**      | @BotFather token (both workers)                                           |
+| `TELEGRAM_BOT_TOKEN`        | **NEW**      | @BotFather token (telegram-bot worker only)                               |
 | `TELEGRAM_WEBHOOK_SECRET`   | **NEW**      | Telegram `setWebhook` secret_token (bot worker)                           |
 | `BOT_API_SECRET`            | **NEW**      | Shared bot↔API secret; one value, set on both workers                     |
 | `ADMIN_API_KEY`             | **NEW**      | Admin endpoints, e.g. `/v1/audit` (API worker)                            |
@@ -366,12 +366,12 @@ wrangler kv namespace list
 
 Declared as literal strings in each worker's `env: {}` block in `alchemy.run.ts` (there is no toml `[vars]` section anymore):
 
-| Variable               | Default                                                 | Description                    |
-| ---------------------- | ------------------------------------------------------- | ------------------------------ |
-| `ENVIRONMENT`          | `production`                                            | Environment name               |
-| `TELEGRAM_WEBHOOK_URL` | `https://prism-telegram-bot.irfndi.workers.dev/webhook` | Webhook URL                    |
-| `TELEGRAM_BOT_URL`     | `https://prism-telegram-bot.irfndi.workers.dev`         | Bot worker base URL (alert push) |
-| `API_BASE_URL`         | `https://prism-api.irfndi.workers.dev`                  | API URL (used by Telegram bot) |
+| Variable       | Default                                  | Description |
+| -------------- | ---------------------------------------- | ----------- |
+| `ENVIRONMENT`  | `production`                             | Environment name (API worker) |
+| `API_BASE_URL` | `https://prism-api.irfndi.workers.dev`   | API URL (used by Telegram bot) |
+
+Secrets (`TELEGRAM_BOT_TOKEN` on the bot worker only, `TELEGRAM_WEBHOOK_SECRET`, `BOT_API_SECRET` on both workers, `ADMIN_API_KEY`, and `FEE_WALLET_ADDRESS`) are declared with `Config.Redacted` and resolved from the deploy environment — never literal values in the composition root.
 
 ## Related Documentation
 
