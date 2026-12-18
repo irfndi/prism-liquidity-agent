@@ -2,8 +2,7 @@
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) >= 1.2
-- Node 22+ (runtime)
+- [Bun](https://bun.sh) >= 1.4.0
 
 ## Setup
 
@@ -25,7 +24,7 @@ bun run setup          # interactive .env wizard
 | `bun run format` | oxfmt --write (engine ops bench cli) |
 | `bun run build` | tsdown -> dist/index.mjs |
 | `bun run check:toolchain` | verify coupled pins (effect/tsgo, oxlint band, dlmm SDK, anti-slop bundles) |
-| `bun run verify` | the full gate: toolchain + lint + format + tests + Bend + TLA+ |
+| `bun run verify` | the full gate: toolchain + boundaries + lint + format + docs audit + Lean + tests + Rust host + TLA+ (pure Everystate, no Java) |
 
 ## Project Constraints
 
@@ -35,9 +34,9 @@ bun run setup          # interactive .env wizard
 
 ## Adding a New Service
 
-Engine services follow the Effect-TS `Context.Tag` pattern:
+Engine services follow the Effect-TS `Context.Service` pattern:
 
-1. Define the service API in `engine/services.ts` with a `Context.Tag` class
+1. Define the service API in `engine/services.ts` with a `Context.Service` class
 2. Implement `YourServiceLive` in a new `engine/your-service.ts` returning a `Layer`
 3. Add it to the `Layer.provide(...)` chain in `engine/program.ts` `buildLayer()` and to the `AllServices` union
 4. `yield* YourService` inside the `Effect.gen` block in `program.ts` to consume it

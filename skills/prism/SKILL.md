@@ -1,6 +1,6 @@
 ---
 name: prism
-version: "0.4.0"
+version: "0.7.3"
 description: >
   Operate Prism, an autonomous Solana DLMM liquidity agent for Meteora pools,
   through its CLI-first harness contract (prism propose / approve queue and
@@ -21,11 +21,16 @@ Prism is an autonomous liquidity agent for Solana Meteora DLMM pools. It runs
 locally, makes deterministic rebalancing decisions, and executes in paper mode
 by default (live only with an explicit wallet key and `PAPER_TRADING=false`).
 
-**CLI-first harness contract.** You (the harness) own the loop, context
-compaction, and scheduling. Prism never connects back to you: no prompts, no
-check-ins, no push transports. You drive it one-way through the `prism` CLI
-and the `prism mcp` stdio server. Writes are inert DB queue rows until a
-human approves them and the daemon re-validates them — see Safety below.
+**CLI-first harness contract.** You (the harness) own the outer agent loop,
+context compaction, and external/message scheduling. Prism never connects back
+to you: no prompts, no check-ins, no push transports. You drive it one-way
+through the `prism` CLI and the `prism mcp` stdio server. Writes are inert DB
+queue rows until a human approves them and the daemon re-validates them — see
+Safety below.
+
+The daemon has its own built-in trading scan loop paced by `SCAN_INTERVAL_MS`
+(default 600000 ms = 10 min). "No scheduler" below means no *external* message
+or check-in scheduler — not that the trading agent has no scan loop.
 
 ## When to use
 
@@ -41,7 +46,7 @@ human approves them and the daemon re-validates them — see Safety below.
 Use the supported installer path (works from any shell, including non-TTY agent shells):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | PRISM_SKIP_SETUP=1 bash
+curl -fsSL https://raw.githubusercontent.com/irfandi/prism-liquidity-agent/main/scripts/install.sh | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
 
 # Configure — secrets via env, never argv (argv lands in ps/history):
@@ -66,6 +71,8 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 | `prism dev` | Start the trading agent |
 | `prism backtest --days 7` | Run historical simulation |
 | `prism backtest --source replay --days 7 --pools <addr>` | Replay on-chain snapshots |
+| `prism portfolio` | Open positions and PnL summary |
+| `prism config profile <path.toml>` | Install a strategy profile into `config.toml` |
 | `prism wallet show` | Print wallet public key (stdout = pubkey only) |
 | `prism doctor` | Config/RPC/wallet health checks (exit 1 on FAIL) |
 | `prism update --check-only --json` | Machine-readable update check |
@@ -125,8 +132,9 @@ re-validates from scratch, in order:
    and per-pool allocation.
 4. Rebalance range gate: integer bins within `MAX_REBALANCE_RANGE_BINS`,
    containing the active bin when known.
-5. Position targeting: explicit id, deterministic target, or the pool's
-   single position — otherwise fail closed.
+5. Position targeting: explicit position id, deterministic target, or the
+   pool's only position — otherwise fail closed when ambiguous. A pool may
+   hold up to `MAX_POSITIONS_PER_POOL` positions (default 2).
 6. Hard floors for proposal-applied ENTERs (fee/IL, drift, launch drift) —
    any hit forces HOLD. Then the unchanged `risk.evaluate` chain runs.
 
@@ -158,47 +166,86 @@ There is **no approve tool** by design. The read-only HTTP API
 
 ## Decision flow
 
-For each pool on each scan cycle:
+For each pool in the active scan set (watchlist ∪ market-scan top-K ∪ eligible
+candidates ∪ launch/fallen-angel/support-range pools ∪ held-position pools;
+held pools scan first) on each scan cycle:
 
-1. Fetch pool state and bin array from Meteora via RPC.
-2. Compute metrics: fee/IL ratio, volume authenticity, bin utilization, TVL velocity.
-3. Apply decision rules in order:
-   - EXIT — TVL drop, stop-loss, trailing-stop, high volatility, low volume auth.
-   - REBALANCE — drift > 60%, OOR grace expired, net benefit positive.
-   - HOLD — existing position with healthy fee/IL ratio.
-   - ENTER — new pool, strict thresholds (fee/IL > 1.8, auth > 0.8, util > 0.4).
-4. In `supervised` mode, resolve the latest approved queued proposal for the pool (if any) and validate it (see Safety order).
-5. Run risk gates: confidence, max positions, allocation cap, paper validation.
-6. Execute in paper or live mode.
+1. Fetch pool state and bin array from Meteora via RPC, then resolve
+   TVL/volume/fees through the four-tier stats pipeline (datapi → dexscreener
+   → geckoterminal → heuristic). Measured fees are datapi-only; modeled
+   gecko/heuristic fees never vote in gates or fee accrual.
+2. Safety-screen early rejects (blacklist/freeze/token-risk) and compute
+   metrics: fee/IL ratio, volume authenticity, bin utilization, TVL velocity.
+   Unknown metrics are explicit flags: they skip applicable gates with a
+   warning and block ENTER (fail-closed).
+3. Apply decision rules per held position in order: EXIT → REBALANCE → HOLD,
+   then at most one ENTER per pool-cycle (a pool may hold up to
+   `MAX_POSITIONS_PER_POOL` positions, default 2). A pool that exited a
+   position this cycle never re-enters in the same pass.
+4. Lanes: **normal** (default), **launch/runner**
+   (`LAUNCH_SCAN_ENABLED`, `MARKET_SCAN_RUNNER_ENABLED`), **hot-window**
+   (`HOT_WINDOW_ENABLED`), **fallen-angel** (`FALLEN_ANGEL_ENABLED`;
+   TP-ladder + invalidation stop), **support-range** (`SUPPORT_RANGE_ENABLED`;
+   paper-only asymmetric normal-lane range), **TP-ladder / take-profit**
+   (`TAKE_PROFIT_ENABLED`, `TP_REARM_ENABLED`) and the **expected-profit**
+   ENTER gate (`EXPECTED_PROFIT_MIN_NET_USD`, `EXPECTED_PROFIT_HOLDING_MS`).
+   See [references/decision-rules.md](references/decision-rules.md) and the
+   shipped profiles under `profiles/`.
+5. In `supervised` mode, resolve the latest approved queued proposal for the
+   pool (if any) and validate it (see Safety order).
+6. Run risk gates: confidence, rolling PnL halt, per-pool position cap,
+   portfolio drawdown, stop-loss, per-pool allocation/size, rebalance range.
+7. Execute in paper or live mode; record audit and snapshot.
 
 ## Key metrics
 
-- **feeIlRatio**: Fees earned vs impermanent loss. Target > 1.2 to hold, > 1.8 to enter.
-- **volumeAuthenticity**: 0–1 score filtering wash-traded volume. Skip below 0.7.
-- **binUtilization**: Active bins / total bins. Skip below 0.3.
-- **tvlVelocity**: Recent TVL change. EXIT if drop exceeds 30%.
+- **feeIlRatio**: Fees earned vs impermanent loss. Target > 1.2 to hold,
+  > 1.8 for a normal ENTER candidate (hard floor `MIN_FEE_IL_RATIO` default
+  1.2; candidate gate ×1.5). Measured datapi fees only — modeled fees are
+  excluded and unknown fees skip the check.
+- **volumeAuthenticity**: 0–1 score filtering wash-traded volume. Pre-filter
+  skip below 0.7 (`VOLUME_AUTH_THRESHOLD`); ENTER candidate requires > 0.8.
+- **binUtilization**: Active-bin utilization. Pre-filter skip below 0.3
+  (`MIN_BIN_UTILIZATION`); ENTER candidate requires > 0.4; unknown (no
+  stocked bins) reports unknown.
+- **tvlVelocity**: Recent TVL change. EXIT if drop exceeds
+  `TVL_DROP_EXIT_PCT` (default 30%).
 
 ## Risk gates
 
+- EXIT is always approved first (capital protection beats confidence); HOLD
+  executes nothing and skips risk evaluation.
 - Confidence below `CONFIDENCE_THRESHOLD` (default 0.65) → reject.
-- Max open positions reached → reject ENTER.
-- Per-pool allocation > `MAX_PER_POOL_ALLOCATION_PCT` (default 40%) → cap.
-- Portfolio drawdown > 10% → pause new entries.
-- Stop-loss `STOP_LOSS_PCT` (default 15%) triggered → EXIT.
-- Trailing stop `TRAILING_STOP_PCT` (default 10%) from peak → EXIT.
+- Rolling realized-PnL halt (`REALIZED_PNL_HALT_ENABLED`) → pause new ENTERs
+  across every lane.
+- Max open positions (`MAX_OPEN_POSITIONS`) or per-pool position cap
+  (`MAX_POSITIONS_PER_POOL`, default 2) reached → reject ENTER.
+- Per-pool aggregate allocation > `MAX_PER_POOL_ALLOCATION_PCT` (default 40%)
+  → cap/reject.
+- Portfolio drawdown > 10% → pause new entries (daily drawdown pause is
+  separate via `MAX_DAILY_DRAWDOWN_PCT`).
+- Stop-loss `STOP_LOSS_PCT` (default 15%) blocks HOLD/REBALANCE below the
+  threshold; trailing stop `TRAILING_STOP_PCT` (default 10%) from the equity
+  peak (`TRAILING_STOP_CONFIRM_CYCLES`; launch-mode exempt).
 
 ## Messaging apps (Telegram, WhatsApp, Discord, Slack)
 
-Prism does not send messages directly. Your harness owns the messaging
-channel and forwards summaries. Use `prism status --message` to get a short
-markdown summary formatted for messaging apps. Schedule it yourself
-(cron/heartbeat) — Prism has no scheduler and no check-in transport.
+Prism does not push summaries to messaging apps. Your harness owns the
+messaging channel and forwards them: use `prism status --message` to get a
+short markdown summary formatted for messaging apps, and schedule it yourself
+(cron/heartbeat). Prism has no external message scheduler and no check-in
+transport — its only scheduler is the built-in trading scan loop
+(`SCAN_INTERVAL_MS`). Optional proactive Telegram alerts are a separate
+opt-in cloud feature gated by `ALERTS_ENABLED`; they are not a chat summary
+channel.
 
 ## Files
 
-- [references/decision-rules.md](references/decision-rules.md) — Full decision logic.
+- [references/decision-rules.md](references/decision-rules.md) — Decision logic, current lanes, and supervised proposal rules.
 - [references/meteora-dlmm.md](references/meteora-dlmm.md) — Meteora DLMM concepts.
-- [references/env-vars.md](references/env-vars.md) — Environment variable reference.
+- [references/env-vars.md](references/env-vars.md) — Common environment variables (full reference: `docs/environment.md`).
 - [references/agent-harness.md](references/agent-harness.md) — Proposal queue, modes, MCP tools, safety order.
 - [scripts/prism-status.sh](scripts/prism-status.sh) — Helper to fetch status JSON.
 - [scripts/prism-checkin.sh](scripts/prism-checkin.sh) — Helper to fetch the chat-ready status summary.
+- Repo truth: `docs/environment.md` (human env reference) and
+  `engine/config-service.ts` (canonical defaults/validation).

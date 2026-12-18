@@ -10,12 +10,17 @@
  *   - repo paths mentioned in backticks exist
  *   - `bun run <script>` commands exist in package.json
  *   - environment variables mentioned in backticks are read somewhere in the
- *     source tree (or are explicitly external: OS/CI/Cloudflare/Telegram)
+ *     source tree (whole-token match, or explicitly external:
+ *     OS/CI/Cloudflare/Telegram)
  *   - `prism <command>` / `prism <command> <subcommand>` tokens in code spans
  *     and fenced blocks name commands that exist in cli/*.ts
  *   - numeric values in `.env.example` match the `validatedNumber` defaults
  *     in engine/config-service.ts for keys present in both
- *   - one source of truth for root instructions (CLAUDE.md -> AGENTS.md)
+ *   - one source of truth for root instructions (CLAUDE.md and GEMINI.md are
+ *     relative symlinks to AGENTS.md)
+ *   - active docs (AGENTS.md, skills/**, docs/*.md) do not reference removed
+ *     Effect v3 APIs (Context.Tag, Effect.catchAll, Effect.catchAllCause);
+ *     historical docs/plan/** and docs/superpowers/** records are exempt
  *   - no two agent docs ship byte-identical content under different names
  *
  * Usage:
@@ -66,7 +71,10 @@ const hasPrefix = (prefixes: readonly string[]) => (path: string) =>
   prefixes.some((prefix) => path.startsWith(prefix));
 
 const KIND_RULES: ReadonlyArray<readonly [(path: string) => boolean, DocKind]> = [
-  [(path) => path === "AGENTS.md" || path === "CLAUDE.md", "agent-instructions"],
+  [
+    (path) => path === "AGENTS.md" || path === "CLAUDE.md" || path === "GEMINI.md",
+    "agent-instructions",
+  ],
   [hasPrefix(["skills/", ".agents/", ".opencode/", "marketplaces/"]), "skill"],
   [(path) => path === "CHANGELOG.md", "history"],
   [hasPrefix(["docs/plan/", "docs/plans/", "docs/superpowers/"]), "design-plan"],
@@ -148,7 +156,19 @@ const KNOWN_NONEXISTENT_ENV: ReadonlyMap<string, string> = new Map([
 function repoText(): string {
   const files = execFileSync(
     "git",
-    ["ls-files", "-z", "engine", "cli", "ops", "bench", "scripts", "cloudflare", "native", "types"],
+    [
+      "ls-files",
+      "-z",
+      "engine",
+      "cli",
+      "ops",
+      "bench",
+      "scripts",
+      "cloudflare",
+      "native",
+      "types",
+      "packages",
+    ],
     { encoding: "utf8" },
   )
     .split("\0")
@@ -158,6 +178,7 @@ function repoText(): string {
         // them instead of crashing (their text must not count as evidence).
         existsSync(f) &&
         (f.endsWith(".ts") ||
+          f.endsWith(".tsx") ||
           f.endsWith(".js") ||
           f.endsWith(".mjs") ||
           f.endsWith(".sh") ||
@@ -185,13 +206,22 @@ interface Violation {
 
 const CODE_TOKEN = /`([^`\n]+)`/g;
 
+function escapeRegExp(token: string): string {
+  return token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Whole-token match: `FOO` must not be satisfied by `FOO_BAR` or `X_FOO`. */
+function hasWordToken(text: string, token: string): boolean {
+  return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(token)}(?![A-Za-z0-9_])`).test(text);
+}
+
 /** Repo-relative source paths docs name in backticks. */
 function pathClaims(text: string): string[] {
   const claims: string[] = [];
   for (const match of text.matchAll(CODE_TOKEN)) {
     const token = (match[1] ?? "").trim();
     if (
-      !/^(engine|cli|ops|bench|scripts|cloudflare|native|docs|skills|marketplaces|packages|mcp-server|types|\.github|\.agents|\.opencode)\/[\w./-]+\.(ts|tsx|js|mjs|md|json|sh|toml|yml|yaml|sql|lean|tla|rs)$/.test(
+      !/^(engine|cli|ops|bench|scripts|cloudflare|native|docs|skills|profiles|marketplaces|packages|mcp-server|types|\.github|\.agents|\.opencode)\/[\w./-]+\.(ts|tsx|js|mjs|md|json|sh|toml|yml|yaml|sql|lean|tla|rs)$/.test(
         token,
       )
     )
@@ -248,7 +278,7 @@ function scriptViolations(doc: string, text: string, base: Set<string>): Violati
 function envViolations(doc: string, text: string, source: string): Violation[] {
   const violations: Violation[] = [];
   for (const name of envClaims(text)) {
-    if (EXTERNAL_ENV.has(name) || KNOWN_NONEXISTENT_ENV.has(name) || source.includes(name))
+    if (EXTERNAL_ENV.has(name) || KNOWN_NONEXISTENT_ENV.has(name) || hasWordToken(source, name))
       continue;
     violations.push({ doc, claim: name, reason: "env var never referenced in source" });
   }
@@ -271,16 +301,49 @@ function entryViolations(entry: DocEntry, source: string, tree: CommandTree): Vi
 }
 
 function symlinkViolations(): Violation[] {
-  if (!existsSync("CLAUDE.md")) return [];
-  const stat = lstatSync("CLAUDE.md");
-  if (stat.isSymbolicLink() && readlinkSync("CLAUDE.md") === "AGENTS.md") return [];
-  return [
-    {
-      doc: "CLAUDE.md",
-      claim: "CLAUDE.md",
+  const violations: Violation[] = [];
+  for (const name of ["CLAUDE.md", "GEMINI.md"]) {
+    let isCorrectSymlink = false;
+    try {
+      isCorrectSymlink = lstatSync(name).isSymbolicLink() && readlinkSync(name) === "AGENTS.md";
+    } catch {
+      isCorrectSymlink = false;
+    }
+    if (isCorrectSymlink) continue;
+    violations.push({
+      doc: name,
+      claim: name,
       reason: "must be a symlink to AGENTS.md (single source)",
-    },
-  ];
+    });
+  }
+  return violations;
+}
+
+const REMOVED_EFFECT_V3_API: ReadonlyArray<readonly [string, string]> = [
+  ["Context.Tag", "Context.Service"],
+  ["Effect.catchAll", "Effect.catch"],
+  ["Effect.catchAllCause", "Effect.catchCause"],
+];
+
+function isActiveEffectDoc(path: string): boolean {
+  return path === "AGENTS.md" || path.startsWith("skills/") || /^docs\/[^/]+\.md$/.test(path);
+}
+
+function effectV3Violations(entries: DocEntry[]): Violation[] {
+  const violations: Violation[] = [];
+  for (const entry of entries) {
+    if (!isActiveEffectDoc(entry.path)) continue;
+    const text = readFileSync(entry.path, "utf8");
+    for (const [token, replacement] of REMOVED_EFFECT_V3_API) {
+      if (!hasWordToken(text, token)) continue;
+      violations.push({
+        doc: entry.path,
+        claim: token,
+        reason: `removed Effect v3 API — use ${replacement} (Effect v4.2.1)`,
+      });
+    }
+  }
+  return violations;
 }
 
 function duplicateViolations(entries: DocEntry[]): Violation[] {
@@ -321,7 +384,7 @@ function envExampleViolations(source: string): Violation[] {
       continue;
     }
     seen.add(name);
-    if (EXTERNAL_ENV.has(name) || source.includes(name)) continue;
+    if (EXTERNAL_ENV.has(name) || hasWordToken(source, name)) continue;
     violations.push({
       doc: ".env.example",
       claim: name,
@@ -592,14 +655,14 @@ function configCompletenessViolations(): Violation[] {
   const exampleText = existsSync(".env.example") ? readFileSync(".env.example", "utf8") : "";
   for (const name of [...configServiceEnvNames()].sort()) {
     if (CONFIG_DOC_ALLOWLIST.has(name)) continue;
-    if (!docText.includes(name)) {
+    if (!hasWordToken(docText, name)) {
       violations.push({
         doc: "docs/environment.md",
         claim: name,
         reason: "config-service env var missing from docs/environment.md",
       });
     }
-    if (!exampleText.includes(name)) {
+    if (!hasWordToken(exampleText, name)) {
       violations.push({
         doc: ".env.example",
         claim: name,
@@ -1160,6 +1223,7 @@ function checkDocs(entries: DocEntry[]): Violation[] {
   return [
     ...entries.flatMap((entry) => entryViolations(entry, source, tree)),
     ...symlinkViolations(),
+    ...effectV3Violations(entries),
     ...duplicateViolations(entries),
     ...envExampleViolations(source),
     ...envExampleValueViolations(),

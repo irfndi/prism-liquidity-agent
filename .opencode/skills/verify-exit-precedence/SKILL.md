@@ -16,7 +16,7 @@ wallet bleeds with no way out.
 
 A refactor that moves any gate above the EXIT branch (or adds a new gate before
 it) silently blocks every loss-cut. Nothing crashes. The agent keeps holding
-through drawdowns, `[rolling-pnl-halt]` and `POOL_PNL_KILL_SWITCH` never see the
+through drawdowns, `[rolling-pnl-halt]` and `POOL_PNL_KILL_SWITCH_ENABLED` never see the
 exit, and the position rides to zero. This is the failure that already cost the
 project 67% of its capital, so it is checked on every change that touches the
 gate chain.

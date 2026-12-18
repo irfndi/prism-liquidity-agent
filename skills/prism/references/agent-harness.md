@@ -71,7 +71,9 @@ Read-only HTTP fallback (`AGENT_HTTP_PORT`, loopback, GET-only):
 2. Confidence floor (`AGENT_PROPOSAL_MIN_CONFIDENCE`, default 0.65).
 3. Sizing caps (proposal cap vs per-pool allocation, stricter wins).
 4. Rebalance range gate (integer bins, max width, contains active bin).
-5. Position targeting (explicit/deterministic/single — else fail closed).
+5. Position targeting (explicit position id, deterministic target, or the
+   pool's only position — else fail closed when ambiguous; a pool may hold up
+   to `MAX_POSITIONS_PER_POOL` positions).
 6. Hard floors for proposal ENTERs (fee/IL, drift, launch drift → HOLD),
    then the unchanged `risk.evaluate` chain.
 
