@@ -1,10 +1,17 @@
 # AGENTS.md
 
-Notes for AI agent harnesses (any CLI/MCP-capable harness: OpenCode, pi, Claude Code, OpenClaw, Hermes, acpx, custom agents) and OpenCode sessions working in `prism-liquidity-agent`. Read this before editing — several older docs (`README.md`, `CLAUDE.md`, `ARCHITECTURE.md`) describe stale designs (in-process MCP hot path, Chroma, sync advisor transports, etc.). The current code is the source of truth.
+Notes for AI agent harnesses (any CLI/MCP-capable harness: OpenCode, pi, Claude Code, Gemini CLI, OpenClaw, Hermes, acpx, custom agents) and OpenCode sessions working in `prism-liquidity-agent`. Read this before editing — several older docs (`README.md`, `ARCHITECTURE.md`) describe stale designs (in-process MCP hot path, Chroma, sync advisor transports, etc.). `CLAUDE.md` and `GEMINI.md` are relative symlinks to this file; the current code is the source of truth.
+
+## Start here
+
+- Operating Prism (skill): `skills/prism/SKILL.md` (also linked at `.agents/skills/prism`).
+- Machine-readable index: `llms.txt`.
+- Harness transports (CLI proposal queue / MCP / read-only HTTP): `docs/agent-harness.md`.
+- Config truth: `engine/config-service.ts`; human reference: `docs/environment.md`.
 
 ## TL;DR for agent harnesses
 
-You do **not** need to deploy Cloudflare resources — API/Telegram Workers are undeployed (manual-only, no auto deploy). D1/KV/R2/Vectorize **data stays** until exported and verified. You **do** need a Helius API key.
+You do **not** need to deploy Cloudflare resources — API/Telegram Workers are undeployed (manual-only, no auto deploy). D1/KV/R2/Vectorize **data stays** until exported and verified. A Helius API key is optional (any Solana RPC works; keyless public RPC is the default), but recommended for rate limits.
 
 ```bash
 git clone https://github.com/irfndi/prism-liquidity-agent.git
@@ -15,8 +22,9 @@ bun install
 # Setup and dev work without it (local-first).
 # prism register
 
-# Required — writes .env and configures the agent
-prism setup --non-interactive --helius-key=$HELIUS_KEY
+# Required — writes .env and configures the agent (secrets via env, never argv)
+SOLANA_RPC_URL=... prism setup --non-interactive
+# or: HELIUS_API_KEY=... prism setup --non-interactive
 
 # Start paper trading
 prism dev
@@ -32,7 +40,7 @@ Design of record: `docs/plan/2026-09-18-rust-bend-hybrid.md` (+ follow-ups in `d
 
 - **Rust host + Lean kernels + temporary TS engine** — TS (`engine/`, `cli/`, `bench/`) stays source of truth until parity is green. **No Cloudflare** compute; local-first product path.
 - **Local-first setup**: no register/cloud account required; Helius key (+ optional System One / Cloudflare credentials) in `.env`.
-- **Lean workflow**: encode invariants as theorems in `native/lean/PrismFormal/Laws.lean` over kernels in `native/lean/PrismFormal/Kernels.lean`, run `lake build` (in `native/lean`) before commit; the compiled `prism-kernels` exe is the probe surface prismd + parity tests shell.
+- **Lean workflow**: encode invariants as theorems in `native/lean/PrismFormal/Laws.lean` over kernels in `native/lean/PrismFormal/Kernels.lean`, and run `bun run verify:lean` before commit (drives `lake build` in `native/lean`; zero `sorry`); the compiled `prism-kernels` exe is the probe surface prismd + parity tests shell. TLA+ verification is pure Everystate with ZERO Java (`bun run verify:tla`; no JDK, no mutable jar download). Maintain the pstack `.opencode/skills/verify-*` skills alongside any guarded change (see Testing).
 - **System One (Clef-2) is soft-only**: calibrated probabilistic judgments via the Cloudflare Workers AI REST endpoint called directly from the local process (no Worker deployment); shadow-only by default, deepen only on measured expectancy lift — vendor benchmarks are not proof; never drives ENTER/EXIT and never overrides hard EXITs/LAWS (the one paper-only soft gate is the stress halve, see System One below).
 - **Box ops**: one binary, many profiles (`~/.config/prism-*`); measure CPU/RSS after every deploy.
 - **Cloudflare data (D1/KV/R2/Vectorize) stays** until exported and verified — never destroy in this wave.
@@ -47,7 +55,12 @@ bun install
 bun run lint          # tsc --noEmit + oxlint
 bun run format        # oxfmt --write
 bun run test          # vitest (REQUIRES Bun)
-bun run verify        # full gate: toolchain, lint, format, Lean proofs, tests, TLA+
+bun run test:tear     # deterministic @anomaly/tear simulations
+bun run test:mutation # curated mutation smoke gate (weekly + on-demand)
+bun run docs:audit    # agent-facing doc claims vs repo truth
+bun run verify:lean   # Lean 4 kernels + proofs (lake build)
+bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
+bun run verify        # full gate: toolchain, boundaries, lint/format/docs, Lean, tests, Rust, TLA+
 ```
 
 `bun run dev` routes through the CLI (`cli/index.ts dev`, watch mode).
@@ -81,11 +94,11 @@ workflow cannot publish), creates tags, or deploys. Policy and procedure:
 
 ### Effect-TS service wiring
 
-All engine side effects are exposed through `Context.Tag` services defined in `engine/services.ts`.
+All engine side effects are exposed through `Context.Service` services defined in `engine/services.ts`.
 
 To add a service:
 
-1. Define the API in `engine/services.ts` as a `Context.Tag` class.
+1. Define the API in `engine/services.ts` as a `Context.Service` class.
 2. Implement `YourServiceLive` in a new `engine/your-service.ts` returning a `Layer`.
 3. Add it to the `AllServices` union and to the `Layer.merge` chain in `engine/program.ts` `buildLayer()`.
 4. Consume it with `yield* YourService` inside the `Effect.gen` block.
@@ -94,7 +107,7 @@ Do not import service implementations directly in program logic. `Layer.provide`
 
 ### Decision loop (per cycle, per pool)
 
-1. `adapter.getPoolState` + `adapter.getBinArray` fetch on-chain data (real per-bin reserves via `dlmm.getBinsAroundActiveBin`). Pool tvl/volume/fees are then resolved through a **four-tier source pipeline** and tagged with the winning `statsSource`: **(1) datapi** — `meteoraDatapi.getPoolData` overlays real TVL/volume/fees from the Meteora Data API (`statsSource: "datapi"`; the ONLY source of safety signals — blacklist/freeze/verified/farm); **(2) dexscreener** — when datapi returns null and `DEXSCREENER_ENABLED !== false`, `getDexscreenerPoolStats` overlays real 24h volume (`volume.h24`) and liquidity TVL (`liquidity.usd`) from DexScreener's keyless public API (`statsSource: "geckoterminal"`, the shared measured-secondary tag); **(3) geckoterminal** — when datapi and dexscreener return null and `GECKO_TERMINAL_ENABLED !== false`, `getGeckoPoolStats` overlays real 24h volume (`volume_usd.h24`) and reserve TVL (`reserve_in_usd`) from GeckoTerminal's keyless public API (`statsSource: "geckoterminal"`); **(4) heuristic** — the adapter's `tvlUsd × modeled-turnover` fabrication (`statsSource: "heuristic"`), the last-resort safety net for total API outage. Any tier that 404s/429s/times out/fails-to-parse falls through to the next (gecko returns null on every failure, one warning per fetch). GeckoTerminal's own `pool_fee_percentage` is **null for every concentrated-liquidity pool** (live-verified 2026-07-22 across meteora/orca/raydium-clmm/pancake/raydium-v4), so gecko `fees24hUsd = realVolume × baseFeeRate` where `baseFeeRate = 0.0025 + binStep/1e4` is the pool's binStep-derived base fee (the same model the adapter uses) applied to REAL volume. Gecko stats are therefore a measured volume/TVL overlay with a MODELED fee: `hasMeasuredVolume(metrics)` treats gecko as real, but `hasMeasuredFees(metrics)` stays false and every fee/IL consumer skips the modeled ratio — see step 3 for the full known-flag split and the modeled-ratio exclusion from every ENTER gate. Data-API-exclusive safety signals stay null under either secondary source and the screener's fail-open null handling is unaffected. DexScreener and gecko are consumed through their Effect `Context.Tag` services (thin live layers wrapping the HTTP clients) symmetric with `meteoraDatapi`, with request pacing and provider breakers kept at the HTTP-client layer.
+1. `adapter.getPoolState` + `adapter.getBinArray` fetch on-chain data (real per-bin reserves via `dlmm.getBinsAroundActiveBin`). Pool tvl/volume/fees are then resolved through a **four-tier source pipeline** and tagged with the winning `statsSource`: **(1) datapi** — `meteoraDatapi.getPoolData` overlays real TVL/volume/fees from the Meteora Data API (`statsSource: "datapi"`; the ONLY source of safety signals — blacklist/freeze/verified/farm); **(2) dexscreener** — when datapi returns null and `DEXSCREENER_ENABLED !== false`, `getDexscreenerPoolStats` overlays real 24h volume (`volume.h24`) and liquidity TVL (`liquidity.usd`) from DexScreener's keyless public API (`statsSource: "geckoterminal"`, the shared measured-secondary tag); **(3) geckoterminal** — when datapi and dexscreener return null and `GECKO_TERMINAL_ENABLED !== false`, `getGeckoPoolStats` overlays real 24h volume (`volume_usd.h24`) and reserve TVL (`reserve_in_usd`) from GeckoTerminal's keyless public API (`statsSource: "geckoterminal"`); **(4) heuristic** — the adapter's `tvlUsd × modeled-turnover` fabrication (`statsSource: "heuristic"`), the last-resort safety net for total API outage. Any tier that 404s/429s/times out/fails-to-parse falls through to the next (gecko returns null on every failure, one warning per fetch). GeckoTerminal's own `pool_fee_percentage` is **null for every concentrated-liquidity pool** (live-verified 2026-07-22 across meteora/orca/raydium-clmm/pancake/raydium-v4), so gecko `fees24hUsd = realVolume × baseFeeRate` where `baseFeeRate = 0.0025 + binStep/1e4` is the pool's binStep-derived base fee (the same model the adapter uses) applied to REAL volume. Gecko stats are therefore a measured volume/TVL overlay with a MODELED fee: `hasMeasuredVolume(metrics)` treats gecko as real, but `hasMeasuredFees(metrics)` stays false and every fee/IL consumer skips the modeled ratio — see step 3 for the full known-flag split and the modeled-ratio exclusion from every ENTER gate. Data-API-exclusive safety signals stay null under either secondary source and the screener's fail-open null handling is unaffected. DexScreener and gecko are consumed through their Effect `Context.Service` services (thin live layers wrapping the HTTP clients) symmetric with `meteoraDatapi`, with request pacing and provider breakers kept at the HTTP-client layer.
 2. Safety screening early-rejects the pool with a recorded rejected decision + audit + warning: (a) **Blacklist gates, never exempted** — Data API `is_blacklisted=true` → reject; `blacklist.checkPool` hits the token or deployer blacklist → reject. Both stay fail-closed and are NOT exempted by the stablecoin allowlist or the token-risk overlay (the mint authority from `adapter.getMintAuthorities` doubles as the deployer fallback for `checkPool`). (b) **Freeze gate + stablecoin allowlist** — a leg is freeze-enabled when the Data API reports `freeze_authority_disabled=false` OR the on-chain freeze authority is set; every freeze-enabled leg is **exempt** when its mint is in `STABLECOIN_MINTS` (default USDC `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, USDT `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`, PYUSD `2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo`; `STABLECOIN_MINTS=""` disables the allowlist entirely). (c) **Token-risk overlay for untrusted freeze legs** — an untrusted freeze-enabled leg consults the token-risk overlay (lazy: only when `JUPITER_TOKEN_RISK_ENABLED` and a leg actually needs adjudication): Jupiter `audit.isSus` → reject is checked FIRST, before any exemption (aggregated RugCheck+Blockaid — a Jupiter-flagged token is rejected even if the Data API or Jupiter verifies it elsewhere; GoPlus hard-risk signals (`goPlusHardRisk`, `GOPLUS_TOKEN_RISK_ENABLED`) likewise reject before verified exemptions), then Data API `is_verified` → exempt, Jupiter `isVerified` → pass, unknown → `FREEZE_SMART_SCREENING=true` passes the pool to the quality pipeline (warning memory + audit note) or strict reject otherwise with an actionable config hint. The pool is rejected only when an untrusted leg has freeze enabled and neither the allowlist nor the overlay clears it. Positive signals fail closed; transport/IO errors (blacklist load, RPC metadata fetch, Data API down, token-risk fetch) fail open with a warning and leave the decision unchanged. (d) **Mint-authority runner exemption (AX-R, default off)** — with `MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER=true`, a market-scan runner pool (datapi-measured fee APR ≥ `MARKET_SCAN_RUNNER_MIN_FEE_APR`, persistence-confirmed, not an APR self-outlier) whose live-mint-authority leg has freeze authority disabled and holders ≥ `MARKET_SCAN_MIN_HOLDERS` is exempted from the renounce reject; the launch entry is then clamped to `MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD` (default $25; 0 disables the exemption and rejects instead of clamping) with a `[mint-authority-cap]` audit tag — blacklist/freeze/token-risk gates downstream are unchanged. The renounce reject itself stays market-scan-only, but a runner pool admitted via another managed path carries the same size cap when the exemption conditions hold.
 3. `strategy.computeMetrics` produces pure metrics (fee/IL, volume authenticity, bin utilization, TVL velocity vs the previous `pool_snapshots` row). Metrics whose inputs are unavailable are reported as explicit "unknown" (`hasMeasuredVolume(metrics)` / `hasMeasuredFees(metrics)` / `binUtilizationKnown` on `PoolMetrics`); unknown metrics skip their pre-filter/EXIT gates with a warning and block ENTER (fail-closed), never fabricate 1.0. The known flags SPLIT by what each source actually measures: `hasMeasuredVolume(metrics)` is true exactly when `isMeasuredStatsSource(statsSource)` (datapi OR the shared geckoterminal secondary tag — DexScreener/GeckoTerminal — all publish REAL volume/TVL), but `hasMeasuredFees(metrics)` is **datapi-only**: fees are measured ONLY from the Data API's real per-pool fee data, while secondary-source fees are a binStep base-rate MODEL on real volume (`pool_fee_percentage` is null for every CL pool). Consequently the modeled secondary-source ratio is EXCLUDED from every consumer — the `fee/IL < 0.5` EXIT (which additionally requires `binUtilizationKnown`), the `[fee-il-gate]` hard ENTER floor, the ×1.5 ENTER candidate requirement, the `weightedEntryScore` fee term, paper fee accrual, the paper rebalance benefit estimate, and ENTER/REBALANCE/HOLD confidence (`entryConfidenceForMetrics`/`laneConfidenceFromMetrics` derive unmeasured-fee confidence from known signals — volume authenticity + bin utilization + momentum — never the modeled ratio) all **skip it rather than acting on it** — and under `statsSource: "heuristic"` (fabricated volume AND fees) BOTH flags are false so neither volume nor fee gates act on fabricated numbers — a made-up-low ratio neither forces an exit nor blocks entry. Exclusion, not directional trust: the Data API exposes per-pool `baseFeePct`, so the generic `0.0025 + binStep/1e4` model can OVERSTATE a pool's real base fee — the modeled ratio can OVERSTATE economics — so it gets no vote in EITHER direction. A high-quality secondary-source pool can still ENTER via the volume candidate path on the MEASURED conditions (its volume IS real), with the fee signal absent (neither helps nor hurts). The volume-authenticity fee-rate-band component is skipped when fees are unmeasured (`checkVolumeAuthenticity(pool, feesMeasured = statsSource === "datapi")`): the generic fee model exceeds the 2% upper band for high-binStep pools (binStep > 175) and would otherwise subtract its 0.2 penalty from REAL volume authenticity — so under either secondary source only the real volume/TVL-ratio and low-TVL-wash components score, and the modeled fee rate cannot push a healthy pool under the strict `volumeAuth > 0.8` ENTER gate or into a volume-authenticity EXIT. `binUtilizationKnown` is source-independent (on-chain bins) but requires STOCKED bins: with no stocked bin the IL concentration multiplier falls back to its minimum (1×), so the flag reports unknown rather than a fabricated known-zero. The `[fee-il-gate]` ENTER skip under heuristic does not admit the pool: the volume candidate gate requires `hasMeasuredVolume(metrics)`, so a heuristic pool still cannot enter (it is held, not rejected for a fabricated ratio).
 4. Pre-filter skips pools below `MIN_POOL_TVL_USD`, `VOLUME_AUTH_THRESHOLD` or `MIN_BIN_UTILIZATION`.
@@ -109,7 +122,7 @@ Do not import service implementations directly in program logic. `Layer.provide`
 When `MARKET_SCAN_ENABLED=true`, `WATCHLIST_POOLS` becomes an OPTIONAL manual overlay: the engine continuously scans the Meteora universe and trades the best pools without any whitelist.
 
 - **Universe refresh** (`MARKET_SCAN_REFRESH_INTERVAL_MS`, default 30 min): `adapter.discoverPoolsTopPages` fetches the top-N pages (`MARKET_SCAN_UNIVERSE_PAGES`, default 3) on BOTH axes (TVL-desc + fee/TVL-desc, deduped; `MARKET_SCAN_UNIVERSE_SORT=fee` keeps the single-axis fee fetch) plus, in dual-axis mode, ONE newest-first page (`pool_created_at:desc`, `MARKET_SCAN_UNIVERSE_CREATED_AXIS` default true) so <1h-old pools enter the fetched universe before they rank — in one call, no rotating-page semantics, no 50-row slice. A fetch merging <50% of the previous fetch (partial page failures isolate to `[]` in the adapter) keeps the last ranked set instead of silently truncating the universe.
-- **Market gate** (`engine/market-gate.ts`, pure): admits pools by TVL (`MARKET_SCAN_MIN_TVL_USD`), annualized fee APR (`MARKET_SCAN_MIN_FEE_APR`, fees24h×365/tvl×100), volume turnover (`MARKET_SCAN_MIN_TURNOVER`/`MAX_TURNOVER`, defaults 0.02–50x, guard against dead/wash pools), bin-step band (`MARKET_SCAN_MIN_BIN_STEP`/`MAX_BIN_STEP`), and a token-safety pre-filter (verified/freeze-disabled/holders via the Data API list payload — stablecoins and SOL always pass; metadata absent fails open). Ranked by the STABLE fee APR (min across fee/TVL windows — the admission spike guard's basis; 24h fees at half credit when <2 windows are usable) × a liquidity factor capped at 1.0 (no depth bonus above ~$1M TVL — production data shows >$500k pools are breakeven churn at our sizes). The raw 24h `feeAprPct` is still carried on the rank for consumers that need it.
+- **Market gate** (`engine/market-gate.ts`, pure): admits pools by TVL (`MARKET_SCAN_MIN_TVL_USD`), annualized fee APR (`MARKET_SCAN_MIN_FEE_APR`, fees24h×365/tvl×100), volume turnover (`MARKET_SCAN_MIN_TURNOVER`/`MARKET_SCAN_MAX_TURNOVER`, defaults 0.02–50x, guard against dead/wash pools), bin-step band (`MARKET_SCAN_MIN_BIN_STEP`/`MARKET_SCAN_MAX_BIN_STEP`), and a token-safety pre-filter (verified/freeze-disabled/holders via the Data API list payload — stablecoins and SOL always pass; metadata absent fails open). Ranked by the STABLE fee APR (min across fee/TVL windows — the admission spike guard's basis; 24h fees at half credit when <2 windows are usable) × a liquidity factor capped at 1.0 (no depth bonus above ~$1M TVL — production data shows >$500k pools are breakeven churn at our sizes). The raw 24h `feeAprPct` is still carried on the rank for consumers that need it.
 - **Active set**: the top-K (`MARKET_SCAN_TOP_K`, capped by `MARKET_SCAN_MAX_POOLS`) are rebuilt into `marketScanPools` every refresh; `rebuildPoolsToScan()` assembles the per-cycle scan set = watchlist ∪ market top-K ∪ eligible autonomous candidates ∪ fallen-angel candidates ∪ held-position pools (exits never stall). Pools that stop qualifying drop out next cycle.
 - **Trade execution**: market pools are NOT gated by candidate eligibility — they flow straight into the per-pool scan loop where the FULL existing gate chain runs before any ENTER (blacklist/freeze/token-risk, metrics, pre-filter, fee/IL, volume auth, bin utilization, risk gates, allocation). The ENTER "unmanaged pool" guard accepts `marketScanPools`; idle-redeploy and per-cycle reconcile include them too.
 - **Candidates**: when `autonomousTokenMode != off`, the ranked market pools also feed the existing `token_candidates` lifecycle (health scans → eligible) for observability.
@@ -143,6 +156,12 @@ The engine is not position-count-limited by code: `MAX_OPEN_POSITIONS` has a def
 | `MARKET_SCAN_MIN_FEE_APR` | `100` | `25`-`50` (hot pools only; code default is 100) |
 
 Systemic constraints, not config: (1) **RPC budget** — ~4-8 calls per pool per cycle (pool state, bins, positions, value marks, wallet, prices); 60 pools @ 60 s ≈ 4-8 RPS is fine on Helius paid tiers, 500 pools @ 10 s ≈ 100-200 RPS breaks standard tiers — active set × interval is the real scale equation; (2) **exit-and-re-enter on the same pool is blocked in one pass** (re-entry next cycle, 1 ENTER per pool per cycle); (3) the ENTER quality gates (volume auth > 0.8, fee/IL ≥ 1.2, bin utilization, token-risk) reject most pools most cycles — throughput = pools passing gates × cycles/day, so a high `MARKET_SCAN_MIN_FEE_APR` matters more than raising caps; (4) harness proposals never serialize the cycle — they are async DB-queue writes the daemon polls next cycle (see Agent runtime overlay), so proposer throughput is not a scan-cycle constraint. The `Scan cycle complete` log reports session rotation metrics (`rotation.entriesExecuted`, `rotation.exitsExecuted`, `rotation.avgPositionAgeMin`) so throughput is measurable.
+
+### Wire-byte hygiene
+
+- **Meter first, then claim.** `engine/wire-meter.ts` counts HTTP/RPC request and response bytes per `host|METHOD|template` (hostname only, never full URLs or Helius keys; loopback excluded; `PRISM_WIRE_METER=0` disables; `settleWireMeterResponses` before a cycle snapshot). It wraps global `fetch` and the fetch injected into every Solana `Connection` (SDK-internal reads included); per-cycle logs carry the snapshot. Prove wire reductions with the meter instead of asserting them.
+- **Sliced RPC reads and batching.** Read only the slices/bounded pages a decision needs (`getBinsAroundActiveBin`, derived `MARKET_SCAN_UNIVERSE_PAGE_SIZE` budgets, capped crawls), and batch independent work into single calls (batched `fetchTokenPrices`, batched Jupiter token-risk ≤100 mints, `Effect.all` with explicit concurrency where independent). Avoid whole-account/whole-universe fetches on hot paths.
+- **Compression and streaming.** Responses may be compressed — the meter counts decompressed body bytes without buffering the caller's stream; do not buffer or re-read large responses just to measure them. Prefer endpoints/bodies that stay small over paginating after the fact.
 
 ### Wallet balance (walletBalanceUsd)
 
@@ -187,7 +206,7 @@ Each position row carries `entry_price_usd` (pool `currentPrice` at ENTER), `ent
 
 `depositedUsd` is the cost basis. Auto-compounded fees become new cost basis when redeposited (they were already counted in `cumulative_fees_claimed_usd` when claimed, so total-PnL math stays continuous); `currentValueUsd` and `highestValueUsd` adjust in lockstep via `applyCompoundToCostBasis` in `engine/pnl.ts` so PnL is not distorted. `highestValueUsd` tracks the trailing-stop EQUITY peak (mark + banked fees/rewards net of recompounded amounts — `trailingEquityUsd` in `engine/cycle/launch-helpers.ts`), so the trailing stop and launch drawdown measure drawdown on the same stock the loss-cap uses; the fee-blind mark-only peak crystallized round trips on fee-positive positions. Launch-mode positions are exempt from the generic trailing stop (the launch lifecycle's own drawdown owns their downside — a dip-anchored runner sits underwater by design pre-fill). Pure analytics live in `engine/pnl.ts`: unrealized PnL = `currentValueUsd + cumulativeFeesClaimedUsd + cumulativeRewardsClaimedUsd − depositedUsd` (rewards added in Wave 8 — see Farm rewards); HODL benchmark = `entryAmountXUsd × (currentPrice / entryPrice) + entryAmountYUsd`; fee APR = fees / cost basis annualized by position age (fee-pure — never includes rewards); time-in-range is approximated as `1 − (current OOR stint / age)` (recovered past stints are not tracked and count as in-range time — a documented overestimate).
 
-**Both sides of realized PnL must be LIKE-MEASURED.** The exit measures the whole wallet delta (principal + swept fees + the **rent refund** for the position, its bin arrays and its ATAs); the entry therefore measures the same delta and stores the gap beyond the deposit in `entry_overhead_usd`. The exit subtracts it (`netWithdrawnUsd`) before realized is computed. Do not "simplify" this away: from 2026-08-09 (#205) to 2026-11-26 the exit measured the delta while the entry recorded only `positionSizeUsd`, so **every clean close booked ~0.045 SOL of refunded rent as profit** (+16% on a $20 position). That inverted the sign of the ledger and disarmed `REALIZED_PNL_HALT`, `POOL_PNL_KILL_SWITCH`, rule attribution and the agent overlay for three months. `prism audit-pnl` re-derives every close and fails on drift; `entryOverheadUsd` **null or a stored 0** on a live close after 2026-08-09 means the row's realized value is gross of rent and must be treated as unknown (`hasMeasuredEntryOverhead` in `engine/pnl.ts` — a funded entry always pays rent, so 0 is a legacy unmeasured value from before `computeEntryOverheadUsd` returned null instead of a fabricated 0; `--apply-rent-backfill` voids it to NULL). If the rolling realized-PnL halt (`REALIZED_PNL_HALT_*`) deadlocks at 0 open positions — entries paused, so no new closes can net the window back above threshold — `prism resume --pnl-halt` records an override baseline (`realized_pnl_halt_override_at` metadata): only closes after the baseline count toward the halt, and only fresh post-override losses re-arm it (raising the threshold by hand is no longer needed).
+**Both sides of realized PnL must be LIKE-MEASURED.** The exit measures the whole wallet delta (principal + swept fees + the **rent refund** for the position, its bin arrays and its ATAs); the entry therefore measures the same delta and stores the gap beyond the deposit in `entry_overhead_usd`. The exit subtracts it (`netWithdrawnUsd`) before realized is computed. Do not "simplify" this away: from 2026-08-09 (#205) to 2026-11-26 the exit measured the delta while the entry recorded only `positionSizeUsd`, so **every clean close booked ~0.045 SOL of refunded rent as profit** (+16% on a $20 position). That inverted the sign of the ledger and disarmed `REALIZED_PNL_HALT`, `POOL_PNL_KILL_SWITCH_ENABLED`, rule attribution and the agent overlay for three months. `prism audit-pnl` re-derives every close and fails on drift; `entryOverheadUsd` **null or a stored 0** on a live close after 2026-08-09 means the row's realized value is gross of rent and must be treated as unknown (`hasMeasuredEntryOverhead` in `engine/pnl.ts` — a funded entry always pays rent, so 0 is a legacy unmeasured value from before `computeEntryOverheadUsd` returned null instead of a fabricated 0; `--apply-rent-backfill` voids it to NULL). If the rolling realized-PnL halt (`REALIZED_PNL_HALT_*`) deadlocks at 0 open positions — entries paused, so no new closes can net the window back above threshold — `prism resume --pnl-halt` records an override baseline (`realized_pnl_halt_override_at` metadata): only closes after the baseline count toward the halt, and only fresh post-override losses re-arm it (raising the threshold by hand is no longer needed).
 
 Positions opened before migration v16 have NULL entry fields: analytics and the CLI degrade gracefully (no HODL benchmark / IL-vs-HODL — shown as `n/a` — and PnL falls back to the legacy `currentValueUsd − depositedUsd` model). The CLI surfaces all of this in `prism portfolio` (per-position + totals), `prism portfolio history` (realized PnL from `closed_at` rows) and `prism status`; the current price for the HODL benchmark comes from the latest `pool_snapshots` row. A zero entry leg is **not** NULL: single-sided entries produce a HODL benchmark from the held leg alone (`entryAmountXUsd × price ratio + 0`, or flat `entryAmountYUsd` for a Y-only entry).
 
@@ -233,7 +252,7 @@ After a successful fee claim, `FEE_DESTINATION=compound` redeposits as before; `
 
 ### Token-risk overlay (Jupiter + Data API)
 
-The token-risk overlay (`engine/token-risk-service.ts`) is advisory corroboration on top of the existing Data API `is_blacklisted` / `freeze_authority_disabled` + on-chain authority + blacklist pipeline; the hard rejects it drives are Jupiter's aggregated `audit.isSus` flag and GoPlus hard-risk signals on UNTRUSTED mints, and they are checked FIRST — before the Data API `is_verified` exemption, so a Jupiter-flagged token is rejected even if it is verified elsewhere. It reads the Jupiter Tokens API V2 (`api.jup.ag/tokens/v2/search`, batched ≤100 mints/request, keyless or with `JUPITER_API_KEY` for a higher rate limit) plus the Meteora Data API `is_verified` field. Everything is fail-open: unknown mints, fetch failures, and a disabled switch leave decisions unchanged — on a fetch failure the overlay logs a single warning and serves the last cached (possibly stale) signals, and it never blocks the scan cycle. Like the depeg detector it is a module-function design with an injectable `fetchImpl` (plain exported functions, not an Effect `Context.Tag` service) so adding it does not ripple through the test layers. Trust boundary: a verified freeze-authority token still retains on-chain freeze authority — if the issuer exercises it, position exit can be blocked mechanically; exempting verified freeze tokens beyond the `STABLECOIN_MINTS` majors is an operator trust decision.
+The token-risk overlay (`engine/token-risk-service.ts`) is advisory corroboration on top of the existing Data API `is_blacklisted` / `freeze_authority_disabled` + on-chain authority + blacklist pipeline; the hard rejects it drives are Jupiter's aggregated `audit.isSus` flag and GoPlus hard-risk signals on UNTRUSTED mints, and they are checked FIRST — before the Data API `is_verified` exemption, so a Jupiter-flagged token is rejected even if it is verified elsewhere. It reads the Jupiter Tokens API V2 (`api.jup.ag/tokens/v2/search`, batched ≤100 mints/request, keyless or with `JUPITER_API_KEY` for a higher rate limit) plus the Meteora Data API `is_verified` field. Everything is fail-open: unknown mints, fetch failures, and a disabled switch leave decisions unchanged — on a fetch failure the overlay logs a single warning and serves the last cached (possibly stale) signals, and it never blocks the scan cycle. Like the depeg detector it is a module-function design with an injectable `fetchImpl` (plain exported functions, not an Effect `Context.Service` service) so adding it does not ripple through the test layers. Trust boundary: a verified freeze-authority token still retains on-chain freeze authority — if the issuer exercises it, position exit can be blocked mechanically; exempting verified freeze tokens beyond the `STABLECOIN_MINTS` majors is an operator trust decision.
 
 Expired cached verification is downgraded to unknown if refresh fails, so it cannot keep exempting a freeze-enabled mint past the cache TTL. Stale hard-risk signals such as `audit.isSus` remain available during an outage and continue to block.
 
@@ -363,10 +382,11 @@ isolated, read-only data path and are never added to `marketScanPools`,
 
 ## Code style and conventions
 
-- **No `any` types.** Use `unknown` and narrow. The repo intentionally contains one `as any` in `engine/adapter-service.ts` for parsed mint account data; do not add more.
+- **No `any` types.** Use `unknown` and narrow. Production source has zero `any` casts; do not add any.
 - **Strict TypeScript.** Read compiler errors carefully — `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `noImplicitOverride` are enabled.
 - **Logging.** Prefer `createLogger(component)` from `engine/logger.ts`. It writes structured JSON to `logs/audit-trail.jsonl`. Some legacy files still use raw `console.*`; match the file you are editing, and do not introduce new raw `console.log` in new code.
-- **Effect patterns.** Keep side effects inside services. Use `Effect.catchAll` / `Effect.catchAllCause` for recoverable errors. Use `Effect.gen` for sequential logic.
+- **Effect v4.2.1 patterns.** Keep side effects inside services. Use `Context.Service` for services, `Effect.gen` for sequential logic, `Effect.catch` / `Effect.catchCause` for recoverable errors, `Schema.TaggedError` for typed domain errors, and `Effect.tryPromise({ try, catch })` for promise boundaries. Never call `Effect.runPromise` inside an Effect and never use `try/catch` inside `Effect.gen` (use Effect combinators). Pass explicit concurrency to `Effect.all`; keep mutable state in `Ref` or service-scoped state rather than module-level globals.
+- **Codebase shape.** Prefer deep, cohesive modules and discriminated unions over flat/stringly-typed bags and god files; put new logic in a focused module rather than growing `engine/program.ts`. Delete dead code and unused exports — no compatibility shims or commented-out paths.
 - **Risk gates.** Add new checks as numbered blocks in `engine/risk-service.ts` `evaluateRisk()` and return early on the first rejection. Do not accumulate flags.
 - **Paper trading first.** Any new execution path must work in paper mode before being wired to live on-chain code.
 - **BigInt JSON.** Use `stringifySafe` from `engine/bigint-json.ts` whenever serializing values that may contain SDK-originated `bigint`s.
@@ -377,8 +397,13 @@ isolated, read-only data path and are never added to `marketScanPools`,
 - **The gate is `bun run verify`** (`scripts/verify.sh`): the toolchain matrix
   (`check:toolchain`) + import boundaries (`check:boundaries` — engine never
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck
-  (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format, Lean proofs (`lake build` in `native/lean`), the full vitest suite,
-  everystate on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
+  (incl. `noUnusedLocals`/`noUnusedParameters`) + lint + format + docs audit
+  (`docs:audit`), Lean proofs (`verify:lean`: `lake build` in `native/lean`,
+  zero `sorry`, `prism-kernels main` == `300`), the full vitest suite, Rust host
+  tests (when cargo is installed: `cargo fmt --check` + `cargo test` with
+  `LEAN_BIN` pointing at the built kernels), pure Everystate TLA+ (`verify:tla`:
+  **ZERO Java** — no JDK needed, no mutable jar download; everystate is a
+  lockfile-pinned devDependency with a native launcher) on every fixed config (`LedgerFixed`, `LedgerSettlementFixed`, `PolicyFixed`, `TaExhaustionFixed`,
   `TaExhaustionWin`, `TaExhaustionToxic`, `ResilienceFixed`, `TxHistoryFixed`, `ReshapeFixed`,
   `ReshapeTriggerZero`, `StaleReadFixed`, `VenueFixed`, `VenueClaimableFixed`, `RaydiumPaperFixed`,
   `RaydiumPaperGateOff`, `RaydiumPaperDisabled`, `OrcaPaperFixed`,
@@ -390,6 +415,23 @@ isolated, read-only data path and are never added to `marketScanPools`,
   `OrcaPaperOmitCostsBuggy`, `OrcaPaperGateBuggy`) which **must
   fail**. The buggy configs are the negative controls — if one ever passes, the model stopped
   detecting the regression it exists for. A change that cannot pass all gates is not done.
+- **Test quality discipline.** No low-value, snapshot-only, copy-paste, or
+  spy-only tests. Prefer E2E tests with a verifiable, repeatable artifact,
+  `fast-check` property tests, `@anomaly/tear` deterministic simulations
+  (`bun run test:tear`), Lean/Rust differential parity (`bench/lean-parity.test.ts`
+  + Rust golden fixtures), and the curated mutation smoke gate
+  (`bun run test:mutation`, weekly + on-demand). When testing a system in
+  isolation, FIRST write down all the ways it can fail, THEN write the code.
+- **Formal verification & pstack verify skills.** Every policy/accounting change
+  carries a Lean law and/or TLA+ spec plus its negative-control config *before
+  or with* the change (`bun run verify:lean`, `bun run verify:tla` — pure
+  Everystate, ZERO Java). The pstack `.opencode/skills/verify-*` skills
+  (e.g. `.opencode/skills/verify-raydium-paper/SKILL.md`) document the promise,
+  harm, property locations, runnable check, failure map, scratch-break proof,
+  scope limits, and a "Last confirmed in sync" coverage record: when touching a
+  guarded area, run the skill's check, re-read the cited code/TLA/Lean, and move
+  the marker forward only after they still describe the code. Never weaken a TLA
+  invariant, delete a negative control, or lower a Lean law to get green.
 - CI runs `bun run verify:tla` so every fixed model and every negative control executes on every
   change. everystate is a lockfile-pinned devDependency with a native launcher, so the gate needs
   no JDK and downloads no mutable jar.
@@ -418,7 +460,7 @@ isolated, read-only data path and are never added to `marketScanPools`,
   exists for. The ledger also
   includes `LedgerOverheadBuggy.cfg`, which must violate `LedgerMatchesTruePnl`, and
   `LedgerSettlementBuggy.cfg`, which must violate `SettledMatchesComponents`. Lean's binary
-  `Nat` removes Bend's unary-size limits, but the cent/hour quantization caveats documented in
+  `Nat` has no unary-size limits; the cent/hour quantization caveats documented in
   `Kernels.lean` stay (they are parity bands vs the TS float code, not prover limits).
   `RaydiumPaper.tla` (paper-only Raydium CLMM lane: paper-only gate, one-open-per-pool,
   slot cap, no same-cycle re-entry, signed-realized virtual cash book, realized close-cost
@@ -447,11 +489,11 @@ isolated, read-only data path and are never added to `marketScanPools`,
   proves the model still detects the failure it was written for.
 - Engine tests live in `bench/**/*.test.ts`. There is no `tests/` directory for the engine.
 - Notable suites beyond the unit/property bulk: `bench/e2e-backtest.test.ts` spawns the real
-  CLI (seeded synthetic backtest) and golden-checks the committed snapshot in
+  CLI (seeded synthetic backtest) and checks the committed E2E regression artifact in
   `bench/__snapshots__/e2e-backtest-seed42.json` plus a runtime artifact in `bench/tmp-e2e/`;
   `bench/pnl-cycle-audit.test.ts` covers the per-cycle ledger invariant; `bench/launch-helpers.test.ts`
   covers the helpers extracted from `program.ts` into `engine/cycle/launch-helpers.ts`.
-- Agent-facing prose is gated too: `bun run docs:audit` checks that documented paths, scripts and env vars still exist and that `CLAUDE.md` stays a symlink to `AGENTS.md`. Add a check there instead of restating code in a doc.
+- Agent-facing prose is gated too: `bun run docs:audit` checks that documented paths, scripts and env vars still exist (word-boundary env matches), that `CLAUDE.md`/`GEMINI.md` stay symlinks to `AGENTS.md`, that active docs carry no removed Effect v3 API tokens, and that profiles/env docs match config truth. Add a check there instead of restating code in a doc.
 - Engine tests **require Bun**. `vitest.config.ts` throws a clear error if `typeof Bun === "undefined"`.
 - Most engine tests build isolated Effect layers, e.g. `Layer.merge(AuditLive, DbLive(":memory:"))`.
 - `bench/audit.test.ts` writes to `bench/tmp-audit/` — do not commit it.
@@ -503,11 +545,13 @@ exemption on, expected-profit priced over a 1h hold),
 `profiles/paper-autonomous-shadow.toml`, `profiles/paper-recovery.toml`
 (DRAFT — requires `prism config profile --force`), `profiles/paper-sol-bid.toml`
 (PAPER-ONLY SOL deep-bid research lane; config load dies outside
-`PAPER_TRADING=true`, isolated profile dir — engine `sol-bid-research.ts`), and
+`PAPER_TRADING=true`, isolated profile dir — engine `sol-bid-research.ts`),
 `profiles/paper-support-range.toml` (PAPER-ONLY support-anchored asymmetric
 normal-lane range A/B on $300 paper capital; `SUPPORT_RANGE_ENABLED` dies
 outside `PAPER_TRADING=true`; support-invalidation/timebox exits; see
-`docs/support-range-lane.md` + `engine/support-range.ts`).
+`docs/support-range-lane.md` + `engine/support-range.ts`), and
+`profiles/live-bidask.toml` (bid-ask flip-up + bonus-stage + TP re-arm +
+short-window hot-window toolkit).
 
 ## Common gotchas
 
@@ -528,19 +572,19 @@ outside `PAPER_TRADING=true`; support-invalidation/timebox exits; see
 - **Live entry retry policy.** Deterministic insufficient-token failures are exponentially backed off per pool (30 minutes to 6 hours) to avoid repeating doomed entries and amplifying RPC load.
 - **Scan metrics.** Cycle logs report `decided`, `executed`, and `failed` pools separately; `decided` is not a success count.
 - **Scan failure semantics.** `failed` counts processing or execution failures; risk and backoff gates are rejected decisions recorded in the audit trail, not execution failures.
-- **sqlite-vec extension.** Source installs rely on `scripts/generate-vec-embed.ts` to create `engine/sqlite-vec-embedded.ts`; bundled installs provide the native extension via `PRISM_VEC0_PATH`.
+- **sqlite-vec extension.** Source installs rely on `scripts/generate-vec-embed.ts` to generate the gitignored embedded extension module at build time (never committed); bundled installs provide the native extension via `PRISM_VEC0_PATH`.
 - **`prism doctor` fails on dead vector memory.** The `memory` check runs the sqlite-vec availability probe and reports FAIL (driving exit 1) when vector memory cannot load, with platform-specific remediation (macOS `brew install sqlite`; Linux/Docker `libsqlite3-0` / `sqlite-libs`; otherwise verify `PRISM_VEC0_PATH` and the shipped `lib/vec0.*`). The companion `native-bindings` check is WARN-only. The `bigint: Failed to load bindings` warning it references no longer fires at startup: release bundles alias `bigint-buffer` (a `@solana/web3.js` dependency) to its bindings-free pure-JS `dist/browser.js` entry (`tsdown.config.ts` / `tsdown.cli.config.ts`), so `require('bindings')` is never bundled, and source runs install a startup `console.warn` filter (`engine/bigint-warning-filter.ts`) as defense-in-depth. The pure-JS path is bit-for-bit identical to the native addon, so this is a no-op functionally; the doctor check now documents why a user might still see a single debug line, not a warning. Root cause fixed this release: `vec_memory` declared `REAL` auxiliary columns that vec0 (TEXT/INTEGER/DOUBLE/BLOB only) could never construct, so the table silently failed to create and memory recall/recording was dead on every install; the aux columns are now `DOUBLE`.
 - **Backtest fidelity (Wave 11).** Replay uses the shared decision/risk kernel for position identity, per-pool and portfolio caps, trailing-stop behavior, memory inputs, and dynamic sizing. Replay now also wires the live price-drift anchor (oldest tick in the trailing 26h window → `snapshotPriceDrift`, so fee/IL uses measured drift instead of the binStep proxy) and honest fee accrual (datapi ticks only, mirroring live paper accrual; synthetic fixtures opt in via `accrueUnmeasuredFees`). Snapshots persist capture enrichments since schema v30 (leg mints, farm flags, Data-API fee/TVL windows 1h/12h/24h, per-pool base fee %, bin-utilization/reserves scalars computed from the freshly fetched bins) — `snapshotsToTicks` restores them onto tick pools; legacy rows stay unknown. The replay kernel now implements the modeled deterministic chain in live order (TA → IL-dominance → volume-authenticity → fee/IL → yield-regression → trailing, plus drift/fee-IL/candidate/score ENTER gates, sizing/allocation, and modeled close costs — BR8–BR12 formal series); remaining divergences are lifecycle/W15 exits, evolved thresholds/weights (replay uses static defaults), per-lane ENTER thresholds (AX-L), and hot-window/rotation lanes, so sweep rankings are still not live-trustworthy until matched-cohort calibration closes them (see `docs/replay-calibration.md`). It remains an offline simulation: it does not submit live transactions, reproduce RPC/SDK transport timing, or forecast execution quality, slippage, or fills. Treat results as deterministic strategy regression and parity checks, not a performance forecast.
 - **Screener bin-utilization filter is bounded.** Discovery data comes from the Data API without per-bin data, so `minBinUtilization` is enforced only for the first 10 screened candidates via an on-chain `getBinArray` probe; the rest pass through and the per-pool scan loop re-applies the gate.
 - **Risk size cap follows `MAX_PER_POOL_ALLOCATION_PCT`.** The per-position cap in `risk-service.ts` is the configured allocation pct (default 40%), not a hardcoded constant.
-- **`.env.example` is stale in places.** Always verify env vars against `engine/config-service.ts`.
+- **`.env.example` is a partial reference.** Always verify env vars against `engine/config-service.ts` (canonical) and `docs/environment.md` (human reference); `bun run docs:audit` checks its env keys/values against config-service.
 
 ## Where to look first
 
 - New to the codebase: `engine/index.ts` → `engine/run-engine.ts` → `engine/program.ts` → `engine/services.ts` → `engine/config-service.ts`.
-- Adding a service: `engine/services.ts` (Tag) + new `engine/x-service.ts` (Layer) + `buildLayer()` in `engine/program.ts`.
+- Adding a service: `engine/services.ts` (`Context.Service`) + new `engine/x-service.ts` (Layer) + `buildLayer()` in `engine/program.ts`.
 - Adding a risk check: `engine/risk-service.ts` `evaluateRisk()`.
-- Changing decision rules: the `evaluatePool` block inside `engine/program.ts`.
+- Changing decision rules: the scan loop in `engine/program.ts` and its shared pure kernel in `engine/cycle/evaluate-pool.ts`.
 - Adding a Cloudflare route: `cloudflare/workers/api/index.ts`.
 - Adding a Telegram command: `cloudflare/workers/telegram-bot/index.ts`.
 - Deploying Cloudflare: `cloudflare/README.md`.
@@ -554,5 +598,7 @@ outside `PAPER_TRADING=true`; support-invalidation/timebox exits; see
 - Prefer established, well-maintained libraries when they reduce overall complexity or improve reliability. Do not reimplement common functionality without a clear reason.
 - Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
 - Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
-- Highly prefer E2E tests as the sole testing mechanism. Use them to verify complex features work. At the end of E2E tests, produce a verifiable and repeatable artifact. 
+- Prefer deep, cohesive modules and discriminated unions over flat/stringly-typed bags and god files. Delete dead code and unused exports.
+- Highly prefer E2E tests as the sole testing mechanism. Use them to verify complex features work. At the end of E2E tests, produce a verifiable and repeatable artifact.
+- No low-value, snapshot-only, copy-paste, or spy-only tests.
 - If you must test a system in isolation, FIRST write all the ways it could fail, THEN write the code.

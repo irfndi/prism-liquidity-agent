@@ -1,9 +1,11 @@
 # Prism Environment Variables
 
-All environment variables are optional; Prism uses conservative defaults for any
-value not set in `.env`.
+Canonical defaults and validation live in `engine/config-service.ts`; the
+full human reference is `docs/environment.md` (and `.env.example` is a partial
+reference). Common variables are summarized below — verify exact defaults
+against config-service.
 
-## Required
+## Core (RPC, wallet, config dirs)
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -65,4 +67,4 @@ never connects back. See [agent-harness.md](agent-harness.md).
 | `AUTO_UPDATE` | `true` | Check for updates automatically. |
 | `GITHUB_TOKEN` | — | For filing feedback issues. |
 
-See `.env.example` in the repo for the full list.
+See `docs/environment.md` for the full reference and `engine/config-service.ts` for canonical defaults/validation; profiles under `profiles/` show complete lane selections.
