@@ -242,6 +242,27 @@ describe("TA-exhaustion E2E (#237, profit-only)", () => {
     expect(realized!).toBeGreaterThan(0);
   }, 15_000);
 
+  it("TA_EXHAUSTION_MIN_NET_USD suppresses a thin profit below the required buffer", async () => {
+    // $30 fees net ~+$18.5 after modeled close costs; a $50 buffer blocks it.
+    const blocked = await runCycle({
+      currentPrice: 100,
+      seededFeesUsd: 30,
+      config: { taExhaustionMinNetUsd: 50 },
+    });
+    expect(taExit(blocked.decisions)).toBeUndefined();
+    expect(blocked.decisions.some((row) => row.action !== "ENTER")).toBe(true);
+
+    // A $10 buffer is cleared by the same setup and exits profitably.
+    const allowed = await runCycle({
+      currentPrice: 100,
+      seededFeesUsd: 30,
+      config: { taExhaustionMinNetUsd: 10 },
+      expectClose: true,
+    });
+    expect(taExit(allowed.decisions)).toBeDefined();
+    expect(taExit(allowed.decisions)?.reasoning).toContain("profit-exhaustion");
+  }, 15_000);
+
   it("debits prior paper rebalance costs in the projection (a net loss after costs suppresses the exit)", async () => {
     // $30 fees − $10.5 close costs − $40 rebalance = −$20.5 → suppressed.
     const { decisions } = await runCycle({

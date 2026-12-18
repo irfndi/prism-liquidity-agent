@@ -1,6 +1,10 @@
 /** Churn circuit breaker tests: per-pool same-day re-entry cap. */
 import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
 import { countEntriesOnUtcDay, evaluateChurnGuard, utcDayStart } from "../engine/churn-guard.js";
+import { DbLive } from "../engine/db-service.js";
+import { DbService } from "../engine/services.js";
+import { makePosition } from "./helpers.js";
 
 const DAY = 86_400_000;
 const day0 = utcDayStart(Date.UTC(2026, 7, 22, 10, 0, 0));
@@ -74,5 +78,86 @@ describe("evaluateChurnGuard", () => {
     const v = evaluateChurnGuard({ history: [], maxEntriesPerPoolPerDay: 4, nowMs: Date.now() });
     expect(v.blocked).toBe(false);
     expect(v.todayCount).toBe(0);
+  });
+});
+
+describe("churn-guard hot-window exemption (DB count + gate)", () => {
+  const POOL = "PoolChurnHot11111111111111111111111111111111";
+
+  function closedAt(positionId: string, positionMode: string | null, timestamp: number) {
+    return makePosition({
+      positionId,
+      poolAddress: POOL,
+      positionPubKey: null,
+      timestamp,
+      closedAt: timestamp + 1_000,
+      positionMode,
+    });
+  }
+
+  it("excludes hot-window closes but keeps NULL and other modes counted", async () => {
+    const dayStartMs = utcDayStart(Date.UTC(2026, 11, 18, 10, 0, 0));
+    const program = Effect.gen(function* () {
+      const db = yield* DbService;
+      for (const row of [
+        closedAt("hot-1", "hot-window", dayStartMs + 1_000),
+        closedAt("hot-2", "hot-window", dayStartMs + 2_000),
+        closedAt("normal-1", null, dayStartMs + 3_000),
+        closedAt("launch-1", "launch", dayStartMs + 4_000),
+        closedAt("angel-1", "fallen-angel", dayStartMs + 5_000),
+        // Yesterday — outside the day window.
+        closedAt("normal-old", null, dayStartMs - 1_000),
+      ]) {
+        yield* db.savePosition(row);
+      }
+      return yield* db.countPoolClosedEntriesOpenedOnDay(POOL, dayStartMs);
+    });
+    const count = await Effect.runPromise(Effect.provide(program, DbLive(":memory:")));
+    expect(count).toBe(3);
+  });
+
+  it("hot-window closes do NOT trigger [churn-guard] for normal/launch entries on the same pool", async () => {
+    const dayStartMs = utcDayStart(Date.UTC(2026, 11, 18, 10, 0, 0));
+    const program = Effect.gen(function* () {
+      const db = yield* DbService;
+      for (let i = 0; i < 4; i++) {
+        yield* db.savePosition(closedAt(`hot-${i}`, "hot-window", dayStartMs + 1_000 + i * 100));
+      }
+      const closedTodayCount = yield* db.countPoolClosedEntriesOpenedOnDay(POOL, dayStartMs);
+      // Exactly the churn-guard history assembly from program.ts: closed
+      // count + currently-open non-hot positions.
+      const open = [
+        makePosition({
+          positionId: "open-normal",
+          poolAddress: POOL,
+          timestamp: dayStartMs + 10_000,
+          positionMode: null,
+        }),
+        makePosition({
+          positionId: "open-hot",
+          poolAddress: POOL,
+          timestamp: dayStartMs + 11_000,
+          positionMode: "hot-window",
+        }),
+      ];
+      const history = [
+        ...Array.from({ length: closedTodayCount }, () => ({
+          openedAt: dayStartMs,
+          closed: true,
+        })),
+        ...open
+          .filter((p) => p.positionMode !== "hot-window")
+          .map((p) => ({ openedAt: p.timestamp, closed: false })),
+      ];
+      return evaluateChurnGuard({
+        history,
+        maxEntriesPerPoolPerDay: 2,
+        nowMs: dayStartMs + 20_000,
+      });
+    });
+    const verdict = await Effect.runPromise(Effect.provide(program, DbLive(":memory:")));
+    // One open normal entry counts; four hot-window closes are exempt.
+    expect(verdict.todayCount).toBe(1);
+    expect(verdict.blocked).toBe(false);
   });
 });

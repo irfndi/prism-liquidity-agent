@@ -62,6 +62,9 @@ const state = vi.hoisted(() => ({
   // SAFETY: mutable hook slot initialized null, assigned only test callbacks.
   onRemoveLiquidity: null as (() => void) | null,
   hangUnfiltered: false,
+  // SAFETY: mutable test hook slot initialized null, assigned numeric lamports only in test callbacks.
+  staleNativeReturn: null as number | null,
+  staleNativeReadsRemaining: 0,
 }));
 
 const walletKeypair = Keypair.generate();
@@ -220,9 +223,13 @@ function installRpcMocks() {
   vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() =>
     Promise.resolve(asOwner<never>(undefined)),
   );
-  vi.spyOn(Connection.prototype, "getBalance").mockImplementation(async () =>
-    Number(state.nativeLamports),
-  );
+  vi.spyOn(Connection.prototype, "getBalance").mockImplementation(async () => {
+    if (state.staleNativeReadsRemaining > 0 && state.staleNativeReturn !== null) {
+      state.staleNativeReadsRemaining -= 1;
+      return state.staleNativeReturn;
+    }
+    return Number(state.nativeLamports);
+  });
   vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation((_owner, filter) =>
     // SAFETY: web3's TokenAccountsFilter is {mint?, programId?}, matching the
     // optional-field fixture type.
@@ -297,6 +304,8 @@ afterEach(() => {
   state.onSendRaw = null;
   state.onRemoveLiquidity = null;
   state.hangUnfiltered = false;
+  state.staleNativeReturn = null;
+  state.staleNativeReadsRemaining = 0;
 });
 
 function enterEffect(positionSizeUsd: number, forceSingleSided?: "x" | "y") {
@@ -480,6 +489,31 @@ describe("mutation wallet-delta snapshots", () => {
         }),
       );
       expect(result.depositMode).toBe("single-sided-y");
+      expect(result.entryOverheadUsd).not.toBeNull();
+      expect(result.entryOverheadUsd ?? 0).toBeCloseTo(0.4, 6);
+    } finally {
+      restore();
+    }
+  });
+
+  it("retries a stale-first post-entry wallet read and resolves measured overhead", async () => {
+    setPool(CLAUDIA_MINT, 6, SOL_MINT, 9);
+    currentFake = installFakeDlmm();
+    installRpcMocks();
+    state.positionAmounts = { x: "0", y: "1000000000" };
+    state.nativeLamports = 2_000_000_000n;
+    state.onSendRaw = () => {
+      state.nativeLamports = 996_000_000n; // 1 SOL deposit + 0.004 SOL fee
+      // First post-entry native read lags the confirmed tx and returns the
+      // pre-entry balance → zero SOL spend → would previously null overhead.
+      state.staleNativeReturn = 2_000_000_000;
+      state.staleNativeReadsRemaining = 1;
+    };
+    const restore = mockPrices({ [CLAUDIA_MINT]: 0.5, [SOL_MINT]: 100 });
+    try {
+      const result = await runWithAdapter(enterEffect(100, "y"));
+      expect(result.depositMode).toBe("single-sided-y");
+      expect(state.staleNativeReadsRemaining).toBe(0);
       expect(result.entryOverheadUsd).not.toBeNull();
       expect(result.entryOverheadUsd ?? 0).toBeCloseTo(0.4, 6);
     } finally {

@@ -8,6 +8,7 @@ import {
   expectedPoolsAfterBudgetSkips,
   isKnownFallingKnife,
   mergePoolSet,
+  rotateScanCandidates,
   shouldSkipNewPoolForCycleBudget,
   snapshotPriceDrift,
   windowPriceChangePct,
@@ -55,6 +56,41 @@ describe("buildActiveScanSet held-pool survival", () => {
     ]) {
       expect(active).toContain(pool);
     }
+  });
+  it("rotates only the positionless candidate tail while held pools stay first", () => {
+    const args = {
+      approvedPoolAddresses: ["WatchA", "WatchB"],
+      marketScanPools: new Set(["MarketA", "MarketB"]),
+      autonomousCandidatePools: new Set<string>(),
+      fallenAngelCandidatePools: new Set<string>(),
+      launchScanPools: new Set<string>(),
+      heldPoolAddresses: new Set(["HeldPool111"]),
+    };
+    expect(rotateScanCandidates(["A", "B", "C"], 1)).toEqual(["B", "C", "A"]);
+    expect(rotateScanCandidates(["A", "B", "C"], 4)).toEqual(["B", "C", "A"]);
+    expect(rotateScanCandidates(["A", "B", "C"], -1)).toEqual(["C", "A", "B"]);
+    expect(rotateScanCandidates([], 3)).toEqual([]);
+    expect(buildActiveScanSet({ ...args, candidateRotationOffset: 0 })).toEqual([
+      "HeldPool111",
+      "WatchA",
+      "WatchB",
+      "MarketA",
+      "MarketB",
+    ]);
+    expect(buildActiveScanSet({ ...args, candidateRotationOffset: 2 })).toEqual([
+      "HeldPool111",
+      "MarketA",
+      "MarketB",
+      "WatchA",
+      "WatchB",
+    ]);
+    expect(
+      buildActiveScanSet({
+        ...args,
+        heldPoolAddresses: new Set(["HeldPool111", "MarketB"]),
+        candidateRotationOffset: 1,
+      }),
+    ).toEqual(["HeldPool111", "MarketB", "WatchB", "MarketA", "WatchA"]);
   });
   it("mergePoolSet never duplicates", () => {
     const target = ["A"];

@@ -202,24 +202,29 @@ describe("ConfigService TA-exhaustion policy (#237)", () => {
     expect(cfg.taExhaustionEnabled).toBe(true);
     expect(cfg.taExhaustionRsiThreshold).toBe(90);
     expect(cfg.taExhaustionMinHoldMs).toBe(0);
+    expect(cfg.taExhaustionMinNetUsd).toBe(0);
   });
 
   it("carries explicit overrides", async () => {
     vi.stubEnv("TA_EXHAUSTION_ENABLED", "false");
     vi.stubEnv("TA_EXHAUSTION_RSI_THRESHOLD", "95");
     vi.stubEnv("TA_EXHAUSTION_MIN_HOLD_MS", "3600000");
+    vi.stubEnv("TA_EXHAUSTION_MIN_NET_USD", "2.5");
     const cfg = await loadConfig();
     expect(cfg.taExhaustionEnabled).toBe(false);
     expect(cfg.taExhaustionRsiThreshold).toBe(95);
     expect(cfg.taExhaustionMinHoldMs).toBe(3_600_000);
+    expect(cfg.taExhaustionMinNetUsd).toBe(2.5);
   });
 
-  it("clamps the threshold and hold floor to their bounds", async () => {
+  it("clamps the threshold, hold floor, and net buffer to their bounds", async () => {
     vi.stubEnv("TA_EXHAUSTION_RSI_THRESHOLD", "200");
     vi.stubEnv("TA_EXHAUSTION_MIN_HOLD_MS", "-1");
+    vi.stubEnv("TA_EXHAUSTION_MIN_NET_USD", "-5");
     const cfg = await loadConfig();
     expect(cfg.taExhaustionRsiThreshold).toBe(100);
     expect(cfg.taExhaustionMinHoldMs).toBe(0);
+    expect(cfg.taExhaustionMinNetUsd).toBe(0);
   });
 });
 

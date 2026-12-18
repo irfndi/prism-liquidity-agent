@@ -365,6 +365,17 @@ describe("TA-exhaustion policy gates", () => {
   it("still fails open (no vote) when the price history is cold", () => {
     expect(maybeTaExhaustionExit(exitInput({ closes: [90, 90.9] }))).toBeNull();
   });
+
+  it("TA_EXHAUSTION_MIN_NET_USD requires a positive buffer above close costs", () => {
+    expect(taExhaustionPnlGateSatisfied(0.5, 1)).toBe(false);
+    expect(taExhaustionPnlGateSatisfied(1, 1)).toBe(true);
+    expect(taExhaustionPnlGateSatisfied(0.5, Number.NaN)).toBe(true);
+    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, minNetUsd: 2 };
+    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: 1.99, policy }))).toBeNull();
+    const admitted = maybeTaExhaustionExit(exitInput({ netPnlUsd: 2, policy }));
+    expect(admitted).not.toBeNull();
+    expect(admitted?.reasoning).toContain("profit-exhaustion");
+  });
 });
 
 describe("resolveTaExhaustionPolicy", () => {
@@ -387,7 +398,28 @@ describe("resolveTaExhaustionPolicy", () => {
       enabled: false,
       rsiThreshold: 95,
       minHoldMs: 0,
+      minNetUsd: 0,
     });
+  });
+
+  it("carries a positive net-P&L buffer and clamps negatives to 0", () => {
+    expect(
+      resolveTaExhaustionPolicy({
+        enabled: true,
+        rsiThreshold: 90,
+        minHoldMs: 0,
+        minNetUsd: 2.5,
+      }).minNetUsd,
+    ).toBe(2.5);
+    expect(
+      resolveTaExhaustionPolicy({
+        enabled: true,
+        rsiThreshold: 90,
+        minHoldMs: 0,
+        minNetUsd: -3,
+      }).minNetUsd,
+    ).toBe(0);
+    expect(resolveTaExhaustionPolicy({ minNetUsd: Number.NaN }).minNetUsd).toBe(0);
   });
 });
 

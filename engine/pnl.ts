@@ -644,22 +644,45 @@ export function quoteAdjustedUsdValue(
   return value * (currentQuote / anchorQuote);
 }
 
-function originalEntryLegsForMark(args: PaperClmmMarkInput, anchorValueUsd: number) {
-  const xUsd = args.entryAmountXUsd;
-  const yUsd = args.entryAmountYUsd;
-  if (
-    xUsd == null ||
-    yUsd == null ||
-    !Number.isFinite(xUsd) ||
-    !Number.isFinite(yUsd) ||
-    xUsd < 0 ||
-    yUsd < 0 ||
-    !Number.isFinite(anchorValueUsd) ||
-    Math.abs(xUsd + yUsd - anchorValueUsd) > Math.max(1e-9, Math.abs(anchorValueUsd) * 1e-9)
-  ) {
-    return {};
+function validEntryLegs(
+  xUsd: number | null | undefined,
+  yUsd: number | null | undefined,
+): { readonly xUsd: number; readonly yUsd: number } | null {
+  if (xUsd == null || yUsd == null) return null;
+  if (!Number.isFinite(xUsd) || !Number.isFinite(yUsd) || xUsd < 0 || yUsd < 0) return null;
+  const totalUsd = xUsd + yUsd;
+  if (!Number.isFinite(totalUsd) || !(totalUsd > 0)) return null;
+  return { xUsd, yUsd };
+}
+
+interface EntryLegsForMark {
+  readonly entryAmountXUsd?: number;
+  readonly entryAmountYUsd?: number;
+}
+
+function scaleEntryLegsToAnchor(
+  legs: { readonly xUsd: number; readonly yUsd: number },
+  anchorValueUsd: number,
+): EntryLegsForMark {
+  if (!Number.isFinite(anchorValueUsd) || !(anchorValueUsd > 0)) return {};
+  const totalUsd = legs.xUsd + legs.yUsd;
+  const tolerance = Math.max(1e-9, Math.abs(anchorValueUsd) * 1e-9);
+  if (Math.abs(totalUsd - anchorValueUsd) <= tolerance) {
+    return { entryAmountXUsd: legs.xUsd, entryAmountYUsd: legs.yUsd };
   }
-  return { entryAmountXUsd: xUsd, entryAmountYUsd: yUsd };
+  const scale = anchorValueUsd / totalUsd;
+  const scaledX = legs.xUsd * scale;
+  const scaledY = legs.yUsd * scale;
+  if (!Number.isFinite(scaledX) || !Number.isFinite(scaledY)) return {};
+  return {
+    entryAmountXUsd: scaledX === 0 ? 0 : scaledX,
+    entryAmountYUsd: scaledY === 0 ? 0 : scaledY,
+  };
+}
+
+function originalEntryLegsForMark(args: PaperClmmMarkInput, anchorValueUsd: number) {
+  const legs = validEntryLegs(args.entryAmountXUsd, args.entryAmountYUsd);
+  return legs === null ? {} : scaleEntryLegsToAnchor(legs, anchorValueUsd);
 }
 /**
  * Quote-USD conversion for a legacy CLMM mark (#325): only when the valuation

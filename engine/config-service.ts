@@ -575,6 +575,10 @@ export interface AppConfig {
   /** Minimum position age before the TA-exhaustion EXIT may fire (#237).
    *  0 disables the floor (default). */
   readonly taExhaustionMinHoldMs?: number;
+  /** Required projected net P&L buffer above modeled close costs for the
+   *  TA-exhaustion EXIT, USD. Default 0 (non-negative profit-only gate);
+   *  a positive value requires a profit cushion after all modeled costs. */
+  readonly taExhaustionMinNetUsd?: number;
   /** Floor the TA exit at the position's dynamic economic maturity
    *  (break-even hold from realized fees, hold-policy) in addition to
    *  `taExhaustionMinHoldMs`. Default true: without it the gate fired at
@@ -1798,6 +1802,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TA_EXHAUSTION_ENABLED",
   "TA_EXHAUSTION_MATURITY_FLOOR",
   "TA_EXHAUSTION_MIN_HOLD_MS",
+  "TA_EXHAUSTION_MIN_NET_USD",
   "TA_EXHAUSTION_RSI_THRESHOLD",
   "TA_GATE_ENABLED",
   "TA_LIMIT_DIP_PCT",
@@ -2308,7 +2313,9 @@ function applyDbOverridesIfPresent(cfg: AppConfig, isTest: boolean): AppConfig {
   if (isTest) return cfg;
   const dbOverrides = readDbConfigOverrides(cfg.sqliteDbPath);
   if (dbOverrides.size === 0) return cfg;
-  return applyDbConfigOverrides(cfg, dbOverrides);
+  return applyDbConfigOverrides(cfg, dbOverrides, (name, raw, applied) =>
+    recordConfigWarning(name, raw, applied),
+  );
 }
 
 /** Owner contract for the System One shadow-consult settings (see AppConfig). */
@@ -3531,6 +3538,12 @@ const loadConfig = Effect.gen(function* () {
     0,
     604_800_000,
   );
+  const taExhaustionMinNetUsd = yield* validatedNumber(
+    "TA_EXHAUSTION_MIN_NET_USD",
+    0,
+    0,
+    1_000_000,
+  );
   const taExhaustionMaturityFloor = yield* validatedBoolean("TA_EXHAUSTION_MATURITY_FLOOR", true);
   // Bear-market TA lane (AMA playbook): Bollinger/Supertrend/Fib ENTER damper
   // + profit-lock EXIT + ATH bidask / support spot shape picks. Fail-open on
@@ -4162,6 +4175,7 @@ const loadConfig = Effect.gen(function* () {
     taExhaustionEnabled,
     taExhaustionRsiThreshold,
     taExhaustionMinHoldMs,
+    taExhaustionMinNetUsd,
     taExhaustionMaturityFloor,
     taGateEnabled,
     taLimitProxyEnabled,

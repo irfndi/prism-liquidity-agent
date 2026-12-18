@@ -273,6 +273,101 @@ describe("paperClmmMarkUsd", () => {
     expect(mark).toBeCloseTo(1800, 6);
   });
 
+  it("preserves single-sided leg shares across a rebalanced valuation anchor", () => {
+    // Single-sided Y (quote-only) entered 1000 @150, range 4980-5020.
+    // REBALANCE re-centers to 4960-5000 at price 142 and re-stamps the anchor
+    // value to the live mark 950 while entryAmountXUsd/YUsd stay the original
+    // 0 / 1000 print. The mark must normalize the legs to 0 / 950, not fall
+    // back to 50/50 when the leg sum no longer equals the anchor value.
+    const singleSidedY = {
+      depositedUsd: 1000,
+      entryPriceUsd: 150,
+      anchorBinId: 5000,
+      currentPrice: 150,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      binStep: 10,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 1000,
+    } satisfies PaperClmmMarkInput;
+    expect(paperClmmMarkUsd(singleSidedY)).toBeCloseTo(1000, 6);
+
+    const rebalancedY = {
+      ...singleSidedY,
+      lowerBinId: 4960,
+      upperBinId: 5000,
+      valuationAnchorPriceUsd: 142,
+      valuationAnchorBinId: 4980,
+      valuationAnchorValueUsd: 950,
+    } satisfies PaperClmmMarkInput;
+    // At the rebalance print the anchor value is preserved exactly.
+    expect(paperClmmMarkUsd({ ...rebalancedY, currentPrice: 142 })).toBeCloseTo(950, 6);
+
+    // Price rallies above the range: a quote-only position stays worth 950
+    // (HODL clamp); the old 50/50 fallback overvalues it via a phantom X leg.
+    const rallied = paperClmmMarkUsd({ ...rebalancedY, currentPrice: 150 });
+    const correctReference = clmmPositionValue({
+      sizeUsd: 950,
+      anchorPrice: 142,
+      anchorBinId: 4980,
+      currentPrice: 150,
+      lowerBinId: 4960,
+      upperBinId: 5000,
+      binStep: 10,
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 950,
+    }).lpValueUsd;
+    const legacyFiftyFifty = paperClmmMarkUsd({
+      ...rebalancedY,
+      currentPrice: 150,
+      entryAmountXUsd: 475,
+      entryAmountYUsd: 475,
+    });
+    expect(rallied).not.toBeNull();
+    expect(rallied!).toBeCloseTo(correctReference, 6);
+    expect(rallied!).toBeCloseTo(950, 6);
+    expect(legacyFiftyFifty).not.toBeNull();
+    expect(legacyFiftyFifty!).toBeGreaterThan(rallied! + 1);
+
+    // Single-sided X (base-only): a selloff clamps to the X-only HODL value,
+    // not the 50/50 fallback's bloated HODL.
+    const singleSidedX = {
+      ...singleSidedY,
+      entryAmountXUsd: 1000,
+      entryAmountYUsd: 0,
+    } satisfies PaperClmmMarkInput;
+    const rebalancedX = {
+      ...singleSidedX,
+      lowerBinId: 4960,
+      upperBinId: 5000,
+      valuationAnchorPriceUsd: 142,
+      valuationAnchorBinId: 4980,
+      valuationAnchorValueUsd: 950,
+    } satisfies PaperClmmMarkInput;
+    const soldOff = paperClmmMarkUsd({ ...rebalancedX, currentPrice: 100 });
+    const soldOffReference = clmmPositionValue({
+      sizeUsd: 950,
+      anchorPrice: 142,
+      anchorBinId: 4980,
+      currentPrice: 100,
+      lowerBinId: 4960,
+      upperBinId: 5000,
+      binStep: 10,
+      entryAmountXUsd: 950,
+      entryAmountYUsd: 0,
+    }).lpValueUsd;
+    const soldOffFiftyFifty = paperClmmMarkUsd({
+      ...rebalancedX,
+      currentPrice: 100,
+      entryAmountXUsd: 475,
+      entryAmountYUsd: 475,
+    });
+    expect(soldOff).not.toBeNull();
+    expect(soldOff!).toBeCloseTo(soldOffReference, 6);
+    expect(soldOffFiftyFifty).not.toBeNull();
+    expect(soldOffFiftyFifty!).toBeGreaterThan(soldOff! + 1);
+  });
+
   it("stays continuous across a re-centered range (no fabrication jump)", () => {
     // Entry 1000 @150 (range 4980-5020); price 150 → 142, mark ~947;
     // rebalance re-centers to 4960-5000 and re-stamps the anchor at the

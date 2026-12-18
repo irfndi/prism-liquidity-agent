@@ -1,9 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { existsSync } from "fs";
 import { fileURLToPath } from "url";
+import { Effect } from "effect";
 
 import { probeVecAvailability } from "../engine/db.js";
-import { checkMemory, checkNativeBindings, checkSystemOne } from "../cli/doctor.js";
+import {
+  checkConfigWarnings,
+  checkMemory,
+  checkNativeBindings,
+  checkSystemOne,
+} from "../cli/doctor.js";
+import {
+  ConfigLive,
+  ConfigService,
+  clearConfigWarnings,
+  configWarnings,
+} from "../engine/config-service.js";
 
 const unavailableVecDependencies = {
   loadVec: () => {
@@ -154,5 +166,38 @@ describe("doctor native-bindings check", () => {
     expect(result.message).toContain("bigint");
     expect(result.message.toLowerCase()).toContain("pure-js");
     expect(result.message.toLowerCase()).toContain("no action");
+  });
+});
+
+describe("doctor config warnings", () => {
+  it("surfaces an invalid AGENT_PROPOSAL_MODE fallback as an explicit WARN", async () => {
+    clearConfigWarnings();
+    vi.stubEnv("AGENT_PROPOSAL_MODE", "veto");
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            return yield* ConfigService;
+          }),
+          ConfigLive,
+        ),
+      );
+      const checkResult = checkConfigWarnings(configWarnings);
+      expect(checkResult.name).toBe("config-warnings");
+      expect(checkResult.status).toBe("warn");
+      expect(checkResult.message).toContain("AGENT_PROPOSAL_MODE");
+      expect(checkResult.message).toContain("veto");
+      expect(checkResult.message).toContain("autonomous");
+    } finally {
+      vi.unstubAllEnvs();
+      clearConfigWarnings();
+    }
+  });
+
+  it("passes config-warnings when nothing fell back", () => {
+    expect(checkConfigWarnings([])).toMatchObject({
+      name: "config-warnings",
+      status: "pass",
+    });
   });
 });

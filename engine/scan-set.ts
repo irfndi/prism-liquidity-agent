@@ -93,9 +93,26 @@ export function mergePoolSet(target: Array<string>, poolSet: ReadonlySet<string>
   }
 }
 
+/** Deterministic left-rotation of the positionless candidate tail. The
+ * cycle-budget cursor advances by the number of candidates evaluated in the
+ * prior cycle so a budget-truncated cycle always resumes at the first pool it
+ * skipped (and wraps naturally modulo the current candidate count). */
+export function rotateScanCandidates(
+  candidates: ReadonlyArray<string>,
+  offset: number | undefined,
+): Array<string> {
+  const count = candidates.length;
+  if (count === 0) return [];
+  const rawOffset = offset ?? 0;
+  if (!Number.isFinite(rawOffset)) return [...candidates];
+  const shift = ((Math.trunc(rawOffset) % count) + count) % count;
+  return [...candidates.slice(shift), ...candidates.slice(0, shift)];
+}
+
 /** Pure active-scan-set assembly: every held pool FIRST, then the approved
  * snapshot + market top-K + eligible autonomous candidates + fallen-angel
- * candidates + launch pools (relative order inside each group preserved).
+ * candidates + launch pools (relative order inside each group preserved,
+ * optionally rotated as one positionless tail by `candidateRotationOffset`).
  * Held pools must survive every rebuild — a pool that drops out of the
  * market top-K while a position is still open needs its protective exits
  * (timebox/max-age/fee-il) evaluated until it actually closes — and they
@@ -110,21 +127,26 @@ export function buildActiveScanSet(args: {
   readonly fallenAngelCandidatePools: ReadonlySet<string>;
   readonly launchScanPools: ReadonlySet<string>;
   readonly heldPoolAddresses: ReadonlySet<string>;
+  /** Round-robin offset applied ONLY to the positionless candidate tail. */
+  readonly candidateRotationOffset?: number | undefined;
 }): Array<string> {
-  const active: Array<string> = [];
-  mergePoolSet(active, args.heldPoolAddresses);
-  const seen = new Set(active);
+  const held: Array<string> = [];
+  mergePoolSet(held, args.heldPoolAddresses);
+  const candidates: Array<string> = [];
+  const seen = new Set(held);
   for (const poolAddress of args.approvedPoolAddresses) {
     if (!seen.has(poolAddress)) {
       seen.add(poolAddress);
-      active.push(poolAddress);
+      candidates.push(poolAddress);
     }
   }
-  mergePoolSet(active, args.marketScanPools);
-  mergePoolSet(active, args.autonomousCandidatePools);
-  mergePoolSet(active, args.fallenAngelCandidatePools);
-  mergePoolSet(active, args.launchScanPools);
-  return active;
+  mergePoolSet(candidates, args.marketScanPools);
+  mergePoolSet(candidates, args.autonomousCandidatePools);
+  mergePoolSet(candidates, args.fallenAngelCandidatePools);
+  mergePoolSet(candidates, args.launchScanPools);
+  const heldSet = new Set(held);
+  const positionless = candidates.filter((poolAddress) => !heldSet.has(poolAddress));
+  return [...held, ...rotateScanCandidates(positionless, args.candidateRotationOffset)];
 }
 
 /** Expected-pool count for core-data accounting after a budget-skipped

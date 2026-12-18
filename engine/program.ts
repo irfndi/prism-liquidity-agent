@@ -8722,6 +8722,11 @@ export const program = Effect.gen(function* () {
   // ─── Pool discovery ────────────────────────────────────────────────────────
 
   let poolsToScan = [...config.watchlistPools];
+  // Round-robin cursor into the positionless candidate tail (buildActiveScanSet
+  // rotates that tail while keeping held pools first). Advanced by the number
+  // of positionless pools actually evaluated each cycle so a cycle truncated
+  // by SCAN_CYCLE_BUDGET_MS resumes at the first pool it skipped.
+  let positionlessCandidateCursor = 0;
   const autonomousCandidateWallet = resolveCandidateWallet(executionWalletAddress);
   const autonomousCandidates = new Map<string, TokenCandidateRecord>();
   const autonomousCandidatePools = new Set<string>();
@@ -8972,6 +8977,7 @@ export const program = Effect.gen(function* () {
       fallenAngelCandidatePools,
       launchScanPools,
       heldPoolAddresses: heldPools,
+      candidateRotationOffset: positionlessCandidateCursor,
     });
     runnerAdmittedPoolsCache = new Set([
       ...approvedPoolAddresses,
@@ -11834,6 +11840,10 @@ export const program = Effect.gen(function* () {
     };
     return Effect.gen(function* () {
       let budgetSkipped = 0;
+      const positionlessCandidateCount = poolsToScan.filter(
+        (poolAddress) => !heldPoolAddresses.has(poolAddress),
+      ).length;
+      let evaluatedPositionlessCandidates = 0;
       for (const poolAddress of poolsToScan) {
         if (
           shouldSkipNewPoolForCycleBudget({
@@ -11846,6 +11856,7 @@ export const program = Effect.gen(function* () {
           budgetSkipped++;
           continue;
         }
+        if (!heldPoolAddresses.has(poolAddress)) evaluatedPositionlessCandidates++;
         // A pool yields one decision per held position plus at most one ENTER.
         const decisions = yield* evaluatePool(
           poolAddress,
@@ -11877,6 +11888,13 @@ export const program = Effect.gen(function* () {
           cycle.poolsDecided++;
         }
         cycle.poolsScanned++;
+      }
+      // Advance the round-robin cursor past what this cycle actually
+      // evaluated; pools skipped past the budget start the next cycle.
+      if (positionlessCandidateCount > 0 && evaluatedPositionlessCandidates > 0) {
+        positionlessCandidateCursor =
+          (positionlessCandidateCursor + evaluatedPositionlessCandidates) %
+          positionlessCandidateCount;
       }
       recordBudgetSkips(budgetSkipped);
     });
@@ -12247,6 +12265,7 @@ export const program = Effect.gen(function* () {
     readonly poolFeeAprPct: number;
     readonly runnerAprOutlier: boolean;
     readonly runnerConsecutiveCount: number;
+    readonly rawPoolTvlUsd: number;
   }
 
   function parseAprObsRing(raw: string | null): Array<{ at: number; apr: number }> {
@@ -12531,6 +12550,10 @@ export const program = Effect.gen(function* () {
         poolFeeAprPct,
         runnerAprOutlier,
         runnerConsecutiveCount,
+        // Fresh raw pool read from this cycle's getPoolState (0 when the
+        // datapi-hit path skipped on-chain stats). Reused by the TVL-drop
+        // guard when it carries a usable on-chain reserve TVL.
+        rawPoolTvlUsd: rawPool.tvlUsd,
       };
     });
   }
@@ -13807,6 +13830,24 @@ export const program = Effect.gen(function* () {
       const safetyRejected = entryGates.safetyRejected;
       const known24hPriceChangePct = entryGates.known24hPriceChangePct;
       const previousTvlUsd = entryGates.previousSnapshot?.tvlUsd ?? null;
+      const freshPoolStateTvlUsd = entryGates.rawPoolTvlUsd;
+      // Per-pool-cycle memo for the TVL-drop corroboration fallback read (only
+      // used when the fresh cycle pool read carried no on-chain TVL).
+      let tvlDropCorroborationRead: number | null | undefined;
+      function resolveTvlDropOnChainTvl(): Effect.Effect<number | null, Error> {
+        return Effect.gen(function* () {
+          if (Number.isFinite(freshPoolStateTvlUsd) && freshPoolStateTvlUsd > 0) {
+            return freshPoolStateTvlUsd;
+          }
+          if (tvlDropCorroborationRead === undefined) {
+            const onChainPool = yield* adapter
+              .getPoolState(poolAddress)
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            tvlDropCorroborationRead = onChainPool?.tvlUsd ?? null;
+          }
+          return tvlDropCorroborationRead;
+        });
+      }
       const pool = entryGates.pool;
       const datapiStats = entryGates.datapiStats;
       const poolFeeAprPct = entryGates.poolFeeAprPct;
@@ -14858,6 +14899,7 @@ export const program = Effect.gen(function* () {
               enabled: config.taExhaustionEnabled,
               rsiThreshold: config.taExhaustionRsiThreshold,
               minHoldMs: config.taExhaustionMinHoldMs,
+              minNetUsd: config.taExhaustionMinNetUsd,
             });
             // Dynamic maturity floor (TA_EXHAUSTION_MATURITY_FLOOR, default
             // on): the TA exit may not fire before this position's realized
@@ -15123,10 +15165,10 @@ export const program = Effect.gen(function* () {
               // drop against on-chain reserve TVL before closing; a failed or
               // unusable corroborating read fails open to the existing exit.
               if (pool.statsSource === "datapi" && previousTvlUsd !== null && previousTvlUsd > 0) {
-                const onChainPool = yield* adapter
-                  .getPoolState(poolAddress)
-                  .pipe(Effect.catch(() => Effect.succeed(null)));
-                const onChainTvlUsd = onChainPool?.tvlUsd ?? null;
+                // Reuse the fresh cycle pool state's on-chain TVL when it has
+                // one; otherwise fall back to ONE memoized corroborating read
+                // per pool-cycle (never per position).
+                const onChainTvlUsd = yield* resolveTvlDropOnChainTvl();
                 if (
                   isTvlDropContradictedByOnChain({
                     previousTvlUsd,
@@ -19486,7 +19528,7 @@ export const program = Effect.gen(function* () {
       function prepareEnterExecution(
         decision: AgentDecision,
         appliedQueuedProposalId: string | undefined,
-      ): Effect.Effect<{ done: boolean }, never> {
+      ): Effect.Effect<{ done: boolean; reservedSolLamports?: bigint }, never> {
         return Effect.gen(function* () {
           function checkPaperValidationEnter(): Effect.Effect<{ done: boolean } | null, never> {
             return Effect.gen(function* () {
@@ -19661,7 +19703,10 @@ export const program = Effect.gen(function* () {
           // execution failures), and the pool re-qualifies next cycle. Pools
           // are scanned in fee-APR-ranked order in market-scan mode, so the
           // budget funds the highest-APR qualifiers first.
-          function checkEnterSolReserve(): Effect.Effect<{ done: boolean } | null, never> {
+          function checkEnterSolReserve(): Effect.Effect<
+            { done: boolean; reservedSolLamports?: bigint } | null,
+            never
+          > {
             return Effect.gen(function* () {
               if (config.paperTrading || !solFundedEntryMode || decision.action !== "ENTER") {
                 return null;
@@ -19677,10 +19722,10 @@ export const program = Effect.gen(function* () {
                 wrapBufferLamports: solWrapBufferLamports,
               });
               if (entrySolBudgetKnown && neededLamports <= entrySolBudgetLamports) {
-                // Commit the estimate; the budget refreshes from chain after the
-                // live mutation (or fails closed on read failure).
-                entrySolBudgetLamports -= neededLamports;
-                return null;
+                // Budget is reserved by the execution tail AFTER the
+                // exit-impact gate passes — a skipped entry must not consume
+                // the rest of the cycle's SOL budget.
+                return { done: false, reservedSolLamports: neededLamports };
               }
               const budgetHuman = entrySolBudgetKnown
                 ? (Number(entrySolBudgetLamports) / 1e9).toFixed(4)
@@ -19702,14 +19747,13 @@ export const program = Effect.gen(function* () {
                 : null;
               if (resized !== null) {
                 decision.positionSizeUsd = resized.sizeUsd;
-                entrySolBudgetLamports -= resized.lamports;
                 logger.info("[wallet-reserve] entry resized to fit free SOL", {
                   pool: poolAddress,
                   desiredSizeUsd: entrySizeUsd,
                   resizedSizeUsd: resized.sizeUsd,
                   freeSol: budgetHuman,
                 });
-                return null;
+                return { done: false, reservedSolLamports: resized.lamports };
               }
               const neededHuman = (Number(neededLamports) / 1e9).toFixed(4);
               const reason = `[wallet-reserve] free SOL ${budgetHuman} < needed ${neededHuman} — entry skipped (capacity-limited, not an error)`;
@@ -19747,6 +19791,19 @@ export const program = Effect.gen(function* () {
           if (solGate) return solGate;
           return { done: false };
         });
+      }
+
+      function commitReservedSolLamports(reserved: bigint | undefined): void {
+        if (reserved !== undefined && reserved > 0n) entrySolBudgetLamports -= reserved;
+      }
+
+      function refundReservedSolLamportsOnSkip(
+        reserved: bigint | undefined,
+        executionSkipped: boolean,
+      ): void {
+        if (executionSkipped && reserved !== undefined && reserved > 0n) {
+          entrySolBudgetLamports += reserved;
+        }
       }
 
       // Decision execution: EXIT cooldown, signal snapshot, ENTER prep, dispatch.
@@ -20169,7 +20226,12 @@ export const program = Effect.gen(function* () {
               targetPool,
             };
 
+          // The SOL estimate was only reserved during ENTER prep; commit it
+          // now that every pre-dispatch skip (including exit-impact) passed.
+          const reservedSolLamports = enterPrep.reservedSolLamports;
+          commitReservedSolLamports(reservedSolLamports);
           yield* dispatchDecisionExecution();
+          refundReservedSolLamportsOnSkip(reservedSolLamports, executionSkipped);
           if (decision.action === "EXIT" && executed && executionError === undefined) {
             yield* resolveDecisionExitCooldown();
           }
@@ -20664,6 +20726,7 @@ export const program = Effect.gen(function* () {
             poolFeeAprPct,
             runnerAprOutlier,
             runnerConsecutiveCount,
+            rawPoolTvlUsd,
           } = stats;
           // Safety screening records a rejected ENTER gate but does not stop
           // management of an already-held position. A positive blacklist,
@@ -20794,6 +20857,7 @@ export const program = Effect.gen(function* () {
             mintAuthorityRunnerExempt,
             known24hPriceChangePct,
             previousSnapshot,
+            rawPoolTvlUsd,
           };
         });
       }

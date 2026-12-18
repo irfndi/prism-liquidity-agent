@@ -864,12 +864,16 @@ function validExpectedProfitInputs(params: ExpectedProfitParams): boolean {
 
 /**
  * Expected net USD over the intended holding period: concentrated gross fees
- * after the conversion haircut, minus daily harvest/churn costs and one full
- * round trip (two swaps on the full size + two txs). Null on invalid inputs
- * (missing/non-finite/negative fees, non-positive size/holding, non-finite
- * costs) — unknown, never zero masquerading as breakeven. A MEASURED zero
- * fee print is valid input: with no income the round trip cannot be covered,
- * so it prices negative and rejects the ENTER.
+ * after the conversion haircut, minus daily harvest cost and the IL component
+ * of OOR churn, minus one full round trip (two swaps on the full size + two
+ * txs). The daily churn velocity is computed with swapCostPct = 0 on purpose:
+ * a flat pool's churn floor already charges swaps per OOR exit, and charging
+ * them again alongside the explicit round trip double-counted the entry/exit
+ * swap cost. Null on invalid inputs (missing/non-finite/negative fees,
+ * non-positive size/holding, non-finite costs) — unknown, never zero
+ * masquerading as breakeven. A MEASURED zero fee print is valid input: with no
+ * income the round trip cannot be covered, so it prices negative and rejects
+ * the ENTER.
  */
 export function expectedNetProfitUsd(params: ExpectedProfitParams): number | null {
   if (!validExpectedProfitInputs(params)) return null;
@@ -881,7 +885,8 @@ export function expectedNetProfitUsd(params: ExpectedProfitParams): number | nul
     rangeHalfWidthBins: params.rangeHalfWidthBins,
     binStep: params.binStep,
     volatilityStddev: params.volatilityStddev,
-    swapCostPct,
+    // Swap cost is charged once below in roundTrip (entry + exit swaps).
+    swapCostPct: 0,
     harvestCostUsd: params.harvestCostUsd,
     conversionCostPct: params.conversionCostPct,
     timeInRangePct: params.timeInRangePct ?? 1,
@@ -893,13 +898,17 @@ export function expectedNetProfitUsd(params: ExpectedProfitParams): number | nul
 /**
  * Conservative daily pool fees for the ENTER expected-profit gate (BR10,
  * moved from program.ts so live and replay share one composition):
- * stable-window minimum when usable, else the measured 24h print for
- * datapi pools, else null (unmeasurable → gate fails open).
+ * stable-window minimum across all six Data API fee/TVL windows when usable,
+ * else the measured 24h print for datapi pools, else null (unmeasurable →
+ * gate fails open).
  */
 export function resolveEnterDailyFeesUsd(
   feeWindows:
     | {
+        readonly feeTvlRatio30m?: number | null | undefined;
         readonly feeTvlRatio1h?: number | null | undefined;
+        readonly feeTvlRatio2h?: number | null | undefined;
+        readonly feeTvlRatio4h?: number | null | undefined;
         readonly feeTvlRatio12h?: number | null | undefined;
         readonly feeTvlRatio24h?: number | null | undefined;
       }
@@ -909,12 +918,18 @@ export function resolveEnterDailyFeesUsd(
   statsSource: PoolState["statsSource"],
   fees24hUsd: number,
 ): number | null {
+  const windows = feeWindows ?? null;
   const stable = stableDailyFeesUsd(
-    {
-      "1h": feeWindows?.feeTvlRatio1h ?? undefined,
-      "12h": feeWindows?.feeTvlRatio12h ?? undefined,
-      "24h": feeWindows?.feeTvlRatio24h ?? undefined,
-    },
+    windows === null
+      ? null
+      : {
+          "30m": windows.feeTvlRatio30m,
+          "1h": windows.feeTvlRatio1h,
+          "2h": windows.feeTvlRatio2h,
+          "4h": windows.feeTvlRatio4h,
+          "12h": windows.feeTvlRatio12h,
+          "24h": windows.feeTvlRatio24h,
+        },
     poolTvlUsd,
   );
   if (stable != null) return stable;

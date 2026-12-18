@@ -13,6 +13,7 @@ import {
   netFeeVelocityUsd,
   netFeeVelocityUsdWithCosts,
   feeMomentumFactor,
+  resolveEnterDailyFeesUsd,
   resolvePaperAccrualShare,
   runnerNetAprPct,
   runnerNetDailyPctAfterCosts,
@@ -784,6 +785,66 @@ describe("expectedNetProfitUsd", () => {
 
   it("prices a measured zero as negative (round trip uncovered) — rejects", () => {
     expect(expectedNetProfitUsd({ ...base, dailyFeesUsd: 0 })).toBeLessThan(0);
+  });
+
+  it("charges swap cost once (explicit round trip only — no OOR churn swap double-charge)", () => {
+    // Volatility 2 keeps the churn model above its 0.5-exits/day floor, so
+    // the old velocity path also deducted 2 × swapCostPct per churn exit.
+    const zeroSwap = expectedNetProfitUsd({ ...base, swapCostPct: 0 });
+    const charged = expectedNetProfitUsd(base);
+    expect(zeroSwap).not.toBeNull();
+    expect(charged).not.toBeNull();
+    // Explicit round trip charges exactly 2 × swapCostPct × size once,
+    // independent of holding period; churn swaps are not charged twice.
+    const expectedDelta = 2 * base.swapCostPct * base.positionSizeUsd;
+    expect(zeroSwap! - charged!).toBeCloseTo(expectedDelta, 10);
+    const longerHold = expectedNetProfitUsd({ ...base, holdingDays: 2 });
+    const longerZero = expectedNetProfitUsd({
+      ...base,
+      holdingDays: 2,
+      swapCostPct: 0,
+    });
+    expect(longerZero! - longerHold!).toBeCloseTo(expectedDelta, 10);
+  });
+});
+
+describe("resolveEnterDailyFeesUsd", () => {
+  it("uses all six Data API fee windows (30m/2h/4h are no longer dropped)", () => {
+    // tvl 100k: 30m 0.005%/30m × 48 = 0.24%/day → $240/day is the minimum.
+    expect(
+      resolveEnterDailyFeesUsd(
+        {
+          feeTvlRatio30m: 0.005,
+          feeTvlRatio1h: 5,
+          feeTvlRatio2h: 0.05,
+          feeTvlRatio4h: 50,
+          feeTvlRatio12h: 5,
+          feeTvlRatio24h: 5,
+        },
+        100_000,
+        "datapi",
+        300,
+      ),
+    ).toBeCloseTo(240, 10);
+    // 2h and 4h windows alone can also be the binding minimum.
+    expect(
+      resolveEnterDailyFeesUsd({ feeTvlRatio2h: 0.01, feeTvlRatio24h: 5 }, 100_000, "datapi", 300),
+    ).toBeCloseTo(120, 10);
+    expect(
+      resolveEnterDailyFeesUsd({ feeTvlRatio4h: 0.01, feeTvlRatio24h: 5 }, 100_000, "datapi", 300),
+    ).toBeCloseTo(60, 10);
+  });
+
+  it("falls back to datapi fees24h when no window is usable; non-datapi stays null", () => {
+    expect(
+      resolveEnterDailyFeesUsd(
+        { feeTvlRatio30m: null, feeTvlRatio2h: null, feeTvlRatio4h: null },
+        100_000,
+        "datapi",
+        300,
+      ),
+    ).toBe(300);
+    expect(resolveEnterDailyFeesUsd(null, 100_000, "heuristic", 300)).toBeNull();
   });
 });
 

@@ -25,6 +25,7 @@ import {
   makePool,
   makeTestLayer,
   asOwner,
+  runProgramCycle,
 } from "./helpers.js";
 
 const HELD_POOL = "PoolCycleBudgetHeld11111111111111111111111";
@@ -149,6 +150,90 @@ describe("SCAN_CYCLE_BUDGET_MS program loop integration", () => {
     expect(complete?.budgetSkipped).toBe(2);
     expect(complete?.scanned).toBe(1);
     expect(complete?.failed).toBe(0);
+  }, 15_000);
+
+  it("rotates truncated positionless pools round-robin across cycles while held pools stay first", async () => {
+    const NEW_POOL_C = "PoolCycleBudgetNewC111111111111111111111111";
+    const cycleEvaluated: Array<Array<string>> = [[]];
+    let cycleIndex = 0;
+    const infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => {
+      if (args[0] === "Scan cycle complete") {
+        cycleIndex++;
+        cycleEvaluated[cycleIndex] = [];
+      }
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const baseAdapter = makeAdapter({
+      [HELD_POOL]: makePool({ address: HELD_POOL, tvlUsd: 100_000 }),
+      [NEW_POOL_A]: makePool({ address: NEW_POOL_A }),
+      [NEW_POOL_B]: makePool({ address: NEW_POOL_B }),
+      [NEW_POOL_C]: makePool({ address: NEW_POOL_C }),
+    });
+    const adapter: AdapterApi = {
+      ...baseAdapter,
+      getPoolState: (addr: string) =>
+        Effect.suspend(() => {
+          (cycleEvaluated[cycleIndex] ??= []).push(addr);
+          // Held pool is cheap; each positionless pool consumes the 200ms
+          // cycle budget, so only the first rotated candidate runs per cycle.
+          return Effect.sleep(addr === HELD_POOL ? 0 : 250).pipe(
+            Effect.flatMap(() => baseAdapter.getPoolState(addr)),
+          );
+        }),
+    };
+    const layer = makeTestLayer({
+      adapter,
+      configOverrides: {
+        watchlistPools: [NEW_POOL_A, NEW_POOL_B, NEW_POOL_C],
+        scanIntervalMs: 150,
+        tvlDropExitPct: 0.3,
+        scanCycleBudgetMs: 200,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({ poolAddress: HELD_POOL, depositedUsd: 1_000, currentValueUsd: 1_000 }),
+      );
+      yield* db.saveSnapshot(previousSnapshot(HELD_POOL));
+      const seen = () => new Set(cycleEvaluated.flat());
+      yield* runProgramCycle(program, {
+        fallbackMs: 12_000,
+        until: () => seen().has(NEW_POOL_A) && seen().has(NEW_POOL_B) && seen().has(NEW_POOL_C),
+      });
+      return Array.from(seen());
+    });
+    const seen = await Effect.runPromise(
+      asOwner<Effect.Effect<Array<string>, Error, never>>(Effect.provide(test, layer)),
+    );
+
+    infoSpy.mockRestore();
+    logSpy.mockRestore();
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+
+    // Every pool was eventually evaluated despite the budget truncating each
+    // cycle after one positionless candidate.
+    expect(seen).toContain(NEW_POOL_A);
+    expect(seen).toContain(NEW_POOL_B);
+    expect(seen).toContain(NEW_POOL_C);
+
+    const completedCycles = cycleEvaluated.filter((entries) => entries.length > 0);
+    expect(completedCycles.length).toBeGreaterThanOrEqual(3);
+    for (const entries of completedCycles.slice(0, 3)) {
+      // Held pool ALWAYS evaluates first (exits never stalled).
+      expect(entries[0]).toBe(HELD_POOL);
+      // Exactly one positionless candidate before the budget cuts the tail.
+      expect(entries.slice(1)).toHaveLength(1);
+    }
+    // Deterministic round-robin: cycle 1 starts at A, cycle 2 at B, cycle 3 at C.
+    expect(completedCycles[0]!.slice(1)).toEqual([NEW_POOL_A]);
+    expect(completedCycles[1]!.slice(1)).toEqual([NEW_POOL_B]);
+    expect(completedCycles[2]!.slice(1)).toEqual([NEW_POOL_C]);
   }, 15_000);
 
   it("excludes skipped pools from core-data accounting (no core_data_unavailable pause after skipped cycles)", async () => {

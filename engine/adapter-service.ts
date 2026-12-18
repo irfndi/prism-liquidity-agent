@@ -6683,12 +6683,75 @@ export const makeAdapterLive = (
         );
       }
 
+      /** Bounded retries for a post-entry wallet snapshot that reads stale
+       *  (zero/negative spend on a used leg immediately after confirmation). */
+      const ENTRY_OVERHEAD_SNAPSHOT_MAX_ATTEMPTS = 3;
+      const ENTRY_OVERHEAD_SNAPSHOT_RETRY_DELAY_MS = 100;
+
+      interface EntrySnapshotRetryInput {
+        readonly before: WalletDeltaSnapshot;
+        readonly tokenXMint: string;
+        readonly tokenYMint: string;
+        readonly depositXAtomic: string;
+        readonly depositYAtomic: string;
+      }
+
+      function usedNonSolEntryMints(input: EntrySnapshotRetryInput): Array<string> {
+        const mints = new Set<string>();
+        const consider = (mint: string, depositAtomic: string) => {
+          if (mint !== SOL_MINT && !depositAtomicNormalizesToZero(depositAtomic)) mints.add(mint);
+        };
+        consider(input.tokenXMint, input.depositXAtomic);
+        consider(input.tokenYMint, input.depositYAtomic);
+        return [...mints];
+      }
+
+      function heldAmountFor(
+        held: ReadonlyMap<
+          string,
+          { readonly amountAtomic: bigint; readonly decimals: number }
+        > | null,
+        mint: string,
+      ): bigint {
+        return held?.get(mint)?.amountAtomic ?? 0n;
+      }
+
+      function entrySnapshotHeldNeedsRetry(
+        input: EntrySnapshotRetryInput,
+        afterHeld: WalletDeltaSnapshot["held"],
+      ): boolean {
+        const mints = usedNonSolEntryMints(input);
+        if (mints.length === 0) return false;
+        if (input.before.held === null) return false;
+        if (afterHeld === null) return true;
+        return mints.some(
+          (mint) => heldAmountFor(input.before.held, mint) - heldAmountFor(afterHeld, mint) <= 0n,
+        );
+      }
+
+      /** True when the after-snapshot looks stale/unreadable on a used leg:
+       *  a funded entry always debits native SOL (deposit leg and/or rent+fee)
+       *  and every used SPL mint, so a null or non-positive gap is a failed
+       *  delta read we can retry — never a real zero-spend entry. */
+      function entrySnapshotNeedsRetry(
+        input: EntrySnapshotRetryInput,
+        after: WalletDeltaSnapshot,
+      ): boolean {
+        // Before-snapshot gaps cannot be repaired by re-reading after.
+        if (input.before.nativeSol === null) return false;
+        if (after.nativeSol === null) return true;
+        if (input.before.nativeSol - after.nativeSol <= 0n) return true;
+        return entrySnapshotHeldNeedsRetry(input, after.held);
+      }
+
       /**
        * Entry cost basis measurement, symmetric with the exit's: one fresh
        * wallet delta snapshot after the confirmed entry, then the same delta
        * math. Extracted from `enterPosition` so the entry generator stays
        * within its complexity budget and this measurement has exactly one
-       * place to be reviewed.
+       * place to be reviewed. A stale first post-entry read (RPC node behind
+       * the confirmed tx → zero/negative spend on a used leg) is retried a
+       * bounded number of times before giving up to an unmeasured overhead.
        */
       function measureEntryOverhead(input: {
         readonly before: WalletDeltaSnapshot;
@@ -6703,16 +6766,23 @@ export const makeAdapterLive = (
         readonly positionPubKey: string;
       }) {
         return Effect.gen(function* () {
-          const after = yield* readWalletDeltaSnapshot(
-            entrySnapshotMints({
-              tokenXMint: input.tokenXMint,
-              tokenYMint: input.tokenYMint,
-              decimalsX: input.decimalsX,
-              decimalsY: input.decimalsY,
-              depositXAtomic: input.depositXAtomic,
-              depositYAtomic: input.depositYAtomic,
-            }),
-          );
+          const snapshotMints = entrySnapshotMints({
+            tokenXMint: input.tokenXMint,
+            tokenYMint: input.tokenYMint,
+            decimalsX: input.decimalsX,
+            decimalsY: input.decimalsY,
+            depositXAtomic: input.depositXAtomic,
+            depositYAtomic: input.depositYAtomic,
+          });
+          let after = yield* readWalletDeltaSnapshot(snapshotMints);
+          for (
+            let attempt = 1;
+            attempt < ENTRY_OVERHEAD_SNAPSHOT_MAX_ATTEMPTS && entrySnapshotNeedsRetry(input, after);
+            attempt++
+          ) {
+            yield* Effect.sleep(ENTRY_OVERHEAD_SNAPSHOT_RETRY_DELAY_MS);
+            after = yield* readWalletDeltaSnapshot(snapshotMints);
+          }
           // Rent is ALWAYS charged in SOL, so resolve SOL/USD even on a pool
           // with no SOL leg (rent/tx fee still enter overhead via the native
           // SOL delta). Missing price stays 0 → computeEntryOverheadUsd null.

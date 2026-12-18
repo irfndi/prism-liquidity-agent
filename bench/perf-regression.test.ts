@@ -115,7 +115,12 @@ function legacyHotSum(rows: ReadonlyArray<LegacyClosedRow>): number {
 
 function legacyChurnCount(rows: ReadonlyArray<LegacyClosedRow>): number {
   return rows.filter(
-    (p) => p.poolAddress === POOL_A && p.timestamp >= DAY && p.timestamp < DAY + DAY_MS,
+    (p) =>
+      (p.closedAt !== null || p.paperExitedAt !== null) &&
+      p.poolAddress === POOL_A &&
+      p.positionMode !== "hot-window" &&
+      p.timestamp >= DAY &&
+      p.timestamp < DAY + DAY_MS,
   ).length;
 }
 
@@ -148,7 +153,7 @@ describe("AX-PERF targeted closed-ledger queries equal legacy JS filters", () =>
         expect(yield* db.getHotWindowRealizedSumSince(DAY)).toBe(legacyHot);
         expect(legacyHot).toBe(3);
         expect(yield* db.countPoolClosedEntriesOpenedOnDay(POOL_A, DAY)).toBe(legacyChurn);
-        expect(legacyChurn).toBe(3);
+        expect(legacyChurn).toBe(1);
         expect(yield* db.getPaperClosedRealizedSum()).toBe(legacyPaper);
         expect(legacyPaper).toBe(103);
       }),
