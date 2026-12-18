@@ -1,25 +1,49 @@
 import { isIP } from "node:net";
+import {
+  brotliDecompressSync,
+  gunzipSync,
+  inflateRawSync,
+  inflateSync,
+  zstdDecompressSync,
+} from "node:zlib";
 
 /**
- * Wire-byte meter (BR0): counts request/response bytes per host+method so
- * wire reductions are provable instead of asserted. Two choke points are
- * metered: the global `fetch` (all HTTP APIs) and the fetch injected into
- * every Solana `Connection` (all RPC, including SDK-internal calls — the
- * DLMM SDK receives the metered connection, so its bin-array/position
- * fetches are counted too).
+ * Wire-byte meter (BR0, upgraded in BR18): counts BOTH decoded and true
+ * transfer bytes per host / endpoint / RPC method so wire reductions are
+ * provable instead of asserted. Two choke points are metered: the global
+ * `fetch` (all HTTP APIs) and the fetch injected into every Solana
+ * `Connection` (all RPC, including SDK-internal calls — the DLMM SDK receives
+ * the metered connection, so its bin-array/position fetches are counted too).
+ * WebSocket traffic is recorded explicitly through `recordWebSocketBytes`.
  *
  * Accounting rules (deterministic, CI-gateable):
- * - Response bytes = body byte length exposed by fetch (decompressed for
- *   compressed responses). A clone is drained as a stream, without buffering
+ * - Response decoded bytes = decoded body byte length exposed by fetch
+ *   (existing behaviour). A clone is drained as a stream, without buffering
  *   the response or delaying the caller; HEAD and bodyless responses count 0.
- * - Request bytes = body bytes + serialized headers + URL/method estimate.
- *   Stream bodies are not measurable without consuming them and count 0
- *   (documented blind spot; the engine sends only string/bytes bodies).
+ * - Response wire bytes = compressed transfer bytes when the encoded size is
+ *   known (`Content-Length` on a compressed response). Identity responses use
+ *   the decoded length (a misleading `Content-Length` is ignored). A
+ *   compressed response without `Content-Length` falls back to the decoded
+ *   length — conservative (claims no compression savings). For exact true
+ *   wire bytes when HTTP/2 omits `Content-Length`, callers can opt into raw
+ *   capture (`setWireMeterRawCaptureEnabled(true)`): fetch runs with
+ *   `decompress: false`, the raw bytes are counted as wire bytes, and the
+ *   body is decompressed locally (gzip/deflate/br/zstd) before returning a
+ *   response whose body/status/headers match normal fetch — zero behaviour
+ *   change for callers.
+ * - Request bytes track both `requestBodyBytes` (encoded body) and
+ *   `requestWireBytes` (body + explicit headers + URL/method + realistic
+ *   request-line + Bun default header overhead). Stream bodies are not
+ *   measurable without consuming them and count 0 (documented blind spot; the
+ *   engine sends only string/bytes bodies).
  * - Loopback hosts bucket under `local` and are excluded from external
  *   totals (ACP-adjacent HTTP, loopback copy-feed, status server).
  * - Keys are `host|METHOD|template` — hostname only, never the full URL:
  *   Helius API keys ride in the RPC URL query and must never be keyed or
  *   logged. JSON-RPC bodies key on the RPC method (`rpc:getAccountInfo`).
+ * - Per-host and per-RPC-method rollups expose `rpcMethod`, `host`, `calls`,
+ *   `requestWireBytes`, `responseWireBytes`, `decodedResponseBytes`,
+ *   `cacheHits` so each subsequent BR PR can read exact per-method savings.
  * - TLS/DNS/TCP handshake bytes are NOT counted (invisible to fetch);
  *   per-origin request counts are the handshake-exposure proxy.
  *
@@ -28,10 +52,41 @@ import { isIP } from "node:net";
  */
 
 export type WireHostStats = {
+  /** HTTP request count (legacy name; WebSocket frames do not increment it). */
   readonly count: number;
+  /** Encoded request body bytes only. */
+  readonly requestBodyBytes: number;
+  /** Request bytes on the wire: body + explicit headers + URL/method + overhead. */
+  readonly requestWireBytes: number;
+  /** Response transfer bytes (compressed when known, else decoded length). */
+  readonly responseWireBytes: number;
+  /** Decoded response body bytes exposed to the caller (legacy `respBytes`). */
+  readonly decodedResponseBytes: number;
+  /** Cached responses served without an HTTP call (recorded via hook). */
+  readonly cacheHits: number;
+  /** WebSocket bytes sent from this client. */
+  readonly wsSentBytes: number;
+  /** WebSocket bytes received by this client. */
+  readonly wsReceivedBytes: number;
+  /** Legacy aliases kept for existing consumers/logs. */
   readonly reqBytes: number;
   readonly respBytes: number;
+  readonly decodedBytes: number;
+  readonly wireBytes: number;
   readonly totalBytes: number;
+};
+
+export type WireMethodStats = {
+  readonly host: string;
+  readonly rpcMethod: string | null;
+  readonly calls: number;
+  readonly requestBodyBytes: number;
+  readonly requestWireBytes: number;
+  readonly responseWireBytes: number;
+  readonly decodedResponseBytes: number;
+  readonly cacheHits: number;
+  readonly wsSentBytes: number;
+  readonly wsReceivedBytes: number;
 };
 
 export type WireBytesSnapshot = {
@@ -39,13 +94,39 @@ export type WireBytesSnapshot = {
   readonly totals: WireHostStats;
   /** Per-key breakdown, keys sorted for deterministic output. */
   readonly byKey: Readonly<Record<string, WireHostStats>>;
+  /** Per-host breakdown (external hosts only; includes cache hits). */
+  readonly byHost: Readonly<Record<string, WireMethodStats>>;
+  /** Per-RPC-method breakdown keyed `host|rpcMethod` (external only). */
+  readonly byRpcMethod: Readonly<Record<string, WireMethodStats>>;
   /** Loopback totals (excluded from `totals`). */
   readonly local: WireHostStats;
 };
 
-const counters = new Map<string, { count: number; reqBytes: number; respBytes: number }>();
+export type WireWebSocketDirection = "sent" | "received" | "in" | "out";
+
+interface MutableWireStats {
+  count: number;
+  requestBodyBytes: number;
+  requestWireBytes: number;
+  responseWireBytes: number;
+  decodedResponseBytes: number;
+  cacheHits: number;
+  wsSentBytes: number;
+  wsReceivedBytes: number;
+}
+
+interface WireTarget {
+  readonly key: string;
+  readonly host: string;
+  readonly rpcMethod: string | null;
+}
+
+const keyCounters = new Map<string, MutableWireStats>();
+const hostCounters = new Map<string, MutableWireStats>();
+const rpcMethodCounters = new Map<string, MutableWireStats>();
 
 let meterEnabled = true;
+let rawCaptureEnabled = false;
 let installedOriginal: typeof fetch | null = null;
 let installed = false;
 
@@ -53,6 +134,13 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const MAX_RPC_PARSE_BYTES = 65_536;
 const pendingResponseMeasurements = new Set<Promise<void>>();
+
+/**
+ * Realistic default HTTP request-line + Bun default headers overhead in bytes
+ * (request line, Host/Accept/Accept-Encoding/User-Agent/Connection headers,
+ * CRLF). Measured ~180-200 B per bare Bun fetch request; 192 is the baseline.
+ */
+export const DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES = 192;
 
 function isLoopbackHost(hostname: string): boolean {
   return (
@@ -62,6 +150,36 @@ function isLoopbackHost(hostname: string): boolean {
     hostname === "::1" ||
     hostname === "[::1]"
   );
+}
+
+/** Loopback hosts bucket under `local`; everything else keys by hostname. */
+function bucketHost(hostname: string): string {
+  return isLoopbackHost(hostname) ? "local" : hostname;
+}
+
+function emptyStats(): MutableWireStats {
+  return {
+    count: 0,
+    requestBodyBytes: 0,
+    requestWireBytes: 0,
+    responseWireBytes: 0,
+    decodedResponseBytes: 0,
+    cacheHits: 0,
+    wsSentBytes: 0,
+    wsReceivedBytes: 0,
+  };
+}
+
+function ensureStats(map: Map<string, MutableWireStats>, key: string): MutableWireStats {
+  const existing = map.get(key);
+  if (existing !== undefined) return existing;
+  const created = emptyStats();
+  map.set(key, created);
+  return created;
+}
+
+function rpcMethodKey(host: string, rpcMethod: string): string {
+  return `${host}|${rpcMethod}`;
 }
 
 /** Collapse long path segments (pool addresses, mints) to `:id`. */
@@ -150,32 +268,54 @@ function underlyingFetch(): typeof fetch {
 }
 
 interface RequestMeta {
-  readonly urlText: string;
+  readonly target: WireTarget;
   readonly method: string;
-  readonly reqBytes: number;
-  readonly bodyText: string | null;
+  readonly requestBodyBytes: number;
+  readonly requestWireBytes: number;
 }
 
-function reqBytesFor(
+function requestWireBytesFor(
   urlText: string,
   method: string,
   headers: HeadersInit | undefined,
   bodyBytes: number,
 ): number {
   return (
-    bodyBytes + headerByteLength(headers) + encoder.encode(urlText).byteLength + method.length + 16
+    bodyBytes +
+    headerByteLength(headers) +
+    encoder.encode(urlText).byteLength +
+    encoder.encode(method).byteLength +
+    DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES
   );
+}
+
+function requestMetaFor(
+  urlText: string,
+  method: string,
+  headers: HeadersInit | undefined,
+  bodyBytes: number,
+  bodyText: string | null,
+): RequestMeta {
+  const url = new URL(urlText);
+  const rpcMethod = rpcMethodOf(bodyText);
+  const template = rpcMethod !== null ? `rpc:${rpcMethod}` : templatePath(url.pathname);
+  const host = bucketHost(url.hostname);
+  return {
+    target: {
+      key: `${host}|${method.toUpperCase()}|${template}`,
+      host,
+      rpcMethod,
+    },
+    method,
+    requestBodyBytes: bodyBytes,
+    requestWireBytes: requestWireBytesFor(urlText, method, headers, bodyBytes),
+  };
 }
 
 async function metaForInitCall(urlText: string, init?: RequestInit): Promise<RequestMeta> {
   const method = init?.method ?? "GET";
   const measured = await measureBody(init?.body);
-  return {
-    urlText,
-    method,
-    reqBytes: reqBytesFor(urlText, method, init?.headers, measured.bytes),
-    bodyText: measured.text,
-  };
+  return requestMetaFor(urlText, method, init?.headers, measured.bytes, measured.text);
 }
 
 async function resolveRequestMeta(
@@ -190,69 +330,170 @@ async function resolveRequestMeta(
     const headers = init?.headers ?? input.headers;
     const measured =
       init?.body !== undefined ? await measureBody(init.body) : { bytes: 0, text: null };
-    return {
-      urlText: input.url,
-      method,
-      reqBytes: reqBytesFor(input.url, method, headers, measured.bytes),
-      bodyText: measured.text,
-    };
+    return requestMetaFor(input.url, method, headers, measured.bytes, measured.text);
   }
   return metaForInitCall(input, init);
 }
 
-function wireKey(meta: RequestMeta): string {
-  const url = new URL(meta.urlText);
-  const rpcMethod = rpcMethodOf(meta.bodyText);
-  const template = rpcMethod !== null ? `rpc:${rpcMethod}` : templatePath(url.pathname);
-  const host = isLoopbackHost(url.hostname) ? "local" : url.hostname;
-  return `${host}|${meta.method.toUpperCase()}|${template}`;
-}
-
-function recordRequest(key: string, reqBytes: number): void {
-  const existing = counters.get(key);
-  if (existing === undefined) {
-    counters.set(key, { count: 1, reqBytes, respBytes: 0 });
-  } else {
-    existing.count += 1;
-    existing.reqBytes += reqBytes;
+function recordRequest(meta: RequestMeta): void {
+  const update = (stats: MutableWireStats): void => {
+    stats.count += 1;
+    stats.requestBodyBytes += meta.requestBodyBytes;
+    stats.requestWireBytes += meta.requestWireBytes;
+  };
+  update(ensureStats(keyCounters, meta.target.key));
+  update(ensureStats(hostCounters, meta.target.host));
+  if (meta.target.rpcMethod !== null) {
+    update(ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, meta.target.rpcMethod)));
   }
 }
 
-function recordResponseBytes(key: string, respBytes: number): void {
-  const existing = counters.get(key);
-  if (existing === undefined) {
-    counters.set(key, { count: 0, reqBytes: 0, respBytes });
-  } else {
-    existing.respBytes += respBytes;
+function recordResponse(target: WireTarget, wireBytes: number, decodedBytes: number): void {
+  const update = (stats: MutableWireStats): void => {
+    stats.responseWireBytes += wireBytes;
+    stats.decodedResponseBytes += decodedBytes;
+  };
+  update(ensureStats(keyCounters, target.key));
+  update(ensureStats(hostCounters, target.host));
+  if (target.rpcMethod !== null) {
+    update(ensureStats(rpcMethodCounters, rpcMethodKey(target.host, target.rpcMethod)));
   }
 }
 
-async function countResponseStream(key: string, response: Response, method: string): Promise<void> {
-  if (
+/** Encoded transfer size from a compressed response, or null when unknown. */
+function compressedContentLength(response: Response): number | null {
+  const encoding = response.headers.get("content-encoding");
+  if (encoding === null || encoding.trim() === "" || encoding.trim() === "identity") {
+    return null;
+  }
+  const rawLength = response.headers.get("content-length");
+  if (rawLength === null || !/^\d+$/.test(rawLength.trim())) return null;
+  const length = Number(rawLength.trim());
+  return Number.isSafeInteger(length) && length >= 0 ? length : null;
+}
+
+function isBodylessResponse(method: string, response: Response): boolean {
+  return (
     method.toUpperCase() === "HEAD" ||
     response.status === 204 ||
     response.status === 304 ||
     response.body === null
-  ) {
-    return;
-  }
+  );
+}
+
+async function countResponseStream(meta: RequestMeta, response: Response): Promise<void> {
+  if (isBodylessResponse(meta.method, response)) return;
   const reader = response.clone().body?.getReader();
   if (reader === undefined) return;
+  const encodedLength = compressedContentLength(response);
+  if (encodedLength !== null) {
+    recordResponse(meta.target, encodedLength, 0);
+  }
+  const wireFromDecoded = encodedLength === null;
   try {
     while (true) {
       const next = await reader.read();
       if (next.done) return;
-      recordResponseBytes(key, next.value.byteLength);
+      const decoded = next.value.byteLength;
+      recordResponse(meta.target, wireFromDecoded ? decoded : 0, decoded);
     }
   } finally {
     reader.releaseLock();
   }
 }
 
-function trackResponseBody(key: string, response: Response, method: string): void {
-  const measurement = countResponseStream(key, response, method).catch(() => undefined);
+function trackResponseBody(meta: RequestMeta, response: Response): void {
+  const measurement = countResponseStream(meta, response).catch(() => undefined);
   pendingResponseMeasurements.add(measurement);
   void measurement.then(() => pendingResponseMeasurements.delete(measurement));
+}
+
+function encodingsFor(header: string | null): ReadonlyArray<string> | null {
+  if (header === null) return [];
+  const encodings = header
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part !== "" && part !== "identity");
+  if (encodings.length === 0) return [];
+  const supported = new Set(["gzip", "x-gzip", "br", "deflate", "zstd"]);
+  return encodings.every((encoding) => supported.has(encoding)) ? encodings : null;
+}
+
+function decompressOnce(encoding: string, bytes: Uint8Array): Uint8Array {
+  switch (encoding) {
+    case "gzip":
+    case "x-gzip":
+      return new Uint8Array(gunzipSync(bytes));
+    case "br":
+      return new Uint8Array(brotliDecompressSync(bytes));
+    case "zstd":
+      return new Uint8Array(zstdDecompressSync(bytes));
+    case "deflate":
+      try {
+        return new Uint8Array(inflateSync(bytes));
+      } catch {
+        return new Uint8Array(inflateRawSync(bytes));
+      }
+    default:
+      return bytes;
+  }
+}
+
+function decodeEncodedBody(raw: Uint8Array, header: string | null): Uint8Array | null {
+  const encodings = encodingsFor(header);
+  if (encodings === null) return null;
+  let decoded = raw;
+  for (let index = encodings.length - 1; index >= 0; index -= 1) {
+    const encoding = encodings[index];
+    if (encoding === undefined) continue;
+    try {
+      decoded = decompressOnce(encoding, decoded);
+    } catch {
+      return null;
+    }
+  }
+  return decoded;
+}
+
+function rebuildResponse(body: Uint8Array, original: Response): Response {
+  // Copy into a fresh ArrayBuffer-backed view so BodyInit accepts the bytes.
+  const rebuilt = new Response(new Uint8Array(body), {
+    status: original.status,
+    statusText: original.statusText,
+    headers: original.headers,
+  });
+  try {
+    Object.defineProperty(rebuilt, "url", { value: original.url, configurable: true });
+    Object.defineProperty(rebuilt, "redirected", {
+      value: original.redirected,
+      configurable: true,
+    });
+  } catch {
+    // Best-effort metadata preservation; body/status/headers already match.
+  }
+  return rebuilt;
+}
+
+function canCaptureRaw(response: Response, method: string): boolean {
+  if (method.toUpperCase() === "HEAD") return false;
+  if (response.status === 204 || response.status === 304 || response.body === null) return false;
+  const encodings = encodingsFor(response.headers.get("content-encoding"));
+  return encodings !== null && encodings.length > 0;
+}
+
+async function captureRawResponse(meta: RequestMeta, response: Response): Promise<Response> {
+  const raw = new Uint8Array(await response.arrayBuffer());
+  const decoded = decodeEncodedBody(raw, response.headers.get("content-encoding"));
+  recordResponse(meta.target, raw.byteLength, decoded?.byteLength ?? raw.byteLength);
+  return rebuildResponse(decoded ?? raw, response);
+}
+
+type BunFetchInit = RequestInit & { readonly decompress?: boolean };
+
+function rawCaptureInit(init: RequestInit | undefined): RequestInit {
+  const base: BunFetchInit = init === undefined ? {} : init;
+  const withOption: BunFetchInit = { ...base, decompress: false };
+  return withOption;
 }
 
 async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -266,15 +507,12 @@ async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): P
   } catch {
     return fetchImpl(input, init);
   }
-  let key: string;
-  try {
-    key = wireKey(meta);
-  } catch {
-    return fetchImpl(input, init);
+  recordRequest(meta);
+  const response = await fetchImpl(input, rawCaptureEnabled ? rawCaptureInit(init) : init);
+  if (rawCaptureEnabled && canCaptureRaw(response, meta.method)) {
+    return captureRawResponse(meta, response);
   }
-  recordRequest(key, meta.reqBytes);
-  const response = await fetchImpl(input, init);
-  trackResponseBody(key, response, meta.method);
+  trackResponseBody(meta, response);
   return response;
 }
 
@@ -292,6 +530,57 @@ export const meteredFetch: typeof fetch = Object.assign(meteredFetchImpl, {
 /** Enable/disable counting (adapter injection checks this via meteredFetch). */
 export function setWireMeterEnabled(enabled: boolean): void {
   meterEnabled = enabled;
+}
+
+/**
+ * Opt-in raw response capture for true wire bytes when providers omit
+ * `Content-Length` (HTTP/2). Runs fetch with `decompress: false`, counts raw
+ * bytes as wire bytes, decompresses locally, and returns an equivalent
+ * decoded Response to callers.
+ */
+export function setWireMeterRawCaptureEnabled(enabled: boolean): void {
+  rawCaptureEnabled = enabled;
+}
+
+/** Record cached responses that avoided an HTTP call (per host / RPC method). */
+export function recordWireCacheHit(host: string, rpcMethod: string | null = null): void {
+  const bucket = bucketHost(host);
+  ensureStats(hostCounters, bucket).cacheHits += 1;
+  if (rpcMethod !== null && rpcMethod !== "") {
+    ensureStats(rpcMethodCounters, rpcMethodKey(bucket, rpcMethod)).cacheHits += 1;
+  }
+}
+
+function normalizeWsDirection(direction: WireWebSocketDirection): "sent" | "received" {
+  return direction === "sent" || direction === "out" ? "sent" : "received";
+}
+
+function normalizeByteCount(bytes: number): number {
+  return Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+}
+
+/**
+ * Meter WebSocket confirmation/subscription traffic alongside HTTP. Loopback
+ * hosts bucket under `local` and stay out of external totals.
+ */
+export function recordWebSocketBytes(
+  host: string,
+  direction: WireWebSocketDirection,
+  bytes: number,
+): void {
+  const safeBytes = normalizeByteCount(bytes);
+  if (safeBytes === 0) return;
+  const bucket = bucketHost(host);
+  const key = `${bucket}|WS|ws`;
+  const entry = ensureStats(keyCounters, key);
+  const hostEntry = ensureStats(hostCounters, bucket);
+  if (normalizeWsDirection(direction) === "sent") {
+    entry.wsSentBytes += safeBytes;
+    hostEntry.wsSentBytes += safeBytes;
+  } else {
+    entry.wsReceivedBytes += safeBytes;
+    hostEntry.wsReceivedBytes += safeBytes;
+  }
 }
 
 /** Wait briefly for streamed response counts before a cycle snapshot. */
@@ -334,48 +623,119 @@ function uninstallWireMeter(): void {
   installed = false;
 }
 
+function finalizeHostStats(raw: MutableWireStats): WireHostStats {
+  const wireBytes =
+    raw.requestWireBytes + raw.responseWireBytes + raw.wsSentBytes + raw.wsReceivedBytes;
+  return {
+    count: raw.count,
+    requestBodyBytes: raw.requestBodyBytes,
+    requestWireBytes: raw.requestWireBytes,
+    responseWireBytes: raw.responseWireBytes,
+    decodedResponseBytes: raw.decodedResponseBytes,
+    cacheHits: raw.cacheHits,
+    wsSentBytes: raw.wsSentBytes,
+    wsReceivedBytes: raw.wsReceivedBytes,
+    reqBytes: raw.requestWireBytes,
+    respBytes: raw.decodedResponseBytes,
+    decodedBytes: raw.decodedResponseBytes,
+    wireBytes,
+    totalBytes: wireBytes,
+  };
+}
+
+function finalizeMethodStats(
+  host: string,
+  rpcMethod: string | null,
+  raw: MutableWireStats,
+): WireMethodStats {
+  return {
+    host,
+    rpcMethod,
+    calls: raw.count,
+    requestBodyBytes: raw.requestBodyBytes,
+    requestWireBytes: raw.requestWireBytes,
+    responseWireBytes: raw.responseWireBytes,
+    decodedResponseBytes: raw.decodedResponseBytes,
+    cacheHits: raw.cacheHits,
+    wsSentBytes: raw.wsSentBytes,
+    wsReceivedBytes: raw.wsReceivedBytes,
+  };
+}
+
+function mergeStatsInto(target: MutableWireStats, source: MutableWireStats): void {
+  target.count += source.count;
+  target.requestBodyBytes += source.requestBodyBytes;
+  target.requestWireBytes += source.requestWireBytes;
+  target.responseWireBytes += source.responseWireBytes;
+  target.decodedResponseBytes += source.decodedResponseBytes;
+  target.cacheHits += source.cacheHits;
+  target.wsSentBytes += source.wsSentBytes;
+  target.wsReceivedBytes += source.wsReceivedBytes;
+}
+
+function hostKeyParts(key: string) {
+  const separator = key.lastIndexOf("|");
+  if (separator < 0) return { host: key, rpcMethod: "" };
+  return { host: key.slice(0, separator), rpcMethod: key.slice(separator + 1) };
+}
+
+function buildRpcMethodBreakdown() {
+  const byRpcMethod: Record<string, WireMethodStats> = {};
+  for (const key of [...rpcMethodCounters.keys()].sort()) {
+    if (key.startsWith("local|")) continue;
+    const stats = rpcMethodCounters.get(key);
+    if (stats === undefined) continue;
+    const parts = hostKeyParts(key);
+    byRpcMethod[key] = finalizeMethodStats(parts.host, parts.rpcMethod, stats);
+  }
+  return byRpcMethod;
+}
+
+function buildByHostBreakdown() {
+  const byHost: Record<string, WireMethodStats> = {};
+  for (const host of [...hostCounters.keys()].sort()) {
+    if (host === "local") continue;
+    const stats = hostCounters.get(host);
+    if (stats === undefined) continue;
+    byHost[host] = finalizeMethodStats(host, null, stats);
+  }
+  return byHost;
+}
+
+function buildByKeyBreakdown() {
+  const byKey: Record<string, WireHostStats> = {};
+  for (const key of [...keyCounters.keys()].sort()) {
+    if (key.startsWith("local|")) continue;
+    const stats = keyCounters.get(key);
+    if (stats === undefined) continue;
+    byKey[key] = finalizeHostStats(stats);
+  }
+  return byKey;
+}
+
+function drainTotals() {
+  const external = emptyStats();
+  const local = emptyStats();
+  for (const [host, stats] of hostCounters) {
+    mergeStatsInto(host === "local" ? local : external, stats);
+  }
+  return { external, local };
+}
+
 /** Drain counters into a sorted snapshot and zero them (per-cycle emission). */
 export function snapshotAndResetWireBytes(): WireBytesSnapshot {
-  const byKey: Record<string, WireHostStats> = {};
-  let totalCount = 0;
-  let totalReq = 0;
-  let totalResp = 0;
-  let localCount = 0;
-  let localReq = 0;
-  let localResp = 0;
-  for (const key of [...counters.keys()].sort()) {
-    const stats = counters.get(key);
-    if (stats === undefined) continue;
-    if (key.startsWith("local|")) {
-      localCount += stats.count;
-      localReq += stats.reqBytes;
-      localResp += stats.respBytes;
-      continue;
-    }
-    byKey[key] = {
-      count: stats.count,
-      reqBytes: stats.reqBytes,
-      respBytes: stats.respBytes,
-      totalBytes: stats.reqBytes + stats.respBytes,
-    };
-    totalCount += stats.count;
-    totalReq += stats.reqBytes;
-    totalResp += stats.respBytes;
-  }
-  counters.clear();
+  const byHost = buildByHostBreakdown();
+  const byRpcMethod = buildRpcMethodBreakdown();
+  const byKey = buildByKeyBreakdown();
+  const { external, local } = drainTotals();
+  keyCounters.clear();
+  hostCounters.clear();
+  rpcMethodCounters.clear();
   return {
-    totals: {
-      count: totalCount,
-      reqBytes: totalReq,
-      respBytes: totalResp,
-      totalBytes: totalReq + totalResp,
-    },
+    totals: finalizeHostStats(external),
     byKey,
-    local: {
-      count: localCount,
-      reqBytes: localReq,
-      respBytes: localResp,
-      totalBytes: localReq + localResp,
-    },
+    byHost,
+    byRpcMethod,
+    local: finalizeHostStats(local),
   };
 }
