@@ -15,8 +15,17 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls-no-provider",
     "json",
     "blocking",
+    "gzip",
+    "brotli",
+    "zstd",
 ] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+# PDA derivation for sliced BinArray reads (BR26) — both crates are
+# well-established and small; sha2 for the Solana program-address hash and
+# curve25519-dalek for the off-curve point check.
+url = "2"
+sha2 = "0.10"
+curve25519-dalek = { version = "4", default-features = false }
 # base64 is ALREADY in the lock transitively (reqwest tree) — declared direct
 # for `getAccountInfo` account decoding; adds zero new crates to the build.
 base64 = "0.23.1"
