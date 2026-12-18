@@ -33,8 +33,17 @@ export const POSITION_V2_DISCRIMINATOR: ReadonlyArray<number> = [
 
 export const POSITION_LB_PAIR_OFFSET = 8;
 export const POSITION_OWNER_OFFSET = 40;
+export const POSITION_LIQUIDITY_SHARES_OFFSET = 72;
+export const POSITION_BASE_BIN_COUNT = 70;
+export const POSITION_LIQUIDITY_SHARE_SIZE = 16;
 /** 8 (disc) + 32 + 32 + 70×16 (liquidity) + 70×48 (rewards) + 70×48 (fees). */
 export const POSITION_LOWER_BIN_OFFSET = 7912;
+/** Shares slice: 8 (disc) + 32 (lb_pair) + 32 (owner) + 70×16 (liquidity). */
+export const POSITION_SHARES_SLICE = {
+  offset: 0,
+  length:
+    POSITION_LIQUIDITY_SHARES_OFFSET + POSITION_BASE_BIN_COUNT * POSITION_LIQUIDITY_SHARE_SIZE,
+} as const;
 
 /** Head slice covering discriminator + lb_pair (owner is server-filtered). */
 export const POSITION_HEAD_SLICE = { offset: 0, length: 40 } as const;
@@ -91,4 +100,98 @@ export function decodePositionTail(
   const upperBinId = view.getInt32(4, true);
   if (lowerBinId > upperBinId) return null;
   return { lowerBinId, upperBinId };
+}
+
+function readU128Le(view: DataView, offset: number): bigint {
+  return view.getBigUint64(offset, true) + (view.getBigUint64(offset + 8, true) << 64n);
+}
+
+/**
+ * Decode the 70 base liquidity shares from the position shares slice
+ * (offset 72, 16 B each, little-endian u128). Returns null on any short or
+ * wrong-account data so callers take the full SDK fallback.
+ */
+export function decodePositionLiquidityShares(data: Uint8Array): ReadonlyArray<bigint> | null {
+  if (data.length < POSITION_SHARES_SLICE.length) return null;
+  if (!POSITION_V2_DISCRIMINATOR.every((byte, i) => data[i] === byte)) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const shares: bigint[] = [];
+  for (let index = 0; index < POSITION_BASE_BIN_COUNT; index += 1) {
+    shares.push(
+      readU128Le(view, POSITION_LIQUIDITY_SHARES_OFFSET + index * POSITION_LIQUIDITY_SHARE_SIZE),
+    );
+  }
+  return shares;
+}
+
+export interface PositionMarkSlices {
+  readonly lbPair: PublicKey;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly liquidityShares: ReadonlyArray<bigint>;
+}
+
+/**
+ * Decode the minimal position-mark slices (shares + tail range) and validate
+ * the full base-range width. Positions wider than the 70-bin base array need
+ * extended bin data and return null so the caller takes the SDK fallback.
+ */
+export function decodePositionMarkSlices(
+  head: Uint8Array,
+  tail: Uint8Array,
+): PositionMarkSlices | null {
+  if (head.length !== POSITION_SHARES_SLICE.length || tail.length !== POSITION_TAIL_SLICE.length) {
+    return null;
+  }
+  const lbPair = decodePositionHead(head);
+  if (lbPair === null) return null;
+  const range = decodePositionTail(tail);
+  if (range === null) return null;
+  const width = range.upperBinId - range.lowerBinId + 1;
+  if (width < 1 || width > POSITION_BASE_BIN_COUNT) return null;
+  const liquidityShares = decodePositionLiquidityShares(head);
+  if (liquidityShares === null) return null;
+  return {
+    lbPair,
+    lowerBinId: range.lowerBinId,
+    upperBinId: range.upperBinId,
+    liquidityShares,
+  };
+}
+
+export interface PositionBinAmounts {
+  readonly xAmount: bigint;
+  readonly yAmount: bigint;
+  readonly supply: bigint;
+}
+
+/**
+ * Exact SDK `DLMM.processPosition` totalXAmount/totalYAmount math:
+ * for each bin in [lowerBinId, upperBinId] (index = binId - lower),
+ * `positionX = floor(share * bin.xAmount / bin.supply)` (0 when supply or
+ * share is zero), summed as integers. Missing bin data returns null so the
+ * caller fails closed to the full SDK read instead of under-marking.
+ */
+export function computePositionBinTotals(input: {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly liquidityShares: ReadonlyArray<bigint>;
+  readonly bins: ReadonlyMap<number, PositionBinAmounts>;
+}): { readonly totalX: bigint; readonly totalY: bigint } | null {
+  if (input.lowerBinId > input.upperBinId) return null;
+  const width = input.upperBinId - input.lowerBinId + 1;
+  if (width > input.liquidityShares.length) return null;
+  let totalX = 0n;
+  let totalY = 0n;
+  for (let index = 0; index < width; index += 1) {
+    const share = input.liquidityShares[index] ?? 0n;
+    if (share === 0n) continue;
+    const binId = input.lowerBinId + index;
+    const bin = input.bins.get(binId);
+    if (bin === undefined) return null;
+    if (bin.supply === 0n) continue;
+    totalX += (share * bin.xAmount) / bin.supply;
+    totalY += (share * bin.yAmount) / bin.supply;
+  }
+  return { totalX, totalY };
 }

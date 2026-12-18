@@ -220,9 +220,10 @@ function installRpcMocks() {
     state.onSendRaw?.();
     return "mock-enter-sig";
   });
-  vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() =>
-    Promise.resolve(asOwner<never>(undefined)),
-  );
+  vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
+    context: { slot: 1 },
+    value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+  });
   vi.spyOn(Connection.prototype, "getBalance").mockImplementation(async () => {
     if (state.staleNativeReadsRemaining > 0 && state.staleNativeReturn !== null) {
       state.staleNativeReadsRemaining -= 1;

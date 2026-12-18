@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { asOwner } from "./helpers.js";
 import { Effect, Layer } from "effect";
 import {
   Connection,
@@ -203,9 +202,10 @@ function mockRpcSendPipeline(): void {
     n += 1;
     return Promise.resolve(`mock-reward-sig-${n}`);
   });
-  vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() =>
-    Promise.resolve(asOwner<never>(undefined)),
-  );
+  vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
+    context: { slot: 1 },
+    value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+  });
 }
 
 function mockRewardMintDecimals(decimals = 6): void {

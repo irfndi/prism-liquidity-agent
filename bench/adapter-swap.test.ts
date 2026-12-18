@@ -279,9 +279,9 @@ describe("AdapterService.swapUSDCForToken", () => {
       context: { slot: 1 },
       value: { err: null, logs: [], unitsConsumed: 1 },
     });
-    vi.spyOn(Connection.prototype, "confirmTransaction").mockResolvedValue({
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
       context: { slot: 1 },
-      value: { err: null },
+      value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
     });
 
     try {
@@ -526,9 +526,9 @@ describe("AdapterService generic Jupiter swaps", () => {
       value: { err: null, logs: ["Program success"], unitsConsumed: 42 },
     });
     const sendSpy = vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig");
-    vi.spyOn(Connection.prototype, "confirmTransaction").mockResolvedValue({
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
       context: { slot: 2 },
-      value: { err: null },
+      value: [{ slot: 2, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
     });
 
     try {
@@ -569,12 +569,21 @@ describe("AdapterService generic Jupiter swaps", () => {
     let releaseConfirmation: (() => void) | undefined;
     const confirmation = new Promise<{
       context: { slot: number };
-      value: { err: null };
+      value: Array<{
+        slot: number;
+        confirmations: number;
+        err: null;
+        confirmationStatus: "confirmed";
+      }>;
     }>((resolve) => {
-      releaseConfirmation = () => resolve({ context: { slot: 2 }, value: { err: null } });
+      releaseConfirmation = () =>
+        resolve({
+          context: { slot: 2 },
+          value: [{ slot: 2, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+        });
     });
     const confirmSpy = vi
-      .spyOn(Connection.prototype, "confirmTransaction")
+      .spyOn(Connection.prototype, "getSignatureStatuses")
       .mockImplementation(() => confirmation);
     let settled = false;
 
@@ -585,7 +594,11 @@ describe("AdapterService generic Jupiter swaps", () => {
         settled = true;
         return signature;
       });
-      await vi.waitFor(() => expect(confirmSpy).toHaveBeenCalledWith("delayed-sig", "confirmed"));
+      await vi.waitFor(() =>
+        expect(confirmSpy).toHaveBeenCalledWith(["delayed-sig"], {
+          searchTransactionHistory: true,
+        }),
+      );
       expect(settled).toBe(false);
       releaseConfirmation?.();
       await expect(result).resolves.toBe("delayed-sig");
@@ -851,9 +864,16 @@ describe("AdapterService generic Jupiter swaps", () => {
     const getBalanceSpy = vi
       .spyOn(Connection.prototype, "getBalance")
       .mockResolvedValue(1_000_000_000);
-    vi.spyOn(Connection.prototype, "confirmTransaction").mockResolvedValue({
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
       context: { slot: 2 },
-      value: { err: new Error("confirmation failed") },
+      value: [
+        {
+          slot: 2,
+          confirmations: 1,
+          err: new Error("confirmation failed"),
+          confirmationStatus: "confirmed",
+        },
+      ],
     });
 
     try {
@@ -895,13 +915,28 @@ describe("AdapterService generic Jupiter swaps", () => {
     let releaseConfirmation: (() => void) | undefined;
     const confirmation = new Promise<{
       context: { slot: number };
-      value: { err: Error };
+      value: Array<{
+        slot: number;
+        confirmations: number;
+        err: Error;
+        confirmationStatus: "confirmed";
+      }>;
     }>((resolve) => {
       releaseConfirmation = () =>
-        resolve({ context: { slot: 2 }, value: { err: new Error("confirmation failed") } });
+        resolve({
+          context: { slot: 2 },
+          value: [
+            {
+              slot: 2,
+              confirmations: 1,
+              err: new Error("confirmation failed"),
+              confirmationStatus: "confirmed",
+            },
+          ],
+        });
     });
     const confirmSpy = vi
-      .spyOn(Connection.prototype, "confirmTransaction")
+      .spyOn(Connection.prototype, "getSignatureStatuses")
       .mockImplementation(() => confirmation);
     let settled = false;
 
@@ -912,7 +947,11 @@ describe("AdapterService generic Jupiter swaps", () => {
         settled = true;
         return outcome;
       });
-      await vi.waitFor(() => expect(confirmSpy).toHaveBeenCalledWith("pending-sig", "confirmed"));
+      await vi.waitFor(() =>
+        expect(confirmSpy).toHaveBeenCalledWith(["pending-sig"], {
+          searchTransactionHistory: true,
+        }),
+      );
       expect(settled).toBe(false);
       releaseConfirmation?.();
       const outcome = await result;

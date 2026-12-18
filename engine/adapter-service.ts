@@ -12,7 +12,6 @@ import {
   getAssociatedTokenAddress,
   createAssociatedTokenAccountInstruction,
   createTransferInstruction,
-  unpackAccount,
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
@@ -64,8 +63,11 @@ import { meteredFetch } from "./wire-meter.js";
 import {
   DLMM_PROGRAM_ID,
   POSITION_HEAD_SLICE,
+  POSITION_SHARES_SLICE,
   POSITION_TAIL_SLICE,
+  computePositionBinTotals,
   decodePositionHead,
+  decodePositionMarkSlices,
   decodePositionOwner,
   decodePositionTail,
   positionLbPairFilter,
@@ -90,6 +92,10 @@ import {
 import { getPrismUserConfigDir } from "./paths.js";
 import {
   SPL_MINT_DECIMALS_OFFSET,
+  SPL_MINT_HEADER_SIZE,
+  SPL_MINT_HEADER_SLICE,
+  SPL_TOKEN_ACCOUNT_HEADER_SLICE,
+  decodeMintAuthorities,
   decodeMintDecimals,
   decodeSplTokenAccount,
 } from "./wallet-account-layout.js";
@@ -340,6 +346,17 @@ const DELTA_SNAPSHOT_RATE_LIMIT_BASE_DELAY_MS = 150;
 const DELTA_SNAPSHOT_RATE_LIMIT_MAX_DELAY_MS = 1_000;
 const RPC_MIN_INTERVAL_MS = 50;
 const RPC_REQUEST_TIMEOUT_MS = 15_000;
+const CONFIRMATION_POLL_INTERVAL_MS = 300;
+const CONFIRMATION_TIMEOUT_MS = 60_000;
+const CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS = 4;
+
+/** BR25a: 72-byte SPL token-account header slice request config. */
+// SAFETY: web3's _buildArgs spreads the config object verbatim into the RPC
+// params; GetTokenAccountsByOwnerConfig omits dataSlice from its public type
+// even though getTokenAccountsByOwner accepts and forwards it at runtime.
+const TOKEN_ACCOUNT_HEADER_CONFIG = {
+  dataSlice: { ...SPL_TOKEN_ACCOUNT_HEADER_SLICE },
+} as Parameters<Connection["getTokenAccountsByOwner"]>[2];
 // Bounded post-mutation fill-proof reads: a proven-bad verdict must repeat
 // across every attempt before it fails the mutation (one lagging read must
 // never reap a funded position), and an unreadable position fails open.
@@ -3378,6 +3395,75 @@ export const makeAdapterLive = (
           : retryEffectWithBackoff(runPool, RPC_RETRY_OPTIONS);
       }
 
+      /**
+       * BR27: bounded HTTP confirmation via getSignatureStatuses polling.
+       * Replaces web3's legacy signatureSubscribe WebSocket handshake so every
+       * confirmation byte is metered through the HTTP wire meter and no
+       * unmetered wss:// socket is opened. Respects an optional
+       * lastValidBlockHeight (block-height expiry) and a hard wall-clock timeout.
+       */
+      function confirmSignatureHttp(
+        signature: string,
+        lastValidBlockHeight?: number,
+      ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+        // oxlint-disable-next-line complexity -- polling loop with status/expiry/timeout branches.
+        return Effect.gen(function* () {
+          const deadline = Date.now() + CONFIRMATION_TIMEOUT_MS;
+          let polls = 0;
+          while (true) {
+            const response = yield* rpcCall((conn) =>
+              conn.getSignatureStatuses([signature], { searchTransactionHistory: true }),
+            );
+            const status = response.value[0];
+            if (status !== null && status !== undefined) {
+              if (status.err !== null && status.err !== undefined) {
+                return { value: { err: status.err } };
+              }
+              if (
+                status.confirmationStatus === "confirmed" ||
+                status.confirmationStatus === "finalized" ||
+                (status.confirmationStatus === undefined && status.confirmations === null)
+              ) {
+                return { value: { err: null } };
+              }
+            }
+            if (
+              lastValidBlockHeight !== undefined &&
+              polls % CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS === 0
+            ) {
+              const height = yield* rpcCall((conn) => conn.getBlockHeight("confirmed"));
+              if (height > lastValidBlockHeight) {
+                return yield* Effect.fail(
+                  new Error(
+                    `Transaction ${signature} confirmation expired: block height ${height} exceeded lastValidBlockHeight ${lastValidBlockHeight}`,
+                  ),
+                );
+              }
+            }
+            if (Date.now() >= deadline) {
+              return yield* Effect.fail(
+                new Error(`Transaction ${signature} confirmation timed out`),
+              );
+            }
+            yield* Effect.sleep(CONFIRMATION_POLL_INTERVAL_MS);
+            polls += 1;
+          }
+        });
+      }
+
+      function confirmSignatureOrFail(
+        signature: string,
+        lastValidBlockHeight?: number,
+      ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+        return confirmSignatureHttp(signature, lastValidBlockHeight).pipe(
+          Effect.flatMap((confirmation) => {
+            const err = confirmation.value.err;
+            if (err === null || err === undefined) return Effect.succeed(confirmation);
+            return Effect.fail(new Error(underlyingErrorMessage(err), { cause: err }));
+          }),
+        );
+      }
+
       const dlmmCacheEntries = new Map<
         string,
         Effect.Effect<[Effect.Effect<MeteoraDlmmClient, Error>, Effect.Effect<void>], Error>
@@ -4319,6 +4405,125 @@ export const makeAdapterLive = (
         });
       }
 
+      // ─── BR23: sliced position-mark reads ──────────────────────────────────
+      // getPositionValueUsd only needs the position's bin liquidity shares,
+      // range, and covering bin reserves — not the SDK's full ~8 KB position
+      // account (plus extended data), clock account, and full 10 KB bin
+      // arrays. Fetch the minimal slices, reuse the pool's fresh ±20 cached
+      // bin window when it covers the position, and otherwise fetch only the
+      // minimal covering array slices. Any anomaly returns null so the caller
+      // falls back to the full SDK read.
+      interface MarkBinAmounts {
+        readonly xAmount: bigint;
+        readonly yAmount: bigint;
+        readonly supply: bigint;
+      }
+
+      function cachedPoolMarkBins(poolAddress: string): Map<number, MarkBinAmounts> {
+        const bins = new Map<number, MarkBinAmounts>();
+        const now = Date.now();
+        pruneBinsAroundMemo(now);
+        const prefix = `${poolAddress}|`;
+        for (const [key, entry] of binsAroundMemo) {
+          if (!key.startsWith(prefix)) continue;
+          if (now - entry.fetchedAt >= binsAroundMemoTtlMs) continue;
+          for (const bin of entry.bins.bins) {
+            bins.set(bin.binId, {
+              xAmount: BigInt(bin.xAmount.toString()),
+              yAmount: BigInt(bin.yAmount.toString()),
+              supply: BigInt(bin.supply.toString()),
+            });
+          }
+        }
+        return bins;
+      }
+
+      function fetchPositionMarkSlices(
+        poolAddress: string,
+        positionPubKey: string,
+      ): Effect.Effect<{ readonly totalX: bigint; readonly totalY: bigint } | null, Error> {
+        // oxlint-disable-next-line complexity -- slice validation and bin-window coverage loop.
+        return Effect.gen(function* () {
+          const poolPk = new PublicKey(poolAddress);
+          const positionPk = new PublicKey(positionPubKey);
+          const headInfo = yield* rpcCall((conn) =>
+            conn.getAccountInfo(positionPk, { dataSlice: { ...POSITION_SHARES_SLICE } }),
+          );
+          if (headInfo === null) return null;
+          // SAFETY: base64+sliced reads return Buffer data at runtime (verified
+          // live); slicedBytes also handles the [b64,enc] tuple shape.
+          const headBytes = slicedBytes(headInfo.data as Buffer);
+          if (headBytes.length !== POSITION_SHARES_SLICE.length) return null;
+          if (!headInfo.owner.equals(DLMM_PROGRAM_ID)) return null;
+          const tailInfo = yield* rpcCall((conn) =>
+            conn.getAccountInfo(positionPk, { dataSlice: { ...POSITION_TAIL_SLICE } }),
+          );
+          if (tailInfo === null) return null;
+          // SAFETY: same base64+sliced runtime shape as headInfo above.
+          const tailBytes = slicedBytes(tailInfo.data as Buffer);
+          if (tailBytes.length !== POSITION_TAIL_SLICE.length) return null;
+          if (!tailInfo.owner.equals(DLMM_PROGRAM_ID)) return null;
+          const decoded = decodePositionMarkSlices(headBytes, tailBytes);
+          if (decoded === null || !decoded.lbPair.equals(poolPk)) return null;
+
+          const bins = cachedPoolMarkBins(poolAddress);
+          const missingByArray = new Map<number, { min: number; max: number }>();
+          const width = decoded.upperBinId - decoded.lowerBinId + 1;
+          for (let index = 0; index < width; index += 1) {
+            const share = decoded.liquidityShares[index] ?? 0n;
+            if (share === 0n) continue;
+            const binId = decoded.lowerBinId + index;
+            if (bins.has(binId)) continue;
+            const arrayIndex = binArrayIndexFor(binId);
+            const existing = missingByArray.get(arrayIndex);
+            if (existing === undefined) {
+              missingByArray.set(arrayIndex, { min: binId, max: binId });
+            } else {
+              existing.min = Math.min(existing.min, binId);
+              existing.max = Math.max(existing.max, binId);
+            }
+          }
+          const orderedArrays = [...missingByArray.entries()].sort((a, b) => a[0] - b[0]);
+          for (const [arrayIndex, range] of orderedArrays) {
+            const window = sliceWindowForArray(range.min, range.max, arrayIndex);
+            if (window === null) return null;
+            const pda = deriveBinArrayPda(poolPk, arrayIndex);
+            const info = yield* rpcCall((conn) =>
+              conn.getAccountInfo(pda, {
+                dataSlice: { offset: window.offset, length: window.length },
+              }),
+            );
+            if (info === null) return null;
+            // SAFETY: same base64+sliced runtime shape as headInfo above.
+            const bytes = slicedBytes(info.data as Buffer);
+            if (bytes.length !== window.length) return null;
+            const slots = window.length / BIN_SLOT_SIZE;
+            for (let slotIndex = 0; slotIndex < slots; slotIndex += 1) {
+              const slotBytes = bytes.subarray(
+                slotIndex * BIN_SLOT_SIZE,
+                (slotIndex + 1) * BIN_SLOT_SIZE,
+              );
+              const slot = decodeBinSlot(slotBytes);
+              if (slot === null) return null;
+              bins.set(window.startBinId + slotIndex, {
+                xAmount: slot.xAmount,
+                yAmount: slot.yAmount,
+                supply: slot.supply,
+              });
+            }
+          }
+
+          const totals = computePositionBinTotals({
+            lowerBinId: decoded.lowerBinId,
+            upperBinId: decoded.upperBinId,
+            liquidityShares: decoded.liquidityShares,
+            bins,
+          });
+          if (totals === null) return null;
+          return { totalX: totals.totalX, totalY: totals.totalY };
+        });
+      }
+
       const PREFETCH_ACTIVE_SLICE_CHUNK_SIZE = 100;
 
       function canonicalPoolAddresses(poolAddresses: readonly string[]): string[] {
@@ -4413,6 +4618,53 @@ export const makeAdapterLive = (
         }).pipe(Effect.catch(() => Effect.void));
       }
 
+      function cacheMintAuthorities(
+        mintAddress: string,
+        entry: {
+          readonly mintAuthority: string | null;
+          readonly freezeAuthority: string | null;
+          readonly transferFeeEnabled: boolean;
+        },
+      ) {
+        mintAuthoritiesCache.set(mintAddress, { ...entry, fetchedAt: Date.now() });
+        trimOldestCacheEntries(mintAuthoritiesCache, MAX_MINT_AUTHORITIES_CACHE_ENTRIES);
+        return entry;
+      }
+
+      function getMintAuthoritiesParsed(
+        mintAddress: string,
+        mintPubkey: PublicKey,
+      ): Effect.Effect<
+        {
+          mintAuthority: string | null;
+          freezeAuthority: string | null;
+          transferFeeEnabled: boolean;
+        },
+        Error
+      > {
+        return Effect.gen(function* () {
+          const info = yield* rpcCall((conn) => conn.getParsedAccountInfo(mintPubkey));
+          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
+          const parsed = (info.value?.data as { parsed?: { info?: unknown } })?.parsed?.info;
+          if (!hasParsedMintAuthorities(parsed)) {
+            return yield* Effect.fail(
+              new Error(`Mint account ${mintAddress} returned incomplete parsed authority data`),
+            );
+          }
+          const mintAuthority = parsed.mintAuthority;
+          const freezeAuthority = parsed.freezeAuthority;
+          // Token-2022 transfer-fee extension (Robinhood rule 4): a non-zero
+          // transfer tax is surfaced so the market gate / launch branch can
+          // reject the leg unless allowTransferFeeTokens opts in.
+          const transferFeeEnabled = parsedMintHasTransferFee(parsed);
+          return cacheMintAuthorities(mintAddress, {
+            mintAuthority,
+            freezeAuthority,
+            transferFeeEnabled,
+          });
+        });
+      }
+
       function getMintAuthorities(mintAddress: string): Effect.Effect<
         {
           mintAuthority: string | null;
@@ -4431,28 +4683,35 @@ export const makeAdapterLive = (
             };
           }
           const mintPubkey = new PublicKey(mintAddress);
-          const info = yield* rpcCall((conn) => conn.getParsedAccountInfo(mintPubkey));
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          const parsed = (info.value?.data as { parsed?: { info?: unknown } })?.parsed?.info;
-          if (!hasParsedMintAuthorities(parsed)) {
+          // BR25a: one 82 B base64 slice per mint via getMultipleAccounts
+          // instead of jsonParsed account info. Token-2022 mints (which may
+          // carry transfer-fee extensions past the base header) and unexpected
+          // lengths fall back to the parsed read.
+          const infos = yield* rpcCall((conn) =>
+            conn.getMultipleAccountsInfo([mintPubkey], {
+              dataSlice: { ...SPL_MINT_HEADER_SLICE },
+            }),
+          );
+          const info = infos.length === 1 ? infos[0] : null;
+          if (info === null || info === undefined) {
             return yield* Effect.fail(
-              new Error(`Mint account ${mintAddress} returned incomplete parsed authority data`),
+              new Error(`Mint account ${mintAddress} returned incomplete authority data`),
             );
           }
-          const mintAuthority = parsed.mintAuthority;
-          const freezeAuthority = parsed.freezeAuthority;
-          // Token-2022 transfer-fee extension (Robinhood rule 4): a non-zero
-          // transfer tax is surfaced so the market gate / launch branch can
-          // reject the leg unless allowTransferFeeTokens opts in.
-          const transferFeeEnabled = parsedMintHasTransferFee(parsed);
-          mintAuthoritiesCache.set(mintAddress, {
-            mintAuthority,
-            freezeAuthority,
-            transferFeeEnabled,
-            fetchedAt: Date.now(),
-          });
-          trimOldestCacheEntries(mintAuthoritiesCache, MAX_MINT_AUTHORITIES_CACHE_ENTRIES);
-          return { mintAuthority, freezeAuthority, transferFeeEnabled };
+          // SAFETY: base64+sliced reads return Buffer data at runtime (verified
+          // live); slicedBytes also handles the [b64,enc] tuple shape.
+          const bytes = slicedBytes(info.data as Buffer);
+          if (info.owner.equals(TOKEN_PROGRAM_ID) && bytes.length === SPL_MINT_HEADER_SIZE) {
+            const decoded = decodeMintAuthorities(bytes);
+            if (decoded !== null) {
+              return cacheMintAuthorities(mintAddress, {
+                mintAuthority: decoded.mintAuthority,
+                freezeAuthority: decoded.freezeAuthority,
+                transferFeeEnabled: false,
+              });
+            }
+          }
+          return yield* getMintAuthoritiesParsed(mintAddress, mintPubkey);
         });
       }
 
@@ -5263,23 +5522,24 @@ export const makeAdapterLive = (
           let total = 0n;
           for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
             const accounts = yield* rpcCall(
-              (conn) => conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
+              (conn) =>
+                conn.getTokenAccountsByOwner(
+                  activeWallet.publicKey,
+                  { programId },
+                  TOKEN_ACCOUNT_HEADER_CONFIG,
+                ),
               rpcOpts,
             );
             for (const account of accounts.value) {
               // Only accept accounts owned by this iteration's program: a
               // misbehaving RPC that ignores the filter must not double-count.
               if (!account.account.owner.equals(programId)) continue;
-              try {
-                const unpacked = unpackAccount(
-                  account.pubkey,
-                  account.account,
-                  account.account.owner,
-                );
-                if (unpacked.mint.equals(mint)) total += unpacked.amount;
-              } catch {
-                // Foreign/corrupt account shape for another mint — skip.
-              }
+              const decoded = decodeSplTokenAccount(
+                account.pubkey,
+                account.account,
+                account.account.owner,
+              );
+              if (decoded !== null && decoded.mint.equals(mint)) total += decoded.amount;
             }
           }
           return total;
@@ -5467,7 +5727,11 @@ export const makeAdapterLive = (
           const rawRows: RawWalletHolding[] = [];
           for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
             const accounts = yield* rpcCall((conn) =>
-              conn.getTokenAccountsByOwner(activeWallet.publicKey, { programId }),
+              conn.getTokenAccountsByOwner(
+                activeWallet.publicKey,
+                { programId },
+                TOKEN_ACCOUNT_HEADER_CONFIG,
+              ),
             );
             const rows = decodeRawWalletHoldings(accounts.value, programId);
             if (rows === null) {
@@ -6194,9 +6458,9 @@ export const makeAdapterLive = (
             }),
           );
           if (onBroadcast) yield* onBroadcast(signature);
-          const confirmation = yield* rpcCall((conn) =>
-            conn.confirmTransaction(signature, "confirmed"),
-          ).pipe(Effect.ensuring(invalidateBalanceCaches));
+          const confirmation = yield* confirmSignatureHttp(signature).pipe(
+            Effect.ensuring(invalidateBalanceCaches),
+          );
           if (confirmation.value.err !== null) {
             const txError = confirmation.value.err;
             // Solana confirmations report string / structured TransactionError
@@ -6415,7 +6679,9 @@ export const makeAdapterLive = (
           }
           const tx = new Transaction();
           tx.add(...instructions);
-          const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+          const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+            conn.getLatestBlockhash(),
+          );
           tx.feePayer = wallet.publicKey;
           tx.recentBlockhash = blockhash;
           tx.sign(wallet);
@@ -6426,7 +6692,7 @@ export const makeAdapterLive = (
               preflightCommitment: "confirmed",
             }),
           );
-          yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+          yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
           return signature;
         });
       }
@@ -6644,7 +6910,9 @@ export const makeAdapterLive = (
           ).pipe(Effect.catch(() => Effect.succeed(null)));
           if (closeTx === null) return "empty-reap";
           try {
-            const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+            const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+              conn.getLatestBlockhash(),
+            );
             closeTx.feePayer = owner;
             closeTx.recentBlockhash = blockhash;
             closeTx.sign(wallet!);
@@ -6654,7 +6922,7 @@ export const makeAdapterLive = (
                 preflightCommitment: "confirmed",
               }),
             );
-            yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+            yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             return signature;
           } catch (err) {
             // Rent reclaim is best-effort: the ledger reap must proceed
@@ -7059,7 +7327,9 @@ export const makeAdapterLive = (
           return yield* Effect.gen(function* () {
             for (const [index, tx] of txs.entries()) {
               failedIndex = index;
-              const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+              const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+                conn.getLatestBlockhash(),
+              );
               const serialized = yield* Effect.try(() => {
                 tx.feePayer = wallet!.publicKey;
                 tx.recentBlockhash = blockhash;
@@ -7075,7 +7345,7 @@ export const makeAdapterLive = (
               );
               submittedTxSignature = signature;
               stage = "confirm";
-              yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+              yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
               confirmedTxSignatures.push(signature);
               submittedTxSignature = null;
             }
@@ -7489,7 +7759,9 @@ export const makeAdapterLive = (
         return Effect.gen(function* () {
           const txSignatures: string[] = [];
           for (const tx of claimTxs) {
-            const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+            const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+              conn.getLatestBlockhash(),
+            );
             tx.feePayer = wallet!.publicKey;
             tx.recentBlockhash = blockhash;
             tx.sign(wallet!);
@@ -7499,7 +7771,7 @@ export const makeAdapterLive = (
                 preflightCommitment: "confirmed",
               }),
             );
-            yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+            yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             txSignatures.push(signature);
           }
           return txSignatures;
@@ -7892,6 +8164,16 @@ export const makeAdapterLive = (
         // placeholders (depositedUsd/currentValueUsd were 0) and no other
         // caller reads them (grep-verified). Reconcile needs only identity,
         // so this path deliberately avoids the tail RPC entirely.
+        // BR25a: one wallet-wide position-head fetch per scan cycle (reconcile).
+        getWalletPositionHeads: (walletAddress) =>
+          Effect.gen(function* () {
+            const { rows } = yield* fetchPositionHeads(walletAddress);
+            return rows.map((row) => ({
+              poolAddress: row.poolAddress,
+              positionPubKey: row.pubkey.toBase58(),
+            }));
+          }),
+
         getPositions: (poolAddress, walletAddress) =>
           Effect.gen(function* () {
             const { rows } = yield* fetchPositionHeads(walletAddress, poolAddress);
@@ -7916,10 +8198,24 @@ export const makeAdapterLive = (
           }
           return Effect.gen(function* () {
             const dlmm = yield* getDlmm(poolAddress);
-            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
-            const positionData = position.positionData;
             const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
             const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
+            // BR23: sliced mark read first; any anomaly/missing slice falls
+            // back to the full SDK getPosition read (fail-closed).
+            const slicedTotals = yield* fetchPositionMarkSlices(poolAddress, positionPubKey).pipe(
+              Effect.catch(() => Effect.succeed(null)),
+            );
+            let totalXAmount: string;
+            let totalYAmount: string;
+            if (slicedTotals !== null) {
+              totalXAmount = slicedTotals.totalX.toString();
+              totalYAmount = slicedTotals.totalY.toString();
+            } else {
+              const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
+              const positionData = position.positionData;
+              totalXAmount = positionData.totalXAmount.toString();
+              totalYAmount = positionData.totalYAmount.toString();
+            }
             // No static fallback prices: a fabricated mark would skip the
             // HODL-anchored fallback in the decision loop and could drive
             // trailing-stop / IL / dust decisions on made-up numbers. Live
@@ -7934,8 +8230,8 @@ export const makeAdapterLive = (
             }
             const decimalsX = dlmm.tokenX.mint.decimals;
             const decimalsY = dlmm.tokenY.mint.decimals;
-            const xUsd = (Number(positionData.totalXAmount.toString()) / 10 ** decimalsX) * priceX;
-            const yUsd = (Number(positionData.totalYAmount.toString()) / 10 ** decimalsY) * priceY;
+            const xUsd = (Number(totalXAmount) / 10 ** decimalsX) * priceX;
+            const yUsd = (Number(totalYAmount) / 10 ** decimalsY) * priceY;
             const valueUsd = xUsd + yUsd;
             if (!Number.isFinite(valueUsd) || valueUsd <= 0) return null;
             positionValueCache.set(cacheKey, { fetchedAt: Date.now(), value: valueUsd });
@@ -8385,7 +8681,9 @@ export const makeAdapterLive = (
             );
 
             tx.feePayer = wallet.publicKey;
-            const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+            const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+              conn.getLatestBlockhash(),
+            );
             tx.recentBlockhash = blockhash;
             tx.sign(wallet, positionKeypair);
 
@@ -8399,7 +8697,7 @@ export const makeAdapterLive = (
             // Invalidate AFTER confirmation, like every other tx path. Invalidating
             // before the tx lands re-fills the cache with the pre-entry balance and
             // keeps serving that stale value for the whole 30s TTL.
-            yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+            yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             yield* invalidateBalanceCaches;
 
             // Fill proof: the pre-broadcast guard keys on REQUESTED amounts,
@@ -8967,7 +9265,9 @@ export const makeAdapterLive = (
 
             const allInstructions = [...claimInstructions, ...settled.transferInstructions];
 
-            const { blockhash } = yield* rpcCall((conn) => conn.getLatestBlockhash());
+            const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+              conn.getLatestBlockhash(),
+            );
 
             const messageV0 = new TransactionMessage({
               payerKey: wallet.publicKey,
@@ -8985,7 +9285,7 @@ export const makeAdapterLive = (
               }),
             );
 
-            yield* rpcCall((conn) => conn.confirmTransaction(signature, "confirmed"));
+            yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             yield* invalidateBalanceCaches;
             const netFeeX = feeX - settled.actualPlatformFeeX;
             const netFeeY = feeY - settled.actualPlatformFeeY;

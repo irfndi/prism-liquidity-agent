@@ -80,7 +80,13 @@ interface TokenAccountsFilter {
 type TokenAccountsParams = readonly [
   string,
   TokenAccountsFilter,
-  { readonly encoding?: string } | undefined,
+  (
+    | {
+        readonly encoding?: string;
+        readonly dataSlice?: { readonly offset: number; readonly length: number };
+      }
+    | undefined
+  ),
 ];
 
 type MultipleAccountsParams = readonly [
@@ -91,7 +97,7 @@ type MultipleAccountsParams = readonly [
 interface RpcCallConfig {
   readonly encoding?: string;
   readonly commitment?: string;
-  readonly dataSlice?: { readonly offset: number; readonly length: number };
+  readonly dataSlice?: { readonly offset: number; readonly length: number } | undefined;
 }
 
 interface RawAccountInfo {
@@ -283,6 +289,7 @@ function base64TokenAccountsResponse(
   id: number,
   programId: string,
   accounts: ReadonlyArray<StubTokenAccount>,
+  dataSlice?: { readonly offset: number; readonly length: number },
 ): RpcSuccess<TokenAccountsResult> {
   return {
     jsonrpc: "2.0",
@@ -290,7 +297,11 @@ function base64TokenAccountsResponse(
     result: {
       context: { slot: 1 },
       value: accounts.map((account) => {
-        const data = tokenAccountData(account);
+        const full = tokenAccountData(account);
+        const data =
+          dataSlice === undefined
+            ? full
+            : full.subarray(dataSlice.offset, dataSlice.offset + dataSlice.length);
         return accountInfoJson(
           account.pubkey.toBase58(),
           [data.toString("base64"), "base64"],
@@ -337,7 +348,12 @@ function handleTokenAccountsByOwner(req: ParsedRpcRequest, fixture: WalletRpcFix
   if (params[2]?.encoding === "jsonParsed") {
     return parsedTokenAccountsResponse(req.id, selected.programId, selected.accounts, fixture);
   }
-  return base64TokenAccountsResponse(req.id, selected.programId, selected.accounts);
+  return base64TokenAccountsResponse(
+    req.id,
+    selected.programId,
+    selected.accounts,
+    params[2]?.dataSlice,
+  );
 }
 
 function handleMultipleAccounts(req: ParsedRpcRequest, fixture: WalletRpcFixture): RpcResponse {
@@ -490,6 +506,8 @@ describe("BR17 wallet snapshot", () => {
       expect(accountCalls).toHaveLength(2);
       for (const call of accountCalls) {
         expect(rpcConfigOf(call).encoding).toBe("base64");
+        // BR25a: 72-byte header slice (mint + owner + amount u64).
+        expect(rpcConfigOf(call).dataSlice).toEqual({ offset: 0, length: 72 });
       }
       const mintCalls = rpcCalls.filter((call) => call.method === "getMultipleAccounts");
       expect(mintCalls).toHaveLength(1);
@@ -768,8 +786,168 @@ describe("wallet token account layout decoder", () => {
         TOKEN_2022_PROGRAM_ID,
       ),
     ).toBeNull();
+    const header = tokenAccountData({
+      pubkey: Keypair.generate().publicKey,
+      mint,
+      amount: 789n,
+    }).subarray(0, 72);
+    const headerAccount = {
+      pubkey: valid.pubkey,
+      account: {
+        data: Buffer.from(header),
+        executable: false,
+        lamports: 1,
+        owner: TOKEN_PROGRAM_ID,
+        rentEpoch: 0,
+      },
+    };
+    const decodedHeader = decodeSplTokenAccount(
+      headerAccount.pubkey,
+      headerAccount.account,
+      TOKEN_PROGRAM_ID,
+    );
+    expect(decodedHeader?.mint.toBase58()).toBe(mint.toBase58());
+    expect(decodedHeader?.amount).toBe(789n);
+    expect(
+      decodeSplTokenAccount(
+        headerAccount.pubkey,
+        { ...headerAccount.account, data: Buffer.alloc(73) },
+        TOKEN_PROGRAM_ID,
+      ),
+    ).toBeNull();
+
     expect(decodeMintDecimals(Buffer.from([9]))).toBe(9);
     expect(decodeMintDecimals(Buffer.alloc(45, 0).fill(6, 44))).toBe(6);
     expect(decodeMintDecimals(Buffer.alloc(2))).toBeNull();
+  });
+
+  it("decodes standard mint authorities from an 82-byte header slice and falls back for Token-2022", async () => {
+    const { decodeMintAuthorities } = await import("../engine/wallet-account-layout.js");
+    const mintAuthority = Keypair.generate().publicKey;
+    const freezeAuthority = Keypair.generate().publicKey;
+    const header = Buffer.alloc(82);
+    header.writeUInt32LE(1, 0);
+    mintAuthority.toBuffer().copy(header, 4);
+    header.writeBigUInt64LE(1_000_000n, 36);
+    header.writeUInt8(9, 44);
+    header.writeUInt8(1, 45);
+    header.writeUInt32LE(1, 46);
+    freezeAuthority.toBuffer().copy(header, 50);
+    expect(decodeMintAuthorities(header)).toEqual({
+      mintAuthority: mintAuthority.toBase58(),
+      freezeAuthority: freezeAuthority.toBase58(),
+    });
+    const noAuthorities = Buffer.from(header);
+    noAuthorities.writeUInt32LE(0, 0);
+    noAuthorities.writeUInt32LE(0, 46);
+    expect(decodeMintAuthorities(noAuthorities)).toEqual({
+      mintAuthority: null,
+      freezeAuthority: null,
+    });
+    expect(decodeMintAuthorities(header.subarray(0, 81))).toBeNull();
+
+    const standardMint = Keypair.generate().publicKey.toBase58();
+    const token2022Mint = Keypair.generate().publicKey.toBase58();
+    const rpcCalls: Array<{ method: string; params: JsonValue }> = [];
+    const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+      const bodyText = await new Request(input, init).text();
+      // SAFETY: stub parses only JSON-RPC bodies built by this test's adapter.
+      const req = JSON.parse(bodyText) as { id?: number; method?: string; params?: JsonValue };
+      rpcCalls.push({ method: req.method ?? "", params: req.params ?? null });
+      if (req.method === "getMultipleAccounts") {
+        // SAFETY: stub parses only JSON-RPC request params built by this test's adapter.
+        const params = req.params as [ReadonlyArray<string>, { dataSlice?: unknown }];
+        expect(params[1]?.dataSlice).toEqual({ offset: 0, length: 82 });
+        const pubkeys = params[0];
+        const value = pubkeys.map((pubkey) => ({
+          data: [header.toString("base64"), "base64"],
+          executable: false,
+          lamports: 1,
+          owner:
+            pubkey === token2022Mint
+              ? TOKEN_2022_PROGRAM_ID.toBase58()
+              : TOKEN_PROGRAM_ID.toBase58(),
+          rentEpoch: 0,
+        }));
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id ?? 1,
+            result: { context: { slot: 1 }, value },
+          }),
+          { status: 200 },
+        );
+      }
+      if (req.method === "getAccountInfo") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id ?? 1,
+            result: {
+              context: { slot: 1 },
+              value: {
+                data: {
+                  parsed: {
+                    info: {
+                      mintAuthority: null,
+                      freezeAuthority: null,
+                      extensions: [
+                        {
+                          extension: "transferFeeConfig",
+                          state: {
+                            newerTransferFee: {
+                              transferFeeBasisPoints: 100,
+                              maximumFee: "1000000",
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    type: "mint",
+                  },
+                  program: "spl-token-2022",
+                  space: 200,
+                },
+                executable: false,
+                lamports: 1,
+                owner: TOKEN_2022_PROGRAM_ID.toBase58(),
+                rentEpoch: 0,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id ?? 1, result: null }), {
+        status: 200,
+      });
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            const standard = yield* adapter.getMintAuthorities(standardMint);
+            const token2022 = yield* adapter.getMintAuthorities(token2022Mint);
+            return { standard, token2022 };
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+      expect(result.standard).toEqual({
+        mintAuthority: mintAuthority.toBase58(),
+        freezeAuthority: freezeAuthority.toBase58(),
+        transferFeeEnabled: false,
+      });
+      expect(result.token2022).toEqual({
+        mintAuthority: null,
+        freezeAuthority: null,
+        transferFeeEnabled: true,
+      });
+      expect(rpcCalls.filter((call) => call.method === "getMultipleAccounts")).toHaveLength(2);
+      expect(rpcCalls.some((call) => call.method === "getAccountInfo")).toBe(true);
+    } finally {
+      restore();
+    }
   });
 });
