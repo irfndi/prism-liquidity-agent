@@ -26,6 +26,11 @@ import {
   snapshotAndResetWireBytes,
 } from "../engine/wire-meter.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
+import {
+  EXTENSION_TYPE_NUMBERS,
+  token2022MintBytes,
+  transferFeeConfigData,
+} from "./token2022-mint-fixtures.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 
 const POOL = new PublicKey(new Uint8Array(32).fill(7)).toBase58();
@@ -848,6 +853,12 @@ describe("wallet token account layout decoder", () => {
 
     const standardMint = Keypair.generate().publicKey.toBase58();
     const token2022Mint = Keypair.generate().publicKey.toBase58();
+    const token2022Raw = token2022MintBytes([
+      {
+        type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig,
+        data: transferFeeConfigData({ newerBps: 100, newerMaxFee: 1_000_000n }),
+      },
+    ]);
     const rpcCalls: Array<{ method: string; params: JsonValue }> = [];
     const restore = mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
       const bodyText = await new Request(input, init).text();
@@ -856,11 +867,10 @@ describe("wallet token account layout decoder", () => {
       rpcCalls.push({ method: req.method ?? "", params: req.params ?? null });
       if (req.method === "getMultipleAccounts") {
         // SAFETY: stub parses only JSON-RPC request params built by this test's adapter.
-        const params = req.params as [ReadonlyArray<string>, { dataSlice?: unknown }];
-        expect(params[1]?.dataSlice).toEqual({ offset: 0, length: 82 });
+        const params = req.params as [ReadonlyArray<string>];
         const pubkeys = params[0];
         const value = pubkeys.map((pubkey) => ({
-          data: [header.toString("base64"), "base64"],
+          data: [(pubkey === token2022Mint ? token2022Raw : header).toString("base64"), "base64"],
           executable: false,
           lamports: 1,
           owner:
@@ -874,46 +884,6 @@ describe("wallet token account layout decoder", () => {
             jsonrpc: "2.0",
             id: req.id ?? 1,
             result: { context: { slot: 1 }, value },
-          }),
-          { status: 200 },
-        );
-      }
-      if (req.method === "getAccountInfo") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: req.id ?? 1,
-            result: {
-              context: { slot: 1 },
-              value: {
-                data: {
-                  parsed: {
-                    info: {
-                      mintAuthority: null,
-                      freezeAuthority: null,
-                      extensions: [
-                        {
-                          extension: "transferFeeConfig",
-                          state: {
-                            newerTransferFee: {
-                              transferFeeBasisPoints: 100,
-                              maximumFee: "1000000",
-                            },
-                          },
-                        },
-                      ],
-                    },
-                    type: "mint",
-                  },
-                  program: "spl-token-2022",
-                  space: 200,
-                },
-                executable: false,
-                lamports: 1,
-                owner: TOKEN_2022_PROGRAM_ID.toBase58(),
-                rentEpoch: 0,
-              },
-            },
           }),
           { status: 200 },
         );
@@ -938,14 +908,24 @@ describe("wallet token account layout decoder", () => {
         mintAuthority: mintAuthority.toBase58(),
         freezeAuthority: freezeAuthority.toBase58(),
         transferFeeEnabled: false,
+        tokenProgram: "token",
+        token2022Safe: true,
+        token2022RejectReasons: [],
+        token2022Extensions: [],
       });
       expect(result.token2022).toEqual({
         mintAuthority: null,
         freezeAuthority: null,
         transferFeeEnabled: true,
+        tokenProgram: "token-2022",
+        token2022Safe: false,
+        token2022RejectReasons: [
+          "transfer fee extension charges a fee (bps=100, maxFee=1000000) — ALLOW_TRANSFER_FEE_TOKENS not enabled",
+        ],
+        token2022Extensions: ["TransferFeeConfig"],
       });
       expect(rpcCalls.filter((call) => call.method === "getMultipleAccounts")).toHaveLength(2);
-      expect(rpcCalls.some((call) => call.method === "getAccountInfo")).toBe(true);
+      expect(rpcCalls.some((call) => call.method === "getAccountInfo")).toBe(false);
     } finally {
       restore();
     }

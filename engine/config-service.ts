@@ -1415,6 +1415,8 @@ export interface AppConfig {
   /** Master switch for periodic LM farm reward claims (Wave 8). Default true;
    *  scoring stays farm-aware regardless — this only gates on-chain claims. */
   readonly farmRewardsEnabled: boolean;
+  /** Reclaim rent from empty SPL/Token-2022 ATAs on live cycles (no-op in paper mode). Default true. */
+  readonly ataRentReclaimEnabled?: boolean;
 
   /** Adopt wallet positions opened outside Prism (manual UI trades) into
    *  tracking on ANY pool during reconcile, not only scan-set pools.
@@ -1535,6 +1537,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "ALERT_COOLDOWN_MINUTES",
   "ALERT_FEE_MILESTONE_USD",
   "ALLOW_TRANSFER_FEE_TOKENS",
+  "ATA_RENT_RECLAIM_ENABLED",
   "AUDIT_RETENTION_DAYS",
   "AUTONOMOUS_TOKEN_MODE",
   "AUTO_COMPOUND_FEES",
@@ -3371,6 +3374,7 @@ const loadConfig = Effect.gen(function* () {
   const alertsEnabled = yield* validatedBoolean("ALERTS_ENABLED", true);
   // ─── LM farm reward claims (Wave 8) ───────────────────────────────────────
   const farmRewardsEnabled = yield* validatedBoolean("FARM_REWARDS_ENABLED", true);
+  const ataRentReclaimEnabled = yield* validatedBoolean("ATA_RENT_RECLAIM_ENABLED", true);
   const reconcileAdoptExternalPositions = yield* validatedBoolean(
     "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
     true,
@@ -4726,6 +4730,7 @@ const loadConfig = Effect.gen(function* () {
     poolPnlKillSwitchMaxConsecLosses,
     poolPnlKillSwitchConsecCooldownMs,
     farmRewardsEnabled,
+    ataRentReclaimEnabled,
     reconcileAdoptExternalPositions,
     txHistoryReconcileEnabled,
     txHistoryLookbackDays,

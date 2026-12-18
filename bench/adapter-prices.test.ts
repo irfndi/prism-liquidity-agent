@@ -255,7 +255,7 @@ describe("AdapterService wallet balance reconciliation", () => {
     }
   });
 
-  it("keeps null and unparsed mint RPC responses unknown and uncached", async () => {
+  it("keeps null and undecodable raw mint RPC responses unknown and uncached", async () => {
     let calls = 0;
     let parsedCalls = 0;
     const mint = Keypair.generate().publicKey.toBase58();
@@ -290,9 +290,8 @@ describe("AdapterService wallet balance reconciliation", () => {
     expect(first._tag).toBe("Failure");
     expect(second._tag).toBe("Failure");
     expect(calls).toBe(2);
-    // Only the unexpected-length slice takes the parsed fallback (the null
-    // account fails before any fallback RPC).
-    expect(parsedCalls).toBe(1);
+    // Raw-decode path only: jsonParsed fallback is never trusted/consulted.
+    expect(parsedCalls).toBe(0);
   });
 
   it("resolves live prices for every token instead of any hardcoded fallback", async () => {

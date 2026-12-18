@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Effect, Layer } from "effect";
+import { Keypair } from "@solana/web3.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,7 +120,7 @@ describe("RevenueConfigService — SQLite caching", () => {
       platformFeeRate: 0.05,
       revenueShareEnabled: true,
       revenueShareOperatorPct: 0.2,
-      feeWalletAddress: "ProWallet1111111111111111111111111111111111",
+      feeWalletAddress: Keypair.generate().publicKey.toBase58(),
     };
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -166,14 +167,14 @@ describe("RevenueConfigService — refreshConfig", () => {
       platformFeeRate: 0.05,
       revenueShareEnabled: true,
       revenueShareOperatorPct: 0.2,
-      feeWalletAddress: "FirstWallet1111111111111111111111111111111",
+      feeWalletAddress: Keypair.generate().publicKey.toBase58(),
     };
     const secondConfig = {
       tier: "enterprise",
       platformFeeRate: 0.1,
       revenueShareEnabled: false,
       revenueShareOperatorPct: 0,
-      feeWalletAddress: "SecondWallet111111111111111111111111111111",
+      feeWalletAddress: Keypair.generate().publicKey.toBase58(),
     };
     const fetchMock = vi
       .fn()
@@ -218,7 +219,7 @@ describe("RevenueConfigService — fetch timeout", () => {
       platformFeeRate: 0.05,
       revenueShareEnabled: true,
       revenueShareOperatorPct: 0.2,
-      feeWalletAddress: "TimeoutWallet11111111111111111111111111111",
+      feeWalletAddress: Keypair.generate().publicKey.toBase58(),
     };
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -254,7 +255,7 @@ describe("RevenueConfigService — in-memory cache within TTL", () => {
       platformFeeRate: 0.05,
       revenueShareEnabled: true,
       revenueShareOperatorPct: 0.2,
-      feeWalletAddress: "CachedWallet111111111111111111111111111111",
+      feeWalletAddress: Keypair.generate().publicKey.toBase58(),
     };
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

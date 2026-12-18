@@ -214,6 +214,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./close.js")).closeCommand]),
   },
   {
+    tokens: ["reclaim-rent"],
+    stubs: [
+      {
+        name: "reclaim-rent",
+        options: true,
+        description: "Reclaim rent from empty SPL/Token-2022 ATAs (live; safe exclusions)",
+      },
+    ],
+    load: exported(async () => [(await import("./reclaim-rent.js")).reclaimRentCommand]),
+  },
+  {
     tokens: ["status"],
     stubs: [
       {

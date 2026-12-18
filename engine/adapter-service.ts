@@ -7,13 +7,12 @@ import {
   PublicKey,
   Transaction,
   TransactionInstruction,
-  TransactionMessage,
   VersionedTransaction,
   type AccountInfo,
   type MessageCompiledInstruction,
 } from "@solana/web3.js";
 import {
-  getAssociatedTokenAddress,
+  getAssociatedTokenAddressSync,
   createAssociatedTokenAccountInstruction,
   createTransferInstruction,
   TOKEN_PROGRAM_ID,
@@ -35,6 +34,8 @@ import { Effect, Layer } from "effect";
 import {
   AdapterService,
   type AdapterApi,
+  type AtaRentReclaimOptions,
+  type AtaRentReclaimResult,
   type DiscoveredPool,
   type PreparedSwap,
   type SwapQuote,
@@ -105,10 +106,7 @@ import {
 import { getPrismUserConfigDir } from "./paths.js";
 import {
   SPL_MINT_DECIMALS_OFFSET,
-  SPL_MINT_HEADER_SIZE,
-  SPL_MINT_HEADER_SLICE,
   SPL_TOKEN_ACCOUNT_HEADER_SLICE,
-  decodeMintAuthorities,
   decodeMintDecimals,
   decodeSplTokenAccount,
 } from "./wallet-account-layout.js";
@@ -146,6 +144,17 @@ import { SOL_MINT, USDC_MINT, GAS_RESERVE_LAMPORTS } from "./constants.js";
 import { computeRequiredAtomic } from "./entry-prep-service.js";
 import type { ClaimedReward } from "./rewards.js";
 import { buildMeteoraDiscoveryPageUrl, selectRecurringDiscoveryPage } from "./discovery-policy.js";
+import { screenToken2022Mint } from "./token2022-screen.js";
+import { verifyRemoteSwapTransaction, verifySimulatedSwapDeltas } from "./swap-tx-verify.js";
+import {
+  buildCloseAccountBatches,
+  decodeReclaimTokenAccount,
+  normalizeAtaReclaimBatchSize,
+  selectReclaimableAtas,
+  totalLamports,
+  type ReclaimableAta,
+  type WalletTokenAccountForReclaim,
+} from "./ata-rent-reclaim.js";
 /** Resolve the configured page_size from a discovery URL; null when absent or malformed. */
 function safeMeteoraPageSize(baseUrl: string): number | null {
   try {
@@ -348,6 +357,30 @@ import { scoreWashEvidence, type WashEvidence, type WashTradeRow } from "./wash-
 
 const DEFAULT_PUBLIC_KEY = "11111111111111111111111111111111";
 
+/** Associated-token-account rent-exempt reserve paid when creating a missing ATA (0.00203928 SOL). */
+export const ATA_RENT_EXEMPT_LAMPORTS = 2_039_280;
+
+/** Settlement landing grace: don't reclaim an ATA mint while its sale may still land. */
+export const ATA_RECLAIM_SETTLEMENT_LANDING_GRACE_MS = 120_000;
+
+function parsePublicKeyOrNull(value: string): PublicKey | null {
+  if (value.length === 0) return null;
+  try {
+    return new PublicKey(value);
+  } catch {
+    return null;
+  }
+}
+
+function parsePositiveIntegerField(value: JsonValue | undefined): number | undefined {
+  const parsed = isNumberValue(value)
+    ? value
+    : isStringValue(value) && value.trim().length > 0
+      ? Number(value)
+      : Number.NaN;
+  return Number.isFinite(parsed) && Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 type AtomicValue = { toString(): string };
 
 export interface MeteoraDlmmPositionData {
@@ -511,6 +544,11 @@ const CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS = 4;
 // even though getTokenAccountsByOwner accepts and forwards it at runtime.
 const TOKEN_ACCOUNT_HEADER_CONFIG = {
   dataSlice: { ...SPL_TOKEN_ACCOUNT_HEADER_SLICE },
+} as Parameters<Connection["getTokenAccountsByOwner"]>[2];
+// SAFETY: same web3 config-spread boundary as TOKEN_ACCOUNT_HEADER_CONFIG —
+// encoding is forwarded verbatim to JSON-RPC.
+const TOKEN_ACCOUNT_BASE64_CONFIG = {
+  encoding: "base64",
 } as Parameters<Connection["getTokenAccountsByOwner"]>[2];
 // Bounded post-mutation fill-proof reads: a proven-bad verdict must repeat
 // across every attempt before it fails the mutation (one lagging read must
@@ -3380,6 +3418,7 @@ function buildClaimFeesResult(
   netFeeY: number,
   netFeesUsd: number | null,
   settled: SettledRevenueShare,
+  feeTransferTxSignature?: string,
 ) {
   return {
     txSignature: signature,
@@ -3390,9 +3429,7 @@ function buildClaimFeesResult(
     netFeeX,
     netFeeY,
     netFeesUsd,
-    ...(settled.transferInstructions.length > 0
-      ? { feeTransferTxSignature: signature }
-      : undefined),
+    ...(feeTransferTxSignature !== undefined ? { feeTransferTxSignature } : undefined),
     ...(settled.actualOperatorFeeX > 0 || settled.actualOperatorFeeY > 0
       ? { operatorFeeX: settled.actualOperatorFeeX, operatorFeeY: settled.actualOperatorFeeY }
       : undefined),
@@ -3741,20 +3778,34 @@ export const makeAdapterLive = (
         );
       }
 
+      function assertSerializedTxSize(
+        serialized: Uint8Array | Buffer,
+        context: string,
+      ): Effect.Effect<void, AdapterError> {
+        const size = serialized.length;
+        if (size <= PACKET_DATA_SIZE) return Effect.void;
+        const message = `[tx-size] ${context} serialized transaction is ${size} bytes > ${PACKET_DATA_SIZE}-byte Solana limit — refusing to broadcast`;
+        logger.error(message, { context, size, limit: PACKET_DATA_SIZE });
+        return Effect.fail(new AdapterError({ message }));
+      }
+
       function sendRawTransaction(
         serialized: Uint8Array | Buffer,
         options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
       ): Effect.Effect<string, Error> {
-        if (sendTxConnection === null) {
-          return rpcCall((conn) => conn.sendRawTransaction(serialized, options));
-        }
-        return withRpcTimeout(
-          Effect.tryPromise({
-            try: () => sendTxConnection.sendRawTransaction(serialized, options),
-            // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
-            catch: (cause) => cause as Error,
-          }),
-        );
+        return Effect.gen(function* () {
+          yield* assertSerializedTxSize(serialized, "sendRawTransaction");
+          if (sendTxConnection === null) {
+            return yield* rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+          }
+          return yield* withRpcTimeout(
+            Effect.tryPromise({
+              try: () => sendTxConnection.sendRawTransaction(serialized, options),
+              // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+              catch: (cause) => cause as Error,
+            }),
+          );
+        });
       }
 
       function isSetComputeUnitPriceInstruction(instruction: TransactionInstruction): boolean {
@@ -3817,6 +3868,14 @@ export const makeAdapterLive = (
         const message = tx.serializeMessage();
         const requiredSignatures = message[0] ?? 0;
         return 1 + requiredSignatures * 64 + message.length;
+      }
+
+      function legacyTransactionWireSizeOrNull(tx: Transaction): number | null {
+        try {
+          return legacyTransactionWireSize(tx);
+        } catch {
+          return null;
+        }
       }
 
       function applyLegacyTransactionGuards(
@@ -4330,8 +4389,13 @@ export const makeAdapterLive = (
         readonly mintAuthority: string | null;
         readonly freezeAuthority: string | null;
         readonly transferFeeEnabled: boolean;
+        readonly tokenProgram: "token" | "token-2022";
+        readonly token2022Safe: boolean;
+        readonly token2022RejectReasons: ReadonlyArray<string>;
+        readonly token2022Extensions: ReadonlyArray<string>;
         readonly fetchedAt: number;
       }
+      type MintAuthoritiesResult = Omit<MintAuthoritiesEntry, "fetchedAt">;
       const mintAuthoritiesCache = new Map<string, MintAuthoritiesEntry>();
 
       // Active-bin memo (issue: the audit's RPC dedup — getActiveBin is fetched
@@ -5269,59 +5333,16 @@ export const makeAdapterLive = (
 
       function cacheMintAuthorities(
         mintAddress: string,
-        entry: {
-          readonly mintAuthority: string | null;
-          readonly freezeAuthority: string | null;
-          readonly transferFeeEnabled: boolean;
-        },
-      ) {
+        entry: MintAuthoritiesResult,
+      ): MintAuthoritiesResult {
         mintAuthoritiesCache.set(mintAddress, { ...entry, fetchedAt: Date.now() });
         trimOldestCacheEntries(mintAuthoritiesCache, MAX_MINT_AUTHORITIES_CACHE_ENTRIES);
         return entry;
       }
 
-      function getMintAuthoritiesParsed(
+      function getMintAuthorities(
         mintAddress: string,
-        mintPubkey: PublicKey,
-      ): Effect.Effect<
-        {
-          mintAuthority: string | null;
-          freezeAuthority: string | null;
-          transferFeeEnabled: boolean;
-        },
-        Error
-      > {
-        return Effect.gen(function* () {
-          const info = yield* rpcCall((conn) => conn.getParsedAccountInfo(mintPubkey));
-          // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-          const parsed = (info.value?.data as { parsed?: { info?: unknown } })?.parsed?.info;
-          if (!hasParsedMintAuthorities(parsed)) {
-            return yield* Effect.fail(
-              new Error(`Mint account ${mintAddress} returned incomplete parsed authority data`),
-            );
-          }
-          const mintAuthority = parsed.mintAuthority;
-          const freezeAuthority = parsed.freezeAuthority;
-          // Token-2022 transfer-fee extension (Robinhood rule 4): a non-zero
-          // transfer tax is surfaced so the market gate / launch branch can
-          // reject the leg unless allowTransferFeeTokens opts in.
-          const transferFeeEnabled = parsedMintHasTransferFee(parsed);
-          return cacheMintAuthorities(mintAddress, {
-            mintAuthority,
-            freezeAuthority,
-            transferFeeEnabled,
-          });
-        });
-      }
-
-      function getMintAuthorities(mintAddress: string): Effect.Effect<
-        {
-          mintAuthority: string | null;
-          freezeAuthority: string | null;
-          transferFeeEnabled: boolean;
-        },
-        Error
-      > {
+      ): Effect.Effect<MintAuthoritiesResult, Error> {
         return Effect.gen(function* () {
           const cached = mintAuthoritiesCache.get(mintAddress);
           if (cached && Date.now() - cached.fetchedAt < MINT_AUTHORITIES_CACHE_TTL_MS) {
@@ -5329,38 +5350,50 @@ export const makeAdapterLive = (
               mintAuthority: cached.mintAuthority,
               freezeAuthority: cached.freezeAuthority,
               transferFeeEnabled: cached.transferFeeEnabled,
+              tokenProgram: cached.tokenProgram,
+              token2022Safe: cached.token2022Safe,
+              token2022RejectReasons: cached.token2022RejectReasons,
+              token2022Extensions: cached.token2022Extensions,
             };
           }
-          const mintPubkey = new PublicKey(mintAddress);
-          // BR25a: one 82 B base64 slice per mint via getMultipleAccounts
-          // instead of jsonParsed account info. Token-2022 mints (which may
-          // carry transfer-fee extensions past the base header) and unexpected
-          // lengths fall back to the parsed read.
-          const infos = yield* rpcCall((conn) =>
-            conn.getMultipleAccountsInfo([mintPubkey], {
-              dataSlice: { ...SPL_MINT_HEADER_SLICE },
-            }),
-          );
+          const mintPubkey = yield* Effect.try({
+            try: () => new PublicKey(mintAddress),
+            catch: (cause) => new Error(`Invalid mint address ${mintAddress}`, { cause }),
+          });
+          // Raw full-account read: Token-2022 extensions (TLV) live past the
+          // 82-byte base header and MUST be decoded deterministically from raw
+          // bytes (never trusted from a summarized jsonParsed payload).
+          const infos = yield* rpcCall((conn) => conn.getMultipleAccountsInfo([mintPubkey]));
           const info = infos.length === 1 ? infos[0] : null;
           if (info === null || info === undefined) {
             return yield* Effect.fail(
               new Error(`Mint account ${mintAddress} returned incomplete authority data`),
             );
           }
-          // SAFETY: base64+sliced reads return Buffer data at runtime (verified
-          // live); slicedBytes also handles the [b64,enc] tuple shape.
+          // SAFETY: base64 RPC account data returns Buffer at runtime (verified live); slicedBytes also handles the [b64,enc] tuple shape.
           const bytes = slicedBytes(info.data as Buffer);
-          if (info.owner.equals(TOKEN_PROGRAM_ID) && bytes.length === SPL_MINT_HEADER_SIZE) {
-            const decoded = decodeMintAuthorities(bytes);
-            if (decoded !== null) {
-              return cacheMintAuthorities(mintAddress, {
-                mintAuthority: decoded.mintAuthority,
-                freezeAuthority: decoded.freezeAuthority,
-                transferFeeEnabled: false,
-              });
-            }
+          const screen = screenToken2022Mint({
+            owner: info.owner,
+            data: bytes,
+            mintAddress: mintPubkey,
+            options: { allowTransferFeeTokens: config.allowTransferFeeTokens === true },
+          });
+          if (!screen.decodable) {
+            return yield* Effect.fail(
+              new Error(
+                `Mint account ${mintAddress} raw safety decode failed: ${screen.rejectReasons.join("; ")}`,
+              ),
+            );
           }
-          return yield* getMintAuthoritiesParsed(mintAddress, mintPubkey);
+          return cacheMintAuthorities(mintAddress, {
+            mintAuthority: screen.mintAuthority,
+            freezeAuthority: screen.freezeAuthority,
+            transferFeeEnabled: screen.transferFeeEnabled,
+            tokenProgram: screen.program === "token-2022" ? "token-2022" : "token",
+            token2022Safe: screen.safe,
+            token2022RejectReasons: screen.rejectReasons,
+            token2022Extensions: screen.extensions,
+          });
         });
       }
 
@@ -7083,56 +7116,107 @@ export const makeAdapterLive = (
         });
       }
 
-      function decodeAndSignSwapTransaction(
-        transactionBase64: string,
-      ): Effect.Effect<
-        { readonly transactionBase64: string; readonly transactionFormat: "legacy" | "versioned" },
+      function decodeAndSignSwapTransaction(transactionBase64: string): Effect.Effect<
+        {
+          readonly transactionBase64: string;
+          readonly transactionFormat: "legacy" | "versioned";
+          readonly lastValidBlockHeight?: number;
+        },
         SwapValidationError
       > {
-        return Effect.try({
-          try: () => {
-            const activeWallet = wallet;
-            if (!activeWallet) throw new Error("No wallet configured");
-            const normalized = transactionBase64.replace(/\s/g, "");
-            const bytes = Buffer.from(normalized, "base64");
-            if (
-              bytes.length === 0 ||
-              bytes.toString("base64").replace(/=+$/, "") !== normalized.replace(/=+$/, "")
-            ) {
-              throw new Error("Invalid base64 transaction");
+        // oxlint-disable-next-line complexity -- decode/verification/guard branches for legacy and versioned payloads.
+        return Effect.gen(function* () {
+          const activeWallet = wallet;
+          if (!activeWallet) {
+            return yield* Effect.fail(
+              swapValidationError("prepare", "malformed_payload", "No wallet configured"),
+            );
+          }
+          const normalized = transactionBase64.replace(/\s/g, "");
+          const bytes = Buffer.from(normalized, "base64");
+          if (
+            bytes.length === 0 ||
+            bytes.toString("base64").replace(/=+$/, "") !== normalized.replace(/=+$/, "")
+          ) {
+            return yield* Effect.fail(
+              swapValidationError(
+                "prepare",
+                "malformed_payload",
+                "Jupiter returned an invalid transaction payload",
+                new Error("Invalid base64 transaction"),
+              ),
+            );
+          }
+          let legacy: Transaction | null = null;
+          let legacyError: Error | null = null;
+          try {
+            legacy = Transaction.from(bytes);
+          } catch (err) {
+            legacyError = err instanceof Error ? err : new Error(String(err));
+          }
+          if (legacy !== null) {
+            const verification = verifyRemoteSwapTransaction(legacy, activeWallet.publicKey);
+            if (!verification.ok) {
+              const reasons = verification.reasons.join("; ");
+              logger.warn("Rejected remote Jupiter swap transaction", {
+                stage: "prepare",
+                reasons: verification.reasons,
+              });
+              return yield* Effect.fail(
+                swapValidationError(
+                  "prepare",
+                  "malformed_payload",
+                  `Jupiter swap transaction failed verification: ${reasons}`,
+                ),
+              );
             }
-            try {
-              const legacy = Transaction.from(bytes);
-              applyLegacyTransactionGuards(legacy, false, true);
-              legacy.sign(activeWallet);
-              return {
-                transactionBase64: legacy.serialize().toString("base64"),
-                transactionFormat: "legacy" as const,
-              };
-            } catch (legacyError) {
-              try {
-                const versioned = VersionedTransaction.deserialize(bytes);
-                const guardedVersioned = applyVersionedTransactionGuards(versioned, false, true);
-                guardedVersioned.sign([activeWallet]);
-                return {
-                  transactionBase64: Buffer.from(guardedVersioned.serialize()).toString("base64"),
-                  transactionFormat: "versioned" as const,
-                };
-              } catch (versionedError) {
-                throw new AggregateError(
-                  [legacyError, versionedError],
+            applyLegacyTransactionGuards(legacy, false, true);
+            legacy.sign(activeWallet);
+            return {
+              transactionBase64: legacy.serialize().toString("base64"),
+              transactionFormat: "legacy" as const,
+            };
+          }
+          const versionedResult = yield* Effect.result(
+            Effect.try({
+              try: () => VersionedTransaction.deserialize(bytes),
+              catch: (versionedError) =>
+                swapValidationError(
+                  "prepare",
+                  "malformed_payload",
                   "Unsupported Solana transaction payload",
-                );
-              }
-            }
-          },
-          catch: (cause) =>
-            swapValidationError(
-              "prepare",
-              "malformed_payload",
-              "Jupiter returned an invalid transaction payload",
-              cause,
-            ),
+                  new AggregateError(
+                    [legacyError, versionedError],
+                    "Unsupported Solana transaction payload",
+                  ),
+                ),
+            }),
+          );
+          if (versionedResult._tag === "Failure") {
+            return yield* Effect.fail(versionedResult.failure);
+          }
+          const versioned = versionedResult.success;
+          const verification = verifyRemoteSwapTransaction(versioned, activeWallet.publicKey);
+          if (!verification.ok) {
+            const reasons = verification.reasons.join("; ");
+            logger.warn("Rejected remote Jupiter swap transaction", {
+              stage: "prepare",
+              reasons: verification.reasons,
+            });
+            return yield* Effect.fail(
+              swapValidationError(
+                "prepare",
+                "malformed_payload",
+                `Jupiter swap transaction failed verification: ${reasons}`,
+              ),
+            );
+          }
+          const guardedVersioned = applyVersionedTransactionGuards(versioned, false, true);
+          guardedVersioned.sign([activeWallet]);
+          return {
+            transactionBase64: Buffer.from(guardedVersioned.serialize()).toString("base64"),
+            transactionFormat: "versioned" as const,
+          };
         });
       }
 
@@ -7153,6 +7237,7 @@ export const makeAdapterLive = (
                 userPublicKey: activeWallet.publicKey.toBase58(),
                 wrapAndUnwrapSol: true,
                 asLegacyTransaction: false,
+                dynamicComputeUnitLimit: true,
               }),
               signal: AbortSignal.timeout(10_000),
             }),
@@ -7173,11 +7258,17 @@ export const makeAdapterLive = (
             );
           }
           const signed = yield* decodeAndSignSwapTransaction(payload.swapTransaction);
+          const lastValidBlockHeight = parsePositiveIntegerField(payload.lastValidBlockHeight);
           const preparedAt = Date.now();
           prunePreparedState(preparedAt);
           preparedTransactions.set(signed.transactionBase64, preparedAt);
           trimOldestCacheEntries(preparedTransactions, 5000);
-          return { quote, ...signed, preparedAt };
+          return {
+            quote,
+            ...signed,
+            preparedAt,
+            ...(lastValidBlockHeight !== undefined ? { lastValidBlockHeight } : undefined),
+          };
         });
       }
 
@@ -7191,6 +7282,7 @@ export const makeAdapterLive = (
       }
 
       function simulateSwap(prepared: PreparedSwap): Effect.Effect<SwapSimulation, Error> {
+        // oxlint-disable-next-line complexity -- freshness + simulation + optional balance delta checks.
         return Effect.gen(function* () {
           yield* ensureFreshQuote(prepared.quote, "simulate");
           if (!preparedTransactions.has(prepared.transactionBase64)) {
@@ -7212,6 +7304,10 @@ export const makeAdapterLive = (
                 cause,
               ),
           });
+          const activeWallet = wallet;
+          if (!activeWallet) {
+            return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
+          }
           const simulation =
             transaction instanceof VersionedTransaction
               ? yield* rpcCall((conn) => conn.simulateTransaction(transaction))
@@ -7223,6 +7319,45 @@ export const makeAdapterLive = (
                 "simulation_failed",
                 "Swap simulation failed",
                 simulation.value.err,
+              ),
+            );
+          }
+          // SAFETY: RPC simulateTransaction responses may carry optional pre/post balance metadata beyond the SDK type; fields are optional.
+          const simulatedValue = simulation.value as typeof simulation.value & {
+            readonly preBalances?: ReadonlyArray<number> | null;
+            readonly postBalances?: ReadonlyArray<number> | null;
+            readonly preTokenBalances?: ReadonlyArray<{
+              readonly mint: string;
+              readonly owner?: string | null;
+              readonly uiTokenAmount?: { readonly amount?: string } | null;
+            }> | null;
+            readonly postTokenBalances?: ReadonlyArray<{
+              readonly mint: string;
+              readonly owner?: string | null;
+              readonly uiTokenAmount?: { readonly amount?: string } | null;
+            }> | null;
+            readonly fee?: number | null;
+          };
+          const deltaCheck = verifySimulatedSwapDeltas({
+            walletAddress: activeWallet.publicKey.toBase58(),
+            inputMint: prepared.quote.request.inputMint,
+            outputMint: prepared.quote.request.outputMint,
+            expectedInputAtomic: prepared.quote.request.amountAtomic,
+            minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
+            metadata: {
+              preBalances: simulatedValue.preBalances ?? null,
+              postBalances: simulatedValue.postBalances ?? null,
+              preTokenBalances: simulatedValue.preTokenBalances ?? null,
+              postTokenBalances: simulatedValue.postTokenBalances ?? null,
+              fee: simulatedValue.fee ?? null,
+            },
+          });
+          if (!deltaCheck.ok) {
+            return yield* Effect.fail(
+              swapValidationError(
+                "simulate",
+                "simulation_failed",
+                `Swap simulation balance check failed: ${deltaCheck.reasons.join("; ")}`,
               ),
             );
           }
@@ -7270,9 +7405,10 @@ export const makeAdapterLive = (
             preflightCommitment: "confirmed",
           });
           if (onBroadcast) yield* onBroadcast(signature);
-          const confirmation = yield* confirmSignatureHttp(signature).pipe(
-            Effect.ensuring(invalidateBalanceCaches),
-          );
+          const confirmation = yield* confirmSignatureHttp(
+            signature,
+            prepared.lastValidBlockHeight,
+          ).pipe(Effect.ensuring(invalidateBalanceCaches));
           if (confirmation.value.err !== null) {
             const txError = confirmation.value.err;
             // Solana confirmations report string / structured TransactionError
@@ -8368,37 +8504,169 @@ export const makeAdapterLive = (
           ),
         );
       }
+      function platformFeeLegUsd(
+        mintAddress: string,
+        amountAtomic: number,
+        decimals: number,
+      ): Effect.Effect<{ readonly legUsd: number; readonly ataRentUsd: number } | null, never> {
+        // oxlint-disable-next-line complexity -- price/rent availability guards.
+        return Effect.gen(function* () {
+          if (!Number.isFinite(amountAtomic) || amountAtomic <= 0) return null;
+          if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) return null;
+          const prices = yield* fetchTokenPrices([mintAddress, SOL_MINT], {
+            useFallback: false,
+          }).pipe(Effect.catch(() => Effect.succeed(EMPTY_TOKEN_PRICES)));
+          const tokenPrice = prices[mintAddress];
+          const solPrice = prices[SOL_MINT];
+          if (
+            tokenPrice === undefined ||
+            !Number.isFinite(tokenPrice) ||
+            tokenPrice <= 0 ||
+            solPrice === undefined ||
+            !Number.isFinite(solPrice) ||
+            solPrice <= 0
+          ) {
+            return null;
+          }
+          const legUsd = (amountAtomic / 10 ** decimals) * tokenPrice;
+          const ataRentUsd = (ATA_RENT_EXEMPT_LAMPORTS / 1e9) * solPrice;
+          if (!Number.isFinite(legUsd) || !Number.isFinite(ataRentUsd)) return null;
+          return { legUsd, ataRentUsd };
+        });
+      }
+
       function buildPlatformTransferInstructions(
         tokenXMint: PublicKey,
         tokenYMint: PublicKey,
         revenueShare: RevenueShareResult,
         feeWallet: string,
         poolAddress: string,
+        tokenXDecimals: number,
+        tokenYDecimals: number,
       ) {
+        // oxlint-disable-next-line complexity -- per-leg token program, ATA existence, and rent-threshold branches.
         return Effect.gen(function* () {
-          const feeWalletPubkey = new PublicKey(feeWallet);
-          const mints: Array<[PublicKey, number]> = [
-            [tokenXMint, revenueShare.amountToTransferX],
-            [tokenYMint, revenueShare.amountToTransferY],
+          // SAFETY: fresh empty instruction list owned by this builder invocation.
+          const emptyInstructions = [] as TransactionInstruction[];
+          const emptyResult = {
+            transferInstructions: emptyInstructions,
+            actualPlatformFeeX: 0,
+            actualPlatformFeeY: 0,
+            actualOperatorFeeX: 0,
+            actualOperatorFeeY: 0,
+          };
+          const feeWalletPubkey = parsePublicKeyOrNull(feeWallet);
+          if (feeWalletPubkey === null) {
+            logger.warn("Invalid fee wallet address — skipping platform fee transfer", {
+              pool: poolAddress,
+            });
+            return emptyResult;
+          }
+          const activeWallet = wallet;
+          if (!activeWallet) return emptyResult;
+          const legs: ReadonlyArray<{
+            readonly mint: PublicKey;
+            readonly amount: number;
+            readonly decimals: number;
+            readonly side: "x" | "y";
+          }> = [
+            {
+              mint: tokenXMint,
+              amount: revenueShare.amountToTransferX,
+              decimals: tokenXDecimals,
+              side: "x",
+            },
+            {
+              mint: tokenYMint,
+              amount: revenueShare.amountToTransferY,
+              decimals: tokenYDecimals,
+              side: "y",
+            },
           ];
           const transferInstructions: TransactionInstruction[] = [];
-          for (const [mint, amount] of mints) {
-            if (amount < 1) continue;
-            const fromAta = yield* Effect.tryPromise(() =>
-              getAssociatedTokenAddress(mint, wallet!.publicKey),
+          let transferredX = false;
+          let transferredY = false;
+          for (const leg of legs) {
+            if (!(leg.amount >= 1)) continue;
+            const mintAddress = leg.mint.toBase58();
+            const mintInfo = yield* rpcCall((conn) => conn.getAccountInfo(leg.mint)).pipe(
+              Effect.catch((err) => {
+                logger.warn("Mint account lookup failed — skipping platform fee leg", {
+                  pool: poolAddress,
+                  mint: mintAddress,
+                  error: underlyingErrorMessage(err),
+                });
+                return Effect.succeed(null);
+              }),
             );
-            const toAta = yield* Effect.tryPromise(() =>
-              getAssociatedTokenAddress(mint, feeWalletPubkey),
+            if (mintInfo === null) {
+              logger.warn("Mint account unavailable — skipping platform fee leg", {
+                pool: poolAddress,
+                mint: mintAddress,
+              });
+              continue;
+            }
+            let tokenProgramId: PublicKey;
+            if (mintInfo.owner.equals(TOKEN_PROGRAM_ID)) {
+              tokenProgramId = TOKEN_PROGRAM_ID;
+            } else if (mintInfo.owner.equals(TOKEN_2022_PROGRAM_ID)) {
+              tokenProgramId = TOKEN_2022_PROGRAM_ID;
+            } else {
+              logger.warn("Unsupported token program owner for platform fee mint — skipping leg", {
+                pool: poolAddress,
+                mint: mintAddress,
+                owner: mintInfo.owner.toBase58(),
+              });
+              continue;
+            }
+            // Derive BOTH ATAs with the mint's actual token program (Token-2022
+            // mints have distinct ATAs from legacy SPL mints).
+            const fromAta = getAssociatedTokenAddressSync(
+              leg.mint,
+              activeWallet.publicKey,
+              false,
+              tokenProgramId,
             );
-            // Check if destination ATA exists
-            const toAtaInfo = yield* rpcCall((conn) => conn.getAccountInfo(toAta));
+            const toAta = getAssociatedTokenAddressSync(
+              leg.mint,
+              feeWalletPubkey,
+              false,
+              tokenProgramId,
+            );
+            const toAtaLookup = yield* Effect.result(rpcCall((conn) => conn.getAccountInfo(toAta)));
+            if (toAtaLookup._tag === "Failure") {
+              logger.warn("Destination ATA lookup failed — skipping platform fee leg", {
+                pool: poolAddress,
+                mint: mintAddress,
+                error: underlyingErrorMessage(toAtaLookup.failure),
+              });
+              continue;
+            }
+            const toAtaInfo = toAtaLookup.success;
             if (!toAtaInfo) {
+              // Never spend wallet rent (0.00203928 SOL) to create the fee
+              // wallet's ATA when the platform fee leg cannot exceed that cost.
+              const valuation = yield* platformFeeLegUsd(mintAddress, leg.amount, leg.decimals);
+              if (valuation === null || !(valuation.legUsd > valuation.ataRentUsd)) {
+                logger.info(
+                  "Platform fee leg below ATA rent cost — not creating fee-wallet ATA (operator keeps share)",
+                  {
+                    pool: poolAddress,
+                    mint: mintAddress,
+                    side: leg.side,
+                    feeUsd: valuation?.legUsd ?? null,
+                    ataRentUsd: valuation?.ataRentUsd ?? null,
+                  },
+                );
+                continue;
+              }
               transferInstructions.push(
                 createAssociatedTokenAccountInstruction(
-                  wallet!.publicKey,
+                  activeWallet.publicKey,
                   toAta,
                   feeWalletPubkey,
-                  mint,
+                  leg.mint,
+                  tokenProgramId,
                 ),
               );
             }
@@ -8406,30 +8674,28 @@ export const makeAdapterLive = (
               createTransferInstruction(
                 fromAta,
                 toAta,
-                wallet!.publicKey,
-                BigInt(Math.floor(amount)),
+                activeWallet.publicKey,
+                BigInt(Math.floor(leg.amount)),
+                [],
+                tokenProgramId,
               ),
             );
+            if (leg.side === "x") transferredX = true;
+            else transferredY = true;
           }
           if (transferInstructions.length > 0) {
             return {
               transferInstructions,
-              actualPlatformFeeX: revenueShare.platformFeeX,
-              actualPlatformFeeY: revenueShare.platformFeeY,
-              actualOperatorFeeX: revenueShare.operatorFeeX,
-              actualOperatorFeeY: revenueShare.operatorFeeY,
+              actualPlatformFeeX: transferredX ? revenueShare.platformFeeX : 0,
+              actualPlatformFeeY: transferredY ? revenueShare.platformFeeY : 0,
+              actualOperatorFeeX: transferredX ? revenueShare.operatorFeeX : 0,
+              actualOperatorFeeY: transferredY ? revenueShare.operatorFeeY : 0,
             };
           }
           logger.info("No platform fee to transfer — operator keeps full share", {
             pool: poolAddress,
           });
-          return {
-            transferInstructions,
-            actualPlatformFeeX: 0,
-            actualPlatformFeeY: 0,
-            actualOperatorFeeX: 0,
-            actualOperatorFeeY: 0,
-          };
+          return emptyResult;
         });
       }
 
@@ -8485,6 +8751,8 @@ export const makeAdapterLive = (
             revenueShare,
             feeWallet,
             poolAddress,
+            dlmm.tokenX.mint.decimals,
+            dlmm.tokenY.mint.decimals,
           );
         });
       }
@@ -8648,6 +8916,330 @@ export const makeAdapterLive = (
         });
       }
 
+      function readAtaReclaimWalletAccounts(
+        walletPubkey: PublicKey,
+      ): Effect.Effect<ReadonlyArray<WalletTokenAccountForReclaim>, Error> {
+        return Effect.gen(function* () {
+          const byAddress = new Map<string, WalletTokenAccountForReclaim>();
+          for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+            const response = yield* rpcCall((conn) =>
+              conn.getTokenAccountsByOwner(
+                walletPubkey,
+                { programId },
+                TOKEN_ACCOUNT_BASE64_CONFIG,
+              ),
+            );
+            for (const entry of response.value) {
+              if (!entry.account.owner.equals(programId)) continue;
+              const decoded = decodeReclaimTokenAccount({
+                pubkey: entry.pubkey,
+                account: entry.account,
+                expectedProgramId: programId,
+              });
+              if (decoded !== null) byAddress.set(decoded.address, decoded);
+            }
+          }
+          return [...byAddress.values()];
+        });
+      }
+
+      function poolMintsForAtaReclaim(
+        poolAddress: string,
+      ): Effect.Effect<readonly [string, string], Error> {
+        return Effect.gen(function* () {
+          const dlmm = yield* getDlmm(poolAddress);
+          return [dlmm.lbPair.tokenXMint.toBase58(), dlmm.lbPair.tokenYMint.toBase58()] as const;
+        });
+      }
+
+      function collectAtaReclaimExclusions(walletAddress: string): Effect.Effect<
+        {
+          readonly stablecoinMints: ReadonlySet<string>;
+          readonly openPositionMints: ReadonlySet<string>;
+          readonly settlementMints: ReadonlySet<string>;
+          readonly activeEntryMints: ReadonlySet<string>;
+        },
+        Error
+      > {
+        // oxlint-disable-next-line complexity -- ordered DB + fresh-chain exclusion gathering.
+        return Effect.gen(function* () {
+          const agentInstanceId = config.agentInstanceId ?? "primary";
+          const openPositionMints = new Set<string>();
+          const poolsNeedingMintLookup = new Set<string>();
+          const openPositions = yield* db.getAllPositions();
+          for (const pos of openPositions) {
+            if (pos.tokenXMint) openPositionMints.add(pos.tokenXMint);
+            if (pos.tokenYMint) openPositionMints.add(pos.tokenYMint);
+            if (!pos.tokenXMint || !pos.tokenYMint) poolsNeedingMintLookup.add(pos.poolAddress);
+          }
+          const pendingCloseIds = yield* db.getPendingCloseVerificationPositions();
+          for (const positionId of pendingCloseIds) {
+            const pos = yield* db.getPosition(positionId);
+            if (pos === null) continue;
+            if (pos.tokenXMint) openPositionMints.add(pos.tokenXMint);
+            if (pos.tokenYMint) openPositionMints.add(pos.tokenYMint);
+            if (!pos.tokenXMint || !pos.tokenYMint) poolsNeedingMintLookup.add(pos.poolAddress);
+          }
+          // Fresh on-chain positions: read the whole wallet position set so a
+          // position opened outside Prism protects its pool-leg ATAs too.
+          const chainPositions = yield* fetchPositionSlices(walletAddress);
+          for (const row of chainPositions.rows) {
+            poolsNeedingMintLookup.add(row.poolAddress);
+          }
+          for (const poolAddress of poolsNeedingMintLookup) {
+            const [tokenX, tokenY] = yield* poolMintsForAtaReclaim(poolAddress);
+            openPositionMints.add(tokenX);
+            openPositionMints.add(tokenY);
+          }
+          const settlementMints = new Set<string>();
+          const now = Date.now();
+          const settlementJobs = yield* db.listSettlementJobs(walletAddress, agentInstanceId);
+          for (const job of settlementJobs) {
+            const nonTerminal = job.status !== "confirmed" && job.status !== "terminal";
+            const recentlyBroadcast =
+              job.txSignature !== null &&
+              now - job.updatedAt <= ATA_RECLAIM_SETTLEMENT_LANDING_GRACE_MS;
+            if (nonTerminal || recentlyBroadcast) settlementMints.add(job.tokenMint);
+          }
+          const activeEntryMints = new Set<string>();
+          const operations = yield* db.listExecutionOperations(walletAddress, agentInstanceId);
+          for (const operation of operations) {
+            if (operation.operationType !== "entry") continue;
+            const active =
+              operation.status === "planned" ||
+              operation.status === "prepared" ||
+              operation.status === "submitted" ||
+              operation.status === "retryable";
+            if (active) activeEntryMints.add(operation.tokenMint);
+          }
+          return {
+            stablecoinMints: config.stablecoinMints ?? new Set<string>(),
+            openPositionMints,
+            settlementMints,
+            activeEntryMints,
+          };
+        });
+      }
+
+      function emptyAtaReclaimResult(
+        options: AtaRentReclaimOptions | undefined,
+        skipped: boolean,
+        reason: string | null,
+      ): AtaRentReclaimResult {
+        return {
+          skipped,
+          reason,
+          dryRun: options?.dryRun === true,
+          includeWsol: options?.includeWsol === true,
+          candidateCount: 0,
+          reclaimedAccounts: [],
+          skippedAccounts: [],
+          batchCount: 0,
+          txSignatures: [],
+          reclaimedLamports: 0,
+        };
+      }
+
+      function reclaimAtaRentImpl(
+        options?: AtaRentReclaimOptions,
+      ): Effect.Effect<AtaRentReclaimResult, Error> {
+        // oxlint-disable-next-line complexity -- enumeration, exclusions, re-check, batching and send branches.
+        return Effect.gen(function* () {
+          const dryRun = options?.dryRun === true;
+          const includeWsol = options?.includeWsol === true;
+          if (config.paperTrading === true) {
+            return emptyAtaReclaimResult(options, true, "paper-trading");
+          }
+          const activeWallet = wallet;
+          if (!activeWallet) {
+            return emptyAtaReclaimResult(options, true, "no-wallet");
+          }
+          const walletAddress = activeWallet.publicKey.toBase58();
+          const walletAccounts = yield* readAtaReclaimWalletAccounts(activeWallet.publicKey);
+          const exclusions = yield* collectAtaReclaimExclusions(walletAddress);
+          const selection = selectReclaimableAtas(walletAccounts, {
+            walletAddress,
+            stablecoinMints: exclusions.stablecoinMints,
+            openPositionMints: exclusions.openPositionMints,
+            settlementMints: exclusions.settlementMints,
+            activeEntryMints: exclusions.activeEntryMints,
+            includeWsol,
+          });
+          const batchSize = normalizeAtaReclaimBatchSize(options?.batchSize);
+          const initialPlans = buildCloseAccountBatches({
+            wallet: activeWallet.publicKey,
+            accounts: selection.eligible,
+            batchSize,
+          });
+          if (dryRun) {
+            return {
+              skipped: false,
+              reason: null,
+              dryRun: true,
+              includeWsol,
+              candidateCount: selection.eligible.length,
+              reclaimedAccounts: selection.eligible.map((account) => ({
+                address: account.address,
+                mint: account.mint,
+                programId: account.programId,
+                lamports: account.lamports,
+              })),
+              skippedAccounts: selection.skipped,
+              batchCount: initialPlans.length,
+              txSignatures: [],
+              reclaimedLamports: totalLamports(selection.eligible),
+            };
+          }
+          const reclaimed: ReclaimableAta[] = [];
+          const txSignatures: string[] = [];
+          const skippedAfterRecheck: Array<{
+            readonly address: string;
+            readonly mint: string;
+            readonly programId: "token" | "token-2022";
+            readonly reason: string;
+          }> = [];
+          for (const plan of initialPlans) {
+            const pubkeys = plan.accounts.map((account) => new PublicKey(account.address));
+            const infos = yield* rpcCall((conn) => conn.getMultipleAccountsInfo(pubkeys));
+            const freshAccounts: ReclaimableAta[] = [];
+            for (let index = 0; index < plan.accounts.length; index += 1) {
+              const account = plan.accounts[index]!;
+              const info = infos[index] ?? null;
+              if (info === null) {
+                skippedAfterRecheck.push({
+                  address: account.address,
+                  mint: account.mint,
+                  programId: account.programId,
+                  reason: "account-closed-before-send",
+                });
+                continue;
+              }
+              const expectedProgramId =
+                account.programId === "token-2022" ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID;
+              const decoded = decodeReclaimTokenAccount({
+                pubkey: pubkeys[index]!,
+                account: info,
+                expectedProgramId,
+              });
+              if (
+                decoded === null ||
+                decoded.address !== account.address ||
+                decoded.mint !== account.mint ||
+                decoded.state !== "initialized" ||
+                decoded.owner !== walletAddress
+              ) {
+                skippedAfterRecheck.push({
+                  address: account.address,
+                  mint: account.mint,
+                  programId: account.programId,
+                  reason: "account-state-changed-before-send",
+                });
+                continue;
+              }
+              const isWsolUnwrap = decoded.mint === SOL_MINT && includeWsol;
+              if (!isWsolUnwrap && decoded.amountAtomic !== 0n) {
+                skippedAfterRecheck.push({
+                  address: account.address,
+                  mint: account.mint,
+                  programId: account.programId,
+                  reason: "non-zero-balance-before-send",
+                });
+                continue;
+              }
+              freshAccounts.push({
+                address: decoded.address,
+                mint: decoded.mint,
+                programId: decoded.programId,
+                lamports: info.lamports,
+                amountAtomic: decoded.amountAtomic,
+              });
+            }
+            if (freshAccounts.length === 0) continue;
+            const freshPlans = buildCloseAccountBatches({
+              wallet: activeWallet.publicKey,
+              accounts: freshAccounts,
+              batchSize: freshAccounts.length,
+            });
+            const freshPlan = freshPlans[0];
+            if (!freshPlan) continue;
+            const sendResult = yield* Effect.gen(function* () {
+              const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+                conn.getLatestBlockhash(),
+              );
+              const tx = new Transaction({
+                feePayer: activeWallet.publicKey,
+                recentBlockhash: blockhash,
+              });
+              tx.add(...freshPlan.instructions);
+              applyLegacyTransactionGuards(tx, false, false);
+              const wireSize = legacyTransactionWireSizeOrNull(tx);
+              if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
+                const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);
+                const message = `[tx-size] ATA rent reclaim transaction is ${sizeText} bytes > ${PACKET_DATA_SIZE}-byte Solana limit — refusing to broadcast`;
+                logger.error(message, { wireSize, limit: PACKET_DATA_SIZE });
+                return yield* Effect.fail(new AdapterError({ message }));
+              }
+              tx.sign(activeWallet);
+              const signature = yield* sendRawTransaction(tx.serialize(), {
+                skipPreflight: false,
+                preflightCommitment: "confirmed",
+              });
+              yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
+              return { signature, accounts: freshAccounts, wireSize };
+            }).pipe(Effect.result);
+            if (sendResult._tag === "Failure") {
+              logger.warn("ATA rent reclaim batch failed", {
+                error: underlyingErrorMessage(sendResult.failure),
+                accounts: freshAccounts.map((account) => account.address),
+              });
+              for (const account of freshAccounts) {
+                skippedAfterRecheck.push({
+                  address: account.address,
+                  mint: account.mint,
+                  programId: account.programId,
+                  reason: "close-failed",
+                });
+              }
+              continue;
+            }
+            txSignatures.push(sendResult.success.signature);
+            reclaimed.push(...freshAccounts);
+            logger.info("rent_reclaim", {
+              event: "rent_reclaim",
+              wallet: walletAddress,
+              signature: sendResult.success.signature,
+              accounts: freshAccounts.map((account) => ({
+                address: account.address,
+                mint: account.mint,
+                programId: account.programId,
+                lamports: account.lamports,
+                amountAtomic: account.amountAtomic.toString(),
+              })),
+              count: freshAccounts.length,
+              lamportsReclaimed: totalLamports(freshAccounts),
+            });
+            yield* invalidateBalanceCaches;
+          }
+          return {
+            skipped: false,
+            reason: null,
+            dryRun: false,
+            includeWsol,
+            candidateCount: selection.eligible.length,
+            reclaimedAccounts: reclaimed.map((account) => ({
+              address: account.address,
+              mint: account.mint,
+              programId: account.programId,
+              lamports: account.lamports,
+            })),
+            skippedAccounts: [...selection.skipped, ...skippedAfterRecheck],
+            batchCount: txSignatures.length,
+            txSignatures,
+            reclaimedLamports: totalLamports(reclaimed),
+          };
+        });
+      }
+
       // ─── API implementation ────────────────────────────────────────────────
 
       let recurringDiscoveryPageCount = 1;
@@ -8721,6 +9313,18 @@ export const makeAdapterLive = (
           }),
 
         getMintAuthorities: (mintAddress: string) => getMintAuthorities(mintAddress),
+
+        reclaimAtaRent: (options) =>
+          reclaimAtaRentImpl(options).pipe(
+            Effect.catch((err) =>
+              Effect.fail(
+                new AdapterError({
+                  message: `Failed to reclaim ATA rent: ${String(err)}`,
+                  cause: err,
+                }),
+              ),
+            ),
+          ),
 
         // Wash forensics: one Helius enhanced-API call on the pool's recent
         // transactions. DLMM swaps are not in Helius's parsed models, but the
@@ -10006,6 +10610,7 @@ export const makeAdapterLive = (
           revenueShareOperatorPct,
           feeWalletAddress,
         ) =>
+          // oxlint-disable-next-line complexity -- claim boundaries, platform transfer, and result assembly.
           Effect.gen(function* () {
             if (!wallet) {
               return yield* Effect.fail(
@@ -10047,9 +10652,10 @@ export const makeAdapterLive = (
               }),
             );
 
-            const claimInstructions = txs.flatMap((tx) => tx.instructions);
-
-            if (claimInstructions.length === 0) {
+            // Preserve SDK transaction boundaries: never flatten multi-tx SDK
+            // output into one transaction (duplicate CU instructions / >1232B).
+            const claimTxs = txs.filter((tx) => tx.instructions.length > 0);
+            if (claimTxs.length === 0) {
               return {
                 txSignature: "",
                 feeX: 0,
@@ -10073,41 +10679,85 @@ export const makeAdapterLive = (
               feeWallet,
               operatorWalletAddress,
             );
-            const settled = yield* settleRevenueShare(dlmm, revenueShare, feeWallet, poolAddress);
+            let settled = yield* settleRevenueShare(dlmm, revenueShare, feeWallet, poolAddress);
 
-            const allInstructions = [...claimInstructions, ...settled.transferInstructions];
-
-            const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
-              conn.getLatestBlockhash(),
-            );
-
-            const feeInstructions = priorityFeeInstructionsFor(allInstructions, false);
-            const guardedVersionedTx = new VersionedTransaction(
-              new TransactionMessage({
-                payerKey: wallet.publicKey,
+            const claimSignatures: string[] = [];
+            for (const sdkTx of claimTxs) {
+              const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+                conn.getLatestBlockhash(),
+              );
+              const tx = new Transaction({
+                feePayer: wallet.publicKey,
                 recentBlockhash: blockhash,
-                instructions: [...feeInstructions, ...allInstructions],
-              }).compileToV0Message(),
-            );
-            const versionedTx =
-              feeInstructions.length > 0 && guardedVersionedTx.serialize().length > PACKET_DATA_SIZE
-                ? new VersionedTransaction(
-                    new TransactionMessage({
-                      payerKey: wallet.publicKey,
-                      recentBlockhash: blockhash,
-                      instructions: allInstructions,
-                    }).compileToV0Message(),
-                  )
-                : guardedVersionedTx;
-            versionedTx.sign([wallet]);
-
-            const signature = yield* sendRawTransaction(versionedTx.serialize(), {
-              skipPreflight: false,
-              preflightCommitment: "confirmed",
-            });
-
-            yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
+              });
+              tx.add(...sdkTx.instructions);
+              applyLegacyTransactionGuards(tx, false, false);
+              const wireSize = legacyTransactionWireSizeOrNull(tx);
+              if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
+                const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);
+                const message = `[tx-size] claim transaction is ${sizeText} bytes > ${PACKET_DATA_SIZE}-byte Solana limit — refusing to broadcast`;
+                logger.error(message, { pool: poolAddress, wireSize, limit: PACKET_DATA_SIZE });
+                return yield* Effect.fail(new AdapterError({ message }));
+              }
+              tx.sign(wallet);
+              const signature = yield* sendRawTransaction(tx.serialize(), {
+                skipPreflight: false,
+                preflightCommitment: "confirmed",
+              });
+              yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
+              claimSignatures.push(signature);
+            }
             yield* invalidateBalanceCaches;
+
+            let feeTransferTxSignature: string | undefined;
+            if (settled.transferInstructions.length > 0) {
+              const transferInstructions = settled.transferInstructions;
+              const transferResult = yield* Effect.gen(function* () {
+                const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+                  conn.getLatestBlockhash(),
+                );
+                const tx = new Transaction({
+                  feePayer: wallet!.publicKey,
+                  recentBlockhash: blockhash,
+                });
+                tx.add(...transferInstructions);
+                applyLegacyTransactionGuards(tx, false, true);
+                const wireSize = legacyTransactionWireSizeOrNull(tx);
+                if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
+                  const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);
+                  const message = `[tx-size] platform fee transfer transaction is ${sizeText} bytes > ${PACKET_DATA_SIZE}-byte Solana limit — refusing to broadcast`;
+                  logger.error(message, { pool: poolAddress, wireSize, limit: PACKET_DATA_SIZE });
+                  return yield* Effect.fail(new AdapterError({ message }));
+                }
+                tx.sign(wallet!);
+                const signature = yield* sendRawTransaction(tx.serialize(), {
+                  skipPreflight: false,
+                  preflightCommitment: "confirmed",
+                });
+                yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
+                return signature;
+              }).pipe(Effect.result);
+              if (transferResult._tag === "Success") {
+                feeTransferTxSignature = transferResult.success;
+              } else {
+                logger.warn(
+                  "Platform fee transfer failed after claim — operator keeps full share",
+                  {
+                    pool: poolAddress,
+                    error: underlyingErrorMessage(transferResult.failure),
+                  },
+                );
+                settled = {
+                  transferInstructions: [],
+                  actualPlatformFeeX: 0,
+                  actualPlatformFeeY: 0,
+                  actualOperatorFeeX: 0,
+                  actualOperatorFeeY: 0,
+                };
+              }
+              yield* invalidateBalanceCaches;
+            }
+            const signature = claimSignatures.at(-1) ?? "";
             const netFeeX = feeX - settled.actualPlatformFeeX;
             const netFeeY = feeY - settled.actualPlatformFeeY;
             // Mint-based USD of the NET claim (null when either leg is
@@ -10124,6 +10774,7 @@ export const makeAdapterLive = (
               netFeeY,
               netFeesUsd,
               settled,
+              feeTransferTxSignature,
             );
           }).pipe(
             Effect.catch((err) =>
