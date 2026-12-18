@@ -1,12 +1,16 @@
 import {
+  ComputeBudgetProgram,
   Connection,
   Keypair,
+  MessageV0,
+  PACKET_DATA_SIZE,
   PublicKey,
   Transaction,
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
   type AccountInfo,
+  type MessageCompiledInstruction,
 } from "@solana/web3.js";
 import {
   getAssociatedTokenAddress,
@@ -61,6 +65,14 @@ import { createLogger } from "./logger.js";
 import { addBoundedSet } from "./bounded-collections.js";
 import { isStableOrSol } from "./market-gate.js";
 import { meteredFetch } from "./wire-meter.js";
+import {
+  appendJitoDontFrontAccount,
+  buildCappedPriorityFeeInstructions,
+  DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
+  JITO_DONTFRONT_PUBKEY,
+  MAX_TRANSACTION_COMPUTE_UNITS,
+  resolveComputeUnitLimit,
+} from "./tx-priority.js";
 import {
   DLMM_PROGRAM_ID,
   POSITION_HEAD_SLICE,
@@ -3206,6 +3218,40 @@ function buildRewardClaimSlots(
   ].filter((s) => Number.isFinite(s.amountAtomic) && s.amountAtomic > 0);
 }
 
+function makeSendTxConnection(configUrl: string | undefined): Connection | null {
+  const sendTxRpcUrl = parseRpcPoolUrls(configUrl ?? "", "")[0] ?? "";
+  if (sendTxRpcUrl === "") return null;
+  return new Connection(sendTxRpcUrl, { commitment: "confirmed", fetch: meteredFetch });
+}
+
+interface TxGuardConfig {
+  readonly priorityFeeMicroLamports: number;
+  readonly exitPriorityFeeMicroLamports: number;
+  readonly maxPriorityFeeLamports: number;
+  readonly jitoDontFrontEnabled: boolean;
+  readonly outboundGuardsEnabled: boolean;
+}
+
+function resolveTxGuardConfig(config: {
+  readonly priorityFeeMicroLamports?: number;
+  readonly exitPriorityFeeMicroLamports?: number;
+  readonly maxPriorityFeeLamports?: number;
+  readonly jitoDontFrontEnabled?: boolean;
+}): TxGuardConfig {
+  const priorityFeeMicroLamports = config.priorityFeeMicroLamports ?? 0;
+  const exitPriorityFeeMicroLamports = config.exitPriorityFeeMicroLamports ?? 0;
+  const maxPriorityFeeLamports = config.maxPriorityFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
+  const jitoDontFrontEnabled = config.jitoDontFrontEnabled === true;
+  return {
+    priorityFeeMicroLamports,
+    exitPriorityFeeMicroLamports,
+    maxPriorityFeeLamports,
+    jitoDontFrontEnabled,
+    outboundGuardsEnabled:
+      priorityFeeMicroLamports > 0 || exitPriorityFeeMicroLamports > 0 || jitoDontFrontEnabled,
+  };
+}
+
 export const makeAdapterLive = (
   createDlmm: DlmmCreate = async (connection, publicKey, options) => {
     const client = await DLMM.create(connection, publicKey, options);
@@ -3219,6 +3265,16 @@ export const makeAdapterLive = (
       const db = yield* DbService;
 
       const rpcPoolUrls = parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl);
+      const {
+        priorityFeeMicroLamports,
+        exitPriorityFeeMicroLamports,
+        maxPriorityFeeLamports,
+        jitoDontFrontEnabled,
+        outboundGuardsEnabled,
+      } = resolveTxGuardConfig(config);
+      // Env-only dedicated private submission endpoint: sendRawTransaction
+      // routes here while every read/confirm stays on the read RPC pool.
+      const sendTxConnection = makeSendTxConnection(config.solanaSendTxRpcUrl);
       interface RpcEndpoint {
         readonly url: string;
         readonly conn: Connection;
@@ -3463,6 +3519,275 @@ export const makeAdapterLive = (
             return Effect.fail(new Error(underlyingErrorMessage(err), { cause: err }));
           }),
         );
+      }
+
+      function sendRawTransaction(
+        serialized: Uint8Array | Buffer,
+        options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+      ): Effect.Effect<string, Error> {
+        if (sendTxConnection === null) {
+          return rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+        }
+        return withRpcTimeout(
+          Effect.tryPromise({
+            try: () => sendTxConnection.sendRawTransaction(serialized, options),
+            // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+            catch: (cause) => cause as Error,
+          }),
+        );
+      }
+
+      function isSetComputeUnitPriceInstruction(instruction: TransactionInstruction): boolean {
+        return (
+          instruction.programId.equals(ComputeBudgetProgram.programId) &&
+          instruction.data.length === 9 &&
+          instruction.data[0] === 3
+        );
+      }
+
+      function priorityFeeInstructionsFor(
+        instructions: ReadonlyArray<TransactionInstruction>,
+        isExit: boolean,
+      ): TransactionInstruction[] {
+        if (priorityFeeMicroLamports <= 0 && exitPriorityFeeMicroLamports <= 0) return [];
+        return buildCappedPriorityFeeInstructions({
+          computeUnitLimit: resolveComputeUnitLimit(instructions),
+          microLamports: priorityFeeMicroLamports,
+          maxFeeLamports: maxPriorityFeeLamports,
+          isExit,
+          exitMicroLamports: exitPriorityFeeMicroLamports,
+        });
+      }
+
+      function withJitoDontFrontAccount(
+        instructions: ReadonlyArray<TransactionInstruction>,
+      ): TransactionInstruction[] {
+        if (!jitoDontFrontEnabled) return [...instructions];
+        const markerPresent = instructions.some((instruction) =>
+          instruction.keys.some((key) => key.pubkey.equals(JITO_DONTFRONT_PUBKEY)),
+        );
+        if (markerPresent) return [...instructions];
+        const guardIndex = instructions.findIndex(
+          (instruction) => !instruction.programId.equals(ComputeBudgetProgram.programId),
+        );
+        if (guardIndex === -1) return [...instructions];
+        const next = [...instructions];
+        const target = next[guardIndex];
+        if (target !== undefined) next[guardIndex] = appendJitoDontFrontAccount(target, true);
+        return next;
+      }
+
+      function withGuardedInstructions(
+        instructions: ReadonlyArray<TransactionInstruction>,
+        isExit: boolean,
+        includeJitoDontFront: boolean,
+      ): TransactionInstruction[] {
+        const next = [...instructions];
+        const feeInstructions = priorityFeeInstructionsFor(instructions, isExit);
+        if (feeInstructions.length > 0) {
+          const feeInstruction = feeInstructions[0]!;
+          const existingIndex = next.findIndex(isSetComputeUnitPriceInstruction);
+          if (existingIndex === -1) next.unshift(feeInstruction);
+          else next[existingIndex] = feeInstruction;
+        }
+        return includeJitoDontFront ? withJitoDontFrontAccount(next) : next;
+      }
+
+      function legacyTransactionWireSize(tx: Transaction): number {
+        const message = tx.serializeMessage();
+        const requiredSignatures = message[0] ?? 0;
+        return 1 + requiredSignatures * 64 + message.length;
+      }
+
+      function applyLegacyTransactionGuards(
+        tx: Transaction,
+        isExit: boolean,
+        includeJitoDontFront: boolean,
+      ): void {
+        if (!outboundGuardsEnabled) return;
+        const original = tx.instructions;
+        const guarded = withGuardedInstructions(original, isExit, includeJitoDontFront);
+        const unchanged =
+          guarded.length === original.length &&
+          guarded.every((instruction, index) => instruction === original[index]);
+        if (unchanged) return;
+        tx.instructions = guarded;
+        let fits = false;
+        try {
+          fits = legacyTransactionWireSize(tx) <= PACKET_DATA_SIZE;
+        } catch {
+          fits = false;
+        }
+        if (!fits) tx.instructions = original;
+      }
+
+      interface MutableMessageParts {
+        readonly header: {
+          numRequiredSignatures: number;
+          numReadonlySignedAccounts: number;
+          numReadonlyUnsignedAccounts: number;
+        };
+        readonly staticAccountKeys: PublicKey[];
+        readonly compiledInstructions: MessageCompiledInstruction[];
+      }
+
+      function copyMessageParts(message: MessageV0): MutableMessageParts {
+        return {
+          header: { ...message.header },
+          staticAccountKeys: [...message.staticAccountKeys],
+          compiledInstructions: message.compiledInstructions.map((instruction) => ({
+            programIdIndex: instruction.programIdIndex,
+            accountKeyIndexes: [...instruction.accountKeyIndexes],
+            data: instruction.data,
+          })),
+        };
+      }
+
+      function compiledComputeUnitLimit(instruction: MessageCompiledInstruction): number | null {
+        const data = instruction.data;
+        if (data.length < 5) return null;
+        if (data[0] !== 2) return null;
+        const units =
+          ((data[1] ?? 0) |
+            ((data[2] ?? 0) << 8) |
+            ((data[3] ?? 0) << 16) |
+            ((data[4] ?? 0) << 24)) >>>
+          0;
+        return units > 0 ? units : null;
+      }
+
+      function lowestCompiledComputeUnitLimit(parts: MutableMessageParts): number {
+        let limit = MAX_TRANSACTION_COMPUTE_UNITS;
+        for (const instruction of parts.compiledInstructions) {
+          const program = parts.staticAccountKeys[instruction.programIdIndex];
+          if (program === undefined) continue;
+          if (!program.equals(ComputeBudgetProgram.programId)) continue;
+          const units = compiledComputeUnitLimit(instruction);
+          if (units !== null && units < limit) limit = units;
+        }
+        return limit;
+      }
+
+      function ensureReadonlyUnsignedStaticKey(
+        message: MessageV0,
+        parts: MutableMessageParts,
+        originalKeyCount: number,
+        pubkey: PublicKey,
+      ): number | null {
+        const existing = parts.staticAccountKeys.findIndex((key) => key.equals(pubkey));
+        if (existing !== -1) {
+          if (existing >= originalKeyCount) return existing;
+          if (message.isAccountSigner(existing) || message.isAccountWritable(existing)) {
+            return null;
+          }
+          return existing;
+        }
+        const index = parts.staticAccountKeys.length;
+        parts.staticAccountKeys.push(pubkey);
+        parts.header.numReadonlyUnsignedAccounts += 1;
+        return index;
+      }
+
+      function applyCompiledPriorityFee(
+        parts: MutableMessageParts,
+        message: MessageV0,
+        originalKeyCount: number,
+        isExit: boolean,
+      ): boolean {
+        if (priorityFeeMicroLamports <= 0 && exitPriorityFeeMicroLamports <= 0) return false;
+        const feeInstruction = buildCappedPriorityFeeInstructions({
+          computeUnitLimit: lowestCompiledComputeUnitLimit(parts),
+          microLamports: priorityFeeMicroLamports,
+          maxFeeLamports: maxPriorityFeeLamports,
+          isExit,
+          exitMicroLamports: exitPriorityFeeMicroLamports,
+        })[0];
+        if (feeInstruction === undefined) return false;
+        const existingIndex = parts.compiledInstructions.findIndex((instruction) => {
+          const program = parts.staticAccountKeys[instruction.programIdIndex];
+          return (
+            program !== undefined &&
+            program.equals(ComputeBudgetProgram.programId) &&
+            instruction.data.length === 9 &&
+            instruction.data[0] === 3
+          );
+        });
+        if (existingIndex !== -1) {
+          const existing = parts.compiledInstructions[existingIndex];
+          if (existing === undefined) return false;
+          parts.compiledInstructions[existingIndex] = {
+            ...existing,
+            data: Uint8Array.from(feeInstruction.data),
+          };
+          return true;
+        }
+        const programIndex = ensureReadonlyUnsignedStaticKey(
+          message,
+          parts,
+          originalKeyCount,
+          ComputeBudgetProgram.programId,
+        );
+        if (programIndex === null) return false;
+        parts.compiledInstructions.unshift({
+          programIdIndex: programIndex,
+          accountKeyIndexes: [],
+          data: Uint8Array.from(feeInstruction.data),
+        });
+        return true;
+      }
+
+      function applyCompiledJitoDontFront(
+        parts: MutableMessageParts,
+        message: MessageV0,
+        originalKeyCount: number,
+      ): boolean {
+        if (!jitoDontFrontEnabled) return false;
+        const target = parts.compiledInstructions.find((instruction) => {
+          const program = parts.staticAccountKeys[instruction.programIdIndex];
+          return program !== undefined && !program.equals(ComputeBudgetProgram.programId);
+        });
+        if (target === undefined) return false;
+        const jitoIndex = ensureReadonlyUnsignedStaticKey(
+          message,
+          parts,
+          originalKeyCount,
+          JITO_DONTFRONT_PUBKEY,
+        );
+        if (jitoIndex === null) return false;
+        if (target.accountKeyIndexes.includes(jitoIndex)) return false;
+        target.accountKeyIndexes.push(jitoIndex);
+        return true;
+      }
+
+      function applyVersionedTransactionGuards(
+        tx: VersionedTransaction,
+        isExit: boolean,
+        includeJitoDontFront: boolean,
+      ): VersionedTransaction {
+        if (!outboundGuardsEnabled) return tx;
+        const message = tx.message;
+        if (!(message instanceof MessageV0)) return tx;
+        const originalKeyCount = message.staticAccountKeys.length;
+        const parts = copyMessageParts(message);
+        const feeChanged = applyCompiledPriorityFee(parts, message, originalKeyCount, isExit);
+        const jitoChanged =
+          includeJitoDontFront && applyCompiledJitoDontFront(parts, message, originalKeyCount);
+        if (!feeChanged && !jitoChanged) return tx;
+        const guardedTx = new VersionedTransaction(
+          new MessageV0({
+            header: parts.header,
+            staticAccountKeys: parts.staticAccountKeys,
+            recentBlockhash: message.recentBlockhash,
+            compiledInstructions: parts.compiledInstructions,
+            addressTableLookups: message.addressTableLookups,
+          }),
+        );
+        try {
+          if (guardedTx.serialize().length > PACKET_DATA_SIZE) return tx;
+        } catch {
+          return tx;
+        }
+        return guardedTx;
       }
 
       const dlmmCacheEntries = new Map<
@@ -6304,6 +6629,7 @@ export const makeAdapterLive = (
             }
             try {
               const legacy = Transaction.from(bytes);
+              applyLegacyTransactionGuards(legacy, false, true);
               legacy.sign(activeWallet);
               return {
                 transactionBase64: legacy.serialize().toString("base64"),
@@ -6312,9 +6638,10 @@ export const makeAdapterLive = (
             } catch (legacyError) {
               try {
                 const versioned = VersionedTransaction.deserialize(bytes);
-                versioned.sign([activeWallet]);
+                const guardedVersioned = applyVersionedTransactionGuards(versioned, false, true);
+                guardedVersioned.sign([activeWallet]);
                 return {
-                  transactionBase64: Buffer.from(versioned.serialize()).toString("base64"),
+                  transactionBase64: Buffer.from(guardedVersioned.serialize()).toString("base64"),
                   transactionFormat: "versioned" as const,
                 };
               } catch (versionedError) {
@@ -6464,12 +6791,10 @@ export const makeAdapterLive = (
                 cause,
               ),
           });
-          const signature = yield* rpcCall((conn) =>
-            conn.sendRawTransaction(transaction.serialize(), {
-              skipPreflight: false,
-              preflightCommitment: "confirmed",
-            }),
-          );
+          const signature = yield* sendRawTransaction(transaction.serialize(), {
+            skipPreflight: false,
+            preflightCommitment: "confirmed",
+          });
           if (onBroadcast) yield* onBroadcast(signature);
           const confirmation = yield* confirmSignatureHttp(signature).pipe(
             Effect.ensuring(invalidateBalanceCaches),
@@ -6697,14 +7022,13 @@ export const makeAdapterLive = (
           );
           tx.feePayer = wallet.publicKey;
           tx.recentBlockhash = blockhash;
+          applyLegacyTransactionGuards(tx, false, false);
           tx.sign(wallet);
 
-          const signature = yield* rpcCall((conn) =>
-            conn.sendRawTransaction(tx.serialize(), {
-              skipPreflight: false,
-              preflightCommitment: "confirmed",
-            }),
-          );
+          const signature = yield* sendRawTransaction(tx.serialize(), {
+            skipPreflight: false,
+            preflightCommitment: "confirmed",
+          });
           yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
           return signature;
         });
@@ -6928,13 +7252,12 @@ export const makeAdapterLive = (
             );
             closeTx.feePayer = owner;
             closeTx.recentBlockhash = blockhash;
+            applyLegacyTransactionGuards(closeTx, true, true);
             closeTx.sign(wallet!);
-            const signature = yield* rpcCall((conn) =>
-              conn.sendRawTransaction(closeTx.serialize(), {
-                skipPreflight: false,
-                preflightCommitment: "confirmed",
-              }),
-            );
+            const signature = yield* sendRawTransaction(closeTx.serialize(), {
+              skipPreflight: false,
+              preflightCommitment: "confirmed",
+            });
             yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             return signature;
           } catch (err) {
@@ -7346,16 +7669,15 @@ export const makeAdapterLive = (
               const serialized = yield* Effect.try(() => {
                 tx.feePayer = wallet!.publicKey;
                 tx.recentBlockhash = blockhash;
+                applyLegacyTransactionGuards(tx, true, true);
                 tx.sign(wallet!);
                 return tx.serialize();
               });
               sendAttempted = true;
-              const signature = yield* rpcCall((conn) =>
-                conn.sendRawTransaction(serialized, {
-                  skipPreflight: false,
-                  preflightCommitment: "confirmed",
-                }),
-              );
+              const signature = yield* sendRawTransaction(serialized, {
+                skipPreflight: false,
+                preflightCommitment: "confirmed",
+              });
               submittedTxSignature = signature;
               stage = "confirm";
               yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
@@ -7777,13 +8099,12 @@ export const makeAdapterLive = (
             );
             tx.feePayer = wallet!.publicKey;
             tx.recentBlockhash = blockhash;
+            applyLegacyTransactionGuards(tx, false, false);
             tx.sign(wallet!);
-            const signature = yield* rpcCall((conn) =>
-              conn.sendRawTransaction(tx.serialize(), {
-                skipPreflight: false,
-                preflightCommitment: "confirmed",
-              }),
-            );
+            const signature = yield* sendRawTransaction(tx.serialize(), {
+              skipPreflight: false,
+              preflightCommitment: "confirmed",
+            });
             yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             txSignatures.push(signature);
           }
@@ -8700,14 +9021,13 @@ export const makeAdapterLive = (
               conn.getLatestBlockhash(),
             );
             tx.recentBlockhash = blockhash;
+            applyLegacyTransactionGuards(tx, false, false);
             tx.sign(wallet, positionKeypair);
 
-            const signature = yield* rpcCall((conn) =>
-              conn.sendRawTransaction(tx.serialize(), {
-                skipPreflight: false,
-                preflightCommitment: "confirmed",
-              }),
-            );
+            const signature = yield* sendRawTransaction(tx.serialize(), {
+              skipPreflight: false,
+              preflightCommitment: "confirmed",
+            });
 
             // Invalidate AFTER confirmation, like every other tx path. Invalidating
             // before the tx lands re-fills the cache with the pre-entry balance and
@@ -9284,21 +9604,30 @@ export const makeAdapterLive = (
               conn.getLatestBlockhash(),
             );
 
-            const messageV0 = new TransactionMessage({
-              payerKey: wallet.publicKey,
-              recentBlockhash: blockhash,
-              instructions: allInstructions,
-            }).compileToV0Message();
-
-            const versionedTx = new VersionedTransaction(messageV0);
+            const feeInstructions = priorityFeeInstructionsFor(allInstructions, false);
+            const guardedVersionedTx = new VersionedTransaction(
+              new TransactionMessage({
+                payerKey: wallet.publicKey,
+                recentBlockhash: blockhash,
+                instructions: [...feeInstructions, ...allInstructions],
+              }).compileToV0Message(),
+            );
+            const versionedTx =
+              feeInstructions.length > 0 && guardedVersionedTx.serialize().length > PACKET_DATA_SIZE
+                ? new VersionedTransaction(
+                    new TransactionMessage({
+                      payerKey: wallet.publicKey,
+                      recentBlockhash: blockhash,
+                      instructions: allInstructions,
+                    }).compileToV0Message(),
+                  )
+                : guardedVersionedTx;
             versionedTx.sign([wallet]);
 
-            const signature = yield* rpcCall((conn) =>
-              conn.sendRawTransaction(versionedTx.serialize(), {
-                skipPreflight: false,
-                preflightCommitment: "confirmed",
-              }),
-            );
+            const signature = yield* sendRawTransaction(versionedTx.serialize(), {
+              skipPreflight: false,
+              preflightCommitment: "confirmed",
+            });
 
             yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
             yield* invalidateBalanceCaches;
