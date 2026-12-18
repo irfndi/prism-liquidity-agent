@@ -1,11 +1,6 @@
 /** Hard age backstop: EXIT once open past maxAgeMs, regardless of measured-fee status. */
 import { describe, expect, it } from "vitest";
-import {
-  isMaxPositionAgeBreached,
-  maxPositionAgeReasoning,
-  isFeeStarved,
-  feeStarvationReasoning,
-} from "../engine/max-position-age.js";
+import { isMaxPositionAgeBreached, isFeeStarved } from "../engine/max-position-age.js";
 
 const DAY_MS = 86_400_000;
 
@@ -57,17 +52,6 @@ describe("max position age backstop", () => {
       }),
     ).toBe(false);
   });
-
-  it("tags reasoning with [max-position-age] and reports hours", () => {
-    const reason = maxPositionAgeReasoning({
-      positionMode: null,
-      ageMs: 13 * DAY_MS,
-      maxAgeMs: 7 * DAY_MS,
-    });
-    expect(reason.startsWith("[max-position-age]")).toBe(true);
-    expect(reason).toContain("312.0h"); // 13 days
-    expect(reason).toContain("168.0h"); // 7 days
-  });
 });
 
 describe("fee-starvation exit (old AND earning nothing)", () => {
@@ -116,15 +100,5 @@ describe("fee-starvation exit (old AND earning nothing)", () => {
         ...base,
       }),
     ).toBe(true);
-  });
-  it("tags reasoning with [fee-starvation]", () => {
-    const reason = feeStarvationReasoning({
-      ageMs: 228 * HOUR_MS,
-      cumulativeFeesUsd: 0.17,
-      cumulativeRewardsUsd: 0,
-      ...base,
-    });
-    expect(reason.startsWith("[fee-starvation]")).toBe(true);
-    expect(reason).toContain("228.0h");
   });
 });

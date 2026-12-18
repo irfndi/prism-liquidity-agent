@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Command } from "commander";
-import { completeCandidates, completionScript } from "../cli/completion.js";
+import { completeCandidates } from "../cli/completion.js";
 
 function fixtureTree(): Command {
   const root = new Command("prism");
@@ -38,14 +38,5 @@ describe("completeCandidates", () => {
   it("skips flag words while walking", () => {
     const candidates = completeCandidates(fixtureTree(), ["status", "--json", ""]);
     expect(candidates).toContain("--message");
-  });
-});
-
-describe("completionScript", () => {
-  it("prints a shim per shell and rejects unknown shells", () => {
-    expect(completionScript("bash")).toContain("complete -F _prism prism");
-    expect(completionScript("zsh")).toContain("compdef _prism prism");
-    expect(completionScript("fish")).toContain("complete -c prism");
-    expect(() => completionScript("powershell")).toThrow("Unsupported shell");
   });
 });

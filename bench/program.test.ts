@@ -3,9 +3,8 @@ type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
 import { asOwner } from "./helpers.js";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import {
-  buildLayer,
   buildPositionSnapshots,
   estimatePositionValue,
   executeLive,
@@ -18,56 +17,13 @@ import {
 } from "../engine/program.js";
 import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
-import { ConfigService } from "../engine/config-service.js";
 import { EntryPrepError } from "../engine/errors.js";
 import {
-  AdapterService,
-  StrategyService,
-  MemoryService,
-  RiskService,
-  BlacklistService,
-  AuditService,
-  ScreenerService,
-  DbService,
-  EntryPrepService,
-  AgentStateService,
   type AdapterApi,
   type StrategyApi,
   type DbApi,
   type RevenueConfigApi,
 } from "../engine/services.js";
-
-async function run<T, E, R>(
-  effect: Effect.Effect<T, E, R>,
-  layer: Layer.Layer<R, never, never>,
-): Promise<T> {
-  // v4 layer building is async (memoized provides) — runSync is no longer valid.
-  return Effect.runPromise(Effect.provide(effect, layer, { local: true }));
-}
-
-describe("Program integration", () => {
-  it("buildLayer provides all services", async () => {
-    const layer = buildLayer();
-    const result = await run(
-      Effect.gen(function* () {
-        yield* ConfigService;
-        yield* AdapterService;
-        yield* StrategyService;
-        yield* MemoryService;
-        yield* RiskService;
-        yield* BlacklistService;
-        yield* AuditService;
-        yield* ScreenerService;
-        yield* DbService;
-        yield* EntryPrepService;
-        yield* AgentStateService;
-        return "ok";
-      }),
-      layer,
-    );
-    expect(result).toBe("ok");
-  });
-});
 
 describe("executeLive", () => {
   function makeAdapter(): AdapterApi {

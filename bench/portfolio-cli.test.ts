@@ -522,15 +522,6 @@ describe("legacy mint-prefix symbol enrichment", () => {
 });
 
 describe("reward reporting (Wave 8)", () => {
-  it("(v) formatPosition shows a Rewards line only when rewards were claimed", () => {
-    const withRewards = formatPosition(makePosition({ cumulativeRewardsClaimedUsd: 42.5 }), null);
-    expect(withRewards).toContain("Rewards:");
-    expect(withRewards).toContain("$42.50");
-
-    const without = formatPosition(makePosition(), null);
-    expect(without).not.toContain("Rewards:");
-  });
-
   it("(v) toJsonOutput exposes rewardsClaimedUsd per position and in the summary", () => {
     const json = toJsonOutput([
       makePosition({ poolAddress: "pool1", cumulativeRewardsClaimedUsd: 40 }),

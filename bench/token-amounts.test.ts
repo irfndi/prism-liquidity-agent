@@ -1,27 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  convertClaimFeesToUsd,
-  tokenAmountToUsd,
-  getTokenDecimals,
-} from "../engine/risk-service.js";
-
-describe("getTokenDecimals", () => {
-  it("returns 9 for SOL and wrapped SOL", () => {
-    expect(getTokenDecimals("SOL")).toBe(9);
-    expect(getTokenDecimals("WSOL")).toBe(9);
-  });
-
-  it("returns 6 for USDC and USDT", () => {
-    expect(getTokenDecimals("USDC")).toBe(6);
-    expect(getTokenDecimals("USDT")).toBe(6);
-  });
-
-  it("returns -1 sentinel for unknown tokens (fail-closed)", () => {
-    expect(getTokenDecimals("???")).toBe(-1);
-    expect(getTokenDecimals("")).toBe(-1);
-    expect(getTokenDecimals("BONK")).toBe(-1);
-  });
-});
+import { convertClaimFeesToUsd, tokenAmountToUsd } from "../engine/risk-service.js";
 
 describe("tokenAmountToUsd", () => {
   it("converts SOL raw amount to USD using solPriceUsd", () => {

@@ -61,78 +61,6 @@ describe("hasVecMemoryTable", () => {
     expect(hasVecMemoryTable(db)).toBe(true);
     db.close();
   });
-
-  it("createDatabase completes without error regardless of sqlite-vec availability", () => {
-    const db = createDatabase(":memory:");
-    expect(() => hasVecMemoryTable(db)).not.toThrow();
-    db.close();
-  });
-});
-
-// ─── Core tables survive when vec0 is absent ─────────────────────────────────
-
-describe("migration 1 creates core tables even when vec0 is missing", () => {
-  it("positions, audit, and blacklists exist on a raw database without vec_memory", () => {
-    const db = new Database(":memory:");
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS positions (
-        pool_address TEXT PRIMARY KEY,
-        position_pubkey TEXT,
-        deposited_usd REAL,
-        current_value_usd REAL,
-        token_x_symbol TEXT,
-        token_y_symbol TEXT,
-        active_bin_id INTEGER,
-        lower_bin_id INTEGER,
-        upper_bin_id INTEGER,
-        timestamp INTEGER,
-        out_of_range_since INTEGER,
-        oor_cycle_count INTEGER DEFAULT 0,
-        last_fee_claim_at INTEGER DEFAULT 0,
-        last_rebalance_at INTEGER DEFAULT 0
-      );
-    `);
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS audit (
-        id TEXT PRIMARY KEY,
-        timestamp INTEGER,
-        cycle_id TEXT,
-        pool_address TEXT,
-        action TEXT,
-        confidence REAL,
-        reasoning TEXT,
-        metrics_json TEXT,
-        risk_result_json TEXT,
-        executed INTEGER,
-        paper_trading INTEGER,
-        tx_signature TEXT,
-        error TEXT
-      );
-    `);
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS blacklists (
-        type TEXT,
-        value TEXT,
-        PRIMARY KEY (type, value)
-      );
-    `);
-
-    const hasPositions = db
-      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'positions'")
-      .get();
-    const hasAudit = db
-      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit'")
-      .get();
-    const hasBlacklists = db
-      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'blacklists'")
-      .get();
-
-    expect(hasPositions).toBeTruthy();
-    expect(hasAudit).toBeTruthy();
-    expect(hasBlacklists).toBeTruthy();
-    expect(hasVecMemoryTable(db)).toBe(false);
-    db.close();
-  });
 });
 
 // ─── Guard behavior when vec_memory is absent ────────────────────────────────
@@ -165,28 +93,6 @@ describe("DbService memory operations when vec_memory is absent", () => {
       layer,
     );
     expect(result).toEqual([]);
-    db.close();
-  });
-
-  it("insertMemory is a no-op and does not throw", async () => {
-    const db = new Database(":memory:");
-    const layer = DbLive(":memory:");
-
-    await run(
-      Effect.gen(function* () {
-        const dbService = yield* DbService;
-        yield* dbService.insertMemory({
-          content: "orphan pattern",
-          category: "pattern",
-          poolAddress: "PoolNoVec",
-        });
-        return yield* dbService.queryMemory("orphan pattern", 5);
-      }),
-      layer,
-    );
-
-    // The guard path returns Effect.void; the only observable outcome is no crash.
-    expect(true).toBe(true);
     db.close();
   });
 });

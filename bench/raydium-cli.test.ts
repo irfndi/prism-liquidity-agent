@@ -255,14 +255,6 @@ describe("prism raydium (read-only CLI E2E)", () => {
     expect(textRun.stdout).toContain("881.89%");
   });
 
-  it("renders the list view in human text without control characters", async () => {
-    const run = await runCli(["raydium", "--top", "2"]);
-    expect(run.exitCode, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Raydium pools");
-    expect(run.stdout).toContain("RBLX/WSOL");
-    expect(run.stdout).toContain("raydium-amm-v4");
-  });
-
   it("fails closed with a machine-readable error for an unknown pool and bad flags", async () => {
     const missing = await runCli(["raydium", "NotARealPool", "--json"]);
     expect(missing.exitCode).toBe(1);

@@ -58,6 +58,9 @@ export LEAN_PARITY_REQUIRED=1
 echo "== 3/5 tests =="
 bun run test
 
+echo "== 3/5 deterministic Tear models =="
+bun run test:tear
+
 echo "== 3/5 Rust host tests (when cargo is installed) =="
 if command -v cargo >/dev/null 2>&1; then
   cargo fmt --check --manifest-path native/rust/Cargo.toml

@@ -3,7 +3,6 @@ import {
   detectVolumeSpike,
   evaluateHotWindowEnter,
   evaluateHotWindowExit,
-  hotWindowDayKey,
   hotWindowEmptyDepthBandReason,
   needsHotWindowStatsRefresh,
   type HotWindowConfig,
@@ -206,16 +205,6 @@ describe("evaluateHotWindowExit", () => {
       halted: false,
     });
     expect(r.exit).toBe(true);
-  });
-});
-
-describe("hotWindowDayKey", () => {
-  it("formats a UTC date key", () => {
-    expect(hotWindowDayKey(Date.UTC(2026, 7, 18, 15, 0, 0))).toBe("2026-08-18");
-  });
-
-  it("zero-pads month and day", () => {
-    expect(hotWindowDayKey(Date.UTC(2026, 0, 3, 0, 0, 0))).toBe("2026-01-03");
   });
 });
 

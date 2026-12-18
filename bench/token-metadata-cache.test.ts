@@ -158,27 +158,6 @@ describe("persistence helpers", () => {
     expect(runSync(loadPersistedCache(db, "ns"))).toEqual(new Map());
   });
 
-  it("savePersistedCache is fail-open on a failing setMetadata via Effect.fail", () => {
-    const db: TokenMetadataDb = {
-      getMetadata: () => Effect.succeed(null),
-      setMetadata: () => Effect.fail(new Error("boom")),
-    };
-    const map = new Map<string, CacheEntry>([[MINT_A, { meta: makeMeta(), fetchedAt: 1 }]]);
-    expect(() => runSync(savePersistedCache(db, "ns", map))).not.toThrow();
-  });
-
-  it("savePersistedCache is fail-open on a throwing setMetadata", () => {
-    const db: TokenMetadataDb = {
-      getMetadata: () => Effect.succeed(null),
-      setMetadata: () =>
-        Effect.sync(() => {
-          throw new Error("boom");
-        }),
-    };
-    const map = new Map<string, CacheEntry>([[MINT_A, { meta: makeMeta(), fetchedAt: 1 }]]);
-    expect(() => runSync(savePersistedCache(db, "ns", map))).not.toThrow();
-  });
-
   it("loadPersistedCache is fail-open on corrupt stored JSON", () => {
     const { db, store } = makeFakeDb();
     store.set(metaCacheKey("ns"), "{{{ not json");

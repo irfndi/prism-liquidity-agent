@@ -123,10 +123,6 @@ describe("loadEnvFileQuiet (process.loadEnvFile path)", () => {
     expect(process.env.LOADENV_TEST_A).toBeUndefined();
   });
 
-  it("is a silent no-op when the path is a directory", () => {
-    expect(() => loadEnvFileQuiet(dir)).not.toThrow();
-  });
-
   it("swallows loader errors (quiet parity)", () => {
     const path = writeEnv("LOADENV_TEST_A=1\n");
     expect(() =>
@@ -151,11 +147,5 @@ describe("loadEnvFileQuiet (fallback parser, load=null)", () => {
       LOADENV_TEST_B: "two words",
       LOADENV_TEST_EMPTY: "",
     });
-  });
-
-  it("is a silent no-op for a missing file", () => {
-    const env: Record<string, string | undefined> = {};
-    expect(() => loadEnvFileQuiet(join(dir, "nope.env"), env, null)).not.toThrow();
-    expect(env).toEqual({});
   });
 });

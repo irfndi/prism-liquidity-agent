@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { venueById } from "../engine/venue.js";
 import type { VenuePoolSnapshot } from "../engine/venue-model.js";
-import {
-  computeConstantProductPaperMark,
-  paperFeeAccrualIsClaimable,
-  venuePositionInRange,
-} from "../engine/venue-paper.js";
+import { computeConstantProductPaperMark, venuePositionInRange } from "../engine/venue-paper.js";
 
 function baseSnapshot(venue: VenuePoolSnapshot["venue"]): VenuePoolSnapshot {
   return {
@@ -149,13 +145,5 @@ describe("venue paper helpers", () => {
       known: false,
       reason: expect.stringContaining("valuation inputs"),
     });
-  });
-
-  it("distinguishes claimable-fee venues from embedded-fee LP venues", () => {
-    expect(paperFeeAccrualIsClaimable("meteora-dlmm")).toBe(true);
-    expect(paperFeeAccrualIsClaimable("orca-whirlpool")).toBe(true);
-    expect(paperFeeAccrualIsClaimable("meteora-damm-v2")).toBe(true);
-    expect(paperFeeAccrualIsClaimable("raydium-cpmm")).toBe(false);
-    expect(paperFeeAccrualIsClaimable("raydium-amm-v4")).toBe(false);
   });
 });

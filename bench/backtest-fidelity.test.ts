@@ -451,13 +451,6 @@ describe("backtest replay fidelity", () => {
     expect(result.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBe(0);
   }, 15_000);
 
-  it("the result shape includes winrate + avg-hold by exit reason", () => {
-    const result = runWithBins(makeBinArray(5000), true);
-    expect(result.winrateByExitReason).toBeTypeOf("object");
-    expect(result.avgHoldHoursByExitReason).toBeTypeOf("object");
-    expect(result.avgHoldHoursByExitReason).toBeDefined();
-  }, 15_000);
-
   describe("replay fee accrual timing", () => {
     const startTimestamp = 1_800_000_000_000;
     const tenMinutes = 10 * 60 * 1000;

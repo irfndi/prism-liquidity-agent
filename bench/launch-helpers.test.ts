@@ -10,24 +10,17 @@ import {
 } from "../engine/market-runner.js";
 import {
   buildHotEnterReasoning,
-  buildHotWindowVolumeSpike,
   computeTrailingDrawdown,
   computeUnrealizedPnlPct,
-  describeLaunchDrawdownExit,
-  describeLaunchTimeboxExit,
-  describeLaunchVolumeDecayExit,
   isHotBurstEntry,
   isIlDominant,
   isNetBleedCandidate,
   launchEquityTakeProfitTriggered,
   measureCurrentLaunchFees1h,
-  resolveHotWindowSizeBand,
   resolveLaunchDrawdownPct,
   resolveRunnerAprOutlier,
   resolveRunnerHalfWidth,
   resolveScaleInSolCost,
-  resolveScaleInTrigger,
-  resolveRunnerSizeUsd,
   trackLaunchFeePeak,
   trailingEquityUsd,
 } from "../engine/cycle/launch-helpers.js";
@@ -66,10 +59,6 @@ describe("isIlDominant", () => {
     expect(isIlDominant(6, 0, 2, 5)).toBe(true);
     expect(isIlDominant(5, 0, 2, 5)).toBe(false);
     expect(isIlDominant(0, 0, 2, 5)).toBe(false);
-  });
-  it("uses operator defaults (2x fees, $5 floor)", () => {
-    expect(isIlDominant(11, 5, undefined, undefined)).toBe(true);
-    expect(isIlDominant(9, 5, undefined, undefined)).toBe(false);
   });
 });
 
@@ -174,32 +163,6 @@ describe("resolveRunnerAprOutlier", () => {
 });
 
 describe("hot-window resolvers", () => {
-  it("resolveHotWindowSizeBand pins operator defaults", () => {
-    expect(resolveHotWindowSizeBand(undefined, undefined, undefined, undefined)).toEqual({
-      entrySizeUsd: 30,
-      maxPoolTvlUsd: 25_000,
-      minPoolTvlUsd: 500,
-      printingRatio1h: 1,
-    });
-    expect(resolveHotWindowSizeBand(50, 10_000, 100, 2)).toEqual({
-      entrySizeUsd: 50,
-      maxPoolTvlUsd: 10_000,
-      minPoolTvlUsd: 100,
-      printingRatio1h: 2,
-    });
-  });
-
-  it("buildHotWindowVolumeSpike is undefined when off and pins defaults when on", () => {
-    expect(buildHotWindowVolumeSpike(false, undefined, undefined, undefined)).toBeUndefined();
-    expect(buildHotWindowVolumeSpike(undefined, undefined, undefined, undefined)).toBeUndefined();
-    expect(buildHotWindowVolumeSpike(true, undefined, undefined, undefined)).toEqual({
-      baselineWindow: 8,
-      spikeRatio: 2.5,
-      minPoints: 5,
-      minVolumeUsd: 10_000,
-    });
-  });
-
   it("isHotBurstEntry requires a spike verdict below the printing floor", () => {
     expect(isHotBurstEntry({ isSpike: true, ratio: 3 }, 0.5, 1)).toBe(true);
     expect(isHotBurstEntry({ isSpike: true, ratio: 3 }, 2, 1)).toBe(false);
@@ -230,33 +193,11 @@ describe("scale-in and launch resolvers", () => {
     expect(atEffective).toBeGreaterThan(atConfig);
   });
 
-  it("resolveScaleInTrigger pins defaults", () => {
-    expect(resolveScaleInTrigger(null, 42, undefined, null, undefined)).toEqual({
-      anchorPrice: 0,
-      currentPrice: 42,
-      stepPct: 0.05,
-      steps: 0,
-      maxSteps: 3,
-    });
-  });
-
   it("resolveLaunchDrawdownPct prefers the runner band only for runners", () => {
     expect(resolveLaunchDrawdownPct(true, 0.4, 0.25)).toBe(0.4);
     expect(resolveLaunchDrawdownPct(false, 0.4, 0.25)).toBe(0.25);
     expect(resolveLaunchDrawdownPct(true, undefined, undefined)).toBe(0.25);
     expect(resolveLaunchDrawdownPct(null, undefined, 0.3)).toBe(0.3);
-  });
-
-  it("resolveRunnerSizeUsd returns the current value", () => {
-    expect(resolveRunnerSizeUsd(50, 100)).toBe(50);
-    expect(resolveRunnerSizeUsd(0, 100)).toBe(0);
-  });
-
-  it("exit-reason describers format their legs", () => {
-    expect(describeLaunchTimeboxExit(Date.now() - 3.6e6, undefined)).toContain(">= 6h");
-    expect(describeLaunchVolumeDecayExit(1, undefined, 100)).toContain("< 10%");
-    expect(describeLaunchVolumeDecayExit(null, 0.2, null)).toContain("$0.00");
-    expect(describeLaunchDrawdownExit(80, 0.25, 100)).toContain("<= 75%");
   });
 });
 

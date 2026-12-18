@@ -13,7 +13,7 @@ import {
   type RiskConfig,
 } from "../engine/risk-service.js";
 import { executePaper, executeLive, reconcilePositions, program } from "../engine/program.js";
-import { computeSummary, toJsonOutput, formatPosition } from "../cli/portfolio.js";
+import { computeSummary, toJsonOutput } from "../cli/portfolio.js";
 import { AlertLive } from "../engine/alert-service.js";
 import { StrategyLive } from "../engine/strategy-service.js";
 import { MemoryLive } from "../engine/memory-service.js";
@@ -1367,11 +1367,6 @@ describe("CLI portfolio — multiple positions per pool", () => {
     expect(json.positions).toHaveLength(2);
     expect(json.positions.map((p) => p.positionId).sort()).toEqual(["pos-A", "pos-B"]);
     expect(json.positions.every((p) => p.poolAddress === POOL)).toBe(true);
-  });
-
-  it("formatPosition labels the position identity", () => {
-    const text = formatPosition(makePos({ positionId: "paper-pool-abc123" }), 150);
-    expect(text).toContain("paper-pool-abc123");
   });
 });
 

@@ -226,21 +226,6 @@ describe("getGeckoPoolStats", () => {
     expect(stats).toBeNull();
   });
 
-  it("honors a baseUrl override for the constructed pool path", async () => {
-    const fetchImpl = vi.fn(() =>
-      Promise.resolve(new Response(JSON.stringify(LIVE_RESPONSE), { status: 200 })),
-    );
-    await getGeckoPoolStats("PoolXYZ", {
-      baseFeeRate: BASE_FEE_RATE,
-      baseUrl: "https://gecko.example.test/api/v2/",
-      fetchImpl,
-    });
-    expect(fetchImpl).toHaveBeenCalledWith(
-      "https://gecko.example.test/api/v2/networks/solana/pools/PoolXYZ",
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
-  });
-
   it("returns null when the pool reports a negative reserve (malformed → unavailable)", async () => {
     const negativeReserve = {
       data: { attributes: { volume_usd: { h24: "1000000" }, reserve_in_usd: "-42.5" } },

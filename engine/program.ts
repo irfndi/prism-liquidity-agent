@@ -80,6 +80,7 @@ import {
   consecutiveAboveFloorObservations,
   isMarketRunnerAprQualified,
   isMarketRunnerPool,
+  isRotationArmValid,
   lowestAprHeldPosition,
   runnerDriftGateRejects,
   resolveRotationRunnerSizeUsd,
@@ -3038,51 +3039,14 @@ function executePaperEnter(
 
 /** G2 rotation-arm re-check: a Rotation EXIT executes only while its arm is
  * fresh and the runner still qualifies — cancel-and-preserve otherwise. */
-interface RotationArmMetadata {
-  readonly runner: string;
-  readonly at: number;
-  /** Empirical/realized time-in-range fraction captured when the arm was written. */
-  readonly timeInRangePct?: number | undefined;
-}
-
-function parseRotationArm(raw: string): RotationArmMetadata | null {
-  try {
-    // SAFETY: Rotation metadata is written by the engine; primitive fields are checked before use.
-    const arm = JSON.parse(raw) as RotationArmMetadata;
-    if (
-      Object.prototype.toString.call(arm.runner) !== "[object String]" ||
-      !Number.isFinite(arm.at)
-    ) {
-      return null;
-    }
-    return arm;
-  } catch {
-    return null;
-  }
-}
-
-function rotationArmTimeInRangeOk(arm: RotationArmMetadata): boolean {
-  return (
-    arm.timeInRangePct === undefined ||
-    (Number.isFinite(arm.timeInRangePct) && arm.timeInRangePct > 0)
-  );
-}
-
-function rotationArmPassesRunnerGate(arm: RotationArmMetadata, deps: RotationArmDeps): boolean {
-  const armFresh = Date.now() - arm.at < (deps.rotationArmMs ?? 1_800_000);
-  const runnerStats = deps.poolAprByAddress?.get(arm.runner);
-  const runnerApr = runnerStats?.feeAprPct ?? 0;
-  return (
-    armFresh &&
-    runnerStats?.measured !== false &&
-    runnerApr >= (deps.runnerMinFeeApr ?? 500) &&
-    rotationArmTimeInRangeOk(arm)
-  );
-}
-
 function rotationArmIsValid(raw: string, deps: RotationArmDeps): boolean {
-  const arm = parseRotationArm(raw);
-  return arm !== null && rotationArmPassesRunnerGate(arm, deps);
+  return isRotationArmValid({
+    raw,
+    nowMs: Date.now(),
+    armTtlMs: deps.rotationArmMs,
+    poolAprByAddress: deps.poolAprByAddress,
+    runnerMinFeeApr: deps.runnerMinFeeApr,
+  });
 }
 
 function checkRotationArm(

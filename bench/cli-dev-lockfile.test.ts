@@ -106,11 +106,6 @@ describe("cli/lockfile", () => {
     expect(fs.existsSync(lockfilePath(tmpDir))).toBe(true);
   });
 
-  it("releaseLock is no-op when lockfile does not exist", () => {
-    tmpDir = makeTmpDir();
-    expect(() => releaseLock(lockfilePath(tmpDir))).not.toThrow();
-  });
-
   it("isProcessAlive returns true for current PID", () => {
     expect(isProcessAlive(process.pid)).toBe(true);
   });
