@@ -5,7 +5,7 @@
  * The short-TTL memo must make the within-cycle pair share ONE SDK fetch.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { Keypair, Connection } from "@solana/web3.js";
+import { Keypair, Connection, PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
 import { Effect, Layer } from "effect";
 import { AdapterService } from "../engine/services.js";
@@ -13,6 +13,12 @@ import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-servi
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
+import { BIN_ARRAY_BINS_OFFSET, BIN_SLOT_SIZE } from "../engine/bin-layout.js";
+import {
+  setWireMeterEnabled,
+  settleWireMeterResponses,
+  snapshotAndResetWireBytes,
+} from "../engine/wire-meter.js";
 import { defaultAppConfig, asOwner } from "./helpers.js";
 import { unsupportedDlmmMethods } from "./dlmm-test-double.js";
 
@@ -259,5 +265,432 @@ describe("active-bin memoization (RPC dedup)", () => {
 
     expect(factor).toBeCloseTo(1000, 6);
     expect(dlmmState.current!.getActiveBin).not.toHaveBeenCalled();
+  });
+});
+
+// ─── BR19/21: batched active-bin slices + cached bin-price fast path ───────
+
+const SOL_ADDR = "So11111111111111111111111111111111111111112";
+const USDC_ADDR = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const BR_POOL_BIN_STEP = 4;
+const BR_ACTIVE_BIN_ID = 5000;
+
+interface JsonRpcRequest {
+  readonly id?: number | string;
+  readonly method?: string;
+  readonly params?: unknown;
+}
+
+interface StubPoolState {
+  readonly activeById: Map<string, number>;
+  slotPrice: bigint;
+}
+
+function brActiveSliceBytes(activeId: number, binStep: number): Buffer {
+  const buf = Buffer.alloc(6);
+  buf.writeInt32LE(activeId, 0);
+  buf.writeUInt16LE(binStep, 4);
+  return buf;
+}
+
+function brSlotBytes(priceWhole: bigint): Buffer {
+  const slot = Buffer.alloc(BIN_SLOT_SIZE);
+  slot.writeBigUInt64LE(1n, 0);
+  slot.writeBigUInt64LE(1n, 8);
+  const priceU128 = priceWhole * (1n << 64n);
+  slot.writeBigUInt64LE(priceU128 & ((1n << 64n) - 1n), 16);
+  slot.writeBigUInt64LE(priceU128 >> 64n, 24);
+  slot.writeBigUInt64LE(777n, 32);
+  return slot;
+}
+
+function brAccountValue(data: Buffer) {
+  return {
+    data: [data.toString("base64"), "base64"],
+    executable: false,
+    lamports: 1_000_000,
+    owner: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    rentEpoch: 0,
+  };
+}
+
+function brAccountResponse(id: number | string, data: Buffer): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        context: { apiVersion: "4.5.0", slot: 1 },
+        value: brAccountValue(data),
+      },
+    }),
+    { status: 200 },
+  );
+}
+
+function brNullResponse(id: number | string): Response {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: null }), { status: 200 });
+}
+
+function brMultipleAccountsResponse(
+  id: number | string,
+  body: JsonRpcRequest,
+  state: StubPoolState,
+  calls: Array<{ readonly method: string; readonly length?: number; readonly count?: number }>,
+): Response {
+  // SAFETY: stub parses only this test's own client JSON-RPC params.
+  const params = body.params as [
+    ReadonlyArray<string>,
+    { readonly dataSlice?: { readonly offset: number; readonly length: number } },
+  ];
+  const keys = params[0];
+  const values = keys.map((key) =>
+    brAccountValue(
+      brActiveSliceBytes(state.activeById.get(key) ?? BR_ACTIVE_BIN_ID, BR_POOL_BIN_STEP),
+    ),
+  );
+  calls.push({ method: "getMultipleAccounts", count: keys.length });
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      result: { context: { apiVersion: "4.5.0", slot: 1 }, value: values },
+    }),
+    { status: 200 },
+  );
+}
+
+function brAccountInfoResponse(
+  id: number | string,
+  body: JsonRpcRequest,
+  state: StubPoolState,
+  calls: Array<{ readonly method: string; readonly length?: number; readonly count?: number }>,
+): Response {
+  // SAFETY: stub parses only this test's own client JSON-RPC params.
+  const params = body.params as [
+    string,
+    {
+      readonly dataSlice?: { readonly offset: number; readonly length: number };
+      readonly encoding?: string;
+    },
+  ];
+  const pubkey = params[0];
+  const slice = params[1]?.dataSlice;
+  if (slice?.offset === 76 && slice.length === 6) {
+    calls.push({ method: "getAccountInfo", length: 6 });
+    return brAccountResponse(
+      id,
+      brActiveSliceBytes(state.activeById.get(pubkey) ?? BR_ACTIVE_BIN_ID, BR_POOL_BIN_STEP),
+    );
+  }
+  if (slice !== undefined && slice.offset >= BIN_ARRAY_BINS_OFFSET) {
+    calls.push({ method: "getAccountInfo", length: slice.length });
+    const slotCount = Math.floor(slice.length / BIN_SLOT_SIZE);
+    const data = Buffer.concat(
+      Array.from({ length: slotCount }, () => brSlotBytes(state.slotPrice)),
+    );
+    return brAccountResponse(id, data);
+  }
+  return brNullResponse(id);
+}
+
+function brHandleJsonRpc(
+  body: JsonRpcRequest,
+  state: StubPoolState,
+  calls: Array<{ readonly method: string; readonly length?: number; readonly count?: number }>,
+): Response {
+  const id = body.id ?? 1;
+  if (body.method === "getMultipleAccounts") {
+    return brMultipleAccountsResponse(id, body, state, calls);
+  }
+  if (body.method === "getAccountInfo") {
+    return brAccountInfoResponse(id, body, state, calls);
+  }
+  return brNullResponse(id);
+}
+
+function installBrRpcStub(state: StubPoolState, options?: { batchError?: boolean }) {
+  const calls: Array<{
+    readonly method: string;
+    readonly length?: number;
+    readonly count?: number;
+  }> = [];
+  const originalFetch = globalThis.fetch;
+  const failureMode = options?.batchError === true;
+  const makeResponse = async (input: string | URL | Request, init?: RequestInit) => {
+    const text = await new Request(input, init).text();
+    // SAFETY: stub parses only this test's own client JSON-RPC request body.
+    const body = JSON.parse(text) as JsonRpcRequest;
+    if (failureMode && body.method === "getMultipleAccounts") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          error: { code: -32601, message: "Method not found" },
+        }),
+        { status: 200 },
+      );
+    }
+    return brHandleJsonRpc(body, state, calls);
+  };
+  vi.stubGlobal("fetch", vi.fn(makeResponse));
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
+
+function makeBrPoolDlmm(): MeteoraDlmmClient {
+  const tokenX = new PublicKey(SOL_ADDR);
+  const tokenY = new PublicKey(USDC_ADDR);
+  return {
+    ...unsupportedDlmmMethods,
+    lbPair: {
+      activeId: BR_ACTIVE_BIN_ID,
+      binStep: BR_POOL_BIN_STEP,
+      tokenXMint: tokenX,
+      tokenYMint: tokenY,
+      reserveX: Keypair.generate().publicKey,
+      reserveY: Keypair.generate().publicKey,
+      rewardInfos: [],
+    },
+    tokenX: { publicKey: tokenX, mint: { decimals: 9 } },
+    tokenY: { publicKey: tokenY, mint: { decimals: 6 } },
+    getActiveBin: vi.fn(async () => {
+      throw new Error("SDK getActiveBin fallback must not run on sliced path");
+    }),
+    getBinsAroundActiveBin: vi.fn(async () => {
+      throw new Error("SDK getBinsAroundActiveBin fallback must not run on sliced path");
+    }),
+  } satisfies MeteoraDlmmClient;
+}
+
+function makeBrAdapterLayer(): Layer.Layer<AdapterService, never, never> {
+  const configLayer = Layer.succeed(
+    ConfigService,
+    defaultAppConfig({
+      walletPrivateKey,
+      solanaRpcUrl: "https://rpc.example.com",
+      solanaRpcFallbackUrl: "",
+      sqliteDbPath: ":memory:",
+      autoUpdate: false,
+      paperTrading: false,
+      solPriceUsd: 150,
+      rpcMinIntervalMs: 0,
+    }),
+  );
+  const auditLayer = Layer.provide(AuditLive, DbLive(":memory:"));
+  // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+  return Layer.provide(
+    makeAdapterLive(async () => makeBrPoolDlmm()),
+    Layer.merge(configLayer, Layer.merge(auditLayer, DbLive(":memory:"))),
+  ) as Layer.Layer<AdapterService, never, never>;
+}
+
+describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
+  it("prefetchActiveSlices collapses N active-slice RPCs into one getMultipleAccounts and serves every pool from cache (wire-measured)", async () => {
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+    const realNow = Date.now.bind(Date);
+    let fakeNow = realNow();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const pools = Array.from({ length: 5 }, () => Keypair.generate().publicKey.toBase58());
+    const activeById = new Map(pools.map((pool) => [pool, BR_ACTIVE_BIN_ID]));
+    const rpc = installBrRpcStub({ activeById, slotPrice: 150n });
+
+    try {
+      // Baseline (pre-BR cold getPoolState): active slice + 144 B slot per pool.
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            for (const pool of pools) {
+              yield* adapter.getPoolState(pool, { skipStats: true });
+            }
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+      await settleWireMeterResponses();
+      const before = snapshotAndResetWireBytes();
+      expect(before.totals.count).toBe(2 * pools.length);
+
+      // After: warm the bin window once, let the 3s active memos expire, then
+      // prefetch ONE getMultipleAccounts for the scan set and evaluate every
+      // pool at ZERO per-pool RPCs (active slice prefetched + bin price cached).
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            for (const pool of pools) {
+              yield* adapter.getBinArray(pool);
+            }
+            fakeNow += 5_000;
+            snapshotAndResetWireBytes();
+            yield* adapter.prefetchActiveSlices!(pools);
+            for (const pool of pools) {
+              const state = yield* adapter.getPoolState(pool, { skipStats: true });
+              expect(state.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+              expect(state.currentPrice).toBe(150_000);
+            }
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+      await settleWireMeterResponses();
+      const after = snapshotAndResetWireBytes();
+
+      expect(after.totals.count).toBe(1);
+      expect(after.byKey["rpc.example.com|POST|rpc:getMultipleAccounts"]?.count).toBe(1);
+      expect(after.totals.totalBytes).toBeLessThan(before.totals.totalBytes);
+      expect(after.totals.respBytes).toBeLessThan(before.totals.respBytes * 0.6);
+      // Measured on this fixture (5 pools, cold getPoolState):
+      //   before: 10 getAccountInfo RPCs, 3,320 req + 3,510 resp = 6,830 B
+      //   after:  1 getMultipleAccounts RPC, 525 req + 809 resp = 1,334 B
+      //   reduction: 9 RPCs (-90%), 5,496 B (-80.5% total bytes; resp -77.0%)
+      expect(before.totals.count - after.totals.count).toBe(9);
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+      snapshotAndResetWireBytes();
+    }
+  });
+
+  it("prefetchActiveSlices chunks >100 pools into one getMultipleAccounts per 100", async () => {
+    const activeById = new Map<string, number>();
+    const pools = Array.from({ length: 101 }, () => {
+      const pool = Keypair.generate().publicKey.toBase58();
+      activeById.set(pool, BR_ACTIVE_BIN_ID);
+      return pool;
+    });
+    const rpc = installBrRpcStub({ activeById, slotPrice: 150n });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.prefetchActiveSlices!(pools);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+      const batchCalls = rpc.calls.filter((call) => call.method === "getMultipleAccounts");
+      expect(batchCalls.map((call) => call.count)).toEqual([100, 1]);
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("prefetchActiveSlices falls back to individual readActiveSlice on batch error and still warms the cycle memo", async () => {
+    const realNow = Date.now.bind(Date);
+    let fakeNow = realNow();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const pools = Array.from({ length: 3 }, () => Keypair.generate().publicKey.toBase58());
+    const activeById = new Map(pools.map((pool) => [pool, BR_ACTIVE_BIN_ID]));
+    const rpc = installBrRpcStub({ activeById, slotPrice: 150n }, { batchError: true });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            for (const pool of pools) yield* adapter.getBinArray(pool);
+            fakeNow += 5_000;
+            rpc.calls.length = 0;
+            yield* adapter.prefetchActiveSlices!(pools);
+            const activeReads = rpc.calls.filter(
+              (call) => call.method === "getAccountInfo" && call.length === 6,
+            ).length;
+            expect(activeReads).toBe(pools.length);
+            const slotReadsBefore = rpc.calls.filter(
+              (call) => call.method === "getAccountInfo" && call.length === BIN_SLOT_SIZE,
+            ).length;
+            for (const pool of pools) {
+              const state = yield* adapter.getPoolState(pool, { skipStats: true });
+              expect(state.activeBinId).toBe(BR_ACTIVE_BIN_ID);
+            }
+            const slotReadsAfter = rpc.calls.filter(
+              (call) => call.method === "getAccountInfo" && call.length === BIN_SLOT_SIZE,
+            ).length;
+            // getPoolState used the prefetched memo + cached bin price: zero
+            // additional active-slice or slot RPCs.
+            expect(
+              rpc.calls.filter((call) => call.method === "getAccountInfo" && call.length === 6)
+                .length,
+            ).toBe(activeReads);
+            expect(slotReadsAfter).toBe(slotReadsBefore);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("cached bin-price fast path skips fetchSlicedBinSlot in-window and falls back when active moves outside", async () => {
+    const realNow = Date.now.bind(Date);
+    let fakeNow = realNow();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const pool = Keypair.generate().publicKey.toBase58();
+    const activeById = new Map([[pool, BR_ACTIVE_BIN_ID]]);
+    const state: StubPoolState = { activeById, slotPrice: 150n };
+    const rpc = installBrRpcStub(state);
+    const slotReads = () =>
+      rpc.calls.filter((call) => call.method === "getAccountInfo" && call.length === BIN_SLOT_SIZE)
+        .length;
+    const activeReads = () =>
+      rpc.calls.filter((call) => call.method === "getAccountInfo" && call.length === 6).length;
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            // Warm the ±20 window (4980..5020): caches all 41 bin prices.
+            yield* adapter.getBinArray(pool);
+            fakeNow += 5_000;
+
+            // Active bin moved INSIDE the cached window: fresh active slice is
+            // still read, but NO 144 B slot RPC is issued.
+            activeById.set(pool, 5001);
+            rpc.calls.length = 0;
+            const inWindow = yield* adapter.getPoolState(pool, { skipStats: true });
+            expect(inWindow.activeBinId).toBe(5001);
+            expect(inWindow.currentPrice).toBe(150_000);
+            expect(activeReads()).toBe(1);
+            expect(slotReads()).toBe(0);
+
+            // Active bin moved OUTSIDE the cached window: slot RPC fetches and
+            // caches the new immutable price (175).
+            fakeNow += 5_000;
+            activeById.set(pool, 5050);
+            state.slotPrice = 175n;
+            rpc.calls.length = 0;
+            const outside = yield* adapter.getPoolState(pool, { skipStats: true });
+            expect(outside.activeBinId).toBe(5050);
+            expect(outside.currentPrice).toBe(175_000);
+            expect(activeReads()).toBe(1);
+            expect(slotReads()).toBe(1);
+
+            // Next cycle for the SAME activeId: fresh active slice read again,
+            // price served from the slot-populated cache (no second slot RPC).
+            fakeNow += 5_000;
+            rpc.calls.length = 0;
+            const cachedAgain = yield* adapter.getPoolState(pool, { skipStats: true });
+            expect(cachedAgain.activeBinId).toBe(5050);
+            expect(cachedAgain.currentPrice).toBe(175_000);
+            expect(activeReads()).toBe(1);
+            expect(slotReads()).toBe(0);
+          }),
+          makeBrAdapterLayer(),
+        ),
+      );
+    } finally {
+      rpc.restore();
+      vi.restoreAllMocks();
+    }
   });
 });

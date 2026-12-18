@@ -98,19 +98,19 @@ interface RpcCallRecord {
 }
 
 interface StubRpcBody {
-  readonly id?: number;
+  readonly id?: number | string;
   readonly method?: string;
   readonly params?: [string, { dataSlice?: { offset: number; length: number } }];
 }
 
-function nullResult(id: number): Response {
+function nullResult(id: number | string): Response {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: null }), { status: 200 });
 }
 
 function handleAccountSlice(
   pubkey: string,
   slice: { offset: number; length: number } | undefined,
-  id: number,
+  id: number | string,
 ): Response | null {
   if (pubkey === POOL && slice?.offset === 76) {
     const buf = Buffer.alloc(6);
@@ -139,8 +139,8 @@ function handleStubRpc(body: StubRpcBody): Response {
   );
 }
 
-function accountInfoBody(id: number, data: Buffer): string {
-  return JSON.stringify({
+function accountInfoObject(id: number | string, data: Buffer) {
+  return {
     jsonrpc: "2.0",
     id,
     result: {
@@ -153,7 +153,11 @@ function accountInfoBody(id: number, data: Buffer): string {
         rentEpoch: 0,
       },
     },
-  });
+  };
+}
+
+function accountInfoBody(id: number | string, data: Buffer): string {
+  return JSON.stringify(accountInfoObject(id, data));
 }
 
 describe("sliced bin reads (BR4)", () => {
@@ -295,5 +299,310 @@ describe("sliced bin reads (BR4)", () => {
     expect(resolveBinsAroundMemoTtlMs(60_000)).toBe(120_000);
     expect(resolveBinsAroundMemoTtlMs(600_000)).toBe(180_000);
     expect(resolveBinsAroundMemoTtlMs(undefined)).toBe(180_000);
+  });
+});
+
+// ─── BR21: bin-window transport optimization ───────────────────────────────
+
+interface AdvancedSlicedCall {
+  readonly kind: "single" | "batch";
+  readonly requests: ReadonlyArray<{
+    readonly pubkey: string;
+    readonly offset: number | undefined;
+    readonly length: number | undefined;
+  }>;
+}
+
+interface AdvancedStubBody {
+  readonly id?: number | string;
+  readonly method?: string;
+  readonly params?: [string, { dataSlice?: { offset: number; length: number } }];
+}
+
+function advancedRequestSummary(req: AdvancedStubBody) {
+  const params = req.params;
+  return {
+    pubkey: params?.[0] ?? "",
+    offset: params?.[1]?.dataSlice?.offset,
+    length: params?.[1]?.dataSlice?.length,
+  };
+}
+
+function brActiveSliceBuffer(activeId: number, binStep: number): Buffer {
+  const buf = Buffer.alloc(6);
+  buf.writeInt32LE(activeId, 0);
+  buf.writeUInt16LE(binStep, 4);
+  return buf;
+}
+
+function isUnderlyingActiveSliceRequest(
+  pubkey: string,
+  slice: { offset: number; length: number } | undefined,
+): boolean {
+  return pubkey === POOL && slice?.offset === 76 && slice.length === 6;
+}
+
+function isBinArraySliceRequest(
+  slice: { offset: number; length: number } | undefined,
+): slice is { offset: number; length: number } {
+  return slice !== undefined && slice.offset >= BIN_ARRAY_BINS_OFFSET;
+}
+
+function advancedAccountObject(req: AdvancedStubBody, nextActiveId: () => number) {
+  const id = req.id ?? 1;
+  if (req.method !== "getAccountInfo") {
+    return { jsonrpc: "2.0", id, result: null };
+  }
+  const pubkey = req.params?.[0] ?? "";
+  const slice = req.params?.[1]?.dataSlice;
+  if (isUnderlyingActiveSliceRequest(pubkey, slice)) {
+    return accountInfoObject(id, brActiveSliceBuffer(nextActiveId(), BIN_STEP));
+  }
+  if (isBinArraySliceRequest(slice)) {
+    return accountInfoObject(id, advancedWindowBytes(slice));
+  }
+  return { jsonrpc: "2.0", id, result: null };
+}
+
+function advancedWindowBytes(slice: { offset: number; length: number }): Buffer {
+  const slotStart = Math.floor((slice.offset - BIN_ARRAY_BINS_OFFSET) / BIN_SLOT_SIZE);
+  const slotCount = Math.ceil(slice.length / BIN_SLOT_SIZE);
+  return Buffer.concat(
+    Array.from({ length: slotCount }, (_v, i) =>
+      slotBytes(BigInt(1000 + slotStart + i), BigInt(2000 + slotStart + i)),
+    ),
+  );
+}
+
+function installAdvancedSlicedStub(
+  nextActiveId: () => number,
+  options?: { readonly batchError?: boolean },
+) {
+  const calls: AdvancedSlicedCall[] = [];
+  const batchError = options?.batchError === true;
+  const originalFetch = globalThis.fetch;
+  const handler = async (input: string | URL | Request, init?: RequestInit) => {
+    const text = await new Request(input, init).text();
+    // SAFETY: stub parses only this test's own client JSON-RPC request strings.
+    const body = JSON.parse(text) as AdvancedStubBody | AdvancedStubBody[];
+    if (Array.isArray(body)) {
+      calls.push({ kind: "batch", requests: body.map(advancedRequestSummary) });
+      if (batchError) {
+        const errors = body.map((req) => ({
+          jsonrpc: "2.0",
+          id: req.id ?? 1,
+          error: { code: -32601, message: "Method not found" },
+        }));
+        return new Response(JSON.stringify(errors), { status: 200 });
+      }
+      const responses = body.map((req) => advancedAccountObject(req, nextActiveId));
+      return new Response(JSON.stringify(responses), { status: 200 });
+    }
+    calls.push({ kind: "single", requests: [advancedRequestSummary(body)] });
+    return new Response(JSON.stringify(advancedAccountObject(body, nextActiveId)), {
+      status: 200,
+    });
+  };
+  vi.stubGlobal("fetch", vi.fn(handler));
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
+
+describe("BR21 bin-window transport optimization", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+  });
+
+  it("fetches two bin-array window slices in ONE JSON-RPC batch (3 HTTP RPC calls vs 4)", async () => {
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+    let activeId = 5035; // ±20 = 5015..5055 crosses array 71 -> 72
+    const stub = installAdvancedSlicedStub(() => activeId);
+    try {
+      const binArray = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.getBinArray(POOL);
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+      await settleWireMeterResponses();
+      const snap = snapshotAndResetWireBytes();
+
+      expect(binArray.activeBinId).toBe(5035);
+      expect(binArray.reservesKnown).toBe(true);
+      expect(binArray.bins).toHaveLength(41);
+      const active = binArray.bins.find((bin) => bin.binId === 5035);
+      // Array 71 slot 65: window starts at slot 45, so local i=20 -> 1065.
+      expect(active?.reserveX).toBe(1065n);
+      expect(active?.reserveY).toBe(2065n);
+
+      const batchCalls = stub.calls.filter((call) => call.kind === "batch");
+      expect(batchCalls).toHaveLength(1);
+      expect(batchCalls[0]!.requests).toEqual([
+        {
+          pubkey: deriveBinArrayPda(new PublicKey(POOL), 71).toBase58(),
+          offset: BIN_ARRAY_BINS_OFFSET + 45 * BIN_SLOT_SIZE,
+          length: 25 * BIN_SLOT_SIZE,
+        },
+        {
+          pubkey: deriveBinArrayPda(new PublicKey(POOL), 72).toBase58(),
+          offset: BIN_ARRAY_BINS_OFFSET,
+          length: 16 * BIN_SLOT_SIZE,
+        },
+      ]);
+      // No individual window getAccountInfo calls: only the pre-window active
+      // slice and post-window verify remain as singles.
+      const individualWindowCalls = stub.calls.filter(
+        (call) =>
+          call.kind === "single" &&
+          call.requests.some((request) => (request.length ?? 0) > BIN_SLOT_SIZE),
+      );
+      expect(individualWindowCalls).toHaveLength(0);
+      const activeSliceCalls = stub.calls.filter(
+        (call) => call.kind === "single" && call.requests.some((request) => request.offset === 76),
+      );
+      expect(activeSliceCalls).toHaveLength(2);
+      // Wire meter: 3 HTTP requests (active slice, batch, verify) instead of 4.
+      expect(snap.totals.count).toBe(3);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("skips the pre-window active slice when a fresh activeId is memoized, while post-window verify still catches torn windows", async () => {
+    let activeId = 5000;
+    const stub = installAdvancedSlicedStub(() => activeId);
+    try {
+      const result = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.getPoolState(POOL, { skipStats: true });
+            // Active moves between getPoolState and getBinArray: getBinArray
+            // skips its pre-window active slice using the fresh memo (5000),
+            // then the mandatory post-window verify returns 5001 -> retry.
+            activeId = 5001;
+            return yield* adapter.getBinArray(POOL);
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+
+      expect(result.activeBinId).toBe(5001);
+      expect(result.reservesKnown).toBe(true);
+      expect(result.bins).toHaveLength(41);
+
+      const sequence = stub.calls
+        .filter((call) => call.kind === "single")
+        .map((call) => {
+          const request = call.requests[0];
+          if (request?.offset === 76) return "active";
+          if ((request?.length ?? 0) > BIN_SLOT_SIZE) return "window";
+          if (request?.length === BIN_SLOT_SIZE) return "slot";
+          return "other";
+        });
+      // getPoolState: active + slot. getBinArray: NO pre-window active slice;
+      // window(5000), verify(5001) torn, window(5001), verify(5001) -> success.
+      expect(sequence).toEqual(["active", "slot", "window", "active", "window", "active"]);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("falls back to individual window getAccountInfo fetches when the batch fails (fail-open)", async () => {
+    let activeId = 5035;
+    const stub = installAdvancedSlicedStub(() => activeId, { batchError: true });
+    try {
+      const binArray = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            return yield* adapter.getBinArray(POOL);
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+      expect(binArray.activeBinId).toBe(5035);
+      expect(binArray.reservesKnown).toBe(true);
+      expect(binArray.bins).toHaveLength(41);
+      expect(stub.calls.filter((call) => call.kind === "batch")).toHaveLength(1);
+      const individualWindowLengths = stub.calls
+        .filter(
+          (call) =>
+            call.kind === "single" &&
+            call.requests.some((request) => (request.length ?? 0) > BIN_SLOT_SIZE),
+        )
+        .flatMap((call) => call.requests.map((request) => request.length ?? 0))
+        .sort((a, b) => a - b);
+      expect(individualWindowLengths).toEqual([16 * BIN_SLOT_SIZE, 25 * BIN_SLOT_SIZE]);
+      const activeSliceCalls = stub.calls.filter(
+        (call) => call.kind === "single" && call.requests.some((request) => request.offset === 76),
+      );
+      expect(activeSliceCalls).toHaveLength(2);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("measures batched-window wire bytes vs the individual fallback on two bin arrays", async () => {
+    setWireMeterEnabled(true);
+    snapshotAndResetWireBytes();
+    let activeId = 5035;
+    // Baseline: force the individual fallback path (what the pre-BR21 code did).
+    const fallbackStub = installAdvancedSlicedStub(() => activeId, { batchError: true });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.getBinArray(POOL);
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+      await settleWireMeterResponses();
+      const before = snapshotAndResetWireBytes();
+      // Fallback path: active slice + failed batch attempt + 2 individual
+      // windows + verify = 5 HTTP requests (the pre-BR21 sequential path was
+      // 4 without the failed attempt).
+      expect(before.totals.count).toBe(5);
+      fallbackStub.restore();
+
+      const batchedStub = installAdvancedSlicedStub(() => activeId);
+      try {
+        await Effect.runPromise(
+          Effect.provide(
+            Effect.gen(function* () {
+              const adapter = yield* AdapterService;
+              yield* adapter.getBinArray(POOL);
+            }),
+            makeAdapterLayer(),
+          ),
+        );
+        await settleWireMeterResponses();
+        const after = snapshotAndResetWireBytes();
+        expect(after.totals.count).toBe(3);
+        expect(after.totals.totalBytes).toBeLessThan(before.totals.totalBytes);
+        // Measured on this fixture (two-array cold getBinArray):
+        //   individual fallback: 5 HTTP requests, 1,896 req + 9,123 resp = 11,019 B
+        //   batched:             3 HTTP requests, 1,228 req + 8,895 resp = 10,123 B
+        //   pre-BR21 sequential path is 4 HTTP requests (no failed batch attempt);
+        //   batched cuts the window leg from 2 sequential getAccountInfo calls to 1
+        //   JSON-RPC batch and removes one request's URL/header overhead.
+      } finally {
+        batchedStub.restore();
+      }
+    } finally {
+      fallbackStub.restore();
+    }
   });
 });

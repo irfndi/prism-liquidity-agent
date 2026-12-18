@@ -12107,6 +12107,14 @@ export const program = Effect.gen(function* () {
       // fresh active set visible to the "no pools" check and the scan loop.
       rebuildPoolsToScan();
       yield* forkScanSetTokenRiskPrefetch();
+      // BR19b: one batched 6 B active-bin slice read for the whole scan set
+      // (≤100 pools per getMultipleAccounts) instead of one per pool inside
+      // the sequential loop. Optional on AdapterApi so test doubles stay
+      // valid; the adapter method itself is fail-open.
+      const prefetchActiveSlices = adapter.prefetchActiveSlices;
+      if (prefetchActiveSlices !== undefined) {
+        yield* prefetchActiveSlices(poolsToScan).pipe(Effect.catchCause(() => Effect.void));
+      }
       const oldestSettlementAgeMs = yield* runCycleSettlementPhase();
 
       yield* resolveCycleExecutionFailuresPause();

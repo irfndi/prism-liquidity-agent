@@ -111,14 +111,14 @@ interface SlicedCall {
 }
 
 interface StubRpcBody {
-  readonly id?: number;
+  readonly id?: number | string;
   readonly method?: string;
   readonly params?: [string, { dataSlice?: { offset: number; length: number }; encoding?: string }];
 }
 
 /** Parsed-mint account info for the synthetic TOKEN_X/TOKEN_Y mints, so the
  *  keyless RPC decimals probe resolves without real mint addresses. */
-function mintAccountInfoBody(id: number, decimals: number): string {
+function mintAccountInfoBody(id: number | string, decimals: number): string {
   return JSON.stringify({
     jsonrpc: "2.0",
     id,
@@ -139,11 +139,11 @@ function mintAccountInfoBody(id: number, decimals: number): string {
   });
 }
 
-function nullResult(id: number): Response {
+function nullResult(id: number | string): Response {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: null }), { status: 200 });
 }
 
-function accountInfoBody(id: number, data: Buffer): string {
+function accountInfoBody(id: number | string, data: Buffer): string {
   return JSON.stringify({
     jsonrpc: "2.0",
     id,
@@ -166,7 +166,7 @@ function accountInfoBody(id: number, data: Buffer): string {
  * the active bin moves between the sliced reads of one logical fetch.
  */
 function stubAccountSlice(
-  id: number,
+  id: number | string,
   pubkey: string,
   slice: { offset: number; length: number } | undefined,
   nextActiveId: () => number,
@@ -201,13 +201,21 @@ function installRpcStub(activeSeq: number[]) {
   mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
     const bodyText = await new Request(input, init).text();
     // SAFETY: stub parses only this test's own client JSON-RPC strings.
-    const body = JSON.parse(bodyText) as StubRpcBody;
+    const body = JSON.parse(bodyText) as StubRpcBody | StubRpcBody[];
+    if (Array.isArray(body)) {
+      const results: unknown[] = [];
+      for (const request of body) {
+        const response = handleStubRpc(request, slicedCalls, nextActiveId);
+        results.push(JSON.parse(await response.text()));
+      }
+      return new Response(JSON.stringify(results), { status: 200 });
+    }
     return handleStubRpc(body, slicedCalls, nextActiveId);
   });
   return { slicedCalls };
 }
 
-function parsedMintResponse(id: number, pubkey: string): Response | null {
+function parsedMintResponse(id: number | string, pubkey: string): Response | null {
   if (pubkey === TOKEN_X.toBase58())
     return new Response(mintAccountInfoBody(id, 9), { status: 200 });
   if (pubkey === TOKEN_Y.toBase58())
@@ -215,7 +223,11 @@ function parsedMintResponse(id: number, pubkey: string): Response | null {
   return null;
 }
 
-function parsedMintForBody(body: StubRpcBody, id: number, pubkey: string): Response | null {
+function parsedMintForBody(
+  body: StubRpcBody,
+  id: number | string,
+  pubkey: string,
+): Response | null {
   if (body.params?.[1]?.encoding !== "jsonParsed") return null;
   return parsedMintResponse(id, pubkey);
 }
@@ -269,7 +281,7 @@ describe("sliced-read RPC dedup", () => {
     expect(getActiveBinSpy).not.toHaveBeenCalled();
   });
 
-  it("getPoolState + getBinArray in one cycle: 5 sliced reads total (was 6)", async () => {
+  it("getPoolState + getBinArray in one cycle: 4 sliced reads total (was 6)", async () => {
     const { slicedCalls } = installRpcStub([5000]);
     await Effect.runPromise(
       Effect.provide(
@@ -281,11 +293,11 @@ describe("sliced-read RPC dedup", () => {
         makeAdapterLayer(),
       ),
     );
-    // poolState: active slice + active slot. binArray: active slice +
-    // window + verify. The poolState slot and the window's active slot
-    // overlap by necessity (separate logical snapshots), but no fetch is
-    // repeated within one snapshot anymore.
-    expect(slicedCalls).toHaveLength(5);
+    // poolState: active slice + active slot. binArray: BR21 skips the
+    // pre-window active slice (fresh activeBinMemo from getPoolState) but
+    // keeps the window + post-window verify. BR19a's bin price cache is
+    // still cold on the first getPoolState (no slot saved yet), so 4 total.
+    expect(slicedCalls).toHaveLength(4);
     expect(getActiveBinSpy).not.toHaveBeenCalled();
     expect(getBinsAroundSpy).not.toHaveBeenCalled();
   });
@@ -347,20 +359,22 @@ describe("sliced-read RPC dedup", () => {
             expect(windowReads()).toBe(1);
 
             // Age exactly 3000ms: the active-bin memo expires (freshness is
-            // age < TTL) so getPoolState refetches 2 active slices, while the
-            // bins-around memo still serves with zero window reads.
+            // age < TTL) so getPoolState refetches its active slice, while
+            // BR19a serves the immutable bin price from the window cache
+            // (no 144 B slot RPC) and the bins-around memo still serves
+            // with zero window reads.
             fakeNow += 1;
             yield* adapter.getBinArray(POOL);
             expect(slicedCalls).toHaveLength(3);
             yield* adapter.getPoolState(POOL, { skipStats: true });
-            expect(slicedCalls).toHaveLength(5);
+            expect(slicedCalls).toHaveLength(4);
             expect(windowReads()).toBe(1);
 
             // Age 180s (default 600s scanInterval clamps 2x to 180s): the
             // bins-around memo expires and refetches its 3 sliced reads.
             fakeNow += 180_000;
             yield* adapter.getBinArray(POOL);
-            expect(slicedCalls).toHaveLength(8);
+            expect(slicedCalls).toHaveLength(7);
             expect(windowReads()).toBe(2);
           }),
           makeAdapterLayer(),
