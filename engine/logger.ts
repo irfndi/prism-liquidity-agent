@@ -169,6 +169,7 @@ const SECRET_ENV_KEYS = [
   "CLOUDFLARE_API_TOKEN",
   "TELEGRAM_BOT_TOKEN",
   "BOT_API_SECRET",
+  "SOLANA_SEND_TX_RPC_URL",
   "JUPITER_API_KEY",
   "COINGECKO_API_KEY",
   "GOPLUS_API_KEY",
@@ -192,7 +193,7 @@ export function redactSecrets(text: string): string {
       out = out.split(secret).join("[REDACTED]");
     }
   }
-  return out;
+  return out.replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
 }
 
 function isStringChunk(chunk: string | Uint8Array): chunk is string {

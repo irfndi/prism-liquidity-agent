@@ -256,12 +256,29 @@ export function loadLegacyConfigYamlValues(
   }
 }
 
+/**
+ * Env-only secret keys whose values are credential-bearing URLs. They are
+ * refused from config.toml (and profiles/DB), redacted whole-value in CLI
+ * output, and scrubbed from logs.
+ */
+const SECRET_URL_KEYS: ReadonlySet<string> = new Set(["SOLANA_SEND_TX_RPC_URL"]);
+
+export function isEnvOnlyConfigTomlKey(key: string): boolean {
+  return isSecretConfigKey(key) || isUrlConfigKey(key);
+}
+
 function applyValues(
   values: ReadonlyMap<string, string>,
   env: Record<string, string | undefined>,
 ): string[] {
   const applied: string[] = [];
   for (const [key, val] of values) {
+    if (isEnvOnlyConfigTomlKey(key)) {
+      console.warn(
+        `[config-toml] key ${key} is env-only (.env/process env) — ignored in config.toml`,
+      );
+      continue;
+    }
     const intentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
     if (val === "" && !intentionalEmpty) continue;
     const envValue = env[key];
@@ -404,7 +421,7 @@ function isSecretQueryParamName(rawName: string): boolean {
 }
 
 export function isSecretConfigKey(key: string): boolean {
-  return SECRET_KEY_RE.test(key);
+  return SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
 }
 
 /** URL-bearing keys always belong in .env (they may carry API keys or userinfo). */

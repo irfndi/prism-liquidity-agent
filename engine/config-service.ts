@@ -300,6 +300,30 @@ export interface AppConfig {
   readonly heliusDasDisabled?: boolean;
   readonly solanaRpcUrl: string;
   readonly solanaRpcFallbackUrl: string;
+  /** Dedicated private tx-submission RPC URL (env-only secret). Empty/unset
+   *  routes sendRawTransaction through the read RPC pool; when set, live
+   *  EXIT/ENTER/REBALANCE and settlement swaps submit here while reads stay
+   *  on `solanaRpcUrl`/`solanaRpcFallbackUrl`. */
+  readonly solanaSendTxRpcUrl?: string;
+  /** Priority fee price in micro-lamports per compute unit for live
+   *  transactions. 0 (default) adds no priority-fee instruction. Hard-capped
+   *  by `maxPriorityFeeLamports`. */
+  readonly priorityFeeMicroLamports?: number;
+  /** Override priority fee price for exits/settlement when non-zero; falls
+   *  back to `priorityFeeMicroLamports` otherwise. */
+  readonly exitPriorityFeeMicroLamports?: number;
+  /** Hard safety cap on total priority fee per transaction in lamports
+   *  (default 100000 = 0.0001 SOL). */
+  readonly maxPriorityFeeLamports?: number;
+  /** Append Jito's read-only non-signer dontfront marker to exit/settlement
+   *  transactions. Default false. */
+  readonly jitoDontFrontEnabled?: boolean;
+  /** Opt-in RWA/tokenized-equities market-hours guard (default false). */
+  readonly rwaMarketHoursGuardEnabled?: boolean;
+  /** Mints treated as tokenized equities by the RWA guard. */
+  readonly rwaMints?: ReadonlySet<string>;
+  /** Minutes before 16:00 ET treated as closed (default 15). */
+  readonly rwaPreCloseBufferMinutes?: number;
   /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
   readonly rpcMinIntervalMs?: number;
   /** DLMM client cache TTL per pool (ms). Defaults to 300000 (5 min). */
@@ -1547,6 +1571,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "EXIT_IMPACT_ENABLED",
   "EXIT_IMPACT_MAX_PCT",
   "EXIT_IMPACT_NORMAL_LANE_ENABLED",
+  "EXIT_PRIORITY_FEE_MICRO_LAMPORTS",
   "EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT",
   "EXPECTED_PROFIT_HOLDING_MS",
   "EXPECTED_PROFIT_MIN_NET_USD",
@@ -1625,6 +1650,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "IL_DOMINANCE_EXIT_FACTOR",
   "IL_DOMINANCE_MIN_USD",
   "IL_PROTECTION_ENABLED",
+  "JITO_DONTFRONT_ENABLED",
   "JUPITER_API_KEY",
   "JUPITER_TOKEN_RISK_CACHE_TTL_MIN",
   "JUPITER_TOKEN_RISK_ENABLED",
@@ -1710,6 +1736,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "MAX_POSITIONS_PER_POOL",
   "MAX_POSITION_AGE_MS",
   "MAX_POSITION_LOSS_PCT",
+  "MAX_PRIORITY_FEE_LAMPORTS",
   "MAX_REBALANCE_RANGE_BINS",
   "MAX_SOL_DAILY_DRAWDOWN_PCT",
   "MAX_SWAP_PRICE_IMPACT_BPS",
@@ -1762,6 +1789,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "POOL_PNL_KILL_SWITCH_THRESHOLD_USD",
   "POSITION_STALE_EXIT_MS",
   "POSITION_STALE_READ_MS",
+  "PRIORITY_FEE_MICRO_LAMPORTS",
   "PRISM_API_URL",
   "PRISM_CREDENTIALS_FILE",
   "PRISM_FEEDBACK_OPT_OUT",
@@ -1817,6 +1845,9 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "RUNNER_PRESET_ENABLED",
   "RUNNER_RELIST_ABOVE_ENABLED",
   "RUNNER_SWAP_COST_PCT",
+  "RWA_MARKET_HOURS_GUARD_ENABLED",
+  "RWA_MINTS",
+  "RWA_PRE_CLOSE_BUFFER_MINUTES",
   "SCAN_CYCLE_BUDGET_MS",
   "SCAN_INTERVAL_MS",
   "SETTLEMENT_ASSET",
@@ -1833,6 +1864,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SNAPSHOT_RETENTION_DAYS",
   "SOLANA_RPC_FALLBACK_URL",
   "SOLANA_RPC_URL",
+  "SOLANA_SEND_TX_RPC_URL",
   "SOL_BID_RESEARCH_DEPTH_PCT",
   "SOL_BID_RESEARCH_ENABLED",
   "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT",
@@ -2529,6 +2561,13 @@ const loadConfig = Effect.gen(function* () {
     resolvePrimaryRpcUrl(solanaRpcUrlRaw, isTest, heliusApiKey),
     heliusApiKey,
   );
+  const solanaSendTxRpcUrlRaw = yield* Config.String("SOLANA_SEND_TX_RPC_URL").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  // Dedicated private tx-submission endpoint (Jito Block Engine / Helius
+  // SWQoS / private RPC). Env-only secret: never from config.toml/DB, masked
+  // in logs/CLI. Empty/unset routes sends through the read RPC pool.
+  const solanaSendTxRpcUrl = normalizeHeliusUrlList(solanaSendTxRpcUrlRaw.trim(), heliusApiKey);
 
   // Default the RPC fallback to the keyless public Solana RPC when the operator
   // left it empty (see resolveRpcFallbackUrl). The operator's shared Helius key
@@ -2838,6 +2877,28 @@ const loadConfig = Effect.gen(function* () {
   // gated compounding/rebalancing behind ~$2 of fees that never clear at
   // realistic sizes, so FEE_DESTINATION=compound was a no-op in practice.
   const rebalanceGasCostSol = yield* validatedNumber("REBALANCE_GAS_COST_SOL", 0, 0.00003);
+  // Hard-capped priority fees: default OFF/inert (0 micro-lamports adds no
+  // instruction). MAX_PRIORITY_FEE_LAMPORTS is the per-tx safety ceiling
+  // (100000 lamports = 0.0001 SOL); exits may use their own price.
+  const priorityFeeMicroLamports = yield* validatedNumber(
+    "PRIORITY_FEE_MICRO_LAMPORTS",
+    0,
+    0,
+    10_000_000,
+  );
+  const exitPriorityFeeMicroLamports = yield* validatedNumber(
+    "EXIT_PRIORITY_FEE_MICRO_LAMPORTS",
+    0,
+    0,
+    10_000_000,
+  );
+  const maxPriorityFeeLamports = yield* validatedNumber(
+    "MAX_PRIORITY_FEE_LAMPORTS",
+    0,
+    100_000,
+    1_000_000_000,
+  );
+  const jitoDontFrontEnabled = yield* validatedBoolean("JITO_DONTFRONT_ENABLED", false);
   const solPriceUsd = yield* validatedNumber("SOL_PRICE_USD", 0, 150, 10_000);
   const gasAwareMinDaysOfFeesPaidAhead = yield* validatedNumber(
     "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
@@ -4079,6 +4140,21 @@ const loadConfig = Effect.gen(function* () {
   const stablecoinMints = new Set(
     yield* parsePublicKeyList(stablecoinMintsRaw, "STABLECOIN_MINTS"),
   );
+  // Opt-in RWA / tokenized-equities market-hours guard (default OFF). The
+  // pure gate lives in engine/market-hours.ts; config carries the switch,
+  // the RWA mint allowlist, and the pre-close buffer in minutes.
+  const rwaMarketHoursGuardEnabled = yield* validatedBoolean(
+    "RWA_MARKET_HOURS_GUARD_ENABLED",
+    false,
+  );
+  const rwaPreCloseBufferMinutes = yield* validatedNumber(
+    "RWA_PRE_CLOSE_BUFFER_MINUTES",
+    0,
+    15,
+    240,
+  );
+  const rwaMintsRaw = yield* Config.String("RWA_MINTS").pipe(Effect.orElseSucceed(() => ""));
+  const rwaMints = new Set(yield* parsePublicKeyList(rwaMintsRaw, "RWA_MINTS"));
 
   // ── Hot-window capture lane knobs ────────────────────────────────────────
   const hotWindowEnabled = yield* validatedBoolean("HOT_WINDOW_ENABLED", false);
@@ -4204,6 +4280,14 @@ const loadConfig = Effect.gen(function* () {
     heliusDasDisabled,
     solanaRpcUrl,
     solanaRpcFallbackUrl,
+    solanaSendTxRpcUrl,
+    priorityFeeMicroLamports,
+    exitPriorityFeeMicroLamports,
+    maxPriorityFeeLamports,
+    jitoDontFrontEnabled,
+    rwaMarketHoursGuardEnabled,
+    rwaMints,
+    rwaPreCloseBufferMinutes,
     rpcMinIntervalMs,
     dlmmCacheTtlMs,
     paperTrading,
