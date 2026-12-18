@@ -69,6 +69,7 @@ type MintAuthorities = { mintAuthority: string | null; freezeAuthority: string |
 function makeAdapter(hooks: {
   getMintAuthorities?: (mint: string) => Effect.Effect<MintAuthorities, unknown>;
   getBinArray?: () => Effect.Effect<ReturnType<typeof makeBinArray>, unknown>;
+  getPoolState?: () => Effect.Effect<ReturnType<typeof makePool>, unknown>;
 }): AdapterApi {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
   return {
@@ -78,7 +79,7 @@ function makeAdapter(hooks: {
     getWalletHoldings: () =>
       Effect.succeed(new Map<string, { amountAtomic: bigint; decimals: number }>()),
     getNativeSolBalance: () => Effect.succeed(0n),
-    getPoolState: () => Effect.succeed(makePool({ address: POOL })),
+    getPoolState: hooks.getPoolState ?? (() => Effect.succeed(makePool({ address: POOL }))),
     getBinArray: hooks.getBinArray ?? (() => Effect.succeed(makeBinArray())),
     getPositions: () => Effect.succeed([]),
     getAllWalletPositions: () => Effect.succeed([]),
@@ -616,6 +617,175 @@ describe("safety screening + blacklist enforcement (Wave 2)", () => {
       forPool.every((d) => d.riskResult.approved),
       `expected no screening rejections, got: ${stringifySafe(forPool.map((d) => d.riskResult))}`,
     ).toBe(true);
+  }, 15_000);
+});
+
+describe("BR20 gate-before-RPC fast reject", () => {
+  const permissiveBlacklist: BlacklistApi = {
+    isDeployerBlacklisted: () => false,
+    isTokenBlacklisted: () => false,
+    checkPool: () => Effect.void,
+  };
+
+  function countedAdapter(counters: { poolStateCalls: number; binArrayCalls: number }): AdapterApi {
+    return makeAdapter({
+      getPoolState: () =>
+        Effect.sync(() => {
+          counters.poolStateCalls += 1;
+          return makePool({ address: POOL });
+        }),
+      getBinArray: () =>
+        Effect.sync(() => {
+          counters.binArrayCalls += 1;
+          return makeBinArray();
+        }),
+    });
+  }
+
+  it("rejects a Data-API-blacklisted positionless pool with zero pool-state or bin RPCs", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const layer = makeTestLayer({
+      adapter: countedAdapter(counters),
+      blacklist: permissiveBlacklist,
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ isBlacklisted: true })) },
+    });
+
+    const decisions = await runOneCycle(layer);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool).toHaveLength(1);
+    expect(forPool[0]!.riskResult.approved).toBe(false);
+    expect(forPool[0]!.reasoning).toContain("Meteora Data API flags pool as blacklisted");
+    expect(counters.poolStateCalls).toBe(0);
+    expect(counters.binArrayCalls).toBe(0);
+  }, 15_000);
+
+  it("rejects a positionless pool strictly below the lowest enabled lane TVL floor before any RPC", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const layer = makeTestLayer({
+      adapter: countedAdapter(counters),
+      blacklist: permissiveBlacklist,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({ tvlUsd: 10_000, volume24hUsd: 10_000, fees24hUsd: 100 }),
+          ),
+      },
+      configOverrides: {
+        minPoolTvlUsd: 50_000,
+        launchScanEnabled: false,
+        launchExecutionEnabled: false,
+        fallenAngelEnabled: false,
+        hotWindowEnabled: false,
+      },
+    });
+
+    const decisions = await runOneCycle(layer);
+    expect(decisions.filter((d) => d.poolAddress === POOL)).toHaveLength(0);
+    expect(counters.poolStateCalls).toBe(0);
+    expect(counters.binArrayCalls).toBe(0);
+  }, 15_000);
+
+  it("does not fast-reject at the TVL floor boundary (strictly below only)", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const layer = makeTestLayer({
+      adapter: countedAdapter(counters),
+      blacklist: permissiveBlacklist,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({ tvlUsd: 50_000, volume24hUsd: 10_000, fees24hUsd: 100 }),
+          ),
+      },
+      configOverrides: {
+        minPoolTvlUsd: 50_000,
+        launchScanEnabled: false,
+        launchExecutionEnabled: false,
+        fallenAngelEnabled: false,
+        hotWindowEnabled: false,
+      },
+    });
+
+    await runOneCycle(layer);
+    expect(counters.poolStateCalls).toBe(1);
+  }, 15_000);
+
+  it("never fast-rejects a held position even when Data API TVL is below the floor", async () => {
+    const counters = { poolStateCalls: 0, binArrayCalls: 0 };
+    const layer = makeTestLayer({
+      adapter: countedAdapter(counters),
+      blacklist: permissiveBlacklist,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({ tvlUsd: 10_000, volume24hUsd: 10_000, fees24hUsd: 100 }),
+          ),
+      },
+      configOverrides: {
+        minPoolTvlUsd: 50_000,
+        launchScanEnabled: false,
+        launchExecutionEnabled: false,
+        fallenAngelEnabled: false,
+        hotWindowEnabled: false,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(makePosition({ poolAddress: POOL, positionPubKey: "held-pos" }));
+      yield* runProgramCycle(program);
+      return {
+        poolStateCalls: counters.poolStateCalls,
+        binArrayCalls: counters.binArrayCalls,
+      };
+    });
+    const result = await Effect.runPromise(
+      asOwner<Effect.Effect<{ poolStateCalls: number; binArrayCalls: number }, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+    expect(result.poolStateCalls).toBe(1);
+    expect(result.binArrayCalls).toBe(1);
+  }, 15_000);
+
+  it("includes an enabled hot-window lane's lower floor when deciding the TVL fast reject", async () => {
+    const atHotFloor = { poolStateCalls: 0, binArrayCalls: 0 };
+    const layerAtFloor = makeTestLayer({
+      adapter: countedAdapter(atHotFloor),
+      blacklist: permissiveBlacklist,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(makeDatapiStats({ tvlUsd: 3_000, volume24hUsd: 10_000, fees24hUsd: 100 })),
+      },
+      configOverrides: {
+        minPoolTvlUsd: 50_000,
+        launchScanEnabled: false,
+        launchExecutionEnabled: false,
+        fallenAngelEnabled: false,
+        hotWindowEnabled: true,
+        hotWindowMinPoolTvlUsd: 2_000,
+      },
+    });
+    await runOneCycle(layerAtFloor);
+    expect(atHotFloor.poolStateCalls).toBe(1);
+
+    const belowHotFloor = { poolStateCalls: 0, binArrayCalls: 0 };
+    const layerBelowFloor = makeTestLayer({
+      adapter: countedAdapter(belowHotFloor),
+      blacklist: permissiveBlacklist,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(makeDatapiStats({ tvlUsd: 1_500, volume24hUsd: 10_000, fees24hUsd: 100 })),
+      },
+      configOverrides: {
+        minPoolTvlUsd: 50_000,
+        launchScanEnabled: false,
+        launchExecutionEnabled: false,
+        fallenAngelEnabled: false,
+        hotWindowEnabled: true,
+        hotWindowMinPoolTvlUsd: 2_000,
+      },
+    });
+    await runOneCycle(layerBelowFloor);
+    expect(belowHotFloor.poolStateCalls).toBe(0);
   }, 15_000);
 });
 

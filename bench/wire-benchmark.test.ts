@@ -40,6 +40,8 @@ import {
   type WireHostStats,
   type WireMethodStats,
 } from "../engine/wire-meter.js";
+import { POSITION_SHARES_SLICE, POSITION_TAIL_SLICE } from "../engine/position-layout.js";
+import { SPL_TOKEN_ACCOUNT_HEADER_SLICE } from "../engine/wallet-account-layout.js";
 
 const CYCLES_PER_DAY = 1_440;
 const SIM_CYCLES = 30;
@@ -47,6 +49,12 @@ const TOKEN_RISK_TTL_CYCLES = 30;
 const UNIVERSE_REFRESH_CYCLES = 10;
 const BINS_WINDOW_REFETCH_CYCLES = 2;
 const GECKO_POOL_STRIDE = 20;
+// BR14/R7 (#491): derived universe page size floors at 100 rows/page for both
+// modeled profiles (top-K 40/60, 7/9 page requests).
+const OPTIMIZED_UNIVERSE_PAGE_SIZE = 100;
+// BR20: positionless pools rejected pre-RPC by fresh measured Data API stats
+// (deterministic blacklist/TVL-floor rejects) — ~14% of the pool universe.
+const PRE_RPC_REJECT_MOD = 7;
 // Production getGeckoPoolStats caches successful pool stats for 300 s
 // (engine/gecko-terminal-service.ts GECKO_STATS_CACHE_TTL_MS) = 5 cycles at
 // the 60 s scan cadence modeled here.
@@ -229,18 +237,41 @@ function accountInfoSpec(id: string): ResponseSpec {
   if (id === "active-slot") return rawSpec(900);
   if (id === "bin-window") return rpcSpec(3_400);
   if (id === "position-account") return rpcSpec(MEASURED.positionWirePerCycle.accountDecoded);
+  // BR19/21: cached bin price removes the per-cycle 144 B active slot read;
+  // only a cold pool pays it once. Model the 144 B slot slice response.
+  if (id === "active-slot-slice") return rawSpec(420);
+  // BR23: minimal position-mark slices (~1.2 KB header/shares + 8 B range).
+  if (id === "position-mark-head") {
+    return rpcSpec(Math.round((POSITION_SHARES_SLICE.length * 4) / 3) + 260);
+  }
+  if (id === "position-mark-tail") {
+    return rawSpec(Math.round((POSITION_TAIL_SLICE.length * 4) / 3) + 260);
+  }
   return rawSpec(620);
 }
 
 function multipleAccountsSpec(id: string): ResponseSpec {
   if (id === "bin-arrays") return rpcSpec(MEASURED.positionWirePerCycle.binArraysDecoded);
   if (id === "mint-decimals") return rpcSpec(MEASURED.wallet.mintDecimalsDecoded);
+  // BR19/21: one batched getMultipleAccounts for the scan set's 6 B slices.
+  // Response per account ≈ base64(6 B) + account metadata (~170 B).
+  if (id.startsWith("active-slices:")) {
+    const count = Number(id.slice("active-slices:".length));
+    return rpcSpec(120 + Math.max(1, count) * 170);
+  }
+  if (id.startsWith("mint-authorities:")) {
+    const count = Number(id.slice("mint-authorities:".length));
+    return rpcSpec(120 + Math.max(1, count) * 220);
+  }
   return rpcSpec(1_200);
 }
 
 function tokenAccountsSpec(id: string): ResponseSpec {
   if (id === "ata-legacy") return rpcSpec(MEASURED.wallet.legacyAtasDecoded);
   if (id === "ata-2022") return rpcSpec(MEASURED.wallet.token2022AtasDecoded);
+  // BR25a: 72-byte header slice (base64 96 B + metadata ~180 B/account).
+  if (id === "ata-legacy-slice") return rpcSpec(3_000);
+  if (id === "ata-2022-slice") return rawSpec(450);
   return rpcSpec(800);
 }
 
@@ -434,19 +465,19 @@ function makeStubFetch(
   });
 }
 
-function universeUrls(profile: ProfileFixture): string[] {
+function universeUrls(profile: ProfileFixture, pageSize = profile.pageSize): string[] {
   const pagesPerAxis = (profile.universePageCount - 1) / 2;
   const urls: string[] = [];
   for (const sort of ["tvl", "fee"]) {
     for (let page = 1; page <= pagesPerAxis; page += 1) {
       urls.push(
-        `https://${DATAPI_HOST}/pools?page=${page}&page_size=${profile.pageSize}` +
+        `https://${DATAPI_HOST}/pools?page=${page}&page_size=${pageSize}` +
           `&filter_by=is_blacklisted=false&sort_by=${sort}:desc`,
       );
     }
   }
   urls.push(
-    `https://${DATAPI_HOST}/pools?page=1&page_size=${profile.pageSize}` +
+    `https://${DATAPI_HOST}/pools?page=1&page_size=${pageSize}` +
       `&filter_by=is_blacklisted=false&sort_by=created:desc`,
   );
   return urls;
@@ -630,6 +661,204 @@ async function simulateCycle(
   }
 }
 
+// ─── Post-BR19/20/21/22/23/24/25/27 optimized pipeline simulation ──────────
+// Models the actual production RPC/HTTP shapes after the BR stack:
+//   • BR19/21: one batched 6 B active-slice getMultipleAccounts per cycle and
+//     cached immutable bin prices (cold 144 B active-slot slice only once).
+//   • BR20: positionless pools rejected pre-RPC by fresh Data-API stats.
+//   • BR22/24/25b: launch-row cache (detail reuse), lazy GoPlus (never called
+//     eagerly for clean pools), Gecko trims.
+//   • BR23: position marks use the 1,192 B shares slice + 8 B tail slice and
+//     reuse the pool's cached ±20 bin window (no full account/arrays/clock).
+//   • BR25a: wallet token accounts read as 72 B header slices.
+//   • BR27: confirmations are bounded HTTP getSignatureStatuses (no unmetered
+//     wss:// handshakes); steady-state scan cycles without transactions have
+//     zero confirmation bytes on both sides, so the fixture adds none.
+
+function isOptimizedPreRpcRejected(profile: ProfileFixture, poolIndex: number): boolean {
+  // Held/detail pools are never positionless; reject ~1/7 of the rest.
+  if (poolIndex < Math.max(profile.detailPools, profile.livePositions)) return false;
+  return poolIndex % PRE_RPC_REJECT_MOD === PRE_RPC_REJECT_MOD - 1;
+}
+
+async function simulateOptimizedPrefetch(profile: ProfileFixture): Promise<void> {
+  const addresses = Array.from({ length: profile.pools }, (_, index) => poolAddress(index));
+  const body = rpcBody(`active-slices:${addresses.length}`, "getMultipleAccounts", [
+    addresses,
+    { encoding: "base64", dataSlice: { offset: 76, length: 6 } },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body });
+}
+
+async function simulateOptimizedPoolRpc(
+  target: ExpectedAccounting,
+  poolIndex: number,
+  cycle: number,
+): Promise<void> {
+  const pool = poolAddress(poolIndex);
+  // Prefetched 6 B active slice memo serves getPoolState with no RPC. The
+  // immutable bin-price cache means only cycle 0 needs the 144 B slot slice.
+  if (cycle === 0) {
+    const activeSlot = rpcBody("active-slot-slice", "getAccountInfo", [
+      poolAddress(poolIndex + 10_000),
+      { encoding: "base64", dataSlice: { offset: 56 + 30 * 144, length: 144 } },
+    ]);
+    await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: activeSlot });
+  } else {
+    await meteredCacheHit(target, RPC_HOST, "getAccountInfo");
+  }
+  if (cycle % BINS_WINDOW_REFETCH_CYCLES !== 0) {
+    await meteredCacheHit(target, RPC_HOST, "getAccountInfo");
+    return;
+  }
+  const windowBody = rpcBody("bin-window", "getAccountInfo", [
+    poolAddress(poolIndex + 10_000),
+    { encoding: "base64", dataSlice: { offset: 56, length: 41 * 144 } },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: windowBody });
+  const verifyBody = rpcBody("lp-pair-slice", "getAccountInfo", [
+    pool,
+    { encoding: "base64", dataSlice: { offset: 76, length: 6 } },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: verifyBody });
+}
+
+async function simulateOptimizedLivePositionRpc(positionIndex: number): Promise<void> {
+  const position = positionAddress(positionIndex);
+  const headBody = rpcBody("position-mark-head", "getAccountInfo", [
+    position,
+    {
+      encoding: "base64",
+      dataSlice: { offset: POSITION_SHARES_SLICE.offset, length: POSITION_SHARES_SLICE.length },
+    },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: headBody });
+  const tailBody = rpcBody("position-mark-tail", "getAccountInfo", [
+    position,
+    {
+      encoding: "base64",
+      dataSlice: { offset: POSITION_TAIL_SLICE.offset, length: POSITION_TAIL_SLICE.length },
+    },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: tailBody });
+}
+
+async function simulateOptimizedWalletReads(profile: ProfileFixture, cycle: number): Promise<void> {
+  const wallet = addressFor("Wall", 1);
+  const legacyBody = rpcBody("ata-legacy-slice", "getTokenAccountsByOwner", [
+    wallet,
+    { programId: LEGACY_TOKEN_PROGRAM },
+    { encoding: "base64", dataSlice: { ...SPL_TOKEN_ACCOUNT_HEADER_SLICE } },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: legacyBody });
+
+  const token2022Body = rpcBody("ata-2022-slice", "getTokenAccountsByOwner", [
+    wallet,
+    { programId: TOKEN_2022_PROGRAM },
+    { encoding: "base64", dataSlice: { ...SPL_TOKEN_ACCOUNT_HEADER_SLICE } },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: token2022Body });
+
+  const balanceBody = rpcBody("balance", "getBalance", [wallet]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: balanceBody });
+
+  const ataMints = Array.from({ length: profile.atas }, (_, index) => mintAddress(index));
+  const walletPriceUrl =
+    `https://${JUPITER_HOST}/price/v3?ids=` + encodeURIComponent(ataMints.join(","));
+  await meteredFetch(walletPriceUrl);
+
+  if (cycle !== 0) return;
+  const decimalsBody = rpcBody("mint-decimals", "getMultipleAccounts", [
+    ataMints,
+    { encoding: "base64", dataSlice: { offset: 44, length: 1 } },
+  ]);
+  await meteredFetch(`https://${RPC_HOST}/`, { method: "POST", body: decimalsBody });
+}
+
+async function simulateOptimizedTokenRiskRefresh(profile: ProfileFixture): Promise<void> {
+  // BR24: eager prefetch warms Jupiter only; GoPlus stays lazy on the per-pool
+  // adjudication gate (zero bytes on a clean steady-state scan set).
+  const mints: string[] = [];
+  for (let poolIndex = 0; poolIndex < profile.pools; poolIndex += 1) {
+    const [x, y] = mintPair(poolIndex);
+    mints.push(x, y);
+  }
+  for (let start = 0; start < mints.length; start += 100) {
+    const chunk = mints.slice(start, start + 100);
+    const joined = encodeURIComponent(chunk.join(","));
+    await meteredFetch(`https://${JUPITER_HOST}/tokens/v2/search?query=${joined}`);
+  }
+}
+
+async function simulateOptimizedPoolCycle(
+  target: ExpectedAccounting,
+  profile: ProfileFixture,
+  poolIndex: number,
+  cycle: number,
+): Promise<void> {
+  if (isOptimizedPreRpcRejected(profile, poolIndex)) {
+    // BR20: fresh Data-API stats arrive from the discovery-row cache and the
+    // deterministic rejection returns before getPoolState/getBinArray/prices.
+    await meteredCacheHit(target, DATAPI_HOST);
+    return;
+  }
+  await simulateOptimizedPoolRpc(target, poolIndex, cycle);
+  if (poolIndex < profile.detailPools) {
+    await meteredFetch(`https://${DATAPI_HOST}/pools/${poolAddress(poolIndex)}`);
+  } else {
+    await meteredCacheHit(target, DATAPI_HOST);
+  }
+  if (profile.livePositions > 0 && poolIndex < profile.livePositions) {
+    await meteredCacheHit(target, JUPITER_HOST);
+  } else {
+    const [x, y] = mintPair(poolIndex);
+    await meteredFetch(
+      `https://${JUPITER_HOST}/price/v3?ids=${encodeURIComponent(x)},${encodeURIComponent(y)}`,
+    );
+  }
+  if (cycle === 0 && poolIndex % 12 === 0) {
+    await meteredFetch(
+      `https://${GECKO_HOST}/api/v2/networks/solana/pools/${poolAddress(poolIndex)}` +
+        `/ohlcv/day?aggregate=1&limit=30&currency=token`,
+    );
+  }
+  if (poolIndex % GECKO_POOL_STRIDE === 0) {
+    if (cycle % GECKO_STATS_CACHE_TTL_CYCLES === 0) {
+      await meteredFetch(
+        `https://${GECKO_HOST}/api/v2/networks/solana/pools/${poolAddress(poolIndex)}`,
+      );
+    } else {
+      await meteredCacheHit(target, GECKO_HOST);
+    }
+  }
+}
+
+async function simulateOptimizedCycle(
+  target: ExpectedAccounting,
+  profile: ProfileFixture,
+  cycle: number,
+): Promise<void> {
+  if (cycle % UNIVERSE_REFRESH_CYCLES === 0) {
+    for (const url of universeUrls(profile, OPTIMIZED_UNIVERSE_PAGE_SIZE)) {
+      await meteredFetch(url);
+    }
+  }
+  await meteredFetch("http://127.0.0.1:18793/status");
+  await simulateOptimizedPrefetch(profile);
+  for (let poolIndex = 0; poolIndex < profile.pools; poolIndex += 1) {
+    await simulateOptimizedPoolCycle(target, profile, poolIndex, cycle);
+  }
+  if (profile.livePositions > 0) {
+    for (let index = 0; index < profile.livePositions; index += 1) {
+      await simulateOptimizedLivePositionRpc(index);
+    }
+    await simulateOptimizedWalletReads(profile, cycle);
+  }
+  if (cycle % TOKEN_RISK_TTL_CYCLES === 0) {
+    await simulateOptimizedTokenRiskRefresh(profile);
+  }
+}
+
 function allSnapshotNumbers(snap: WireBytesSnapshot): number[] {
   const hostNumbers = (stats: WireHostStats): number[] => [
     stats.count,
@@ -791,10 +1020,14 @@ function padLeft(text: string, width: number): string {
   return text.length >= width ? text : " ".repeat(width - text.length) + text;
 }
 
-function printComponentTable(profile: ProfileFixture, snap: WireBytesSnapshot): void {
+function printComponentTable(
+  profile: ProfileFixture,
+  snap: WireBytesSnapshot,
+  variant: "baseline" | "optimized",
+): void {
   const componentOrder = [DATAPI_HOST, RPC_HOST, JUPITER_HOST, GOPLUS_HOST, GECKO_HOST];
   console.log(
-    `\n=== BR18 wire baseline — ${profile.name} (${profile.pools} pools, ` +
+    `\n=== ${variant === "baseline" ? "BR18 wire baseline" : "post-BR19..27 optimized wire"} — ${profile.name} (${profile.pools} pools, ` +
       `${profile.livePositions} live positions, ${profile.atas} ATAs, ` +
       `${SIM_CYCLES}-cycle fixture @ ${CYCLES_PER_DAY} cycles/day) ===`,
   );
@@ -837,8 +1070,12 @@ function printComponentTable(profile: ProfileFixture, snap: WireBytesSnapshot): 
   );
 }
 
-function printRpcMethodTable(profile: ProfileFixture, snap: WireBytesSnapshot): void {
-  console.log(`--- RPC methods — ${profile.name} ---`);
+function printRpcMethodTable(
+  profile: ProfileFixture,
+  snap: WireBytesSnapshot,
+  variant: "baseline" | "optimized",
+): void {
+  console.log(`--- RPC methods (${variant}) — ${profile.name} ---`);
   console.log(
     pad("rpc method", 28) +
       padLeft("calls/cyc", 10) +
@@ -861,6 +1098,7 @@ function printRpcMethodTable(profile: ProfileFixture, snap: WireBytesSnapshot): 
 
 async function runProfile(
   profile: ProfileFixture,
+  variant: "baseline" | "optimized" = "baseline",
 ): Promise<{ readonly snap: WireBytesSnapshot; readonly expected: ExpectedAccounting }> {
   snapshotAndResetWireBytes();
   const expected: ExpectedAccounting = {
@@ -868,7 +1106,11 @@ async function runProfile(
     byRpcMethod: new Map(),
   };
   // Pre-seed expected hosts so zero-call hosts would still surface in assertion.
-  for (const host of [DATAPI_HOST, RPC_HOST, JUPITER_HOST, GOPLUS_HOST, GECKO_HOST]) {
+  const expectedHosts =
+    variant === "baseline"
+      ? [DATAPI_HOST, RPC_HOST, JUPITER_HOST, GOPLUS_HOST, GECKO_HOST]
+      : [DATAPI_HOST, RPC_HOST, JUPITER_HOST, GECKO_HOST];
+  for (const host of expectedHosts) {
     expectedHost(expected, host);
   }
   const bodyFor = bodyCache();
@@ -876,7 +1118,11 @@ async function runProfile(
   setWireMeterEnabled(true);
   setWireMeterRawCaptureEnabled(false);
   for (let cycle = 0; cycle < SIM_CYCLES; cycle += 1) {
-    await simulateCycle(expected, profile, cycle);
+    if (variant === "baseline") {
+      await simulateCycle(expected, profile, cycle);
+    } else {
+      await simulateOptimizedCycle(expected, profile, cycle);
+    }
   }
   await settleWireMeterResponses(5_000);
   const snap = snapshotAndResetWireBytes();
@@ -884,9 +1130,56 @@ async function runProfile(
   assertLoopbackExcluded(snap);
   assertTotalsEqualBreakdowns(snap);
   assertBreakdownMatchesExpected(snap, expected);
-  printComponentTable(profile, snap);
-  printRpcMethodTable(profile, snap);
+  printComponentTable(profile, snap, variant);
+  printRpcMethodTable(profile, snap, variant);
   return { snap, expected };
+}
+
+function printComparisonTable(
+  profile: ProfileFixture,
+  baseline: WireBytesSnapshot,
+  optimized: WireBytesSnapshot,
+): number {
+  const base = baseline.totals;
+  const opt = optimized.totals;
+  const reductionPct = (1 - opt.wireBytes / base.wireBytes) * 100;
+  console.log(`\n=== BR wire reduction proof — ${profile.name} ===`);
+  console.log(
+    pad("metric", 28) +
+      padLeft("pre-BR18 baseline", 18) +
+      padLeft("post-BR19..27", 16) +
+      padLeft("delta", 14),
+  );
+  console.log(
+    pad("wire KB/cycle", 28) +
+      padLeft(kbPerCycle(base.wireBytes).toFixed(1), 18) +
+      padLeft(kbPerCycle(opt.wireBytes).toFixed(1), 16) +
+      padLeft(`-${(kbPerCycle(base.wireBytes) - kbPerCycle(opt.wireBytes)).toFixed(1)}`, 14),
+  );
+  console.log(
+    pad("wire MB/day", 28) +
+      padLeft(mbPerDay(base.wireBytes).toFixed(1), 18) +
+      padLeft(mbPerDay(opt.wireBytes).toFixed(1), 16) +
+      padLeft(`-${(mbPerDay(base.wireBytes) - mbPerDay(opt.wireBytes)).toFixed(1)}`, 14),
+  );
+  console.log(
+    pad("calls/cycle", 28) +
+      padLeft((base.count / SIM_CYCLES).toFixed(1), 18) +
+      padLeft((opt.count / SIM_CYCLES).toFixed(1), 16) +
+      padLeft(`-${((base.count - opt.count) / SIM_CYCLES).toFixed(1)}`, 14),
+  );
+  console.log(
+    pad("cache hits/cycle", 28) +
+      padLeft((base.cacheHits / SIM_CYCLES).toFixed(1), 18) +
+      padLeft((opt.cacheHits / SIM_CYCLES).toFixed(1), 16) +
+      padLeft(`+${((opt.cacheHits - base.cacheHits) / SIM_CYCLES).toFixed(1)}`, 14),
+  );
+  console.log(
+    pad("total wire reduction", 28) +
+      padLeft(`${reductionPct.toFixed(1)}%`, 34) +
+      `  (>=50% target: ${reductionPct >= 50 ? "PASS" : "FAIL"})`,
+  );
+  return reductionPct;
 }
 
 beforeEach(() => {
@@ -931,4 +1224,34 @@ describe("BR18 full-cycle wire benchmark baseline", () => {
     expect(snap.byRpcMethod[`${RPC_HOST}|getAccountInfo`]?.calls).toBeGreaterThan(0);
     expect(snap.totals.responseWireBytes).toBeLessThan(snap.totals.decodedResponseBytes);
   });
+});
+
+function assertHostWireReduced(
+  baseline: WireBytesSnapshot,
+  optimized: WireBytesSnapshot,
+  host: string,
+): void {
+  const before = baseline.byHost[host]?.responseWireBytes;
+  const after = optimized.byHost[host]?.responseWireBytes;
+  expect(before).toBeDefined();
+  expect(after).toBeDefined();
+  expect(after ?? 0).toBeLessThan(before ?? 0);
+}
+
+describe("BR wire reduction proof (pre-BR18 baseline vs post-BR19/20/21/22/23/24/25/27)", () => {
+  for (const profile of PROFILES) {
+    it(`${profile.name}: total external wire bytes drop by >=50%`, async () => {
+      const baseline = await runProfile(profile, "baseline");
+      const optimized = await runProfile(profile, "optimized");
+      const reductionPct = printComparisonTable(profile, baseline.snap, optimized.snap);
+
+      // The optimized fixture still pays real compressed universe/pool/detail
+      // bytes and must meaningfully beat the baseline on every host class.
+      expect(optimized.snap.totals.wireBytes).toBeLessThan(baseline.snap.totals.wireBytes);
+      assertHostWireReduced(baseline.snap, optimized.snap, DATAPI_HOST);
+      assertHostWireReduced(baseline.snap, optimized.snap, RPC_HOST);
+      assertHostWireReduced(baseline.snap, optimized.snap, JUPITER_HOST);
+      expect(reductionPct).toBeGreaterThanOrEqual(50);
+    });
+  }
 });

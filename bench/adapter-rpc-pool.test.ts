@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Connection, Keypair } from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Effect, Layer } from "effect";
 import { AdapterService } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
@@ -27,18 +28,25 @@ function adapterLayer(): Layer.Layer<AdapterService, never, never> {
   ) as Layer.Layer<AdapterService, never, never>;
 }
 
-function parsedMintResponse(): Awaited<ReturnType<Connection["getParsedAccountInfo"]>> {
-  // SAFETY: This fixture matches the parsed-account response consumed by the mint parser.
-  return {
-    context: { slot: 1 },
-    value: {
-      data: {
-        parsed: {
-          info: { decimals: 9, mintAuthority: null, freezeAuthority: null },
-        },
-      },
+function standardMintHeader(): Buffer {
+  const data = Buffer.alloc(82);
+  data.writeUInt32LE(0, 0);
+  data.writeUInt32LE(0, 46);
+  data.writeUInt8(9, 44);
+  data.writeUInt8(1, 45);
+  return data;
+}
+
+function mintHeaderResponse(): Awaited<ReturnType<Connection["getMultipleAccountsInfo"]>> {
+  return [
+    {
+      data: standardMintHeader(),
+      executable: false,
+      lamports: 1,
+      owner: TOKEN_PROGRAM_ID,
+      rentEpoch: 0,
     },
-  } as Awaited<ReturnType<Connection["getParsedAccountInfo"]>>;
+  ];
 }
 
 describe("adapter RPC provider routing", () => {
@@ -48,14 +56,14 @@ describe("adapter RPC provider routing", () => {
 
   it("rotates immediately to the fallback on 429 without retrying the primary", async () => {
     const endpoints: string[] = [];
-    vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(function (
+    vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(function (
       this: Connection,
     ) {
       endpoints.push(this.rpcEndpoint);
       if (this.rpcEndpoint.includes("primary.example.com")) {
         return Promise.reject(Object.assign(new Error("429 rate limit"), { code: 429 }));
       }
-      return Promise.resolve(parsedMintResponse());
+      return Promise.resolve(mintHeaderResponse());
     });
 
     await Effect.runPromise(
@@ -71,13 +79,13 @@ describe("adapter RPC provider routing", () => {
   it("retries the whole provider pool after an all-endpoint transient failure", async () => {
     const endpoints: string[] = [];
     let attempts = 0;
-    vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(function (
+    vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(function (
       this: Connection,
     ) {
       endpoints.push(this.rpcEndpoint);
       attempts += 1;
       if (attempts <= 2) return Promise.reject(new Error("RPC request timeout after 15s"));
-      return Promise.resolve(parsedMintResponse());
+      return Promise.resolve(mintHeaderResponse());
     });
 
     await Effect.runPromise(
@@ -96,14 +104,14 @@ describe("adapter RPC provider routing", () => {
 
   it("parks a rate-limited provider after its first 429 instead of re-hammering it until the breaker opens", async () => {
     const endpoints: string[] = [];
-    vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(function (
+    vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(function (
       this: Connection,
     ) {
       endpoints.push(this.rpcEndpoint);
       if (this.rpcEndpoint.includes("primary.example.com")) {
         return Promise.reject(Object.assign(new Error("429 rate limit"), { code: 429 }));
       }
-      return Promise.resolve(parsedMintResponse());
+      return Promise.resolve(mintHeaderResponse());
     });
 
     await Effect.runPromise(

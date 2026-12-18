@@ -278,6 +278,18 @@ export interface AdapterApi {
     poolAddress: string,
     walletAddress: string,
   ) => Effect.Effect<ReadonlyArray<{ readonly id: string }>, Error>;
+  /**
+   * BR25a: one wallet-wide position-head read shared by the per-cycle
+   * external-close reconcile (replaces one getProgramAccounts per held pool).
+   * Optional so test doubles stay valid; the loop falls back to getPositions.
+   */
+  readonly getWalletPositionHeads?: (walletAddress: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly poolAddress: string;
+      readonly positionPubKey: string;
+    }>,
+    Error
+  >;
   readonly getAllWalletPositions: (walletAddress: string) => Effect.Effect<
     ReadonlyArray<{
       poolAddress: string;

@@ -9300,6 +9300,15 @@ export const program = Effect.gen(function* () {
   // TRAILING_STOP_CONFIRM_CYCLES cycles, so a single noisy snapshot read
   // (unstable tracked-peak / value) cannot trigger EXIT churn. Session-local.
   const trailingStopBreachCount = new Map<string, number>();
+  // BR25a: one wallet-wide position-head getProgramAccounts fetch per scan
+  // cycle, shared by every held pool's external-close reconcile.
+  let cycleWalletPositionHeads: {
+    readonly walletAddress: string;
+    readonly rows: ReadonlyArray<{
+      readonly poolAddress: string;
+      readonly positionPubKey: string;
+    }> | null;
+  } | null = null;
 
   // ─── Market-scan state (universe-driven trading, no manual watchlist) ────
   // The ranked universe snapshot from the last gate refresh, the addresses of
@@ -12666,6 +12675,7 @@ export const program = Effect.gen(function* () {
       // PREVIOUS cycle's failure count, and this cycle's failures start counting
       // from here (recordExecutionOutcome increments it during the pool loop).
       executionFailuresThisCycle = 0;
+      cycleWalletPositionHeads = null;
 
       yield* decidePoolsInCycle(cycle, idleRedeployCandidates, executedExitPools);
 
@@ -12946,12 +12956,48 @@ export const program = Effect.gen(function* () {
     });
   }
 
-  function resolvePoolStats(poolAddress: string): Effect.Effect<PoolStatsOutcome, Error> {
+  /**
+   * Lowest TVL floor among every enabled entry lane. A positionless pool whose
+   * fresh Data-API-measured TVL is strictly below this floor cannot pass any
+   * lane's TVL gate, so it is deterministically rejected before any pool-state
+   * or bin RPC. Hot-window's own depth band/floor and launch/fallen-angel
+   * floors are included so lower-lane entries are never short-circuited.
+   */
+  // oxlint-disable-next-line complexity -- explicit per-lane floor list is clearer inline.
+  function lowestEnabledLaneTvlFloorUsd(): number {
+    const floors: number[] = [config.minPoolTvlUsd];
+    if (config.launchScanEnabled === true || config.launchExecutionEnabled === true) {
+      floors.push(config.launchScanMinTvlUsd ?? 5_000);
+    }
+    if (config.fallenAngelEnabled === true) {
+      floors.push(config.fallenAngelMinTvlUsd ?? 0);
+    }
+    if (config.hotWindowEnabled === true) {
+      floors.push(config.hotWindowMinPoolTvlUsd ?? 500);
+    }
+    if (
+      solBidResearchActive(config.solBidResearchEnabled, config.paperTrading) ||
+      supportRangeActive(config.supportRangeEnabled, config.paperTrading)
+    ) {
+      floors.push(0);
+    }
+    const finite = floors.filter((floor) => Number.isFinite(floor));
+    return finite.length > 0 ? Math.min(...finite) : config.minPoolTvlUsd;
+  }
+
+  function resolvePoolStats(
+    poolAddress: string,
+    preResolvedDatapi?: {
+      readonly stats: MeteoraPoolStats | null;
+      readonly observedAtMs: number | null;
+    },
+  ): Effect.Effect<PoolStatsOutcome, Error> {
+    // oxlint-disable-next-line complexity -- one ordered stats/enrichment pipeline.
     return Effect.gen(function* () {
       // Lazy stats: datapi is cached 30s and hits near-100% on watched pools —
       // check it FIRST so the adapter skips its reserve + price reads entirely.
       const { stats: datapiStats, observedAtMs: statsObservedAtMs } =
-        yield* resolveDatapiStats(poolAddress);
+        preResolvedDatapi ?? (yield* resolveDatapiStats(poolAddress));
       // BR25b: hydrate the adapter token-metadata cache from the already-
       // fetched Data API row (mint + symbol + decimals) before getPoolState
       // resolves metadata, so known tokens skip DefiLlama/RPC single-mint
@@ -14487,22 +14533,54 @@ export const program = Effect.gen(function* () {
         if (!(adapter.hasWallet() && poolPositions.some((p) => p.positionPubKey !== null))) {
           return Effect.succeed([...poolPositions]);
         }
+        // oxlint-disable-next-line complexity -- wallet-head cache + per-position close loop.
         return Effect.gen(function* () {
           const walletAddress = adapter.getWalletAddress();
           if (!walletAddress) return [...poolPositions];
-          const onChainPositions = yield* adapter.getPositions(poolAddress, walletAddress).pipe(
-            Effect.catch((err) => {
-              console.error("Per-cycle reconcile: failed to fetch positions — skipping", {
-                pool: poolAddress,
-                err: String(err),
-              });
-              return Effect.succeed(null);
-            }),
-          );
-          if (onChainPositions === null) return [...poolPositions];
+          const walletHeadReader = adapter.getWalletPositionHeads;
+          let onChainIds: ReadonlySet<string> | null;
+          if (walletHeadReader !== undefined) {
+            if (
+              cycleWalletPositionHeads === null ||
+              cycleWalletPositionHeads.walletAddress !== walletAddress
+            ) {
+              const rows = yield* walletHeadReader(walletAddress).pipe(
+                Effect.catch((err) => {
+                  console.error(
+                    "Per-cycle reconcile: failed to fetch wallet position heads — skipping",
+                    {
+                      pool: poolAddress,
+                      err: String(err),
+                    },
+                  );
+                  return Effect.succeed(null);
+                }),
+              );
+              cycleWalletPositionHeads = { walletAddress, rows };
+            }
+            const cachedHeads = cycleWalletPositionHeads;
+            if (cachedHeads === null || cachedHeads.rows === null) return [...poolPositions];
+            onChainIds = new Set(
+              cachedHeads.rows
+                .filter((row) => row.poolAddress === poolAddress)
+                .map((row) => row.positionPubKey),
+            );
+          } else {
+            const onChainPositions = yield* adapter.getPositions(poolAddress, walletAddress).pipe(
+              Effect.catch((err) => {
+                console.error("Per-cycle reconcile: failed to fetch positions — skipping", {
+                  pool: poolAddress,
+                  err: String(err),
+                });
+                return Effect.succeed(null);
+              }),
+            );
+            if (onChainPositions === null) return [...poolPositions];
+            onChainIds = new Set(onChainPositions.map((p) => p.id));
+          }
           const survivors: PositionRecord[] = [];
           for (const pos of poolPositions) {
-            if (pos.positionPubKey && !onChainPositions.some((p) => p.id === pos.positionPubKey)) {
+            if (pos.positionPubKey && !onChainIds.has(pos.positionPubKey)) {
               console.warn(
                 `Per-cycle reconcile: position ${pos.positionId} on ${poolAddress} no longer on-chain — closing ledger without realized PnL`,
               );
@@ -21339,8 +21417,76 @@ export const program = Effect.gen(function* () {
       // Pool entry gates: stats, safety screen, metrics, hot-lane, quality.
       // halt is non-null when evaluation must stop for this pool.
       function runPoolEntryGates() {
+        // oxlint-disable-next-line complexity -- ordered gate chain with pre-RPC fast reject.
         return Effect.gen(function* () {
-          const stats = yield* resolvePoolStats(poolAddress);
+          // BR20: gate-before-RPC fast reject for positionless pools with
+          // fresh measured Data-API stats. Deterministic Data-API-only
+          // rejections (blacklist verdict / TVL strictly below every enabled
+          // lane's floor) return the exact same outcome as the full pipeline
+          // without issuing getPoolState/getBinArray (or any pool RPC).
+          const hasHeldPosition = positionsForPool(trackedPositions, poolAddress).length > 0;
+          let preResolvedDatapi:
+            | { readonly stats: MeteoraPoolStats | null; readonly observedAtMs: number | null }
+            | undefined;
+          if (!hasHeldPosition) {
+            const preResolved = yield* resolveDatapiStats(poolAddress);
+            preResolvedDatapi = preResolved;
+            const measured = preResolved.stats;
+            if (measured !== null) {
+              const blacklistReason =
+                measured.isBlacklisted === false
+                  ? null
+                  : measured.isBlacklisted === true
+                    ? "Meteora Data API flags pool as blacklisted"
+                    : "Meteora Data API blacklist flag is missing or invalid";
+              if (blacklistReason !== null) {
+                if (measured.isBlacklisted === true && preResolved.observedAtMs === null) {
+                  yield* rejectCandidatesForPool(poolAddress, blacklistReason);
+                }
+                logger.warn("Pool rejected by safety screening", {
+                  pool: poolAddress,
+                  reason: blacklistReason,
+                });
+                yield* audit
+                  .recordDecision({
+                    timestamp: Date.now(),
+                    cycleId,
+                    poolAddress,
+                    action: "HOLD",
+                    confidence: 0,
+                    reasoning: `[safety] ${blacklistReason}`,
+                    riskResult: { approved: false, reason: `[safety] ${blacklistReason}` },
+                    executed: false,
+                    paperTrading: config.paperTrading,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+                yield* memory
+                  .upsert({
+                    category: "warning",
+                    content: `Safety screening rejected ${poolAddress}: ${blacklistReason}`,
+                    poolAddress,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+                const halt: AgentDecision[] = [];
+                return { halt, safetyRejected: true };
+              }
+              const tvlFloor = lowestEnabledLaneTvlFloorUsd();
+              if (
+                measured.isBlacklisted === false &&
+                Number.isFinite(measured.tvlUsd) &&
+                measured.tvlUsd < tvlFloor
+              ) {
+                logger.debug("Pool rejected pre-RPC by Data API TVL floor", {
+                  pool: poolAddress,
+                  tvlUsd: measured.tvlUsd,
+                  tvlFloor,
+                });
+                const halt: AgentDecision[] = [];
+                return { halt, safetyRejected: false };
+              }
+            }
+          }
+          const stats = yield* resolvePoolStats(poolAddress, preResolvedDatapi);
           const {
             pool,
             datapiStats,

@@ -206,21 +206,25 @@ describe("AdapterService wallet balance reconciliation", () => {
 
   it("keeps null and unparsed mint RPC responses unknown and uncached", async () => {
     let calls = 0;
+    let parsedCalls = 0;
     const mint = Keypair.generate().publicKey.toBase58();
-    vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(async () => {
+    vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(async () => {
       calls += 1;
-      const value =
-        calls === 1
-          ? null
-          : {
-              executable: false,
-              lamports: 1,
-              owner: Keypair.generate().publicKey,
-              rentEpoch: 0,
-              data: Buffer.alloc(0),
-            };
-      // SAFETY: The fixture deliberately supplies a null/unparsed RPC value to exercise validation.
-      return { context: { slot: calls }, value } as never;
+      if (calls === 1) return [null];
+      return [
+        {
+          executable: false,
+          lamports: 1,
+          owner: TOKEN_PROGRAM_ID,
+          rentEpoch: 0,
+          data: Buffer.alloc(0),
+        },
+      ];
+    });
+    vi.spyOn(Connection.prototype, "getParsedAccountInfo").mockImplementation(async () => {
+      parsedCalls += 1;
+      // SAFETY: The fixture deliberately supplies an unparsed RPC value to exercise validation.
+      return { context: { slot: parsedCalls }, value: null } as never;
     });
 
     const layer = buildAdapterLayerWithWallet();
@@ -235,6 +239,9 @@ describe("AdapterService wallet balance reconciliation", () => {
     expect(first._tag).toBe("Failure");
     expect(second._tag).toBe("Failure");
     expect(calls).toBe(2);
+    // Only the unexpected-length slice takes the parsed fallback (the null
+    // account fails before any fallback RPC).
+    expect(parsedCalls).toBe(1);
   });
 
   it("resolves live prices for every token instead of any hardcoded fallback", async () => {

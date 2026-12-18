@@ -212,9 +212,10 @@ function mockRpcAndBalances() {
     lastValidBlockHeight: 1_000_000,
   });
   vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("mock-sig-1");
-  vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() =>
-    Promise.resolve(asOwner<never>(undefined)),
-  );
+  vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
+    context: { slot: 1 },
+    value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+  });
   vi.spyOn(Connection.prototype, "getBalance").mockImplementation(() =>
     Promise.resolve(Number(dlmmState.nativeLamports)),
   );
@@ -347,7 +348,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     const restore = mockTokenPrices();
     dlmmState.nativeLamports = 2_000_000_000n;
     dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
-    vi.spyOn(Connection.prototype, "confirmTransaction").mockRejectedValue(
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockRejectedValue(
       new Error("confirmation timeout"),
     );
 

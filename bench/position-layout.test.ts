@@ -11,11 +11,16 @@ import { getAccountDiscriminator } from "@meteora-ag/dlmm";
 import {
   DLMM_PROGRAM_ID,
   POSITION_HEAD_SLICE,
+  POSITION_LIQUIDITY_SHARES_OFFSET,
   POSITION_LOWER_BIN_OFFSET,
   POSITION_OWNER_OFFSET,
+  POSITION_SHARES_SLICE,
   POSITION_TAIL_SLICE,
   POSITION_V2_DISCRIMINATOR,
+  computePositionBinTotals,
   decodePositionHead,
+  decodePositionLiquidityShares,
+  decodePositionMarkSlices,
   decodePositionTail,
   positionLbPairFilter,
   positionOwnerFilter,
@@ -77,5 +82,96 @@ describe("PositionV2 layout (BR3)", () => {
     reversed.writeInt32LE(20, 0);
     reversed.writeInt32LE(10, 4);
     expect(decodePositionTail(reversed)).toBeNull();
+  });
+});
+
+describe("PositionV2 mark slices + totals math (BR23)", () => {
+  function sharesHead(shares: ReadonlyArray<bigint>): Buffer {
+    expect(POSITION_SHARES_SLICE.length).toBe(
+      POSITION_LIQUIDITY_SHARES_OFFSET + shares.length * 16,
+    );
+    const head = Buffer.alloc(POSITION_SHARES_SLICE.length);
+    Buffer.from(POSITION_V2_DISCRIMINATOR).copy(head, 0);
+    POOL.toBuffer().copy(head, 8);
+    shares.forEach((share, index) => {
+      const offset = POSITION_LIQUIDITY_SHARES_OFFSET + index * 16;
+      head.writeBigUInt64LE(share & ((1n << 64n) - 1n), offset);
+      head.writeBigUInt64LE(share >> 64n, offset + 8);
+    });
+    return head;
+  }
+
+  it("decodes the 70 base liquidity shares (u128 LE) and validates the discriminator", () => {
+    const shares = Array.from({ length: 70 }, (_, index) => BigInt(index + 1));
+    shares[69] = (1n << 64n) + 7n;
+    const head = sharesHead(shares);
+    expect(decodePositionLiquidityShares(head)).toEqual(shares);
+
+    const wrongDisc = Buffer.from(head);
+    wrongDisc[0] = 0;
+    expect(decodePositionLiquidityShares(wrongDisc)).toBeNull();
+    expect(decodePositionLiquidityShares(head.subarray(0, 100))).toBeNull();
+  });
+
+  it("decodes mark slices for a valid range and rejects reversed/too-wide/partial slices", () => {
+    const shares = Array.from({ length: 70 }, () => 0n);
+    shares[0] = 11n;
+    shares[5] = 22n;
+    const head = sharesHead(shares);
+    const tail = Buffer.alloc(8);
+    tail.writeInt32LE(5000, 0);
+    tail.writeInt32LE(5005, 4);
+    const decoded = decodePositionMarkSlices(head, tail);
+    expect(decoded?.lbPair.toBase58()).toBe(POOL.toBase58());
+    expect(decoded?.lowerBinId).toBe(5000);
+    expect(decoded?.upperBinId).toBe(5005);
+    expect(decoded?.liquidityShares.slice(0, 6)).toEqual([11n, 0n, 0n, 0n, 0n, 22n]);
+
+    const reversed = Buffer.from(tail);
+    reversed.writeInt32LE(5010, 0);
+    reversed.writeInt32LE(5000, 4);
+    expect(decodePositionMarkSlices(head, reversed)).toBeNull();
+
+    const wide = Buffer.from(tail);
+    wide.writeInt32LE(5000 + 70, 4);
+    expect(decodePositionMarkSlices(head, wide)).toBeNull();
+
+    expect(decodePositionMarkSlices(head.subarray(0, 64), tail)).toBeNull();
+    expect(decodePositionMarkSlices(head, tail.subarray(0, 4))).toBeNull();
+  });
+
+  it("computes exact floor(share * bin / supply) totals and fails closed on missing bins", () => {
+    const bins = new Map([
+      [5000, { xAmount: 100n, yAmount: 200n, supply: 10n }],
+      [5001, { xAmount: 999n, yAmount: 999n, supply: 0n }],
+      [5002, { xAmount: 50n, yAmount: 51n, supply: 7n }],
+    ]);
+    const totals = computePositionBinTotals({
+      lowerBinId: 5000,
+      upperBinId: 5002,
+      liquidityShares: [3n, 0n, 2n],
+      bins,
+    });
+    // Bin 5000: 3*100/10=30, 3*200/10=60. Bin 5002: floor(2*50/7)=14,
+    // floor(2*51/7)=14. Zero supply bin contributes 0.
+    expect(totals).toEqual({ totalX: 44n, totalY: 74n });
+
+    expect(
+      computePositionBinTotals({
+        lowerBinId: 5000,
+        upperBinId: 5002,
+        liquidityShares: [3n, 0n, 2n],
+        bins: new Map([[5000, { xAmount: 100n, yAmount: 200n, supply: 10n }]]),
+      }),
+    ).toBeNull();
+    // A missing bin with zero position share is still exact.
+    expect(
+      computePositionBinTotals({
+        lowerBinId: 5000,
+        upperBinId: 5002,
+        liquidityShares: [3n, 0n, 0n],
+        bins: new Map([[5000, { xAmount: 100n, yAmount: 200n, supply: 10n }]]),
+      }),
+    ).toEqual({ totalX: 30n, totalY: 60n });
   });
 });

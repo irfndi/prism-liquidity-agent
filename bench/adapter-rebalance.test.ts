@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { asOwner } from "./helpers.js";
 import type { PositionData, RebalanceWithDeposit, RebalanceWithWithdraw } from "@meteora-ag/dlmm";
 import DLMM, { MAX_ACTIVE_BIN_SLIPPAGE } from "@meteora-ag/dlmm";
 import { Effect, Layer } from "effect";
@@ -243,9 +242,10 @@ function mockRpcSendPipeline(): Transaction[] {
     n += 1;
     return Promise.resolve(`mock-sig-${n}`);
   });
-  vi.spyOn(Connection.prototype, "confirmTransaction").mockImplementation(() =>
-    Promise.resolve(asOwner<never>(undefined)),
-  );
+  vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue({
+    context: { slot: 1 },
+    value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+  });
   return sent;
 }
 
