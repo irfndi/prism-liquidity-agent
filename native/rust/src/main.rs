@@ -12,6 +12,225 @@ use std::time::Duration;
 
 // ponytail: single-file host; inline modules only, split into files when a second consumer exists.
 
+/// Maximum decompressed HTTP response body accepted by the host's HTTP tiers.
+/// Oversized bodies fail closed instead of buffering unbounded data.
+pub const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Read a blocking HTTP response body up to `limit` bytes (decompressed
+/// stream). Oversized content (declared via Content-Length or streamed past
+/// the cap) fails closed; the io error kind is reported without any URL so an
+/// embedded secret cannot leak through reqwest's error formatting.
+pub fn read_bounded_body(
+    res: &mut reqwest::blocking::Response,
+    limit: usize,
+) -> Result<String, String> {
+    use std::io::Read;
+    if let Some(len) = res.content_length() {
+        if len > limit as u64 {
+            return Err(format!("response body too large: {len} bytes > {limit}"));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = res
+            .read(&mut chunk)
+            .map_err(|e| format!("body read failed: {:?}", e.kind()))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > limit {
+            return Err(format!("response body exceeds {limit} bytes"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8(buf).map_err(|e| format!("body utf8: {e}"))
+}
+
+/// Strip secrets from a URL while retaining scheme, host, port, and the safe
+/// path prefix. Drops userinfo, query, and fragment; redacts token-like path
+/// segments (API keys, long hex/base64/high-entropy tokens, secret-looking
+/// segment names). Used in every error path that would otherwise print a
+/// configured endpoint (Helius `api-key` query param, userinfo, etc.).
+pub fn redact_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        let mut out = String::new();
+        out.push_str(parsed.scheme());
+        out.push_str("://");
+        if let Some(host) = parsed.host_str() {
+            out.push_str(host);
+        }
+        if let Some(port) = parsed.port() {
+            out.push(':');
+            out.push_str(&port.to_string());
+        }
+        out.push_str(&sanitize_url_path(parsed.path()));
+        return out;
+    }
+    let before_query = trimmed.split(['?', '#']).next().unwrap_or("");
+    let no_userinfo = match before_query.rsplit_once('@') {
+        Some((_, rest)) => rest,
+        None => before_query,
+    };
+    if let Some((scheme, rest)) = no_userinfo.split_once("://") {
+        let (host, path) = match rest.split_once('/') {
+            Some((host, path)) => (host, format!("/{path}")),
+            None => (rest, "/".to_string()),
+        };
+        return format!("{scheme}://{host}{}", sanitize_url_path(&path));
+    }
+    "[redacted-url]".to_string()
+}
+
+fn sanitize_url_path(path: &str) -> String {
+    let mut out = String::new();
+    for segment in path.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if url_segment_is_secret(segment) {
+            out.push_str("/[redacted]");
+            return out;
+        }
+        out.push('/');
+        out.push_str(segment);
+    }
+    if out.is_empty() {
+        "/".to_string()
+    } else {
+        out
+    }
+}
+
+fn url_segment_is_secret(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    for needle in [
+        "api-key",
+        "apikey",
+        "api_key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "private-key",
+    ] {
+        if lower.contains(needle) {
+            return true;
+        }
+    }
+    let len = segment.len();
+    if len >= 20 && segment.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    if len >= 24 {
+        let has_alpha = segment.bytes().any(|b| b.is_ascii_alphabetic());
+        let has_digit = segment.bytes().any(|b| b.is_ascii_digit());
+        let token_chars = segment.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'=' | b'%')
+        });
+        if has_alpha && has_digit && token_chars {
+            return true;
+        }
+        if len >= 40
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Best-effort Unix permission harden for the SQLite parent directory.
+/// Skips shared/system directories (sticky or world-writable bits, and the
+/// process temp dir) so tests and shared hosts never have /tmp mutated.
+#[cfg(unix)]
+fn harden_sqlite_parent_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if parent.as_os_str().is_empty() {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(parent) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o1002 != 0 {
+        return;
+    }
+    if parent == std::env::temp_dir() {
+        return;
+    }
+    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+}
+
+/// Best-effort 0600 on DB + WAL + SHM files (and 0700 on a private parent).
+#[cfg(unix)]
+fn harden_sqlite_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    harden_sqlite_parent_dir(path);
+    let mut targets = vec![path.to_path_buf()];
+    for suffix in ["-wal", "-shm"] {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(suffix);
+        targets.push(std::path::PathBuf::from(os));
+    }
+    for target in targets {
+        if target.exists() {
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn harden_sqlite_permissions(_path: &Path) {}
+
+fn configure_sqlite_common(conn: &rusqlite::Connection) {
+    let _ = conn.busy_timeout(Duration::from_millis(5_000));
+    let _ = conn.execute_batch("PRAGMA temp_store = MEMORY;");
+}
+
+/// Centralized read-only SQLite open: `busy_timeout = 5000`, `temp_store = MEMORY`.
+pub(crate) fn open_read(sqlite_path: &str) -> rusqlite::Result<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open_with_flags(
+        Path::new(sqlite_path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    configure_sqlite_common(&conn);
+    Ok(conn)
+}
+
+/// Centralized write SQLite open: common pragmas + WAL, NORMAL sync, 64 MiB
+/// journal limit, 4000-page autocheckpoint, and best-effort 0600/0700 Unix
+/// permissions on DB/WAL/SHM + parent directory.
+pub(crate) fn open_write(sqlite_path: &str) -> rusqlite::Result<rusqlite::Connection> {
+    let path = Path::new(sqlite_path);
+    harden_sqlite_parent_dir(path);
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    configure_sqlite_common(&conn);
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA journal_size_limit = 67108864;
+         PRAGMA wal_autocheckpoint = 4000;",
+    );
+    harden_sqlite_permissions(path);
+    Ok(conn)
+}
+
 /// Absolute bands mirrored from the TS evolution clamps (live-blocker class).
 pub const FEE_IL_MIN: f64 = 0.3;
 pub const FEE_IL_MAX: f64 = 3.0;
@@ -230,7 +449,7 @@ pub fn concentration_multiplier(bins: &[rpc::BinSlot], active_bin_id: i64) -> f6
 pub fn snapshot_price_drift(rows: &[(f64, i64)]) -> Option<(f64, i64)> {
     let anchor = *rows.first()?;
     let latest = rows.last()?;
-    if latest.1 - anchor.1 < MIN_FEE_WINDOW_SPAN_MS {
+    if latest.1.saturating_sub(anchor.1) < MIN_FEE_WINDOW_SPAN_MS {
         return None;
     }
     Some(anchor)
@@ -242,10 +461,7 @@ pub fn snapshot_price_drift(rows: &[(f64, i64)]) -> Option<(f64, i64)> {
 /// source-blind like TS `getSnapshots`. Pure read-only, 24h trailing,
 /// oldest-first. Fail-open → empty (no history → binStep proxy).
 fn read_pool_price_window(sqlite_path: &str, pool_address: &str, now_ms: i64) -> Vec<(f64, i64)> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; price window=[]");
@@ -292,7 +508,7 @@ pub fn estimate_daily_il_usd(
         d.previous_price > 0.0 && d.previous_timestamp_ms < timestamp_ms && current_price > 0.0
     }) {
         let ratio = (current_price / d.previous_price).clamp(0.5, 2.0);
-        let elapsed_ms = (timestamp_ms - d.previous_timestamp_ms) as f64;
+        let elapsed_ms = timestamp_ms.saturating_sub(d.previous_timestamp_ms) as f64;
         let cycles_per_day = MS_PER_DAY / elapsed_ms;
         // Grouping mirrors TS exactly (frac × cycles × conc, then × tvl) —
         // IEEE rounding is order-sensitive and the pinned vectors are exact.
@@ -437,12 +653,18 @@ pub fn wallet_total_usd(
 /// not. Lock poisoning silently drops the dedupe — worst case is a repeated
 /// line, never a failed tick.
 fn warn_unpriced_wallet_mint_once(mint: &str) {
+    const WARNED_MAX_ENTRIES: usize = 1_024;
     static WARNED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
         std::sync::LazyLock::new(Default::default);
     if let Ok(mut w) = WARNED.lock() {
-        if w.insert(mint.to_string()) {
-            eprintln!("[prismd] wallet mint unpriced — skipped fail-closed: {mint}");
+        if w.contains(mint) {
+            return;
         }
+        if w.len() >= WARNED_MAX_ENTRIES {
+            w.clear();
+        }
+        w.insert(mint.to_string());
+        eprintln!("[prismd] wallet mint unpriced — skipped fail-closed: {mint}");
     }
 }
 
@@ -478,10 +700,7 @@ pub fn pool_cooldown_free(cooldown_until_ms: Option<i64>, now_ms: Option<i64>) -
 /// Fail-open → empty (no rows = no pool cooled; missing table on old DBs =
 /// empty, never blocks). Same connection pattern as the other readers.
 fn read_pool_cooldowns(sqlite_path: &str) -> Vec<(String, i64, String)> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; cooldowns=[]");
@@ -628,7 +847,7 @@ pub fn rebalance_interval_cooled(
         return Some(true);
     }
     let (now, last) = (now_ms?, last_rebalance_at_ms?);
-    Some(now - last >= min_interval_ms)
+    Some(now.saturating_sub(last) >= min_interval_ms)
 }
 /// Pure twin of the F6 paper-validation gate: live ENTER needs `days >= min`
 /// (or warns when unenforced). Mirrors `evaluatePaperValidation`
@@ -1150,36 +1369,110 @@ pub fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String
 /// `None` at the call site) — a missing or slow kernels binary must never
 /// block a tick.
 mod lean {
-    use std::process::Command;
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+    /// Process-wide failure circuit breaker cooldown after a hung probe.
+    const BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
+    static BREAKER_OPEN_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+    static PROBE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn epoch_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    fn breaker_open() -> bool {
+        epoch_ms() < BREAKER_OPEN_UNTIL_MS.load(Ordering::Relaxed)
+    }
+
+    fn trip_breaker() {
+        let until = epoch_ms().saturating_add(BREAKER_COOLDOWN.as_millis() as u64);
+        BREAKER_OPEN_UNTIL_MS.store(until, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn reset_breaker_for_test() {
+        BREAKER_OPEN_UNTIL_MS.store(0, Ordering::Relaxed);
+    }
 
     /// Run one kernel probe against the `prism-kernels` binary, bounded by
-    /// `PROBE_TIMEOUT`. On timeout the spawning thread is abandoned (the
-    /// channel receiver stops waiting) rather than blocking the caller —
-    /// a hung kernels process leaks a thread, never a stuck tick.
-    fn run_kernel(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<String, String> {
-        let spawned_bin = lean_bin.to_string();
-        let kernel = kernel.to_string();
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Command::new(&spawned_bin).arg(&kernel).args(&args).output());
-        });
-        match rx.recv_timeout(PROBE_TIMEOUT) {
-            Ok(Ok(out)) if out.status.success() => String::from_utf8(out.stdout)
+    /// `timeout`. On timeout the child is killed AND reaped synchronously (no
+    /// zombies, no leaked threads) and the process-wide breaker trips so the
+    /// rest of this tick's probes fail open immediately. The child env is
+    /// scrubbed to PATH/HOME only so `.env` secrets (HELIUS_API_KEY,
+    /// JUPITER_API_KEY, CLOUDFLARE_API_TOKEN, ...) never reach a subprocess.
+    fn run_kernel_locked(
+        lean_bin: &str,
+        kernel: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, String> {
+        if breaker_open() {
+            return Err("kernels probe circuit breaker open (cooldown)".to_string());
+        }
+        let mut cmd = Command::new(lean_bin);
+        cmd.arg(kernel)
+            .args(args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(path) = std::env::var_os("PATH") {
+            cmd.env("PATH", path);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.env("HOME", home);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("spawn {}: {e}", crate::redact_url(lean_bin)))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        trip_breaker();
+                        return Err(format!("kernels probe exceeded {timeout:?}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("kernels wait failed: {e}"));
+                }
+            }
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("kernels wait failed: {e}"))?;
+        if out.status.success() {
+            String::from_utf8(out.stdout)
                 .map(|s| s.trim().to_string())
-                .map_err(|e| format!("non-utf8 kernels output: {e}")),
-            Ok(Ok(out)) => Err(format!(
+                .map_err(|e| format!("non-utf8 kernels output: {e}"))
+        } else {
+            Err(format!(
                 "prism-kernels exited {:?}: {}",
                 out.status.code(),
                 String::from_utf8_lossy(&out.stderr)
-            )),
-            Ok(Err(e)) => Err(format!("spawn {lean_bin}: {e}")),
-            Err(_) => Err(format!("kernels probe exceeded {PROBE_TIMEOUT:?}")),
+            ))
         }
+    }
+
+    /// Serialize probes + breaker state so concurrent test/host callers see a
+    /// consistent process-wide breaker.
+    fn run_kernel(lean_bin: &str, kernel: &str, args: &[&str]) -> Result<String, String> {
+        let _guard = PROBE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        run_kernel_locked(lean_bin, kernel, args, PROBE_TIMEOUT)
     }
 
     /// Run a Nat-valued kernel, e.g. `clamp_thr` with `["1392", "30", "300"]`.
@@ -1418,14 +1711,14 @@ mod lean {
 
     /// SHADOW-only: does `K.ta_exhausted` say the TA-exhaustion confluence
     /// fires for this `(rsi_overbought, above_bb_upper, macd_first_green)`
-    /// triple? Mirrors the thirteenth-wave spec (`engine/ta-exhaustion.ts`
+    /// triple? Mirrors the TA-exhaustion spec (`engine/ta-exhaustion.ts`
     /// target): RSI(2) overbought AND (close above BB-upper OR first
     /// MACD-green histogram). The TS side computes the three bools from
     /// `pool_snapshots.current_price` history; this wrapper takes them
     /// precomputed, so no F32 indicator math enters the host either. `None`
-    /// only when prism-kernels is unavailable; never acted on. Unwired until the TS
-    /// side lands (kernel exercised via CLI probes, LAWS pending strategy
-    /// review); exercised by `ta_exhausted_truth_table` + lean-parity TA-exhaustion `it` until the tick shadow takes bools.
+    /// only when prism-kernels is unavailable; never acted on. Proven by
+    /// `Laws.lean` (`ta_overbought_fires` / `ta_single_signal_quiet` /
+    /// `ta_cold_start_quiet`) and wired into the per-tick TA vote shadow.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn ta_exhausted(
         lean_bin: &str,
@@ -1481,8 +1774,8 @@ mod lean {
     /// program.ts:10959-10970): 1n TP, 2n TA, 3n loss, 0n none. Takes branch
     /// verdicts precomputed — pure precedence, never wired into
     /// `checkDeterministicExits` (soak-untouched). DRY-RUN wired per-tick
-    /// with tp/TA stubbed false + stored loss legs (see tick); full wiring
-    /// waits on `ta-exhaustion.ts` for real TA verdicts.
+    /// with tp stubbed false, the real TA vote, and stored loss legs (see
+    /// tick); full wiring waits on the TP ladder verdict.
     pub fn exit_order(lean_bin: &str, tp_hit: bool, ta_hit: bool, loss_hit: bool) -> Option<u64> {
         match run_nat(
             lean_bin,
@@ -1575,6 +1868,96 @@ mod lean {
                 eprintln!("[prismd] lean dust_exit_fires unavailable: {e}");
                 None
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[cfg(unix)]
+        #[test]
+        fn timeout_kills_reaps_and_trips_fail_open_breaker() {
+            use std::os::unix::fs::PermissionsExt;
+            let unique = format!("{}-{}", std::process::id(), epoch_ms());
+            let dir = std::env::temp_dir().join(format!("prismd-lean-timeout-{unique}"));
+            std::fs::create_dir_all(&dir).expect("create scratch dir");
+            let pidfile = dir.join("pid");
+            let script = dir.join("hang.sh");
+            // exec keeps one PID so kill targets the sleeping process itself.
+            let body = format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+                pidfile.display()
+            );
+            std::fs::write(&script, body).expect("write hanging stub");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod stub");
+            let script_str = script.to_str().expect("utf8 path").to_string();
+
+            let _guard = PROBE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            reset_breaker_for_test();
+            let start = Instant::now();
+            let first = run_kernel_locked(&script_str, "any", &[], Duration::from_millis(1200));
+            let err = first.expect_err("hanging probe must time out");
+            assert!(err.contains("exceeded"), "{err}");
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "timeout must be prompt"
+            );
+            assert!(breaker_open(), "timeout must trip the breaker");
+
+            let second_start = Instant::now();
+            let second = run_kernel_locked(&script_str, "any", &[], Duration::from_millis(1200));
+            assert!(second.unwrap_err().contains("circuit breaker"));
+            assert!(
+                second_start.elapsed() < Duration::from_millis(200),
+                "open breaker must fail open immediately"
+            );
+
+            let pid = std::fs::read_to_string(&pidfile)
+                .expect("stub wrote pid")
+                .trim()
+                .to_string();
+            let alive = Command::new("kill")
+                .args(["-0", &pid])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            assert!(!alive, "child pid {pid} must be killed and reaped");
+            reset_breaker_for_test();
+            drop(_guard);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn child_env_is_scrubbed_of_secrets() {
+            use std::os::unix::fs::PermissionsExt;
+            let unique = format!("{}-{}", std::process::id(), epoch_ms());
+            let dir = std::env::temp_dir().join(format!("prismd-lean-env-{unique}"));
+            std::fs::create_dir_all(&dir).expect("create scratch dir");
+            let script = dir.join("env.sh");
+            let body = "#!/bin/sh\nif [ -n \"$HELIUS_API_KEY$CLOUDFLARE_API_TOKEN$JUPITER_API_KEY$PRISM_ENV_SCRUB_TEST\" ]; then echo leak; exit 1; fi\necho clean\n";
+            std::fs::write(&script, body).expect("write env stub");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod stub");
+            let script_str = script.to_str().expect("utf8 path").to_string();
+
+            let previous = std::env::var_os("PRISM_ENV_SCRUB_TEST");
+            // SAFETY: guarded by PROBE_LOCK; only this test sets/restores it.
+            unsafe { std::env::set_var("PRISM_ENV_SCRUB_TEST", "topsecret-value") };
+            let result = {
+                let _guard = PROBE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                reset_breaker_for_test();
+                run_kernel_locked(&script_str, "any", &[], Duration::from_secs(2))
+            };
+            match previous {
+                // SAFETY: same lock / restore inside the same test.
+                Some(value) => unsafe { std::env::set_var("PRISM_ENV_SCRUB_TEST", value) },
+                None => unsafe { std::env::remove_var("PRISM_ENV_SCRUB_TEST") },
+            }
+            assert_eq!(result.expect("stub runs"), "clean");
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
@@ -3291,7 +3674,9 @@ fn load_env_file(path: &Path) {
         if line.is_empty() || line.starts_with('#') || !line.contains('=') {
             continue;
         }
-        let (k, v) = line.split_once('=').unwrap();
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let (k, v) = (k.trim(), v.trim().trim_matches('"'));
         if !k.is_empty() && env::var_os(k).is_none() {
             unsafe { env::set_var(k, v) };
@@ -3301,10 +3686,7 @@ fn load_env_file(path: &Path) {
 
 /// Read-only positions count. Fail-open → 0 with a log line (paper shadow only).
 fn positions_count(sqlite_path: &str) -> i64 {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; count=0");
@@ -3324,10 +3706,7 @@ fn positions_count(sqlite_path: &str) -> i64 {
 /// enforces MAX_OPEN_POSITIONS against. Fail-open → 0 like `positions_count`
 /// (which stays untouched for the existing tick log).
 fn open_positions_count(sqlite_path: &str) -> i64 {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; open=0");
@@ -3351,10 +3730,7 @@ fn open_positions_count(sqlite_path: &str) -> i64 {
 /// denominator TS enforces MAX_POSITIONS_PER_POOL against. Fail-open → empty
 /// (shadow logs nothing per-pool). Same connection pattern as the counters.
 fn open_positions_per_pool(sqlite_path: &str) -> Vec<(String, i64)> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; per-pool=[]");
@@ -3386,10 +3762,7 @@ fn open_positions_per_pool(sqlite_path: &str) -> Vec<(String, i64)> {
 /// MAX_PER_POOL_ALLOCATION_PCT against (aggregate currentValueUsd per pool
 /// vs portfolio × pct). Fail-open → empty. NULL sums coerce to 0.0.
 fn open_exposure_per_pool(sqlite_path: &str) -> Vec<(String, f64)> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; exposure=[]");
@@ -3424,6 +3797,11 @@ struct ClosedRealizedPnlEntry {
     realized_pnl_usd: Option<f64>,
     closed_at: Option<i64>,
 }
+
+/// Bound for closed-ledger scans (`read_closed_realized_pnl`,
+/// `read_closed_pool_pnl_observations`): newest-first rows; enough for the
+/// rolling halt window + per-pool kill-switch history without unbounded scans.
+const CLOSED_LEDGER_READ_LIMIT: i64 = 5_000;
 
 /// Native half of the rolling-PnL halt (gate 2a): trailing realized PnL over
 /// the last `window` closed positions nets below `threshold` → halt new
@@ -3485,10 +3863,7 @@ fn parse_realized_pnl_halt_override_baseline(raw: Option<&str>) -> Option<i64> {
 /// halt, cold start never freezes). NULL realized → None (filtered by the
 /// math like TS filters null/undefined/non-finite).
 fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<ClosedRealizedPnlEntry> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; halt-pnl=[]");
@@ -3496,7 +3871,7 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<ClosedRealizedPnlEntry> {
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT realized_pnl_usd, COALESCE(closed_at, paper_exited_at) FROM positions WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL) AND entry_overhead_usd > 0 ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
+        "SELECT realized_pnl_usd, COALESCE(closed_at, paper_exited_at) FROM positions WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL) AND entry_overhead_usd > 0 ORDER BY COALESCE(closed_at, paper_exited_at) DESC LIMIT ?1",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -3504,18 +3879,19 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<ClosedRealizedPnlEntry> {
             return Vec::new();
         }
     };
-    let out: Vec<ClosedRealizedPnlEntry> = match stmt.query_map([], |r| {
-        Ok(ClosedRealizedPnlEntry {
-            realized_pnl_usd: r.get::<_, Option<f64>>(0)?,
-            closed_at: r.get::<_, Option<i64>>(1)?,
-        })
-    }) {
-        Ok(rows) => rows.flatten().collect(),
-        Err(e) => {
-            eprintln!("[prismd] halt-pnl query failed: {e}; halt-pnl=[]");
-            Vec::new()
-        }
-    };
+    let out: Vec<ClosedRealizedPnlEntry> =
+        match stmt.query_map(rusqlite::params![CLOSED_LEDGER_READ_LIMIT], |r| {
+            Ok(ClosedRealizedPnlEntry {
+                realized_pnl_usd: r.get::<_, Option<f64>>(0)?,
+                closed_at: r.get::<_, Option<i64>>(1)?,
+            })
+        }) {
+            Ok(rows) => rows.flatten().collect(),
+            Err(e) => {
+                eprintln!("[prismd] halt-pnl query failed: {e}; halt-pnl=[]");
+                Vec::new()
+            }
+        };
     out
 }
 
@@ -3525,11 +3901,7 @@ fn read_closed_realized_pnl(sqlite_path: &str) -> Vec<ClosedRealizedPnlEntry> {
 /// `None` (missing/unreadable/corrupt baseline = legacy whole-ledger
 /// window, never silently widened/narrowed).
 fn read_realized_pnl_halt_baseline(sqlite_path: &str) -> Option<i64> {
-    let conn = rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok()?;
+    let conn = open_read(sqlite_path).ok()?;
     let raw: String = conn
         .query_row(
             "SELECT value FROM metadata WHERE key = 'realized_pnl_halt_override_at'",
@@ -3715,10 +4087,7 @@ fn build_kill_switch_cooldown(
 /// TS `getClosedPositions`). Fail-open → empty (no trips), matching the
 /// TS per-cycle read's `Effect.catch(() => [])`.
 fn read_closed_pool_pnl_observations(sqlite_path: &str) -> Vec<PoolPnlObservation> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; pool-pnl=[]");
@@ -3726,7 +4095,7 @@ fn read_closed_pool_pnl_observations(sqlite_path: &str) -> Vec<PoolPnlObservatio
         }
     };
     let mut stmt = match conn.prepare(
-        "SELECT position_id, pool_address, realized_pnl_usd FROM positions WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL) AND entry_overhead_usd > 0 ORDER BY COALESCE(closed_at, paper_exited_at) DESC",
+        "SELECT position_id, pool_address, realized_pnl_usd FROM positions WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL) AND entry_overhead_usd > 0 ORDER BY COALESCE(closed_at, paper_exited_at) DESC LIMIT ?1",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -3734,19 +4103,20 @@ fn read_closed_pool_pnl_observations(sqlite_path: &str) -> Vec<PoolPnlObservatio
             return Vec::new();
         }
     };
-    let out: Vec<PoolPnlObservation> = match stmt.query_map([], |r| {
-        Ok(PoolPnlObservation {
-            position_id: r.get::<_, String>(0)?,
-            pool_address: r.get::<_, String>(1)?,
-            realized_pnl_usd: r.get::<_, Option<f64>>(2)?,
-        })
-    }) {
-        Ok(rows) => rows.flatten().collect(),
-        Err(e) => {
-            eprintln!("[prismd] pool-pnl query failed: {e}; pool-pnl=[]");
-            Vec::new()
-        }
-    };
+    let out: Vec<PoolPnlObservation> =
+        match stmt.query_map(rusqlite::params![CLOSED_LEDGER_READ_LIMIT], |r| {
+            Ok(PoolPnlObservation {
+                position_id: r.get::<_, String>(0)?,
+                pool_address: r.get::<_, String>(1)?,
+                realized_pnl_usd: r.get::<_, Option<f64>>(2)?,
+            })
+        }) {
+            Ok(rows) => rows.flatten().collect(),
+            Err(e) => {
+                eprintln!("[prismd] pool-pnl query failed: {e}; pool-pnl=[]");
+                Vec::new()
+            }
+        };
     out
 }
 
@@ -3765,10 +4135,7 @@ struct EvolveState {
 }
 
 fn read_evolve_state(sqlite_path: &str) -> EvolveState {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; evolve=none");
@@ -3808,11 +4175,7 @@ fn read_evolve_state(sqlite_path: &str) -> EvolveState {
 /// program.ts:5980-6013) — the F6 validation gate's days leg. Fail-open →
 /// `None` (missing/unparseable/non-finite → unknown, never flags).
 fn read_paper_days(sqlite_path: &str) -> Option<f64> {
-    let conn = rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok()?;
+    let conn = open_read(sqlite_path).ok()?;
     let raw: String = conn
         .query_row(
             "SELECT value FROM metadata WHERE key = 'paperTradingDaysAccumulated'",
@@ -3850,7 +4213,7 @@ fn host_ledger_writes_enabled() -> bool {
 /// every write also prunes rows older than the cutoff — an indexed no-op on
 /// most ticks, where TS sweeps once per day; same retention, less state.
 fn write_pool_history(sqlite_path: &str, rows: &[(String, f64)], retention_days: i64) {
-    let conn = match rusqlite::Connection::open(Path::new(sqlite_path)) {
+    let conn = match open_write(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] pool-history open failed: {e} (dropped)");
@@ -3902,6 +4265,24 @@ fn write_pool_history(sqlite_path: &str, rows: &[(String, f64)], retention_days:
     ) {
         eprintln!("[prismd] pool-history prune failed: {e} (rows age one more day)");
     }
+    harden_sqlite_permissions(Path::new(sqlite_path));
+}
+
+/// Host-owned shadow log retention: 14 days + 50k rows max, pruned on write.
+const SHADOW_LOG_RETENTION_MS: i64 = 14 * 86_400_000;
+const SHADOW_LOG_MAX_ROWS: i64 = 50_000;
+
+fn prune_shadow_log(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::Result<()> {
+    let cutoff = now_ms.saturating_sub(SHADOW_LOG_RETENTION_MS);
+    conn.execute(
+        "DELETE FROM prismd_shadow_log WHERE created_at < ?1",
+        rusqlite::params![cutoff],
+    )?;
+    conn.execute(
+        "DELETE FROM prismd_shadow_log WHERE id <= (SELECT id FROM prismd_shadow_log ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+        rusqlite::params![SHADOW_LOG_MAX_ROWS],
+    )?;
+    Ok(())
 }
 
 /// WRITE SEAM (first non-shadow host capability): persist one shadow
@@ -3914,7 +4295,7 @@ fn write_pool_history(sqlite_path: &str, rows: &[(String, f64)], retention_days:
 /// Fail-open: any error is logged once and dropped (a shadow that cannot
 /// write must never fail the tick).
 fn write_shadow_observation(sqlite_path: &str, tick: u64, decision: &str) {
-    let conn = match rusqlite::Connection::open(Path::new(sqlite_path)) {
+    let conn = match open_write(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] shadow-log open failed: {e} (dropped)");
@@ -3942,6 +4323,10 @@ fn write_shadow_observation(sqlite_path: &str, tick: u64, decision: &str) {
     ) {
         eprintln!("[prismd] shadow-log insert failed: {e} (dropped)");
     }
+    if let Err(e) = prune_shadow_log(&conn, now_ms) {
+        eprintln!("[prismd] shadow-log prune failed: {e} (bounded on next write)");
+    }
+    harden_sqlite_permissions(Path::new(sqlite_path));
 }
 /// Native half of the evolution shadow: mean-normalized winner-vs-loser lift
 /// for one signal. Mirrors `engine/strategy-service.ts` `computeSignalLift`
@@ -4074,10 +4459,7 @@ fn fee_il_shadows_capped(
     ratios: &std::collections::HashMap<String, f64>,
     scan_interval_ms: u64,
 ) -> Vec<FeeIlShadow> {
-    let conn = match rusqlite::Connection::open_with_flags(
-        Path::new(sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] sqlite open {sqlite_path} failed: {e}; fee_il_shadows=[]");
@@ -4212,7 +4594,7 @@ fn fee_il_shadows_capped(
                 position_id,
                 pool_address,
                 known,
-                mature: now_ms - ts >= min_yield_exit_age_ms,
+                mature: now_ms.saturating_sub(ts) >= min_yield_exit_age_ms,
                 onchain: position_pubkey.is_some(),
                 ratio,
                 net_drift_bins,
@@ -4361,10 +4743,15 @@ fn tick(cfg: &config::Config, n: u64) {
     // persisted row; co-running with TS, TS writes the row, the
     // rearm-skip below reads it back, and expiry matches. Fail-open:
     // disabled or unreadable ledger → no trips, same as TS.
+    let closed_pool_observations =
+        if cfg.pool_pnl_kill_switch_enabled || cfg.pool_pnl_kill_switch_max_consec_losses > 0 {
+            read_closed_pool_pnl_observations(&cfg.sqlite_path)
+        } else {
+            Vec::new()
+        };
     let killswitch_trips = if cfg.pool_pnl_kill_switch_enabled {
-        let observations = read_closed_pool_pnl_observations(&cfg.sqlite_path);
         find_pool_pnl_kill_switch_trips(
-            &observations,
+            &closed_pool_observations,
             cfg.pool_pnl_kill_switch_min_closed_positions,
             cfg.pool_pnl_kill_switch_threshold_usd,
         )
@@ -4419,8 +4806,10 @@ fn tick(cfg: &config::Config, n: u64) {
     // arming the same observational cooldown set (distinct marker, its own
     // cooldown horizon — mirrors TS `runPoolPnlKillSwitch` consec arm).
     let consec_trips = if cfg.pool_pnl_kill_switch_max_consec_losses > 0 {
-        let observations = read_closed_pool_pnl_observations(&cfg.sqlite_path);
-        find_consecutive_loss_trips(&observations, cfg.pool_pnl_kill_switch_max_consec_losses)
+        find_consecutive_loss_trips(
+            &closed_pool_observations,
+            cfg.pool_pnl_kill_switch_max_consec_losses,
+        )
     } else {
         Vec::new()
     };
@@ -4519,10 +4908,7 @@ fn tick(cfg: &config::Config, n: u64) {
     // `feeIlRatioKnown` nor the accrual gate); outage → false, the same
     // fall-through TS reports below datapi. One distinct-pool query + one
     // HTTP per pool per tick; a pool absent from the map reads unknown.
-    let open_pools: Vec<String> = match rusqlite::Connection::open_with_flags(
-        Path::new(&cfg.sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let open_pools: Vec<String> = match open_read(&cfg.sqlite_path) {
         Ok(conn) => conn
             .prepare("SELECT DISTINCT pool_address FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL")
             .and_then(|mut stmt| {
@@ -4549,26 +4935,37 @@ fn tick(cfg: &config::Config, n: u64) {
     // tick's sample (warned) but keeps the pool's prior history.
     let mut chain_bin_steps: std::collections::HashMap<String, Option<i64>> =
         std::collections::HashMap::new();
+    // Network reads happen WITHOUT holding BIN_HISTORY; the mutex is taken
+    // only for the cheap local push/prune below. Closed pools are pruned from
+    // the map so it tracks only currently-open pools.
+    let open_pool_set: std::collections::HashSet<&str> =
+        open_pools.iter().map(String::as_str).collect();
+    let mut chain_samples: Vec<(String, Option<i32>)> = Vec::with_capacity(open_pools.len());
+    for p in &open_pools {
+        match rpc::get_lb_pair_state(&cfg.solana_rpc_url, p, Duration::from_secs(10)) {
+            Ok((id, bin_step)) => {
+                chain_bin_steps.insert(p.clone(), Some(i64::from(bin_step)));
+                chain_samples.push((p.clone(), Some(id)));
+            }
+            Err(e) => {
+                eprintln!("[prismd] lbPair read failed for {p}: {e} (ring keeps prior samples)");
+                chain_bin_steps.insert(p.clone(), None);
+                chain_samples.push((p.clone(), None));
+            }
+        }
+    }
     let bin_rings: std::collections::HashMap<String, Vec<i64>> = {
         let mut out = std::collections::HashMap::new();
         match BIN_HISTORY.lock() {
             Ok(mut history) => {
-                for p in &open_pools {
-                    match rpc::get_lb_pair_state(&cfg.solana_rpc_url, p, Duration::from_secs(10)) {
-                        Ok((id, bin_step)) => {
-                            push_bin_history(
-                                history.entry(p.clone()).or_default(),
-                                i64::from(id),
-                                bin_history_cap as usize,
-                            );
-                            chain_bin_steps.insert(p.clone(), Some(i64::from(bin_step)));
-                        }
-                        Err(e) => {
-                            eprintln!(
-                                "[prismd] lbPair read failed for {p}: {e} (ring keeps prior samples)"
-                            );
-                            chain_bin_steps.insert(p.clone(), None);
-                        }
+                history.retain(|pool, _| open_pool_set.contains(pool.as_str()));
+                for (p, sample) in &chain_samples {
+                    if let Some(id) = sample {
+                        push_bin_history(
+                            history.entry(p.clone()).or_default(),
+                            i64::from(*id),
+                            bin_history_cap as usize,
+                        );
                     }
                     if let Some(r) = history.get(p.as_str()) {
                         out.insert(p.clone(), r.clone());
@@ -5243,10 +5640,7 @@ fn evolve_shadow(cfg: &config::Config) {
     if st.outcome_count < cfg.evolution_interval {
         return;
     }
-    let conn = match rusqlite::Connection::open_with_flags(
-        std::path::Path::new(&cfg.sqlite_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
+    let conn = match open_read(&cfg.sqlite_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[prismd] evolve shadow: sqlite open failed: {e}");
@@ -5670,21 +6064,23 @@ mod datapi {
         timeout: Duration,
     ) -> Result<Option<PoolStats>, String> {
         let url = format!("{}/pools/{}", base_url.trim_end_matches('/'), pool_address);
+        let safe_url = crate::redact_url(&url);
         let client = crate::shared_http_client()?;
-        let res = client
+        let mut res = client
             .get(&url)
             .timeout(timeout)
             .send()
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| format!("{safe_url}: {}", e.without_url()))?;
         if !res.status().is_success() {
             if res.status().as_u16() == 429 {
                 // 429 text carries the rate-limit token so the retry leg
                 // pays the long base; other statuses fail immediately.
-                return Err(format!("{url}: rate limit 429"));
+                return Err(format!("{safe_url}: rate limit 429"));
             }
             return Ok(None);
         }
-        let body = res.text().map_err(|e| format!("{url}: body: {e}"))?;
+        let body = crate::read_bounded_body(&mut res, crate::MAX_HTTP_BODY_BYTES)
+            .map_err(|e| format!("{safe_url}: {e}"))?;
         Ok(parse_pool_stats(&body, pool_address))
     }
 }
@@ -5832,6 +6228,8 @@ fn main() {
                         Ok(s) => s,
                         Err(_) => continue,
                     };
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                     // ponytail: fixed 8KB peek, no httparse dep — path match only.
                     let mut buf = [0u8; 8192];
                     #[allow(clippy::needless_borrow)]
@@ -6407,9 +6805,10 @@ mod discovery {
         requested_page: Option<i64>,
         page_size: i64,
     ) -> Result<Vec<DiscoveredPool>, String> {
+        let safe_url = crate::redact_url(url);
         let Some((total, pages, current, response_page_size, data)) = envelope_parts(v) else {
             return Err(format!(
-                "Meteora API returned non-envelope payload ({}) from {url}",
+                "Meteora API returned non-envelope payload ({}) from {safe_url}",
                 describe(v)
             ));
         };
@@ -6422,7 +6821,7 @@ mod discovery {
             page_size,
         ) {
             return Err(format!(
-                "Meteora API returned malformed pagination metadata from {url}"
+                "Meteora API returned malformed pagination metadata from {safe_url}"
             ));
         }
         let valid: Vec<&Value> = data.iter().filter(|r| is_valid_pool_row(r)).collect();
@@ -7119,9 +7518,35 @@ mod paper_enter {
 /// itself, because native SOL is real capital).
 mod rpc {
     use serde_json::{json, Value};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
+
+    fn read_u64_le(data: &[u8], offset: usize) -> Result<u64, String> {
+        let end = offset
+            .checked_add(8)
+            .ok_or_else(|| "u64 offset overflow".to_string())?;
+        let slice = data
+            .get(offset..end)
+            .ok_or_else(|| format!("short buffer reading u64 at {offset}"))?;
+        let bytes: [u8; 8] = slice
+            .try_into()
+            .map_err(|_| format!("expected 8-byte slice at {offset}"))?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn read_i64_le(data: &[u8], offset: usize) -> Result<i64, String> {
+        let end = offset
+            .checked_add(8)
+            .ok_or_else(|| "i64 offset overflow".to_string())?;
+        let slice = data
+            .get(offset..end)
+            .ok_or_else(|| format!("short buffer reading i64 at {offset}"))?;
+        let bytes: [u8; 8] = slice
+            .try_into()
+            .map_err(|_| format!("expected 8-byte slice at {offset}"))?;
+        Ok(i64::from_le_bytes(bytes))
+    }
 
     /// Both token programs are enumerated by the wallet-valuation path (the
     /// tick reads legacy first, Token-2022 second — TS `readWalletHoldingsRaw`
@@ -7144,21 +7569,25 @@ mod rpc {
 
     fn post(url: &str, body: Value, timeout: Duration) -> Result<Value, String> {
         let client = crate::shared_http_client()?;
-        let res = client
+        let safe_url = crate::redact_url(url);
+        let mut res = client
             .post(url)
             .timeout(timeout)
             .json(&body)
             .send()
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| format!("{safe_url}: {}", e.without_url()))?;
         if !res.status().is_success() {
-            return Err(format!("{url}: HTTP {}", res.status().as_u16()));
+            return Err(format!("{safe_url}: HTTP {}", res.status().as_u16()));
         }
-        let text = res.text().map_err(|e| format!("{url}: body: {e}"))?;
-        let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("{url}: json: {e}"))?;
+        let text = crate::read_bounded_body(&mut res, crate::MAX_HTTP_BODY_BYTES)
+            .map_err(|e| format!("{safe_url}: {e}"))?;
+        let parsed: Value =
+            serde_json::from_str(&text).map_err(|e| format!("{safe_url}: json: {e}"))?;
         // An RPC-level error object is a failure even under HTTP 200 — this is
-        // how "Method not found" / rate-limit / bad-params arrive.
-        if let Some(err) = parsed.get("error") {
-            return Err(format!("{url}: rpc error: {err}"));
+        // how "Method not found" / rate-limit / bad-params arrive. A JSON-RPC
+        // `"error": null` is a success envelope, not an error.
+        if let Some(err) = parsed.get("error").filter(|err| !err.is_null()) {
+            return Err(format!("{safe_url}: rpc error: {err}"));
         }
         Ok(parsed)
     }
@@ -7171,14 +7600,19 @@ mod rpc {
             "jsonrpc": "2.0",
             "id": next_id(),
             "method": "getBalance",
-            "params": [pubkey],
+            "params": [pubkey, { "commitment": "confirmed" }],
         });
         let res = post(url, body, timeout)?;
         let value = res
             .get("result")
             .and_then(|r| r.get("value"))
             .and_then(Value::as_u64)
-            .ok_or_else(|| format!("{url}: getBalance: missing result.value"))?;
+            .ok_or_else(|| {
+                format!(
+                    "{}: getBalance: missing result.value",
+                    crate::redact_url(url)
+                )
+            })?;
         Ok(value)
     }
 
@@ -7264,16 +7698,17 @@ mod rpc {
         });
         let res = post(url, body, timeout)?;
         use base64::Engine as _;
+        let safe_url = crate::redact_url(url);
         let b64 = res
             .get("result")
             .and_then(|r| r.get("value"))
             .and_then(|v| v.get("data"))
             .and_then(|d| d.get(0))
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("{url}: getAccountInfo: missing data[0]"))?;
+            .ok_or_else(|| format!("{safe_url}: getAccountInfo: missing data[0]"))?;
         let data = base64::engine::general_purpose::STANDARD
             .decode(b64)
-            .map_err(|e| format!("{url}: base64: {e}"))?;
+            .map_err(|e| format!("{safe_url}: base64: {e}"))?;
         decode_active_slice(&data)
     }
 
@@ -7339,7 +7774,7 @@ mod rpc {
             ));
         }
         let size = payload / BIN_SLOT_SIZE;
-        let index = i64::from_le_bytes(data[8..16].try_into().expect("8-byte slice"));
+        let index = read_i64_le(data, 8)?;
         let mut slots = Vec::with_capacity(size);
         for k in 0..size {
             let base = BIN_ARRAY_BINS_OFFSET + k * BIN_SLOT_SIZE;
@@ -7347,14 +7782,10 @@ mod rpc {
                 .checked_mul(size as i64)
                 .and_then(|lower| lower.checked_add(k as i64))
                 .ok_or_else(|| "bin id overflow".to_string())?;
-            let liq_lo =
-                u64::from_le_bytes(data[base + 32..base + 40].try_into().expect("8-byte slice"));
-            let liq_hi =
-                u64::from_le_bytes(data[base + 40..base + 48].try_into().expect("8-byte slice"));
-            let reserve_x =
-                u64::from_le_bytes(data[base..base + 8].try_into().expect("8-byte slice"));
-            let reserve_y =
-                u64::from_le_bytes(data[base + 8..base + 16].try_into().expect("8-byte slice"));
+            let liq_lo = read_u64_le(data, base + 32)?;
+            let liq_hi = read_u64_le(data, base + 40)?;
+            let reserve_x = read_u64_le(data, base)?;
+            let reserve_y = read_u64_le(data, base + 8)?;
             slots.push(BinSlot {
                 bin_id,
                 reserve_x,
@@ -7471,10 +7902,10 @@ mod rpc {
         if data.len() < BIN_MIN_FIELDS_END {
             return Err(format!("bin slot too short: {} bytes", data.len()));
         }
-        let reserve_x = u64::from_le_bytes(data[0..8].try_into().expect("8-byte slice"));
-        let reserve_y = u64::from_le_bytes(data[8..16].try_into().expect("8-byte slice"));
-        let liq_lo = u64::from_le_bytes(data[32..40].try_into().expect("8-byte slice"));
-        let liq_hi = u64::from_le_bytes(data[40..48].try_into().expect("8-byte slice"));
+        let reserve_x = read_u64_le(data, 0)?;
+        let reserve_y = read_u64_le(data, 8)?;
+        let liq_lo = read_u64_le(data, 32)?;
+        let liq_hi = read_u64_le(data, 40)?;
         Ok(BinSlot {
             bin_id,
             reserve_x,
@@ -7607,14 +8038,15 @@ mod rpc {
             }],
         });
         let res = post(url, body, timeout)?;
+        let safe_url = crate::redact_url(url);
         let values = res
             .get("result")
             .and_then(|r| r.get("value"))
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("{url}: getMultipleAccounts: missing result.value"))?;
+            .ok_or_else(|| format!("{safe_url}: getMultipleAccounts: missing result.value"))?;
         if values.len() != keys.len() {
             return Err(format!(
-                "{url}: getMultipleAccounts returned {} accounts for {} keys",
+                "{safe_url}: getMultipleAccounts returned {} accounts for {} keys",
                 values.len(),
                 keys.len()
             ));
@@ -7629,10 +8061,10 @@ mod rpc {
                 .get("data")
                 .and_then(|d| d.get(0))
                 .and_then(Value::as_str)
-                .ok_or_else(|| format!("{url}: getMultipleAccounts: missing data[0]"))?;
+                .ok_or_else(|| format!("{safe_url}: getMultipleAccounts: missing data[0]"))?;
             let raw = base64::engine::general_purpose::STANDARD
                 .decode(b64)
-                .map_err(|e| format!("{url}: base64: {e}"))?;
+                .map_err(|e| format!("{safe_url}: base64: {e}"))?;
             out.push(Some(raw));
         }
         Ok(out)
@@ -7893,7 +8325,7 @@ mod rpc {
         Ok(DecodedTokenAccount {
             mint: crate::base58_encode(&data[0..32]),
             owner: crate::base58_encode(&data[32..64]),
-            amount_atomic: u64::from_le_bytes(data[64..72].try_into().expect("8-byte slice")),
+            amount_atomic: read_u64_le(data, 64)?,
         })
     }
 
@@ -7933,16 +8365,21 @@ mod rpc {
         if mints.is_empty() {
             return Ok(());
         }
+        let safe_url = crate::redact_url(url);
         let values =
             get_multiple_accounts_slices(url, mints, SPL_MINT_DECIMALS_OFFSET, 1, timeout)?;
         for (mint, value) in mints.iter().zip(values) {
             let Some(bytes) = value else {
-                return Err(format!("{url}: mint decimals unavailable for {mint}"));
+                return Err(format!("{safe_url}: mint decimals unavailable for {mint}"));
             };
             let decimals = match bytes.len() {
                 1 => bytes[0],
-                len if len >= SPL_MINT_DECIMALS_OFFSET + 1 => bytes[SPL_MINT_DECIMALS_OFFSET],
-                _ => return Err(format!("{url}: mint decimals slice malformed for {mint}")),
+                len if len > SPL_MINT_DECIMALS_OFFSET => bytes[SPL_MINT_DECIMALS_OFFSET],
+                _ => {
+                    return Err(format!(
+                        "{safe_url}: mint decimals slice malformed for {mint}"
+                    ))
+                }
             };
             store_mint_decimals(mint, decimals);
         }
@@ -7973,6 +8410,7 @@ mod rpc {
                 { "programId": program_id },
                 {
                     "encoding": "base64",
+                    "commitment": "confirmed",
                     "dataSlice": {
                         "offset": TOKEN_ACCOUNT_SLICE_OFFSET,
                         "length": TOKEN_ACCOUNT_SLICE_LEN,
@@ -7981,11 +8419,12 @@ mod rpc {
             ],
         });
         let res = post(url, body, timeout)?;
+        let safe_url = crate::redact_url(url);
         let accounts = res
             .get("result")
             .and_then(|r| r.get("value"))
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("{url}: getTokenAccountsByOwner: missing result.value"))?;
+            .ok_or_else(|| format!("{safe_url}: getTokenAccountsByOwner: missing result.value"))?;
         let mut raw: Vec<(String, u64)> = Vec::new();
         for account in accounts {
             let Some(acct) = account.get("account") else {
@@ -8017,23 +8456,26 @@ mod rpc {
         if raw.is_empty() {
             return Ok(Vec::new());
         }
+        let mut missing_seen: HashSet<String> = HashSet::new();
         let mut missing: Vec<String> = Vec::new();
         for (mint, _) in &raw {
-            if cached_mint_decimals(mint).is_none() && !missing.contains(mint) {
+            if cached_mint_decimals(mint).is_none() && missing_seen.insert(mint.clone()) {
                 missing.push(mint.clone());
             }
         }
         fetch_mint_decimals(url, &missing, timeout)?;
         let mut out: Vec<Holding> = Vec::new();
+        let mut out_index: HashMap<String, usize> = HashMap::new();
         for (mint, amount_atomic) in raw {
             let Some(decimals) = cached_mint_decimals(&mint) else {
-                return Err(format!("{url}: mint decimals unavailable for {mint}"));
+                return Err(format!("{safe_url}: mint decimals unavailable for {mint}"));
             };
-            if let Some(existing) = out.iter_mut().find(|h| h.mint == mint) {
-                existing.amount_atomic = existing
+            if let Some(&idx) = out_index.get(&mint) {
+                out[idx].amount_atomic = out[idx]
                     .amount_atomic
                     .saturating_add(u128::from(amount_atomic));
             } else {
+                out_index.insert(mint.clone(), out.len());
                 out.push(Holding {
                     mint,
                     amount_atomic: u128::from(amount_atomic),
@@ -8074,16 +8516,20 @@ mod rpc {
     /// `post`: unit tests reach a working Client without going through main().
     pub fn get_json(url: &str, timeout: Duration, api_key: Option<&str>) -> Result<Value, String> {
         let client = crate::shared_http_client()?;
+        let safe_url = crate::redact_url(url);
         let mut req = client.get(url).timeout(timeout);
         if let Some(k) = api_key {
             req = req.header("x-api-key", k);
         }
-        let res = req.send().map_err(|e| format!("{url}: {e}"))?;
+        let mut res = req
+            .send()
+            .map_err(|e| format!("{safe_url}: {}", e.without_url()))?;
         if !res.status().is_success() {
-            return Err(format!("{url}: HTTP {}", res.status().as_u16()));
+            return Err(format!("{safe_url}: HTTP {}", res.status().as_u16()));
         }
-        let text = res.text().map_err(|e| format!("{url}: body: {e}"))?;
-        serde_json::from_str(&text).map_err(|e| format!("{url}: json: {e}"))
+        let text = crate::read_bounded_body(&mut res, crate::MAX_HTTP_BODY_BYTES)
+            .map_err(|e| format!("{safe_url}: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| format!("{safe_url}: json: {e}"))
     }
 
     /// Mint → USD for the requested mints via Jupiter price v3. Mirrors
@@ -8094,7 +8540,13 @@ mod rpc {
     /// returns an EMPTY map, which the TS-faithful valuation turns into
     /// skip-everything (wallet reads measured $0 → entries pause; EXITs stay
     /// free), exactly like TS's `Effect.catch(() => ({}))`.
-    pub fn get_jupiter_prices(
+    /// Jupiter Price v3 caps a single `ids` query at 50 mints; batch requests
+    /// in chunks of ≤50 and merge the priced results.
+    const JUPITER_PRICE_BATCH_MAX: usize = 50;
+
+    pub(crate) fn get_jupiter_prices_from(
+        primary_base: &str,
+        lite_base: &str,
         api_key: &str,
         mints: &[String],
         timeout: Duration,
@@ -8102,32 +8554,46 @@ mod rpc {
         if mints.is_empty() {
             return HashMap::new();
         }
-        let ids = mints.join(",");
         let key = (!api_key.is_empty()).then_some(api_key);
-        match get_json(
-            &format!("https://api.jup.ag/price/v3?ids={ids}"),
-            timeout,
-            key,
-        ) {
-            Ok(v) => {
-                let priced = parse_jupiter_prices(&v, mints);
-                if !priced.is_empty() {
-                    return priced;
+        let mut out = HashMap::new();
+        for batch in mints.chunks(JUPITER_PRICE_BATCH_MAX) {
+            let ids = batch.join(",");
+            let primary_url = format!("{primary_base}?ids={ids}");
+            match get_json(&primary_url, timeout, key) {
+                Ok(v) => {
+                    let priced = parse_jupiter_prices(&v, batch);
+                    if !priced.is_empty() {
+                        out.extend(priced);
+                        continue;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[prismd] jupiter primary price read failed: {e} (trying lite)")
                 }
             }
-            Err(e) => eprintln!("[prismd] jupiter primary price read failed: {e} (trying lite)"),
-        }
-        match get_json(
-            &format!("https://lite-api.jup.ag/price/v3?ids={ids}"),
-            timeout,
-            None,
-        ) {
-            Ok(v) => parse_jupiter_prices(&v, mints),
-            Err(e) => {
-                eprintln!("[prismd] jupiter lite price read failed: {e} (unpriced mints skip)");
-                HashMap::new()
+            let lite_url = format!("{lite_base}?ids={ids}");
+            match get_json(&lite_url, timeout, None) {
+                Ok(v) => out.extend(parse_jupiter_prices(&v, batch)),
+                Err(e) => {
+                    eprintln!("[prismd] jupiter lite price read failed: {e} (unpriced mints skip)")
+                }
             }
         }
+        out
+    }
+
+    pub fn get_jupiter_prices(
+        api_key: &str,
+        mints: &[String],
+        timeout: Duration,
+    ) -> HashMap<String, f64> {
+        get_jupiter_prices_from(
+            "https://api.jup.ag/price/v3",
+            "https://lite-api.jup.ag/price/v3",
+            api_key,
+            mints,
+            timeout,
+        )
     }
 }
 
@@ -12163,6 +12629,7 @@ mod tests {
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let (headers, body) = http_read_request(&mut stream);
                             requests_thread
@@ -12402,7 +12869,7 @@ mod tests {
         assert_eq!(mint.len(), 32);
         assert_eq!(owner.len(), 32);
         let amount: u64 = 123_456_789;
-        let mut full = vec![0u8; 165];
+        let mut full = [0u8; 165];
         full[0..32].copy_from_slice(&mint);
         full[32..64].copy_from_slice(&owner);
         full[64..72].copy_from_slice(&amount.to_le_bytes());
@@ -12456,6 +12923,7 @@ mod tests {
             let result = match req["method"].as_str().expect("method") {
                 "getTokenAccountsByOwner" => {
                     assert_eq!(req["params"][2]["encoding"], "base64");
+                    assert_eq!(req["params"][2]["commitment"], "confirmed");
                     assert_eq!(req["params"][2]["dataSlice"]["offset"], 0);
                     assert_eq!(req["params"][2]["dataSlice"]["length"], 72);
                     assert!(!body.contains("jsonParsed"));
@@ -12512,6 +12980,359 @@ mod tests {
             "token accounts + mint decimals batch"
         );
         mint_decimals_cache_clear_for_test();
+    }
+
+    // ── Rust host hardening: SQLite policy, redaction, wire caps ─────────
+
+    fn unique_temp_path(stem: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("{stem}-{}-{nanos}.db", std::process::id()))
+    }
+
+    #[test]
+    fn sqlite_open_policy_pragmas_and_permissions() {
+        let path = unique_temp_path("prismd-sqlite-policy");
+        let parent = path.parent().expect("temp parent").to_path_buf();
+        // Use a private nested dir to exercise the 0700 parent harden.
+        let dir = parent.join(format!(
+            "prismd-sqlite-policy-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create private dir");
+        let db = dir.join("policy.db");
+        let db_str = db.to_str().expect("utf8 path").to_string();
+
+        let writer = open_write(&db_str).expect("open write");
+        let busy: i64 = writer
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("busy_timeout");
+        assert_eq!(busy, 5000);
+        let temp_store: i64 = writer
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .expect("temp_store");
+        assert_eq!(temp_store, 2, "PRAGMA temp_store = MEMORY (2)");
+        let journal_mode: String = writer
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .expect("journal_mode");
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        let synchronous: i64 = writer
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .expect("synchronous");
+        assert_eq!(synchronous, 1, "PRAGMA synchronous = NORMAL (1)");
+        let journal_limit: i64 = writer
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .expect("journal_size_limit");
+        assert_eq!(journal_limit, 67_108_864);
+        let autocheckpoint: i64 = writer
+            .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+            .expect("wal_autocheckpoint");
+        assert_eq!(autocheckpoint, 4000);
+        writer
+            .execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")
+            .expect("write to force WAL/SHM creation");
+        drop(writer);
+
+        let reader = open_read(&db_str).expect("open read");
+        let read_busy: i64 = reader
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("read busy_timeout");
+        assert_eq!(read_busy, 5000);
+        let read_temp: i64 = reader
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .expect("read temp_store");
+        assert_eq!(read_temp, 2);
+        let n: i64 = reader
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .expect("read count");
+        assert_eq!(n, 1);
+        drop(reader);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let mut os = db.as_os_str().to_os_string();
+                os.push(suffix);
+                let p = std::path::PathBuf::from(os);
+                if p.exists() {
+                    let mode = std::fs::metadata(&p)
+                        .expect("metadata")
+                        .permissions()
+                        .mode()
+                        & 0o777;
+                    assert_eq!(mode, 0o600, "{} must be 0600, got {mode:o}", p.display());
+                }
+            }
+            let dir_mode = std::fs::metadata(&dir)
+                .expect("dir metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "parent dir must be 0700, got {dir_mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_wal_allows_concurrent_reader_while_writer_transaction_open() {
+        let dir = std::env::temp_dir().join(format!(
+            "prismd-wal-concurrent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let db = dir.join("concurrent.db");
+        let db_str = db.to_str().expect("utf8").to_string();
+        let writer = open_write(&db_str).expect("open writer");
+        writer
+            .execute_batch(
+                "CREATE TABLE positions (id TEXT); INSERT INTO positions VALUES ('committed');",
+            )
+            .expect("seed");
+        writer
+            .execute_batch("BEGIN IMMEDIATE; INSERT INTO positions VALUES ('uncommitted');")
+            .expect("hold write txn");
+        let reader_path = db_str.clone();
+        let count = std::thread::spawn(move || -> Result<i64, String> {
+            let reader = crate::open_read(&reader_path).map_err(|e| e.to_string())?;
+            reader
+                .query_row("SELECT COUNT(*) FROM positions", [], |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())
+        })
+        .join()
+        .expect("reader thread");
+        assert_eq!(count.expect("WAL reader succeeds under writer lock"), 1);
+        writer.execute_batch("ROLLBACK").expect("rollback");
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shadow_log_retention_prunes_old_rows_and_caps_max_rows() {
+        let path = unique_temp_path("prismd-shadow-retention");
+        let path_str = path.to_str().expect("utf8").to_string();
+        write_shadow_observation(&path_str, 1, "seed");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("open scratch");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            conn.execute(
+                "INSERT INTO prismd_shadow_log (tick, decision, created_at) VALUES (0, 'ancient', ?1)",
+                rusqlite::params![now.saturating_sub(SHADOW_LOG_RETENTION_MS + 86_400_000)],
+            )
+            .expect("seed ancient row");
+        }
+        write_shadow_observation(&path_str, 2, "fresh");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("reopen");
+            let ancient: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM prismd_shadow_log WHERE decision = 'ancient'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("count ancient");
+            assert_eq!(ancient, 0, "14d retention must prune ancient rows");
+            let total: i64 = conn
+                .query_row("SELECT COUNT(*) FROM prismd_shadow_log", [], |r| r.get(0))
+                .expect("count");
+            assert_eq!(total, 2);
+        }
+        // Cap rows: seed 50_005 rows then one write leaves exactly 50_000.
+        {
+            let mut conn = rusqlite::Connection::open(&path).expect("reopen");
+            let tx = conn.transaction().expect("tx");
+            tx.execute("DELETE FROM prismd_shadow_log", [])
+                .expect("clear");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            {
+                let mut stmt = tx
+                    .prepare("INSERT INTO prismd_shadow_log (tick, decision, created_at) VALUES (?1, 'bulk', ?2)")
+                    .expect("prepare");
+                for i in 0..50_005i64 {
+                    stmt.execute(rusqlite::params![i, now])
+                        .expect("bulk insert");
+                }
+            }
+            tx.commit().expect("commit seed");
+        }
+        write_shadow_observation(&path_str, 999_999, "newest");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("reopen");
+            let total: i64 = conn
+                .query_row("SELECT COUNT(*) FROM prismd_shadow_log", [], |r| r.get(0))
+                .expect("count");
+            assert_eq!(total, 50_000, "max rows cap must hold after write");
+            let newest: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM prismd_shadow_log WHERE tick = 999999",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("count newest");
+            assert_eq!(newest, 1, "newest row survives pruning");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn redact_url_strips_userinfo_query_and_path_secrets() {
+        let helius = "https://mainnet.helius-rpc.com/?api-key=HELIUS-SECRET-VALUE";
+        let redacted = crate::redact_url(helius);
+        assert_eq!(redacted, "https://mainnet.helius-rpc.com/");
+        assert!(!redacted.contains("HELIUS-SECRET-VALUE"));
+        assert!(!redacted.contains("api-key"));
+
+        let userinfo = "https://user:USER-SECRET@rpc.example.com/v1/pools?token=QUERY-SECRET#frag";
+        let redacted = crate::redact_url(userinfo);
+        assert_eq!(redacted, "https://rpc.example.com/v1/pools");
+        for secret in ["USER-SECRET", "QUERY-SECRET", "token=", "frag"] {
+            assert!(!redacted.contains(secret), "{redacted} leaked {secret}");
+        }
+
+        let hex_path = "https://rpc.example.com/v1/0123456789abcdef0123456789abcdef";
+        let redacted = crate::redact_url(hex_path);
+        assert_eq!(redacted, "https://rpc.example.com/v1/[redacted]");
+        assert!(!redacted.contains("0123456789abcdef"));
+
+        let token_path = "https://rpc.example.com/api/AbCdEf1234567890AbCdEf1234567890/rest";
+        let redacted = crate::redact_url(token_path);
+        assert_eq!(redacted, "https://rpc.example.com/api/[redacted]");
+        assert!(!redacted.contains("AbCdEf"));
+
+        let opaque = crate::redact_url("not a url token=OPAQUE-SECRET");
+        assert_eq!(opaque, "[redacted-url]");
+        assert!(!opaque.contains("OPAQUE-SECRET"));
+
+        assert_eq!(crate::redact_url("https://x/pools"), "https://x/pools");
+    }
+
+    #[test]
+    fn error_strings_never_leak_url_secrets() {
+        let secret = "SUPER-SECRET-KEY-9876543210";
+        // Unreachable port to exercise reqwest's send error (which may carry URL).
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let unreachable = format!("http://user:{secret}@127.0.0.1:{port}/v1?api-key={secret}");
+        let err = rpc::get_json(&unreachable, Duration::from_millis(200), None)
+            .expect_err("connection refused");
+        assert!(!err.contains(secret), "send error leaked secret: {err}");
+        assert!(!err.contains("api-key"), "send error leaked query: {err}");
+
+        // HTTP error path against a stub.
+        let server = StubServer::start(|_headers, _body| {
+            http_response("429 Too Many Requests", "application/json", &[], b"{}")
+        });
+        let http_secret_url = format!(
+            "http://user:{secret}@127.0.0.1:{}/v1/{secret}?token={secret}",
+            server.url.rsplit(':').next().unwrap_or("0")
+        );
+        let err =
+            rpc::get_json(&http_secret_url, Duration::from_secs(5), None).expect_err("429 error");
+        assert!(!err.contains(secret), "http error leaked secret: {err}");
+        assert!(err.contains("[redacted]"), "path secret redacted: {err}");
+
+        // datapi error path.
+        let datapi_base = format!(
+            "http://user:{secret}@127.0.0.1:{}",
+            server.url.rsplit(':').next().unwrap_or("0")
+        );
+        let err = datapi::fetch_pool_stats_err(&datapi_base, "pool", Duration::from_secs(5))
+            .expect_err("429 error");
+        assert!(!err.contains(secret), "datapi error leaked secret: {err}");
+
+        // discovery parse error path.
+        let url = format!("https://user:{secret}@x.test/pools?api-key={secret}");
+        let err = discovery::parse_discovery_page(&serde_json::json!({"foo": 1}), &url, None, 1000)
+            .expect_err("non-envelope");
+        assert!(
+            !err.contains(secret),
+            "discovery error leaked secret: {err}"
+        );
+        assert!(err.contains("https://x.test/pools"), "{err}");
+    }
+
+    #[test]
+    fn rpc_balance_commitment_and_null_error_are_accepted() {
+        let server = StubServer::start(|_headers, body| {
+            let req: serde_json::Value = serde_json::from_str(body).expect("rpc json");
+            assert_eq!(req["method"], "getBalance");
+            assert_eq!(req["params"][1]["commitment"], "confirmed");
+            let payload = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {"value": 42},
+                "error": null
+            })
+            .to_string();
+            http_response("200 OK", "application/json", &[], payload.as_bytes())
+        });
+        let lamports = rpc::get_balance_lamports(&server.url, "pubkey", Duration::from_secs(5))
+            .expect("error:null is a success envelope");
+        assert_eq!(lamports, 42);
+    }
+
+    #[test]
+    fn rpc_oversized_body_fails_closed() {
+        let server = StubServer::start(|_headers, _body| {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\nConnection: close\r\n\r\n{}"
+                .to_vec()
+        });
+        let err = rpc::get_json(&server.url, Duration::from_secs(5), None)
+            .expect_err("declared oversized body must fail closed");
+        assert!(err.contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn jupiter_prices_batch_at_most_50_mints_per_request() {
+        let mints: Vec<String> = (0..120).map(|i| format!("Mint{i}")).collect();
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = requests.clone();
+        let server = StubServer::start(move |headers, _body| {
+            let request_line = headers.lines().next().unwrap_or("").to_string();
+            seen.lock().unwrap().push(request_line.clone());
+            let ids = request_line
+                .split_once("ids=")
+                .map(|(_, rest)| rest.split_whitespace().next().unwrap_or(""))
+                .unwrap_or("");
+            let mut map = serde_json::Map::new();
+            for id in ids.split(',').filter(|s| !s.is_empty()) {
+                map.insert(id.to_string(), serde_json::json!({"usdPrice": 1.5}));
+            }
+            let body = serde_json::Value::Object(map).to_string();
+            http_response("200 OK", "application/json", &[], body.as_bytes())
+        });
+        let primary = format!("{}/price/v3", server.url);
+        let lite = format!("{}/lite/v3", server.url);
+        let prices =
+            rpc::get_jupiter_prices_from(&primary, &lite, "key", &mints, Duration::from_secs(5));
+        assert_eq!(prices.len(), 120, "all 120 mints priced across batches");
+        let lines = requests.lock().unwrap().clone();
+        assert_eq!(lines.len(), 3, "120 mints => 3 batches of <=50");
+        for line in lines {
+            let ids = line
+                .split_once("ids=")
+                .map(|(_, rest)| rest.split_whitespace().next().unwrap_or(""))
+                .unwrap_or("");
+            let count = ids.split(',').filter(|s| !s.is_empty()).count();
+            assert!(count <= 50, "batch sent {count} ids: {line}");
+        }
     }
 
     #[test]

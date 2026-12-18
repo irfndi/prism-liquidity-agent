@@ -35,9 +35,28 @@ import {
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
-import { paperCloseCostsUsd } from "../engine/fee-capture.js";
+import { paperCloseCostsUsd, stableDailyFeesUsd } from "../engine/fee-capture.js";
 import { USDC_MINT } from "../engine/constants.js";
-import { computeNetRealizedPnlUsd, hasMeasuredEntryOverhead } from "../engine/pnl.js";
+import {
+  computeNetRealizedPnlUsd,
+  hasMeasuredEntryOverhead,
+  scaleEntryLegsToAnchor,
+} from "../engine/pnl.js";
+import {
+  computeHedgedNetPnl,
+  computeTargetShortTokenQty,
+  createHedgeShadowState,
+  evaluateHedgeRebalance,
+  hedgeShadowActive,
+  type HedgeShadowConfig,
+  type HedgeShadowState,
+} from "../engine/hedge-model.js";
+import {
+  HOT_WINDOW_FRESH_STATS_MAX_AGE_MS,
+  hotWindowEmptyDepthBandReason,
+  needsHotWindowStatsRefresh,
+} from "../engine/hot-window.js";
+import { resolveUniversePageSize } from "../engine/market-gate.js";
 import {
   applyEntryPercentageCeiling,
   ledgerPricingUnresolved,
@@ -4361,6 +4380,388 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
       expect(runLeanNat(`K.next_oor_exit_count(${lb(isOor)}, ${v.existing}n)`)).toBe(
         BigInt(nextOorExitCount(v.trigger, v.existing)),
       );
+    }
+  });
+});
+
+// ── Shadow hedge (#493) formal kernels vs engine/hedge-model.ts ─────────────
+describeIf("lean parity shadow hedge #493", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  it("hedged_net_pnl_c matches computeHedgedNetPnl identity and fail-closed none", () => {
+    const optSignedArg = (value: number | null | undefined): string =>
+      value == null || !Number.isFinite(value) ? '"none"' : `${Math.round(value * 100)}n`;
+    const vectors = [
+      { lp: 12.34, hr: -2.5, hu: 1.25, fn: -0.75, hc: 0.42 },
+      { lp: -100, hr: 50, hu: -25, fn: 10, hc: 5 },
+      { lp: 0, hr: 0, hu: 0, fn: 0, hc: 0 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = computeHedgedNetPnl({
+        lpPnlUsd: v.lp,
+        hedgeRealizedPnlUsd: v.hr,
+        hedgeUnrealizedPnlUsd: v.hu,
+        fundingNetUsd: v.fn,
+        hedgeCostsUsd: v.hc,
+      });
+      expect(ts).not.toBeNull();
+      const lean = runLeanText(
+        `K.hedged_net_pnl_c(${optSignedArg(v.lp)}, ${optSignedArg(v.hr)}, ${optSignedArg(v.hu)}, ${optSignedArg(v.fn)}, ${optSignedArg(v.hc)})`,
+      );
+      expect(lean).toBe(String(Math.round((ts ?? 0) * 100)));
+    }
+    const full = [10, 2, -1, 0.5, 0.25] as const;
+    for (let missing = 0; missing < full.length; missing += 1) {
+      const values: Array<number | null> = full.map((value, index) =>
+        index === missing ? null : value,
+      );
+      const ts = computeHedgedNetPnl({
+        lpPnlUsd: values[0],
+        hedgeRealizedPnlUsd: values[1],
+        hedgeUnrealizedPnlUsd: values[2],
+        fundingNetUsd: values[3],
+        hedgeCostsUsd: values[4],
+      });
+      expect(ts).toBeNull();
+      const args = values.map((value) => optSignedArg(value)).join(", ");
+      expect(runLeanText(`K.hedged_net_pnl_c(${args})`)).toBe("none");
+    }
+    // Non-finite component also fails closed in both.
+    expect(
+      computeHedgedNetPnl({
+        lpPnlUsd: Number.NaN,
+        hedgeRealizedPnlUsd: 1,
+        hedgeUnrealizedPnlUsd: 1,
+        fundingNetUsd: 1,
+        hedgeCostsUsd: 1,
+      }),
+    ).toBeNull();
+    expect(runLeanText(`K.hedged_net_pnl_c("none", 100n, 100n, 100n, 100n)`)).toBe("none");
+  });
+
+  it("hedge_shadow_active is paper-only across all bool combinations", () => {
+    for (const enabled of [false, true]) {
+      for (const paper of [false, true]) {
+        expect(runLeanBool(`K.hedge_shadow_active(${boolLit(enabled)}, ${boolLit(paper)})`)).toBe(
+          hedgeShadowActive(enabled, paper),
+        );
+      }
+    }
+  });
+
+  it("target_short_qty_no_overhedge matches computeTargetShortTokenQty", () => {
+    const vectors = [
+      [10000, 0],
+      [10000, 2500],
+      [10000, 5000],
+      [10000, 7500],
+      [10000, 10000],
+      [10000, 15000],
+      [0, 5000],
+      [12345, 2500],
+      [10000, 3333],
+    ] as const;
+    for (const [qty, bps] of vectors) {
+      const ts = computeTargetShortTokenQty(qty, bps / 10_000);
+      const lean = Number(runLeanNat(`K.target_short_qty_no_overhedge(${qty}n, ${bps}n)`));
+      expect(lean).toBe(Math.floor(ts + 1e-9));
+      expect(lean).toBeLessThanOrEqual(qty);
+    }
+  });
+
+  it("hedge rebalance trigger/cost matches evaluateHedgeRebalance", () => {
+    const config: HedgeShadowConfig = {
+      hedgeRatio: 1,
+      rebalanceBandPct: 0.1,
+      fundingAprPct: 0,
+      feeBps: 4,
+      slippageBps: 5,
+      minNotionalUsd: 5,
+    };
+    const base = createHedgeShadowState({ positionId: "pos-1", mint: "mint-1", nowMs: 0 });
+    const openState: HedgeShadowState = {
+      ...base,
+      currentShortQty: 1000,
+      avgEntryPriceUsd: 1,
+      orderCount: 1,
+      tradedNotionalUsd: 1000,
+      maxShortNotionalUsd: 1000,
+      hedgeCostsUsd: 0,
+    };
+    const vectors = [
+      { target: 900, mark: 1, min: 5 }, // exactly at band: strict > holds
+      { target: 800, mark: 1, min: 5 }, // beyond band, cost 18 cents
+      { target: 800, mark: 1, min: 500 }, // min-notional blocks non-closing
+      { target: 0, mark: 1, min: 5000 }, // close-to-zero bypasses min notional
+      { target: 1500, mark: 2, min: 5 }, // increase leg, cost 90 cents
+    ] as const;
+    for (const v of vectors) {
+      const next = evaluateHedgeRebalance(openState, v.target, v.mark, {
+        ...config,
+        minNotionalUsd: v.min,
+      });
+      const triggered = next.orderCount > openState.orderCount;
+      const costCents = Math.round((next.hedgeCostsUsd - openState.hedgeCostsUsd) * 100);
+      const lean = runLeanText(
+        `K.hedge_rebalance_cost_and_trigger(${openState.currentShortQty}n, ${v.target}n, ${Math.round(v.mark * 100)}n, ${Math.round(config.rebalanceBandPct * 10_000)}n, ${config.feeBps}n, ${config.slippageBps}n, ${Math.round(v.min * 100)}n)`,
+      );
+      expect(lean).toBe(`${triggered}:${costCents}`);
+      if (triggered) {
+        expect(next.hedgeCostsUsd).toBeGreaterThan(openState.hedgeCostsUsd);
+      }
+    }
+  });
+});
+
+// ── #490/#491 merged invariants formal kernels vs real TS helpers ───────────
+const isPositiveFinite = (value: number): boolean => Number.isFinite(value) && value > 0;
+const isFiniteNonNegative = (value: number): boolean => Number.isFinite(value) && value >= 0;
+const finiteCents = (value: number): number =>
+  Number.isFinite(value) ? Math.round(value * 100) : 0;
+
+interface HotWindowDepthInput {
+  readonly entrySizeUsd: number;
+  readonly minPoolTvlUsd: number;
+  readonly maxPoolTvlUsd?: number | undefined;
+  readonly minSharePct: number;
+}
+
+function hotDepthLeanArgs(v: HotWindowDepthInput) {
+  const guardsOk =
+    isPositiveFinite(v.entrySizeUsd) &&
+    isPositiveFinite(v.minSharePct) &&
+    isFiniteNonNegative(v.minPoolTvlUsd);
+  const maxPresent = v.maxPoolTvlUsd !== undefined && Number.isFinite(v.maxPoolTvlUsd);
+  const entryC = finiteCents(v.entrySizeUsd);
+  const minC = finiteCents(v.minPoolTvlUsd);
+  const maxC = v.maxPoolTvlUsd === undefined ? 0 : finiteCents(v.maxPoolTvlUsd);
+  const shareBps = isPositiveFinite(v.minSharePct) ? Math.round(v.minSharePct * 10_000) : 0;
+  return { guardsOk, maxPresent, entryC, minC, maxC, shareBps };
+}
+
+interface UniversePageCase {
+  readonly active: number;
+  readonly configured?: number | undefined;
+  readonly requests?: number | undefined;
+}
+
+function tsResolveUniversePageSize(c: UniversePageCase): number {
+  if (c.configured !== undefined) {
+    return c.requests === undefined
+      ? resolveUniversePageSize(c.active, c.configured)
+      : resolveUniversePageSize(c.active, c.configured, c.requests);
+  }
+  return c.requests === undefined
+    ? resolveUniversePageSize(c.active, undefined)
+    : resolveUniversePageSize(c.active, undefined, c.requests);
+}
+
+function resolveUniverseLeanArgs(c: UniversePageCase) {
+  const configuredPositive = c.configured !== undefined && c.configured > 0;
+  const configuredFloor = configuredPositive ? Math.floor(c.configured ?? 0) : 0;
+  const expectedFloor = c.requests === undefined ? 1 : Math.max(0, Math.floor(c.requests));
+  const activeFloor = Math.max(0, Math.floor(c.active));
+  return { activeFloor, configuredPositive, configuredFloor, expectedFloor };
+}
+
+describeIf("lean parity #490/#491 merged invariants", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  it("ta_pnl_gate_min matches taExhaustionPnlGateSatisfied buffer semantics", () => {
+    const nets = [Number.NaN, Number.POSITIVE_INFINITY, -5, -0.01, 0, 0.49, 0.5, 1, 2.5] as const;
+    const buffers = [undefined, 0, -1, 0.5, 1.25, Number.NaN] as const;
+    for (const net of nets) {
+      for (const minNet of buffers) {
+        const ts =
+          minNet === undefined
+            ? taExhaustionPnlGateSatisfied(net)
+            : taExhaustionPnlGateSatisfied(net, minNet);
+        const known = Number.isFinite(net);
+        const neg = known && net < 0;
+        const mag = known ? Math.round(Math.abs(net) * 100) : 0;
+        const minC = Number.isFinite(minNet ?? 0)
+          ? Math.max(0, Math.round((minNet ?? 0) * 100))
+          : 0;
+        const lean = runLeanBool(
+          `K.ta_pnl_gate_min(${boolLit(known)}, ${boolLit(neg)}, ${mag}n, ${minC}n)`,
+        );
+        expect(lean).toBe(ts);
+      }
+    }
+  });
+
+  it("stable_daily_fees matches stableDailyFeesUsd over the six windows", () => {
+    const vectors: ReadonlyArray<{
+      readonly tvl: number;
+      readonly windows: Readonly<Record<string, number | null | undefined>>;
+    }> = [
+      {
+        tvl: 100_000,
+        windows: { "30m": 2, "1h": 1.5, "2h": 1.2, "4h": 1, "12h": 0.8, "24h": 0.5 },
+      },
+      { tvl: 50_000, windows: { "30m": 2, "24h": 0.25 } },
+      { tvl: 100_000, windows: { "1h": 3 } },
+      { tvl: 100_000, windows: { "12h": 0 } },
+      { tvl: 100_000, windows: { "30m": -1, "1h": Number.NaN, "2h": null } },
+      {
+        tvl: 100_000,
+        windows: {
+          "30m": 0.1,
+          "1h": 0.2,
+          "2h": 0.05,
+          "4h": 0.03,
+          "12h": 0.02,
+          "24h": 0.01,
+          extra: 99,
+        },
+      },
+      { tvl: 0, windows: { "1h": 1 } },
+      { tvl: -5, windows: { "1h": 1 } },
+      { tvl: Number.NaN, windows: { "1h": 1 } },
+    ];
+    const labels = ["30m", "1h", "2h", "4h", "12h", "24h"] as const;
+    const ratioArg = (value: number | null | undefined): string =>
+      value == null || !Number.isFinite(value) || value < 0
+        ? '"none"'
+        : `${Math.round(value * 100)}n`;
+    const tvlArg = (tvl: number): string =>
+      Number.isFinite(tvl) && tvl > 0 ? `${Math.round(tvl * 100)}n` : "0n";
+    for (const v of vectors) {
+      const ts = stableDailyFeesUsd(v.windows, v.tvl);
+      const args = labels.map((label) => ratioArg(v.windows[label])).join(", ");
+      const lean = runLeanText(`K.stable_daily_fees(${tvlArg(v.tvl)}, ${args})`);
+      expect(lean).toBe(ts === null ? "none" : String(Math.round(ts * 100)));
+    }
+  });
+
+  it("scale_entry_legs matches scaleEntryLegsToAnchor conservation + zero legs", () => {
+    const vectors = [
+      { x: 0, y: 500, anchor: 250 },
+      { x: 500, y: 0, anchor: 250 },
+      { x: 250, y: 250, anchor: 600 },
+      { x: 100, y: 300, anchor: 800 },
+      { x: 1000, y: 3000, anchor: 10000 },
+      { x: 10000, y: 20000, anchor: 60000 },
+      { x: 0, y: 0, anchor: 100 },
+      { x: 250, y: 250, anchor: 0 },
+    ] as const;
+    for (const v of vectors) {
+      const ts = scaleEntryLegsToAnchor({ xUsd: v.x / 100, yUsd: v.y / 100 }, v.anchor / 100);
+      const tsText =
+        ts.entryAmountXUsd === undefined || ts.entryAmountYUsd === undefined
+          ? "none"
+          : `${Math.round(ts.entryAmountXUsd * 100)}:${Math.round(ts.entryAmountYUsd * 100)}`;
+      const lean = runLeanText(`K.scale_entry_legs(${v.x}n, ${v.y}n, ${v.anchor}n)`);
+      expect(lean).toBe(tsText);
+      if (lean !== "none") {
+        const [sx, sy] = lean.split(":").map(Number);
+        expect((sx ?? 0) + (sy ?? 0)).toBe(v.anchor);
+        if (v.x === 0) expect(sx).toBe(0);
+        if (v.y === 0) expect(sy).toBe(0);
+      }
+    }
+  });
+
+  it("hot_window_depth_band_empty matches hotWindowEmptyDepthBandReason", () => {
+    const vectors: ReadonlyArray<HotWindowDepthInput> = [
+      { entrySizeUsd: 30, minPoolTvlUsd: 1000, minSharePct: 0.01 },
+      { entrySizeUsd: 30, minPoolTvlUsd: 5000, minSharePct: 0.01 },
+      { entrySizeUsd: 10, minPoolTvlUsd: 1000, minSharePct: 0.01 },
+      { entrySizeUsd: 5, minPoolTvlUsd: 100, maxPoolTvlUsd: 50, minSharePct: 0.01 },
+      { entrySizeUsd: 5, minPoolTvlUsd: 100, maxPoolTvlUsd: 150, minSharePct: 0.01 },
+      {
+        entrySizeUsd: 5,
+        minPoolTvlUsd: 100,
+        maxPoolTvlUsd: Number.NaN,
+        minSharePct: 0.01,
+      },
+      { entrySizeUsd: 5, minPoolTvlUsd: 100, maxPoolTvlUsd: -5, minSharePct: 0.01 },
+      { entrySizeUsd: 0, minPoolTvlUsd: 100, minSharePct: 0.01 },
+      { entrySizeUsd: 30, minPoolTvlUsd: 100, minSharePct: 0 },
+      { entrySizeUsd: 30, minPoolTvlUsd: -1, minSharePct: 0.01 },
+      { entrySizeUsd: Number.NaN, minPoolTvlUsd: 100, minSharePct: 0.01 },
+      {
+        entrySizeUsd: 30,
+        minPoolTvlUsd: 1000,
+        maxPoolTvlUsd: undefined,
+        minSharePct: 0.01,
+      },
+    ];
+    for (const v of vectors) {
+      const ts = hotWindowEmptyDepthBandReason(v);
+      const a = hotDepthLeanArgs(v);
+      const lean = runLeanBool(
+        `K.hot_window_depth_band_empty(${boolLit(a.guardsOk)}, ${boolLit(a.maxPresent)}, ${a.entryC}n, ${a.minC}n, ${a.maxC}n, ${a.shareBps}n)`,
+      );
+      expect(lean).toBe(ts !== null);
+    }
+  });
+
+  it("needs_hot_window_stats_refresh matches strict max-age and null semantics", () => {
+    const now = 1_000_000;
+    const cases: ReadonlyArray<{
+      readonly observed: number | null;
+      readonly maxAge?: number | undefined;
+    }> = [
+      { observed: null },
+      { observed: now - HOT_WINDOW_FRESH_STATS_MAX_AGE_MS - 1 },
+      { observed: now - HOT_WINDOW_FRESH_STATS_MAX_AGE_MS },
+      { observed: now - 60_000 },
+      { observed: now + 5_000 },
+      { observed: Number.NaN },
+      { observed: now - 501, maxAge: 500 },
+      { observed: now - 500, maxAge: 500 },
+    ];
+    for (const c of cases) {
+      const ts =
+        c.maxAge === undefined
+          ? needsHotWindowStatsRefresh(c.observed, now)
+          : needsHotWindowStatsRefresh(c.observed, now, c.maxAge);
+      const observed = c.observed;
+      const known = observed !== null && Number.isFinite(observed);
+      const observedNat = observed !== null && Number.isFinite(observed) ? Math.round(observed) : 0;
+      const maxAge = c.maxAge ?? HOT_WINDOW_FRESH_STATS_MAX_AGE_MS;
+      const lean = runLeanBool(
+        `K.needs_hot_window_stats_refresh(${boolLit(known)}, ${observedNat}n, ${now}n, ${maxAge}n)`,
+      );
+      expect(lean).toBe(ts);
+    }
+  });
+
+  it("resolve_universe_page_size matches resolveUniversePageSize within bounds", () => {
+    const cases: ReadonlyArray<UniversePageCase> = [
+      { active: 30 },
+      { active: 30, configured: 0 },
+      { active: 30, configured: 0.5 },
+      { active: 30, configured: 250 },
+      { active: 30, configured: 250.9 },
+      { active: 30, configured: 5000 },
+      { active: 30, configured: 250, requests: 7 },
+      { active: 40, requests: 3 },
+      { active: 30, requests: 7 },
+      { active: 100, requests: 7 },
+      { active: 200, requests: 7 },
+      { active: 300, requests: 7 },
+      { active: 500, requests: 7 },
+      { active: 60, requests: 9 },
+      { active: 0, requests: 0 },
+      { active: 0, requests: -2 },
+      { active: 30, configured: -5 },
+      { active: 100, configured: 100 },
+      { active: 200 },
+      { active: 500 },
+    ];
+    for (const c of cases) {
+      const ts = tsResolveUniversePageSize(c);
+      const a = resolveUniverseLeanArgs(c);
+      const lean = Number(
+        runLeanNat(
+          `K.resolve_universe_page_size(${a.activeFloor}n, ${boolLit(a.configuredPositive)}, ${a.configuredFloor}n, ${a.expectedFloor}n)`,
+        ),
+      );
+      expect(lean).toBe(ts);
+      expect(lean).toBeLessThanOrEqual(1000);
+      if (!a.configuredPositive) expect(lean).toBeGreaterThanOrEqual(100);
     }
   });
 });

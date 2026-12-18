@@ -1170,3 +1170,169 @@ def support_range_exit
 (SDK entry-range-guard margin) and `lower + upper + 1 ≤ maxWidth`. -/
 def support_range_width_ok (lower upper maxWidth : Nat) : Bool :=
   decide (2 ≤ lower) && decide (2 ≤ upper) && decide (lower + upper + 1 ≤ maxWidth)
+
+/-! ## Paper-only shadow hedge (#493)
+
+Ported from `engine/hedge-model.ts`: net-after-hedge identity over signed
+integer cents (Option = fail-closed unknown), paper-only activation gate,
+token-quantity short sizing (no over-hedge), and the rebalance
+trigger/cost pair. Quantities are integer token units and ratios are bps
+(10000 = 1.0); parity vectors use exact integer divisions. -/
+
+/-- Exact net-after-hedge identity:
+`lp + hedgeRealized + hedgeUnrealized + fundingNet - hedgeCosts`.
+Any missing/unknown component yields `none` (fail-closed). -/
+def hedged_net_pnl_c
+    (lp hedge_realized hedge_unrealized funding_net hedge_costs : Option Int) : Option Int :=
+  match lp, hedge_realized, hedge_unrealized, funding_net, hedge_costs with
+  | some lp, some hr, some hu, some fn, some hc => some (lp + hr + hu + fn - hc)
+  | _, _, _, _, _ => none
+
+/-- Paper-only shadow hedge gate (`hedgeShadowActive`): enabled AND paper;
+live mode is always false. -/
+def hedge_shadow_active (enabled paper_trading : Bool) : Bool :=
+  enabled && paper_trading
+
+/-- Target short quantity in integer token units (`computeTargetShortTokenQty`):
+ratio in bps [0, 10000]; invalid (>10000) or zero ratios/quantities fail
+closed to 0, and the result never exceeds the token-X quantity held. -/
+def target_short_qty_no_overhedge (token_x_qty ratio_bps : Nat) : Nat :=
+  if ratio_bps = 0 then 0
+  else if 10000 < ratio_bps then 0
+  else (token_x_qty * ratio_bps) / 10000
+
+/-- Natural absolute difference without truncation surprises. -/
+def nat_abs_diff (a b : Nat) : Nat :=
+  if a ≤ b then b - a else a - b
+
+/-- Relative short drift exceeds the band STRICTLY:
+`|current - target| / max(current, target) > band_bps / 10000`
+(cross-multiplied, exact in Nat; both flat is false). -/
+def hedge_drift_exceeds (current target band_bps : Nat) : Bool :=
+  let denom := max current target
+  if denom = 0 then false
+  else decide (band_bps * denom < nat_abs_diff current target * 10000)
+
+/-- Simulated rebalance cost in cents: `notional_c × (fee_bps + slip_bps) /
+10000`, floored by Nat division. -/
+def hedge_trade_cost_c (notional_c fee_bps slippage_bps : Nat) : Nat :=
+  (notional_c * (fee_bps + slippage_bps)) / 10000
+
+/-- Hedge rebalance trigger (`shouldTrade`): both flat → false; drift must
+strictly exceed the band; closing to zero (target = 0, current > 0) bypasses
+the min-notional floor; otherwise notional ≥ min_notional_c. -/
+def hedge_rebalance_trigger
+    (current target mark_c band_bps min_notional_c : Nat) : Bool :=
+  if current = 0 ∧ target = 0 then false
+  else if !(hedge_drift_exceeds current target band_bps) then false
+  else
+    let notional := nat_abs_diff current target * mark_c
+    if target = 0 ∧ 0 < current then true
+    else decide (min_notional_c ≤ notional)
+
+/-- Combined trigger + cost pair: `(trigger, cost_c)`, with cost 0 when no
+order triggers. -/
+def hedge_rebalance_cost_and_trigger
+    (current target mark_c band_bps fee_bps slippage_bps min_notional_c : Nat) :
+    Bool × Nat :=
+  let trigger := hedge_rebalance_trigger current target mark_c band_bps min_notional_c
+  let notional := nat_abs_diff current target * mark_c
+  (trigger, if trigger then hedge_trade_cost_c notional fee_bps slippage_bps else 0)
+
+/-! ## #490/#491 merged invariants: TA P&L buffer, stable fee windows,
+entry-leg anchor scaling, hot-window freshness/depth, universe page size -/
+
+/-- Legacy signed→loss projection used to relate `ta_pnl_gate_min` to
+`ta_pnl_gate` at zero buffer (negative zero encodes as loss 0). -/
+def ta_signed_loss_c (net_neg : Bool) (net_mag : Nat) : Nat :=
+  if net_neg && decide (0 < net_mag) then net_mag else 0
+
+/-- TA-exhaustion projected-P&L gate with a minimum-net buffer
+(`taExhaustionPnlGateSatisfied`): unknown fails closed; negative net fails
+closed; net magnitude ≥ min_buffer_c when non-negative passes. `net_neg`
+with magnitude 0 is zero (matches the legacy `-0 >= 0`). -/
+def ta_pnl_gate_min
+    (known net_neg : Bool) (net_mag min_buffer_c : Nat) : Bool :=
+  known && (!(net_neg && decide (0 < net_mag)) && decide (min_buffer_c ≤ net_mag))
+
+/-- Minimum over two optional daily-fee values; `none` is unusable. -/
+def option_min (a b : Option Nat) : Option Nat :=
+  match a, b with
+  | none, x => x
+  | x, none => x
+  | some x, some y => some (min x y)
+
+/-- One fee window normalized to daily cents: ratio in hundredths of a
+percent (`r = pct × 100`), TVL in cents, window day factor (48/24/12/6/2/1).
+Daily cents = `r × tvl_c × factor / 10000` (floored). -/
+def window_daily_c (tvl_c factor : Nat) : Option Nat → Option Nat
+  | none => none
+  | some r => some ((r * tvl_c * factor) / 10000)
+
+/-- Fold a window list taking the minimum usable daily cents. -/
+def stable_fold (tvl_c : Nat) : List (Nat × Option Nat) → Option Nat
+  | [] => none
+  | (factor, w) :: rest =>
+      option_min (window_daily_c tvl_c factor w) (stable_fold tvl_c rest)
+
+/-- Conservative daily fees (`stableDailyFeesUsd`): minimum across usable
+windows (30m,1h,2h,4h,12h,24h factors 48/24/12/6/2/1), `none` when TVL is
+non-positive or no window is usable. -/
+def stable_daily_fees
+    (tvl_c : Nat) (w30 w1h w2h w4h w12h w24h : Option Nat) : Option Nat :=
+  if tvl_c = 0 then none
+  else
+    stable_fold tvl_c
+      [(48, w30), (24, w1h), (12, w2h), (6, w4h), (2, w12h), (1, w24h)]
+
+/-- Entry-leg anchor scaling (`scaleEntryLegsToAnchor`) in whole cents:
+invalid anchor (0) or zero total legs fail closed (`none`); single-sided
+zero leg stays zero and the other leg carries the anchor; otherwise scale
+by floor and place the remainder on Y so the legs conserve the anchor. -/
+def scale_entry_legs (x_c y_c anchor_c : Nat) : Option (Nat × Nat) :=
+  let total := x_c + y_c
+  if anchor_c = 0 then none
+  else if total = 0 then none
+  else if x_c = 0 then some (0, anchor_c)
+  else if y_c = 0 then some (anchor_c, 0)
+  else
+    let sx := (x_c * anchor_c) / total
+    let sy := anchor_c - sx
+    some (sx, sy)
+
+/-- Empty hot-window depth band (`hotWindowEmptyDepthBandReason`):
+guards invalid (`false`) fail open to "not empty" as TS returns null;
+`entry / minSharePct < minPoolTvl` (cross-multiplied) OR finite
+maxPoolTvl < minPoolTvl makes the band mathematically empty. -/
+def hot_window_depth_band_empty
+    (guards_ok max_pool_present : Bool)
+    (entry_c min_tvl_c max_tvl_c : Int) (share_bps : Nat) : Bool :=
+  if !guards_ok then false
+  else if entry_c * 10000 < min_tvl_c * (Int.ofNat share_bps) then true
+  else if max_pool_present then
+    if max_tvl_c < min_tvl_c then true else false
+  else false
+
+/-- Hot-window reused stats freshness (`needsHotWindowStatsRefresh`):
+strict `observed + maxAge < now`; null/non-finite observed (`false`) never
+refreshes. -/
+def needs_hot_window_stats_refresh
+    (observed_known : Bool) (observed_at now max_age : Nat) : Bool :=
+  observed_known && decide (observed_at + max_age < now)
+
+/-- Ceiling division for positive divisors. -/
+def ceil_div (a b : Nat) : Nat := (a + b - 1) / b
+
+/-- Universe fetch page size (`resolveUniversePageSize`): a positive
+configured override floors/caps to [1, 1000]; otherwise derive from the
+active set (~3× slots, min 150), divide by expected page requests and clamp
+to the per-page depth floor [100, 1000]. -/
+def resolve_universe_page_size
+    (active_floor : Nat) (configured_positive : Bool) (configured_floor : Nat)
+    (expected_requests_floor : Nat) : Nat :=
+  if configured_positive then
+    min 1000 (max 1 configured_floor)
+  else
+    let budget := max 150 (active_floor * 3)
+    let requests := max 1 expected_requests_floor
+    min 1000 (max 100 (ceil_div budget requests))

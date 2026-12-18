@@ -772,12 +772,12 @@ function validEntryLegs(
   return { xUsd, yUsd };
 }
 
-interface EntryLegsForMark {
+export interface EntryLegsForMark {
   readonly entryAmountXUsd?: number;
   readonly entryAmountYUsd?: number;
 }
 
-function scaleEntryLegsToAnchor(
+export function scaleEntryLegsToAnchor(
   legs: { readonly xUsd: number; readonly yUsd: number },
   anchorValueUsd: number,
 ): EntryLegsForMark {
