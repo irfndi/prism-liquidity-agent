@@ -24,8 +24,10 @@ import {
   type AdapterApi,
   type DbApi,
   type DecisionRecord,
+  type EntryPrepApi,
   type MeteoraDatapiApi,
 } from "../engine/services.js";
+import { EntryPrepError } from "../engine/errors.js";
 import type { SafetyPauseRecord } from "../engine/types.js";
 import {
   defaultAppConfig,
@@ -81,6 +83,7 @@ function makeLiveLayer(opts: {
   adapter: AdapterApi;
   configOverrides?: Partial<AppConfig>;
   datapi?: MeteoraDatapiApi;
+  entryPrep?: EntryPrepApi;
   stopLossPct?: number;
 }) {
   const config = defaultAppConfig({
@@ -131,7 +134,10 @@ function makeLiveLayer(opts: {
     }),
     AgentStateMutable().layer,
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
-    Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
+    Layer.succeed(
+      EntryPrepService,
+      opts.entryPrep ?? { prepareEntryTokens: () => Effect.succeed(undefined) },
+    ),
     Layer.succeed(MeteoraDatapiService, opts.datapi ?? { getPoolData: () => Effect.succeed(null) }),
     Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
     Layer.succeed(AlertService, {
@@ -512,6 +518,76 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
     const enterEvents = outcome.events.filter((e) => e.event === "ENTER");
     expect(enterEvents.length).toBeGreaterThanOrEqual(1);
     expect(enterEvents[0]!.positionPubKey).toBe(RESERVE_POS);
+  }, 25_000);
+
+  it("backs off an unfillable entry quote without arming the execution_failures pause", async () => {
+    // Field 2026-12-18: the SOL-funded live loop retried the same Cokh3 pool
+    // every cycle with `[SWAP_QUOTE_FAILED] Guaranteed output ... is below its
+    // deficit`; after 3 attempts it armed the execution_failures safety pause.
+    // A pre-chain funding failure must instead back the pool off (one attempt
+    // then [entry-backoff] suppression) and never count as an execution error.
+    const QUOTE_FAIL_POOL = "PoolDeepQuoteFail1111111111111111111111";
+    const QUOTE_FAIL_WALLET = "WalletDeepQuoteFail11111111111111111111111";
+    let prepCalls = 0;
+    const entryPrep: EntryPrepApi = {
+      prepareEntryTokens: () => {
+        prepCalls++;
+        return Effect.fail(
+          new EntryPrepError({
+            code: "SWAP_QUOTE_FAILED",
+            message:
+              "[SWAP_QUOTE_FAILED] Guaranteed output for SKHYhSjuRWHgikq8eRKbtBbpABgJSkd7ytQV14i9EQ3 is below its deficit",
+            poolAddress: QUOTE_FAIL_POOL,
+          }),
+        );
+      },
+    };
+    const adapter = makeLiveAdapter(
+      { [QUOTE_FAIL_POOL]: makePool({ address: QUOTE_FAIL_POOL }) },
+      { getWalletAddress: () => QUOTE_FAIL_WALLET },
+    );
+    const layer = makeLiveLayer({
+      adapter,
+      entryPrep,
+      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ address: QUOTE_FAIL_POOL })) },
+      configOverrides: {
+        watchlistPools: [QUOTE_FAIL_POOL],
+        autonomousTokenMode: "canary",
+        scanIntervalMs: 400,
+        maxEntrySizeUsd: 20,
+        maxConsecutiveExecutionFailures: 3,
+        maxOpenPositions: 5,
+        maxPositionsPerPool: 2,
+      },
+    });
+
+    const outcome = await runProgramWindow(layer, {
+      poolAddress: QUOTE_FAIL_POOL,
+      windowMs: 8_000,
+      cycles: 4,
+      safetyPauseWallet: QUOTE_FAIL_WALLET,
+    });
+
+    expect(prepCalls, "only the first cycle reaches entry prep; backoff stops retries").toBe(1);
+    expect(
+      outcome.decisions.some(
+        (d) =>
+          d.poolAddress === QUOTE_FAIL_POOL &&
+          d.action === "ENTER" &&
+          d.error?.includes("SWAP_QUOTE_FAILED") === true,
+      ),
+      "the first attempt records the quote failure",
+    ).toBe(true);
+    expect(
+      outcome.decisions.some(
+        (d) => d.poolAddress === QUOTE_FAIL_POOL && d.reasoning.includes("[entry-backoff]"),
+      ),
+      "later cycles are suppressed by the entry backoff gate",
+    ).toBe(true);
+    expect(
+      outcome.safetyPause,
+      "an unfillable swap quote is a funding-capacity condition, not an execution failure",
+    ).toBeNull();
   }, 25_000);
 });
 

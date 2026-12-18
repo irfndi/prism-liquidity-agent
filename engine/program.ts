@@ -437,7 +437,7 @@ import {
 import { createLogger } from "./logger.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "./wire-meter.js";
 import {
-  isInsufficientTokenBalanceError,
+  isEntryFundingConditionError,
   nextEntryFailureBackoff,
   type EntryFailureBackoff,
 } from "./entry-backoff.js";
@@ -6877,7 +6877,7 @@ function isCapacityExecutionFailure(
   solFunded: boolean,
   executionError: string | undefined,
 ): boolean {
-  return action === "ENTER" && solFunded && isInsufficientTokenBalanceError(executionError);
+  return action === "ENTER" && solFunded && isEntryFundingConditionError(executionError);
 }
 
 /** True when a fee claim carries a platform/operator split worth reporting. */
@@ -9467,7 +9467,7 @@ export const program = Effect.gen(function* () {
         yield* recordRedeploySkip(
           candidate,
           cycleId,
-          `[idle-redeploy] skipped — entry backoff active (insufficient token balance; retry in ${Math.ceil((redeployEntryBackoff.nextAttemptAt - Date.now()) / 60_000)} minutes)`,
+          `[idle-redeploy] skipped — entry backoff active (entry funding condition; retry in ${Math.ceil((redeployEntryBackoff.nextAttemptAt - Date.now()) / 60_000)} minutes)`,
           "[idle-redeploy] entry-failure backoff active",
         );
         return { verdict: "next" } as const;
@@ -10340,7 +10340,7 @@ export const program = Effect.gen(function* () {
   ): Effect.Effect<void, never> {
     const { candidate } = ctx;
     return Effect.gen(function* () {
-      if (isInsufficientTokenBalanceError(executionError)) {
+      if (isEntryFundingConditionError(executionError)) {
         const backoff = nextEntryFailureBackoff(entryFailureBackoff.get(candidate.poolAddress));
         entryFailureBackoff.set(candidate.poolAddress, backoff);
       } else if (executed) {
@@ -10377,7 +10377,7 @@ export const program = Effect.gen(function* () {
           idleCapitalUsd: ctx.idleCapitalUsd,
           paperTrading: config.paperTrading,
         });
-      } else if (!(solFundedEntryMode && isInsufficientTokenBalanceError(executionError))) {
+      } else if (!(solFundedEntryMode && isEntryFundingConditionError(executionError))) {
         // Issue #170: in SOL-funded mode a redeploy failing on a funding
         // condition is a wallet-capacity outcome — never arms the
         // execution_failures pause (plain live keeps its pause-breaker teeth).
@@ -17305,11 +17305,11 @@ export const program = Effect.gen(function* () {
               poolAddress,
               action: "ENTER",
               confidence: 0,
-              reasoning: `[entry-backoff] insufficient token balance; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes`,
+              reasoning: `[entry-backoff] entry funding condition; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes`,
               metrics,
               riskResult: {
                 approved: false,
-                reason: "Entry suppressed after insufficient token balance",
+                reason: "Entry suppressed after entry funding condition",
               },
               executed: false,
               paperTrading: config.paperTrading,
@@ -17318,7 +17318,7 @@ export const program = Effect.gen(function* () {
           yield* memory
             .upsert({
               category: "warning",
-              content: `Entry suppressed for ${poolAddress} after insufficient token balance; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes.`,
+              content: `Entry suppressed for ${poolAddress} after entry funding condition; retry in ${Math.ceil(retryAfterMs / 60_000)} minutes.`,
               poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
@@ -20355,10 +20355,10 @@ export const program = Effect.gen(function* () {
           yield* coolExitCandidate();
           function syncEntryPostExecution(): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
-              if (decision.action === "ENTER" && isInsufficientTokenBalanceError(executionError)) {
+              if (decision.action === "ENTER" && isEntryFundingConditionError(executionError)) {
                 const backoff = nextEntryFailureBackoff(entryFailureBackoff.get(poolAddress));
                 entryFailureBackoff.set(poolAddress, backoff);
-                logger.warn("Entry suppressed after insufficient token balance", {
+                logger.warn("Entry suppressed after entry funding condition", {
                   pool: poolAddress,
                   retryAfterMs: backoff.nextAttemptAt - Date.now(),
                   failures: backoff.failures,
