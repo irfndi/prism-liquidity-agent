@@ -1,6 +1,6 @@
 /** Stable EXIT taxonomy tags for ledger slicing. */
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { exitReasonTag, taggedExitReason } from "../engine/exit-reason.js";
 
 describe("exit reason taxonomy", () => {
@@ -19,8 +19,8 @@ describe("exit reason taxonomy", () => {
     expect(exitReasonTag("no match")).toBe("unknown");
   });
 
-  it("round-trips every well-formed tag through the ledger slicer", () => {
-    fc.assert(
+  it("round-trips every well-formed tag through the ledger slicer", async () => {
+    await fc.assert(
       fc.property(fc.stringMatching(/^[a-z][a-z0-9-]{0,20}$/), fc.string(), (tag, detail) => {
         // The tag is the FIRST bracket in the reason: a detail that itself
         // starts with `[something]` must never steal the slice.
@@ -30,7 +30,7 @@ describe("exit reason taxonomy", () => {
     );
   });
 
-  it("maps every legacy prefix to its tag regardless of the suffix", () => {
+  it("maps every legacy prefix to its tag regardless of the suffix", async () => {
     const legacy: ReadonlyArray<readonly [string, string]> = [
       ["High volatility", "volatility"],
       ["Trailing stop", "trailing-stop"],
@@ -41,7 +41,7 @@ describe("exit reason taxonomy", () => {
       ["Rotation:", "rotation"],
       ["W15 fast EXIT", "w15"],
     ];
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(...legacy),
         // No brackets: a bracket in the suffix would (correctly) win the slice.

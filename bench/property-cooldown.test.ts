@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   computeCooldownForExit,
   nextOorExitCount,
@@ -47,8 +47,8 @@ function floorApplies(config: ExitCooldownConfig, density: number | null): boole
 }
 
 describe("property: low-yield cooldown stays inside its configured band", () => {
-  it("returns the static duration unless the density band and floor are usable", () => {
-    fc.assert(
+  it("returns the static duration unless the density band and floor are usable", async () => {
+    await fc.assert(
       fc.property(configArb, densityArb, (config, density) => {
         const got = lowYield(config, density);
         expect(Number.isFinite(got)).toBe(true);
@@ -67,12 +67,12 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
     );
   });
 
-  it("is monotone non-increasing in measured fee density", () => {
+  it("is monotone non-increasing in measured fee density", async () => {
     const pair = fc.tuple(
       fc.double({ min: 0, max: 1, noNaN: true }),
       fc.double({ min: 0, max: 1, noNaN: true }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(configArb, pair, (config, [a, b]) => {
         const lo = Math.min(a, b);
         const hi = Math.max(a, b);
@@ -104,8 +104,8 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
     expect(lowYield(config, 0.004)).toBe(400);
   });
 
-  it("pins the band endpoints exactly", () => {
-    fc.assert(
+  it("pins the band endpoints exactly", async () => {
+    await fc.assert(
       fc.property(configArb, fc.double({ min: 0, max: 1, noNaN: true }), (config, d) => {
         if (!floorApplies(config, d)) return;
         if (d >= config.feeDensityHighPct) {
@@ -121,8 +121,8 @@ describe("property: low-yield cooldown stays inside its configured band", () => 
 });
 
 describe("property: OOR escalation is density-independent", () => {
-  it("uses the base duration until the exit count reaches the threshold, then repeats", () => {
-    fc.assert(
+  it("uses the base duration until the exit count reaches the threshold, then repeats", async () => {
+    await fc.assert(
       fc.property(
         configArb,
         fc.integer({ min: 0, max: 20 }),
@@ -147,8 +147,8 @@ describe("property: OOR escalation is density-independent", () => {
     );
   });
 
-  it("advances the persisted counter only for OOR exits", () => {
-    fc.assert(
+  it("advances the persisted counter only for OOR exits", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 1e6 }), (existing) => {
         expect(nextOorExitCount("oor", existing)).toBe(existing + 1);
         // INSERT OR REPLACE: a non-OOR writer that passed 0 would wipe the

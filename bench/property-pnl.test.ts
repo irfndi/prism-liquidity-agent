@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   applyCompoundToCostBasis,
   computeFeeAprPct,
@@ -18,8 +18,8 @@ const usd = (max = 1e9) => fc.double({ min: 0, max, noNaN: true });
 // ─── Realized PnL ────────────────────────────────────────────────────────────
 
 describe("property: computeRealizedPnlUsd", () => {
-  it("is the additive identity and never null for finite non-negative inputs", () => {
-    fc.assert(
+  it("is the additive identity and never null for finite non-negative inputs", async () => {
+    await fc.assert(
       fc.property(usd(), usd(), usd(), usd(), (withdrawn, fees, rewards, deposited) => {
         const realized = computeRealizedPnlUsd(withdrawn, fees, deposited, rewards);
         // Actual contract: this pure kernel ALWAYS returns a finite number.
@@ -33,8 +33,8 @@ describe("property: computeRealizedPnlUsd", () => {
     );
   });
 
-  it("is conserved whether fees are claimed pre-exit or swept at exit (no double counting)", () => {
-    fc.assert(
+  it("is conserved whether fees are claimed pre-exit or swept at exit (no double counting)", async () => {
+    await fc.assert(
       fc.property(usd(), usd(), usd(), usd(), (principal, fees, rewards, deposited) => {
         // Path A — fees claimed during the lifecycle: withdrawal is principal
         // only and prior-claimed fees carry the claimed amount.
@@ -59,8 +59,8 @@ describe("property: applyCompoundToCostBasis", () => {
     compoundedFeesUsd: usd(1e6),
   });
 
-  it("raises cost basis and current value by the exact same delta (gap preserved)", () => {
-    fc.assert(
+  it("raises cost basis and current value by the exact same delta (gap preserved)", async () => {
+    await fc.assert(
       fc.property(compoundArb, ({ depositedUsd, currentValueUsd, compoundedFeesUsd }) => {
         const after = applyCompoundToCostBasis({
           depositedUsd,
@@ -81,7 +81,7 @@ describe("property: applyCompoundToCostBasis", () => {
     );
   });
 
-  it("never decreases a tracked peak and never widens the trailing-stop distance", () => {
+  it("never decreases a tracked peak and never widens the trailing-stop distance", async () => {
     // Domain: highestValueUsd is a running peak, so it is at least the current
     // mark and the cost basis. Under that invariant a compound can only narrow
     // (or preserve) the highest−current distance, never widen it.
@@ -92,7 +92,7 @@ describe("property: applyCompoundToCostBasis", () => {
       peakHeadroom: usd(1e6),
       trackPeak: fc.boolean(),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, (v) => {
         const floor = Math.max(v.depositedUsd, v.currentValueUsd);
         const highestValueUsd = v.trackPeak ? floor + v.peakHeadroom : null;
@@ -127,7 +127,7 @@ describe("property: applyCompoundToCostBasis", () => {
 // ─── Fee APR purity ───────────────────────────────────────────────────────────
 
 describe("property: fee APR purity (rewards never leak into fee APR)", () => {
-  it("feeAprPct is identical across reward levels while rewards still flow into total PnL", () => {
+  it("feeAprPct is identical across reward levels while rewards still flow into total PnL", async () => {
     const arb = fc.record({
       depositedUsd: fc.double({ min: 1, max: 1e6, noNaN: true }),
       currentValueUsd: usd(1e6),
@@ -135,7 +135,7 @@ describe("property: fee APR purity (rewards never leak into fee APR)", () => {
       rewards: usd(1e6),
       ageMs: fc.double({ min: 1, max: 365 * DAY_MS, noNaN: true }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(arb, ({ depositedUsd, currentValueUsd, fees, rewards, ageMs }) => {
         // Pin the age exactly (openedAt 0, now = ageMs) so the analytics' internal
         // age (now − openedAt) equals the `ageMs` the standalone APR is fed — no
@@ -200,8 +200,8 @@ describe("property: computeHodlValueUsd", () => {
   const currentPrice = fc.double({ min: 0, max: 1000, noNaN: true });
   const scale = fc.double({ min: 0, max: 5, noNaN: true });
 
-  it("X leg scales linearly with the price ratio, Y leg is price-invariant, zero legs never throw", () => {
-    fc.assert(
+  it("X leg scales linearly with the price ratio, Y leg is price-invariant, zero legs never throw", async () => {
+    await fc.assert(
       fc.property(leg, leg, entryPrice, currentPrice, scale, (x, y, entry, current, k) => {
         const base = computeHodlValueUsd(x, y, entry, current);
         expect(base).not.toBeNull();
@@ -225,9 +225,9 @@ describe("property: computeHodlValueUsd", () => {
     );
   });
 
-  it("returns null for a non-positive entry price regardless of legs or current price", () => {
+  it("returns null for a non-positive entry price regardless of legs or current price", async () => {
     const nonPositiveEntry = fc.double({ min: -1e6, max: 0, noNaN: true });
-    fc.assert(
+    await fc.assert(
       fc.property(leg, leg, nonPositiveEntry, currentPrice, (x, y, entry, current) => {
         expect(computeHodlValueUsd(x, y, entry, current)).toBeNull();
       }),

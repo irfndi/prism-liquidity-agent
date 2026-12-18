@@ -7,7 +7,7 @@
  * behind an empty wizard default, or duplicating a managed key.
  */
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { envValues, mergeEnvContent, parseEnvLines } from "../cli/env-merge.js";
 
 const SEED = 20261214;
@@ -44,8 +44,8 @@ function countKeyLines(content: string, key: string): number {
 }
 
 describe("property: env-merge preserves user config and is idempotent", () => {
-  it("merging twice with the same managed template is idempotent", () => {
-    fc.assert(
+  it("merging twice with the same managed template is idempotent", async () => {
+    await fc.assert(
       fc.property(
         uniqueEntriesArb,
         uniqueEntriesArb,
@@ -63,8 +63,8 @@ describe("property: env-merge preserves user config and is idempotent", () => {
     );
   });
 
-  it("keeps every existing non-managed key and every comment line", () => {
-    fc.assert(
+  it("keeps every existing non-managed key and every comment line", async () => {
+    await fc.assert(
       fc.property(
         uniqueEntriesArb,
         uniqueEntriesArb,
@@ -89,8 +89,8 @@ describe("property: env-merge preserves user config and is idempotent", () => {
     );
   });
 
-  it("never wipes a non-empty user value with an empty managed default and never duplicates keys", () => {
-    fc.assert(
+  it("never wipes a non-empty user value with an empty managed default and never duplicates keys", async () => {
+    await fc.assert(
       fc.property(
         uniqueEntriesArb,
         uniqueEntriesArb.map((entries) =>

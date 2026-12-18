@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   applyDexscreenerMetadata,
   clearRaydiumCacheForTest,
@@ -609,8 +609,8 @@ describe("getRaydiumTopPools / getRaydiumPool (paced, cached, fail-open)", () =>
 });
 
 describe("deterministic parser fuzz", () => {
-  it("parseRaydiumPool never throws and preserves normalized invariants on arbitrary JSON-like input", () => {
-    fc.assert(
+  it("parseRaydiumPool never throws and preserves normalized invariants on arbitrary JSON-like input", async () => {
+    await fc.assert(
       fc.property(fc.anything(), (value) => {
         const parsed = parseRaydiumPool(value, FIXED_OBSERVED_AT);
         if (parsed === null) return;
@@ -637,8 +637,8 @@ describe("deterministic parser fuzz", () => {
     );
   });
 
-  it("response/metadata parsers never throw on arbitrary values", () => {
-    fc.assert(
+  it("response/metadata parsers never throw on arbitrary values", async () => {
+    await fc.assert(
       fc.property(fc.anything(), (value) => {
         expect(parseRaydiumPoolListResponse(value, FIXED_OBSERVED_AT)).toSatisfy(
           (result: ReadonlyArray<object> | null) => result === null || Array.isArray(result),

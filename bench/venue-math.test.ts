@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { VENUE_CAPABILITIES } from "../engine/venue.js";
 import type { VenueId } from "../engine/venue.js";
 import type { VenueRange } from "../engine/venue-model.js";
@@ -82,8 +82,8 @@ describe("constant-product LP share", () => {
     expect(tiny / 10 ** -309).toBeCloseTo(1, 5);
   });
 
-  it("property: share is always in [0, 1] or null with clamping", () => {
-    fc.assert(
+  it("property: share is always in [0, 1] or null with clamping", async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 10n ** 36n }),
         fc.bigInt({ min: 0n, max: 10n ** 36n }),
@@ -250,7 +250,7 @@ describe("constant-product LP valuation", () => {
     ).toBeNull();
   });
 
-  it("property: valuation is null or finite and strictly positive with share in [0,1]", () => {
+  it("property: valuation is null or finite and strictly positive with share in [0,1]", async () => {
     const inputArb = fc.record({
       lpAmountAtomic: fc.bigInt({ min: 1n, max: 10n ** 30n }),
       lpSupplyAtomic: fc.bigInt({ min: 1n, max: 10n ** 30n }),
@@ -261,7 +261,7 @@ describe("constant-product LP valuation", () => {
       priceXUsd: fc.double({ min: 1e-6, max: 1e6, noNaN: true, noDefaultInfinity: true }),
       priceYUsd: fc.double({ min: 1e-6, max: 1e6, noNaN: true, noDefaultInfinity: true }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(inputArb, (input) => {
         const valuation = valueConstantProductLpPosition(input);
         if (valuation === null) {
@@ -344,8 +344,8 @@ describe("tick price conversion", () => {
     }
   });
 
-  it("property: valid ticks round-trip within one tick", () => {
-    fc.assert(
+  it("property: valid ticks round-trip within one tick", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: -1_000_000, max: 1_000_000 }), (tick) => {
         const price = priceFromTick(tick);
         expect(price).not.toBeNull();
@@ -359,8 +359,8 @@ describe("tick price conversion", () => {
     );
   });
 
-  it("property: tickFromPrice yields null or an in-range integer for any positive price", () => {
-    fc.assert(
+  it("property: tickFromPrice yields null or an in-range integer for any positive price", async () => {
+    await fc.assert(
       fc.property(
         fc.double({
           min: Number.MIN_VALUE,
@@ -378,7 +378,7 @@ describe("tick price conversion", () => {
       ),
       { numRuns: NUM_RUNS },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.double({ min: -1e300, max: 0, noNaN: true }), (price) => {
         expect(tickFromPrice(price)).toBeNull();
       }),
@@ -407,8 +407,8 @@ describe("tick range membership", () => {
     expect(isTickInRange(0, -10, Number.POSITIVE_INFINITY)).toBe(false);
   });
 
-  it("property: membership matches lower <= tick < upper", () => {
-    fc.assert(
+  it("property: membership matches lower <= tick < upper", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: -1_000, max: 1_000 }),
         fc.integer({ min: -1_000, max: 1_000 }),
@@ -498,8 +498,8 @@ describe("tick spacing rounding and alignment", () => {
     expect(roundTickToSpacing(6755399441055745, 3)).toBe(6755399441055744);
   });
 
-  it("property: rounded ticks are spacing multiples within half a spacing", () => {
-    fc.assert(
+  it("property: rounded ticks are spacing multiples within half a spacing", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: -1_000_000, max: 1_000_000 }),
         fc.integer({ min: 1, max: 1_000 }),
@@ -590,8 +590,8 @@ describe("tick spacing rounding and alignment", () => {
     ).toBeNull();
   });
 
-  it("property: aligned ranges are valid spacing multiples containing the input", () => {
-    fc.assert(
+  it("property: aligned ranges are valid spacing multiples containing the input", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: -1_000_000, max: 1_000_000 }),
         fc.integer({ min: 0, max: 1_000_000 }),
@@ -628,8 +628,8 @@ describe("sqrtPriceX64 conversion", () => {
     expect(sqrtPriceX64ToNumber(1n << 3000n)).toBeNull();
   });
 
-  it("property: non-negative representable values convert to finite non-negative numbers", () => {
-    fc.assert(
+  it("property: non-negative representable values convert to finite non-negative numbers", async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 1n << 200n }), (sqrtPriceX64) => {
         const value = sqrtPriceX64ToNumber(sqrtPriceX64);
         expect(value).not.toBeNull();
@@ -639,7 +639,7 @@ describe("sqrtPriceX64 conversion", () => {
       }),
       { numRuns: NUM_RUNS },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.bigInt({ min: -(1n << 200n), max: -1n }), (sqrtPriceX64) => {
         expect(sqrtPriceX64ToNumber(sqrtPriceX64)).toBeNull();
       }),

@@ -5,7 +5,7 @@
  * config-driven with behavior-preserving defaults.
  */
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   computeBollingerPercentB,
   computeBollingerUpper,
@@ -394,8 +394,8 @@ describe("resolveTaExhaustionPolicy", () => {
 describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
   const usd = (max = 1e6) => fc.double({ min: 0, max, noNaN: true });
 
-  it("projection is income minus outgo under the zero-cost model", () => {
-    fc.assert(
+  it("projection is income minus outgo under the zero-cost model", async () => {
+    await fc.assert(
       fc.property(
         usd(),
         usd(),
@@ -430,8 +430,8 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
     );
   });
 
-  it("a loss never exits and a gain always exits through the TA path", () => {
-    fc.assert(
+  it("a loss never exits and a gain always exits through the TA path", async () => {
+    await fc.assert(
       fc.property(fc.double({ min: 0.01, max: 1e6, noNaN: true }), (magnitude) => {
         const loss = maybeTaExhaustionExit(exitInput({ netPnlUsd: -magnitude }));
         expect(loss).toBeNull();
@@ -442,8 +442,8 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
     );
   });
 
-  it("the profit-only P&L gate passes exactly when net >= 0", () => {
-    fc.assert(
+  it("the profit-only P&L gate passes exactly when net >= 0", async () => {
+    await fc.assert(
       fc.property(fc.double({ min: -1e6, max: 1e6, noNaN: true }), (net) => {
         const decision = maybeTaExhaustionExit(exitInput({ netPnlUsd: net }));
         expect(decision !== null).toBe(net >= 0);
@@ -452,8 +452,8 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
     );
   });
 
-  it("the hold floor passes exactly when age >= minHoldMs", () => {
-    fc.assert(
+  it("the hold floor passes exactly when age >= minHoldMs", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 10_000 }),
         fc.integer({ min: 0, max: 10_000 }),
