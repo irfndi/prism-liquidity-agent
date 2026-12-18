@@ -392,7 +392,7 @@ that profile vs the mass features above).
 | `ORCA_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
 | `ORCA_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
 | `ORCA_PAPER_POOLS` | `` | Optional comma-separated Orca Whirlpool pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the Orca API. |
-| `RAYDIUM_LIVE_ENABLED` | `false` | Raydium CLMM live-execution seam (adapter not wired into the scan loop; actions additionally require `PAPER_TRADING=false`, a wallet key, and an injected SDK port). Enabling this flag alone changes nothing — see `docs/raydium-live-clmm.md`. |
+| `RAYDIUM_LIVE_ENABLED` | `false` | Raydium CLMM live-execution seam (adapter not wired into the scan loop; actions additionally require `PAPER_TRADING=false`, a wallet key, and an injected SDK port). Raydium CLMM is `paper-only` in `engine/venues/registry.ts`, so config validation forces this flag off with a warning. Enabling it alone changes nothing — see `docs/raydium-live-clmm.md`. |
 
 
 ### Remaining keys (grouped completeness table)

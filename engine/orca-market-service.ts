@@ -350,25 +350,6 @@ const listRequestCache = new BoundedTtlCache<ReadonlyArray<OrcaPoolObservation> 
 );
 const dexRequestCache = new BoundedTtlCache<ReadonlyMap<string, DexPairMeta>>(100);
 
-export function clearOrcaCacheForTest(): void {
-  observationCache.clear();
-  listCache.clear();
-  poolRequestCache.clear();
-  listRequestCache.clear();
-  dexRequestCache.clear();
-  orcaBreaker.reset();
-  dexBreaker.reset();
-  orcaPacer.reset();
-  dexPacer.reset();
-}
-
-export function setOrcaRequestIntervalMsForTest(ms: number): void {
-  orcaPacer.intervalMs = ms;
-  orcaPacer.reset();
-  dexPacer.intervalMs = 0;
-  dexPacer.reset();
-}
-
 interface MutableOrcaRequestOptions {
   baseUrl?: string;
   fetchImpl?: FetchLike;
@@ -457,7 +438,7 @@ function sortObservations(
 }
 
 /** Fetch one Orca Whirlpool observation (read-only). Never throws. */
-export async function getOrcaObservation(
+async function getOrcaObservation(
   poolAddress: string,
   options: OrcaFetchOptions = {},
 ): Promise<OrcaPoolObservation | null> {
@@ -485,7 +466,7 @@ export async function getOrcaObservation(
 }
 
 /** Fetch top Orca observations sorted by fee APR desc. Never throws. */
-export async function getOrcaTopObservations(
+async function getOrcaTopObservations(
   limit: number,
   options: OrcaFetchOptions = {},
 ): Promise<ReadonlyArray<OrcaPoolObservation>> {

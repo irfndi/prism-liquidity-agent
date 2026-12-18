@@ -76,7 +76,7 @@ import {
 } from "./venue-execution.js";
 
 const logger = createLogger("venues/raydium-clmm-live");
-export const RAYDIUM_CLMM_VENUE_ID: VenueId = "raydium-clmm";
+const RAYDIUM_CLMM_VENUE_ID: VenueId = "raydium-clmm";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 
 // ─── SDK port (structural mirror of @raydium-io/raydium-sdk-v2 CLMM) ─────────

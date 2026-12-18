@@ -13,6 +13,7 @@
  * and deployments); cross-check them against the official docs before any
  * live transaction work.
  */
+import { VENUE_REGISTRY } from "./venues/registry.js";
 
 export type VenueId =
   | "meteora-dlmm"
@@ -71,8 +72,8 @@ export interface VenueCapabilities {
 
 const METEORA_DLMM: VenueCapabilities = {
   id: "meteora-dlmm",
-  label: "Meteora DLMM",
-  programId: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+  label: VENUE_REGISTRY["meteora-dlmm"].displayName,
+  programId: VENUE_REGISTRY["meteora-dlmm"].programId,
   pricingModel: "bins",
   positionModel: "position-account",
   feeAccounting: "claimable-fees",
@@ -134,8 +135,8 @@ const RAYDIUM_CPMM: VenueCapabilities = {
 
 const RAYDIUM_CLMM: VenueCapabilities = {
   id: "raydium-clmm",
-  label: "Raydium CLMM",
-  programId: "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+  label: VENUE_REGISTRY["raydium-clmm"].displayName,
+  programId: VENUE_REGISTRY["raydium-clmm"].programId,
   pricingModel: "concentrated-ticks",
   positionModel: "position-nft",
   feeAccounting: "claimable-fees",
@@ -149,8 +150,8 @@ const RAYDIUM_CLMM: VenueCapabilities = {
 
 const ORCA_WHIRLPOOL: VenueCapabilities = {
   id: "orca-whirlpool",
-  label: "Orca Whirlpool",
-  programId: "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+  label: VENUE_REGISTRY["orca-whirlpool"].displayName,
+  programId: VENUE_REGISTRY["orca-whirlpool"].programId,
   pricingModel: "concentrated-ticks",
   positionModel: "position-nft",
   feeAccounting: "claimable-fees",
@@ -164,8 +165,8 @@ const ORCA_WHIRLPOOL: VenueCapabilities = {
 
 const METEORA_DAMM_V2: VenueCapabilities = {
   id: "meteora-damm-v2",
-  label: "Meteora DAMM v2",
-  programId: "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+  label: VENUE_REGISTRY["meteora-damm-v2"].displayName,
+  programId: VENUE_REGISTRY["meteora-damm-v2"].programId,
   pricingModel: "constant-product",
   positionModel: "position-nft",
   feeAccounting: "claimable-fees",

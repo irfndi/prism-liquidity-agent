@@ -333,6 +333,7 @@ import {
   forkOrcaPaperRefreshLoop,
   interruptOrcaPaperRefreshLoop,
 } from "./orca-paper-refresh-loop.js";
+import { assertVenueExecutionMode } from "./venues/registry.js";
 import { PythPriceLive } from "./pyth-price-service.js";
 import { AlertLive } from "./alert-service.js";
 import {
@@ -11437,6 +11438,8 @@ export const program = Effect.gen(function* () {
         logger.warn("Raydium paper lane skipped: PAPER_TRADING=false (paper-only prototype)");
         return;
       }
+      // Registry guard: Raydium CLMM is paper-only by construction.
+      assertVenueExecutionMode("raydium-clmm", true);
       if (raydiumMarketOption._tag !== "Some") {
         logger.warn("Raydium paper lane: service not provided — skipping");
         return;
@@ -11611,6 +11614,8 @@ export const program = Effect.gen(function* () {
         logger.warn("Orca paper lane skipped: PAPER_TRADING=false (paper-only prototype)");
         return;
       }
+      // Registry guard: Orca Whirlpool is paper-only by construction.
+      assertVenueExecutionMode("orca-whirlpool", true);
       if (orcaMarketOption._tag !== "Some") {
         logger.warn("Orca paper lane: service not provided — skipping");
         return;
