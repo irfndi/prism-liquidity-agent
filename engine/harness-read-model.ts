@@ -1,0 +1,1234 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { Effect } from "effect";
+import { Keypair } from "@solana/web3.js";
+import bs58 from "bs58";
+import type { AppConfig } from "./config-service.js";
+import type { HarnessPositionSnapshot, PositionRecord } from "./db-service.js";
+import type {
+  AgentProposal,
+  ExecutionOperationRecord,
+  SafetyPauseRecord,
+  SettlementJobRecord,
+  TokenCandidateRecord,
+} from "./types.js";
+import type { DbApi } from "./services.js";
+import { diagnoseEntryCapConflicts, type EntryCapConflict } from "./config-conflicts.js";
+import { computePortfolioEquity, computePositionAnalytics } from "./pnl.js";
+import { drawdownPct, usdToSol } from "./sol-equity.js";
+import { loadDailyEquityBaseline } from "./autonomous-runtime.js";
+import { hedgeShadowMetaKey, parseHedgeShadowState } from "./hedge-model.js";
+import {
+  isMintPrefixSymbol,
+  loadPersistedCache,
+  TOKEN_META_CACHE_NAMESPACE,
+} from "./token-metadata-cache.js";
+import { CYCLE_HEALTH_METADATA_KEY, parseCycleHealth } from "./cycle-health.js";
+import { getPrismUserConfigDir } from "./paths.js";
+import { parseRuleIdsJson } from "./rule-attribution.js";
+import { computeCapitalEfficiency, type CapitalEfficiency } from "./capital-efficiency.js";
+import { isPaperParityProfile } from "./execution-reality.js";
+import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
+import { activeDaemonLock } from "./lock-record.js";
+
+/**
+ * Unified, read-only harness projection shared by `prism status --json`,
+ * `prism mcp`, the AGENT_HTTP_PORT status server, `prism tui`, and
+ * `prism watch`. Every surface reads the same DB-backed truth: active +
+ * pending-close positions, real realized PnL from SQLite, safety pauses,
+ * active proposals (filtered SQL-side — never pruned by a read), pending
+ * settlements, cycle-health freshness, diagnostics, and the profile/DB
+ * instance identity.
+ *
+ * This module performs NO writes: every helper only reads through DbApi.
+ */
+
+export interface HarnessReadModelInput {
+  readonly db: DbApi;
+  readonly config: AppConfig;
+  readonly dbPath: string;
+  readonly now?: number | undefined;
+  readonly decisionLimit?: number | undefined;
+  /** Explicit wallet balance; omitted = last stored cycle-health figure. */
+  readonly walletBalanceUsd?: number | null | undefined;
+  /** Explicit SOL price; omitted = last stored cycle-health figure. */
+  readonly solPriceUsd?: number | null | undefined;
+  readonly configDir?: string | undefined;
+}
+
+export interface HarnessSafetyPauseView {
+  readonly active: boolean;
+  readonly reason: string;
+  readonly triggeredAt: string;
+  readonly resolvedAt: string | null;
+}
+
+export interface HarnessProposalSummary {
+  readonly proposalId: string;
+  readonly poolAddress: string;
+  readonly action: AgentProposal["action"];
+  readonly confidence: number;
+  readonly source: AgentProposal["source"];
+  readonly sourceAgent?: string;
+  readonly proposedAt: string;
+  readonly expiresAt: string;
+  readonly status: AgentProposal["status"];
+}
+
+export interface HarnessSettlementSummary {
+  readonly pendingCount: number;
+  /**
+   * Sum of the pending jobs' position marks; null when any pending job has no
+   * priced position (an orphan/unpriced sweep) — $0.00 would claim the notional
+   * is known to be zero.
+   */
+  readonly pendingNotionalUsd: number | null;
+  /** Pending jobs whose notional could not be valued. */
+  readonly pendingUnpricedCount: number;
+  readonly totalCount: number;
+  /** True when the settlement-job read itself failed (empty ≠ healthy). */
+  readonly readFailed: boolean;
+}
+
+export interface HarnessManagedPool {
+  readonly poolAddress: string;
+  readonly sources: ReadonlyArray<string>;
+  readonly heldPositions: number;
+}
+
+export interface HarnessLastCycle {
+  readonly timestamp: string | null;
+  readonly timestampMs: number | null;
+  readonly budgetSkipped: number;
+  readonly rpc429s: number;
+  readonly stale: boolean;
+  readonly staleAfterMs: number;
+  readonly scanCount: number | null;
+  readonly source: "heartbeat" | "audit" | "none";
+}
+
+export interface HarnessDiagnostic {
+  readonly code: string;
+  readonly message: string;
+  readonly recommendations: ReadonlyArray<string>;
+  readonly severity?: "info" | "warn";
+}
+
+export interface HarnessPortfolioSummary {
+  totalDepositedUsd: number;
+  totalCurrentValueUsd: number;
+  totalUnrealizedPnlUsd: number;
+  totalUnrealizedPnlPct: number;
+  totalFeesClaimedUsd: number;
+  totalRewardsClaimedUsd: number;
+  positionCount: number;
+  walletBalanceUsd: number | null;
+  totalEquityUsd: number;
+  walletKnown: boolean;
+  totalRealizedPnlSol?: number | null;
+  solPriceUsd?: number | null;
+  walletBalanceSol?: number | null;
+  totalEquitySol?: number | null;
+  realizedPnlUsd: number;
+  netIfClosedUsd: number;
+}
+
+export interface HarnessPositionJson {
+  readonly poolAddress: string;
+  readonly poolName: string;
+  readonly positionId: string;
+  readonly positionPubKey: string | null;
+  readonly closePendingVerificationAt: number | null;
+  readonly pendingClose: boolean;
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly unrealizedPnlUsd: number;
+  readonly unrealizedPnlPct: number;
+  readonly entryPriceUsd: number | null;
+  readonly feesClaimedUsd: number;
+  readonly rewardsClaimedUsd: number;
+  readonly hodlValueUsd: number | null;
+  readonly ilVsHodlUsd: number | null;
+  readonly timeInRangePct: number | null;
+  readonly feeAprPct: number | null;
+  readonly activeBinId: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly timestamp: number;
+  readonly outOfRangeSince: number | null;
+  readonly age: string;
+  readonly shadowHedge?: {
+    readonly currentShortQty: number;
+    readonly avgEntryPriceUsd: number | null;
+    readonly realizedPnlUsd: number;
+    readonly fundingNetUsd: number;
+    readonly hedgeCostsUsd: number;
+    readonly orderCount: number;
+    readonly tradedNotionalUsd: number;
+    readonly maxShortNotionalUsd: number;
+    readonly lastUpdatedAtMs: number | null;
+  };
+}
+
+export interface HarnessDecisionJson {
+  readonly timestamp: string;
+  readonly cycleId: string;
+  readonly action: string;
+  readonly pool: string;
+  readonly poolAddress: string;
+  readonly confidence: number;
+  readonly reasoning: string;
+  readonly executed: boolean;
+  readonly paperTrading: boolean;
+  readonly positionId: string | null;
+  readonly error: string | null;
+  readonly ruleIds: ReadonlyArray<string>;
+}
+
+export interface HarnessCandidateJson {
+  readonly id: string;
+  readonly state: string;
+  readonly poolAddress: string;
+  readonly tokenMint: string;
+  readonly healthyScanCount: number;
+  readonly updatedAt: string;
+}
+
+export interface HarnessOperationJson {
+  readonly id: string;
+  readonly candidateId: string | null;
+  readonly positionId: string | null;
+  readonly type: string;
+  readonly status: string;
+  readonly poolAddress: string;
+  readonly tokenMint: string;
+  readonly txSignature: string | null;
+  readonly error: string | null;
+  readonly updatedAt: string;
+}
+
+export interface HarnessSettlementJobJson {
+  readonly id: string;
+  readonly positionId: string;
+  readonly status: string;
+  readonly poolAddress: string;
+  readonly tokenMint: string;
+  readonly amountAtomic: string;
+  readonly confirmedOutputAtomic: string | null;
+  readonly attempts: number;
+  readonly nextRetryAt: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly txSignature: string | null;
+  readonly error: string | null;
+}
+
+export interface SolEquityStatusView {
+  readonly priceUsd: number | null;
+  readonly equitySol: number | null;
+  readonly baselineDay: string | null;
+  readonly baselineSol: number | null;
+  readonly dailyDrawdownPctSol: number | null;
+  readonly gateEnabled: boolean;
+  readonly maxDailyDrawdownPctSol: number;
+}
+
+export interface HarnessReadModel {
+  readonly ok: true;
+  readonly instanceId: string;
+  readonly paperTrading: boolean;
+  readonly running: boolean;
+  readonly stale: boolean;
+  readonly dbPath: string;
+  readonly timestamp: string;
+  readonly proposals: {
+    readonly mode: string;
+    readonly pending: number;
+    readonly approved: number;
+    readonly pendingSummary: ReadonlyArray<HarnessProposalSummary>;
+  };
+  readonly portfolio: HarnessPortfolioSummary;
+  readonly capitalEfficiency: CapitalEfficiency;
+  readonly solEquity: SolEquityStatusView;
+  /** W3-FIDELITY paper-profile banner (live-parity vs idealized sandbox). */
+  readonly paperFidelity: {
+    readonly isParity: boolean;
+    readonly mode: "live-parity" | "idealized-sandbox";
+    readonly banner: string;
+  };
+  readonly positions: ReadonlyArray<HarnessPositionJson>;
+  readonly recentDecisions: ReadonlyArray<HarnessDecisionJson>;
+  readonly diagnostics: ReadonlyArray<HarnessDiagnostic>;
+  readonly safetyPause: HarnessSafetyPauseView | null;
+  /** True when the safety-pause read failed (absence is then unknown). */
+  readonly safetyPauseReadFailed: boolean;
+  readonly settlements: HarnessSettlementSummary;
+  readonly lastCycle: HarnessLastCycle;
+  readonly managedPools: ReadonlyArray<HarnessManagedPool>;
+  readonly autonomous: {
+    readonly mode: string;
+    readonly walletAddress: string | null;
+    readonly agentInstanceId: string;
+    readonly candidates: ReadonlyArray<HarnessCandidateJson>;
+    readonly operations: ReadonlyArray<HarnessOperationJson>;
+    readonly settlements: ReadonlyArray<HarnessSettlementJobJson>;
+    readonly safetyPause: HarnessSafetyPauseView | null;
+  };
+  readonly realizedPnlUsd: number;
+  readonly netIfClosedUsd: number;
+}
+
+export interface HarnessPortfolioContext {
+  readonly walletBalanceUsd: number | null;
+  readonly solPriceUsd: number | null;
+}
+
+/** Build the profile+mode+DB fingerprint used by every harness surface. */
+export function computeHarnessInstanceId(input: {
+  readonly configDir?: string | undefined;
+  readonly dbPath: string;
+  readonly agentInstanceId: string;
+  readonly paperTrading: boolean;
+}): string {
+  const configDir = input.configDir ?? process.env.PRISM_CONFIG_DIR ?? getPrismUserConfigDir();
+  const dbKey = input.dbPath === ":memory:" ? ":memory:" : path.resolve(input.dbPath);
+  const fingerprint = createHash("sha256")
+    .update(`${path.resolve(configDir)}\0${dbKey}\0${input.agentInstanceId}`)
+    .digest("hex")
+    .slice(0, 12);
+  return `${input.paperTrading ? "paper" : "live"}:${input.agentInstanceId}:${fingerprint}`;
+}
+
+function formatAge(nowMs: number, timestampMs: number): string {
+  const diffMs = nowMs - timestampMs;
+  if (diffMs < 0) return "just now";
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+function deriveWalletAddress(config: AppConfig): string | null {
+  const key = config.walletPrivateKey?.trim() ?? "";
+  if (key === "") return null;
+  try {
+    return Keypair.fromSecretKey(bs58.decode(key)).publicKey.toBase58();
+  } catch {
+    return null;
+  }
+}
+
+function computeHarnessSummary(
+  positions: ReadonlyArray<PositionRecord>,
+  walletBalanceUsd: number | null,
+  solPriceUsd: number | null,
+  realizedPnlUsd: number,
+  realizedPnlSol: number | null,
+): HarnessPortfolioSummary {
+  const equity = computePortfolioEquity({ walletBalanceUsd, positions });
+  const totalUnrealizedPnlPct =
+    equity.totalDepositedUsd > 0 ? (equity.unrealizedPnlUsd / equity.totalDepositedUsd) * 100 : 0;
+  const summary: HarnessPortfolioSummary = {
+    totalDepositedUsd: equity.totalDepositedUsd,
+    totalCurrentValueUsd: equity.positionsValueUsd,
+    totalUnrealizedPnlUsd: equity.unrealizedPnlUsd,
+    totalUnrealizedPnlPct,
+    totalFeesClaimedUsd: equity.totalFeesClaimedUsd,
+    totalRewardsClaimedUsd: equity.totalRewardsClaimedUsd,
+    positionCount: positions.length,
+    walletBalanceUsd: equity.walletKnown ? equity.walletBalanceUsd : null,
+    totalEquityUsd: equity.totalEquityUsd,
+    walletKnown: equity.walletKnown,
+    totalRealizedPnlSol: realizedPnlSol,
+    realizedPnlUsd,
+    netIfClosedUsd: realizedPnlUsd + equity.unrealizedPnlUsd,
+  };
+  const totalEquitySol = usdToSol(equity.totalEquityUsd, solPriceUsd);
+  if (totalEquitySol !== null) {
+    summary.solPriceUsd = solPriceUsd;
+    summary.walletBalanceSol = equity.walletKnown
+      ? usdToSol(equity.walletBalanceUsd, solPriceUsd)
+      : null;
+    summary.totalEquitySol = totalEquitySol;
+  }
+  return summary;
+}
+
+/** SOL-denominated equity/drawdown view (pure, shared by status/read model). */
+export function buildSolEquityView(input: {
+  readonly solPriceUsd: number | null;
+  readonly totalEquitySol: number | null | undefined;
+  readonly walletKnown?: boolean | undefined;
+  readonly baselineDay: string;
+  readonly baselineSol: number | null | undefined;
+  readonly todayUtc: string;
+  readonly gateEnabled: boolean | undefined;
+  readonly maxDailyDrawdownPctSol: number | undefined;
+}): SolEquityStatusView {
+  const isToday = input.baselineDay === input.todayUtc;
+  const baselineSol = isToday ? (input.baselineSol ?? null) : null;
+  const equitySol = input.totalEquitySol ?? null;
+  const drawdownEquitySol = input.walletKnown === false ? null : equitySol;
+  return {
+    priceUsd: input.solPriceUsd,
+    equitySol,
+    baselineDay: isToday ? input.baselineDay : null,
+    baselineSol,
+    dailyDrawdownPctSol: drawdownPct(baselineSol, drawdownEquitySol),
+    gateEnabled: input.gateEnabled === true,
+    maxDailyDrawdownPctSol: input.maxDailyDrawdownPctSol ?? 0,
+  };
+}
+
+function recordRealSymbol(
+  map: Map<string, string>,
+  mint: string | undefined,
+  symbol: string,
+): void {
+  if (mint !== undefined && symbol !== "" && !isMintPrefixSymbol(symbol, mint)) {
+    map.set(mint, symbol);
+  }
+}
+
+function displaySymbolFor(
+  storedSymbol: string,
+  mint: string | undefined,
+  resolvedSymbol: string | undefined,
+): string {
+  if (mint === undefined || resolvedSymbol === undefined) return storedSymbol;
+  if (!isMintPrefixSymbol(storedSymbol, mint)) return storedSymbol;
+  return isMintPrefixSymbol(resolvedSymbol, mint) ? storedSymbol : resolvedSymbol;
+}
+
+function enrichPositionSymbols(
+  positions: ReadonlyArray<PositionRecord>,
+  poolMints: ReadonlyMap<
+    string,
+    { tokenXMint?: string | undefined; tokenYMint?: string | undefined }
+  >,
+  mintSymbols: ReadonlyMap<string, string>,
+): PositionRecord[] {
+  return positions.map((pos) => {
+    const mints = poolMints.get(pos.poolAddress);
+    if (mints === undefined) return pos;
+    const tokenXSymbol = displaySymbolFor(
+      pos.tokenXSymbol,
+      mints.tokenXMint,
+      mints.tokenXMint === undefined ? undefined : mintSymbols.get(mints.tokenXMint),
+    );
+    const tokenYSymbol = displaySymbolFor(
+      pos.tokenYSymbol,
+      mints.tokenYMint,
+      mints.tokenYMint === undefined ? undefined : mintSymbols.get(mints.tokenYMint),
+    );
+    if (tokenXSymbol === pos.tokenXSymbol && tokenYSymbol === pos.tokenYSymbol) return pos;
+    return { ...pos, tokenXSymbol, tokenYSymbol };
+  });
+}
+
+function enrichPositions(
+  db: DbApi,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<PositionRecord[], never> {
+  return Effect.gen(function* () {
+    const poolMints = new Map<
+      string,
+      { tokenXMint?: string | undefined; tokenYMint?: string | undefined }
+    >();
+    const mintSymbols = new Map<string, string>();
+    const cache = yield* loadPersistedCache(db, TOKEN_META_CACHE_NAMESPACE);
+    for (const [mint, entry] of cache) {
+      recordRealSymbol(mintSymbols, mint, entry.meta.symbol);
+    }
+    const getLatestSnapshot = db.getLatestSnapshot;
+    for (const poolAddress of new Set(positions.map((p) => p.poolAddress))) {
+      const snapshot =
+        getLatestSnapshot !== undefined
+          ? yield* getLatestSnapshot(poolAddress).pipe(Effect.catch(() => Effect.succeed(null)))
+          : null;
+      if (snapshot === null) continue;
+      poolMints.set(poolAddress, {
+        tokenXMint: snapshot.tokenXMint,
+        tokenYMint: snapshot.tokenYMint,
+      });
+      recordRealSymbol(mintSymbols, snapshot.tokenXMint, snapshot.tokenXSymbol);
+      recordRealSymbol(mintSymbols, snapshot.tokenYMint, snapshot.tokenYSymbol);
+    }
+    return enrichPositionSymbols(positions, poolMints, mintSymbols);
+  }).pipe(Effect.catchCause(() => Effect.succeed([...positions])));
+}
+
+/** Active + pending-close positions (consistent across every surface). */
+export function readHarnessPositions(db: DbApi): Effect.Effect<PositionRecord[], never> {
+  return Effect.gen(function* () {
+    const snapshot = yield* readPositionSnapshot(db);
+    return yield* enrichPositions(db, [
+      ...snapshot.activePositions,
+      ...snapshot.pendingClosePositions,
+    ]);
+  });
+}
+
+/**
+ * One consistent position-ledger read. Prefers the DB's single-transaction
+ * snapshot (active + pending-close rows and the closed-ledger realized
+ * totals); falls back to separate reads for lightweight DbApi mocks.
+ */
+export function readPositionSnapshot(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  const atomic = db.readHarnessPositionSnapshot;
+  if (atomic !== undefined) {
+    return atomic().pipe(Effect.catch(() => readPositionSnapshotFallback(db)));
+  }
+  return readPositionSnapshotFallback(db);
+}
+
+function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  return Effect.gen(function* () {
+    const active = yield* db.getAllPositions().pipe(Effect.catch(() => Effect.succeed([])));
+    const pendingIds = yield* db
+      .getPendingCloseVerificationPositions()
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    const pending: PositionRecord[] = [];
+    for (const positionId of pendingIds) {
+      if (active.some((row) => row.positionId === positionId)) continue;
+      const row = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (row === null) continue;
+      // A close can commit between the id list and this fetch: a row that is
+      // already closed/paper-exited is NOT open exposure.
+      if (row.closedAt != null || row.paperExitedAt != null) continue;
+      // SAFETY: DbApi.getPosition returns the persisted position row shape; PositionRecord adds optional venue fields absent on legacy rows.
+      pending.push(row as PositionRecord);
+    }
+    const closed = yield* db.getClosedPositions().pipe(Effect.catch(() => Effect.succeed([])));
+    const closedRealizedPnlUsd = closed.reduce(
+      (sum, row) =>
+        row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
+          ? sum + row.realizedPnlUsd
+          : sum,
+      0,
+    );
+    const knownSol = closed
+      .map((row) => row.realizedPnlSol)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    return {
+      activePositions: active,
+      pendingClosePositions: pending,
+      closedRealizedPnlUsd,
+      closedRealizedPnlSol: knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null,
+    };
+  });
+}
+
+function readSnapshotPrices(
+  db: DbApi,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<Map<string, number>, never> {
+  return Effect.gen(function* () {
+    const prices = new Map<string, number>();
+    for (const pos of positions) {
+      const price = yield* db
+        .getLatestSnapshotPrice(pos.poolAddress)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (price != null) prices.set(pos.poolAddress, price);
+    }
+    return prices;
+  });
+}
+
+function readShadowHedgeStates(
+  db: DbApi,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<Map<string, HarnessPositionJson["shadowHedge"]>, never> {
+  return Effect.gen(function* () {
+    const map = new Map<string, HarnessPositionJson["shadowHedge"]>();
+    for (const pos of positions) {
+      const raw = yield* db
+        .getMetadata(hedgeShadowMetaKey(pos.positionId))
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const parsed = parseHedgeShadowState(raw);
+      if (parsed === null) continue;
+      map.set(pos.positionId, {
+        currentShortQty: parsed.currentShortQty,
+        avgEntryPriceUsd: parsed.avgEntryPriceUsd,
+        realizedPnlUsd: parsed.realizedPnlUsd,
+        fundingNetUsd: parsed.fundingNetUsd,
+        hedgeCostsUsd: parsed.hedgeCostsUsd,
+        orderCount: parsed.orderCount,
+        tradedNotionalUsd: parsed.tradedNotionalUsd,
+        maxShortNotionalUsd: parsed.maxShortNotionalUsd,
+        lastUpdatedAtMs: parsed.lastUpdatedAtMs,
+      });
+    }
+    return map;
+  });
+}
+
+function projectPositions(
+  positions: ReadonlyArray<PositionRecord>,
+  prices: ReadonlyMap<string, number>,
+  shadows: ReadonlyMap<string, HarnessPositionJson["shadowHedge"]>,
+  now: number,
+): HarnessPositionJson[] {
+  return positions.map((pos) => {
+    const analytics = computePositionAnalytics(
+      {
+        depositedUsd: pos.depositedUsd,
+        currentValueUsd: pos.currentValueUsd,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+        entryPriceUsd: pos.entryPriceUsd,
+        entryAmountXUsd: pos.entryAmountXUsd,
+        entryAmountYUsd: pos.entryAmountYUsd,
+        openedAtMs: pos.timestamp,
+        outOfRangeSinceMs: pos.outOfRangeSince,
+      },
+      prices.get(pos.poolAddress) ?? null,
+      now,
+    );
+    const shadowHedge = shadows.get(pos.positionId);
+    const base: HarnessPositionJson = {
+      poolAddress: pos.poolAddress,
+      poolName: `${pos.tokenXSymbol}/${pos.tokenYSymbol}`,
+      positionId: pos.positionId,
+      positionPubKey: pos.positionPubKey,
+      closePendingVerificationAt: pos.closePendingVerificationAt ?? null,
+      pendingClose: pos.closePendingVerificationAt != null,
+      depositedUsd: pos.depositedUsd,
+      currentValueUsd: pos.currentValueUsd,
+      unrealizedPnlUsd: analytics.unrealizedPnlUsd,
+      unrealizedPnlPct: analytics.unrealizedPnlPct,
+      entryPriceUsd: pos.entryPriceUsd,
+      feesClaimedUsd: analytics.feesClaimedUsd,
+      rewardsClaimedUsd: analytics.rewardsClaimedUsd,
+      hodlValueUsd: analytics.hodlValueUsd,
+      ilVsHodlUsd: analytics.ilVsHodlUsd,
+      timeInRangePct: analytics.timeInRangePct,
+      feeAprPct: analytics.feeAprPct,
+      activeBinId: pos.activeBinId,
+      lowerBinId: pos.lowerBinId,
+      upperBinId: pos.upperBinId,
+      timestamp: pos.timestamp,
+      outOfRangeSince: pos.outOfRangeSince,
+      age: formatAge(now, pos.timestamp),
+    };
+    return shadowHedge !== undefined ? { ...base, shadowHedge } : base;
+  });
+}
+
+function normalizeSafetyPause(pause: SafetyPauseRecord | null): HarnessSafetyPauseView | null {
+  if (pause === null) return null;
+  return {
+    active: pause.resolvedAt === null,
+    reason: pause.reason,
+    triggeredAt: new Date(pause.triggeredAt).toISOString(),
+    resolvedAt: pause.resolvedAt === null ? null : new Date(pause.resolvedAt).toISOString(),
+  };
+}
+
+interface ProposalCounts {
+  readonly pending: number;
+  readonly approved: number;
+  readonly pendingSummary: HarnessProposalSummary[];
+}
+
+function proposalSummaryItem(p: AgentProposal): HarnessProposalSummary {
+  const base: HarnessProposalSummary = {
+    proposalId: p.proposalId,
+    poolAddress: p.poolAddress,
+    action: p.action,
+    confidence: p.confidence,
+    source: p.source,
+    proposedAt: new Date(p.proposedAt).toISOString(),
+    expiresAt: new Date(p.expiresAt).toISOString(),
+    status: p.status,
+  };
+  return p.sourceAgent !== undefined ? { ...base, sourceAgent: p.sourceAgent } : base;
+}
+
+function summarizeProposals(active: ReadonlyArray<AgentProposal>): ProposalCounts {
+  const pendingRows = active.filter((p) => p.status === "pending");
+  const approved = active.filter((p) => p.status === "approved").length;
+  return {
+    pending: pendingRows.length,
+    approved,
+    pendingSummary: pendingRows.map(proposalSummaryItem),
+  };
+}
+
+function mapCandidates(rows: ReadonlyArray<TokenCandidateRecord>): HarnessCandidateJson[] {
+  return rows.map((c) => ({
+    id: c.id,
+    state: c.state,
+    poolAddress: c.poolAddress,
+    tokenMint: c.tokenMint,
+    healthyScanCount: c.healthyScanCount,
+    updatedAt: new Date(c.updatedAt).toISOString(),
+  }));
+}
+
+function mapOperations(rows: ReadonlyArray<ExecutionOperationRecord>): HarnessOperationJson[] {
+  return rows.map((o) => ({
+    id: o.id,
+    candidateId: o.candidateId,
+    positionId: o.positionId,
+    type: o.operationType,
+    status: o.status,
+    poolAddress: o.poolAddress,
+    tokenMint: o.tokenMint,
+    txSignature: o.txSignature,
+    error: o.error,
+    updatedAt: new Date(o.updatedAt).toISOString(),
+  }));
+}
+
+function mapSettlements(rows: ReadonlyArray<SettlementJobRecord>): HarnessSettlementJobJson[] {
+  return rows.map((s) => ({
+    id: s.id,
+    positionId: s.positionId,
+    status: s.status,
+    poolAddress: s.poolAddress,
+    tokenMint: s.tokenMint,
+    amountAtomic: s.amountAtomic,
+    confirmedOutputAtomic: s.confirmedOutputAtomic,
+    attempts: s.attempts,
+    nextRetryAt: s.nextRetryAt === null ? null : new Date(s.nextRetryAt).toISOString(),
+    expiresAt: new Date(s.expiresAt).toISOString(),
+    createdAt: new Date(s.createdAt).toISOString(),
+    txSignature: s.txSignature,
+    error: s.error,
+  }));
+}
+
+function readSettlementSummary(
+  db: DbApi,
+  rows: ReadonlyArray<SettlementJobRecord>,
+  readFailed: boolean,
+): Effect.Effect<HarnessSettlementSummary, never> {
+  return Effect.gen(function* () {
+    const pending = rows.filter((row) => row.status !== "confirmed" && row.status !== "terminal");
+    const positionIds = [...new Set(pending.map((row) => row.positionId))];
+    let pendingNotionalUsd = 0;
+    let pendingUnpricedCount = 0;
+    for (const positionId of positionIds) {
+      const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
+      // Only an OPEN row prices the sweep; a closed/paper-exited row's 0 mark
+      // does not value tokens that are still pending sale.
+      const priced =
+        pos !== null &&
+        pos.closedAt == null &&
+        pos.paperExitedAt == null &&
+        Number.isFinite(pos.currentValueUsd);
+      if (priced) {
+        pendingNotionalUsd += pos.currentValueUsd;
+        continue;
+      }
+      // A pending job with no priced position is an unknown notional, not $0.
+      const jobs = pending.filter((row) => row.positionId === positionId).length;
+      pendingUnpricedCount += jobs;
+    }
+    return {
+      pendingCount: pending.length,
+      pendingNotionalUsd: pendingUnpricedCount > 0 ? null : pendingNotionalUsd,
+      pendingUnpricedCount,
+      totalCount: rows.length,
+      readFailed,
+    };
+  });
+}
+
+function lastCycleSource(
+  health: ReturnType<typeof parseCycleHealth>,
+  latestDecisionTs: number | null,
+): HarnessLastCycle["source"] {
+  if (health !== null) return "heartbeat";
+  if (latestDecisionTs !== null) return "audit";
+  return "none";
+}
+
+function lastCycleTimestampMs(
+  health: ReturnType<typeof parseCycleHealth>,
+  latestDecisionTs: number | null,
+): number | null {
+  return health !== null ? health.timestamp : latestDecisionTs;
+}
+
+function readLastCycle(
+  config: AppConfig,
+  health: ReturnType<typeof parseCycleHealth>,
+  latestDecisionTs: number | null,
+  now: number,
+): HarnessLastCycle {
+  const staleAfterMs = Math.max(config.scanIntervalMs * 2, 60_000);
+  const timestampMs = lastCycleTimestampMs(health, latestDecisionTs);
+  const stale = timestampMs !== null && now - timestampMs > staleAfterMs;
+  return {
+    timestamp: timestampMs === null ? null : new Date(timestampMs).toISOString(),
+    timestampMs,
+    budgetSkipped: health === null ? 0 : health.budgetSkipped,
+    rpc429s: health === null ? 0 : health.rpc429s,
+    stale,
+    staleAfterMs,
+    scanCount: health === null ? null : (health.scanCount ?? null),
+    source: lastCycleSource(health, latestDecisionTs),
+  };
+}
+
+function mapRecentDecisions(
+  rows: ReadonlyArray<{
+    readonly timestamp: number;
+    readonly cycleId: string;
+    readonly poolAddress: string;
+    readonly action: string;
+    readonly confidence: number;
+    readonly reasoning: string;
+    readonly executed: boolean;
+    readonly paperTrading: boolean;
+    readonly error: string | null;
+    readonly ruleIdsJson: string | null;
+    readonly positionId: string | null;
+  }>,
+  limit: number,
+): HarnessDecisionJson[] {
+  return rows.slice(0, limit).map((d) => ({
+    timestamp: new Date(d.timestamp).toISOString(),
+    cycleId: d.cycleId,
+    action: d.action,
+    pool: d.poolAddress,
+    poolAddress: d.poolAddress,
+    confidence: d.confidence,
+    reasoning: d.reasoning,
+    executed: d.executed,
+    paperTrading: d.paperTrading,
+    positionId: d.positionId,
+    error: d.error,
+    ruleIds: parseRuleIdsJson(d.ruleIdsJson) ?? [],
+  }));
+}
+
+function buildDiagnostics(
+  config: AppConfig,
+  summary: HarnessPortfolioSummary,
+  lastCycle: HarnessLastCycle,
+  safetyPause: HarnessSafetyPauseView | null,
+  now: number,
+  safetyPauseReadFailed: boolean,
+  settlementsReadFailed: boolean,
+): HarnessDiagnostic[] {
+  const equityForEntryCap = config.paperTrading
+    ? config.paperPortfolioUsd
+    : summary.walletKnown
+      ? summary.totalEquityUsd
+      : undefined;
+  const conflicts: ReadonlyArray<EntryCapConflict> = diagnoseEntryCapConflicts({
+    minEntrySizeUsd: config.minEntrySizeUsd,
+    entrySizeFloorUsd: config.entrySizeFloorUsd ?? ENTRY_SIZE_FLOOR_USD,
+    minEntrySizePct: config.minEntrySizePct,
+    maxOpenPositions: config.maxOpenPositions,
+    maxEntrySizeUsd: config.maxEntrySizeUsd,
+    maxEntrySizePct: config.maxEntrySizePct,
+    maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
+    equityUsd: equityForEntryCap,
+    hotWindowEnabled: config.hotWindowEnabled,
+    hotWindowEntrySizeUsd: config.hotWindowEntrySizeUsd,
+    hotWindowMinSharePct: config.hotWindowMinSharePct,
+    hotWindowMaxSharePct: config.hotWindowMaxSharePct,
+    hotWindowMinPoolTvlUsd: config.hotWindowMinPoolTvlUsd,
+    hotWindowMaxPoolTvlUsd: config.hotWindowMaxPoolTvlUsd,
+    launchScanEnabled: config.launchScanEnabled,
+    launchExecutionEnabled: config.launchExecutionEnabled,
+    launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
+    mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
+    mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+  });
+  const diagnostics: HarnessDiagnostic[] = conflicts.map((conflict) => ({
+    code: conflict.code,
+    message: conflict.message,
+    recommendations: conflict.recommendations,
+  }));
+  if (lastCycle.stale && lastCycle.timestampMs !== null) {
+    diagnostics.push({
+      code: "cycle-stale",
+      severity: "warn",
+      message: `Engine heartbeat is stale (last cycle ${new Date(lastCycle.timestampMs).toISOString()}, ${Math.round((now - lastCycle.timestampMs) / 1000)}s ago; threshold ${Math.round(lastCycle.staleAfterMs / 1000)}s)`,
+      recommendations: [
+        "Check that `prism dev` is running for this profile (`prism status --offline`)",
+        "Inspect logs/engine.log for crashes or RPC outages",
+      ],
+    });
+  }
+  if (safetyPauseReadFailed) {
+    diagnostics.push({
+      code: "safety-pause-unreadable",
+      severity: "warn",
+      message:
+        "Safety-pause state could not be read; an active pause may be hidden and engine health is unknown",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable; do not assume the engine is unpaused",
+      ],
+    });
+  }
+  if (settlementsReadFailed) {
+    diagnostics.push({
+      code: "settlements-unreadable",
+      severity: "warn",
+      message:
+        "Settlement jobs could not be read; an empty list here does not prove there is no pending sweep",
+      recommendations: [
+        "Run `prism doctor --json` for SQLite integrity/permission checks",
+        "Retry once the database is readable before concluding settlements are clear",
+      ],
+    });
+  }
+  if (safetyPause !== null && safetyPause.active) {
+    diagnostics.push({
+      code: "safety-pause-active",
+      severity: "warn",
+      message: `Safety pause active: ${safetyPause.reason} (since ${safetyPause.triggeredAt})`,
+      recommendations: [
+        "Inspect `prism status --json` and `prism forensics --json` for the trigger",
+        "Resolve with `prism resume` only after understanding the cause",
+      ],
+    });
+  }
+  return diagnostics;
+}
+
+function buildManagedPools(
+  config: AppConfig,
+  positions: ReadonlyArray<HarnessPositionJson>,
+  candidates: ReadonlyArray<HarnessCandidateJson>,
+): HarnessManagedPool[] {
+  const byPool = new Map<string, { sources: Set<string>; heldPositions: number }>();
+  const ensure = (poolAddress: string) => {
+    const existing = byPool.get(poolAddress);
+    if (existing !== undefined) return existing;
+    const created = { sources: new Set<string>(), heldPositions: 0 };
+    byPool.set(poolAddress, created);
+    return created;
+  };
+  for (const poolAddress of config.watchlistPools) {
+    if (poolAddress.length > 0) ensure(poolAddress).sources.add("watchlist");
+  }
+  for (const pos of positions) {
+    const entry = ensure(pos.poolAddress);
+    entry.sources.add("held");
+    entry.heldPositions += 1;
+  }
+  for (const candidate of candidates) {
+    if (candidate.state === "eligible" || candidate.state === "entered") {
+      ensure(candidate.poolAddress).sources.add("candidate");
+    }
+  }
+  return [...byPool.entries()]
+    .map(([poolAddress, entry]) => ({
+      poolAddress,
+      sources: [...entry.sources].sort(),
+      heldPositions: entry.heldPositions,
+    }))
+    .sort((a, b) => a.poolAddress.localeCompare(b.poolAddress));
+}
+
+interface RawAuditRow {
+  readonly timestamp: number;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly action: string;
+  readonly confidence: number;
+  readonly reasoning: string;
+  readonly executed: boolean;
+  readonly paperTrading: boolean;
+  readonly error: string | null;
+  readonly ruleIdsJson: string | null;
+  readonly positionId: string | null;
+}
+
+interface CycleState {
+  readonly auditRows: ReadonlyArray<RawAuditRow>;
+  readonly lastCycle: HarnessLastCycle;
+  readonly health: ReturnType<typeof parseCycleHealth>;
+}
+
+interface AutonomousState {
+  readonly candidates: ReadonlyArray<TokenCandidateRecord>;
+  readonly operations: ReadonlyArray<ExecutionOperationRecord>;
+  readonly settlements: ReadonlyArray<SettlementJobRecord>;
+  readonly settlementsReadFailed: boolean;
+  readonly safetyPauseRaw: SafetyPauseRecord | null;
+  readonly safetyPauseReadFailed: boolean;
+}
+
+function resolveStoredWalletBalance(
+  input: HarnessReadModelInput,
+  health: ReturnType<typeof parseCycleHealth>,
+): number | null {
+  if (input.walletBalanceUsd !== undefined) return input.walletBalanceUsd;
+  return health === null ? null : (health.walletBalanceUsd ?? null);
+}
+
+function resolveStoredSolPrice(
+  input: HarnessReadModelInput,
+  health: ReturnType<typeof parseCycleHealth>,
+): number | null {
+  if (input.solPriceUsd !== undefined) return input.solPriceUsd;
+  return health === null ? null : (health.solPriceUsd ?? null);
+}
+
+function readProposalCounts(
+  db: DbApi,
+  config: AppConfig,
+  now: number,
+): Effect.Effect<ProposalCounts, never> {
+  return db
+    .listProposals({
+      statuses: ["pending", "approved"],
+      activeOnly: { now, staleMs: config.agentProposalStaleMs },
+    })
+    .pipe(
+      Effect.map(summarizeProposals),
+      Effect.catch(() => Effect.succeed({ pending: 0, approved: 0, pendingSummary: [] })),
+    );
+}
+
+function readCycleState(
+  db: DbApi,
+  config: AppConfig,
+  decisionLimit: number,
+  now: number,
+): Effect.Effect<CycleState, never> {
+  return Effect.gen(function* () {
+    const healthRaw = yield* db
+      .getMetadata(CYCLE_HEALTH_METADATA_KEY)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const health = parseCycleHealth(healthRaw);
+    const auditRows = yield* db
+      .getRecentAudit(decisionLimit)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<RawAuditRow>>([])));
+    const latestDecisionTs =
+      auditRows.length > 0 ? Number(auditRows[0]?.timestamp ?? 0) || null : null;
+    return {
+      auditRows,
+      lastCycle: readLastCycle(config, health, latestDecisionTs, now),
+      health,
+    };
+  });
+}
+
+function readAutonomousState(
+  db: DbApi,
+  config: AppConfig,
+  walletAddress: string,
+): Effect.Effect<AutonomousState, never> {
+  return Effect.gen(function* () {
+    const candidates = yield* db
+      .listTokenCandidates(walletAddress, config.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<TokenCandidateRecord>>([])));
+    const operations = yield* db
+      .listExecutionOperations(walletAddress, config.agentInstanceId)
+      .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<ExecutionOperationRecord>>([])));
+    // A failed read is NOT an empty queue: preserve the failure so health and
+    // diagnostics can say "unknown" instead of "nothing pending".
+    const settlementsRead = yield* db
+      .listSettlementJobs(walletAddress, config.agentInstanceId)
+      .pipe(
+        Effect.map((rows) => ({ ok: true as const, rows })),
+        Effect.catch(() =>
+          // SAFETY: the empty array is the failure payload for ReadonlyArray<SettlementJobRecord>; the ok:false flag records that the read failed.
+          Effect.succeed({ ok: false as const, rows: [] as ReadonlyArray<SettlementJobRecord> }),
+        ),
+      );
+    const safetyPauseRead = yield* db.getSafetyPause(walletAddress, config.agentInstanceId).pipe(
+      Effect.map((pause) => ({ ok: true as const, pause })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, pause: null })),
+    );
+    return {
+      candidates,
+      operations,
+      settlements: settlementsRead.rows,
+      settlementsReadFailed: !settlementsRead.ok,
+      safetyPauseRaw: safetyPauseRead.pause,
+      safetyPauseReadFailed: !safetyPauseRead.ok,
+    };
+  });
+}
+
+function readSolEquityView(
+  db: DbApi,
+  config: AppConfig,
+  summary: HarnessPortfolioSummary,
+  solPriceUsd: number | null,
+  walletAddress: string,
+  now: number,
+): Effect.Effect<SolEquityStatusView, never> {
+  return Effect.gen(function* () {
+    const baseline = yield* loadDailyEquityBaseline(db, {
+      walletAddress,
+      agentInstanceId: config.agentInstanceId,
+    });
+    return buildSolEquityView({
+      solPriceUsd,
+      totalEquitySol: summary.totalEquitySol,
+      walletKnown: summary.walletKnown,
+      baselineDay: baseline.day,
+      baselineSol: baseline.equitySol,
+      todayUtc: new Date(now).toISOString().slice(0, 10),
+      gateEnabled: config.solDailyDrawdownEnabled,
+      maxDailyDrawdownPctSol: config.maxSolDailyDrawdownPct,
+    });
+  });
+}
+
+/**
+ * Build the unified read-only harness projection. Performs zero writes and
+ * zero network I/O; callers may pass fresh wallet/SOL values when available.
+ */
+export function readHarnessReadModel(
+  input: HarnessReadModelInput,
+): Effect.Effect<HarnessReadModel, Error, never> {
+  return Effect.gen(function* () {
+    const { db, config, dbPath } = input;
+    const now = input.now ?? Date.now();
+    const decisionLimit = Math.max(1, Math.min(100, Math.trunc(input.decisionLimit ?? 20)));
+    const configDir = input.configDir ?? process.env.PRISM_CONFIG_DIR ?? getPrismUserConfigDir();
+    const walletAddress = deriveWalletAddress(config);
+    const autonomousWalletAddress = walletAddress ?? "paper";
+
+    const positionSnapshot = yield* readPositionSnapshot(db);
+    const positions = yield* enrichPositions(db, [
+      ...positionSnapshot.activePositions,
+      ...positionSnapshot.pendingClosePositions,
+    ]);
+    const prices = yield* readSnapshotPrices(db, positions);
+    const shadows = yield* readShadowHedgeStates(db, positions);
+    const realizedPnlUsd = positionSnapshot.closedRealizedPnlUsd;
+    const cycleState = yield* readCycleState(db, config, decisionLimit, now);
+    const health = cycleState.health;
+    const walletBalanceUsd = resolveStoredWalletBalance(input, health);
+    const solPriceUsd = resolveStoredSolPrice(input, health);
+    const summary = computeHarnessSummary(
+      positions,
+      walletBalanceUsd,
+      solPriceUsd,
+      realizedPnlUsd,
+      positionSnapshot.closedRealizedPnlSol,
+    );
+    const proposalCounts = yield* readProposalCounts(db, config, now);
+    const autonomous = yield* readAutonomousState(db, config, autonomousWalletAddress);
+    const safetyPause = normalizeSafetyPause(autonomous.safetyPauseRaw);
+    const settlementSummary = yield* readSettlementSummary(
+      db,
+      autonomous.settlements,
+      autonomous.settlementsReadFailed,
+    );
+    const solEquity = yield* readSolEquityView(
+      db,
+      config,
+      summary,
+      solPriceUsd,
+      autonomousWalletAddress,
+      now,
+    );
+    const projectedPositions = projectPositions(positions, prices, shadows, now);
+    const candidatesJson = mapCandidates(autonomous.candidates);
+    const lastCycle = cycleState.lastCycle;
+    // PID liveness alone is not ownership: the OS can recycle a dead
+    // daemon's PID. The shared identity-aware check (boot id + process start
+    // time + engine command line) is what doctor/backup/update use too.
+    const lock = activeDaemonLock(path.join(configDir, "dev.lock"));
+    const running = lock !== null || (lastCycle.timestampMs !== null && !lastCycle.stale);
+    const diagnostics = buildDiagnostics(
+      config,
+      summary,
+      lastCycle,
+      safetyPause,
+      now,
+      autonomous.safetyPauseReadFailed,
+      autonomous.settlementsReadFailed,
+    );
+    const capitalEfficiency = computeCapitalEfficiency({
+      positions,
+      totalEquityUsd: summary.totalEquityUsd,
+      walletBalanceUsd: summary.walletBalanceUsd,
+      walletKnown: summary.walletKnown,
+      slotsMax: config.maxOpenPositions,
+    });
+    const paperFidelity = isPaperParityProfile(config);
+
+    return {
+      ok: true as const,
+      instanceId: computeHarnessInstanceId({
+        configDir,
+        dbPath,
+        agentInstanceId: config.agentInstanceId,
+        paperTrading: config.paperTrading,
+      }),
+      paperTrading: config.paperTrading,
+      running,
+      stale: lastCycle.stale,
+      dbPath,
+      timestamp: new Date(now).toISOString(),
+      proposals: {
+        mode: config.agentProposalMode,
+        ...proposalCounts,
+      },
+      portfolio: summary,
+      capitalEfficiency,
+      solEquity,
+      paperFidelity: {
+        isParity: paperFidelity.isParity,
+        mode: paperFidelity.mode,
+        banner: paperFidelity.banner,
+      },
+      positions: projectedPositions,
+      recentDecisions: mapRecentDecisions(cycleState.auditRows, decisionLimit),
+      diagnostics,
+      safetyPause,
+      safetyPauseReadFailed: autonomous.safetyPauseReadFailed,
+      settlements: settlementSummary,
+      lastCycle,
+      managedPools: buildManagedPools(config, projectedPositions, candidatesJson),
+      autonomous: {
+        mode: config.autonomousTokenMode,
+        walletAddress,
+        agentInstanceId: config.agentInstanceId,
+        candidates: candidatesJson,
+        operations: mapOperations(autonomous.operations),
+        settlements: mapSettlements(autonomous.settlements),
+        safetyPause,
+      },
+      realizedPnlUsd,
+      netIfClosedUsd: summary.netIfClosedUsd,
+    };
+  });
+}
+
+/** Compact decision projection (shared by MCP and HTTP; no raw metric blobs). */
+export function projectHarnessDecision(row: {
+  readonly timestamp: number;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly action: string;
+  readonly confidence: number;
+  readonly reasoning: string;
+  readonly executed: boolean;
+  readonly paperTrading: boolean;
+  readonly error: string | null;
+  readonly ruleIdsJson: string | null;
+  readonly positionId: string | null;
+}): HarnessDecisionJson {
+  return mapRecentDecisions([row], 1)[0]!;
+}
+
+export function filterHarnessDecisions(
+  rows: ReadonlyArray<HarnessDecisionJson>,
+  filter: { readonly action?: string | undefined; readonly poolAddress?: string | undefined },
+): HarnessDecisionJson[] {
+  return rows.filter(
+    (row) =>
+      (filter.action === undefined || row.action === filter.action) &&
+      (filter.poolAddress === undefined || row.poolAddress === filter.poolAddress),
+  );
+}

@@ -18,7 +18,7 @@ Telegram remains optional.
 | ------- | ----------- | --------- | ----- |
 | CLI proposal queue | `prism propose`, `prism proposals`, `prism approve`, `prism reject` | Harness/human → Prism (write) | Canonical write path. Always one JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field. |
 | MCP server | `prism mcp` (stdio) | Harness → Prism (read + propose) | Official SDK, DB-backed. Works with the daemon stopped; no wallet key needed. **No approve tool** — approval is CLI-only. |
-| HTTP status API | `AGENT_HTTP_PORT` (loopback, GET-only) | Prism → harness (read) | `/health`, `/status`, `/positions`, `/decisions`, `/config`, `/agent-policy`. Non-GET → 405. |
+| HTTP status API | `AGENT_HTTP_PORT` (loopback, GET-only) | Prism → harness (read) | `/health`, `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`. Non-GET → 405. |
 | Incident close | `prism close <positionId>` | Human/harness → Prism (write) | Direct on-chain EXIT + ledger close, bypasses the queue entirely. |
 | Skill | `skills/prism/SKILL.md` | Harness config | Operating contract for CLI-first harnesses (also linked at `.agents/skills/prism`). |
 
@@ -44,12 +44,28 @@ prism reject <proposalId>               # drop a queued proposal for good
 Proposal JSON: `action` (`ENTER`/`EXIT`/`REBALANCE`/`HOLD`), `poolAddress`,
 `confidence` (0–1), optional `positionSizeUsd` (required for `ENTER`),
 optional `rebalanceParams` (`{lowerBinId, upperBinId}`, required for
-`REBALANCE`), optional `reasoning`. Executable params apply only to their
-own action. Enqueue outcomes: `enqueued`, `replaced` (a pending row for the
-same pool was superseded; `replacedIds` listed), or rejected `queue_full` /
+`REBALANCE`), optional `reasoning`, optional `sourceAgent` (multi-harness
+attribution: `t3-code`, `opencode`, `claude-code`, `codex`, `hermes`,
+`openbot`, `muse`, ...). Executable params apply only to their own action.
+Enqueue outcomes: `enqueued`, `replaced` (a pending row for the same pool was
+superseded; `replacedIds` listed), or rejected `queue_full` /
 `approved_exists` (a human-approved row is never silently cancelled by
-re-proposing). Approve/reject failures carry `code` values `not_found`,
-`not_pending`, or `stale`.
+re-proposing; the error carries structured `conflict` metadata naming the
+blocking approved row and a `remediation` hint). Envelopes include `ok`,
+`instanceId`, `paperTrading`, `code`, `remediation`. Approve/reject failures
+carry `code` values `not_found`, `not_pending`, or `stale`.
+
+Read-only MCP tools never mutate SQLite (expired rows are filtered
+SQL-side); MCP errors return `isError: true` with `{ ok: false, code, error,
+remediation, instanceId, paperTrading }`. `prism_status` / `/status` / TUI /
+watch share the DB-backed read model (`instanceId`, `paperTrading`, active +
+pending-close positions, real `realizedPnlUsd`, safety pause, pending
+proposals summary, settlements count/notional, `lastCycle` health,
+diagnostics, `netIfClosedUsd`). `prism_feedback` / `prism feedback --github`
+builds a strictly sanitized GitHub issue report (redacts API keys, URL
+query/userinfo tokens, private keys, wallet addresses, exact USD balances,
+local usernames/home paths) and submits only when explicitly requested with
+an authenticated `gh` CLI.
 
 Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`; anything else falls
 back to `autonomous`):
@@ -73,9 +89,9 @@ candidates, launch radar, or pools with held positions.
 For status questions and dashboards, never write proposals:
 
 ```bash
-prism status --json
-prism mcp   # tools: prism_status, prism_positions, prism_decisions, prism_policy (all read-only)
-curl http://127.0.0.1:18790/status   # when AGENT_HTTP_PORT is set
+prism status --json --offline --limit 20
+prism mcp   # read-only: status/positions/decisions/policy/pending_proposals/diagnostics/health/settlements/managed_pools
+curl http://127.0.0.1:18790/status   # when AGENT_HTTP_PORT is set (same unified read model)
 ```
 
 ### 2. Scanner → propose → approve → gated execute
@@ -207,6 +223,7 @@ requires measured lift on Prism's own cohorts.
 
 | Symptom | Cause | Fix |
 | ------- | ----- | --- |
+| Status JSON looks polluted or truncated | old build / huge DB | Use `--json` (stdout pure JSON, logs on stderr) with `--limit`/`--offline`; upgrade |
 | Proposal stored but never applied | `autonomous` mode (default) | Set `AGENT_PROPOSAL_MODE=supervised`, restart, then `prism approve` |
 | `prism approve` returns `stale` | Proposal older than `AGENT_PROPOSAL_STALE_MS` | Re-propose with a fresh id/timestamp and approve promptly |
 | Enqueue rejected `queue_full` / `approved_exists` | Queue cap reached, or an approved row already exists for the pool | `prism proposals` to inspect; reject/consume stale rows first |

@@ -62,7 +62,7 @@ prism doctor --json
 
 ### `prism watch`
 
-Live terminal dashboard: re-fetches `prism status --json` on an interval and
+Live terminal dashboard: re-fetches `prism status --json --offline` on an interval and
 redraws engine state, unrealized PnL, open positions, and recent decisions.
 No lock or running engine required (reads the local DB like `status`).
 
@@ -195,6 +195,19 @@ to `PRAGMA auto_vacuum = INCREMENTAL`, runs `VACUUM` + `PRAGMA optimize`, and
 enforces `0600` permissions. `--dry-run` reports before/after database bytes,
 per-table sizes (via `dbstat` when available, else row counts), `freelist_count`
 and `auto_vacuum` mode without changing anything.
+
+### `prism audit-ledger`
+
+Read-only daily ledger audit: re-runs the closed-position PnL identity audit
+(`prism audit-pnl` logic) plus rule/hold-bucket attribution in one zero-RPC
+command. Exit 1 on drift. (`prism audit-replay` is the separate W3-FIDELITY
+paper-vs-live calibration command.)
+
+```bash
+prism audit-ledger --json
+prism audit-ledger --db ./prism.db --window 90 --json
+```
+
 
 ### `prism forensics`
 
@@ -403,6 +416,28 @@ Key env vars (set via `prism setup` or `.env`):
 `prism setup` and `prism dev` are local-first: no registered account is required
 (registration only owns opt-in cloud features). `prism feedback`/`prism issue`
 submit to Prism Cloud when registered and fall back to local records otherwise.
+`prism feedback --github --category bug|improvement|profitability|ux|ax --title ... --body ...`
+builds a sanitized GitHub issue report, returns the markdown + pre-filled
+GitHub URL (`--dry-run --json` for previews), and submits via `gh issue create`
+only when `--github` is explicit and the `gh` CLI is authenticated.
+
+Redaction is **best-effort, not a guarantee**. Handled formats: configured
+secret env values (API keys, wallet key, RPC/send-tx/history endpoint strings),
+whole URLs (scheme + host only — path, query, userinfo and fragment dropped, so
+QuickNode/Triton/Alchemy path-embedded keys go too), `Authorization: Bearer`
+tokens, known API-key prefixes, `key=value` **and** quoted JSON credential
+fields (`"apiKey":"..."`), Base58 Solana addresses/keys/signatures, hex
+addresses/keys, `$1,234.56` / `1234.56 USD` / labeled `balance=...` amounts, and
+local home paths/usernames. It does **not** catch every shape — e.g.
+`"walletBalanceUsd": 123.45` in pasted JSON or unusual provider URL layouts can
+survive. `--dry-run` prevents submission, not disclosure in the returned draft,
+so remove anything sensitive from the body and inspect the preview (draft,
+markdown and prefilled URL) before submitting.
+
+`prism status --json --offline --limit 20` emits the shared DB-backed harness
+read model (instance/mode fingerprint, safety pause, pending proposals,
+settlements, lastCycle health, diagnostics, realized/net-if-closed PnL) with
+pure JSON stdout and zero RPC.
 
 ## Free public-data path
 

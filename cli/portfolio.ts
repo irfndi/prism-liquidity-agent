@@ -1,9 +1,7 @@
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
-import { DbLive } from "../engine/db-service.js";
+import { Effect } from "effect";
 import { DbService, type DbApi, AdapterService } from "../engine/services.js";
-import { AdapterLive } from "../engine/adapter-service.js";
-import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import {
   computePositionAnalytics,
@@ -19,7 +17,6 @@ import {
   isMintPrefixSymbol,
   TOKEN_META_CACHE_NAMESPACE,
 } from "../engine/token-metadata-cache.js";
-import { getPrismDbPath } from "../engine/paths.js";
 import { exitReasonTag as engineExitReasonTag } from "../engine/exit-reason.js";
 import { dailyRealizedPnl, type DailyPnlSummary } from "../engine/explorer-service.js";
 import {
@@ -27,6 +24,7 @@ import {
   parseHedgeShadowState,
   type HedgeShadowState,
 } from "../engine/hedge-model.js";
+import { buildCliPortfolioLayer } from "./runtime.js";
 
 const logger = createLogger("portfolio-cli");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -154,13 +152,6 @@ export function enrichPositions(
   return Effect.map(loadSymbolEnrichment(db, positions), ({ poolMints, mintSymbols }) =>
     enrichPositionSymbols(positions, poolMints, mintSymbols),
   );
-}
-
-function buildProgram(): Layer.Layer<DbService | AdapterService | ConfigService, Error, never> {
-  const dbPath = process.env.SQLITE_DB_PATH ?? getPrismDbPath();
-  const dbLayer = DbLive(dbPath);
-  const adapterLayer = Layer.provide(AdapterLive, Layer.merge(ConfigLive, dbLayer));
-  return Layer.mergeAll(dbLayer, adapterLayer, ConfigLive);
 }
 
 function closeCostModelFromConfig(config: AppConfig): PositionCloseCostInput {
@@ -1607,7 +1598,7 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
     const allOpts = this.optsWithGlobals();
     const isJson = opts.json || allOpts.json;
 
-    const program = buildProgram();
+    const program = buildCliPortfolioLayer();
     await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
@@ -1656,7 +1647,7 @@ portfolioCommand
       const allOpts = this.optsWithGlobals();
       const isJson = opts.json || allOpts.json;
 
-      const program = buildProgram();
+      const program = buildCliPortfolioLayer();
       await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;
@@ -1792,7 +1783,7 @@ portfolioCommand
       const parsedDays = Math.trunc(Number(opts.days ?? 90));
       const days = Number.isFinite(parsedDays) ? Math.min(366, Math.max(1, parsedDays)) : 90;
 
-      const program = buildProgram();
+      const program = buildCliPortfolioLayer();
       await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;

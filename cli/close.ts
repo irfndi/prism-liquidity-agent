@@ -1,18 +1,17 @@
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
-import { DbLive, type PositionRecord } from "../engine/db-service.js";
+import { Effect } from "effect";
+import type { PositionRecord } from "../engine/db-service.js";
 import { DbService, AdapterService, type DbApi } from "../engine/services.js";
-import { AdapterLive } from "../engine/adapter-service.js";
-import { ConfigLive, ConfigService } from "../engine/config-service.js";
+import { ConfigService } from "../engine/config-service.js";
 import {
   computeRealizedPnlSol,
   computeRealizedPnlUsd,
   hasMeasuredEntryOverhead,
 } from "../engine/pnl.js";
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
-import { getPrismDbPath } from "../engine/paths.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { createLogger } from "../engine/logger.js";
+import { buildCliPortfolioLayer, resolveCliDbPath } from "./runtime.js";
 
 const logger = createLogger("close-cli");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -102,14 +101,6 @@ function blockRugMints(db: DbApi, mints: ReadonlyArray<string>, expiresAt: numbe
         .pipe(Effect.catch(() => Effect.void));
     }
   });
-}
-
-function buildProgram(): Layer.Layer<DbService | AdapterService | ConfigService, Error, never> {
-  const dbPath = process.env.SQLITE_DB_PATH ?? getPrismDbPath();
-  const dbLayer = DbLive(dbPath);
-  const configLayer = ConfigLive;
-  const adapterLayer = Layer.provide(AdapterLive, Layer.merge(configLayer, dbLayer));
-  return Layer.mergeAll(dbLayer, configLayer, adapterLayer);
 }
 
 function resolvePosition(
@@ -225,7 +216,7 @@ export const closeCommand = new Command("close")
   );
 
 closeCommand.action(async function (this: Command, positionId: string) {
-  const program = buildProgram();
+  const program = buildCliPortfolioLayer(resolveCliDbPath());
   await Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService;

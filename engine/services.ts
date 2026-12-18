@@ -1,5 +1,6 @@
 import { Context, Effect } from "effect";
 import type {
+  ActionType,
   AgentDecision,
   AgentPolicySnapshot,
   AgentProposal,
@@ -27,6 +28,7 @@ import type {
   TokenCandidateRecord,
 } from "./types.js";
 import type { PrismStateSnapshot } from "./state-service.js";
+import type { HarnessPositionSnapshot } from "./db-service.js";
 import type { GeckoPoolStats } from "./gecko-terminal-service.js";
 import type { DexscreenerPoolStats } from "./dexscreener-service.js";
 import type { RaydiumPoolObservation, RaydiumPoolTypeFilter } from "./raydium-market-service.js";
@@ -1589,6 +1591,19 @@ export interface DbApi {
   /** SUM(realized_pnl_usd) over rows with closed_at >= dayStartMs. */
   readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
   /**
+   * SUM(realized_pnl_usd) over every closed/paper-exited row with a finite
+   * known figure. Read-only; optional so lightweight DbApi mocks keep working
+   * (the harness read model falls back to summing getClosedPositions).
+   */
+  readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
+  /**
+   * Consistent position ledger snapshot (active + pending-close rows and the
+   * closed-ledger realized totals) from ONE SQLite read transaction, so a
+   * close committing mid-read can neither double-count nor vanish. Optional;
+   * the harness read model falls back to separate reads when absent.
+   */
+  readonly readHarnessPositionSnapshot?: () => Effect.Effect<HarnessPositionSnapshot, Error>;
+  /**
    * SUM(realized_pnl_sol) over rows with closed_at >= dayStartMs (SOL twin
    * of getDailyRealizedPnlSum, for the SOL daily baseline seed). Optional so
    * legacy mocks compile unchanged — an absent/failing read leaves the SOL
@@ -1959,6 +1974,8 @@ export interface DbApi {
   readonly listProposals: (filter?: {
     readonly poolAddress?: string;
     readonly statuses?: ReadonlyArray<AgentProposal["status"]>;
+    /** Read-only active-queue filter (SQL-side, never mutates expired rows). */
+    readonly activeOnly?: { readonly now: number; readonly staleMs: number };
   }) => Effect.Effect<ReadonlyArray<AgentProposal>, Error>;
   readonly getProposal: (proposalId: string) => Effect.Effect<AgentProposal | null, Error>;
   /** Set status (+approved_at when approving). False when the id is unknown
@@ -2166,6 +2183,21 @@ export class RevenueConfigService extends Context.Service<RevenueConfigService, 
 
 // ─── Agent State Service (live snapshot for the read-only HTTP API) ────────
 
+/** Structured conflict metadata for a rejected proposal enqueue. */
+export interface ProposalConflict {
+  readonly poolAddress: string;
+  readonly existingProposalId?: string;
+  readonly existingStatus?: AgentProposal["status"];
+  readonly existingSource?: AgentProposal["source"];
+  readonly existingSourceAgent?: string | null;
+  readonly existingAction?: ActionType;
+  readonly existingConfidence?: number;
+  readonly existingProposedAt?: number;
+  readonly existingExpiresAt?: number;
+  readonly requestedSource?: AgentProposal["source"];
+  readonly requestedSourceAgent?: string | null;
+}
+
 /** Result of attempting to enqueue an agent proposal into the DB queue. */
 export type EnqueueProposalResult =
   | { readonly status: "enqueued" }
@@ -2174,6 +2206,8 @@ export type EnqueueProposalResult =
   | {
       readonly status: "rejected";
       readonly reason: "queue_full" | "approved_exists";
+      /** Present on approved_exists: names the blocking human-approved row. */
+      readonly conflict?: ProposalConflict;
     };
 
 export interface AgentStateApi {

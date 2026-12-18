@@ -309,6 +309,11 @@ import {
 } from "./support-range.js";
 import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "./config-conflicts.js";
 import {
+  CYCLE_HEALTH_METADATA_KEY,
+  serializeCycleHealth,
+  takeRpc429Count,
+} from "./cycle-health.js";
+import {
   AdapterService,
   StrategyService,
   MemoryService,
@@ -2397,9 +2402,10 @@ function buildAgentStateLayer(): Layer.Layer<AgentStateService, never, never> {
 function resolveHttpLayer(
   cfg: AppConfig | undefined,
   agentStateLayer: Layer.Layer<AgentStateService, never, never>,
+  dbLayer: Layer.Layer<DbService, never, never>,
 ): Layer.Layer<HttpStatusServerService, never, never> {
   if (cfg && cfg.agentHttpPort > 0) {
-    return Layer.provide(HttpStatusServerLive(cfg), agentStateLayer);
+    return Layer.provide(HttpStatusServerLive(cfg), Layer.merge(agentStateLayer, dbLayer));
   }
   return Layer.succeed(HttpStatusServerService, {
     start: () => Effect.void,
@@ -2455,7 +2461,7 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
 
   const agentStateLayer = buildAgentStateLayer();
 
-  const httpLayer = resolveHttpLayer(cfg, agentStateLayer);
+  const httpLayer = resolveHttpLayer(cfg, agentStateLayer, dbLayer);
 
   const merged13 = Layer.merge(merged11f, agentStateLayer);
   const merged15 = Layer.merge(merged13, httpLayer);
@@ -10522,6 +10528,9 @@ export const program = Effect.gen(function* () {
         ? Math.max(paperCashUsd, 0)
         : lastWalletBalanceUsd;
       const reportedLockedRentUsd = config.paperTrading ? paperRentLockedUsd : 0;
+      const realizedPnlUsd = yield* db.getRealizedPnlTotal !== undefined
+        ? db.getRealizedPnlTotal().pipe(Effect.catch(() => Effect.succeed(0)))
+        : Effect.succeed(0);
 
       yield* agentState.updateSnapshot({
         scanCount,
@@ -10529,7 +10538,7 @@ export const program = Effect.gen(function* () {
         portfolio: {
           totalValueUsd: reportedWalletBalanceUsd + reportedLockedRentUsd + positionsValueUsd,
           unrealizedPnlUsd,
-          realizedPnlUsd: 0,
+          realizedPnlUsd,
           openPositions: trackedPositions.size,
           maxPositions: config.maxOpenPositions,
           walletBalanceUsd: reportedWalletBalanceUsd,
@@ -10552,6 +10561,45 @@ export const program = Effect.gen(function* () {
         },
       });
     });
+
+  /**
+   * Persist the per-cycle heartbeat consumed by every harness status surface.
+   * Live mode publishes null until a real wallet read has succeeded — the
+   * paper seed is a sizing input, not a measured balance. A diagnostic write
+   * failure must never abort the cycle tail (scan count/agent refresh), so the
+   * whole body is isolated with catchCause (DbLive.setMetadata runs in
+   * Effect.sync, whose SQLite defects Effect.catch would not recover).
+   */
+  const persistCycleHealth = (cycle: AgentCycle): Effect.Effect<void, never> =>
+    Effect.gen(function* () {
+      const reportedWalletBalanceUsd = config.paperTrading
+        ? Math.max(paperCashUsd, 0)
+        : walletEverReadSuccessfully
+          ? lastWalletBalanceUsd
+          : null;
+      const sol = effectiveSolPriceForEquity();
+      yield* persistMetadataIfSupported(
+        db,
+        CYCLE_HEALTH_METADATA_KEY,
+        serializeCycleHealth({
+          timestamp: Date.now(),
+          budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
+          rpc429s: takeRpc429Count(),
+          scanCount,
+          walletBalanceUsd:
+            reportedWalletBalanceUsd !== null && Number.isFinite(reportedWalletBalanceUsd)
+              ? reportedWalletBalanceUsd
+              : null,
+          solPriceUsd: sol !== null && Number.isFinite(sol) ? sol : null,
+        }),
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("Cycle health write failed", { cause: String(cause) });
+        }),
+      ),
+    );
 
   // ─── Idle-capital auto-redeploy pass (opt-in) ─────────────────────────────
 
@@ -12923,8 +12971,8 @@ export const program = Effect.gen(function* () {
       );
       const cycleEquityUsd = Math.max(lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
-        entrySizeFloorUsd: config.entrySizeFloorUsd,
         minEntrySizeUsd: config.minEntrySizeUsd,
+        entrySizeFloorUsd,
         minEntrySizePct: config.minEntrySizePct,
         maxOpenPositions: config.maxOpenPositions,
         maxEntrySizeUsd: config.maxEntrySizeUsd,
@@ -13308,6 +13356,9 @@ export const program = Effect.gen(function* () {
         }
       }
       scanCount += 1;
+      // Persist AFTER the increment so the stored heartbeat reports the
+      // completed scan count (the first scan used to store 0).
+      yield* persistCycleHealth(cycle);
       yield* refreshAgentState();
     });
   }
@@ -13501,6 +13552,7 @@ export const program = Effect.gen(function* () {
         yield* scheduleRaydiumPaperRefresh(Date.now());
         yield* scheduleOrcaPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
+        yield* persistCycleHealth(cycle);
         return;
       }
 
