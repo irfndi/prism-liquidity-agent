@@ -135,6 +135,156 @@ describe("parseRugCheckReport", () => {
     expect(r.dangerRiskCount).toBe(0);
     expect(r.tokenMetaMutable).toBeNull();
   });
+
+  it("keeps every derived share unknown when a holder entry is discarded", () => {
+    const withNullEntry = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [{ address: "A", pct: 10, insider: true }, null],
+    })!;
+    // The parseable holder alone would understate concentration; a discarded
+    // entry means the population is incomplete, so every derived share is
+    // unknown — top-10, insider, and single-owner alike.
+    expect(withNullEntry.topHolders).toHaveLength(1);
+    expect(withNullEntry.top10HolderPct).toBeNull();
+    expect(withNullEntry.insiderPct).toBeNull();
+    expect(withNullEntry.singleOwnerPct).toBeNull();
+
+    const withUnusablePct = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", pct: 10, insider: true },
+        { address: "B", pct: "not-a-number", insider: false },
+      ],
+    })!;
+    expect(withUnusablePct.insiderPct).toBeNull();
+    expect(withUnusablePct.top10HolderPct).toBeNull();
+    expect(withUnusablePct.singleOwnerPct).toBeNull();
+
+    const withMissingAddress = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", pct: 10, insider: true },
+        { address: "", pct: 5, insider: true },
+      ],
+    })!;
+    expect(withMissingAddress.insiderPct).toBeNull();
+    expect(withMissingAddress.top10HolderPct).toBeNull();
+    expect(withMissingAddress.singleOwnerPct).toBeNull();
+  });
+
+  it("does not post a known owner share from a discarded holder entry", () => {
+    // Regression: the discarded holder shares owner "O" with the kept one, so
+    // summing the survivors (10) would understate the cluster (30 when the
+    // address is valid). The derived share must stay unknown instead.
+    const discarded = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", owner: "O", pct: 10 },
+        { address: "", owner: "O", pct: 20 },
+      ],
+    })!;
+    expect(discarded.singleOwnerPct).toBeNull();
+    expect(discarded.top10HolderPct).toBeNull();
+
+    const complete = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", owner: "O", pct: 10 },
+        { address: "B", owner: "O", pct: 20 },
+      ],
+    })!;
+    expect(complete.singleOwnerPct).toBe(30);
+    expect(complete.top10HolderPct).toBe(30);
+  });
+
+  it("keeps explicit owner-share scalars ahead of an incomplete derivation", () => {
+    for (const explicit of [{ singleOwnerPct: 42 }, { ownerPercentage: 42 }]) {
+      const r = parseRugCheckReport({
+        mint: "abc",
+        topHolders: [{ address: "A", owner: "O", pct: 10 }, { address: "" }],
+        ...explicit,
+      })!;
+      expect(r.singleOwnerPct).toBe(42);
+      expect(r.top10HolderPct).toBeNull();
+    }
+  });
+
+  it("keeps the derived owner cluster unknown when a holder owner is blank", () => {
+    // Regression (#discussion_r4987435442): a valid address/pct row with a
+    // blank owner used to be grouped under the shared "" key, letting unrelated
+    // holders fabricate a single-owner cluster and block an eligible entry.
+    for (const blankOwner of ["", "   ", null, undefined]) {
+      const r = parseRugCheckReport({
+        mint: "blank-owner-mint",
+        topHolders: [
+          { address: "holder-A", owner: blankOwner, pct: 10, insider: true },
+          { address: "holder-B", owner: blankOwner, pct: 10, insider: false },
+        ],
+      })!;
+      expect(r.singleOwnerPct).toBeNull();
+      // Blank owners do not invalidate row-level facts: top-10 and insider
+      // stay measured from the valid address/pct/insider fields.
+      expect(r.top10HolderPct).toBe(20);
+      expect(r.insiderPct).toBe(10);
+    }
+  });
+
+  it("does not post a known owner cluster beside a blank-owner holder", () => {
+    const mixed = parseRugCheckReport({
+      mint: "mixed-owner-mint",
+      topHolders: [
+        { address: "holder-A", owner: "owner-cluster", pct: 10 },
+        { address: "holder-B", owner: "  ", pct: 20 },
+      ],
+    })!;
+    // The blank-owner holder may belong to the same cluster, so the known 10%
+    // must not be posted as the measured largest cluster.
+    expect(mixed.singleOwnerPct).toBeNull();
+    expect(mixed.top10HolderPct).toBe(30);
+
+    const owned = parseRugCheckReport({
+      mint: "owned-cluster-mint",
+      topHolders: [
+        { address: "holder-A", owner: "owner-cluster", pct: 10 },
+        { address: "holder-B", owner: "owner-cluster", pct: 20 },
+      ],
+    })!;
+    expect(owned.singleOwnerPct).toBe(30);
+  });
+
+  it("keeps explicit owner-share scalars ahead of a blank-owner holder", () => {
+    for (const explicit of [{ singleOwnerPct: 42 }, { ownerPercentage: 42 }]) {
+      const r = parseRugCheckReport({
+        mint: "blank-owner-explicit-mint",
+        topHolders: [
+          { address: "holder-A", owner: "", pct: 10 },
+          { address: "holder-B", pct: 20 },
+        ],
+        ...explicit,
+      })!;
+      expect(r.singleOwnerPct).toBe(42);
+      expect(r.top10HolderPct).toBe(30);
+    }
+  });
+
+  it("reports the derived insider share only for a fully classified population", () => {
+    const r = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", pct: 10, insider: true },
+        { address: "B", pct: 5, insider: false },
+        { address: "C", pct: 2, insider: true },
+      ],
+    })!;
+    expect(r.insiderPct).toBeCloseTo(12, 9);
+    // An explicit scalar keeps precedence even when the holder list is partial.
+    const explicit = parseRugCheckReport({
+      mint: "abc",
+      insiderPct: 42,
+      topHolders: [{ address: "A", pct: 10, insider: true }, null],
+    })!;
+    expect(explicit.insiderPct).toBe(42);
+  });
 });
 
 describe("getRugCheckReport", () => {

@@ -79,6 +79,16 @@ export interface RugCheckReport {
   readonly top10HolderPct: number | null;
   /** Number of risks with level "danger" (0 = none). */
   readonly dangerRiskCount: number;
+  /** Number of distinct LP providers (RugCheck `totalLPProviders`); optional. */
+  readonly totalLpProviders?: number | null;
+  /** Market liquidity in USD (RugCheck `totalMarketLiquidity`, stable fallback). */
+  readonly marketLiquidityUsd?: number | null;
+  /** RugCheck's own low-LP-provider risk flag, or a risk-name derivation; optional. */
+  readonly lowLpProviderRisk?: boolean | null;
+  /** Insider holder share (0..100): explicit field, else insider-tagged holders. */
+  readonly insiderPct?: number | null;
+  /** Largest single-owner cluster share (0..100); optional. */
+  readonly singleOwnerPct?: number | null;
 }
 
 interface RawTokenFields {
@@ -113,6 +123,14 @@ interface RawRugCheckReport {
   readonly totalHolders: unknown;
   readonly topHolders: unknown;
   readonly risks: unknown;
+  readonly totalLPProviders: unknown;
+  readonly totalLpProviders: unknown;
+  readonly totalMarketLiquidity: unknown;
+  readonly totalStableLiquidity: unknown;
+  readonly lowLpProviderRisk: unknown;
+  readonly insiderPct: unknown;
+  readonly singleOwnerPct: unknown;
+  readonly ownerPercentage: unknown;
 }
 
 function isNonNullObject<T>(value: T): boolean {
@@ -154,6 +172,15 @@ function readNonEmptyString<T>(value: T): string | null {
   return s !== null && s.length > 0 ? s : null;
 }
 
+/** Holder owner as a cluster key: blank/whitespace is "owner unknown" (null),
+ *  never a key of its own — unrelated holders would merge under "". */
+function readOwnerString<T>(value: T): string | null {
+  const s = readString(value);
+  if (s === null) return null;
+  const trimmed = s.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /** Parse the raw `risks` array; non-object entries are skipped. */
 function parseRugCheckRisks<T>(raw: T): RugCheckRisk[] {
   const risks: RugCheckRisk[] = [];
@@ -172,27 +199,133 @@ function parseRugCheckRisks<T>(raw: T): RugCheckRisk[] {
   return risks;
 }
 
-/** Parse the raw `topHolders` array; entries without a usable address or pct
- *  are skipped (the top10HolderPct sum only counts parseable holders). */
-function parseRugCheckTopHolders<T>(raw: T): RugCheckTopHolder[] {
-  const topHolders: RugCheckTopHolder[] = [];
-  if (!Array.isArray(raw)) return topHolders;
+interface ParsedTopHolders {
+  readonly holders: RugCheckTopHolder[];
+  /** False when ANY raw entry could not be parsed into a holder. */
+  readonly complete: boolean;
+}
+
+/** Parse the raw `topHolders` array. Entries without a usable address or pct
+ *  are skipped, but the loss is recorded so every share DERIVED from the list
+ *  (top-10, insider, single-owner) stays unknown instead of understating a
+ *  concentration the discarded entry could belong to. */
+function parseRugCheckTopHolders<T>(raw: T): ParsedTopHolders {
+  const holders: RugCheckTopHolder[] = [];
+  if (!Array.isArray(raw)) return { holders, complete: true };
+  let complete = true;
   for (const holder of raw) {
-    if (!isNonNullObject(holder)) continue;
+    if (!isNonNullObject(holder)) {
+      complete = false;
+      continue;
+    }
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     const h = holder as RawHolder;
     const address = readString(h.address);
-    if (address === null || address.length === 0) continue;
+    if (address === null || address.length === 0) {
+      complete = false;
+      continue;
+    }
     const pct = readFiniteNumber(h.pct);
-    if (pct === null) continue;
-    topHolders.push({
+    if (pct === null) {
+      complete = false;
+      continue;
+    }
+    holders.push({
       address,
-      owner: readString(h.owner),
+      owner: readOwnerString(h.owner),
       pct,
       insider: readBoolean(h.insider),
     });
   }
-  return topHolders;
+  return { holders, complete };
+}
+
+function sumInsiderPct(
+  holders: ReadonlyArray<RugCheckTopHolder>,
+  complete: boolean,
+): number | null {
+  // A discarded holder may also be an insider: a partial population cannot
+  // bound concentration, so the derived share stays unknown.
+  if (!complete) return null;
+  if (holders.length === 0) return null;
+  let insiderPct = 0;
+  for (const holder of holders) {
+    // A partial flag set cannot bound concentration — an unclassified holder
+    // may also be an insider — so the sum is only reported when every flag is
+    // known. All-null stays unknown (null), never a fabricated zero.
+    if (holder.insider === null) return null;
+    if (holder.insider) insiderPct += holder.pct;
+  }
+  return insiderPct;
+}
+
+/** Largest single-owner cluster share from top holders (owner groups the
+ *  associated wallets). An unknown owner cannot be clustered: grouping it by
+ *  address (or under a shared blank key) would present an understated or
+ *  inflated share as measured, so the derived share stays unknown. */
+function singleOwnerClusterPct(
+  holders: ReadonlyArray<RugCheckTopHolder>,
+  complete: boolean,
+): number | null {
+  // A discarded holder may share an owner with a kept one: a partial population
+  // cannot bound the largest cluster, so the derived share stays unknown.
+  if (!complete) return null;
+  if (holders.length === 0) return null;
+  const byOwner = new Map<string, number>();
+  for (const holder of holders) {
+    // A missing owner may belong to any existing cluster (or to another
+    // unknown-owner wallet), so the largest cluster cannot be bounded.
+    if (holder.owner === null) return null;
+    byOwner.set(holder.owner, (byOwner.get(holder.owner) ?? 0) + holder.pct);
+  }
+  let max = 0;
+  for (const pct of byOwner.values()) {
+    if (pct > max) max = pct;
+  }
+  return max;
+}
+
+const LOW_LP_PROVIDER_RISK_NAME = /low\s*(?:lp|liquidity\s*providers?)/i;
+
+function parseLowLpProviderRisk<T>(raw: T, risks: ReadonlyArray<RugCheckRisk>): boolean | null {
+  const explicit = readBoolean(raw);
+  if (explicit !== null) return explicit;
+  return risks.some((risk) => LOW_LP_PROVIDER_RISK_NAME.test(risk.name)) ? true : null;
+}
+
+function readFirstFinite<T>(...values: ReadonlyArray<T>): number | null {
+  for (const value of values) {
+    const parsed = readFiniteNumber(value);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+interface RugCheckExtendedFields {
+  readonly totalLpProviders: number | null;
+  readonly marketLiquidityUsd: number | null;
+  readonly lowLpProviderRisk: boolean | null;
+  readonly insiderPct: number | null;
+  readonly singleOwnerPct: number | null;
+}
+
+function parseExtendedFields(
+  report: RawRugCheckReport,
+  risks: ReadonlyArray<RugCheckRisk>,
+  topHolders: ReadonlyArray<RugCheckTopHolder>,
+  topHoldersComplete: boolean,
+): RugCheckExtendedFields {
+  return {
+    totalLpProviders: readFirstFinite(report.totalLPProviders, report.totalLpProviders),
+    marketLiquidityUsd: readFirstFinite(report.totalMarketLiquidity, report.totalStableLiquidity),
+    lowLpProviderRisk: parseLowLpProviderRisk(report.lowLpProviderRisk, risks),
+    // An explicit scalar always wins; the derived share is only computed from a
+    // fully parsed holder list.
+    insiderPct: readFirstFinite(report.insiderPct) ?? sumInsiderPct(topHolders, topHoldersComplete),
+    singleOwnerPct:
+      readFirstFinite(report.singleOwnerPct, report.ownerPercentage) ??
+      singleOwnerClusterPct(topHolders, topHoldersComplete),
+  };
 }
 
 /**
@@ -217,9 +350,14 @@ export function parseRugCheckReport<T>(raw: T): RugCheckReport | null {
     : null;
 
   const risks = parseRugCheckRisks(report.risks);
-  const topHolders = parseRugCheckTopHolders(report.topHolders);
+  const parsedHolders = parseRugCheckTopHolders(report.topHolders);
+  const topHolders = parsedHolders.holders;
+  // A discarded entry may belong in the top 10, so a partial list cannot bound
+  // the concentration: the sum is only reported over a fully parsed list.
   const top10HolderPct =
-    topHolders.length > 0 ? topHolders.slice(0, 10).reduce((sum, h) => sum + h.pct, 0) : null;
+    parsedHolders.complete && topHolders.length > 0
+      ? topHolders.slice(0, 10).reduce((sum, h) => sum + h.pct, 0)
+      : null;
 
   return {
     mint,
@@ -233,6 +371,7 @@ export function parseRugCheckReport<T>(raw: T): RugCheckReport | null {
     risks,
     top10HolderPct,
     dangerRiskCount: risks.filter((r) => r.level === "danger").length,
+    ...parseExtendedFields(report, risks, topHolders, parsedHolders.complete),
   };
 }
 
