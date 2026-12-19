@@ -183,10 +183,28 @@ Rules:
 - pure functions keep their exact signatures, defaults, and warning text;
 - property/table tests move alongside the function.
 
-Ratchet at phase close (actual line counts, never higher):
-`engine/program.ts ≤ 24,000`, `engine/adapter-service.ts ≤ 11,500`,
-`engine/config-service.ts ≤ 4,800`, `engine/db-service.ts ≤ 4,200`,
-`engine/services.ts ≤ 2,000`, `engine/tx-history-reconcile.ts ≤ 2,200`.
+Ratchet at phase close (actual line counts, never higher). Phase 1 edits
+`engine/program.ts`, `engine/adapter-service.ts`, and `engine/config-service.ts`
+only:
+
+| File | Phase 1 cap | Phase 1 close |
+| --- | ---: | ---: |
+| `engine/program.ts` | 24,000 | (declining) |
+| `engine/adapter-service.ts` | 11,500 | 9,302 |
+| `engine/config-service.ts` | 4,800 | 4,490 |
+
+`engine/services.ts` moves to the Phase 2 ratchet, `engine/db-service.ts` to
+Phase 5, and `engine/autonomous-runtime.ts` + `engine/tx-history-reconcile.ts`
+to Phase 6 — no Phase 1 caps for files Phase 1 does not touch.
+
+**D3 — effectful validators stay put.** `validatedNumber`,
+`validatedBoolean`, `validatedEnum`, `parsePublicKeyList`,
+`parseAutonomousTokenMode`, and `loadAgentProposalMode` stay in
+`config-service.ts` until the Phase 6 section split: they read `Config.*` and
+`Context.Reference`, so moving them now would make the extracted module import
+`errors.ts` and re-enter the 17-module SCC allowlist. Only genuinely pure
+parsing/warning policy moves to `engine/config/parse.ts` and
+`engine/config/warnings.ts`.
 
 ### Phase 2 — Contract split, zero SCC allowlist
 
@@ -249,30 +267,35 @@ Ratchet at phase close: `engine/program.ts ≤ 22,000`,
 
 - `engine/config/sections/*`: section-level loaders composed by
   `config-service.ts`; `config-service.ts` becomes the layer + validation
-  order.
+  order (this is also when the effectful validators named in D3 can move).
 - `cli/commands/*` + `cli/lib/*`: command registration, formatting, and
   argument parsing split out of `cli/config.ts`, `cli/portfolio.ts`,
   `cli/doctor.ts`, `cli/update.ts`.
 - `ops/backtest/*`: data loading, replay kernel, sweep/reporting, and CLI
   formatting split out of `ops/backtest.ts`.
+- `engine/autonomous-runtime.ts` (2,922 lines) and
+  `engine/tx-history-reconcile.ts` (2,213 lines): split settlement/orphan
+  attribution from the runtime loop, and sweep/decoder/delta folding from the
+  reconciler. Assigned here explicitly so every `FILE_CAPS` entry has an owner.
 - `scripts/docs-audit.ts` splits by check family (paths/scripts, env, prism
   commands, Effect/local-first tokens) if it crosses 1,000 lines.
 
 Ratchet at phase close: `cli/config.ts < 1,000`, `cli/portfolio.ts < 1,000`,
-`ops/backtest.ts < 1,000`, `scripts/docs-audit.ts < 1,000`; all remaining
-allowlist entries deleted.
+`ops/backtest.ts < 1,000`, `scripts/docs-audit.ts < 1,000`,
+`engine/autonomous-runtime.ts < 2,000`, `engine/tx-history-reconcile.ts < 2,000`;
+all remaining allowlist entries deleted.
 
 ## Ratchet schedule summary
 
 | Phase | program.ts | adapter-service.ts | config-service.ts | db-service.ts | other |
 | --- | ---: | ---: | ---: | ---: | --- |
 | 0 (now) | 25,990 | 11,974 | 5,287 | 4,627 | measured caps + 2,000 default |
-| 1 | 24,000 | 11,500 | 4,800 | 4,200 | services ≤ 2,000, tx-history ≤ 2,200 |
+| 1 | 24,000 | 11,500 (9,302) | 4,800 (4,490) | — | adapter/config leaf modules; services→P2, db→P5 |
 | 2 | 22,000 | 11,000 | 4,500 | 4,000 | services ≤ 1,500, SCC allowlist 0 |
 | 3 | < 2,000 | 10,500 | 4,300 | 3,800 | live/replay parity harness green |
 | 4 | < 2,000 | < 1,000 | 4,200 | 3,600 | adapter capabilities split |
 | 5 | < 2,000 | < 1,000 | 4,100 | < 800 | db domains split |
-| 6 | < 2,000 | < 1,000 | < 1,000 | < 800 | CLI/ops/config splits |
+| 6 | < 2,000 | < 1,000 | < 1,000 | < 800 | CLI/ops/config splits, autonomous-runtime + tx-history, allowlist empty |
 
 Caps are maxima. Each phase PR sets them to the measured line count at close;
 they never move up. The stated targets (`< 2,000`, `< 1,000`, `< 800`) are the
