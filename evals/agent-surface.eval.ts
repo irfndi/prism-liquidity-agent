@@ -20,10 +20,12 @@ import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { BlacklistLive } from "../engine/blacklist-service.js";
+import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { BlacklistError } from "../engine/errors.js";
 import { sanitizeFeedbackText } from "../engine/github-feedback.js";
 import { isStableOrSol } from "../engine/market-gate.js";
 import { BlacklistService } from "../engine/services.js";
+import { codeOnly } from "../scripts/check-unused-exports.js";
 import { type EvalCheck, assert, assertEqual, assertMatch, assertNoMatch } from "./lib/harness.js";
 
 // `fileURLToPath` decodes percent-escapes (a checkout under a path with spaces
@@ -73,6 +75,9 @@ const ROOT_COMMAND_CALL = /\bprogram\s*\.\s*command\(\s*"([a-z][a-z0-9-]*)/g;
 
 /** `program.addCommand(new Command("name"))` — an inline root registration. */
 const ROOT_ADD_INLINE = /\bprogram\s*\.\s*addCommand\(\s*new\s+Command\(\s*"([a-z][a-z0-9-]*)/g;
+
+/** `updateCommand.alias("upgrade")` — an alias the root invocation accepts. */
+const ALIAS_CALL = /\.\s*alias\(\s*"([a-z][a-z0-9-]*)"/g;
 
 /** The lazy dispatcher's stub table: `stubs: [{ name: "dev", … }]`. */
 const STUB_TABLE = /\bstubs:\s*\[/g;
@@ -141,26 +146,75 @@ function commandDeclarations(source: string): Map<string, Set<string>> {
 }
 
 /**
- * Command identifiers `module` takes from other CLI modules, as
+ * Argument text of every `<callee>(...)` call, located in the `codeOnly` mask
+ * (so a call spelled inside a string is not a call) and read from the
+ * comment-blanked source at the same offsets (so literal specifiers survive).
+ */
+function callArguments(masked: string, code: string, callee: string): string[] {
+  const args: string[] = [];
+  const pattern = new RegExp(`\\b(?:${callee})\\s*\\(`, "g");
+  for (const match of masked.matchAll(pattern)) {
+    const open = (match.index ?? 0) + match[0].length - 1;
+    const close = matchingCloser(masked, open, "(", ")");
+    if (close > open) args.push(code.slice(open + 1, close));
+  }
+  return args;
+}
+
+/**
+ * The text a root registration actually hands to the program:
+ *
+ *   - `exported(load)` — the helper `program.addCommand`s every command `load`
+ *     returns, so a command module referenced there is installed;
+ *   - `registrar(load)` — the callback receives the ROOT program, so the
+ *     commands it references/admins are root registrations;
+ *   - `program.addCommand(<binding>)` — a direct static registration.
+ *
+ * An import used anywhere else (an example string, a help line, a name passed
+ * to some other helper) is NOT a registration and must not enter the surface.
+ */
+function wiringScopes(masked: string, code: string): string[] {
+  return [
+    ...callArguments(masked, code, "exported"),
+    ...callArguments(masked, code, "registrar"),
+    ...callArguments(masked, code, "program\\s*\\.\\s*addCommand"),
+  ];
+}
+
+/**
+ * Command identifiers `module` installs on the root program, as
  * `[module path, binding]`:
  *
  *   - `(await import("./a.js")).aCommand` — the lazy group table
  *   - `const m = await import("./a.js")` + `m.aCommand` — the proposals group
- *   - `import { aCommand } from "./a.js"` — a static registration
+ *   - `import { aCommand } from "./a.js"` + `program.addCommand(aCommand)`
  *
- * Only identifiers the file actually references are resolved, so an exported
- * command it never imports (`reportCommand`) stays out of the root surface.
+ * Only identifiers referenced INSIDE a wiring scope are resolved, so an
+ * exported command the file merely imports (`reportCommand`, displayed in an
+ * example) stays out of the root surface.
  */
-function importedCommandBindings(
+function wiredCommandBindings(
   module: CliModule,
   known: ReadonlySet<string>,
 ): Array<readonly [string, string]> {
   const code = withoutComments(module.source);
-  return [
-    ...namedImportBindings(module.path, code, known),
-    ...moduleAliasBindings(module.path, code, known),
-    ...dynamicImportBindings(module.path, code, known),
-  ];
+  const scopes = wiringScopes(codeOnly(module.source), code);
+  if (scopes.length === 0) return [];
+  const imports = namedImportBindings(module.path, code, known);
+  const bindings: Array<readonly [string, string]> = [];
+  for (const scope of scopes) {
+    for (const binding of imports) {
+      if (mentions(scope, binding[1])) bindings.push(binding);
+    }
+    bindings.push(...moduleAliasBindings(module.path, scope, known));
+    bindings.push(...dynamicImportBindings(module.path, scope, known));
+  }
+  return bindings;
+}
+
+/** True when `text` references `binding` as a whole identifier. */
+function mentions(text: string, binding: string): boolean {
+  return binding.length > 0 && new RegExp(`\\b${escapeRegExp(binding)}\\b`).test(text);
 }
 
 /** Bindings from `import { aCommand } from "./a.js"` clauses. */
@@ -240,12 +294,17 @@ function literalRootCommands(code: string): string[] {
   );
 }
 
+/** Literal aliases attached to commands (`updateCommand.alias("upgrade")`). */
+function rootCommandAliases(code: string): string[] {
+  return [...code.matchAll(ALIAS_CALL)].map((match) => match[1] ?? "");
+}
+
 /** Root names declared by the lazy stub table (`stubs: [{ name: "dev" }]`). */
-function stubCommandNames(code: string, blanked: string): string[] {
+function stubCommandNames(code: string, masked: string): string[] {
   const names: string[] = [];
-  for (const match of blanked.matchAll(STUB_TABLE)) {
+  for (const match of masked.matchAll(STUB_TABLE)) {
     const open = (match.index ?? 0) + match[0].length - 1;
-    const span = code.slice(open, bracketEnd(blanked, open));
+    const span = code.slice(open, bracketEnd(masked, open));
     for (const stub of span.matchAll(/\bname:\s*"([a-z][a-z0-9-]*)"/g)) names.push(stub[1] ?? "");
   }
   return names;
@@ -266,14 +325,11 @@ function collectRootCommands(
   if (visited.has(module.path)) return;
   visited.add(module.path);
   const code = withoutComments(module.source);
-  for (const name of [
-    ...literalRootCommands(code),
-    ...stubCommandNames(code, withoutLiterals(code)),
-  ]) {
+  for (const name of [...literalRootCommands(code), ...rootCommandAliases(code)]) {
     commands.add(name);
   }
   const known = new Set(modules.keys());
-  for (const [path, binding] of importedCommandBindings(module, known)) {
+  for (const [path, binding] of wiredCommandBindings(module, known)) {
     const target = modules.get(path);
     const declared =
       target === undefined ? undefined : commandDeclarations(target.source).get(binding);
@@ -288,17 +344,21 @@ function collectRootCommands(
 }
 
 /**
- * Every command the CLI registers at the ROOT (`prism <cmd>`).
+ * Every command the CLI installs at the ROOT (`prism <cmd>`).
  *
  * Derived from the root program only (`cli/index.ts`): the literal
  * `program.command("name …")` / `program.addCommand(new Command("name"))`
- * calls, the `stubs` table the lazy dispatcher registers, and every command
- * module the file hands to the root program — resolved to that module's own
- * `new Command("…")` name. Nested commands are excluded by construction:
- * `config show`, `wallet show`, `systemone report`, and `db compact` are
- * attached to a parent command (`configCommand.addCommand(showCommand)`) and
- * are never imported by the root module, so an agent doc advertising
- * `prism show` fails instead of passing on `config`'s child registration.
+ * calls, the aliases attached to those commands (`.alias("upgrade")`), and
+ * every command module a loader actually hands to the root program — resolved
+ * to that module's own `new Command("…")` name.
+ *
+ * The `stubs` table is help METADATA, not a registration: a stub whose loader
+ * stopped installing the real command must not keep `prism <cmd>` passing (see
+ * `stubCommands`). Nested commands are excluded by construction: `config show`,
+ * `wallet show`, `systemone report`, and `db compact` are attached to a parent
+ * command (`configCommand.addCommand(showCommand)`) and are never handed to
+ * the root program, so an agent doc advertising `prism show` fails instead of
+ * passing on `config`'s child registration.
  */
 export function registeredCommands(modules: ReadonlyArray<CliModule>): Set<string> {
   const byPath = new Map(modules.map((module) => [module.path, module]));
@@ -312,6 +372,24 @@ export function registeredCommands(modules: ReadonlyArray<CliModule>): Set<strin
   return commands;
 }
 
+/**
+ * Root names the lazy dispatcher advertises in its stub table.
+ *
+ * Compared SEPARATELY from `registeredCommands`: a stub is rendered help
+ * metadata, and the CLI installs only what a loader returns. A stub without a
+ * wired command is stale documentation (`prism approve` would keep passing the
+ * parity check while the real command is gone), so the eval requires every
+ * stub name to also be an installed root command.
+ */
+export function stubCommands(modules: ReadonlyArray<CliModule>): Set<string> {
+  const root = modules.find((module) => module.path === ROOT_CLI_PATH);
+  if (root === undefined) return new Set<string>();
+  const code = withoutComments(root.source);
+  const names = new Set(stubCommandNames(code, codeOnly(root.source)));
+  names.delete("");
+  return names;
+}
+
 /** Whitespace or comments between a call's syntax tokens. */
 const TOKEN_GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
 
@@ -322,9 +400,14 @@ const REGISTER_TOOL_REFERENCE = /\bregisterTool\b/g;
  * The MCP SDK server construction: `const server = new McpServer(…)`, also
  * `let`/`var` and with a type annotation. The audit tracks the names the
  * server is actually bound to instead of assuming one identifier.
+ *
+ * `d` exposes each capture's exact offset: `match[0].indexOf(name)` finds the
+ * `s` inside `const` for `const s = new McpServer(…)`, so the declaration
+ * never joins `declaredAt` and every real `s.registerTool` looks like an
+ * escape.
  */
 const MCP_SERVER_CONSTRUCTION =
-  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+?)?=\s*new\s+McpServer\s*\(/g;
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+?)?=\s*new\s+McpServer\s*\(/dg;
 
 /** The only member calls the audit can follow on the server binding. */
 const DIRECT_SERVER_MEMBER = /^\.\s*(?:registerTool|connect)\s*\(/;
@@ -352,9 +435,14 @@ function skipWhitespace(source: string, start: number): number {
  * `server.registerTool(<first argument>` across whitespace and comments, for
  * every name the server is bound to.
  *
+ * The match stops at the call's opening paren (plus trivia); the argument is
+ * read to its own delimiter by `firstArgumentEnd`, so a name split across
+ * lines (`"prism_" + "approve"`) is never truncated to its first segment.
+ *
  * The negative lookbehind skips a receiver that is itself a property
  * (`other.server.registerTool`): that call is not on the binding, so it stays
- * an unconsumed `registerTool` reference and fails the eval closed.
+ * an unconsumed `registerTool` reference and fails the eval closed. The method
+ * token is captured with its exact offset (`d`) for the reference scan.
  */
 function mcpToolRegistration(names: ReadonlySet<string>): RegExp {
   const receiver = [...names]
@@ -362,9 +450,51 @@ function mcpToolRegistration(names: ReadonlySet<string>): RegExp {
     .map((name) => escapeRegExp(name))
     .join("|");
   return new RegExp(
-    `(?<![\\w$.])(?:${receiver})${TOKEN_GAP}\\.${TOKEN_GAP}registerTool${TOKEN_GAP}\\(${TOKEN_GAP}([^,\\n]+)`,
-    "g",
+    `(?<![\\w$.])(?:${receiver})${TOKEN_GAP}\\.${TOKEN_GAP}(registerTool)${TOKEN_GAP}\\(${TOKEN_GAP}`,
+    "gd",
   );
+}
+
+/** Capture `group`'s exact offset; `d` guarantees it at runtime. */
+function groupIndex(match: RegExpMatchArray, group: number): number {
+  const at = match.indices?.[group]?.[0];
+  if (at === undefined) {
+    throw new Error(`internal: capture group ${group} carries no offset (missing "d" flag)`);
+  }
+  return at;
+}
+
+/** Brackets that nest inside a call argument. */
+const ARGUMENT_OPENERS = new Set(["(", "[", "{"]);
+const ARGUMENT_CLOSERS = new Set([")", "]", "}"]);
+
+/** One scan step: the next nesting depth, and whether the argument ends here. */
+interface ArgumentStep {
+  readonly depth: number;
+  readonly end: boolean;
+}
+
+function argumentStep(depth: number, char: string): ArgumentStep {
+  if (ARGUMENT_OPENERS.has(char)) return { depth: depth + 1, end: false };
+  if (ARGUMENT_CLOSERS.has(char)) {
+    return { depth: Math.max(0, depth - 1), end: depth === 0 };
+  }
+  return { depth, end: char === "," && depth === 0 };
+}
+
+/**
+ * End of the first argument starting at `start`: the first `,` or `)` at
+ * nesting depth zero. Interiors of strings/templates/regexes are blanked by
+ * `codeOnly`, so a comma inside a literal is not a delimiter.
+ */
+function firstArgumentEnd(masked: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < masked.length; i += 1) {
+    const step = argumentStep(depth, masked.charAt(i));
+    if (step.end) return i;
+    depth = step.depth;
+  }
+  return masked.length;
 }
 
 /**
@@ -382,7 +512,7 @@ function mcpServerBindings(skeleton: string): McpServerBindings {
     const name = match[1] ?? "";
     if (name === "") continue;
     names.add(name);
-    declaredAt.add((match.index ?? 0) + match[0].indexOf(name));
+    declaredAt.add(groupIndex(match, 1));
   }
   if (names.size === 0) names.add("server");
   return { names, declaredAt };
@@ -394,8 +524,10 @@ function mcpServerBindings(skeleton: string): McpServerBindings {
  * A commented-out `server.registerTool(...)` is not a registration, so the
  * audit must not count it; blanking instead of deleting keeps every offset,
  * line, and column identical to the original source. String and template
- * literals are respected, so `//` inside a URL or a regex-looking fragment
- * inside a string is data, not a comment.
+ * literals are respected, so `//` inside a URL is data, not a comment.
+ *
+ * Identity scans that must also ignore string contents, template text, and
+ * regex bodies use `codeOnly` from `scripts/check-unused-exports.ts` instead.
  */
 function withoutComments(source: string): string {
   const chars = source.split("");
@@ -420,36 +552,6 @@ function afterQuoted(chars: ReadonlyArray<string>, start: number): number {
     else i += 1;
   }
   return i;
-}
-
-/**
- * Source text with comments and string/template *contents* blanked, so an
- * identifier scan can never match prose, a description string, or a tool name.
- *
- * Offsets stay identical to the original, so the escape scan and the
- * registration scan describe the same call site. A computed member access is
- * written outside the literal (`server[method]`), so it stays visible; the
- * contents of a template interpolation are treated as literal text, which
- * cannot place a call on the server binding.
- */
-function withoutLiterals(source: string): string {
-  const chars = source.split("");
-  let i = 0;
-  while (i < chars.length) {
-    const char = chars[i];
-    if (char === '"' || char === "'" || char === "`") {
-      const end = afterQuoted(chars, i);
-      // Keep the delimiters, blank only what a user would read as text.
-      const last = chars[end - 1] === char ? end - 1 : end;
-      for (let n = i + 1; n < last; n += 1) chars[n] = " ";
-      i = end;
-    } else if (char === "/" && (chars[i + 1] === "/" || chars[i + 1] === "*")) {
-      i = afterComment(chars, i);
-    } else {
-      i += 1;
-    }
-  }
-  return chars.join("");
 }
 
 /** Blank `count` characters from `index`; returns the next index to inspect. */
@@ -498,11 +600,12 @@ function locate(source: string, index: number): string {
  * registered/documented set comparison and the no-approval rule, so any
  * unrecognized reference fails the eval closed.
  *
- * The scan runs over the literal-free skeleton, so a description that merely
- * mentions `registerTool` is data, not a reference.
+ * The scan runs over the `codeOnly` mask (strings, comments, and template text
+ * blanked; `${...}` substitutions visible), so a description that merely
+ * mentions `registerTool` is data while executable interpolation code is not.
  */
 function failOnUnrecognizedRegistrations(
-  code: string,
+  source: string,
   skeleton: string,
   directCallNames: ReadonlySet<number>,
 ): void {
@@ -510,7 +613,7 @@ function failOnUnrecognizedRegistrations(
     const index = match.index ?? 0;
     if (directCallNames.has(index)) continue;
     throw new Error(
-      `unrecognized MCP tool registration (${locate(code, index)}): "registerTool" ` +
+      `unrecognized MCP tool registration (${locate(source, index)}): "registerTool" ` +
         "must be invoked directly as `server.registerTool(name, config, handler)`; an " +
         "aliased, bound, or destructured reference would slip past the surface " +
         "audit, so the eval fails closed",
@@ -538,7 +641,7 @@ function failOnUnrecognizedRegistrations(
  * the point is that no such construct can exist in the shipped source, so a
  * future registration cannot hide behind one.
  */
-function failOnServerEscapes(code: string, skeleton: string, bindings: McpServerBindings): void {
+function failOnServerEscapes(source: string, skeleton: string, bindings: McpServerBindings): void {
   for (const name of bindings.names) {
     const pattern = new RegExp(`(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`, "g");
     for (const match of skeleton.matchAll(pattern)) {
@@ -549,7 +652,7 @@ function failOnServerEscapes(code: string, skeleton: string, bindings: McpServer
         continue;
       }
       throw new Error(
-        `unrecognized MCP tool registration (${locate(code, index)}): \`${name}\` must only be ` +
+        `unrecognized MCP tool registration (${locate(source, index)}): \`${name}\` must only be ` +
           `used as \`${name}.registerTool(name, config, handler)\` or ` +
           `\`${name}.connect(transport)\`; a computed member call, a \`Reflect\`/\`Object\` ` +
           "lookup, or passing the server to another function or variable registers tools " +
@@ -559,34 +662,67 @@ function failOnServerEscapes(code: string, skeleton: string, bindings: McpServer
   }
 }
 
-/** Every plain-string declaration in `source`, keyed by binding name. */
-function toolConstants(source: string): Map<string, Set<string>> {
+/**
+ * Every plain-string declaration in the masked source, keyed by binding name.
+ *
+ * The scan runs over `codeOnly` output, so a declaration mentioned inside a
+ * comment or a string is blanked and never becomes a constant; the literal
+ * VALUE is read from the original source at the same offsets.
+ */
+function toolConstants(code: string, source: string): Map<string, Set<string>> {
   const constants = new Map<string, Set<string>>();
-  for (const match of source.matchAll(
-    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["']([^"']+)["']/g,
-  )) {
+  for (const match of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(["'])/g)) {
     const name = match[1] ?? "";
+    const quote = match[2] ?? "";
+    const open = (match.index ?? 0) + match[0].length - 1;
+    const close = code.indexOf(quote, open + 1);
+    if (name === "" || close < 0) continue;
     const values = constants.get(name) ?? new Set<string>();
-    values.add(match[2] ?? "");
+    values.add(source.slice(open + 1, close));
     constants.set(name, values);
   }
   return constants;
 }
 
-/** The tool name behind a registration's first argument, or a fail-closed throw. */
-function resolveToolName(argument: string, constants: Map<string, Set<string>>): string {
-  const literal = /^["']([^"']+)["']$/.exec(argument);
-  if (literal !== null) return literal[1] ?? "";
-  const identifier = /^[A-Za-z_$][\w$]*$/.exec(argument);
+/** Operands of a `+`-concatenated expression, split outside string literals. */
+function plusOperands(argument: string): string[] {
+  const operands: string[] = [];
+  let start = 0;
+  let quote: string | undefined;
+  for (let i = 0; i < argument.length; i += 1) {
+    const char = argument.charAt(i);
+    if (quote !== undefined) {
+      if (char === "\\") i += 1;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "+") {
+      operands.push(argument.slice(start, i));
+      start = i + 1;
+    }
+  }
+  operands.push(argument.slice(start));
+  return operands.map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+/** One `+` operand: a plain string literal or a constant identifier. */
+function resolveToolNamePart(part: string, constants: Map<string, Set<string>>): string {
+  const literal = /^(["'`])([^"'`]*)\1$/.exec(part);
+  if (literal !== null) return literal[2] ?? "";
+  const identifier = /^[A-Za-z_$][\w$]*$/.exec(part);
   const values = identifier === null ? undefined : constants.get(identifier[0]);
   if (values === undefined) {
     throw new Error(
-      `cannot resolve the MCP tool name registered as \`server.registerTool(${argument}, ...)\``,
+      `cannot resolve the MCP tool name registered as \`server.registerTool(${part}, ...)\``,
     );
   }
   if (values.size > 1) {
     throw new Error(
-      `ambiguous MCP tool name \`${identifier?.[0] ?? argument}\`: declared as ` +
+      `ambiguous MCP tool name \`${identifier?.[0] ?? part}\`: declared as ` +
         `${[...values].map((value) => JSON.stringify(value)).join(", ")}`,
     );
   }
@@ -594,7 +730,29 @@ function resolveToolName(argument: string, constants: Map<string, Set<string>>):
 }
 
 /**
+ * The tool name behind a registration's first argument, or a fail-closed throw.
+ *
+ * A name may be a literal, a constant, or a `+` concatenation of both. Reading
+ * only the first segment of a multiline concatenation would register a
+ * truncated name (or accept a permitted prefix and hide the rest), so every
+ * operand must resolve and their concatenation is the name.
+ */
+function resolveToolName(argument: string, constants: Map<string, Set<string>>): string {
+  const operands = plusOperands(argument);
+  if (operands.length === 0) {
+    throw new Error("cannot resolve an empty MCP tool-name registration");
+  }
+  return operands.map((part) => resolveToolNamePart(part, constants)).join("");
+}
+
+/**
  * MCP tool names registered by `cli/mcp.ts`.
+ *
+ * Discovery runs over `codeOnly`: comments, strings, template TEXT, regexes,
+ * and JSX text are blanked at identical offsets while executable code inside
+ * `${...}` and JSX `{...}` stays visible. So a description that merely
+ * mentions `server.registerTool("prism_example")` is data, while a call hidden
+ * in a template substitution is code and fails the audit closed.
  *
  * The first `server.registerTool(...)` argument is normally a string literal,
  * but a name bound to a constant (`const name = "prism_approve"`) would slip
@@ -617,18 +775,21 @@ function resolveToolName(argument: string, constants: Map<string, Set<string>>):
  * construct instead of hoping to parse it.
  */
 export function registeredMcpTools(source: string): Set<string> {
-  const code = withoutComments(source);
-  const skeleton = withoutLiterals(code);
-  const bindings = mcpServerBindings(skeleton);
-  const constants = toolConstants(code);
+  const masked = codeOnly(source);
+  const bindings = mcpServerBindings(masked);
+  const constants = toolConstants(masked, source);
   const tools = new Set<string>();
   const directCallNames = new Set<number>();
-  for (const match of code.matchAll(mcpToolRegistration(bindings.names))) {
-    tools.add(resolveToolName((match[1] ?? "").trim(), constants));
-    directCallNames.add((match.index ?? 0) + match[0].indexOf("registerTool"));
+  for (const match of masked.matchAll(mcpToolRegistration(bindings.names))) {
+    // The argument comes from the ORIGINAL source at the masked call site, so
+    // a literal's value is readable while its text can never fake a call.
+    const start = (match.index ?? 0) + match[0].length;
+    const end = firstArgumentEnd(masked, start);
+    tools.add(resolveToolName(source.slice(start, end).trim(), constants));
+    directCallNames.add(groupIndex(match, 1));
   }
-  failOnUnrecognizedRegistrations(code, skeleton, directCallNames);
-  failOnServerEscapes(code, skeleton, bindings);
+  failOnUnrecognizedRegistrations(source, masked, directCallNames);
+  failOnServerEscapes(source, masked, bindings);
   return tools;
 }
 
@@ -678,15 +839,19 @@ function functionBody(blanked: string, name: string): string | undefined {
  *   2. it calls `blacklist.checkPool(...)`;
  *   3. a positive verdict is classified as `BlacklistError` BEFORE the generic
  *      fail-open catch (reversed, every hit becomes a pass);
- *   4. the non-null verdict reaches `rejectForSafety(...)`;
- *   5. the scan loop derives `safetyRejected` from the screen and seeds
- *      `enterGateRejected` with it.
+ *   4. the non-null verdict is RETURNED by `rejectForSafety(...)` — the scan
+ *      loop consumes the returned `rejections`, not the audit record, so a
+ *      branch that calls the helper and discards its result rejects nothing;
+ *   5. the scan loop derives `safetyRejected` from the screen, the entry-gate
+ *      result carries that same value (shorthand field), and it seeds
+ *      `enterGateRejected` with it — a hardcoded `safetyRejected: false` on the
+ *      continuing path keeps every endpoint expression while dropping the gate.
  *
  * Fails closed: a moved or renamed screen fails the eval instead of auditing
  * nothing.
  */
 export function assertSafetyScreenWiring(programSource: string): void {
-  const blanked = withoutLiterals(withoutComments(programSource));
+  const blanked = codeOnly(programSource);
   const screen = functionBody(blanked, "screenPoolSafety");
   assert(
     screen !== undefined,
@@ -721,8 +886,13 @@ export function assertSafetyScreenWiring(programSource: string): void {
   );
   assertMatch(
     screen,
-    /rejectForSafety\(\s*blacklistRejection\s*\)/,
-    "the blacklist verdict must reach `rejectForSafety(...)`: a logged warning alone still admits the pool",
+    /rejections\s*:\s*yield\*\s*rejectForSafety\(\s*blacklistRejection\s*\)/,
+    "the blacklist branch must RETURN `rejectForSafety(blacklistRejection)` as `rejections`: the scan loop reads the returned value, so calling the helper and discarding its result rejects nothing",
+  );
+  assertMatch(
+    screen,
+    /\breturn\s*\{[^{}]*\brejections\b/,
+    "the screen must return the rejection list the scan loop consumes",
   );
   assertMatch(
     blanked,
@@ -733,6 +903,31 @@ export function assertSafetyScreenWiring(programSource: string): void {
     blanked,
     /const\s+safetyRejected\s*=\s*safetyScreen\s*\.\s*rejections\s*!==\s*null/,
     "the scan loop must derive `safetyRejected` from the screen's rejections",
+  );
+  const entryGates = functionBody(blanked, "runPoolEntryGates");
+  assert(
+    entryGates !== undefined,
+    "the entry-gate generator must keep `runPoolEntryGates()`: it computes the result the scan loop's ENTER gate reads",
+  );
+  assertMatch(
+    entryGates,
+    /\breturn\s*\{[^{}]*\bsafetyRejected\b\s*[,}]/,
+    "the entry-gate result must carry the screen's `safetyRejected` as a shorthand field on the continuing path; `safetyRejected: false` leaves the endpoint expressions intact while dropping the gate",
+  );
+  const maintainedGates = functionBody(blanked, "runEntryGatesWithPositionMaintenance");
+  assert(
+    maintainedGates !== undefined,
+    "the maintained gate wrapper must keep `runEntryGatesWithPositionMaintenance()`: the scan loop reads its result",
+  );
+  assertMatch(
+    maintainedGates,
+    /\breturn\s+runPoolEntryGates\(\)/,
+    "the maintained gate wrapper must return the real gate result, not a synthetic pass-through",
+  );
+  assertMatch(
+    blanked,
+    /const\s+safetyRejected\s*=\s*entryGates\s*\.\s*safetyRejected\s*;/,
+    "the scan loop must take `safetyRejected` from the entry-gate result",
   );
   assertMatch(
     blanked,
@@ -770,6 +965,52 @@ const docTexts = (): string[] => [
   read("skills/prism/SKILL.md"),
   read("llms.txt"),
 ];
+
+/** Restore one environment value exactly, including absence. */
+function restoreEnv(key: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+/**
+ * The effective `STABLECOIN_MINTS` set with the variable ABSENT, resolved by
+ * the production config loader.
+ *
+ * Hand-building the set (`new Set([usdc])`) makes the trust assertion a
+ * tautology, and grepping the source near the key also passes when the mint
+ * only appears in a nearby comment. The loader is the contract the engine
+ * actually uses at boot, so its resolved set is what the eval asserts.
+ *
+ * `NODE_ENV=test` keeps the loader deterministic and DB-free (it skips the
+ * config sidecar), and the variable is deleted — not emptied — so the
+ * documented default applies instead of the "allowlist disabled" semantics of
+ * `STABLECOIN_MINTS=""`.
+ */
+async function defaultStablecoinMints(): Promise<ReadonlySet<string>> {
+  const previous = {
+    nodeEnv: process.env.NODE_ENV,
+    vitest: process.env.VITEST,
+    stablecoinMints: process.env.STABLECOIN_MINTS,
+  };
+  process.env.NODE_ENV = "test";
+  delete process.env.STABLECOIN_MINTS;
+  try {
+    const config = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          return yield* ConfigService;
+        }),
+        ConfigLive,
+        { local: true },
+      ),
+    );
+    return config.stablecoinMints ?? new Set<string>();
+  } finally {
+    restoreEnv("NODE_ENV", previous.nodeEnv);
+    restoreEnv("VITEST", previous.vitest);
+    restoreEnv("STABLECOIN_MINTS", previous.stablecoinMints);
+  }
+}
 
 function difference(left: ReadonlySet<string>, right: ReadonlySet<string>): string[] {
   return [...left].filter((item) => !right.has(item)).sort();
@@ -943,10 +1184,19 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
   {
     name: "every advertised CLI command is registered",
     run() {
-      const registered = registeredCommands(cliSources());
+      const sources = cliSources();
+      const registered = registeredCommands(sources);
       const advertised = advertisedCommands(docTexts());
       assert(advertised.size > 0, "no advertised CLI commands found (markdown shape changed?)");
       assertEqual(difference(advertised, registered), [], "advertised-but-unregistered commands");
+      // A stub is help metadata, not a registration: a loader that stops
+      // installing its real command must fail here even while the stub keeps
+      // rendering the name in `prism --help`.
+      assertEqual(
+        difference(stubCommands(sources), registered),
+        [],
+        "stubbed-but-not-installed commands (stale help metadata)",
+      );
     },
   },
   {
@@ -990,7 +1240,9 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
       const deployerPath = join(dir, "deployers.json");
       // USDC, a `STABLECOIN_MINTS` default. The screen must reject a blacklisted
       // leg even when the pool's other leg is this trusted stable: the
-      // allowlist exempts freeze screening, never the blacklist.
+      // allowlist exempts freeze screening, never the blacklist. The default
+      // set comes from the production config loader, not a hand-built set.
+      const stablecoinMints = await defaultStablecoinMints();
       const stablecoin = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
       try {
         // Both writes live inside the try so a failed setup still runs the
@@ -1065,14 +1317,14 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
         );
         // The allowlist predicate really does trust the paired leg, so the
         // rejection above is the blacklist gate winning, not a missing major.
+        // The set is the resolved production default (STABLECOIN_MINTS absent).
         assert(
-          isStableOrSol(stablecoin, new Set([stablecoin])),
-          "USDC must be a trusted stablecoin leg (STABLECOIN_MINTS default)",
+          isStableOrSol(stablecoin, stablecoinMints),
+          "USDC must be a trusted stablecoin leg in the resolved STABLECOIN_MINTS default",
         );
-        assertMatch(
-          read("engine/config-service.ts"),
-          /STABLECOIN_MINTS"[\s\S]{0,600}EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/,
-          "USDC must stay on the default STABLECOIN_MINTS allowlist",
+        assert(
+          !isStableOrSol("TokenAllowed111", stablecoinMints),
+          "an unlisted mint must NOT be a trusted stablecoin leg",
         );
         // The service is only half the contract: the production caller has to
         // invoke it, classify the hit, and gate ENTER on the verdict.

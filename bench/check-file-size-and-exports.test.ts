@@ -30,6 +30,7 @@ import {
   assertSafetyScreenWiring,
   registeredCommands,
   registeredMcpTools,
+  stubCommands,
 } from "../evals/agent-surface.eval.js";
 import {
   DEFAULT_MAX_LINES,
@@ -38,6 +39,7 @@ import {
   isRatchetedPath,
 } from "../scripts/check-file-size.js";
 import {
+  auditOk,
   baseGuardError,
   codeOnly,
   evaluateExports,
@@ -170,6 +172,12 @@ describe("file-size ratchet", () => {
 });
 
 describe("unused-export audit", () => {
+  /** `module::name` for every dead export in the fixture modules. */
+  const unusedNames = (modules: ReadonlyArray<readonly [string, string]>): string[] =>
+    evaluateExports(new Map(modules), { baseline: new Map(), exclusions: new Map() }).unused.map(
+      (symbol) => `${symbol.module}::${symbol.name}`,
+    );
+
   it("reports an export with no importer and ignores a used one", () => {
     const modules = new Map([
       ["engine/a.ts", "export const used = 1;\nexport const dead = 2;\n"],
@@ -272,6 +280,62 @@ describe("unused-export audit", () => {
       "E",
       "renamed",
       "D2",
+    ]);
+  });
+
+  it("tracks a default export as the exported name `default`", () => {
+    // Codex P2 #2: `export default function` was invisible to the audit, so a
+    // dead default export bypassed the ratchet entirely.
+    expect(exportedSymbols("engine/d.ts", "export default function dead() {}")).toEqual([
+      { module: "engine/d.ts", name: "default", line: 1, kind: "value" },
+    ]);
+    expect(exportedSymbols("engine/d.ts", "export default class Dead {}")).toEqual([
+      { module: "engine/d.ts", name: "default", line: 1, kind: "value" },
+    ]);
+    expect(exportedSymbols("engine/d.ts", "const value = 1;\nexport default value;")).toEqual([
+      { module: "engine/d.ts", name: "default", line: 2, kind: "value" },
+    ]);
+    // The local name is not importable, so it must not become a symbol.
+    expect(
+      exportedSymbols("engine/d.ts", "export default function dead() {}").map(
+        (symbol) => symbol.name,
+      ),
+    ).not.toContain("dead");
+    // A default export nobody imports is dead.
+    expect(unusedNames([["engine/d.ts", "export default function dead() {}"]])).toEqual([
+      "engine/d.ts::default",
+    ]);
+    // `import X from` reads exactly the default export…
+    expect(
+      unusedNames([
+        ["engine/d.ts", "export default function live() {}"],
+        ["engine/u.ts", 'import alive from "./d.js";\nconsole.log(alive);'],
+      ]),
+    ).toEqual([]);
+    // …and so does `export { default as X } from`.
+    expect(
+      unusedNames([
+        ["engine/d.ts", "export default function live() {}"],
+        ["engine/barrel.ts", 'export { default as live } from "./d.js";'],
+      ]),
+    ).toEqual([]);
+    // A default import must not credit the target's NAMED exports.
+    expect(
+      unusedNames([
+        ["engine/d.ts", "export default 1;\nexport const named = 2;"],
+        ["engine/u.ts", 'import alive from "./d.js";\nconsole.log(alive);'],
+      ]),
+    ).toEqual(["engine/d.ts::named"]);
+  });
+
+  it("ignores a default export written inside a comment or string", () => {
+    const content = [
+      "// export default function ghost() {}",
+      'const text = "export default function phantom() {}";',
+      "export default function real() {}",
+    ].join("\n");
+    expect(exportedSymbols("engine/d.ts", content)).toEqual([
+      { module: "engine/d.ts", name: "default", line: 3, kind: "value" },
     ]);
   });
 
@@ -436,6 +500,38 @@ describe("unused-export lexer context", () => {
         "real",
       ]);
     }
+  });
+
+  it("keeps comments out of the slash-classification token history", () => {
+    // #discussion_r4989540032: a comment between `await` and `(` left BOTH
+    // token slots as `await`, so the `for` header disappeared, `of` read as a
+    // variable, and the quote in `/["]/` opened a string that hid the export.
+    for (const header of ["for await /* note */", "for await /* multi\n line */"]) {
+      const content = [
+        `${header} (const char of /["]/.exec(text) ?? []) {`,
+        "  void char;",
+        "}",
+        "export const real = 1;",
+      ].join("\n");
+      expect(exportedSymbols("engine/a.ts", content).map((symbol) => symbol.name)).toEqual([
+        "real",
+      ]);
+    }
+    // The raw-source lookback had the same trivia problem: `obj. <comment> in`
+    // is member access, so `/` divides and the import path's slash cannot be
+    // mistaken for a regex terminator that swallows the edge.
+    const modules = [
+      ["engine/a.ts", "export const value = 1;\n"],
+      [
+        "engine/b.ts",
+        [
+          "const obj = { in: 2 };",
+          'const ratio = obj. /* note */ in / (await import("./a.js")).value;',
+          "console.log(ratio);",
+        ].join("\n"),
+      ],
+    ] as const;
+    expect(unusedNames(modules)).toEqual([]);
   });
 
   it("reads a top-level export and import after a trailing-dot number", () => {
@@ -700,13 +796,73 @@ describe("unused-export ledger base guard", () => {
     expect(baseGuardError(growth, {})).toBeUndefined();
   });
 
-  it("allows a resolved base that predates the ledger", () => {
+  it("seeds only after a tree lookup confirms the ledger is absent", () => {
     // First PR introducing the ledger: the base commit exists but has no file.
-    const run = (args: ReadonlyArray<string>) =>
-      args[0] === "rev-parse" ? "abc1234\n" : undefined;
+    const run = (args: ReadonlyArray<string>) => {
+      if (args[0] === "rev-parse") return "abc1234\n";
+      if (args[0] === "ls-tree") return "";
+      return undefined;
+    };
     const growth = resolveBaseGrowth(empty, pullRequest, run);
-    expect(growth).toEqual({ kind: "seeded", ref: "origin/main" });
+    expect(growth).toEqual({ kind: "seeded", ref: "abc1234" });
     expect(baseGuardError(growth, pullRequest)).toBeUndefined();
+  });
+
+  it("fails closed when the ledger exists at the base but cannot be read", () => {
+    // `git show` also exits non-zero for a missing blob; only a tree listing
+    // may turn that into "first seeding", or a corrupt read disables the guard.
+    const run = (args: ReadonlyArray<string>) => {
+      if (args[0] === "rev-parse") return "abc1234\n";
+      if (args[0] === "ls-tree") return "scripts/unused-exports-baseline.json\n";
+      return undefined;
+    };
+    const growth = resolveBaseGrowth(empty, pullRequest, run);
+    expect(growth.kind).toBe("unreadable");
+    expect(baseGuardError(growth, pullRequest)).toContain("cannot read abc1234:scripts/");
+  });
+
+  it("pins the comparison to the PR merge checkout's first parent", () => {
+    // Reviewer finding: the lint job fetched `origin/<base>` after the merge
+    // checkout, so a base advance could turn a seed removed from the newer base
+    // into phantom growth. `HEAD^1` is immutable.
+    const calls: string[][] = [];
+    const run = (args: ReadonlyArray<string>) => {
+      calls.push([...args]);
+      if (args[0] === "rev-parse") return "base1234\n";
+      if (args[0] === "show") return '{"values":[],"types":[]}';
+      return undefined;
+    };
+    const growth = resolveBaseGrowth(
+      empty,
+      { ...pullRequest, GITHUB_EVENT_NAME: "pull_request" },
+      run,
+    );
+    expect(growth).toEqual({
+      kind: "guarded",
+      ref: "base1234",
+      growth: { values: [], types: [] },
+    });
+    expect(calls.some((args) => args.includes("HEAD^1^{commit}"))).toBe(true);
+    expect(calls.every((args) => !args.includes("origin/main^{commit}"))).toBe(true);
+    // The pin only works when the checkout carries the merge commit's parent:
+    // the lint job's shallow checkout must keep depth 2.
+    const ci = readFileSync(
+      fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)),
+      "utf8",
+    );
+    const lintStart = ci.indexOf("  lint:");
+    const lintEnd = ci.indexOf("\n  test:", lintStart);
+    expect(ci.slice(lintStart, lintEnd > lintStart ? lintEnd : undefined)).toContain(
+      "fetch-depth: 2",
+    );
+  });
+
+  it("reports ledger growth as not-ok for the JSON payload and the exit status", () => {
+    // The JSON `ok` used to mirror only the source audit, so `--json` printed
+    // ok:true while the process exited 1 on ledger growth.
+    expect(auditOk({ ok: true }, true)).toBe(false);
+    expect(auditOk({ ok: false }, false)).toBe(false);
+    expect(auditOk({ ok: true }, false)).toBe(true);
   });
 
   it("exits 1 from the real CLI when the CI base ref is absent", () => {
@@ -789,11 +945,36 @@ describe("secret-scan allowlist", () => {
   });
 
   it("keeps merge diffs in the CI history scan", () => {
-    const workflow = read(".github/workflows/ci.yml");
+    const workflow = read(".github/workflows/secret-scan.yml");
     // `git log -p` emits no diff for a merge commit; without `-m` a secret
     // introduced by a conflict resolution and removed later is invisible.
     expect(workflow).toContain('--log-opts="-m ${RANGE}"');
     expect(workflow).toContain("gitleaks dir .");
+  });
+
+  it("scans every push without inheriting CI's docs-only path filter", () => {
+    // #pullrequestreview-6425826167: ci.yml skips docs/assets-only pushes to
+    // keep CI fast, and it used to own the scanner too — so a direct docs push
+    // that leaked a key ran neither gitleaks mode and had no PR run to cover
+    // it. The scanner lives in its own unfiltered workflow.
+    const scanText = read(".github/workflows/secret-scan.yml");
+    const scan = Schema.decodeUnknownSync(
+      Schema.Struct({
+        on: Schema.Struct({
+          push: Schema.Struct({
+            branches: Schema.Array(Schema.String),
+            "paths-ignore": Schema.optional(Schema.Unknown),
+          }),
+        }),
+        jobs: Schema.Struct({ "secret-scan": Schema.Unknown }),
+      }),
+    )(Bun.YAML.parse(scanText));
+    expect(scan.on.push.branches).toEqual(["main", "master"]);
+    expect(scan.on.push["paths-ignore"]).toBeUndefined();
+    const ci = read(".github/workflows/ci.yml");
+    expect(ci).not.toContain("gitleaks");
+    // The fast docs-only push path still skips the full suite.
+    expect(ci).toContain("paths-ignore:");
   });
 });
 
@@ -906,6 +1087,97 @@ describe("agent-surface eval MCP extraction", () => {
     );
     expect([...tools]).toEqual(["prism_status"]);
   });
+
+  it("uses the binding's captured offset for a single-letter server name", () => {
+    // #discussion_r4989540023: `match[0].indexOf("s")` finds the `s` in `const`,
+    // so the declaration never matched and the real call looked like an escape.
+    const tools = registeredMcpTools(
+      [
+        'const s = new McpServer({ name: "prism" });',
+        's.registerTool("prism_status", {}, handler);',
+      ].join("\n"),
+    );
+    expect([...tools]).toEqual(["prism_status"]);
+  });
+
+  it("ignores a registration spelled inside description text", () => {
+    // #discussion_r4989540028: prose in an ordinary string is data, not a call.
+    const tools = registeredMcpTools(
+      [
+        'const server = new McpServer({ name: "prism" });',
+        'const help = `server.registerTool("prism_example", {}, handler) is documented`;',
+        'server.registerTool("prism_status", {}, handler);',
+      ].join("\n"),
+    );
+    expect([...tools]).toEqual(["prism_status"]);
+  });
+
+  it("sees a registration hidden in a template substitution", () => {
+    // Codex P2 #1 / #discussion_r4989540026: `${...}` is executable code, not
+    // template text. The old mask blanked the whole template, so
+    // `prism_approve` never reached the no-approval rule.
+    const tools = registeredMcpTools(
+      [
+        'const server = new McpServer({ name: "prism" });',
+        'const hidden = `${server.registerTool("prism_approve", {}, handler)}`;',
+      ].join("\n"),
+    );
+    expect([...tools]).toEqual(["prism_approve"]);
+  });
+
+  it("fails closed when a substitution forwards the server binding", () => {
+    expect(() =>
+      registeredMcpTools(
+        [
+          'const server = new McpServer({ name: "prism" });',
+          "const text = `${String(server)}`;",
+        ].join("\n"),
+      ),
+    ).toThrow(/must only be used as/);
+  });
+
+  it("resolves a tool name split across lines by `+`", () => {
+    // #discussion_r4989540018: the old first-argument pattern stopped at the
+    // newline and accepted `"prism_"` as the whole name.
+    const tools = registeredMcpTools(
+      [
+        'const server = new McpServer({ name: "prism" });',
+        "server.registerTool(",
+        '  "prism_"',
+        '    + "status",',
+        "  {},",
+        "  handler,",
+        ");",
+      ].join("\n"),
+    );
+    expect([...tools]).toEqual(["prism_status"]);
+    // An unresolved second operand is a hole in the audit, not a prefix.
+    expect(() =>
+      registeredMcpTools(
+        [
+          'const server = new McpServer({ name: "prism" });',
+          'server.registerTool("prism_" + dynamicSuffix(), {}, handler);',
+        ].join("\n"),
+      ),
+    ).toThrow(/cannot resolve the MCP tool name/);
+  });
+
+  it("keeps block-comment newlines so diagnostics name the real line", () => {
+    // A multiline comment used to be blanked without its newlines, so `locate`
+    // pointed at line 2 for an offence on line 6.
+    expect(() =>
+      registeredMcpTools(
+        [
+          'const server = new McpServer({ name: "prism" });',
+          "/*",
+          " multi",
+          " line",
+          "*/",
+          'server.tool("prism_approve", {}, handler);',
+        ].join("\n"),
+      ),
+    ).toThrow(/line 6: /);
+  });
 });
 
 /** Every shipped CLI source, keyed like the eval's root-command resolver. */
@@ -971,18 +1243,100 @@ describe("agent-surface eval root commands", () => {
     expect([...registeredCommands(modules)]).toEqual(["status"]);
   });
 
+  it("does not register a command that is only imported", () => {
+    // #discussion_r4989540015: an import used for an example/help line does
+    // not make the command root-level (`report` stays `systemone report`).
+    const modules: CliModule[] = [
+      {
+        path: "cli/index.ts",
+        source: [
+          'import { reportCommand } from "./systemone.js";',
+          'program.addHelpText("after", `Run prism report for the report`);',
+          "console.log(reportCommand.name());",
+        ].join("\n"),
+      },
+      {
+        path: "cli/systemone.ts",
+        source: [
+          'export const reportCommand = new Command("report");',
+          'export const systemoneCommand = new Command("systemone");',
+        ].join("\n"),
+      },
+    ];
+    expect([...registeredCommands(modules)]).toEqual([]);
+  });
+
+  it("includes a root alias attached to a real command", () => {
+    // #discussion_r4989540008: `prism upgrade` is valid (`.alias("upgrade")`),
+    // so documentation using it must pass the parity check.
+    const modules: CliModule[] = [
+      {
+        path: "cli/index.ts",
+        source: [
+          "const groups = [",
+          '  { stubs: [{ name: "update", alias: "upgrade" }], load: exported(async () => {',
+          '    const m = await import("./update.js");',
+          '    m.updateCommand.alias("upgrade");',
+          "    return [m.updateCommand];",
+          "  }) },",
+          "];",
+        ].join("\n"),
+      },
+      { path: "cli/update.ts", source: 'export const updateCommand = new Command("update");' },
+    ];
+    const commands = registeredCommands(modules);
+    expect(commands.has("update")).toBe(true);
+    expect(commands.has("upgrade")).toBe(true);
+  });
+
+  it("does not let a stub satisfy command parity by itself", () => {
+    // #discussion_r4989540013: the stub keeps rendering `approve` in help, but
+    // the loader no longer returns it, so it is not an installed command.
+    const modules: CliModule[] = [
+      {
+        path: "cli/index.ts",
+        source: [
+          "const groups = [",
+          '  { stubs: [{ name: "propose" }, { name: "approve" }], load: registrar(async (program) => {',
+          '    const m = await import("./proposals.js");',
+          "    for (const cmd of [m.proposeCommand]) program.addCommand(cmd);",
+          "  }) },",
+          "];",
+        ].join("\n"),
+      },
+      {
+        path: "cli/proposals.ts",
+        source: [
+          'export const proposeCommand = new Command("propose");',
+          'export const approveCommand = new Command("approve");',
+        ].join("\n"),
+      },
+    ];
+    const installed = registeredCommands(modules);
+    const stubs = stubCommands(modules);
+    expect([...installed]).toEqual(["propose"]);
+    expect([...stubs].sort()).toEqual(["approve", "propose"]);
+    // The eval compares the sets separately; a stale stub must fail.
+    expect([...stubs].filter((name) => !installed.has(name))).toEqual(["approve"]);
+  });
+
   it("fails closed when the root module is missing", () => {
     expect(() => registeredCommands([])).toThrow(/cli\/index\.ts is missing/);
   });
 
-  it("excludes the nested commands of the shipped CLI", () => {
+  it("excludes the nested commands of the shipped CLI and includes its aliases", () => {
     const commands = registeredCommands(cliModules());
     expect(commands.size).toBeGreaterThan(40);
     expect(commands.has("systemone")).toBe(true);
     expect(commands.has("db")).toBe(true);
-    for (const nested of ["report", "compact", "show", "migrate", "disable", "upgrade"]) {
+    // `update` carries `.alias("upgrade")`, so both invoke real root commands.
+    expect(commands.has("update")).toBe(true);
+    expect(commands.has("upgrade")).toBe(true);
+    for (const nested of ["report", "compact", "show", "migrate", "disable"]) {
       expect(commands.has(nested)).toBe(false);
     }
+    // Every stub the lazy dispatcher advertises is backed by a real command.
+    expect([...stubCommands(cliModules())].filter((name) => !commands.has(name))).toEqual([]);
   });
 
   it("does not count a commented-out registration", () => {
@@ -1006,16 +1360,28 @@ describe("agent-surface eval safety wiring", () => {
 
   /**
    * A complete wiring fixture: the service handle, the screen, the scan-loop
-   * call site, and the ENTER gate. Only the mutation under test varies, so a
-   * failure points at its own invariant.
+   * call site, the entry-gate carry, and the ENTER gate. Only the mutation
+   * under test varies, so a failure points at its own invariant.
    */
-  const wiring = (options: { readonly screen: string; readonly gate?: string }): string =>
+  const wiring = (options: {
+    readonly screen: string;
+    readonly gate?: string;
+    readonly entryGate?: string;
+  }): string =>
     [
       "const blacklist = yield* BlacklistService;",
       options.screen,
       "const safetyScreen = yield* screenPoolSafety(pool, cycleId);",
       "const safetyRejected = safetyScreen.rejections !== null;",
+      "const entryGates = yield* runEntryGatesWithPositionMaintenance();",
+      "const safetyRejected = entryGates.safetyRejected;",
       options.gate ?? "let enterGateRejected = gateDegraded || safetyRejected || !eligible;",
+      "function runEntryGatesWithPositionMaintenance() {",
+      "  return runPoolEntryGates().pipe(Effect.catch((err) => Effect.succeed(err)));",
+      "}",
+      "function runPoolEntryGates() {",
+      options.entryGate ?? "  return { halt: null, safetyRejected, metrics };",
+      "}",
     ].join("\n");
 
   const SCREEN = "function screenPoolSafety(): Effect.Effect<{ rejections: unknown }, never> {";
@@ -1036,9 +1402,10 @@ describe("agent-surface eval safety wiring", () => {
           "    Effect.catch((err) => Effect.succeed(null)),",
         ].join("\n"),
       "  );",
-      parts.reject ??
-        "  if (blacklistRejection !== null) { return yield* rejectForSafety(blacklistRejection); }",
-      "  return null;",
+      "  if (blacklistRejection !== null) {",
+      parts.reject ?? "    return { rejections: yield* rejectForSafety(blacklistRejection) };",
+      "  }",
+      "  return { rejections: null };",
       "}",
     ].join("\n");
 
@@ -1097,16 +1464,16 @@ describe("agent-surface eval safety wiring", () => {
     ).toThrow(/BEFORE the fail-open catch/);
   });
 
-  it("fails closed when the verdict only warns instead of rejecting", () => {
+  it("fails closed when the blacklist branch discards the rejection", () => {
+    // The scan loop reads the RETURNED `rejections`, not the audit record:
+    // calling `rejectForSafety` without returning its result rejects nothing.
     expect(() =>
       assertSafetyScreenWiring(
         wiring({
-          screen: screen({
-            reject: "  if (blacklistRejection !== null) { yield* logWarning(blacklistRejection); }",
-          }),
+          screen: screen({ reject: "    yield* rejectForSafety(blacklistRejection);" }),
         }),
       ),
-    ).toThrow(/rejectForSafety/);
+    ).toThrow(/must RETURN `rejectForSafety/);
   });
 
   it("fails closed when safetyRejected stops seeding the ENTER gate", () => {
@@ -1118,6 +1485,30 @@ describe("agent-surface eval safety wiring", () => {
         }),
       ),
     ).toThrow(/must seed the durable ENTER gate/);
+  });
+
+  it("fails closed when the entry-gate result hardcodes safetyRejected:false", () => {
+    // Every endpoint expression still holds (`entryGates.safetyRejected` and
+    // `|| safetyRejected ||`), but the carried flag is dropped on the way.
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({
+          screen: screen({}),
+          entryGate: "  return { halt: null, safetyRejected: false, metrics };",
+        }),
+      ),
+    ).toThrow(/carry the screen's `safetyRejected`/);
+  });
+
+  it("fails closed when the maintained wrapper stops returning real gate results", () => {
+    expect(() =>
+      assertSafetyScreenWiring(
+        wiring({ screen: screen({}) }).replace(
+          "return runPoolEntryGates().pipe",
+          "return Effect.succeed({ halt: null, safetyRejected }).pipe",
+        ),
+      ),
+    ).toThrow(/must return the real gate result/);
   });
 });
 

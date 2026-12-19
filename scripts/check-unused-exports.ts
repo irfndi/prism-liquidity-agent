@@ -11,9 +11,12 @@
  *
  *   - imports count from `engine/`, `cli/`, `ops/`, and `scripts/`; tests
  *     (`*.test.ts`, `*.spec.ts`, `bench/`) never count as consumers
- *   - named imports, namespace imports (`import * as ns`), side-effect module
- *     imports, and re-exports (`export { X } from`, `export * from`) are all
- *     import edges
+ *   - named imports, default imports (`import Foo from "x"` reads `default`),
+ *     namespace imports (`import * as ns`), side-effect module imports, and
+ *     re-exports (`export { X } from`, `export * from`) are all import edges
+ *   - `export default …` is tracked as the exported name `default` (the local
+ *     declaration name is not importable), so a dead default export cannot
+ *     slip past the audit
  *   - a namespace import or `export *` marks every export of the target as
  *     used (the static checker cannot see property access)
  *   - entry points and barrels are excluded from the report and listed in
@@ -25,23 +28,29 @@
  *     dead keys instead of admitting new debt. The read-only audit also
  *     compares both key sets with the PR base (`GITHUB_BASE_REF`, else
  *     `origin/main`): a PR that adds a dead export AND its seed fails, while a
- *     subset of the base ledger passes. A base that resolves but predates the
- *     ledger is the explicit first seeding; a base that cannot be resolved at
+ *     subset of the base ledger passes. A PR merge checkout pins the comparison
+ *     to its immutable first parent (`HEAD^1`) instead of a branch tip that can
+ *     move mid-run. A base that has no ledger yet is the explicit first seeding
+ *     (confirmed by a successful tree lookup); a base that cannot be resolved at
  *     all is a hard failure whenever CI supplied `GITHUB_BASE_REF`, so a
- *     missing fetch cannot silently disable the growth guard.
+ *     missing fetch cannot silently disable the growth guard, and a ledger that
+ *     exists but cannot be read fails instead of seeding.
  *
  * The parser is a small lexer plus statement scanner, not a TypeScript program:
  * the repo pins the native TS 7 preview, which ships no compiler API to import.
  * The lexer is token-context aware where spelling alone is not enough:
  *
  *   - `codeOnly` blanks comments and the interiors of strings, template text,
- *     regex literals, and JSX text while keeping byte offsets. Code inside
- *     `${...}` and JSX `{...}` stays visible: an import there is a real import
+ *     regex literals, and JSX text while keeping byte offsets and newlines.
+ *     Code inside `${...}` and JSX `{...}` stays visible: an import there is a
+ *     real import. Comments are trivia: they never replace the previous
+ *     significant token, so `/` classification can see through them
  *   - a `/` is a regex only where an expression may start: after a control-flow
  *     header's `)` or a block's `}`, never after a value. `of` is a separator
- *     only inside a `for` header and `in` only as an operator (not a property),
- *     so `void (of / (await import("./a.js")).value)` keeps its import while
- *     `x in /re/` and `for (const c of /re/)` are regexes
+ *     only inside a `for` header (comments included) and `in` only as an
+ *     operator (not after a `.`), so `void (of / (await import("./a.js")).value)`
+ *     keeps its import while `x in /re/`, `obj. <comment> in /re/` and
+ *     `for (const c of /re/)` are regexes
  *   - `.tsx` JSX text is masked, while attribute and child expressions stay
  *     code, so an apostrophe in `<text>Don't</text>` cannot open a string
  *   - top-level `export` is recognized by brace depth, not column position, so
@@ -545,7 +554,13 @@ function maskJsxElement(scanner: Scanner, start: number): number | undefined {
 interface Atom {
   readonly end: number;
   readonly context: TokenContext;
-  readonly token: string;
+  /**
+   * Token to append to the significant-token history, or `undefined` for
+   * trivia (a comment), which must leave the history untouched: a comment
+   * between `await` and `(` must still leave `for` before `await`, so the
+   * header is recognized as `for`.
+   */
+  readonly token: string | undefined;
 }
 
 /** A string literal at `index`. */
@@ -576,18 +591,19 @@ function maskJsxAt(scanner: Scanner, index: number): Atom | undefined {
   return end === undefined ? undefined : { end, context: contextAfter(">", false), token: ">" };
 }
 
-/** Blank the comment or literal starting at `index`, if any. */
-function maskAtom(
-  scanner: Scanner,
-  index: number,
-  context: TokenContext,
-  lastToken: string,
-): Atom | undefined {
+/**
+ * Blank the comment or literal starting at `index`, if any.
+ *
+ * A comment is trivia: it leaves the token history and the slash context
+ * untouched, so a comment between `await` and `(` still leaves a recognizable
+ * `for await` header and a following `/["]/` stays a regex.
+ */
+function maskAtom(scanner: Scanner, index: number, context: TokenContext): Atom | undefined {
   const { source, jsx } = scanner;
   const commentEnd = skipCommentAt(source, index);
   if (commentEnd !== undefined) {
     maskSpan(scanner, index, commentEnd);
-    return { end: commentEnd, context, token: lastToken };
+    return { end: commentEnd, context, token: undefined };
   }
   const char = source.charAt(index);
   if (isQuote(char)) return maskStringAt(scanner, index);
@@ -687,12 +703,15 @@ function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number
   while (index < source.length) {
     index = skipSpace(source, index);
     if (index >= source.length) break;
-    const atom = maskAtom(scanner, index, context, lastToken);
+    const atom = maskAtom(scanner, index, context);
     if (atom !== undefined) {
       index = atom.end;
       context = atom.context;
-      previousToken = lastToken;
-      lastToken = atom.token;
+      // Trivia (a comment) never enters the significant-token history.
+      if (atom.token !== undefined) {
+        previousToken = lastToken;
+        lastToken = atom.token;
+      }
       continue;
     }
     const brace = stepBrace(
@@ -707,7 +726,9 @@ function scanCode(scanner: Scanner, start: number, stopAtBrace: boolean): number
     if (brace === undefined) {
       const token = nextToken(source, index);
       const special: TokenSpecial = {
-        property: previousSignificant(source, index) === ".",
+        // The token history, not the raw source: a comment between the dot and
+        // the name is trivia, so `obj. /* note */ in / (…)` is member access.
+        property: lastToken === ".",
         inForHeader: parens[parens.length - 1] === "for",
       };
       index = token.end;
@@ -957,10 +978,34 @@ function namedExportSymbols(path: string, code: string): ExportedSymbol[] {
   return symbols;
 }
 
+/**
+ * `export default function name`, `export default class Name`, and any other
+ * top-level `export default <expression>`.
+ *
+ * The exported NAME is `default` — the local declaration name is not exported
+ * (a default import binds its own name), so keying on it would both miss the
+ * real contract and invent a symbol nobody can import. Without this, an
+ * unreferenced default export was invisible to the audit entirely.
+ */
+function defaultExportSymbols(path: string, code: string): ExportedSymbol[] {
+  const symbols: ExportedSymbol[] = [];
+  for (const index of topLevelExportIndices(code)) {
+    const after = skipSpace(code, index + "export".length);
+    const keyword = readIdentifier(code, after);
+    if (keyword?.value !== "default") continue;
+    symbols.push({ module: path, name: "default", line: lineAt(code, index), kind: "value" });
+  }
+  return symbols;
+}
+
 /** Exported symbols declared by a module (re-exports excluded — they are edges). */
 export function exportedSymbols(path: string, content: string): ExportedSymbol[] {
   const code = codeOnly(content, { jsx: path.endsWith(".tsx") });
-  return [...declarationSymbols(path, code), ...namedExportSymbols(path, code)];
+  return [
+    ...declarationSymbols(path, code),
+    ...namedExportSymbols(path, code),
+    ...defaultExportSymbols(path, code),
+  ];
 }
 
 interface ImportEdge {
@@ -1053,13 +1098,24 @@ function applyClausePart(state: ClauseState, part: ClausePart): void {
     state.names.push(...part.names);
     return;
   }
-  // `star`, `binding`, and a non-leading `type` all make the module opaque: a
-  // default binding or namespace is a value the checker cannot see through.
+  if (part.kind === "binding") {
+    // `import Foo from "x"` reads exactly the `default` export; it does not
+    // reach the module's other exports, so the edge stays named.
+    state.names.push("default");
+    state.first = false;
+    return;
+  }
+  // `star` and a non-leading `type` make the module opaque: a namespace is a
+  // value the checker cannot see through.
   state.all = true;
   state.first = false;
 }
 
-/** Read the `from "...".` tail; `all` is set when no named block narrowed it. */
+/**
+ * Read the `from "...".` tail. The edge is opaque only when the clause named
+ * nothing: a default import reads exactly `default`, and a named block reads
+ * exactly its specifiers. (A side-effect import is opaque on its own path.)
+ */
 function finishImportClause(
   text: string,
   source: string,
@@ -1071,7 +1127,7 @@ function finishImportClause(
   return {
     specifier: quoted.value,
     names: state.names,
-    all: state.all || !state.sawBlock,
+    all: state.all || (!state.sawBlock && state.names.length === 0),
     end: quoted.end,
   };
 }
@@ -1171,12 +1227,6 @@ function previousSignificantIndex(code: string, index: number): number | undefin
   let previous = index - 1;
   while (previous >= 0 && /\s/.test(code.charAt(previous))) previous -= 1;
   return previous >= 0 ? previous : undefined;
-}
-
-/** Previous significant character of `code`, for property-name detection. */
-function previousSignificant(code: string, index: number): string | undefined {
-  const previous = previousSignificantIndex(code, index);
-  return previous === undefined ? undefined : code.charAt(previous);
 }
 
 /**
@@ -1475,12 +1525,6 @@ export function ledgerGrowth(current: LoadedBaseline, base: LoadedBaseline): Led
   return { values: added(current.values, base.values), types: added(current.types, base.types) };
 }
 
-/** Base ref for the ledger comparison: CI's PR target, else the default branch. */
-function baseLedgerRef(env: Readonly<Record<string, string | undefined>>): string {
-  const baseBranch = env.GITHUB_BASE_REF?.trim();
-  return baseBranch !== undefined && baseBranch.length > 0 ? `origin/${baseBranch}` : "origin/main";
-}
-
 /** True when CI announced the PR's base branch, which makes the guard mandatory. */
 function requiresBaseRef(env: Readonly<Record<string, string | undefined>>): boolean {
   return (env.GITHUB_BASE_REF?.trim() ?? "").length > 0;
@@ -1500,29 +1544,76 @@ const runGit: GitRunner = (args) => {
   }
 };
 
+/**
+ * The immutable base commit of a GitHub PR merge checkout.
+ *
+ * The lint job checks out `refs/pull/<n>/merge`, whose FIRST parent is the base
+ * commit the PR was built on. `HEAD^1` therefore pins the comparison even when
+ * the base branch advances between the checkout and the audit, while
+ * `origin/<branch>` would silently move to a newer ledger (a seed removed from
+ * the newer base would be reported as growth the PR never introduced).
+ */
+function pinnedPullRequestBase(
+  env: Readonly<Record<string, string | undefined>>,
+  run: GitRunner,
+): string | undefined {
+  if ((env.GITHUB_EVENT_NAME?.trim() ?? "") !== "pull_request") return undefined;
+  const sha = run(["rev-parse", "--verify", "--quiet", "HEAD^1^{commit}"])?.trim();
+  return sha !== undefined && sha.length > 0 ? sha : undefined;
+}
+
+/**
+ * Base ref for the ledger comparison: the PR merge checkout's base commit when
+ * GitHub says this is a pull request, else CI's PR target branch, else main.
+ */
+function baseLedgerRef(env: Readonly<Record<string, string | undefined>>, run: GitRunner): string {
+  const pinned = pinnedPullRequestBase(env, run);
+  if (pinned !== undefined) return pinned;
+  const baseBranch = env.GITHUB_BASE_REF?.trim();
+  return baseBranch !== undefined && baseBranch.length > 0 ? `origin/${baseBranch}` : "origin/main";
+}
+
 interface BaseLedger {
   readonly ref: string;
   /** `undefined` when the base predates the ledger (explicit first seeding). */
   readonly ledger: LoadedBaseline | undefined;
+  /** Set when the ledger path exists at `ref` but could not be read. */
+  readonly unreadable?: string;
 }
 
 /**
  * Read the base revision's ledger. `undefined` means the ref itself is absent
  * from this checkout, which is different from a ref that resolves but has no
  * ledger file: the latter is the first PR introducing the ledger.
+ *
+ * `git show` fails both when the path is absent and when its blob cannot be
+ * read (corruption, a partial clone), so absence must be confirmed by a
+ * successful tree listing. A present-but-unreadable ledger fails closed instead
+ * of masquerading as "first seeding" and skipping the growth comparison.
  */
 function loadBaseBaseline(ref: string, run: GitRunner): BaseLedger | undefined {
-  if (run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) === undefined) return undefined;
-  const raw = run(["show", `${ref}:${BASELINE_FILE}`]);
-  if (raw === undefined) return { ref, ledger: undefined };
-  return { ref, ledger: decodeBaseline(raw, `${ref}:${BASELINE_FILE}`) };
+  const commit = run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])?.trim();
+  if (commit === undefined || commit.length === 0) return undefined;
+  const at = `${commit}:${BASELINE_FILE}`;
+  const raw = run(["show", at]);
+  if (raw !== undefined) return { ref: commit, ledger: decodeBaseline(raw, at) };
+  const listed = run(["ls-tree", "--name-only", commit, "--", BASELINE_FILE]);
+  if ((listed ?? "").trim().length > 0) {
+    return {
+      ref: commit,
+      ledger: undefined,
+      unreadable: `cannot read ${at}: git show failed for a path that exists at ${commit}`,
+    };
+  }
+  return { ref: commit, ledger: undefined };
 }
 
 /** Current-vs-base growth, or an explicit reason no comparison happened. */
 export type BaseGrowth =
   | { readonly kind: "guarded"; readonly ref: string; readonly growth: LedgerGrowth }
   | { readonly kind: "seeded"; readonly ref: string }
-  | { readonly kind: "missing"; readonly ref: string };
+  | { readonly kind: "missing"; readonly ref: string }
+  | { readonly kind: "unreadable"; readonly ref: string; readonly reason: string };
 
 /** Resolve the base ledger and compare its key sets with the checkout's. */
 export function resolveBaseGrowth(
@@ -1530,29 +1621,35 @@ export function resolveBaseGrowth(
   env: Readonly<Record<string, string | undefined>>,
   run: GitRunner,
 ): BaseGrowth {
-  const ref = baseLedgerRef(env);
+  const ref = baseLedgerRef(env, run);
   const base = loadBaseBaseline(ref, run);
   if (base === undefined) return { kind: "missing", ref };
-  if (base.ledger === undefined) return { kind: "seeded", ref };
-  return { kind: "guarded", ref, growth: ledgerGrowth(baseline, base.ledger) };
+  if (base.unreadable !== undefined) {
+    return { kind: "unreadable", ref: base.ref, reason: base.unreadable };
+  }
+  if (base.ledger === undefined) return { kind: "seeded", ref: base.ref };
+  return { kind: "guarded", ref: base.ref, growth: ledgerGrowth(baseline, base.ledger) };
 }
 
 /**
  * A PR run must compare against its base. Treating an unresolved ref like a
  * base that predates the ledger would let a PR add a dead export and its seed
  * together and still pass; only local runs (no `GITHUB_BASE_REF`) may proceed
- * without an `origin/main`.
+ * without an `origin/main`. An unreadable ledger never seeds.
  */
 export function baseGuardError(
   growth: BaseGrowth,
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
+  if (growth.kind === "unreadable") return growth.reason;
   if (growth.kind !== "missing" || !requiresBaseRef(env)) return undefined;
   const branch = growth.ref.replace(/^origin\//, "");
+  const fetch = growth.ref.startsWith("origin/")
+    ? `git fetch --no-tags --depth=1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"`
+    : `git fetch --no-tags --depth=1 origin ${growth.ref}`;
   return (
     `cannot resolve base ref ${growth.ref}: the unused-export ledger guard compares ` +
-    `against the PR base. Fetch it first (\`git fetch --no-tags --depth=1 origin ` +
-    `"+refs/heads/${branch}:refs/remotes/origin/${branch}"\`); CI does this in the lint job.`
+    `against the PR base. Fetch it first (\`${fetch}\`); CI does this in the lint job.`
   );
 }
 
@@ -1711,14 +1808,25 @@ function resolveGuard(baseline: LoadedBaseline, args: ReadonlySet<string>): Guar
   };
 }
 
+/**
+ * Combined success flag shared by the JSON payload and the exit status: ledger
+ * growth fails the run even when the source audit itself is clean.
+ */
+export function auditOk(report: Pick<ExportReport, "ok">, growthFailed: boolean): boolean {
+  return report.ok && !growthFailed;
+}
+
 function emitJson(
   report: ExportReport,
   guard: LedgerGuard | undefined,
   growthFailed: boolean,
 ): void {
   const ledgerGrowth = guard?.growth ?? { values: [], types: [] };
-  console.log(JSON.stringify({ ...report, ledgerGrowth }, null, 2));
-  if (!report.ok || growthFailed) process.exitCode = 1;
+  // The JSON `ok` must agree with the exit status, or a CI consumer reading the
+  // payload would treat a failed audit as passing.
+  const ok = auditOk(report, growthFailed);
+  console.log(JSON.stringify({ ...report, ok, ledgerGrowth }, null, 2));
+  if (!ok) process.exitCode = 1;
 }
 
 function main(): void {
@@ -1747,7 +1855,7 @@ function main(): void {
     return;
   }
   reportFailures(report);
-  if (!report.ok || growthFailed) {
+  if (!auditOk(report, growthFailed)) {
     console.error(failureSummary(report));
     process.exitCode = 1;
     return;
