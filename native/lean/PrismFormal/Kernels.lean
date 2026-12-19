@@ -1336,3 +1336,200 @@ def resolve_universe_page_size
     let budget := max 150 (active_floor * 3)
     let requests := max 1 expected_requests_floor
     min 1000 (max 100 (ceil_div budget requests))
+
+/-! ## Wave 3 / Wave 4 merged invariants (#504 / #506 / #509 / #511 / #514)
+
+Ported from `engine/pnl.ts` (`computeTimeInRangePct`),
+`engine/strategy-service.ts` (`resolveRangeHalfWidth` + the 70-bin
+single-position ceiling), `engine/entry-sizing.ts`
+(`computeSlotAwareEntrySizeUsd`), `engine/tx-priority.ts`
+(`cappedPriorityFeeMicroLamports`), `engine/fee-capture.ts`
+(`compoundAllocationHeadroomUsd` / `resolveCompoundTargetUsd`) plus the private
+paper liquid-fee identity in `engine/program.ts`, `engine/execution-reality.ts`
+(4-part PnL decomposition), `ops/backtest.ts`
+(`rebaseAfterEconomicRebalance`, B1 equity conservation) and
+`engine/token2022-screen.ts` (deterministic dangerous-extension rejection).
+
+Quantization follows the existing conventions: money in whole US cents,
+percentages in basis points of a percent (10000 = 100.00%), ratios in milli
+(1000 = 1.0), time in milliseconds, bins as Nat. A TS null / non-finite /
+negative numeric input projects to Nat 0 with the matching `known` / `enabled`
+Bool false. Where a TS float is not exactly quantized on the vector, the
+kernels floor and the TS total rounds, so the parity harness compares the
+TS value rounded to the kernel's unit. -/
+
+/-- Time-in-range percent (`computeTimeInRangePct` in engine/pnl.ts) in basis
+points of a percent: the share of the position age NOT spent in the current
+out-of-range stint. Unknown (zero age) is `none`; a stint at or beyond the age
+floors at 0 and no stint reads full 10000. -/
+def time_in_range_bps (age_ms oor_ms : Nat) : Option Nat :=
+  match age_ms with
+  | 0 => none
+  | _ + 1 => some (((age_ms - oor_ms) * 10000) / age_ms)
+
+/-- Meteora single-position ceiling in bins (`MAX_SINGLE_POSITION_WIDTH_BINS`
+in engine/strategy-service.ts and `RANGE_WIDTH_GATE_MAX_BINS` in
+engine/range-stats.ts): a wider request cannot be created in one
+InitializePosition call. -/
+def max_single_position_width_bins : Nat := 70
+
+/-- Half-width the 70-bin ceiling can construct: floor((70 - 1) / 2) = 34 bins. -/
+def max_single_position_half_width : Nat := (max_single_position_width_bins - 1) / 2
+
+/-- Half-width cap (`resolveRangeHalfWidth` / `rangeWidthGateCheck`):
+`min(max(1, maxFullRangeBins / 2), 34)` — the risk cap never lifts the venue
+ceiling. -/
+def range_half_cap (max_full_range_bins : Nat) : Nat :=
+  min (max 1 (max_full_range_bins / 2)) max_single_position_half_width
+
+/-- Adaptive multiplier in milli (`clamp(σ / 2, 0.5, 2)`); `stddev_milli` and
+`ref_milli` share the milli unit. Cold start / unmeasured volatility (σ = 0)
+or a zero reference falls back to 1.0 (the non-adaptive resolution), matching
+the `volatilityStddev <= 0` branch. -/
+def range_multiplier_milli (stddev_milli ref_milli : Nat) : Nat :=
+  match stddev_milli with
+  | 0 => 1000
+  | _ + 1 =>
+      match ref_milli with
+      | 0 => 1000
+      | _ + 1 => min 2000 (max 500 ((stddev_milli * 1000) / ref_milli))
+
+/-- Round-to-nearest scaled half-width: `round(base × multiplier)`, matching
+the `Math.round(effectiveBase * multiplier)` step. -/
+def range_scaled_half (base mult_milli : Nat) : Nat := round_div (base * mult_milli) 1000
+
+/-- Resolved range half-width (`resolveRangeHalfWidth`): the σ-scaled base with
+the coverage floor folded into the base and re-applied to the result, pinned to
+`[min(5, halfCap), halfCap]`. `coverage_half` is the host's
+`halfWidthForPriceCoveragePct` projection (0 when the knob is off). -/
+def range_half_width_bins
+    (base stddev_milli ref_milli max_full_range_bins coverage_half : Nat) : Nat :=
+  let cap := range_half_cap max_full_range_bins
+  let floor := min 5 cap
+  let coverage := min cap coverage_half
+  let scaled := range_scaled_half (max base coverage) (range_multiplier_milli stddev_milli ref_milli)
+  min cap (max floor (max coverage scaled))
+
+/-- Total bins a symmetric half-width spans: `2 × halfWidth + 1` (the active
+bin plus both sides). -/
+def range_total_width_bins (half : Nat) : Nat := 2 * half + 1
+
+/-- Slots the spendable wallet can fund (`resolveSlotsToFill`): none without
+slots or spend, every remaining slot without a ticket floor, else
+`min(remaining, floor(spendable / minTicket))`. -/
+def slots_to_fill (spendable remaining min_ticket : Nat) : Nat :=
+  if remaining = 0 || spendable = 0 then 0
+  else if min_ticket = 0 then remaining
+  else min remaining (spendable / min_ticket)
+
+/-- Equal-slot size loop (`resolveEqualSlotSize`): recompute
+`min(spendable / slots, cap, maxEntry)` at each slot count and drop a slot
+while the ticket is below the minimum; a single remaining slot below the
+ticket sizes 0. -/
+def slot_size_go (spendable min_ticket cap max_entry : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 =>
+      let size := min (spendable / (n + 1)) (min cap max_entry)
+      if min_ticket ≤ size then size
+      else if n = 0 then 0
+      else slot_size_go spendable min_ticket cap max_entry n
+
+/-- Slot-aware entry size (`computeSlotAwareEntrySizeUsd`): spendable is the
+wallet net of the gas reserve, slots are the fundable ones, and the size is the
+equal-slot budget capped by `cap` (per-pool allocation ∩ TVL share, projected
+onto the entry ceiling when both are unbounded) ∩ `max_entry`. -/
+def slot_aware_size_c
+    (wallet gas_reserve remaining_slots min_ticket cap max_entry : Nat) : Nat :=
+  let spendable := wallet - gas_reserve
+  slot_size_go spendable min_ticket cap max_entry
+    (slots_to_fill spendable remaining_slots min_ticket)
+
+/-- Capped priority-fee price in micro-lamports
+(`cappedPriorityFeeMicroLamports`): the requested price clamped to
+`floor(maxFeeLamports × 1e6 / computeUnitLimit)`. A zero compute-unit limit,
+cap or request disables the fee (0) through the same expression, since Nat
+division by zero is 0 and `min x 0 = 0`. -/
+def priority_fee_micro_lamports (cu_limit max_fee requested : Nat) : Nat :=
+  min requested ((max_fee * 1000000) / cu_limit)
+
+/-- Worst-case lamports a priority fee charges for a compute-unit limit:
+`cu × price / 1e6` (floored). -/
+def priority_fee_lamports (cu_limit price : Nat) : Nat := (cu_limit * price) / 1000000
+
+/-- Remaining per-pool allocation headroom for a fee-compound top-up
+(`compoundAllocationHeadroomUsd`): the cap minus aggregate pool exposure,
+floored at 0. Unreadable, non-positive portfolio/pct or a non-finite exposure
+projects `guards_ok = false` and fails closed to 0. -/
+def compound_headroom_c (guards_ok : Bool) (portfolio_c pct_bps exposure_c : Nat) : Nat :=
+  match guards_ok with
+  | false => 0
+  | true => (portfolio_c * pct_bps) / 10000 - exposure_c
+
+/-- Compound top-up target (`resolveCompoundTargetUsd`): the smaller of the
+claimed fees and the remaining headroom. -/
+def compound_target_c (fees_c headroom_c : Nat) : Nat := min fees_c headroom_c
+
+/-- Liquid paper fee cash (`paperLiquidFeesUsd`): claimed fees minus the
+compounded share, floored at 0. Compounded fees already moved into cost basis
+and current value, so crediting them again would double-count them. -/
+def liquid_fee_cash_c (claimed_c compounded_c : Nat) : Nat := claimed_c - compounded_c
+
+/-- 4-part PnL decomposition (`decomposePnl` in engine/execution-reality.ts):
+`net = grossFees + ilAndLvr − slippageAndShortfall − gasAndRent`, exact in
+signed whole cents. -/
+def decompose_net_c (gross_c il_c slippage_c gas_c : Int) : Int :=
+  gross_c + il_c - slippage_c - gas_c
+
+/-- B1 rebase new position size (`rebaseAfterEconomicRebalance`): the post-loss
+mark net of the rebalance cost, floored at 0. -/
+def rebalance_new_size_c (lp_value_c cost_c : Nat) : Nat := lp_value_c - cost_c
+
+/-- B1 mark delta: post-loss mark minus the pre-rebase size. -/
+def rebalance_mark_delta_c (size_c lp_value_c : Nat) : Int :=
+  (Int.ofNat lp_value_c) - (Int.ofNat size_c)
+
+/-- B1 equity delta: new size minus the pre-rebase size — the directional loss
+is realized, never re-based away. -/
+def rebalance_equity_delta_c (size_c lp_value_c cost_c : Nat) : Int :=
+  (Int.ofNat (rebalance_new_size_c lp_value_c cost_c)) - (Int.ofNat size_c)
+
+/-- Post-rebase portfolio equity: pre-rebase equity plus the B1 delta, so no
+capital is minted by re-centering. -/
+def rebalance_post_equity_c (pre_c : Int) (size_c lp_value_c cost_c : Nat) : Int :=
+  pre_c + rebalance_equity_delta_c size_c lp_value_c cost_c
+
+/-- Token-2022 extension type numbers the screener distinguishes, matching
+`ExtensionType` in @solana/spl-token. -/
+def t22_transfer_fee_config : Nat := 1
+def t22_default_account_state : Nat := 6
+def t22_non_transferable : Nat := 9
+def t22_permanent_delegate : Nat := 12
+def t22_transfer_hook : Nat := 14
+def t22_pausable_config : Nat := 26
+
+/-- Per-entry Token-2022 reject decision (`validateExtension` in
+engine/token2022-screen.ts). `config_unsafe` is the host-decoded payload
+condition for the conditional kinds: DefaultAccountState state ≠ Initialized
+(Frozen or invalid), PausableConfig paused or authority set, TransferFeeConfig
+charging a fee or holding a live config authority. PermanentDelegate,
+NonTransferable and TransferHook always reject; every unsupported/unknown type
+fails closed. `allow_transfer_fee` is the explicit operator opt-in, which only
+exempts the TransferFeeConfig payload. -/
+def token2022_entry_rejects (kind : Nat) (config_unsafe allow_transfer_fee : Bool) : Bool :=
+  if kind = t22_permanent_delegate then true
+  else if kind = t22_non_transferable then true
+  else if kind = t22_transfer_hook then true
+  else if kind = t22_default_account_state then config_unsafe
+  else if kind = t22_pausable_config then config_unsafe
+  else if kind = t22_transfer_fee_config then config_unsafe && !allow_transfer_fee
+  else true
+
+/-- Whole-mint TLV decision: any rejecting entry rejects the stream. -/
+def token2022_tlv_rejects (entries : List (Nat × Bool)) (allow_transfer_fee : Bool) : Bool :=
+  entries.any fun entry => token2022_entry_rejects entry.1 entry.2 allow_transfer_fee
+
+/-- Fail-closed screen verdict (`screenToken2022Mint`): an undecodable account
+is never safe; otherwise the stream is safe only when no entry rejects. -/
+def token2022_screen_safe
+    (decodable : Bool) (entries : List (Nat × Bool)) (allow_transfer_fee : Bool) : Bool :=
+  decodable && !(token2022_tlv_rejects entries allow_transfer_fee)

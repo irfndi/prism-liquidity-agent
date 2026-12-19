@@ -78,6 +78,17 @@ private def parseNatList : List String → Option (List Nat)
       let xs ← parseNatList rest
       return x :: xs
 
+/-- Alternating `kind flag` TLV entries (Token-2022 extension type + decoded
+payload condition) for the token2022 probes. -/
+private def parseNatPairList : List String → Option (List (Nat × Bool))
+  | [] => some []
+  | a :: b :: rest => do
+      let kind ← parseNat a
+      let flag ← parseBool b
+      let xs ← parseNatPairList rest
+      return (kind, flag) :: xs
+  | _ => none
+
 private def runN1 (f : Nat → Nat) : List String → Option String
   | [a] => do
       let x ← parseNat a
@@ -1010,6 +1021,87 @@ private def runKernel : String → List String → Option String
       let expectedRequests ← parseNat d
       return toString
         (resolve_universe_page_size active configuredPositive configuredFloor expectedRequests)
+  -- Wave 3/4 merged invariants (#504/#506/#509/#511/#514).
+  | "time_in_range_bps", [a, b] => do
+      let age ← parseNat a
+      let oor ← parseNat b
+      return renderOptNat (time_in_range_bps age oor)
+  | "max_single_position_width_bins", [] => some (toString max_single_position_width_bins)
+  | "max_single_position_half_width", [] => some (toString max_single_position_half_width)
+  | "range_half_cap", args => runN1 range_half_cap args
+  | "range_multiplier_milli", args => runN2 range_multiplier_milli args
+  | "range_scaled_half", args => runN2 range_scaled_half args
+  | "range_half_width_bins", [a, b, c, d, e] => do
+      let base ← parseNat a
+      let stddev ← parseNat b
+      let ref ← parseNat c
+      let maxFull ← parseNat d
+      let coverage ← parseNat e
+      return toString (range_half_width_bins base stddev ref maxFull coverage)
+  | "range_total_width_bins", args => runN1 range_total_width_bins args
+  | "slots_to_fill", [a, b, c] => do
+      let spendable ← parseNat a
+      let remaining ← parseNat b
+      let ticket ← parseNat c
+      return toString (slots_to_fill spendable remaining ticket)
+  | "slot_aware_size_c", [a, b, c, d, e, f] => do
+      let wallet ← parseNat a
+      let gas ← parseNat b
+      let slots ← parseNat c
+      let ticket ← parseNat d
+      let cap ← parseNat e
+      let maxEntry ← parseNat f
+      return toString (slot_aware_size_c wallet gas slots ticket cap maxEntry)
+  | "priority_fee_micro_lamports", [a, b, c] => do
+      let cu ← parseNat a
+      let maxFee ← parseNat b
+      let requested ← parseNat c
+      return toString (priority_fee_micro_lamports cu maxFee requested)
+  | "priority_fee_lamports", args => runN2 priority_fee_lamports args
+  | "compound_headroom_c", [a, b, c, d] => do
+      let ok ← parseBool a
+      let portfolio ← parseNat b
+      let pct ← parseNat c
+      let exposure ← parseNat d
+      return toString (compound_headroom_c ok portfolio pct exposure)
+  | "compound_target_c", args => runN2 compound_target_c args
+  | "liquid_fee_cash_c", args => runN2 liquid_fee_cash_c args
+  | "decompose_net_c", [a, b, c, d] => do
+      let gross ← parseSigned a
+      let il ← parseSigned b
+      let slippage ← parseSigned c
+      let gas ← parseSigned d
+      return toString (decompose_net_c gross il slippage gas)
+  | "rebalance_new_size_c", args => runN2 rebalance_new_size_c args
+  | "rebalance_mark_delta_c", [a, b] => do
+      let size ← parseNat a
+      let lp ← parseNat b
+      return toString (rebalance_mark_delta_c size lp)
+  | "rebalance_equity_delta_c", [a, b, c] => do
+      let size ← parseNat a
+      let lp ← parseNat b
+      let cost ← parseNat c
+      return toString (rebalance_equity_delta_c size lp cost)
+  | "rebalance_post_equity_c", [a, b, c, d] => do
+      let pre ← parseSigned a
+      let size ← parseNat b
+      let lp ← parseNat c
+      let cost ← parseNat d
+      return toString (rebalance_post_equity_c pre size lp cost)
+  | "token2022_entry_rejects", [a, b, c] => do
+      let kind ← parseNat a
+      let configUnsafe ← parseBool b
+      let allow ← parseBool c
+      return toString (token2022_entry_rejects kind configUnsafe allow)
+  | "token2022_tlv_rejects", allowArg :: rest => do
+      let allow ← parseBool allowArg
+      let entries ← parseNatPairList rest
+      return toString (token2022_tlv_rejects entries allow)
+  | "token2022_screen_safe", decodableArg :: allowArg :: rest => do
+      let decodable ← parseBool decodableArg
+      let allow ← parseBool allowArg
+      let entries ← parseNatPairList rest
+      return toString (token2022_screen_safe decodable entries allow)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
