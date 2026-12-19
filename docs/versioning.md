@@ -84,7 +84,10 @@ reviewer-visible reason, or both.
 2. A push to `main` runs `.github/workflows/version.yml`, which opens or
    updates the Version Packages PR (branch `changeset-release/main`):
    `package.json` version bumped, generated changelog entry written,
-   consumed changeset files deleted.
+   consumed changeset files deleted. The same `changeset:version` script
+   then runs `scripts/sync-skill-version.ts`, which copies the bumped
+   version into the `skills/prism/SKILL.md` frontmatter so the skill the
+   harnesses pin never advertises a stale release.
 3. Review the Version Packages PR. PRs created by the default automation
    token do not trigger workflows automatically, so run CI on it
    explicitly before merging:
