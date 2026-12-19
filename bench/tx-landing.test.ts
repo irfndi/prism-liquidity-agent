@@ -593,6 +593,41 @@ describe("sendAndConfirmWithRebroadcast", () => {
     expect(outcome.status).toBe("landed");
   });
 
+  it("bounds the post-ceiling probes with one shared budget", async () => {
+    // Regression: each post-ceiling read (height, status, transaction) got the
+    // full per-read timeout independently, so an outage could keep the helper
+    // pending ~3× a read budget past the wait ceiling.
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return null;
+      },
+      blockHeight: async () => 90,
+      // Never resolves: only the shared budget can end the wait.
+      transaction: () => new Promise(() => {}),
+    };
+    const startedAt = Date.now();
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 4_000,
+      lastValidBlockHeight: 100,
+      finalCheckBudgetMs: 25,
+    });
+    const wallMs = Date.now() - startedAt;
+    expect(outcome.status).toBe("unknown");
+    expect(wallMs).toBeLessThan(1_000);
+    // The status read STILL ran (a bounded read is unknown evidence, never
+    // skipped proof of non-execution).
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  });
+
   it("reports an on-chain execution error as failed, with the decoded error", async () => {
     const clock = fakeClock();
     const sendPort: TxLandingPort = {

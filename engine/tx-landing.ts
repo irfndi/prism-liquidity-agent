@@ -55,6 +55,13 @@ export const DEFAULT_REBROADCAST_INTERVAL_MS = 2_000;
 export const DEFAULT_LANDING_POLL_INTERVAL_MS = 2_000;
 /** Wall-clock ceiling when block height is unavailable/unbounded (ms). */
 export const DEFAULT_LANDING_MAX_WAIT_MS = 120_000;
+/**
+ * Default shared budget for the post-ceiling authoritative probes (ms). The
+ * final check runs block-height, status and transaction reads; without a
+ * budget an outage could add one full read timeout PER probe after the wait
+ * ceiling. Callers pass their own read budget when they have one.
+ */
+export const DEFAULT_FINAL_CHECK_BUDGET_MS = 20_000;
 
 /** One signature status as the helper consumes it. `err` is a JSON-safe error. */
 export interface TxSignatureStatus {
@@ -109,6 +116,13 @@ export interface SendAndConfirmParams {
   readonly rebroadcastIntervalMs?: number;
   readonly pollIntervalMs?: number;
   readonly maxWaitMs?: number;
+  /**
+   * Shared wall-clock budget for the post-ceiling authoritative check (block
+   * height + status + transaction reads). Each probe is bounded by the time
+   * left in it, so an outage cannot keep the helper pending for one full read
+   * timeout per probe beyond `maxWaitMs`. Absent = legacy unbounded probes.
+   */
+  readonly finalCheckBudgetMs?: number | undefined;
   /** Preflight mode for every send; defaults true (simulation already ran). */
   readonly skipPreflight?: boolean;
   readonly nowMs?: () => number;
@@ -473,6 +487,28 @@ interface FinalCheck {
   readonly provisional: boolean;
 }
 
+/**
+ * Resolve with `promise`, or with `fallback` once the shared budget expires.
+ * The in-flight probe still carries its own transport bound; racing it keeps
+ * the post-ceiling check inside ONE budget instead of one read timeout per
+ * probe. A rejection propagates unchanged (the read helpers already normalize
+ * their own failures).
+ */
+async function withinBudget<T>(promise: Promise<T>, fallback: T, remainingMs: number): Promise<T> {
+  // Infinity (no budget supplied) means "wait normally"; only an exhausted or
+  // non-positive budget short-circuits to the fallback.
+  if (!(remainingMs > 0)) return fallback;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), Math.min(remainingMs, 2_147_483_647));
+  });
+  try {
+    return await Promise.race([promise, guard]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function finalAuthoritativeCheck(
   params: SendAndConfirmParams,
   readPort: TxLandingPort,
@@ -481,13 +517,24 @@ async function finalAuthoritativeCheck(
   expiredObserved: boolean,
   alreadyProcessed: boolean,
   provisionalObserved: boolean,
+  remainingBudgetMs: () => number,
 ): Promise<FinalCheck> {
   // Probe expiry FIRST so the authoritative reads below happen after an
   // observed expiry: a tx that landed just before expiry must never be
-  // reported `expired` because the reads ran before the probe.
-  const probe = await blockExpiry(readPort, params.lastValidBlockHeight);
+  // reported `expired` because the reads ran before the probe. Every probe is
+  // bounded by the SHARED remaining budget, and the status read always runs —
+  // a bounded read is unknown evidence, never proof of non-execution.
+  const probe = await withinBudget(
+    blockExpiry(readPort, params.lastValidBlockHeight),
+    { expired: false, height: null },
+    remainingBudgetMs(),
+  );
   const expired = expiredObserved || probe.expired;
-  const status = await readStatus(readPort, params.signature);
+  const status = await withinBudget(
+    readStatus(readPort, params.signature),
+    { kind: "unavailable" as const },
+    remainingBudgetMs(),
+  );
   if (status.kind === "found" && status.verdict.durable) {
     return {
       outcome: statusOutcome(status.verdict, params.signature, sendAttempts, elapsed()),
@@ -497,7 +544,11 @@ async function finalAuthoritativeCheck(
     };
   }
   const provisional = status.kind === "found" || provisionalObserved;
-  const transaction = await readTransaction(params, readPort, sendAttempts, elapsed());
+  const transaction = await withinBudget(
+    readTransaction(params, readPort, sendAttempts, elapsed()),
+    { kind: "unavailable" as const, outcome: null },
+    remainingBudgetMs(),
+  );
   if (transaction.outcome !== null) {
     return { outcome: transaction.outcome, blockHeight: probe.height, expired: false, provisional };
   }
@@ -606,6 +657,8 @@ export async function sendAndConfirmWithRebroadcast(
     }
   }
 
+  const finalCheckDeadline =
+    params.finalCheckBudgetMs === undefined ? null : now() + params.finalCheckBudgetMs;
   const final = await finalAuthoritativeCheck(
     params,
     readPort,
@@ -614,6 +667,10 @@ export async function sendAndConfirmWithRebroadcast(
     expiredObserved,
     alreadyProcessedEvidence,
     provisionalObserved,
+    () =>
+      finalCheckDeadline === null
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, finalCheckDeadline - now()),
   );
   if (final.outcome !== null) return final.outcome;
   if (final.expired) {

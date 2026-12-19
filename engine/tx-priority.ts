@@ -97,20 +97,25 @@ export interface PriorityFeeSelection {
  * static-price-only early return would silently skip the estimate on every
  * Jupiter/swap v0 message.
  *
- * A dynamic estimate (including a valid ZERO) always wins; otherwise the
- * static policy decides (exit price for closes). Returns undefined when no fee
- * is warranted, so callers add nothing.
+ * A dynamic estimate (including a valid ZERO) always wins. A dynamic ZERO
+ * returns an explicit zero-price instruction: both consumers REPLACE any
+ * transaction-supplied `SetComputeUnitPrice` with it, so a previous nonzero
+ * price cannot stay active when the estimate (or the lamport cap) says zero.
+ * Without the explicit instruction the prior price would survive silently.
+ * The static path keeps its disabled semantics: a zero static price adds no
+ * instruction and leaves the transaction unchanged.
  */
 export function selectedPriorityFeeInstruction(
   computeUnitLimit: number,
   selection: PriorityFeeSelection,
 ): TransactionInstruction | undefined {
   if (selection.dynamicMicroLamports !== null) {
-    return buildCappedPriorityFeeInstructions({
+    const capped = buildCappedPriorityFeeInstructions({
       computeUnitLimit,
       microLamports: selection.dynamicMicroLamports,
       maxFeeLamports: selection.maxFeeLamports,
-    })[0];
+    });
+    return capped[0] ?? ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 });
   }
   if (selection.microLamports <= 0 && selection.exitMicroLamports <= 0) return undefined;
   return buildCappedPriorityFeeInstructions({

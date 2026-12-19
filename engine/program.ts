@@ -1468,16 +1468,21 @@ function stampSystemOneVerdictConsumption(input: {
 }
 
 // Consume an applied queued proposal only once its outcome is final: after
-// successful execution, or when the applied decision is a non-executing HOLD.
-// Failed executions retain the proposal so it can be retried on a later cycle.
-// Risk-engine denials are handled separately (reject + drop) before this runs.
+// successful execution, when the applied decision is a non-executing HOLD, or
+// when a live ENTER was SUBMITTED but its landing is unresolved (pending
+// verification). A pending ENTER may already exist on-chain, so leaving it
+// queued would let the next cycle re-enter and duplicate the position — the
+// reconcile pass owns the outcome from here. Only a DEFINITE failure retains
+// the proposal for retry. Risk-engine denials are handled separately
+// (reject + drop) before this runs.
 export const finalizeAppliedProposal = (
   db: Pick<DbApi, "deleteProposal">,
   appliedQueuedProposalId: string | undefined,
   executed: boolean,
   action: ActionType,
+  pendingVerification = false,
 ): Effect.Effect<void> =>
-  appliedQueuedProposalId !== undefined && (executed || action === "HOLD")
+  appliedQueuedProposalId !== undefined && (executed || pendingVerification || action === "HOLD")
     ? db.deleteProposal(appliedQueuedProposalId).pipe(Effect.catch(() => Effect.void))
     : Effect.void;
 
@@ -2084,6 +2089,16 @@ interface IdleRedeployCandidate {
   readonly taAthProximity?: number | null | undefined;
   readonly taAtSupport?: boolean | undefined;
   readonly taDip?: TaEntryDip | null | undefined;
+  /**
+   * Per-pool-CYCLE quality-gate inputs. The redeploy pass runs after the pools
+   * loop (outside this pool's cycle scope), so the verdicts it must honor — and
+   * the bin array its crowding screen reads — travel on the record. They
+   * describe the same cycle the candidate qualified in; a stale candidate drops
+   * out at the next refresh.
+   */
+  readonly siblingGuard: SiblingGuardVerdict;
+  readonly dynamicFeeRegime: DynamicFeeRegimeVerdict;
+  readonly binArray: BinArray | null;
 }
 
 /**
@@ -5555,6 +5570,37 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
 type EnterPositionResult = Effect.Success<ReturnType<AdapterApi["enterPosition"]>>;
 
 /**
+ * Find a `PositionEnterError` through adapter/Effect error wrappers.
+ *
+ * The production adapter may surface the structural ENTER outcome inside an
+ * `AdapterError` (or an Effect `UnknownException`), so checking only the outer
+ * error would send an ambiguous funded ENTER down the definite-failure path
+ * (rollback + retry → duplicate entry). Walk the `cause` chain; a cycle is
+ * guarded by `seen`.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: adapter/Effect failures arrive as arbitrary wrapped values (AdapterError, UnknownException, plain Errors), each checked structurally below.
+export function positionEnterErrorFrom(err: unknown): PositionEnterError | null {
+  let current: unknown = err;
+  const seen = new Set<unknown>();
+  while (
+    current !== null &&
+    current !== undefined &&
+    current instanceof Object &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (current instanceof PositionEnterError) return current;
+    if (!("cause" in current)) {
+      current = undefined;
+      continue;
+    }
+    // SAFETY: the `in` guard above proves this object carries a `cause` member.
+    current = (current as { readonly cause: unknown }).cause;
+  }
+  return null;
+}
+
+/**
  * Adapter ENTER attempt with success/error settlement (never throws: the
  * caller branches on result nullability).
  *
@@ -5609,11 +5655,14 @@ function enterPositionAttempt(
           pool: poolAddress,
           err: msg,
         });
+        // Production shape: the adapter may wrap the structural outcome in an
+        // `AdapterError`/`UnknownException`; unwrap before classifying.
+        const enterError = positionEnterErrorFrom(err);
         const unresolved =
-          err instanceof PositionEnterError && err.outcome === "unknown"
+          enterError !== null && enterError.outcome === "unknown"
             ? {
-                signature: err.submittedTxSignature,
-                positionPubKey: err.positionPubKey,
+                signature: enterError.submittedTxSignature,
+                positionPubKey: enterError.positionPubKey,
               }
             : null;
         return Effect.succeed({ result: null, error: msg, unresolved });
@@ -8415,6 +8464,13 @@ interface RunnerEntryGeometry {
   readonly dipOffsetBins: number;
   readonly halfWidthBins: number | null;
   readonly singleSidedSide: EntrySingleSidedSide | undefined;
+  /**
+   * Explicit applied bounds when the sell ladder is on. Passing them (instead
+   * of only an offset + half-width) makes the band ineligible for the generic
+   * paper ladder split, which would otherwise widen one leg across the active
+   * bin and fund a shape the lane never approved.
+   */
+  readonly bounds: { readonly lowerBinId: number; readonly upperBinId: number } | null;
 }
 
 function resolveRunnerEntryGeometry(
@@ -8425,19 +8481,28 @@ function resolveRunnerEntryGeometry(
 ): RunnerEntryGeometry | null {
   if (!runnerLaunchEntry) return null;
   const ladder = resolveRunnerSellLadderPlan(config, activeBinId, true);
-  if (ladder?.applied === true) {
+  if (ladder?.applied === true && ladder.lowerBinId !== null && ladder.upperBinId !== null) {
     return {
       dipOffsetBins: ladder.dipOffsetBins ?? 0,
       halfWidthBins: ladder.halfWidthBins,
       singleSidedSide: "x",
+      bounds: { lowerBinId: ladder.lowerBinId, upperBinId: ladder.upperBinId },
     };
   }
   const band = resolveRunnerBandGeometry(config, binStep);
-  if (!band.ok) return { dipOffsetBins: 0, halfWidthBins: null, singleSidedSide: undefined };
+  if (!band.ok) {
+    return {
+      dipOffsetBins: 0,
+      halfWidthBins: null,
+      singleSidedSide: undefined,
+      bounds: null,
+    };
+  }
   return {
     dipOffsetBins: band.dipOffsetBins,
     halfWidthBins: band.halfWidthBins,
     singleSidedSide: band.dipOffsetBins !== 0 ? "y" : undefined,
+    bounds: null,
   };
 }
 
@@ -8462,7 +8527,7 @@ interface GateEntryPlan {
   readonly explicitBounds: boolean;
 }
 
-function resolveEntryGatePlan(input: {
+export function resolveEntryGatePlan(input: {
   readonly decision: Pick<AgentDecision, "entrySupportRange" | "entryDipOffsetBins">;
   readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
   readonly rangeHalfWidth: number;
@@ -8486,6 +8551,15 @@ function resolveEntryGatePlan(input: {
     input.pool.activeBinId,
     input.runnerEntry,
   );
+  if (geometry?.bounds != null) {
+    return {
+      lowerBinId: geometry.bounds.lowerBinId,
+      upperBinId: geometry.bounds.upperBinId,
+      dipOffsetBins: geometry.dipOffsetBins,
+      halfWidthBins: geometry.halfWidthBins ?? input.rangeHalfWidth,
+      explicitBounds: true,
+    };
+  }
   const dipOffsetBins = geometry?.dipOffsetBins ?? input.decision.entryDipOffsetBins ?? 0;
   const halfWidthBins = geometry?.halfWidthBins ?? input.rangeHalfWidth;
   const bounds = input.strategy.recommendBinRange(
@@ -8501,6 +8575,112 @@ function resolveEntryGatePlan(input: {
     halfWidthBins,
     explicitBounds: false,
   };
+}
+
+/** One range the crowding gate must screen (single or ladder leg). */
+interface CrowdingLeg {
+  readonly label: string;
+  readonly sizeUsd: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+}
+
+/**
+ * Shared crowding screen: the first leg the bin-crowding gate blocks, or null.
+ * Used by BOTH ENTER dispatchers (in-slot tail and idle redeploy) so one gate
+ * implementation governs every path that spends capital.
+ */
+function firstCrowdingBlocker(input: {
+  readonly legs: ReadonlyArray<CrowdingLeg>;
+  readonly valuedBins: ReadonlyArray<ValuedBinUsd> | null;
+  readonly config: Parameters<typeof binCrowdingGateConfig>[0];
+  readonly activeBinId: number;
+  readonly coverageLowerBinId: number | null;
+  readonly coverageUpperBinId: number | null;
+}): {
+  readonly reason: string;
+  readonly label: string;
+  readonly metrics: BinCrowdingMetrics | null;
+} | null {
+  const gateConfig = binCrowdingGateConfig(input.config);
+  for (const leg of input.legs) {
+    const gate = evaluateBinCrowdingGate({
+      config: gateConfig,
+      valuedBins: input.valuedBins,
+      activeBinId: input.activeBinId,
+      lowerBinId: leg.lowerBinId,
+      upperBinId: leg.upperBinId,
+      positionSizeUsd: leg.sizeUsd,
+      coverageLowerBinId: input.coverageLowerBinId,
+      coverageUpperBinId: input.coverageUpperBinId,
+    });
+    if (gate.blocked) {
+      return { reason: gate.reason, label: leg.label, metrics: gate.metrics };
+    }
+  }
+  return null;
+}
+
+/**
+ * Ranges an execution plan would actually FUND, for the crowding screen. One
+ * source of truth shared by the gate and the dispatcher:
+ * - explicit bounds (support-range lane or runner sell ladder) → that ONE band;
+ * - a paper ladder split → the tight + wide legs at their dispatched widths;
+ * - otherwise → the single plan band.
+ */
+export function crowdingLegsForExecutionPlan(input: {
+  readonly bounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
+  readonly dipOffsetBins: number;
+  readonly halfWidthBins: number;
+  readonly positionSizeUsd: number;
+  readonly ladderSplit: PaperLadderSplit | null;
+  readonly strategy: Pick<StrategyApi, "recommendBinRange">;
+  readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
+}): ReadonlyArray<CrowdingLeg> {
+  if (input.bounds !== undefined) {
+    return [
+      {
+        label: "single",
+        sizeUsd: input.positionSizeUsd,
+        lowerBinId: input.bounds.lowerBinId,
+        upperBinId: input.bounds.upperBinId,
+      },
+    ];
+  }
+  const split = input.ladderSplit;
+  if (split === null) {
+    const bounds = input.strategy.recommendBinRange(
+      input.pool.activeBinId,
+      input.pool.binStep,
+      input.halfWidthBins,
+      input.dipOffsetBins,
+    );
+    return [
+      {
+        label: "single",
+        sizeUsd: input.positionSizeUsd,
+        lowerBinId: bounds.lowerBinId,
+        upperBinId: bounds.upperBinId,
+      },
+    ];
+  }
+  return [
+    { label: "tight", halfWidth: split.tightHalf },
+    { label: "wide", halfWidth: split.wideHalf },
+  ].map((leg) => {
+    const bounds = input.strategy.recommendBinRange(
+      input.pool.activeBinId,
+      input.pool.binStep,
+      leg.halfWidth,
+      input.dipOffsetBins,
+    );
+    return {
+      label: leg.label,
+      sizeUsd: split.halfSizeUsd,
+      lowerBinId: bounds.lowerBinId,
+      upperBinId: bounds.upperBinId,
+    };
+  });
 }
 
 /**
@@ -12188,12 +12368,16 @@ export const program = Effect.gen(function* () {
     });
   }
 
-  /** Execution-plan shape for a redeploy ENTER (range + dip offset). */
+  /** Execution-plan shape for a redeploy ENTER (range + dip offset + explicit bounds). */
   interface RedeployExecutionPlan {
     readonly entryStrategySpec: EntryStrategySpec;
     readonly entryDipOffsetBins: number;
     readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
     readonly effectiveEntryHalfWidth: number;
+    /** Applied above-market sell-ladder band (undefined for other shapes). */
+    readonly entryRangeBounds:
+      | { readonly lowerBinId: number; readonly upperBinId: number }
+      | undefined;
   }
 
   function resolveRedeployStrategySpec(candidate: IdleRedeployCandidate): EntryStrategySpec {
@@ -12241,6 +12425,27 @@ export const program = Effect.gen(function* () {
     };
   }
 
+  /** Runner redeploy width within the operator cap and below the active bin. */
+  function redeployRunnerHalfWidth(dipOffsetBins: number): number {
+    return Math.max(
+      1,
+      Math.min(
+        config.launchRunnerHalfWidthBins ?? 5,
+        Math.abs(dipOffsetBins) - 1,
+        Math.floor((config.maxRebalanceRangeBins ?? 100) / 2),
+      ),
+    );
+  }
+
+  /** Explicit ask band when the applied runner sell ladder is on. */
+  function redeploySellLadderBounds(
+    ladder: ReturnType<typeof resolveRunnerSellLadderPlan>,
+  ): { readonly lowerBinId: number; readonly upperBinId: number } | null {
+    if (ladder?.applied !== true) return null;
+    if (ladder.lowerBinId === null || ladder.upperBinId === null) return null;
+    return { lowerBinId: ladder.lowerBinId, upperBinId: ladder.upperBinId };
+  }
+
   /** Pure execution-plan resolution for a redeploy ENTER (shape + range + dip offset). */
   function resolveRedeployExecutionPlan(
     ctx: RedeployCandidateContext,
@@ -12266,32 +12471,203 @@ export const program = Effect.gen(function* () {
     const ladder = dipPlan.isRunnerLaunchEntry
       ? resolveRunnerSellLadderPlan(config, candidate.pool.activeBinId, true)
       : null;
-    if (ladder?.applied === true && ladder.halfWidthBins !== null) {
+    const sellLadderBounds = redeploySellLadderBounds(ladder);
+    if (sellLadderBounds !== null && ladder?.halfWidthBins != null) {
       return {
         entryStrategySpec,
         entryDipOffsetBins: ladder.dipOffsetBins ?? 0,
         entrySingleSidedSide: "x",
         effectiveEntryHalfWidth: ladder.halfWidthBins,
+        entryRangeBounds: sellLadderBounds,
       };
     }
     // Runner width stays within the operator's risk cap AND wholly below the
     // active bin (width clamped to |dip offset| - 1).
     const effectiveEntryHalfWidth = dipPlan.isRunnerLaunchEntry
-      ? Math.max(
-          1,
-          Math.min(
-            config.launchRunnerHalfWidthBins ?? 5,
-            Math.abs(dipPlan.entryDipOffsetBins) - 1,
-            Math.floor((config.maxRebalanceRangeBins ?? 100) / 2),
-          ),
-        )
+      ? redeployRunnerHalfWidth(dipPlan.entryDipOffsetBins)
       : entryRangeHalfWidth;
     return {
       entryStrategySpec,
       entryDipOffsetBins: dipPlan.entryDipOffsetBins,
       entrySingleSidedSide: dipPlan.entrySingleSidedSide,
       effectiveEntryHalfWidth,
+      entryRangeBounds: undefined,
     };
+  }
+
+  // ─── Idle-redeploy ENTER quality gates ─────────────────────────────────────
+  //
+  // The in-slot ENTER tail runs sibling-route, dynamic-fee and bin-crowding
+  // gates; the redeploy pass dispatches its OWN (wider) ENTER after that tail
+  // already ran for the pool. Re-running them here on the FINAL redeploy plan
+  // is what keeps a gate-blocked entry from spending idle capital through the
+  // side door (the Codex P2 / CodeRabbit major finding).
+
+  /** Valued bins for the crowding screen from the candidate's cycle bin array. */
+  function resolveRedeployValuedBins(
+    candidate: IdleRedeployCandidate,
+  ): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {
+    const binArray = candidate.binArray;
+    if (binArray === null || binArray.reservesKnown === false || binArray.bins.length === 0) {
+      return Effect.succeed(null);
+    }
+    const priceX = positivePriceOrNull(candidate.pool.tokenXPriceUsd);
+    const priceY = poolQuotePriceUsd(candidate.pool);
+    if (priceX === null || priceY === null) return Effect.succeed(null);
+    return Effect.gen(function* () {
+      const decX = yield* adapter
+        .getTokenDecimals(candidate.pool.tokenX)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const decY = yield* adapter
+        .getTokenDecimals(candidate.pool.tokenY)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return valueBinsUsd({
+        bins: binArray.bins,
+        tokenXPriceUsd: priceX,
+        tokenYPriceUsd: priceY,
+        tokenXDecimals: decX,
+        tokenYDecimals: decY,
+      });
+    });
+  }
+
+  /** Paper ladder split the redeploy dispatch would fund (mirrors `paperLadderPlan`). */
+  function redeployPaperLadderSplit(
+    candidate: IdleRedeployCandidate,
+    sizeUsd: number,
+    plan: RedeployExecutionPlan,
+  ): PaperLadderSplit | null {
+    if (config.paperTrading !== true) return null;
+    if (plan.entryRangeBounds !== undefined) return null;
+    const poolPositions = positionsForPool(trackedPositions, candidate.poolAddress);
+    const liveExited = poolPositions.some(
+      (p) => p.paperExitedAt != null && p.positionPubKey != null,
+    );
+    return resolvePaperLadderSplit({
+      eligible:
+        config.ladderEnabled === true &&
+        !liveExited &&
+        solBidResearchActive(config.solBidResearchEnabled, config.paperTrading) !== true,
+      positionSizeUsd: sizeUsd,
+      capacityOk:
+        trackedPositions.size + 2 <= (config.maxOpenPositions ?? 3) &&
+        poolPositions.length + 2 <= (config.maxPositionsPerPool ?? 2),
+      halfWidth: plan.effectiveEntryHalfWidth,
+      tightMult: config.ladderTightMult,
+      wideMult: config.ladderWideMult,
+    });
+  }
+
+  /** Audit + warning-memory skip for a redeploy blocked by an ENTER quality gate. */
+  function skipRedeployQualityGate(
+    ctx: RedeployCandidateContext,
+    reason: string,
+    memoryContent: string,
+  ): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      yield* recordRedeploySkip(ctx.candidate, ctx.cycleId, reason, reason);
+      yield* memory
+        .upsert({
+          category: "warning",
+          content: memoryContent,
+          poolAddress: ctx.candidate.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      idleRedeployLogger.info("Idle redeploy blocked by an ENTER quality gate", {
+        pool: ctx.candidate.poolAddress,
+        reason,
+      });
+    });
+  }
+
+  /** Sibling route/vamp block for the redeploy plan (null = not blocked). */
+  function siblingRedeployBlock(
+    ctx: RedeployCandidateContext,
+  ): Effect.Effect<string | null, never> {
+    const guard = ctx.candidate.siblingGuard;
+    if (!guard.skipEnter) return Effect.succeed(null);
+    const reason = `[idle-redeploy] [sibling-route] ${guard.reason}`;
+    return skipRedeployQualityGate(
+      ctx,
+      reason,
+      `Idle redeploy skipped for ${ctx.candidate.poolAddress}: ${reason} (a cheaper-fee sibling dominates the pair route)`,
+    ).pipe(Effect.as(reason));
+  }
+
+  /** Dynamic-fee regime block for the redeploy plan (null = not blocked). */
+  function dynamicFeeRedeployBlock(
+    ctx: RedeployCandidateContext,
+  ): Effect.Effect<string | null, never> {
+    const regime = ctx.candidate.dynamicFeeRegime;
+    if (!regime.blockEnter) return Effect.succeed(null);
+    const reason = `[idle-redeploy] [dynamic-fee] ${regime.enterBlockReason ?? regime.reason}`;
+    return skipRedeployQualityGate(
+      ctx,
+      reason,
+      `Idle redeploy skipped for ${ctx.candidate.poolAddress}: ${reason} — entry economics would ride a transient fee spike or a dead fee regime.`,
+    ).pipe(Effect.as(reason));
+  }
+
+  /** Bin-crowding block on the FINAL redeploy legs (null = not blocked). */
+  function crowdingRedeployBlock(
+    ctx: RedeployCandidateContext,
+    decision: AgentDecision,
+    plan: RedeployExecutionPlan,
+  ): Effect.Effect<string | null, never> {
+    return Effect.gen(function* () {
+      if (config.binCrowdingEnabled !== true) return null;
+      const sizeUsd = decision.positionSizeUsd;
+      if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
+      const { candidate } = ctx;
+      const valuedBins = yield* resolveRedeployValuedBins(candidate);
+      const ladderSplit = redeployPaperLadderSplit(candidate, sizeUsd, plan);
+      const blocker = firstCrowdingBlocker({
+        legs: crowdingLegsForExecutionPlan({
+          bounds: plan.entryRangeBounds,
+          dipOffsetBins: plan.entryDipOffsetBins,
+          halfWidthBins: plan.effectiveEntryHalfWidth,
+          positionSizeUsd: sizeUsd,
+          ladderSplit,
+          strategy,
+          pool: candidate.pool,
+        }),
+        valuedBins,
+        config,
+        activeBinId: candidate.pool.activeBinId,
+        coverageLowerBinId: candidate.binArray?.lowerBinId ?? null,
+        coverageUpperBinId: candidate.binArray?.upperBinId ?? null,
+      });
+      if (blocker === null) return null;
+      const legLabel = ladderSplit === null ? "" : ` ${blocker.label} leg`;
+      const reason = `[idle-redeploy] [bin-crowding]${legLabel} ${blocker.reason}`;
+      yield* skipRedeployQualityGate(
+        ctx,
+        reason,
+        `Idle redeploy skipped for ${candidate.poolAddress}: ${reason} (${binCrowdingMetricsSummary(blocker.metrics)}) — incumbents already hold the bins this range would occupy.`,
+      );
+      return reason;
+    });
+  }
+
+  /**
+   * Re-run the ENTER quality gates on the FINAL idle-redeploy plan (size, legs
+   * and shape resolved by the same dispatch that will execute). Returns the
+   * skip reason when blocked, else null. Fail-open on unknown inputs is
+   * inherited from each gate (bin coverage unknown → crowding passes).
+   */
+  function checkRedeployQualityGates(
+    ctx: RedeployCandidateContext,
+    decision: AgentDecision,
+    plan: RedeployExecutionPlan,
+  ): Effect.Effect<string | null, never> {
+    if (decision.action !== "ENTER") return Effect.succeed(null);
+    return Effect.gen(function* () {
+      const sibling = yield* siblingRedeployBlock(ctx);
+      if (sibling !== null) return sibling;
+      const dynamicFee = yield* dynamicFeeRedeployBlock(ctx);
+      if (dynamicFee !== null) return dynamicFee;
+      return yield* crowdingRedeployBlock(ctx, decision, plan);
+    });
   }
 
   // Dispatch the redeploy ENTER down the paper / shadow / live paths (same
@@ -12302,6 +12678,12 @@ export const program = Effect.gen(function* () {
     readonly executed: boolean;
     readonly executionError: string | undefined;
     readonly positionIds: readonly string[] | undefined;
+    /**
+     * A live ENTER was SUBMITTED but its landing is unresolved. It may already
+     * exist on-chain, so the applied proposal must be consumed (never retried)
+     * and further entries must stop for this cycle.
+     */
+    readonly pendingVerification: boolean;
   }
 
   function redeployRangeWidthRejectReason(
@@ -12337,7 +12719,26 @@ export const program = Effect.gen(function* () {
       );
       if (widthReject !== null) {
         yield* recordRedeploySkip(candidate, ctx.cycleId, widthReject, widthReject);
-        return { verdict: "next", executed: false, executionError: undefined, positionIds: [] };
+        return {
+          verdict: "next",
+          executed: false,
+          executionError: undefined,
+          positionIds: [],
+          pendingVerification: false,
+        };
+      }
+      // ENTER quality-gate parity with the in-slot tail: the pass dispatches a
+      // WIDER ticket than the in-slot screen saw, so the sibling, dynamic-fee
+      // and crowding gates run again on this final plan before any capital moves.
+      const qualityGateReason = yield* checkRedeployQualityGates(ctx, decision, plan);
+      if (qualityGateReason !== null) {
+        return {
+          verdict: "next",
+          executed: false,
+          executionError: undefined,
+          positionIds: [],
+          pendingVerification: false,
+        };
       }
       const snapshotId = signalSnapshotId ?? undefined;
       let executed = false;
@@ -12351,6 +12752,7 @@ export const program = Effect.gen(function* () {
             strategy,
             entryStrategySpec: plan.entryStrategySpec,
             entryRangeHalfWidth: plan.effectiveEntryHalfWidth,
+            entryRangeBounds: plan.entryRangeBounds,
             entryDipOffsetBins: plan.entryDipOffsetBins,
             entrySingleSidedSide: plan.entrySingleSidedSide,
             ladderEnabled: config.ladderEnabled ?? false,
@@ -12382,7 +12784,13 @@ export const program = Effect.gen(function* () {
           "[idle-redeploy] skipped — AUTONOMOUS_TOKEN_MODE=shadow blocks live execution (no-send)",
           "[idle-redeploy] shadow mode is no-send for live entries",
         );
-        return { verdict: "next", executed: false, executionError: undefined, positionIds: [] };
+        return {
+          verdict: "next",
+          executed: false,
+          executionError: undefined,
+          positionIds: [],
+          pendingVerification: false,
+        };
       } else {
         // The live path runs the unchanged paper-validation gate first, then
         // the batch SOL reserve gate, execution, and post-tx refresh.
@@ -12391,10 +12799,12 @@ export const program = Effect.gen(function* () {
           never,
           EntryPrepService
         > {
+          // oxlint-disable-next-line complexity -- linear live-redeploy path: validation → SOL gates → execution → pending verification → post-tx refresh/budget.
           return Effect.gen(function* () {
             let executed = false;
             let executionError: string | undefined = undefined;
             let positionIds: readonly string[] | undefined;
+            let pendingVerification = false;
             // The live path runs the unchanged paper-validation gate first.
             const paperDays = yield* readPaperDays;
             const validation = evaluatePaperValidation({
@@ -12419,6 +12829,7 @@ export const program = Effect.gen(function* () {
                 executed: false,
                 executionError: undefined,
                 positionIds: [],
+                pendingVerification: false,
               };
             }
             // Issue #170: the same batch wallet-reserve gate as the in-slot ENTER
@@ -12455,6 +12866,7 @@ export const program = Effect.gen(function* () {
                   executed: false,
                   executionError: undefined,
                   positionIds: [],
+                  pendingVerification: false,
                 };
               }
               if (gate.kind === "resized") {
@@ -12478,6 +12890,7 @@ export const program = Effect.gen(function* () {
                 solPriceUsd: config.solPriceUsd,
                 entryStrategySpec: plan.entryStrategySpec,
                 entryRangeHalfWidth: plan.effectiveEntryHalfWidth,
+                entryRangeBounds: plan.entryRangeBounds,
                 entryDipOffsetBins: plan.entryDipOffsetBins,
                 entrySingleSidedSide: plan.entrySingleSidedSide,
                 reconcileRequestedPools,
@@ -12497,6 +12910,12 @@ export const program = Effect.gen(function* () {
             executed = liveResult.executed;
             executionError = liveResult.error;
             positionIds = liveResult.positionIds;
+            if (liveResult.pendingVerification === true) {
+              // The ENTER may already exist on-chain: stop further entries and
+              // consume the applied proposal instead of leaving it retryable.
+              pendingVerification = true;
+              liveEntriesBlockedRestOfCycle = true;
+            }
             // A live redeploy moved funds out of the wallet: re-read so the rest
             // of the engine sees the post-transaction balance (mirrors the in-slot
             // tail). A failed re-read blocks further entries this cycle.
@@ -12513,13 +12932,25 @@ export const program = Effect.gen(function* () {
               );
               entrySolBudgetKnown = true;
             }
-            return { verdict: "go", executed, executionError, positionIds };
+            return {
+              verdict: "go",
+              executed,
+              executionError,
+              positionIds,
+              pendingVerification,
+            };
           });
         }
 
         return yield* dispatchRedeployLive();
       }
-      return { verdict: "go", executed, executionError, positionIds } as const;
+      return {
+        verdict: "go",
+        executed,
+        executionError,
+        positionIds,
+        pendingVerification: false,
+      } as const;
     });
   }
 
@@ -12534,6 +12965,7 @@ export const program = Effect.gen(function* () {
     executed: boolean,
     executionError: string | undefined,
     positionIds: readonly string[] | undefined,
+    pendingVerification: boolean,
   ): Effect.Effect<void, never> {
     const { candidate } = ctx;
     return Effect.gen(function* () {
@@ -12571,9 +13003,16 @@ export const program = Effect.gen(function* () {
         }
       }
       // Consume an approved queued proposal (supervised) once the redeploy
-      // outcome is final — same helper the in-slot tail uses. A failed
-      // execution retains it for retry next cycle.
-      yield* finalizeAppliedProposal(db, appliedProposalId, executed, decision.action);
+      // outcome is final — same helper the in-slot tail uses. A definite failed
+      // execution retains it for retry; a SUBMITTED-but-unresolved ENTER is
+      // consumed (it may already exist on-chain; reconcile owns the outcome).
+      yield* finalizeAppliedProposal(
+        db,
+        appliedProposalId,
+        executed,
+        decision.action,
+        pendingVerification,
+      );
       if (executed) {
         cycle.poolsExecuted++;
         recordExecutionOutcome(true);
@@ -12726,6 +13165,7 @@ export const program = Effect.gen(function* () {
               outcome.executed,
               outcome.executionError,
               outcome.positionIds,
+              outcome.pendingVerification,
             );
             // This candidate survived every fresh gate and was dispatched (whether or
             // not the tx landed) — the walk stops here. At most one redeploy ENTER per
@@ -16590,6 +17030,7 @@ export const program = Effect.gen(function* () {
         executionError: string | undefined;
         executionSkipped: boolean;
         movedLiveFunds: boolean;
+        pendingVerification: boolean;
         positionIds: readonly string[];
         ladderPairId?: string | undefined;
         targetPool: DecisionExecPool;
@@ -16616,6 +17057,7 @@ export const program = Effect.gen(function* () {
       riskResult: RiskResult,
       positionIds: readonly string[],
       targetPool: DecisionExecPool,
+      pendingVerification: boolean,
     ) => Effect.Effect<void, Error>,
     cycleId: string,
     systemOneSizingVerdictId: number | null,
@@ -16666,6 +17108,7 @@ export const program = Effect.gen(function* () {
           riskResult,
           execResult.positionIds,
           execResult.targetPool,
+          execResult.pendingVerification,
         );
         if (execResult.executed && decision.action === "ENTER") {
           yield* recordEnteredPositionForSystemOne({
@@ -16768,6 +17211,13 @@ export const program = Effect.gen(function* () {
           ? (pool.dynamicFeePct ?? datapiStats?.dynamicFeePct ?? null)
           : null,
         baseFeePct: poolStateFresh ? (pool.baseFeePct ?? datapiStats?.baseFeePct ?? null) : null,
+        // Source-print identity: a positionless pool reuses a cached discovery
+        // row for up to the refresh interval, so the SAME fee print can be
+        // read on consecutive scan cycles. `poolStateFresh` only vouches for
+        // the pool read, not for the fee print — dedupe by the Data API
+        // observation time so repeated reads never satisfy the confirmation run
+        // (null = detail fetch, a genuinely new print).
+        observedAtMs: datapiStatsObservedAtMs,
       });
       // Sibling route/vamp guard inputs: known pair siblings come from the
       // last ranked universe. Both sides need MEASURED stats — a modeled fee
@@ -20845,6 +21295,18 @@ export const program = Effect.gen(function* () {
         isMarketRunner(poolAddress),
       );
 
+      // Quality-gate inputs the idle-redeploy dispatcher re-runs before it
+      // spends idle capital (sibling route/vamp, dynamic-fee regime, bin
+      // crowding). The pass executes outside this pool's cycle scope, so the
+      // verdicts and the bin array captured here are the SAME observations the
+      // in-slot ENTER gates saw this cycle.
+      function redeployQualityGateInputs(): Pick<
+        IdleRedeployCandidate,
+        "siblingGuard" | "dynamicFeeRegime" | "binArray"
+      > {
+        return { siblingGuard, dynamicFeeRegime, binArray: cycleBinArray };
+      }
+
       // Idle-redeploy capture helper (opt-in): the candidate conditions +
       // weighted-score gate, evaluated for a pool whose ENTER slot was skipped
       // by the per-pool position cap. Allocation and token-risk are NOT
@@ -20896,6 +21358,7 @@ export const program = Effect.gen(function* () {
               taAthProximity: poolTaSignal?.athProximity ?? null,
               taAtSupport: poolTaSignal?.atSupport ?? false,
               taDip: poolTaDip,
+              ...redeployQualityGateInputs(),
             };
           }
         }
@@ -22377,6 +22840,7 @@ export const program = Effect.gen(function* () {
                 taAthProximity: poolTaSignal?.athProximity ?? null,
                 taAtSupport: poolTaSignal?.atSupport ?? false,
                 taDip: poolTaDip,
+                ...redeployQualityGateInputs(),
               });
             }
           });
@@ -23986,79 +24450,47 @@ export const program = Effect.gen(function* () {
               capacityOk:
                 trackedPositions.size + 2 <= (config.maxOpenPositions ?? 3) &&
                 poolPositions.length + 2 <= (config.maxPositionsPerPool ?? 2),
-              halfWidth: rangeHalfWidth,
+              // SCREEN the width dispatch actually funds: the runner sell ladder
+              // and any other lane geometry replace the normal half-width, and
+              // splitting the normal width screened bins the dispatch never
+              // touches (a verdict on a position that is never opened).
+              halfWidth: entryPlan.halfWidthBins,
               tightMult: config.ladderTightMult,
               wideMult: config.ladderWideMult,
             });
           }
 
           /** One range the crowding gate must screen (single or ladder leg). */
-          interface CrowdingLeg {
-            readonly label: string;
-            readonly sizeUsd: number;
-            readonly lowerBinId: number;
-            readonly upperBinId: number;
-          }
-
           function crowdingLegsFor(
             entryPlan: GateEntryPlan,
             sizeUsd: number,
             ladderSplit: PaperLadderSplit | null,
           ): ReadonlyArray<CrowdingLeg> {
-            if (ladderSplit === null) {
-              return [
-                {
-                  label: "single",
-                  sizeUsd,
-                  lowerBinId: entryPlan.lowerBinId,
-                  upperBinId: entryPlan.upperBinId,
-                },
-              ];
-            }
-            return [
-              { label: "tight", halfWidth: ladderSplit.tightHalf },
-              { label: "wide", halfWidth: ladderSplit.wideHalf },
-            ].map((leg) => {
-              const bounds = strategy.recommendBinRange(
-                pool.activeBinId,
-                pool.binStep,
-                leg.halfWidth,
-                entryPlan.dipOffsetBins,
-              );
-              return {
-                label: leg.label,
-                sizeUsd: ladderSplit.halfSizeUsd,
-                lowerBinId: bounds.lowerBinId,
-                upperBinId: bounds.upperBinId,
-              };
+            return crowdingLegsForExecutionPlan({
+              bounds: entryPlan.explicitBounds
+                ? { lowerBinId: entryPlan.lowerBinId, upperBinId: entryPlan.upperBinId }
+                : undefined,
+              dipOffsetBins: entryPlan.dipOffsetBins,
+              halfWidthBins: entryPlan.halfWidthBins,
+              positionSizeUsd: sizeUsd,
+              ladderSplit,
+              strategy,
+              pool,
             });
           }
 
-          function firstCrowdingBlocker(
+          function binCrowdingBlocker(
             legs: ReadonlyArray<CrowdingLeg>,
             valuedBins: ReadonlyArray<ValuedBinUsd> | null,
-          ): {
-            readonly reason: string;
-            readonly label: string;
-            readonly metrics: BinCrowdingMetrics | null;
-          } | null {
-            const gateConfig = binCrowdingGateConfig(config);
-            for (const leg of legs) {
-              const gate = evaluateBinCrowdingGate({
-                config: gateConfig,
-                valuedBins,
-                activeBinId: pool.activeBinId,
-                lowerBinId: leg.lowerBinId,
-                upperBinId: leg.upperBinId,
-                positionSizeUsd: leg.sizeUsd,
-                coverageLowerBinId: cycleBinArray?.lowerBinId ?? null,
-                coverageUpperBinId: cycleBinArray?.upperBinId ?? null,
-              });
-              if (gate.blocked) {
-                return { reason: gate.reason, label: leg.label, metrics: gate.metrics };
-              }
-            }
-            return null;
+          ): ReturnType<typeof firstCrowdingBlocker> {
+            return firstCrowdingBlocker({
+              legs,
+              valuedBins,
+              config,
+              activeBinId: pool.activeBinId,
+              coverageLowerBinId: cycleBinArray?.lowerBinId ?? null,
+              coverageUpperBinId: cycleBinArray?.upperBinId ?? null,
+            });
           }
 
           function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
@@ -24070,7 +24502,7 @@ export const program = Effect.gen(function* () {
               const entryPlan = resolveGateEntryPlanForPool();
               const valuedBins = yield* resolveGateValuedBins();
               const ladderSplit = resolveGatePaperLadderSplit(sizeUsd, entryPlan);
-              const blocker = firstCrowdingBlocker(
+              const blocker = binCrowdingBlocker(
                 crowdingLegsFor(entryPlan, sizeUsd, ladderSplit),
                 valuedBins,
               );
@@ -24197,6 +24629,7 @@ export const program = Effect.gen(function* () {
           executionError: string | undefined;
           executionSkipped: boolean;
           movedLiveFunds: boolean;
+          pendingVerification: boolean;
           positionIds: readonly string[];
           ladderPairId?: string | undefined;
           targetPool: DecisionExecPool;
@@ -24244,6 +24677,7 @@ export const program = Effect.gen(function* () {
           let executed = false;
           let executionError: string | undefined = undefined;
           let executionSkipped = false;
+          let pendingVerification = false;
           let positionIds: readonly string[] = [];
           let ladderPairId: string | undefined = undefined;
 
@@ -24256,6 +24690,7 @@ export const program = Effect.gen(function* () {
               executionError: undefined,
               executionSkipped: false,
               movedLiveFunds: false,
+              pendingVerification: false,
               positionIds: [],
               targetPool,
             };
@@ -24414,6 +24849,7 @@ export const program = Effect.gen(function* () {
               positionIds = liveResult.positionIds ?? [];
               movedLiveFunds = !executionSkipped;
               if (liveResult.pendingVerification === true) {
+                pendingVerification = true;
                 liveEntriesBlockedRestOfCycle = true;
               }
             });
@@ -24500,7 +24936,11 @@ export const program = Effect.gen(function* () {
               entryDipOffsetBins,
               entrySingleSidedSide,
               effectiveEntryHalfWidth,
-              entryRangeBounds: undefined,
+              // The applied runner sell ladder is an EXPLICIT above-market band:
+              // dispatch and the crowding gate use these bounds, and the
+              // generic paper ladder split is disabled for it (explicit bounds),
+              // so paper execution funds the same single ask band it screens.
+              entryRangeBounds: runnerGeometry?.bounds ?? undefined,
             };
           }
 
@@ -24598,6 +25038,7 @@ export const program = Effect.gen(function* () {
               executionError: undefined,
               executionSkipped: false,
               movedLiveFunds: false,
+              pendingVerification: false,
               positionIds: [],
               targetPool,
             };
@@ -24624,6 +25065,7 @@ export const program = Effect.gen(function* () {
             executionError,
             executionSkipped,
             movedLiveFunds,
+            pendingVerification,
             positionIds,
             ladderPairId,
             targetPool,
@@ -24805,6 +25247,7 @@ export const program = Effect.gen(function* () {
         riskResult: RiskResult,
         positionIds: readonly string[],
         targetPool: DecisionExecPool,
+        pendingVerification: boolean,
       ): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
           function coolExitCandidate(): Effect.Effect<void, Error> {
@@ -24893,8 +25336,16 @@ export const program = Effect.gen(function* () {
           yield* syncEntryPostExecution();
 
           // Risk-rejected paths reject/drop the proposal before this point.
-          // Paper-validation-blocked and failed executions retain for retry.
-          yield* finalizeAppliedProposal(db, appliedQueuedProposalId, executed, decision.action);
+          // Paper-validation-blocked and definite failed executions retain for
+          // retry; a SUBMITTED-but-unresolved ENTER is consumed (never retried)
+          // because it may already exist on-chain.
+          yield* finalizeAppliedProposal(
+            db,
+            appliedQueuedProposalId,
+            executed,
+            decision.action,
+            pendingVerification,
+          );
 
           // Audit after execution. Ladder ENTERs emit one row per created position.
           for (const positionId of finalAuditPositionIds(decision, pos, positionIds)) {

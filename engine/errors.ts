@@ -31,13 +31,14 @@ export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
 
 /**
  * Confirmation did not settle. `expired` is a PROVEN non-landing (safe to
- * retry); `timeout` is ambiguous (the transaction may still land) and callers
- * must upgrade it to `TxUnresolvedError` rather than resubmit.
+ * retry), `execution_failed` is a PROVEN on-chain failure, and `timeout` is
+ * ambiguous (the transaction may still land) and callers must upgrade it to
+ * `TxUnresolvedError` rather than resubmit.
  */
 export class TxConfirmError extends Data.TaggedError("TxConfirmError")<{
   readonly message: string;
   readonly signature: string;
-  readonly reason: "expired" | "timeout";
+  readonly reason: "expired" | "timeout" | "execution_failed";
 }> {}
 
 /**

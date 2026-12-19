@@ -26,7 +26,10 @@ import {
  * The history is a bounded per-pool ring (LRU-capped) so a long-running daemon
  * cannot grow RSS with one array per discovered pool. Unknown inputs never
  * fabricate a signal: a burst/fee-death conclusion requires real datapi
- * prints.
+ * prints. A repeated read of the SAME cached Data API print (same
+ * `observedAtMs`) is not a new observation: it re-serves the prior verdict
+ * without advancing the ring, so a 30s-cached print can never satisfy a
+ * multi-tick confirmation run at a faster scan cadence.
  */
 
 /** Max pools tracked; oldest-observed pool is evicted beyond this. */
@@ -40,9 +43,22 @@ export const FEE_DEATH_DEFAULT_CONFIRM_TICKS = 3;
 
 const ratioHistory = new Map<string, number[]>();
 
+/**
+ * Last ACCEPTED Data API print per pool + the verdict computed from it. A
+ * repeat read of the same cached print (`observedAtMs` at or below the stored
+ * one) re-serves this verdict instead of appending a duplicate tick.
+ */
+interface DynamicFeeRegimePrint {
+  readonly observedAtMs: number;
+  readonly verdict: DynamicFeeRegimeVerdict;
+}
+
+const lastPrintByPool = new Map<string, DynamicFeeRegimePrint>();
+
 /** Test/maintenance hook. */
 export function resetDynamicFeeRegime(): void {
   ratioHistory.clear();
+  lastPrintByPool.clear();
 }
 
 /** Current tracked pool count (bounded; diagnostics/tests). */
@@ -180,6 +196,12 @@ export interface DynamicFeeRegimeInput {
   readonly poolAddress: string;
   readonly dynamicFeePct: number | null | undefined;
   readonly baseFeePct: number | null | undefined;
+  /**
+   * Source-print identity: the Data API row's observation time when the fields
+   * came from a CACHED print (null/absent = fetched just now). A repeated read
+   * of the same print must not advance the ring.
+   */
+  readonly observedAtMs?: number | null | undefined;
 }
 
 function enterBlockReasonFor(input: {
@@ -212,6 +234,21 @@ function regimeReason(input: {
   );
 }
 
+/** Normalize a source print time: non-null finite only. */
+function finitePrintTime(value: number | null | undefined): number | null {
+  return value !== null && value !== undefined && Number.isFinite(value) ? value : null;
+}
+
+/** Prior verdict when this print was already consumed (same or older time). */
+function repeatedPrintVerdict(
+  poolAddress: string,
+  printAt: number | null,
+): DynamicFeeRegimeVerdict | null {
+  if (printAt === null) return null;
+  const prior = lastPrintByPool.get(poolAddress);
+  return prior !== undefined && printAt <= prior.observedAtMs ? prior.verdict : null;
+}
+
 /**
  * Observe one pool's current print and evaluate the regime.
  *
@@ -219,9 +256,21 @@ function regimeReason(input: {
  * compared to its own past, not to itself (a single print can never both raise
  * and satisfy the p95). Disabled → no observation is recorded and the verdict
  * is inert, so existing behavior is untouched unless opted in.
+ *
+ * Dedupe: when `observedAtMs` identifies a Data API print already consumed (at
+ * or before the stored print time), the prior verdict is returned unchanged —
+ * no ring append, no confirmation tick. `observedAtMs: null` means "fetched
+ * just now" and always advances.
  */
 export function observeDynamicFeeRegime(input: DynamicFeeRegimeInput): DynamicFeeRegimeVerdict {
   if (!input.config.enabled) return unknownVerdict();
+  const printAt = finitePrintTime(input.observedAtMs);
+  const repeated = repeatedPrintVerdict(input.poolAddress, printAt);
+  if (repeated !== null) {
+    // Same cached print (or an older one re-served): this cycle carries no new
+    // fee observation, so it must not count toward a confirmation run.
+    return repeated;
+  }
   const ratio = computeDynamicFeeVolRatio({
     dynamicFeePct: input.dynamicFeePct,
     baseFeePct: input.baseFeePct,
@@ -229,8 +278,10 @@ export function observeDynamicFeeRegime(input: DynamicFeeRegimeInput): DynamicFe
   if (ratio === null) {
     // Record the unknown slot so a fee-death streak cannot bridge a cycle the
     // engine could not observe (the kernel treats a non-finite sample as a
-    // break; unknown is never death).
+    // break; unknown is never death). The prior print is retired so a later
+    // duplicate of it cannot resurrect a pre-break verdict.
     rememberRatio(input.poolAddress, Number.NaN);
+    lastPrintByPool.delete(input.poolAddress);
     return unknownVerdict();
   }
   const history = rememberRatio(input.poolAddress, ratio);
@@ -243,7 +294,7 @@ export function observeDynamicFeeRegime(input: DynamicFeeRegimeInput): DynamicFe
     feeDeath,
     percentile: resolved.burstPercentile,
   });
-  return {
+  const verdict: DynamicFeeRegimeVerdict = {
     ratio,
     dampedRatio: burstDetail.dampedRatio,
     burst: burstDetail.burst,
@@ -261,4 +312,21 @@ export function observeDynamicFeeRegime(input: DynamicFeeRegimeInput): DynamicFe
         percentile: resolved.burstPercentile,
       }),
   };
+  rememberPrint(input.poolAddress, printAt ?? Date.now(), verdict);
+  return verdict;
+}
+
+/** Record the accepted print (bounded exactly like the ratio ring). */
+function rememberPrint(
+  poolAddress: string,
+  observedAtMs: number,
+  verdict: DynamicFeeRegimeVerdict,
+): void {
+  lastPrintByPool.delete(poolAddress);
+  lastPrintByPool.set(poolAddress, { observedAtMs, verdict });
+  while (lastPrintByPool.size > DYNAMIC_FEE_REGIME_MAX_POOLS) {
+    const oldest = lastPrintByPool.keys().next().value;
+    if (oldest === undefined) break;
+    lastPrintByPool.delete(oldest);
+  }
 }

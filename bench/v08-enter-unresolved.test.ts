@@ -22,8 +22,14 @@ import {
   type RevenueConfigApi,
   type StrategyApi,
 } from "../engine/services.js";
-import { executeLive } from "../engine/program.js";
-import { PositionEnterError } from "../engine/errors.js";
+import { executeLive, positionEnterErrorFrom } from "../engine/program.js";
+import { unresolvedOnConfirmFailure } from "../engine/adapter-service.js";
+import {
+  AdapterError,
+  PositionEnterError,
+  TxConfirmError,
+  TxUnresolvedError,
+} from "../engine/errors.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { asOwner } from "./helpers.js";
 
@@ -226,5 +232,115 @@ describe("unresolved live ENTER", () => {
       const entry = operations.find((operation) => operation.operationType === "entry");
       expect(entry?.status).not.toBe("submitted");
     });
+  });
+
+  it("recognizes an ambiguous ENTER wrapped in the production AdapterError", async () => {
+    // The live adapter wraps the structural outcome (`AdapterError.cause`), so
+    // checking only the outer error sent an ambiguous funded ENTER down the
+    // definite-failure path: rollback + retry duplicated the entry.
+    await withDb(async (db) => {
+      const result = await runEnter(db, () =>
+        Effect.fail(
+          new AdapterError({
+            message: "Failed to enter position: Transaction sig-wrapped unresolved",
+            poolAddress: POOL,
+            cause: new PositionEnterError({
+              message: "Transaction sig-wrapped unresolved — it may still land",
+              poolAddress: POOL,
+              positionPubKey: POSITION_PUBKEY,
+              outcome: "unknown",
+              stage: "confirm",
+              submittedTxSignature: "sig-wrapped",
+            }),
+          }),
+        ),
+      );
+      expect(result.executed).toBe(false);
+      expect(result.pendingVerification).toBe(true);
+      const operations = await Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            ReadonlyArray<{ operationType: string; status: string; txSignature: string | null }>,
+            Error,
+            never
+          >
+        >(db.listExecutionOperations(WALLET, AGENT)),
+      );
+      const entry = operations.find((operation) => operation.operationType === "entry");
+      expect(entry?.status).toBe("submitted");
+      expect(entry?.txSignature).toBe("sig-wrapped");
+      expect(operations.some((operation) => operation.operationType === "rollback")).toBe(false);
+    });
+  });
+});
+
+describe("positionEnterErrorFrom", () => {
+  const enterError = new PositionEnterError({
+    message: "unresolved",
+    poolAddress: POOL,
+    positionPubKey: POSITION_PUBKEY,
+    outcome: "unknown",
+    stage: "confirm",
+    submittedTxSignature: "sig-chain",
+  });
+
+  it("unwraps AdapterError and Effect-style cause chains", () => {
+    expect(positionEnterErrorFrom(enterError)).toBe(enterError);
+    expect(
+      positionEnterErrorFrom(new AdapterError({ message: "wrapped", cause: enterError })),
+    ).toBe(enterError);
+    expect(
+      positionEnterErrorFrom(
+        new Error("outer", { cause: new AdapterError({ message: "inner", cause: enterError }) }),
+      ),
+    ).toBe(enterError);
+  });
+
+  it("ignores untyped errors and self-referential cause cycles", () => {
+    expect(positionEnterErrorFrom(new Error("plain failure"))).toBeNull();
+    interface CyclicError {
+      cause?: CyclicError;
+    }
+    const cyclic: CyclicError = {};
+    cyclic.cause = cyclic;
+    expect(positionEnterErrorFrom(cyclic)).toBeNull();
+  });
+});
+
+describe("confirmation-read failure classification", () => {
+  // After SUBMISSION, an RPC read failure cannot prove non-execution: the
+  // adapter must surface it as unresolved (with the signature), never as a
+  // retryable pre-submission failure.
+  it("classifies a post-submission read failure as unresolved", () => {
+    const failure = unresolvedOnConfirmFailure(
+      "sig-confirm",
+      new Error("getSignatureStatuses failed"),
+    );
+    expect(failure).toBeInstanceOf(TxUnresolvedError);
+    if (failure instanceof TxUnresolvedError) {
+      expect(failure.signature).toBe("sig-confirm");
+      expect(failure.message).toContain("getSignatureStatuses failed");
+    }
+  });
+
+  it("keeps proven expiry and proven execution failure definite", () => {
+    const expired = new TxConfirmError({
+      message: "expired",
+      signature: "sig-expired",
+      reason: "expired",
+    });
+    const failed = new TxConfirmError({
+      message: "failed",
+      signature: "sig-failed",
+      reason: "execution_failed",
+    });
+    expect(unresolvedOnConfirmFailure("sig-expired", expired)).toBe(expired);
+    expect(unresolvedOnConfirmFailure("sig-failed", failed)).toBe(failed);
+    expect(
+      unresolvedOnConfirmFailure(
+        "sig-timeout",
+        new TxConfirmError({ message: "timeout", signature: "sig-timeout", reason: "timeout" }),
+      ),
+    ).toBeInstanceOf(TxUnresolvedError);
   });
 });

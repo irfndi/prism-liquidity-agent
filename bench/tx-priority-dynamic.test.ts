@@ -433,20 +433,23 @@ describe("dynamic fee cache transitions and application", () => {
     expect(decodedPrice(instruction!.data)).toBe(5_000);
   });
 
-  it("keeps the exit-specific static price for closes and adds nothing at zero", () => {
+  it("keeps the exit-specific static price for closes and adds nothing for the static zero", () => {
     const exit = selectedPriorityFeeInstruction(
       200_000,
       selection({ microLamports: 1_000, exitMicroLamports: 4_000, isExit: true }),
     );
     expect(decodedPrice(exit!.data)).toBe(4_000);
     expect(selectedPriorityFeeInstruction(200_000, selection())).toBeUndefined();
-    // A zero dynamic estimate means "pay nothing", not "fall back to static".
-    expect(
-      selectedPriorityFeeInstruction(
-        200_000,
-        selection({ dynamicMicroLamports: 0, microLamports: 9_000 }),
-      ),
-    ).toBeUndefined();
+    // A valid dynamic ZERO is an explicit zero-price decision: consumers replace
+    // any transaction-supplied price with it, so a stale nonzero price cannot
+    // stay active when the estimate says "pay nothing".
+    const dynamicZero = selectedPriorityFeeInstruction(
+      200_000,
+      selection({ dynamicMicroLamports: 0, microLamports: 9_000 }),
+    );
+    expect(dynamicZero).toBeDefined();
+    expect(dynamicZero!.programId.equals(ComputeBudgetProgram.programId)).toBe(true);
+    expect(decodedPrice(dynamicZero!.data)).toBe(0);
   });
 
   it("applies the dynamic estimate to a compiled versioned transaction", () => {

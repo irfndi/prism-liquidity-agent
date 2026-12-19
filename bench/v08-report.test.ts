@@ -243,6 +243,25 @@ describe("exit markout anchoring (close-time price)", () => {
     expect(report.markouts.exitRows).toBe(0);
     expect(report.markouts.entryRows).toBe(1);
   });
+
+  it("never re-bases the exit price on a later print when retention discarded the close", async () => {
+    // 2,001 snapshots: the close−1m print is the OLDEST and is trimmed by the
+    // per-pool history cap. Falling forward to close+1m would measure the 15m
+    // move from $110 (−10%) instead of the retained-baseline truth, so the
+    // row must stay UNKNOWN.
+    const closedAt = NOW - 2 * 3_600_000;
+    const snapshots: Array<readonly [number, number]> = [
+      [closedAt - 60_000, 100], // discarded by retention (the real baseline)
+      [closedAt + 60_000, 110], // replacement the old code used
+      [closedAt + 16 * 60_000, 121], // first print at/after close + 15m
+    ];
+    for (let index = 3; index <= 2_000; index += 1) {
+      snapshots.push([closedAt + 20 * 60_000 + index * 1_000, 121]);
+    }
+    const report = await buildCloseReport({ closedAt, snapshots });
+    expect(report.markouts.exitRows).toBe(0);
+    expect(report.markouts.entryRows).toBe(1);
+  });
 });
 
 describe("portfolio history charts", () => {

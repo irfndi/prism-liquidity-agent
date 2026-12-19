@@ -947,6 +947,20 @@ describe("finalizeAppliedProposal", () => {
     expect(dequeued).toEqual([]);
   });
 
+  it("consumes a SUBMITTED-but-unresolved ENTER (never retried)", async () => {
+    // A pending live ENTER may already exist on-chain; leaving the proposal
+    // queued would let the next cycle re-enter and duplicate the position.
+    const { agentState, dequeued } = makeAgentState();
+    await Effect.runPromise(finalizeAppliedProposal(agentState, "p-1", false, "ENTER", true));
+    expect(dequeued).toEqual([["p-1"]]);
+  });
+
+  it("does not let pending verification retain a non-ENTER retry", async () => {
+    const { agentState, dequeued } = makeAgentState();
+    await Effect.runPromise(finalizeAppliedProposal(agentState, "p-1", false, "EXIT", true));
+    expect(dequeued).toEqual([["p-1"]]);
+  });
+
   it("does nothing when no queued proposal was applied", async () => {
     const { agentState, dequeued } = makeAgentState();
     await Effect.runPromise(finalizeAppliedProposal(agentState, undefined, true, "ENTER"));

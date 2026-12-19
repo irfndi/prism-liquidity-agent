@@ -103,11 +103,16 @@ function pass(reason: string): BinCrowdingGateResult {
  * outside a fetched window are indistinguishable from empty bins, so scoring a
  * partially observed range would understate incumbent liquidity and admit a
  * crowded entry; the caller treats that as unknown (fail open with a reason).
+ *
+ * A MISSING bound is unknown coverage, not full coverage: without both bounds
+ * the helper cannot prove the snapshot brackets the range, so it must never
+ * score (a single incumbent-dominated bin would otherwise block an entry the
+ * caller never observed).
  */
 function coverageCoversRange(input: BinCrowdingGateInput): boolean {
   const coverageLower = input.coverageLowerBinId;
   const coverageUpper = input.coverageUpperBinId;
-  if (coverageLower == null || coverageUpper == null) return true;
+  if (coverageLower == null || coverageUpper == null) return false;
   if (!Number.isInteger(coverageLower) || !Number.isInteger(coverageUpper)) return false;
   return coverageLower <= input.lowerBinId && coverageUpper >= input.upperBinId;
 }

@@ -3602,6 +3602,33 @@ export function landingOutcomeToConfirmation(
   }
 }
 
+/**
+ * Upgrade a post-submission confirmation failure to the typed unresolved error
+ * so callers persist "may still land" instead of retrying. The transaction was
+ * ALREADY broadcast when this runs, so only proven outcomes stay definite:
+ * `expired` is a proven non-landing and `execution_failed` is a proven on-chain
+ * failure. A timeout OR any confirmation read/transport failure
+ * (`getSignatureStatuses` / `getBlockHeight` blew up) cannot prove
+ * non-execution, so it becomes `TxUnresolvedError` carrying the signature.
+ * Exported so the regression tests can pin the classification directly.
+ */
+export function unresolvedOnConfirmFailure(signature: string, err: Error): Error {
+  if (err instanceof TxUnresolvedError) return err;
+  if (err instanceof TxConfirmError) {
+    if (err.reason === "expired" || err.reason === "execution_failed") return err;
+    return new TxUnresolvedError({
+      message: err.message,
+      signature,
+      cause: err,
+    });
+  }
+  return new TxUnresolvedError({
+    message: underlyingErrorMessage(err),
+    signature,
+    cause: err,
+  });
+}
+
 export const makeAdapterLive = (
   createDlmm: DlmmCreate = async (connection, publicKey, options) => {
     const client = await DLMM.create(connection, publicKey, options);
@@ -3941,6 +3968,7 @@ export const makeAdapterLive = (
         const ports = buildLandingPorts(landingRpc, {
           readTimeoutMs: landingReadBudgetMs(rpcEndpoints.length),
         });
+        const readBudgetMs = landingReadBudgetMs(rpcEndpoints.length);
         return Effect.tryPromise({
           try: () =>
             sendAndConfirmWithRebroadcast({
@@ -3952,6 +3980,10 @@ export const makeAdapterLive = (
               rebroadcastIntervalMs: 2_000,
               pollIntervalMs: 1_500,
               maxWaitMs: CONFIRMATION_TIMEOUT_MS,
+              // One SHARED budget for the post-ceiling authoritative probes:
+              // three sequential reads at the per-read timeout (35s) would keep
+              // confirmation pending ~105s past the ceiling during an outage.
+              finalCheckBudgetMs: readBudgetMs,
               skipPreflight: true,
             }),
           // SAFETY: the helper resolves every terminal outcome; a rejection is
@@ -4026,33 +4058,22 @@ export const makeAdapterLive = (
         });
       }
 
-      /**
-       * Upgrade an ambiguous confirmation to the typed unresolved error so
-       * callers can persist "may still land" instead of retrying. A proven
-       * expiry (and any other failure) passes through unchanged.
-       */
-      function unresolvedOnTimeout(signature: string, err: Error): Error {
-        if (err instanceof TxUnresolvedError) return err;
-        if (err instanceof TxConfirmError && err.reason === "timeout") {
-          return new TxUnresolvedError({
-            message: err.message,
-            signature,
-            cause: err,
-          });
-        }
-        return err;
-      }
-
       function confirmSignatureOrFail(
         signature: string,
         lastValidBlockHeight?: number,
       ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
         return confirmSignatureHttp(signature, lastValidBlockHeight).pipe(
-          Effect.catch((err) => Effect.fail(unresolvedOnTimeout(signature, err))),
+          Effect.catch((err) => Effect.fail(unresolvedOnConfirmFailure(signature, err))),
           Effect.flatMap((confirmation) => {
             const err = confirmation.value.err;
             if (err === null || err === undefined) return Effect.succeed(confirmation);
-            return Effect.fail(new Error(underlyingErrorMessage(err), { cause: err }));
+            return Effect.fail(
+              new TxConfirmError({
+                message: underlyingErrorMessage(err),
+                signature,
+                reason: "execution_failed",
+              }),
+            );
           }),
         );
       }
@@ -7778,7 +7799,7 @@ export const makeAdapterLive = (
             prepared.lastValidBlockHeight,
           ).pipe(
             Effect.ensuring(invalidateBalanceCaches),
-            Effect.catch((err) => Effect.fail(unresolvedOnTimeout(signature, err))),
+            Effect.catch((err) => Effect.fail(unresolvedOnConfirmFailure(signature, err))),
           );
           if (confirmation.value.err !== null) {
             const txError = confirmation.value.err;
@@ -10722,6 +10743,10 @@ export const makeAdapterLive = (
               fillVerified: fill.verdict === "filled",
             };
           }).pipe(
+            // The adapter's declared error channel is `AdapterError`; the
+            // structural ENTER outcome is carried in `cause` and unwrapped by
+            // the engine (`positionEnterErrorFrom`) so an ambiguous funded
+            // ENTER never follows the definite-failure path.
             Effect.catch((err) =>
               Effect.fail(
                 new AdapterError({

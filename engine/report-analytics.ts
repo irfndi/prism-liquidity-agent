@@ -173,10 +173,18 @@ function observationIndex(
  * position actually exited at; the entry price is the wrong baseline as soon
  * as the price moved, and a stale snapshot is not the exit price either.
  * `observations` is ascending (see `observationsOf`).
+ *
+ * `observationFloorMs` (oldest RETAINED row after the history cap) makes a
+ * discarded close print UNKNOWN: when no retained observation sits at/before
+ * `closedAtMs` but older rows were discarded, the print that would have been
+ * the baseline is gone — the first post-close row is a DIFFERENT baseline and
+ * measuring from it would fabricate a markout. With no floor (nothing trimmed)
+ * the post-close fallback is the documented proxy.
  */
 function closePriceObservation(
   observations: ReadonlyArray<PriceObservation>,
   closedAtMs: number,
+  observationFloorMs?: number,
 ): PriceObservation | null {
   const nearestBefore = observations.filter((observation) => observation.atMs <= closedAtMs).at(-1);
   if (
@@ -184,6 +192,11 @@ function closePriceObservation(
     closedAtMs - nearestBefore.atMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS
   ) {
     return nearestBefore;
+  }
+  if (nearestBefore === undefined && observationFloorMs !== undefined) {
+    // Retention discarded every print at/before the close: the baseline is
+    // unknown, never the next post-close price.
+    return null;
   }
   const nearestAfter = observations.find((observation) => observation.atMs > closedAtMs);
   if (nearestAfter === undefined) return null;
@@ -198,15 +211,17 @@ function entryReference(position: PositionRecord): PriceObservation | null {
 /**
  * Exit reference: the close TIME (so horizons are post-exit) with the
  * close-time PRICE (so the sign-adjusted move is measured from what the
- * position actually exited at).
+ * position actually exited at). A close whose baseline print was trimmed by
+ * retention is UNKNOWN rather than re-based on a later observation.
  */
 function exitReference(
   position: PositionRecord,
   observations: ReadonlyArray<PriceObservation>,
+  observationFloorMs?: number,
 ): PriceObservation | null {
   const closedAtMs = position.closedAt ?? position.paperExitedAt;
   if (closedAtMs == null || !Number.isFinite(closedAtMs)) return null;
-  const closePrice = closePriceObservation(observations, closedAtMs);
+  const closePrice = closePriceObservation(observations, closedAtMs, observationFloorMs);
   if (closePrice === null) return null;
   return { atMs: closedAtMs, price: closePrice.price };
 }
@@ -235,7 +250,9 @@ function markoutRowFor(
   const referenceMs = referenceTimeOf(position, side);
   if (!insideSnapshotWindow(referenceMs, windowStartMs)) return null;
   const reference =
-    side === "entry" ? entryReference(position) : exitReference(position, observations);
+    side === "entry"
+      ? entryReference(position)
+      : exitReference(position, observations, observationFloorMs);
   if (reference === null) return null;
   return {
     cohort: cohortOf(position.positionMode),

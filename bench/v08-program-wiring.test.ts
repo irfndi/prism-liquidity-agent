@@ -638,4 +638,39 @@ describe("fee conversion shortfall kernel", () => {
       feeConversionShortfallUsd({ outputUsd: Number.NaN, bookedNetFeesUsd: 5, legs: [failedLeg] }),
     ).toBe(0);
   });
+
+  it("books converted legs on ONE basis whichever sibling leg fails", () => {
+    // Same converted leg, same output: the debit must not depend on whether a
+    // sibling failed (the old code switched to the claim-time total only then).
+    const x = { status: "converted" as const, inputUsd: 4 };
+    const y = { status: "converted" as const, inputUsd: 1 };
+    const yFailed = { status: "failed" as const, inputUsd: 1 };
+    const partial = feeConversionShortfallUsd({
+      outputUsd: 3.5,
+      bookedNetFeesUsd: 5,
+      legs: [x, yFailed],
+    });
+    const allConverted = feeConversionShortfallUsd({
+      outputUsd: 3.5,
+      bookedNetFeesUsd: 5,
+      legs: [x, y],
+    });
+    expect(partial).toBeCloseTo(0.5, 6);
+    expect(allConverted).toBeCloseTo(1.5, 6);
+    // The converted-leg basis is conversion-time USD, not the claim-time total:
+    // a claim-time book of 6 would debit 2.5 on the same output.
+    expect(
+      feeConversionShortfallUsd({
+        outputUsd: 3.5,
+        bookedNetFeesUsd: 6,
+        legs: [x, yFailed],
+      }),
+    ).toBeCloseTo(0.5, 6);
+  });
+
+  it("falls back to the claim-time total when the adapter reports no legs", () => {
+    expect(
+      feeConversionShortfallUsd({ outputUsd: 4.5, bookedNetFeesUsd: 5, legs: [] }),
+    ).toBeCloseTo(0.5, 6);
+  });
 });

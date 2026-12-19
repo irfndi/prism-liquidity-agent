@@ -48,7 +48,11 @@ import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
 import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
 import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
 import { resolveTxGuardConfig, landingOutcomeToConfirmation } from "../engine/adapter-service.js";
-import { resolvePaperLadderSplit } from "../engine/program.js";
+import {
+  crowdingLegsForExecutionPlan,
+  resolveEntryGatePlan,
+  resolvePaperLadderSplit,
+} from "../engine/program.js";
 import { TxUnresolvedError } from "../engine/errors.js";
 import type { ValuedBinUsd } from "../engine/fee-capture.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
@@ -109,6 +113,8 @@ describe("bin-crowding gate", () => {
       lowerBinId: 4985,
       upperBinId: 5015,
       positionSizeUsd: 50,
+      coverageLowerBinId: 4980,
+      coverageUpperBinId: 5020,
     });
     expect(gate.blocked).toBe(true);
     expect(gate.metrics).not.toBeNull();
@@ -123,8 +129,34 @@ describe("bin-crowding gate", () => {
       lowerBinId: 4998,
       upperBinId: 5002,
       positionSizeUsd: 2_000,
+      coverageLowerBinId: 4980,
+      coverageUpperBinId: 5020,
     });
     expect(gate.blocked).toBe(false);
+  });
+
+  it("treats a MISSING coverage bound as UNKNOWN, never as full coverage", () => {
+    // The input contract says null/absent coverage = unknown. Scoring anyway
+    // let one incumbent-dominated fetched bin block an entry whose range was
+    // never observed (a verdict on missing evidence).
+    for (const bounds of [
+      { coverageLowerBinId: null, coverageUpperBinId: 5020 },
+      { coverageLowerBinId: 4980, coverageUpperBinId: null },
+      { coverageLowerBinId: null, coverageUpperBinId: null },
+    ]) {
+      const gate = evaluateBinCrowdingGate({
+        config,
+        valuedBins: bins(5000, 50_000),
+        activeBinId: 5000,
+        lowerBinId: 4985,
+        upperBinId: 5015,
+        positionSizeUsd: 50,
+        ...bounds,
+      });
+      expect(gate.blocked).toBe(false);
+      expect(gate.metrics).toBeNull();
+      expect(gate.reason).toContain("coverage");
+    }
   });
 
   it("treats a range outside the fetched bin window as UNKNOWN, not empty", () => {
@@ -186,6 +218,21 @@ describe("dynamic-fee regime", () => {
     });
   }
 
+  function observeAt(
+    pool: string,
+    dynamicFeePct: number,
+    observedAtMs: number | null,
+    baseFeePct = 0.01,
+  ) {
+    return observeDynamicFeeRegime({
+      config: enabled,
+      poolAddress: pool,
+      dynamicFeePct,
+      baseFeePct,
+      observedAtMs,
+    });
+  }
+
   it("is inert when disabled and records no history", () => {
     const verdict = observeDynamicFeeRegime({
       config: dynamicFeeRegimeGateConfig({ dynamicFeeRegimeEnabled: false }),
@@ -234,6 +281,44 @@ describe("dynamic-fee regime", () => {
     });
     expect(broken.feeDeath.feeDeath).toBe(false);
     expect(observe("pool-gap", 0.0004, 0.01).feeDeath.feeDeath).toBe(false);
+  });
+
+  it("counts each cached Data API print ONCE (30s print, 10s cadence)", () => {
+    // `poolStateFresh` only vouches for the pool read: three 10s scans can
+    // reuse the SAME cached discovery print. Without print-identity dedupe a
+    // 3-tick fee-death confirmation fires off one print.
+    const printAt = 1_700_000_000_000;
+    const first = observeAt("pool-cached", 0.0004, printAt);
+    expect(first.feeDeath.consecutiveTicks).toBe(1);
+    const repeatA = observeAt("pool-cached", 0.0004, printAt);
+    const repeatB = observeAt("pool-cached", 0.0004, printAt);
+    expect(repeatA.feeDeath.feeDeath).toBe(false);
+    expect(repeatB.feeDeath.feeDeath).toBe(false);
+    expect(repeatB.feeDeath.consecutiveTicks).toBe(1);
+    expect(dynamicFeeRatioHistory("pool-cached")).toHaveLength(1);
+    // Distinct fresh prints advance the streak and eventually confirm it.
+    expect(observeAt("pool-cached", 0.0004, printAt + 30_000).feeDeath.consecutiveTicks).toBe(2);
+    const third = observeAt("pool-cached", 0.0004, printAt + 60_000);
+    expect(third.feeDeath.feeDeath).toBe(true);
+    expect(dynamicFeeRatioHistory("pool-cached")).toHaveLength(3);
+  });
+
+  it("retires the prior print across an unknown observation (no resurrection)", () => {
+    const printAt = 1_700_000_100_000;
+    observeAt("pool-reset", 0.0004, printAt);
+    observeAt("pool-reset", 0.0004, printAt + 30_000);
+    observeDynamicFeeRegime({
+      config: enabled,
+      poolAddress: "pool-reset",
+      dynamicFeePct: null,
+      baseFeePct: 0.01,
+      observedAtMs: null,
+    });
+    // The old print is re-read after the break: it counts as a NEW tick (1),
+    // never as the pre-break streak (2).
+    const reread = observeAt("pool-reset", 0.0004, printAt + 30_000);
+    expect(reread.feeDeath.consecutiveTicks).toBe(1);
+    expect(reread.feeDeath.feeDeath).toBe(false);
   });
 
   it("bounds the per-pool ring and the tracked-pool count", () => {
@@ -770,6 +855,74 @@ describe("runner sell ladder", () => {
       forcedSide: "x",
     });
     expect(guard.ok).toBe(true);
+  });
+
+  it("screens the applied ask band as EXPLICIT bounds (never re-split by the paper ladder)", () => {
+    const plan = resolveEntryGatePlan({
+      decision: {},
+      pool: { activeBinId: 5000, binStep: 10 },
+      rangeHalfWidth: 20,
+      runnerEntry: true,
+      config: {
+        runnerSellLadderEnabled: true,
+        runnerSellLadderGapBins: 1,
+        runnerSellLadderHalfWidthBins: 5,
+        maxRebalanceRangeBins: 200,
+        paperTrading: true,
+        solBidResearchEnabled: false,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+      },
+      strategy: DLMMStrategy,
+    });
+    expect(plan.explicitBounds).toBe(true);
+    expect(plan.lowerBinId).toBe(5002);
+    expect(plan.upperBinId).toBe(5012);
+    expect(plan.halfWidthBins).toBe(5);
+
+    // Even when the generic split WOULD apply, an explicit band is funded as
+    // ONE range: the old path widened a leg to 99..115 and crossed the active
+    // bin, funding a shape the lane never approved.
+    const legs = crowdingLegsForExecutionPlan({
+      bounds: { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId },
+      dipOffsetBins: plan.dipOffsetBins,
+      halfWidthBins: plan.halfWidthBins,
+      positionSizeUsd: 20,
+      ladderSplit: { halfSizeUsd: 10, tightHalf: 3, wideHalf: 8 },
+      strategy: DLMMStrategy,
+      pool: { activeBinId: 5000, binStep: 10 },
+    });
+    expect(legs).toHaveLength(1);
+    expect(legs[0]).toMatchObject({
+      label: "single",
+      sizeUsd: 20,
+      lowerBinId: 5002,
+      upperBinId: 5012,
+    });
+  });
+
+  it("reveals via the dip geometry when the operator cap rejects the ask band", () => {
+    const plan = resolveEntryGatePlan({
+      decision: {},
+      pool: { activeBinId: 5000, binStep: 10 },
+      rangeHalfWidth: 20,
+      runnerEntry: true,
+      config: {
+        runnerSellLadderEnabled: true,
+        runnerSellLadderGapBins: 1,
+        runnerSellLadderHalfWidthBins: 20,
+        maxRebalanceRangeBins: 10,
+        paperTrading: true,
+        solBidResearchEnabled: false,
+        launchRunnerDipPct: 0.12,
+        launchRunnerHalfWidthBins: 5,
+      },
+      strategy: DLMMStrategy,
+    });
+    // The oversized band fails INERT (it is never silently narrowed), and the
+    // caller keeps the runner dip geometry for that entry.
+    expect(plan.explicitBounds).toBe(false);
+    expect(plan.dipOffsetBins).toBeLessThan(0);
   });
 });
 
