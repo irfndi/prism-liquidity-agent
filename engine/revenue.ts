@@ -30,21 +30,3 @@ export const TIERS = {
     maxFreeSol: 0,
   },
 };
-
-// Revenue tracking state
-export interface RevenueState {
-  readonly userId: string;
-  readonly tier: string;
-  readonly highWatermark: number; // Highest NAV seen
-  readonly totalFeesPaid: number;
-  readonly lastFeeCalculation: string; // ISO date
-  readonly lockupEndDate?: string;
-}
-
-// Fee calculation result
-export interface FeeCalculation {
-  readonly managementFee: number;
-  readonly performanceFee: number;
-  readonly totalFee: number;
-  readonly newHighWatermark: number;
-}

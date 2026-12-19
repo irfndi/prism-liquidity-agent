@@ -130,6 +130,22 @@ version_gte() {
     }'
 }
 
+check_bun_version() {
+  local bin="$1" current
+  # Split capture from fallback so partial stdout can never concatenate with
+  # the fallback text (a failing bun that still prints a version prefix).
+  if ! current="$("$bin" --version 2>/dev/null)"; then
+    current="unknown"
+  fi
+  if ! version_gte "$current" "1.5.0"; then
+    log_error "Bun $current is installed but >= 1.5.0 is required."
+    log_error "Upgrade with:  curl -fsSL https://bun.sh/install | bash -s -- bun-v1.5.0"
+    return 1
+  fi
+  log_step "Bun $current at $bin"
+  return 0
+}
+
 ensure_bun() {
   if command -v bun >/dev/null 2>&1; then
     BUN_BIN="$(command -v bun)"
@@ -149,19 +165,7 @@ ensure_bun() {
     BUN_BIN="$(command -v bun)"
   fi
 
-  local current
-  # Split capture from fallback so partial stdout can never concatenate with
-  # the fallback text (a failing bun that still prints a version prefix).
-  if ! current="$("$BUN_BIN" --version 2>/dev/null)"; then
-    current="unknown"
-  fi
-  if ! version_gte "$current" "1.5.0"; then
-    log_error "Bun $current is installed but >= 1.5.0 is required."
-    log_error "Upgrade with:  curl -fsSL https://bun.sh/install | bash -s -- bun-v1.5.0"
-    return 1
-  fi
-  log_step "Bun $current at $BUN_BIN"
-  return 0
+  check_bun_version "$BUN_BIN"
 }
 
 # Agent memory (sqlite-vec) needs a system libsqlite3 on Linux because bun:sqlite's
@@ -282,6 +286,16 @@ sha256_of() {
 PLATFORM="$(detect_platform)"
 EXT_SUFFIX="$(extension_suffix "$PLATFORM")"
 
+# Fail fast on an unsupported Bun before any network download. A missing Bun is
+# still handled later by ensure_bun() after the release is unpacked; an
+# installed-but-too-old Bun must not spend a release download first.
+if command -v bun >/dev/null 2>&1; then
+  BUN_BIN="$(command -v bun)"
+  if ! check_bun_version "$BUN_BIN"; then
+    exit 1
+  fi
+fi
+
 if [ -z "$VERSION" ]; then
   log_step "Detecting latest ${CHANNEL} release..."
   case "${CHANNEL}" in
@@ -374,7 +388,38 @@ if [ -n "${PRISM_RELEASE_PUBKEY_FILE:-}" ]; then
 fi
 
 log_step "Installing Prism to ${INSTALL_DIR}"
-mkdir -p "$BIN_DIR" "$INSTALL_DIR"
+mkdir -p "$BIN_DIR"
+
+# Bun runs the staged verification below, so resolve it before touching the
+# live install directory. A missing Bun is installed here; an installed-but-
+# too-old Bun was already rejected before the release download.
+if ! ensure_bun; then
+  exit 1
+fi
+
+STAGE_DIR="${TMP_DIR}/stage"
+mkdir -p "$STAGE_DIR"
+tar -xzf "${TMP_DIR}/${TARBALL_NAME}" -C "$STAGE_DIR"
+
+# Verify the bundle THIS invocation downloaded before publishing anything, and
+# compare the version it reports with the release that was requested. Binding
+# the check to the staged instance (which is then published) means a pinned
+# install can never claim success for whatever bundle happens to be active at
+# INSTALL_DIR. On failure nothing is activated.
+log_step "Verifying release bundle..."
+STAGED_VERSION=""
+if ! STAGED_VERSION="$(PRISM_INSTALL_DIR="$STAGE_DIR" PRISM_VEC0_PATH="$STAGE_DIR/lib/vec0.${EXT_SUFFIX}" "$BUN_BIN" "$STAGE_DIR/dist/cli/index.mjs" --version 2>/dev/null)"; then
+  log_error "Verification failed: the downloaded bundle cannot run ('prism --version' exited non-zero)."
+  log_error "Nothing was installed; ${INSTALL_DIR} is untouched."
+  exit 1
+fi
+if [ "$(normalize_version "$STAGED_VERSION")" != "$(normalize_version "$VERSION")" ]; then
+  log_error "Verification failed: bundle reports '${STAGED_VERSION}' but ${VERSION} was requested."
+  log_error "Nothing was installed; ${INSTALL_DIR} is untouched."
+  exit 1
+fi
+log_done "Release bundle verified (prism ${STAGED_VERSION})"
+
 PRESERVE_DIR="${TMP_DIR}/preserve"
 mkdir -p "$PRESERVE_DIR"
 # Legacy in-dir DBs use WAL: keep prism.db-wal / prism.db-shm beside prism.db
@@ -400,7 +445,9 @@ if [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
 fi
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
-tar -xzf "${TMP_DIR}/${TARBALL_NAME}" -C "$INSTALL_DIR"
+# Publish the staged tree that was just verified (same instance), not a fresh
+# extraction of the same tarball.
+cp -R "${STAGE_DIR}/." "$INSTALL_DIR/"
 for _state_file in .env prism.db prism.db-wal prism.db-shm; do
   if [ -e "${PRESERVE_DIR}/${_state_file}" ]; then
     cp -p "${PRESERVE_DIR}/${_state_file}" "${INSTALL_DIR}/${_state_file}"
@@ -426,14 +473,35 @@ if [ ! -d "${DATA_DIR}/logs" ] && [ -d "${INSTALL_DIR}/logs" ]; then
   cp -R "${INSTALL_DIR}/logs" "${DATA_DIR}/logs"
 fi
 
-if ! ensure_bun; then
-  exit 1
-fi
-
 ensure_sqlite_linux
 
-log_step "Writing wrapper ${BIN_DIR}/prism"
+# The post-publish check below runs the published wrapper (path + bundle
+# resolution), not just the staged copy. A failure there must not leave the
+# replacement active: restore the pre-install bundle and wrapper (or remove a
+# first install entirely) before refusing.
 WRAPPER="$BIN_DIR/prism"
+WRAPPER_BACKUP="${TMP_DIR}/previous-wrapper"
+if [ -e "$WRAPPER" ]; then
+  cp -p "$WRAPPER" "$WRAPPER_BACKUP"
+fi
+
+rollback_install() {
+  log_warn "Rolling back: restoring the pre-install state..."
+  rm -rf "$INSTALL_DIR"
+  if [ -n "$ROLLBACK_DIR" ] && [ -d "$ROLLBACK_DIR" ]; then
+    cp -R "$ROLLBACK_DIR" "$INSTALL_DIR"
+    rm -rf "$ROLLBACK_DIR"
+    log_warn "Restored the previous bundle to ${INSTALL_DIR}."
+  fi
+  if [ -e "$WRAPPER_BACKUP" ]; then
+    cp -p "$WRAPPER_BACKUP" "$WRAPPER"
+    log_warn "Restored the previous wrapper at ${WRAPPER}."
+  else
+    rm -f "$WRAPPER"
+  fi
+}
+
+log_step "Writing wrapper ${WRAPPER}"
 cat > "$WRAPPER" <<EOF
 #!/usr/bin/env bash
 # Auto-generated by Prism installer. Runs the compiled bundle.
@@ -457,6 +525,33 @@ fi
 exec "\$BUN_BIN" "$INSTALL_DIR/dist/cli/index.mjs" "\$@"
 EOF
 chmod +x "$WRAPPER"
+
+log_step "Verifying installation..."
+VERIFY_FAILED=0
+if ! bun --version >/dev/null 2>&1; then
+  log_error "Verification failed: bun --version did not run"
+  VERIFY_FAILED=1
+fi
+WRAPPER_VERSION=""
+if ! WRAPPER_VERSION="$("$WRAPPER" --version 2>/dev/null)"; then
+  log_error "Verification failed: $WRAPPER --version did not run"
+  VERIFY_FAILED=1
+elif [ "$(normalize_version "$WRAPPER_VERSION")" != "$(normalize_version "$VERSION")" ]; then
+  log_error "Verification failed: $WRAPPER reports '${WRAPPER_VERSION}', expected '${VERSION}'."
+  VERIFY_FAILED=1
+fi
+if [ "$VERIFY_FAILED" -ne 0 ]; then
+  # Roll back only what THIS invocation published: if a concurrent install
+  # already replaced the bundle, leave that install alone instead of clobbering
+  # it with our rollback copy.
+  if cmp -s "${STAGE_DIR}/dist/cli/index.mjs" "${INSTALL_DIR}/dist/cli/index.mjs"; then
+    rollback_install
+  else
+    log_warn "Another install replaced ${INSTALL_DIR} during verification; leaving it in place."
+  fi
+  exit 1
+fi
+log_done "Installation verified (bun + prism ${WRAPPER_VERSION})"
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR"
 

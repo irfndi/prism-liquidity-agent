@@ -15,7 +15,7 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
  * stays a named, serde-able contract without an unsafe escape hatch.
  */
 export type LoggableData =
-  | import("./services.js").JsonValue
+  | import("./types.js").JsonValue
   | Error
   | readonly LoggableData[]
   | { readonly [key: string]: LoggableData | undefined };

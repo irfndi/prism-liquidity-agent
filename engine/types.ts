@@ -1,6 +1,5 @@
 import type { VenueId } from "./venue.js";
 import type { PoolKind } from "./pool-kind.js";
-import type { SupportRangePlan } from "./support-range.js";
 
 export type AutonomousTokenMode = "off" | "shadow" | "canary" | "live";
 
@@ -797,6 +796,113 @@ export interface PoolCooldown {
   readonly cooldownUntil: number;
   readonly reason: string;
   readonly consecutiveOorExits: number;
+}
+
+// ─── Agent state snapshots ──────────────────────────────────────────────────
+
+/** Per-position row exposed by the read-only harness status surface. */
+export interface PositionSnapshot {
+  readonly poolAddress: string;
+  /** Position identity (live pubkey / paper synthetic id) — disambiguates multiple positions on one pool. */
+  readonly positionId: string;
+  readonly tokenXSymbol: string;
+  readonly tokenYSymbol: string;
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly activeBinId: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly lastAction: "ENTER" | "EXIT" | "REBALANCE" | "HOLD";
+  readonly lastActionAt: number;
+  readonly hoursHeld: number;
+}
+
+export interface DecisionSnapshot {
+  readonly timestamp: number;
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly action: string;
+  readonly confidence: number;
+  readonly reasoning: string;
+  readonly executed: boolean;
+}
+
+export interface PortfolioSnapshot {
+  readonly totalValueUsd: number;
+  readonly unrealizedPnlUsd: number;
+  readonly realizedPnlUsd: number;
+  readonly openPositions: number;
+  readonly maxPositions: number;
+  readonly walletBalanceUsd: number;
+}
+
+/**
+ * Point-in-time program state published by AgentStateService and rendered by
+ * the HTTP status server. Lives here (not state-service.ts) so services.ts can
+ * name it without a type-only edge back into the service implementation.
+ */
+export interface PrismStateSnapshot {
+  readonly programStartTime: number;
+  readonly scanCount: number;
+  readonly lastCycleAt: number | null;
+  readonly portfolio: PortfolioSnapshot;
+  readonly positions: ReadonlyArray<PositionSnapshot>;
+  readonly recentDecisions: ReadonlyArray<DecisionSnapshot>;
+  readonly agentPolicy: AgentPolicySnapshot;
+  readonly pendingProposals: ReadonlyArray<AgentProposal>;
+}
+
+// ─── Shared JSON value ──────────────────────────────────────────────────────
+
+/**
+ * A JSON-serializable value graph. Used where external/opaque JSON payloads
+ * (raw swap quotes, claim metadata, alert data, log data) cross a boundary
+ * without a fixed schema. Never uses `any`/`unknown` as the value contract.
+ *
+ * Canonical definition lives here rather than services.ts so logger.ts can
+ * name the type without importing the service layer (a type-only edge that
+ * completed a logger -> services -> state-service -> logger cycle).
+ */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
+
+// ─── Support range ──────────────────────────────────────────────────────────
+
+/**
+ * Why the support-anchored range was (not) widened. Lives here rather than in
+ * support-range.ts so the shared `AgentDecision.entrySupportRange` record type
+ * has no import edge back into the strategy module (that type-only edge formed
+ * a cycle through ta-exhaustion.ts).
+ */
+export type SupportRangeReason =
+  | "default"
+  | "support"
+  | "support-far-below"
+  | "support-far-capped"
+  | "extended-peak";
+
+/** Resolved asymmetric range plan persisted on the ENTER decision/position. */
+export interface SupportRangePlan {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly lowerBins: number;
+  readonly upperBins: number;
+  readonly widthBins: number;
+  readonly targetLowerPct: number;
+  readonly actualLowerDropPct: number;
+  readonly actualUpperRisePct: number;
+  readonly supportLevel: number | null;
+  readonly supportSource: string | null;
+  readonly widened: boolean;
+  readonly extendedPeak: boolean;
+  readonly widthClamped: boolean;
+  readonly reason: SupportRangeReason;
+  readonly allocation: { readonly basePct: number; readonly quotePct: number };
 }
 
 // ─── Revenue ────────────────────────────────────────────────────────────────

@@ -77,6 +77,139 @@ assert_not_contains() {
 
 # ---- Helpers ----
 
+# A failing curl stub: installer scenarios must exercise the real script without
+# depending on live GitHub. The script's release detection is expected to fail
+# fast, and no scenario below asserts a successful download.
+add_curl_stub() {
+  local dir="$1"
+  mkdir -p "$dir/bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$dir/bin/curl"
+  chmod +x "$dir/bin/curl"
+}
+
+# ---- Release fixture helpers (S12-S14) ----
+# A local release server: curl/bun stubs + a real tarball whose bundled CLI
+# reports a chosen version. This exercises the real install.sh end to end
+# (download, checksum, staged verification, publication, wrapper check).
+
+install_platform() {
+  local os arch
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64) arch="x64" ;;
+    arm64|aarch64) arch="arm64" ;;
+  esac
+  printf '%s-%s' "$os" "$arch"
+}
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+# make_release_fixture <tmpdir> <release-version> <bundle-reported-version> <bun-mode>
+# bun-mode: always-ok | fail-on-second (second bundle execution fails, which
+# simulates a bundle that passes staged verification but cannot serve).
+make_release_fixture() {
+  local tmp="$1" release="$2" reported="$3" mode="$4"
+  local platform; platform="$(install_platform)"
+  local tarball="prism-v${release}-${platform}.tar.gz"
+  mkdir -p "$tmp/bin" "$tmp/assets/dist/cli" "$tmp/home"
+
+  cat >"$tmp/assets/dist/cli/index.mjs" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "$reported"
+EOF
+  chmod +x "$tmp/assets/dist/cli/index.mjs"
+  tar -czf "$tmp/assets/$tarball" -C "$tmp/assets" dist
+  sha256_file "$tmp/assets/$tarball" >"$tmp/release.sha256"
+  printf '%s' "$mode" >"$tmp/bun-mode"
+
+  cat >"$tmp/bin/bun" <<'EOF'
+#!/usr/bin/env bash
+fixture_dir="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "${1:-}" = "--version" ]; then echo "1.5.0"; exit 0; fi
+if [ "${1:-}" = "-e" ]; then echo "11111111-1111-4111-8111-111111111111"; exit 0; fi
+case "${1:-}" in
+  *.mjs)
+    count_file="$fixture_dir/bundle-runs"
+    n=0
+    if [ -f "$count_file" ]; then n="$(cat "$count_file")"; fi
+    n=$((n + 1))
+    printf '%s' "$n" >"$count_file"
+    if [ "$(cat "$fixture_dir/bun-mode" 2>/dev/null)" = "fail-on-second" ] && [ "$n" -ge 2 ]; then
+      echo "bundle failed to start" >&2
+      exit 1
+    fi
+    exec bash "$1" "${@:2}"
+    ;;
+esac
+echo "unexpected bun invocation: $*" >&2
+exit 1
+EOF
+  chmod +x "$tmp/bin/bun"
+
+  cat >"$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+fixture_dir="$(cd "$(dirname "$0")/.." && pwd)"
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -H|-d|-X|--max-time) shift 2 ;;
+    --*) shift ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  *releases/latest)
+    printf '{"tag_name": "v%s"}\n' "$(cat "$fixture_dir/release-version")"
+    ;;
+  *.tar.gz.sha256)
+    printf '%s  asset\n' "$(cat "$fixture_dir/release.sha256")" >"$out"
+    ;;
+  *.tar.gz)
+    cp "$fixture_dir/assets/"prism-v*-*.tar.gz "$out"
+    ;;
+  *) ;; # telemetry ping: succeed silently
+esac
+EOF
+  chmod +x "$tmp/bin/curl"
+  printf '%s' "$release" >"$tmp/release-version"
+}
+
+# Run install.sh against the fixture server in a clean env.
+run_install_fixture() {
+  local tmp="$1" release="$2"
+  local out="$tmp/out.log"
+  env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
+    PRISM_VERSION="$release" PRISM_CHANNEL=stable \
+    PRISM_SKIP_SETUP=1 PRISM_FEEDBACK_OPT_OUT=1 \
+    bash "$INSTALL_SH" >"$out" 2>&1
+  RC=$?
+  OUT_FILE="$out"
+}
+
+# Exit-status assertion (assert_eq's argument form is awkward for $?).
+assert_rc() {
+  # assert_rc <name> <expected-nonzero?> <actual>
+  local name="$1" expect_nonzero="$2" actual="$3"
+  if { [ "$expect_nonzero" = "1" ] && [ "$actual" -ne 0 ]; } ||
+    { [ "$expect_nonzero" = "0" ] && [ "$actual" -eq 0 ]; }; then
+    PASS=$((PASS + 1))
+    printf "  %s %s (rc=%s)\n" "$(green PASS)" "$name" "$actual"
+  else
+    FAIL=$((FAIL + 1))
+    FAILED_NAMES+=("$name")
+    printf "  %s %s (rc=%s)\n" "$(red FAIL)" "$name" "$actual"
+  fi
+}
+
 # Run install.sh under a controlled env and capture output + exit code.
 # Strips PRISM_* env vars so S1 is reproducible.
 run_install_clean() {
@@ -99,10 +232,11 @@ run_install_clean() {
 scenario_s1() {
   bold "S1: install.sh tolerates unset PRISM_SKIP_AUTO_TARBALL under set -u"
   local tmp; tmp="$(mktemp -d -t prism-s1-XXXXXX)"
+  add_curl_stub "$tmp"
   local out; out="$tmp/out.log"
   # Run the install script with a clean env so PRISM_SKIP_AUTO_TARBALL is unset.
   # We use `bash` so set -u propagates. We expect a non-crash on the env-var read.
-  env -i HOME="$tmp/home" PATH="/usr/bin:/bin" \
+  env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
     bash "$INSTALL_SH" >"$out" 2>&1
   local rc=$?
   local body; body="$(cat "$out")"
@@ -140,6 +274,7 @@ echo "fake bun" >&2
 exit 0
 EOF
   chmod +x "$tmp/bin/bun"
+  add_curl_stub "$tmp"
   local out; out="$tmp/out.log"
   env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
     bash "$INSTALL_SH" >"$out" 2>&1
@@ -241,26 +376,18 @@ scenario_s5() {
 }
 
 scenario_s6() {
-  bold "S6: install.sh has defensive default assignment for PRISM_SKIP_AUTO_TARBALL"
+  bold "S6: install.sh defensively defaults optional env knobs under set -u"
   local body; body="$(cat "$INSTALL_SH")"
-  case "$body" in
-    *'PRISM_SKIP_AUTO_TARBALL="${PRISM_SKIP_AUTO_TARBALL:-}"'*|*'PRISM_SKIP_AUTO_TARBALL="${PRISM_SKIP_AUTO_TARBALL:-'*)
-      PASS=$((PASS + 1))
-      printf "  %s defensive default assignment present\n" "$(green PASS)"
-      ;;
-    *)
-      FAIL=$((FAIL + 1))
-      FAILED_NAMES+=("S6: defensive default assignment present")
-      printf "  %s S6: defensive default assignment present\n" "$(red FAIL)"
-      ;;
-  esac
+  assert_contains "PRISM_VERSION defaulted" 'VERSION="${PRISM_VERSION:-}"' "$body"
+  assert_contains "PRISM_SKIP_SETUP defaulted" 'SKIP_SETUP="${PRISM_SKIP_SETUP:-}"' "$body"
 }
 
 scenario_s7() {
   bold "S7: install.sh survives unset HOME under set -u (no \$HOME crash)"
   local tmp; tmp="$(mktemp -d -t prism-s7-XXXXXX)"
+  add_curl_stub "$tmp"
   local out; out="$tmp/out.log"
-  env -i PATH="/usr/bin:/bin" \
+  env -i PATH="$tmp/bin:/usr/bin:/bin" \
     bash "$INSTALL_SH" >"$out" 2>&1
   local body; body="$(cat "$out")"
   case "$body" in
@@ -315,23 +442,23 @@ scenario_s9() {
 }
 
 scenario_s10() {
-  bold "S10: ensure_bun() sets BUN_INSTALLED_BUN_SH=1 on fresh install"
+  bold "S10: ensure_bun() resolves BUN_BIN and validates it via check_bun_version"
   local body; body="$(cat "$INSTALL_SH")"
-  local init_ok=0
-  local set_ok=0
+  local resolved=0
+  local checked=0
   case "$body" in
-    *'BUN_INSTALLED_BUN_SH=0'*) init_ok=1 ;;
+    *'BUN_BIN="$(command -v bun)"'*) resolved=1 ;;
   esac
   case "$body" in
-    *'BUN_INSTALLED_BUN_SH=1'*) set_ok=1 ;;
+    *'check_bun_version "$BUN_BIN"'*) checked=1 ;;
   esac
-  if [ "$init_ok" -eq 1 ] && [ "$set_ok" -eq 1 ]; then
+  if [ "$resolved" -eq 1 ] && [ "$checked" -eq 1 ]; then
     PASS=$((PASS + 1))
-    printf "  %s BUN_INSTALLED_BUN_SH initialised at 0 and set to 1 on fresh install\n" "$(green PASS)"
+    printf "  %s BUN_BIN is resolved and routed through check_bun_version\n" "$(green PASS)"
   else
     FAIL=$((FAIL + 1))
-    FAILED_NAMES+=("S10: BUN_INSTALLED_BUN_SH wiring")
-    printf "  %s S10: BUN_INSTALLED_BUN_SH wiring (init=%d, set=%d)\n" "$(red FAIL)" "$init_ok" "$set_ok"
+    FAILED_NAMES+=("S10: BUN_BIN wiring")
+    printf "  %s S10: BUN_BIN wiring (resolved=%d, checked=%d)\n" "$(red FAIL)" "$resolved" "$checked"
   fi
 }
 
@@ -352,6 +479,68 @@ scenario_s11() {
   fi
 }
 
+scenario_s12() {
+  bold "S12: failed end-of-install verification restores the previous bundle and wrapper"
+  local tmp; tmp="$(mktemp -d -t prism-s12-XXXXXX)"
+  make_release_fixture "$tmp" "1.2.3" "1.2.3" "fail-on-second"
+  mkdir -p "$tmp/home/.prism" "$tmp/home/.local/bin"
+  printf 'previous-bundle\n' >"$tmp/home/.prism/old-marker"
+  printf '#!/usr/bin/env bash\necho previous-wrapper\n' >"$tmp/home/.local/bin/prism"
+  chmod +x "$tmp/home/.local/bin/prism"
+
+  run_install_fixture "$tmp" "1.2.3"
+  local body; body="$(cat "$OUT_FILE")"
+  assert_rc "install exits non-zero after failed verification" 1 "$RC"
+  assert_contains "rollback is announced" "Rolling back" "$body"
+  assert_eq "previous bundle restored" "present" \
+    "$([ -f "$tmp/home/.prism/old-marker" ] && echo present || echo missing)"
+  assert_eq "failed replacement bundle removed" "absent" \
+    "$([ -e "$tmp/home/.prism/dist" ] && echo present || echo absent)"
+  assert_contains "previous wrapper restored" "previous-wrapper" \
+    "$(cat "$tmp/home/.local/bin/prism")"
+  assert_eq "rollback copy consumed by the restore" "absent" \
+    "$(ls -d "$tmp/home/.prism".bak-* 2>/dev/null | head -1 | grep -q . && echo present || echo absent)"
+  rm -rf "$tmp"
+}
+
+scenario_s13() {
+  bold "S13: a version-mismatched bundle is refused before activation"
+  local tmp; tmp="$(mktemp -d -t prism-s13-XXXXXX)"
+  make_release_fixture "$tmp" "1.2.3" "9.9.9" "always-ok"
+  mkdir -p "$tmp/home/.prism" "$tmp/home/.local/bin"
+  printf 'previous-bundle\n' >"$tmp/home/.prism/old-marker"
+  printf '#!/usr/bin/env bash\necho previous-wrapper\n' >"$tmp/home/.local/bin/prism"
+  chmod +x "$tmp/home/.local/bin/prism"
+
+  run_install_fixture "$tmp" "1.2.3"
+  local body; body="$(cat "$OUT_FILE")"
+  assert_rc "install exits non-zero on version mismatch" 1 "$RC"
+  assert_contains "mismatch names the requested release" "but 1.2.3 was requested" "$body"
+  assert_eq "pre-existing install untouched" "present" \
+    "$([ -f "$tmp/home/.prism/old-marker" ] && echo present || echo missing)"
+  assert_eq "nothing published before verification" "absent" \
+    "$([ -e "$tmp/home/.prism/dist" ] && echo present || echo absent)"
+  assert_contains "pre-existing wrapper untouched" "previous-wrapper" \
+    "$(cat "$tmp/home/.local/bin/prism")"
+  rm -rf "$tmp"
+}
+
+scenario_s14() {
+  bold "S14: a verified install publishes the staged bundle and a working wrapper"
+  local tmp; tmp="$(mktemp -d -t prism-s14-XXXXXX)"
+  make_release_fixture "$tmp" "1.2.3" "1.2.3" "always-ok"
+
+  run_install_fixture "$tmp" "1.2.3"
+  local body; body="$(cat "$OUT_FILE")"
+  assert_rc "install exits zero" 0 "$RC"
+  assert_contains "staged bundle verified before publish" "Release bundle verified" "$body"
+  assert_eq "bundle published to INSTALL_DIR" "present" \
+    "$([ -f "$tmp/home/.prism/dist/cli/index.mjs" ] && echo present || echo missing)"
+  assert_eq "wrapper reports the requested release" "1.2.3" \
+    "$(env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" "$tmp/home/.local/bin/prism" --version 2>/dev/null)"
+  rm -rf "$tmp"
+}
+
 # ---- Main ----
 echo ""
 bold "Install script test suite"
@@ -369,6 +558,9 @@ scenario_s8
 scenario_s9
 scenario_s10
 scenario_s11
+scenario_s12
+scenario_s13
+scenario_s14
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then
