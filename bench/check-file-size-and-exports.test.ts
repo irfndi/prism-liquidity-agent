@@ -16,6 +16,7 @@
  *     history scan must keep `-m` so merge-conflict secrets stay scannable.
  */
 import { readFileSync } from "node:fs";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_LINES,
@@ -586,9 +587,11 @@ describe("secret-scan allowlist", () => {
   });
 
   it("anchors every value regex so a longer key never inherits the exception", () => {
-    const { allowlist } = Bun.TOML.parse(read(".gitleaks.toml")) as {
-      allowlist: { regexes: string[] };
-    };
+    // Decoded at the TOML boundary: a missing or non-string `regexes` entry
+    // fails here, so the assertion below can never read a fabricated list.
+    const { allowlist } = Schema.decodeUnknownSync(
+      Schema.Struct({ allowlist: Schema.Struct({ regexes: Schema.Array(Schema.String) }) }),
+    )(Bun.TOML.parse(read(".gitleaks.toml")));
     expect(allowlist.regexes.length).toBeGreaterThan(0);
     // Gitleaks tests these against the extracted secret value, so an unanchored
     // entry suppresses every longer value that merely contains it.
