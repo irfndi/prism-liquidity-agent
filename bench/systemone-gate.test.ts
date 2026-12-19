@@ -11,6 +11,7 @@ import {
   recordSystemOneCall,
   recordSystemOneFailure,
   recordSystemOneSpend,
+  recordSystemOneSuccess,
   releaseSystemOneBudgetReservation,
   resetSystemOneBudgetForTest,
   restoreSystemOneBreakerState,
@@ -136,26 +137,18 @@ describe("systemOneFetch traffic gate", () => {
     expect(fetchCount).toBe(2);
   });
 
-  it("skips the fetch when the caller aborts during the pacing wait", async () => {
+  it("does not fetch when the caller aborts during the pacing wait", async () => {
     setSystemOneGateForTest({ intervalMs: 50 });
     let fetchCount = 0;
     mockFetchOnce(() => {
       fetchCount += 1;
       return okResponse();
     });
-
-    const first = await systemOneFetch(
-      "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
-      { method: "POST" },
-    );
-    expect(first.status).toBe(200);
-    expect(fetchCount).toBe(1);
-
+    const url = "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2";
+    await systemOneFetch(url, { method: "POST" });
     const controller = new AbortController();
-    const second = systemOneFetch(
-      "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/cloudflare/clef-2",
-      { method: "POST", signal: controller.signal },
-    );
+    const second = systemOneFetch(url, { method: "POST", signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
     controller.abort();
     await expect(second).rejects.toMatchObject({ name: "AbortError" });
     expect(fetchCount).toBe(1);
@@ -349,50 +342,6 @@ describe("System One budget + persisted breaker state", () => {
     expect(stats.spendTodayUsd).toBeCloseTo(0.005, 10);
   });
 
-  it("charges the full durable reservation once, never its per-pool shares on top", () => {
-    const nowMs = Date.parse("2026-12-20T00:30:00.000Z");
-    hydrateSystemOneBudgetFromRecords(
-      [
-        {
-          timestamp: nowMs - 10 * 60_000,
-          budgetReservedAtMs: nowMs - 5 * 60_000,
-          requestId: "batch-reserved",
-          fromCache: false,
-          providerAttempted: true,
-          estimatedCostUsd: 0.01,
-          budgetReservation: true,
-        },
-        // Surviving per-pool share from the same request: must not add.
-        {
-          timestamp: nowMs - 9 * 60_000,
-          budgetReservedAtMs: nowMs - 5 * 60_000,
-          requestId: "batch-reserved",
-          fromCache: false,
-          providerAttempted: true,
-          estimatedCostUsd: 0.006,
-        },
-        {
-          timestamp: nowMs - 8 * 60_000,
-          budgetReservedAtMs: nowMs - 5 * 60_000,
-          requestId: "batch-reserved",
-          fromCache: false,
-          providerAttempted: true,
-          estimatedCostUsd: 0.004,
-        },
-      ],
-      nowMs,
-    );
-    const stats = systemOneGateStats(nowMs);
-    expect(stats.callsThisHour).toBe(1);
-    expect(stats.spendTodayUsd).toBeCloseTo(0.01, 10);
-  });
-
-  it("restores the failure streak after an expired cooldown", () => {
-    restoreSystemOneBreakerState({ cooldownUntil: 1_000, failures: 3 }, 5_000);
-    expect(systemOneBreakerState()).toEqual({ cooldownUntil: 0, failures: 3 });
-    expect(isSystemOneBreakerOpen(5_000)).toBe(false);
-  });
-
   it("publishes breaker state and reports unknown when persisted state is absent", () => {
     const nowMs = Date.parse("2026-12-19T12:00:00.000Z");
     expect(persistedSystemOneBreakerOpen(null, nowMs)).toBeNull();
@@ -404,6 +353,55 @@ describe("System One budget + persisted breaker state", () => {
     const serialized = serializeSystemOneBreakerState();
     expect(persistedSystemOneBreakerOpen(serialized, nowMs + 1_000)).toBe(true);
     expect(isSystemOneBreakerOpen(nowMs + 61_000)).toBe(false);
+    // The persisted SNAPSHOT (not just the live breaker) must read closed
+    // after the deadline; a failure count alone must never mean open.
+    expect(persistedSystemOneBreakerOpen(serialized, nowMs + 61_000)).toBe(false);
+  });
+
+  it("restores the failure streak after cooldown expiry and clears it on success", () => {
+    const nowMs = Date.parse("2026-12-19T12:00:00.000Z");
+    restoreSystemOneBreakerState({ cooldownUntil: nowMs - 1, failures: 3 }, nowMs);
+    expect(systemOneBreakerState()).toEqual({ cooldownUntil: 0, failures: 3 });
+    restoreSystemOneBreakerState({ cooldownUntil: nowMs + 1_000, failures: 1 }, nowMs);
+    recordSystemOneSuccess();
+    expect(systemOneBreakerState()).toEqual({ cooldownUntil: 0, failures: 0 });
+  });
+
+  it("counts a full durable reservation once instead of its per-pool shares", () => {
+    const nowMs = Date.parse("2026-12-19T12:00:00.000Z");
+    hydrateSystemOneBudgetFromRecords(
+      [
+        {
+          timestamp: nowMs,
+          budgetReservedAtMs: nowMs,
+          requestId: "batch-reserved",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.005,
+          budgetReservation: true,
+        },
+        {
+          timestamp: nowMs,
+          budgetReservedAtMs: nowMs,
+          requestId: "batch-reserved",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.002,
+        },
+        {
+          timestamp: nowMs,
+          budgetReservedAtMs: nowMs,
+          requestId: "batch-reserved",
+          fromCache: false,
+          providerAttempted: true,
+          estimatedCostUsd: 0.003,
+        },
+      ],
+      nowMs,
+    );
+    const stats = systemOneGateStats(nowMs);
+    expect(stats.callsThisHour).toBe(1);
+    expect(stats.spendTodayUsd).toBeCloseTo(0.005, 10);
   });
 });
 

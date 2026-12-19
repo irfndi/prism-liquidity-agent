@@ -2738,6 +2738,7 @@ describe("issue #166 settlement recovery", () => {
     const db = makeDb({
       listSettlementJobs: () => Effect.succeed([terminalJob]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When
@@ -3365,6 +3366,7 @@ describe("issue #166 settlement recovery", () => {
           }),
         ]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     const jobs = await Effect.runPromise(

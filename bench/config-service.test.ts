@@ -12,6 +12,7 @@ import {
   PUBLIC_SOLANA_RPC_URL,
   PUBLICNODE_SOLANA_RPC_URL,
   POCKET_SOLANA_RPC_URL,
+  warnMissingSystemOneCredentials,
 } from "../engine/config-service.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 
@@ -880,6 +881,52 @@ describe("ConfigService SYSTEMONE_* (System One shadow consult)", () => {
       ),
     ).toBe(false);
     expect(resolveSystemOneTarget(cfg).ready).toBe(true);
+  });
+
+  it("keeps the finite daily-budget default for negative values and 0 unlimited", async () => {
+    vi.stubEnv("SYSTEMONE_DAILY_BUDGET_USD", "-1");
+    clearConfigWarnings();
+    const negative = await loadConfig();
+    expect(negative.systemOneDailyBudgetUsd).toBe(5);
+    expect(
+      configWarnings.some(
+        (warning) => warning.name === "SYSTEMONE_DAILY_BUDGET_USD" && warning.applied === "5",
+      ),
+    ).toBe(true);
+    vi.stubEnv("SYSTEMONE_DAILY_BUDGET_USD", "0");
+    expect((await loadConfig()).systemOneDailyBudgetUsd).toBe(0);
+  });
+
+  it("warns about missing credentials on the effective (post-override) target", async () => {
+    const base = await loadConfig();
+    clearConfigWarnings();
+    warnMissingSystemOneCredentials({
+      ...base,
+      systemOneEnabled: true,
+      systemOneProvider: "gemini-decisions",
+      systemOneModel: "gemini-decision-2",
+      geminiApiKey: "gem-key",
+      cloudflareAccountId: "",
+      cloudflareApiToken: "",
+    });
+    expect(configWarnings.some((warning) => warning.name === "SYSTEMONE_ENABLED")).toBe(false);
+
+    clearConfigWarnings();
+    warnMissingSystemOneCredentials({
+      ...base,
+      systemOneEnabled: true,
+      systemOneProvider: "cloudflare-workers-ai",
+      systemOneModel: "clef-2",
+      geminiApiKey: "",
+      cloudflareAccountId: "",
+      cloudflareApiToken: "",
+    });
+    expect(
+      configWarnings.some(
+        (warning) =>
+          warning.name === "SYSTEMONE_ENABLED" && warning.applied.includes("CLOUDFLARE_ACCOUNT_ID"),
+      ),
+    ).toBe(true);
   });
 });
 

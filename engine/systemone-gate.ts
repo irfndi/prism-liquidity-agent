@@ -310,61 +310,84 @@ function billableAttemptTimestamp(record: SystemOneBudgetRecord, nowMs: number):
   return Number.isFinite(effective) && effective <= nowMs ? effective : null;
 }
 
-// oxlint-disable-next-line complexity -- reservation/verdict dedupe for calls and spend.
+interface BillableAttempt {
+  readonly record: SystemOneBudgetRecord;
+  readonly at: number;
+}
+
+function requestIdOf(record: SystemOneBudgetRecord): string | null {
+  const requestId = record.requestId;
+  return requestId !== null && requestId !== undefined && requestId !== "" ? requestId : null;
+}
+
+/** Request ids backed by a durable full-cost reservation row. */
+function reservedRequestIdsOf(billable: ReadonlyArray<BillableAttempt>): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const entry of billable) {
+    if (entry.record.budgetReservation !== true) continue;
+    const requestId = requestIdOf(entry.record);
+    if (requestId !== null) ids.add(requestId);
+  }
+  return ids;
+}
+
+/** One rolling-hour slot per request identity (per-pool verdict rows share it). */
+function uniqueCallTimestamps(billable: ReadonlyArray<BillableAttempt>, cutoff: number): number[] {
+  const seen = new Set<string>();
+  const callTimes: number[] = [];
+  for (const entry of billable) {
+    const requestId = requestIdOf(entry.record);
+    if (requestId !== null) {
+      if (seen.has(requestId)) continue;
+      seen.add(requestId);
+    }
+    if (entry.at > cutoff) callTimes.push(entry.at);
+  }
+  return callTimes.sort((a, b) => a - b);
+}
+
+/**
+ * Today's spend from the billable set. A durable reservation carries the FULL
+ * request cost; when present, per-pool verdict rows for that request must not
+ * add their shares on top of it (double count). Without a reservation they
+ * remain the only cost record and still sum exactly to the batch estimate.
+ */
+function spendTodayFromRecords(
+  billable: ReadonlyArray<BillableAttempt>,
+  dayStart: number,
+  reservedRequestIds: ReadonlySet<string>,
+): number {
+  let spend = 0;
+  for (const entry of billable) {
+    if (entry.at < dayStart) continue;
+    const requestId = requestIdOf(entry.record);
+    if (
+      requestId !== null &&
+      reservedRequestIds.has(requestId) &&
+      entry.record.budgetReservation !== true
+    ) {
+      continue;
+    }
+    spend += finiteNonNegativeNumber(entry.record.estimatedCostUsd) ?? 0;
+  }
+  return spend;
+}
+
 export function hydrateSystemOneBudgetFromRecords(
   records: ReadonlyArray<SystemOneBudgetRecord>,
   nowMs = Date.now(),
 ): void {
   const cutoff = nowMs - HOUR_MS;
   const dayStart = Date.parse(`${utcDay(nowMs)}T00:00:00.000Z`);
-  const billable: Array<{ readonly record: SystemOneBudgetRecord; readonly at: number }> = [];
+  const billable: BillableAttempt[] = [];
   for (const record of records) {
     const at = billableAttemptTimestamp(record, nowMs);
     if (at === null) continue;
     billable.push({ record, at });
   }
-  const reservedRequestIds = new Set<string>();
-  for (const entry of billable) {
-    const requestId = entry.record.requestId;
-    if (
-      entry.record.budgetReservation === true &&
-      requestId !== null &&
-      requestId !== undefined &&
-      requestId !== ""
-    ) {
-      reservedRequestIds.add(requestId);
-    }
-  }
-  const seenRequestIds = new Set<string>();
-  const callTimes: number[] = [];
-  for (const entry of billable) {
-    const requestId = entry.record.requestId;
-    if (requestId !== null && requestId !== undefined && requestId !== "") {
-      if (seenRequestIds.has(requestId)) continue;
-      seenRequestIds.add(requestId);
-    }
-    if (entry.at > cutoff) callTimes.push(entry.at);
-  }
-  callTimestamps = callTimes.sort((a, b) => a - b);
+  callTimestamps = uniqueCallTimestamps(billable, cutoff);
   spendDay = utcDay(nowMs);
-  spendTodayUsd = billable.reduce((sum, entry) => {
-    if (entry.at < dayStart) return sum;
-    const requestId = entry.record.requestId;
-    // A durable reservation carries the FULL request cost. When present,
-    // per-pool verdict rows for that request must not add their shares on
-    // top of it (double count); without a reservation they remain the only
-    // cost record and still sum exactly to the batch estimate.
-    if (
-      requestId !== null &&
-      requestId !== undefined &&
-      requestId !== "" &&
-      reservedRequestIds.has(requestId) &&
-      entry.record.budgetReservation !== true
-    ) {
-      return sum;
-    }
-    return sum + (finiteNonNegativeNumber(entry.record.estimatedCostUsd) ?? 0);
-  }, 0);
+  spendTodayUsd = spendTodayFromRecords(billable, dayStart, reservedRequestIdsOf(billable));
 }
 
 export interface SystemOneGateStats {

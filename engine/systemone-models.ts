@@ -520,7 +520,7 @@ function isGenericCompatIdentity(selected: string): boolean {
   return selected === "" || selected === "systemone-compat" || selected === "compat";
 }
 
-// oxlint-disable-next-line complexity -- endpoint/protocol alias matrix.
+// oxlint-disable-next-line complexity -- protocol/identity/endpoint alias precedence.
 function providerAliases(
   provider: SystemOneProtocol,
   providerIdentity: string,
@@ -608,7 +608,6 @@ function positiveOverride(value: number | null | undefined): number | null {
  * Pure capability resolution: built-in profile + optional models.dev overlay
  * (context window, pricing, ZDR, question ceiling) + operator overrides.
  */
-// oxlint-disable-next-line complexity -- layered resolution: built-in + models.dev + operator overrides.
 function shouldPreserveQualifiedModelId(model: string): boolean {
   const lower = model.trim().toLowerCase();
   if (lower === "" || !lower.includes("/")) return false;
@@ -776,7 +775,7 @@ function toJsonValue(value: ModelsDevModelInfo) {
   };
 }
 
-// oxlint-disable-next-line complexity -- fail-open cache parse with per-field validation.
+// oxlint-disable-next-line complexity -- defensive cache-row validation.
 function readCacheFile(cachePath: string): ModelsDevCacheFile | null {
   if (!existsSync(cachePath)) return null;
   try {

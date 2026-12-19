@@ -10,6 +10,7 @@ import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import {
+  buildSystemOneReport,
   buildSystemOneStatusSummary,
   readSystemOneReportRows,
 } from "../engine/systemone-report.js";
@@ -24,10 +25,21 @@ import {
 import { resolveNormalEnterSize } from "../engine/program.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { SYSTEMONE_CONTRACT_VERSION } from "../engine/systemone-contract.js";
-import { makeBinArray, makePool, makePosition } from "./helpers.js";
+import { isolateSystemOneEnv, makeBinArray, makePool, makePosition } from "./helpers.js";
 import type { PoolMetrics } from "../engine/types.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
+
+let restoreSystemOneEnv: (() => void) | undefined;
+
+beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
+});
+
+afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
+});
 
 function decodeBytes(value: Uint8Array): string {
   return new TextDecoder().decode(value);
@@ -306,6 +318,91 @@ describe("System One DB stats + status summary", () => {
     expect(result.stats.estimatedSpendUsd).toBeCloseTo(0.006, 10);
     expect(result.verdicts[0]?.requestId).toBe("batch-request-1");
     expect(result.verdicts[0]?.budgetReservedAtMs).toBe(baseRecord.budgetReservedAtMs);
+  });
+
+  it("charges daily spend on the reservation timestamp across UTC midnight", async () => {
+    const nowMs = Date.parse("2026-12-20T00:30:00.000Z");
+    const dayStart = Date.parse("2026-12-20T00:00:00.000Z");
+    const reservedYesterday = nowMs - 45 * 60_000;
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const save = db.saveSystemOneVerdict;
+      const stats = db.getSystemOneDailyStats;
+      if (save === undefined || stats === undefined) throw new Error("missing db methods");
+      yield* save({
+        timestamp: nowMs,
+        budgetReservedAtMs: reservedYesterday,
+        requestId: "midnight-request",
+        cycleId: "cycle-midnight",
+        poolAddress: "PoolMidnight111111111111111111111111111111",
+        positionId: null,
+        provider: "cloudflare-workers-ai",
+        model: "clef-2",
+        contractVersion: "2026-12-18.v2",
+        statsSource: "datapi",
+        feesMeasured: true,
+        fromCache: false,
+        cacheAgeMs: null,
+        judgmentsJson: "{}",
+        failure: null,
+        estimatedCostUsd: 0.25,
+        halveApplied: false,
+        stressScore: null,
+        threshold: null,
+        providerAttempted: true,
+      });
+      return {
+        today: yield* stats(dayStart),
+        window: yield* stats(0),
+      };
+    });
+    const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+    expect(result.today.calls).toBe(0);
+    expect(result.today.estimatedSpendUsd).toBe(0);
+    expect(result.window.calls).toBe(1);
+    expect(result.window.estimatedSpendUsd).toBeCloseTo(0.25, 10);
+
+    const rows = readSystemOneReportRows(dbPath, 0);
+    const report = buildSystemOneReport(rows, {
+      days: 1,
+      minSamples: 1,
+      threshold: 0.35,
+      dailyBudgetUsd: 5,
+      nowMs,
+    });
+    expect(report.verdicts.estimatedSpendUsd).toBeCloseTo(0.25, 10);
+    expect(report.verdicts.spendTodayUsd).toBe(0);
+  });
+
+  it("projects closed PnL observations newest-first", async () => {
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const observations = db.getClosedPnlObservations;
+      if (observations === undefined) throw new Error("missing projected read");
+      yield* db.savePosition(
+        makePosition({
+          positionId: "obs-old",
+          poolAddress: "PoolObsOld1111111111111111111111111111111",
+        }),
+      );
+      yield* db.closePosition("obs-old", -2);
+      yield* db.savePosition(
+        makePosition({
+          positionId: "obs-new",
+          poolAddress: "PoolObsNew1111111111111111111111111111111",
+        }),
+      );
+      yield* db.closePosition("obs-new", 3);
+      return yield* observations();
+    });
+    const rows = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      positionId: "obs-new",
+      poolAddress: "PoolObsNew1111111111111111111111111111111",
+      realizedPnlUsd: 3,
+    });
+    expect(rows[1]).toMatchObject({ positionId: "obs-old", realizedPnlUsd: -2 });
   });
 
   it("aggregates both legs of a linked paper ladder pair as one outcome", async () => {

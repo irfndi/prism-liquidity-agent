@@ -311,40 +311,6 @@ describe("models.dev capability + limit guardrails", () => {
     expect(envelope.estimatedCostUsd).toBeCloseTo(expected, 12);
   });
 
-  it("binds catalog pricing to the resolved compat endpoint", () => {
-    // SAFETY: JSON.parse yields a JSON value graph by definition.
-    const catalog = parseModelsDevCatalog(
-      JSON.parse(
-        JSON.stringify({
-          openrouter: {
-            id: "openrouter",
-            models: {
-              "jev-1.14": {
-                id: "jev-1.14",
-                limit: { context: 10_000 },
-                cost: { input: 9, output: 9 },
-              },
-            },
-          },
-        }),
-      ) as JsonValue,
-    );
-    const custom = resolveSystemOneModelCapabilities("systemone-compat", "jev-1.14", {
-      modelsDev: catalog,
-      baseUrl: "https://custom.example/v1/systemone",
-    });
-    // Unknown custom endpoint identity: never borrow OpenRouter pricing.
-    expect(custom.inputUsdPerMillion).toBe(0.042);
-    expect(custom.contextWindowTokens).toBe(262_144);
-
-    const explicit = resolveSystemOneModelCapabilities("systemone-compat", "jev-1.14", {
-      modelsDev: catalog,
-      baseUrl: "https://openrouter.ai/api/v1/chat/completions",
-    });
-    expect(explicit.inputUsdPerMillion).toBe(9);
-    expect(explicit.contextWindowTokens).toBe(10_000);
-  });
-
   it("lazy-fetches models.dev with a 24h disk cache and fail-open behavior", async () => {
     const dir = mkdtempSync(join(tmpdir(), "prism-models-dev-"));
     const cachePath = join(dir, "models-dev-cache.json");
@@ -357,12 +323,6 @@ describe("models.dev capability + limit guardrails", () => {
             limit: { context: 200_000 },
             cost: { input: 0.12, cache_read: 0.012 },
             zdr: true,
-          },
-          // Catalog alias: the public name differs from the row's model id.
-          stable: {
-            id: "release-1",
-            limit: { context: 1_234 },
-            cost: { input: 0.5 },
           },
         },
       },
@@ -404,13 +364,6 @@ describe("models.dev capability + limit guardrails", () => {
       });
       expect(second).not.toBeNull();
       expect(offlineCalls).toBe(0);
-      // Alias index survives the disk-cache round trip: the public `stable`
-      // name still resolves to its row (`release-1`) after a warm read.
-      expect(
-        resolveSystemOneModelCapabilities("openai", "stable", {
-          modelsDev: second,
-        }).contextWindowTokens,
-      ).toBe(1_234);
 
       const expired = await loadModelsDevCapabilities({
         cachePath,
@@ -481,12 +434,14 @@ describe("multi-provider adapters + strict validation", () => {
   it("encodes Gemini Decision 2 via POST /v1beta/decisions with x-goog-api-key", async () => {
     let seenUrl = "";
     let seenBody = "";
-    let seenHeaders = "";
+    let seenHeaders = new Headers();
+    let seenMethod: string | undefined;
     const fetchImpl: FetchLike = async (input, init) => {
       seenUrl = inputUrl(input);
       // SAFETY: service serializes a JSON string body.
       seenBody = init?.body as string;
-      seenHeaders = JSON.stringify(init?.headers);
+      seenHeaders = new Headers(init?.headers);
+      seenMethod = init?.method;
       return okResponse(baseAnswers());
     };
     const out = await consultSystemOneJudgments(
@@ -501,7 +456,8 @@ describe("multi-provider adapters + strict validation", () => {
     );
     expect(out.ok).toBe(true);
     expect(seenUrl).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
-    expect(seenHeaders).toContain("gem-key");
+    expect(seenMethod).toBe("POST");
+    expect(seenHeaders.get("x-goog-api-key")).toBe("gem-key");
     const body = parseJson<{ model: string; state: JsonRecord; questions: JsonRecord }>(seenBody);
     expect(body.model).toBe("gemini-decision-2");
     expect(body.state).toBeDefined();
@@ -623,6 +579,20 @@ describe("multi-provider adapters + strict validation", () => {
     expect(cached?.failure).toBe("invalid");
   });
 
+  it("invalidates the whole chunk when one pool's answers are missing (atomic contract)", async () => {
+    const poolA = makeSystemOnePool({ poolAddress: "PoolAtomicA111111111111111111111111111111" });
+    const poolB = makeSystemOnePool({ poolAddress: "PoolAtomicB111111111111111111111111111111" });
+    const out = await consultSystemOneBatch([poolA, poolB], cloudflareConfig, {
+      fetchImpl: async () => cloudflareResponse(baseAnswers({}, "p0__")),
+    });
+    expect(out.calls).toBe(1);
+    expect(out.results).toHaveLength(2);
+    expect(out.results.every((result) => result.ok === false)).toBe(true);
+    expect(out.results.every((result) => result.failure === "invalid")).toBe(true);
+    expect(out.results.every((result) => result.providerAttempted === true)).toBe(true);
+    expect(new Set(out.results.map((result) => result.requestId)).size).toBe(1);
+  });
+
   it("rejects answer tags that contradict the question type", async () => {
     const badNoulTag = baseAnswers({
       drain_risk: { type: "choice", noul: 0.9 },
@@ -656,13 +626,6 @@ describe("multi-provider adapters + strict validation", () => {
     const caps = resolveSystemOneModelCapabilities("systemone-compat", "acme/custom-decision");
     expect(caps.id).toBe("acme/custom-decision");
     expect(caps.upstreamModelId).toBe("acme/custom-decision");
-
-    // A qualified id whose suffix matches a built-in keeps the configured id
-    // (caps from the built-in profile) instead of silently rewriting it.
-    const qualifiedBuiltIn = resolveSystemOneModelCapabilities("systemone-compat", "acme/jev-1.14");
-    expect(qualifiedBuiltIn.id).toBe("acme/jev-1.14");
-    expect(qualifiedBuiltIn.upstreamModelId).toBe("acme/jev-1.14");
-    expect(qualifiedBuiltIn.inputUsdPerMillion).toBe(0.042);
     let seenModel = "";
     const fetchImpl: FetchLike = async (_input, init) => {
       // SAFETY: service serializes a JSON string body.
@@ -687,6 +650,139 @@ describe("multi-provider adapters + strict validation", () => {
     );
     expect(out.ok).toBe(true);
     expect(seenModel).toBe("acme/custom-decision");
+  });
+
+  it("preserves a qualified model id whose suffix matches a built-in (single + batch)", async () => {
+    const config: SystemOneConfigLike = {
+      systemOneEnabled: true,
+      systemOneProvider: "openrouter",
+      systemOneModel: "acme/jev-1.14",
+      systemOneApiKey: "or-key",
+    };
+    const caps = resolveSystemOneModelCapabilities("openrouter", "acme/jev-1.14");
+    expect(caps.id).toBe("acme/jev-1.14");
+    expect(caps.upstreamModelId).toBe("acme/jev-1.14");
+
+    const seenModels: string[] = [];
+    const chatResponse = (): Response =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ answers: baseAnswers() }) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const single = await consultSystemOneJudgments(makeSystemOnePool(), config, {
+      fetchImpl: async (_input, init) => {
+        // SAFETY: service serializes a JSON string body.
+        seenModels.push(parseJson<{ model: string }>(init?.body as string).model);
+        return chatResponse();
+      },
+    });
+    expect(single.ok).toBe(true);
+    expect(seenModels[0]).toBe("acme/jev-1.14");
+
+    const poolA = makeSystemOnePool({ poolAddress: "PoolCustomA1111111111111111111111111111111" });
+    const poolB = makeSystemOnePool({ poolAddress: "PoolCustomB1111111111111111111111111111111" });
+    const batchConfig: SystemOneConfigLike = {
+      systemOneEnabled: true,
+      systemOneProvider: "typesafe",
+      systemOneModel: "acme/jev-1.14",
+      systemOneBaseUrl: "https://compat.example/v1/systemone",
+      systemOneApiKey: "typesafe-key",
+    };
+    const batch = await consultSystemOneBatch([poolA, poolB], batchConfig, {
+      fetchImpl: async (_input, init) => {
+        // SAFETY: service serializes a JSON string body.
+        const body = parseJson<{
+          model: string;
+          state: { pools: { readonly [key: string]: JsonValue } };
+        }>(init?.body as string);
+        seenModels.push(body.model);
+        const answers: Record<string, JsonValue> = {};
+        for (const prefix of Object.keys(body.state.pools)) {
+          Object.assign(answers, baseAnswers({}, `${prefix}__`));
+        }
+        return okResponse(answers);
+      },
+    });
+    expect(batch.results.every((result) => result.ok)).toBe(true);
+    expect(seenModels[1]).toBe("acme/jev-1.14");
+  });
+
+  it("binds catalog pricing to the resolved endpoint identity", () => {
+    // SAFETY: JSON.parse yields a JSON value graph by definition.
+    const catalog = parseModelsDevCatalog(
+      JSON.parse(
+        JSON.stringify({
+          openrouter: {
+            id: "openrouter",
+            models: {
+              "shared-model": {
+                id: "shared-model",
+                limit: { context: 1_000 },
+                cost: { input: 1, output: 5 },
+              },
+            },
+          },
+        }),
+      ) as JsonValue,
+    );
+    const base = resolveSystemOneModelCapabilities("systemone-compat", "shared-model");
+    const custom = resolveSystemOneModelCapabilities("systemone-compat", "shared-model", {
+      modelsDev: catalog,
+      baseUrl: "https://custom.example/v1/chat/completions",
+    });
+    expect(custom.contextWindowTokens).toBe(base.contextWindowTokens);
+    expect(custom.inputUsdPerMillion).toBe(base.inputUsdPerMillion);
+    expect(custom.pricingSource).not.toBe("models.dev");
+
+    const openrouter = resolveSystemOneModelCapabilities("systemone-compat", "shared-model", {
+      modelsDev: catalog,
+      baseUrl: "https://openrouter.ai/api/v1/chat/completions",
+    });
+    expect(openrouter.contextWindowTokens).toBe(1_000);
+    expect(openrouter.inputUsdPerMillion).toBe(1);
+    expect(openrouter.pricingSource).toBe("models.dev");
+  });
+
+  it("preserves catalog aliases in the on-disk cache", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-models-alias-"));
+    const cachePath = join(dir, "models-dev-cache.json");
+    const catalogBody = {
+      openrouter: {
+        id: "openrouter",
+        models: {
+          stable: {
+            id: "release-1",
+            limit: { context: 4_096 },
+            cost: { input: 0.5 },
+          },
+        },
+      },
+    };
+    try {
+      const fetched = await loadModelsDevCapabilities({
+        cachePath,
+        nowMs: 1_000,
+        fetchImpl: async () =>
+          new Response(JSON.stringify(catalogBody), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      });
+      expect(fetched?.["openrouter::stable"]).toBeDefined();
+      const cached = await loadModelsDevCapabilities({
+        cachePath,
+        nowMs: 2_000,
+        fetchImpl: async () => {
+          throw new Error("cache hit must not fetch");
+        },
+      });
+      expect(cached?.["openrouter::stable"]?.contextWindowTokens).toBe(4_096);
+      expect(cached?.["openrouter::release-1"]?.modelId).toBe("release-1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("resolves explicit provider aliases before model inference and keeps chat query strings", async () => {
@@ -1608,22 +1704,9 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         const dbService = yield* DbService;
         const saveVerdict = dbService.saveSystemOneVerdict;
         const prune = dbService.pruneSystemOneVerdicts;
-        const saveReservation = dbService.saveSystemOneBudgetReservation;
-        const listReservations = dbService.getSystemOneBudgetReservations;
-        if (
-          saveVerdict === undefined ||
-          prune === undefined ||
-          saveReservation === undefined ||
-          listReservations === undefined
-        ) {
-          throw new Error("System One prune/reservation method missing");
+        if (saveVerdict === undefined || prune === undefined) {
+          throw new Error("System One prune method missing");
         }
-        yield* saveReservation({
-          requestId: "old-reservation",
-          reservedAtMs: now - 120 * 86_400_000,
-          estimatedCostUsd: 0.01,
-          loggedAt: now - 120 * 86_400_000,
-        });
         yield* saveVerdict({
           timestamp: now - 120 * 86_400_000,
           cycleId: "old-cycle",
@@ -1644,57 +1727,10 @@ describe("SQLite persistence + prism systemone report E2E", () => {
           threshold: null,
           providerAttempted: true,
         });
-        const pruned = yield* prune(now - 90 * 86_400_000, 2);
-        const reservations = yield* listReservations(0);
-        return { pruned, reservations };
+        return yield* prune(now - 90 * 86_400_000, 2);
       });
       const pruned = await Effect.runPromise(pruneEffect.pipe(Effect.provide(DbLive(dbPath))));
-      expect(pruned.pruned).toBe(1);
-      expect(pruned.reservations).toHaveLength(0);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("systemone budget reservation persistence", () => {
-  it("stores one durable row per request, lists it, and drops proven refusals", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "prism-systemone-reservations-"));
-    const dbPath = join(dir, "prism.db");
-    const db = createDatabase(dbPath);
-    db.close();
-    try {
-      const effect = Effect.gen(function* () {
-        const dbService = yield* DbService;
-        const save = dbService.saveSystemOneBudgetReservation;
-        const list = dbService.getSystemOneBudgetReservations;
-        const drop = dbService.deleteSystemOneBudgetReservation;
-        if (save === undefined || list === undefined || drop === undefined) {
-          throw new Error("System One reservation methods missing from DbApi");
-        }
-        yield* save({
-          requestId: "req-1",
-          reservedAtMs: 1_000,
-          estimatedCostUsd: 0.02,
-          loggedAt: 1_100,
-        });
-        // Idempotent on the request id (a retried write keeps the original).
-        yield* save({
-          requestId: "req-1",
-          reservedAtMs: 2_000,
-          estimatedCostUsd: 0.09,
-          loggedAt: 2_100,
-        });
-        const rows = yield* list(0);
-        yield* drop("req-1");
-        const afterDrop = yield* list(0);
-        return { rows, afterDrop };
-      });
-      const result = await Effect.runPromise(effect.pipe(Effect.provide(DbLive(dbPath))));
-      expect(result.rows).toHaveLength(1);
-      expect(result.rows[0]?.reservedAtMs).toBe(1_000);
-      expect(result.rows[0]?.estimatedCostUsd).toBeCloseTo(0.02, 10);
-      expect(result.afterDrop).toHaveLength(0);
+      expect(pruned).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

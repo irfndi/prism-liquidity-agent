@@ -1030,6 +1030,28 @@ export const DbLive = (dbPath?: string) =>
             return rows.map(rowToPosition);
           }),
 
+        // AX-PERF: the pool kill switches and System One loss-streak input
+        // only need identity + realized USD. Project those three columns
+        // instead of materializing the whole closed ledger (~40 cols/row,
+        // unbounded lifetime history).
+        getClosedPnlObservations: () =>
+          Effect.try({
+            try: () => {
+              const rows = queryAll<DbRow>(
+                db,
+                `SELECT position_id, pool_address, realized_pnl_usd FROM positions
+                 WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC`,
+              );
+              return rows.map((row) => ({
+                positionId: String(row.position_id ?? ""),
+                poolAddress: String(row.pool_address ?? ""),
+                realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+              }));
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
         getClosedPositions: () =>
           Effect.try({
             try: () => {
@@ -2315,13 +2337,6 @@ export const DbLive = (dbPath?: string) =>
               const limit = Number.isFinite(chunkSize)
                 ? Math.max(1, Math.floor(chunkSize ?? 5000))
                 : 5000;
-              // Reservations share the verdict retention window (small table,
-              // one row per paid call); prune before the chunked verdict sweep.
-              runOne(
-                db,
-                `DELETE FROM systemone_budget_reservations WHERE reserved_at_ms < ?`,
-                olderThanMs,
-              );
               let total = 0;
               while (true) {
                 const changes = runOne(
@@ -2341,6 +2356,20 @@ export const DbLive = (dbPath?: string) =>
               }
               return total;
             },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+
+        // Reservations are needed only for restart hydration of the current
+        // day/hour; prune them with the verdict retention cutoff so the
+        // pre-dispatch ledger cannot grow forever.
+        pruneSystemOneBudgetReservations: (olderThanMs) =>
+          Effect.try({
+            try: () =>
+              runOne(
+                db,
+                `DELETE FROM systemone_budget_reservations WHERE reserved_at_ms < ?`,
+                olderThanMs,
+              ),
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 

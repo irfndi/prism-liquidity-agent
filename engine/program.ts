@@ -1061,6 +1061,29 @@ interface PendingSystemOneConsult {
   readonly threshold: number;
 }
 
+/**
+ * The paper stress halve is the only sizing consumer of a fresh verdict.
+ * Deferred batch verdicts arrive after sizing, so a sizing-enabled scan must
+ * consult inline per pool to halve the same cycle; shadow-only scans keep the
+ * deferred one-call batch.
+ */
+function systemOneSizingConsumesFreshVerdicts(config: AppConfig): boolean {
+  return config.paperTrading === true && config.systemOneStressHalveEnabled === true;
+}
+
+/** Enabled AND credentialed: only this target can make a paid consultation. */
+function systemOneTargetReady(config: AppConfig): boolean {
+  return config.systemOneEnabled === true && resolveSystemOneTarget(config).ready;
+}
+
+function createSystemOneBatchQueue(
+  poolCount: number,
+  sizingEnabled: boolean,
+): Map<string, PendingSystemOneConsult> | null {
+  if (sizingEnabled || poolCount <= 1) return null;
+  return new Map<string, PendingSystemOneConsult>();
+}
+
 function logSystemOneShadowVerdict(
   poolAddress: string,
   judgments: SystemOneJudgments,
@@ -1129,9 +1152,15 @@ export interface SystemOneFetchInput {
   readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
 }
 
-/** Single SystemOne consult + cache store under the coarse regime key.
- *  Returns null on transport/parse failure; failed verdicts are negative
- *  cached (short TTL) and NEVER stored as ok:true. */
+/**
+ * Single SystemOne consult + cache store under the coarse regime key.
+ * Transport/response-validation failures return a NON-NULL judgment with
+ * `ok: false`; they are negative-cached with a short TTL and never stored as
+ * `ok: true`. (`null` is reserved for an Effect-level failure.) A
+ * `refreshCachePolicy: "preserve-success"` refresh keeps an unexpired
+ * successful cache entry when the refresh fails instead of replacing it with
+ * the negative entry. Callers must check `ok`, not only for `null`.
+ */
 export function fetchSystemOneVerdict(
   input: SystemOneFetchInput,
 ): Effect.Effect<SystemOneJudgments | null, never> {
@@ -1380,67 +1409,83 @@ function systemOneGateNeedsHydration(state: SystemOneGateHydration): boolean {
   return !state.budgetHydrated || !state.breakerRestored;
 }
 
+/**
+ * Read the persisted budget ledger for restart hydration. Durable
+ * reservations carry the full paid-call cost and are returned FIRST so a
+ * partially written per-pool verdict set can never restore less than was
+ * charged. Returns null when either read fails: fail closed (defer paid
+ * consultations) instead of undercounting spend.
+ */
+function readSystemOneBudgetRows(
+  db: DbApi,
+  sinceMs: number,
+): Effect.Effect<ReadonlyArray<SystemOneBudgetRecord> | null, never> {
+  return Effect.gen(function* () {
+    const getVerdicts = db.getSystemOneVerdicts;
+    if (getVerdicts === undefined) return [];
+    const read = yield* getVerdicts(sinceMs).pipe(
+      Effect.map((rows) => ({ ok: true as const, rows })),
+      Effect.catch((error) => {
+        logger.warn("SystemOne budget hydration failed — paid consultations deferred", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed({ ok: false as const, rows: [] });
+      }),
+    );
+    if (!read.ok) return null;
+    const getReservations = db.getSystemOneBudgetReservations;
+    if (getReservations === undefined) return read.rows;
+    const reservations = yield* getReservations(sinceMs).pipe(
+      Effect.map((rows) => ({ ok: true as const, rows })),
+      Effect.catch((error) => {
+        logger.warn("SystemOne budget reservation read failed — paid consultations deferred", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return Effect.succeed({ ok: false as const, rows: [] });
+      }),
+    );
+    if (!reservations.ok) return null;
+    const reservationRecords: SystemOneBudgetRecord[] = [];
+    for (const row of reservations.rows) {
+      if (row.estimatedCostUsd !== null && !Number.isFinite(row.estimatedCostUsd)) continue;
+      reservationRecords.push({
+        timestamp: row.reservedAtMs,
+        budgetReservedAtMs: row.reservedAtMs,
+        requestId: row.requestId,
+        fromCache: false,
+        providerAttempted: true,
+        estimatedCostUsd: row.estimatedCostUsd,
+        budgetReservation: true,
+      });
+    }
+    return [...reservationRecords, ...read.rows];
+  });
+}
+
+/** No storage I/O for a scan that cannot consult. */
+function hydrateSystemOneIfEnabled(
+  db: DbApi,
+  state: SystemOneGateHydration,
+  enabled: boolean,
+): Effect.Effect<void, never> {
+  if (!enabled || !systemOneGateNeedsHydration(state)) return Effect.void;
+  return hydrateSystemOneGateState(db, state);
+}
+
 function hydrateSystemOneGateState(
   db: DbApi,
   state: SystemOneGateHydration,
 ): Effect.Effect<void, never> {
-  // oxlint-disable-next-line complexity -- ledger + breaker hydration with fail-closed retries.
   return Effect.gen(function* () {
     const nowMs = Date.now();
     if (!state.budgetHydrated) {
-      const getVerdicts = db.getSystemOneVerdicts;
-      if (getVerdicts === undefined) {
+      const hourCutoff = nowMs - 60 * 60_000;
+      const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+      const sinceMs = Math.min(hourCutoff, dayStart);
+      const rows = yield* readSystemOneBudgetRows(db, sinceMs);
+      if (rows !== null) {
+        hydrateSystemOneBudgetFromRecords(rows, nowMs);
         state.budgetHydrated = true;
-      } else {
-        const hourCutoff = nowMs - 60 * 60_000;
-        const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
-        const sinceMs = Math.min(hourCutoff, dayStart);
-        const read = yield* getVerdicts(sinceMs).pipe(
-          Effect.map((rows) => ({ ok: true as const, rows })),
-          Effect.catch((error) => {
-            logger.warn("SystemOne budget hydration failed — paid consultations deferred", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return Effect.succeed({ ok: false as const, rows: [] });
-          }),
-        );
-        if (read.ok) {
-          // Durable reservations carry the full paid-call cost and are read
-          // FIRST so a partially written per-pool verdict set can never
-          // restore less than was charged. A reservation-read failure defers
-          // paid consults (fail closed) instead of undercounting spend.
-          const reservationRecords: SystemOneBudgetRecord[] = [];
-          const getReservations = db.getSystemOneBudgetReservations;
-          if (getReservations !== undefined) {
-            const reservations = yield* getReservations(sinceMs).pipe(
-              Effect.map((rows) => ({ ok: true as const, rows })),
-              Effect.catch((error) => {
-                logger.warn(
-                  "SystemOne budget reservation read failed — paid consultations deferred",
-                  {
-                    error: error instanceof Error ? error.message : String(error),
-                  },
-                );
-                return Effect.succeed({ ok: false as const, rows: [] });
-              }),
-            );
-            if (!reservations.ok) return;
-            for (const row of reservations.rows) {
-              if (row.estimatedCostUsd !== null && !Number.isFinite(row.estimatedCostUsd)) continue;
-              reservationRecords.push({
-                timestamp: row.reservedAtMs,
-                budgetReservedAtMs: row.reservedAtMs,
-                requestId: row.requestId,
-                fromCache: false,
-                providerAttempted: true,
-                estimatedCostUsd: row.estimatedCostUsd,
-                budgetReservation: true,
-              });
-            }
-          }
-          hydrateSystemOneBudgetFromRecords([...reservationRecords, ...read.rows], nowMs);
-          state.budgetHydrated = true;
-        }
       }
     }
     if (!state.breakerRestored) {
@@ -12762,6 +12807,27 @@ export const program = Effect.gen(function* () {
       yield* Effect.forkChild(refresh, { startImmediately: true });
     });
 
+  const pruneSystemOneReservationsIfSupported = (
+    cutoffMs: number,
+    retentionDays: number,
+  ): Effect.Effect<void, never> => {
+    const prune = db.pruneSystemOneBudgetReservations;
+    if (prune === undefined) return Effect.void;
+    return prune(cutoffMs).pipe(
+      Effect.tap((pruned) =>
+        pruned > 0
+          ? Effect.sync(() =>
+              console.info("[systemone-retention] Pruned old System One budget reservations", {
+                pruned,
+                retentionDays,
+              }),
+            )
+          : Effect.void,
+      ),
+      Effect.catch(() => Effect.void),
+    );
+  };
+
   // Daily retention block shared by finalizing cycles and the empty-scan
   // early return. Prunes expired memories, both snapshot tables (Meteora +
   // isolated Raydium), and old audit rows at most once per day.
@@ -12814,6 +12880,7 @@ export const program = Effect.gen(function* () {
             retentionDays: systemOneRetentionDays,
           });
         }
+        yield* pruneSystemOneReservationsIfSupported(systemOneCutoff, systemOneRetentionDays);
       }
     });
 
@@ -12837,10 +12904,9 @@ export const program = Effect.gen(function* () {
   const reserveSystemOneBudget = (notice: SystemOneBudgetReservationNotice): Promise<void> => {
     const save = db.saveSystemOneBudgetReservation;
     if (save === undefined) return Promise.resolve();
-    return Effect.runPromise(save({ ...notice, loggedAt: Date.now() })).then(
-      () => undefined,
-      () => undefined,
-    );
+    // A failed write rejects so the service defers the paid call instead of
+    // dispatching spend it cannot restore after a restart.
+    return Effect.runPromise(save({ ...notice, loggedAt: Date.now() })).then(() => undefined);
   };
   const discardSystemOneBudgetReservation = (requestId: string): Promise<void> => {
     const drop = db.deleteSystemOneBudgetReservation;
@@ -12974,24 +13040,41 @@ export const program = Effect.gen(function* () {
   /** Once-per-cycle closed-ledger snapshot for the PnL guards (fail-open read). */
   function readClosedLedgerForCycle(): Effect.Effect<
     {
-      readonly rows: Effect.Success<ReturnType<typeof db.getClosedPositions>>;
+      readonly rows: ReadonlyArray<PoolPnlObservation>;
       readonly available: boolean;
     },
     never
   > {
-    // AX-PERF: the full closed ledger (unbounded history, ~40 cols/row) is
-    // fetched only for the pool-local PnL kill switches and the System One
-    // measured loss-streak input, which genuinely need per-pool history. The
-    // rolling halt reads its newest-window realizations directly in SQL
-    // (getRecentClosedRealizations). A read failure fails open here (and
-    // marks the streak unavailable/unknown); it must not prevent existing
-    // positions from reaching EXIT evaluation.
-    const needsClosedLedger =
+    // AX-PERF: the pool-local PnL kill switches and the System One measured
+    // loss-streak input only need identity + realized USD, so read the
+    // projected columns instead of the full closed ledger (~40 cols/row,
+    // unbounded history). The rolling halt reads its newest window directly
+    // in SQL (getRecentClosedRealizations). System One-only scans skip the
+    // read entirely when the target is not ready (missing credentials) —
+    // an uncredentialed shadow consult cannot use the streak. A read failure
+    // fails open here (and marks the streak unavailable/unknown); it must
+    // not prevent existing positions from reaching EXIT evaluation.
+    const killSwitchNeedsLedger =
       (config.poolPnlKillSwitchEnabled ?? false) ||
-      (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0 ||
-      config.systemOneEnabled === true;
-    if (!needsClosedLedger) return Effect.succeed({ rows: [], available: false });
-    return db.getClosedPositions().pipe(
+      (config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
+    const systemOneNeedsLedger = systemOneTargetReady(config);
+    if (!killSwitchNeedsLedger && !systemOneNeedsLedger) {
+      return Effect.succeed({ rows: [], available: false });
+    }
+    const projected = db.getClosedPnlObservations;
+    const read =
+      projected === undefined
+        ? db.getClosedPositions().pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                positionId: row.positionId,
+                poolAddress: row.poolAddress,
+                realizedPnlUsd: row.realizedPnlUsd,
+              })),
+            ),
+          )
+        : projected();
+    return read.pipe(
       Effect.map((rows) => ({ rows, available: true })),
       Effect.catch(() => Effect.succeed({ rows: [], available: false })),
     );
@@ -13102,7 +13185,7 @@ export const program = Effect.gen(function* () {
   // id is included in the reason so an expired cooldown is not repeatedly
   // re-armed from the exact same stale ledger observation.
   function runPoolPnlKillSwitch(
-    closedPositionsForCycle: Effect.Success<ReturnType<typeof db.getClosedPositions>>,
+    closedPositionsForCycle: ReadonlyArray<PoolPnlObservation>,
   ): Effect.Effect<void, never> {
     return Effect.gen(function* () {
       if (config.poolPnlKillSwitchEnabled ?? false) {
@@ -13675,20 +13758,16 @@ export const program = Effect.gen(function* () {
         heldPools: heldPoolAddresses.size,
       });
     };
-    // oxlint-disable-next-line complexity -- per-pool scan loop with budget/sizing gates.
     return Effect.gen(function* () {
       let budgetSkipped = 0;
       // Single-pool scans keep the immediate consult (same-cycle soft gate);
       // multi-pool scans batch eligible cache misses at the scan boundary.
-      // The paper stress halve is the only sizing consumer: deferred batch
-      // verdicts arrive AFTER sizing, so a sizing-enabled scan must consult
-      // inline per pool to halve the same cycle.
-      const systemOneSizingEnabled =
-        config.paperTrading === true && config.systemOneStressHalveEnabled === true;
-      systemOneBatchQueue =
-        poolsToScan.length > 1 && !systemOneSizingEnabled
-          ? new Map<string, PendingSystemOneConsult>()
-          : null;
+      // Deferred batch verdicts arrive AFTER sizing; a sizing-enabled scan
+      // must consult inline per pool so the halve applies the same cycle.
+      systemOneBatchQueue = createSystemOneBatchQueue(
+        poolsToScan.length,
+        systemOneSizingConsumesFreshVerdicts(config),
+      );
       const candidatePoolAddresses = poolsToScan.filter(
         (poolAddress) => !heldPoolAddresses.has(poolAddress),
       );
@@ -14037,9 +14116,9 @@ export const program = Effect.gen(function* () {
         if (entry.scanCount < scanCount - 1) poolFeeAprByAddress.delete(addr);
       }
       assessCycleHerding();
-      if (systemOneGateNeedsHydration(systemOneGateHydration)) {
-        yield* hydrateSystemOneGateState(db, systemOneGateHydration);
-      }
+      // Disabled/unready System One does no storage I/O: a scan that cannot
+      // consult must not depend on the verdict ledger or breaker metadata.
+      yield* hydrateSystemOneIfEnabled(db, systemOneGateHydration, systemOneTargetReady(config));
       systemOneCycleEnteredPositions.clear();
       const closedLedgerForCycle = yield* readClosedLedgerForCycle();
       const closedPositionsForCycle = closedLedgerForCycle.rows;
@@ -22059,7 +22138,14 @@ export const program = Effect.gen(function* () {
                 minSizeUsd: entrySizeFloorUsd,
                 checkExpectedProfit,
               });
-              yield* persistSystemOneGateStateIfReady();
+              // Only a path that actually attempted a consultation may write
+              // breaker metadata; a cache-only sizing pass did no provider I/O.
+              if (
+                enterSize !== null &&
+                (enterSize.consultedFresh || enterSize.failedRefreshJudgments !== null)
+              ) {
+                yield* persistSystemOneGateStateIfReady();
+              }
               if (enterSize === null) return true;
               const systemOneThreshold = config.systemOneStressHalveThreshold ?? 0.35;
               if (enterSize.failedRefreshJudgments !== null) {

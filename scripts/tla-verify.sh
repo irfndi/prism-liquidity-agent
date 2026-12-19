@@ -6,7 +6,10 @@
 # multi-position caps/exposure/cooldown/EXIT precedence), Proposals (queue
 # transitions/expiry/replace/queue-full/structural gates/mode application),
 # Cooldown (OOR escalation, fee-density band, breaker/kill-switch horizon
-# merge, cooldown ENTER-only blocking), the EXIT/HOLD/ROTATE policy model,
+# merge, cooldown ENTER-only blocking, failed-ledger-read ENTER gate),
+# SystemOneBudget (atomic check+reserve and local-refusal rollback),
+# SettlementLedger (failed ledger read creates no orphan job), the
+# EXIT/HOLD/ROTATE policy model,
 # the RPC retry/circuit-breaker model, the TA-exhaustion gate model (incl.
 # the minimum-hold-floor control), the tx-history backfill watermark model,
 # the anchor-relative redistribution (Reshape) model, the stale-position-read
@@ -164,6 +167,14 @@ run_must_fail Cooldown.tla CooldownDensityBandBuggy.cfg "buggy cooldown density 
 run_must_fail Cooldown.tla CooldownHorizonBuggy.cfg "buggy cooldown horizon merge" HorizonMergeIsMax
 run_must_fail Cooldown.tla CooldownEnterBuggy.cfg "buggy cooldown ENTER block" CooldownBlocksEnter
 run_must_fail Cooldown.tla CooldownExitBuggy.cfg "buggy cooldown EXIT block" CooldownNeverBlocksExit
+run_must_pass Cooldown.tla CooldownLedgerFixed.cfg "CooldownLedgerFixed (failed closed-ledger read blocks ENTER, EXIT independent)"
+run_must_fail Cooldown.tla CooldownLedgerBuggy.cfg "buggy cooldown ledger read fallback" UnreadableLedgerBlocksEnter
+
+run_must_pass SystemOneBudget.tla SystemOneBudgetFixed.cfg "SystemOneBudgetFixed (atomic check+reserve, local-refusal rollback)"
+run_must_fail SystemOneBudget.tla SystemOneBudgetBuggy.cfg "buggy System One split check/reserve" BudgetCapRespected
+
+run_must_pass SettlementLedger.tla SettlementLedgerFixed.cfg "SettlementLedgerFixed (failed ledger read creates no orphan job, readable empty ledger permits)"
+run_must_fail SettlementLedger.tla SettlementLedgerBuggy.cfg "buggy settlement ledger fallback" NoJobOnUnreadableLedger
 
 # Registry completeness: every .cfg under native/tla/ must be registered and
 # executed above. An unregistered config would silently drop a model or a

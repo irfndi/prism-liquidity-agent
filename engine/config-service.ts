@@ -2561,6 +2561,31 @@ function systemOneMissingCredentials(
 }
 
 /**
+ * Warn against the EFFECTIVE System One target after every override layer
+ * (environment + DB sidecar) has been applied. A DB-only provider selection
+ * must not produce a stale Cloudflare warning, and a DB-only enable must not
+ * skip the warning entirely.
+ */
+export function warnMissingSystemOneCredentials(cfg: AppConfig): void {
+  if (!cfg.systemOneEnabled) return;
+  const missing = systemOneMissingCredentials(
+    cfg.systemOneProvider ?? "cloudflare-workers-ai",
+    cfg.systemOneModel ?? "",
+    (cfg.systemOneBaseUrl ?? "").trim(),
+    (cfg.cloudflareAccountId ?? "").trim(),
+    (cfg.cloudflareApiToken ?? "").trim(),
+    (cfg.systemOneApiKey ?? "").trim(),
+    (cfg.geminiApiKey ?? "").trim(),
+  );
+  if (missing.length === 0) return;
+  recordConfigWarning(
+    "SYSTEMONE_ENABLED",
+    "true",
+    `skipped (missing credentials: ${missing.join(", ")})`,
+  );
+}
+
+/**
  * Load the System One shadow-consult settings. Default OFF: shadow-only.
  * Provider defaults to cloudflare-workers-ai (Clef-2); credentials are
  * provider-specific and missing ones only warn (fail-open; zero network).
@@ -2742,7 +2767,6 @@ function assertHedgeShadowPaperOnly(
   );
 }
 
-// oxlint-disable-next-line complexity -- one branch per config key; splitting hides the layered precedence.
 const loadConfig = Effect.gen(function* () {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
@@ -4981,24 +5005,7 @@ const loadConfig = Effect.gen(function* () {
   const resolved = applyDbOverridesIfPresent(cfg, isTest);
   // Credentials are checked against the EFFECTIVE target (after the sidecar),
   // so a DB-selected provider is neither falsely warned nor skipped.
-  if (resolved.systemOneEnabled) {
-    const missing = systemOneMissingCredentials(
-      resolved.systemOneProvider ?? "cloudflare-workers-ai",
-      resolved.systemOneModel ?? "",
-      (resolved.systemOneBaseUrl ?? "").trim(),
-      (resolved.cloudflareAccountId ?? "").trim(),
-      (resolved.cloudflareApiToken ?? "").trim(),
-      (resolved.systemOneApiKey ?? "").trim(),
-      (resolved.geminiApiKey ?? "").trim(),
-    );
-    if (missing.length > 0) {
-      recordConfigWarning(
-        "SYSTEMONE_ENABLED",
-        "true",
-        `skipped (missing credentials: ${missing.join(", ")})`,
-      );
-    }
-  }
+  warnMissingSystemOneCredentials(resolved);
   return resolved;
 });
 

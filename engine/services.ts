@@ -1521,6 +1521,20 @@ export interface DbApi {
         }
       | undefined;
   }) => Effect.Effect<void, Error>;
+  /**
+   * Projected closed-position PnL observations (position id, pool, realized
+   * USD only) ordered newest-first. Bounded read for the pool kill switches
+   * and System One loss-streak input; callers fall back to getClosedPositions
+   * when an older layer lacks it.
+   */
+  readonly getClosedPnlObservations?: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly positionId: string;
+      readonly poolAddress: string;
+      readonly realizedPnlUsd: number | null;
+    }>,
+    Error
+  >;
   readonly getClosedPositions: () => Effect.Effect<
     ReadonlyArray<{
       positionId: string;
@@ -1877,6 +1891,8 @@ export interface DbApi {
     olderThanMs: number,
     chunkSize?: number,
   ) => Effect.Effect<number, Error>;
+  /** Retention pruning for durable System One budget reservations. */
+  readonly pruneSystemOneBudgetReservations?: (olderThanMs: number) => Effect.Effect<number, Error>;
   /** Verdict rows since a cutoff, oldest first (report/status consumers). */
   readonly getSystemOneVerdicts?: (
     sinceMs: number,

@@ -607,6 +607,9 @@ async function executeTransport(input: ExecuteTransportInput): Promise<ExecuteTr
       headers: input.envelope.headers,
       signal: controller.signal,
       body: input.envelope.bodyText,
+      // Never follow a redirect with provider credentials attached (Gemini
+      // carries the key in x-goog-api-key, separate from Authorization).
+      redirect: "error",
     });
     const statusFailure = failureForStatus(response.status);
     if (statusFailure !== null) {
@@ -649,7 +652,9 @@ export interface SystemOneConsultOptions {
   /**
    * Durable budget-reservation sink, awaited before the paid provider call.
    * A crash/verdict-write failure after this point still restores spent
-   * budget on the next start. Fail-open (trading never blocks on the ledger).
+   * budget on the next start. When a sink is configured and cannot record
+   * the reservation, the call is deferred (budget-blocked) rather than
+   * dispatched with unrecorded spend; trading itself never blocks.
    */
   readonly reserveBudget?:
     | ((notice: SystemOneBudgetReservationNotice) => void | Promise<void>)
@@ -658,14 +663,17 @@ export interface SystemOneConsultOptions {
   readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
 }
 
+/** Returns false when a configured durable sink failed to record the cost. */
 async function recordBudgetReservation(
   options: SystemOneConsultOptions,
   notice: SystemOneBudgetReservationNotice,
-): Promise<void> {
+): Promise<boolean> {
+  if (options.reserveBudget === undefined) return true;
   try {
-    await options.reserveBudget?.(notice);
+    await options.reserveBudget(notice);
+    return true;
   } catch {
-    // Durable metering is best-effort; the in-memory gate still counts it.
+    return false;
   }
 }
 
@@ -833,11 +841,16 @@ export async function consultSystemOneJudgments(
   const budget = tryConsumeCallBudget(config, nowMs, envelope.estimatedCostUsd);
   if (!budget.allowed) return budgetBlockedJudgments();
   const requestId = randomUUID();
-  await recordBudgetReservation(options, {
+  const reserved = await recordBudgetReservation(options, {
     requestId,
     reservedAtMs: nowMs,
     estimatedCostUsd: budget.reservedCostUsd,
   });
+  if (!reserved) {
+    // No durable record of the spend: defer instead of dispatching blind.
+    releaseSystemOneBudgetReservation({ nowMs, estimatedCostUsd: budget.reservedCostUsd });
+    return budgetBlockedJudgments();
+  }
   const outcome = await executeTransport({
     envelope,
     fetchImpl: fetchImplFor(options),
@@ -927,13 +940,20 @@ function chunkPoolsForBatch(
   }
   const chunks: SystemOneBatchChunk[] = [];
   const limitFailedIndices: number[] = [];
-  const poolsAt = (indices: ReadonlyArray<number>): SystemOnePoolState[] => {
-    const out: SystemOnePoolState[] = [];
-    for (const poolIndex of indices) {
-      const pool = pools[poolIndex];
-      if (pool !== undefined) out.push(pool);
+  const range = (start: number, end: number): number[] => {
+    const out: number[] = [];
+    for (let index = start; index <= end; index++) {
+      if (pools[index] !== undefined) out.push(index);
     }
     return out;
+  };
+  const payloadFor = (indices: ReadonlyArray<number>): JsonValue => {
+    const selected: SystemOnePoolState[] = [];
+    for (const poolIndex of indices) {
+      const pool = pools[poolIndex];
+      if (pool !== undefined) selected.push(pool);
+    }
+    return buildSystemOneBatchRequest(selected, model, generatedAtMs);
   };
   const envelopeFor = (indices: ReadonlyArray<number>, payload: JsonValue) =>
     buildSystemOneEnvelope({
@@ -943,55 +963,46 @@ function chunkPoolsForBatch(
       questionCount: indices.length * questionsPerPool,
     });
   const fits = (indices: ReadonlyArray<number>, payload: JsonValue): boolean => {
-    const envelope = envelopeFor(indices, payload);
-    return (
-      indices.length * questionsPerPool <= caps.maxQuestionsPerCall &&
-      envelope.estimatedInputTokens <= caps.contextWindowTokens
-    );
+    if (indices.length * questionsPerPool > caps.maxQuestionsPerCall) return false;
+    return envelopeFor(indices, payload).estimatedInputTokens <= caps.contextWindowTokens;
   };
-  let current: number[] = [];
-  let currentPayload: JsonValue | null = null;
-  let currentTokens = 0;
-  const flush = (): void => {
-    if (current.length === 0 || currentPayload === null) return;
-    chunks.push({
-      poolIndices: [...current],
-      payload: currentPayload,
-      estimatedTokens: currentTokens,
-      questionCount: current.length * questionsPerPool,
-    });
-    current = [];
-    currentPayload = null;
-    currentTokens = 0;
-  };
-  for (let index = 0; index < pools.length; index++) {
-    const pool = pools[index];
-    if (pool === undefined) continue;
-    const singlePayload = buildSystemOneBatchRequest([pool], model, generatedAtMs);
-    if (!fits([index], singlePayload)) {
-      limitFailedIndices.push(index);
+  // Greedy packing, but find each chunk's maximum prefix with a binary
+  // search instead of rebuilding and measuring every growing prefix
+  // (quadratic in a 600-pool chunk). `fits` is monotone: adding a pool can
+  // only add questions and body bytes. The accepted range is serialized
+  // once more below, so the final envelope limit check is unchanged.
+  let start = 0;
+  while (start < pools.length) {
+    const single = range(start, start);
+    const singlePayload = payloadFor(single);
+    if (single.length === 0 || !fits(single, singlePayload)) {
+      limitFailedIndices.push(start);
+      start += 1;
       continue;
     }
-    if (current.length > 0) {
-      const candidateIndices = [...current, index];
-      const candidatePayload = buildSystemOneBatchRequest(
-        poolsAt(candidateIndices),
-        model,
-        generatedAtMs,
-      );
-      if (fits(candidateIndices, candidatePayload)) {
-        current = candidateIndices;
-        currentPayload = candidatePayload;
-        currentTokens = envelopeFor(candidateIndices, candidatePayload).estimatedInputTokens;
-        continue;
+    let low = start;
+    let high = pools.length - 1;
+    let best = start;
+    while (low <= high) {
+      const mid = low + Math.floor((high - low) / 2);
+      const candidate = range(start, mid);
+      if (candidate.length > 0 && fits(candidate, payloadFor(candidate))) {
+        best = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
       }
-      flush();
     }
-    current = [index];
-    currentPayload = singlePayload;
-    currentTokens = envelopeFor([index], singlePayload).estimatedInputTokens;
+    const indices = range(start, best);
+    const payload = best === start ? singlePayload : payloadFor(indices);
+    chunks.push({
+      poolIndices: indices,
+      payload,
+      estimatedTokens: envelopeFor(indices, payload).estimatedInputTokens,
+      questionCount: indices.length * questionsPerPool,
+    });
+    start = best + 1;
   }
-  flush();
   return { chunks, limitFailedIndices };
 }
 
@@ -1072,11 +1083,21 @@ export async function consultSystemOneBatch(
       continue;
     }
     const requestId = randomUUID();
-    await recordBudgetReservation(options, {
+    const reserved = await recordBudgetReservation(options, {
       requestId,
       reservedAtMs: dispatchAtMs,
       estimatedCostUsd: budget.reservedCostUsd ?? envelope.estimatedCostUsd,
     });
+    if (!reserved) {
+      releaseSystemOneBudgetReservation({
+        nowMs: dispatchAtMs,
+        estimatedCostUsd: budget.reservedCostUsd,
+      });
+      for (const poolIndex of chunk.poolIndices) {
+        results[poolIndex] = budgetBlockedJudgments();
+      }
+      continue;
+    }
     const outcome = await executeTransport({
       envelope,
       fetchImpl: fetchImplFor(options),
@@ -1114,6 +1135,12 @@ export async function consultSystemOneBatch(
       for (const poolIndex of chunk.poolIndices) results[poolIndex] = failed;
       continue;
     }
+    // Chunk verdicts are deliberately ATOMIC: one shared provider response
+    // is one billable unit, and a malformed/missing pool answer invalidates
+    // the whole chunk so a partial parse can never cache ok:true for a pool
+    // the model did not actually answer. The cost is still charged once
+    // (requestAttribution), and every pool in the chunk gets the same
+    // negative verdict for the same attempt.
     let chunkOk = true;
     const chunkResults: SystemOneJudgments[] = [];
     for (let position = 0; position < chunk.poolIndices.length; position++) {

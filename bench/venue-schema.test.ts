@@ -59,7 +59,7 @@ function expectVenueColumns(db: Database): void {
 }
 
 describe("venue-neutral position/pool schema (migration v42)", () => {
-  it("fresh database has the v42 columns and records migrations through 48", () => {
+  it("fresh database has the v42 columns and records migrations through 47", () => {
     const db = createDatabase(":memory:");
     try {
       expectVenueColumns(db);

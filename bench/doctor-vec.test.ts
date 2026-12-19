@@ -166,18 +166,6 @@ describe("doctor system-one check", () => {
     expect(result.status).toBe("pass");
   });
 
-  it("warns when a credentialed endpoint fails the transport check", () => {
-    const result = checkSystemOne({
-      SYSTEMONE_ENABLED: "true",
-      SYSTEMONE_PROVIDER: "gemini-decisions",
-      SYSTEMONE_MODEL: "gemini-decision-2",
-      SYSTEMONE_BASE_URL: "http://gemini.example.com",
-      GEMINI_API_KEY: "gem-key",
-    });
-    expect(result.status).toBe("warn");
-    expect(result.message).toContain("transport check");
-  });
-
   it("uses the effective runtime configuration selected by the DB sidecar", () => {
     const env = { SYSTEMONE_ENABLED: "true", GEMINI_API_KEY: "gem-key" };
     const result = checkSystemOne(env, {
@@ -195,6 +183,27 @@ describe("doctor system-one check", () => {
     });
     expect(result.status).toBe("pass");
     expect(result.message).toContain("gemini-decisions");
+  });
+
+  it("warns when a credentialed endpoint fails the service transport check", () => {
+    const insecure = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      SYSTEMONE_PROVIDER: "gemini-decisions",
+      SYSTEMONE_MODEL: "gemini-decision-2",
+      SYSTEMONE_BASE_URL: "http://example.com",
+      GEMINI_API_KEY: "gem-key",
+    });
+    expect(insecure.status).toBe("warn");
+    expect(insecure.message).toContain("transport check");
+
+    const secure = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      SYSTEMONE_PROVIDER: "gemini-decisions",
+      SYSTEMONE_MODEL: "gemini-decision-2",
+      SYSTEMONE_BASE_URL: "https://example.com",
+      GEMINI_API_KEY: "gem-key",
+    });
+    expect(secure.status).toBe("pass");
   });
 });
 

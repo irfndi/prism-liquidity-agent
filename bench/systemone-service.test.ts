@@ -1,7 +1,6 @@
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  buildSystemOneEnvelope,
   consultSystemOneJudgments,
   SYSTEMONE_DISABLED,
   resolveSystemOneCredentials,
@@ -9,14 +8,25 @@ import {
   type SystemOneConfigLike,
   type SystemOnePoolState,
 } from "../engine/systemone-service.js";
-import { resolveSystemOneModelCapabilities } from "../engine/systemone-models.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 import {
+  checkSystemOneCallBudget,
   resetSystemOneGateForTest,
   resetSystemOneVerdictCacheForTest,
 } from "../engine/systemone-gate.js";
+import { isolateSystemOneEnv } from "./helpers.js";
+
+let restoreSystemOneEnv: (() => void) | undefined;
 
 beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
+  resetSystemOneGateForTest();
+  resetSystemOneVerdictCacheForTest();
+});
+
+afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
   resetSystemOneGateForTest();
   resetSystemOneVerdictCacheForTest();
 });
@@ -170,6 +180,145 @@ describe("consultSystemOneJudgments", () => {
     expect(out).toEqual(SYSTEMONE_DISABLED);
   });
 
+  it("records the durable budget reservation before transport and drops it on a local refusal", async () => {
+    const events: string[] = [];
+    const out = await consultSystemOneJudgments(pool, config, {
+      reserveBudget: (notice) => {
+        events.push(`reserve:${notice.requestId}`);
+      },
+      releaseBudgetReservation: (requestId) => {
+        events.push(`release:${requestId}`);
+      },
+      fetchImpl: async () => {
+        events.push("fetch");
+        return jsonResponse(200, {
+          success: true,
+          result: { model: "clef-2", answers: fullAnswers() },
+        });
+      },
+    });
+    expect(out.ok).toBe(true);
+    expect(events[0]?.startsWith("reserve:")).toBe(true);
+    expect(events[1]).toBe("fetch");
+
+    const refusedEvents: string[] = [];
+    const refused = await consultSystemOneJudgments(
+      pool,
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "openrouter",
+        systemOneModel: "gpt-6-luna",
+        systemOneBaseUrl: "http://remote.example/v1/chat/completions",
+        systemOneApiKey: "secret",
+      },
+      {
+        reserveBudget: (notice) => {
+          refusedEvents.push(`reserve:${notice.requestId}`);
+        },
+        releaseBudgetReservation: (requestId) => {
+          refusedEvents.push(`release:${requestId}`);
+        },
+        fetchImpl: async () => {
+          refusedEvents.push("fetch");
+          return new Response("{}", { status: 200 });
+        },
+      },
+    );
+    expect(refused.providerAttempted).toBe(false);
+    expect(refused.failure).toBe("insecure_url");
+    expect(refusedEvents[0]?.startsWith("reserve:")).toBe(true);
+    expect(refusedEvents[1]?.startsWith("release:")).toBe(true);
+    expect(refusedEvents).not.toContain("fetch");
+  });
+
+  it("defers a paid call when the durable reservation write fails", async () => {
+    let calls = 0;
+    const out = await consultSystemOneJudgments(pool, config, {
+      reserveBudget: () => {
+        throw new Error("budget ledger unavailable");
+      },
+      fetchImpl: async () => {
+        calls += 1;
+        return jsonResponse(200, {
+          success: true,
+          result: { model: "clef-2", answers: fullAnswers() },
+        });
+      },
+    });
+    expect(out.ok).toBe(false);
+    expect(out.failure).toBe("budget");
+    expect(out.providerAttempted).toBe(false);
+    expect(calls).toBe(0);
+    // The in-memory reservation is released: the next call is not charged.
+    expect(checkSystemOneCallBudget({ dailyBudgetUsd: 5 }).callsThisHour).toBe(0);
+  });
+
+  it("passes redirect:'error' so credentials never follow a redirect", async () => {
+    let redirectMode: RequestRedirect | undefined;
+    const out = await consultSystemOneJudgments(pool, config, {
+      fetchImpl: async (_input, init) => {
+        redirectMode = init?.redirect;
+        throw new TypeError("redirect blocked");
+      },
+    });
+    expect(redirectMode).toBe("error");
+    expect(out.ok).toBe(false);
+    expect(out.failure).toBe("error");
+    expect(out.providerAttempted).toBe(true);
+  });
+
+  it("does not price a local built-in model as free on a hosted endpoint", async () => {
+    const hostedConfig: SystemOneConfigLike = {
+      systemOneEnabled: true,
+      systemOneProvider: "systemone-compat",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
+      systemOneApiKey: "hosted-key",
+    };
+    let calls = 0;
+    const chatResponse = (): Response =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ answers: fullAnswers() }) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const blocked = await consultSystemOneJudgments(pool, hostedConfig, {
+      fetchImpl: async () => {
+        calls += 1;
+        return chatResponse();
+      },
+    });
+    expect(blocked.failure).toBe("budget");
+    expect(blocked.providerAttempted).toBe(false);
+    expect(calls).toBe(0);
+
+    resetSystemOneGateForTest();
+    const optedOut = await consultSystemOneJudgments(
+      pool,
+      { ...hostedConfig, systemOneDailyBudgetUsd: 0 },
+      {
+        fetchImpl: async () => {
+          calls += 1;
+          return chatResponse();
+        },
+      },
+    );
+    expect(optedOut.ok).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it("requires a key for a hosted endpoint even when the model profile is local", () => {
+    const target = resolveSystemOneTarget({
+      systemOneEnabled: true,
+      systemOneProvider: "systemone-compat",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
+    });
+    expect(target.ready).toBe(false);
+    expect(target.missingCredentials).toContain("SYSTEMONE_API_KEY");
+  });
+
   it("posts Clef-2 REST shape to the account-scoped URL and unwraps result", async () => {
     let seenUrl = "";
     let seenBody = "";
@@ -289,117 +438,6 @@ describe("consultSystemOneJudgments", () => {
     expect(out.ok).toBe(false);
     expect(out.failure).toBe("timeout");
     expect(Date.now() - startedAt).toBeLessThan(5_000);
-  });
-});
-
-describe("System One endpoint pricing + durable reservation order", () => {
-  const pool: SystemOnePoolState = {
-    poolAddress: "pool",
-    tokenXSymbol: "SOL",
-    tokenYSymbol: "USDC",
-    tvlUsd: 100000,
-    volume24hUsd: 50000,
-    fees24hUsd: 100,
-    statsSource: "datapi",
-    volumeAuthenticityKnown: true,
-    feeIlRatioKnown: true,
-    binUtilizationKnown: true,
-    feeIlRatio: 2,
-    volumeAuthenticity: 0.9,
-    binUtilization: 0.5,
-    volatilityStddev: 1.5,
-    netDriftBins: 2,
-    activeBinId: 100,
-    binStep: 20,
-  };
-
-  it("does not apply local-model free pricing to a hosted endpoint", () => {
-    const hosted = resolveSystemOneTarget({
-      systemOneEnabled: true,
-      systemOneProvider: "systemone-compat",
-      systemOneModel: "nemotron-3.5-decision",
-      systemOneApiKey: "key",
-      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
-    });
-    expect(hosted.missingCredentials).toEqual([]);
-    const caps = resolveSystemOneModelCapabilities(hosted.providerIdentity, hosted.model, {
-      baseUrl: hosted.baseUrl,
-    });
-    const envelope = buildSystemOneEnvelope({
-      target: hosted,
-      caps,
-      contractPayload: { probe: true },
-      questionCount: 1,
-    });
-    expect(envelope.estimatedCostUsd).toBeNull();
-
-    const keylessHosted = resolveSystemOneTarget({
-      systemOneEnabled: true,
-      systemOneProvider: "systemone-compat",
-      systemOneModel: "nemotron-3.5-decision",
-      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
-    });
-    expect(keylessHosted.missingCredentials).toContain("SYSTEMONE_API_KEY");
-
-    const local = resolveSystemOneTarget({
-      systemOneEnabled: true,
-      systemOneProvider: "ollama",
-      systemOneModel: "nemotron-3.5-decision",
-      systemOneBaseUrl: "http://127.0.0.1:11434/v1/chat/completions",
-    });
-    expect(local.missingCredentials).toEqual([]);
-  });
-
-  it("reserves durable budget before transport and releases proven local refusals", async () => {
-    const events: string[] = [];
-    const out = await consultSystemOneJudgments(
-      pool,
-      {
-        systemOneEnabled: true,
-        cloudflareAccountId: "acct",
-        cloudflareApiToken: "key",
-      },
-      {
-        fetchImpl: async () => {
-          events.push("fetch");
-          return jsonResponse(200, { model: "clef-2", answers: fullAnswers() });
-        },
-        reserveBudget: (notice) => {
-          events.push(`reserve:${notice.requestId.length > 0 ? "id" : "missing"}`);
-        },
-        releaseBudgetReservation: () => {
-          events.push("release");
-        },
-      },
-    );
-    expect(out.ok).toBe(true);
-    expect(events).toEqual(["reserve:id", "fetch"]);
-
-    events.length = 0;
-    const refused = await consultSystemOneJudgments(
-      pool,
-      {
-        systemOneEnabled: true,
-        systemOneProvider: "systemone-compat",
-        systemOneModel: "jev-1.14",
-        systemOneApiKey: "key",
-        systemOneBaseUrl: "http://remote.example/v1/chat/completions",
-      },
-      {
-        fetchImpl: async () => {
-          events.push("fetch");
-          throw new Error("must not fetch a rejected transport");
-        },
-        reserveBudget: () => {
-          events.push("reserve");
-        },
-        releaseBudgetReservation: () => {
-          events.push("release");
-        },
-      },
-    );
-    expect(refused.failure).toBe("insecure_url");
-    expect(events).toEqual(["reserve", "release"]);
   });
 });
 
