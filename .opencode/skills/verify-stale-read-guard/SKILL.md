@@ -171,7 +171,7 @@ exactly their named invariant violated.
 | `bench/support-range-program.test.ts` | support-range timebox during a pool-read outage settles at cost basis (`price: null`, `markInvalid`, no cached-mark PnL) |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `5a36d7e3`.
+Last confirmed in sync at commit: `a83c6fc6`.
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead` guards in
