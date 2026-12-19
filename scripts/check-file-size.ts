@@ -59,7 +59,6 @@ export const HEADROOM_LINES = 400;
 export const FILE_CAPS: ReadonlyMap<string, number> = new Map([
   // ── Phase 1-4 targets (temporary +400 headroom on program/db) ─────────────
   ["engine/program.ts", 25590 + HEADROOM_LINES],
-  ["engine/adapter-service.ts", 9297],
   ["engine/config-service.ts", 4488],
   ["engine/db-service.ts", 4227 + HEADROOM_LINES],
   // ── Declining allowlist: exact current size, shrink only ──────────────────

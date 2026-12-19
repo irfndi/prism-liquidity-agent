@@ -1,0 +1,1191 @@
+import {
+  ComputeBudgetProgram,
+  Connection,
+  Keypair,
+  PACKET_DATA_SIZE,
+  PublicKey,
+  Transaction,
+  type TransactionInstruction,
+} from "@solana/web3.js";
+import { Effect } from "effect";
+import bs58 from "bs58";
+import { parseRpcPoolUrls, type AppConfig } from "../../config-service.js";
+import type { DbApi } from "../../services.js";
+import { createLogger } from "../../logger.js";
+import { BoundedTtlMap } from "../../bounded-ttl-map.js";
+import { meteredFetch } from "../../wire-meter.js";
+import { recordRpc429Hit } from "../../cycle-health.js";
+import {
+  appendJitoDontFrontAccount,
+  JITO_DONTFRONT_PUBKEY,
+  MAX_TRANSACTION_COMPUTE_UNITS,
+  nextDynamicPriorityFeeRaw,
+  resolveComputeUnitLimit,
+  resolveDynamicPriorityFeeEstimate,
+  resolveTxGuardConfig,
+  selectedPriorityFeeInstruction,
+  type DynamicPriorityFeeEstimate,
+  type PriorityFeeSelection,
+} from "../../tx-priority.js";
+import {
+  AUTH_QUOTA_QUARANTINE_MS,
+  CircuitBreaker,
+  CircuitBreakerOpenError,
+  isAmbiguousSendFailure,
+  isAuthOrQuotaError,
+  isCircuitBreakerFailure,
+  isRateLimitError,
+  isRpcNetworkError,
+  isSendRpcFailoverError,
+  RateLimitCooldown,
+  retryEffectWithBackoff,
+  SendSubmissionEvidence,
+} from "../../adapter-retry.js";
+import {
+  blockhashExpiryIsConclusive,
+  httpConfirmationVerdict,
+  sendAndConfirmWithRebroadcast,
+  TxSendRefusedError,
+} from "../../tx-landing.js";
+import {
+  buildLandingPorts,
+  landingOutcomeToConfirmation,
+  landingReadBudgetMs,
+  unresolvedOnConfirmFailure,
+  type TxLandingRpc,
+} from "../../tx-landing-ports.js";
+import {
+  AdapterError,
+  PositionEnterError,
+  TxConfirmError,
+  TxUnresolvedError,
+  underlyingErrorMessage,
+} from "../../errors.js";
+import { redactRpcText, redactRpcUrl } from "../../rpc-url.js";
+import {
+  CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS,
+  CONFIRMATION_POLL_BACKOFF_MS,
+  CONFIRMATION_TIMEOUT_MS,
+  resolveDlmmBaseFeeRate,
+  RPC_MIN_INTERVAL_MS,
+  RPC_REQUEST_TIMEOUT_MS,
+  RPC_RETRY_OPTIONS,
+  type DlmmCreate,
+  type DlmmCreateMultiple,
+  type MeteoraDlmmClient,
+  type PoolImmutableMeta,
+} from "../types-and-constants.js";
+
+/**
+ * Shared runtime context for every live adapter capability.
+ *
+ * Phase 4 of the god-file modularization splits `makeAdapterLive` into
+ * cohesive capability factories under `engine/adapter/live/*`. Everything a
+ * capability needs that cannot be created locally — the RPC endpoint pool and
+ * its pacing/rotation policy, the DLMM client LRU, the wallet keypair, the
+ * transaction landing/priority-fee primitives, the cache-invalidation registry
+ * — lives here and is passed in explicitly. No capability reaches into another
+ * capability's closure.
+ *
+ * Move-only extraction: this module carries the exact primitives that used to
+ * be local to `makeAdapterLive`, unchanged.
+ */
+
+const logger = createLogger("adapter-service");
+
+/** Registered cache invalidation effects, run after every mutating tx. */
+type CacheInvalidator = Effect.Effect<void, never>;
+
+export interface AdapterRuntimeContext {
+  readonly config: AppConfig;
+  readonly db: DbApi;
+  readonly wallet: Keypair | null;
+  readonly rpcCall: <T>(
+    fn: (conn: Connection) => Promise<T>,
+    opts?: {
+      readonly allowRateLimitedEndpoints?: boolean;
+      readonly skipBackoffRetry?: boolean;
+    },
+  ) => Effect.Effect<T, Error>;
+  readonly paceAnyRpc: () => Effect.Effect<void>;
+  readonly withRpcTimeout: <T>(effect: Effect.Effect<T, Error>) => Effect.Effect<T, Error>;
+  readonly sendRawTransaction: (
+    serialized: Uint8Array | Buffer,
+    options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+    policy?: { readonly allowReadPoolFallback?: boolean | undefined },
+  ) => Effect.Effect<string, Error>;
+  readonly sendInstructions: (
+    instructions: ReadonlyArray<TransactionInstruction>,
+  ) => Effect.Effect<string, Error>;
+  readonly confirmSignatureHttp: (
+    signature: string,
+    lastValidBlockHeight?: number,
+  ) => Effect.Effect<{ readonly value: { readonly err: unknown } }, Error>;
+  readonly confirmSignatureOrFail: (
+    signature: string,
+    lastValidBlockHeight?: number,
+  ) => Effect.Effect<{ readonly value: { readonly err: unknown } }, Error>;
+  readonly confirmEntryOrFail: (
+    signature: string,
+    lastValidBlockHeight: number | undefined,
+    poolAddress: string,
+    positionPubKey: string,
+  ) => Effect.Effect<void, Error>;
+  readonly priorityFeeSelection: (isExit: boolean) => PriorityFeeSelection;
+  readonly applyLegacyTransactionGuards: (
+    tx: Transaction,
+    isExit: boolean,
+    includeJitoDontFront: boolean,
+  ) => void;
+  readonly legacyTransactionWireSizeOrNull: (tx: Transaction) => number | null;
+  readonly getDlmm: (poolAddress: string) => Effect.Effect<MeteoraDlmmClient, Error>;
+  readonly getPoolImmutableMeta: (poolAddress: string) => Effect.Effect<PoolImmutableMeta, Error>;
+  readonly prefetchDlmms: (poolAddresses: readonly string[]) => Effect.Effect<void, never>;
+  readonly canonicalPoolAddresses: (poolAddresses: readonly string[]) => string[];
+  readonly invalidateBalanceCaches: Effect.Effect<void>;
+  readonly registerCacheInvalidator: (invalidator: CacheInvalidator) => void;
+  readonly paceHeliusRequest: () => Effect.Effect<void>;
+}
+
+export function createAdapterRuntimeContext(
+  config: AppConfig,
+  db: DbApi,
+  createDlmm: DlmmCreate,
+  createDlmmMultiple: DlmmCreateMultiple,
+): Effect.Effect<AdapterRuntimeContext, never> {
+  return Effect.gen(function* () {
+    const invalidators: CacheInvalidator[] = [];
+    const registerCacheInvalidator = (invalidator: CacheInvalidator): void => {
+      invalidators.push(invalidator);
+    };
+    const invalidateBalanceCaches: Effect.Effect<void> = Effect.suspend(() =>
+      Effect.all([...invalidators], { concurrency: "unbounded" }).pipe(Effect.asVoid),
+    );
+    const rpcPrimaryUrls = parseRpcPoolUrls(config.solanaRpcUrl, "");
+    const rpcPoolUrls = parseRpcPoolUrls(config.solanaRpcUrl, config.solanaRpcFallbackUrl);
+    const rpcPrimaryUrlSet = new Set(rpcPrimaryUrls);
+    const sendTxRpcUrls = parseRpcPoolUrls(config.solanaSendTxRpcUrl ?? "", "");
+    const {
+      priorityFeeMicroLamports,
+      exitPriorityFeeMicroLamports,
+      maxPriorityFeeLamports,
+      jitoDontFrontEnabled,
+      outboundGuardsEnabled,
+    } = resolveTxGuardConfig(config);
+    const dynamicPriorityFeeEnabled = config.dynamicPriorityFeeEnabled === true;
+    const txLandingRebroadcastEnabled = config.txLandingRebroadcastEnabled === true;
+    /** Last RPC-derived per-CU price (raw, unclamped); clamped per tx below. */
+    let dynamicPriorityFeeRaw: number | null = null;
+    let dynamicPriorityFeeFetchedAtMs = 0;
+    const DYNAMIC_PRIORITY_FEE_REFRESH_MS = 10_000;
+    /** Signed bytes retained after a successful send for sign-once rebroadcast. */
+    const signedTxBytesBySignature = new Map<string, Uint8Array>();
+    const MAX_RETAINED_SIGNED_TXS = 64;
+    interface RpcEndpoint {
+      readonly url: string;
+      readonly conn: Connection;
+      readonly breaker: CircuitBreaker;
+      readonly rateLimitCooldown: RateLimitCooldown;
+      readonly tier: "primary" | "fallback" | "send";
+      nextRpcStartAt: number;
+    }
+    const createRpcEndpoint = (url: string, tier: RpcEndpoint["tier"]): RpcEndpoint => ({
+      url,
+      // Metered fetch: every RPC byte (including SDK-internal DLMM reads
+      // on this connection) is counted into the wire-bytes snapshot.
+      conn: new Connection(url, { commitment: "confirmed", fetch: meteredFetch }),
+      breaker: new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 30_000 }),
+      rateLimitCooldown: new RateLimitCooldown(),
+      tier,
+      nextRpcStartAt: 0,
+    });
+    const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) =>
+      createRpcEndpoint(url, rpcPrimaryUrlSet.has(url) ? "primary" : "fallback"),
+    );
+    // Dedicated private submission pool (env-only): sendRawTransaction tries
+    // these first and falls back to the read RPC pool only when every send
+    // leg is unavailable, reusing the exact signed transaction bytes.
+    const sendRpcEndpoints: RpcEndpoint[] = sendTxRpcUrls.map((url) =>
+      createRpcEndpoint(url, "send"),
+    );
+    const wallet = config.walletPrivateKey
+      ? yield* Effect.try({
+          try: () => Keypair.fromSecretKey(bs58.decode(config.walletPrivateKey)),
+          // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+          catch: (cause) => cause as Error,
+        }).pipe(
+          Effect.catch((err) => {
+            logger.error("Failed to load wallet", err);
+            return Effect.succeed(null);
+          }),
+        )
+      : null;
+
+    const DLMM_CACHE_TTL_MS = 30 * 60 * 1000;
+    const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
+    const rpcIntervalMs = config.rpcMinIntervalMs ?? RPC_MIN_INTERVAL_MS;
+    let rpcRoundRobinCursor = 0;
+    let nextHeliusRequestAt = 0;
+    function paceRpc(endpoint: RpcEndpoint): Effect.Effect<void> {
+      return Effect.sync(() => {
+        const now = Date.now();
+        const waitMs = Math.max(0, endpoint.nextRpcStartAt - now);
+        endpoint.nextRpcStartAt = Math.max(now, endpoint.nextRpcStartAt) + rpcIntervalMs;
+        return waitMs;
+      }).pipe(Effect.flatMap(Effect.sleep));
+    }
+
+    function paceAnyRpc(): Effect.Effect<void> {
+      const endpoint = rpcEndpoints[rpcRoundRobinCursor % rpcEndpoints.length]!;
+      rpcRoundRobinCursor = (rpcRoundRobinCursor + 1) % rpcEndpoints.length;
+      return paceRpc(endpoint);
+    }
+
+    function pickRpcEndpointInTier(
+      tier: RpcEndpoint["tier"],
+      excluded: ReadonlySet<RpcEndpoint>,
+      allowCooling: boolean,
+    ): RpcEndpoint | null {
+      const now = Date.now();
+      let best: RpcEndpoint | null = null;
+      let bestIndex = -1;
+      let bestWaitMs = Number.POSITIVE_INFINITY;
+      for (let offset = 0; offset < rpcEndpoints.length; offset += 1) {
+        const index = (rpcRoundRobinCursor + offset) % rpcEndpoints.length;
+        const endpoint = rpcEndpoints[index]!;
+        if (endpoint.tier !== tier) continue;
+        if (
+          excluded.has(endpoint) ||
+          endpoint.breaker.getState() === "OPEN" ||
+          (!allowCooling && endpoint.rateLimitCooldown.isCooling(now))
+        ) {
+          continue;
+        }
+        const waitMs = Math.max(0, endpoint.nextRpcStartAt - now);
+        if (waitMs < bestWaitMs) {
+          best = endpoint;
+          bestIndex = index;
+          bestWaitMs = waitMs;
+        }
+      }
+      if (best !== null) rpcRoundRobinCursor = (bestIndex + 1) % rpcEndpoints.length;
+      return best;
+    }
+
+    /**
+     * Sticky-primary endpoint selection: 100% of healthy traffic stays on
+     * the primary leg(s); fallback legs are consulted only while every
+     * primary leg is cooling/open. As soon as a primary leg recovers
+     * (cooldown expires / breaker goes HALF_OPEN) traffic returns to it.
+     */
+    function pickRpcEndpoint(
+      excluded: ReadonlySet<RpcEndpoint>,
+      allowCooling: boolean,
+    ): RpcEndpoint | null {
+      const primary = pickRpcEndpointInTier("primary", excluded, allowCooling);
+      if (primary !== null) return primary;
+      return pickRpcEndpointInTier("fallback", excluded, allowCooling);
+    }
+
+    function selectRpcEndpoint(
+      excluded: ReadonlySet<RpcEndpoint>,
+      allowRateLimitedEndpoints = false,
+    ): RpcEndpoint | null {
+      const fresh = pickRpcEndpoint(excluded, false);
+      if (fresh !== null || !allowRateLimitedEndpoints) return fresh;
+      return pickRpcEndpoint(excluded, true);
+    }
+
+    function paceHeliusRequest(): Effect.Effect<void> {
+      return Effect.sync(() => {
+        const now = Date.now();
+        const waitMs = Math.max(0, nextHeliusRequestAt - now);
+        nextHeliusRequestAt = Math.max(now, nextHeliusRequestAt) + RPC_MIN_INTERVAL_MS;
+        return waitMs;
+      }).pipe(Effect.flatMap(Effect.sleep));
+    }
+
+    function withRpcTimeout<T>(effect: Effect.Effect<T, Error>): Effect.Effect<T, Error> {
+      return effect.pipe(
+        Effect.timeoutOrElse({
+          duration: RPC_REQUEST_TIMEOUT_MS,
+          orElse: () => Effect.fail(new Error("RPC request timeout after 15s")),
+        }),
+      );
+    }
+
+    function rpcCall<T>(
+      fn: (conn: Connection) => Promise<T>,
+      opts?: {
+        readonly allowRateLimitedEndpoints?: boolean;
+        readonly skipBackoffRetry?: boolean;
+      },
+    ): Effect.Effect<T, Error> {
+      const allowRateLimited = opts?.allowRateLimitedEndpoints === true;
+      const run = (endpoint: RpcEndpoint): Effect.Effect<T, Error> =>
+        endpoint.breaker.execute(
+          paceRpc(endpoint).pipe(
+            Effect.andThen(
+              withRpcTimeout(
+                Effect.tryPromise({
+                  try: () => fn(endpoint.conn),
+                  // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+                  catch: (cause) => cause as Error,
+                }),
+              ),
+            ),
+          ),
+          isCircuitBreakerFailure,
+        );
+
+      const tried = new Set<RpcEndpoint>();
+      const tryBestEndpoint = (): Effect.Effect<T, Error> =>
+        Effect.suspend(() => {
+          const endpoint = selectRpcEndpoint(tried, allowRateLimited);
+          if (endpoint === null) {
+            return Effect.fail(
+              new CircuitBreakerOpenError({
+                message: "All RPC provider circuits are OPEN",
+              }),
+            );
+          }
+          tried.add(endpoint);
+          return run(endpoint).pipe(
+            Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
+            Effect.catch((err) => {
+              // AX-X 429 dampening + long 401/402/403 quarantine +
+              // capability rotation: park a bad leg for its Retry-After
+              // window (fallback 30s) so later pools skip it instead of
+              // re-hammering it serially. A success above clears the window;
+              // all-legs-cooling fails fast with the CircuitBreakerOpenError
+              // below, preserving every caller's existing fail-open handling.
+              if (isRateLimitError(err)) {
+                recordRpc429Hit();
+                endpoint.rateLimitCooldown.trip(err);
+              } else if (isAuthOrQuotaError(err)) {
+                endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
+              }
+              if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
+                return Effect.sync(() =>
+                  logger.warn("RPC endpoint failed, rotating to next", {
+                    url: redactRpcUrl(endpoint.url),
+                    error: redactRpcText(err instanceof Error ? err.message : String(err)),
+                  }),
+                ).pipe(Effect.andThen(tryBestEndpoint()));
+              }
+              return Effect.fail(err);
+            }),
+          );
+        });
+
+      // Rotate immediately on 429/5xx/timeout. Only back off after every
+      // provider leg failed, so a dead primary never adds its retry delay to
+      // a healthy fallback's response.
+      const runPool = Effect.suspend(() => {
+        tried.clear();
+        return tryBestEndpoint();
+      });
+      return opts?.skipBackoffRetry === true
+        ? runPool
+        : retryEffectWithBackoff(runPool, RPC_RETRY_OPTIONS);
+    }
+
+    /**
+     * BR27: bounded HTTP confirmation via getSignatureStatuses polling.
+     * Replaces web3's legacy signatureSubscribe WebSocket handshake so every
+     * confirmation byte is metered through the HTTP wire meter and no
+     * unmetered wss:// socket is opened. Respects an optional
+     * lastValidBlockHeight (block-height expiry) and a hard wall-clock timeout.
+     */
+    /**
+     * Opt-in landing monitor (R29): when TX_LANDING_REBROADCAST_ENABLED, the
+     * confirmation path re-sends the SAME signed bytes on the ~2 s cadence
+     * and runs an authoritative status/`getTransaction` check before it ever
+     * reports a failure — the documented "timed out at 60 s but landed at
+     * 61 s" incident shape. `expired` requires proven blockhash expiry AND
+     * proven non-execution; otherwise the outcome is `unknown`, which callers
+     * must not replace.
+     */
+    function confirmViaLandingMonitor(
+      signature: string,
+      lastValidBlockHeight?: number,
+    ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+      if (rpcEndpoints.length === 0 && sendRpcEndpoints.length === 0) {
+        return Effect.fail(
+          new Error(`No RPC connection available to confirm transaction ${signature}`),
+        );
+      }
+      const retained = signedTxBytesBySignature.get(signature);
+      const sendOptions = { skipPreflight: true, preflightCommitment: "confirmed" as const };
+      // Reads MUST NOT use the submission connection: a send-only endpoint
+      // (e.g. the Jito Block Engine URL) cannot serve status/height/tx reads,
+      // so a landed transaction would read as absent after the wait. Every
+      // read goes through rpcCall — the read RPC pool with provider rotation
+      // and the 15s per-attempt timeout wrapper — while sends stay on the
+      // send port with the read pool as their documented fallback.
+      // The landing wrapper's outer bound covers the WHOLE rotation budget
+      // (per-attempt × read legs + pacing): a shorter timer would interrupt
+      // the call before rotation to a healthy leg could run.
+      const landingRpc: TxLandingRpc = {
+        sendOnSendPool: (serialized, skipPreflight, allowReadPoolFallback) =>
+          retained === undefined
+            ? Effect.fail(new Error("signed transaction bytes unavailable for rebroadcast"))
+            : sendRpcEndpoints.length === 0
+              ? rpcCall((conn) =>
+                  conn.sendRawTransaction(serialized, {
+                    ...sendOptions,
+                    skipPreflight,
+                  }),
+                )
+              : sendRawTransaction(
+                  serialized,
+                  { ...sendOptions, skipPreflight },
+                  { allowReadPoolFallback },
+                ).pipe(
+                  // Preserve the adapter's failover rule: only a failover-
+                  // eligible (or AMBIGUOUS) failure may reach the read pool. A
+                  // REFUSAL stops here, and the landing monitor must not hand
+                  // the same signed bytes to a provider the submitter withheld
+                  // them from (the monitor's own read-pool fallback would).
+                  // A combined ambiguity+refusal keeps BOTH facts: the error
+                  // carries `readPoolWithheld` so the monitor withholds the
+                  // read pool without erasing the unresolved outcome.
+                  Effect.catch((err) =>
+                    isSendRpcFailoverError(err) || isAmbiguousSendFailure(err)
+                      ? Effect.fail(err)
+                      : Effect.fail(new TxSendRefusedError(underlyingErrorMessage(err))),
+                  ),
+                ),
+        sendOnReadPool: (serialized, skipPreflight) =>
+          rpcCall((conn) => conn.sendRawTransaction(serialized, { ...sendOptions, skipPreflight })),
+        signatureStatus: (sig) =>
+          rpcCall(async (conn) => {
+            const response = await conn.getSignatureStatuses([sig], {
+              searchTransactionHistory: true,
+            });
+            const status = response.value[0];
+            if (status === null || status === undefined) return null;
+            return {
+              slot: status.slot,
+              confirmations: status.confirmations,
+              err: status.err ?? null,
+              ...(status.confirmationStatus !== undefined
+                ? { confirmationStatus: status.confirmationStatus }
+                : undefined),
+            };
+          }),
+        blockHeight: () => rpcCall((conn) => conn.getBlockHeight("confirmed")),
+        transaction: (sig) =>
+          rpcCall(async (conn) => {
+            const tx = await conn.getTransaction(sig, {
+              maxSupportedTransactionVersion: 0,
+              commitment: "confirmed",
+            });
+            if (tx === null) return null;
+            return { meta: tx.meta === null ? null : { err: tx.meta.err ?? null } };
+          }),
+      };
+      const ports = buildLandingPorts(landingRpc, {
+        readTimeoutMs: landingReadBudgetMs(rpcEndpoints.length),
+      });
+      const readBudgetMs = landingReadBudgetMs(rpcEndpoints.length);
+      return Effect.tryPromise({
+        try: () =>
+          sendAndConfirmWithRebroadcast({
+            serialized: retained ?? new Uint8Array(),
+            signature,
+            // The caller's original send already returned this signature; the
+            // monitor reads status FIRST and only re-sends when the rebroadcast
+            // interval is due. A stalled resend can never delay a confirmation
+            // the read endpoint could already serve.
+            alreadySubmitted: true,
+            sendPort: ports.sendPort,
+            readPort: ports.readPort,
+            ...(lastValidBlockHeight !== undefined ? { lastValidBlockHeight } : undefined),
+            rebroadcastIntervalMs: 2_000,
+            pollIntervalMs: 1_500,
+            maxWaitMs: CONFIRMATION_TIMEOUT_MS,
+            // One SHARED budget for the post-ceiling authoritative probes:
+            // three sequential reads at the per-read timeout (35s) would keep
+            // confirmation pending ~105s past the ceiling during an outage.
+            finalCheckBudgetMs: readBudgetMs,
+            skipPreflight: true,
+          }),
+        // SAFETY: the helper resolves every terminal outcome; a rejection is
+        // a transport-level failure normalized to Error here.
+        catch: (cause) => cause as Error,
+      }).pipe(
+        Effect.flatMap((outcome) => landingOutcomeToConfirmation(signature, outcome)),
+        Effect.ensuring(Effect.sync(() => signedTxBytesBySignature.delete(signature))),
+      );
+    }
+
+    function confirmSignatureHttp(
+      signature: string,
+      lastValidBlockHeight?: number,
+    ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+      if (txLandingRebroadcastEnabled) {
+        return confirmViaLandingMonitor(signature, lastValidBlockHeight);
+      }
+      // oxlint-disable-next-line complexity -- polling loop with status/expiry/timeout branches.
+      return Effect.gen(function* () {
+        const deadline = Date.now() + CONFIRMATION_TIMEOUT_MS;
+        let polls = 0;
+        // Fork-possible evidence (a `processed` status with or without an
+        // execution error). `processed` means the tx executed in a bank a fork
+        // can still skip: an error there may re-execute successfully, and an
+        // error-free execution may become rooted. Neither can be booked
+        // terminal, and neither lets blockhash expiry prove non-landing.
+        let provisionalObserved = false;
+        while (true) {
+          const response = yield* rpcCall((conn) =>
+            conn.getSignatureStatuses([signature], { searchTransactionHistory: true }),
+          );
+          const status = response.value[0];
+          if (status !== null && status !== undefined) {
+            const verdict = httpConfirmationVerdict(status);
+            // A processed-level error/landing is provisional (fork-possible):
+            // only a rooted status settles the outcome.
+            if (verdict.kind === "failed") return { value: { err: verdict.error } };
+            if (verdict.kind === "landed") return { value: { err: null } };
+            if (verdict.kind === "provisional") provisionalObserved = true;
+          }
+          if (
+            lastValidBlockHeight !== undefined &&
+            polls % CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS === 0
+          ) {
+            const height = yield* rpcCall((conn) => conn.getBlockHeight("confirmed"));
+            if (height > lastValidBlockHeight) {
+              // Expiry is proven, but a copy observed at a fork-possible level
+              // may already be rooted on a bank this read cannot see: a retry
+              // on `expired` would duplicate the entry/exit. Stay unresolved.
+              if (!blockhashExpiryIsConclusive(provisionalObserved)) {
+                return yield* Effect.fail(
+                  new TxConfirmError({
+                    message: `Transaction ${signature} observed at processed level but not confirmed before blockhash expiry (block height ${height} > lastValidBlockHeight ${lastValidBlockHeight})`,
+                    signature,
+                    reason: "timeout",
+                  }),
+                );
+              }
+              return yield* Effect.fail(
+                new TxConfirmError({
+                  message: `Transaction ${signature} confirmation expired: block height ${height} exceeded lastValidBlockHeight ${lastValidBlockHeight}`,
+                  signature,
+                  reason: "expired",
+                }),
+              );
+            }
+          }
+          if (Date.now() >= deadline) {
+            // Ambiguous: the transaction may still land.
+            return yield* Effect.fail(
+              new TxConfirmError({
+                message: `Transaction ${signature} confirmation timed out`,
+                signature,
+                reason: "timeout",
+              }),
+            );
+          }
+          const pollDelayMs =
+            CONFIRMATION_POLL_BACKOFF_MS[
+              Math.min(polls, CONFIRMATION_POLL_BACKOFF_MS.length - 1)
+            ] ?? 1_500;
+          yield* Effect.sleep(pollDelayMs);
+          polls += 1;
+        }
+      });
+    }
+
+    function confirmSignatureOrFail(
+      signature: string,
+      lastValidBlockHeight?: number,
+    ): Effect.Effect<{ readonly value: { readonly err: unknown } }, Error> {
+      return confirmSignatureHttp(signature, lastValidBlockHeight).pipe(
+        Effect.catch((err) => Effect.fail(unresolvedOnConfirmFailure(signature, err))),
+        Effect.flatMap((confirmation) => {
+          const err = confirmation.value.err;
+          if (err === null || err === undefined) return Effect.succeed(confirmation);
+          return Effect.fail(
+            new TxConfirmError({
+              message: underlyingErrorMessage(err),
+              signature,
+              reason: "execution_failed",
+            }),
+          );
+        }),
+      );
+    }
+
+    /**
+     * ENTER confirmation that distinguishes an UNRESOLVED landing from a
+     * definite failure. An unknown transaction may still have created the
+     * position, so it surfaces as `PositionEnterError{outcome:"unknown"}` with
+     * the signature + position identity: the caller persists pending
+     * verification instead of rolling back funded prep swaps and retrying —
+     * a retry would duplicate an on-chain entry.
+     */
+    function confirmEntryOrFail(
+      signature: string,
+      lastValidBlockHeight: number | undefined,
+      poolAddress: string,
+      positionPubKey: string,
+    ): Effect.Effect<void, Error> {
+      return confirmSignatureOrFail(signature, lastValidBlockHeight).pipe(
+        Effect.map(() => undefined),
+        Effect.catch((err) =>
+          err instanceof TxUnresolvedError
+            ? Effect.fail(
+                new PositionEnterError({
+                  message: err.message,
+                  poolAddress,
+                  positionPubKey,
+                  outcome: "unknown",
+                  stage: "confirm",
+                  submittedTxSignature: signature,
+                  cause: err,
+                }),
+              )
+            : Effect.fail(err),
+        ),
+      );
+    }
+
+    function assertSerializedTxSize(
+      serialized: Uint8Array | Buffer,
+      context: string,
+    ): Effect.Effect<void, AdapterError> {
+      const size = serialized.length;
+      if (size <= PACKET_DATA_SIZE) return Effect.void;
+      const message = `[tx-size] ${context} serialized transaction is ${size} bytes > ${PACKET_DATA_SIZE}-byte Solana limit — refusing to broadcast`;
+      logger.error(message, { context, size, limit: PACKET_DATA_SIZE });
+      return Effect.fail(new AdapterError({ message }));
+    }
+
+    function runSendOnEndpoint(
+      endpoint: RpcEndpoint,
+      serialized: Uint8Array | Buffer,
+      options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+    ): Effect.Effect<string, Error> {
+      return endpoint.breaker.execute(
+        paceRpc(endpoint).pipe(
+          Effect.andThen(
+            withRpcTimeout(
+              Effect.tryPromise({
+                try: () => endpoint.conn.sendRawTransaction(serialized, options),
+                // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+                catch: (cause) => cause as Error,
+              }),
+            ),
+          ),
+        ),
+        isCircuitBreakerFailure,
+      );
+    }
+
+    function sendRawTransaction(
+      serialized: Uint8Array | Buffer,
+      options: { readonly skipPreflight: boolean; readonly preflightCommitment: "confirmed" },
+      // A payload a provider already REFUSED must never be handed to the read
+      // pool: the landing monitor tracks refusal per payload and withholds its
+      // own read-port send, and this flag withholds the adapter's internal
+      // fallback for the same bytes.
+      policy: { readonly allowReadPoolFallback?: boolean | undefined } = {},
+    ): Effect.Effect<string, Error> {
+      // One tracker for the WHOLE operation: ambiguity from an earlier leg must
+      // survive a later definite refusal/breaker error (see terminal()).
+      const evidence = new SendSubmissionEvidence();
+      return Effect.gen(function* () {
+        yield* assertSerializedTxSize(serialized, "sendRawTransaction");
+        // Opt-in dynamic fee estimator: a non-blocking background refresh
+        // primes the cache for the NEXT tx (this tx was priced before
+        // signing, so waiting could only delay submission). Static/cached
+        // price until an estimate lands.
+        yield* scheduleDynamicPriorityFeeRefresh();
+        if (sendRpcEndpoints.length === 0) {
+          return yield* rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+        }
+        const fallbackToReadPool = (): Effect.Effect<string, Error> =>
+          policy.allowReadPoolFallback === false
+            ? Effect.fail(
+                new Error("send legs exhausted; read-pool fallback withheld for a refused payload"),
+              )
+            : rpcCall((conn) => conn.sendRawTransaction(serialized, options));
+        const tried = new Set<RpcEndpoint>();
+        const trySendEndpoint = (): Effect.Effect<string, Error> =>
+          Effect.suspend(() => {
+            const now = Date.now();
+            const endpoint = sendRpcEndpoints.find(
+              (candidate) =>
+                !tried.has(candidate) &&
+                candidate.breaker.getState() !== "OPEN" &&
+                !candidate.rateLimitCooldown.isCooling(now),
+            );
+            if (endpoint === undefined) return fallbackToReadPool();
+            tried.add(endpoint);
+            return runSendOnEndpoint(endpoint, serialized, options).pipe(
+              Effect.tap(() => Effect.sync(() => endpoint.rateLimitCooldown.clear())),
+              Effect.catch((err) => {
+                evidence.record(err);
+                if (isRateLimitError(err)) {
+                  endpoint.rateLimitCooldown.trip(err);
+                } else if (isAuthOrQuotaError(err)) {
+                  endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
+                }
+                // A refusal is DEFINITE only when no earlier attempt could have
+                // forwarded these bytes; terminal() preserves that evidence.
+                if (!isSendRpcFailoverError(err)) return Effect.fail(evidence.terminal(err));
+                logger.warn("Send-tx RPC endpoint failed — trying next send leg / read pool", {
+                  url: redactRpcUrl(endpoint.url),
+                  error: redactRpcText(err instanceof Error ? err.message : String(err)),
+                });
+                if (tried.size < sendRpcEndpoints.length) return trySendEndpoint();
+                return fallbackToReadPool();
+              }),
+            );
+          });
+        return yield* trySendEndpoint();
+      }).pipe(
+        // Every terminal path runs through the tracker: a read-pool refusal (or
+        // a breaker error) after an ambiguous leg must not read as "not sent".
+        Effect.catch((err) => Effect.fail(evidence.terminal(err))),
+        Effect.tap((signature) =>
+          Effect.sync(() => {
+            if (!txLandingRebroadcastEnabled) return;
+            // Retain the SIGNED bytes exactly as sent: a rebroadcast re-sends
+            // these verbatim, so it can never produce a second distinct
+            // transaction. Bounded LRU (Map insertion order).
+            signedTxBytesBySignature.delete(signature);
+            signedTxBytesBySignature.set(signature, new Uint8Array(serialized));
+            while (signedTxBytesBySignature.size > MAX_RETAINED_SIGNED_TXS) {
+              const oldest = signedTxBytesBySignature.keys().next().value;
+              if (oldest === undefined) break;
+              signedTxBytesBySignature.delete(oldest);
+            }
+          }),
+        ),
+      );
+    }
+
+    /** Apply one estimator result to the cache slot (retire or replace). */
+    function retireDynamicPriorityFee(source: string): void {
+      if (dynamicPriorityFeeRaw !== null) {
+        logger.warn("[priority-fee] dynamic estimate retired — using static policy", { source });
+      }
+      dynamicPriorityFeeRaw = null;
+    }
+
+    function applyDynamicPriorityFeeEstimate(estimate: DynamicPriorityFeeEstimate | null): void {
+      const raw = nextDynamicPriorityFeeRaw(estimate);
+      if (raw === null) {
+        retireDynamicPriorityFee(estimate?.source ?? "unavailable");
+        return;
+      }
+      dynamicPriorityFeeRaw = raw;
+      logger.info("[priority-fee] dynamic estimate cached", {
+        source: estimate?.source ?? "unknown",
+        rawMicroLamports: raw,
+        clamped: estimate?.clamped ?? false,
+        sampleCount: estimate?.sampleCount ?? 0,
+      });
+    }
+
+    /**
+     * Warm the dynamic priority-fee cache (opt-in). The estimator runs as a
+     * bounded BACKGROUND refresh: the transaction being sent is already
+     * priced and signed, so awaiting a (up to 5s) estimate here could only
+     * delay submission and confirmation — including EXITs and rebroadcasts.
+     * The next transaction picks up whatever the cache holds.
+     *
+     * Cache transitions are explicit (`nextDynamicPriorityFeeRaw`): a
+     * provider failure or a static-fallback estimate RETIRES the cached
+     * value so the configured static policy (including the exit-specific
+     * price) takes over again, and a valid zero estimate is kept as a real
+     * "pay nothing" print.
+     */
+    function primeDynamicPriorityFee(): Effect.Effect<void, never> {
+      if (!dynamicPriorityFeeEnabled) return Effect.void;
+      if (Date.now() - dynamicPriorityFeeFetchedAtMs < DYNAMIC_PRIORITY_FEE_REFRESH_MS) {
+        return Effect.void;
+      }
+      const rpcUrl = rpcEndpoints[0]?.url ?? "";
+      if (rpcUrl.length === 0) return Effect.void;
+      dynamicPriorityFeeFetchedAtMs = Date.now();
+      return Effect.gen(function* () {
+        const estimate = yield* Effect.tryPromise({
+          try: () =>
+            resolveDynamicPriorityFeeEstimate({
+              rpcUrl,
+              computeUnitLimit: MAX_TRANSACTION_COMPUTE_UNITS,
+              maxFeeLamports: maxPriorityFeeLamports,
+              fallbackMicroLamports: priorityFeeMicroLamports,
+              percentile: 75,
+            }),
+          // SAFETY: the estimator itself never rejects (it degrades to the
+          // static fallback), but tryPromise keeps a defensive boundary.
+          catch: (cause) => cause as Error,
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
+        applyDynamicPriorityFeeEstimate(estimate);
+      });
+    }
+
+    /**
+     * Kick the (possibly due) fee refresh without blocking the send. The
+     * daemon fiber outlives the caller's scope; every failure inside is
+     * already swallowed.
+     */
+    function scheduleDynamicPriorityFeeRefresh(): Effect.Effect<void, never> {
+      return primeDynamicPriorityFee().pipe(Effect.forkDetach, Effect.as(undefined));
+    }
+
+    function isSetComputeUnitPriceInstruction(instruction: TransactionInstruction): boolean {
+      return (
+        instruction.programId.equals(ComputeBudgetProgram.programId) &&
+        instruction.data.length === 9 &&
+        instruction.data[0] === 3
+      );
+    }
+
+    function priorityFeeInstructionsFor(
+      instructions: ReadonlyArray<TransactionInstruction>,
+      isExit: boolean,
+    ): TransactionInstruction[] {
+      // Legacy + compiled paths share ONE selection so a cached dynamic
+      // estimate applies identically to both transaction formats.
+      const selected = selectedPriorityFeeInstruction(
+        resolveComputeUnitLimit(instructions),
+        priorityFeeSelection(isExit),
+      );
+      return selected === undefined ? [] : [selected];
+    }
+
+    function withJitoDontFrontAccount(
+      instructions: ReadonlyArray<TransactionInstruction>,
+    ): TransactionInstruction[] {
+      if (!jitoDontFrontEnabled) return [...instructions];
+      const markerPresent = instructions.some((instruction) =>
+        instruction.keys.some((key) => key.pubkey.equals(JITO_DONTFRONT_PUBKEY)),
+      );
+      if (markerPresent) return [...instructions];
+      const guardIndex = instructions.findIndex(
+        (instruction) => !instruction.programId.equals(ComputeBudgetProgram.programId),
+      );
+      if (guardIndex === -1) return [...instructions];
+      const next = [...instructions];
+      const target = next[guardIndex];
+      if (target !== undefined) next[guardIndex] = appendJitoDontFrontAccount(target, true);
+      return next;
+    }
+
+    function withGuardedInstructions(
+      instructions: ReadonlyArray<TransactionInstruction>,
+      isExit: boolean,
+      includeJitoDontFront: boolean,
+    ): TransactionInstruction[] {
+      const next = [...instructions];
+      const feeInstructions = priorityFeeInstructionsFor(instructions, isExit);
+      if (feeInstructions.length > 0) {
+        const feeInstruction = feeInstructions[0]!;
+        const existingIndex = next.findIndex(isSetComputeUnitPriceInstruction);
+        if (existingIndex === -1) next.unshift(feeInstruction);
+        else next[existingIndex] = feeInstruction;
+      }
+      return includeJitoDontFront ? withJitoDontFrontAccount(next) : next;
+    }
+
+    function legacyTransactionWireSize(tx: Transaction): number {
+      const message = tx.serializeMessage();
+      const requiredSignatures = message[0] ?? 0;
+      return 1 + requiredSignatures * 64 + message.length;
+    }
+
+    function legacyTransactionWireSizeOrNull(tx: Transaction): number | null {
+      try {
+        return legacyTransactionWireSize(tx);
+      } catch {
+        return null;
+      }
+    }
+
+    function applyLegacyTransactionGuards(
+      tx: Transaction,
+      isExit: boolean,
+      includeJitoDontFront: boolean,
+    ): void {
+      if (!outboundGuardsEnabled) return;
+      const original = tx.instructions;
+      const guarded = withGuardedInstructions(original, isExit, includeJitoDontFront);
+      const unchanged =
+        guarded.length === original.length &&
+        guarded.every((instruction, index) => instruction === original[index]);
+      if (unchanged) return;
+      tx.instructions = guarded;
+      let fits = false;
+      try {
+        fits = legacyTransactionWireSize(tx) <= PACKET_DATA_SIZE;
+      } catch {
+        fits = false;
+      }
+      if (!fits) tx.instructions = original;
+    }
+
+    /** Priority-fee policy passed to the shared legacy + compiled fee selectors. */
+    function priorityFeeSelection(isExit: boolean): PriorityFeeSelection {
+      return {
+        dynamicMicroLamports: dynamicPriorityFeeRaw,
+        microLamports: priorityFeeMicroLamports,
+        exitMicroLamports: exitPriorityFeeMicroLamports,
+        maxFeeLamports: maxPriorityFeeLamports,
+        isExit,
+      };
+    }
+    /**
+     * Full DLMM clients are expensive (~0.6 MB each: an Anchor Program plus
+     * decoded state) and were previously retained for the whole TTL across
+     * every scanned pool. Bound them to the recently-used active set: an LRU
+     * touch moves a pool to the newest slot, and eviction DELETES the map
+     * entry so the client (and its Program) becomes collectable. Pools outside
+     * the bound re-create on demand; their immutable metadata stays in the
+     * separate bounded cache below.
+     */
+    const DLMM_CLIENT_CACHE_MAX = 32;
+    const POOL_META_CACHE_MAX = 2000;
+    const POOL_META_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+    const dlmmClientCache = new BoundedTtlMap<string, MeteoraDlmmClient>({
+      maxEntries: DLMM_CLIENT_CACHE_MAX,
+      ttlMs: dlmmCacheTtlMs,
+    });
+    const poolMetaCache = new BoundedTtlMap<string, PoolImmutableMeta>({
+      maxEntries: POOL_META_CACHE_MAX,
+      ttlMs: POOL_META_CACHE_TTL_MS,
+    });
+
+    function numberOrNull(value: number | undefined): number | null {
+      return value !== undefined && Number.isFinite(value) ? value : null;
+    }
+
+    function poolImmutableMetaFromClient(client: MeteoraDlmmClient): PoolImmutableMeta {
+      const lbPair = client.lbPair;
+      const params = lbPair.parameters;
+      return {
+        tokenXMint: lbPair.tokenXMint.toBase58(),
+        tokenYMint: lbPair.tokenYMint.toBase58(),
+        tokenXDecimals: Number(client.tokenX.mint.decimals),
+        tokenYDecimals: Number(client.tokenY.mint.decimals),
+        tokenXProgramId: client.tokenX.owner?.toBase58() ?? "",
+        tokenYProgramId: client.tokenY.owner?.toBase58() ?? "",
+        reserveX: lbPair.reserveX.toBase58(),
+        reserveY: lbPair.reserveY.toBase58(),
+        binStep: Number(lbPair.binStep),
+        baseFactor: numberOrNull(params?.baseFactor),
+        baseFeePowerFactor: numberOrNull(params?.baseFeePowerFactor),
+        protocolShare: numberOrNull(params?.protocolShare),
+        baseFeeRate: resolveDlmmBaseFeeRate(client),
+      };
+    }
+
+    /** Insert/touch an immutable-metadata entry; eviction actually deletes. */
+    function rememberPoolMeta(poolAddress: string, client: MeteoraDlmmClient): PoolImmutableMeta {
+      const meta = poolImmutableMetaFromClient(client);
+      poolMetaCache.set(poolAddress, meta);
+      return meta;
+    }
+
+    /** Insert/touch a full client in the LRU; oldest entries are deleted. */
+    function rememberDlmmClient(poolAddress: string, client: MeteoraDlmmClient): void {
+      dlmmClientCache.set(poolAddress, client);
+      rememberPoolMeta(poolAddress, client);
+    }
+
+    function getDlmm(poolAddress: string): Effect.Effect<MeteoraDlmmClient, Error> {
+      const cached = dlmmClientCache.get(poolAddress);
+      if (cached !== null) return Effect.succeed(cached);
+      return Effect.gen(function* () {
+        const pubkey = yield* Effect.try({
+          try: () => new PublicKey(poolAddress),
+          // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+          catch: (cause) => cause as Error,
+        });
+        const client = yield* rpcCall((conn) => createDlmm(conn, pubkey));
+        rememberDlmmClient(poolAddress, client);
+        return client;
+      }).pipe(
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            dlmmClientCache.delete(poolAddress);
+          }),
+        ),
+      );
+    }
+
+    /**
+     * Immutable pool metadata without retaining a full DLMM client when the
+     * active-set LRU has already evicted it. A cache miss creates one client,
+     * extracts the metadata, and lets the LRU own the instance (it may be
+     * evicted immediately when the active set is full).
+     */
+    function getPoolImmutableMeta(poolAddress: string): Effect.Effect<PoolImmutableMeta, Error> {
+      const cached = poolMetaCache.get(poolAddress);
+      if (cached !== null) return Effect.succeed(cached);
+      return getDlmm(poolAddress).pipe(
+        Effect.map((client) => rememberPoolMeta(poolAddress, client)),
+      );
+    }
+
+    // Chunk size == client-cache bound: prefetching more clients than the LRU
+    // retains evicts the earliest ones before the scan consumes them, and the
+    // scan then rebuilds each on demand (an eviction cascade that discards the
+    // batch work). A pool beyond the bound is created on demand.
+    const DLMM_BATCH_CHUNK_SIZE = DLMM_CLIENT_CACHE_MAX;
+
+    function seedDlmmCache(poolAddress: string, client: MeteoraDlmmClient): void {
+      rememberDlmmClient(poolAddress, client);
+    }
+
+    function prefetchSingleDlmm(
+      poolAddress: string,
+      pubkey: PublicKey,
+    ): Effect.Effect<void, never> {
+      return rpcCall((conn) => createDlmm(conn, pubkey)).pipe(
+        Effect.tap((client) => Effect.sync(() => seedDlmmCache(poolAddress, client))),
+        Effect.catch((err) =>
+          Effect.sync(() => {
+            logger.warn("DLMM single fallback create failed after batch prefetch", {
+              pool: poolAddress,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }),
+        ),
+        Effect.asVoid,
+      );
+    }
+
+    function distributePrefetchedDlmmClients(
+      chunk: ReadonlyArray<string>,
+      pubkeys: ReadonlyArray<PublicKey>,
+      clients: ReadonlyArray<MeteoraDlmmClient>,
+    ): Effect.Effect<void, never> {
+      return Effect.gen(function* () {
+        const byAddress = new Map<string, MeteoraDlmmClient>();
+        for (let i = 0; i < chunk.length; i += 1) {
+          const client = clients[i];
+          if (client !== undefined) {
+            byAddress.set(client.pubkey?.toBase58() ?? chunk[i]!, client);
+          }
+        }
+        for (let i = 0; i < chunk.length; i += 1) {
+          const address = chunk[i]!;
+          const client = byAddress.get(address);
+          if (client !== undefined) seedDlmmCache(address, client);
+          else yield* prefetchSingleDlmm(address, pubkeys[i]!);
+        }
+      });
+    }
+
+    function prefetchDlmmChunk(chunk: ReadonlyArray<string>): Effect.Effect<void, never> {
+      return Effect.gen(function* () {
+        const pubkeys = chunk.map((address) => new PublicKey(address));
+        const clients = yield* rpcCall((conn) => createDlmmMultiple(conn, pubkeys)).pipe(
+          Effect.catch((err) => {
+            logger.warn("DLMM batch prefetch failed — falling back to single creates", {
+              pools: chunk.length,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            return Effect.succeed(null);
+          }),
+        );
+        if (clients === null) {
+          for (let i = 0; i < chunk.length; i += 1) {
+            yield* prefetchSingleDlmm(chunk[i]!, pubkeys[i]!);
+          }
+          return;
+        }
+        yield* distributePrefetchedDlmmClients(chunk, pubkeys, clients);
+      });
+    }
+
+    /**
+     * Batch-prefetch cold DLMM clients via `DLMM.createMultiple` (chunked)
+     * into the same TTL cache `getDlmm` reads, so the first scan of N new
+     * pools costs ~4 RPC rounds instead of N single `DLMM.create` reads.
+     * Any batch failure falls back cleanly to per-pool `DLMM.create`.
+     */
+    function prefetchDlmms(poolAddresses: readonly string[]): Effect.Effect<void, never> {
+      return Effect.gen(function* () {
+        const unique = canonicalPoolAddresses(poolAddresses)
+          .filter((address) => !dlmmClientCache.hasFresh(address))
+          // Never insert more clients than the LRU can retain: prefetch is a
+          // warming hint, and a larger batch would evict what it just warmed.
+          .slice(0, DLMM_CLIENT_CACHE_MAX);
+        for (let offset = 0; offset < unique.length; offset += DLMM_BATCH_CHUNK_SIZE) {
+          const chunk = unique.slice(offset, offset + DLMM_BATCH_CHUNK_SIZE);
+          yield* prefetchDlmmChunk(chunk);
+        }
+      }).pipe(Effect.catch(() => Effect.void));
+    }
+    function canonicalPoolAddresses(poolAddresses: readonly string[]): string[] {
+      const unique: string[] = [];
+      const seen = new Set<string>();
+      for (const address of poolAddresses) {
+        try {
+          const canonical = new PublicKey(address).toBase58();
+          if (seen.has(canonical)) continue;
+          seen.add(canonical);
+          unique.push(canonical);
+        } catch {
+          // Ignore malformed addresses — prefetch is advisory/fail-open.
+        }
+      }
+      return unique;
+    }
+    function sendInstructions(
+      instructions: ReadonlyArray<TransactionInstruction>,
+    ): Effect.Effect<string, Error> {
+      return Effect.gen(function* () {
+        if (!wallet) {
+          return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
+        }
+        const tx = new Transaction();
+        tx.add(...instructions);
+        const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
+          conn.getLatestBlockhash(),
+        );
+        tx.feePayer = wallet.publicKey;
+        tx.recentBlockhash = blockhash;
+        applyLegacyTransactionGuards(tx, false, false);
+        tx.sign(wallet);
+
+        const signature = yield* sendRawTransaction(tx.serialize(), {
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+        });
+        yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
+        return signature;
+      });
+    }
+    return {
+      config,
+      db,
+      wallet,
+      rpcCall,
+      paceAnyRpc,
+      withRpcTimeout,
+      sendRawTransaction,
+      sendInstructions,
+      confirmSignatureHttp,
+      confirmSignatureOrFail,
+      confirmEntryOrFail,
+      priorityFeeSelection,
+      applyLegacyTransactionGuards,
+      legacyTransactionWireSizeOrNull,
+      getDlmm,
+      getPoolImmutableMeta,
+      prefetchDlmms,
+      canonicalPoolAddresses,
+      invalidateBalanceCaches,
+      registerCacheInvalidator,
+      paceHeliusRequest,
+    };
+  });
+}
