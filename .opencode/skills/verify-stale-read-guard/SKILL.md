@@ -167,7 +167,7 @@ exactly their named invariant violated.
 | `bench/mark-provenance-gates.test.ts` | peak/accrual/launch TP+drawdown/support-range timebox provenance |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `8d9fb67`.
+Last confirmed in sync at commit: `5a36d7e3`.
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead` guards in
