@@ -79,6 +79,16 @@ export interface RugCheckReport {
   readonly top10HolderPct: number | null;
   /** Number of risks with level "danger" (0 = none). */
   readonly dangerRiskCount: number;
+  /** Number of distinct LP providers (RugCheck `totalLPProviders`); optional. */
+  readonly totalLpProviders?: number | null;
+  /** Market liquidity in USD (RugCheck `totalMarketLiquidity`, stable fallback). */
+  readonly marketLiquidityUsd?: number | null;
+  /** RugCheck's own low-LP-provider risk flag, or a risk-name derivation; optional. */
+  readonly lowLpProviderRisk?: boolean | null;
+  /** Insider holder share (0..100): explicit field, else insider-tagged holders. */
+  readonly insiderPct?: number | null;
+  /** Largest single-owner cluster share (0..100); optional. */
+  readonly singleOwnerPct?: number | null;
 }
 
 interface RawTokenFields {
@@ -113,6 +123,14 @@ interface RawRugCheckReport {
   readonly totalHolders: unknown;
   readonly topHolders: unknown;
   readonly risks: unknown;
+  readonly totalLPProviders: unknown;
+  readonly totalLpProviders: unknown;
+  readonly totalMarketLiquidity: unknown;
+  readonly totalStableLiquidity: unknown;
+  readonly lowLpProviderRisk: unknown;
+  readonly insiderPct: unknown;
+  readonly singleOwnerPct: unknown;
+  readonly ownerPercentage: unknown;
 }
 
 function isNonNullObject<T>(value: T): boolean {
@@ -195,6 +213,74 @@ function parseRugCheckTopHolders<T>(raw: T): RugCheckTopHolder[] {
   return topHolders;
 }
 
+function sumInsiderPct(holders: ReadonlyArray<RugCheckTopHolder>): number | null {
+  let knownFlags = 0;
+  let insiderPct = 0;
+  for (const holder of holders) {
+    if (holder.insider === null) continue;
+    knownFlags += 1;
+    if (holder.insider) insiderPct += holder.pct;
+  }
+  // All-null insider flags are unknown (null), not a known zero.
+  return knownFlags > 0 ? insiderPct : null;
+}
+
+/** Largest single-owner cluster share from top holders (owner groups the
+ *  associated wallets; a null owner degrades to the holder address). */
+function singleOwnerClusterPct(holders: ReadonlyArray<RugCheckTopHolder>): number | null {
+  if (holders.length === 0) return null;
+  const byOwner = new Map<string, number>();
+  for (const holder of holders) {
+    const owner = holder.owner ?? holder.address;
+    byOwner.set(owner, (byOwner.get(owner) ?? 0) + holder.pct);
+  }
+  let max = 0;
+  for (const pct of byOwner.values()) {
+    if (pct > max) max = pct;
+  }
+  return max;
+}
+
+const LOW_LP_PROVIDER_RISK_NAME = /low\s*(?:lp|liquidity\s*providers?)/i;
+
+function parseLowLpProviderRisk<T>(raw: T, risks: ReadonlyArray<RugCheckRisk>): boolean | null {
+  const explicit = readBoolean(raw);
+  if (explicit !== null) return explicit;
+  return risks.some((risk) => LOW_LP_PROVIDER_RISK_NAME.test(risk.name)) ? true : null;
+}
+
+function readFirstFinite<T>(...values: ReadonlyArray<T>): number | null {
+  for (const value of values) {
+    const parsed = readFiniteNumber(value);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+interface RugCheckExtendedFields {
+  readonly totalLpProviders: number | null;
+  readonly marketLiquidityUsd: number | null;
+  readonly lowLpProviderRisk: boolean | null;
+  readonly insiderPct: number | null;
+  readonly singleOwnerPct: number | null;
+}
+
+function parseExtendedFields(
+  report: RawRugCheckReport,
+  risks: ReadonlyArray<RugCheckRisk>,
+  topHolders: ReadonlyArray<RugCheckTopHolder>,
+): RugCheckExtendedFields {
+  return {
+    totalLpProviders: readFirstFinite(report.totalLPProviders, report.totalLpProviders),
+    marketLiquidityUsd: readFirstFinite(report.totalMarketLiquidity, report.totalStableLiquidity),
+    lowLpProviderRisk: parseLowLpProviderRisk(report.lowLpProviderRisk, risks),
+    insiderPct: readFirstFinite(report.insiderPct) ?? sumInsiderPct(topHolders),
+    singleOwnerPct:
+      readFirstFinite(report.singleOwnerPct, report.ownerPercentage) ??
+      singleOwnerClusterPct(topHolders),
+  };
+}
+
 /**
  * Parse a raw RugCheck report payload. Returns null when the payload is not a
  * usable report object. Individual fields degrade to null / empty lists — the
@@ -233,6 +319,7 @@ export function parseRugCheckReport<T>(raw: T): RugCheckReport | null {
     risks,
     top10HolderPct,
     dangerRiskCount: risks.filter((r) => r.level === "danger").length,
+    ...parseExtendedFields(report, risks, topHolders),
   };
 }
 

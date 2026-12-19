@@ -1,10 +1,11 @@
 import {
-  ComputeBudgetInstruction,
   ComputeBudgetProgram,
   PublicKey,
   TransactionInstruction,
   type AccountMeta,
+  type VersionedMessage,
 } from "@solana/web3.js";
+import type { JsonValue } from "./types.js";
 
 /** Default hard cap on total priority fee per transaction: 0.0001 SOL. */
 export const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
@@ -14,6 +15,12 @@ export const DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS = 0;
 export const MAX_TRANSACTION_COMPUTE_UNITS = 1_400_000;
 /** Jito's read-only non-signer marker pubkey that opts a tx out of fronting. */
 export const JITO_DONTFRONT_PUBKEY = new PublicKey("jitodontfront111111111111111111111111111111");
+/** ComputeBudget instruction discriminant for SetComputeUnitLimit. */
+const SET_COMPUTE_UNIT_LIMIT_DISCRIMINANT = 2;
+/** Default TTL for the dynamic priority-fee estimate. */
+export const DEFAULT_PRIORITY_FEE_CACHE_TTL_MS = 10_000;
+/** Default wall-clock timeout for one priority-fee RPC round trip. */
+export const PRIORITY_FEE_RPC_TIMEOUT_MS = 5_000;
 
 export interface CappedPriorityFeeParams {
   readonly computeUnitLimit: number;
@@ -96,25 +103,507 @@ export function appendJitoDontFrontAccount(
 }
 
 /**
- * Conservative compute-unit limit for an instruction list: the smallest
- * explicit ComputeBudget limit found, or Solana's transaction maximum when
- * absent (so a priority price computed from it can never exceed the cap).
+ * Conservative compute-unit limit for an instruction list: the LARGEST explicit
+ * ComputeBudget limit found, or Solana's transaction maximum when absent.
+ *
+ * Why not the smallest: the fee must be priced against the WORST-CASE CU the
+ * transaction can consume, so a larger explicit limit must win. If a compiled
+ * list carries more than one SetComputeUnitLimit (Agave rejects that as a
+ * duplicate instruction, so a well-formed transaction never does), the maximum
+ * is still the only safe pricing basis.
  */
 export function resolveComputeUnitLimit(
   instructions: ReadonlyArray<TransactionInstruction>,
 ): number {
-  let limit = MAX_TRANSACTION_COMPUTE_UNITS;
+  return scanComputeUnitLimits(instructions).conservativeLimit;
+}
+
+/** One scan of every explicit ComputeBudget limit. */
+export interface ComputeUnitLimitScan {
+  /** Every decodable SetComputeUnitLimit value, in instruction order. */
+  readonly limits: ReadonlyArray<number>;
+  /**
+   * Last explicit limit as scanned (0 preserved), or null when none was set.
+   * Diagnostics only — this is NOT a runtime-effective budget: a compiled
+   * transaction with two limits is invalid, and the runtime default for an
+   * absent limit depends on the instruction mix.
+   */
+  readonly lastLimit: number | null;
+  /** Conservative pricing cap: the LARGEST explicit limit (tx max if none). */
+  readonly conservativeLimit: number;
+}
+
+function scannedLimit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(MAX_TRANSACTION_COMPUTE_UNITS, Math.max(0, Math.floor(value)));
+}
+
+function conservativeLimitOf(value: number): number {
+  // An explicit 0 is not a usable pricing basis (it would allow unlimited
+  // micro-lamports per CU): fall back to the transaction maximum.
+  return value <= 0 ? MAX_TRANSACTION_COMPUTE_UNITS : value;
+}
+
+function scanFromLimits(limits: ReadonlyArray<number>): ComputeUnitLimitScan {
+  if (limits.length === 0) {
+    return { limits: [], lastLimit: null, conservativeLimit: MAX_TRANSACTION_COMPUTE_UNITS };
+  }
+  const bounded = limits.map(scannedLimit);
+  return {
+    limits: bounded,
+    lastLimit: bounded[bounded.length - 1] ?? null,
+    conservativeLimit: Math.max(...bounded.map(conservativeLimitOf)),
+  };
+}
+
+/** Decode the u32 units out of a raw SetComputeUnitLimit instruction payload. */
+export function decodeSetComputeUnitLimitData(data: Uint8Array): number | null {
+  if (data.length < 5) return null;
+  if (data[0] !== SET_COMPUTE_UNIT_LIMIT_DISCRIMINANT) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  return view.getUint32(1, true);
+}
+
+/**
+ * Scan an instruction list (legacy `Transaction.instructions`) for every
+ * explicit compute-unit limit. Malformed/foreign instructions are ignored.
+ */
+export function scanComputeUnitLimits(
+  instructions: ReadonlyArray<TransactionInstruction>,
+): ComputeUnitLimitScan {
+  const limits: number[] = [];
   for (const instruction of instructions) {
     if (!instruction.programId.equals(ComputeBudgetProgram.programId)) continue;
-    try {
-      if (ComputeBudgetInstruction.decodeInstructionType(instruction) !== "SetComputeUnitLimit") {
-        continue;
-      }
-      const units = ComputeBudgetInstruction.decodeSetComputeUnitLimit(instruction).units;
-      if (Number.isFinite(units) && units > 0 && units < limit) limit = Math.floor(units);
-    } catch {
-      // Ignore malformed compute-budget instructions; keep the conservative cap.
+    const units = decodeSetComputeUnitLimitData(instruction.data);
+    if (units !== null) limits.push(units);
+  }
+  return scanFromLimits(limits);
+}
+
+/** Last explicit CU limit from a legacy instruction list (diagnostics only). */
+export function resolveLastComputeUnitLimit(
+  instructions: ReadonlyArray<TransactionInstruction>,
+): number | null {
+  return scanComputeUnitLimits(instructions).lastLimit;
+}
+
+/**
+ * Scan a COMPILED message (legacy, v0, or v1) for every explicit compute-unit
+ * limit, so callers that only hold signed/serialized bytes can price fees
+ * without re-decoding instructions into `TransactionInstruction`s.
+ *
+ * v1 messages express the budget in `transactionConfig` instead of compute
+ * budget instructions; that value is appended as the last scanned limit. Program
+ * ids are static account keys — ComputeBudget can never live in an address
+ * lookup table — so `staticAccountKeys[programIdIndex]` resolves it.
+ */
+export function scanMessageComputeUnitLimits(message: VersionedMessage): ComputeUnitLimitScan {
+  const limits: number[] = [];
+  for (const instruction of message.compiledInstructions) {
+    const programId = message.staticAccountKeys[instruction.programIdIndex];
+    if (programId === undefined || !programId.equals(ComputeBudgetProgram.programId)) continue;
+    const units = decodeSetComputeUnitLimitData(instruction.data);
+    if (units !== null) limits.push(units);
+  }
+  if (message.version === 1) {
+    const configured = message.transactionConfig.computeUnitLimit;
+    if (configured !== null && Number.isFinite(configured) && configured >= 0) {
+      limits.push(configured);
     }
   }
-  return limit;
+  return scanFromLimits(limits);
+}
+
+/** Conservative CU cap from a compiled message (largest explicit limit). */
+export function resolveComputeUnitLimitFromMessage(message: VersionedMessage): number {
+  return scanMessageComputeUnitLimits(message).conservativeLimit;
+}
+
+/** Last explicit CU limit from a compiled message (diagnostics only). */
+export function resolveLastComputeUnitLimitFromMessage(message: VersionedMessage): number | null {
+  return scanMessageComputeUnitLimits(message).lastLimit;
+}
+
+// ─── Dynamic priority-fee estimator (10s TTL) ────────────────────────────────
+//
+// Two keyless-compatible providers share one seam:
+// - portable JSON-RPC `getRecentPrioritizationFees` (any Solana RPC), sampled
+//   into a p75/p90 percentile;
+// - Helius `getPriorityFeeEstimate` (higher quality when the URL is Helius).
+// Every estimate is clamped by the SAME `MAX_PRIORITY_FEE_LAMPORTS` ceiling as
+// the static path, cached for 10s (priority-fee markets move on slot timescales,
+// not per transaction), and degraded to the configured static price on ANY RPC
+// error — a fee market outage must never block execution.
+
+/** Named provider choice; "auto" detects Helius from the RPC URL. */
+export type PriorityFeeProvider = "auto" | "helius" | "portable";
+
+/** One JSON-RPC request the estimator needs performed. */
+export interface PriorityFeeRpcRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly params: ReadonlyArray<JsonValue>;
+  readonly timeoutMs: number;
+}
+
+/** Injectable JSON-RPC transport. Returns the `result` member of the envelope. */
+export type PriorityFeeRpcFetcher = (request: PriorityFeeRpcRequest) => Promise<JsonValue>;
+
+function isJsonObject(
+  value: JsonValue | undefined,
+): value is { readonly [key: string]: JsonValue } {
+  return (
+    value !== null &&
+    value !== undefined &&
+    !Array.isArray(value) &&
+    Object.prototype.toString.call(value) === "[object Object]"
+  );
+}
+
+function jsonNumber(value: JsonValue | undefined): number | null {
+  if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Default transport: POST a JSON-RPC envelope and surface `result`/`error`. */
+export async function defaultPriorityFeeRpcFetcher(
+  request: PriorityFeeRpcRequest,
+): Promise<JsonValue> {
+  const response = await fetch(request.url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: request.method,
+      params: request.params,
+    }),
+    signal: AbortSignal.timeout(request.timeoutMs),
+  });
+  if (!response.ok) {
+    throw new Error(`priority-fee RPC HTTP ${response.status}`);
+  }
+  // SAFETY: JSON-RPC replies are JSON by contract; malformed bodies are rejected
+  // by the envelope validation below rather than trusted.
+  const body = (await response.json()) as JsonValue;
+  if (!isJsonObject(body)) throw new Error("priority-fee RPC returned a non-object envelope");
+  if (body.error !== undefined && body.error !== null) {
+    throw new Error("priority-fee RPC returned an error envelope");
+  }
+  return body.result ?? null;
+}
+
+/**
+ * Linear-interpolated percentile of prioritization-fee samples (micro-lamports
+ * per CU). Non-finite/negative samples are ignored; empty input returns null —
+ * never a fabricated zero.
+ */
+export function prioritizationFeePercentile(
+  samples: ReadonlyArray<number>,
+  percentile: number,
+): number | null {
+  const usable = samples
+    .filter((sample) => Number.isFinite(sample) && sample >= 0)
+    .sort((a, b) => a - b);
+  if (usable.length === 0) return null;
+  if (usable.length === 1) return usable[0] ?? null;
+  const clamped = Math.min(100, Math.max(0, percentile));
+  const position = (clamped / 100) * (usable.length - 1);
+  const lowerIndex = Math.floor(position);
+  const upperIndex = Math.ceil(position);
+  const lower = usable[lowerIndex] ?? 0;
+  const upper = usable[upperIndex] ?? lower;
+  return lower + (upper - lower) * (position - lowerIndex);
+}
+
+interface CachedPriorityFeeEstimate {
+  readonly rawMicroLamports: number;
+  readonly source: "helius" | "percentile";
+  readonly sampleCount: number;
+  readonly expiresAtMs: number;
+}
+
+const priorityFeeEstimateCache = new Map<string, CachedPriorityFeeEstimate>();
+
+/** Test/maintenance hook; production callers rely on the 10s TTL. */
+export function clearDynamicPriorityFeeCache(): void {
+  priorityFeeEstimateCache.clear();
+}
+
+/** Full estimator inputs; every config value arrives as a plain number. */
+export interface DynamicPriorityFeeParams {
+  readonly rpcUrl: string;
+  /** Required for the lamport cap: worst-case CU the price will apply to. */
+  readonly computeUnitLimit: number;
+  readonly maxFeeLamports?: number;
+  /** Static configured price used on RPC failure (default: fees disabled). */
+  readonly fallbackMicroLamports?: number;
+  readonly percentile?: 75 | 90;
+  readonly provider?: PriorityFeeProvider;
+  readonly accountKeys?: ReadonlyArray<string>;
+  readonly ttlMs?: number;
+  readonly nowMs?: number;
+  readonly fetchImpl?: PriorityFeeRpcFetcher;
+}
+
+/** Detailed estimate (source, sample count, clamp provenance) for diagnostics. */
+export interface DynamicPriorityFeeEstimate {
+  /** Clamped per-CU price; 0 means "do not add an instruction". */
+  readonly microLamports: number | bigint;
+  /** Provider price before the lamport cap. */
+  readonly rawMicroLamports: number;
+  readonly source: "helius" | "percentile" | "static-fallback";
+  readonly clamped: boolean;
+  readonly sampleCount: number;
+  readonly cacheHit: boolean;
+  readonly fallbackReason: string | null;
+}
+
+function resolveProvider(
+  rpcUrl: string,
+  provider: PriorityFeeProvider | undefined,
+): "helius" | "portable" {
+  if (provider === "helius") return "helius";
+  if (provider === "portable") return "portable";
+  return /helius/i.test(rpcUrl) ? "helius" : "portable";
+}
+
+/**
+ * Helius REQUEST enum values are PascalCase (`High`, `VeryHigh`); lowercase
+ * values are rejected by the API. Response `priorityFeeLevels` keys are
+ * lowercase, which is why `heliusLevelKey` below stays lowercase.
+ */
+function heliusPriorityLevel(percentile: number): "High" | "VeryHigh" {
+  return percentile >= 85 ? "VeryHigh" : "High";
+}
+
+function heliusLevelKey(percentile: number): string {
+  if (percentile <= 25) return "low";
+  if (percentile <= 50) return "medium";
+  if (percentile <= 80) return "high";
+  return "veryHigh";
+}
+
+function estimateCacheKey(
+  params: DynamicPriorityFeeParams,
+  provider: "helius" | "portable",
+): string {
+  const percentile = params.percentile ?? 75;
+  const accounts = [...(params.accountKeys ?? [])].sort().join(",");
+  return `${provider}|${params.rpcUrl}|${percentile}|${accounts}`;
+}
+
+function cachedEstimate(key: string, nowMs: number): CachedPriorityFeeEstimate | null {
+  const cached = priorityFeeEstimateCache.get(key);
+  if (cached === undefined) return null;
+  if (cached.expiresAtMs <= nowMs) {
+    priorityFeeEstimateCache.delete(key);
+    return null;
+  }
+  return cached;
+}
+
+interface RawPriorityFeeEstimate {
+  readonly rawMicroLamports: number;
+  readonly source: "helius" | "percentile";
+  readonly sampleCount: number;
+}
+
+function parseHeliusEstimate(result: JsonValue, percentile: number): RawPriorityFeeEstimate | null {
+  if (!isJsonObject(result)) return null;
+  const levels = result.priorityFeeLevels;
+  if (isJsonObject(levels)) {
+    const levelValue = jsonNumber(levels[heliusLevelKey(percentile)]);
+    if (levelValue !== null && levelValue >= 0) {
+      return { rawMicroLamports: levelValue, source: "helius", sampleCount: 0 };
+    }
+  }
+  const estimate = jsonNumber(result.priorityFeeEstimate);
+  if (estimate === null || estimate < 0) return null;
+  return { rawMicroLamports: estimate, source: "helius", sampleCount: 0 };
+}
+
+function percentileFromSamples(
+  result: JsonValue,
+  percentile: number,
+): RawPriorityFeeEstimate | null {
+  if (!Array.isArray(result)) return null;
+  const samples: number[] = [];
+  for (const row of result) {
+    if (!isJsonObject(row)) continue;
+    const fee = jsonNumber(row.prioritizationFee);
+    if (fee !== null) samples.push(fee);
+  }
+  const value = prioritizationFeePercentile(samples, percentile);
+  if (value === null) return null;
+  return { rawMicroLamports: value, source: "percentile", sampleCount: samples.length };
+}
+
+async function fetchProviderEstimate(
+  params: DynamicPriorityFeeParams,
+  provider: "helius" | "portable",
+  percentile: number,
+  fetcher: PriorityFeeRpcFetcher,
+): Promise<RawPriorityFeeEstimate | null> {
+  const timeoutMs = PRIORITY_FEE_RPC_TIMEOUT_MS;
+  if (provider === "helius") {
+    const accountKeys = params.accountKeys ?? [];
+    const options = {
+      priorityLevel: heliusPriorityLevel(percentile),
+      includeAllPriorityFeeLevels: true,
+    };
+    const heliusParams = accountKeys.length > 0 ? { accountKeys, options } : { options };
+    const request: PriorityFeeRpcRequest = {
+      url: params.rpcUrl,
+      method: "getPriorityFeeEstimate",
+      params: [heliusParams],
+      timeoutMs,
+    };
+    return parseHeliusEstimate(await fetcher(request), percentile);
+  }
+  const accountAddresses = params.accountKeys ?? [];
+  const request: PriorityFeeRpcRequest = {
+    url: params.rpcUrl,
+    method: "getRecentPrioritizationFees",
+    // Standard JSON-RPC takes the address array directly (max 128 entries).
+    // `{ lockedWritableAccounts }` is the web3.js client-side argument shape,
+    // not the wire shape — sending it errors and silently disables dynamic
+    // account-scoped estimates.
+    params: accountAddresses.length > 0 ? [accountAddresses.slice(0, 128)] : [],
+    timeoutMs,
+  };
+  return percentileFromSamples(await fetcher(request), percentile);
+}
+
+interface ClampedPriorityFee {
+  readonly microLamports: number | bigint;
+  readonly clamped: boolean;
+}
+
+function clampEstimate(
+  rawMicroLamports: number,
+  params: DynamicPriorityFeeParams,
+): ClampedPriorityFee {
+  const requested = Math.max(0, Math.round(rawMicroLamports));
+  const clamped = cappedPriorityFeeMicroLamports({
+    computeUnitLimit: params.computeUnitLimit,
+    microLamports: requested,
+    maxFeeLamports: params.maxFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
+  });
+  return { microLamports: clamped, clamped: Number(clamped) < requested };
+}
+
+function fallbackEstimate(
+  params: DynamicPriorityFeeParams,
+  reason: string,
+): DynamicPriorityFeeEstimate {
+  const fallback = Math.max(
+    0,
+    Math.floor(params.fallbackMicroLamports ?? DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS),
+  );
+  const { microLamports, clamped } = clampEstimate(fallback, params);
+  return {
+    microLamports,
+    rawMicroLamports: fallback,
+    source: "static-fallback",
+    clamped,
+    sampleCount: 0,
+    cacheHit: false,
+    fallbackReason: reason,
+  };
+}
+
+function estimateFromCache(
+  cached: CachedPriorityFeeEstimate,
+  params: DynamicPriorityFeeParams,
+): DynamicPriorityFeeEstimate {
+  const { microLamports, clamped } = clampEstimate(cached.rawMicroLamports, params);
+  return {
+    microLamports,
+    rawMicroLamports: cached.rawMicroLamports,
+    source: cached.source,
+    clamped,
+    sampleCount: cached.sampleCount,
+    cacheHit: true,
+    fallbackReason: null,
+  };
+}
+
+function estimateFromRaw(
+  raw: RawPriorityFeeEstimate,
+  params: DynamicPriorityFeeParams,
+): DynamicPriorityFeeEstimate {
+  const { microLamports, clamped } = clampEstimate(raw.rawMicroLamports, params);
+  return {
+    microLamports,
+    rawMicroLamports: raw.rawMicroLamports,
+    source: raw.source,
+    clamped,
+    sampleCount: raw.sampleCount,
+    cacheHit: false,
+    fallbackReason: null,
+  };
+}
+
+async function resolveWithCache(
+  params: DynamicPriorityFeeParams,
+  provider: "helius" | "portable",
+  percentile: number,
+  nowMs: number,
+  ttlMs: number,
+): Promise<DynamicPriorityFeeEstimate> {
+  const key = estimateCacheKey(params, provider);
+  const cached = cachedEstimate(key, nowMs);
+  if (cached !== null) return estimateFromCache(cached, params);
+  try {
+    const raw = await fetchProviderEstimate(
+      params,
+      provider,
+      percentile,
+      params.fetchImpl ?? defaultPriorityFeeRpcFetcher,
+    );
+    if (raw === null) return fallbackEstimate(params, "no usable samples");
+    priorityFeeEstimateCache.set(key, { ...raw, expiresAtMs: nowMs + ttlMs });
+    return estimateFromRaw(raw, params);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "priority-fee rpc failed";
+    return fallbackEstimate(params, reason);
+  }
+}
+
+/**
+ * Resolve a dynamic priority-fee estimate with full provenance. RPC failure,
+ * a malformed response, or an empty sample set degrades to the configured
+ * static price; the result is always clamped by the lamport ceiling.
+ *
+ * Helius without account keys cannot price a request (it needs either a
+ * transaction or account keys), so that shape transparently uses the portable
+ * percentile endpoint instead of issuing a doomed call.
+ */
+export async function resolveDynamicPriorityFeeEstimate(
+  params: DynamicPriorityFeeParams,
+): Promise<DynamicPriorityFeeEstimate> {
+  if (params.rpcUrl.trim().length === 0) {
+    return fallbackEstimate(params, "no rpc url");
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlMs = params.ttlMs ?? DEFAULT_PRIORITY_FEE_CACHE_TTL_MS;
+  const percentile = params.percentile ?? 75;
+  const provider = resolveProvider(params.rpcUrl, params.provider);
+  const effectiveProvider =
+    provider === "helius" && (params.accountKeys ?? []).length === 0 ? "portable" : provider;
+  return resolveWithCache(params, effectiveProvider, percentile, nowMs, ttlMs);
+}
+
+/**
+ * Convenience wrapper: the clamped per-CU micro-lamport price (or 0 when the
+ * static fallback is 0 / the cap leaves no room). Callers that need provenance
+ * use `resolveDynamicPriorityFeeEstimate` directly.
+ */
+export async function estimateDynamicPriorityFeeMicroLamports(
+  params: DynamicPriorityFeeParams,
+): Promise<number | bigint> {
+  const estimate = await resolveDynamicPriorityFeeEstimate(params);
+  return estimate.microLamports;
 }
