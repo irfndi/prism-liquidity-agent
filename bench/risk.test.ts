@@ -104,6 +104,41 @@ describe("RiskEngine", () => {
       expect(result.reason).toContain("minimum entry size");
     });
 
+    it("rejects ENTER without a positive finite positionSizeUsd", () => {
+      // AX-P branch order is intentional: dust branches first ("is below the"),
+      // NaN/+Infinity keep their finite-reject branch, and a zero size at a
+      // zero floor is caught by the explicit non-positive guard.
+      const cases: ReadonlyArray<{
+        readonly sizeUsd: number | undefined;
+        readonly floorUsd?: number;
+        readonly reason: RegExp;
+      }> = [
+        { sizeUsd: undefined, reason: /positionSizeUsd/ },
+        { sizeUsd: Number.NaN, reason: /not finite/ },
+        { sizeUsd: Number.POSITIVE_INFINITY, reason: /not finite/ },
+        { sizeUsd: Number.NEGATIVE_INFINITY, reason: /below the/ },
+        { sizeUsd: 0, reason: /below the/ },
+        { sizeUsd: -50, reason: /below the/ },
+        { sizeUsd: 0, floorUsd: 0, reason: /positionSizeUsd/ },
+        { sizeUsd: -50, floorUsd: 0, reason: /below the/ },
+      ];
+      for (const testCase of cases) {
+        const config =
+          testCase.floorUsd === undefined
+            ? riskConfig
+            : { ...riskConfig, entrySizeFloorUsd: testCase.floorUsd };
+        const base = makeDecision({ action: "ENTER", confidence: 0.8 });
+        const decision: AgentDecision =
+          testCase.sizeUsd === undefined ? base : { ...base, positionSizeUsd: testCase.sizeUsd };
+        const result = evaluateRisk(config, decision, makeContext());
+        expect(
+          result.approved,
+          `size ${String(testCase.sizeUsd)} floor ${String(testCase.floorUsd)} must be rejected`,
+        ).toBe(false);
+        expect(result.reason).toMatch(testCase.reason);
+      }
+    });
+
     it("rejects a headroom clamp below the minimum entry size (no dust entries)", () => {
       // Existing pool exposure fills the cap so tightly that the remaining
       // headroom is $5 — the old code approved a $5 deposit here; the floor

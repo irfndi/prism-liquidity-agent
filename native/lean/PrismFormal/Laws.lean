@@ -751,7 +751,9 @@ theorem size_gate_at_headroom_unchanged : (size_gate_c (true) (true) (50000) (10
 
 theorem size_gate_at_cap_unchanged : (size_gate_c (true) (true) (400000) (1000) (400000) (0)) = 0 := by decide
 
-theorem size_gate_zero_at_zero_headroom_unchanged : (size_gate_c (true) (true) (0) (0) (400000) (400000)) = 0 := by decide
+theorem size_gate_zero_size_zero_floor_rejects : (size_gate_c (true) (true) (0) (0) (400000) (400000)) = 2 := by decide
+
+theorem size_gate_positive_at_zero_headroom_rejects : (size_gate_c (true) (true) (50000) (0) (400000) (400000)) = 2 := by decide
 
 theorem size_gate_above_headroom_adjusts : (size_gate_c (true) (true) (600000) (1000) (400000) (0)) = 1 := by decide
 

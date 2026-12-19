@@ -203,6 +203,21 @@ function mockConfirmRpc(): void {
   );
 }
 
+/**
+ * Best-of-N per-run elapsed time. CI noise only ever INFLATES a sample, so the
+ * minimum is the cleanest complexity signal; `iterations` amplifies sub-ms
+ * scans above timer resolution without changing the N-vs-M ratio.
+ */
+function bestPerRunMs(scan: () => void, iterations: number, rounds = 3): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let round = 0; round < rounds; round += 1) {
+    const startedAt = performance.now();
+    for (let i = 0; i < iterations; i += 1) scan();
+    best = Math.min(best, (performance.now() - startedAt) / iterations);
+  }
+  return best;
+}
+
 describe("unified RPC URL/text redaction", () => {
   it("redacts QuickNode, Alchemy, Triton, Chainstack and DRPC credentials while keeping host", () => {
     const quicknode = redactRpcUrl(
@@ -362,16 +377,22 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
-  it("masks userinfo in a single linear pass — 128 KiB URL-free run stays fast", () => {
+  it("masks userinfo in a single linear pass — 4x URL-free input stays linear", () => {
     // The previous lookbehind regex skipped `1https://` and rescanned long
     // scheme-class runs (quadratic per 128 KiB). The indexOf scanner is one
-    // forward pass, so the generous bound only has to exclude rescanning.
-    const text = "a".repeat(131_072);
-    const startedAt = performance.now();
-    const redacted = redactRpcText(text);
-    const elapsedMs = performance.now() - startedAt;
-    expect(redacted).toBe(text);
-    expect(elapsedMs).toBeLessThan(5);
+    // forward pass: 4x the input must stay near 4x, not the ~16x an O(n²)
+    // rescanner produces. Best-of-3 per-run timing keeps a busy runner from
+    // turning this into a wall-clock assertion; the generous ceiling only
+    // excludes pathological work.
+    const base = "a".repeat(1_048_576);
+    const scaled = "a".repeat(4_194_304);
+    // Warm the scanner/JIT so the ratio measures complexity, not first-call compile.
+    expect(redactRpcText(base)).toBe(base);
+    expect(redactRpcText(scaled)).toBe(scaled);
+    const baseMs = bestPerRunMs(() => redactRpcText(base), 10);
+    const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 10);
+    expect(scaledMs).toBeLessThan(baseMs * 12);
+    expect(scaledMs).toBeLessThan(500);
     // A long run that really is a scheme + userinfo still masks from its start.
     const withUserinfo = `${"a".repeat(50_000)}://user:pass@rpc.example/`;
     expect(redactRpcText(withUserinfo)).toBe(`${"a".repeat(50_000)}://***@rpc.example/`);
@@ -415,15 +436,21 @@ describe("unified RPC URL/text redaction", () => {
   });
 
   it("masks 16,384 @-free URLs in linear time", () => {
-    const text = "https://rpc.example/ ".repeat(16_384);
+    const base = "https://rpc.example/ ".repeat(8_192);
+    const scaled = "https://rpc.example/ ".repeat(65_536);
     // Warm the URL parser/JIT so the bound measures scan complexity, not the
-    // first-call compile. The quadratic `lastIndexOf("@")` scan took ~519 ms.
-    redactRpcText(text);
-    const startedAt = performance.now();
-    const redacted = redactRpcText(text);
-    const elapsedMs = performance.now() - startedAt;
-    expect(redacted).toBe(text);
-    expect(elapsedMs).toBeLessThan(50);
+    // first-call compile. The quadratic `lastIndexOf("@")` scan took ~519 ms
+    // at 16,384 URLs; 8x that input would take minutes and trip the ceiling.
+    expect(redactRpcText(base)).toBe(base);
+    expect(redactRpcText(scaled)).toBe(scaled);
+    const baseMs = bestPerRunMs(() => redactRpcText(base), 1);
+    const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 1);
+    // 8x the URLs must stay O(n)-shaped (~8x); a quadratic rescan is ~64x.
+    // Wall-clock is load-sensitive (a shared runner can stretch the ratio), so
+    // the scaling bound is deliberately loose and the absolute ceiling is the
+    // hard guard against pathological work.
+    expect(scaledMs).toBeLessThan(baseMs * 32);
+    expect(scaledMs).toBeLessThan(500);
   });
 
   it("matches Alchemy's domain boundary before treating a path as a credential slot", () => {

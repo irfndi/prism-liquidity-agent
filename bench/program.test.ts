@@ -225,6 +225,7 @@ describe("executeLive", () => {
       listProposals: () => Effect.succeed([]),
       getProposal: () => Effect.succeed(null),
       setProposalStatus: () => Effect.succeed(true),
+      approveProposalIfFresh: () => Effect.succeed(false),
       deleteProposal: () => Effect.void,
       pruneProposals: () => Effect.void,
       saveFeeClaim: () => Effect.void,

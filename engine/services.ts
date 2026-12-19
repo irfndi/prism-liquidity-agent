@@ -2024,6 +2024,15 @@ export interface DbApi {
     status: "approved" | "rejected",
     fromStatuses?: ReadonlyArray<AgentProposal["status"]>,
   ) => Effect.Effect<boolean, Error>;
+  /** Atomically approve the REVIEWED pending row: the WHERE binds the row's
+   *  proposal timestamps (not just its reusable id), freshness is checked IN
+   *  the UPDATE, and the clock is sampled after `BEGIN IMMEDIATE` acquires the
+   *  write lock so lock contention can never approve an expired proposal. */
+  readonly approveProposalIfFresh: (
+    proposal: Pick<AgentProposal, "proposalId" | "proposedAt" | "expiresAt">,
+    staleMs: number,
+    now?: () => number,
+  ) => Effect.Effect<boolean, Error>;
   /** Consume an applied proposal (executed) — row is deleted. */
   readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
   /** Delete expired pending rows; approved rows past expiry are rejected (kept

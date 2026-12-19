@@ -5,6 +5,10 @@
 # residual identity, dyadic chunk conservation), PositionsRisk (multi-pool x
 # multi-position caps/exposure/cooldown/EXIT precedence), Proposals (queue
 # transitions/expiry/replace/queue-full/structural gates/mode application),
+# ProposalConsumption (3-valued consumed marker + pendingVerification hold),
+# TxLanding (processed provisional, durable errors, proven expiry, refusal
+# isolation), DailyDrawdownLatch (recovery-only resolution, unknown SOL hold,
+# resolve/arm exclusivity),
 # Cooldown (OOR escalation, fee-density band, breaker/kill-switch horizon
 # merge, cooldown ENTER-only blocking, failed-ledger-read ENTER gate),
 # SystemOneBudget (atomic check+reserve and local-refusal rollback),
@@ -159,6 +163,18 @@ run_must_fail Proposals.tla ProposalsQueueFullBuggy.cfg "buggy proposals queue o
 run_must_fail Proposals.tla ProposalsExitDowngradeBuggy.cfg "buggy proposals EXIT downgrade" ExitNeverDowngraded
 run_must_fail Proposals.tla ProposalsNonEnterPromotionBuggy.cfg "buggy proposals non-ENTER promotion" NonEnterNeverPromoted
 run_must_fail Proposals.tla ProposalsAutonomousApplyBuggy.cfg "buggy proposals autonomous apply" AutonomousNeverApplies
+
+run_must_pass ProposalConsumption.tla ProposalConsumptionFixed.cfg "ProposalConsumptionFixed (3-valued marker, fail-closed unknown read, pendingVerification hold)"
+run_must_fail ProposalConsumption.tla ProposalConsumptionUnknownBuggy.cfg "buggy proposal unknown-marker replay" AtMostOnceExecution
+run_must_fail ProposalConsumption.tla ProposalConsumptionMarkerWriteBuggy.cfg "buggy proposal lost marker write" AtMostOnceExecution
+
+run_must_pass TxLanding.tla TxLandingFixed.cfg "TxLandingFixed (processed provisional, durable errors, proven expiry, already-processed evidence, refusal isolation)"
+run_must_fail TxLanding.tla TxLandingProcessedErrorBuggy.cfg "buggy tx-landing processed-error terminal" NoDuplicateSubmitAfterProvisionalError
+run_must_fail TxLanding.tla TxLandingRefusalBuggy.cfg "buggy tx-landing refusal fallback" RefusalWithholdsReadPool
+run_must_fail TxLanding.tla TxLandingPostExpiryReadBuggy.cfg "buggy tx-landing expiry without post-expiry read" ExpiredOnlyWhenProvenNonExecution
+
+run_must_pass DailyDrawdownLatch.tla DailyDrawdownLatchFixed.cfg "DailyDrawdownLatchFixed (recovery-only resolution, unknown SOL hold, resolve/arm exclusivity)"
+run_must_fail DailyDrawdownLatch.tla DailyDrawdownLatchRolloverBuggy.cfg "buggy drawdown rollover resolve" ResolvedImpliesRecovered
 
 run_must_pass Cooldown.tla CooldownFixed.cfg "CooldownFixed (OOR escalation, density band, OOR count preserved, max horizon merge, ENTER-only block)"
 run_must_fail Cooldown.tla CooldownOorEscalationBuggy.cfg "buggy cooldown OOR escalation" OorEscalationEscalates

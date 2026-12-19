@@ -215,19 +215,38 @@ function checkPositionSizeGate(
   decision: AgentDecision,
   ctx: RiskContext,
 ): RiskResult | null {
-  if (decision.action !== "ENTER" || decision.positionSizeUsd === undefined) {
+  if (decision.action !== "ENTER") {
     return null;
+  }
+  // A missing size has no numeric comparison and would bypass the floor,
+  // finite, and headroom checks: fail closed before them.
+  if (decision.positionSizeUsd === undefined) {
+    return {
+      approved: false,
+      reason: "ENTER requires a positive finite positionSizeUsd",
+    };
   }
   const entryFloorUsd = entryFloorFor(riskConfig);
   // Absolute floor first: any ENTER below the minimum entry size is dust
   // (covers agent proposals and any future sizing path, not just the
-  // headroom clamp below).
+  // headroom clamp below). Keeping this BEFORE the finite/non-positive guards
+  // also preserves the AX-P branch order: dust and -Infinity sizes reject here
+  // with "is below the", matching the Lean size_gate_c kernel.
   if (decision.positionSizeUsd < entryFloorUsd) {
     return {
       approved: false,
       reason:
         `Entry size $${decision.positionSizeUsd.toFixed(2)} is below the ` +
         `$${entryFloorUsd.toFixed(0)} minimum entry size`,
+    };
+  }
+  // A non-positive size at a zero floor is still not an entry: the dust branch
+  // above cannot catch exactly 0 when the floor is 0. NaN/+Infinity fall
+  // through to the existing finite check below (their own branch).
+  if (decision.positionSizeUsd <= 0) {
+    return {
+      approved: false,
+      reason: "ENTER requires a positive finite positionSizeUsd",
     };
   }
   const capPct = riskConfig.maxPerPoolAllocationPct;

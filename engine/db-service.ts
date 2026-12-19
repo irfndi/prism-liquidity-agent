@@ -1442,9 +1442,11 @@ export const DbLive = (dbPath?: string) =>
                     actualization,
                   });
                 } else {
+                  // Re-finalization is idempotent: the original close time
+                  // stands (COALESCE), matching the actualization branch.
                   runOne(
                     db,
-                    "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                    "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                     input.finalizedAt,
                     input.realizedPnlUsd,
                     input.realizedPnlSol ?? null,
@@ -2843,6 +2845,32 @@ export const DbLive = (dbPath?: string) =>
               ...(fromStatuses ?? []),
             );
             return changes > 0;
+          }),
+
+        approveProposalIfFresh: (proposal, staleMs, now = Date.now) =>
+          tryDb(() => {
+            // BEGIN IMMEDIATE acquires the SQLite write lock BEFORE the clock
+            // is sampled: a concurrent writer can otherwise stretch the wait
+            // past `expiresAt` while the predicates still use a pre-wait time.
+            // The WHERE also binds the REVIEWED row's timestamps, so a
+            // replacement under the same id can never be approved.
+            return db
+              .transaction(() => {
+                const approvedAt = now();
+                const changes = runOne(
+                  db,
+                  "UPDATE proposals SET status = 'approved', approved_at = ? WHERE proposal_id = ? AND status = 'pending' AND proposed_at = ? AND expires_at = ? AND expires_at >= ? AND proposed_at + ? >= ?",
+                  approvedAt,
+                  proposal.proposalId,
+                  proposal.proposedAt,
+                  proposal.expiresAt,
+                  approvedAt,
+                  staleMs,
+                  approvedAt,
+                );
+                return changes > 0;
+              })
+              .immediate();
           }),
 
         deleteProposal: (proposalId) =>

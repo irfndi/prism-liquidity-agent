@@ -36,6 +36,7 @@ type Reply = { op: Act["op"] };
 interface LastCycle {
   readonly trigger: SafetyPauseReason | null;
   readonly resolved: boolean;
+  readonly resolvedReason: SafetyPauseReason | null;
   readonly armed: SafetyPauseReason | null;
 }
 
@@ -114,7 +115,9 @@ function resolveActivePause(app: AppState): boolean {
 
 function runCycle(app: AppState): Reply {
   let resolved = false;
+  let resolvedReason: SafetyPauseReason | null = null;
   if (app.pause !== null && app.pause.resolvedAt === null && resolveActivePause(app)) {
+    resolvedReason = app.pause.reason;
     app.pause = { ...app.pause, resolvedAt: app.now };
     resolved = true;
   }
@@ -132,7 +135,14 @@ function runCycle(app: AppState): Reply {
   });
   let armed: SafetyPauseReason | null = null;
   const pauseResolvedOrAbsent = app.pause === null || app.pause.resolvedAt !== null;
-  if (trigger !== null && pauseResolvedOrAbsent) {
+  // Production only forbids the SAME daily_drawdown pause from resolving and
+  // re-arming in one pass. A different reason may still arm after resolution.
+  const dailyResolvedThisPass = resolved && resolvedReason === "daily_drawdown";
+  if (
+    trigger !== null &&
+    pauseResolvedOrAbsent &&
+    !(dailyResolvedThisPass && trigger === "daily_drawdown")
+  ) {
     app.pause = {
       walletAddress: "wallet-1",
       agentInstanceId: "primary",
@@ -142,7 +152,7 @@ function runCycle(app: AppState): Reply {
     };
     armed = trigger;
   }
-  app.lastCycle = { trigger, resolved, armed };
+  app.lastCycle = { trigger, resolved, resolvedReason, armed };
   app.now += 1;
   return { op: "cycle" };
 }
@@ -246,6 +256,11 @@ function assertShadowModeInformational(snap: Snap): void {
 function assertCycleLeavesConsistentPause(snap: Snap): void {
   const { lastCycle, pause } = snap;
   if (lastCycle === null) return;
+  assert(
+    !(lastCycle.resolvedReason === "daily_drawdown" && lastCycle.armed === "daily_drawdown"),
+    "daily-resolve-and-rearm-never-same-cycle",
+    `resolvedReason=${String(lastCycle.resolvedReason)} armed=${String(lastCycle.armed)}`,
+  );
   if (lastCycle.armed !== null) {
     assert(
       pause !== null && pause.reason === lastCycle.armed && pause.resolvedAt === null,
