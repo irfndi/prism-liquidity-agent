@@ -39,7 +39,11 @@ an unblocked add puts fresh capital on a blind mark.
   `staleSinceMsByPosition`), the `isStaleRead(pos)` guards on
   mark-dependent EXIT legs and adds/repositions, the forced-EXIT branch in
   `runPhase1ExitEvaluation` (confidence 1), and the `[stale-read]` HOLD tag in
-  `pushDefaultHold`.
+  `pushDefaultHold`. `refreshPositionValue` also stamps `valueMarkKnown` from
+  `markInputsFresh`: a paper mark is priced from `pool.currentPrice`, so a
+  cached/snapshot pool (the degraded exit context's `poolStateFresh = false`)
+  leaves it unknown and the same loss-cap/trailing-stop guards suppress it; a
+  fresh on-chain position value still reports known for live rows.
 - `engine/config-service.ts`: `positionStaleReadMs` (`POSITION_STALE_READ_MS`,
   default 300000, 0 disables) and `positionStaleExitMs`
   (`POSITION_STALE_EXIT_MS`, default 1800000, 0 disables forced exit).
@@ -116,9 +120,11 @@ exactly their named invariant violated.
   EXIT and add guards; clock bounded at 5 cycles, failures at 3, thresholds
   2/3.
 - **Real code covered** by `bench/stale-position-read.test.ts`: the tracker
-  unit behavior, effective threshold clamp, episode warn-once, and live
+  unit behavior, effective threshold clamp, episode warn-once, live
   program-loop loss-cap suppression, stale HOLD tag, adds blocked, forced
-  confidence-1 EXIT, TA-exhaustion silence, and paper no-op.
+  confidence-1 EXIT, TA-exhaustion silence, paper no-op, and paper mark
+  provenance (a cached/snapshot pool price never fires a mark-based EXIT while
+  a fresh crash print still does).
 - **Not covered**: `prune`/`forget` staleness of map entries, multi-position
   isolation, real wall-clock cadence, `hot-window` lane bypass, exact list of
   every mark-dependent leg in `program.ts` beyond the modeled `MarkExit`
@@ -130,14 +136,14 @@ exactly their named invariant violated.
 | Covered files | Covered symbols |
 | --- | --- |
 | `engine/stale-position-read.ts` | `effectiveStaleExitMs`, `StalePositionReadTracker` (`recordFailure`, `recordSuccess`, `status`) |
-| `engine/program.ts` | `recordChainReadOutcome`, stale-set derivation, `isStaleRead` suppression guards, forced-EXIT branch, `[stale-read]` HOLD |
+| `engine/program.ts` | `recordChainReadOutcome`, stale-set derivation, `isStaleRead` suppression guards, `refreshPositionValue` paper `markInputsFresh` provenance, forced-EXIT branch, `[stale-read]` HOLD |
 | `engine/config-service.ts` | `positionStaleReadMs`, `positionStaleExitMs` wiring |
 | `native/tla/StaleRead.tla`, `StaleReadFixed.cfg`, `StaleReadBuggy.cfg`, `StaleReadBootBuggy.cfg`, `StaleReadAddBuggy.cfg` | tracker/threshold/suppression invariants and negative controls |
 | `scripts/tla-verify.sh` | `StaleRead*` fixed-pass and buggy-must-fail entries |
 | `bench/stale-position-read.test.ts` | tracker unit + live program-loop scenarios |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `085e9e8`.
+Last confirmed in sync at commit: `8d9fb67`.
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead` guards in
