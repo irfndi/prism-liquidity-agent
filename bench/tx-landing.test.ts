@@ -112,6 +112,88 @@ describe("sendAndConfirmWithRebroadcast", () => {
     expect(statusCalls).toBe(3);
   });
 
+  it("keeps polling past a processed status until it reaches a durable level", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        // First read: executed in a fork-possible bank. Second: rooted.
+        return statusCalls === 1
+          ? confirmed({ confirmationStatus: "processed", confirmations: 0 })
+          : confirmed();
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(outcome.status).toBe("landed");
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("never books a processed-only status as landed", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        return confirmed({ confirmationStatus: "processed", confirmations: 0 });
+      },
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    // A fork can drop the processed block, so the caller must not book state
+    // for it; the observed copy still keeps the outcome out of `expired`.
+    expect(outcome.status).toBe("unknown");
+    if (outcome.status === "unknown") {
+      expect(outcome.lastError).toContain("processed level");
+    }
+    expect(statusCalls).toBeGreaterThan(1);
+  });
+
+  it("never reports expired after a processed status disappears", async () => {
+    const clock = fakeClock();
+    let statusCalls = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => SIGNATURE,
+      signatureStatus: async () => {
+        statusCalls += 1;
+        // The copy was observed on a fork-possible bank, then the read went
+        // blind (fork dropped it or the read pool lags the rooted block).
+        return statusCalls === 1
+          ? confirmed({ confirmationStatus: "processed", confirmations: 0 })
+          : null;
+      },
+      blockHeight: async () => 101,
+      transaction: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      lastValidBlockHeight: 100,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    // Expiry is proven, but a blind negative read cannot undo the observed
+    // copy: a caller retrying `expired` could duplicate an entry/exit.
+    expect(outcome.status).toBe("unknown");
+  });
+
   it("keeps polling after a send error and lands via a later status", async () => {
     let sends = 0;
     let statusCalls = 0;

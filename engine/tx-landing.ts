@@ -18,8 +18,12 @@ import type { JsonValue } from "./types.js";
  *   RPC-side retries silently stop after blockhash expiry but keep the
  *   client's promise pending);
  * - rebroadcast every ~2 s until `lastValidBlockHeight` is exceeded;
- * - an RPC "already processed"/"already been processed" reply is a LANDING
- *   signal, not a failure — it means a previous copy is on chain;
+ * - an RPC "already processed"/"already been processed" reply is landing
+ *   EVIDENCE, not a failure — it means a previous copy is on chain;
+ * - `landed` requires DURABLE evidence: a status at `confirmed`/`finalized`
+ *   (or the legacy finalized shape) or a `getTransaction` execution read. A
+ *   `processed` status is fork-possible, so it keeps polling for a durable
+ *   level (it still counts as evidence a copy exists and blocks `expired`);
  * - the final status/transaction check always runs before any non-landed
  *   outcome is returned;
  * - `expired` is reserved for a PROVEN blockhash expiry (a finite block height
@@ -151,6 +155,10 @@ export type TxLandingOutcome =
 
 const ALREADY_PROCESSED = /already\s+(?:been\s+)?processed/i;
 
+/** `unknown` note when only a fork-possible (processed) status was observed. */
+const PROCESSED_ONLY_NOTE =
+  "transaction observed at processed level but not confirmed within the wait window";
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
@@ -239,6 +247,12 @@ interface StatusVerdict {
   readonly error: string | null;
   readonly slot: number | null;
   readonly confirmations: number | null;
+  /**
+   * True once the observation survives a fork (`confirmed`/`finalized`, or the
+   * legacy finalized shape). A `processed` status executed in a bank that can
+   * still be skipped, so it proves a copy exists but not a durable landing.
+   */
+  readonly durable: boolean;
 }
 
 /**
@@ -252,22 +266,27 @@ function statusVerdict(status: TxSignatureStatus): StatusVerdict | null {
       error: landingErrorText(status.err) ?? "transaction failed",
       slot: status.slot,
       confirmations: status.confirmations,
+      durable: true,
     };
   }
   const confirmation = status.confirmationStatus;
-  // Any observed status means the transaction is on chain. `processed` is a
-  // fork-possible state but still proves the tx executed somewhere; waiting
-  // only for `confirmed` reintroduces the timeout-vs-landed race. A status with
-  // no confirmationStatus and confirmations:null is the legacy finalized shape
-  // the adapter already accepts.
-  const observed =
-    confirmation === "processed" ||
+  // `confirmed`/`finalized` are rooted and survive a fork; a status with no
+  // confirmationStatus and confirmations:null is the legacy finalized shape
+  // the adapter accepts. `processed` is deliberately NOT durable: a fork can
+  // still drop its block, so it keeps polling for a durable level instead of
+  // letting a caller book state for a transaction that never commits.
+  const durable =
     confirmation === "confirmed" ||
     confirmation === "finalized" ||
-    confirmation === undefined ||
-    status.confirmations !== null;
+    (confirmation === undefined && status.confirmations === null);
+  const observed = durable || confirmation === "processed" || status.confirmations !== null;
   if (!observed) return null;
-  return { error: null, slot: status.slot, confirmations: status.confirmations };
+  return {
+    error: null,
+    slot: status.slot,
+    confirmations: status.confirmations,
+    durable,
+  };
 }
 
 function statusOutcome(
@@ -408,9 +427,13 @@ interface FinalCheck {
   readonly blockHeight: number | null;
   /**
    * True only when blockhash expiry is PROVEN and non-execution is proven by a
-   * COMPLETED negative status read. An unavailable read never yields expired.
+   * COMPLETED negative status read. An unavailable read never yields expired,
+   * and neither does positive fork-possible evidence (a `processed` status or
+   * an already-processed send reply): a read pool can be blind to that copy.
    */
   readonly expired: boolean;
+  /** Evidence of a copy at only a fork-possible level (never booked landed). */
+  readonly provisional: boolean;
 }
 
 async function finalAuthoritativeCheck(
@@ -420,6 +443,7 @@ async function finalAuthoritativeCheck(
   elapsed: () => number,
   expiredObserved: boolean,
   alreadyProcessed: boolean,
+  provisionalObserved: boolean,
 ): Promise<FinalCheck> {
   // Probe expiry FIRST so the authoritative reads below happen after an
   // observed expiry: a tx that landed just before expiry must never be
@@ -427,28 +451,33 @@ async function finalAuthoritativeCheck(
   const probe = await blockExpiry(readPort, params.lastValidBlockHeight);
   const expired = expiredObserved || probe.expired;
   const status = await readStatus(readPort, params.signature);
-  if (status.kind === "found") {
+  if (status.kind === "found" && status.verdict.durable) {
     return {
       outcome: statusOutcome(status.verdict, params.signature, sendAttempts, elapsed()),
       blockHeight: probe.height,
       expired: false,
+      provisional: false,
     };
   }
+  const provisional = status.kind === "found" || provisionalObserved;
   const transaction = await readTransaction(params, readPort, sendAttempts, elapsed());
   if (transaction.outcome !== null) {
-    return { outcome: transaction.outcome, blockHeight: probe.height, expired: false };
+    return { outcome: transaction.outcome, blockHeight: probe.height, expired: false, provisional };
   }
   if (!expired) {
-    return { outcome: null, blockHeight: probe.height, expired: false };
+    return { outcome: null, blockHeight: probe.height, expired: false, provisional };
   }
   // `expired` additionally requires a completed negative status read; a failed
   // status read cannot prove the transaction did not execute before expiry.
-  // And it requires no already-processed send evidence: a read port without
-  // transaction-history access may simply be blind to a copy the send RPC saw
-  // execute, so that signature stays UNRESOLVED (never re-submittable).
+  // It also requires no fork-possible evidence: an already-processed send reply
+  // or a `processed` status observation may sit on a copy the read port cannot
+  // see, so that signature stays UNRESOLVED (never re-submittable).
   const conclusive =
-    !alreadyProcessed && status.kind === "not_found" && transaction.kind !== "unavailable";
-  return { outcome: null, blockHeight: probe.height, expired: conclusive };
+    !alreadyProcessed &&
+    !provisional &&
+    status.kind === "not_found" &&
+    transaction.kind !== "unavailable";
+  return { outcome: null, blockHeight: probe.height, expired: conclusive, provisional };
 }
 
 interface LandingSettings {
@@ -486,8 +515,10 @@ function resolveLandingSettings(params: SendAndConfirmParams): LandingSettings {
 /**
  * Broadcast once, then poll/re-broadcast until landed, blockhash-expired, or
  * the wall-clock ceiling — with an authoritative status/transaction check
- * before returning any failure. Never reports `expired` for a landed tx.
+ * before returning any failure. Never reports `expired` for a landed tx or a
+ * copy observed at only a fork-possible level.
  */
+// oxlint-disable-next-line complexity -- linear send/status/expiry/timeout state machine.
 export async function sendAndConfirmWithRebroadcast(
   params: SendAndConfirmParams,
 ): Promise<TxLandingOutcome> {
@@ -499,6 +530,8 @@ export async function sendAndConfirmWithRebroadcast(
   let expiredObserved = false;
   /** Durable "a copy exists on chain" evidence from any send attempt. */
   let alreadyProcessedEvidence = false;
+  /** Fork-possible (processed-level) status evidence; never booked as landed. */
+  let provisionalObserved = false;
   const sendOptions = landingSendOptions(params);
 
   const first = await sendOnce(params, sendOptions);
@@ -512,7 +545,13 @@ export async function sendAndConfirmWithRebroadcast(
   while (elapsed() < maxWaitMs) {
     const status = await readStatus(readPort, params.signature);
     if (status.kind === "found") {
-      return statusOutcome(status.verdict, params.signature, sendAttempts, elapsed());
+      if (status.verdict.durable) {
+        return statusOutcome(status.verdict, params.signature, sendAttempts, elapsed());
+      }
+      // `processed` means the tx executed in a bank a fork can still skip. It
+      // is real evidence a copy exists (it blocks `expired` below) but not a
+      // durable landing, so keep polling for `confirmed`/`finalized`.
+      provisionalObserved = true;
     }
     const expiry = await blockExpiry(readPort, params.lastValidBlockHeight);
     if (expiry.expired) {
@@ -537,6 +576,7 @@ export async function sendAndConfirmWithRebroadcast(
     elapsed,
     expiredObserved,
     alreadyProcessedEvidence,
+    provisionalObserved,
   );
   if (final.outcome !== null) return final.outcome;
   if (final.expired) {
@@ -554,7 +594,7 @@ export async function sendAndConfirmWithRebroadcast(
   return {
     status: "unknown",
     signature: params.signature,
-    lastError,
+    lastError: lastError ?? (final.provisional ? PROCESSED_ONLY_NOTE : null),
     blockHeight: final.blockHeight,
     sendAttempts,
     elapsedMs: elapsed(),

@@ -16,14 +16,20 @@ Add pure execution, profitability, safety, and portfolio-analytics modules:
   keyed on the same canonical account set the request prices.
 - `engine/tx-landing.ts` broadcasts signed bytes with `maxRetries: 0`,
   rebroadcasts until the configured wall-clock ceiling or blockhash expiry,
-  treats "already processed" as durable landing evidence (the status/transaction
-  reads still prove the outcome, and the hint keeps an already-processed
-  signature out of `expired` when the read pool is blind to it), and probes
-  block height BEFORE the authoritative status/`getTransaction` reads. `expired`
-  is returned only when expiry is proven, non-execution is proven by a completed
-  status read, and no send attempt saw the signature processed; every other
-  unresolved transaction returns `unknown` (never `expired`), so callers must
-  not replace it.
+  treats an "already processed" reply as durable evidence that a copy exists
+  (the status/`getTransaction` reads still decide the outcome, and the hint
+  keeps the signature out of `expired` when the read pool is blind to it), and
+  reports `landed` only on durable evidence — a status at `confirmed`/`finalized`
+  or a `getTransaction` execution read. A `processed` status is fork-possible:
+  it keeps polling for a durable level and otherwise leaves the transaction
+  unresolved, never booked as landed. Block height is probed BEFORE the
+  authoritative status/`getTransaction` reads. `expired` is returned only when
+  blockhash expiry is proven AND those negative reads completed with no
+  observed signature and no already-processed or processed evidence. The reads
+  prove non-execution only as far as the read pool can see a landed signature —
+  a blind or lagging pool cannot prove it — so safe replacement depends on the
+  read pool's completeness. Every other unresolved transaction returns
+  `unknown` (never `expired`), so callers must not replace it.
 - `engine/sibling-pool.ts` computes pair route shares, selects the dominant
   route pool, and confirms a lower-fee sibling vampire across ticks, always
   computing shares over the full observed pair so a dominant third pool cannot

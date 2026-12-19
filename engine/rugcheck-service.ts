@@ -197,8 +197,9 @@ interface ParsedTopHolders {
 }
 
 /** Parse the raw `topHolders` array. Entries without a usable address or pct
- *  are skipped (the top10HolderPct sum only counts parseable holders), but the
- *  loss is recorded so derived attribution signals can stay unknown. */
+ *  are skipped, but the loss is recorded so every share DERIVED from the list
+ *  (top-10, insider, single-owner) stays unknown instead of understating a
+ *  concentration the discarded entry could belong to. */
 function parseRugCheckTopHolders<T>(raw: T): ParsedTopHolders {
   const holders: RugCheckTopHolder[] = [];
   if (!Array.isArray(raw)) return { holders, complete: true };
@@ -251,7 +252,13 @@ function sumInsiderPct(
 
 /** Largest single-owner cluster share from top holders (owner groups the
  *  associated wallets; a null owner degrades to the holder address). */
-function singleOwnerClusterPct(holders: ReadonlyArray<RugCheckTopHolder>): number | null {
+function singleOwnerClusterPct(
+  holders: ReadonlyArray<RugCheckTopHolder>,
+  complete: boolean,
+): number | null {
+  // A discarded holder may share an owner with a kept one: a partial population
+  // cannot bound the largest cluster, so the derived share stays unknown.
+  if (!complete) return null;
   if (holders.length === 0) return null;
   const byOwner = new Map<string, number>();
   for (const holder of holders) {
@@ -304,7 +311,7 @@ function parseExtendedFields(
     insiderPct: readFirstFinite(report.insiderPct) ?? sumInsiderPct(topHolders, topHoldersComplete),
     singleOwnerPct:
       readFirstFinite(report.singleOwnerPct, report.ownerPercentage) ??
-      singleOwnerClusterPct(topHolders),
+      singleOwnerClusterPct(topHolders, topHoldersComplete),
   };
 }
 
@@ -332,8 +339,12 @@ export function parseRugCheckReport<T>(raw: T): RugCheckReport | null {
   const risks = parseRugCheckRisks(report.risks);
   const parsedHolders = parseRugCheckTopHolders(report.topHolders);
   const topHolders = parsedHolders.holders;
+  // A discarded entry may belong in the top 10, so a partial list cannot bound
+  // the concentration: the sum is only reported over a fully parsed list.
   const top10HolderPct =
-    topHolders.length > 0 ? topHolders.slice(0, 10).reduce((sum, h) => sum + h.pct, 0) : null;
+    parsedHolders.complete && topHolders.length > 0
+      ? topHolders.slice(0, 10).reduce((sum, h) => sum + h.pct, 0)
+      : null;
 
   return {
     mint,
