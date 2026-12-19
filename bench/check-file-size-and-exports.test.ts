@@ -585,6 +585,19 @@ describe("secret-scan allowlist", () => {
     expect(unlisted).toEqual([]);
   });
 
+  it("anchors every value regex so a longer key never inherits the exception", () => {
+    const { allowlist } = Bun.TOML.parse(read(".gitleaks.toml")) as {
+      allowlist: { regexes: string[] };
+    };
+    expect(allowlist.regexes.length).toBeGreaterThan(0);
+    // Gitleaks tests these against the extracted secret value, so an unanchored
+    // entry suppresses every longer value that merely contains it.
+    const unanchored = allowlist.regexes.filter(
+      (source) => !source.startsWith("^") || !source.endsWith("$"),
+    );
+    expect(unanchored).toEqual([]);
+  });
+
   it("keeps merge diffs in the CI history scan", () => {
     const workflow = read(".github/workflows/ci.yml");
     // `git log -p` emits no diff for a merge commit; without `-m` a secret

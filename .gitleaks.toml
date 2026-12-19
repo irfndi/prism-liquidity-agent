@@ -29,9 +29,9 @@ useDefault = true
 description = 'Confirmed false positives (public mints, doc placeholders, synthetic fixtures, config key names)'
 regexes = [
   # Public Solana mint addresses used as pair legs in fixtures/helpers.
-  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', # USDC
-  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', # USDT
-  'So11111111111111111111111111111111111111112',  # SOL/wSOL
+  '^EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v$', # USDC
+  '^Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB$', # USDT
+  '^So11111111111111111111111111111111111111112$', # SOL/wSOL
   # Public mints captured in native/rust/fixtures/screener-page.json (token
   # legs of public Meteora pools). Enumerated as exact values instead of a path
   # allowlist: the fixture is scanned line by line like any other file, so a
