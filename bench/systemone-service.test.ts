@@ -1,12 +1,35 @@
-import { describe, expect, it } from "vitest";
+// oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   consultSystemOneJudgments,
   SYSTEMONE_DISABLED,
   resolveSystemOneCredentials,
+  resolveSystemOneTarget,
   type SystemOneConfigLike,
   type SystemOnePoolState,
 } from "../engine/systemone-service.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
+import {
+  checkSystemOneCallBudget,
+  resetSystemOneGateForTest,
+  resetSystemOneVerdictCacheForTest,
+} from "../engine/systemone-gate.js";
+import { isolateSystemOneEnv } from "./helpers.js";
+
+let restoreSystemOneEnv: (() => void) | undefined;
+
+beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
+  resetSystemOneGateForTest();
+  resetSystemOneVerdictCacheForTest();
+});
+
+afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
+  resetSystemOneGateForTest();
+  resetSystemOneVerdictCacheForTest();
+});
 
 interface SystemOneAnswers {
   readonly deposit_pick: {
@@ -14,9 +37,35 @@ interface SystemOneAnswers {
     readonly choice: string;
     readonly confidence: number;
   };
+  readonly deposit_shape_clear: { readonly type: string; readonly noul: number };
   readonly toxic_flow: { readonly type: string; readonly noul: number };
   readonly recovery_hold: { readonly type: string; readonly noul: number };
-  readonly regime_stress: { readonly type: string; readonly noul: number };
+  readonly oor_mean_revert: { readonly type: string; readonly noul: number };
+  readonly drain_risk: { readonly type: string; readonly noul: number };
+  readonly wash_manipulation: { readonly type: string; readonly noul: number };
+  readonly spike_exhaustion: { readonly type: string; readonly noul: number };
+  readonly rotation_worth_churn: { readonly type: string; readonly noul: number };
+  readonly token_legit_ambiguous: { readonly type: string; readonly noul: number };
+  readonly proposal_sanity: { readonly type: string; readonly noul: number };
+  readonly alert_severity: { readonly type: string; readonly choice: string };
+}
+
+function fullAnswers(overrides: Partial<SystemOneAnswers> = {}): SystemOneAnswers {
+  return {
+    deposit_pick: { type: "choice", choice: "curve", confidence: 0.9 },
+    deposit_shape_clear: { type: "noul", noul: 0.8 },
+    toxic_flow: { type: "noul", noul: 0.1 },
+    recovery_hold: { type: "noul", noul: 0.8 },
+    oor_mean_revert: { type: "noul", noul: 0.6 },
+    drain_risk: { type: "noul", noul: 0.05 },
+    wash_manipulation: { type: "noul", noul: 0.02 },
+    spike_exhaustion: { type: "noul", noul: 0.01 },
+    rotation_worth_churn: { type: "noul", noul: 0.3 },
+    token_legit_ambiguous: { type: "noul", noul: 0.7 },
+    proposal_sanity: { type: "noul", noul: 0.85 },
+    alert_severity: { type: "choice", choice: "info" },
+    ...overrides,
+  };
 }
 
 type SystemOneEnvelope =
@@ -45,9 +94,17 @@ interface CapturedBody {
   readonly model: string;
   readonly questions: {
     readonly deposit_pick: unknown;
+    readonly deposit_shape_clear: unknown;
     readonly toxic_flow: unknown;
     readonly recovery_hold: unknown;
-    readonly regime_stress: unknown;
+    readonly oor_mean_revert: unknown;
+    readonly drain_risk: unknown;
+    readonly wash_manipulation: unknown;
+    readonly spike_exhaustion: unknown;
+    readonly rotation_worth_churn: unknown;
+    readonly token_legit_ambiguous: unknown;
+    readonly proposal_sanity: unknown;
+    readonly alert_severity: unknown;
   };
 }
 
@@ -123,6 +180,144 @@ describe("consultSystemOneJudgments", () => {
     expect(out).toEqual(SYSTEMONE_DISABLED);
   });
 
+  it("records the durable budget reservation before transport and drops it on a local refusal", async () => {
+    const events: string[] = [];
+    const out = await consultSystemOneJudgments(pool, config, {
+      reserveBudget: (notice) => {
+        events.push(`reserve:${notice.requestId}`);
+      },
+      releaseBudgetReservation: (requestId) => {
+        events.push(`release:${requestId}`);
+      },
+      fetchImpl: async () => {
+        events.push("fetch");
+        return jsonResponse(200, {
+          success: true,
+          result: { model: "clef-2", answers: fullAnswers() },
+        });
+      },
+    });
+    expect(out.ok).toBe(true);
+    expect(events[0]?.startsWith("reserve:")).toBe(true);
+    expect(events[1]).toBe("fetch");
+
+    const refusedEvents: string[] = [];
+    const refused = await consultSystemOneJudgments(
+      pool,
+      {
+        systemOneEnabled: true,
+        systemOneProvider: "openrouter",
+        systemOneModel: "gpt-6-luna",
+        systemOneBaseUrl: "http://remote.example/v1/chat/completions",
+        systemOneApiKey: "secret",
+      },
+      {
+        reserveBudget: (notice) => {
+          refusedEvents.push(`reserve:${notice.requestId}`);
+        },
+        releaseBudgetReservation: (requestId) => {
+          refusedEvents.push(`release:${requestId}`);
+        },
+        fetchImpl: async () => {
+          refusedEvents.push("fetch");
+          return new Response("{}", { status: 200 });
+        },
+      },
+    );
+    expect(refused.providerAttempted).toBe(false);
+    expect(refused.failure).toBe("insecure_url");
+    // Transport validation runs BEFORE booking: no durable row to clean up.
+    expect(refusedEvents).toEqual([]);
+  });
+
+  it("defers a paid call when the durable reservation write fails", async () => {
+    let calls = 0;
+    const out = await consultSystemOneJudgments(pool, config, {
+      reserveBudget: () => {
+        throw new Error("budget ledger unavailable");
+      },
+      fetchImpl: async () => {
+        calls += 1;
+        return jsonResponse(200, {
+          success: true,
+          result: { model: "clef-2", answers: fullAnswers() },
+        });
+      },
+    });
+    expect(out.ok).toBe(false);
+    expect(out.failure).toBe("budget");
+    expect(out.providerAttempted).toBe(false);
+    expect(calls).toBe(0);
+    // The in-memory reservation is released: the next call is not charged.
+    expect(checkSystemOneCallBudget({ dailyBudgetUsd: 5 }).callsThisHour).toBe(0);
+  });
+
+  it("passes redirect:'error' so credentials never follow a redirect", async () => {
+    let redirectMode: RequestRedirect | undefined;
+    const out = await consultSystemOneJudgments(pool, config, {
+      fetchImpl: async (_input, init) => {
+        redirectMode = init?.redirect;
+        throw new TypeError("redirect blocked");
+      },
+    });
+    expect(redirectMode).toBe("error");
+    expect(out.ok).toBe(false);
+    expect(out.failure).toBe("error");
+    expect(out.providerAttempted).toBe(true);
+  });
+
+  it("does not price a local built-in model as free on a hosted endpoint", async () => {
+    const hostedConfig: SystemOneConfigLike = {
+      systemOneEnabled: true,
+      systemOneProvider: "systemone-compat",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
+      systemOneApiKey: "hosted-key",
+    };
+    let calls = 0;
+    const chatResponse = (): Response =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ answers: fullAnswers() }) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const blocked = await consultSystemOneJudgments(pool, hostedConfig, {
+      fetchImpl: async () => {
+        calls += 1;
+        return chatResponse();
+      },
+    });
+    expect(blocked.failure).toBe("budget");
+    expect(blocked.providerAttempted).toBe(false);
+    expect(calls).toBe(0);
+
+    resetSystemOneGateForTest();
+    const optedOut = await consultSystemOneJudgments(
+      pool,
+      { ...hostedConfig, systemOneDailyBudgetUsd: 0 },
+      {
+        fetchImpl: async () => {
+          calls += 1;
+          return chatResponse();
+        },
+      },
+    );
+    expect(optedOut.ok).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it("requires a key for a hosted endpoint even when the model profile is local", () => {
+    const target = resolveSystemOneTarget({
+      systemOneEnabled: true,
+      systemOneProvider: "systemone-compat",
+      systemOneModel: "nemotron-3.5-decision",
+      systemOneBaseUrl: "https://hosted.example/v1/chat/completions",
+    });
+    expect(target.ready).toBe(false);
+    expect(target.missingCredentials).toContain("SYSTEMONE_API_KEY");
+  });
+
   it("posts Clef-2 REST shape to the account-scoped URL and unwraps result", async () => {
     let seenUrl = "";
     let seenBody = "";
@@ -134,12 +329,12 @@ describe("consultSystemOneJudgments", () => {
         success: true,
         result: {
           model: "clef-2",
-          answers: {
+          answers: fullAnswers({
             deposit_pick: { type: "choice", choice: "curve", confidence: 0.9 },
             toxic_flow: { type: "noul", noul: 0.1 },
             recovery_hold: { type: "noul", noul: 0.8 },
-            regime_stress: { type: "noul", noul: 0.05 },
-          },
+            drain_risk: { type: "noul", noul: 0.05 },
+          }),
           usage: { input_tokens: 10, output_tokens: 0 },
         },
       });
@@ -152,23 +347,40 @@ describe("consultSystemOneJudgments", () => {
     const body = JSON.parse(seenBody) as CapturedBody;
     expect(body.model).toBe("clef-2");
     expect(Object.keys(body.questions)).toEqual(
-      expect.arrayContaining(["deposit_pick", "toxic_flow", "recovery_hold", "regime_stress"]),
+      expect.arrayContaining([
+        "deposit_pick",
+        "deposit_shape_clear",
+        "toxic_flow",
+        "recovery_hold",
+        "oor_mean_revert",
+        "drain_risk",
+        "wash_manipulation",
+        "spike_exhaustion",
+        "rotation_worth_churn",
+        "token_legit_ambiguous",
+        "proposal_sanity",
+        "alert_severity",
+      ]),
     );
     expect(out.ok).toBe(true);
     expect(out.depositPick).toBe("curve");
     expect(out.recoveryHoldNoul).toBe(0.8);
+    expect(out.regimeStressNoul).toBe(0.05);
   });
 
-  it("parses the four judgments from one batched call", async () => {
+  it("parses all atomic judgments from one batched call", async () => {
     const { fetchImpl, calls } = fixedFetch(
       jsonResponse(200, {
         model: "clef-2",
-        answers: {
+        answers: fullAnswers({
           deposit_pick: { type: "choice", choice: "bidask", confidence: 0.8 },
           toxic_flow: { type: "noul", noul: 0.72 },
           recovery_hold: { type: "noul", noul: 0.3 },
-          regime_stress: { type: "noul", noul: 0.1 },
-        },
+          drain_risk: { type: "noul", noul: 0.1 },
+          wash_manipulation: { type: "noul", noul: 0.2 },
+          spike_exhaustion: { type: "noul", noul: 0.4 },
+          alert_severity: { type: "choice", choice: "action_needed" },
+        }),
         usage: { input_tokens: 1, output_tokens: 1 },
       }),
     );
@@ -178,7 +390,11 @@ describe("consultSystemOneJudgments", () => {
     expect(out.depositConfidence).toBe(0.8);
     expect(out.toxicFlowNoul).toBe(0.72);
     expect(out.recoveryHoldNoul).toBe(0.3);
-    expect(out.regimeStressNoul).toBe(0.1);
+    expect(out.drainRiskNoul).toBe(0.1);
+    expect(out.washManipulationNoul).toBe(0.2);
+    expect(out.spikeExhaustionNoul).toBe(0.4);
+    expect(out.regimeStressNoul).toBe(0.4);
+    expect(out.alertSeverity).toBe("action_needed");
     expect(calls()).toBe(1);
   });
 

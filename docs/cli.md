@@ -340,6 +340,31 @@ prism raydium 7DF8soLq55dX77YJEbr2tAzHqNZ745Fo94zCtqfeYoRJ
 prism raydium --stored --json
 ```
 
+### `prism systemone report`
+
+Read-only outcome report for persisted System One shadow judgments:
+Brier scores + reliability buckets per Noul (`drain_risk`, `wash_manipulation`,
+`spike_exhaustion`, `regime_stress`), stress-threshold expectancy lift
+(win rate / profit factor / net PnL for `stress >= threshold` vs `< threshold`),
+coverage, failure rate, cache hit rate, estimated spend vs daily budget, and an
+explicit `readyForPromotion` verdict based on sample size + measured lift.
+
+```bash
+prism systemone report
+prism systemone report --json
+prism systemone report --days 14 --min-samples 20
+```
+
+**Options:**
+- `-j, --json` — emit JSON (includes both flattened fields and a `report` object)
+- `--days <n>` — lookback window in days (default 30)
+- `--min-samples <n>` — minimum closed linked samples for promotion readiness (default 30)
+- `--threshold <n>` — stress threshold for high/low cohorts (default 0.35)
+- `-d, --db <path>` — SQLite database path
+
+`prism status --json` includes a `systemOne` summary
+(`enabled`, `provider`, `model`, `callsToday`, `estimatedSpendUsd`, `breakerOpen`).
+
 ### `prism raydium-paper`
 
 Read-only report of the opt-in paper-only Raydium CLMM simulation book

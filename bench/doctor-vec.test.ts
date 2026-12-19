@@ -155,6 +155,56 @@ describe("doctor system-one check", () => {
     expect(result.status).toBe("pass");
     expect(result.message).toContain("60000ms");
   });
+
+  it("recognizes bracketed IPv6 loopback endpoints as local", () => {
+    const result = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      SYSTEMONE_PROVIDER: "ollama",
+      SYSTEMONE_MODEL: "custom-decision",
+      SYSTEMONE_BASE_URL: "http://[::1]:11434/v1/chat/completions",
+    });
+    expect(result.status).toBe("pass");
+  });
+
+  it("uses the effective runtime configuration selected by the DB sidecar", () => {
+    const env = { SYSTEMONE_ENABLED: "true", GEMINI_API_KEY: "gem-key" };
+    const result = checkSystemOne(env, {
+      systemOneEnabled: true,
+      systemOneProvider: "gemini-decisions",
+      systemOneModel: "gemini-decision-2",
+      systemOneBaseUrl: "",
+      systemOneApiKey: "",
+      geminiApiKey: "gem-key",
+      cloudflareAccountId: "",
+      cloudflareApiToken: "",
+      systemOneStressHalveEnabled: false,
+      systemOneCacheTtlMs: 2_700_000,
+      paperTrading: true,
+    });
+    expect(result.status).toBe("pass");
+    expect(result.message).toContain("gemini-decisions");
+  });
+
+  it("warns when a credentialed endpoint fails the service transport check", () => {
+    const insecure = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      SYSTEMONE_PROVIDER: "gemini-decisions",
+      SYSTEMONE_MODEL: "gemini-decision-2",
+      SYSTEMONE_BASE_URL: "http://example.com",
+      GEMINI_API_KEY: "gem-key",
+    });
+    expect(insecure.status).toBe("warn");
+    expect(insecure.message).toContain("transport check");
+
+    const secure = checkSystemOne({
+      SYSTEMONE_ENABLED: "true",
+      SYSTEMONE_PROVIDER: "gemini-decisions",
+      SYSTEMONE_MODEL: "gemini-decision-2",
+      SYSTEMONE_BASE_URL: "https://example.com",
+      GEMINI_API_KEY: "gem-key",
+    });
+    expect(secure.status).toBe("pass");
+  });
 });
 
 describe("doctor native-bindings check", () => {

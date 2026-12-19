@@ -301,11 +301,21 @@ that profile vs the mass features above).
 | `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT` | `0.4`                                                      | Max position size as a fraction of portfolio a proposal may request (further capped by per-pool allocation). |
 | `AGENT_PROPOSAL_MIN_CONFIDENCE` | `0.65`                                                           | Minimum confidence for an agent proposal (preserve/defensive-downgrade waivers apply on apply). |
 | `AGENT_INSTANCE_ID`           | `primary`                                                          | Autonomous-mode instance id (must not be blank); scopes autonomous identities, not harness control. |
-| `SYSTEMONE_ENABLED`           | `false`                                                            | System One (Clef-2) shadow consult. Shadow/advisory only — never drives `ENTER`/`EXIT`. Needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (Workers AI REST direct from the local process, no Worker deploy). |
+| `SYSTEMONE_ENABLED`           | `false`                                                            | System One shadow consult. Shadow/advisory only — never drives `ENTER`/`EXIT`. Multi-provider: `cloudflare-workers-ai` (Clef-2 default, needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`), `gemini-decisions` (needs `GEMINI_API_KEY`), or `systemone-compat` (TypeSafe/OpenRouter/Ollama/OpenAI-compatible, needs `SYSTEMONE_BASE_URL` + `SYSTEMONE_API_KEY` unless local). No network requests when disabled or unready; a keyless local target is ready and may fetch the models.dev catalog on a cold cache (disable with `SYSTEMONE_MODELS_DEV_ENABLED=false`). |
+| `SYSTEMONE_PROVIDER`          | `cloudflare-workers-ai`                                            | System One provider protocol: `cloudflare-workers-ai` \| `gemini-decisions` \| `systemone-compat` (aliases: cloudflare, gemini, openrouter, ollama, typesafe). |
+| `SYSTEMONE_MODEL`             | provider default (`clef-2` / `gemini-decision-2` / `jev-1.14`)      | Model id (built-in capabilities cover clef-2/flash/omni, gemini-decision-1/2, gpt-6-luna, glide-1.3, subq-snap-1.3, drex-max-v2, perplexity-decider-1.3, nemotron-3.5-decision, jev-1.14). |
+| `SYSTEMONE_BASE_URL`          | provider default                                                   | Optional endpoint override. Gemini accepts a base URL (it appends `/v1beta/decisions`). `systemone-compat` requires a FULL endpoint URL: either a Decisions endpoint (the contract body is POSTed to that exact path) or a URL ending in `/chat/completions` (the chat body is used). A bare `/api/v1` base URL is not expanded. |
+| `SYSTEMONE_API_KEY`           | `""`                                                               | Generic System One API key for `systemone-compat` (TypeSafe/OpenRouter) and Gemini fallback; redacted from logs. Local Ollama needs none. |
+| `GEMINI_API_KEY`              | `""`                                                               | Gemini API key for the `gemini-decisions` provider; redacted from logs. |
 | `SYSTEMONE_TIMEOUT_MS`        | `10000`                                                            | Per-attempt System One timeout (ms, 1000–60000). |
 | `SYSTEMONE_CACHE_TTL_MS`      | `2700000` (45 min)                                                 | Verdict cache TTL — the model's effective cadence, decoupled from the scan loop. Lower = higher cadence/cost; never changes authority. |
-| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false`                                                          | Paper-only soft gate: halve a normal-lane `ENTER` when regime-stress ≥ threshold. Never vetoes, never touches runner/launch lanes, fail-open. |
+| `SYSTEMONE_STRESS_HALVE_ENABLED` | `false`                                                          | Paper-only soft gate: halve a normal-lane `ENTER` when regime-stress ≥ threshold. Never vetoes, never touches runner/launch lanes, fail-open; warns and is ignored outside `PAPER_TRADING=true`. |
 | `SYSTEMONE_STRESS_HALVE_THRESHOLD` | `0.35`                                                         | Regime-stress threshold for the paper halve (A-tune→B-validate). |
+| `SYSTEMONE_MODELS_DEV_ENABLED` | `true`                                                            | Lazy `models.dev` capability overlay (24h on-disk cache; fetched only when enabled AND a provider is ready — keyless local providers such as Ollama count, so a cold cache can contact `models.dev` without any API key; set `false` to disable the lookup; fail-open). |
+| `SYSTEMONE_MAX_QUESTIONS_PER_CALL` | `0`                                                           | Operator override for max questions per provider call (0 = model profile cap: 64 Clef-2, 1000 Gemini Decision 2 etc.). |
+| `SYSTEMONE_MAX_CONTEXT_TOKENS` | `0`                                                               | Operator override for context-window token budget (0 = model profile cap). |
+| `SYSTEMONE_MAX_CALLS_PER_HOUR` | `120`                                                             | Rolling hourly call cap; over-limit calls fail open with `budget` and make no network request. |
+| `SYSTEMONE_DAILY_BUDGET_USD`  | `5`                                                                | Daily estimated USD spend cap (0 = unlimited; unpriced remote models require a catalog price unless this cap is explicitly 0). |
 | `CLOUDFLARE_ACCOUNT_ID`       | `""`                                                               | Cloudflare account id for the Workers AI System One endpoint. Empty = System One skipped. |
 | `CLOUDFLARE_API_TOKEN`        | `""`                                                               | Cloudflare API token (Workers AI). Empty = System One skipped. |
 | `AUTO_UPDATE`                 | `true`                                                             | Check for releases periodically.                                                                                   |
@@ -471,12 +481,6 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | `30` | See engine/config-service.ts for semantics; default from code. |
 | `GOPLUS_TOKEN_RISK_ENABLED` | `true` | See engine/config-service.ts for semantics; default from code. |
 | `HOLD_BIAS_ENABLED` | `false` | Shared entry/sizing/exit tuning. |
-| `JEV_BASE_URL` | `https://api.typesafe.ai/v1/systemone` | Jev shadow-judgment tuning. |
-| `JEV_ENABLED` | `false` | Jev shadow-judgment tuning. |
-| `JEV_MODEL` | `jev-latest` | Jev shadow-judgment tuning. |
-| `JEV_STRESS_HALVE_ENABLED` | `false` | Jev shadow-judgment tuning. |
-| `JEV_STRESS_HALVE_THRESHOLD` | `0.35` | Jev shadow-judgment tuning. |
-| `JEV_TIMEOUT_MS` | `10000` | Jev shadow-judgment tuning. |
 | `LADDER_ENABLED` | `false` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `LADDER_TIGHT_MULT` | `0.6` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
 | `LADDER_WIDE_MULT` | `1.6` | Advisory gate tuning; inert until its *_ENABLED gate is on. |
@@ -525,8 +529,6 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `TOKEN_BLACKLIST_PATH` | `./engine/data/token-blacklist.json` | Secondary data-source / discovery tuning. |
 | `TRAILING_STOP_CONFIRM_CYCLES` | `2` | See engine/config-service.ts for semantics; default from code. |
 | `TVL_DROP_EXIT_PCT` | `0.3` | See engine/config-service.ts for semantics; default from code. |
-| `TYPESAFEAI_API` | `` | Jev shadow-judgment tuning. |
-| `TYPESAFE_API_KEY` | `` | Jev shadow-judgment tuning. |
 | `UPDATE_ALLOW_DIRTY` | `false` | Update-check tuning. |
 | `UPDATE_CHECK_INTERVAL_MS` | `21600000` | Update-check tuning. |
 | `UPDATE_GITHUB_REPO` | `irfndi/prism-liquidity-agent` | Update-check tuning. |

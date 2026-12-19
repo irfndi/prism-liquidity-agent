@@ -56,6 +56,8 @@ function baseConfig(): AppConfig {
     idleRedeployThresholdUsd: 500,
     idleRedeployMaxSizeUsd: 2_000,
     systemOneEnabled: false,
+    systemOneProvider: "cloudflare-workers-ai",
+    systemOneModel: "clef-2",
     systemOneTimeoutMs: 10_000,
     systemOneCacheTtlMs: 2_700_000,
     systemOneStressHalveEnabled: false,
@@ -183,6 +185,15 @@ describe("parseDbConfigValue", () => {
     expect(parseDbConfigValue(spec, "maybe")).toBeNull();
   });
 
+  it("rejects a negative System One daily budget but keeps explicit 0 unlimited", () => {
+    const spec = findDbConfigSpec("SYSTEMONE_DAILY_BUDGET_USD");
+    if (spec === undefined) throw new Error("SYSTEMONE_DAILY_BUDGET_USD spec missing");
+    expect(parseDbConfigValue(spec, "-1")).toBeNull();
+    expect(parseDbConfigValue(spec, "0")).toBe(0);
+    expect(parseDbConfigValue(spec, "5")).toBe(5);
+    expect(parseDbConfigValue(spec, "99999")).toBe(1_000);
+  });
+
   it("parses numbers and clamps to bounds", () => {
     const num = { envKey: "X", kind: "number", field: "minPoolTvlUsd", min: 0 } as const;
     expect(parseDbConfigValue(num, "25000")).toBe(25_000);
@@ -242,6 +253,32 @@ describe("parseDbConfigValue", () => {
     expect(applied.systemOneCacheTtlMs).toBe(60_000);
     expect(applied.agentProposalMode).toBe("supervised");
     expect(applied.agentProposalStaleMs).toBe(600_000);
+  });
+
+  it("resolves the provider-default model after a DB provider override", () => {
+    const base = baseConfig();
+    const applied = applyDbConfigOverrides(
+      base,
+      new Map([[dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"]]),
+    );
+    expect(applied.systemOneProvider).toBe("gemini-decisions");
+    expect(applied.systemOneModel).toBe("gemini-decision-2");
+
+    const explicitBase = { ...baseConfig(), systemOneModel: "custom-model" };
+    const explicitApplied = applyDbConfigOverrides(
+      explicitBase,
+      new Map([[dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"]]),
+    );
+    expect(explicitApplied.systemOneModel).toBe("custom-model");
+
+    const dbModelApplied = applyDbConfigOverrides(
+      base,
+      new Map([
+        [dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"],
+        [dbConfigKey("SYSTEMONE_MODEL"), "custom-db-model"],
+      ]),
+    );
+    expect(dbModelApplied.systemOneModel).toBe("custom-db-model");
   });
 });
 

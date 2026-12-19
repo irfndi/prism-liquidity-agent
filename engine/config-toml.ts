@@ -420,8 +420,13 @@ function isSecretQueryParamName(rawName: string): boolean {
   return SECRET_QUERY_PARAM_NAME_RE.test(decoded);
 }
 
+const EXPLICIT_SECRET_ENV_KEYS: ReadonlySet<string> = new Set([
+  "GEMINI_API_KEY",
+  "SYSTEMONE_API_KEY",
+]);
+
 export function isSecretConfigKey(key: string): boolean {
-  return SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
+  return EXPLICIT_SECRET_ENV_KEYS.has(key) || SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key);
 }
 
 /** URL-bearing keys always belong in .env (they may carry API keys or userinfo). */

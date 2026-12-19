@@ -367,6 +367,16 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./raydium.js")).raydiumCommand]),
   },
   {
+    tokens: ["systemone"],
+    stubs: [
+      {
+        name: "systemone",
+        description: "Inspect System One shadow judgments and outcome report",
+      },
+    ],
+    load: exported(async () => [(await import("./systemone.js")).systemoneCommand]),
+  },
+  {
     tokens: ["raydium-paper"],
     stubs: [
       {

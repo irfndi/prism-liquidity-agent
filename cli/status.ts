@@ -12,6 +12,15 @@ import {
 } from "../engine/harness-read-model.js";
 import { readCliSolPriceUsd, readCliWalletBalance } from "./portfolio.js";
 import { type CapitalEfficiency } from "../engine/capital-efficiency.js";
+import {
+  persistedSystemOneBreakerOpen,
+  SYSTEMONE_BREAKER_STATE_METADATA_KEY,
+} from "../engine/systemone-gate.js";
+import {
+  buildSystemOneStatusSummary,
+  type SystemOneStatusSummary,
+} from "../engine/systemone-report.js";
+import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { createLogger } from "../engine/logger.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import type { DbApi } from "../engine/services.js";
@@ -125,7 +134,17 @@ export function solDailyStatusLinesFor(view: SolEquityStatusView): string[] {
 
 export type StatusJsonOutput = HarnessReadModel & {
   readonly capitalEfficiency: CapitalEfficiency;
+  readonly systemOne: SystemOneStatusSummary;
 };
+
+function systemOneStatusLines(systemOne: SystemOneStatusSummary): ReadonlyArray<string> {
+  if (!systemOne.enabled) return [];
+  const breaker =
+    systemOne.breakerOpen === null ? "unknown" : systemOne.breakerOpen ? "open" : "closed";
+  return [
+    `  System One:  ${systemOne.provider}/${systemOne.model} — callsToday=${systemOne.callsToday} spendToday=$${systemOne.estimatedSpendUsd.toFixed(4)} breaker=${breaker}`,
+  ];
+}
 
 function formatCapitalEfficiencyStatusLine(efficiency: CapitalEfficiency): string {
   const pct = (value: number | null): string => (value === null ? "n/a" : `${value.toFixed(1)}%`);
@@ -226,7 +245,10 @@ function statusCoreLines(model: HarnessReadModel): string[] {
   ];
 }
 
-function statusDiagnosticLines(model: HarnessReadModel): string[] {
+function statusDiagnosticLines(
+  model: HarnessReadModel,
+  systemOne: SystemOneStatusSummary,
+): string[] {
   const effectiveWallet = resolveEffectivePubkey();
   const walletLines = effectiveWallet?.error ? [`  Wallet error: ${effectiveWallet.error}`] : [];
   const conflictLines = model.diagnostics
@@ -241,6 +263,7 @@ function statusDiagnosticLines(model: HarnessReadModel): string[] {
     ...solDailyStatusLinesFor(model.solEquity),
     formatCapitalEfficiencyStatusLine(model.capitalEfficiency),
     ...(model.paperTrading ? [`  ${model.paperFidelity.banner}`] : []),
+    ...systemOneStatusLines(systemOne),
     ...walletLines,
     ...conflictLines,
     ...staleLine,
@@ -260,13 +283,16 @@ function recentDecisionLines(model: HarnessReadModel): string[] {
   return lines;
 }
 
-function buildBaseStatusLines(model: HarnessReadModel): string[] {
+function buildBaseStatusLines(
+  model: HarnessReadModel,
+  systemOne: SystemOneStatusSummary,
+): string[] {
   return [
     "Prism Status",
     "============",
     ...statusAlertLines(model),
     ...statusCoreLines(model),
-    ...statusDiagnosticLines(model),
+    ...statusDiagnosticLines(model, systemOne),
     "",
     ...recentDecisionLines(model),
   ];
@@ -651,15 +677,37 @@ running. --offline skips wallet/SOL RPC reads for instant DB-only results.`,
               walletBalanceUsd: walletRead,
               solPriceUsd: solRead,
             });
+            const systemOneTarget = resolveSystemOneTarget(config);
+            const systemOneDayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+            const systemOneStats = db.getSystemOneDailyStats
+              ? yield* db
+                  .getSystemOneDailyStats(systemOneDayStart)
+                  .pipe(Effect.catch(() => Effect.succeed({ calls: 0, estimatedSpendUsd: 0 })))
+              : { calls: 0, estimatedSpendUsd: 0 };
+            const persistedBreakerRaw =
+              db.getMetadata != null
+                ? yield* db
+                    .getMetadata(SYSTEMONE_BREAKER_STATE_METADATA_KEY)
+                    .pipe(Effect.catch(() => Effect.succeed(null)))
+                : null;
+            const systemOne = buildSystemOneStatusSummary({
+              enabled: config.systemOneEnabled === true,
+              provider: systemOneTarget.provider,
+              model: systemOneTarget.model,
+              callsToday: systemOneStats.calls,
+              estimatedSpendUsd: systemOneStats.estimatedSpendUsd,
+              breakerOpen: persistedSystemOneBreakerOpen(persistedBreakerRaw, Date.now()),
+            });
             if (opts.json === true) {
-              console.log(JSON.stringify(model, null, 2));
+              const statusJson: StatusJsonOutput = { ...model, systemOne };
+              console.log(JSON.stringify(statusJson, null, 2));
               return;
             }
             if (opts.message === true) {
               console.log(buildMessageSummary(model));
               return;
             }
-            const base = buildBaseStatusLines(model);
+            const base = buildBaseStatusLines(model, systemOne);
             if (offline) {
               console.log(base.join("\n"));
               return;

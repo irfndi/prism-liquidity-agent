@@ -1665,6 +1665,77 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       }
     },
   },
+  {
+    // System One verdict persistence + outcome linkage: every fresh verdict
+    // and every verdict consumed by an ENTER/halve lands here (from_cache
+    // distinguishes cached consumption), linked to positions.position_id when
+    // an ENTER executes so `prism systemone report` can compute Brier scores
+    // and expectancy lift against closed realized PnL.
+    version: 47,
+    name: "systemone_verdicts",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS systemone_verdicts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          timestamp INTEGER NOT NULL,
+          budget_reserved_at_ms INTEGER,
+          request_id TEXT,
+          cycle_id TEXT,
+          pool_address TEXT NOT NULL,
+          position_id TEXT,
+          ladder_pair_id TEXT,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          contract_version TEXT NOT NULL,
+          stats_source TEXT,
+          fees_measured INTEGER NOT NULL DEFAULT 0,
+          from_cache INTEGER NOT NULL DEFAULT 0,
+          cache_age_ms INTEGER,
+          judgments_json TEXT,
+          failure TEXT,
+          estimated_cost_usd REAL,
+          halve_applied INTEGER NOT NULL DEFAULT 0,
+          stress_score REAL,
+          threshold REAL,
+          provider_attempted INTEGER NOT NULL DEFAULT 1
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_pool_time
+          ON systemone_verdicts(pool_address, timestamp);
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_position
+          ON systemone_verdicts(position_id);
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_timestamp
+          ON systemone_verdicts(timestamp);
+      `);
+    },
+  },
+  {
+    // Durable pre-dispatch budget reservations: the full paid-call cost is
+    // recorded BEFORE transport, so a crash or a failed per-pool verdict
+    // insert cannot restore spent budget after restart. One row per request.
+    // Separate from v47 so branch databases already at v47 get the table.
+    version: 48,
+    name: "systemone_budget_reservations",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS systemone_budget_reservations (
+          request_id TEXT PRIMARY KEY,
+          reserved_at_ms INTEGER NOT NULL,
+          estimated_cost_usd REAL,
+          logged_at INTEGER NOT NULL
+        );
+      `);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_budget_reservations_reserved
+          ON systemone_budget_reservations(reserved_at_ms);
+      `);
+    },
+  },
 ];
 
 function runMigrations(db: Database) {

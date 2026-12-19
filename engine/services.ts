@@ -26,6 +26,10 @@ import type {
   SafetyPauseRecord,
   SettlementJobRecord,
   TokenCandidateRecord,
+  SystemOneBudgetReservationInput,
+  SystemOneBudgetReservationRecord,
+  SystemOneVerdictInput,
+  SystemOneVerdictRecord,
 } from "./types.js";
 import type { PrismStateSnapshot } from "./state-service.js";
 import type { HarnessPositionSnapshot } from "./db-service.js";
@@ -1517,6 +1521,20 @@ export interface DbApi {
         }
       | undefined;
   }) => Effect.Effect<void, Error>;
+  /**
+   * Projected closed-position PnL observations (position id, pool, realized
+   * USD only) ordered newest-first. Bounded read for the pool kill switches
+   * and System One loss-streak input; callers fall back to getClosedPositions
+   * when an older layer lacks it.
+   */
+  readonly getClosedPnlObservations?: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly positionId: string;
+      readonly poolAddress: string;
+      readonly realizedPnlUsd: number | null;
+    }>,
+    Error
+  >;
   readonly getClosedPositions: () => Effect.Effect<
     ReadonlyArray<{
       positionId: string;
@@ -1850,6 +1868,49 @@ export interface DbApi {
   readonly pruneSignalSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
   /** Periodic WAL checkpoint + optimize + incremental vacuum (auto_vacuum=2). */
   readonly runLifecycleMaintenance: () => Effect.Effect<void, Error>;
+  /**
+   * Persist one System One verdict row (fresh call OR cached verdict consumed
+   * by ENTER/halve). Returns the inserted row id.
+   */
+  readonly saveSystemOneVerdict?: (record: SystemOneVerdictInput) => Effect.Effect<number, Error>;
+  /** Stamp halve consumption on the saved sizing verdict row. */
+  readonly updateSystemOneVerdictConsumption?: (input: {
+    readonly verdictId: number;
+    readonly halveApplied: boolean;
+    readonly stressScore: number | null;
+    readonly threshold: number | null;
+  }) => Effect.Effect<number, Error>;
+  /** Link the saved sizing verdict row to the executed position (and ladder pair). */
+  readonly linkSystemOneVerdictsToPosition?: (input: {
+    readonly verdictId: number;
+    readonly positionId: string;
+    readonly ladderPairId?: string | null | undefined;
+  }) => Effect.Effect<number, Error>;
+  /** Chunked retention pruning for systemone_verdicts (olderThanMs cutoff). */
+  readonly pruneSystemOneVerdicts?: (
+    olderThanMs: number,
+    chunkSize?: number,
+  ) => Effect.Effect<number, Error>;
+  /** Retention pruning for durable System One budget reservations. */
+  readonly pruneSystemOneBudgetReservations?: (olderThanMs: number) => Effect.Effect<number, Error>;
+  /** Verdict rows since a cutoff, oldest first (report/status consumers). */
+  readonly getSystemOneVerdicts?: (
+    sinceMs: number,
+  ) => Effect.Effect<ReadonlyArray<SystemOneVerdictRecord>, Error>;
+  /** Fresh-call count + estimated spend since a cutoff (status summary). */
+  readonly getSystemOneDailyStats?: (
+    sinceMs: number,
+  ) => Effect.Effect<{ readonly calls: number; readonly estimatedSpendUsd: number }, Error>;
+  /** Durable pre-dispatch budget reservation keyed by provider request id. */
+  readonly saveSystemOneBudgetReservation?: (
+    record: SystemOneBudgetReservationInput,
+  ) => Effect.Effect<void, Error>;
+  /** Drop a reservation proven never to have reached the provider. */
+  readonly deleteSystemOneBudgetReservation?: (requestId: string) => Effect.Effect<void, Error>;
+  /** Reservation rows since a cutoff, oldest first (restart hydration). */
+  readonly getSystemOneBudgetReservations?: (
+    sinceMs: number,
+  ) => Effect.Effect<ReadonlyArray<SystemOneBudgetReservationRecord>, Error>;
   /**
    * One-time price-scale backfill: rescale legacy raw (pricePerLamport)
    * `entry_price_usd` and `current_price` rows to real (pricePerToken) units

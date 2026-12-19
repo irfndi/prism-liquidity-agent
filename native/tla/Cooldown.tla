@@ -64,7 +64,9 @@ CONSTANTS
   InvertedDensityBand,    \* defect
   ReplaceHorizonBug,      \* defect
   CooldownAllowsEnter,    \* defect
-  CooldownBlocksExit      \* defect
+  CooldownBlocksExit,     \* defect
+  LedgerReadError,        \* the closed-position ledger read failed
+  LedgerErrorAllowsEnter  \* defect: read error treated as "no cooldown"
 
 VARIABLES
   clock,                  \* logical now 0..MaxClock
@@ -83,13 +85,14 @@ VARIABLES
   lastDesired,            \* ghost: desired horizon
   lastHorizon,            \* ghost: horizon after merge
   enteredDuringCooldown,  \* ghost: ENTER succeeded while cooling
-  exitBlockedByCooldown   \* ghost: EXIT refused while cooling
+  exitBlockedByCooldown,  \* ghost: EXIT refused while cooling
+  enteredWithUnreadableLedger  \* ghost: ENTER succeeded after a failed read
 
 vars == <<clock, oorCount, cooldownUntil, closes, lossStreak, trailingSum,
           hasPosition, lastDensityClass, lastDensityDuration,
           oorEscalationBroken, lowYieldResetOor, armRecorded, lastExisting,
           lastDesired, lastHorizon, enteredDuringCooldown,
-          exitBlockedByCooldown>>
+          exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 MaxNat(a, b) == IF a >= b THEN a ELSE b
 CoolingDown == clock < cooldownUntil
@@ -128,6 +131,7 @@ Init ==
   /\ lastHorizon = 0
   /\ enteredDuringCooldown = FALSE
   /\ exitBlockedByCooldown = FALSE
+  /\ enteredWithUnreadableLedger = FALSE
 
 Tick ==
   /\ clock < MaxClock
@@ -136,7 +140,7 @@ Tick ==
                  hasPosition, lastDensityClass, lastDensityDuration,
                  oorEscalationBroken, lowYieldResetOor, armRecorded,
                  lastExisting, lastDesired, lastHorizon,
-                 enteredDuringCooldown, exitBlockedByCooldown>>
+                 enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* OOR exit: increment the persisted counter and choose the escalated repeat
 \* duration once existing + 1 reaches MaxOorExits.
@@ -151,7 +155,7 @@ RecordOorExit ==
      /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
                     lastDensityClass, lastDensityDuration, lowYieldResetOor,
                     armRecorded, lastExisting, lastDesired, lastHorizon,
-                    enteredDuringCooldown, exitBlockedByCooldown>>
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* Low-yield exit: scale duration by fee density; preserve the OOR counter.
 LowYieldExit(class) ==
@@ -164,7 +168,7 @@ LowYieldExit(class) ==
      /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
                     oorEscalationBroken, armRecorded, lastExisting,
                     lastDesired, lastHorizon, enteredDuringCooldown,
-                    exitBlockedByCooldown>>
+                    exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* One priced-close observation: code 0 = unknown/non-finite (neither counts
 \* nor breaks the streak), 1 = priced loss, 2 = priced win/flat (resets).
@@ -180,7 +184,7 @@ RecordPricedClose(code) ==
   /\ UNCHANGED <<clock, oorCount, cooldownUntil, hasPosition,
                  lastDensityClass, lastDensityDuration, oorEscalationBroken,
                  lowYieldResetOor, armRecorded, lastExisting, lastDesired,
-                 lastHorizon, enteredDuringCooldown, exitBlockedByCooldown>>
+                 lastHorizon, enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* Shared persisted cooldown arm with horizon merge by MAX.
 ArmCooldown(desiredUntil) ==
@@ -195,7 +199,7 @@ ArmCooldown(desiredUntil) ==
      /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
                     hasPosition, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor,
-                    enteredDuringCooldown, exitBlockedByCooldown>>
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
 
 \* Consecutive-loss breaker arm (findConsecutiveLossTrips). Disabled at 0.
 BreakerScan ==
@@ -208,14 +212,18 @@ KillSwitchScan ==
   /\ trailingSum < TrailingThreshold
   /\ ArmCooldown(clock + KillSwitchCooldownMs)
 
-\* ENTER: blocked while cooling down; the defect lets it through and records
-\* the violation ghost.
+\* ENTER: blocked while cooling down OR when the closed-ledger read failed;
+\* the defects let it through and record the matching violation ghost.
+\* A readable empty ledger is LedgerReadError = FALSE and does not block.
 AttemptEnter ==
-  LET allowed == IF CooldownAllowsEnter THEN TRUE ELSE ~CoolingDown
+  LET ledgerBlocked == LedgerReadError /\ ~LedgerErrorAllowsEnter
+      allowed == (IF CooldownAllowsEnter THEN TRUE ELSE ~CoolingDown) /\ ~ledgerBlocked
   IN /\ allowed => hasPosition' = TRUE
      /\ (~allowed) => hasPosition' = hasPosition
      /\ enteredDuringCooldown' =
           (enteredDuringCooldown \/ (allowed /\ CoolingDown))
+     /\ enteredWithUnreadableLedger' =
+          (enteredWithUnreadableLedger \/ (allowed /\ LedgerReadError))
      /\ UNCHANGED <<clock, oorCount, cooldownUntil, closes, lossStreak,
                     trailingSum, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor, armRecorded,
@@ -236,7 +244,7 @@ AttemptExit ==
                     trailingSum, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor, armRecorded,
                     lastExisting, lastDesired, lastHorizon,
-                    enteredDuringCooldown>>
+                    enteredDuringCooldown, enteredWithUnreadableLedger>>
 
 Next ==
   \/ RecordOorExit
@@ -269,6 +277,7 @@ TypeInvariant ==
   /\ lastHorizon \in Nat
   /\ enteredDuringCooldown \in BOOLEAN
   /\ exitBlockedByCooldown \in BOOLEAN
+  /\ enteredWithUnreadableLedger \in BOOLEAN
 
 \* OOR escalation: at the threshold the repeat duration is used.
 OorEscalationEscalates == oorEscalationBroken = FALSE
@@ -290,5 +299,10 @@ CooldownBlocksEnter == enteredDuringCooldown = FALSE
 
 \* Cooldown never blocks EXIT while a position exists.
 CooldownNeverBlocksExit == exitBlockedByCooldown = FALSE
+
+\* A failed closed-ledger read rejects ENTER (cooldown policy input), while a
+\* readable empty ledger (LedgerReadError = FALSE) permits it.
+UnreadableLedgerBlocksEnter ==
+  (LedgerReadError = TRUE) => enteredWithUnreadableLedger = FALSE
 
 ====

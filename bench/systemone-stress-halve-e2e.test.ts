@@ -1,3 +1,4 @@
+// oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
 /**
  * System One stress-halve PROGRAM wiring E2E.
  *
@@ -7,7 +8,7 @@
  * helper, asserting the executed ENTER's audited reasoning and the persisted
  * position's deposited basis.
  */
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
@@ -19,10 +20,21 @@ import {
   type DiscoveredPool,
   type MeteoraDatapiApi,
 } from "../engine/services.js";
+import type { JsonValue } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { AppConfig } from "../engine/config-service.js";
-import { resetSystemOneGateForTest } from "../engine/systemone-gate.js";
-import { makeAdapter, makeDatapiStats, makePool, makeTestLayer, asOwner } from "./helpers.js";
+import {
+  resetSystemOneGateForTest,
+  resetSystemOneVerdictCacheForTest,
+} from "../engine/systemone-gate.js";
+import {
+  isolateSystemOneEnv,
+  makeAdapter,
+  makeDatapiStats,
+  makePool,
+  makeTestLayer,
+  asOwner,
+} from "./helpers.js";
 
 // Unique addresses per scenario: the System One verdict cache is process-wide
 // and keyed by pool address, so sharing one address would leak a prior
@@ -44,14 +56,66 @@ function workersAiResponse(stress: number | null, ok = true): Response {
         model: "clef-2",
         answers: {
           deposit_pick: { type: "choice", choice: "curve", confidence: 0.9 },
+          deposit_shape_clear: { type: "noul", noul: 0.8 },
           toxic_flow: { type: "noul", noul: 0.05 },
           recovery_hold: { type: "noul", noul: 0.8 },
-          regime_stress: { type: "noul", noul: stress },
+          oor_mean_revert: { type: "noul", noul: 0.7 },
+          drain_risk: { type: "noul", noul: stress },
+          wash_manipulation: { type: "noul", noul: 0 },
+          spike_exhaustion: { type: "noul", noul: 0 },
+          rotation_worth_churn: { type: "noul", noul: 0.2 },
+          token_legit_ambiguous: { type: "noul", noul: 0.7 },
+          proposal_sanity: { type: "noul", noul: 0.8 },
+          alert_severity: { type: "choice", choice: "info" },
         },
       },
     }),
     { status: 200, headers: { "Content-Type": "application/json" } },
   );
+}
+
+function batchWorkersAiResponse(
+  prefixes: ReadonlyArray<string>,
+  stressByPrefix: Readonly<Record<string, number>>,
+): Response {
+  const answers: Record<string, JsonValue> = {};
+  for (const prefix of prefixes) {
+    const score = stressByPrefix[prefix] ?? 0.8;
+    answers[`${prefix}__deposit_pick`] = { type: "choice", choice: "curve", confidence: 0.9 };
+    answers[`${prefix}__deposit_shape_clear`] = { type: "noul", noul: 0.8 };
+    answers[`${prefix}__toxic_flow`] = { type: "noul", noul: 0.05 };
+    answers[`${prefix}__recovery_hold`] = { type: "noul", noul: 0.8 };
+    answers[`${prefix}__oor_mean_revert`] = { type: "noul", noul: 0.7 };
+    answers[`${prefix}__drain_risk`] = { type: "noul", noul: score };
+    answers[`${prefix}__wash_manipulation`] = { type: "noul", noul: 0 };
+    answers[`${prefix}__spike_exhaustion`] = { type: "noul", noul: 0 };
+    answers[`${prefix}__rotation_worth_churn`] = { type: "noul", noul: 0.2 };
+    answers[`${prefix}__token_legit_ambiguous`] = { type: "noul", noul: 0.7 };
+    answers[`${prefix}__proposal_sanity`] = { type: "noul", noul: 0.8 };
+    answers[`${prefix}__alert_severity`] = { type: "choice", choice: "info" };
+  }
+  return new Response(JSON.stringify({ success: true, result: { model: "clef-2", answers } }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+interface BatchRequestBody {
+  readonly state?: {
+    readonly pools?: {
+      readonly [key: string]: { readonly pool?: { readonly address?: string } };
+    };
+  };
+}
+
+function stressByPrefixForBatch(body: BatchRequestBody, stressByPool: ReadonlyMap<string, number>) {
+  const pools = body.state?.pools ?? {};
+  const stressByPrefix: Record<string, number> = {};
+  for (const [prefix, state] of Object.entries(pools)) {
+    const address = state.pool?.address ?? "";
+    stressByPrefix[prefix] = stressByPool.get(address) ?? 0.8;
+  }
+  return { prefixes: Object.keys(pools), stressByPrefix };
 }
 
 interface RunOptions {
@@ -200,7 +264,15 @@ async function runLaunchPool(
   return { outcome, fetchSpy };
 }
 
+let restoreSystemOneEnv: (() => void) | undefined;
+
+beforeEach(() => {
+  restoreSystemOneEnv = isolateSystemOneEnv();
+});
+
 afterEach(() => {
+  restoreSystemOneEnv?.();
+  restoreSystemOneEnv = undefined;
   vi.restoreAllMocks();
   resetSystemOneGateForTest();
 });
@@ -242,6 +314,77 @@ describe("System One stress-halve program wiring", () => {
     expect(enter).toBeDefined();
     expect(enter!.reasoning).not.toContain("[systemOne-stress-halve");
     expect(outcome.positions.find((p) => p.poolAddress === pool)!.depositedUsd).toBe(500);
+  }, 15_000);
+
+  it("skips System One storage and closed-ledger I/O when the target is not ready", async () => {
+    const pool = poolId("NotReady");
+    const verdictReads: number[] = [];
+    const reservationReads: number[] = [];
+    const observationReads: number[] = [];
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: () => Effect.succeed(makeDatapiStats({ address: pool })),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [pool]: makePool({ address: pool }) }),
+      datapi,
+      wrapDb: (base) => ({
+        getSystemOneVerdicts: (sinceMs) => {
+          verdictReads.push(sinceMs);
+          return base.getSystemOneVerdicts === undefined
+            ? Effect.succeed([])
+            : base.getSystemOneVerdicts(sinceMs);
+        },
+        getSystemOneBudgetReservations: (sinceMs) => {
+          reservationReads.push(sinceMs);
+          return base.getSystemOneBudgetReservations === undefined
+            ? Effect.succeed([])
+            : base.getSystemOneBudgetReservations(sinceMs);
+        },
+        getClosedPnlObservations: () => {
+          observationReads.push(1);
+          return base.getClosedPnlObservations === undefined
+            ? Effect.succeed([])
+            : base.getClosedPnlObservations();
+        },
+      }),
+      configOverrides: {
+        watchlistPools: [pool],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        systemOneEnabled: true,
+        // Missing Cloudflare credentials: the target is enabled but not ready.
+        cloudflareAccountId: "",
+        cloudflareApiToken: "",
+      },
+    });
+    const systemOneFetches: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      if (
+        url.includes("api.cloudflare.com") ||
+        url.includes("generativelanguage.googleapis.com") ||
+        url.includes("models.dev") ||
+        url.includes("openrouter.ai") ||
+        url.includes("typesafe.ai")
+      ) {
+        systemOneFetches.push(url);
+      }
+      return new Response("{}", { status: 404 });
+    });
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const db = yield* DbService;
+      return yield* db.getAllPositions();
+    });
+    await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<PositionRecord>, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+    expect(verdictReads).toEqual([]);
+    expect(reservationReads).toEqual([]);
+    expect(observationReads).toEqual([]);
+    expect(systemOneFetches).toEqual([]);
   }, 15_000);
 
   it("fails open on an unusable judgment (transport failure) and executes full size", async () => {
@@ -291,6 +434,222 @@ describe("System One stress-halve program wiring", () => {
     expect(highPos?.positionMode).toBe("launch");
     expect(highPos!.depositedUsd).toBe(lowPos!.depositedUsd);
   }, 25_000);
+
+  it("batches two uncached eligible pools into one request with shared request identity", async () => {
+    resetSystemOneVerdictCacheForTest();
+    const poolA = poolId("BatchA");
+    const poolB = poolId("BatchB");
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: (address: string) =>
+        Effect.succeed(makeDatapiStats({ address: address || poolA })),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({
+        [poolA]: makePool({ address: poolA }),
+        [poolB]: makePool({ address: poolB }),
+      }),
+      datapi,
+      configOverrides: {
+        watchlistPools: [poolA, poolB],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        systemOneEnabled: true,
+        cloudflareAccountId: "acct",
+        cloudflareApiToken: "token",
+        systemOneStressHalveEnabled: false,
+      },
+    });
+    let fetchCalls = 0;
+    const stressByPool = new Map<string, number>([
+      [poolA, 0.82],
+      [poolB, 0.96],
+    ]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      if (!url.includes("api.cloudflare.com")) {
+        return new Response(JSON.stringify({ message: "not found" }), { status: 404 });
+      }
+      fetchCalls += 1;
+      // SAFETY: System One sends a serialized JSON string body.
+      const body = JSON.parse(init?.body as string) as BatchRequestBody;
+      const byPrefix = stressByPrefixForBatch(body, stressByPool);
+      return batchWorkersAiResponse(byPrefix.prefixes, byPrefix.stressByPrefix);
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      // Bounded synchronization: wait until BOTH pool verdicts are persisted
+      // (the batch flush runs at the scan boundary), then interrupt the loop.
+      // Elapsed time alone is not readiness.
+      const waitForPersistedBatch = Effect.gen(function* () {
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const persisted = yield* db.getSystemOneVerdicts
+            ? db.getSystemOneVerdicts(0)
+            : Effect.succeed([]);
+          if (persisted.filter((verdict) => !verdict.fromCache).length >= 2) return;
+          yield* Effect.sleep(50);
+        }
+      });
+      yield* Effect.raceFirst(program, waitForPersistedBatch);
+      const verdicts = yield* db.getSystemOneVerdicts
+        ? db.getSystemOneVerdicts(0)
+        : Effect.succeed([]);
+      const stats = yield* db.getSystemOneDailyStats
+        ? db.getSystemOneDailyStats(0)
+        : Effect.succeed({ calls: 0, estimatedSpendUsd: 0 });
+      const reservations = yield* db.getSystemOneBudgetReservations
+        ? db.getSystemOneBudgetReservations(0)
+        : Effect.succeed([]);
+      return { verdicts, stats, reservations };
+    });
+    const outcome = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            verdicts: ReadonlyArray<{
+              readonly poolAddress: string;
+              readonly fromCache: boolean;
+              readonly failure: string | null;
+              readonly stressScore: number | null;
+              readonly requestId?: string | null;
+              readonly budgetReservedAtMs?: number | null;
+            }>;
+            stats: { calls: number; estimatedSpendUsd: number };
+            reservations: ReadonlyArray<{
+              readonly requestId: string;
+              readonly estimatedCostUsd: number | null;
+            }>;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(fetchCalls).toBe(1);
+    const freshVerdicts = outcome.verdicts.filter((verdict) => !verdict.fromCache);
+    expect(freshVerdicts).toHaveLength(2);
+    expect(freshVerdicts.every((verdict) => verdict.failure === null)).toBe(true);
+    expect(new Set(freshVerdicts.map((v) => v.poolAddress))).toEqual(new Set([poolA, poolB]));
+    const scoreByPool = new Map(
+      freshVerdicts.map((verdict) => [verdict.poolAddress, verdict.stressScore]),
+    );
+    expect(scoreByPool.get(poolA)).toBeCloseTo(0.82, 2);
+    expect(scoreByPool.get(poolB)).toBeCloseTo(0.96, 2);
+    const requestId = freshVerdicts[0]?.requestId;
+    expect(requestId).toBeTruthy();
+    expect(freshVerdicts.every((v) => v.requestId === requestId)).toBe(true);
+    expect(
+      freshVerdicts.every(
+        (v) => v.budgetReservedAtMs !== null && v.budgetReservedAtMs !== undefined,
+      ),
+    ).toBe(true);
+    expect(outcome.reservations).toHaveLength(1);
+    expect(outcome.reservations[0]?.requestId).toBe(requestId);
+    expect(outcome.stats.calls).toBe(1);
+    expect(outcome.stats.estimatedSpendUsd).toBeGreaterThan(0);
+  }, 20_000);
+
+  it("halves every eligible paper ENTER in a multi-pool sizing-enabled scan", async () => {
+    resetSystemOneVerdictCacheForTest();
+    const poolA = poolId("MultiA");
+    const poolB = poolId("MultiB");
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: (address: string) =>
+        Effect.succeed(makeDatapiStats({ address: address || poolA })),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({
+        [poolA]: makePool({ address: poolA }),
+        [poolB]: makePool({ address: poolB }),
+      }),
+      datapi,
+      configOverrides: {
+        watchlistPools: [poolA, poolB],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        systemOneEnabled: true,
+        cloudflareAccountId: "acct",
+        cloudflareApiToken: "token",
+        systemOneStressHalveEnabled: true,
+        systemOneStressHalveThreshold: 0.35,
+      },
+    });
+    let fetchCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      fetchCalls += 1;
+      return workersAiResponse(0.8);
+    });
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const audit = yield* AuditService;
+      const db = yield* DbService;
+      return {
+        decisions: yield* audit.getRecentDecisions(100),
+        positions: yield* db.getAllPositions(),
+      };
+    });
+    const outcome = await Effect.runPromise(
+      asOwner<Effect.Effect<CycleOutcome, Error, never>>(Effect.provide(test, layer)),
+    );
+    // Deferred batching is disabled when sizing consumes the verdict: each
+    // pool consults inline so its stress halve lands in the same cycle.
+    expect(fetchCalls).toBeGreaterThanOrEqual(2);
+    for (const pool of [poolA, poolB]) {
+      const enter = executedEnter(outcome, pool);
+      expect(enter, `expected executed paper ENTER for ${pool}`).toBeDefined();
+      expect(enter!.reasoning).toContain("[systemOne-stress-halve stress=0.80]");
+      expect(outcome.positions.find((p) => p.poolAddress === pool)!.depositedUsd).toBe(250);
+    }
+  }, 20_000);
+
+  it("does not link a sizing verdict when its consumption update fails", async () => {
+    resetSystemOneVerdictCacheForTest();
+    const pool = poolId("ConsumeFail");
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: () => Effect.succeed(makeDatapiStats({ address: pool })),
+    };
+    const linkCalls: number[] = [];
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [pool]: makePool({ address: pool }) }),
+      datapi,
+      wrapDb: (base) => ({
+        updateSystemOneVerdictConsumption: () => Effect.fail(new Error("consumption write failed")),
+        linkSystemOneVerdictsToPosition: (args) => {
+          linkCalls.push(args.verdictId);
+          return base.linkSystemOneVerdictsToPosition === undefined
+            ? Effect.succeed(0)
+            : base.linkSystemOneVerdictsToPosition(args);
+        },
+      }),
+      configOverrides: {
+        watchlistPools: [pool],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        systemOneEnabled: true,
+        cloudflareAccountId: "acct",
+        cloudflareApiToken: "token",
+        systemOneStressHalveEnabled: true,
+        systemOneStressHalveThreshold: 0.35,
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => workersAiResponse(0.8));
+    const test = Effect.gen(function* () {
+      yield* Effect.raceFirst(program, Effect.sleep(2_000));
+      const audit = yield* AuditService;
+      const db = yield* DbService;
+      return {
+        decisions: yield* audit.getRecentDecisions(100),
+        positions: yield* db.getAllPositions(),
+      };
+    });
+    const outcome = await Effect.runPromise(
+      asOwner<Effect.Effect<CycleOutcome, Error, never>>(Effect.provide(test, layer)),
+    );
+    const enter = executedEnter(outcome, pool);
+    expect(enter, "ENTER must stay fail-open when the consumption update fails").toBeDefined();
+    expect(enter!.reasoning).toContain("[systemOne-stress-halve stress=0.80]");
+    expect(outcome.positions.find((p) => p.poolAddress === pool)!.depositedUsd).toBe(250);
+    expect(linkCalls).toEqual([]);
+  }, 20_000);
 
   it("never halves a live (paperTrading=false) normal-lane ENTER", async () => {
     const pool = poolId("Live");

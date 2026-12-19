@@ -2738,6 +2738,7 @@ describe("issue #166 settlement recovery", () => {
     const db = makeDb({
       listSettlementJobs: () => Effect.succeed([terminalJob]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When
@@ -2869,6 +2870,7 @@ describe("issue #166 settlement recovery", () => {
       listSettlementJobs: () => Effect.succeed([]),
       getAllPositions: () =>
         Effect.succeed([makePosition({ positionId: "live-pos-1", poolAddress: "pool-1" })]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When
@@ -2921,6 +2923,7 @@ describe("issue #166 settlement recovery", () => {
     const db = makeDb({
       listSettlementJobs: () => Effect.succeed([]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     const jobs = await Effect.runPromise(
@@ -2977,6 +2980,7 @@ describe("issue #166 settlement recovery", () => {
       listSettlementJobs: () => Effect.succeed([terminalJob]),
       getAllPositions: () =>
         Effect.succeed([makePosition({ positionId: "live-pos", poolAddress: "pool-1" })]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When
@@ -3024,6 +3028,7 @@ describe("issue #166 settlement recovery", () => {
     const db = makeDb({
       listSettlementJobs: () => Effect.succeed([]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When the dust gate is on (default), an unpriceable token is dust: no
@@ -3118,6 +3123,7 @@ describe("issue #166 settlement recovery", () => {
         ]),
       getAllPositions: () =>
         Effect.succeed([makePosition({ positionId: "live-pos-1", poolAddress: "pool-1" })]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When
@@ -3197,6 +3203,39 @@ describe("issue #166 settlement recovery", () => {
     ).resolves.toEqual([]);
   });
 
+  it("defers the orphan sweep when the closed-position ledger read fails", async () => {
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      ["stranded-ledger-fail", { amountAtomic: 1_000_000n, decimals: 6 }],
+    ]);
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletHoldings: () => Effect.succeed(holdings),
+        getPoolState: () => Effect.fail(new Error("pool unavailable")),
+        getTokenPrices: (mints: readonly string[]) =>
+          Effect.succeed(Object.fromEntries(mints.map((mint) => [mint, 1]))),
+      },
+    );
+    const db = makeDb({
+      listSettlementJobs: () => Effect.succeed([]),
+      getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.fail(new Error("closed ledger unavailable")),
+    });
+    const jobs = await Effect.runPromise(
+      sweepOrphanSettlements({
+        adapter,
+        db,
+        walletAddress: "wallet-1",
+        agentInstanceId: "primary",
+        settlementMaxPendingMs: 3_600_000,
+        settlementDustUsd: 0.1,
+        now: 10_000,
+      }),
+    );
+    expect(jobs).toEqual([]);
+  });
+
   it("does not let paper-position pool legs back live wallet tokens", async () => {
     // Given a live wallet token that is a leg of a PAPER position's pool
     // (paper rows share the positions table) — the sweep must still sell it.
@@ -3220,6 +3259,7 @@ describe("issue #166 settlement recovery", () => {
         Effect.succeed([
           makePosition({ positionId: "paper-pool-1-abc", poolAddress: "pool-paper" }),
         ]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When
@@ -3269,6 +3309,7 @@ describe("issue #166 settlement recovery", () => {
           }),
         ]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     // When (now far past the broadcast landing grace: the dead signature's
@@ -3325,6 +3366,7 @@ describe("issue #166 settlement recovery", () => {
           }),
         ]),
       getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
     });
 
     const jobs = await Effect.runPromise(

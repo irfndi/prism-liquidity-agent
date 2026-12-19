@@ -35,6 +35,27 @@ import {
 
 // ─── Pool & Bin ──────────────────────────────────────────────────────────────
 
+/**
+ * Snapshot + remove every inherited `SYSTEMONE_*` operator setting, returning
+ * a restore function. Tests that don't exercise a limit must not inherit one
+ * (e.g. SYSTEMONE_MAX_QUESTIONS_PER_CALL=1 fails a healthy adapter fixture).
+ */
+export function isolateSystemOneEnv(): () => void {
+  const saved = new Map<string, string>();
+  for (const key of Object.keys(process.env)) {
+    if (!key.startsWith("SYSTEMONE_")) continue;
+    const value = process.env[key];
+    if (value !== undefined) saved.set(key, value);
+    delete process.env[key];
+  }
+  return () => {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("SYSTEMONE_")) delete process.env[key];
+    }
+    for (const [key, value] of saved) process.env[key] = value;
+  };
+}
+
 export function makePool(overrides: Partial<PoolState> = {}): PoolState {
   return {
     address: "TestPool111111111111111111111111111111111111",

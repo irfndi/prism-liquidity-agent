@@ -5,6 +5,10 @@ import { createLogger } from "./logger.js";
 import { setupCustomSQLite } from "./db.js";
 import { INTENTIONAL_EMPTY_KEYS } from "./config-toml.js";
 import type { AppConfig } from "./config-service.js";
+import {
+  defaultSystemOneModelForProvider,
+  normalizeSystemOneProvider,
+} from "./systemone-models.js";
 
 /**
  * DB-backed config sidecar (env > DB > defaults).
@@ -69,6 +73,8 @@ export interface DbConfigSpec {
   readonly field: string;
   readonly min?: number;
   readonly max?: number;
+  /** Reject a negative value instead of clamping it to `min` (0 = unlimited). */
+  readonly rejectNegative?: boolean;
   /** Fallback used only by the bin-step range cross-check (env > DB > default). */
   readonly default?: number;
 }
@@ -719,6 +725,42 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     max: 1,
   },
+  { envKey: "SYSTEMONE_PROVIDER", kind: "string", field: "systemOneProvider" },
+  { envKey: "SYSTEMONE_MODEL", kind: "string", field: "systemOneModel" },
+  {
+    envKey: "SYSTEMONE_MODELS_DEV_ENABLED",
+    kind: "boolean",
+    field: "systemOneModelsDevEnabled",
+  },
+  {
+    envKey: "SYSTEMONE_MAX_QUESTIONS_PER_CALL",
+    kind: "number",
+    field: "systemOneMaxQuestionsPerCall",
+    min: 0,
+    max: 10_000,
+  },
+  {
+    envKey: "SYSTEMONE_MAX_CONTEXT_TOKENS",
+    kind: "number",
+    field: "systemOneMaxContextTokens",
+    min: 0,
+    max: 10_000_000,
+  },
+  {
+    envKey: "SYSTEMONE_MAX_CALLS_PER_HOUR",
+    kind: "number",
+    field: "systemOneMaxCallsPerHour",
+    min: 1,
+    max: 10_000,
+  },
+  {
+    envKey: "SYSTEMONE_DAILY_BUDGET_USD",
+    kind: "number",
+    field: "systemOneDailyBudgetUsd",
+    min: 0,
+    max: 1_000,
+    rejectNegative: true,
+  },
   // Harness proposal knobs (mode is the supervised/autonomous switch).
   {
     envKey: "AGENT_PROPOSAL_MODE",
@@ -861,6 +903,7 @@ function clampDbConfigNumber(spec: DbConfigSpec, value: number): number {
   return value;
 }
 
+// oxlint-disable-next-line complexity -- per-kind parser matrix.
 export function parseDbConfigValue(
   spec: DbConfigSpec,
   raw: string,
@@ -880,6 +923,7 @@ export function parseDbConfigValue(
   if (spec.kind === "pubkey-list") return parsePubkeyListDbConfigValue(trimmed);
   const value = Number(trimmed);
   if (!Number.isFinite(value)) return null;
+  if (spec.rejectNegative === true && value < 0) return null;
   return clampDbConfigNumber(spec, value);
 }
 
@@ -1009,6 +1053,52 @@ function normalizeBinStepRange(next: AppConfig, overrides: ReadonlyMap<string, s
   return { ...next, [binMinSpec.field]: binMinNum, [binMaxSpec.field]: binMinNum };
 }
 
+function systemOneModelExplicitInEnv(): boolean {
+  const envModel = process.env.SYSTEMONE_MODEL;
+  return envModel !== undefined && envModel.trim() !== "";
+}
+
+function systemOneModelExplicitInOverrides(overrides: ReadonlyMap<string, string>): boolean {
+  const modelSpec = findDbConfigSpec("SYSTEMONE_MODEL");
+  const modelRaw = overrides.get(dbConfigKey("SYSTEMONE_MODEL"));
+  return (
+    modelSpec !== undefined &&
+    modelRaw !== undefined &&
+    parseDbConfigValue(modelSpec, modelRaw) !== null
+  );
+}
+
+function systemOneModelExplicitInBase(base: AppConfig): boolean {
+  const baseProvider = normalizeSystemOneProvider(
+    base.systemOneProvider ?? "cloudflare-workers-ai",
+  );
+  const baseDefault = defaultSystemOneModelForProvider(baseProvider);
+  const baseModel = base.systemOneModel;
+  return baseModel !== undefined && baseModel.trim() !== "" && baseModel !== baseDefault;
+}
+
+function resolveSystemOneModelDefault(
+  next: AppConfig,
+  base: AppConfig,
+  overrides: ReadonlyMap<string, string>,
+): AppConfig {
+  const hasModelField =
+    Object.prototype.hasOwnProperty.call(next, "systemOneModel") ||
+    Object.prototype.hasOwnProperty.call(base, "systemOneModel");
+  if (!hasModelField) return next;
+  if (
+    systemOneModelExplicitInEnv() ||
+    systemOneModelExplicitInOverrides(overrides) ||
+    systemOneModelExplicitInBase(base)
+  ) {
+    return next;
+  }
+  const finalProvider = normalizeSystemOneProvider(
+    next.systemOneProvider ?? base.systemOneProvider ?? "cloudflare-workers-ai",
+  );
+  return { ...next, systemOneModel: defaultSystemOneModelForProvider(finalProvider) };
+}
+
 export function applyDbConfigOverrides(
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
@@ -1018,7 +1108,7 @@ export function applyDbConfigOverrides(
   for (const spec of DB_CONFIG_KEYS) {
     next = applySingleDbOverride(next, spec, base, overrides, reportWarning);
   }
-  return normalizeBinStepRange(next, overrides);
+  return resolveSystemOneModelDefault(normalizeBinStepRange(next, overrides), base, overrides);
 }
 
 /**

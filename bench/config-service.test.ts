@@ -4,13 +4,17 @@ import {
   ConfigService,
   ConfigLive,
   capAdvisoryTimeoutMs,
+  clearConfigWarnings,
+  configWarnings,
   resolveRpcFallbackUrl,
   parseRpcPoolUrls,
   normalizeHeliusUrlList,
   PUBLIC_SOLANA_RPC_URL,
   PUBLICNODE_SOLANA_RPC_URL,
   POCKET_SOLANA_RPC_URL,
+  warnMissingSystemOneCredentials,
 } from "../engine/config-service.js";
+import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 
 async function loadConfig() {
   return Effect.runPromise(
@@ -847,6 +851,82 @@ describe("ConfigService SYSTEMONE_* (System One shadow consult)", () => {
     expect(cfg.cloudflareAccountId).toBe("acct-1");
     expect(cfg.cloudflareApiToken).toBe("tok-1");
     expect(cfg.systemOneCacheTtlMs).toBe(60_000);
+  });
+
+  it("preserves the provider alias until endpoint resolution", async () => {
+    vi.stubEnv("SYSTEMONE_ENABLED", "true");
+    vi.stubEnv("SYSTEMONE_PROVIDER", "ollama");
+    vi.stubEnv("SYSTEMONE_MODEL", "custom-decision");
+    vi.stubEnv("SYSTEMONE_BASE_URL", undefined);
+    const cfg = await loadConfig();
+    expect(cfg.systemOneProvider).toBe("ollama");
+    const target = resolveSystemOneTarget(cfg);
+    expect(target.provider).toBe("systemone-compat");
+    expect(target.baseUrl).toBe("http://127.0.0.1:11434/v1/chat/completions");
+    expect(target.ready).toBe(true);
+  });
+
+  it("accepts bracketed IPv6 loopback without requiring SYSTEMONE_API_KEY", async () => {
+    vi.stubEnv("SYSTEMONE_ENABLED", "true");
+    vi.stubEnv("SYSTEMONE_PROVIDER", "ollama");
+    vi.stubEnv("SYSTEMONE_MODEL", "custom-decision");
+    vi.stubEnv("SYSTEMONE_BASE_URL", "http://[::1]:11434/v1/chat/completions");
+    vi.stubEnv("SYSTEMONE_API_KEY", undefined);
+    clearConfigWarnings();
+    const cfg = await loadConfig();
+    expect(
+      configWarnings.some(
+        (warning) =>
+          warning.name === "SYSTEMONE_ENABLED" && warning.applied.includes("SYSTEMONE_API_KEY"),
+      ),
+    ).toBe(false);
+    expect(resolveSystemOneTarget(cfg).ready).toBe(true);
+  });
+
+  it("keeps the finite daily-budget default for negative values and 0 unlimited", async () => {
+    vi.stubEnv("SYSTEMONE_DAILY_BUDGET_USD", "-1");
+    clearConfigWarnings();
+    const negative = await loadConfig();
+    expect(negative.systemOneDailyBudgetUsd).toBe(5);
+    expect(
+      configWarnings.some(
+        (warning) => warning.name === "SYSTEMONE_DAILY_BUDGET_USD" && warning.applied === "5",
+      ),
+    ).toBe(true);
+    vi.stubEnv("SYSTEMONE_DAILY_BUDGET_USD", "0");
+    expect((await loadConfig()).systemOneDailyBudgetUsd).toBe(0);
+  });
+
+  it("warns about missing credentials on the effective (post-override) target", async () => {
+    const base = await loadConfig();
+    clearConfigWarnings();
+    warnMissingSystemOneCredentials({
+      ...base,
+      systemOneEnabled: true,
+      systemOneProvider: "gemini-decisions",
+      systemOneModel: "gemini-decision-2",
+      geminiApiKey: "gem-key",
+      cloudflareAccountId: "",
+      cloudflareApiToken: "",
+    });
+    expect(configWarnings.some((warning) => warning.name === "SYSTEMONE_ENABLED")).toBe(false);
+
+    clearConfigWarnings();
+    warnMissingSystemOneCredentials({
+      ...base,
+      systemOneEnabled: true,
+      systemOneProvider: "cloudflare-workers-ai",
+      systemOneModel: "clef-2",
+      geminiApiKey: "",
+      cloudflareAccountId: "",
+      cloudflareApiToken: "",
+    });
+    expect(
+      configWarnings.some(
+        (warning) =>
+          warning.name === "SYSTEMONE_ENABLED" && warning.applied.includes("CLOUDFLARE_ACCOUNT_ID"),
+      ),
+    ).toBe(true);
   });
 });
 

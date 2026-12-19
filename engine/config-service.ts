@@ -18,6 +18,16 @@ import type { RebalanceDirection } from "./rebalance-policy.js";
 import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
 import { isLiveExecutionSupported } from "./venues/registry.js";
+import {
+  defaultSystemOneModelForProvider,
+  normalizeSystemOneProvider,
+} from "./systemone-models.js";
+import {
+  parseSystemOneDailyBudgetUsd,
+  SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+  SYSTEMONE_MAX_DAILY_BUDGET_USD,
+} from "./systemone-contract.js";
+import { resolveSystemOneTarget } from "./systemone-service.js";
 
 const logger = createLogger("ConfigService");
 
@@ -1101,6 +1111,16 @@ export interface AppConfig {
   // vetoes, never touches runner/launch lanes, fail-open on !ok.
   /** Master switch for the System One shadow consult. Default false. */
   readonly systemOneEnabled?: boolean;
+  /** System One provider protocol: cloudflare-workers-ai | gemini-decisions | systemone-compat. */
+  readonly systemOneProvider?: string;
+  /** System One model id (default depends on provider). */
+  readonly systemOneModel?: string;
+  /** Optional provider endpoint override (OpenRouter/Ollama/TypeSafe/Gemini base or full URL). */
+  readonly systemOneBaseUrl?: string;
+  /** Generic System One API key (OpenRouter/TypeSafe/compat; Gemini falls back to GEMINI_API_KEY). */
+  readonly systemOneApiKey?: string;
+  /** Gemini API key for the gemini-decisions provider. */
+  readonly geminiApiKey?: string;
   /** Cloudflare account id for the Workers AI REST endpoint. Empty = skipped. */
   readonly cloudflareAccountId?: string;
   /** Cloudflare API token (Workers AI Read/Edit). Empty = skipped. */
@@ -1113,6 +1133,16 @@ export interface AppConfig {
   readonly systemOneStressHalveEnabled?: boolean;
   /** Stress threshold for the halve. Default 0.35 (A-tune→B-validate). */
   readonly systemOneStressHalveThreshold?: number;
+  /** Lazy models.dev capability overlay. Default true; only fetched when enabled. */
+  readonly systemOneModelsDevEnabled?: boolean;
+  /** Operator override for max questions per provider call (0 = model profile cap). */
+  readonly systemOneMaxQuestionsPerCall?: number;
+  /** Operator override for context window token budget (0 = model profile cap). */
+  readonly systemOneMaxContextTokens?: number;
+  /** Rolling hourly call cap (default 120). */
+  readonly systemOneMaxCallsPerHour?: number;
+  /** Daily USD spend cap (default 5; 0 = unlimited). */
+  readonly systemOneDailyBudgetUsd?: number;
 
   // ─── F1: Gas-aware rebalancing ──────────────────────────────────────────────
   /** Estimated SOL cost of a single rebalance tx (entry + close). */
@@ -1645,6 +1675,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
   "GECKO_TERMINAL_API_URL",
   "GECKO_TERMINAL_ENABLED",
+  "GEMINI_API_KEY",
   "GITHUB_REPO",
   "GITHUB_TOKEN",
   "GOPLUS_API_KEY",
@@ -1926,8 +1957,17 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
   "SUPPORT_RANGE_MAX_HOLD_MS",
   "SUPPORT_RANGE_UPPER_PCT",
+  "SYSTEMONE_API_KEY",
+  "SYSTEMONE_BASE_URL",
   "SYSTEMONE_CACHE_TTL_MS",
+  "SYSTEMONE_DAILY_BUDGET_USD",
   "SYSTEMONE_ENABLED",
+  "SYSTEMONE_MAX_CALLS_PER_HOUR",
+  "SYSTEMONE_MAX_CONTEXT_TOKENS",
+  "SYSTEMONE_MAX_QUESTIONS_PER_CALL",
+  "SYSTEMONE_MODEL",
+  "SYSTEMONE_MODELS_DEV_ENABLED",
+  "SYSTEMONE_PROVIDER",
   "SYSTEMONE_STRESS_HALVE_ENABLED",
   "SYSTEMONE_STRESS_HALVE_THRESHOLD",
   "SYSTEMONE_TIMEOUT_MS",
@@ -2030,6 +2070,8 @@ const ENV_ONLY_MIGRATION_KEYS: ReadonlySet<string> = new Set([
   // Account-scoping identifier for the System One Workers AI endpoint:
   // useless alone, but belongs with credentials in .env (0600), never TOML/DB.
   "CLOUDFLARE_ACCOUNT_ID",
+  "GEMINI_API_KEY",
+  "SYSTEMONE_API_KEY",
 ]);
 
 function isEnvOnlyMigrationKey(name: string): boolean {
@@ -2193,6 +2235,27 @@ export function validatedNumber(name: string, min: number, fallback: number, max
         return max;
       }
       return n;
+    }),
+    Effect.orElseSucceed(() => fallback),
+  );
+}
+
+/** System One daily budget: the pure parser is shared with the CLI report and
+ *  the DB sidecar. Negative/invalid keeps the finite default; only `0` is the
+ *  unlimited opt-in. */
+function validatedNonNegativeOrFallback(name: string, fallback: number) {
+  registerConfigDefault(name, String(fallback));
+  return Config.String(name).pipe(
+    Effect.map((raw) => {
+      const parsed = parseSystemOneDailyBudgetUsd(raw);
+      if (parsed === null) {
+        if (raw.trim() !== "") recordConfigWarning(name, raw, String(fallback));
+        return fallback;
+      }
+      if (Number(raw.trim()) > SYSTEMONE_MAX_DAILY_BUDGET_USD) {
+        recordConfigWarning(name, raw, String(SYSTEMONE_MAX_DAILY_BUDGET_USD));
+      }
+      return parsed;
     }),
     Effect.orElseSucceed(() => fallback),
   );
@@ -2456,23 +2519,103 @@ function applyDbOverridesIfPresent(cfg: AppConfig, isTest: boolean): AppConfig {
 /** Owner contract for the System One shadow-consult settings (see AppConfig). */
 interface SystemOneSettings {
   readonly systemOneEnabled: boolean;
+  readonly systemOneProvider: string;
+  readonly systemOneModel: string;
+  readonly systemOneBaseUrl: string;
+  readonly systemOneApiKey: string;
+  readonly geminiApiKey: string;
   readonly cloudflareAccountId: string;
   readonly cloudflareApiToken: string;
   readonly systemOneTimeoutMs: number;
   readonly systemOneCacheTtlMs: number;
   readonly systemOneStressHalveEnabled: boolean;
   readonly systemOneStressHalveThreshold: number;
+  readonly systemOneModelsDevEnabled: boolean;
+  readonly systemOneMaxQuestionsPerCall: number;
+  readonly systemOneMaxContextTokens: number;
+  readonly systemOneMaxCallsPerHour: number;
+  readonly systemOneDailyBudgetUsd: number;
+}
+
+function systemOneMissingCredentials(
+  provider: string,
+  model: string,
+  baseUrl: string,
+  cloudflareAccountId: string,
+  cloudflareApiToken: string,
+  apiKey: string,
+  geminiKey: string,
+): ReadonlyArray<string> {
+  return resolveSystemOneTarget(
+    {
+      systemOneEnabled: true,
+      systemOneProvider: provider,
+      systemOneModel: model,
+      systemOneBaseUrl: baseUrl,
+      cloudflareAccountId,
+      cloudflareApiToken,
+      systemOneApiKey: apiKey,
+      geminiApiKey: geminiKey,
+    },
+    {},
+  ).missingCredentials;
 }
 
 /**
- * Load the System One shadow-consult settings. Default OFF: shadow-only,
- * needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN to do anything (REST
- * call from the local process — no Worker deployment). Soft gate default
- * OFF, threshold 0.35 (A-tune→B-validate: kept PF 3.53 vs base 1.74 on split B).
+ * Warn against the EFFECTIVE System One target after every override layer
+ * (environment + DB sidecar) has been applied. A DB-only provider selection
+ * must not produce a stale Cloudflare warning, and a DB-only enable must not
+ * skip the warning entirely.
  */
-function loadSystemOneSettings(): Effect.Effect<SystemOneSettings> {
+export function warnMissingSystemOneCredentials(cfg: AppConfig): void {
+  if (!cfg.systemOneEnabled) return;
+  const missing = systemOneMissingCredentials(
+    cfg.systemOneProvider ?? "cloudflare-workers-ai",
+    cfg.systemOneModel ?? "",
+    (cfg.systemOneBaseUrl ?? "").trim(),
+    (cfg.cloudflareAccountId ?? "").trim(),
+    (cfg.cloudflareApiToken ?? "").trim(),
+    (cfg.systemOneApiKey ?? "").trim(),
+    (cfg.geminiApiKey ?? "").trim(),
+  );
+  if (missing.length === 0) return;
+  recordConfigWarning(
+    "SYSTEMONE_ENABLED",
+    "true",
+    `skipped (missing credentials: ${missing.join(", ")})`,
+  );
+}
+
+/**
+ * Load the System One shadow-consult settings. Default OFF: shadow-only.
+ * Provider defaults to cloudflare-workers-ai (Clef-2); credentials are
+ * provider-specific and missing ones only warn (fail-open; zero network).
+ * Soft gate default OFF, threshold 0.35 (A-tune→B-validate: PF 3.53 vs 1.74
+ * on split B); warns when enabled outside paper trading.
+ */
+function loadSystemOneSettings(paperTrading: boolean): Effect.Effect<SystemOneSettings> {
   return Effect.gen(function* () {
     const systemOneEnabled = yield* validatedBoolean("SYSTEMONE_ENABLED", false);
+    const providerRaw = yield* Config.String("SYSTEMONE_PROVIDER").pipe(
+      Effect.orElseSucceed(() => "cloudflare-workers-ai"),
+    );
+    // Preserve the configured alias (e.g. `ollama`, `openrouter`) until
+    // endpoint resolution: the compat default-URL selector keys off the hint.
+    const systemOneProvider =
+      providerRaw.trim() === "" ? "cloudflare-workers-ai" : providerRaw.trim();
+    const providerProtocol = normalizeSystemOneProvider(systemOneProvider);
+    const modelRaw = yield* Config.String("SYSTEMONE_MODEL").pipe(Effect.orElseSucceed(() => ""));
+    const systemOneModel =
+      modelRaw.trim() === "" ? defaultSystemOneModelForProvider(providerProtocol) : modelRaw.trim();
+    const systemOneBaseUrl = yield* Config.String("SYSTEMONE_BASE_URL").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const systemOneApiKey = yield* Config.String("SYSTEMONE_API_KEY").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const geminiApiKey = yield* Config.String("GEMINI_API_KEY").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
     const cloudflareAccountId = yield* Config.String("CLOUDFLARE_ACCOUNT_ID").pipe(
       Effect.orElseSucceed(() => ""),
     );
@@ -2501,14 +2644,58 @@ function loadSystemOneSettings(): Effect.Effect<SystemOneSettings> {
       0.35,
       1,
     );
+    const systemOneModelsDevEnabled = yield* validatedBoolean("SYSTEMONE_MODELS_DEV_ENABLED", true);
+    const systemOneMaxQuestionsPerCall = yield* validatedNumber(
+      "SYSTEMONE_MAX_QUESTIONS_PER_CALL",
+      0,
+      0,
+      10_000,
+    );
+    const systemOneMaxContextTokens = yield* validatedNumber(
+      "SYSTEMONE_MAX_CONTEXT_TOKENS",
+      0,
+      0,
+      10_000_000,
+    );
+    const systemOneMaxCallsPerHour = yield* validatedNumber(
+      "SYSTEMONE_MAX_CALLS_PER_HOUR",
+      1,
+      120,
+      10_000,
+    );
+    const systemOneDailyBudgetUsd = yield* validatedNonNegativeOrFallback(
+      "SYSTEMONE_DAILY_BUDGET_USD",
+      SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+    );
+    const trimmedAccountId = cloudflareAccountId.trim();
+    const trimmedToken = cloudflareApiToken.trim();
+    const trimmedApiKey = systemOneApiKey.trim();
+    const trimmedGeminiKey = geminiApiKey.trim();
+    if (systemOneStressHalveEnabled && !paperTrading) {
+      recordConfigWarning(
+        "SYSTEMONE_STRESS_HALVE_ENABLED",
+        "true",
+        "ignored (paper-only soft gate; live mode never halves)",
+      );
+    }
     return {
       systemOneEnabled,
-      cloudflareAccountId: cloudflareAccountId.trim(),
-      cloudflareApiToken: cloudflareApiToken.trim(),
+      systemOneProvider,
+      systemOneModel,
+      systemOneBaseUrl: systemOneBaseUrl.trim(),
+      systemOneApiKey: trimmedApiKey,
+      geminiApiKey: trimmedGeminiKey,
+      cloudflareAccountId: trimmedAccountId,
+      cloudflareApiToken: trimmedToken,
       systemOneTimeoutMs,
       systemOneCacheTtlMs,
       systemOneStressHalveEnabled,
       systemOneStressHalveThreshold,
+      systemOneModelsDevEnabled,
+      systemOneMaxQuestionsPerCall,
+      systemOneMaxContextTokens,
+      systemOneMaxCallsPerHour,
+      systemOneDailyBudgetUsd,
     };
   });
 }
@@ -2900,16 +3087,26 @@ const loadConfig = Effect.gen(function* () {
   const defillamaCoinsApiUrl = yield* loadLayeredString("DEFILLAMA_COINS_API_URL");
   const rugcheckApiUrl = yield* loadLayeredString("RUGCHECK_API_URL");
 
-  // ─── System One shadow judgments (Clef-2) ────────────────────────────────
+  // ─── System One shadow judgments (multi-provider) ─────────────────────────
   const {
     systemOneEnabled,
+    systemOneProvider,
+    systemOneModel,
+    systemOneBaseUrl,
+    systemOneApiKey,
+    geminiApiKey,
     cloudflareAccountId,
     cloudflareApiToken,
     systemOneTimeoutMs,
     systemOneCacheTtlMs,
     systemOneStressHalveEnabled,
     systemOneStressHalveThreshold,
-  } = yield* loadSystemOneSettings();
+    systemOneModelsDevEnabled,
+    systemOneMaxQuestionsPerCall,
+    systemOneMaxContextTokens,
+    systemOneMaxCallsPerHour,
+    systemOneDailyBudgetUsd,
+  } = yield* loadSystemOneSettings(paperTrading);
 
   // ─── Pyth Hermes price feeds ──────────────────────────────────────────────
   // Default OFF: Pyth's public keyless Hermes access ends 2026-08-18 (a key is
@@ -4651,12 +4848,22 @@ const loadConfig = Effect.gen(function* () {
     rugcheckApiUrl,
 
     systemOneEnabled,
+    systemOneProvider,
+    systemOneModel,
+    systemOneBaseUrl,
+    systemOneApiKey,
+    geminiApiKey,
     cloudflareAccountId,
     cloudflareApiToken,
     systemOneTimeoutMs,
     systemOneCacheTtlMs,
     systemOneStressHalveEnabled,
     systemOneStressHalveThreshold,
+    systemOneModelsDevEnabled,
+    systemOneMaxQuestionsPerCall,
+    systemOneMaxContextTokens,
+    systemOneMaxCallsPerHour,
+    systemOneDailyBudgetUsd,
 
     pythEnabled,
     pythApiKey,
@@ -4795,7 +5002,11 @@ const loadConfig = Effect.gen(function* () {
   // table for keys whose env var is UNSET. Fail-open: a missing/unreadable DB
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
-  return applyDbOverridesIfPresent(cfg, isTest);
+  const resolved = applyDbOverridesIfPresent(cfg, isTest);
+  // Credentials are checked against the EFFECTIVE target (after the sidecar),
+  // so a DB-selected provider is neither falsely warned nor skipped.
+  warnMissingSystemOneCredentials(resolved);
+  return resolved;
 });
 
 // v4's default ConfigProvider snapshots process.env once per process; snapshot
