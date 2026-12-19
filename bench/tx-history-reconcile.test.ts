@@ -1912,6 +1912,68 @@ describe("tx-history multi-RPC failover", () => {
     expect(sleeps).toEqual([]);
   });
 
+  it("waits out a transiently parked alternative after the other leg rejects the method (-32601/429)", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    let primaryCalls = 0;
+    let fallbackCalls = 0;
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      if (url === PRIMARY) {
+        primaryCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32601, message: "Method not found" },
+        });
+      }
+      fallbackCalls += 1;
+      return fallbackCalls === 1
+        ? new Response(null, { status: 429, headers: { "Retry-After": "1" } })
+        : signaturesOk();
+    };
+    const chain = poolChain(fetchImpl, sleep);
+
+    const page = await chain.getSignaturesForAddress(WALLET, { limit: 1000 });
+
+    // The capability-rejected leg is NOT an available alternative: the only
+    // eligible leg was parked by 429, so the call must wait out its parking
+    // instead of dispatching to it early.
+    expect(page.endpointId).toBe("1");
+    expect(primaryCalls).toBe(1);
+    expect(fallbackCalls).toBe(2);
+    expect(sleeps).toEqual([1_000]);
+  });
+
+  it("fails promptly when the only eligible leg is auth-quarantined after a capability rejection (-32601/401)", async () => {
+    const { sleeps, sleep } = sleepsOf();
+    let primaryCalls = 0;
+    let fallbackCalls = 0;
+    const fetchImpl: FetchLike = async (input) => {
+      const url = fetchInputUrl(input);
+      if (url === PRIMARY) {
+        primaryCalls += 1;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32601, message: "Method not found" },
+        });
+      }
+      fallbackCalls += 1;
+      return new Response(null, { status: 401 });
+    };
+    const chain = poolChain(fetchImpl, sleep);
+
+    await expect(chain.getSignaturesForAddress(WALLET, { limit: 1000 })).rejects.toThrow(
+      /quarantined/,
+    );
+
+    // The capability-rejected leg must not make the auth-quarantined leg look
+    // retryable: no repeated 401 attempts and no 30-minute sleep.
+    expect(primaryCalls).toBe(1);
+    expect(fallbackCalls).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+
   it("keeps a transiently parked alternative retryable when another leg is auth-quarantined", async () => {
     const fixedNow = Date.parse("2026-12-13T00:00:00Z");
     vi.useFakeTimers();

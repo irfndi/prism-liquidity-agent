@@ -2405,13 +2405,24 @@ describe("issue #166 settlement recovery", () => {
     );
 
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
+    const expectedRetryAt = nextSettlementRetryAt(10_000, 1);
 
+    // A rejected pre-broadcast quote is transient: the job stays retryable
+    // with a scheduled next attempt, never terminal and never retried now.
     expect(processed).toMatchObject({
       status: "retryable",
       attempts: 1,
-      nextRetryAt: expect.any(Number),
+      nextRetryAt: expectedRetryAt,
     });
+    expect(processed?.nextRetryAt).toBeGreaterThan(10_000);
     expect(processed?.error).toContain("quote age 31000ms");
+    expect(savedJobs).toHaveLength(1);
+    expect(savedJobs[0]).toMatchObject({
+      status: "retryable",
+      attempts: 1,
+      nextRetryAt: expectedRetryAt,
+      error: expect.stringContaining("quote age 31000ms"),
+    });
   });
 
   it("keeps an unexpired settlement retryable when the SOL price read is unavailable", async () => {

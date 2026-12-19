@@ -181,6 +181,7 @@ interface PositionEventRow {
 interface CycleResult {
   readonly decisions: ReadonlyArray<DecisionRow>;
   readonly positions: ReadonlyArray<PositionRecord>;
+  readonly closedPositions: ReadonlyArray<PositionRecord>;
   readonly supportRangeMetaByPosition: Readonly<Record<string, string | null>>;
   readonly positionEvents: ReadonlyArray<PositionEventRow>;
 }
@@ -208,6 +209,7 @@ function runCycle(opts: {
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(200);
     const positions = yield* db.getAllPositions();
+    const closedPositions = yield* db.getClosedPositions();
     const supportRangeMetaByPosition: Record<string, string | null> = {};
     for (const pos of positions) {
       supportRangeMetaByPosition[pos.positionId] = yield* db
@@ -215,7 +217,13 @@ function runCycle(opts: {
         .pipe(Effect.catch(() => Effect.succeed(null)));
     }
     const positionEvents = yield* db.getPositionEvents(POOL, 50);
-    return { decisions, positions, supportRangeMetaByPosition, positionEvents };
+    return {
+      decisions,
+      positions,
+      closedPositions,
+      supportRangeMetaByPosition,
+      positionEvents,
+    };
   });
   setGeckoRequestIntervalMsForTest(0);
   return Effect.runPromise(
@@ -553,6 +561,13 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     expect(exitMeta.settlementMarkSource).toBe("cost-basis");
     // No guessed market move: only modeled costs may reduce the close.
     expect(exitMeta.realizedPnlUsd ?? 0).toBeGreaterThan(-10);
+    // The closed ledger row must carry the same cost-basis settlement mark,
+    // not the cached crash print the earlier refresh persisted.
+    const closed = out.closedPositions.find(
+      (position) => position.positionId === seeded.positionId,
+    );
+    expect(closed, JSON.stringify(out.closedPositions)).toBeDefined();
+    expect(closed!.currentValueUsd).toBe(100);
   });
 
   it.each([0, Number.NaN])(

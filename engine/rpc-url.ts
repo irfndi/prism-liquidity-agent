@@ -70,6 +70,7 @@ function isAlchemyHost(hostname: string): boolean {
 }
 
 const URL_PATTERN = /https?:\/\/[^\s"<>`]+/gi;
+const URL_USERINFO_TEXT_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s]*@/g;
 const URL_TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([
   '"',
   "'",
@@ -307,7 +308,7 @@ export function rpcUrlContainsSecret(
 
 function redactTextFallback(text: string): string {
   return text
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s]*@/g, "$1***@")
+    .replace(URL_USERINFO_TEXT_RE, "$1***@")
     .replace(/([?&#])[^?#\s]*/g, (match, boundary: string) =>
       redactQueryString(`${boundary}${match.slice(1)}`),
     )
@@ -331,8 +332,15 @@ function splitTrailingPunctuation(match: string): SplitUrlMatch {
  * quoted value — before the prose-oriented `URL_PATTERN` runs: that pattern
  * stops at `"`, so `?password="hunter2"&cluster=mainnet` would otherwise leave
  * the quoted password as trailing text outside the parsed URL.
+ *
+ * The value stops at a comma that starts the next URL. A comma-separated RPC
+ * pool such as `...cluster=mainnet,https://two.example/?password="hunter2"`
+ * is two URLs, not one giant `cluster` value; without the lookahead the first
+ * match swallowed the second URL (including its quoted secret) and the
+ * secret was never masked.
  */
-const SECRET_QUERY_ASSIGNMENT_IN_TEXT = /([?&#;])([^=?&#;\s]+)=("[^"]*"|'[^']*'|[^&#\s]*)/g;
+const SECRET_QUERY_ASSIGNMENT_IN_TEXT =
+  /([?&#;])([^=?&#;\s]+)=("[^"]*"|'[^']*'|[^&#\s]*?)(?=[&#\s]|,(?=https?:\/\/|www\.)|$)/g;
 
 function maskSecretQueryValuesInText(text: string): string {
   return text.replace(SECRET_QUERY_ASSIGNMENT_IN_TEXT, (match, boundary: string, name: string) =>
@@ -342,14 +350,21 @@ function maskSecretQueryValuesInText(text: string): string {
 
 /** Redact every URL embedded in arbitrary text (logs, error messages, stacks). */
 export function redactRpcText(text: string): string {
-  return maskSecretQueryValuesInText(text).replace(URL_PATTERN, (match) => {
-    const { core, trailing } = splitTrailingPunctuation(match);
-    // A comma-separated RPC pool matches as one URL string; redact each leg
-    // independently so a second leg's userinfo is not hidden inside the
-    // first leg's parsed path.
-    const legs = core.split(/,(?=https?:\/\/)/i);
-    return legs.map((leg) => redactRpcUrl(leg)).join(",") + trailing;
-  });
+  // Mask userinfo BEFORE the text-level query pre-mask. A userinfo value can
+  // itself contain `;token=...@host`; masking that query assignment first
+  // would delete the authority `@`, URL parsing would fail, and the fallback
+  // userinfo pass (which requires `@`) could no longer hide `alice:demo`.
+  return maskSecretQueryValuesInText(text.replace(URL_USERINFO_TEXT_RE, "$1***@")).replace(
+    URL_PATTERN,
+    (match) => {
+      const { core, trailing } = splitTrailingPunctuation(match);
+      // A comma-separated RPC pool matches as one URL string; redact each leg
+      // independently so a second leg's userinfo is not hidden inside the
+      // first leg's parsed path.
+      const legs = core.split(/,(?=https?:\/\/)/i);
+      return legs.map((leg) => redactRpcUrl(leg)).join(",") + trailing;
+    },
+  );
 }
 
 /** Env keys whose configured URL values must be redacted as exact strings. */

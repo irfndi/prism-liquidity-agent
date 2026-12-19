@@ -53,12 +53,21 @@ let laneStates: Record<JupiterLane, JupiterLaneState> = {
 // every endpoint and both lanes, so per-lane schedules would let advisory and
 // execution each send at the paced rate and exceed the aggregate.
 let nextJupiterSlotAt = 0;
-// Slots released out of tail order. Rewinding only the tail leaves abandoned
-// reservations ahead of the tail in the schedule, so later callers queue
-// behind requests that already returned. A release is retained here until the
-// reservations after it are released too; the tail then unwinds across the
-// whole contiguous abandoned suffix.
-const releasedJupiterSlots = new Set<number>();
+
+interface JupiterSlotTicket {
+  slotAt: number;
+  active: boolean;
+}
+
+// FIFO reservations not yet consumed. A timestamp-only schedule cannot move
+// an ALREADY-waiting request when an earlier reservation is abandoned: that
+// request keeps sleeping until its original slot even though the freed slot
+// is available. The queue lets a release/late head reschedule every waiter
+// behind it and wake them immediately.
+let jupiterSlotQueue: JupiterSlotTicket[] = [];
+// Waiters park here so a schedule change (release, consumed head, lane 429)
+// can wake them without polling.
+const jupiterWakeResolvers = new Set<() => void>();
 // Test knobs (mirror the GeckoTerminal service's setGeckoRequestIntervalMsForTest).
 // Under the test environment (NODE_ENV=test / VITEST=true — repo precedent in
 // config-service) the interval defaults to 0: the suite mocks global fetch
@@ -84,7 +93,9 @@ export function setJupiterGateForTest(options: JupiterGateTestOptions): void {
 export function resetJupiterGateForTest(): void {
   laneStates = { advisory: freshLaneState(), execution: freshLaneState() };
   nextJupiterSlotAt = 0;
-  releasedJupiterSlots.clear();
+  for (const ticket of jupiterSlotQueue) ticket.active = false;
+  jupiterSlotQueue = [];
+  wakeJupiterWaiters();
   // Restore the environment-derived default (0 under the test env), not the
   // production interval — a reset between tests must not re-serialize the
   // mocked-fetch suite.
@@ -134,6 +145,9 @@ function recordJupiterResponse(lane: JupiterLaneState, response: Response): void
       Date.now() + cooldownMs,
       clampedResetMs(response.headers.get("x-ratelimit-reset")),
     );
+    // Waiting requests must fail fast on the open lane breaker (and abandon
+    // their pacing reservations) instead of sleeping until their slot.
+    wakeJupiterWaiters();
     return;
   }
   if (response.ok && lane.failures > 0) {
@@ -145,70 +159,140 @@ function recordJupiterResponse(lane: JupiterLaneState, response: Response): void
 /**
  * Pace to the sustained keyless rate. Slots are claimed SYNCHRONOUSLY at
  * call time (single-threaded: the sync prefix runs atomically), so
- * concurrent callers fan out to distinct slots instead of bursting. An
- * aborted tail waiter releases its slot, so no abandoned reservation queues
- * later callers behind dead air. Returns the synthetic 429 when the breaker
- * opened mid-wait, null once the caller owns the slot and may send.
+ * concurrent callers fan out to distinct FIFO tickets instead of bursting.
+ * A ticket is only consumed once it reaches the head of the queue, and an
+ * abandoned ticket's freed slot is handed to the waiters behind it.
  */
-function claimJupiterSlot() {
+function claimJupiterSlot(): JupiterSlotTicket {
   const now = Date.now();
-  const slotAt = Math.max(now, nextJupiterSlotAt);
+  let slotAt = Math.max(now, nextJupiterSlotAt);
   // A slot more than 5 minutes out is a clock anomaly (NTP jump back, or
   // stale state across test isolation) — never sleep that long for pacing;
   // a queue that deep is pathological and the 429 breaker should have
   // opened long before it forms.
   if (slotAt - now > MAX_JUPITER_SLOT_WAIT_MS) {
     nextJupiterSlotAt = now + intervalMs();
-    return { slotAt: now, waitMs: 0 };
+    slotAt = now;
+  } else {
+    nextJupiterSlotAt = slotAt + intervalMs();
   }
-  nextJupiterSlotAt = slotAt + intervalMs();
-  return { slotAt, waitMs: slotAt - now };
+  const ticket: JupiterSlotTicket = { slotAt, active: true };
+  jupiterSlotQueue.push(ticket);
+  return ticket;
+}
+
+function wakeJupiterWaiters(): void {
+  if (jupiterWakeResolvers.size === 0) return;
+  const resolvers = [...jupiterWakeResolvers];
+  jupiterWakeResolvers.clear();
+  for (const resolve of resolvers) resolve();
+}
+
+/** Reassign every waiter from `startIndex` onward, preserving FIFO spacing. */
+function rescheduleJupiterWaiters(startIndex: number, firstSlotAt: number): void {
+  let slotAt = Math.max(Date.now(), firstSlotAt);
+  for (let index = startIndex; index < jupiterSlotQueue.length; index += 1) {
+    const waiter = jupiterSlotQueue[index]!;
+    waiter.slotAt = slotAt;
+    slotAt += intervalMs();
+  }
+}
+
+function detachJupiterTicket(ticket: JupiterSlotTicket): number {
+  const index = jupiterSlotQueue.indexOf(ticket);
+  if (index < 0) return -1;
+  jupiterSlotQueue.splice(index, 1);
+  ticket.active = false;
+  return index;
 }
 
 /**
- * Release a pacing reservation (aborted/cooldown waiters must not strand
- * later callers). Releases are recorded even when the slot is not the current
- * tail — a later claim can extend the schedule past an abandoned slot, and the
- * tail's own release must then reclaim the whole contiguous suffix instead of
- * stopping at the active reservation. Stale entries are bounded by the same
- * clock-anomaly horizon as a claimed slot.
+ * Release an abandoned pacing reservation. The freed slot shifts every
+ * already-waiting request behind it earlier (never later than its own
+ * reservation), and the waiters are woken so an execution request behind an
+ * abandoned advisory slot can send in the freed slot instead of sleeping
+ * until its original time.
  */
-function releaseJupiterSlot(slotAt: number): void {
-  releasedJupiterSlots.add(slotAt);
-  const now = Date.now();
-  for (const released of releasedJupiterSlots) {
-    if (now - released > MAX_JUPITER_SLOT_WAIT_MS) releasedJupiterSlots.delete(released);
+function releaseJupiterSlot(ticket: JupiterSlotTicket): void {
+  if (!ticket.active) return;
+  const freedSlotAt = ticket.slotAt;
+  const index = detachJupiterTicket(ticket);
+  if (index < 0) return;
+  if (index === 0) {
+    rescheduleJupiterWaiters(0, freedSlotAt);
+  } else {
+    const previousSlotAt = jupiterSlotQueue[index - 1]?.slotAt ?? freedSlotAt;
+    rescheduleJupiterWaiters(index, previousSlotAt + intervalMs());
   }
-  let tailSlotAt = nextJupiterSlotAt - intervalMs();
-  while (releasedJupiterSlots.delete(tailSlotAt)) {
-    nextJupiterSlotAt = tailSlotAt;
-    tailSlotAt -= intervalMs();
+  nextJupiterSlotAt =
+    jupiterSlotQueue.length === 0
+      ? freedSlotAt
+      : jupiterSlotQueue[jupiterSlotQueue.length - 1]!.slotAt + intervalMs();
+  wakeJupiterWaiters();
+}
+
+/**
+ * Consume the head ticket just before it sends. Waiters behind it are
+ * re-based from the ACTUAL send time, not the original reservation, so a late
+ * head cannot let several overdue requests burst together.
+ */
+function consumeJupiterSlot(ticket: JupiterSlotTicket): void {
+  if (jupiterSlotQueue[0] !== ticket) return;
+  ticket.active = false;
+  jupiterSlotQueue.shift();
+  const nextSlotAt = Date.now() + intervalMs();
+  rescheduleJupiterWaiters(0, nextSlotAt);
+  nextJupiterSlotAt =
+    jupiterSlotQueue.length === 0
+      ? nextSlotAt
+      : jupiterSlotQueue[jupiterSlotQueue.length - 1]!.slotAt + intervalMs();
+  wakeJupiterWaiters();
+}
+
+async function sleepJupiterWaiter(
+  ticket: JupiterSlotTicket,
+  waitMs: number | null,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    await waitForJupiterWake(waitMs, signal);
+  } catch (error) {
+    // An abort rejects the wait directly; release the reservation here so
+    // later callers are not stranded behind a ticket nobody will consume.
+    releaseJupiterSlot(ticket);
+    throw error;
   }
 }
 
 async function waitJupiterSlot(
   lane: JupiterLaneState,
-  slotAt: number,
-  waitMs: number,
+  ticket: JupiterSlotTicket,
   signal: AbortSignal | undefined,
 ): Promise<Response | null> {
-  if (waitMs <= 0) return null;
-  // Re-check after every wake: an EARLIER request may have received a 429
-  // and opened the breaker mid-wait (the waiting request must fail fast
-  // instead of refreshing the ban), or the caller's signal may have fired.
-  await sleepWithAbort(Math.min(waitMs, intervalMs()), signal);
-  if (Date.now() < lane.cooldownUntil) {
-    // The breaker opened while this caller was waiting: abandon the request
-    // AND its pacing reservation — otherwise the abandoned slot queues later
-    // callers behind dead air for a request that will never be sent.
-    releaseJupiterSlot(slotAt);
-    return syntheticRateLimitedResponse();
+  while (true) {
+    if (!ticket.active) return syntheticRateLimitedResponse();
+    const now = Date.now();
+    // Check the lane breaker BEFORE claiming a due slot: a 429 that opened
+    // during the wait must turn into the synthetic response, never a send.
+    if (now < lane.cooldownUntil) {
+      releaseJupiterSlot(ticket);
+      return syntheticRateLimitedResponse();
+    }
+    if (signal?.aborted === true) {
+      releaseJupiterSlot(ticket);
+      throw signal.reason ?? new Error("The operation was aborted");
+    }
+    const isHead = jupiterSlotQueue[0] === ticket;
+    if (isHead && now >= ticket.slotAt) {
+      consumeJupiterSlot(ticket);
+      return null;
+    }
+    const remaining = Math.max(0, ticket.slotAt - now);
+    // The head also polls to its slot; a non-head waiter is unblocked only
+    // by the head consuming or a release, both of which wake the queue.
+    const waitMs = isHead ? Math.max(1, Math.min(remaining, intervalMs())) : null;
+    await sleepJupiterWaiter(ticket, waitMs, signal);
   }
-  if (signal !== undefined && signal.aborted) {
-    releaseJupiterSlot(slotAt);
-    throw signal.reason ?? new Error("The operation was aborted");
-  }
-  return waitJupiterSlot(lane, slotAt, slotAt - Date.now(), signal);
 }
 
 /**
@@ -233,39 +317,45 @@ export async function jupiterFetch(
   if (Date.now() < state.cooldownUntil) {
     return syntheticRateLimitedResponse();
   }
-  const claimed = claimJupiterSlot();
-  const waiting = await waitJupiterSlot(
-    state,
-    claimed.slotAt,
-    claimed.waitMs,
-    init?.signal ?? undefined,
-  );
+  const ticket = claimJupiterSlot();
+  const waiting = await waitJupiterSlot(state, ticket, init?.signal ?? undefined);
   if (waiting !== null) return waiting;
   const response = await fetch(input, init);
   recordJupiterResponse(state, response);
   return response;
 }
 
-/** Sleeps for `ms` but resolves early (and re-checks) when `signal` aborts. */
-function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const onAbort = (): void => {
-    clearTimeout(timer);
-    resolve();
-  };
-  const timer = setTimeout(() => {
+/**
+ * Sleeps until `ms` elapses (null = until woken) or the schedule changes.
+ * The caller re-checks the breaker, its signal and the queue after every
+ * wake, so a release/429 cannot strand an already-waiting request.
+ */
+function waitForJupiterWake(ms: number | null, signal?: AbortSignal): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cleanup = (): void => {
+    if (timer !== undefined) clearTimeout(timer);
+    jupiterWakeResolvers.delete(onWake);
     signal?.removeEventListener("abort", onAbort);
-    resolve();
-  }, ms);
+  };
+  const finish = (settle: () => void): void => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    settle();
+  };
+  const onWake = (): void => finish(resolve);
+  const onAbort = (): void =>
+    finish(() => reject(signal?.reason ?? new Error("The operation was aborted")));
+  if (ms !== null) timer = setTimeout(onWake, ms);
+  jupiterWakeResolvers.add(onWake);
   if (signal !== undefined) {
     if (signal.aborted) {
-      clearTimeout(timer);
-      return Promise.resolve();
+      onAbort();
+      return promise;
     }
     signal.addEventListener("abort", onAbort, { once: true });
   }
-  return promise.finally(() => {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
-  });
+  return promise;
 }

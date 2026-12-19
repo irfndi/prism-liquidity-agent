@@ -311,6 +311,38 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
+  it("does not swallow the second comma-separated URL while masking a quoted password", () => {
+    const raw =
+      'rpc https://one.example/?cluster=mainnet,https://two.example/?password="hunter2"&cluster=mainnet tail';
+    const redacted = redactRpcText(raw);
+    expect(redacted).not.toContain("hunter2");
+    expect(redacted).toContain(
+      "https://one.example/?cluster=mainnet,https://two.example/?password=***&cluster=mainnet",
+    );
+    // The first (non-secret) query value stops at the next URL instead of
+    // consuming it whole; both legs survive with only the secret masked.
+    expect(
+      redactConfigValue(
+        "SOLANA_RPC_FALLBACK_URLS",
+        'https://one.example/?cluster=mainnet,https://two.example/?password="hunter2"&cluster=mainnet',
+      ),
+    ).toBe(
+      "https://one.example/?cluster=mainnet,https://two.example/?password=***&cluster=mainnet",
+    );
+  });
+
+  it("masks userinfo that contains a semicolon-delimited query-like tail", () => {
+    // The userinfo itself contains `;token=tail@`; masking that query value
+    // first would delete the authority `@` and leave `alice:demo` visible.
+    const raw = "https://alice:demo;token=tail@rpc.example/";
+    const redacted = redactRpcText(raw);
+    expect(redacted).toBe("https://***@rpc.example/");
+    expect(redacted).not.toContain("alice");
+    expect(redacted).not.toContain("demo");
+    expect(redactConfigValue("COPY_SIGNALS_ENDPOINT", raw)).toBe("https://***@rpc.example/");
+    expect(redactSecrets(raw)).not.toContain("alice:demo");
+  });
+
   it("matches Alchemy's domain boundary before treating a path as a credential slot", () => {
     const publicFeed = "https://alchemy-feed.example/v2/public-feed";
     expect(redactRpcUrl(publicFeed)).toBe(publicFeed);

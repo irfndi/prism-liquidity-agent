@@ -4770,7 +4770,15 @@ function executePaperExit(
       .pipe(Effect.catch(() => Effect.void));
     yield* persist(
       `closePosition ${pos.positionId}`,
-      deps.db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol),
+      deps.db.closePosition(
+        pos.positionId,
+        realizedPnlUsd,
+        realizedPnlSol,
+        // The refresh already persisted the cached mark. A stale-input close
+        // settles at cost basis, so persist that same value atomically with
+        // the close instead of leaving history on the cached print.
+        markFresh ? undefined : settlementPos.currentValueUsd,
+      ),
     );
     yield* clearPaperShadowHedgeState(deps.db, shadowHedgeExit.stateKeyToClear);
     // Rug detection: a paper position closed at a catastrophic loss arms

@@ -1496,6 +1496,11 @@ export interface DbApi {
     positionId: string,
     realizedPnlUsd: number | null,
     realizedPnlSol?: number | null,
+    /**
+     * Settlement mark to persist on the closed row (paper cost-basis close
+     * during a pool-read outage). Omitted/null keeps the stored value.
+     */
+    currentValueUsd?: number | null,
   ) => Effect.Effect<void, Error>;
   readonly markClosePendingVerification: (
     positionId: string,

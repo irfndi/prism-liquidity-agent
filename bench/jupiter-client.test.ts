@@ -269,14 +269,60 @@ describe("jupiterFetch traffic gate (issue #196 follow-up)", () => {
     await advisory;
   });
 
-  it("reclaims abandoned non-tail reservations instead of queuing later work behind them", async () => {
+  it("wakes an already-waiting execution request when an earlier advisory waiter abandons", async () => {
     setJupiterGateForTest({ intervalMs: 30, baseCooldownMs: 60_000 });
     let fetchCount = 0;
     mockFetchOnce(() => {
       fetchCount += 1;
-      return new Promise((resolve) => setTimeout(() => resolve(rateLimitedResponse()), 10));
+      return fetchCount === 1
+        ? new Promise((resolve) => setTimeout(() => resolve(rateLimitedResponse()), 10))
+        : Promise.resolve(okResponse());
     });
-    const controller = new AbortController();
+
+    // t0: advisory lead claims slot 0, advisory waiter slot 30, execution
+    // slot 60. The lead's 429 opens the advisory breaker at t+10.
+    const advisoryLead = jupiterFetch(
+      "https://api.jup.ag/tokens/v2/search?lead=1",
+      undefined,
+      "advisory",
+    );
+    const advisoryWaiter = jupiterFetch(
+      "https://api.jup.ag/tokens/v2/search?wait=1",
+      undefined,
+      "advisory",
+    );
+    const execution = jupiterFetch(
+      "https://api.jup.ag/swap/v1/quote?exec=1",
+      undefined,
+      "execution",
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    await advisoryLead;
+    expect(fetchCount).toBe(1);
+
+    // t+30: the advisory waiter abandons its slot on the open breaker. The
+    // execution request is ALREADY waiting behind it and must take the freed
+    // slot now, not sleep until its original t+60 reservation.
+    await vi.advanceTimersByTimeAsync(20);
+    const abandoned = await advisoryWaiter;
+    expect(abandoned.status).toBe(429);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchCount).toBe(2);
+    const result = await execution;
+    expect(result.status).toBe(200);
+    expect(fetchCount).toBe(2);
+  });
+
+  it("reclaims abandoned non-tail reservations and advances waiting work", async () => {
+    setJupiterGateForTest({ intervalMs: 30, baseCooldownMs: 60_000 });
+    let fetchCount = 0;
+    mockFetchOnce((input) => {
+      fetchCount += 1;
+      const url = input instanceof Request ? input.url : String(input);
+      return url.includes("a=")
+        ? new Promise((resolve) => setTimeout(() => resolve(rateLimitedResponse()), 10))
+        : Promise.resolve(okResponse());
+    });
 
     // c1 claims slot 0 (advisory) and 429s at t+10. c2-c4 claim 30/60/90 and
     // wait; one advisory 429 opens the lane cooldown before they wake.
@@ -291,30 +337,26 @@ describe("jupiterFetch traffic gate (issue #196 follow-up)", () => {
     // already-doomed advisory reservations.
     const execution = jupiterFetch(
       "https://api.jup.ag/swap/v1/quote?exec=1",
-      { signal: controller.signal },
+      undefined,
       "execution",
     );
-    // t+30: every advisory waiter wakes, sees the cooldown, and releases a
-    // NON-tail slot (the tail is the execution reservation at 120).
+    // t+30: every advisory waiter abandons a NON-tail slot (the tail is the
+    // execution reservation at 120). The execution request is advanced
+    // through the freed suffix instead of waiting for t+120.
     await vi.advanceTimersByTimeAsync(20);
     await Promise.all(waiters).then((responses) => {
       for (const response of responses) expect(response.status).toBe(429);
     });
-    expect(fetchCount).toBe(1);
-
-    // t+40: the execution request times out before its slot and releases the
-    // tail; the whole abandoned suffix must unwind behind it.
-    await vi.advanceTimersByTimeAsync(10);
-    controller.abort(new Error("timed out"));
-    await expect(execution).rejects.toThrow("timed out");
-
-    // A later execution request must send now, not at the stranded t+120
-    // reservation left behind by the abandoned advisory quotes.
-    const later = jupiterFetch("https://api.jup.ag/swap/v1/quote?exec=2", undefined, "execution");
-    await vi.advanceTimersByTimeAsync(0);
+    const result = await execution;
+    expect(result.status).toBe(200);
     expect(fetchCount).toBe(2);
-    await vi.advanceTimersByTimeAsync(10);
+
+    // A later execution request is paced from the execution send, not from
+    // the stranded t+120 reservation left behind by the abandoned quotes.
+    const later = jupiterFetch("https://api.jup.ag/swap/v1/quote?exec=2", undefined, "execution");
+    await vi.advanceTimersByTimeAsync(30);
     await later;
+    expect(fetchCount).toBe(3);
   });
 
   it("an aborted waiter leaves no reservation — later callers are not queued behind it (P1)", async () => {

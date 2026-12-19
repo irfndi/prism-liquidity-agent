@@ -1285,16 +1285,17 @@ export const DbLive = (dbPath?: string) =>
             );
           }),
 
-        closePosition: (positionId, realizedPnlUsd, realizedPnlSol) =>
+        closePosition: (positionId, realizedPnlUsd, realizedPnlSol, currentValueUsd) =>
           Effect.try({
             try: () => {
               requireOneChange(
                 runOne(
                   db,
-                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, close_pending_verification_at = NULL WHERE position_id = ?",
+                  "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                   Date.now(),
                   realizedPnlUsd,
                   realizedPnlSol ?? null,
+                  currentValueUsd ?? null,
                   positionId,
                 ),
                 `closePosition ${positionId}`,
@@ -1469,48 +1470,59 @@ export const DbLive = (dbPath?: string) =>
           }),
 
         getLatestSnapshotPrice: (poolAddress) =>
-          Effect.sync(() => {
-            const row = queryOne<{ current_price: number }>(
-              db,
-              `SELECT current_price FROM pool_snapshots
-               WHERE pool_address = ?
-               ORDER BY timestamp DESC LIMIT 1`,
-              poolAddress,
-            );
-            return row ? Number(row.current_price) : null;
+          Effect.try({
+            try: () => {
+              const row = queryOne<{ current_price: number }>(
+                db,
+                `SELECT current_price FROM pool_snapshots
+                 WHERE pool_address = ?
+                 ORDER BY timestamp DESC LIMIT 1`,
+                poolAddress,
+              );
+              return row ? Number(row.current_price) : null;
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         getLatestSnapshot: (poolAddress) =>
-          Effect.sync(() => {
-            const row = queryOne<DbRow>(
-              db,
-              `SELECT * FROM pool_snapshots
-               WHERE pool_address = ?
-               ORDER BY timestamp DESC LIMIT 1`,
-              poolAddress,
-            );
-            return row ? rowToSnapshot(row) : null;
+          Effect.try({
+            try: () => {
+              const row = queryOne<DbRow>(
+                db,
+                `SELECT * FROM pool_snapshots
+                 WHERE pool_address = ?
+                 ORDER BY timestamp DESC LIMIT 1`,
+                poolAddress,
+              );
+              return row ? rowToSnapshot(row) : null;
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         // AX-PERF scalar projection for the degraded fallback: one row, no
-        // bin_array_json decode (see DbApi.getLightSnapshots).
+        // bin_array_json decode (see DbApi.getLightSnapshots). Typed errors
+        // (not defects) so the fallback's catch can return null when SQLite
+        // fails instead of aborting the degraded exit context.
         getLatestLightSnapshot: (poolAddress) =>
-          Effect.sync(() => {
-            const row = queryOne<DbRow>(
-              db,
-              `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
-                      fees_24h_usd, apr, current_price, bin_step,
-                      token_x_symbol, token_y_symbol, stats_source,
-                      token_x_mint, token_y_mint, has_farm, farm_apr_pct,
-                      fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
-                      fee_tvl_ratio_12h, fee_tvl_ratio_24h,
-                      base_fee_pct, bin_utilization, reserves_known, venue
-               FROM pool_snapshots
-               WHERE pool_address = ?
-               ORDER BY timestamp DESC LIMIT 1`,
-              poolAddress,
-            );
-            return row ? rowToSnapshot(row, true) : null;
+          Effect.try({
+            try: () => {
+              const row = queryOne<DbRow>(
+                db,
+                `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
+                        fees_24h_usd, apr, current_price, bin_step,
+                        token_x_symbol, token_y_symbol, stats_source,
+                        token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+                        fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
+                        fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+                        base_fee_pct, bin_utilization, reserves_known, venue
+                 FROM pool_snapshots
+                 WHERE pool_address = ?
+                 ORDER BY timestamp DESC LIMIT 1`,
+                poolAddress,
+              );
+              return row ? rowToSnapshot(row, true) : null;
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
 
         updatePositionValue: (positionId, currentValueUsd, highestValueUsd) =>

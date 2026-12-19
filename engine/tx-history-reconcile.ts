@@ -1560,8 +1560,14 @@ function pickRpcEndpoint(
   return best;
 }
 
-function hasUnparkedEndpoint(pool: RpcEndpointPool, nowMs: number): boolean {
-  return pool.endpoints.some((endpoint) => endpoint.parkedUntilMs <= nowMs);
+function hasUnparkedEndpoint(
+  pool: RpcEndpointPool,
+  nowMs: number,
+  excluded?: ReadonlySet<number>,
+): boolean {
+  return pool.endpoints.some(
+    (endpoint, index) => excluded?.has(index) !== true && endpoint.parkedUntilMs <= nowMs,
+  );
 }
 
 /**
@@ -1571,14 +1577,31 @@ function hasUnparkedEndpoint(pool: RpcEndpointPool, nowMs: number): boolean {
  * alternatives — waiting out their long window on every call starves the
  * sweep, so callers fail fast once no retryable leg remains.
  */
-function hasRetryableEndpoint(pool: RpcEndpointPool, nowMs: number): boolean {
+function hasRetryableEndpoint(
+  pool: RpcEndpointPool,
+  nowMs: number,
+  excluded?: ReadonlySet<number>,
+): boolean {
   return pool.endpoints.some(
-    (endpoint) => endpoint.parkedUntilMs <= nowMs || endpoint.authQuarantinedUntilMs <= nowMs,
+    (endpoint, index) =>
+      excluded?.has(index) !== true &&
+      (endpoint.parkedUntilMs <= nowMs || endpoint.authQuarantinedUntilMs <= nowMs),
   );
 }
 
-function earliestParkedUntilMs(pool: RpcEndpointPool): number {
-  return Math.min(...pool.endpoints.map((endpoint) => endpoint.parkedUntilMs));
+function earliestParkedUntilMs(pool: RpcEndpointPool, excluded?: ReadonlySet<number>): number {
+  let earliest = Infinity;
+  for (let index = 0; index < pool.endpoints.length; index += 1) {
+    if (excluded?.has(index) === true) continue;
+    const endpoint = pool.endpoints[index]!;
+    if (endpoint.parkedUntilMs < earliest) earliest = endpoint.parkedUntilMs;
+  }
+  return earliest;
+}
+
+function hasEligibleEndpoint(pool: RpcEndpointPool, excluded?: ReadonlySet<number>): boolean {
+  if (excluded === undefined) return pool.endpoints.length > 0;
+  return pool.endpoints.some((_endpoint, index) => excluded.has(index) !== true);
 }
 
 function parseRetryAfterMs(header: string | null): number | undefined {
@@ -1654,6 +1677,8 @@ async function parkFailedEndpoint(args: {
   /** This failure was 401/402/403 — mark the leg auth-quarantined, distinct
    *  from a transient rate-limit parking so short backoffs stay retryable. */
   readonly authQuarantine?: boolean;
+  /** Endpoints already rejected for THIS logical call (capability). */
+  readonly excluded?: ReadonlySet<number> | undefined;
 }): Promise<number> {
   const virtualNowMs = Math.max(args.virtualNowMs, Date.now());
   args.failed.parkedUntilMs = virtualNowMs + args.delayMs;
@@ -1663,7 +1688,7 @@ async function parkFailedEndpoint(args: {
   const endpointIndex = args.pool.endpoints.indexOf(args.failed);
   if (
     args.failFastWhenNoEndpointRemains === true &&
-    !hasRetryableEndpoint(args.pool, virtualNowMs)
+    !hasRetryableEndpoint(args.pool, virtualNowMs, args.excluded)
   ) {
     const status = args.context.status;
     throw new Error(
@@ -1672,7 +1697,7 @@ async function parkFailedEndpoint(args: {
         : `tx-history RPC ${args.method} failed with HTTP ${status} — every endpoint is quarantined`,
     );
   }
-  if (hasUnparkedEndpoint(args.pool, virtualNowMs)) {
+  if (hasUnparkedEndpoint(args.pool, virtualNowMs, args.excluded)) {
     logger.warn("tx-history RPC endpoint failed, rotating to next", {
       method: args.method,
       endpointIndex,
@@ -1683,7 +1708,7 @@ async function parkFailedEndpoint(args: {
     });
     return virtualNowMs;
   }
-  const sleepMs = Math.max(0, earliestParkedUntilMs(args.pool) - virtualNowMs);
+  const sleepMs = Math.max(0, earliestParkedUntilMs(args.pool, args.excluded) - virtualNowMs);
   logger.warn("tx-history RPC all endpoints parked, retrying after backoff", {
     method: args.method,
     endpointIndex,
@@ -1711,17 +1736,26 @@ async function waitBeforeDispatch(args: {
   readonly method: string;
   readonly attempt: number;
   readonly maxAttempts: number;
+  /** Endpoints already rejected for THIS logical call (capability). */
+  readonly excluded?: ReadonlySet<number>;
 }): Promise<number> {
   const nowMs = Math.max(args.virtualNowMs, Date.now());
-  const allParked = !hasUnparkedEndpoint(args.pool, nowMs);
-  // Every leg is auth/quota-quarantined: sleeping the 30-minute window on
-  // every logical call would keep the sweep "active" while making no
-  // progress. Fail promptly; a leg parked only by short transient backoff is
-  // still retryable and keeps the normal wait below.
-  if (allParked && !hasRetryableEndpoint(args.pool, nowMs)) {
+  if (!hasEligibleEndpoint(args.pool, args.excluded)) {
+    throw new Error(
+      `tx-history RPC ${args.method} failed — every endpoint rejected the method (capability)`,
+    );
+  }
+  const allParked = !hasUnparkedEndpoint(args.pool, nowMs, args.excluded);
+  // Every eligible leg is auth/quota-quarantined: sleeping the 30-minute
+  // window on every logical call would keep the sweep "active" while making
+  // no progress. Fail promptly; a leg parked only by short transient backoff
+  // is still retryable and keeps the normal wait below.
+  if (allParked && !hasRetryableEndpoint(args.pool, nowMs, args.excluded)) {
     throw new Error(`tx-history RPC ${args.method} failed — every endpoint is auth-quarantined`);
   }
-  const parkingWaitMs = allParked ? Math.max(0, earliestParkedUntilMs(args.pool) - nowMs) : 0;
+  const parkingWaitMs = allParked
+    ? Math.max(0, earliestParkedUntilMs(args.pool, args.excluded) - nowMs)
+    : 0;
   const pacingWaitMs =
     args.pool.minIntervalMs > 0 ? Math.max(0, args.pool.nextRequestAtMs - nowMs) : 0;
   const waitMs = Math.max(parkingWaitMs, pacingWaitMs);
@@ -1792,6 +1826,7 @@ async function handleJsonRpcErrorCode(args: {
   readonly sleep: TxHistoryRpcSleep;
   readonly virtualNowMs: number;
   readonly round: number;
+  readonly excluded?: ReadonlySet<number>;
 }): Promise<number> {
   const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}`;
   if (!isTransientJsonRpcErrorCode(args.code) || args.attempt >= args.maxAttempts)
@@ -1806,6 +1841,7 @@ async function handleJsonRpcErrorCode(args: {
     sleep: args.sleep,
     virtualNowMs: args.virtualNowMs,
     context: { rpcErrorCode: args.code },
+    excluded: args.excluded,
   });
 }
 
@@ -1905,6 +1941,7 @@ async function postJsonRpcLocked(
       method,
       attempt,
       maxAttempts,
+      excluded: capabilityRejected,
     });
     if (pool.minIntervalMs > 0) {
       pool.nextRequestAtMs = virtualNowMs + pool.minIntervalMs;
@@ -1934,6 +1971,7 @@ async function postJsonRpcLocked(
         sleep,
         virtualNowMs,
         context: { error: String(err) },
+        excluded: capabilityRejected,
       });
       continue;
     }
@@ -1953,6 +1991,7 @@ async function postJsonRpcLocked(
         context: { status: response.status },
         failFastWhenNoEndpointRemains: authOrQuota,
         authQuarantine: authOrQuota,
+        excluded: capabilityRejected,
       });
       continue;
     }
@@ -1981,6 +2020,7 @@ async function postJsonRpcLocked(
         sleep,
         virtualNowMs,
         round: roundFor(attempt),
+        excluded: capabilityRejected,
       });
       continue;
     }
