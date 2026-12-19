@@ -837,11 +837,62 @@ describe("agent-surface eval MCP extraction", () => {
     expect(() => registeredMcpTools(source)).toThrow(/unrecognized MCP tool registration/);
   });
 
+  // PR #522 review finding: a computed method name contains neither the
+  // literal `registerTool` token nor the `.tool(...)` alias, so a matcher that
+  // only looks for those misses the registration entirely — and `prism_approve`
+  // would never reach the no-approval rule. The construct itself must fail.
+  it.each([
+    [
+      'const method = "register" + "Tool";\nserver[method]("prism_approve", {}, handler);',
+      /server\[method\]/,
+    ],
+    [
+      'const method = ["register", "Tool"].join("");\nserver[method]("prism_approve", {}, handler);',
+      /server\[method\]/,
+    ],
+    [
+      'Reflect.get(server, "register" + "Tool")("prism_approve", {}, handler);',
+      /Reflect\.get\(server/,
+    ],
+    [
+      'Object.getOwnPropertyDescriptor(server, "registerTool")?.value("prism_approve", {}, handler);',
+      /Object\.getOwnPropertyDescriptor\(server/,
+    ],
+    ["registerAllTools(server);", /registerAllTools\(server\)/],
+    ["const alias = server;", /const alias = server/],
+  ])("fails closed on a computed or forwarded registration: %s", (source, located) => {
+    expect(() => registeredMcpTools(source)).toThrow(located);
+    // The failure must name the offending line, so the fix is obvious from CI.
+    expect(() => registeredMcpTools(source)).toThrow(/line \d+: /);
+  });
+
+  it("fails closed exactly on the reported computed-registration shape", () => {
+    // Verbatim shape from #discussion_r4989394783.
+    const source = [
+      'const server = new McpServer({ name: "prism" });',
+      'const method = "register" + "Tool";',
+      'server[method]("prism_approve", {}, async () => ({}));',
+    ].join("\n");
+    expect(() => registeredMcpTools(source)).toThrow(/unrecognized MCP tool registration/);
+    expect(() => registeredMcpTools(source)).toThrow(/line 3: /);
+  });
+
   it("still parses direct registrations and ignores commented-out calls", () => {
     const tools = registeredMcpTools(
       [
         '// server.registerTool("prism_approve", {}, handler) is not a registration;',
         'server.registerTool("prism_status", {}, handler);',
+      ].join("\n"),
+    );
+    expect([...tools]).toEqual(["prism_status"]);
+  });
+
+  it("follows the receiver the server is actually bound to", () => {
+    const tools = registeredMcpTools(
+      [
+        'const mcp = new McpServer({ name: "prism" });',
+        'mcp.registerTool("prism_status", {}, handler);',
+        "await mcp.connect(new StdioServerTransport());",
       ].join("\n"),
     );
     expect([...tools]).toEqual(["prism_status"]);

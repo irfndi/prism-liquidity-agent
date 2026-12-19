@@ -77,17 +77,78 @@ export function registeredCommands(sources: ReadonlyArray<string>): Set<string> 
 /** Whitespace or comments between a call's syntax tokens. */
 const TOKEN_GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*(?:\n|$))*`;
 
-/** `server.registerTool(<first argument>`, across whitespace and comments. */
-const MCP_TOOL_REGISTRATION = new RegExp(
-  `\\bserver${TOKEN_GAP}\\.${TOKEN_GAP}registerTool${TOKEN_GAP}\\(${TOKEN_GAP}([^,\\n]+)`,
-  "g",
-);
-
 /** Every `registerTool` mention, whether or not it is a direct call site. */
 const REGISTER_TOOL_REFERENCE = /\bregisterTool\b/g;
 
-/** The SDK's `server.tool(...)` registration alias (dot or bracket access). */
-const SERVER_TOOL_ALIAS = /\bserver\s*\.\s*tool\s*\(|\bserver\s*\[\s*["'`]tool["'`]\s*\]\s*\(/g;
+/**
+ * The MCP SDK server construction: `const server = new McpServer(…)`, also
+ * `let`/`var` and with a type annotation. The audit tracks the names the
+ * server is actually bound to instead of assuming one identifier.
+ */
+const MCP_SERVER_CONSTRUCTION =
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+?)?=\s*new\s+McpServer\s*\(/g;
+
+/** The only member calls the audit can follow on the server binding. */
+const DIRECT_SERVER_MEMBER = /^\.\s*(?:registerTool|connect)\s*\(/;
+
+/** Every name `new McpServer(...)` is bound to, and where each binding is. */
+interface McpServerBindings {
+  readonly names: ReadonlySet<string>;
+  /** Offsets of those names inside their own `new McpServer(...)` construction. */
+  readonly declaredAt: ReadonlySet<number>;
+}
+
+/** `text` with regex metacharacters escaped for literal use in a pattern. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Index of the first non-whitespace character at or after `start`. */
+function skipWhitespace(source: string, start: number): number {
+  let i = start;
+  while (i < source.length && /\s/.test(source.charAt(i))) i += 1;
+  return i;
+}
+
+/**
+ * `server.registerTool(<first argument>` across whitespace and comments, for
+ * every name the server is bound to.
+ *
+ * The negative lookbehind skips a receiver that is itself a property
+ * (`other.server.registerTool`): that call is not on the binding, so it stays
+ * an unconsumed `registerTool` reference and fails the eval closed.
+ */
+function mcpToolRegistration(names: ReadonlySet<string>): RegExp {
+  const receiver = [...names]
+    .sort((left, right) => right.length - left.length)
+    .map((name) => escapeRegExp(name))
+    .join("|");
+  return new RegExp(
+    `(?<![\\w$.])(?:${receiver})${TOKEN_GAP}\\.${TOKEN_GAP}registerTool${TOKEN_GAP}\\(${TOKEN_GAP}([^,\\n]+)`,
+    "g",
+  );
+}
+
+/**
+ * The MCP server value(s) the source registers tools on.
+ *
+ * A snippet without a `new McpServer(...)` binding (this suite's own unit
+ * checks) falls back to the conventional `server` name. The shipped file always
+ * constructs the server, and the surface-size assertion in `agentSurfaceChecks`
+ * fails the eval when extraction stops seeing the real registrations.
+ */
+function mcpServerBindings(skeleton: string): McpServerBindings {
+  const names = new Set<string>();
+  const declaredAt = new Set<number>();
+  for (const match of skeleton.matchAll(MCP_SERVER_CONSTRUCTION)) {
+    const name = match[1] ?? "";
+    if (name === "") continue;
+    names.add(name);
+    declaredAt.add((match.index ?? 0) + match[0].indexOf(name));
+  }
+  if (names.size === 0) names.add("server");
+  return { names, declaredAt };
+}
 
 /**
  * Comment text blanked to one space per source character.
@@ -121,6 +182,36 @@ function afterQuoted(chars: ReadonlyArray<string>, start: number): number {
     else i += 1;
   }
   return i;
+}
+
+/**
+ * Source text with comments and string/template *contents* blanked, so an
+ * identifier scan can never match prose, a description string, or a tool name.
+ *
+ * Offsets stay identical to the original, so the escape scan and the
+ * registration scan describe the same call site. A computed member access is
+ * written outside the literal (`server[method]`), so it stays visible; the
+ * contents of a template interpolation are treated as literal text, which
+ * cannot place a call on the server binding.
+ */
+function withoutLiterals(source: string): string {
+  const chars = source.split("");
+  let i = 0;
+  while (i < chars.length) {
+    const char = chars[i];
+    if (char === '"' || char === "'" || char === "`") {
+      const end = afterQuoted(chars, i);
+      // Keep the delimiters, blank only what a user would read as text.
+      const last = chars[end - 1] === char ? end - 1 : end;
+      for (let n = i + 1; n < last; n += 1) chars[n] = " ";
+      i = end;
+    } else if (char === "/" && (chars[i + 1] === "/" || chars[i + 1] === "*")) {
+      i = afterComment(chars, i);
+    } else {
+      i += 1;
+    }
+  }
+  return chars.join("");
 }
 
 /** Blank `count` characters from `index`; returns the next index to inspect. */
@@ -163,35 +254,70 @@ function locate(source: string, index: number): string {
  * `server.registerTool(...)` call that the extraction above consumed.
  *
  * Aliasing defeats a call-site matcher: `const add = server.registerTool;`,
- * `server.registerTool.bind(server)`, `const { registerTool } = server`, and
- * `server["registerTool"](...)` (also `['registerTool']` / `` [`registerTool`] ``)
+ * `server.registerTool.bind(server)`, and `const { registerTool } = server`
  * all register a tool without the literal receiver this audit looks for. Such
  * a tool — say a self-approval path — would escape both the
  * registered/documented set comparison and the no-approval rule, so any
- * unrecognized reference fails the eval closed. `server.tool(...)` is the
- * SDK's older registration alias and is refused for the same reason.
+ * unrecognized reference fails the eval closed.
+ *
+ * The scan runs over the literal-free skeleton, so a description that merely
+ * mentions `registerTool` is data, not a reference.
  */
 function failOnUnrecognizedRegistrations(
-  source: string,
+  code: string,
+  skeleton: string,
   directCallNames: ReadonlySet<number>,
 ): void {
-  for (const match of source.matchAll(REGISTER_TOOL_REFERENCE)) {
+  for (const match of skeleton.matchAll(REGISTER_TOOL_REFERENCE)) {
     const index = match.index ?? 0;
     if (directCallNames.has(index)) continue;
     throw new Error(
-      `unrecognized MCP tool registration (${locate(source, index)}): "registerTool" ` +
+      `unrecognized MCP tool registration (${locate(code, index)}): "registerTool" ` +
         "must be invoked directly as `server.registerTool(name, config, handler)`; an " +
-        "aliased, bound, destructured, or bracket reference would slip past the surface " +
+        "aliased, bound, or destructured reference would slip past the surface " +
         "audit, so the eval fails closed",
     );
   }
-  const alias = source.search(SERVER_TOOL_ALIAS);
-  if (alias !== -1) {
-    throw new Error(
-      `unrecognized MCP tool registration (${locate(source, alias)}): ` +
-        "`server.tool(...)` is an alias this audit cannot resolve; register with " +
-        "`server.registerTool(name, config, handler)`",
-    );
+}
+
+/**
+ * The server binding may only appear as its own `new McpServer(...)` binding,
+ * a direct `server.registerTool(...)` call, or a direct `server.connect(...)`
+ * call. Anything else can register a tool the extraction never sees, so it
+ * fails the eval closed:
+ *
+ *   - a computed member call — `const method = "register" + "Tool";
+ *     server[method]("prism_approve", …)` or `server[method](…)` — which
+ *     contains neither the literal `registerTool` token nor the `.tool(...)`
+ *     alias;
+ *   - a `Reflect`/`Object` lookup on the server — `Reflect.get(server, …)`,
+ *     `Object.getOwnPropertyDescriptor(server, …)`;
+ *   - capturing or forwarding the server — `const alias = server;`,
+ *     `registerAll(server)` — after which the registry is beyond this audit;
+ *   - any other member call, including the SDK's `.tool(...)` alias.
+ *
+ * Bracket access is not parsed and string-built method names are not resolved:
+ * the point is that no such construct can exist in the shipped source, so a
+ * future registration cannot hide behind one.
+ */
+function failOnServerEscapes(code: string, skeleton: string, bindings: McpServerBindings): void {
+  for (const name of bindings.names) {
+    const pattern = new RegExp(`(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`, "g");
+    for (const match of skeleton.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      if (bindings.declaredAt.has(index)) continue;
+      const member = skipWhitespace(skeleton, index + name.length);
+      if (skeleton.charAt(member) === "." && DIRECT_SERVER_MEMBER.test(skeleton.slice(member))) {
+        continue;
+      }
+      throw new Error(
+        `unrecognized MCP tool registration (${locate(code, index)}): \`${name}\` must only be ` +
+          `used as \`${name}.registerTool(name, config, handler)\` or ` +
+          `\`${name}.connect(transport)\`; a computed member call, a \`Reflect\`/\`Object\` ` +
+          "lookup, or passing the server to another function or variable registers tools " +
+          "this audit cannot see, so the eval fails closed",
+      );
+    }
   }
 }
 
@@ -245,20 +371,26 @@ function resolveToolName(argument: string, constants: Map<string, Set<string>>):
  *
  * Any `registerTool` reference that is not one of those direct call sites —
  * an extracted method, a `.bind(...)`, a destructured method, bracket access,
- * or the `server.tool(...)` alias — also fails closed (see
- * `failOnUnrecognizedRegistrations`): the audit can only reason about call
- * sites it can see.
+ * or the `.tool(...)` alias — fails closed, and so does every use of the
+ * server binding other than a direct `.registerTool(...)` / `.connect(...)`
+ * call (see `failOnServerEscapes`). A computed registration
+ * (`const method = "register" + "Tool"; server[method](…)`) never reaches a
+ * matcher that looks for the literal method name, so the audit rejects the
+ * construct instead of hoping to parse it.
  */
 export function registeredMcpTools(source: string): Set<string> {
   const code = withoutComments(source);
+  const skeleton = withoutLiterals(code);
+  const bindings = mcpServerBindings(skeleton);
   const constants = toolConstants(code);
   const tools = new Set<string>();
   const directCallNames = new Set<number>();
-  for (const match of code.matchAll(MCP_TOOL_REGISTRATION)) {
+  for (const match of code.matchAll(mcpToolRegistration(bindings.names))) {
     tools.add(resolveToolName((match[1] ?? "").trim(), constants));
     directCallNames.add((match.index ?? 0) + match[0].indexOf("registerTool"));
   }
-  failOnUnrecognizedRegistrations(code, directCallNames);
+  failOnUnrecognizedRegistrations(code, skeleton, directCallNames);
+  failOnServerEscapes(code, skeleton, bindings);
   return tools;
 }
 
@@ -318,7 +450,7 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
     },
   },
   {
-    name: "MCP tool extraction resolves constants and fails closed on the unknown",
+    name: "MCP tool extraction resolves constants and fails closed on hidden registrations",
     run() {
       const source = [
         'const approveName = "prism_approve";',
@@ -373,10 +505,38 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
       );
       assertEqual([...commented], ["prism_status"], "a commented-out call must not register");
 
+      // The receiver is whatever `new McpServer(...)` is bound to, not a fixed
+      // name; renaming the binding must keep the registrations visible.
+      const renamed = registeredMcpTools(
+        [
+          'const mcp = new McpServer({ name: "prism" });',
+          'mcp.registerTool("prism_status", {}, async () => ({}));',
+          "await mcp.connect(new StdioServerTransport());",
+        ].join("\n"),
+      );
+      assertEqual([...renamed], ["prism_status"], "a renamed server binding must still register");
+
+      // A description that mentions the method is data, not a reference: the
+      // identifier scan runs over literals blanked, so prose cannot fail the
+      // audit and cannot hide a call either.
+      const described = registeredMcpTools(
+        [
+          'const server = new McpServer({ name: "prism" });',
+          "server.registerTool(",
+          '  "prism_status",',
+          '  { description: "vends registerTool and server[method] docs" },',
+          "  async () => ({}),",
+          ");",
+        ].join("\n"),
+      );
+      assertEqual([...described], ["prism_status"], "a description must not count as a call");
+
       // A registration routed around a direct `server.registerTool(...)` call
       // site is invisible to the audit, so it must fail closed instead of
       // letting an aliased tool (e.g. `prism_approve`) escape both the
-      // registered/documented comparison and the no-approval rule.
+      // registered/documented comparison and the no-approval rule. A computed
+      // method name never contains the literal `registerTool` token, so the
+      // construct itself has to be refused.
       const aliasedRegistrations = [
         'const add = server.registerTool;\nadd("prism_approve", {}, async () => ({}));',
         'const { registerTool } = server;\nregisterTool("prism_approve", {}, async () => ({}));',
@@ -385,6 +545,12 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
         "server['registerTool']('prism_approve', {}, async () => ({}));",
         "server[`registerTool`](`prism_approve`, {}, async () => ({}));",
         'server.tool("prism_approve", {}, async () => ({}));',
+        'const method = "register" + "Tool";\nserver[method]("prism_approve", {}, async () => ({}));',
+        'const method = ["register", "Tool"].join("");\nserver[method]("prism_approve", {}, {});',
+        'Reflect.get(server, "register" + "Tool")("prism_approve", {}, {});',
+        'Object.getOwnPropertyDescriptor(server, "registerTool")?.value("prism_approve", {}, {});',
+        "const forwarded = registerAll(server);",
+        'const alias = server;\nalias["register" + "Tool"]("prism_approve", {}, {});',
       ];
       for (const aliased of aliasedRegistrations) {
         let failedClosed = false;
