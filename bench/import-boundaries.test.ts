@@ -9,10 +9,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  allowedCycleReason,
   brokenRule,
+  cycleKey,
   findImportCycles,
   resolveRelativeImport,
   specifiersIn,
+  staleAllowedKeys,
 } from "../scripts/check-import-boundaries.js";
 
 describe("specifiersIn (scanner)", () => {
@@ -122,10 +125,12 @@ describe("findImportCycles (negative controls)", () => {
       writeFileSync(self, 'export * from "./self.js";\n');
       const cycles = findImportCycles([a, b, self]);
       expect(cycles).toHaveLength(2);
-      const pair = cycles.find((cycle) => cycle.includes(a) && cycle.includes(b));
+      const pair = cycles.find((cycle) => cycle.members.includes(a) && cycle.members.includes(b));
       expect(pair).toBeDefined();
-      expect(pair?.[0]).toBe(pair?.at(-1));
-      expect(cycles.some((cycle) => cycle[0] === self && cycle.at(-1) === self)).toBe(true);
+      expect(pair?.path[0]).toBe(pair?.path.at(-1));
+      expect(cycles.some((cycle) => cycle.path[0] === self && cycle.path.at(-1) === self)).toBe(
+        true,
+      );
 
       const typeA = path.join(dir, "type-a.ts");
       const typeB = path.join(dir, "type-b.ts");
@@ -148,5 +153,55 @@ describe("findImportCycles (negative controls)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("cycle allowlist identity (negative controls)", () => {
+  // The regression: an allowlisted 2-node SCC grows a third member, but the
+  // representative closed walk still visits only the original pair. Keying the
+  // allowlist on that path would silently bless the expanded component.
+  it("rejects an expanded 3-node SCC whose allowlisted pair is still its representative path", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "prism-boundary-expanded-scc-"));
+    try {
+      const db = path.join(dir, "db-service.ts");
+      const services = path.join(dir, "services.ts");
+      const newcomer = path.join(dir, "zz-cycle.ts");
+      // db -> services -> db is the allowlisted pair; db -> zz -> db joins a
+      // third node, and db's first in-component edge still points at services.
+      writeFileSync(db, 'import { s } from "./services.js";\nimport { z } from "./zz-cycle.js";\n');
+      writeFileSync(services, 'import { d } from "./db-service.js";\n');
+      writeFileSync(newcomer, 'import { d } from "./db-service.js";\n');
+      const allowlistedPair = new Map([[cycleKey([db, services]), "pair only"]]);
+
+      const expanded = findImportCycles([db, services, newcomer]);
+      expect(expanded).toHaveLength(1);
+      const expandedCycle = expanded[0];
+      if (expandedCycle === undefined) throw new Error("expected one expanded SCC");
+      // The representative path alone WOULD have matched the old allowlist...
+      expect(expandedCycle.path).toEqual([db, services, db]);
+      // ...but the full membership key differs, so the component is rejected.
+      expect(cycleKey(expandedCycle.members)).not.toBe(cycleKey([db, services]));
+      expect(allowedCycleReason(expandedCycle, allowlistedPair)).toBeUndefined();
+      expect(staleAllowedKeys(expanded, allowlistedPair)).toEqual([cycleKey([db, services])]);
+
+      // The untouched 2-node pair keeps its exception.
+      writeFileSync(db, 'import { s } from "./services.js";\n');
+      const pairOnly = findImportCycles([db, services]);
+      expect(pairOnly).toHaveLength(1);
+      const pairCycle = pairOnly[0];
+      if (pairCycle === undefined) throw new Error("expected one pair SCC");
+      expect(allowedCycleReason(pairCycle, allowlistedPair)).toBe("pair only");
+      expect(staleAllowedKeys(pairOnly, allowlistedPair)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("detects stale allowlist entries when no cycles remain", () => {
+    const allowed = new Map([["engine/a.ts|engine/b.ts", "already fixed"]]);
+    // Empty cycles must still be checked: an allowlist entry that survived its
+    // cycle is stale, and the check must FAIL until the entry is deleted.
+    expect(staleAllowedKeys([], allowed)).toEqual(["engine/a.ts|engine/b.ts"]);
+    expect(staleAllowedKeys([], new Map())).toEqual([]);
   });
 });

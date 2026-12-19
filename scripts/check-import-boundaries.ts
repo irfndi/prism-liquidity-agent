@@ -60,21 +60,58 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts"] as const;
 
 /**
  * Cycles that cannot be removed in this change because an endpoint is owned by
- * an open PR. Key = the SCC's sorted, de-duplicated member paths joined by "|".
+ * an open PR. Key = the FULL SCC membership (sorted, de-duplicated member
+ * paths joined by "|") — never a representative cycle path, so a module that
+ * joins an allowlisted component produces a different key and fails the check.
  * This is a temporary, explicitly reviewed exception: a stale entry FAILS the
  * check (the cycle is gone, so the allowlist must be deleted), and every
  * entry must name the owning PR plus the follow-up.
  */
 const ALLOWED_CYCLES = new Map<string, string>([
   [
-    "engine/db-service.ts|engine/services.ts",
-    "type-only services -> db-service edge (HarnessPositionSnapshot); " +
-      "db-service is owned by PR #515 — move the type to types.ts there and delete this entry",
+    "engine/adapter-retry.ts|engine/config-service.ts|engine/config-toml.ts|" +
+      "engine/copy-trading-signals.ts|engine/db-config.ts|engine/db-service.ts|" +
+      "engine/dexscreener-service.ts|engine/errors.ts|engine/gecko-terminal-service.ts|" +
+      "engine/orca-market-service.ts|engine/raydium-market-service.ts|engine/services.ts|" +
+      "engine/strategy-service.ts|engine/systemone-contract.ts|engine/systemone-gate.ts|" +
+      "engine/systemone-models.ts|engine/systemone-service.ts",
+    "type-only services.ts hub: every edge OUT of services.ts is `import type` " +
+      "(pool-stat / service-result shapes it re-exports), so there is no runtime cycle. " +
+      "Follow-up: move those shapes into types.ts and drop the hub imports. PR #515 owns " +
+      "the db-service HarnessPositionSnapshot edge. The key is the FULL component, so a " +
+      "module joining or leaving the hub fails this check instead of slipping through.",
   ],
 ]);
 
-function cycleKey(cycle: ImportCycle): string {
-  return [...new Set(cycle)].sort().join("|");
+/**
+ * Sorted, de-duplicated SCC membership joined by "|": the allowlist identity.
+ * Keying on the FULL component (never a representative path) is what stops a
+ * new module from joining an allowlisted component unnoticed — any membership
+ * change produces a different key.
+ */
+export function cycleKey(members: ReadonlyArray<string>): string {
+  return [...new Set(members)].sort().join("|");
+}
+
+/** The allowlist reason for `cycle`, or undefined when it is not allowlisted. */
+export function allowedCycleReason(
+  cycle: ImportCycle,
+  allowed: ReadonlyMap<string, string> = ALLOWED_CYCLES,
+): string | undefined {
+  return allowed.get(cycleKey(cycle.members));
+}
+
+/**
+ * Allowlist keys with no current matching component. Computed even when the
+ * tree has no cycles at all, so deleting the last cycle still fails until its
+ * allowlist entry is deleted (the stale-entry guarantee).
+ */
+export function staleAllowedKeys(
+  cycles: ReadonlyArray<ImportCycle>,
+  allowed: ReadonlyMap<string, string> = ALLOWED_CYCLES,
+): string[] {
+  const activeKeys = new Set(cycles.map((cycle) => cycleKey(cycle.members)));
+  return [...allowed.keys()].filter((key) => !activeKeys.has(key));
 }
 
 function isSourceFile(path: string): boolean {
@@ -145,8 +182,15 @@ export function resolveRelativeImport(fromFile: string, specifier: string): stri
   return null;
 }
 
-/** One cycle per cyclic strongly-connected component, as a closed path. */
-export type ImportCycle = ReadonlyArray<string>;
+/**
+ * One cyclic strongly-connected component. `members` (sorted) is the
+ * allowlist identity; `path` is a closed walk used only for diagnostics and
+ * may visit only a subset of the component.
+ */
+export interface ImportCycle {
+  readonly members: ReadonlyArray<string>;
+  readonly path: ReadonlyArray<string>;
+}
 
 function graphOf(files: ReadonlyArray<string>): Map<string, string[]> {
   const known = new Set(files);
@@ -165,7 +209,7 @@ function graphOf(files: ReadonlyArray<string>): Map<string, string[]> {
 function representativeCycle(
   component: ReadonlySet<string>,
   graph: ReadonlyMap<string, ReadonlyArray<string>>,
-): ImportCycle {
+): ReadonlyArray<string> {
   // Every node in a strongly-connected component has an outgoing edge inside
   // the component, so walking one such edge per node must revisit a node.
   const position = new Map<string, number>();
@@ -254,8 +298,11 @@ export function findImportCycles(files: ReadonlyArray<string>): ImportCycle[] {
     if (!state.indices.has(file)) visitNode(file, graph, state);
   }
   return state.components
-    .map((component) => representativeCycle(component, graph))
-    .sort((a, b) => a.join(">").localeCompare(b.join(">")));
+    .map((component) => ({
+      members: [...component].sort(),
+      path: representativeCycle(component, graph),
+    }))
+    .sort((a, b) => cycleKey(a.members).localeCompare(cycleKey(b.members)));
 }
 
 function checkFile(file: string): Violation[] {
@@ -286,21 +333,23 @@ function reportViolations(violations: ReadonlyArray<Violation>): boolean {
 }
 
 function reportCycles(cycles: ReadonlyArray<ImportCycle>, quiet: boolean): boolean {
-  if (cycles.length === 0) return false;
   let failed = false;
-  const activeKeys = new Set(cycles.map(cycleKey));
-  for (const key of ALLOWED_CYCLES.keys()) {
-    if (activeKeys.has(key)) continue;
+  // Stale entries are checked even when no cycles remain: removing the last
+  // cycle must fail until its allowlist entry is deleted.
+  for (const key of staleAllowedKeys(cycles)) {
     console.error(`stale allowed cycle (${key}): no longer exists — delete the allowlist entry.`);
     failed = true;
   }
   for (const cycle of cycles) {
-    const reason = ALLOWED_CYCLES.get(cycleKey(cycle));
+    const reason = allowedCycleReason(cycle);
     if (reason !== undefined) {
-      if (!quiet) console.log(`cycle (allowed): ${cycle.join(" -> ")}\n  ${reason}`);
+      if (!quiet) console.log(`cycle (allowed): ${cycle.path.join(" -> ")}\n  ${reason}`);
       continue;
     }
-    console.error(`cycle: ${cycle.join(" -> ")}`);
+    console.error(`cycle: ${cycle.path.join(" -> ")}`);
+    if (cycle.members.length > new Set(cycle.path).size) {
+      console.error(`  component members: ${cycle.members.join(", ")}`);
+    }
     failed = true;
   }
   if (failed) console.error(`\ncircular dependency cycle(s) found.`);
