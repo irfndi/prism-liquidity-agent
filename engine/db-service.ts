@@ -1068,7 +1068,7 @@ export const DbLive = (dbPath?: string) =>
                 db,
                 `SELECT position_id, pool_address, realized_pnl_usd FROM positions
                  WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
-                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC`,
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC`,
               );
               return rows.map((row) => ({
                 positionId: String(row.position_id ?? ""),

@@ -54,8 +54,13 @@ import {
   detectConfigVersion,
   CONFIG_VERSION_MARKER,
   isBreakingMigrationPath,
+  CAPITAL_TIER_VALUES,
+  capitalTierSizingValue,
+  resolveCapitalTier,
+  type CapitalTier,
   type ConfigMigrationStep,
 } from "../engine/config-service.js";
+import { suggestConfigKey } from "../engine/config/fields.js";
 
 /**
  * `prism config` — inspect and edit layered config.
@@ -74,8 +79,6 @@ const FALLEN_ANGEL_PREREQ_MESSAGE =
 function buildLayer(): Layer.Layer<DbService, never, never> {
   return DbLive(process.env.SQLITE_DB_PATH ?? getPrismDbPath());
 }
-
-import { suggestConfigKey } from "../engine/config/fields.js";
 
 function knownKeySet(): ReadonlySet<string> {
   return new Set<string>([...KNOWN_CONFIG_KEYS, ...DB_CONFIG_KEYS.map((s) => s.envKey)]);
@@ -198,6 +201,7 @@ export interface ShowProvenance {
   readonly dotEnv: string | null;
   readonly toml: string | null;
   readonly db: string | null;
+  readonly tier: string | null;
   readonly resolved: string;
   readonly default: string | null;
 }
@@ -214,35 +218,82 @@ function layerValueOrNull(
   return redactConfigValue(key, raw);
 }
 
-function provenanceFor(key: string, layers: ConfigLayerMaps): ShowProvenance {
+function parseCapitalTier(raw: string): CapitalTier {
+  return CAPITAL_TIER_VALUES.find((value) => value === raw) ?? "manual";
+}
+
+function effectiveCapitalTier(layers: ConfigLayerMaps): Exclude<CapitalTier, "auto"> {
+  const raw = resolveConfigKeySource("CAPITAL_TIER", layers).value ?? "manual";
+  const tier = parseCapitalTier(raw);
+  const paperTrading = (() => {
+    const value = resolveConfigKeySource("PAPER_TRADING", layers).value;
+    return value === null ? true : (parseConfigBoolean(value) ?? true);
+  })();
+  const paperPortfolioUsd = (() => {
+    const value = resolveConfigKeySource("PAPER_PORTFOLIO_USD", layers).value;
+    const parsed = value === null ? Number.NaN : Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : 10_000;
+  })();
+  return resolveCapitalTier(tier, paperTrading, paperPortfolioUsd);
+}
+
+function tierValueFor(
+  key: string,
+  resolvedValue: string | null,
+  tier: Exclude<CapitalTier, "auto">,
+): string | null {
+  if (resolvedValue !== null) return null;
+  return capitalTierSizingValue(key, tier);
+}
+
+function provenanceFor(
+  key: string,
+  layers: ConfigLayerMaps,
+  tier: Exclude<CapitalTier, "auto">,
+): ShowProvenance {
   const isIntentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
   const resolved = resolveConfigKeySource(key, layers);
+  const tierValue = tierValueFor(key, resolved.value, tier);
   return {
     env: layerValueOrNull(key, layers.rawEnv?.[key], isIntentionalEmpty),
     dotEnv: layerValueOrNull(key, layers.dotEnv?.get(key), isIntentionalEmpty),
     toml: layerValueOrNull(key, layers.toml?.get(key), isIntentionalEmpty),
     db: layerValueOrNull(key, layers.db?.get(key), isIntentionalEmpty),
-    resolved: resolved.source ?? "default",
+    tier: tierValue === null ? null : redactConfigValue(key, tierValue),
+    resolved: resolved.source ?? (tierValue === null ? "default" : "tier"),
     default: configDefaultFor(key) ?? null,
   };
 }
 
 function provenanceLayers(provenance: ShowProvenance): string[] {
   const values = [provenance.env, provenance.dotEnv, provenance.toml, provenance.db];
-  return PROVENANCE_LAYER_NAMES.filter((_, index) => values[index] !== null);
+  const layers: string[] = PROVENANCE_LAYER_NAMES.filter((_, index) => values[index] !== null);
+  if (provenance.tier !== null) layers.push("tier");
+  return layers;
 }
 
-function showRowFor(key: string, layers: ConfigLayerMaps, includeProvenance = false): ShowRow {
+function showRowFor(
+  key: string,
+  layers: ConfigLayerMaps,
+  tier: Exclude<CapitalTier, "auto">,
+  includeProvenance = false,
+): ShowRow {
   const resolved = resolveConfigKeySource(key, layers);
+  const tierValue = tierValueFor(key, resolved.value, tier);
   const row: ShowRow = {
     key,
-    source: resolved.source,
+    source: resolved.source ?? (tierValue === null ? null : "tier"),
     shadowed: resolved.shadowed,
-    display: resolved.value === null ? null : redactConfigValue(key, resolved.value),
+    display:
+      resolved.value !== null
+        ? redactConfigValue(key, resolved.value)
+        : tierValue !== null
+          ? redactConfigValue(key, tierValue)
+          : null,
     known: isKnownConfigKey(key),
     defaultValue: configDefaultFor(key),
   };
-  return includeProvenance ? { ...row, provenance: provenanceFor(key, layers) } : row;
+  return includeProvenance ? { ...row, provenance: provenanceFor(key, layers, tier) } : row;
 }
 
 function buildShowRows(
@@ -255,7 +306,8 @@ function buildShowRows(
   includeProvenance = false,
 ): ShowRow[] {
   const layers = layerMapsOf(built);
-  if (onlyKey) return [showRowFor(onlyKey, layers, includeProvenance)];
+  const tier = effectiveCapitalTier(layers);
+  if (onlyKey) return [showRowFor(onlyKey, layers, tier, includeProvenance)];
   // Universe: every key set in any layer, seeded from the known registry
   // (KNOWN_CONFIG_KEYS ∩ layers, not just DB specs) plus unknown layer keys
   // (marked "not read by engine" so typos are visible instead of silent).
@@ -267,7 +319,7 @@ function buildShowRows(
   for (const key of KNOWN_CONFIG_KEYS) {
     if (PROCESS_ENV_AT_STARTUP[key] !== undefined) universe.add(key);
   }
-  return [...universe].sort().map((key) => showRowFor(key, layers, includeProvenance));
+  return [...universe].sort().map((key) => showRowFor(key, layers, tier, includeProvenance));
 }
 
 function layerNumber(key: string, layers: ConfigLayerMaps, fallback: number): number {

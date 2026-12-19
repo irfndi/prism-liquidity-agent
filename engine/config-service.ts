@@ -2389,6 +2389,15 @@ interface CapitalTierSizing {
   readonly maxPerPoolAllocationPct: number;
 }
 
+const CAPITAL_TIER_ENV_FIELD = {
+  MAX_ENTRY_SIZE_USD: "maxEntrySizeUsd",
+  ENTRY_SIZE_FLOOR_USD: "entrySizeFloorUsd",
+  MIN_ENTRY_SIZE_USD: "minEntrySizeUsd",
+  MAX_OPEN_POSITIONS: "maxOpenPositions",
+  MAX_POSITIONS_PER_POOL: "maxPositionsPerPool",
+  MAX_PER_POOL_ALLOCATION_PCT: "maxPerPoolAllocationPct",
+} satisfies Readonly<Record<string, keyof CapitalTierSizing>>;
+
 const CAPITAL_TIER_SIZING: Readonly<Record<"micro" | "standard" | "large", CapitalTierSizing>> = {
   micro: {
     maxEntrySizeUsd: 25,
@@ -2434,6 +2443,21 @@ export function resolveCapitalTier(
   if (paperPortfolioUsd < 500) return "micro";
   if (paperPortfolioUsd < 5_000) return "standard";
   return "large";
+}
+
+/**
+ * Display value a named tier supplies for one sizing key, or null when the key
+ * is not tiered / the tier is manual. `prism config show --sources` uses this
+ * to attribute an otherwise-unset key to `tier` instead of `default`.
+ */
+export function capitalTierSizingValue(
+  envKey: string,
+  tier: Exclude<CapitalTier, "auto">,
+): string | null {
+  if (tier === "manual") return null;
+  const field = Object.entries(CAPITAL_TIER_ENV_FIELD).find(([key]) => key === envKey)?.[1];
+  if (field === undefined) return null;
+  return String(CAPITAL_TIER_SIZING[tier][field]);
 }
 
 /**

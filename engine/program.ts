@@ -1,20 +1,13 @@
-import { ConfigProvider, Effect, Fiber, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
 import { z } from "zod";
 import {
   ConfigService,
   ConfigLive,
   DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS,
   parseRpcPoolUrls,
-  reloadConfigSnapshot,
   type AppConfig,
 } from "./config-service.js";
-import {
-  applyConfigReload,
-  consumeConfigReloadRequest,
-  describeConfigReloadPlan,
-  planConfigReload,
-  resolveHotReloadEnv,
-} from "./config/hot-reload.js";
+import { reloadConfigAtCycleBoundary } from "./config/hot-reload.js";
 import { planRedeploySolGate, resizeEnterToFreeSol } from "./cycle/sol-budget.js";
 export {
   planRedeploySolGate,
@@ -619,49 +612,6 @@ function persist<T>(
         `DB persistence failed for ${label}: ${err instanceof Error ? err.message : String(err)}`,
       ),
     ),
-  );
-}
-
-/**
- * Opt-in SIGHUP config reload, consumed at a scan-cycle boundary. The request
- * flag is set by the signal handler; this re-resolves the full config from the
- * current env/.env/config.toml/DB layers and swaps ONLY hot-reloadable fields.
- * Any restart-only change rejects the reload whole (last-known-good), and a
- * parse/validation defect is caught so the daemon always keeps running.
- */
-function reloadConfigAtCycleBoundary(config: AppConfig): Effect.Effect<void, never, never> {
-  if (!consumeConfigReloadRequest()) return Effect.void;
-  if (config.configHotReloadEnabled !== true) {
-    logger.warn(
-      "SIGHUP received but CONFIG_HOT_RELOAD_ENABLED is false — restart the engine to apply config changes",
-    );
-    return Effect.void;
-  }
-  return reloadConfigSnapshot.pipe(
-    Effect.provideService(
-      ConfigProvider.ConfigProvider,
-      ConfigProvider.fromEnvRecord(resolveHotReloadEnv(), { preserveEmptyStrings: true }),
-    ),
-    Effect.map((next) => {
-      const plan = planConfigReload(config, next);
-      if (plan.kind === "apply") {
-        applyConfigReload(config, next);
-        logger.info(`[config-reload] ${describeConfigReloadPlan(plan)}`);
-      } else if (plan.kind === "reject") {
-        logger.warn(`[config-reload] ${describeConfigReloadPlan(plan)}`);
-      } else {
-        logger.info("[config-reload] reload requested; no changes");
-      }
-      return undefined;
-    }),
-    Effect.catchCause((cause) =>
-      Effect.sync(() => {
-        logger.warn("[config-reload] failed — keeping last-known-good config", {
-          error: String(cause),
-        });
-      }),
-    ),
-    Effect.asVoid,
   );
 }
 

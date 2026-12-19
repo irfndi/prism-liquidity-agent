@@ -301,7 +301,10 @@ function findSignatureAsset(
     return assets.find((a) => a.name === expected);
   }
   return assets.find(
-    (a) => a.name.endsWith(".asc") && !/(linux|darwin|windows)-(x64|arm64)/.test(a.name),
+    (a) =>
+      a.name.endsWith(".asc") &&
+      a.name !== "release-pubkey.asc" &&
+      !/(linux|darwin|windows)-(x64|arm64)/.test(a.name),
   );
 }
 

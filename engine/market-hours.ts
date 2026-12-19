@@ -11,6 +11,7 @@
 const NEW_YORK_TIME_ZONE = "America/New_York";
 const US_EQUITY_OPEN_MINUTES = 9 * 60 + 30; // 09:30 ET
 const US_EQUITY_CLOSE_MINUTES = 16 * 60; // 16:00 ET
+const US_EQUITY_EARLY_CLOSE_MINUTES = 13 * 60; // 13:00 ET
 export const DEFAULT_RWA_PRE_CLOSE_BUFFER_MINUTES = 15;
 const TRADING_WEEKDAYS = new Set(["Mon", "Tue", "Wed", "Thu", "Fri"]);
 
@@ -59,8 +60,8 @@ function newYorkClock(nowMs: number): NewYorkClock | null {
 /**
  * NYSE full-day closures for 2026-2028 (`YYYY-MM-DD` in America/New_York),
  * with Saturday holidays observed on the preceding Friday and Sunday holidays
- * observed on the following Monday. Early-close sessions are not modelled here:
- * the pre-close buffer already removes exposure before a 13:00 ET close.
+ * observed on the following Monday. The 13:00 ET early-close sessions are in
+ * `NYSE_EARLY_CLOSE_2026_2028` below.
  *
  * 2028 New Year's Day falls on Saturday, so the observed closure is Friday
  * 2027-12-31 (listed once, under 2027).
@@ -103,22 +104,47 @@ export const NYSE_HOLIDAYS_2026_2028: ReadonlyArray<string> = Object.freeze([
 
 const NYSE_HOLIDAY_SET: ReadonlySet<string> = new Set(NYSE_HOLIDAYS_2026_2028);
 
+/**
+ * NYSE 13:00 ET early-close sessions for 2026-2028: the Friday after
+ * Thanksgiving and Christmas Eve / July 3 when those are regular weekday
+ * sessions (an observed full-day closure takes precedence).
+ */
+export const NYSE_EARLY_CLOSE_2026_2028: ReadonlyArray<string> = Object.freeze([
+  "2026-11-27", // Friday after Thanksgiving
+  "2026-12-24", // Christmas Eve (Thu; Christmas is Fri)
+  "2027-11-26", // Friday after Thanksgiving
+  "2028-07-03", // Monday before Independence Day (Tue)
+  "2028-11-24", // Friday after Thanksgiving
+]);
+
+const NYSE_EARLY_CLOSE_SET: ReadonlySet<string> = new Set(NYSE_EARLY_CLOSE_2026_2028);
+
 function nyseDateKey(year: number, month: number, day: number): string {
   return `${year.toString().padStart(4, "0")}-${month.toString().padStart(2, "0")}-${day
     .toString()
     .padStart(2, "0")}`;
 }
 
-/** True when the America/New_York calendar date is an NYSE full-day holiday. */
-export function isNyseMarketHoliday(nowMs: number): boolean {
+function isNyseDateIn(nowMs: number, dates: ReadonlySet<string>): boolean {
   const clock = newYorkClock(nowMs);
   if (clock === null) return false;
-  return NYSE_HOLIDAY_SET.has(nyseDateKey(clock.year, clock.month, clock.day));
+  return dates.has(nyseDateKey(clock.year, clock.month, clock.day));
+}
+
+/** True when the America/New_York calendar date is an NYSE full-day holiday. */
+export function isNyseMarketHoliday(nowMs: number): boolean {
+  return isNyseDateIn(nowMs, NYSE_HOLIDAY_SET);
+}
+
+/** True when the America/New_York calendar date is an NYSE 13:00 ET early close. */
+export function isNyseEarlyClose(nowMs: number): boolean {
+  return isNyseDateIn(nowMs, NYSE_EARLY_CLOSE_SET);
 }
 
 /**
  * True when the US equity market is open for LP purposes: Mon-Fri,
- * 09:30 to (16:00 minus `preCloseBufferMinutes`) America/New_York time.
+ * 09:30 to (close minus `preCloseBufferMinutes`) America/New_York time, where
+ * close is 16:00 on a regular session and 13:00 on an NYSE early-close day.
  * DST (EST/EDT) is handled by Intl. A 15-minute default pre-close buffer
  * stops new exposure before the closing auction/off-hours gap risk.
  */
@@ -128,10 +154,13 @@ export function isUsEquityMarketOpen(
 ): boolean {
   const clock = newYorkClock(nowMs);
   if (clock === null || !TRADING_WEEKDAYS.has(clock.weekday)) return false;
-  if (NYSE_HOLIDAY_SET.has(nyseDateKey(clock.year, clock.month, clock.day))) return false;
+  if (isNyseDateIn(nowMs, NYSE_HOLIDAY_SET)) return false;
   const buffer =
     Number.isFinite(preCloseBufferMinutes) && preCloseBufferMinutes > 0 ? preCloseBufferMinutes : 0;
-  const effectiveCloseMinutes = US_EQUITY_CLOSE_MINUTES - buffer;
+  const closeMinutes = isNyseDateIn(nowMs, NYSE_EARLY_CLOSE_SET)
+    ? US_EQUITY_EARLY_CLOSE_MINUTES
+    : US_EQUITY_CLOSE_MINUTES;
+  const effectiveCloseMinutes = closeMinutes - buffer;
   return (
     clock.minutesSinceMidnight >= US_EQUITY_OPEN_MINUTES &&
     clock.minutesSinceMidnight < effectiveCloseMinutes

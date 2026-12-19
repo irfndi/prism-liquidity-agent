@@ -64,6 +64,7 @@ import { DiscoverPoolsError } from "./errors.js";
 import { SwapQuoteError, SwapValidationError } from "./errors.js";
 import { createLogger } from "./logger.js";
 import { addBoundedSet } from "./bounded-collections.js";
+import { BoundedTtlMap } from "./bounded-ttl-map.js";
 import { isStableOrSol } from "./market-gate.js";
 import { meteredFetch } from "./wire-meter.js";
 import { recordRpc429Hit } from "./cycle-health.js";
@@ -4204,18 +4205,14 @@ export const makeAdapterLive = (
       const POOL_META_CACHE_MAX = 2000;
       const POOL_META_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-      interface DlmmClientEntry {
-        readonly client: MeteoraDlmmClient;
-        readonly fetchedAt: number;
-      }
-
-      interface PoolMetaEntry {
-        readonly meta: PoolImmutableMeta;
-        readonly fetchedAt: number;
-      }
-
-      const dlmmClientCache = new Map<string, DlmmClientEntry>();
-      const poolMetaCache = new Map<string, PoolMetaEntry>();
+      const dlmmClientCache = new BoundedTtlMap<string, MeteoraDlmmClient>({
+        maxEntries: DLMM_CLIENT_CACHE_MAX,
+        ttlMs: dlmmCacheTtlMs,
+      });
+      const poolMetaCache = new BoundedTtlMap<string, PoolImmutableMeta>({
+        maxEntries: POOL_META_CACHE_MAX,
+        ttlMs: POOL_META_CACHE_TTL_MS,
+      });
 
       function numberOrNull(value: number | undefined): number | null {
         return value !== undefined && Number.isFinite(value) ? value : null;
@@ -4244,41 +4241,19 @@ export const makeAdapterLive = (
       /** Insert/touch an immutable-metadata entry; eviction actually deletes. */
       function rememberPoolMeta(poolAddress: string, client: MeteoraDlmmClient): PoolImmutableMeta {
         const meta = poolImmutableMetaFromClient(client);
-        poolMetaCache.delete(poolAddress);
-        poolMetaCache.set(poolAddress, { meta, fetchedAt: Date.now() });
-        trimOldestCacheEntries(poolMetaCache, POOL_META_CACHE_MAX);
+        poolMetaCache.set(poolAddress, meta);
         return meta;
       }
 
       /** Insert/touch a full client in the LRU; oldest entries are deleted. */
       function rememberDlmmClient(poolAddress: string, client: MeteoraDlmmClient): void {
-        dlmmClientCache.delete(poolAddress);
-        dlmmClientCache.set(poolAddress, { client, fetchedAt: Date.now() });
-        trimOldestCacheEntries(dlmmClientCache, DLMM_CLIENT_CACHE_MAX);
+        dlmmClientCache.set(poolAddress, client);
         rememberPoolMeta(poolAddress, client);
-      }
-
-      function cachedPoolMeta(poolAddress: string): PoolImmutableMeta | null {
-        const entry = poolMetaCache.get(poolAddress);
-        if (entry === undefined) return null;
-        if (Date.now() - entry.fetchedAt > POOL_META_CACHE_TTL_MS) {
-          poolMetaCache.delete(poolAddress);
-          return null;
-        }
-        // LRU touch.
-        poolMetaCache.delete(poolAddress);
-        poolMetaCache.set(poolAddress, entry);
-        return entry.meta;
       }
 
       function getDlmm(poolAddress: string): Effect.Effect<MeteoraDlmmClient, Error> {
         const cached = dlmmClientCache.get(poolAddress);
-        if (cached !== undefined && Date.now() - cached.fetchedAt <= dlmmCacheTtlMs) {
-          dlmmClientCache.delete(poolAddress);
-          dlmmClientCache.set(poolAddress, cached);
-          return Effect.succeed(cached.client);
-        }
-        if (cached !== undefined) dlmmClientCache.delete(poolAddress);
+        if (cached !== null) return Effect.succeed(cached);
         return Effect.gen(function* () {
           const pubkey = yield* Effect.try({
             try: () => new PublicKey(poolAddress),
@@ -4304,7 +4279,7 @@ export const makeAdapterLive = (
        * evicted immediately when the active set is full).
        */
       function getPoolImmutableMeta(poolAddress: string): Effect.Effect<PoolImmutableMeta, Error> {
-        const cached = cachedPoolMeta(poolAddress);
+        const cached = poolMetaCache.get(poolAddress);
         if (cached !== null) return Effect.succeed(cached);
         return getDlmm(poolAddress).pipe(
           Effect.map((client) => rememberPoolMeta(poolAddress, client)),
@@ -4388,7 +4363,7 @@ export const makeAdapterLive = (
       function prefetchDlmms(poolAddresses: readonly string[]): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const unique = canonicalPoolAddresses(poolAddresses).filter(
-            (address) => !dlmmClientCache.has(address),
+            (address) => !dlmmClientCache.hasFresh(address),
           );
           for (let offset = 0; offset < unique.length; offset += DLMM_BATCH_CHUNK_SIZE) {
             const chunk = unique.slice(offset, offset + DLMM_BATCH_CHUNK_SIZE);

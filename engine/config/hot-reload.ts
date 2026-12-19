@@ -1,5 +1,8 @@
 import fs from "node:fs";
+import { ConfigProvider, Effect } from "effect";
 import type { AppConfig } from "../config-service.js";
+import { reloadConfigSnapshot } from "../config-service.js";
+import { createLogger } from "../logger.js";
 import {
   INTENTIONAL_EMPTY_KEYS,
   PROCESS_ENV_AT_STARTUP,
@@ -46,8 +49,8 @@ export function clearConfigReloadRequest(): void {
  * `process.env`) keeps systemd precedence and lets a changed `.env` value win
  * over the boot-time injection.
  */
-export function resolveHotReloadEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...PROCESS_ENV_AT_STARTUP };
+export function resolveHotReloadEnv(): typeof process.env {
+  const env: typeof process.env = { ...PROCESS_ENV_AT_STARTUP };
   try {
     const envPath = getPrismEnvPath();
     if (fs.existsSync(envPath)) {
@@ -173,4 +176,52 @@ export function describeConfigReloadPlan(plan: ConfigReloadPlan): string {
   if (plan.kind === "noop") return "no changes";
   if (plan.kind === "apply") return `applied ${plan.changed.join(", ")}`;
   return `rejected — restart-only fields changed (${plan.restartOnly.join(", ")}); keeping last-known-good config`;
+}
+
+const logger = createLogger("config-reload");
+
+/**
+ * Opt-in SIGHUP config reload, consumed at a scan-cycle boundary. The request
+ * flag is set by the signal handler; this re-resolves the full config from the
+ * current env/.env/config.toml/DB layers and swaps ONLY hot-reloadable fields.
+ * Any restart-only change rejects the reload whole (last-known-good), and a
+ * parse/validation defect is caught so the daemon always keeps running.
+ */
+export function reloadConfigAtCycleBoundary(
+  config: AppConfig,
+  env: typeof process.env = resolveHotReloadEnv(),
+): Effect.Effect<void, never, never> {
+  if (!consumeConfigReloadRequest()) return Effect.void;
+  if (config.configHotReloadEnabled !== true) {
+    logger.warn(
+      "SIGHUP received but CONFIG_HOT_RELOAD_ENABLED is false — restart the engine to apply config changes",
+    );
+    return Effect.void;
+  }
+  return reloadConfigSnapshot.pipe(
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnvRecord(env, { preserveEmptyStrings: true }),
+    ),
+    Effect.map((next) => {
+      const plan = planConfigReload(config, next);
+      if (plan.kind === "apply") {
+        applyConfigReload(config, next);
+        logger.info(`[config-reload] ${describeConfigReloadPlan(plan)}`);
+      } else if (plan.kind === "reject") {
+        logger.warn(`[config-reload] ${describeConfigReloadPlan(plan)}`);
+      } else {
+        logger.info("[config-reload] reload requested; no changes");
+      }
+      return undefined;
+    }),
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        logger.warn("[config-reload] failed — keeping last-known-good config", {
+          error: String(cause),
+        });
+      }),
+    ),
+    Effect.asVoid,
+  );
 }

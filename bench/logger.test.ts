@@ -32,8 +32,6 @@ async function waitForFileContent(file: string, timeoutMs = 2_000): Promise<stri
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 }
 
-/** Rotation compresses in the background; wait for the archive to land. */
-
 afterEach(() => {
   if (ORIGINAL_LOGS_DIR === undefined) {
     delete process.env.PRISM_LOGS_DIR;

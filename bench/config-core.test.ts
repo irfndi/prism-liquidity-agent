@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { Effect } from "effect";
+import { ConfigProvider, Effect } from "effect";
 import {
   applyCapitalTierDefaults,
   ConfigService,
   ConfigLive,
+  reloadConfigSnapshot,
   KNOWN_CONFIG_KEYS,
   LEGACY_CONFIG_KEY_MAP,
   mapLegacyConfigValue,
@@ -25,7 +26,10 @@ import {
 } from "../engine/config-service.js";
 import {
   applyConfigReload,
+  clearConfigReloadRequest,
   planConfigReload,
+  reloadConfigAtCycleBoundary,
+  requestConfigReload,
 } from "../engine/config/hot-reload.js";
 import { defaultAppConfig } from "./helpers.js";
 import { applyConfigTomlLayer } from "../engine/config-toml.js";
@@ -590,5 +594,67 @@ describe("SIGHUP hot-reload planning", () => {
   it("no-ops when nothing changed", () => {
     const cfg = defaultAppConfig();
     expect(planConfigReload(cfg, defaultAppConfig()).kind).toBe("noop");
+  });
+
+  it("applies hot fields at the cycle boundary and preserves the rest", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, CONFIDENCE_THRESHOLD: "0.7" }),
+    );
+    expect(current.confidenceThreshold).toBe(0.7);
+    expect(current.configHotReloadEnabled).toBe(true);
+  });
+
+  it("rolls back to last-known-good when the reloaded env is invalid", async () => {
+    const baseEnv = { ...process.env, CONFIG_HOT_RELOAD_ENABLED: "true" };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    const before = current.confidenceThreshold;
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, { ...baseEnv, AGENT_PROPOSAL_MODE: "veto" }),
+    );
+    expect(current.confidenceThreshold).toBe(before);
+    expect(current.agentProposalMode).toBe("autonomous");
+  });
+
+  it("rejects a reload that changes restart-only identity fields", async () => {
+    const baseEnv = {
+      ...process.env,
+      CONFIG_HOT_RELOAD_ENABLED: "true",
+      SOLANA_RPC_URL: "https://rpc.one.example",
+    };
+    const current = await Effect.runPromise(
+      reloadConfigSnapshot.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord(baseEnv, { preserveEmptyStrings: true }),
+        ),
+      ),
+    );
+    requestConfigReload();
+    await Effect.runPromise(
+      reloadConfigAtCycleBoundary(current, {
+        ...baseEnv,
+        SOLANA_RPC_URL: "https://rpc.two.example",
+      }),
+    );
+    expect(current.solanaRpcUrl).toBe("https://rpc.one.example");
+    clearConfigReloadRequest();
   });
 });

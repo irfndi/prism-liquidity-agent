@@ -276,16 +276,22 @@ describe("chunked SQLite retention pruning", () => {
 });
 
 describe("SQLite lifecycle pragmas and permissions", () => {
-  it("applies journal_size_limit and 0600 permissions on DB open", () => {
+  it("applies the lean R20 pragmas and 0600 permissions on DB open", () => {
     const dir = scratchDir("open-pragmas");
     const dbPath = path.join(dir, "prism.db");
     const db = createDatabase(dbPath);
     try {
-      // SAFETY: PRAGMA journal_size_limit returns one integer column.
-      const row = db.query("PRAGMA journal_size_limit").get() as {
-        journal_size_limit: number;
+      const pragma = (name: string): number => {
+        // SAFETY: each PRAGMA below returns a single named integer column.
+        const row = db.query(`PRAGMA ${name}`).get() as Record<string, number>;
+        return Number(row[name]);
       };
-      expect(row.journal_size_limit).toBe(SQLITE_JOURNAL_SIZE_LIMIT);
+      expect(pragma("journal_size_limit")).toBe(SQLITE_JOURNAL_SIZE_LIMIT);
+      expect(SQLITE_JOURNAL_SIZE_LIMIT).toBe(32 * 1024 * 1024);
+      expect(pragma("cache_size")).toBe(-4_000);
+      expect(pragma("mmap_size")).toBe(0);
+      expect(pragma("temp_store")).toBe(1); // FILE
+      expect(pragma("wal_autocheckpoint")).toBe(1_000);
       expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
     } finally {
       db.close();
