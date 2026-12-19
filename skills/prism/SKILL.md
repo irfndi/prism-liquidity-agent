@@ -194,8 +194,9 @@ held pools scan first) on each scan cycle:
    gecko/heuristic fees never vote in gates or fee accrual.
 2. Safety-screen early rejects (blacklist/freeze/token-risk) and compute
    metrics: fee/IL ratio, volume authenticity, bin utilization, TVL velocity.
-   Unknown metrics are explicit flags: they skip applicable gates with a
-   warning and block ENTER (fail-closed).
+   Blacklist hits are never exempted (not by the stablecoin allowlist, a
+   verified badge, or Smart Screening). Unknown metrics are explicit flags:
+   they skip applicable gates with a warning and block ENTER (fail-closed).
 3. Apply decision rules per held position in order: EXIT → REBALANCE → HOLD,
    then at most one ENTER per pool-cycle (a pool may hold up to
    `MAX_POSITIONS_PER_POOL` positions, default 2). A pool that exited a

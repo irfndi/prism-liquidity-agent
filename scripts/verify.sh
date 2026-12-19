@@ -2,9 +2,12 @@
 # The verification gate. Anything that claims to work must pass ALL of it:
 #
 #   0. toolchain + boundaries      — coupled pins still agree (see
-#                                    scripts/check-toolchain.ts) and the
-#                                    import layering holds (see
-#                                    scripts/check-import-boundaries.ts)
+#                                    scripts/check-toolchain.ts), the import
+#                                    layering holds (see
+#                                    scripts/check-import-boundaries.ts), and
+#                                    the god-file ratchet + dead-export ledger
+#                                    only shrink (check-file-size /
+#                                    check-unused-exports)
 #   1. typecheck + lint + format + docs + build — the code is well-formed and
 #                                    the shipped bundles still emit
 #   2. Lean kernels + proofs       — lake build proves every law; the
@@ -27,6 +30,8 @@ command -v "$LAKE" >/dev/null 2>&1 || LAKE="lake"
 echo "== 0/5 toolchain matrix =="
 bun run check:toolchain
 bun run check:boundaries --quiet
+bun run check:file-size --quiet
+bun run check:unused-exports --quiet
 
 echo "== 1/5 typecheck + lint =="
 bun run lint
@@ -61,6 +66,7 @@ export LEAN_PARITY_REQUIRED=1
 
 echo "== 3/5 tests =="
 bun run test
+bun run test:evals
 
 echo "== 3/5 deterministic Tear models =="
 bun run test:tear
