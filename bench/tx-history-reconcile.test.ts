@@ -592,6 +592,62 @@ describe("tx-history RPC retry (429 hardening)", () => {
     expect(sleeps).toEqual([]);
   });
 
+  it("getTransaction: -32601 rotates to an untried endpoint without parking", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async (url) => {
+      attempts += 1;
+      const href = url instanceof URL ? url.href : url instanceof Request ? url.url : String(url);
+      if (href.includes("first.example")) {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32601, message: "Method not found" },
+        });
+      }
+      return rawTxResponse();
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://first.example", "https://second.example"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+
+    const raw = await chain.fetchRawTransaction(CLOSE_SIG);
+
+    // Capability is per METHOD: the call rotates, and the unsupported leg is
+    // usable again for a different method (no park, no cooldown sleep).
+    expect(raw?.instructions).toHaveLength(1);
+    expect(attempts).toBe(2);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("getTransaction: one endpoint rejecting the method fails immediately (no capability cooldown)", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        error: { code: -32601, message: "Method not found" },
+      });
+    };
+
+    await expect(chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG)).rejects.toThrow(
+      "-32601",
+    );
+
+    // Previously this retried the same unsupported method four times with
+    // three 60s capability-cooldown sleeps, once per signature.
+    expect(attempts).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+
   it("getTransaction: persistent 429 throws after max attempts, message still carries HTTP 429", async () => {
     const { sleeps, sleep } = recordingSleep();
     let attempts = 0;

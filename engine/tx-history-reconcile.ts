@@ -9,7 +9,7 @@ import {
 } from "./helius-transactions.js";
 import { DLMM_PROGRAM_ID } from "./position-layout.js";
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "./config-service.js";
-import { AUTH_QUOTA_QUARANTINE_MS, CAPABILITY_COOLDOWN_MS } from "./adapter-retry.js";
+import { AUTH_QUOTA_QUARANTINE_MS } from "./adapter-retry.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue } from "./services.js";
 import { createLogger } from "./logger.js";
@@ -1326,8 +1326,10 @@ function jsonRpcErrorCode<T>(body: T): number | null {
 /**
  * Transient node-level JSON-RPC errors (server-error range -32099..-32000,
  * e.g. -32005 node unhealthy, plus -32603 internal error) rotate like a
- * retryable HTTP status. Request-scoped codes (-32600/-32601/-32602,
- * parse errors) fail every leg identically and throw immediately.
+ * retryable HTTP status. Request-scoped codes (parse errors and invalid
+ * params) fail every leg identically and throw immediately, except -32601
+ * (`isEndpointCapabilityJsonRpcCode`): that is per-METHOD, so the logical
+ * call rotates to an untried endpoint without parking this one.
  */
 function isTransientJsonRpcErrorCode(code: number): boolean {
   return code === -32603 || (code <= -32000 && code >= -32099);
@@ -1523,29 +1525,37 @@ function createRpcEndpointPool(urls: readonly string[], minIntervalMs = 0): RpcE
   };
 }
 
-function pickRpcEndpoint(pool: RpcEndpointPool, nowMs: number): RpcEndpointState {
+function pickRpcEndpoint(
+  pool: RpcEndpointPool,
+  nowMs: number,
+  excluded?: ReadonlySet<number>,
+): RpcEndpointState | null {
   const { endpoints } = pool;
+  const eligible = (index: number): boolean => excluded?.has(index) !== true;
   // Round-robin from the cursor over unparked legs first.
   for (let offset = 0; offset < endpoints.length; offset += 1) {
     const index = (pool.cursor + offset) % endpoints.length;
+    if (!eligible(index)) continue;
     const endpoint = endpoints[index]!;
     if (endpoint.parkedUntilMs <= nowMs) {
       pool.cursor = index + 1;
       return endpoint;
     }
   }
-  // Every leg parked: take the one that frees soonest, scanning in cursor
-  // order so every endpoint is compared and ties keep cursor order.
-  let best = endpoints[pool.cursor % endpoints.length]!;
-  let bestIndex = pool.cursor % endpoints.length;
-  for (let offset = 1; offset < endpoints.length; offset += 1) {
+  // Every eligible leg is parked: take the one that frees soonest, scanning
+  // in cursor order so every endpoint is compared and ties keep cursor order.
+  let best: RpcEndpointState | null = null;
+  let bestIndex = -1;
+  for (let offset = 0; offset < endpoints.length; offset += 1) {
     const index = (pool.cursor + offset) % endpoints.length;
+    if (!eligible(index)) continue;
     const endpoint = endpoints[index]!;
-    if (endpoint.parkedUntilMs < best.parkedUntilMs) {
+    if (best === null || endpoint.parkedUntilMs < best.parkedUntilMs) {
       best = endpoint;
       bestIndex = index;
     }
   }
+  if (best === null) return null;
   pool.cursor = bestIndex + 1;
   return best;
 }
@@ -1763,10 +1773,14 @@ async function readJsonBody(response: Response, method: string): Promise<JsonVal
 }
 
 /**
- * Handle a JSON-RPC error envelope on HTTP 200: request-scoped codes throw
- * immediately (every leg would fail identically); transient codes park the
- * leg and rotate like a retryable HTTP status. Returns the possibly
- * advanced virtual clock when the attempt was parked.
+ * Handle a transient JSON-RPC error envelope on HTTP 200: park the leg and
+ * rotate like a retryable HTTP status. Returns the possibly advanced virtual
+ * clock when the attempt was parked.
+ *
+ * Capability codes (-32601) never reach here: they are per-METHOD, so parking
+ * the leg would also block every other method it supports (and a cooldown
+ * sleep for a method it can never serve). The logical call rotates to an
+ * untried endpoint instead and fails once none remains.
  */
 async function handleJsonRpcErrorCode(args: {
   readonly code: number;
@@ -1780,13 +1794,12 @@ async function handleJsonRpcErrorCode(args: {
   readonly round: number;
 }): Promise<number> {
   const message = `tx-history RPC ${args.method} failed with JSON-RPC error ${args.code}`;
-  const capability = isEndpointCapabilityJsonRpcCode(args.code);
-  if ((!isTransientJsonRpcErrorCode(args.code) && !capability) || args.attempt >= args.maxAttempts)
+  if (!isTransientJsonRpcErrorCode(args.code) || args.attempt >= args.maxAttempts)
     throw new Error(message);
   return parkFailedEndpoint({
     pool: args.pool,
     failed: args.endpoint,
-    delayMs: capability ? CAPABILITY_COOLDOWN_MS : rpcRetryDelayMs(null, args.round),
+    delayMs: rpcRetryDelayMs(null, args.round),
     attempt: args.attempt,
     maxAttempts: args.maxAttempts,
     method: args.method,
@@ -1794,6 +1807,25 @@ async function handleJsonRpcErrorCode(args: {
     virtualNowMs: args.virtualNowMs,
     context: { rpcErrorCode: args.code },
   });
+}
+
+/**
+ * Record a -32601 for THIS logical call. Does not park the leg (the method,
+ * not the endpoint, is unsupported); throws once every endpoint has rejected
+ * the method so the sweep fails immediately instead of sleeping a capability
+ * cooldown per signature.
+ */
+function rejectCapabilityEndpoint(input: {
+  readonly method: string;
+  readonly code: number;
+  readonly endpoint: RpcEndpointState;
+  readonly pool: RpcEndpointPool;
+  readonly rejected: Set<number>;
+}): void {
+  input.rejected.add(input.pool.endpoints.indexOf(input.endpoint));
+  if (input.rejected.size >= input.pool.endpoints.length) {
+    throw new Error(`tx-history RPC ${input.method} failed with JSON-RPC error ${input.code}`);
+  }
 }
 
 interface JsonRpcCallResult {
@@ -1824,9 +1856,12 @@ interface JsonRpcCallResult {
  *   wall time (tests).
  * - Budget: `TX_HISTORY_RPC_MAX_ATTEMPTS` rounds × pool size attempts.
  *   Non-retryable 4xx and request-scoped JSON-RPC errors throw
- *   immediately. On exhaustion the failure throws (HTTP status error,
- *   JSON-RPC error, or the original network error), so the sweep still
- *   fails closed and the watermark is retained.
+ *   immediately. A capability code (-32601) rotates to an untried endpoint
+ *   WITHOUT parking the leg (the method, not the endpoint, is unsupported)
+ *   and throws once every endpoint has rejected the method. On exhaustion
+ *   the failure throws (HTTP status error, JSON-RPC error, or the original
+ *   network error), so the sweep still fails closed and the watermark is
+ *   retained.
  * - Parking persists on the pool across logical calls, so a rate-limited
  *   leg isn't re-hammered by every `getTransaction` in a keyless sweep.
  * - Pacing (`minIntervalMs`) is enforced pool-wide between request start
@@ -1847,6 +1882,7 @@ async function postJsonRpc(
   return withPoolRequestLock(pool, () => postJsonRpcLocked(fetchImpl, pool, method, params, sleep));
 }
 
+// oxlint-disable-next-line complexity -- per-attempt transport, HTTP, envelope and capability-rotation branches.
 async function postJsonRpcLocked(
   fetchImpl: FetchLike,
   pool: RpcEndpointPool,
@@ -1857,6 +1893,9 @@ async function postJsonRpcLocked(
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
   const maxAttempts = TX_HISTORY_RPC_MAX_ATTEMPTS * pool.endpoints.length;
   const roundFor = (attempt: number): number => Math.floor((attempt - 1) / pool.endpoints.length);
+  // Endpoints that answered -32601 for THIS logical call. Scoped to the call:
+  // the endpoint is not parked, so another method can still use it next call.
+  const capabilityRejected = new Set<number>();
   let virtualNowMs = Date.now();
   for (let attempt = 1; ; attempt++) {
     virtualNowMs = await waitBeforeDispatch({
@@ -1870,7 +1909,12 @@ async function postJsonRpcLocked(
     if (pool.minIntervalMs > 0) {
       pool.nextRequestAtMs = virtualNowMs + pool.minIntervalMs;
     }
-    const endpoint = pickRpcEndpoint(pool, virtualNowMs);
+    const endpoint = pickRpcEndpoint(pool, virtualNowMs, capabilityRejected);
+    if (endpoint === null) {
+      throw new Error(
+        `tx-history RPC ${method} failed — every endpoint rejected the method (capability)`,
+      );
+    }
     let response: Response;
     try {
       response = await fetchImpl(endpoint.url, {
@@ -1915,6 +1959,18 @@ async function postJsonRpcLocked(
     const parsed = await readJsonBody(response, method);
     const errorCode = jsonRpcErrorCode(parsed);
     if (errorCode !== null) {
+      if (isEndpointCapabilityJsonRpcCode(errorCode)) {
+        // Rotate immediately: no parking, no cooldown sleep. Another method
+        // served by this endpoint stays usable in the next logical call.
+        rejectCapabilityEndpoint({
+          method,
+          code: errorCode,
+          endpoint,
+          pool,
+          rejected: capabilityRejected,
+        });
+        continue;
+      }
       virtualNowMs = await handleJsonRpcErrorCode({
         code: errorCode,
         endpoint,

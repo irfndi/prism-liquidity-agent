@@ -58,6 +58,17 @@ function isKnownCredentialProviderHost(hostname: string): boolean {
   );
 }
 
+/**
+ * Alchemy's `/v2/<key>` credential slot. Match the registrable domain and its
+ * subdomains only — `hostname.includes("alchemy")` also classified unrelated
+ * public feeds such as `alchemy-feed.example` as credential-bearing and made
+ * their `/v2/public-feed` paths unusable.
+ */
+function isAlchemyHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "alchemy.com" || host.endsWith(".alchemy.com");
+}
+
 const URL_PATTERN = /https?:\/\/[^\s"<>`]+/gi;
 const URL_TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([
   '"',
@@ -173,7 +184,7 @@ function pathSegmentAction(
 
 function redactPath(hostname: string, pathname: string, allowUuidPaths = false): string {
   if (pathname === "" || pathname === "/") return pathname;
-  const alchemy = hostname.toLowerCase().includes("alchemy");
+  const alchemy = isAlchemyHost(hostname);
   const segments = pathname.split("/");
   let redactNext = false;
   for (let index = 1; index < segments.length; index += 1) {
@@ -212,7 +223,7 @@ function hasMarkerCredential(segments: ReadonlyArray<string>): boolean {
 }
 
 function hasAlchemyV2Credential(hostname: string, segments: ReadonlyArray<string>): boolean {
-  if (!hostname.toLowerCase().includes("alchemy")) return false;
+  if (!isAlchemyHost(hostname)) return false;
   return segments.some(
     (segment, index) =>
       index >= 2 && (segments[index - 1] ?? "").toLowerCase() === "v2" && segment !== "",
@@ -315,9 +326,23 @@ function splitTrailingPunctuation(match: string): SplitUrlMatch {
   return { core: match.slice(0, end), trailing: match.slice(end) };
 }
 
+/**
+ * Query assignments in arbitrary text. The value is masked WHOLE — including a
+ * quoted value — before the prose-oriented `URL_PATTERN` runs: that pattern
+ * stops at `"`, so `?password="hunter2"&cluster=mainnet` would otherwise leave
+ * the quoted password as trailing text outside the parsed URL.
+ */
+const SECRET_QUERY_ASSIGNMENT_IN_TEXT = /([?&#;])([^=?&#;\s]+)=("[^"]*"|'[^']*'|[^&#\s]*)/g;
+
+function maskSecretQueryValuesInText(text: string): string {
+  return text.replace(SECRET_QUERY_ASSIGNMENT_IN_TEXT, (match, boundary: string, name: string) =>
+    isSecretQueryParamName(name) ? `${boundary}${name}=***` : match,
+  );
+}
+
 /** Redact every URL embedded in arbitrary text (logs, error messages, stacks). */
 export function redactRpcText(text: string): string {
-  return text.replace(URL_PATTERN, (match) => {
+  return maskSecretQueryValuesInText(text).replace(URL_PATTERN, (match) => {
     const { core, trailing } = splitTrailingPunctuation(match);
     // A comma-separated RPC pool matches as one URL string; redact each leg
     // independently so a second leg's userinfo is not hidden inside the

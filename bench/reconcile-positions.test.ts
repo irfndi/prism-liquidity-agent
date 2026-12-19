@@ -824,6 +824,54 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
+  it("persists the chain-absent tombstone before the close clears the pending marker", () => {
+    const dbLayer = DbLive(":memory:");
+
+    run(
+      Effect.gen(function* () {
+        const base = yield* DbService;
+        const stale = {
+          ...makePosition("pool1", "stale-pubkey"),
+          closePendingVerificationAt: Date.now(),
+        };
+        yield* base.savePosition(stale);
+        yield* base.markClosePendingVerification("stale-pubkey", stale.closePendingVerificationAt);
+        const order: string[] = [];
+        const db = {
+          ...base,
+          setMetadata: (key: string, value: string) =>
+            Effect.gen(function* () {
+              if (key.startsWith("chain_absent_pubkey:")) order.push("tombstone");
+              yield* base.setMetadata(key, value);
+            }),
+          closePosition: (positionId: string, usd: number | null, sol?: number | null) =>
+            Effect.gen(function* () {
+              order.push("close");
+              yield* base.closePosition(positionId, usd, sol);
+            }),
+        };
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC 429")),
+          // The Data API lags and still lists nothing new; the pending row is
+          // resolved by the direct absence probe.
+          getWalletPositionsFromDatapi: () => Effect.succeed([]),
+          getPositionAccountExists: () => Effect.succeed(false),
+        });
+        const memory = makeMockMemory();
+        const trackedPositions = new Map<string, PositionRecord>([["stale-pubkey", stale]]);
+
+        const result = yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+
+        expect(result.succeeded).toBe(true);
+        expect(order).toEqual(["tombstone", "close"]);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+        const tombstone = yield* base.getMetadata("chain_absent_pubkey:stale-pubkey");
+        expect(tombstone).not.toBeNull();
+      }),
+      dbLayer,
+    );
+  });
+
   it("never re-adopts a Data API row its own direct probe proved absent", () => {
     const dbLayer = DbLive(":memory:");
 

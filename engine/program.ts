@@ -2324,20 +2324,27 @@ function closeExternallyAbsent(
   return Effect.gen(function* () {
     const recorded = yield* saveCloseResolutionEvent(db, pos, "chain_absent", source);
     if (!recorded) return false;
-    const closed = yield* db.closePosition(pos.positionId, null).pipe(
+    // Absence evidence is written BEFORE the close: the close clears the
+    // pending marker, so a crash between the two writes would otherwise leave
+    // restart with neither pending work to probe nor durable proof to reject
+    // the lagging Data API row — and a later pass could re-adopt the closed
+    // account with a zero basis. Writing the tombstone first means a crash
+    // leaves an open row plus evidence; a fresh chain presence clears it.
+    if (pos.positionPubKey !== null) {
+      const tombstoned = yield* db
+        .setMetadata(chainAbsentPubkeyKey(pos.positionPubKey), String(Date.now()))
+        .pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      // No durable absence proof = no close: keep the pending row so the next
+      // pass probes again instead of clearing the marker without evidence.
+      if (!tombstoned) return false;
+    }
+    return yield* db.closePosition(pos.positionId, null).pipe(
       Effect.as(true),
       Effect.catch(() => Effect.succeed(false)),
     );
-    if (closed && pos.positionPubKey !== null) {
-      // Absence evidence must outlive this pass: the Data API feed lags, so
-      // without a durable tombstone the next reconcile can re-adopt the same
-      // stale row and reopen the ledger with a zero basis. Cleared only by a
-      // fresh chain read that shows the pubkey present again.
-      yield* db
-        .setMetadata(chainAbsentPubkeyKey(pos.positionPubKey), String(Date.now()))
-        .pipe(Effect.catch(() => Effect.void));
-    }
-    return closed;
   });
 }
 
@@ -4688,8 +4695,14 @@ function executePaperExit(
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
     const solBidXLegValueUsd = resolveSolBidExitXLegValueUsd(pos, pool, deps);
+    // A paper mark priced from a cached/snapshot pool is not a current
+    // valuation. Mark-independent exits (support-range timebox) still close
+    // the position, but at cost basis: no guessed market move, no cached
+    // price recorded as the settlement price.
+    const markFresh = deps.poolStateFresh !== false;
+    const settlementPos = markFresh ? pos : { ...pos, currentValueUsd: pos.depositedUsd };
     const settlement = resolvePaperExitSettlement(
-      pos,
+      settlementPos,
       deps,
       rebalanceCostsUsd,
       solBidXLegValueUsd,
@@ -4699,11 +4712,15 @@ function executePaperExit(
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
-    const exitPrice = resolvePaperExitEventPrice(pool.currentPrice);
+    const exitPrice = markFresh
+      ? resolvePaperExitEventPrice(pool.currentPrice)
+      : { price: null, markInvalid: true };
     const shadowHedgeExit = yield* resolvePaperShadowHedgeExit({
       db: deps.db,
       pos,
-      pool,
+      pool: markFresh
+        ? pool
+        : { ...pool, currentPrice: 0, tokenXPriceUsd: null, tokenYPriceUsd: null },
       realizedPnlUsd,
       shadowHedge: deps.hedgeShadow,
     });
@@ -4714,7 +4731,7 @@ function executePaperExit(
         positionPubKey: pos.positionPubKey,
         positionId: pos.positionId,
         event: "EXIT",
-        valueUsd: pos.currentValueUsd,
+        valueUsd: settlementPos.currentValueUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
         price: exitPrice.price,
         metadata: {
@@ -4775,7 +4792,7 @@ function executePaperExit(
     deps.trackedPositions.delete(pos.positionId);
     deps.releasePaperRent?.(settlement.rentLockRefundUsd);
     deps.creditPaperCash?.(
-      pos.currentValueUsd +
+      settlementPos.currentValueUsd +
         liquidFeesUsd +
         (finiteNonNegativeNumber(pos.cumulativeRewardsClaimedUsd)
           ? pos.cumulativeRewardsClaimedUsd
@@ -5022,6 +5039,10 @@ export function executePaper(
     /** Paper-only shadow hedge attribution overlay (active only when config
      *  enabled + paper trading; never present for live execution). */
     hedgeShadow?: ShadowHedgeExecConfig | undefined;
+    /** False when the cycle's pool inputs came from a cached/snapshot
+     *  fallback. A stale paper close settles at cost basis — never at a
+     *  cached-price mark. Absent/true = fresh. */
+    poolStateFresh?: boolean | undefined;
   },
   decision: AgentDecision,
   pool: {
@@ -9615,6 +9636,35 @@ function poolStateFromSnapshotFallback(
   };
 }
 
+/**
+ * ONE latest snapshot row for the degraded exit context: this fallback runs
+ * every cycle while reads fail, so converting the pool's full history just to
+ * keep the last row delays the protective exit checks it exists for. Prefer
+ * the scalar-only latest-row query; test doubles without it degrade to the
+ * full row or the old history read.
+ */
+function readLatestFallbackSnapshot(
+  db: DbApi,
+  poolAddress: string,
+): Effect.Effect<PoolSnapshot | null, never> {
+  const latestLight = db.getLatestLightSnapshot;
+  if (latestLight !== undefined) {
+    return latestLight(poolAddress).pipe(
+      Effect.catch(() => Effect.succeed<PoolSnapshot | null>(null)),
+    );
+  }
+  const latestAny = db.getLatestSnapshot;
+  if (latestAny !== undefined) {
+    return latestAny(poolAddress).pipe(
+      Effect.catch(() => Effect.succeed<PoolSnapshot | null>(null)),
+    );
+  }
+  return db.getLightSnapshots(poolAddress, 0, Date.now() + 1).pipe(
+    Effect.map((snaps) => snaps.at(-1) ?? null),
+    Effect.catch(() => Effect.succeed<PoolSnapshot | null>(null)),
+  );
+}
+
 function clearRebalanceRangeStatsCache(
   decision: AgentDecision,
   pos: PositionRecord | undefined,
@@ -11200,6 +11250,10 @@ export const program = Effect.gen(function* () {
   startupReconcileFiber = startupReconcile;
   const initialReconcileResult = yield* Fiber.join(startupReconcile);
   startupReconcileFiber = null;
+  // A SIGTERM during startup reconcile may have finished draining while this
+  // fiber resumed; never start the HTTP server (or anything else) on the way
+  // down. Mirrors the post-initial-scan guard below.
+  if (shuttingDown) return;
   refreshPoolsToScan(initialReconcileResult);
 
   // Seed the agent state snapshot with current positions before exposing the
@@ -17070,7 +17124,11 @@ export const program = Effect.gen(function* () {
           }
 
           yield* accruePaperPositionFees(markInputsFresh);
-          yield* updatePaperShadowHedge(paperMarkDetails);
+          // The hedge simulator marks (and may rebalance) at the pool price.
+          // A cached/snapshot pool price is not a current paper mark, so a
+          // degraded cycle must not accrue funding or persist hedge state
+          // from it. The update resumes on the next fresh read.
+          if (markInputsFresh) yield* updatePaperShadowHedge(paperMarkDetails);
           // AX-PERF: narrow cycle-state write (mark/peak/fees/OOR) instead
           // of the 39-column savePosition upsert for every held position
           // every cycle. Lifecycle transitions keep using savePosition.
@@ -17149,11 +17207,8 @@ export const program = Effect.gen(function* () {
           }
           poolState ??= lastKnownPoolStates.get(poolAddress) ?? null;
           if (poolState === null) {
-            const snaps = yield* db
-              .getLightSnapshots(poolAddress, 0, Date.now() + 1)
-              .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<PoolSnapshot>>([])));
-            const latest = snaps[snaps.length - 1];
-            if (latest !== undefined) {
+            const latest = yield* readLatestFallbackSnapshot(db, poolAddress);
+            if (latest !== null) {
               poolState = poolStateFromSnapshotFallback(poolAddress, latest, held[0]!);
             }
           }
@@ -17525,10 +17580,13 @@ export const program = Effect.gen(function* () {
             isStaleRead(pos) || pos.valueMarkKnown !== true
               ? null
               : (pos.highestValueUsd ?? pos.depositedUsd),
-          // Fee-purity: a modeled ratio (gecko/heuristic, feeIlRatioKnown
-          // false) must never fire the launch fee-il exit — null skips the
-          // rule, mirroring the normal chain's feeIlRatioKnown guard.
-          feeIlRatio: hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
+          // Fee-purity + observation freshness: a modeled ratio
+          // (gecko/heuristic, feeIlRatioKnown false) must never fire the
+          // launch fee-il exit, and neither may a measured-looking ratio
+          // computed from cached/snapshot inputs. `statsSource` says where the
+          // data came from, not when it was observed — a degraded cycle's
+          // zero-fee snapshot would otherwise exit every launch position.
+          feeIlRatio: poolStateFresh && hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
         });
       }
 
@@ -23660,6 +23718,7 @@ export const program = Effect.gen(function* () {
                   ladderWideMult: config.ladderWideMult ?? 1.6,
                   maxOpenPositions: config.maxOpenPositions,
                   maxPositionsPerPool: config.maxPositionsPerPool,
+                  poolStateFresh,
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...paperCostDispatchDeps(),
                   ...rugDispatchDeps(),

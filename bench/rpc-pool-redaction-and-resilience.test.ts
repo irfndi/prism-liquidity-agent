@@ -288,6 +288,46 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
+  it("masks complete quoted query passwords before URL prose matching (CWE-200)", () => {
+    // The prose URL pattern stops at `"`; a quoted password would otherwise
+    // survive as trailing text outside the parsed URL and print in `config get`.
+    const raw = 'rpc https://rpc.example/?password="hunter2"&cluster=mainnet tail';
+    const redacted = redactRpcText(raw);
+    expect(redacted).not.toContain("hunter2");
+    expect(redacted).toContain("https://rpc.example/?password=***&cluster=mainnet");
+    expect(
+      redactConfigValue(
+        "SOLANA_RPC_URL",
+        'https://rpc.example/?password="hunter2"&cluster=mainnet',
+      ),
+    ).toBe("https://rpc.example/?password=***&cluster=mainnet");
+    expect(redactSecrets(raw)).not.toContain("hunter2");
+    expect(redactRpcText("rpc https://rpc.example/?token='single-quoted'&cluster=mainnet")).toBe(
+      "rpc https://rpc.example/?token=***&cluster=mainnet",
+    );
+    // Ordinary URLs and comma-separated pools keep their non-secret params.
+    expect(redactRpcText("a https://one.example/rpc?cluster=mainnet,b https://two.example/")).toBe(
+      "a https://one.example/rpc?cluster=mainnet,b https://two.example/",
+    );
+  });
+
+  it("matches Alchemy's domain boundary before treating a path as a credential slot", () => {
+    const publicFeed = "https://alchemy-feed.example/v2/public-feed";
+    expect(redactRpcUrl(publicFeed)).toBe(publicFeed);
+    expect(configValueContainsSecret(publicFeed)).toBe(false);
+    expect(rpcUrlContainsSecret(publicFeed, { requireCredentialEvidence: true })).toBe(false);
+    // Real Alchemy (and subdomains) still hide /v2/<key>.
+    expect(redactRpcUrl("https://g.alchemy.com/v2/AbCdEf1234567890")).toBe(
+      "https://g.alchemy.com/v2/***",
+    );
+    expect(configValueContainsSecret("https://g.alchemy.com/v2/AbCdEf1234567890")).toBe(true);
+    const env: Record<string, string | undefined> = {};
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    applyConfigTomlLayer(new Map([["COPY_SIGNALS_ENDPOINT", publicFeed]]), env);
+    expect(env["COPY_SIGNALS_ENDPOINT"]).toBe(publicFeed);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("redacts a longer configured fallback URL before its shorter primary prefix", () => {
     const env = {
       SOLANA_RPC_URL: "https://prefix.example/opaque",
@@ -1222,6 +1262,16 @@ describe("graceful SIGTERM cycle drain", () => {
     );
     expect(source).toContain("startupReconcileFiber = startupReconcile;");
     expect(source).toContain("Fiber.join(startupReconcile)");
+    // A shutdown signal during startup reconcile must stop progression before
+    // the HTTP server starts.
+    const reconcileJoin = source.indexOf(
+      "const initialReconcileResult = yield* Fiber.join(startupReconcile);",
+    );
+    const shutdownGuard = source.indexOf("if (shuttingDown) return;", reconcileJoin);
+    const refresh = source.indexOf("refreshPoolsToScan(initialReconcileResult);", reconcileJoin);
+    expect(reconcileJoin).toBeGreaterThan(-1);
+    expect(shutdownGuard).toBeGreaterThan(reconcileJoin);
+    expect(shutdownGuard).toBeLessThan(refresh);
   });
 
   it("forks the Orca refresh loop from the program fiber, not inside the initial cycle", () => {

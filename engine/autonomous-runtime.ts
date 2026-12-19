@@ -704,10 +704,28 @@ function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: number): nu
 const TRANSIENT_HTTP_STATUS =
   /(?:failed|HTTP):?\s*(408|425|429|5\d{2})\b|HTTP\/\d(?:\.\d)?\s+(408|425|429|5\d{2})\b|status code (408|425|429|5\d{2})\b/i;
 const TRANSIENT_NETWORK =
-  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)/i;
+  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|stale_quote|quote age \d+ms is invalid|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)/i;
+
+/**
+ * Nested `cause` messages. Effect wraps a rejected `tryPromise` in an
+ * `UnknownError` whose own message is "An error occurred in Effect.tryPromise";
+ * the network text (`fetch failed`, abort) lives only on the cause. Reading
+ * the cause chain keeps that failure retryable instead of terminalizing an
+ * unexpired settlement.
+ */
+function settlementCauseMessages<T>(error: T): string[] {
+  const messages: string[] = [];
+  let cause: unknown = error instanceof Error ? error.cause : undefined;
+  for (let depth = 0; depth < 4 && cause instanceof Error; depth += 1) {
+    messages.push(cause.message);
+    cause = cause.cause;
+  }
+  return messages;
+}
 
 export function isTransientSettlementError<T>(error: T): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const primary = error instanceof Error ? error.message : String(error);
+  const message = [primary, ...settlementCauseMessages(error)].join(" | ");
   // Anchored to HTTP-status context — a bare \b\d{3}\b would classify
   // deterministic messages like "need 500 lamports" as transient and retry
   // them forever instead of terminalizing.
@@ -2601,6 +2619,29 @@ function orphanHoldingSweepable(
   return !isOrphanDust(holding.amountAtomic, holding.decimals, priceUsd, settlementDustUsd);
 }
 
+/**
+ * Revived amount = what the wallet holds, capped at what the terminal job was
+ * ORIGINALLY authorized to sell. A revival hands the sale to the wallet-wide
+ * orphan sweep; the balance clamp downstream checks availability, not
+ * authorization, so an unbounded revival could sell wallet-held tokens that
+ * back another open position (or belong to a different flow). Selling less
+ * than the authorized amount is correct when a concurrent flow consumed part
+ * of it; the remainder stays wallet-held for the next sweep generation.
+ */
+function revivedSettlementAmount(
+  terminal: SettlementJobRecord,
+  holding: { readonly amountAtomic: bigint },
+): string {
+  let authorized: bigint;
+  try {
+    authorized = BigInt(terminal.amountAtomic);
+  } catch {
+    return holding.amountAtomic.toString();
+  }
+  if (authorized <= 0n) return holding.amountAtomic.toString();
+  return (holding.amountAtomic < authorized ? holding.amountAtomic : authorized).toString();
+}
+
 function reviveOrphanJob(
   terminal: SettlementJobRecord,
   holding: { readonly amountAtomic: bigint },
@@ -2612,8 +2653,9 @@ function reviveOrphanJob(
     ...terminal,
     status: "pending",
     attempts: terminal.attempts + 1,
-    // Sell what the wallet actually holds now, not the stale row amount.
-    amountAtomic: holding.amountAtomic.toString(),
+    // Sell what the wallet holds now, never more than this job was
+    // authorized to sell (see revivedSettlementAmount).
+    amountAtomic: revivedSettlementAmount(terminal, holding),
     // A revived terminal row reuses the retry schedule's exponential backoff
     // (attempts carries over), never `now`: a persistent deterministic
     // failure must not re-quote on every sweep.

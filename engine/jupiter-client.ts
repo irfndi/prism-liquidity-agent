@@ -53,6 +53,12 @@ let laneStates: Record<JupiterLane, JupiterLaneState> = {
 // every endpoint and both lanes, so per-lane schedules would let advisory and
 // execution each send at the paced rate and exceed the aggregate.
 let nextJupiterSlotAt = 0;
+// Slots released out of tail order. Rewinding only the tail leaves abandoned
+// reservations ahead of the tail in the schedule, so later callers queue
+// behind requests that already returned. A release is retained here until the
+// reservations after it are released too; the tail then unwinds across the
+// whole contiguous abandoned suffix.
+const releasedJupiterSlots = new Set<number>();
 // Test knobs (mirror the GeckoTerminal service's setGeckoRequestIntervalMsForTest).
 // Under the test environment (NODE_ENV=test / VITEST=true — repo precedent in
 // config-service) the interval defaults to 0: the suite mocks global fetch
@@ -78,6 +84,7 @@ export function setJupiterGateForTest(options: JupiterGateTestOptions): void {
 export function resetJupiterGateForTest(): void {
   laneStates = { advisory: freshLaneState(), execution: freshLaneState() };
   nextJupiterSlotAt = 0;
+  releasedJupiterSlots.clear();
   // Restore the environment-derived default (0 under the test env), not the
   // production interval — a reset between tests must not re-serialize the
   // mocked-fetch suite.
@@ -158,10 +165,24 @@ function claimJupiterSlot() {
   return { slotAt, waitMs: slotAt - now };
 }
 
-/** Release a tail reservation (aborted waiters must not strand later callers). */
+/**
+ * Release a pacing reservation (aborted/cooldown waiters must not strand
+ * later callers). Releases are recorded even when the slot is not the current
+ * tail — a later claim can extend the schedule past an abandoned slot, and the
+ * tail's own release must then reclaim the whole contiguous suffix instead of
+ * stopping at the active reservation. Stale entries are bounded by the same
+ * clock-anomaly horizon as a claimed slot.
+ */
 function releaseJupiterSlot(slotAt: number): void {
-  if (nextJupiterSlotAt === slotAt + intervalMs()) {
-    nextJupiterSlotAt = slotAt;
+  releasedJupiterSlots.add(slotAt);
+  const now = Date.now();
+  for (const released of releasedJupiterSlots) {
+    if (now - released > MAX_JUPITER_SLOT_WAIT_MS) releasedJupiterSlots.delete(released);
+  }
+  let tailSlotAt = nextJupiterSlotAt - intervalMs();
+  while (releasedJupiterSlots.delete(tailSlotAt)) {
+    nextJupiterSlotAt = tailSlotAt;
+    tailSlotAt -= intervalMs();
   }
 }
 

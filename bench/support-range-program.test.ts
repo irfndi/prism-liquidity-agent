@@ -522,6 +522,27 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     expect(
       exits.some((decision) => decision.reasoning.includes("[support-range-invalidation]")),
     ).toBe(false);
+
+    // The stale mark must not settle the paper close: the timebox settles at
+    // cost basis, records no cached price, and cannot book the crash print's
+    // fake loss.
+    const exitEvent = out.positionEvents.find(
+      (event) => event.event === "EXIT" && event.positionId === seeded.positionId,
+    );
+    expect(exitEvent, JSON.stringify(out.positionEvents)).toBeDefined();
+    expect(exitEvent!.price).toBeNull();
+    expect(exitEvent!.valueUsd).toBe(100);
+    // SAFETY: the EXIT event is written by executePaperExit with this metadata
+    // shape; fields are read optionally so a missing key fails the assertion.
+    const exitMeta = JSON.parse(exitEvent!.metadata ?? "{}") as {
+      markInvalid?: boolean;
+      settlementMarkSource?: string;
+      realizedPnlUsd?: number;
+    };
+    expect(exitMeta.markInvalid).toBe(true);
+    expect(exitMeta.settlementMarkSource).toBe("cost-basis");
+    // No guessed market move: only modeled costs may reduce the close.
+    expect(exitMeta.realizedPnlUsd ?? 0).toBeGreaterThan(-10);
   });
 
   it.each([0, Number.NaN])(

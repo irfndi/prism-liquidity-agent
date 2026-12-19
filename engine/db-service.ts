@@ -1492,6 +1492,27 @@ export const DbLive = (dbPath?: string) =>
             return row ? rowToSnapshot(row) : null;
           }),
 
+        // AX-PERF scalar projection for the degraded fallback: one row, no
+        // bin_array_json decode (see DbApi.getLightSnapshots).
+        getLatestLightSnapshot: (poolAddress) =>
+          Effect.sync(() => {
+            const row = queryOne<DbRow>(
+              db,
+              `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
+                      fees_24h_usd, apr, current_price, bin_step,
+                      token_x_symbol, token_y_symbol, stats_source,
+                      token_x_mint, token_y_mint, has_farm, farm_apr_pct,
+                      fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
+                      fee_tvl_ratio_12h, fee_tvl_ratio_24h,
+                      base_fee_pct, bin_utilization, reserves_known, venue
+               FROM pool_snapshots
+               WHERE pool_address = ?
+               ORDER BY timestamp DESC LIMIT 1`,
+              poolAddress,
+            );
+            return row ? rowToSnapshot(row, true) : null;
+          }),
+
         updatePositionValue: (positionId, currentValueUsd, highestValueUsd) =>
           Effect.sync(() => {
             if (highestValueUsd !== undefined) {

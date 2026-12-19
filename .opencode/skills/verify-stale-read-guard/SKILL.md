@@ -76,14 +76,16 @@ an unblocked add puts fresh capital on a blind mark.
 ## Run the check
 
 ```bash
-bun run test -- bench/stale-position-read.test.ts bench/mark-provenance-gates.test.ts && bun run verify:tla
+bun run test -- bench/stale-position-read.test.ts bench/mark-provenance-gates.test.ts bench/support-range-program.test.ts && bun run verify:tla
 ```
 
 Pass: the tracker + live program-loop tests pass (loss-cap suppressed on the
 blind mark, forced confidence-1 EXIT past the hard limit, TA-exhaustion silent
 while stale, adds blocked, paper unaffected), the mark-provenance gates pass
-(peak/accrual/launch TP+drawdown from a cached mark stay silent while the
-support-range timebox still fires and a fresh mark still votes), and every
+(peak/accrual/launch TP+drawdown+stale fee/IL from a cached mark stay silent
+while the support-range timebox still fires and a fresh mark still votes), the
+support-range outage test settles the paper close at cost basis
+(no cached-price mark, `price: null`, `markInvalid`), and every
 `StaleRead*` line in the TLA run reports `ok` with the three negative controls
 violating exactly `BlindMarkExitNeverFires`,
 `BootGraceAnchorsAtFirstFailure`, and `NoStaleAdds`.
@@ -137,8 +139,9 @@ exactly their named invariant violated.
   failure anchors at its own observation clock; success resets; mark-dependent
   EXIT and add guards; clock bounded at 5 cycles, failures at 3, thresholds
   2/3.
-- **Real code covered** by `bench/stale-position-read.test.ts` and
-  `bench/mark-provenance-gates.test.ts`: the tracker unit behavior, effective
+- **Real code covered** by `bench/stale-position-read.test.ts`,
+  `bench/mark-provenance-gates.test.ts` and
+  `bench/support-range-program.test.ts`: the tracker unit behavior, effective
   threshold clamp, episode warn-once, live program-loop loss-cap suppression,
   stale HOLD tag, adds blocked, forced confidence-1 EXIT, TA-exhaustion
   silence, paper no-op, paper mark provenance (a cached/snapshot pool price
@@ -164,7 +167,8 @@ exactly their named invariant violated.
 | `native/tla/StaleRead.tla`, `StaleReadFixed.cfg`, `StaleReadBuggy.cfg`, `StaleReadBootBuggy.cfg`, `StaleReadAddBuggy.cfg` | tracker/threshold/suppression invariants and negative controls |
 | `scripts/tla-verify.sh` | `StaleRead*` fixed-pass and buggy-must-fail entries |
 | `bench/stale-position-read.test.ts` | tracker unit + live program-loop scenarios |
-| `bench/mark-provenance-gates.test.ts` | peak/accrual/launch TP+drawdown/support-range timebox provenance |
+| `bench/mark-provenance-gates.test.ts` | peak/accrual/launch TP+drawdown+stale fee/IL/support-range timebox provenance |
+| `bench/support-range-program.test.ts` | support-range timebox during a pool-read outage settles at cost basis (`price: null`, `markInvalid`, no cached-mark PnL) |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
 Last confirmed in sync at commit: `5a36d7e3`.

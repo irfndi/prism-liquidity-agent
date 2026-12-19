@@ -7182,13 +7182,25 @@ export const makeAdapterLive = (
               ),
             );
           }
-          const response = yield* Effect.tryPromise(() =>
-            jupiterFetch(
-              `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false`,
-              { headers: jupiterHeaders(), signal: AbortSignal.timeout(10_000) },
-              request.jupiterLane === "advisory" ? "advisory" : "execution",
-            ),
-          );
+          const response = yield* Effect.tryPromise({
+            try: () =>
+              jupiterFetch(
+                `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false`,
+                { headers: jupiterHeaders(), signal: AbortSignal.timeout(10_000) },
+                request.jupiterLane === "advisory" ? "advisory" : "execution",
+              ),
+            // Preserve the transport text on the message: the default
+            // tryPromise wrapper ("An error occurred in Effect.tryPromise")
+            // hid `fetch failed`/`aborted` from settlement retry
+            // classification, terminalizing an unexpired job.
+            catch: (cause) =>
+              new SwapQuoteError({
+                message: `Jupiter quote request failed: ${
+                  cause instanceof Error ? cause.message : String(cause)
+                }`,
+                cause,
+              }),
+          });
           if (!response.ok) {
             return yield* Effect.fail(
               new SwapQuoteError({ message: `Jupiter quote failed: ${response.status}` }),

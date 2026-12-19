@@ -40,6 +40,7 @@ interface ScenarioOptions {
   readonly markAt?: (cycle: number) => number | null;
   readonly cycles: number;
   readonly seedSnapshotPrice?: number;
+  readonly seedSnapshotFeesUsd?: number;
 }
 
 function runScenario(options: ScenarioOptions): Promise<MarkProvenanceResult> {
@@ -69,7 +70,7 @@ function runScenario(options: ScenarioOptions): Promise<MarkProvenanceResult> {
         activeBinId: 5000,
         tvlUsd: 100_000,
         volume24hUsd: 30_000,
-        fees24hUsd: 4_000,
+        fees24hUsd: options.seedSnapshotFeesUsd ?? 4_000,
         apr: 60,
         currentPrice: options.seedSnapshotPrice,
         binStep: 10,
@@ -318,6 +319,62 @@ describe("launch lifecycle mark provenance", () => {
       fresh.decisions.some(
         (decision) =>
           decision.action === "EXIT" && decision.reasoning.includes("[launch-drawdown]"),
+      ),
+      JSON.stringify(fresh.decisions),
+    ).toBe(true);
+  });
+});
+
+describe("launch fee/IL provenance", () => {
+  it("keeps stale fee/IL inputs out of launch EXIT evaluation", async () => {
+    const position = paperPosition({
+      positionId: "paper-launch-fee-il-provenance",
+      positionMode: "launch",
+      highestValueUsd: 1_000,
+    });
+    const config = baseConfig({
+      paperTrading: true,
+      launchExitDrawdownPct: 0.9,
+      launchTimeboxHours: 100,
+      launchTakeProfitPct: 0.9,
+      trailingStopPct: 0.99,
+    });
+    // The cached snapshot claims a datapi source, positive TVL and zero fees.
+    // A source label is not an observation: the degraded cycle must not turn
+    // that into a measured fee/IL ratio of 0 and exit every launch position.
+    const stale = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => null,
+      seedSnapshotPrice: 100,
+      seedSnapshotFeesUsd: 0,
+      config,
+    });
+    expect(
+      stale.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
+      ),
+      JSON.stringify(stale.decisions),
+    ).toBe(false);
+
+    // A fresh zero-fee datapi observation still votes — the guard suppresses
+    // stale inputs, not the rule.
+    const fresh = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () =>
+        makePool({
+          ...basePool(100),
+          fees24hUsd: 0,
+          statsSource: "datapi",
+        }),
+      config,
+    });
+    expect(
+      fresh.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
       ),
       JSON.stringify(fresh.decisions),
     ).toBe(true);

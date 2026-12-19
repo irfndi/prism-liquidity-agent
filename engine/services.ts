@@ -1767,6 +1767,16 @@ export interface DbApi {
    * an implementation omits it.
    */
   readonly getLatestSnapshot?: (poolAddress: string) => Effect.Effect<PoolSnapshot | null, Error>;
+  /**
+   * Latest snapshot row WITHOUT bin-array parsing (same scalar projection as
+   * `getLightSnapshots`). The degraded exit context needs exactly one row and
+   * only its scalars — reading the pool's full history or decoding a bin blob
+   * on every failed-read cycle is wasted work. Optional so test doubles stay
+   * valid; callers fall back to `getLatestSnapshot`/`getLightSnapshots`.
+   */
+  readonly getLatestLightSnapshot?: (
+    poolAddress: string,
+  ) => Effect.Effect<PoolSnapshot | null, Error>;
   readonly updatePositionValue: (
     positionId: string,
     currentValueUsd: number,
