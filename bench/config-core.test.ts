@@ -782,6 +782,7 @@ describe("SIGHUP hot-reload planning", () => {
               action: "ENTER",
               poolAddress: "TestPool111111111111111111111111111111111111",
               confidence: 0.8,
+              positionSizeUsd: 1_000,
               reasoning: "hot-reload consumer test",
             },
             {

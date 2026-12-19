@@ -203,11 +203,20 @@ describe("autonomous token runtime policy", () => {
       }),
     ).toBe(true);
 
-    // Shadow is informational only — always auto-resolve, never latch.
+    // Shadow is informational for EXECUTION, but resolution still needs
+    // recovery evidence: a still-breached drawdown must not clear the latch.
     expect(
       shouldAutoResolveDailyDrawdownPause({
         mode: "shadow",
         dailyDrawdownPct: 99,
+        maxDailyDrawdownPct: 5,
+        dayRolledOver: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoResolveDailyDrawdownPause({
+        mode: "shadow",
+        dailyDrawdownPct: 4,
         maxDailyDrawdownPct: 5,
         dayRolledOver: false,
       }),

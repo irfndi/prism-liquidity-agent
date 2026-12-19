@@ -156,6 +156,56 @@ describe("DbService proposals queue", () => {
     );
   });
 
+  it("atomically refuses approval once a pending proposal is stale", async () => {
+    // TOCTOU regression: the CLI reads `pending`, then the proposal crosses
+    // its staleness window before the approve write. Freshness must be part of
+    // the UPDATE predicate, not a prior SELECT.
+    const staleMs = 1_800_000;
+    const proposedAt = Date.now();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.insertProposal(
+          makeProposal("p-race", "pool1", {
+            proposedAt,
+            // Still inside expiresAt: only the proposedAt+staleMs window elapsed.
+            expiresAt: proposedAt + 10 * staleMs,
+          }),
+          50,
+          staleMs,
+        );
+        const afterWindow = proposedAt + staleMs + 1;
+        expect(yield* db.approveProposalIfFresh("p-race", afterWindow, staleMs)).toBe(false);
+        expect((yield* db.getProposal("p-race"))?.status).toBe("pending");
+
+        // Expired `expiresAt` is likewise refused atomically.
+        yield* db.insertProposal(
+          makeProposal("p-expired", "pool2", {
+            proposedAt,
+            expiresAt: proposedAt + 5_000,
+          }),
+          50,
+          staleMs,
+        );
+        expect(yield* db.approveProposalIfFresh("p-expired", proposedAt + 6_000, staleMs)).toBe(
+          false,
+        );
+        expect((yield* db.getProposal("p-expired"))?.status).toBe("pending");
+
+        // A still-fresh pending row approves through the same atomic path.
+        yield* db.insertProposal(
+          makeProposal("p-fresh", "pool3", {
+            proposedAt,
+            expiresAt: proposedAt + staleMs,
+          }),
+          50,
+          staleMs,
+        );
+        expect(yield* db.approveProposalIfFresh("p-fresh", proposedAt, staleMs)).toBe(true);
+        expect((yield* db.getProposal("p-fresh"))?.status).toBe("approved");
+      }),
+    );
+  });
+
   it("prune deletes expired pending and rejects expired approved", async () => {
     const now = Date.now();
     await withDb((db) =>

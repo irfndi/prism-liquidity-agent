@@ -2024,6 +2024,14 @@ export interface DbApi {
     status: "approved" | "rejected",
     fromStatuses?: ReadonlyArray<AgentProposal["status"]>,
   ) => Effect.Effect<boolean, Error>;
+  /** Atomically approve a still-fresh pending row: the probe staleness window
+   *  and `expiresAt` are checked IN the UPDATE, closing the read-then-write
+   *  TOCTOU where approve could land after the row went stale. */
+  readonly approveProposalIfFresh: (
+    proposalId: string,
+    now: number,
+    staleMs: number,
+  ) => Effect.Effect<boolean, Error>;
   /** Consume an applied proposal (executed) — row is deleted. */
   readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
   /** Delete expired pending rows; approved rows past expiry are rejected (kept

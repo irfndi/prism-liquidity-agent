@@ -215,8 +215,20 @@ function checkPositionSizeGate(
   decision: AgentDecision,
   ctx: RiskContext,
 ): RiskResult | null {
-  if (decision.action !== "ENTER" || decision.positionSizeUsd === undefined) {
+  if (decision.action !== "ENTER") {
     return null;
+  }
+  // An ENTER without a positive finite size would bypass every cap below
+  // (the headroom compare and the dust floor): fail closed instead.
+  if (
+    decision.positionSizeUsd === undefined ||
+    !Number.isFinite(decision.positionSizeUsd) ||
+    decision.positionSizeUsd <= 0
+  ) {
+    return {
+      approved: false,
+      reason: "ENTER requires a positive finite positionSizeUsd",
+    };
   }
   const entryFloorUsd = entryFloorFor(riskConfig);
   // Absolute floor first: any ENTER below the minimum entry size is dust

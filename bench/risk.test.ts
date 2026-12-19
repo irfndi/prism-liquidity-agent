@@ -104,6 +104,27 @@ describe("RiskEngine", () => {
       expect(result.reason).toContain("minimum entry size");
     });
 
+    it("rejects ENTER without a positive finite positionSizeUsd", () => {
+      // An unsized ENTER used to bypass gate 6 entirely: the headroom compare
+      // and dust floor never ran, so the only remaining checks were the
+      // upstream gates. Fail closed instead.
+      const sizes: ReadonlyArray<number | undefined> = [
+        undefined,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        0,
+        -50,
+      ];
+      for (const positionSizeUsd of sizes) {
+        const base = makeDecision({ action: "ENTER", confidence: 0.8 });
+        const decision: AgentDecision =
+          positionSizeUsd === undefined ? base : { ...base, positionSizeUsd };
+        const result = evaluateRisk(riskConfig, decision, makeContext());
+        expect(result.approved, `size ${String(positionSizeUsd)} must be rejected`).toBe(false);
+        expect(result.reason).toContain("positionSizeUsd");
+      }
+    });
+
     it("rejects a headroom clamp below the minimum entry size (no dust entries)", () => {
       // Existing pool exposure fills the cap so tightly that the remaining
       // headroom is $5 — the old code approved a $5 deposit here; the floor

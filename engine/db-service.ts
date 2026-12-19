@@ -1442,9 +1442,11 @@ export const DbLive = (dbPath?: string) =>
                     actualization,
                   });
                 } else {
+                  // Re-finalization is idempotent: the original close time
+                  // stands (COALESCE), matching the actualization branch.
                   runOne(
                     db,
-                    "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                    "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = ?, settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
                     input.finalizedAt,
                     input.realizedPnlUsd,
                     input.realizedPnlSol ?? null,
@@ -2841,6 +2843,24 @@ export const DbLive = (dbPath?: string) =>
               status === "approved" ? Date.now() : null,
               proposalId,
               ...(fromStatuses ?? []),
+            );
+            return changes > 0;
+          }),
+
+        approveProposalIfFresh: (proposalId, now, staleMs) =>
+          tryDb(() => {
+            // Freshness is part of the UPDATE, not a prior SELECT: between the
+            // CLI read and this write the proposal can cross `proposedAt +
+            // staleMs` or `expiresAt`, and approving it there would violate
+            // StaleProposalNeverApproved. `now <=` both bounds == not stale.
+            const changes = runOne(
+              db,
+              "UPDATE proposals SET status = 'approved', approved_at = ? WHERE proposal_id = ? AND status = 'pending' AND expires_at >= ? AND proposed_at + ? >= ?",
+              now,
+              proposalId,
+              now,
+              staleMs,
+              now,
             );
             return changes > 0;
           }),

@@ -173,6 +173,57 @@ describe("configurable entry-size fractions (capital efficiency)", () => {
   });
 });
 
+describe("computeEntrySizeUsd — floor never breaches the hard cap", () => {
+  it("caps an inverted floor > maxSizeUsd at the hard cap", () => {
+    // A misconfigured micro profile (floor $10 above a $5 ceiling) used to
+    // return the $10 floor, breaching MAX_ENTRY_SIZE_USD. The crisp result is
+    // the cap; the downstream [min-ticket] gate skips that size fail-closed.
+    expect(
+      computeEntrySizeUsd({
+        walletBalanceUsd: 10_000,
+        tvlUsd: 10_000_000,
+        maxSizeUsd: 5,
+        floorUsd: 10,
+      }),
+    ).toBe(5);
+  });
+
+  it("never returns above maxSizeUsd for any floor/cap combination", () => {
+    const caps = [0, 1, 5, 10, 25, 100];
+    const floors = [0, 5, 10, 25, 1_000];
+    for (const maxSizeUsd of caps) {
+      for (const floorUsd of floors) {
+        const size = computeEntrySizeUsd({
+          walletBalanceUsd: 10_000,
+          tvlUsd: 10_000_000,
+          maxSizeUsd,
+          floorUsd,
+        });
+        expect(size).toBeLessThanOrEqual(maxSizeUsd);
+      }
+    }
+  });
+
+  it("floors at 0 when the cap itself is non-positive", () => {
+    expect(
+      computeEntrySizeUsd({
+        walletBalanceUsd: 1_000,
+        tvlUsd: 100_000,
+        maxSizeUsd: 0,
+        floorUsd: 10,
+      }),
+    ).toBe(0);
+    expect(
+      computeEntrySizeUsd({
+        walletBalanceUsd: 1_000,
+        tvlUsd: 100_000,
+        maxSizeUsd: -5,
+        floorUsd: 10,
+      }),
+    ).toBe(0);
+  });
+});
+
 describe("diagnoseMinTicketCap (min-ticket × allocation × MAX_ENTRY_SIZE_USD)", () => {
   it("flags the live-losing interaction: $61.09 equity × 40% = $24.44 < $25 min ticket", () => {
     const conflict = diagnoseMinTicketCap({

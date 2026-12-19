@@ -319,6 +319,66 @@ export const proposalsCommand = new Command("proposals")
     }
   });
 
+interface ProposalTransition {
+  readonly proposalId: string;
+  readonly status: string;
+  readonly code?: string;
+}
+
+/** Re-read after a lost approval race: report stale vs not_pending truthfully. */
+function failedApprovalResult(
+  proposalId: string,
+  latest: AgentProposal | null,
+  staleMs: number,
+): ProposalTransition {
+  if (latest === null) return { proposalId, status: "missing", code: "not_found" };
+  if (isProposalStale(latest, staleMs, Date.now())) {
+    return { proposalId, status: latest.status, code: "stale" };
+  }
+  return { proposalId, status: latest.status, code: "not_pending" };
+}
+
+/**
+ * One approve/reject transition for one proposal id. Approval uses the atomic
+ * freshness UPDATE; on a lost race the row is re-read so the envelope reports
+ * `stale` vs `not_pending` truthfully.
+ */
+function transitionProposal(
+  db: DbApi,
+  config: AppConfig,
+  name: "approve" | "reject",
+  proposalId: string,
+): Effect.Effect<ProposalTransition, Error> {
+  return Effect.gen(function* () {
+    const proposal: AgentProposal | null = yield* db.getProposal(proposalId);
+    if (proposal === null) {
+      return { proposalId, status: "missing", code: "not_found" };
+    }
+    if (proposal.status !== "pending") {
+      return { proposalId, status: proposal.status, code: "not_pending" };
+    }
+    if (name === "approve") {
+      // Freshness is enforced INSIDE the conditional UPDATE: the row can cross
+      // the staleness window between the read above and the write, and
+      // approving it then would violate StaleProposalNeverApproved.
+      const approved = yield* db.approveProposalIfFresh(
+        proposalId,
+        Date.now(),
+        config.agentProposalStaleMs,
+      );
+      if (approved) return { proposalId, status: "approved" };
+      return failedApprovalResult(
+        proposalId,
+        yield* db.getProposal(proposalId),
+        config.agentProposalStaleMs,
+      );
+    }
+    const rejected = yield* db.setProposalStatus(proposalId, "rejected", ["pending"]);
+    if (rejected) return { proposalId, status: "rejected" };
+    return { proposalId, status: proposal.status, code: "not_pending" };
+  });
+}
+
 function approveOrRejectCommand(name: "approve" | "reject", description: string): Command {
   return new Command(name)
     .description(description)
@@ -327,38 +387,16 @@ function approveOrRejectCommand(name: "approve" | "reject", description: string)
     .action(async (proposalIds: string[], _options: { json?: boolean }) => {
       const meta = await loadCliMetaSafe();
       try {
-        const results: Array<{ proposalId: string; status: string; code?: string }> = [];
+        const results: ProposalTransition[] = [];
         await runWithDb((db, config) =>
           Effect.gen(function* () {
             for (const proposalId of proposalIds) {
-              const proposal: AgentProposal | null = yield* db.getProposal(proposalId);
-              if (proposal === null) {
-                results.push({ proposalId, status: "missing", code: "not_found" });
-                continue;
-              }
-              if (proposal.status !== "pending") {
-                results.push({ proposalId, status: proposal.status, code: "not_pending" });
-                continue;
-              }
-              if (
-                name === "approve" &&
-                isProposalStale(proposal, config.agentProposalStaleMs, Date.now())
-              ) {
-                results.push({ proposalId, status: "pending", code: "stale" });
-                continue;
-              }
-              const next = name === "approve" ? "approved" : "rejected";
-              const transitioned = yield* db.setProposalStatus(proposalId, next, ["pending"]);
-              if (!transitioned) {
-                results.push({ proposalId, status: proposal.status, code: "not_pending" });
-                continue;
-              }
-              results.push({ proposalId, status: next });
+              results.push(yield* transitionProposal(db, config, name, proposalId));
             }
           }),
         );
         const failed = results.some((r) => r.code !== undefined);
-        const base = { ok: !failed, ...metaJson(meta), results };
+        const base = { ok: !failed, ...metaJson(meta), results: jsonOf(results) };
         if (failed) {
           const code = results.find((r) => r.code !== undefined)?.code ?? "error";
           printEnvelope({ ...base, remediation: remediationForCode(code) });

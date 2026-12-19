@@ -259,6 +259,39 @@ describe("DbService — atomic settlement finalization", () => {
     expect(result.settlement?.finalizedAt).toBe(10_000);
     expect(result.settlement?.realizedPnlUsd).toBe(-10);
   });
+
+  it("preserves an existing closed_at across re-finalization (idempotent close time)", () => {
+    const layer = DbLive(":memory:");
+    const position = { ...makePosition("PoolClosedAt"), closedAt: 5_000 };
+
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(position);
+        yield* db.finalizeSettlementGroup({
+          positionId: position.positionId,
+          realizedPnlUsd: -10,
+          jobIds: [],
+          finalizedAt: 10_000,
+          signalSnapshotId: null,
+        });
+        // A second group finalization (e.g. a late sibling job) must not move
+        // the original close timestamp forward.
+        yield* db.finalizeSettlementGroup({
+          positionId: position.positionId,
+          realizedPnlUsd: -12,
+          jobIds: [],
+          finalizedAt: 20_000,
+          signalSnapshotId: null,
+        });
+        return yield* db.getPosition(position.positionId);
+      }),
+      layer,
+    );
+
+    expect(result?.closedAt).toBe(5_000);
+    expect(result?.realizedPnlUsd).toBe(-12);
+  });
 });
 
 describe("DbService — setMetadataBatch (Gemini review)", () => {

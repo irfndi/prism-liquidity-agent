@@ -531,7 +531,6 @@ import {
   processSettlementJobs,
   safetyPauseBlockReason,
   settlementOverduePauseAction,
-  shouldAutoResolveDailyDrawdownPause,
   shouldAutoResolveCoreDataPause,
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   shouldAutoResolveExecutionFailuresPause,
@@ -542,6 +541,7 @@ import {
   type DailyBaselineSeedContributions,
   type DailyEquityBaseline,
 } from "./autonomous-runtime.js";
+import { decideDailyDrawdownPass, type DailyDrawdownPauseStatus } from "./daily-drawdown-pause.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import { probeExitImpactQuote, resolveExitImpactProbe } from "./exit-impact.js";
 import {
@@ -550,7 +550,7 @@ import {
   freeEntrySolLamports,
   hasNativeSolLeg,
 } from "./entry-sol-budget.js";
-import { drawdownPct, solDailyDrawdownBreached, usdToSol } from "./sol-equity.js";
+import { drawdownPct, usdToSol } from "./sol-equity.js";
 import { isMintPrefixSymbol } from "./token-metadata-cache.js";
 import {
   createHttpTxHistoryChain,
@@ -23752,60 +23752,48 @@ export const program = Effect.gen(function* () {
           // condition that raised it. The daily baseline re-seeds on rollover but
           // the pause itself only cleared via `prism resume` — auto-resolve it
           // mode-aware so a fresh-day baseline (or a recovered drawdown) does not
-          // leave the agent silently paused. The trigger block below re-arms it
-          // when the recomputed drawdown still breaches the threshold.
-          function resolveDailyDrawdownPause(dayRolledOver: boolean): Effect.Effect<void, Error> {
+          // leave the agent silently paused. Resolution and arming are ONE
+          // mutually exclusive decision: the old resolve→arm sequence re-armed a
+          // still-breached pause in the same pass, hiding the breach behind a
+          // fresh trigger timestamp. A later pass may still re-arm a real breach.
+          function applyDailyDrawdownLatch(dayRolledOver: boolean): Effect.Effect<void, Error> {
             return Effect.gen(function* () {
-              if (
-                autonomousExecution &&
-                activeSafetyPause !== null &&
-                activeSafetyPause.resolvedAt === null &&
-                activeSafetyPause.reason === "daily_drawdown" &&
-                shouldAutoResolveDailyDrawdownPause({
-                  mode: autonomousExecution.mode,
-                  dailyDrawdownPct,
-                  maxDailyDrawdownPct: config.maxDailyDrawdownPct,
-                  dayRolledOver,
-                  solDailyDrawdownPct: dailyDrawdownPctSol,
-                  maxSolDailyDrawdownPct: config.maxSolDailyDrawdownPct,
-                  solDailyDrawdownEnabled: config.solDailyDrawdownEnabled,
-                })
-              ) {
-                activeSafetyPause = { ...activeSafetyPause, resolvedAt: Date.now() };
-                yield* db.saveSafetyPause(activeSafetyPause).pipe(Effect.catch(() => Effect.void));
-              }
-            });
-          }
-
-          function armDailyDrawdownPause(): Effect.Effect<void, Error> {
-            return Effect.gen(function* () {
-              const usdBreached =
-                config.maxDailyDrawdownPct > 0 && dailyDrawdownPct >= config.maxDailyDrawdownPct;
-              const solBreached = solDailyDrawdownBreached({
-                enabled: config.solDailyDrawdownEnabled,
-                drawdownPctSol: dailyDrawdownPctSol,
-                maxDrawdownPctSol: config.maxSolDailyDrawdownPct,
+              if (autonomousExecution === null) return;
+              const pauseStatus: DailyDrawdownPauseStatus =
+                activeSafetyPause === null || activeSafetyPause.resolvedAt !== null
+                  ? "none"
+                  : activeSafetyPause.reason === "daily_drawdown"
+                    ? "daily_drawdown"
+                    : "other";
+              const decision = decideDailyDrawdownPass({
+                pauseStatus,
+                mode: autonomousExecution.mode,
+                dailyDrawdownPct,
+                maxDailyDrawdownPct: config.maxDailyDrawdownPct,
+                dayRolledOver,
+                solDailyDrawdownPct: dailyDrawdownPctSol,
+                maxSolDailyDrawdownPct: config.maxSolDailyDrawdownPct,
+                solDailyDrawdownEnabled: config.solDailyDrawdownEnabled,
               });
-              if (!(
-                autonomousExecution &&
-                activeSafetyPause?.resolvedAt !== null &&
-                (usdBreached || solBreached)
-              )) {
+              if (decision.resolve) {
+                if (activeSafetyPause === null) return;
+                activeSafetyPause = { ...activeSafetyPause, resolvedAt: Date.now() };
+              } else if (decision.arm) {
+                activeSafetyPause = {
+                  walletAddress: autonomousExecution.walletAddress,
+                  agentInstanceId: autonomousExecution.agentInstanceId,
+                  reason: "daily_drawdown",
+                  triggeredAt: Date.now(),
+                  resolvedAt: null,
+                };
+              } else {
                 return;
               }
-              activeSafetyPause = {
-                walletAddress: autonomousExecution.walletAddress,
-                agentInstanceId: autonomousExecution.agentInstanceId,
-                reason: "daily_drawdown",
-                triggeredAt: Date.now(),
-                resolvedAt: null,
-              };
               yield* db.saveSafetyPause(activeSafetyPause).pipe(Effect.catch(() => Effect.void));
             });
           }
 
-          yield* resolveDailyDrawdownPause(dayRolledOver);
-          yield* armDailyDrawdownPause();
+          yield* applyDailyDrawdownLatch(dayRolledOver);
           return { dailyDrawdownPct };
         });
       }

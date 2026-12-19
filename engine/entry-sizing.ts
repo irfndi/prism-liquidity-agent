@@ -160,7 +160,10 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   // wallet), which then churned risk-gate dust rejections forever. The
   // floor is itself capped by the wallet/TVL shares; what remains below
   // the dust floor is rejected downstream instead of being invented here.
-  const floorUsd = Math.min(input.floorUsd ?? ENTRY_SIZE_FLOOR_USD, walletHalfUsd, tvlShareUsd);
+  // It is also bounded by `maxPositionSize`: an inverted floor > maxSizeUsd
+  // (a misconfigured micro profile) must never return above the hard cap —
+  // the result stays capped and lets `[min-ticket]` skip it fail-closed.
+  const floorUsd = Math.min(input.floorUsd ?? ENTRY_SIZE_FLOOR_USD, maxPositionSize);
   return Math.max(maxPositionSize, floorUsd, 0);
 }
 

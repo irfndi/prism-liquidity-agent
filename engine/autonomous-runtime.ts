@@ -233,8 +233,8 @@ export function shouldAutoResolveExecutionFailuresPause(
  * so the pause silently latched into new days. This mirrors the autonomy
  * contract:
  *
- * - `shadow` — informational only: the pause never blocks and never requires
- *   a manual resume, so always auto-resolve.
+ * - `shadow` — same recovery proof as live: the pause never blocks, but it
+ *   must not clear while the drawdown still breaches the threshold.
  * - `canary` — auto-clear at the day-boundary rollover, or as soon as the
  *   drawdown recovers below `MAX_DAILY_DRAWDOWN_PCT`.
  * - `live` — re-evaluate fresh every cycle: auto-resolve when the drawdown no
@@ -268,7 +268,7 @@ function solResolutionBlockedByUnknown(input: DailyDrawdownAutoResolveInput): bo
 function usdDailyDrawdownResolved(input: DailyDrawdownAutoResolveInput): boolean {
   switch (input.mode) {
     case "shadow":
-      return true;
+      return input.dailyDrawdownPct < input.maxDailyDrawdownPct;
     case "canary":
       return input.dayRolledOver || input.dailyDrawdownPct < input.maxDailyDrawdownPct;
     case "live":

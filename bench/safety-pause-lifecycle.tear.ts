@@ -132,7 +132,9 @@ function runCycle(app: AppState): Reply {
   });
   let armed: SafetyPauseReason | null = null;
   const pauseResolvedOrAbsent = app.pause === null || app.pause.resolvedAt !== null;
-  if (trigger !== null && pauseResolvedOrAbsent) {
+  // Same-pass guard (matches engine/program.ts applyDailyDrawdownLatch): a
+  // pause resolved this cycle cannot be re-armed until a later cycle.
+  if (!resolved && trigger !== null && pauseResolvedOrAbsent) {
     app.pause = {
       walletAddress: "wallet-1",
       agentInstanceId: "primary",
@@ -246,6 +248,11 @@ function assertShadowModeInformational(snap: Snap): void {
 function assertCycleLeavesConsistentPause(snap: Snap): void {
   const { lastCycle, pause } = snap;
   if (lastCycle === null) return;
+  assert(
+    !(lastCycle.resolved && lastCycle.armed !== null),
+    "resolve-and-arm-never-same-cycle",
+    `resolved=${lastCycle.resolved} armed=${String(lastCycle.armed)}`,
+  );
   if (lastCycle.armed !== null) {
     assert(
       pause !== null && pause.reason === lastCycle.armed && pause.resolvedAt === null,
