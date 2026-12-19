@@ -182,6 +182,65 @@ describe("sendAndConfirmWithRebroadcast", () => {
     }
   });
 
+  it("never downgrades already-processed evidence to expired after blockhash expiry", async () => {
+    const clock = fakeClock();
+    const sendPort: TxLandingPort = {
+      // A previous copy is on chain, but the read pool has no history access.
+      send: failingSend("This transaction has already been processed"),
+      signatureStatus: async () => null,
+      blockHeight: async () => 101,
+      transaction: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      lastValidBlockHeight: 100,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    // Expiry is proven, but the send RPC saw the signature processed: a caller
+    // retrying `expired` would duplicate an entry/exit, so the outcome must
+    // stay unresolved.
+    expect(outcome.status).toBe("unknown");
+    if (outcome.status === "unknown") {
+      expect(outcome.blockHeight).toBe(101);
+      expect(outcome.lastError).toContain("already been processed");
+    }
+  });
+
+  it("keeps already-processed evidence from a rebroadcast attempt", async () => {
+    const clock = fakeClock();
+    let sends = 0;
+    let heights = 0;
+    const sendPort: TxLandingPort = {
+      send: async () => {
+        sends += 1;
+        if (sends === 1) return SIGNATURE;
+        throw new Error("already processed");
+      },
+      signatureStatus: async () => null,
+      // Still valid on the first loop read so a rebroadcast runs, then expired.
+      blockHeight: async () => {
+        heights += 1;
+        return heights === 1 ? 90 : 101;
+      },
+      transaction: async () => null,
+    };
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: BYTES,
+      signature: SIGNATURE,
+      sendPort,
+      lastValidBlockHeight: 100,
+      nowMs: clock.now,
+      sleep: clock.sleep,
+      maxWaitMs: 10_000,
+    });
+    expect(sends).toBeGreaterThanOrEqual(2);
+    expect(outcome.status).toBe("unknown");
+  });
+
   it("fails cleanly only after blockhash expiry and the authoritative final checks", async () => {
     const clock = fakeClock();
     let finalChecks = 0;

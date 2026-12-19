@@ -109,7 +109,10 @@ export interface RoutePoolSelection {
 
 function routeScore(share: PairRouteShare): number | null {
   if (share.effectiveFeeYieldPerDay === null) return null;
-  return share.effectiveFeeYieldPerDay * share.volumeShare;
+  const score = share.effectiveFeeYieldPerDay * share.volumeShare;
+  // A non-finite product (e.g. an overflowed yield × a zero volume share) is
+  // not a usable comparison fact; fail closed rather than let NaN displace.
+  return Number.isFinite(score) ? score : null;
 }
 
 function volumeLeader(shares: ReadonlyArray<PairRouteShare>): PairRouteShare | null {
@@ -160,9 +163,9 @@ export function selectRoutePool(pools: ReadonlyArray<PairRoutePool>): RoutePoolS
     for (const share of shares) {
       if (share.volumeShare >= leader.volumeShare) continue;
       const score = routeScore(share);
-      // A swap needs a KNOWN, strictly better score: an unknown leader yield
-      // is not a finite zero, and a finite zero yield stays displaceable.
-      if (score === null || score <= bestScore) continue;
+      // A swap needs a KNOWN, POSITIVELY better score: `score > bestScore`
+      // rejects NaN as well as equal/lower scores.
+      if (score === null || !(score > bestScore)) continue;
       best = share;
       bestScore = score;
     }

@@ -135,6 +135,55 @@ describe("parseRugCheckReport", () => {
     expect(r.dangerRiskCount).toBe(0);
     expect(r.tokenMetaMutable).toBeNull();
   });
+
+  it("keeps the derived insider share unknown when a holder entry is discarded", () => {
+    const withNullEntry = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [{ address: "A", pct: 10, insider: true }, null],
+    })!;
+    // The parseable holder alone would understate concentration; a discarded
+    // entry means the population is incomplete, so the share is unknown.
+    expect(withNullEntry.topHolders).toHaveLength(1);
+    expect(withNullEntry.top10HolderPct).toBe(10);
+    expect(withNullEntry.insiderPct).toBeNull();
+
+    const withUnusablePct = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", pct: 10, insider: true },
+        { address: "B", pct: "not-a-number", insider: false },
+      ],
+    })!;
+    expect(withUnusablePct.insiderPct).toBeNull();
+
+    const withMissingAddress = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", pct: 10, insider: true },
+        { address: "", pct: 5, insider: true },
+      ],
+    })!;
+    expect(withMissingAddress.insiderPct).toBeNull();
+  });
+
+  it("reports the derived insider share only for a fully classified population", () => {
+    const r = parseRugCheckReport({
+      mint: "abc",
+      topHolders: [
+        { address: "A", pct: 10, insider: true },
+        { address: "B", pct: 5, insider: false },
+        { address: "C", pct: 2, insider: true },
+      ],
+    })!;
+    expect(r.insiderPct).toBeCloseTo(12, 9);
+    // An explicit scalar keeps precedence even when the holder list is partial.
+    const explicit = parseRugCheckReport({
+      mint: "abc",
+      insiderPct: 42,
+      topHolders: [{ address: "A", pct: 10, insider: true }, null],
+    })!;
+    expect(explicit.insiderPct).toBe(42);
+  });
 });
 
 describe("getRugCheckReport", () => {

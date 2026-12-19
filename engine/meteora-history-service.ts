@@ -996,18 +996,22 @@ export function computeCapitalTimeMetrics(
   // Both returns divide by their OWN denominator population. An interval that
   // realizes exactly at the window start passes the inclusive realization
   // check but has zero in-window overlap (no capital-days), so its PnL must stay
-  // out of the return numerator even though `totalPnlUsd` still reports it.
-  const usdCapitalPnl = sumKnownPnl(
+  // out of the return numerator even though the totals still report it.
+  const hasActiveSpan = (interval: CapitalInterval): boolean =>
+    activeSpan(interval, window.windowStartMs, window.windowEndMs) !== null;
+  const usdCapitalPnl = sumKnownPnl(intervals, "pnlUsd", window, nowMs, hasActiveSpan);
+  // The SOL return's numerator must come from the SAME population as its
+  // denominator: an active in-window span AND a known entry SOL price. The
+  // active-span filter keeps a boundary-only realization out of the numerator
+  // (it supplied no SOL capital-days), while the price filter keeps an unpriced
+  // interval's SOL PnL from being divided by another's capital-days.
+  const solCapitalPnl = sumKnownPnl(
     intervals,
-    "pnlUsd",
+    "pnlSol",
     window,
     nowMs,
-    (interval) => activeSpan(interval, window.windowStartMs, window.windowEndMs) !== null,
+    (interval) => hasActiveSpan(interval) && hasSolCapital(interval),
   );
-  // The SOL return's numerator must come from the SAME population as its
-  // denominator (intervals with a known entry SOL price); otherwise an
-  // unpriced interval's SOL PnL would be divided by another's capital-days.
-  const solCapitalPnl = sumKnownPnl(intervals, "pnlSol", window, nowMs, hasSolCapital);
   return {
     windowStartMs: window.windowStartMs,
     windowEndMs: window.windowEndMs,

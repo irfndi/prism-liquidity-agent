@@ -190,30 +190,53 @@ function parseRugCheckRisks<T>(raw: T): RugCheckRisk[] {
   return risks;
 }
 
-/** Parse the raw `topHolders` array; entries without a usable address or pct
- *  are skipped (the top10HolderPct sum only counts parseable holders). */
-function parseRugCheckTopHolders<T>(raw: T): RugCheckTopHolder[] {
-  const topHolders: RugCheckTopHolder[] = [];
-  if (!Array.isArray(raw)) return topHolders;
+interface ParsedTopHolders {
+  readonly holders: RugCheckTopHolder[];
+  /** False when ANY raw entry could not be parsed into a holder. */
+  readonly complete: boolean;
+}
+
+/** Parse the raw `topHolders` array. Entries without a usable address or pct
+ *  are skipped (the top10HolderPct sum only counts parseable holders), but the
+ *  loss is recorded so derived attribution signals can stay unknown. */
+function parseRugCheckTopHolders<T>(raw: T): ParsedTopHolders {
+  const holders: RugCheckTopHolder[] = [];
+  if (!Array.isArray(raw)) return { holders, complete: true };
+  let complete = true;
   for (const holder of raw) {
-    if (!isNonNullObject(holder)) continue;
+    if (!isNonNullObject(holder)) {
+      complete = false;
+      continue;
+    }
     // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
     const h = holder as RawHolder;
     const address = readString(h.address);
-    if (address === null || address.length === 0) continue;
+    if (address === null || address.length === 0) {
+      complete = false;
+      continue;
+    }
     const pct = readFiniteNumber(h.pct);
-    if (pct === null) continue;
-    topHolders.push({
+    if (pct === null) {
+      complete = false;
+      continue;
+    }
+    holders.push({
       address,
       owner: readString(h.owner),
       pct,
       insider: readBoolean(h.insider),
     });
   }
-  return topHolders;
+  return { holders, complete };
 }
 
-function sumInsiderPct(holders: ReadonlyArray<RugCheckTopHolder>): number | null {
+function sumInsiderPct(
+  holders: ReadonlyArray<RugCheckTopHolder>,
+  complete: boolean,
+): number | null {
+  // A discarded holder may also be an insider: a partial population cannot
+  // bound concentration, so the derived share stays unknown.
+  if (!complete) return null;
   if (holders.length === 0) return null;
   let insiderPct = 0;
   for (const holder of holders) {
@@ -270,12 +293,15 @@ function parseExtendedFields(
   report: RawRugCheckReport,
   risks: ReadonlyArray<RugCheckRisk>,
   topHolders: ReadonlyArray<RugCheckTopHolder>,
+  topHoldersComplete: boolean,
 ): RugCheckExtendedFields {
   return {
     totalLpProviders: readFirstFinite(report.totalLPProviders, report.totalLpProviders),
     marketLiquidityUsd: readFirstFinite(report.totalMarketLiquidity, report.totalStableLiquidity),
     lowLpProviderRisk: parseLowLpProviderRisk(report.lowLpProviderRisk, risks),
-    insiderPct: readFirstFinite(report.insiderPct) ?? sumInsiderPct(topHolders),
+    // An explicit scalar always wins; the derived share is only computed from a
+    // fully parsed holder list.
+    insiderPct: readFirstFinite(report.insiderPct) ?? sumInsiderPct(topHolders, topHoldersComplete),
     singleOwnerPct:
       readFirstFinite(report.singleOwnerPct, report.ownerPercentage) ??
       singleOwnerClusterPct(topHolders),
@@ -304,7 +330,8 @@ export function parseRugCheckReport<T>(raw: T): RugCheckReport | null {
     : null;
 
   const risks = parseRugCheckRisks(report.risks);
-  const topHolders = parseRugCheckTopHolders(report.topHolders);
+  const parsedHolders = parseRugCheckTopHolders(report.topHolders);
+  const topHolders = parsedHolders.holders;
   const top10HolderPct =
     topHolders.length > 0 ? topHolders.slice(0, 10).reduce((sum, h) => sum + h.pct, 0) : null;
 
@@ -320,7 +347,7 @@ export function parseRugCheckReport<T>(raw: T): RugCheckReport | null {
     risks,
     top10HolderPct,
     dangerRiskCount: risks.filter((r) => r.level === "danger").length,
-    ...parseExtendedFields(report, risks, topHolders),
+    ...parseExtendedFields(report, risks, topHolders, parsedHolders.complete),
   };
 }
 

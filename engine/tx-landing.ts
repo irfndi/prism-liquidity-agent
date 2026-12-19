@@ -23,10 +23,14 @@ import type { JsonValue } from "./types.js";
  * - the final status/transaction check always runs before any non-landed
  *   outcome is returned;
  * - `expired` is reserved for a PROVEN blockhash expiry (a finite block height
- *   observed above `lastValidBlockHeight`). When the wait ceiling is reached
- *   with no proof of expiry (missing/unreadable height, or still within
- *   validity), the outcome is `unknown` — the transaction may still land, so a
- *   caller must never submit a replacement on it.
+ *   observed above `lastValidBlockHeight`) AND proven non-execution. When the
+ *   wait ceiling is reached with no proof of expiry (missing/unreadable height,
+ *   or still within validity), the outcome is `unknown` — the transaction may
+ *   still land, so a caller must never submit a replacement on it;
+ * - an already-processed send reply is durable evidence a copy exists on chain.
+ *   If the read ports cannot see it (e.g. no transaction-history access), the
+ *   outcome stays `unknown` after expiry — never `expired` — because a retry on
+ *   `expired` would duplicate the entry/exit.
  *
  * The RPC port is function-shaped so callers can wire `Connection` methods
  * (dedicated send RPC + read-pool fallback) without this module importing
@@ -415,6 +419,7 @@ async function finalAuthoritativeCheck(
   sendAttempts: number,
   elapsed: () => number,
   expiredObserved: boolean,
+  alreadyProcessed: boolean,
 ): Promise<FinalCheck> {
   // Probe expiry FIRST so the authoritative reads below happen after an
   // observed expiry: a tx that landed just before expiry must never be
@@ -438,7 +443,11 @@ async function finalAuthoritativeCheck(
   }
   // `expired` additionally requires a completed negative status read; a failed
   // status read cannot prove the transaction did not execute before expiry.
-  const conclusive = status.kind === "not_found" && transaction.kind !== "unavailable";
+  // And it requires no already-processed send evidence: a read port without
+  // transaction-history access may simply be blind to a copy the send RPC saw
+  // execute, so that signature stays UNRESOLVED (never re-submittable).
+  const conclusive =
+    !alreadyProcessed && status.kind === "not_found" && transaction.kind !== "unavailable";
   return { outcome: null, blockHeight: probe.height, expired: conclusive };
 }
 
@@ -488,11 +497,14 @@ export async function sendAndConfirmWithRebroadcast(
   let sendAttempts = 0;
   let lastError: string | null = null;
   let expiredObserved = false;
+  /** Durable "a copy exists on chain" evidence from any send attempt. */
+  let alreadyProcessedEvidence = false;
   const sendOptions = landingSendOptions(params);
 
   const first = await sendOnce(params, sendOptions);
   sendAttempts += first.attempts;
   lastError = first.lastError;
+  alreadyProcessedEvidence = first.alreadyProcessed;
   let nextRebroadcastAt = startedAt + rebroadcastMs;
 
   const elapsed = (): number => Math.max(0, now() - startedAt);
@@ -513,6 +525,7 @@ export async function sendAndConfirmWithRebroadcast(
       const retry = await sendOnce(params, sendOptions);
       sendAttempts += retry.attempts;
       lastError = retry.lastError ?? lastError;
+      alreadyProcessedEvidence = alreadyProcessedEvidence || retry.alreadyProcessed;
       nextRebroadcastAt = now() + rebroadcastMs;
     }
   }
@@ -523,6 +536,7 @@ export async function sendAndConfirmWithRebroadcast(
     sendAttempts,
     elapsed,
     expiredObserved,
+    alreadyProcessedEvidence,
   );
   if (final.outcome !== null) return final.outcome;
   if (final.expired) {

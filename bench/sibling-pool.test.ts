@@ -111,6 +111,18 @@ describe("selectRoutePool", () => {
     expect(selection.reason).toBe("no usable pools");
   });
 
+  it("never displaces the leader with a non-finite score from a degenerate pool", () => {
+    // Tiny TVL makes the sibling's fee yield overflow to Infinity; zero volume
+    // then makes yield × share NaN. A NaN comparison must not win the route.
+    const leader = pool(HELD, 100, 800, 1);
+    const degenerate = pool(SIBLING, 1e-308, 0, 100);
+    const selection = selectRoutePool([leader, degenerate]);
+    expect(selection.selected?.address).toBe(HELD);
+    expect(selection.leader?.address).toBe(HELD);
+    expect(selection.swapped).toBe(false);
+    expect(selection.reason).not.toContain("NaN");
+  });
+
   it("never displaces a volume leader whose own fee yield is unknown", () => {
     const leader = pool(HELD, 100, 800, Number.NaN); // unknown fees → unknown yield
     const cheaper = pool(SIBLING, 100, 200, 1); // known yield

@@ -539,6 +539,39 @@ describe("computeCapitalTimeMetrics", () => {
     expect(metrics.returnOnCapitalDaysPct).toBeNull();
   });
 
+  it("keeps the SOL return numerator on the SOL capital-days population", () => {
+    const intervals: CapitalInterval[] = [
+      // Realizes exactly AT the window start with a known SOL price: inside the
+      // inclusive window check but with zero overlap, so it supplies no SOL
+      // capital-days and must not inflate the SOL return.
+      {
+        depositedUsd: 100,
+        openedAtMs: -DAY_MS,
+        closedAtMs: 2 * DAY_MS,
+        pnlSol: 5,
+        entrySolPriceUsd: 100,
+      },
+      {
+        depositedUsd: 100,
+        openedAtMs: 2 * DAY_MS,
+        closedAtMs: 3 * DAY_MS,
+        pnlSol: 0,
+        entrySolPriceUsd: 100,
+      },
+    ];
+    const metrics = computeCapitalTimeMetrics(intervals, {
+      nowMs: 4 * DAY_MS,
+      windowStartMs: 2 * DAY_MS,
+      windowEndMs: 3 * DAY_MS,
+    });
+    expect(metrics.capitalDaysSol).toBeCloseTo(1, 9);
+    // The in-window SOL total still reports the boundary realization...
+    expect(metrics.totalPnlSol).toBe(5);
+    // ...but the SOL return only divides PnL by the population that supplied
+    // the SOL capital-days, mirroring the USD return.
+    expect(metrics.returnOnCapitalDaysPctSol).toBe(0);
+  });
+
   it("keeps the SOL return numerator and denominator on the same population", () => {
     const metrics = computeCapitalTimeMetrics(
       [

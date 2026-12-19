@@ -16,11 +16,14 @@ Add pure execution, profitability, safety, and portfolio-analytics modules:
   keyed on the same canonical account set the request prices.
 - `engine/tx-landing.ts` broadcasts signed bytes with `maxRetries: 0`,
   rebroadcasts until the configured wall-clock ceiling or blockhash expiry,
-  treats "already processed" as a send hint (the status/transaction reads still
-  prove the outcome), and probes block height BEFORE the authoritative
-  status/`getTransaction` reads. `expired` is returned only when expiry is
-  proven and a completed status read found nothing; an unresolved transaction
-  returns `unknown` (never `expired`), so callers must not replace it.
+  treats "already processed" as durable landing evidence (the status/transaction
+  reads still prove the outcome, and the hint keeps an already-processed
+  signature out of `expired` when the read pool is blind to it), and probes
+  block height BEFORE the authoritative status/`getTransaction` reads. `expired`
+  is returned only when expiry is proven, non-execution is proven by a completed
+  status read, and no send attempt saw the signature processed; every other
+  unresolved transaction returns `unknown` (never `expired`), so callers must
+  not replace it.
 - `engine/sibling-pool.ts` computes pair route shares, selects the dominant
   route pool, and confirms a lower-fee sibling vampire across ticks, always
   computing shares over the full observed pair so a dominant third pool cannot
