@@ -394,3 +394,125 @@ describe("stale-read guard (program loop, live mode)", () => {
     ).toHaveLength(0);
   }, 15_000);
 });
+
+// ─── Paper mark provenance (cached pool inputs) ──────────────────────────────
+
+const PAPER_POOL = "PaperCachedPricePool1111111111111111111111111";
+const PAPER_POS_ID = "paper-cached-price-pos";
+const ENTRY_PRICE_USD = 100;
+// CLMM mark on the 4980-5020 range (binStep 10) at this price: $502.51 on a
+// $1,000 deposit — a ~50% loss, far past a 20% cap.
+const CRASHED_PRICE_USD = 50;
+
+/** Live pool-read behaviour the scenario flips between phases. */
+interface PoolReadFeed {
+  mode: "fail" | "fresh";
+  price: number;
+}
+
+/**
+ * CodeRabbit #4984937257: `refreshPositionValue` stamped
+ * `valueMarkKnown = true` on EVERY paper position, but a paper mark is priced
+ * from `pool.currentPrice` — which the degraded exit context may source from
+ * `lastKnownPoolStates` or a DB snapshot. The loss-cap and trailing-stop
+ * guards could then fire a real EXIT off a cached price (an old crash print
+ * while the market had already recovered). A paper mark reports known ONLY
+ * when the pool inputs came from a fresh read.
+ */
+describe("paper mark provenance (cached pool inputs)", () => {
+  it("suppresses mark-based exits on a cached pool price, then exits on a fresh crash", async () => {
+    const now = Date.now();
+    // Every live read fails in phase 1: the only pool state left is the stale
+    // snapshot seeded below (a crash print from before the recovery).
+    const feed: PoolReadFeed = { mode: "fail", price: ENTRY_PRICE_USD };
+    const adapter = makeAdapter(
+      {},
+      {
+        getPoolState: () => {
+          if (feed.mode === "fail") return Effect.fail(new Error("rpc down"));
+          return Effect.succeed(
+            makePool({ address: PAPER_POOL, currentPrice: feed.price, timestamp: Date.now() }),
+          );
+        },
+      },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      configOverrides: {
+        watchlistPools: [PAPER_POOL],
+        scanIntervalMs: 300,
+        paperTrading: true,
+        maxPositionLossPct: 0.2,
+        trailingStopConfirmCycles: 1,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.saveSnapshot({
+        poolAddress: PAPER_POOL,
+        timestamp: now - 60_000,
+        activeBinId: 5000,
+        tvlUsd: 100_000,
+        volume24hUsd: 30_000,
+        fees24hUsd: 300,
+        apr: 30,
+        currentPrice: CRASHED_PRICE_USD,
+        binStep: 10,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+        statsSource: "datapi",
+      });
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: PAPER_POOL,
+          positionId: PAPER_POS_ID,
+          positionPubKey: null,
+          timestamp: now - 3_600_000,
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+          entryPriceUsd: ENTRY_PRICE_USD,
+          entryAmountXUsd: 500,
+          entryAmountYUsd: 500,
+        }),
+      );
+      const audit = yield* AuditService;
+      const markExits = (rows: ReadonlyArray<StaleRow>) =>
+        rows.filter(
+          (r) =>
+            r.action === "EXIT" &&
+            (r.reasoning.includes("[position-loss-cap]") ||
+              r.reasoning.includes("[trailing-stop]")),
+        );
+      // Phase 1 — every live pool read fails, so the degraded exit context
+      // reuses the stale crash snapshot.
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
+      const afterCached = asOwner<ReadonlyArray<StaleRow>>(yield* audit.getRecentDecisions(200));
+      expect(
+        markExits(afterCached).map((r) => r.reasoning),
+        "a cached pool price must not fire a mark-based EXIT",
+      ).toEqual([]);
+      // Phase 2 — the market recovered and reads succeed again: the paper mark
+      // reprices to the anchor, so the stale crash must not have exited either.
+      feed.mode = "fresh";
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
+      const afterRecovery = asOwner<ReadonlyArray<StaleRow>>(yield* audit.getRecentDecisions(200));
+      expect(
+        markExits(afterRecovery).map((r) => r.reasoning),
+        "a recovered fresh read must not inherit the cached crash",
+      ).toEqual([]);
+      // Phase 3 — a CURRENT crash print: the freshness guard delays mark-based
+      // exits, it never disables them.
+      feed.price = CRASHED_PRICE_USD;
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 5_000 });
+      return asOwner<ReadonlyArray<StaleRow>>(yield* audit.getRecentDecisions(200));
+    });
+    const rows = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<StaleRow>, Error, never>>(Effect.provide(test, layer)),
+    );
+    expect(
+      rows.some((r) => r.action === "EXIT" && r.reasoning.includes("[position-loss-cap]")),
+      "a fresh crash print must still fire the loss cap",
+    ).toBe(true);
+  }, 30_000);
+});

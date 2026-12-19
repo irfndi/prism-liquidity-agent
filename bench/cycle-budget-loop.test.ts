@@ -21,6 +21,7 @@ import type { PoolSnapshot } from "../engine/types.js";
 import {
   makeAdapter,
   makeBinArray,
+  makeDatapiStats,
   makePosition,
   makePool,
   makeTestLayer,
@@ -62,6 +63,7 @@ function previousSnapshot(poolAddress: string): PoolSnapshot {
     binStep: 10,
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
+    statsSource: "datapi",
     binArray: makeBinArray(),
   };
 }
@@ -100,6 +102,19 @@ describe("SCAN_CYCLE_BUDGET_MS program loop integration", () => {
     };
     const layer = makeTestLayer({
       adapter,
+      datapi: {
+        getPoolData: (addr: string) =>
+          addr === HELD_POOL
+            ? Effect.succeed(
+                makeDatapiStats({
+                  address: addr,
+                  tvlUsd: 60_000,
+                  volume24hUsd: 30_000,
+                  fees24hUsd: 300,
+                }),
+              )
+            : Effect.succeed(null),
+      },
       configOverrides: {
         watchlistPools: [NEW_POOL_A, NEW_POOL_B],
         tvlDropExitPct: 0.3,

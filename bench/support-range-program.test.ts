@@ -181,6 +181,7 @@ interface PositionEventRow {
 interface CycleResult {
   readonly decisions: ReadonlyArray<DecisionRow>;
   readonly positions: ReadonlyArray<PositionRecord>;
+  readonly closedPositions: ReadonlyArray<PositionRecord>;
   readonly supportRangeMetaByPosition: Readonly<Record<string, string | null>>;
   readonly positionEvents: ReadonlyArray<PositionEventRow>;
 }
@@ -191,11 +192,12 @@ function runCycle(opts: {
   readonly config?: Partial<AppConfig>;
   readonly seed?: (db: Effect.Success<typeof DbService>) => Effect.Effect<void, Error>;
   readonly poolOverrides?: Partial<ReturnType<typeof makePool>>;
+  readonly adapter?: ReturnType<typeof makeAdapter>;
   readonly wrapDb?: (base: DbApi) => Partial<DbApi>;
 }): Promise<CycleResult> {
   const restore = mockGeckoDaily(opts.bars, opts.meta === undefined ? undefined : opts.meta);
   const layer = makeTestLayer({
-    adapter: makeAdapter({ [POOL]: supportPool(opts.poolOverrides) }),
+    adapter: opts.adapter ?? makeAdapter({ [POOL]: supportPool(opts.poolOverrides) }),
     datapi: supportDatapi(),
     configOverrides: { ...BASE_CONFIG, ...opts.config },
     ...(opts.wrapDb !== undefined ? { wrapDb: opts.wrapDb } : undefined),
@@ -207,6 +209,7 @@ function runCycle(opts: {
     const audit = yield* AuditService;
     const decisions = yield* audit.getRecentDecisions(200);
     const positions = yield* db.getAllPositions();
+    const closedPositions = yield* db.getClosedPositions();
     const supportRangeMetaByPosition: Record<string, string | null> = {};
     for (const pos of positions) {
       supportRangeMetaByPosition[pos.positionId] = yield* db
@@ -214,7 +217,13 @@ function runCycle(opts: {
         .pipe(Effect.catch(() => Effect.succeed(null)));
     }
     const positionEvents = yield* db.getPositionEvents(POOL, 50);
-    return { decisions, positions, supportRangeMetaByPosition, positionEvents };
+    return {
+      decisions,
+      positions,
+      closedPositions,
+      supportRangeMetaByPosition,
+      positionEvents,
+    };
   });
   setGeckoRequestIntervalMsForTest(0);
   return Effect.runPromise(
@@ -450,6 +459,115 @@ describe("support-range program E2E (paper cycle config gating)", () => {
         (d) => d.poolAddress === POOL && d.reasoning.includes("[support-range"),
       ),
     ).toBe(false);
+  });
+
+  it("keeps the age-based timebox active during a pool-read outage", async () => {
+    resetGeckoOhlcvCache();
+    const expected = supportExpectedPlan();
+    const entryMeta = buildSupportRangeEntryMeta(expected, POOL_PRICE, 1_000);
+    const seeded = makePosition({
+      positionId: "paper-support-range-timebox-outage",
+      poolAddress: POOL,
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      lowerBinId: expected.lowerBinId,
+      upperBinId: expected.upperBinId,
+      entryPriceUsd: 190,
+      entryAmountXUsd: 50,
+      entryAmountYUsd: 50,
+      timestamp: Date.now() - 2 * 3_600_000,
+      activeBinId: ACTIVE_BIN,
+    });
+    let latestSnapshotCalls = 0;
+    const out = await runCycle({
+      bars: SUPPORT_FOUND_BARS,
+      adapter: makeAdapter(
+        {},
+        {
+          // Every live pool read fails: the degraded context may only fall
+          // back to the cached snapshot below.
+          getPoolState: () => Effect.fail(new Error("rpc down")),
+        },
+      ),
+      wrapDb: (base) => ({
+        getLatestLightSnapshot: (poolAddress: string) => {
+          latestSnapshotCalls += 1;
+          return base.getLatestLightSnapshot!(poolAddress);
+        },
+      }),
+      config: {
+        supportRangeEnabled: true,
+        supportRangeMaxHoldMs: 3_600_000,
+        maxPositionLossPct: 0,
+        trailingStopPct: 0.99,
+      },
+      seed: (db) =>
+        Effect.gen(function* () {
+          yield* db.saveSnapshot({
+            poolAddress: POOL,
+            timestamp: Date.now() - 60_000,
+            activeBinId: ACTIVE_BIN,
+            tvlUsd: 200_000,
+            volume24hUsd: 800_000,
+            fees24hUsd: 15_000,
+            apr: 30,
+            // A cached crash print: if the stale price voted, support
+            // invalidation would fire. It must not.
+            currentPrice: 1,
+            binStep: BIN_STEP,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "USDC",
+            binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: ACTIVE_BIN },
+            statsSource: "datapi",
+          });
+          yield* db.savePosition(seeded);
+          yield* db.setMetadata(
+            supportRangeMetaKey(seeded.positionId),
+            serializeSupportRangeEntryMeta(entryMeta),
+          );
+        }),
+    });
+    const exits = out.decisions.filter(
+      (decision) => decision.poolAddress === POOL && decision.action === "EXIT",
+    );
+    expect(exits.length, JSON.stringify(out.decisions)).toBeGreaterThan(0);
+    expect(exits.some((decision) => decision.reasoning.includes("[support-range-timebox]"))).toBe(
+      true,
+    );
+    expect(
+      exits.some((decision) => decision.reasoning.includes("[support-range-invalidation]")),
+    ).toBe(false);
+    // The degraded fallback reads ONE latest scalar snapshot row, not the
+    // pool's full history.
+    expect(latestSnapshotCalls).toBeGreaterThan(0);
+
+    // The stale mark must not settle the paper close: the timebox settles at
+    // cost basis, records no cached price, and cannot book the crash print's
+    // fake loss.
+    const exitEvent = out.positionEvents.find(
+      (event) => event.event === "EXIT" && event.positionId === seeded.positionId,
+    );
+    expect(exitEvent, JSON.stringify(out.positionEvents)).toBeDefined();
+    expect(exitEvent!.price).toBeNull();
+    expect(exitEvent!.valueUsd).toBe(100);
+    // SAFETY: the EXIT event is written by executePaperExit with this metadata
+    // shape; fields are read optionally so a missing key fails the assertion.
+    const exitMeta = JSON.parse(exitEvent!.metadata ?? "{}") as {
+      markInvalid?: boolean;
+      settlementMarkSource?: string;
+      realizedPnlUsd?: number;
+    };
+    expect(exitMeta.markInvalid).toBe(true);
+    expect(exitMeta.settlementMarkSource).toBe("cost-basis");
+    // No guessed market move: only modeled costs may reduce the close.
+    expect(exitMeta.realizedPnlUsd ?? 0).toBeGreaterThan(-10);
+    // The closed ledger row must carry the same cost-basis settlement mark,
+    // not the cached crash print the earlier refresh persisted.
+    const closed = out.closedPositions.find(
+      (position) => position.positionId === seeded.positionId,
+    );
+    expect(closed, JSON.stringify(out.closedPositions)).toBeDefined();
+    expect(closed!.currentValueUsd).toBe(100);
   });
 
   it.each([0, Number.NaN])(

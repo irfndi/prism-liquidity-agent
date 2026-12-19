@@ -212,7 +212,9 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
   }
 
   it("(iii) held position in a pool whose TVL dropped > TVL_DROP_EXIT_PCT exits", async () => {
-    const layer = makeTestLayer();
+    const layer = makeTestLayer(makeAdapter(), {
+      getPoolData: () => Effect.succeed(datapiStats(60_000)),
+    });
     const previousSnapshot: PoolSnapshot = {
       poolAddress: POOL,
       timestamp: Date.now() - 600_000,
@@ -225,6 +227,7 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       binStep: 10,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     };
 
@@ -276,6 +279,7 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       binStep: 10,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     };
   }
@@ -365,5 +369,46 @@ describe("evaluatePool TVL-drop EXIT (integration)", () => {
       "fresh on-chain TVL (100k) contradicts the Data API drop",
     ).toBe(false);
     expect(getPoolStateCalls).toBe(1);
+  }, 15_000);
+
+  it("still evaluates deterministic loss-cap EXITs when the entry-gate bin-array fetch fails", async () => {
+    const adapter: AdapterApi = {
+      ...makeAdapter(),
+      getBinArray: () => Effect.fail(new Error("bin array RPC 503")),
+      getPositionValueUsd: () => Effect.succeed(100),
+    };
+    const layer = makeTestLayer(adapter);
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: POOL,
+          positionPubKey: "live-position-pubkey",
+          lowerBinId: 4980,
+          upperBinId: 5020,
+          depositedUsd: 1_000,
+          currentValueUsd: 1_000,
+          entryPriceUsd: 150,
+          entryAmountXUsd: 1_000,
+          entryAmountYUsd: 0,
+        }),
+      );
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<{ action: string; reasoning: string }>, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+    expect(
+      decisions.some((d) => d.action === "EXIT" && d.reasoning.includes("[position-loss-cap]")),
+      `expected a deterministic loss-cap EXIT during gate failure, got: ${JSON.stringify(decisions.map((d) => `${d.action}: ${d.reasoning}`))}`,
+    ).toBe(true);
+    expect(
+      decisions.some((d) => d.action === "ENTER" || d.action === "REBALANCE"),
+      "degraded gate context must not enter or rebalance",
+    ).toBe(false);
   }, 15_000);
 });

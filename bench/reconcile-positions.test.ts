@@ -824,6 +824,169 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
+  it("persists the chain-absent tombstone before the close clears the pending marker", () => {
+    const dbLayer = DbLive(":memory:");
+
+    run(
+      Effect.gen(function* () {
+        const base = yield* DbService;
+        const stale = {
+          ...makePosition("pool1", "stale-pubkey"),
+          closePendingVerificationAt: Date.now(),
+        };
+        yield* base.savePosition(stale);
+        yield* base.markClosePendingVerification("stale-pubkey", stale.closePendingVerificationAt);
+        const order: string[] = [];
+        const db = {
+          ...base,
+          setMetadata: (key: string, value: string) =>
+            Effect.gen(function* () {
+              if (key.startsWith("chain_absent_pubkey:")) order.push("tombstone");
+              yield* base.setMetadata(key, value);
+            }),
+          closePosition: (positionId: string, usd: number | null, sol?: number | null) =>
+            Effect.gen(function* () {
+              order.push("close");
+              yield* base.closePosition(positionId, usd, sol);
+            }),
+        };
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC 429")),
+          // The Data API lags and still lists nothing new; the pending row is
+          // resolved by the direct absence probe.
+          getWalletPositionsFromDatapi: () => Effect.succeed([]),
+          getPositionAccountExists: () => Effect.succeed(false),
+        });
+        const memory = makeMockMemory();
+        const trackedPositions = new Map<string, PositionRecord>([["stale-pubkey", stale]]);
+
+        const result = yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+
+        expect(result.succeeded).toBe(true);
+        expect(order).toEqual(["tombstone", "close"]);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+        const tombstone = yield* base.getMetadata("chain_absent_pubkey:stale-pubkey");
+        expect(tombstone).not.toBeNull();
+      }),
+      dbLayer,
+    );
+  });
+
+  it("never re-adopts a Data API row its own direct probe proved absent", () => {
+    const dbLayer = DbLive(":memory:");
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const stale = {
+          ...makePosition("pool1", "stale-pubkey"),
+          closePendingVerificationAt: Date.now(),
+        };
+        yield* db.savePosition(stale);
+        yield* db.markClosePendingVerification("stale-pubkey", stale.closePendingVerificationAt);
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC 429")),
+          // The Data API still lists the pending row that the direct probe
+          // disproves below (the feed lags); adoption must ignore it.
+          getWalletPositionsFromDatapi: () =>
+            Effect.succeed([
+              {
+                poolAddress: "pool1",
+                positionPubKey: "stale-pubkey",
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPositionAccountExists: () => Effect.succeed(false),
+          getPoolState: () =>
+            Effect.succeed({
+              address: "pool1",
+              tokenX: "SOL",
+              tokenY: "USDC",
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+              apr: 60,
+              activeBinId: 5000,
+              binStep: 10,
+              currentPrice: 150,
+              timestamp: Date.now(),
+            }),
+        });
+        const memory = makeMockMemory();
+        const trackedPositions = new Map<string, PositionRecord>([["stale-pubkey", stale]]);
+
+        const result = yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+
+        expect(result.succeeded).toBe(true);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+        const all = yield* db.getAllPositions();
+        expect(all.some((position) => position.positionPubKey === "stale-pubkey")).toBe(false);
+
+        // Next reconcile pass: the pending marker is gone, but the Data API
+        // still lists the same stale row. Absence evidence must outlive the
+        // pass that proved it — otherwise the stale row reopens the ledger
+        // with a zero basis.
+        const second = yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+        expect(second.succeeded).toBe(true);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+        const afterSecond = yield* db.getAllPositions();
+        expect(afterSecond.some((position) => position.positionPubKey === "stale-pubkey")).toBe(
+          false,
+        );
+
+        // Both feeds failing keeps the tombstone in place.
+        const bothFail = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC 429")),
+          getWalletPositionsFromDatapi: () => Effect.fail(new Error("Data API 503")),
+          getPositionAccountExists: () => Effect.succeed(false),
+        });
+        const failed = yield* reconcilePositions(bothFail, db, memory, trackedPositions, ["pool1"]);
+        expect(failed.succeeded).toBe(false);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+
+        // A FRESH chain read showing the pubkey present is the only evidence
+        // that clears the tombstone and allows re-adoption.
+        const chainPresent = makeMockAdapter({
+          getAllWalletPositions: () =>
+            Effect.succeed([
+              {
+                poolAddress: "pool1",
+                positionPubKey: "stale-pubkey",
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPositionAccountExists: () => Effect.succeed(true),
+          getPoolState: () =>
+            Effect.succeed({
+              address: "pool1",
+              tokenX: "SOL",
+              tokenY: "USDC",
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+              apr: 60,
+              activeBinId: 5000,
+              binStep: 10,
+              currentPrice: 150,
+              timestamp: Date.now(),
+            }),
+        });
+        const readmitted = yield* reconcilePositions(chainPresent, db, memory, trackedPositions, [
+          "pool1",
+        ]);
+        expect(readmitted.succeeded).toBe(true);
+        expect(trackedPositions.has("stale-pubkey")).toBe(true);
+      }),
+      dbLayer,
+    );
+  });
+
   it("never removes a tracked position when the Data API omits it (add-only)", () => {
     const dbLayer = DbLive(":memory:");
 

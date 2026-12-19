@@ -283,6 +283,25 @@ export function hasMeasuredVolume(metrics: Pick<PoolMetrics, "provenance">): boo
 }
 
 /**
+ * Two observations are source-compatible for TVL velocity / drain detection
+ * only when both come from the SAME measured provider (datapi or
+ * geckoterminal). A source switch or a heuristic/undefined legacy snapshot is
+ * never comparable — a methodology change or fetch-failure zero must not read
+ * as a -100% rug drop.
+ */
+export function hasCompatibleMeasuredStatsSource(
+  current: StatsSource | undefined,
+  reference: StatsSource | undefined,
+): boolean {
+  return (
+    current !== undefined &&
+    reference !== undefined &&
+    current === reference &&
+    isMeasuredStatsSource(current)
+  );
+}
+
+/**
  * Restore `provenance` on metrics persisted before the provenance field
  * existed (audit-trail JSON rows carry the old boolean pair instead).
  * Derives the tag from those booleans with the same semantics computeMetrics

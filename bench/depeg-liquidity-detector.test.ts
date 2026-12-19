@@ -23,6 +23,7 @@ const pool: PoolState = {
   binStep: 10,
   currentPrice: 0.97,
   timestamp: 3,
+  statsSource: "datapi",
 };
 const snapshot = (tvlUsd: number, volume24hUsd: number): PoolSnapshot => ({
   poolAddress: "pool",
@@ -36,6 +37,7 @@ const snapshot = (tvlUsd: number, volume24hUsd: number): PoolSnapshot => ({
   binStep: 10,
   tokenXSymbol: "USDC",
   tokenYSymbol: "USDT",
+  statsSource: "datapi",
   binArray: { lowerBinId: 0, upperBinId: 1, bins: [], activeBinId: 1 },
 });
 
@@ -49,6 +51,16 @@ describe("W15 depeg and liquidity signals", () => {
     const result = detectDepegAndLiquidityDrain({ ...pool, tokenX: "UNKNOWN" }, [], config);
     expect(result.depeg).toBeNull();
     expect(result.liquidityDrain).toBeNull();
+  });
+
+  it("counts a measured zero current volume as a full drain", () => {
+    const result = detectDepegAndLiquidityDrain(
+      { ...pool, currentPrice: 1, tvlUsd: 800, volume24hUsd: 0 },
+      [snapshot(1000, 1000), snapshot(1000, 1000)],
+      { ...config, liquidityDrainPct: 0.1, liquidityDrainLookbackSnapshots: 2 },
+    );
+    expect(result.liquidityDrain).not.toBeNull();
+    expect(result.liquidityDrain?.volumePct).toBe(-1);
   });
 
   it("detects a drain only with sufficient TVL and volume history", () => {

@@ -31,7 +31,6 @@ import {
 import {
   normalizeHeliusUrl,
   normalizeHeliusUrlList,
-  maskHeliusUrl,
   parseRpcPoolUrls,
   resolveRpcFallbackUrl,
   isSolanaLabsPublicRpcUrl,
@@ -44,6 +43,12 @@ import {
   ConfigLive,
   type AppConfig,
 } from "../engine/config-service.js";
+import {
+  RPC_SECRET_ENV_KEYS,
+  rpcUrlContainsSecret,
+  redactConfiguredSecrets,
+  redactRpcText,
+} from "../engine/rpc-url.js";
 import { DB_CONFIG_KEYS } from "../engine/db-config.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../engine/entry-sizing.js";
@@ -129,11 +134,28 @@ interface RpcEnv {
 }
 
 function readRpcEnv(): RpcEnv {
+  const fallbackParts = [
+    process.env.SOLANA_RPC_FALLBACK_URL?.trim() ?? "",
+    process.env.SOLANA_RPC_FALLBACK_URLS?.trim() ?? "",
+  ].filter((part) => part !== "");
   return {
     primary: process.env.SOLANA_RPC_URL?.trim() ?? "",
     helius: process.env.HELIUS_API_KEY?.trim() ?? "",
-    fallback: process.env.SOLANA_RPC_FALLBACK_URL?.trim() ?? "",
+    fallback: fallbackParts.join(","),
   };
+}
+
+const BARE_SECRET_ASSIGNMENT_RE =
+  /\b(api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret)\s*=\s*[^\s,;"']+/gi;
+
+function redactDoctorText(text: string): string {
+  // Exact configured URLs first (URL normalization lowercases hosts), then
+  // URL-shape masking, then bare provider assignments such as
+  // `invalid api-key=DEMO` that carry no URL for the parser to see.
+  return redactRpcText(redactConfiguredSecrets(text, RPC_SECRET_ENV_KEYS)).replace(
+    BARE_SECRET_ASSIGNMENT_RE,
+    "$1=***",
+  );
 }
 
 export function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {
@@ -282,13 +304,13 @@ async function readHealthPayload(
     return {
       ok: false,
       status,
-      error: maskHeliusUrl(
+      error: redactDoctorText(
         `Invalid JSON response: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
       ),
     };
   }
   if (json.error) {
-    return { ok: false, status, error: maskHeliusUrl(json.error.message ?? "RPC error") };
+    return { ok: false, status, error: redactDoctorText(json.error.message ?? "RPC error") };
   }
   if (json.result !== "ok") {
     return {
@@ -300,9 +322,41 @@ async function readHealthPayload(
   return { ok: true, status };
 }
 
-async function probeRpcEndpoint(
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+/**
+ * Transport safety for doctor RPC probes: the API key rides in the URL, so a
+ * remote cleartext (http://) endpoint would send it in the first request
+ * (`redirect: "error"` only prevents later hops). HTTPS is always safe; plain
+ * HTTP is limited to explicitly supported credential-free loopback endpoints
+ * (local validators).
+ */
+export function probeTransportError(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "invalid RPC URL";
+  }
+  if (url.protocol === "https:") return null;
+  if (url.protocol !== "http:") return `unsupported RPC URL scheme ${url.protocol} — use https://`;
+  if (!isLoopbackHost(url.hostname)) {
+    return "refusing to probe a remote cleartext HTTP RPC URL — credentials would be sent unencrypted; use https://";
+  }
+  if (rpcUrlContainsSecret(raw)) {
+    return "refusing to probe a loopback RPC URL that embeds credentials over cleartext HTTP; use https://";
+  }
+  return null;
+}
+
+export async function probeRpcEndpoint(
   url: string,
 ): Promise<{ ok: boolean; status: number; error?: string }> {
+  const transportError = probeTransportError(url);
+  if (transportError !== null) return { ok: false, status: 0, error: transportError };
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -324,7 +378,7 @@ async function probeRpcEndpoint(
     return {
       ok: false,
       status: 0,
-      error: maskHeliusUrl(err instanceof Error ? err.message : String(err)),
+      error: redactDoctorText(err instanceof Error ? err.message : String(err)),
     };
   }
 }

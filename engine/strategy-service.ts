@@ -7,8 +7,9 @@ import type {
   PoolState,
   PriceDriftContext,
   SignalWeights,
+  StatsSource,
 } from "./types.js";
-import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 
 /**
@@ -129,14 +130,26 @@ export function dipOffsetBinsForPct(binStep: number, dipPct: number): number {
   return Math.round(Math.log(1 - dipPct) / Math.log(step));
 }
 
+function computeTvlVelocity(
+  pool: PoolState,
+  previousTvlUsd: number,
+  previousStatsSource?: StatsSource,
+): number {
+  if (!hasCompatibleMeasuredStatsSource(pool.statsSource, previousStatsSource)) return 0;
+  if (!(Number.isFinite(pool.tvlUsd) && pool.tvlUsd > 0)) return 0;
+  if (!(Number.isFinite(previousTvlUsd) && previousTvlUsd > 0)) return 0;
+  return (pool.tvlUsd - previousTvlUsd) / previousTvlUsd;
+}
+
 export const DLMMStrategy: StrategyApi = {
   computeMetrics(
     pool: PoolState,
     binArray: BinArray,
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
+    previousStatsSource?: StatsSource,
   ): PoolMetrics {
-    const tvlVelocity = previousTvlUsd > 0 ? (pool.tvlUsd - previousTvlUsd) / previousTvlUsd : 0;
+    const tvlVelocity = computeTvlVelocity(pool, previousTvlUsd, previousStatsSource);
 
     const feeIlRatio = DLMMStrategy.computeFeeIlRatio(pool, binArray, priceDrift);
     // Fees are MEASURED only under the Data API (real per-pool fee data) — the

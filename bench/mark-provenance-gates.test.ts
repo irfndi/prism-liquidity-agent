@@ -1,0 +1,429 @@
+/**
+ * Mark-provenance gates (2026-12-19 review follow-up).
+ *
+ * A valuation whose inputs were not read in the current cycle must never
+ * raise the trailing peak, accrue/compound paper fees, fire launch take-profit
+ * or drawdown, or invalidate a support-range thesis. The mark-INDEPENDENT
+ * lanes (timebox, volume decay, support-range timebox) must keep running
+ * during the same degraded cycle.
+ */
+import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { program } from "../engine/program.js";
+import { AuditService, DbService } from "../engine/services.js";
+import type { AppConfig } from "../engine/config-service.js";
+import type { PositionRecord } from "../engine/db-service.js";
+import type { AdapterApi } from "../engine/services.js";
+import {
+  asOwner,
+  makeAdapter,
+  makeBinArray,
+  makePool,
+  makePosition,
+  makeTestLayer,
+  runProgramCycle,
+  type DecisionRow,
+} from "./helpers.js";
+
+interface MarkProvenanceResult {
+  readonly decisions: ReadonlyArray<DecisionRow>;
+  readonly position: PositionRecord | null;
+  readonly events: ReadonlyArray<{ readonly event: string; readonly metadata: string | null }>;
+}
+
+interface ScenarioOptions {
+  readonly pool: string;
+  readonly position: PositionRecord;
+  readonly config: Partial<AppConfig>;
+  /** Pool state per cycle; `null` = the live pool read failed. */
+  readonly poolStateAt: (cycle: number) => ReturnType<typeof makePool> | null;
+  readonly markAt?: (cycle: number) => number | null;
+  readonly cycles: number;
+  readonly seedSnapshotPrice?: number;
+  readonly seedSnapshotFeesUsd?: number;
+}
+
+function runScenario(options: ScenarioOptions): Promise<MarkProvenanceResult> {
+  let cycle = 0;
+  const markAt = options.markAt;
+  const markReader: Pick<Partial<AdapterApi>, "getPositionValueUsd"> = markAt === undefined
+    ? {}
+    : { getPositionValueUsd: () => Effect.succeed(markAt(cycle)) };
+  const adapter = makeAdapter(
+    {},
+    {
+      getPoolState: () => {
+        const state = options.poolStateAt(cycle);
+        return state === null ? Effect.fail(new Error("rpc down")) : Effect.succeed(state);
+      },
+      ...markReader,
+    },
+  );
+  const layer = makeTestLayer({ adapter, configOverrides: options.config });
+  const test = Effect.gen(function* () {
+    const db = yield* DbService;
+    if (options.seedSnapshotPrice !== undefined) {
+      const now = Date.now();
+      yield* db.saveSnapshot({
+        poolAddress: options.pool,
+        timestamp: now - 60_000,
+        activeBinId: 5000,
+        tvlUsd: 100_000,
+        volume24hUsd: 30_000,
+        fees24hUsd: options.seedSnapshotFeesUsd ?? 4_000,
+        apr: 60,
+        currentPrice: options.seedSnapshotPrice,
+        binStep: 10,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        binArray: makeBinArray(),
+        statsSource: "datapi",
+      });
+    }
+    yield* db.savePosition(options.position);
+    const audit = yield* AuditService;
+    const cycles: Array<ReadonlyArray<DecisionRow>> = [];
+    for (let index = 0; index < options.cycles; index += 1) {
+      cycle = index;
+      yield* runProgramCycle(program, { cycles: 1, fallbackMs: 5_000, settleMs: 0 });
+      cycles.push(asOwner<ReadonlyArray<DecisionRow>>(yield* audit.getRecentDecisions(200)));
+    }
+    return {
+      decisions: cycles.flat(),
+      position: yield* db.getPosition(options.position.positionId),
+      events: yield* db.getPositionEvents(options.pool, 200),
+    };
+  });
+  return Effect.runPromise(
+    asOwner<Effect.Effect<MarkProvenanceResult, Error, never>>(Effect.provide(test, layer)),
+  );
+}
+
+function eventKinds(events: ReadonlyArray<{ metadata: string | null }>): string[] {
+  return events.flatMap((event) => {
+    if (event.metadata === null) return [];
+    try {
+      const parsed: unknown = JSON.parse(event.metadata);
+      if (Object.prototype.toString.call(parsed) !== "[object Object]") return [];
+      // SAFETY: the JSON object membership was checked above; `kind` is read
+      // as an optional member before its type is established at runtime.
+      const kind = (parsed as { kind?: unknown }).kind;
+      return Object.prototype.toString.call(kind) === "[object String]" ? [String(kind)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+const POOL = "MarkProvenancePool111111111111111111111111111";
+const ENTRY_PRICE = 100;
+
+function basePool(price: number) {
+  return makePool({
+    address: POOL,
+    currentPrice: price,
+    tvlUsd: 100_000,
+    volume24hUsd: 30_000,
+    fees24hUsd: 4_000,
+    binStep: 10,
+    activeBinId: 5000,
+    statsSource: "datapi",
+  });
+}
+
+function baseConfig(overrides: Partial<AppConfig> = {}): Partial<AppConfig> {
+  return {
+    watchlistPools: [POOL],
+    scanIntervalMs: 300,
+    maxPositionsPerPool: 1,
+    maxOpenPositions: 3,
+    maxPerPoolAllocationPct: 0.4,
+    maxEntrySizeUsd: 500,
+    entrySizeFloorUsd: 10,
+    minEntrySizeUsd: 10,
+    minPoolTvlUsd: 10_000,
+    minFeeIlRatio: 0,
+    volumeAuthThreshold: 0,
+    minBinUtilization: 0,
+    maxPositionLossPct: 0,
+    trailingStopConfirmCycles: 1,
+    taGateEnabled: false,
+    ilProtectionEnabled: false,
+    jupiterTokenRiskEnabled: false,
+    exitImpactEnabled: false,
+    autoUpdate: false,
+    ...overrides,
+  };
+}
+
+function paperPosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+  return makePosition({
+    poolAddress: POOL,
+    positionId: "paper-mark-provenance",
+    positionPubKey: null,
+    depositedUsd: 1_000,
+    currentValueUsd: 1_000,
+    entryPriceUsd: ENTRY_PRICE,
+    entryAmountXUsd: 500,
+    entryAmountYUsd: 500,
+    lowerBinId: 4980,
+    upperBinId: 5020,
+    timestamp: Date.now() - 3_600_000,
+    ...overrides,
+  });
+}
+
+describe("trailing peak provenance", () => {
+  it("does not raise the trailing peak from an unknown live mark", async () => {
+    const now = Date.now();
+    const position = makePosition({
+      poolAddress: POOL,
+      positionId: "live-trailing-provenance",
+      positionPubKey: "LiveTrailingProvenance1111111111111111111111",
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      entryPriceUsd: ENTRY_PRICE,
+      entryAmountXUsd: 500,
+      entryAmountYUsd: 500,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: now - 3_600_000,
+    });
+    const out = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 4,
+      // Fresh pool price 150 => the blind HODL fallback would print $1,250,
+      // 13.6% above the later verified $1,080 mark (a 10% trailing breach).
+      poolStateAt: () => basePool(150),
+      markAt: (cycle) => (cycle === 0 ? null : 1_080),
+      config: baseConfig({ paperTrading: false, trailingStopPct: 0.1 }),
+    });
+    expect(
+      out.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[trailing-stop]"),
+      ),
+      JSON.stringify(out.decisions),
+    ).toBe(false);
+    // The verified mark — not the blind fallback — becomes the peak.
+    expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(1_080, 6);
+  });
+});
+
+describe("launch lifecycle mark provenance", () => {
+  it("requires a verified mark for launch take-profit", async () => {
+    const now = Date.now();
+    const position = makePosition({
+      poolAddress: POOL,
+      positionId: "live-launch-tp-provenance",
+      positionPubKey: "LiveLaunchTpProvenance111111111111111111111",
+      positionMode: "launch",
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      highestValueUsd: 1_000,
+      entryPriceUsd: ENTRY_PRICE,
+      entryAmountXUsd: 500,
+      entryAmountYUsd: 500,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: now - 3_600_000,
+    });
+    const config = baseConfig({
+      paperTrading: false,
+      launchTakeProfitPct: 0.1,
+      launchExitDrawdownPct: 0.9,
+      launchTimeboxHours: 100,
+      trailingStopPct: 0.99,
+    });
+    // Blind cycles: the HODL fallback at the fresh pool price prints +25%,
+    // but the mark itself is unknown — TP must not vote.
+    const blind = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => basePool(150),
+      markAt: () => null,
+      config,
+    });
+    expect(
+      blind.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-tp]"),
+      ),
+      JSON.stringify(blind.decisions),
+    ).toBe(false);
+
+    // A verified mark of the same value still fires the rule.
+    const verified = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => basePool(150),
+      markAt: () => 1_250,
+      config,
+    });
+    expect(
+      verified.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-tp]"),
+      ),
+      JSON.stringify(verified.decisions),
+    ).toBe(true);
+  });
+
+  it("disables launch drawdown on a cached pool price but fires on a fresh one", async () => {
+    const position = paperPosition({
+      positionId: "paper-launch-drawdown-provenance",
+      positionMode: "launch",
+      highestValueUsd: 1_000,
+    });
+    const out = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      // Both cycles fail the live pool read: the only price is the cached
+      // snapshot crash (the market already recovered), so drawdown must not
+      // vote.
+      poolStateAt: () => null,
+      seedSnapshotPrice: 50,
+      config: baseConfig({
+        paperTrading: true,
+        launchExitDrawdownPct: 0.25,
+        launchTimeboxHours: 100,
+        launchTakeProfitPct: 0.2,
+        trailingStopPct: 0.99,
+      }),
+    });
+    expect(
+      out.decisions.some(
+        (decision) =>
+          decision.action === "EXIT" && decision.reasoning.includes("[launch-drawdown]"),
+      ),
+      JSON.stringify(out.decisions),
+    ).toBe(false);
+
+    // A fresh crash print still votes (the guard suppresses provenance, not
+    // the rule).
+    const fresh = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => basePool(50),
+      config: baseConfig({
+        paperTrading: true,
+        launchExitDrawdownPct: 0.25,
+        launchTimeboxHours: 100,
+        launchTakeProfitPct: 0.2,
+        trailingStopPct: 0.99,
+      }),
+    });
+    expect(
+      fresh.decisions.some(
+        (decision) =>
+          decision.action === "EXIT" && decision.reasoning.includes("[launch-drawdown]"),
+      ),
+      JSON.stringify(fresh.decisions),
+    ).toBe(true);
+  });
+});
+
+describe("launch fee/IL provenance", () => {
+  it("keeps stale fee/IL inputs out of launch EXIT evaluation", async () => {
+    const position = paperPosition({
+      positionId: "paper-launch-fee-il-provenance",
+      positionMode: "launch",
+      highestValueUsd: 1_000,
+    });
+    const config = baseConfig({
+      paperTrading: true,
+      launchExitDrawdownPct: 0.9,
+      launchTimeboxHours: 100,
+      launchTakeProfitPct: 0.9,
+      trailingStopPct: 0.99,
+    });
+    // The cached snapshot claims a datapi source, positive TVL and zero fees.
+    // A source label is not an observation: the degraded cycle must not turn
+    // that into a measured fee/IL ratio of 0 and exit every launch position.
+    const stale = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => null,
+      seedSnapshotPrice: 100,
+      seedSnapshotFeesUsd: 0,
+      config,
+    });
+    expect(
+      stale.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
+      ),
+      JSON.stringify(stale.decisions),
+    ).toBe(false);
+
+    // A fresh zero-fee datapi observation still votes — the guard suppresses
+    // stale inputs, not the rule.
+    const fresh = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () =>
+        makePool({
+          ...basePool(100),
+          fees24hUsd: 0,
+          statsSource: "datapi",
+        }),
+      config,
+    });
+    expect(
+      fresh.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
+      ),
+      JSON.stringify(fresh.decisions),
+    ).toBe(true);
+  });
+});
+
+describe("paper fee accrual provenance", () => {
+  it("does not accrue or compound paper fees from cached pool inputs", async () => {
+    const position = paperPosition({ positionId: "paper-accrual-provenance" });
+    const stale = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => null,
+      seedSnapshotPrice: 100,
+      config: baseConfig({
+        paperTrading: true,
+        autoCompoundFees: true,
+        feeDestination: "compound",
+        feeClaimIntervalMs: 0,
+        minCompoundFeesUsd: 0,
+        compoundGasBufferUsd: 0,
+        rebalanceGasCostSol: 0.00003,
+        solPriceUsd: 150,
+        maxPerPoolAllocationPct: 0.9,
+      }),
+    });
+    expect(eventKinds(stale.events)).not.toContain("paper_accrual");
+    expect(eventKinds(stale.events)).not.toContain("paper_compound");
+    expect(stale.position?.cumulativeFeesClaimedUsd ?? 0).toBe(0);
+
+    const fresh = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => basePool(100),
+      config: baseConfig({
+        paperTrading: true,
+        autoCompoundFees: true,
+        feeDestination: "compound",
+        feeClaimIntervalMs: 0,
+        minCompoundFeesUsd: 0,
+        compoundGasBufferUsd: 0,
+        rebalanceGasCostSol: 0.00003,
+        solPriceUsd: 150,
+        maxPerPoolAllocationPct: 0.9,
+      }),
+    });
+    expect(eventKinds(fresh.events)).toContain("paper_accrual");
+    expect(fresh.position?.cumulativeFeesClaimedUsd ?? 0).toBeGreaterThan(0);
+  });
+});

@@ -2820,3 +2820,55 @@ theorem token2022_delegate_stream_unsafe :
     token2022_screen_safe true
       [(t22_default_account_state, false), (t22_permanent_delegate, false)] false = false := by
   decide
+
+/-! ## #515 merged invariants: stats-source comparability + retry states -/
+
+theorem stats_source_comparable_implies_same_measured :
+    ∀ (a b : Nat), stats_source_comparable a b = true →
+      a = b ∧ stats_source_measured a = true := by
+  intro a b h
+  unfold stats_source_comparable at h
+  have hpair : stats_source_measured a = true ∧ a = b := by
+    simpa using h
+  exact ⟨hpair.2, hpair.1⟩
+
+theorem stats_source_comparable_switch_false :
+    ∀ (a b : Nat), a ≠ b → stats_source_comparable a b = false := by
+  intro a b hne
+  unfold stats_source_comparable
+  simp [hne]
+
+theorem stats_source_comparable_unknown_false :
+    ∀ (b : Nat), stats_source_comparable 0 b = false := by
+  intro b
+  unfold stats_source_comparable stats_source_measured
+  simp
+
+theorem settlement_retry_expired_terminal :
+    ∀ (prepared_no_sig transient : Bool),
+      settlement_retry_state prepared_no_sig transient true = 0 := by
+  intro p t
+  cases p <;> cases t <;> rfl
+
+theorem settlement_retry_deterministic_terminal :
+    ∀ (prepared_no_sig expired : Bool),
+      settlement_retry_state prepared_no_sig false expired =
+        (if expired then 0 else if prepared_no_sig then 2 else 0) := by
+  intro p e
+  cases p <;> cases e <;> rfl
+
+theorem settlement_retry_transient_retryable :
+    settlement_retry_state false true false = 1 := by
+  rfl
+
+theorem settlement_retry_prepared_no_sig_not_retryable :
+    ∀ (transient expired : Bool),
+      settlement_retry_state true transient expired ≠ 1 := by
+  intro t e
+  cases t <;> cases e <;> decide
+
+theorem settlement_retry_nonprepared_transient_terminal_boundary :
+    ∀ (prepared_no_sig : Bool),
+      settlement_retry_state prepared_no_sig true true = 0 := by
+  intro p
+  cases p <;> rfl

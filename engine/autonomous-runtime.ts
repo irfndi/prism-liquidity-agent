@@ -696,45 +696,116 @@ function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: number): nu
 /**
  * Issue #166: classifies a settlement failure as transient (retryable) vs
  * definitively terminal. HTTP 408/425/429/5xx from the quote/swap API and
- * network-level failures (timeouts, resets, DNS, aborts) are transient by
- * definition — a rate limit clears, a connection recovers. Anything else
- * (insufficient funds, invalid params, malformed payloads) will not fix
- * itself by retrying.
+ * network-level failures (timeouts, resets, DNS, aborts, unavailable price
+ * reads) are transient by definition — a rate limit clears, a connection
+ * recovers, a price feed returns. Anything else (insufficient funds, invalid
+ * params, malformed payloads) will not fix itself by retrying.
  */
 const TRANSIENT_HTTP_STATUS =
   /(?:failed|HTTP):?\s*(408|425|429|5\d{2})\b|HTTP\/\d(?:\.\d)?\s+(408|425|429|5\d{2})\b|status code (408|425|429|5\d{2})\b/i;
 const TRANSIENT_NETWORK =
-  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests/i;
+  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|stale_quote|quote age \d+ms is invalid|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)/i;
+
+/**
+ * Nested `cause` messages. Effect wraps a rejected `tryPromise` in an
+ * `UnknownError` whose own message is "An error occurred in Effect.tryPromise";
+ * the network text (`fetch failed`, abort) lives only on the cause. Reading
+ * the cause chain keeps that failure retryable instead of terminalizing an
+ * unexpired settlement.
+ */
+function settlementCauseMessages<T>(error: T): string[] {
+  const messages: string[] = [];
+  let cause: unknown = error instanceof Error ? error.cause : undefined;
+  for (let depth = 0; depth < 4 && cause instanceof Error; depth += 1) {
+    messages.push(cause.message);
+    cause = cause.cause;
+  }
+  return messages;
+}
 
 export function isTransientSettlementError<T>(error: T): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const primary = error instanceof Error ? error.message : String(error);
+  const message = [primary, ...settlementCauseMessages(error)].join(" | ");
   // Anchored to HTTP-status context — a bare \b\d{3}\b would classify
   // deterministic messages like "need 500 lamports" as transient and retry
   // them forever instead of terminalizing.
   return TRANSIENT_HTTP_STATUS.test(message) || TRANSIENT_NETWORK.test(message);
 }
 
-function retryableJob<T>(job: SettlementJobRecord, now: number, error: T): SettlementJobRecord {
-  const attempts = job.attempts + 1;
-  // Transient failures (rate limits, network blips) retry unbounded WITHIN
-  // the max-pending window — the failure mode is time, not logic. But expiry
-  // bounds every path: a job still failing transiently past expiresAt
-  // terminalizes (operator-reconciliation error) instead of retrying forever
-  // and re-arming settlement_overdue indefinitely. Pre-submit jobs are safe
-  // to terminalize (nothing was broadcast; the orphan sweep re-creates the
-  // sale once the outage clears), and signature-bearing terminal rows stay
-  // reserved from the sweep (see sweepOrphanSettlements).
-  const transient = isTransientSettlementError(error);
-  const expired = now >= job.expiresAt;
+function ambiguousPreparedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+  attempts: number,
+  expired: boolean,
+): SettlementJobRecord {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    ...job,
+    status: expired ? "terminal" : "prepared",
+    attempts,
+    nextRetryAt: expired ? null : nextSettlementRetryAt(now, attempts),
+    error: expired
+      ? `${message} — reconciliation expired; terminal`
+      : `${message} — reconciliation required (prepared settlement has no signature; not re-quoting)`,
+    updatedAt: now,
+  };
+}
+
+function terminalFailedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+  attempts: number,
+): SettlementJobRecord {
+  return {
+    ...job,
+    status: "terminal",
+    attempts,
+    nextRetryAt: null,
+    error: error instanceof Error ? error.message : String(error),
+    updatedAt: now,
+  };
+}
+
+function transientFailedJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+  attempts: number,
+  expired: boolean,
+): SettlementJobRecord {
   const message = error instanceof Error ? error.message : String(error);
   return {
     ...job,
     status: expired ? "terminal" : "retryable",
     attempts,
     nextRetryAt: expired ? null : nextSettlementRetryAt(now, attempts),
-    error: expired && transient ? `${message} — expired during outage; terminal` : message,
+    error: expired ? `${message} — expired during outage; terminal` : message,
     updatedAt: now,
   };
+}
+
+function retryableJob<T>(job: SettlementJobRecord, now: number, error: T): SettlementJobRecord {
+  const attempts = job.attempts + 1;
+  const expired = now >= job.expiresAt;
+  // A `prepared` job with no signature is DURABLE AMBIGUOUS: a crash (or a
+  // persist failure) may have happened between prepare and broadcast, so
+  // re-quoting risks selling the same tokens twice. Never flip it back to
+  // `retryable`; keep `prepared` (with backoff) until expiry terminalizes it
+  // for operator reconciliation.
+  if (job.status === "prepared" && job.txSignature === null) {
+    return ambiguousPreparedJob(job, now, error, attempts, expired);
+  }
+  // Deterministic non-transient failures (insufficient funds, invalid params,
+  // malformed payloads) will not fix themselves by retrying — terminalize them
+  // cleanly instead of retrying/reviving forever. Transient failures (rate
+  // limits, network blips) retry unbounded WITHIN the max-pending window;
+  // expiry bounds every path.
+  if (!isTransientSettlementError(error)) {
+    return terminalFailedJob(job, now, error, attempts);
+  }
+  return transientFailedJob(job, now, error, attempts, expired);
 }
 
 function reconciliationJob<T>(
@@ -2548,6 +2619,29 @@ function orphanHoldingSweepable(
   return !isOrphanDust(holding.amountAtomic, holding.decimals, priceUsd, settlementDustUsd);
 }
 
+/**
+ * Revived amount = what the wallet holds, capped at what the terminal job was
+ * ORIGINALLY authorized to sell. A revival hands the sale to the wallet-wide
+ * orphan sweep; the balance clamp downstream checks availability, not
+ * authorization, so an unbounded revival could sell wallet-held tokens that
+ * back another open position (or belong to a different flow). Selling less
+ * than the authorized amount is correct when a concurrent flow consumed part
+ * of it; the remainder stays wallet-held for the next sweep generation.
+ */
+function revivedSettlementAmount(
+  terminal: SettlementJobRecord,
+  holding: { readonly amountAtomic: bigint },
+): string {
+  let authorized: bigint;
+  try {
+    authorized = BigInt(terminal.amountAtomic);
+  } catch {
+    return holding.amountAtomic.toString();
+  }
+  if (authorized <= 0n) return holding.amountAtomic.toString();
+  return (holding.amountAtomic < authorized ? holding.amountAtomic : authorized).toString();
+}
+
 function reviveOrphanJob(
   terminal: SettlementJobRecord,
   holding: { readonly amountAtomic: bigint },
@@ -2559,9 +2653,13 @@ function reviveOrphanJob(
     ...terminal,
     status: "pending",
     attempts: terminal.attempts + 1,
-    // Sell what the wallet actually holds now, not the stale row amount.
-    amountAtomic: holding.amountAtomic.toString(),
-    nextRetryAt: now,
+    // Sell what the wallet holds now, never more than this job was
+    // authorized to sell (see revivedSettlementAmount).
+    amountAtomic: revivedSettlementAmount(terminal, holding),
+    // A revived terminal row reuses the retry schedule's exponential backoff
+    // (attempts carries over), never `now`: a persistent deterministic
+    // failure must not re-quote on every sweep.
+    nextRetryAt: nextSettlementRetryAt(now, terminal.attempts + 1),
     expiresAt: now + settlementMaxPendingMs,
     // A revival is a new attempt generation with a fresh window. Keeping the
     // ORIGINAL createdAt would make the overdue check (`now - createdAt`)

@@ -236,6 +236,7 @@ import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import type { PositionRecord } from "./db-service.js";
 import {
+  advanceEquityPeak,
   applyCompoundToCostBasis,
   computeHodlValueUsd,
   computeRealizedPnlSol,
@@ -276,6 +277,11 @@ import {
 } from "./pool-pnl-kill-switch.js";
 import { buildRewardClaimMetadata, summarizeRewardClaim } from "./rewards.js";
 import { errorReporter } from "./error-reporter.js";
+import {
+  interruptEngineFibers,
+  runGracefulShutdown,
+  SHUTDOWN_DRAIN_DEADLINE_MS,
+} from "./shutdown-drain.js";
 import {
   BlacklistError,
   DiscoverPoolsError,
@@ -465,6 +471,7 @@ import type {
   EntrySingleSidedSide,
   EntryStrategySpec,
   EntryStrategyType,
+  BinArray,
   PoolMetrics,
   PoolSnapshot,
   PoolState,
@@ -2317,6 +2324,23 @@ function closeExternallyAbsent(
   return Effect.gen(function* () {
     const recorded = yield* saveCloseResolutionEvent(db, pos, "chain_absent", source);
     if (!recorded) return false;
+    // Absence evidence is written BEFORE the close: the close clears the
+    // pending marker, so a crash between the two writes would otherwise leave
+    // restart with neither pending work to probe nor durable proof to reject
+    // the lagging Data API row — and a later pass could re-adopt the closed
+    // account with a zero basis. Writing the tombstone first means a crash
+    // leaves an open row plus evidence; a fresh chain presence clears it.
+    if (pos.positionPubKey !== null) {
+      const tombstoned = yield* db
+        .setMetadata(chainAbsentPubkeyKey(pos.positionPubKey), String(Date.now()))
+        .pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      // No durable absence proof = no close: keep the pending row so the next
+      // pass probes again instead of clearing the marker without evidence.
+      if (!tombstoned) return false;
+    }
     return yield* db.closePosition(pos.positionId, null).pipe(
       Effect.as(true),
       Effect.catch(() => Effect.succeed(false)),
@@ -2324,18 +2348,40 @@ function closeExternallyAbsent(
   });
 }
 
+/** Durable proof that a direct chain probe found this position account absent. */
+const CHAIN_ABSENT_PUBKEY_PREFIX = "chain_absent_pubkey:";
+
+function chainAbsentPubkeyKey(pubkey: string): string {
+  return `${CHAIN_ABSENT_PUBKEY_PREFIX}${pubkey}`;
+}
+
+function hasChainAbsentTombstone(tombstone: string | null): tombstone is string {
+  return tombstone !== null && tombstone !== "";
+}
+
 function resolvePendingCloses(
   db: DbApi,
   memory: MemoryApi,
   trackedPositions: Map<string, PositionRecord>,
-  onChainByPubkey: ReadonlyMap<string, ReconcilablePosition>,
+  resolvePresence: (pos: PositionRecord) => Effect.Effect<boolean | null, never>,
   pendingIds: readonly string[],
-): Effect.Effect<void, never> {
+): Effect.Effect<ReadonlySet<string>, never> {
   return Effect.gen(function* () {
+    // Pubkeys a direct probe disproved this pass. The Data API feed can still
+    // list them (it lags); the caller must not re-adopt the same stale row.
+    const disproved = new Set<string>();
     for (const positionId of pendingIds) {
       const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
       if (pos === null || pos.positionPubKey === null) continue;
-      if (onChainByPubkey.has(pos.positionPubKey)) {
+      const present = yield* resolvePresence(pos);
+      if (present === null) {
+        logger.warn("Pending close remains unresolved — awaiting authoritative chain evidence", {
+          pool: pos.poolAddress,
+          position: positionId,
+        });
+        continue;
+      }
+      if (present) {
         const restored = { ...pos, closePendingVerificationAt: null };
         const saved = yield* db.savePosition(restored).pipe(
           Effect.as(true),
@@ -2353,6 +2399,7 @@ function resolvePendingCloses(
       }
       const closed = yield* closeExternallyAbsent(db, pos, "pending");
       if (!closed) continue;
+      disproved.add(pos.positionPubKey);
       trackedPositions.delete(positionId);
       yield* memory
         .upsert({
@@ -2362,6 +2409,53 @@ function resolvePendingCloses(
         })
         .pipe(Effect.catch(() => Effect.void));
     }
+    return disproved;
+  });
+}
+
+/** Direct single-account presence probe (survives wallet-wide getProgramAccounts outages). */
+function directPendingPresenceResolver(
+  adapter: AdapterApi,
+): (pos: PositionRecord) => Effect.Effect<boolean | null, never> {
+  return (pos) => {
+    const pubkey = pos.positionPubKey;
+    const probe = adapter.getPositionAccountExists;
+    if (pubkey === null || probe === undefined) return Effect.succeed(null);
+    return probe(pubkey).pipe(
+      Effect.map((exists): boolean | null => exists),
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          logger.warn("Pending-close direct account probe failed — keeping pending", {
+            pool: pos.poolAddress,
+            position: pos.positionId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return null;
+        }),
+      ),
+    );
+  };
+}
+
+function resolvePendingClosesDuringReconcile(
+  adapter: AdapterApi,
+  db: DbApi,
+  memory: MemoryApi,
+  trackedPositions: Map<string, PositionRecord>,
+  source: "chain" | "datapi" | "unknown",
+  onChainByPubkey?: ReadonlyMap<string, ReconcilablePosition>,
+): Effect.Effect<ReadonlySet<string>, never> {
+  return Effect.gen(function* () {
+    const pendingIds = yield* db
+      .getPendingCloseVerificationPositions()
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    if (pendingIds.length === 0) return new Set<string>();
+    const presence =
+      source === "chain" && onChainByPubkey !== undefined
+        ? (pos: PositionRecord): Effect.Effect<boolean | null, never> =>
+            Effect.succeed(pos.positionPubKey !== null && onChainByPubkey.has(pos.positionPubKey))
+        : directPendingPresenceResolver(adapter);
+    return yield* resolvePendingCloses(db, memory, trackedPositions, presence, pendingIds);
   });
 }
 
@@ -2607,10 +2701,36 @@ function reconcileUntrackedPosition(
   unresolvedPoolAddresses: Set<string>,
   watchedPoolSet: ReadonlySet<string>,
   adoptExternalPositions: boolean,
+  chainConfirmed: boolean,
   onChainPos: ReconcilablePosition,
   paperMode = false,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
+    const tombstone = yield* db
+      .getMetadata(chainAbsentPubkeyKey(onChainPos.positionPubKey))
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (hasChainAbsentTombstone(tombstone)) {
+      if (!chainConfirmed) {
+        // A direct chain probe proved this account absent; only the lagging
+        // Data API still lists it. Re-adopting would reopen the closed ledger
+        // row with a zero basis (and could reset its fee totals).
+        console.warn(
+          `Reconciling: skipping adoption of ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} — a direct chain probe proved it absent; waiting for fresh chain presence`,
+        );
+        yield* memory
+          .upsert({
+            category: "warning",
+            content: `Position ${onChainPos.positionPubKey} on ${onChainPos.poolAddress} skipped during Data API reconcile: a direct chain probe previously proved it absent. Re-admission requires a fresh on-chain read.`,
+            poolAddress: onChainPos.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return;
+      }
+      // Fresh chain presence supersedes the absence evidence.
+      yield* db
+        .setMetadata(chainAbsentPubkeyKey(onChainPos.positionPubKey), "")
+        .pipe(Effect.catch(() => Effect.void));
+    }
     const lowerBinId = onChainPos.lowerBinId;
     const upperBinId = onChainPos.upperBinId;
     if (lowerBinId === null || upperBinId === null) {
@@ -2640,6 +2760,16 @@ function reconcileUntrackedPosition(
     }
     yield* reportUnadoptedExternalPosition(memory, onChainPos);
   });
+}
+
+/** Drop Data API rows a direct probe disproved this pass (the feed lags). */
+function filterDisprovedDatapiPositions(
+  positions: ReadonlyArray<ReconcilablePosition>,
+  source: "chain" | "datapi",
+  disproved: ReadonlySet<string>,
+): ReadonlyArray<ReconcilablePosition> {
+  if (source !== "datapi" || disproved.size === 0) return positions;
+  return positions.filter((position) => !disproved.has(position.positionPubKey));
 }
 
 export function reconcilePositions(
@@ -2686,6 +2816,7 @@ export function reconcilePositions(
     }
 
     if (reconcilablePositions === null) {
+      yield* resolvePendingClosesDuringReconcile(adapter, db, memory, trackedPositions, "unknown");
       return {
         succeeded: false,
         unresolvedPoolAddresses: new Set(poolsToScan),
@@ -2698,18 +2829,34 @@ export function reconcilePositions(
     const watchedPoolSet = new Set(poolsToScan);
     const unresolvedPoolAddresses = new Set<string>();
 
-    // Chain-only close resolution. A Data API feed may discover positions but
-    // must never close or remove one from a stale or partial crawl.
+    // Pending-close resolution: chain-only bulk authority on the chain path;
+    // when reconcile falls back to the Data API (wallet-wide crawl failed),
+    // pending closes still resolve via direct single-account getAccountInfo on
+    // the stored positionPubKey. Other positions are never closed from the
+    // Data API feed (add-only).
+    const disprovedPendingPubkeys = yield* resolvePendingClosesDuringReconcile(
+      adapter,
+      db,
+      memory,
+      trackedPositions,
+      source,
+      onChainByPubkey,
+    );
     if (source === "chain") {
-      const pendingIds = yield* db
-        .getPendingCloseVerificationPositions()
-        .pipe(Effect.catch(() => Effect.succeed([])));
-      yield* resolvePendingCloses(db, memory, trackedPositions, onChainByPubkey, pendingIds);
       yield* pruneExternallyClosedPositions(db, memory, trackedPositions, onChainByPubkey);
     }
 
+    // The Data API feed can lag a direct single-account probe: a position the
+    // probe just proved absent must never be re-adopted from that same stale
+    // feed (it would reopen the ledger row with a zero basis).
+    const effectivePositions = filterDisprovedDatapiPositions(
+      reconcilablePositions,
+      source,
+      disprovedPendingPubkeys,
+    );
+
     const symbolPoolCache = new Map<string, PoolState | null>();
-    for (const onChainPos of reconcilablePositions) {
+    for (const onChainPos of effectivePositions) {
       const tracked = trackedPositions.get(onChainPos.positionPubKey);
       if (tracked) {
         // # Range-sync loop — chain-only (source authority). A tracked position
@@ -2734,6 +2881,7 @@ export function reconcilePositions(
         unresolvedPoolAddresses,
         watchedPoolSet,
         adoptExternalPositions,
+        source === "chain",
         onChainPos,
         paperMode,
       );
@@ -4547,8 +4695,14 @@ function executePaperExit(
       : [];
     const rebalanceCostsUsd = paperRebalanceCostsUsd(positionEvents, pos.positionId);
     const solBidXLegValueUsd = resolveSolBidExitXLegValueUsd(pos, pool, deps);
+    // A paper mark priced from a cached/snapshot pool is not a current
+    // valuation. Mark-independent exits (support-range timebox) still close
+    // the position, but at cost basis: no guessed market move, no cached
+    // price recorded as the settlement price.
+    const markFresh = deps.poolStateFresh !== false;
+    const settlementPos = markFresh ? pos : { ...pos, currentValueUsd: pos.depositedUsd };
     const settlement = resolvePaperExitSettlement(
-      pos,
+      settlementPos,
       deps,
       rebalanceCostsUsd,
       solBidXLegValueUsd,
@@ -4558,11 +4712,15 @@ function executePaperExit(
     const liquidFeesUsd = paperLiquidFeesUsd(pos, positionEvents);
     const cashCostsUsd =
       settlement.closeCostsUsd + (deps.debitPaperCash === undefined ? rebalanceCostsUsd : 0);
-    const exitPrice = resolvePaperExitEventPrice(pool.currentPrice);
+    const exitPrice = markFresh
+      ? resolvePaperExitEventPrice(pool.currentPrice)
+      : { price: null, markInvalid: true };
     const shadowHedgeExit = yield* resolvePaperShadowHedgeExit({
       db: deps.db,
       pos,
-      pool,
+      pool: markFresh
+        ? pool
+        : { ...pool, currentPrice: 0, tokenXPriceUsd: null, tokenYPriceUsd: null },
       realizedPnlUsd,
       shadowHedge: deps.hedgeShadow,
     });
@@ -4573,7 +4731,7 @@ function executePaperExit(
         positionPubKey: pos.positionPubKey,
         positionId: pos.positionId,
         event: "EXIT",
-        valueUsd: pos.currentValueUsd,
+        valueUsd: settlementPos.currentValueUsd,
         feesUsd: pos.cumulativeFeesClaimedUsd,
         price: exitPrice.price,
         metadata: {
@@ -4612,7 +4770,15 @@ function executePaperExit(
       .pipe(Effect.catch(() => Effect.void));
     yield* persist(
       `closePosition ${pos.positionId}`,
-      deps.db.closePosition(pos.positionId, realizedPnlUsd, realizedPnlSol),
+      deps.db.closePosition(
+        pos.positionId,
+        realizedPnlUsd,
+        realizedPnlSol,
+        // The refresh already persisted the cached mark. A stale-input close
+        // settles at cost basis, so persist that same value atomically with
+        // the close instead of leaving history on the cached print.
+        markFresh ? undefined : settlementPos.currentValueUsd,
+      ),
     );
     yield* clearPaperShadowHedgeState(deps.db, shadowHedgeExit.stateKeyToClear);
     // Rug detection: a paper position closed at a catastrophic loss arms
@@ -4634,7 +4800,7 @@ function executePaperExit(
     deps.trackedPositions.delete(pos.positionId);
     deps.releasePaperRent?.(settlement.rentLockRefundUsd);
     deps.creditPaperCash?.(
-      pos.currentValueUsd +
+      settlementPos.currentValueUsd +
         liquidFeesUsd +
         (finiteNonNegativeNumber(pos.cumulativeRewardsClaimedUsd)
           ? pos.cumulativeRewardsClaimedUsd
@@ -4881,6 +5047,10 @@ export function executePaper(
     /** Paper-only shadow hedge attribution overlay (active only when config
      *  enabled + paper trading; never present for live execution). */
     hedgeShadow?: ShadowHedgeExecConfig | undefined;
+    /** False when the cycle's pool inputs came from a cached/snapshot
+     *  fallback. A stale paper close settles at cost basis — never at a
+     *  cached-price mark. Absent/true = fresh. */
+    poolStateFresh?: boolean | undefined;
   },
   decision: AgentDecision,
   pool: {
@@ -8994,10 +9164,26 @@ export function executeLive(
     }
     const pending = pendingMutationPosition(deps.trackedPositions, decision);
     if (pending !== undefined) {
+      const reason = `Position ${pending.positionId} has an EXIT awaiting chain verification`;
+      logger.warn("Skipping decision — position has an EXIT awaiting chain verification", {
+        pool: decision.poolAddress,
+        positionId: pending.positionId,
+        action: decision.action,
+      });
+      const memory = deps.memory;
+      if (memory !== undefined) {
+        yield* memory
+          .upsert({
+            category: "warning",
+            content: `[pending-verification] Skipped ${decision.action} on ${decision.poolAddress}: ${reason}`,
+            poolAddress: decision.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
       return {
         executed: false,
         skipped: true,
-        error: `Position ${pending.positionId} has an EXIT awaiting chain verification`,
+        error: reason,
       };
     }
     if (decision.action === "ENTER" && decision.positionSizeUsd) {
@@ -9433,6 +9619,60 @@ function loadPaperCashLedger(
   });
 }
 
+function poolStateFromSnapshotFallback(
+  poolAddress: string,
+  latest: PoolSnapshot,
+  firstHeld: PositionRecord,
+): PoolState {
+  return {
+    address: poolAddress,
+    tokenX: latest.tokenXMint ?? firstHeld.tokenXMint ?? "",
+    tokenY: latest.tokenYMint ?? firstHeld.tokenYMint ?? "",
+    tokenXSymbol: latest.tokenXSymbol || firstHeld.tokenXSymbol,
+    tokenYSymbol: latest.tokenYSymbol || firstHeld.tokenYSymbol,
+    tvlUsd: latest.tvlUsd,
+    volume24hUsd: latest.volume24hUsd,
+    fees24hUsd: latest.fees24hUsd,
+    apr: latest.apr,
+    activeBinId: latest.activeBinId,
+    binStep: latest.binStep,
+    currentPrice: latest.currentPrice,
+    timestamp: latest.timestamp,
+    poolKind: "dlmm",
+    spacingBps: latest.binStep,
+    statsSource: latest.statsSource,
+  };
+}
+
+/**
+ * ONE latest snapshot row for the degraded exit context: this fallback runs
+ * every cycle while reads fail, so converting the pool's full history just to
+ * keep the last row delays the protective exit checks it exists for. Prefer
+ * the scalar-only latest-row query; test doubles without it degrade to the
+ * full row or the old history read.
+ */
+function readLatestFallbackSnapshot(
+  db: DbApi,
+  poolAddress: string,
+): Effect.Effect<PoolSnapshot | null, never> {
+  const latestLight = db.getLatestLightSnapshot;
+  if (latestLight !== undefined) {
+    return latestLight(poolAddress).pipe(
+      Effect.catch(() => Effect.succeed<PoolSnapshot | null>(null)),
+    );
+  }
+  const latestAny = db.getLatestSnapshot;
+  if (latestAny !== undefined) {
+    return latestAny(poolAddress).pipe(
+      Effect.catch(() => Effect.succeed<PoolSnapshot | null>(null)),
+    );
+  }
+  return db.getLightSnapshots(poolAddress, 0, Date.now() + 1).pipe(
+    Effect.map((snaps) => snaps.at(-1) ?? null),
+    Effect.catch(() => Effect.succeed<PoolSnapshot | null>(null)),
+  );
+}
+
 function clearRebalanceRangeStatsCache(
   decision: AgentDecision,
   pos: PositionRecord | undefined,
@@ -9445,6 +9685,7 @@ function clearRebalanceRangeStatsCache(
   if (decision.positionId !== undefined) cache.delete(decision.positionId);
 }
 
+// oxlint-disable-next-line complexity -- lifecycle wiring (signal drain state) adds branches to the program generator.
 export const program = Effect.gen(function* () {
   const config = yield* ConfigService;
   // Micro-capital SOL-budget overrides (defaults preserve the constants).
@@ -9526,6 +9767,84 @@ export const program = Effect.gen(function* () {
     const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
     if (pos !== null) trackedPositions.set(positionId, pos);
   }
+
+  // ─── Lifecycle / graceful shutdown state ──────────────────────────────────
+  // Signal handlers are installed BEFORE the initial scan cycle so a startup
+  // SIGTERM drains the active cycle/tx confirmation instead of hard-killing
+  // the process. First signal: drain ≤90s, stop resources, checkpoint + close
+  // DB, exit(0). Second signal: forced immediate exit(1).
+  let shuttingDown = false;
+  let shutdownStarted = false;
+  let shutdownSignalCount = 0;
+  let cycleInFlight = false;
+  let startupReconcileFiber: Fiber.Fiber<PositionReconcileResult, never> | null = null;
+  let initialCycleFiber: Fiber.Fiber<void, never> | null = null;
+  let schedulerFiber: Fiber.Fiber<void, never> | null = null;
+  let orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null = null;
+  const handleShutdownSignal = (signal: string): void => {
+    shutdownSignalCount += 1;
+    if (shutdownStarted) {
+      logger.warn("Second shutdown signal — forcing immediate exit", {
+        signal,
+        signalCount: shutdownSignalCount,
+      });
+      process.exit(1);
+    }
+    shutdownStarted = true;
+    shuttingDown = true;
+    logger.warn("Received shutdown signal — draining active cycle", {
+      signal,
+      deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
+      cycleInFlight,
+    });
+    Effect.runFork(
+      runGracefulShutdown({
+        signal,
+        isCycleInFlight: () => cycleInFlight,
+        deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
+        pollIntervalMs: 100,
+        log: (message, data) => logger.warn(message, data ?? {}),
+        // The startup wallet reconcile runs in its own fiber (tracked from
+        // signal install): include it so a SIGTERM during RPC startup either
+        // drains or is interrupted + joined before resources close.
+        interruptScheduler: () =>
+          interruptEngineFibers([startupReconcileFiber, initialCycleFiber, schedulerFiber]),
+        interruptOrca: () => interruptOrcaPaperRefreshLoop(orcaPaperRefreshFiber),
+        // Compute the status INSIDE the callback: the drain may have closed a
+        // position after this handler was installed, so both the count and the
+        // unrealized PnL must be read post-interrupt.
+        postStoppedStatus: () =>
+          Effect.sync(() => ({
+            count: trackedPositions.size,
+            pnl: computeCycleUnrealizedPnl(trackedPositions),
+          })).pipe(
+            Effect.flatMap(({ count, pnl: stoppedPnl }) =>
+              postEngineStatus("stopped", count, stoppedPnl),
+            ),
+            Effect.timeout("4 seconds"),
+            Effect.asVoid,
+            Effect.catchCause(() => Effect.void),
+          ),
+        stopHttp: () => httpStatusServer.stop().pipe(Effect.catch(() => Effect.void)),
+        stopErrorReporter: () =>
+          errorReporter.disposeEffect().pipe(
+            Effect.timeout("2 seconds"),
+            Effect.asVoid,
+            Effect.catchCause(() => Effect.void),
+          ),
+        closeDb: () => (db.closeCleanly !== undefined ? db.closeCleanly() : Effect.void),
+        exit: (code) => process.exit(code),
+      }),
+    );
+  };
+  const onSigint = (): void => handleShutdownSignal("SIGINT");
+  const onSigterm = (): void => handleShutdownSignal("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  const removeShutdownListeners = (): void => {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  };
   // Realized lifetime time-in-range counters (metadata-persisted); hydrated
   // lazily from the DB on each position's first trackPositionRange cycle.
   const positionRangeStatsCache = new Map<string, PositionRangeStats>();
@@ -9560,6 +9879,10 @@ export const program = Effect.gen(function* () {
   // so a boot during an RPC outage gets the full grace instead of a mass
   // forced exit on positions whose pre-restart reads were healthy.
   const stalePositionReads = new StalePositionReadTracker();
+  // Last successfully assembled pool state per pool: fallback context for
+  // held-position EXIT evaluation when the entry-gate RPC/bin-array read
+  // fails. Bounded like other pool-keyed maps.
+  const lastKnownPoolStates = new Map<string, PoolState>();
   const staleReadThresholds: StalePositionReadThresholds = {
     staleMs: config.positionStaleReadMs ?? 300_000,
     staleExitMs: config.positionStaleExitMs ?? 1_800_000,
@@ -10745,6 +11068,7 @@ export const program = Effect.gen(function* () {
                   outputMint: mint,
                   amountAtomic: solAtomic,
                   slippageBps: config.maxSwapSlippageBps,
+                  jupiterLane: "advisory",
                 }),
               ),
               probeRoute(
@@ -10754,6 +11078,7 @@ export const program = Effect.gen(function* () {
                   outputMint: SOL_MINT,
                   amountAtomic: tokenAtomic,
                   slippageBps: config.maxSwapSlippageBps,
+                  jupiterLane: "advisory",
                 }),
               ),
             ],
@@ -10905,18 +11230,38 @@ export const program = Effect.gen(function* () {
       }
     });
 
-  const initialReconcileResult = yield* reconcilePositions(
-    adapter,
-    db,
-    memory,
-    trackedPositions,
-    [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
-    config.reconcileAdoptExternalPositions !== false,
-    // Paper books never adopt chain positions (even scan-set pools): a paper
-    // profile that happens to carry a wallet key would otherwise book the
-    // live wallet's positions as $0-basis shadow rows (2026-12-12).
-    config.paperTrading === true,
+  // Startup reconcile runs in a tracked fiber so a SIGTERM arriving while it
+  // waits on RPC drains (cycleInFlight) or interrupts + joins it before any
+  // shared resource is closed. Without the fiber the handler saw
+  // cycleInFlight=false and no interruptible startup work.
+  cycleInFlight = true;
+  const startupReconcile = yield* Effect.forkChild(
+    reconcilePositions(
+      adapter,
+      db,
+      memory,
+      trackedPositions,
+      [...new Set([...approvedPoolAddresses, ...marketScanPools, ...autonomousCandidatePools])],
+      config.reconcileAdoptExternalPositions !== false,
+      // Paper books never adopt chain positions (even scan-set pools): a paper
+      // profile that happens to carry a wallet key would otherwise book the
+      // live wallet's positions as $0-basis shadow rows (2026-12-12).
+      config.paperTrading === true,
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          cycleInFlight = false;
+        }),
+      ),
+    ),
   );
+  startupReconcileFiber = startupReconcile;
+  const initialReconcileResult = yield* Fiber.join(startupReconcile);
+  startupReconcileFiber = null;
+  // A SIGTERM during startup reconcile may have finished draining while this
+  // fiber resumed; never start the HTTP server (or anything else) on the way
+  // down. Mirrors the post-initial-scan guard below.
+  if (shuttingDown) return;
   refreshPoolsToScan(initialReconcileResult);
 
   // Seed the agent state snapshot with current positions before exposing the
@@ -16097,6 +16442,9 @@ export const program = Effect.gen(function* () {
       );
       const systemOneLossStreak =
         systemOneLossStreaks === null ? null : (systemOneLossStreaks.get(poolAddress) ?? 0);
+      // True when entry gates failed on a pool with held positions and this
+      // cycle runs the minimal exit-only context (no ENTER/REBALANCE/hot lane).
+      let gateDegraded = false;
       // Issue #232: position maintenance is independent of entry eligibility.
       // The gate phase (pool state + datapi metrics) throws for a pool whose
       // fetch fails — a delisted pool 404s on every cycle — and this generator
@@ -16131,6 +16479,9 @@ export const program = Effect.gen(function* () {
         });
       }
       const pool = entryGates.pool;
+      // Normal gate path returns freshly fetched state; the degraded path
+      // reports false when it had to reuse a cached/snapshot pool.
+      const poolStateFresh = "poolStateFresh" in entryGates ? entryGates.poolStateFresh : true;
       const datapiStats = entryGates.datapiStats;
       const datapiStatsObservedAtMs = entryGates.datapiStatsObservedAtMs;
       const poolFeeAprPct = entryGates.poolFeeAprPct;
@@ -16381,6 +16732,7 @@ export const program = Effect.gen(function* () {
       function refreshPositionValue(
         pos: PositionRecord,
         pool: PoolState,
+        markInputsFresh: boolean,
       ): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const realMark =
@@ -16423,8 +16775,14 @@ export const program = Effect.gen(function* () {
           pos.currentValueUsd = estimatedValue;
           // Provenance for P&L-gated exits: a live fallback (HODL/deposit) is
           // NOT a valuation of what a close would withdraw, while paper's
-          // fallback is exactly the mark its settlement books.
-          pos.valueMarkKnown = realMark !== null || pos.positionPubKey == null;
+          // fallback is exactly the mark its settlement books. The paper mark
+          // is priced from `pool.currentPrice`, so it is only a CURRENT
+          // valuation when `markInputsFresh` holds — a mark computed from a
+          // cached/snapshot pool is stale and must not vote (the loss cap and
+          // trailing stop would otherwise close on an old print after the
+          // market recovered). A live mark read fresh from chain stays
+          // authoritative either way.
+          pos.valueMarkKnown = realMark !== null || (pos.positionPubKey == null && markInputsFresh);
           // Peak tracks the trailing-stop EQUITY stock (mark + banked fees
           // net of recompounded), not the fee-blind principal mark — see
           // trailingEquityUsd. Legacy mark-only peaks are ≤ equity peaks, so
@@ -16437,10 +16795,12 @@ export const program = Effect.gen(function* () {
             entryAmountXUsd: pos.entryAmountXUsd,
             entryAmountYUsd: pos.entryAmountYUsd,
           });
-          const highest = pos.highestValueUsd ?? pos.depositedUsd;
-          if (equityValueUsd > highest) {
-            pos.highestValueUsd = equityValueUsd;
-          }
+          pos.highestValueUsd = advanceEquityPeak({
+            highestValueUsd: pos.highestValueUsd ?? null,
+            depositedUsd: pos.depositedUsd,
+            equityValueUsd,
+            valueMarkKnown: pos.valueMarkKnown === true,
+          });
           // Paper auto-compound simulation helpers (see accruePaperPositionFees).
           function paperAutoCompoundActive(): boolean {
             return (
@@ -16578,9 +16938,14 @@ export const program = Effect.gen(function* () {
           // cannot disappear into a floor. Do NOT touch currentValueUsd:
           // unrealized PnL already sums claimed fees (pnl.ts), so crediting
           // the value column too would double-add.
-          function accruePaperPositionFees(): Effect.Effect<void, never> {
+          function accruePaperPositionFees(markInputsFresh: boolean): Effect.Effect<void, never> {
             // oxlint-disable-next-line complexity -- fee + optional farm-reward accrual with provenance metadata.
             return Effect.gen(function* () {
+              // A paper mark priced from cached/snapshot pool inputs must not
+              // book fee income (or compound it) from market data the engine
+              // did not read this cycle. Skip before the stamp so the next
+              // fresh cycle accrues from the stored timestamp (capped 2x).
+              if (!markInputsFresh) return;
               if (!(
                 config.paperTrading &&
                 pos.positionPubKey == null &&
@@ -16766,8 +17131,12 @@ export const program = Effect.gen(function* () {
             });
           }
 
-          yield* accruePaperPositionFees();
-          yield* updatePaperShadowHedge(paperMarkDetails);
+          yield* accruePaperPositionFees(markInputsFresh);
+          // The hedge simulator marks (and may rebalance) at the pool price.
+          // A cached/snapshot pool price is not a current paper mark, so a
+          // degraded cycle must not accrue funding or persist hedge state
+          // from it. The update resumes on the next fresh read.
+          if (markInputsFresh) yield* updatePaperShadowHedge(paperMarkDetails);
           // AX-PERF: narrow cycle-state write (mark/peak/fees/OOR) instead
           // of the 39-column savePosition upsert for every held position
           // every cycle. Lifecycle transitions keep using savePosition.
@@ -16813,21 +17182,109 @@ export const program = Effect.gen(function* () {
           if (poolState === null) return;
           for (const pos of held) {
             yield* trackPositionRange(pos, poolState).pipe(Effect.catch(() => Effect.void));
-            yield* refreshPositionValue(pos, poolState).pipe(Effect.catch(() => Effect.void));
+            yield* refreshPositionValue(pos, poolState, true).pipe(Effect.catch(() => Effect.void));
           }
         });
       }
 
       /**
-       * The gate phase, with issue #232's maintenance fallback. On failure the
-       * held-position refresh runs first and the error is then re-raised, so
-       * the pool's failure accounting (poolsFailed, coreDataFailuresThisCycle)
-       * and the caller's catch behave exactly as before.
+       * Minimal exit context for a held pool whose entry-gate RPC/bin fetch
+       * failed: use the cached/last-known or lightweight pool state + mark so
+       * deterministic stop-loss, trailing-stop and stale-read forced EXITs
+       * still evaluate instead of dropping every decision for the pool.
+       * Returns null when no usable pool state exists (caller re-raises).
+       */
+      function buildDegradedEntryGates(gateError: Error) {
+        return Effect.gen(function* () {
+          const held = positionsForPool(trackedPositions, poolAddress);
+          if (held.length === 0) return null;
+          logger.warn("Entry gates failed — building minimal exit context for held positions", {
+            pool: poolAddress,
+            positions: held.length,
+            error: gateError.message,
+          });
+          let poolState: PoolState | null = null;
+          let poolStateFresh = false;
+          const light = yield* adapter
+            .getPoolState(poolAddress, { skipStats: true })
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (light !== null) {
+            poolState = light;
+            poolStateFresh = true;
+            setBoundedMap(lastKnownPoolStates, poolAddress, light, MAX_TRACKED_POOL_STATE);
+          }
+          poolState ??= lastKnownPoolStates.get(poolAddress) ?? null;
+          if (poolState === null) {
+            const latest = yield* readLatestFallbackSnapshot(db, poolAddress);
+            if (latest !== null) {
+              poolState = poolStateFromSnapshotFallback(poolAddress, latest, held[0]!);
+            }
+          }
+          if (poolState === null) return null;
+          const degradedBinArray: BinArray = {
+            lowerBinId: poolState.activeBinId,
+            upperBinId: poolState.activeBinId,
+            bins: [],
+            activeBinId: poolState.activeBinId,
+            binStep: poolState.binStep,
+            reservesKnown: false,
+          };
+          const metrics = strategy.computeMetrics(poolState, degradedBinArray, 0);
+          logger.warn("Held-position minimal exit context active — ENTER/REBALANCE suppressed", {
+            pool: poolAddress,
+            positions: held.length,
+            statsSource: poolState.statsSource ?? "unknown",
+          });
+          return {
+            halt: null,
+            safetyRejected: false,
+            metrics,
+            quality: {
+              metrics,
+              warnings: ["[gate-degraded] entry gates unavailable — exit-only context"],
+              hasRecentWarning: true,
+              entryEligible: false,
+            },
+            pool: poolState,
+            // False when the state came from `lastKnownPoolStates` or a
+            // snapshot: price/bin-dependent exits and range mutations must
+            // not treat cached inputs as current.
+            poolStateFresh,
+            binArray: degradedBinArray,
+            datapiStats: null,
+            datapiStatsObservedAtMs: null,
+            poolFeeAprPct: 0,
+            runnerAprOutlier: false,
+            isMarketRunner: (_addr: string) => false,
+            isMarketRunnerCandidate: (_addr: string) => false,
+            w15Signals: { depeg: null, liquidityDrain: null },
+            mintAuthorityRunnerExempt: false,
+            known24hPriceChangePct: null,
+            previousSnapshot: undefined,
+            rawPoolTvlUsd: poolState.tvlUsd,
+          };
+        });
+      }
+
+      /**
+       * The gate phase, with issue #232's maintenance fallback. On failure a
+       * pool with held positions still runs the minimal exit context (stop-
+       * loss/trailing/stale-read EXITs) instead of dropping all decisions; a
+       * positionless pool (or one with no usable cached state) refreshes
+       * marks and re-raises for the existing failure accounting.
        */
       function runEntryGatesWithPositionMaintenance() {
         return runPoolEntryGates().pipe(
           Effect.catch((err) =>
-            maintainHeldPositionsAfterGateFailure(err).pipe(Effect.andThen(Effect.fail(err))),
+            Effect.gen(function* () {
+              const degraded = yield* buildDegradedEntryGates(err);
+              if (degraded !== null) {
+                gateDegraded = true;
+                return degraded;
+              }
+              yield* maintainHeldPositionsAfterGateFailure(err);
+              return yield* Effect.fail(err);
+            }),
           ),
         );
       }
@@ -17083,6 +17540,9 @@ export const program = Effect.gen(function* () {
        *  exempt from the generic trailing stop, so without this a runner
        *  that doubled gives the gain back to the timebox/drawdown exits. */
       function evaluateLaunchTpExit(pos: PositionRecord): LifecycleExit | null {
+        // Mark-dependent: without a verified current mark (failed live read /
+        // cached paper inputs) the equity figure is unknown, not a profit.
+        if (pos.valueMarkKnown !== true) return null;
         const triggered = launchEquityTakeProfitTriggered({
           currentValueUsd: pos.currentValueUsd,
           cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
@@ -17121,13 +17581,20 @@ export const program = Effect.gen(function* () {
           // Seed the drawdown peak from the deposit: highestValueUsd stays
           // null until the position appreciates, so an initial 25% loss
           // would otherwise never trip the drawdown gate. A stale (blind)
-          // mark disables ONLY this mark-dependent rule so the remaining
-          // mark-independent rules (timebox, volume-decay, fee-IL) still run.
-          peakValueUsd: isStaleRead(pos) ? null : (pos.highestValueUsd ?? pos.depositedUsd),
-          // Fee-purity: a modeled ratio (gecko/heuristic, feeIlRatioKnown
-          // false) must never fire the launch fee-il exit — null skips the
-          // rule, mirroring the normal chain's feeIlRatioKnown guard.
-          feeIlRatio: hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
+          // mark OR an unknown mark provenance disables ONLY this
+          // mark-dependent rule so the remaining mark-independent rules
+          // (timebox, volume-decay, fee-IL) still run.
+          peakValueUsd:
+            isStaleRead(pos) || pos.valueMarkKnown !== true
+              ? null
+              : (pos.highestValueUsd ?? pos.depositedUsd),
+          // Fee-purity + observation freshness: a modeled ratio
+          // (gecko/heuristic, feeIlRatioKnown false) must never fire the
+          // launch fee-il exit, and neither may a measured-looking ratio
+          // computed from cached/snapshot inputs. `statsSource` says where the
+          // data came from, not when it was observed — a degraded cycle's
+          // zero-fee snapshot would otherwise exit every launch position.
+          feeIlRatio: poolStateFresh && hasMeasuredFees(metrics) ? metrics.feeIlRatio : null,
         });
       }
 
@@ -17685,6 +18152,9 @@ export const program = Effect.gen(function* () {
             // Both legs price the mark (loss cap + dust cleanup): a stale
             // blind mark neither breaches the cap nor reads as dust.
             if (isStaleRead(pos)) return null;
+            // A cached pool + fallback mark cannot prove a loss-cap breach or
+            // dust; only a fresh on-chain value mark stays authoritative.
+            if (!poolStateFresh && pos.valueMarkKnown !== true) return null;
             const lossCapExit = maybePositionLossCapExit(pos);
             if (lossCapExit) return lossCapExit;
             if (!isDustExit(config.dustExitUsd, pos.currentValueUsd)) return null;
@@ -17708,6 +18178,9 @@ export const program = Effect.gen(function* () {
           }
           function checkTvlDropExit(): Effect.Effect<AgentDecision | null, Error> {
             return Effect.gen(function* () {
+              // TVL velocity comes from the gate-phase pool state; a cached
+              // observation must not trigger a capital exit.
+              if (!poolStateFresh) return null;
               if (!(tvlVelocity < -config.tvlDropExitPct)) return null;
               // Datapi TVL can glitch for a single refresh while on-chain
               // reserves are intact (paper A/B 2026-12: $103.6k -> $57.6k ->
@@ -17954,6 +18427,13 @@ export const program = Effect.gen(function* () {
             trailingStopBreachCount.delete(pos.positionId);
             return null;
           }
+          // Cached pool state + a fallback (price-anchored) mark is not a
+          // current valuation: neither a breach nor a recovery may be
+          // inferred from it. A fresh on-chain value mark still votes.
+          if (!poolStateFresh && pos.valueMarkKnown !== true) {
+            trailingStopBreachCount.delete(pos.positionId);
+            return null;
+          }
           const estimatedValue = pos.currentValueUsd;
           // Equity-based drawdown (mark + banked fees net of recompounded
           // vs the equity peak) — a fee-blind mark drawdown crystallized
@@ -17994,6 +18474,16 @@ export const program = Effect.gen(function* () {
       // consumed in Phase 2 to hold the token side instead of repositioning.
       const bonusStageByPosition = new Map<string, BonusStageVerdict>();
 
+      /** Scale-in runner decision; suppressed in degraded exit-only context and bonus stage. */
+      function maybeScaleInRunnerForDecision(
+        pos: PositionRecord,
+        launchLifecycle: LifecycleExit | null,
+        bonusActive: boolean,
+      ): Effect.Effect<AgentDecision | null, Error> {
+        if (bonusActive || gateDegraded) return Effect.succeed(null);
+        return maybeScaleInRunner(pos, launchLifecycle);
+      }
+
       // EXIT decision for one position: deterministic gates first (each may
       // still be suppressed by hold-bias), then the trailing stop. An EXIT
       // from any gate wins over a scale-in REBALANCE. A bonus-stage hold
@@ -18012,7 +18502,7 @@ export const program = Effect.gen(function* () {
           const forcedReason = bonusStageExitReason(bonusStage);
           if (forcedReason !== null) return conf1PositionExit(pos, forcedReason);
           const bonusActive = bonusStageIsActive(bonusStage);
-          const scaleIn = bonusActive ? null : yield* maybeScaleInRunner(pos, launchLifecycle);
+          const scaleIn = yield* maybeScaleInRunnerForDecision(pos, launchLifecycle, bonusActive);
           const deterministicExit = yield* checkDeterministicExits(
             pos,
             faLifecycle,
@@ -18024,11 +18514,14 @@ export const program = Effect.gen(function* () {
           );
           if (deterministicExit !== null) return deterministicExit;
           if (bonusActive) return null;
-          const exitDecision =
-            (yield* checkVolumeAuthExit(pos)) ??
-            (yield* checkFeeIlExit(pos)) ??
-            (yield* checkYieldRegressionExit(pos)) ??
-            (yield* checkTrailingStopExit(pos));
+          // Volume/TVL/fee metrics derived from a cached pool state are not
+          // current observations; only mark-verified exits stay armed.
+          const exitDecision = poolStateFresh
+            ? ((yield* checkVolumeAuthExit(pos)) ??
+              (yield* checkFeeIlExit(pos)) ??
+              (yield* checkYieldRegressionExit(pos)) ??
+              (yield* checkTrailingStopExit(pos)))
+            : yield* checkTrailingStopExit(pos);
           return exitDecision ?? scaleIn;
         });
       }
@@ -18087,9 +18580,13 @@ export const program = Effect.gen(function* () {
         launchScanPools.has(poolAddress);
 
       // OOR tracking must run before EXIT conditions so that out-of-range
-      // cycle counts accumulate even when fee/IL triggers an EXIT.
-      for (const pos of poolPositions) {
-        yield* trackPositionRange(pos, pool);
+      // cycle counts accumulate even when fee/IL triggers an EXIT. A cached
+      // active bin is not current market state — mutating OOR/range counters
+      // from it would fabricate a position leaving/entering range.
+      if (poolStateFresh) {
+        for (const pos of poolPositions) {
+          yield* trackPositionRange(pos, pool);
+        }
       }
 
       // Per-cycle external-close reconcile: one position fetch per pool,
@@ -18499,6 +18996,7 @@ export const program = Effect.gen(function* () {
 
       function resolveSupportRangeLifecycleExitForPosition(
         pos: PositionRecord,
+        currentPrice: number = pool.currentPrice,
       ): Effect.Effect<LifecycleExit | null, never> {
         if (!supportRangeActive(config.supportRangeEnabled, config.paperTrading)) {
           return Effect.succeed(null);
@@ -18512,7 +19010,7 @@ export const program = Effect.gen(function* () {
             enabled: true,
             meta,
             positionTimestampMs: pos.timestamp,
-            currentPrice: pool.currentPrice,
+            currentPrice,
             nowMs: Date.now(),
             invalidationStopPct: numberOrDefault(config.supportRangeInvalidationStopPct, 0.08),
             maxHoldMs: numberOrDefault(config.supportRangeMaxHoldMs, 0),
@@ -18655,7 +19153,7 @@ export const program = Effect.gen(function* () {
       // getPositionValueUsd is optional in the service contract (test mocks)
       // and never fails — null falls through to the price-anchored mark.
       for (const pos of poolPositions) {
-        yield* refreshPositionValue(pos, pool);
+        yield* refreshPositionValue(pos, pool, poolStateFresh);
       }
       // Derive this cycle's stale set from the tracker (live mode only —
       // paper marks are local, so the guard is a no-op in paper trading).
@@ -18676,13 +19174,15 @@ export const program = Effect.gen(function* () {
       // Hot-window exits must see the range/value state refreshed above. The
       // earlier gate pass only admits the lane; evaluating it before refresh
       // let a newly out-of-range position wait one extra cycle.
-      const hotLane = yield* runHotWindowLane(
-        poolAddress,
-        pool,
-        datapiStats,
-        safetyRejected,
-        datapiStatsObservedAtMs,
-      );
+      const hotLane = gateDegraded
+        ? null
+        : yield* runHotWindowLane(
+            poolAddress,
+            pool,
+            datapiStats,
+            safetyRejected,
+            datapiStatsObservedAtMs,
+          );
 
       // ── Phase 1: EXIT evaluation per position ───────────────────────────
       // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
@@ -19969,7 +20469,7 @@ export const program = Effect.gen(function* () {
           : recentBins;
       const highVol = isHighVolatility(volatilityStddev, config.volatilityExitStddev);
 
-      yield* runPhase2Evaluation();
+      if (!gateDegraded) yield* runPhase2Evaluation();
 
       // Momentum-aware metrics for the weighted score: the momentum term reads
       // netDriftBins, which is only known after metrics construction, so it
@@ -20443,7 +20943,7 @@ export const program = Effect.gen(function* () {
       }
       yield* gateHotWindowEntry();
 
-      let enterGateRejected = safetyRejected || !checkEnterPoolEligibility(false);
+      let enterGateRejected = gateDegraded || safetyRejected || !checkEnterPoolEligibility(false);
       enterGateRejected = yield* checkEnterWalletReadGate(enterGateRejected);
       enterGateRejected = yield* checkEnterTokenBlockGate(enterGateRejected);
       enterGateRejected = yield* checkEnterWalletRefreshGate(enterGateRejected);
@@ -22348,7 +22848,7 @@ export const program = Effect.gen(function* () {
         enterGateRejected = yield* evaluateNormalEnter(enterGateRejected);
       }
 
-      yield* runIdleRedeploySite();
+      if (!gateDegraded) yield* runIdleRedeploySite();
 
       // An empty hold needs no short-circuit: the tail below iterates
       // rawDecisions and yields [] when there is nothing to decide.
@@ -23226,6 +23726,7 @@ export const program = Effect.gen(function* () {
                   ladderWideMult: config.ladderWideMult ?? 1.6,
                   maxOpenPositions: config.maxOpenPositions,
                   maxPositionsPerPool: config.maxPositionsPerPool,
+                  poolStateFresh,
                   ...runnerDispatchDeps(decision.poolAddress),
                   ...paperCostDispatchDeps(),
                   ...rugDispatchDeps(),
@@ -24071,6 +24572,7 @@ export const program = Effect.gen(function* () {
             runnerConsecutiveCount,
             rawPoolTvlUsd,
           } = stats;
+          setBoundedMap(lastKnownPoolStates, poolAddress, pool, MAX_TRACKED_POOL_STATE);
           // Safety screening records a rejected ENTER gate but does not stop
           // management of an already-held position. A positive blacklist,
           // freeze, transfer-tax or mint-authority signal must block new
@@ -24135,6 +24637,7 @@ export const program = Effect.gen(function* () {
             binArray,
             previousSnapshot?.tvlUsd ?? 0,
             snapshotPriceDrift(previousSnapshots, previousSnapshot),
+            previousSnapshot?.statsSource,
           );
 
           if (
@@ -24226,6 +24729,48 @@ export const program = Effect.gen(function* () {
         });
       }
 
+      interface PoolStateExitContext {
+        readonly ilDominance: IlDominanceSignal | null;
+        readonly faLifecycle: LifecycleExit | null;
+        readonly tpTargetLifecycle: LifecycleExit | null;
+        readonly supportRangeLifecycle: LifecycleExit | null;
+        readonly bonusStage: BonusStageVerdict | null;
+      }
+
+      /**
+       * Price/range-triggered exit inputs. On a cached (non-fresh) pool state
+       * every price-dependent verdict is suppressed; only a fresh read may
+       * produce them.
+       */
+      function resolvePoolStateExitContext(
+        pos: PositionRecord,
+      ): Effect.Effect<PoolStateExitContext, Error> {
+        if (!poolStateFresh) {
+          return Effect.gen(function* () {
+            return {
+              ilDominance: null,
+              faLifecycle: null,
+              tpTargetLifecycle: null,
+              // The support-range lifecycle is metadata + age based: the
+              // price-dependent invalidation leg stays disabled without a
+              // fresh price (0 = unavailable), but the timebox must still
+              // fire during a pool-read outage.
+              supportRangeLifecycle: yield* resolveSupportRangeLifecycleExitForPosition(pos, 0),
+              bonusStage: null,
+            };
+          });
+        }
+        return Effect.gen(function* () {
+          return {
+            ilDominance: computeIlDominance(pos),
+            faLifecycle: evaluateFallenAngelExit(pos),
+            tpTargetLifecycle: evaluateTpTargetExit(pos),
+            supportRangeLifecycle: yield* resolveSupportRangeLifecycleExitForPosition(pos),
+            bonusStage: yield* resolveBonusStageForPosition(pos),
+          };
+        });
+      }
+
       // Phase 1: per-position EXIT evaluation.
       function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
@@ -24252,21 +24797,22 @@ export const program = Effect.gen(function* () {
               continue;
             }
             if (hotLane !== null && pos.positionMode === "hot-window") continue;
-            const ilDominance = computeIlDominance(pos);
-            const faLifecycle = evaluateFallenAngelExit(pos);
+            // Price-triggered exits read pool.currentPrice: a cached pool
+            // state must not fire them (the mark itself may still be fresh
+            // via getPositionValueUsd, but the trigger price is not).
+            const stateExits = yield* resolvePoolStateExitContext(pos);
             const launchLifecycle = yield* evaluateLaunchLifecycleForPosition(pos);
-            const tpTargetLifecycle = evaluateTpTargetExit(pos);
-            const supportRangeLifecycle = yield* resolveSupportRangeLifecycleExitForPosition(pos);
-            const bonusStage = yield* resolveBonusStageForPosition(pos);
-            if (bonusStage !== null) bonusStageByPosition.set(pos.positionId, bonusStage);
+            if (stateExits.bonusStage !== null) {
+              bonusStageByPosition.set(pos.positionId, stateExits.bonusStage);
+            }
             const decision = yield* decidePositionExit(
               pos,
-              faLifecycle,
+              stateExits.faLifecycle,
               launchLifecycle,
-              tpTargetLifecycle,
-              ilDominance,
-              bonusStage,
-              supportRangeLifecycle,
+              stateExits.tpTargetLifecycle,
+              stateExits.ilDominance,
+              stateExits.bonusStage,
+              stateExits.supportRangeLifecycle,
             );
             if (decision) {
               rawDecisions.push(decision);
@@ -24951,13 +25497,13 @@ export const program = Effect.gen(function* () {
 
   // ─── Run initial cycle and schedule ────────────────────────────────────────
 
-  yield* memory.initialize().pipe(Effect.catch(() => Effect.void));
-
-  let shuttingDown = false;
   // Lifecycle-owned Orca paper refresh: polls at the Orca interval regardless
-  // of the Meteora scan cadence. The callback still enforces both config gates,
-  // the in-flight guard, and the refresh interval; shutdown interrupts the loop.
-  const orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
+  // of the Meteora scan cadence. Forked from the PROGRAM fiber (not the
+  // initial cycle) so it survives past the first scan; `forkChild` under a
+  // short-lived `initialCycle` would end the loop after cycle one. The
+  // callback still enforces both config gates, the in-flight guard, and the
+  // refresh interval; shutdown interrupts the loop.
+  orcaPaperRefreshFiber = yield* forkOrcaPaperRefreshLoop({
     enabled: config.orcaPaperEnabled === true,
     paperTrading: config.paperTrading === true,
     intervalMs: config.orcaPaperRefreshIntervalMs,
@@ -24965,8 +25511,26 @@ export const program = Effect.gen(function* () {
     refresh: (nowMs) => scheduleOrcaPaperRefresh(nowMs),
   });
 
-  // Run first cycle
-  yield* runScanCycle();
+  cycleInFlight = true;
+  // The initial cycle runs in a stored fiber (not inline): a shutdown signal
+  // during startup must be able to interrupt it after the drain deadline —
+  // `schedulerFiber` does not exist yet at that point.
+  const initialCycle = Effect.gen(function* () {
+    yield* memory.initialize().pipe(Effect.catch(() => Effect.void));
+    if (shuttingDown) return;
+    // Run first cycle
+    yield* runScanCycle();
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        cycleInFlight = false;
+      }),
+    ),
+  );
+  initialCycleFiber = yield* Effect.forkChild(initialCycle);
+  yield* Fiber.await(initialCycleFiber);
+  initialCycleFiber = null;
+  if (shuttingDown) return;
 
   // ─── TX-history backfill (AX-X, opt-in) ────────────────────────────────────
   // Fire-and-forget beside reconcile: a due sweep is forked as a child fiber
@@ -25124,7 +25688,7 @@ export const program = Effect.gen(function* () {
   // the box: −54% cycles/day, and every cycle-counted gate silently
   // stretched). An overrun starts the next cycle immediately and warns —
   // cycles still never overlap (single fiber).
-  const schedulerFiber = yield* Effect.forkChild(
+  schedulerFiber = yield* Effect.forkChild(
     Effect.gen(function* () {
       // First scheduled cycle lands one interval after boot (the startup
       // cycle above already ran); later cycles pace start-to-start.
@@ -25132,8 +25696,16 @@ export const program = Effect.gen(function* () {
       while (!shuttingDown) {
         const waitMs = nextStartAtMs - Date.now();
         if (waitMs > 0) yield* Effect.sleep(waitMs);
+        if (shuttingDown) break;
         const startedAtMs = Date.now();
-        yield* runScheduledCycle;
+        cycleInFlight = true;
+        yield* runScheduledCycle.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              cycleInFlight = false;
+            }),
+          ),
+        );
         const elapsedMs = Date.now() - startedAtMs;
         if (elapsedMs > config.scanIntervalMs) {
           logger.warn(
@@ -25146,29 +25718,7 @@ export const program = Effect.gen(function* () {
     }),
   );
 
-  const gracefulShutdown = (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.info(`Received ${signal} — shutting down`);
-    // Report a final "stopped" heartbeat so Telegram /status does not keep serving
-    // a stale "running" until the 30-minute KV TTL expires. Awaited inline (with a
-    // hard timeout) BEFORE process.exit so the fetch is not killed mid-flight; the
-    // per-cycle "running" report stays fire-and-forget.
-    const pnl = computeCycleUnrealizedPnl(trackedPositions);
-    Effect.runFork(
-      Effect.gen(function* () {
-        yield* Fiber.interrupt(schedulerFiber);
-        yield* interruptOrcaPaperRefreshLoop(orcaPaperRefreshFiber);
-        yield* postEngineStatus("stopped", trackedPositions.size, pnl).pipe(
-          Effect.timeout("4 seconds"),
-          Effect.catch(() => Effect.void),
-        );
-      }).pipe(Effect.ensuring(Effect.sync(() => process.exit(0)))),
-    );
-  };
-
-  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
-  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-
-  return yield* Fiber.join(schedulerFiber);
+  return yield* Fiber.join(schedulerFiber).pipe(
+    Effect.ensuring(Effect.sync(() => removeShutdownListeners())),
+  );
 });

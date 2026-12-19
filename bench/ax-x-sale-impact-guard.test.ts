@@ -293,7 +293,7 @@ describe("settlement sale impact guard", () => {
     expect(processed[0]).toMatchObject({ status: "confirmed" });
   });
 
-  it("fails closed (no sale, job retryable, amount intact) when every probe quote fails", async () => {
+  it("fails closed (no sale, deterministic quote failure terminalizes, amount intact) when every probe quote fails", async () => {
     // Given
     const rig = makeRig({ shortfall: proportionalShortfall, failAllQuotes: true });
     rig.saved.set("settlement-1", settlementJob());
@@ -301,12 +301,14 @@ describe("settlement sale impact guard", () => {
     // When
     const processed = await runProcessorCycle(rig, 10_000, 5);
 
-    // Then: full + 3 probes attempted, nothing submitted, semantics unchanged.
+    // Then: full + 3 probes attempted, nothing submitted, deterministic 400
+    // terminalizes cleanly with the amount intact.
     expect(rig.quoteCalls()).toBe(4);
     expect(rig.submits).toHaveLength(0);
     expect(processed[0]).toMatchObject({
-      status: "retryable",
+      status: "terminal",
       attempts: 1,
+      nextRetryAt: null,
       amountAtomic: FULL.toString(),
     });
   });

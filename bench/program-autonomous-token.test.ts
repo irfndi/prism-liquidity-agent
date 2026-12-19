@@ -21,6 +21,7 @@ import {
   sweepOrphanSettlements,
 } from "../engine/autonomous-runtime.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
+import { SwapValidationError } from "../engine/errors.js";
 import { deriveRealizedUsd } from "../engine/pnl-audit.js";
 import { computeNetRealizedPnlUsd } from "../engine/pnl.js";
 import type {
@@ -755,7 +756,7 @@ describe("settlement job processing", () => {
     }
   });
 
-  it("marks a due job retryable when generic swap operations are unavailable", async () => {
+  it("terminalizes a due job when generic swap operations are unavailable", async () => {
     // Given
     const job = settlementJob();
     const savedJobs: SettlementJobRecord[] = [];
@@ -776,7 +777,7 @@ describe("settlement job processing", () => {
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
 
     // Then
-    expect(processed).toMatchObject({ status: "retryable", attempts: 1 });
+    expect(processed).toMatchObject({ status: "terminal", attempts: 1, nextRetryAt: null });
     expect(processed?.error).toContain("Generic settlement swap operations unavailable");
   });
 
@@ -2351,7 +2352,104 @@ describe("issue #166 settlement recovery", () => {
     expect(isTransientSettlementError(new Error("HTTP/1.1 500 Internal Server Error"))).toBe(true);
     expect(isTransientSettlementError(new Error("request failed with status code 429"))).toBe(true);
     expect(isTransientSettlementError(new Error("HTTP Error: Too Many Requests"))).toBe(true);
+    // An unavailable price read is a temporary provider/read failure, not a
+    // deterministic quote failure: keep the job's scheduled retry.
+    expect(isTransientSettlementError(new Error("SOL price unavailable"))).toBe(true);
+    expect(isTransientSettlementError(new Error("token price read failed"))).toBe(true);
+    // Pre-broadcast quote expiry: simulation/balance reads can age a quote
+    // past the adapter's 30s window. No transaction exists yet, so the job
+    // must retry with a fresh quote instead of terminalizing.
+    expect(
+      isTransientSettlementError(
+        new SwapValidationError({
+          stage: "submit",
+          reason: "stale_quote",
+          message: "Jupiter quote age 31000ms is invalid",
+        }),
+      ),
+    ).toBe(true);
+    // effect@4.x wraps a rejected tryPromise; the transport text lives on the
+    // cause, so the classifier must read the cause chain.
+    expect(
+      isTransientSettlementError(
+        new Error("An error occurred in Effect.tryPromise", {
+          cause: new TypeError("fetch failed"),
+        }),
+      ),
+    ).toBe(true);
     expect(isTransientSettlementError(null)).toBe(false);
+  });
+
+  it("keeps an unexpired pre-broadcast stale_quote failure retryable", async () => {
+    const job = settlementJob({ expiresAt: 1_000_000 });
+    const savedJobs: SettlementJobRecord[] = [];
+    const adapter = makeAdapter(
+      {},
+      {
+        getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 100, "token-1": 1 }),
+        getTokenDecimals: () => Effect.succeed(6),
+        getTokenBalance: () => Effect.succeed(1_000_000_000_000_000_000n),
+        getNativeSolBalance: () => Effect.succeed(1_000_000_000n),
+        quoteSwap: () =>
+          Effect.fail(
+            new SwapValidationError({
+              stage: "submit",
+              reason: "stale_quote",
+              message: "Jupiter quote age 31000ms is invalid",
+            }),
+          ),
+        prepareSwap: () => Effect.fail(new Error("unused")),
+        simulateSwap: () => Effect.fail(new Error("unused")),
+        submitSwap: () => Effect.fail(new Error("unused")),
+      },
+    );
+
+    const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
+    const expectedRetryAt = nextSettlementRetryAt(10_000, 1);
+
+    // A rejected pre-broadcast quote is transient: the job stays retryable
+    // with a scheduled next attempt, never terminal and never retried now.
+    expect(processed).toMatchObject({
+      status: "retryable",
+      attempts: 1,
+      nextRetryAt: expectedRetryAt,
+    });
+    expect(processed?.nextRetryAt).toBeGreaterThan(10_000);
+    expect(processed?.error).toContain("quote age 31000ms");
+    expect(savedJobs).toHaveLength(1);
+    expect(savedJobs[0]).toMatchObject({
+      status: "retryable",
+      attempts: 1,
+      nextRetryAt: expectedRetryAt,
+      error: expect.stringContaining("quote age 31000ms"),
+    });
+  });
+
+  it("keeps an unexpired settlement retryable when the SOL price read is unavailable", async () => {
+    const job = settlementJob({ expiresAt: 1_000_000 });
+    const savedJobs: SettlementJobRecord[] = [];
+    const adapter = makeAdapter(
+      {},
+      {
+        // A temporary provider miss: the sale is still executable, only the
+        // USD valuation of its destination is unavailable.
+        getTokenPrices: () => Effect.succeed({ "token-1": 1 }),
+        getTokenDecimals: () => Effect.succeed(6),
+        getTokenBalance: () => Effect.succeed(1_000_000_000_000_000_000n),
+        quoteSwap: () => Effect.fail(new Error("must not quote while unpriced")),
+        prepareSwap: () => Effect.fail(new Error("unused")),
+        simulateSwap: () => Effect.fail(new Error("unused")),
+        submitSwap: () => Effect.fail(new Error("unused")),
+      },
+    );
+
+    const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
+
+    expect(processed).toMatchObject({
+      status: "retryable",
+      nextRetryAt: expect.any(Number),
+    });
+    expect(processed?.error).toContain("SOL price unavailable");
   });
 
   it("terminalizes a rate-limited settlement once the max-pending window passes (bounded retries)", async () => {
@@ -2525,7 +2623,7 @@ describe("issue #166 settlement recovery", () => {
     });
   });
 
-  it("keeps retrying a non-transient failure before expiry", async () => {
+  it("terminalizes a non-transient failure before expiry instead of retrying forever", async () => {
     // Given
     const job = settlementJob({ expiresAt: 100_000 });
     const savedJobs: SettlementJobRecord[] = [];
@@ -2550,7 +2648,11 @@ describe("issue #166 settlement recovery", () => {
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs, "live");
 
     // Then
-    expect(processed).toMatchObject({ status: "retryable", nextRetryAt: 11_000 });
+    expect(processed).toMatchObject({
+      status: "terminal",
+      nextRetryAt: null,
+      error: "insufficient funds for swap",
+    });
   });
 
   it("dust-confirms an unpriceable settlement instead of quoting it (issue #183)", async () => {
@@ -2647,11 +2749,11 @@ describe("issue #166 settlement recovery", () => {
       }),
     );
 
-    // Then the quote path ran (400 → retryable with backoff), no dust-confirm.
+    // Then the quote path ran (400 → deterministic non-transient terminal), no dust-confirm.
     expect(processed).toMatchObject({
-      status: "retryable",
+      status: "terminal",
       error: "Jupiter quote failed: 400",
-      nextRetryAt: 11_000,
+      nextRetryAt: null,
     });
   });
 
@@ -3010,6 +3112,66 @@ describe("issue #166 settlement recovery", () => {
     });
   });
 
+  it("caps a revived settlement at the amount the terminal job was authorized to sell", async () => {
+    // Given a terminal job authorized to sell 40 units while the wallet now
+    // holds 100. The revival hands the sale to the wallet-wide orphan sweep;
+    // selling the full holding would exceed the job's authorization (and can
+    // include tokens that back another open position).
+    const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
+      ["hype-mint", { amountAtomic: 100_000_000n, decimals: 6 }],
+    ]);
+    const terminalJob = settlementJob({
+      id: "terminal-authorized",
+      positionId: "position-exit",
+      tokenMint: "hype-mint",
+      amountAtomic: "40000000",
+      status: "terminal",
+      attempts: 5,
+      nextRetryAt: null,
+      txSignature: null,
+      confirmedOutputAtomic: null,
+      expiresAt: 1_000,
+      error: "Jupiter quote failed: 400",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletHoldings: () => Effect.succeed(holdings),
+        getPoolState: () => Effect.succeed(makePool({ tokenX: "hype-mint", tokenY: "usdc-mint" })),
+        getTokenPrices: () => Effect.succeed({ "hype-mint": 1 }),
+      },
+    );
+    const db = makeDb({
+      listSettlementJobs: () => Effect.succeed([terminalJob]),
+      getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
+    });
+
+    const jobs = await Effect.runPromise(
+      sweepOrphanSettlements({
+        adapter,
+        db,
+        walletAddress: "wallet-1",
+        agentInstanceId: "primary",
+        settlementMaxPendingMs: 3_600_000,
+        settlementDustUsd: 0.1,
+        now: 10_000,
+      }),
+    );
+
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      id: "terminal-authorized",
+      tokenMint: "hype-mint",
+      status: "pending",
+      amountAtomic: "40000000",
+      attempts: 6,
+    });
+  });
+
   it("dust-skips an unpriceable holding when the dust gate is enabled, sweeps it when disabled", async () => {
     // Given a wallet holding only an unpriceable token.
     const holdings = new Map<string, { amountAtomic: bigint; decimals: number }>([
@@ -3150,7 +3312,8 @@ describe("issue #166 settlement recovery", () => {
       amountAtomic: "15413",
       status: "pending",
       attempts: 1,
-      nextRetryAt: 10_000,
+      // Revival reuses the retry backoff instead of re-quoting immediately.
+      nextRetryAt: 11_000,
       expiresAt: 3_610_000,
       error: null,
     });

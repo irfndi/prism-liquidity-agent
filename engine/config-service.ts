@@ -30,6 +30,7 @@ import {
 import { resolveSystemOneTarget } from "./systemone-service.js";
 
 const logger = createLogger("ConfigService");
+let warnedPluralRpcFallback = false;
 
 /** One structured record per config value the loader had to override
  *  (garbage, out-of-bounds clamp, inverted band, stale credential). */
@@ -135,11 +136,25 @@ export function isSolanaLabsPublicRpcUrl(url: string): boolean {
   }
 }
 
+function resolveConfiguredRpcFallbackInput(singular: string, plural: string): string {
+  if (plural.trim() !== "" && !warnedPluralRpcFallback) {
+    warnedPluralRpcFallback = true;
+    logger.warn(
+      "SOLANA_RPC_FALLBACK_URLS is deprecated — use SOLANA_RPC_FALLBACK_URL (both are merged)",
+    );
+  }
+  return mergeConfiguredRpcLists(singular, plural);
+}
+
 /**
- * Resolve the RPC fallback URL. Empty production config gets independent free
+ * Resolve the RPC fallback URL. An explicit `SOLANA_RPC_FALLBACK_URL(S)` always
+ * wins. Otherwise ONLY a keyless public primary gets independent free
  * capacity: PublicNode and Pocket Network for a Solana Labs public primary,
- * otherwise all three free providers. The two Solana Labs hostnames share one
- * quota and are never used as separate scaling legs.
+ * otherwise the other two free providers. Paid/keyed/custom primaries get NO
+ * silent public fallback — otherwise a paid box would leak fallback traffic to
+ * public RPCs and dilute its own paid quota with a slower tier. Paid operators
+ * configure `SOLANA_RPC_FALLBACK_URL` explicitly (or a comma-separated primary
+ * pool); "keyless public-only" setups keep the free pool.
  */
 export function resolveRpcFallbackUrl(
   configuredFallback: string,
@@ -149,6 +164,7 @@ export function resolveRpcFallbackUrl(
   if (configuredFallback.trim()) return configuredFallback;
   if (isTest) return "";
   const primary = primaryUrl.trim();
+  if (primary === "") return "";
   if (isSolanaLabsPublicRpcUrl(primary)) {
     return `${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`;
   }
@@ -166,7 +182,7 @@ export function resolveRpcFallbackUrl(
   if (primaryHost === "solana.api.pocket.network") {
     return `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL}`;
   }
-  return `${PUBLIC_SOLANA_RPC_URL},${PUBLICNODE_SOLANA_RPC_URL},${POCKET_SOLANA_RPC_URL}`;
+  return "";
 }
 
 /**
@@ -175,6 +191,35 @@ export function resolveRpcFallbackUrl(
  */
 export function resolveTxHistoryRpcUrl(configuredUrl: string, adapterUrl: string): string {
   return configuredUrl.trim() !== "" ? configuredUrl : adapterUrl;
+}
+
+/**
+ * Dedicated TX-history fallback slot. An explicit
+ * `TX_HISTORY_RPC_FALLBACK_URL` wins; when `TX_HISTORY_RPC_URL` is explicitly
+ * configured without a fallback, do NOT silently inherit the adapter's
+ * fallback (that could mix a keyless history primary with a paid adapter
+ * fallback or vice versa). Only when the primary is also inherited does the
+ * fallback inherit from the adapter pool.
+ */
+export function resolveTxHistoryRpcFallbackUrl(
+  configuredFallback: string,
+  configuredPrimary: string,
+  adapterFallback: string,
+): string {
+  if (configuredFallback.trim() !== "") return configuredFallback;
+  if (configuredPrimary.trim() !== "") return "";
+  return adapterFallback;
+}
+
+function mergeConfiguredRpcLists(...values: readonly string[]): string {
+  const legs: string[] = [];
+  for (const value of values) {
+    for (const part of value.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed !== "") legs.push(trimmed);
+    }
+  }
+  return legs.join(",");
 }
 
 /**
@@ -271,8 +316,6 @@ export function normalizeHeliusUrl(url: string, heliusApiKey: string): HeliusUrl
 
   if (heliusApiKey) {
     const emptyKeyMatch = result.match(/api-key=(&|$)/);
-    const presentKeys = [...result.matchAll(/api-key=([^&\s]*)/g)].map((m) => m[1] ?? "");
-    const staleKey = presentKeys.some((k) => k !== "" && k !== heliusApiKey);
     if (emptyKeyMatch) {
       result = result.replace(/api-key=(&|$)/, `api-key=${heliusApiKey}$1`);
       normalized = true;
@@ -280,15 +323,10 @@ export function normalizeHeliusUrl(url: string, heliusApiKey: string): HeliusUrl
         corrected: maskHeliusUrl(result),
       });
     }
-    if (staleKey) {
-      // A present, non-empty, MISMATCHED api-key is a stale credential from
-      // an old .env: replace it with the configured HELIUS_API_KEY instead
-      // of silently authenticating against the wrong project/quota.
-      const corrected = result.replace(/api-key=[^&\s]+/g, `api-key=${heliusApiKey}`);
-      recordConfigWarning("HELIUS_API_KEY", maskHeliusUrl(trimmed), maskHeliusUrl(corrected));
-      result = corrected;
-      normalized = true;
-    }
+    // A present, non-empty api-key is PRESERVED verbatim: multi-key pools may
+    // carry distinct Helius keys per leg (separate projects/quotas) while
+    // HELIUS_API_KEY is also set for keyless legs. Only keyless legs get the
+    // shared key appended below.
     if (!emptyKeyMatch && !result.includes("api-key=")) {
       const separator = result.includes("?") ? "&" : "?";
       result = `${result}${separator}api-key=${heliusApiKey}`;
@@ -1936,6 +1974,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "SIGNAL_WEIGHT_WINDOW_DAYS",
   "SNAPSHOT_RETENTION_DAYS",
   "SOLANA_RPC_FALLBACK_URL",
+  "SOLANA_RPC_FALLBACK_URLS",
   "SOLANA_RPC_URL",
   "SOLANA_SEND_TX_RPC_URL",
   "SOL_BID_RESEARCH_DEPTH_PCT",
@@ -2079,6 +2118,7 @@ function isEnvOnlyMigrationKey(name: string): boolean {
     ENV_ONLY_MIGRATION_KEYS.has(name) ||
     isSecretConfigKey(name) ||
     name.endsWith("_URL") ||
+    name.endsWith("_URLS") ||
     name.endsWith("_PATH")
   );
 }
@@ -2783,6 +2823,15 @@ const loadConfig = Effect.gen(function* () {
   const solanaRpcFallbackUrlRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URL").pipe(
     Effect.orElseSucceed(() => ""),
   );
+  // Plural alias support: merge both so operators who set only the plural
+  // spelling are never silently ignored; singular is documented.
+  const solanaRpcFallbackUrlsRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URLS").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  const solanaRpcFallbackUrlInput = resolveConfiguredRpcFallbackInput(
+    solanaRpcFallbackUrlRaw,
+    solanaRpcFallbackUrlsRaw,
+  );
 
   // If no SOLANA_RPC_URL is configured but a Helius key is present, prefer
   // Helius over the public Solana RPC for reliability.
@@ -2798,13 +2847,11 @@ const loadConfig = Effect.gen(function* () {
   // in logs/CLI. Empty/unset routes sends through the read RPC pool.
   const solanaSendTxRpcUrl = normalizeHeliusUrlList(solanaSendTxRpcUrlRaw.trim(), heliusApiKey);
 
-  // Default the RPC fallback to the keyless public Solana RPC when the operator
-  // left it empty (see resolveRpcFallbackUrl). The operator's shared Helius key
-  // 429s under load, and an empty fallback meant the adapter's circuit-breaker
-  // failover had nothing to route to; public mainnet-beta is keyless and only
-  // used behind the fallback circuit breaker (after repeated primary failures).
+  // Default the RPC fallback to keyless public providers ONLY for keyless
+  // public primaries (see resolveRpcFallbackUrl). A paid/keyed primary gets no
+  // silent public fallback — only an explicit SOLANA_RPC_FALLBACK_URL(S).
   const solanaRpcFallbackUrl = normalizeHeliusUrlList(
-    resolveRpcFallbackUrl(solanaRpcFallbackUrlRaw, solanaRpcUrl, isTest),
+    resolveRpcFallbackUrl(solanaRpcFallbackUrlInput, solanaRpcUrl, isTest),
     heliusApiKey,
   );
   const txHistoryRpcUrlRaw = yield* Config.String("TX_HISTORY_RPC_URL").pipe(
@@ -2823,7 +2870,11 @@ const loadConfig = Effect.gen(function* () {
     heliusApiKey,
   );
   const txHistoryRpcFallbackUrl = normalizeHeliusUrlList(
-    resolveTxHistoryRpcUrl(txHistoryRpcFallbackUrlRaw, solanaRpcFallbackUrl),
+    resolveTxHistoryRpcFallbackUrl(
+      txHistoryRpcFallbackUrlRaw,
+      txHistoryRpcUrlRaw,
+      solanaRpcFallbackUrl,
+    ),
     heliusApiKey,
   );
   // Rate-limit pacing for Solana RPC. The documented public endpoint allows

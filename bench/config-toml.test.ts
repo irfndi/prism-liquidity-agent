@@ -442,6 +442,19 @@ describe("redaction", () => {
     ).toBe(true);
   });
 
+  it("masks the second comma-separated URL's quoted password instead of swallowing it", () => {
+    const raw =
+      'https://one.example/?cluster=mainnet,https://two.example/?password="hunter2"&cluster=mainnet';
+    expect(redactConfigValue("SOLANA_RPC_FALLBACK_URLS", raw)).toBe(
+      "https://one.example/?cluster=mainnet,https://two.example/?password=***&cluster=mainnet",
+    );
+    // Userinfo is masked before the query-like pre-mask so a `;token=...@`
+    // segment inside the userinfo cannot delete the authority `@`.
+    expect(
+      redactConfigValue("COPY_SIGNALS_ENDPOINT", "https://alice:demo;token=tail@rpc.example/"),
+    ).toBe("https://***@rpc.example/");
+  });
+
   it("masks URL userinfo through the last authority @ separator", () => {
     const url = "https://alice:p@ss@rpc.example/v1?cluster=mainnet";
     expect(configValueContainsSecret(url)).toBe(true);

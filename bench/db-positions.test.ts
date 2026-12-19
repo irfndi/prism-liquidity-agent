@@ -190,6 +190,39 @@ describe("DbService — positions", () => {
     );
   });
 
+  it("persists the cost-basis settlement value on close and preserves the stored value when omitted", () => {
+    const layer = makeLayer();
+    const staleClose = makePosition({
+      positionId: "paper-cost-basis",
+      poolAddress: "pool-cost-basis",
+      currentValueUsd: 37.5,
+    });
+    const freshClose = makePosition({
+      positionId: "paper-fresh-mark",
+      poolAddress: "pool-fresh-mark",
+      currentValueUsd: 55,
+    });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(staleClose);
+        yield* db.savePosition(freshClose);
+        // A stale-input paper close settles at cost basis; the closed ledger
+        // row must carry that same value, not the cached mark the refresh
+        // already persisted.
+        yield* db.closePosition(staleClose.positionId, -1, null, 100);
+        // Fresh closes keep the stored mark.
+        yield* db.closePosition(freshClose.positionId, 2);
+        const closed = yield* db.getClosedPositions();
+        const byId = new Map(closed.map((position) => [position.positionId, position]));
+        expect(byId.get(staleClose.positionId)!.currentValueUsd).toBe(100);
+        expect(byId.get(freshClose.positionId)!.currentValueUsd).toBe(55);
+      }),
+      layer,
+    );
+  });
+
   it("defaults SOL-denominated fields to null for legacy rows", () => {
     const layer = makeLayer();
     const pos = makePosition();

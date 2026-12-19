@@ -25,6 +25,7 @@ import {
   PROCESS_ENV_AT_STARTUP,
   redactConfigValue,
   resolveConfigKeySource,
+  isEnvOnlyConfigTomlKey,
   type ConfigLayerMaps,
 } from "../engine/config-toml.js";
 import { DbLive } from "../engine/db-service.js";
@@ -163,7 +164,19 @@ function loadFileLayerMaps() {
     ? parseDotEnvText(readFileSync(envPath, "utf8"))
     : new Map<string, string>();
   const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
-  return { dotEnv, toml: tomlLayer.values, tomlWarnings: [...tomlLayer.warnings] };
+  // Mirror the runtime TOML layer: env-only keys and credential-bearing
+  // values are refused by the engine, so they must not appear as the
+  // effective value in `config show/get`.
+  const toml = new Map<string, string>();
+  const tomlWarnings = [...tomlLayer.warnings];
+  for (const [key, value] of tomlLayer.values) {
+    if (isEnvOnlyConfigTomlKey(key) || configValueContainsSecret(value)) {
+      tomlWarnings.push(`${key} is refused by the engine at runtime — not an effective value`);
+      continue;
+    }
+    toml.set(key, value);
+  }
+  return { dotEnv, toml, tomlWarnings };
 }
 
 function buildLayerMaps() {

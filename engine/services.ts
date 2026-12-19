@@ -135,6 +135,8 @@ export interface SwapRequest {
   readonly outputMint: string;
   readonly amountAtomic: bigint;
   readonly slippageBps: number;
+  /** Jupiter traffic lane: advisory probes must not trip the execution breaker. */
+  readonly jupiterLane?: "advisory" | "execution";
 }
 
 export interface SwapQuote {
@@ -339,6 +341,13 @@ export interface AdapterApi {
     }>,
     Error
   >;
+  /**
+   * Direct single-account probe whether a position account still exists on
+   * chain (owned by the DLMM program). Used to resolve pending closes even
+   * when the wallet-wide getProgramAccounts crawl fails. Optional so test
+   * mocks compile unchanged.
+   */
+  readonly getPositionAccountExists?: (positionPubKey: string) => Effect.Effect<boolean, Error>;
   /**
    * Explorer read: every open DLMM position in a pool, any owner (ownerless
    * sliced crawl — the lb_pair memcmp only). `discovered` is the full count
@@ -858,6 +867,7 @@ export interface StrategyApi {
     binArray: BinArray,
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
+    previousStatsSource?: PoolState["statsSource"],
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
     pool: PoolState,
@@ -1481,6 +1491,11 @@ export interface DbApi {
     positionId: string,
     realizedPnlUsd: number | null,
     realizedPnlSol?: number | null,
+    /**
+     * Settlement mark to persist on the closed row (paper cost-basis close
+     * during a pool-read outage). Omitted/null keeps the stored value.
+     */
+    currentValueUsd?: number | null,
   ) => Effect.Effect<void, Error>;
   readonly markClosePendingVerification: (
     positionId: string,
@@ -1752,6 +1767,16 @@ export interface DbApi {
    * an implementation omits it.
    */
   readonly getLatestSnapshot?: (poolAddress: string) => Effect.Effect<PoolSnapshot | null, Error>;
+  /**
+   * Latest snapshot row WITHOUT bin-array parsing (same scalar projection as
+   * `getLightSnapshots`). The degraded exit context needs exactly one row and
+   * only its scalars — reading the pool's full history or decoding a bin blob
+   * on every failed-read cycle is wasted work. Optional so test doubles stay
+   * valid; callers fall back to `getLatestSnapshot`/`getLightSnapshots`.
+   */
+  readonly getLatestLightSnapshot?: (
+    poolAddress: string,
+  ) => Effect.Effect<PoolSnapshot | null, Error>;
   readonly updatePositionValue: (
     positionId: string,
     currentValueUsd: number,
@@ -2157,6 +2182,11 @@ export interface DbApi {
     walletAddress: string,
     agentInstanceId: string,
   ) => Effect.Effect<SafetyPauseRecord | null, Error>;
+  /**
+   * Graceful shutdown hook: run `PRAGMA wal_checkpoint(TRUNCATE)` and close
+   * the SQLite handle cleanly. Optional so test mocks stay valid.
+   */
+  readonly closeCleanly?: () => Effect.Effect<void, never>;
 }
 
 export class DbService extends Context.Service<DbService, DbApi>()("DbService") {}

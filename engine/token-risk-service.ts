@@ -211,7 +211,7 @@ export async function fetchTokenRisks(
   // the gate.
   const fetchImpl =
     options.fetchImpl ??
-    ((url: string | URL | Request, init?: RequestInit) => jupiterFetch(url, init));
+    ((url: string | URL | Request, init?: RequestInit) => jupiterFetch(url, init, "advisory"));
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const headers = tokenRiskHeaders(options.apiKey);
 

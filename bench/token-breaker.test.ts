@@ -271,7 +271,16 @@ function makeDatapi(): MeteoraDatapiApi {
   return {
     getPoolData: (addr: string) =>
       Effect.succeed(
-        addr === SHARED_POOL || addr === CLEAN_POOL ? makeDatapiStats({ address: addr }) : null,
+        addr === EXIT_POOL
+          ? makeDatapiStats({
+              address: EXIT_POOL,
+              tvlUsd: 60_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+            })
+          : addr === SHARED_POOL || addr === CLEAN_POOL
+            ? makeDatapiStats({ address: addr })
+            : null,
       ),
   };
 }
@@ -299,6 +308,7 @@ function seedFailingExit(db: DbApi): Effect.Effect<void, Error> {
       binStep: 10,
       tokenXSymbol: "TOK_A",
       tokenYSymbol: "TOK_B",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     });
   });
@@ -522,9 +532,16 @@ function makeRugDatapi(): MeteoraDatapiApi {
   return {
     getPoolData: (addr: string) =>
       Effect.succeed(
-        addr === RUG_SHARED_POOL || addr === RUG_BASE_POOL
-          ? makeDatapiStats({ address: addr })
-          : null,
+        addr === RUG_POOL
+          ? makeDatapiStats({
+              address: RUG_POOL,
+              tvlUsd: 60_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+            })
+          : addr === RUG_SHARED_POOL || addr === RUG_BASE_POOL
+            ? makeDatapiStats({ address: addr })
+            : null,
       ),
   };
 }
@@ -553,6 +570,7 @@ function seedRugExit(db: DbApi): Effect.Effect<void, Error> {
       binStep: 10,
       tokenXSymbol: "RUG",
       tokenYSymbol: "BASE",
+      statsSource: "datapi",
       binArray: makeBinArray(),
     });
   });

@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { createLogger } from "./logger.js";
+import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
 import type { JsonValue } from "./services.js";
 
 const logger = createLogger("adapter-retry");
@@ -98,7 +99,7 @@ function errorMessage<T>(err: T): string {
 }
 
 export function safeErrorMessage<T>(err: T): string {
-  return errorMessage(err)
+  const message = errorMessage(err)
     .replace(/([?&](?:api[-_]?key|token|authorization)=)[^&\s]+/gi, "$1***")
     .replace(/((?:bearer|basic|digest|token)\s+)[^\s]+/gi, "$1***")
     .replace(/\b(x-api-(?:key|token|secret)|x-auth-token)\s*[:=]\s*[^\s,;]+/gi, "$1: ***")
@@ -106,8 +107,11 @@ export function safeErrorMessage<T>(err: T): string {
     .replace(
       /(?<![?&])(["']?(?:api[-_]?key|secret|password|token|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi,
       "$1***",
-    )
-    .replace(/(https?:\/\/)[^/@\s]+@/gi, "$1***@");
+    );
+  return redactRpcText(redactConfiguredSecrets(message, RPC_SECRET_ENV_KEYS)).replace(
+    /(https?:\/\/)[^/@\s]+@/gi,
+    "$1***@",
+  );
 }
 
 function logRetry<T>(err: T, message: string): void {
@@ -191,6 +195,74 @@ function hasNetworkErrorCode<T>(err: T): boolean {
   return isObject(err) && isStringLike(err.code) && NETWORK_ERROR_CODES.has(err.code);
 }
 
+/** Long quarantine for rejected/prepaid-exhausted endpoints (401/402/403). */
+export const AUTH_QUOTA_QUARANTINE_MS = 30 * 60_000;
+/** Endpoint-capability rotation cooldown (unsupported method / -32601). */
+export const CAPABILITY_COOLDOWN_MS = 60_000;
+const AUTH_QUOTA_STATUSES: ReadonlySet<number> = new Set([401, 402, 403]);
+
+function numericHttpStatus<T>(err: T): number | null {
+  if (!isObject(err)) return null;
+  const candidates: unknown[] = [err["code"], err["status"], err["statusCode"]];
+  const response = err["response"];
+  if (isObject(response)) candidates.push(response["status"], response["statusCode"]);
+  for (const candidate of candidates) {
+    if (
+      isNumberLike(candidate) &&
+      Number.isFinite(candidate) &&
+      candidate >= 100 &&
+      candidate <= 599
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** 401/403 (bad key) and 402 (credits exhausted): park the leg for a long window. */
+export function isAuthOrQuotaError<T>(err: T): boolean {
+  if (hasCode(err) && AUTH_QUOTA_STATUSES.has(err.code)) return true;
+  const status = numericHttpStatus(err);
+  if (status !== null && AUTH_QUOTA_STATUSES.has(status)) return true;
+  if (hasMessage(err)) {
+    const msg = err.message;
+    if (/\b(?:HTTP\s+|status(?:\s+code)?\s*[:=]?\s*)?(?:401|402|403)\b/i.test(msg)) {
+      if (
+        /unauthorized|forbidden|payment|credits?|quota|api key|api-key|rate|plan|exhaust/i.test(msg)
+      ) {
+        return true;
+      }
+      if (/\b(?:HTTP\s+)?40[123]\b/.test(msg)) return true;
+    }
+  }
+  return false;
+}
+
+const CAPABILITY_MESSAGE_PHRASES: ReadonlyArray<string> = [
+  "-32601",
+  "method not found",
+  "method not supported",
+  "method is not supported",
+  "unsupported method",
+  "method disabled",
+  "method is disabled",
+  "method does not exist",
+  "not available on this endpoint",
+];
+
+/** JSON-RPC method-not-found / provider-disabled capability failures rotate to the next leg. */
+export function isEndpointCapabilityError<T>(err: T): boolean {
+  if (hasCode(err) && err.code === -32601) return true;
+  if (!hasMessage(err)) return false;
+  const msg = err.message.toLowerCase();
+  return CAPABILITY_MESSAGE_PHRASES.some((phrase) => msg.includes(phrase));
+}
+
+/** Error responses that safely fail over a raw transaction send to another leg (same bytes). */
+export function isSendRpcFailoverError<T>(err: T): boolean {
+  return isRpcNetworkError(err) || isAuthOrQuotaError(err) || isEndpointCapabilityError(err);
+}
+
 /** HTTP-level: 429 (rate limit), any other 4xx client error (a provider
  * rejecting the request — e.g. DRPC's "chain is not available on free plan"
  * 400), and 5xx server errors. All of these mean the ENDPOINT cannot serve
@@ -225,9 +297,22 @@ export function isRpcNetworkError<T>(err: T): boolean {
     isCircuitBreakerOpenError(err) ||
     hasNetworkErrorCode(err) ||
     isEndpointHttpError(err) ||
+    isAuthOrQuotaError(err) ||
+    isEndpointCapabilityError(err) ||
     messageIndicatesEndpointFailure(err) ||
     isFetchNetworkTypeError(err)
   );
+}
+
+/**
+ * Breaker-strike predicate: only transient endpoint failures count toward
+ * the endpoint-wide circuit. Capability errors (an unsupported method) and
+ * auth/quota rejections rotate/quarantine the leg on their own; counting
+ * them as strikes could open the breaker for a healthy endpoint and block a
+ * different method the provider still supports.
+ */
+export function isCircuitBreakerFailure<T>(err: T): boolean {
+  return isRpcNetworkError(err) && !isEndpointCapabilityError(err) && !isAuthOrQuotaError(err);
 }
 
 export interface RetryOptions {
