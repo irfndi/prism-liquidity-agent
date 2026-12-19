@@ -34,7 +34,11 @@ import type { JsonValue } from "./types.js";
  * - an already-processed send reply is durable evidence a copy exists on chain.
  *   If the read ports cannot see it (e.g. no transaction-history access), the
  *   outcome stays `unknown` after expiry — never `expired` — because a retry on
- *   `expired` would duplicate the entry/exit.
+ *   `expired` would duplicate the entry/exit;
+ * - the read pool is the documented SEND fallback, but only for a
+ *   failover-eligible failure. A {@link TxSendRefusedError} (endpoint refusal)
+ *   stops without fallback, preserving the adapter's send policy: the same
+ *   signed payload is never handed to a provider the submitter withheld it from.
  *
  * The RPC port is function-shaped so callers can wire `Connection` methods
  * (dedicated send RPC + read-pool fallback) without this module importing
@@ -183,6 +187,27 @@ export function isAlreadyProcessedError(message: string): boolean {
   return ALREADY_PROCESSED.test(message);
 }
 
+/**
+ * The submission endpoint REFUSED the signed bytes: a policy/preflight
+ * rejection, not a transport failure. The adapter's send policy stops here
+ * instead of re-sending on the read pool, and this helper preserves that
+ * distinction — the same signed payload must never be handed to a provider the
+ * submitter deliberately withheld it from. Same-byte reuse prevents a second
+ * transaction, but not a widened disclosure of who receives it.
+ */
+export class TxSendRefusedError extends Error {
+  readonly failoverAllowed = false;
+  constructor(message: string) {
+    super(message);
+    this.name = "TxSendRefusedError";
+  }
+}
+
+/** True unless the failure is a {@link TxSendRefusedError} (never fail over). */
+export function isSendFailoverAllowed(error: Error): boolean {
+  return !(error instanceof TxSendRefusedError);
+}
+
 /** Send outcome for one attempt: landed-hint, success, or the last error. */
 interface SendAttempt {
   readonly attempts: number;
@@ -198,19 +223,27 @@ async function tryPortSend(
   readonly sent: boolean;
   readonly error: string | null;
   readonly alreadyProcessed: boolean;
+  /** False when the endpoint refused the payload (never fail over). */
+  readonly failoverAllowed: boolean;
 }> {
   try {
     await port.send(serialized, options);
-    return { sent: true, error: null, alreadyProcessed: false };
+    return { sent: true, error: null, alreadyProcessed: false, failoverAllowed: true };
   } catch (error) {
     const text = error instanceof Error ? error.message : "send failed";
-    return { sent: false, error: text, alreadyProcessed: isAlreadyProcessedError(text) };
+    return {
+      sent: false,
+      error: text,
+      alreadyProcessed: isAlreadyProcessedError(text),
+      failoverAllowed: error instanceof Error ? isSendFailoverAllowed(error) : true,
+    };
   }
 }
 
 /**
  * Send once on the dedicated port, then on the read-pool fallback when the
- * dedicated leg fails. An already-processed reply short-circuits as a hint.
+ * dedicated leg failed with a FAILOVER-ELIGIBLE error. An already-processed
+ * reply short-circuits as a hint; a refusal stops without fallback.
  */
 async function sendOnce(
   params: SendAndConfirmParams,
@@ -225,7 +258,11 @@ async function sendOnce(
     };
   }
   const readPort = params.readPort;
-  if (readPort === undefined || readPort.send === params.sendPort.send) {
+  if (
+    !dedicated.failoverAllowed ||
+    readPort === undefined ||
+    readPort.send === params.sendPort.send
+  ) {
     return { attempts: 1, lastError: dedicated.error, alreadyProcessed: false };
   }
   const fallback = await tryPortSend(readPort, params.serialized, options);

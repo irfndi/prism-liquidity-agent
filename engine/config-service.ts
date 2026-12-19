@@ -19,6 +19,7 @@ export { INTENTIONAL_EMPTY_KEYS };
 import type { RebalanceDirection } from "./rebalance-policy.js";
 import { ENTRY_SIZE_CAP_USD, ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "./market-runner.js";
+import { DYNAMIC_FEE_REGIME_MAX_HISTORY } from "./cycle/dynamic-fee-regime.js";
 import { isLiveExecutionSupported } from "./venues/registry.js";
 import {
   defaultSystemOneModelForProvider,
@@ -4269,10 +4270,14 @@ const loadConfig = Effect.gen(function* () {
   );
   const dynamicFeeRegimeEnabled = yield* validatedBoolean("DYNAMIC_FEE_REGIME_ENABLED", false);
   const feeBurstPercentile = yield* validatedNumber("FEE_BURST_PERCENTILE", 50, 95, 100);
-  const feeBurstMinHistory = Math.floor(yield* validatedNumber("FEE_BURST_MIN_HISTORY", 2, 8, 64));
+  const feeBurstMinHistory = Math.floor(
+    // Bounded by the per-pool ring size: a floor above the retained history
+    // could never engage the burst damper.
+    yield* validatedNumber("FEE_BURST_MIN_HISTORY", 2, 8, DYNAMIC_FEE_REGIME_MAX_HISTORY),
+  );
   const feeDeathRatioFloor = yield* validatedNumber("FEE_DEATH_RATIO_FLOOR", 0, 0.05, 1);
   const feeDeathConfirmTicks = Math.floor(
-    yield* validatedNumber("FEE_DEATH_CONFIRM_TICKS", 1, 3, 50),
+    yield* validatedNumber("FEE_DEATH_CONFIRM_TICKS", 1, 3, DYNAMIC_FEE_REGIME_MAX_HISTORY),
   );
   const siblingPoolGuardEnabled = yield* validatedBoolean("SIBLING_POOL_GUARD_ENABLED", false);
   const holderClusterScreeningEnabled = yield* validatedBoolean(

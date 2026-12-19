@@ -699,7 +699,9 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     kind: "number",
     field: "feeBurstMinHistory",
     min: 2,
-    max: 64,
+    // Cannot exceed the per-pool ratio ring (DYNAMIC_FEE_REGIME_MAX_HISTORY):
+    // a higher floor could never be satisfied, so the damper stays inert.
+    max: 32,
     default: 8,
   },
   {
@@ -715,7 +717,9 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     kind: "number",
     field: "feeDeathConfirmTicks",
     min: 1,
-    max: 50,
+    // Detection receives at most the ring's retained prints + this cycle's
+    // observation, so a larger value could never confirm fee death.
+    max: 32,
     default: 3,
   },
   { envKey: "SIBLING_POOL_GUARD_ENABLED", kind: "boolean", field: "siblingPoolGuardEnabled" },

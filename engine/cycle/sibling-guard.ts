@@ -193,10 +193,12 @@ function detectVamp(
 }
 
 /**
- * The candidate is dominated when another pool wins the pair route AND the
- * candidate is not at least as fee-efficient per dollar. A lower-volume pool
- * with a BETTER fee yield is a deliberate cheap-fee play, not a dominated
- * route, so it is never skipped on volume share alone.
+ * The candidate is dominated when another pool wins the pair route AND carries
+ * MORE routed volume with AT LEAST as much fee yield per dollar. The guard's
+ * contract is dominance on BOTH dimensions: winning the blended
+ * fee-yield × volume-share score alone can be a pure fee edge on a thinner
+ * pool — a deliberate cheap-fee route, not a dominated one. Unknown fee yield
+ * fails open (a missing yield is never proof of dominance).
  */
 function isDominatedSelection(
   selected: PairRouteShare | null,
@@ -204,12 +206,11 @@ function isDominatedSelection(
 ): boolean {
   if (selected === null || candidate === null) return false;
   if (selected.address === candidate.address) return false;
+  if (!(selected.volumeShare > candidate.volumeShare)) return false;
   const candidateYield = candidate.effectiveFeeYieldPerDay;
   const selectedYield = selected.effectiveFeeYieldPerDay;
-  if (candidateYield !== null && selectedYield !== null) return selectedYield >= candidateYield;
-  // Unknown fee yield: a route that strictly carries more volume still wins —
-  // a missing yield is not a reason to prefer an illiquid route.
-  return selected.volumeShare > candidate.volumeShare && candidate.volumeShare > 0;
+  if (candidateYield === null || selectedYield === null) return false;
+  return selectedYield >= candidateYield;
 }
 
 function blockedVerdict(input: {

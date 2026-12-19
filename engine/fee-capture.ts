@@ -1245,7 +1245,11 @@ export function resolveCompoundTargetUsd(input: {
 
 /** One claimed-fee leg's conversion outcome, as booked by the adapter. */
 export interface FeeConversionLegBook {
-  readonly status: "converted" | "skipped" | "failed";
+  /**
+   * `unresolved` = the leg swap was broadcast but its landing could not be
+   * established, so its value belongs to neither side of the shortfall identity.
+   */
+  readonly status: "converted" | "skipped" | "failed" | "unresolved";
   /**
    * Pre-swap USD value of this leg's claimed amount. Absent/null when the leg
    * could not be priced — the shortfall then stays unbooked rather than
@@ -1286,10 +1290,14 @@ export function feeConversionShortfallUsd(params: FeeConversionShortfallParams):
 }
 
 function conversionBookUsd(params: FeeConversionShortfallParams): number | null {
-  if (!params.legs.some((leg) => leg.status === "failed")) return params.bookedNetFeesUsd;
+  // `unresolved` is treated like `failed` here: the swap may have landed, so
+  // neither side of the shortfall identity can count its value.
+  if (!params.legs.some((leg) => leg.status === "failed" || leg.status === "unresolved")) {
+    return params.bookedNetFeesUsd;
+  }
   let bookUsd = 0;
   for (const leg of params.legs) {
-    if (leg.status === "failed") continue;
+    if (leg.status === "failed" || leg.status === "unresolved") continue;
     const legUsd = leg.inputUsd;
     if (legUsd === null || legUsd === undefined || !Number.isFinite(legUsd) || legUsd < 0) {
       return null;

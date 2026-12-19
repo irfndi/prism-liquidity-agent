@@ -7,13 +7,17 @@
  * enter wholly ABOVE the active bin with single-sided token-X asks so a rising
  * price sells the acquired bag into the bid instead of chasing it.
  *
- * Geometry: `RUNNER_SELL_LADDER_GAP_BINS` empty bins sit above the active bin,
- * then a symmetric `RUNNER_SELL_LADDER_HALF_WIDTH_BINS` band of X-holding
- * bins. The returned `dipOffsetBins` is positive and feeds the existing
+ * Geometry: `RUNNER_SELL_LADDER_GAP_BINS` empty bins sit above the active bin
+ * (normalized to at least 1 — `engine/entry-range-guard.ts` rejects a forced
+ * single-sided-X band with no empty-bin margin), then a symmetric
+ * `RUNNER_SELL_LADDER_HALF_WIDTH_BINS` band of X-holding bins. The returned
+ * `dipOffsetBins` is positive and feeds the existing
  * `recommendBinRange(active, step, halfWidth, offset)` path, so the resulting
  * lower bound is `active + gap + 1` — strictly above the active bin, which is
  * exactly what `engine/entry-range-guard.ts` requires for forced
- * single-sided-X (`forcedXSupport`). No new adapter path is involved.
+ * single-sided-X (`forcedXSupport`). The operator cap is compared with the
+ * deposited band width (`upperBinId − lowerBinId`) only; the empty gap is not
+ * part of the position. No new adapter path is involved.
  *
  * Off by default: with the flag down the plan is inert and the launch/runner
  * lanes keep their existing dip ladder bit-for-bit.
@@ -78,24 +82,39 @@ export function planRunnerSellLadder(
 ): RunnerSellLadderPlan {
   if (!input.enabled) return inert("disabled");
   if (!Number.isInteger(activeBinId)) return inert("active bin unknown");
-  const gap = clampedPositive(input.gapBins, RUNNER_SELL_LADDER_DEFAULT_GAP_BINS);
+  const requestedGap = clampedPositive(input.gapBins, RUNNER_SELL_LADDER_DEFAULT_GAP_BINS);
+  // DLMM can only fill a single-sided-X band that sits strictly ABOVE the
+  // active bin, and `engine/entry-range-guard.ts` requires at least one empty
+  // bin of margin (`lowerBinId − activeBinId − 1 ≥ 1`). A zero configured gap
+  // would produce a plan the adapter rejects before building the deposit, so
+  // it is normalized to the smallest supported gap rather than left inert.
+  const gap = Math.max(1, requestedGap);
   const requestedHalfWidth = Math.min(
     RUNNER_SELL_LADDER_MAX_HALF_WIDTH_BINS,
     clampedPositive(input.halfWidthBins, RUNNER_SELL_LADDER_DEFAULT_HALF_WIDTH_BINS),
   );
   if (requestedHalfWidth < 1) return inert("half width must be at least 1 bin");
-  const capHalfWidth = Math.floor((input.maxRebalanceRangeBins ?? 100) / 2);
-  const halfWidth = Math.min(requestedHalfWidth, Math.max(1, capHalfWidth));
+  // The operator cap measures the DEPOSITED width (`upperBinId − lowerBinId`,
+  // the same basis as the risk gate's MAX_REBALANCE_RANGE_BINS check) — the
+  // empty gap below the band is not part of the position and must not count.
+  // An oversized band fails INERT instead of being silently narrowed: a
+  // half-width the operator cap cannot hold is a configuration error, not a
+  // licence to shrink the hypothesis.
   if (
     input.maxRebalanceRangeBins !== undefined &&
-    2 * halfWidth + gap + 1 > input.maxRebalanceRangeBins
+    2 * requestedHalfWidth > input.maxRebalanceRangeBins
   ) {
     return inert(
-      `ask band (gap ${gap} + width ${2 * halfWidth}) exceeds MAX_REBALANCE_RANGE_BINS ${input.maxRebalanceRangeBins}`,
+      `ask band width ${2 * requestedHalfWidth} exceeds MAX_REBALANCE_RANGE_BINS ${input.maxRebalanceRangeBins}`,
     );
   }
+  const halfWidth = requestedHalfWidth;
   const lowerBinId = activeBinId + gap + 1;
   const upperBinId = lowerBinId + 2 * halfWidth;
+  const gapNote =
+    gap === requestedGap
+      ? `${gap} empty bin(s) above active ${activeBinId}`
+      : `gap ${requestedGap} normalized to ${gap} empty bin(s) above active ${activeBinId} (adapter requires ≥1)`;
   return {
     applied: true,
     lowerBinId,
@@ -105,6 +124,6 @@ export function planRunnerSellLadder(
     dipOffsetBins: gap + 1 + halfWidth,
     halfWidthBins: halfWidth,
     singleSidedSide: "x",
-    reason: `above-market X ask ladder bins ${lowerBinId}..${upperBinId} (${gap} empty bin(s) above active ${activeBinId})`,
+    reason: `above-market X ask ladder bins ${lowerBinId}..${upperBinId} (${gapNote})`,
   };
 }

@@ -1,5 +1,5 @@
 import { Data } from "effect";
-import type { EntryPreparationOutcome } from "./services.js";
+import type { EntryPreparationOutcome, FeeConversionLegResult } from "./services.js";
 
 export class ConfigError extends Data.TaggedError("ConfigError")<{
   readonly message: string;
@@ -9,6 +9,50 @@ export class ConfigError extends Data.TaggedError("ConfigError")<{
 export class AdapterError extends Data.TaggedError("AdapterError")<{
   readonly message: string;
   readonly poolAddress?: string;
+  readonly cause?: unknown;
+  /**
+   * Per-leg fee-conversion evidence when the conversion produced no output:
+   * the caller records every attempted leg instead of a mint-less aggregate.
+   */
+  readonly legResults?: ReadonlyArray<FeeConversionLegResult>;
+}> {}
+
+/**
+ * A transaction was BROADCAST but its landing could not be established (the
+ * landing monitor could not prove execution or expiry). It may still land, so
+ * callers must never resubmit a replacement — the signature is carried so the
+ * outcome can be persisted as pending verification.
+ */
+export class TxUnresolvedError extends Data.TaggedError("TxUnresolvedError")<{
+  readonly message: string;
+  readonly signature: string;
+  readonly cause?: unknown;
+}> {}
+
+/**
+ * Confirmation did not settle. `expired` is a PROVEN non-landing (safe to
+ * retry); `timeout` is ambiguous (the transaction may still land) and callers
+ * must upgrade it to `TxUnresolvedError` rather than resubmit.
+ */
+export class TxConfirmError extends Data.TaggedError("TxConfirmError")<{
+  readonly message: string;
+  readonly signature: string;
+  readonly reason: "expired" | "timeout";
+}> {}
+
+/**
+ * A live ENTER was submitted but not resolved. Mirrors `PositionCloseError`'s
+ * contract on the entry side: `unknown` means the position may exist on-chain
+ * (never roll back, never resubmit); `not_submitted` means nothing left the
+ * wallet. `positionPubKey` is the pre-generated position identity.
+ */
+export class PositionEnterError extends Data.TaggedError("PositionEnterError")<{
+  readonly message: string;
+  readonly poolAddress: string;
+  readonly positionPubKey: string;
+  readonly outcome: "unknown" | "not_submitted";
+  readonly stage: "build" | "send" | "confirm" | "post_broadcast";
+  readonly submittedTxSignature: string | null;
   readonly cause?: unknown;
 }> {}
 

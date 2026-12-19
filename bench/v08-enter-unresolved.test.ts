@@ -1,0 +1,230 @@
+/**
+ * Unresolved live ENTER (review r4989255690).
+ *
+ * Failure modes enumerated before the code:
+ * - an ENTER whose transaction was BROADCAST but whose landing could not be
+ *   established is reported as a plain failure: the engine rolls back the funded
+ *   prep swaps as `retryable`, so the next cycle re-buys and duplicates the
+ *   on-chain position;
+ * - the same unknown ENTER does not freeze the rest of the cycle, so a second
+ *   pool entry can spend the SOL the first (possibly landed) entry already used;
+ * - a DEFINITE failure (nothing broadcast, or a proven expiry) must keep the
+ *   existing rollback path — pending verification is only for the ambiguous case.
+ */
+import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { DbLive, type PositionRecord } from "../engine/db-service.js";
+import {
+  DbService,
+  type AdapterApi,
+  type DbApi,
+  type EntryPrepApi,
+  type RevenueConfigApi,
+  type StrategyApi,
+} from "../engine/services.js";
+import { executeLive } from "../engine/program.js";
+import { PositionEnterError } from "../engine/errors.js";
+import { SOL_MINT } from "../engine/constants.js";
+import { asOwner } from "./helpers.js";
+
+const WALLET = "WalletUnresolvedEnter11111111111111111111111";
+const AGENT = "agent-unresolved";
+const POOL = "PoolUnresolvedEnter1111111111111111111111111";
+const MEME_MINT = "MemeUnresolvedEnter11111111111111111111111";
+const POSITION_PUBKEY = "PositionUnresolvedEnter11111111111111111111";
+
+const autonomous = {
+  mode: "live" as const,
+  walletAddress: WALLET,
+  agentInstanceId: AGENT,
+  settlementMaxPendingMs: 600_000,
+  settlementDustUsd: 0.1,
+};
+
+const noopStrategy: StrategyApi = {
+  computeMetrics: () => {
+    throw new Error("strategy metrics not used on entry-only paths");
+  },
+  checkVolumeAuthenticity: () => ({ score: 1, flags: [] }),
+  computeBinUtilization: () => 1,
+  computeFeeIlRatio: () => 1,
+  recommendBinRange: (activeBinId: number) => ({
+    lowerBinId: activeBinId - 10,
+    upperBinId: activeBinId + 10,
+  }),
+  passesPreFilter: () => true,
+};
+
+const revenueConfigSvc: RevenueConfigApi = {
+  getConfig: () =>
+    Effect.succeed({
+      tier: "free",
+      platformFeeRate: 0,
+      revenueShareEnabled: false,
+      revenueShareOperatorPct: 0,
+      feeWalletAddress: "",
+    }),
+  refreshConfig: () =>
+    Effect.succeed({
+      tier: "free",
+      platformFeeRate: 0,
+      revenueShareEnabled: false,
+      revenueShareOperatorPct: 0,
+      feeWalletAddress: "",
+    }),
+};
+
+const entryPrep: EntryPrepApi = { prepareEntryTokens: () => Effect.succeed(undefined) };
+
+function mockAdapter(overrides: Partial<AdapterApi> = {}): AdapterApi {
+  // SAFETY: the fixture supplies every required AdapterApi method below; the
+  // cast only narrows the literal to the service interface.
+  return {
+    hasWallet: () => true,
+    getWalletAddress: () => WALLET,
+    getWalletBalanceUsd: () => Effect.succeed(10_000),
+    getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
+    getPoolState: () => Effect.fail(new Error("not used")),
+    getBinArray: () => Effect.fail(new Error("not used")),
+    getPositions: () => Effect.succeed([]),
+    getAllWalletPositions: () => Effect.succeed([]),
+    simulateRebalance: () =>
+      Effect.succeed({
+        estimatedFeesUsd: 0,
+        estimatedCostUsd: 0,
+        netBenefitUsd: 0,
+        source: "pool-heuristic" as const,
+      }),
+    enterPosition: () => Effect.fail(new Error("not used")),
+    exitPosition: () => Effect.fail(new Error("not used")),
+    rebalancePosition: () => Effect.fail(new Error("not used")),
+    claimFees: () => Effect.fail(new Error("not used")),
+    claimRewards: () =>
+      Effect.succeed({
+        skipped: true,
+        skipReason: "no pending rewards",
+        txSignatures: [],
+        rewards: [],
+      }),
+    discoverPools: () => Effect.succeed([]),
+    reportFeeCollection: () => Effect.void,
+    swapUSDCForSOL: () => Effect.void,
+    getTokenBalance: () => Effect.succeed(0n),
+    getWalletHoldings: () => Effect.succeed(new Map()),
+    getTokenPrices: () => Effect.succeed({}),
+    getTokenDecimals: () => Effect.succeed(6),
+    quoteSwapUSDCForToken: () => Effect.succeed({}),
+    swapUSDCForToken: () => Effect.succeed("mock-swap-tx"),
+    getMintAuthorities: () => Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
+    ...overrides,
+  } as AdapterApi;
+}
+
+const pool = {
+  activeBinId: 5000,
+  binStep: 10,
+  tokenXSymbol: "SOL",
+  tokenYSymbol: "MEME",
+  tokenX: SOL_MINT,
+  tokenY: MEME_MINT,
+  currentPrice: 1,
+};
+
+async function runEnter(
+  db: DbApi,
+  enterPosition: AdapterApi["enterPosition"],
+  trackedPositions = new Map<string, PositionRecord>(),
+) {
+  return Effect.runPromise(
+    asOwner<Effect.Effect<{ executed: boolean; pendingVerification?: boolean }, never>>(
+      executeLive(
+        {
+          adapter: mockAdapter({ enterPosition }),
+          strategy: noopStrategy,
+          db,
+          revenueConfigSvc,
+          trackedPositions,
+          entryPrep,
+          solPriceUsd: 100,
+          cycleSolPriceUsd: 100,
+          entryStrategySpec: "spot" as const,
+          autonomous,
+        },
+        {
+          action: "ENTER",
+          poolAddress: POOL,
+          confidence: 0.9,
+          reasoning: "enter",
+          positionSizeUsd: 20,
+        },
+        pool,
+      ),
+    ),
+  );
+}
+
+async function withDb<T>(fn: (db: DbApi) => Promise<T>): Promise<T> {
+  return Effect.runPromise(
+    asOwner<Effect.Effect<T, Error, never>>(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        return yield* Effect.promise(() => fn(db));
+      }).pipe(Effect.provide(DbLive(":memory:"))),
+    ),
+  );
+}
+
+describe("unresolved live ENTER", () => {
+  it("persists pending verification instead of rolling back", async () => {
+    await withDb(async (db) => {
+      const result = await runEnter(db, () =>
+        Effect.fail(
+          new PositionEnterError({
+            message: "Transaction sig-enter unresolved — it may still land",
+            poolAddress: POOL,
+            positionPubKey: POSITION_PUBKEY,
+            outcome: "unknown",
+            stage: "confirm",
+            submittedTxSignature: "sig-enter",
+          }),
+        ),
+      );
+      expect(result.executed).toBe(false);
+      expect(result.pendingVerification).toBe(true);
+
+      const operations = await Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            ReadonlyArray<{ operationType: string; status: string; txSignature: string | null }>,
+            Error,
+            never
+          >
+        >(db.listExecutionOperations(WALLET, AGENT)),
+      );
+      const entry = operations.find((operation) => operation.operationType === "entry");
+      // Durable "may still land": never `retryable` (which would re-fund and
+      // duplicate the entry), and the submitted signature is retained.
+      expect(entry?.status).toBe("submitted");
+      expect(entry?.txSignature).toBe("sig-enter");
+      // No rollback operation was persisted.
+      expect(operations.some((operation) => operation.operationType === "rollback")).toBe(false);
+    });
+  });
+
+  it("keeps the definite-failure path free of pending verification", async () => {
+    await withDb(async (db) => {
+      const result = await runEnter(db, () =>
+        Effect.fail(new Error("pre-flight rejected: insufficient token balance")),
+      );
+      expect(result.executed).toBe(false);
+      expect(result.pendingVerification).toBeUndefined();
+      const operations = await Effect.runPromise(
+        asOwner<
+          Effect.Effect<ReadonlyArray<{ operationType: string; status: string }>, Error, never>
+        >(db.listExecutionOperations(WALLET, AGENT)),
+      );
+      const entry = operations.find((operation) => operation.operationType === "entry");
+      expect(entry?.status).not.toBe("submitted");
+    });
+  });
+});

@@ -126,6 +126,12 @@ export interface ReportAnalyticsInput {
 
 interface SnapshotIndex {
   readonly byPool: ReadonlyMap<string, ReadonlyArray<PoolSnapshot>>;
+  /**
+   * Per-pool oldest retained observation timestamp, present only when the
+   * per-pool row cap discarded earlier snapshots. Markout horizons targeting
+   * at/before this instant lost the print that describes them.
+   */
+  readonly observationFloorByPool: ReadonlyMap<string, number>;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -224,6 +230,7 @@ function markoutRowFor(
   observations: ReadonlyArray<PriceObservation>,
   side: "entry" | "exit",
   windowStartMs: number,
+  observationFloorMs: number | undefined,
 ): MarkoutRow | null {
   const referenceMs = referenceTimeOf(position, side);
   if (!insideSnapshotWindow(referenceMs, windowStartMs)) return null;
@@ -236,12 +243,14 @@ function markoutRowFor(
     price: reference.price,
     side,
     observations,
+    ...(observationFloorMs !== undefined ? { observationFloorMs } : undefined),
   };
 }
 
 function markoutRowsFor(
   positions: ReadonlyArray<PositionRecord>,
   observationsByPool: ReadonlyMap<string, ReadonlyArray<PriceObservation>>,
+  observationFloorByPool: ReadonlyMap<string, number>,
   side: "entry" | "exit",
   windowStartMs: number,
 ): MarkoutRow[] {
@@ -249,7 +258,13 @@ function markoutRowsFor(
   for (const position of positions) {
     const observations = observationsByPool.get(position.poolAddress);
     if (observations === undefined || observations.length === 0) continue;
-    const row = markoutRowFor(position, observations, side, windowStartMs);
+    const row = markoutRowFor(
+      position,
+      observations,
+      side,
+      windowStartMs,
+      observationFloorByPool.get(position.poolAddress),
+    );
     if (row !== null) rows.push(row);
   }
   return rows;
@@ -285,14 +300,24 @@ function readSnapshots(
 ): Effect.Effect<SnapshotIndex, never> {
   return Effect.gen(function* () {
     const byPool = new Map<string, ReadonlyArray<PoolSnapshot>>();
+    const observationFloorByPool = new Map<string, number>();
     for (const pool of pools) {
       if (byPool.size >= REPORT_MAX_SNAPSHOT_POOLS) break;
       const rows = yield* db
         .getLightSnapshots(pool, startMs, endMs)
         .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<PoolSnapshot>>([])));
+      // Retention keeps the NEWEST rows. When trimming discards older rows
+      // their timestamps are the floor: a horizon anchored before it has no
+      // surviving observation and must stay UNKNOWN rather than be measured
+      // against a much later price.
+      const discarded = rows.slice(0, Math.max(0, rows.length - REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+      const lastDiscarded = discarded.at(-1);
+      if (lastDiscarded !== undefined && Number.isFinite(lastDiscarded.timestamp)) {
+        observationFloorByPool.set(pool, lastDiscarded.timestamp);
+      }
       byPool.set(pool, rows.slice(-REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
     }
-    return { byPool };
+    return { byPool, observationFloorByPool };
   });
 }
 
@@ -414,6 +439,40 @@ function readMeteoraHistory(
 }
 
 /**
+ * Which pools get their snapshots read, under `REPORT_MAX_SNAPSHOT_POOLS`.
+ *
+ * Open positions come FIRST: a working set whose range bar is the report's
+ * live signal must never be starved by a long closed ledger. Remaining
+ * capacity goes to closed pools that can still contribute a markout reference
+ * (an entry or exit inside the lookback window); closed pools older than the
+ * window cannot be measured and never take a slot.
+ */
+function snapshotPoolSelection(
+  closed: ReadonlyArray<PositionRecord>,
+  open: ReadonlyArray<PositionRecord>,
+  windowStartMs: number,
+): string[] {
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  const push = (poolAddress: string): void => {
+    if (seen.has(poolAddress) || selected.length >= REPORT_MAX_SNAPSHOT_POOLS) return;
+    seen.add(poolAddress);
+    selected.push(poolAddress);
+  };
+  for (const position of open) push(position.poolAddress);
+  for (const position of closed) {
+    const entryInside = insideSnapshotWindow(position.timestamp, windowStartMs);
+    const exitInside = insideSnapshotWindow(
+      position.closedAt ?? position.paperExitedAt,
+      windowStartMs,
+    );
+    if (!entryInside && !exitInside) continue;
+    push(position.poolAddress);
+  }
+  return selected;
+}
+
+/**
  * Build the analytics report. Every block degrades independently: a failed
  * snapshot read yields empty charts/markouts, a failed closed-position read
  * yields empty capital-time numbers, and the Data API block is skipped unless
@@ -427,13 +486,12 @@ export function buildReportAnalytics(
     const closed = yield* readClosedPositions(input.db);
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
-    const pools = [
-      ...new Set([...closed.map((p) => p.poolAddress), ...open.map((p) => p.poolAddress)]),
-    ].slice(0, REPORT_MAX_SNAPSHOT_POOLS);
+    const pools = snapshotPoolSelection(closed, open, windowStartMs);
     const index = yield* readSnapshots(input.db, pools, windowStartMs, nowMs);
     const observations = observationIndex(index);
-    const entryRows = markoutRowsFor(closed, observations, "entry", windowStartMs);
-    const exitRows = markoutRowsFor(closed, observations, "exit", windowStartMs);
+    const floors = index.observationFloorByPool;
+    const entryRows = markoutRowsFor(closed, observations, floors, "entry", windowStartMs);
+    const exitRows = markoutRowsFor(closed, observations, floors, "exit", windowStartMs);
     const daily = dailyPnlRows(closed, 30, nowMs);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,

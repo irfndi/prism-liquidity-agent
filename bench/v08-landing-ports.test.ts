@@ -9,6 +9,9 @@
  * - an unbounded read call: the helper checks `maxWaitMs` only between awaits,
  *   so one stalled RPC hangs confirmation past its ceiling instead of resolving
  *   to the safe `unknown` outcome;
+ * - a read bound SHORTER than provider rotation: the outer timer interrupts the
+ *   attempt before `rpcCall` can fall over to a healthy endpoint, so a hung
+ *   primary reports `unknown` while a healthy fallback is available;
  * - a send bound truncated too tightly: the submission failover would be cut
  *   off before a second send leg is tried;
  * - a rejected read mistaken for a negative lookup (a status port must reject,
@@ -18,10 +21,12 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import {
   buildLandingPorts,
-  TX_LANDING_READ_TIMEOUT_MS,
+  landingReadBudgetMs,
+  TX_LANDING_READ_ATTEMPT_MS,
+  TX_LANDING_READ_CEILING_MS,
   type TxLandingRpc,
 } from "../engine/tx-landing-ports.js";
-import { sendAndConfirmWithRebroadcast } from "../engine/tx-landing.js";
+import { sendAndConfirmWithRebroadcast, TxSendRefusedError } from "../engine/tx-landing.js";
 
 interface Recorded {
   readonly method: string;
@@ -121,8 +126,34 @@ describe("landing port bounds", () => {
     await expect(ports.readPort.transaction("sig-stall")).rejects.toThrow(/timed out/);
     // Bounded, not merely rejected eventually.
     expect(Date.now() - startedAt).toBeLessThan(2_000);
-    // The documented ceiling is the adapter's 15s RPC timeout.
-    expect(TX_LANDING_READ_TIMEOUT_MS).toBe(15_000);
+  });
+
+  it("covers the whole provider-rotation budget, not one attempt", () => {
+    // One attempt must equal the adapter's per-endpoint RPC timeout.
+    expect(TX_LANDING_READ_ATTEMPT_MS).toBe(15_000);
+    // Two legs (primary + fallback) get both attempts plus pacing headroom, so
+    // a hung primary cannot be interrupted before the fallback is tried.
+    expect(landingReadBudgetMs(2)).toBeGreaterThanOrEqual(2 * TX_LANDING_READ_ATTEMPT_MS);
+    expect(landingReadBudgetMs(1)).toBeGreaterThanOrEqual(TX_LANDING_READ_ATTEMPT_MS);
+    // ...and still stays under the landing loop's own 60s ceiling.
+    expect(landingReadBudgetMs(1_000)).toBe(TX_LANDING_READ_CEILING_MS);
+    expect(TX_LANDING_READ_CEILING_MS).toBeLessThan(60_000);
+  });
+
+  it("resolves a read that outlives one attempt but fits the rotation budget", async () => {
+    // A stalled primary that rotates to a healthy fallback costs ~2 attempts.
+    // The old single-attempt bound preempted that rotation; the scaled budget
+    // (per-attempt × legs + pacing) leaves room for it.
+    const { rpc } = scriptedRpc({
+      signatureStatus: () =>
+        Effect.sleep(40).pipe(
+          Effect.as({ slot: 7, confirmations: 1, err: null, confirmationStatus: "confirmed" }),
+        ),
+    });
+    const ports = buildLandingPorts(rpc, { readTimeoutMs: landingReadBudgetMs(2) });
+    await expect(ports.readPort.signatureStatus("sig-slow-leg")).resolves.toMatchObject({
+      slot: 7,
+    });
   });
 
   it("resolves the landing ceiling as unknown when reads keep stalling", async () => {
@@ -163,5 +194,52 @@ describe("landing port bounds", () => {
     });
     expect(outcome.status).toBe("landed");
     expect(calls.some((call) => call.method === "signatureStatus")).toBe(true);
+  });
+});
+
+describe("landing send failover policy", () => {
+  it("does not hand refused bytes to the read pool", async () => {
+    // A submission endpoint REFUSAL (policy/preflight) is not an eligible
+    // failover: the adapter stops there, so the monitor must not widen the
+    // signed payload's exposure to the read provider.
+    const { rpc, calls } = scriptedRpc({
+      sendOnSendPool: () => Effect.fail(new TxSendRefusedError("block engine refused the payload")),
+      signatureStatus: () => Effect.succeed(null),
+      transaction: () => Effect.succeed(null),
+    });
+    const ports = buildLandingPorts(rpc, { readTimeoutMs: 50 });
+    const outcome = await sendAndConfirmWithRebroadcast({
+      serialized: new Uint8Array([7]),
+      signature: "sig-refused",
+      sendPort: ports.sendPort,
+      readPort: ports.readPort,
+      rebroadcastIntervalMs: 1_000,
+      pollIntervalMs: 10,
+      maxWaitMs: 60,
+      skipPreflight: true,
+    });
+    expect(calls.some((call) => call.method === "sendOnReadPool")).toBe(false);
+    expect(outcome.status).toBe("unknown");
+    expect(outcome.status === "unknown" ? outcome.lastError : null).toContain("refused");
+  });
+
+  it("still fails over on a transport error", async () => {
+    const { rpc, calls } = scriptedRpc({
+      sendOnSendPool: () => Effect.fail(new Error("socket hang up")),
+      signatureStatus: () => Effect.succeed(null),
+      transaction: () => Effect.succeed(null),
+    });
+    const ports = buildLandingPorts(rpc, { readTimeoutMs: 50 });
+    await sendAndConfirmWithRebroadcast({
+      serialized: new Uint8Array([8]),
+      signature: "sig-transport",
+      sendPort: ports.sendPort,
+      readPort: ports.readPort,
+      rebroadcastIntervalMs: 1_000,
+      pollIntervalMs: 10,
+      maxWaitMs: 60,
+      skipPreflight: true,
+    });
+    expect(calls.some((call) => call.method === "sendOnReadPool")).toBe(true);
   });
 });

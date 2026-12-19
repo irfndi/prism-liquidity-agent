@@ -77,6 +77,71 @@ export function buildCappedPriorityFeeInstructions(
   return [ComputeBudgetProgram.setComputeUnitPrice({ microLamports })];
 }
 
+/** Inputs for the per-transaction priority-fee selection (legacy + compiled). */
+export interface PriorityFeeSelection {
+  /** Live RPC estimate; null = no valid estimate (use the static policy). */
+  readonly dynamicMicroLamports: number | null;
+  /** Configured base price per CU. */
+  readonly microLamports: number;
+  /** Configured EXIT price per CU (wins over `microLamports` for exits). */
+  readonly exitMicroLamports: number;
+  readonly maxFeeLamports: number;
+  /** True for a position close: the exit-specific static price applies. */
+  readonly isExit?: boolean;
+}
+
+/**
+ * The ONE priority-fee instruction a transaction gets. The legacy instruction
+ * path and the compiled (versioned) message path both call this, so a cached
+ * dynamic estimate is applied identically to legacy and v0 transactions — a
+ * static-price-only early return would silently skip the estimate on every
+ * Jupiter/swap v0 message.
+ *
+ * A dynamic estimate (including a valid ZERO) always wins; otherwise the
+ * static policy decides (exit price for closes). Returns undefined when no fee
+ * is warranted, so callers add nothing.
+ */
+export function selectedPriorityFeeInstruction(
+  computeUnitLimit: number,
+  selection: PriorityFeeSelection,
+): TransactionInstruction | undefined {
+  if (selection.dynamicMicroLamports !== null) {
+    return buildCappedPriorityFeeInstructions({
+      computeUnitLimit,
+      microLamports: selection.dynamicMicroLamports,
+      maxFeeLamports: selection.maxFeeLamports,
+    })[0];
+  }
+  if (selection.microLamports <= 0 && selection.exitMicroLamports <= 0) return undefined;
+  return buildCappedPriorityFeeInstructions({
+    computeUnitLimit,
+    microLamports: selection.microLamports,
+    maxFeeLamports: selection.maxFeeLamports,
+    isExit: selection.isExit === true,
+    exitMicroLamports: selection.exitMicroLamports,
+  })[0];
+}
+
+/**
+ * Cache transition for the adapter's dynamic-fee slot after one estimator run.
+ *
+ * Returns the price to cache, or null when the estimate must be RETIRED: a
+ * provider failure or a `static-fallback` estimate means the RPC cannot price
+ * the current market, so the configured static policy (including the
+ * exit-specific price) takes over again instead of freezing a stale estimate
+ * forever. A valid ZERO estimate is kept — it is a real "pay nothing" reading,
+ * not a missing one.
+ */
+export function nextDynamicPriorityFeeRaw(
+  estimate: { readonly source: string; readonly rawMicroLamports: number } | null | undefined,
+): number | null {
+  if (estimate === null || estimate === undefined) return null;
+  if (estimate.source === "static-fallback") return null;
+  if (!Number.isFinite(estimate.rawMicroLamports)) return null;
+  const raw = Math.round(estimate.rawMicroLamports);
+  return Number.isFinite(raw) && raw >= 0 ? raw : null;
+}
+
 /**
  * Append the Jito don't-front read-only non-signer account marker to an
  * instruction when enabled. Pure: never mutates the input instruction and

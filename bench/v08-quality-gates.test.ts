@@ -48,6 +48,8 @@ import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
 import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
 import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
 import { resolveTxGuardConfig, landingOutcomeToConfirmation } from "../engine/adapter-service.js";
+import { resolvePaperLadderSplit } from "../engine/program.js";
+import { TxUnresolvedError } from "../engine/errors.js";
 import type { ValuedBinUsd } from "../engine/fee-capture.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { SOL_MINT } from "../engine/constants.js";
@@ -123,6 +125,39 @@ describe("bin-crowding gate", () => {
       positionSizeUsd: 2_000,
     });
     expect(gate.blocked).toBe(false);
+  });
+
+  it("treats a range outside the fetched bin window as UNKNOWN, not empty", () => {
+    // `getBinArray` reads ±20 bins. Scoring a wider range would count the
+    // unfetched bins as zero incumbent liquidity and inflate the entrant's
+    // share, admitting a genuinely crowded entry.
+    const gate = evaluateBinCrowdingGate({
+      config,
+      valuedBins: bins(5000, 100_000),
+      activeBinId: 5000,
+      lowerBinId: 4975,
+      upperBinId: 4995,
+      positionSizeUsd: 50,
+      coverageLowerBinId: 4980,
+      coverageUpperBinId: 5020,
+    });
+    expect(gate.blocked).toBe(false);
+    expect(gate.reason).toContain("coverage");
+    expect(gate.metrics).toBeNull();
+  });
+
+  it("still blocks a crowded range that the fetched window fully covers", () => {
+    const gate = evaluateBinCrowdingGate({
+      config,
+      valuedBins: bins(5000, 50_000),
+      activeBinId: 5000,
+      lowerBinId: 4990,
+      upperBinId: 5010,
+      positionSizeUsd: 50,
+      coverageLowerBinId: 4980,
+      coverageUpperBinId: 5020,
+    });
+    expect(gate.blocked).toBe(true);
   });
 });
 
@@ -285,6 +320,46 @@ describe("sibling-pool guard", () => {
       config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
       candidate: { ...candidate, volume24hUsd: 400_000, fees24hUsd: 6_000 },
       siblings: [dominant],
+    });
+    expect(verdict.skipEnter).toBe(false);
+  });
+
+  it("does not block a HIGHER-volume candidate the sibling wins on fee-yield score", () => {
+    // The blended fee-yield × volume-share score can prefer a smaller sibling.
+    // Dominance requires BOTH routed volume and fee yield, so the candidate
+    // carrying twice the volume must not be skipped.
+    const bigCandidate = {
+      address: "BigCandidate111111111111111111111111111111",
+      tvlUsd: 2_000_000,
+      volume24hUsd: 1_000_000,
+      fees24hUsd: 10_000,
+    };
+    const smallSibling = {
+      address: "SmallSibling1111111111111111111111111111111",
+      tvlUsd: 250_000,
+      volume24hUsd: 500_000,
+      fees24hUsd: 4_000,
+    };
+    const verdict = evaluateSiblingGuard({
+      config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
+      candidate: bigCandidate,
+      siblings: [smallSibling],
+    });
+    expect(verdict.selectedRoute).toBe(smallSibling.address);
+    expect(verdict.skipEnter).toBe(false);
+  });
+
+  it("fails OPEN when a side's fee yield is unknown", () => {
+    const unknownYield = {
+      address: "UnknownYield1111111111111111111111111111111",
+      tvlUsd: 0,
+      volume24hUsd: 1_000_000,
+      fees24hUsd: 5_000,
+    };
+    const verdict = evaluateSiblingGuard({
+      config: siblingGuardGateConfig({ siblingPoolGuardEnabled: true }),
+      candidate,
+      siblings: [unknownYield],
     });
     expect(verdict.skipEnter).toBe(false);
   });
@@ -664,6 +739,63 @@ describe("runner sell ladder", () => {
     );
     expect(plan.applied).toBe(false);
   });
+
+  it("accepts a band whose DEPOSITED width equals the cap (gap excluded)", () => {
+    // gap 1 + halfWidth 5 → bins 5002..5012 = width 10, exactly the cap. The
+    // empty gap is not part of the position, so this must apply (it previously
+    // measured 12 and fell back to the dip geometry).
+    const plan = planRunnerSellLadder(
+      { enabled: true, gapBins: 1, halfWidthBins: 5, maxRebalanceRangeBins: 10 },
+      5000,
+    );
+    expect(plan.applied).toBe(true);
+    expect(plan.lowerBinId).toBe(5002);
+    expect(plan.upperBinId).toBe(5012);
+    expect(plan.upperBinId! - plan.lowerBinId!).toBe(10);
+  });
+
+  it("normalizes a zero gap to the adapter's minimum so the plan stays broadcastable", () => {
+    // RUNNER_SELL_LADDER_GAP_BINS accepts 0, but forced single-sided-X needs at
+    // least one empty bin of margin (entry-range-guard).
+    const plan = planRunnerSellLadder({ enabled: true, gapBins: 0, halfWidthBins: 5 }, 5000);
+    expect(plan.applied).toBe(true);
+    expect(plan.lowerBinId).toBe(5002);
+    expect(plan.reason).toContain("normalized");
+    const guard = resolveEntryRangeSupport({
+      activeBinId: 5000,
+      lowerBinId: plan.lowerBinId!,
+      upperBinId: plan.upperBinId!,
+      depositXAtomic: 1_000n,
+      depositYAtomic: 0n,
+      forcedSide: "x",
+    });
+    expect(guard.ok).toBe(true);
+  });
+});
+
+describe("paper ladder split (shared by dispatch and the crowding gate)", () => {
+  const base = {
+    eligible: true,
+    positionSizeUsd: 100,
+    capacityOk: true,
+    halfWidth: 20,
+    tightMult: 0.6,
+    wideMult: 1.6,
+  };
+
+  it("derives tight/wide halves and a half-size per leg", () => {
+    const split = resolvePaperLadderSplit(base);
+    expect(split).not.toBeNull();
+    expect(split!.halfSizeUsd).toBe(50);
+    expect(split!.tightHalf).toBe(12);
+    expect(split!.wideHalf).toBe(32);
+  });
+
+  it("fails closed below $20, without capacity, or when ineligible", () => {
+    expect(resolvePaperLadderSplit({ ...base, positionSizeUsd: 19.99 })).toBeNull();
+    expect(resolvePaperLadderSplit({ ...base, capacityOk: false })).toBeNull();
+    expect(resolvePaperLadderSplit({ ...base, eligible: false })).toBeNull();
+  });
 });
 
 describe("execution-quality toggles", () => {
@@ -718,5 +850,9 @@ describe("execution-quality toggles", () => {
     const unknownMessage = unknown._tag === "Failure" ? unknown.failure.message : "";
     expect(unknownMessage).toContain("may still land");
     expect(unknownMessage).not.toContain("expired");
+    // Typed, so an ENTER can persist pending verification instead of rolling
+    // back funded prep swaps and retrying (which would duplicate the entry).
+    expect(unknown._tag === "Failure" && unknown.failure instanceof TxUnresolvedError).toBe(true);
+    expect(expired._tag === "Failure" && expired.failure instanceof TxUnresolvedError).toBe(false);
   });
 });

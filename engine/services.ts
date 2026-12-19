@@ -233,7 +233,13 @@ export interface TokenMetadataHint {
 export interface FeeConversionLegResult {
   readonly mint: string;
   readonly amountAtomic: string;
-  readonly status: "converted" | "skipped" | "failed";
+  /**
+   * `unresolved` = the swap was BROADCAST but its landing could not be
+   * established: it may still land, so the leg is neither a known conversion
+   * nor a known non-conversion (never booked as a failed leg's retained
+   * tokens). `signature` carries the submitted tx when known.
+   */
+  readonly status: "converted" | "skipped" | "failed" | "unresolved";
   readonly outputAtomic: string | null;
   readonly signature: string | null;
   readonly error: string | null;

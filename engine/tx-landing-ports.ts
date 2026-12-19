@@ -47,14 +47,38 @@ export interface FullLandingPort extends TxLandingPort {
 }
 
 /**
- * Hard ceiling for one landing READ call. The landing loop checks its own
- * `maxWaitMs` only between awaits, so an unbounded read could let a stalled
- * provider hang confirmation past the ceiling instead of returning the safe
- * `unknown` outcome. Sends are not wrapped here: the adapter bounds each send
- * leg with the same timeout wrapper and fails over across legs, and truncating
- * that failover would drop a live submission leg.
+ * Per-attempt RPC bound. Mirrors the adapter's `RPC_REQUEST_TIMEOUT_MS`: one
+ * read attempt (including provider rotation) is bounded per ENDPOINT, not per
+ * call, so the landing wrapper's outer bound must cover the whole rotation
+ * budget — an outer timer shorter than one attempt would interrupt the call
+ * before `rpcCall` can rotate to a healthy leg (an interrupt is not a
+ * rejection, so the fallback never runs) and the landing check would report
+ * `unknown` with a healthy provider available.
+ *
+ * The ceiling itself is still required: the landing loop checks its own
+ * `maxWaitMs` only between awaits, so an unbounded read could hang
+ * confirmation instead of returning the safe `unknown` outcome. Sends are not
+ * wrapped here: the adapter bounds each send leg with the same timeout wrapper
+ * and fails over across legs, and truncating that failover would drop a live
+ * submission leg.
  */
-export const TX_LANDING_READ_TIMEOUT_MS = 15_000;
+export const TX_LANDING_READ_ATTEMPT_MS = 15_000;
+/** Pacing/retry headroom added to the per-attempt budget. */
+export const TX_LANDING_READ_PACING_BUDGET_MS = 5_000;
+/** Ceiling: stays under the landing loop's own maxWaitMs (60s). */
+export const TX_LANDING_READ_CEILING_MS = 55_000;
+
+/**
+ * Outer bound for one landing read over an `endpointCount`-leg RPC pool:
+ * per-attempt timeout × legs + pacing. Never shorter than one attempt.
+ */
+export function landingReadBudgetMs(endpointCount: number): number {
+  const legs = Number.isFinite(endpointCount) ? Math.max(1, Math.floor(endpointCount)) : 1;
+  return Math.min(
+    TX_LANDING_READ_CEILING_MS,
+    legs * TX_LANDING_READ_ATTEMPT_MS + TX_LANDING_READ_PACING_BUDGET_MS,
+  );
+}
 
 export interface TxLandingPortOptions {
   readonly readTimeoutMs?: number | undefined;
@@ -103,7 +127,9 @@ function readSeams(rpc: TxLandingRpc, readTimeoutMs: number): ReadSeams {
 
 /**
  * Build the landing ports from the adapter's RPC seams. Every read method is
- * bounded by `readTimeoutMs` (default {@link TX_LANDING_READ_TIMEOUT_MS});
+ * bounded by `readTimeoutMs` (default {@link landingReadBudgetMs} for a
+ * primary+fallback pool) so a stalled provider cannot exceed the landing
+ * loop's ceiling while provider rotation inside one attempt still completes;
  * sends stay on their own legs. Both ports expose the read seams so a caller
  * that supplies only `sendPort` still never reads from the send endpoint.
  */
@@ -111,7 +137,7 @@ export function buildLandingPorts(
   rpc: TxLandingRpc,
   options: TxLandingPortOptions = {},
 ): TxLandingPorts {
-  const timeoutMs = Math.max(1, options.readTimeoutMs ?? TX_LANDING_READ_TIMEOUT_MS);
+  const timeoutMs = Math.max(1, options.readTimeoutMs ?? landingReadBudgetMs(2));
   const reads = readSeams(rpc, timeoutMs);
   // Sends run through the adapter's bounded legs (per-leg timeout + failover on
   // submission). A rejection is "unavailable", never a completed send.

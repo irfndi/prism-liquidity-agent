@@ -311,10 +311,12 @@ import {
   SHUTDOWN_DRAIN_DEADLINE_MS,
 } from "./shutdown-drain.js";
 import {
+  AdapterError,
   BlacklistError,
   DiscoverPoolsError,
   EntryPrepError,
   PositionCloseError,
+  PositionEnterError,
 } from "./errors.js";
 import {
   GAS_TOP_UP_USDC,
@@ -3273,27 +3275,46 @@ function paperLadderEligible(deps: PaperExecDeps): boolean {
   return deps.solBidResearch !== true && deps.solBidResearchExitSwapCostPct === undefined;
 }
 
+/** Split decision shared by the paper dispatcher and the ENTER quality gates. */
+export interface PaperLadderSplit {
+  readonly halfSizeUsd: number;
+  readonly tightHalf: number;
+  readonly wideHalf: number;
+}
+
+export function resolvePaperLadderSplit(input: {
+  readonly eligible: boolean;
+  readonly positionSizeUsd: number;
+  readonly capacityOk: boolean;
+  readonly halfWidth: number | undefined;
+  readonly tightMult: number | undefined;
+  readonly wideMult: number | undefined;
+}): PaperLadderSplit | null {
+  if (!input.eligible || input.positionSizeUsd < 20 || !input.capacityOk) return null;
+  const halves = ladderRangeHalves(input.halfWidth, input.tightMult, input.wideMult);
+  return {
+    halfSizeUsd: input.positionSizeUsd / 2,
+    tightHalf: halves.tightHalf,
+    wideHalf: halves.wideHalf,
+  };
+}
+
 function paperLadderPlan(
   deps: PaperExecDeps,
   decision: AgentDecision,
   liveExited: PositionRecord | undefined,
 ): PaperLadderPlan | null {
-  const sizeUsd = decision.positionSizeUsd ?? 0;
   const poolCount = positionsForPool(deps.trackedPositions, decision.poolAddress).length;
-  if (
-    !paperLadderEligible(deps) ||
-    liveExited ||
-    sizeUsd < 20 ||
-    !ladderCapacityOk(deps, poolCount)
-  ) {
-    return null;
-  }
-  const halves = ladderRangeHalves(
-    deps.entryRangeHalfWidth,
-    deps.ladderTightMult,
-    deps.ladderWideMult,
-  );
-  return { halfSize: sizeUsd / 2, tightHalf: halves.tightHalf, wideHalf: halves.wideHalf };
+  const split = resolvePaperLadderSplit({
+    eligible: paperLadderEligible(deps) && liveExited === undefined,
+    positionSizeUsd: decision.positionSizeUsd ?? 0,
+    capacityOk: ladderCapacityOk(deps, poolCount),
+    halfWidth: deps.entryRangeHalfWidth,
+    tightMult: deps.ladderTightMult,
+    wideMult: deps.ladderWideMult,
+  });
+  if (split === null) return null;
+  return { halfSize: split.halfSizeUsd, tightHalf: split.tightHalf, wideHalf: split.wideHalf };
 }
 
 /** Lane identity stamped on ENTER events (normal lane has no positionMode). */
@@ -5531,9 +5552,16 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
   };
 }
 
+type EnterPositionResult = Effect.Success<ReturnType<AdapterApi["enterPosition"]>>;
+
 /**
  * Adapter ENTER attempt with success/error settlement (never throws: the
  * caller branches on result nullability).
+ *
+ * An UNRESOLVED landing is reported structurally: `PositionEnterError` with
+ * `outcome:"unknown"` means the position may exist on-chain, so the caller must
+ * persist pending verification instead of rolling back funded prep swaps and
+ * retrying (a retry would duplicate the entry).
  */
 function enterPositionAttempt(
   adapter: AdapterApi,
@@ -5543,7 +5571,14 @@ function enterPositionAttempt(
   positionSizeUsd: number,
   entryStrategySpec: EntryStrategySpec,
   entrySingleSidedSide: EntrySingleSidedSide | undefined,
-) {
+): Effect.Effect<
+  {
+    result: EnterPositionResult | null;
+    error: string | undefined;
+    unresolved: { signature: string | null; positionPubKey: string | null } | null;
+  },
+  never
+> {
   return adapter
     .enterPosition(poolAddress, lowerBinId, upperBinId, positionSizeUsd, {
       strategySpec: entryStrategySpec,
@@ -5561,15 +5596,27 @@ function enterPositionAttempt(
           }),
         ),
       ),
-      // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-      Effect.map((r) => ({ result: r, error: undefined as string | undefined })),
+      // SAFETY: the success branch has no error; the explicit annotation widens
+      // the literal to the result contract's optional string field.
+      Effect.map((r) => ({
+        result: r,
+        error: undefined as string | undefined,
+        unresolved: null,
+      })),
       Effect.catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
         console.error("Live ENTER failed", {
           pool: poolAddress,
           err: msg,
         });
-        return Effect.succeed({ result: null, error: msg });
+        const unresolved =
+          err instanceof PositionEnterError && err.outcome === "unknown"
+            ? {
+                signature: err.submittedTxSignature,
+                positionPubKey: err.positionPubKey,
+              }
+            : null;
+        return Effect.succeed({ result: null, error: msg, unresolved });
       }),
     );
 }
@@ -5630,6 +5677,107 @@ function rollbackFailedEnter(
   ).pipe(Effect.map(() => undefined));
 }
 
+/** Persist the ENTER operation as SUBMITTED (may still land, never retryable). */
+function markEntryOperationSubmitted(
+  db: DbApi,
+  entryOperation: ExecutionOperationRecord,
+  unresolved: { readonly signature: string | null },
+  message: string,
+): Effect.Effect<void, never> {
+  return db
+    .saveExecutionOperation({
+      ...entryOperation,
+      status: "submitted",
+      txSignature: unresolved.signature,
+      error: message,
+      updatedAt: Date.now(),
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+/** Persist an UNRESOLVED ENTER as pending verification (never roll it back). */
+function recordEnterPendingVerification(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  unresolved: { readonly signature: string | null; readonly positionPubKey: string | null },
+  error: string | undefined,
+  entryOperation: ExecutionOperationRecord | null,
+): Effect.Effect<void, never> {
+  const message =
+    error ??
+    "ENTER submitted but its landing could not be established — pending chain verification";
+  return Effect.gen(function* () {
+    console.warn("Live ENTER unresolved — pending verification", {
+      pool: decision.poolAddress,
+      signature: unresolved.signature,
+      position: unresolved.positionPubKey,
+      err: message,
+    });
+    // Durable: the operation stays SUBMITTED (never 'retryable'), so the
+    // autonomous ledger records "may still land" instead of scheduling a
+    // funded retry that would duplicate the entry.
+    if (deps.autonomous && entryOperation) {
+      yield* markEntryOperationSubmitted(deps.db, entryOperation, unresolved, message);
+    }
+    if (deps.memory !== undefined) {
+      const txNote = unresolved.signature === null ? "" : ` (tx ${unresolved.signature})`;
+      yield* deps.memory
+        .upsert({
+          category: "warning",
+          content: `[entry-pending-verification] ${decision.poolAddress}: ${message}${txNote} — no replacement was submitted; the next reconcile resolves the position.`,
+          poolAddress: decision.poolAddress,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    // Re-read the wallet's real positions next cycle: if the entry landed, the
+    // adopted row becomes the tracked position (never a second entry).
+    deps.reconcileRequestedPools?.add(decision.poolAddress);
+  });
+}
+
+/** Failure branch of a live ENTER: rollback vs pending verification. */
+function resolveEnterFailureOutcome(
+  deps: LiveExecDeps,
+  decision: AgentDecision,
+  preparation: EntryPreparationOutcome | null,
+  entryOperation: ExecutionOperationRecord | null,
+  enterResult: {
+    readonly error: string | undefined;
+    readonly unresolved: {
+      readonly signature: string | null;
+      readonly positionPubKey: string | null;
+    } | null;
+  },
+): Effect.Effect<DecisionExecutionResult, never> {
+  // An UNRESOLVED landing may have created the position: persist pending
+  // verification and freeze further entries this cycle instead of rolling
+  // back the funded prep swaps (a rollback would mark them retryable and the
+  // next cycle would duplicate the on-chain entry).
+  if (enterResult.unresolved !== null) {
+    return recordEnterPendingVerification(
+      deps,
+      decision,
+      enterResult.unresolved,
+      enterResult.error,
+      entryOperation,
+    ).pipe(
+      Effect.as({
+        executed: false,
+        error: enterResult.error,
+        pendingVerification: true,
+      }),
+    );
+  }
+  return rollbackFailedEnter(
+    deps,
+    decision,
+    deps.autonomous,
+    entryOperation,
+    preparation,
+    enterResult.error,
+  ).pipe(Effect.as({ executed: false, error: enterResult.error }));
+}
+
 /** Execute the live ENTER: range, deposit, ledger row, failure rollback. */
 function executeLiveEnterPosition(
   deps: LiveExecDeps,
@@ -5645,7 +5793,6 @@ function executeLiveEnterPosition(
   preparation: EntryPreparationOutcome | null,
   entryOperation: ExecutionOperationRecord | null,
 ): Effect.Effect<DecisionExecutionResult, never> {
-  const autonomous = deps.autonomous;
   return Effect.gen(function* () {
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
     const recommended = resolveEntryRangeForExecution(
@@ -5666,15 +5813,13 @@ function executeLiveEnterPosition(
       entrySingleSidedSide,
     );
     if (!enterResult.result) {
-      yield* rollbackFailedEnter(
+      return yield* resolveEnterFailureOutcome(
         deps,
         decision,
-        autonomous,
-        entryOperation,
         preparation,
-        enterResult.error,
+        entryOperation,
+        enterResult,
       );
-      return { executed: false, error: enterResult.error };
     }
     // Entry overhead = adapter-measured rent/fee/wrap PLUS prep-swap cost
     // (slippage + Jupiter fees settle before the adapter snapshot). Either
@@ -8307,18 +8452,33 @@ function binCrowdingMetricsSummary(metrics: BinCrowdingMetrics | null): string {
   );
 }
 
-/** Bonded entry range for the quality gates (same resolvers as dispatch). */
-function resolveEntryGateBounds(input: {
+/** Bonded entry shape the quality gates screen (same resolvers as dispatch). */
+interface GateEntryPlan {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly dipOffsetBins: number;
+  readonly halfWidthBins: number;
+  /** True when the decision carries explicit asym bounds (support-range lane). */
+  readonly explicitBounds: boolean;
+}
+
+function resolveEntryGatePlan(input: {
   readonly decision: Pick<AgentDecision, "entrySupportRange" | "entryDipOffsetBins">;
   readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
   readonly rangeHalfWidth: number;
   readonly runnerEntry: boolean;
   readonly config: RunnerSellLadderConfig & RunnerBandConfig;
   readonly strategy: Pick<StrategyApi, "recommendBinRange">;
-}) {
+}): GateEntryPlan {
   const support = input.decision.entrySupportRange;
   if (support !== undefined) {
-    return { lowerBinId: support.lowerBinId, upperBinId: support.upperBinId };
+    return {
+      lowerBinId: support.lowerBinId,
+      upperBinId: support.upperBinId,
+      dipOffsetBins: 0,
+      halfWidthBins: input.rangeHalfWidth,
+      explicitBounds: true,
+    };
   }
   const geometry = resolveRunnerEntryGeometry(
     input.config,
@@ -8326,12 +8486,21 @@ function resolveEntryGateBounds(input: {
     input.pool.activeBinId,
     input.runnerEntry,
   );
-  return input.strategy.recommendBinRange(
+  const dipOffsetBins = geometry?.dipOffsetBins ?? input.decision.entryDipOffsetBins ?? 0;
+  const halfWidthBins = geometry?.halfWidthBins ?? input.rangeHalfWidth;
+  const bounds = input.strategy.recommendBinRange(
     input.pool.activeBinId,
     input.pool.binStep,
-    geometry?.halfWidthBins ?? input.rangeHalfWidth,
-    geometry?.dipOffsetBins ?? input.decision.entryDipOffsetBins ?? 0,
+    halfWidthBins,
+    dipOffsetBins,
   );
+  return {
+    lowerBinId: bounds.lowerBinId,
+    upperBinId: bounds.upperBinId,
+    dipOffsetBins,
+    halfWidthBins,
+    explicitBounds: false,
+  };
 }
 
 /**
@@ -12089,6 +12258,22 @@ export const program = Effect.gen(function* () {
       minPriceCoveragePct: config.minRangeHalfWidthPct,
     });
     const dipPlan = resolveRedeployDip(candidate, decision);
+    // RUNNER_SELL_LADDER is a lane policy, not an in-slot-only option: an
+    // eligible runner admitted through idle redeploy must take the SAME
+    // above-market single-sided-X ask band as the in-slot path. Leaving this
+    // dispatcher on the dip policy would commit the redeployed capital to the
+    // opposite side of the book.
+    const ladder = dipPlan.isRunnerLaunchEntry
+      ? resolveRunnerSellLadderPlan(config, candidate.pool.activeBinId, true)
+      : null;
+    if (ladder?.applied === true && ladder.halfWidthBins !== null) {
+      return {
+        entryStrategySpec,
+        entryDipOffsetBins: ladder.dipOffsetBins ?? 0,
+        entrySingleSidedSide: "x",
+        effectiveEntryHalfWidth: ladder.halfWidthBins,
+      };
+    }
     // Runner width stays within the operator's risk cap AND wholly below the
     // active bin (width clamped to |dip offset| - 1).
     const effectiveEntryHalfWidth = dipPlan.isRunnerLaunchEntry
@@ -16571,11 +16756,18 @@ export const program = Effect.gen(function* () {
       // Dynamic-fee regime: the per-pool ratio ring is advanced here (one
       // observation per cycle) so the ENTER burst damper and the fee-death
       // signal read the same print. Disabled → inert (no ring writes).
+      // A DEGRADED cycle reuses cached/snapshot pool state: its fee prints are
+      // not a fresh observation, so they pass through as unknown (a break in
+      // the fee-death streak) instead of being appended as a new tick — a
+      // repeated stale low print could otherwise satisfy the confirmation run
+      // and force mature positions to exit on the next fresh cycle.
       const dynamicFeeRegime: DynamicFeeRegimeVerdict = observeDynamicFeeRegime({
         config: dynamicFeeRegimeGateConfig(config),
         poolAddress,
-        dynamicFeePct: pool.dynamicFeePct ?? datapiStats?.dynamicFeePct ?? null,
-        baseFeePct: pool.baseFeePct ?? datapiStats?.baseFeePct ?? null,
+        dynamicFeePct: poolStateFresh
+          ? (pool.dynamicFeePct ?? datapiStats?.dynamicFeePct ?? null)
+          : null,
+        baseFeePct: poolStateFresh ? (pool.baseFeePct ?? datapiStats?.baseFeePct ?? null) : null,
       });
       // Sibling route/vamp guard inputs: known pair siblings come from the
       // last ranked universe. Both sides need MEASURED stats — a modeled fee
@@ -23746,13 +23938,13 @@ export const program = Effect.gen(function* () {
           }
 
           /** Geometry the dispatch will use (same resolvers; no drift). */
-          function resolveGateEntryBounds() {
+          function resolveGateEntryPlanForPool(): GateEntryPlan {
             const runnerPool = isMarketRunner(poolAddress);
             const researchRunnerEntry =
               solBidResearchActive(config.solBidResearchEnabled, config.paperTrading) &&
               decision.positionMode === "launch" &&
               (launchScanPools.has(poolAddress) || runnerPool);
-            return resolveEntryGateBounds({
+            return resolveEntryGatePlan({
               decision,
               pool,
               rangeHalfWidth,
@@ -23765,6 +23957,130 @@ export const program = Effect.gen(function* () {
                 ) || researchRunnerEntry,
               config,
               strategy,
+            });
+          }
+
+          /**
+           * Ranges the PAPER dispatcher would actually fund. With LADDER_ENABLED
+           * an ENTER splits into a tight + wide leg of half size each, so a
+           * single-range crowding verdict would describe a position that is
+           * never opened. Mirrors `paperLadderPlan` (eligibility + capacity)
+           * and returns null when no split applies.
+           */
+          function resolveGatePaperLadderSplit(
+            sizeUsd: number,
+            entryPlan: GateEntryPlan,
+          ): PaperLadderSplit | null {
+            if (config.paperTrading !== true) return null;
+            const poolPositions = positionsForPool(trackedPositions, poolAddress);
+            const liveExited = poolPositions.some(
+              (p) => p.paperExitedAt != null && p.positionPubKey != null,
+            );
+            return resolvePaperLadderSplit({
+              eligible:
+                config.ladderEnabled === true &&
+                !liveExited &&
+                !entryPlan.explicitBounds &&
+                solBidResearchActive(config.solBidResearchEnabled, config.paperTrading) !== true,
+              positionSizeUsd: sizeUsd,
+              capacityOk:
+                trackedPositions.size + 2 <= (config.maxOpenPositions ?? 3) &&
+                poolPositions.length + 2 <= (config.maxPositionsPerPool ?? 2),
+              halfWidth: rangeHalfWidth,
+              tightMult: config.ladderTightMult,
+              wideMult: config.ladderWideMult,
+            });
+          }
+
+          /** One range the crowding gate must screen (single or ladder leg). */
+          interface CrowdingLeg {
+            readonly label: string;
+            readonly sizeUsd: number;
+            readonly lowerBinId: number;
+            readonly upperBinId: number;
+          }
+
+          function crowdingLegsFor(
+            entryPlan: GateEntryPlan,
+            sizeUsd: number,
+            ladderSplit: PaperLadderSplit | null,
+          ): ReadonlyArray<CrowdingLeg> {
+            if (ladderSplit === null) {
+              return [
+                {
+                  label: "single",
+                  sizeUsd,
+                  lowerBinId: entryPlan.lowerBinId,
+                  upperBinId: entryPlan.upperBinId,
+                },
+              ];
+            }
+            return [
+              { label: "tight", halfWidth: ladderSplit.tightHalf },
+              { label: "wide", halfWidth: ladderSplit.wideHalf },
+            ].map((leg) => {
+              const bounds = strategy.recommendBinRange(
+                pool.activeBinId,
+                pool.binStep,
+                leg.halfWidth,
+                entryPlan.dipOffsetBins,
+              );
+              return {
+                label: leg.label,
+                sizeUsd: ladderSplit.halfSizeUsd,
+                lowerBinId: bounds.lowerBinId,
+                upperBinId: bounds.upperBinId,
+              };
+            });
+          }
+
+          function firstCrowdingBlocker(
+            legs: ReadonlyArray<CrowdingLeg>,
+            valuedBins: ReadonlyArray<ValuedBinUsd> | null,
+          ): {
+            readonly reason: string;
+            readonly label: string;
+            readonly metrics: BinCrowdingMetrics | null;
+          } | null {
+            const gateConfig = binCrowdingGateConfig(config);
+            for (const leg of legs) {
+              const gate = evaluateBinCrowdingGate({
+                config: gateConfig,
+                valuedBins,
+                activeBinId: pool.activeBinId,
+                lowerBinId: leg.lowerBinId,
+                upperBinId: leg.upperBinId,
+                positionSizeUsd: leg.sizeUsd,
+                coverageLowerBinId: cycleBinArray?.lowerBinId ?? null,
+                coverageUpperBinId: cycleBinArray?.upperBinId ?? null,
+              });
+              if (gate.blocked) {
+                return { reason: gate.reason, label: leg.label, metrics: gate.metrics };
+              }
+            }
+            return null;
+          }
+
+          function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
+            return Effect.gen(function* () {
+              if (decision.action !== "ENTER") return null;
+              if (config.binCrowdingEnabled !== true) return null;
+              const sizeUsd = decision.positionSizeUsd;
+              if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
+              const entryPlan = resolveGateEntryPlanForPool();
+              const valuedBins = yield* resolveGateValuedBins();
+              const ladderSplit = resolveGatePaperLadderSplit(sizeUsd, entryPlan);
+              const blocker = firstCrowdingBlocker(
+                crowdingLegsFor(entryPlan, sizeUsd, ladderSplit),
+                valuedBins,
+              );
+              if (blocker === null) return null;
+              const legLabel = ladderSplit === null ? "" : ` ${blocker.label} leg`;
+              const reason = `[bin-crowding]${legLabel} ${blocker.reason}`;
+              return yield* skipForQualityGate(
+                reason,
+                `Entry skipped for ${poolAddress}: ${reason} (${binCrowdingMetricsSummary(blocker.metrics)}) — incumbents already hold the bins this range would occupy.`,
+              );
             });
           }
 
@@ -23842,31 +24158,6 @@ export const program = Effect.gen(function* () {
                 tokenXDecimals: decX,
                 tokenYDecimals: decY,
               });
-            });
-          }
-
-          function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
-            return Effect.gen(function* () {
-              if (decision.action !== "ENTER") return null;
-              if (config.binCrowdingEnabled !== true) return null;
-              const sizeUsd = decision.positionSizeUsd;
-              if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
-              const bounds = resolveGateEntryBounds();
-              const valuedBins = yield* resolveGateValuedBins();
-              const gate = evaluateBinCrowdingGate({
-                config: binCrowdingGateConfig(config),
-                valuedBins,
-                activeBinId: pool.activeBinId,
-                lowerBinId: bounds.lowerBinId,
-                upperBinId: bounds.upperBinId,
-                positionSizeUsd: sizeUsd,
-              });
-              if (!gate.blocked) return null;
-              const reason = `[bin-crowding] ${gate.reason}`;
-              return yield* skipForQualityGate(
-                reason,
-                `Entry skipped for ${poolAddress}: ${reason} (${binCrowdingMetricsSummary(gate.metrics)}) — incumbents already hold the bins this range would occupy.`,
-              );
             });
           }
 
@@ -25532,23 +25823,31 @@ export const program = Effect.gen(function* () {
             readonly mint: string | null;
             readonly amountAtomic: string | null;
             readonly error: string;
+            readonly signature?: string | null | undefined;
+            readonly outcome?: "failed" | "unresolved" | undefined;
           }): Effect.Effect<void, never> {
+            const outcome = failure.outcome ?? "failed";
+            const eventKind =
+              outcome === "unresolved" ? "fee_conversion_unresolved" : "fee_conversion_failure";
             return Effect.gen(function* () {
               logger.warn(
-                "[fee-harvest] claimed-fee conversion failed — proceeds left unconverted",
+                outcome === "unresolved"
+                  ? "[fee-harvest] claimed-fee conversion unresolved — the swap may still land"
+                  : "[fee-harvest] claimed-fee conversion failed — proceeds left unconverted",
                 {
                   pool: poolAddress,
                   position: pos.positionId,
                   destination: feeDestination,
                   mint: failure.mint,
                   amountAtomic: failure.amountAtomic,
+                  signature: failure.signature ?? null,
                   error: failure.error,
                 },
               );
               yield* memory
                 .upsert({
                   category: "warning",
-                  content: `Fee conversion failed on ${poolAddress} (${feeDestination}): ${failure.error}`,
+                  content: `Fee conversion ${outcome} on ${poolAddress} (${feeDestination}): ${failure.error}`,
                   poolAddress,
                 })
                 .pipe(Effect.catch(() => Effect.void));
@@ -25563,10 +25862,12 @@ export const program = Effect.gen(function* () {
                   feesUsd: null,
                   price: null,
                   metadata: {
-                    kind: "fee_conversion_failure",
+                    kind: eventKind,
+                    outcome,
                     destination: feeDestination,
                     mint: failure.mint,
                     amountAtomic: failure.amountAtomic,
+                    signature: failure.signature ?? null,
                     error: failure.error,
                   },
                   createdAt: Date.now(),
@@ -25579,11 +25880,15 @@ export const program = Effect.gen(function* () {
           ): Effect.Effect<void, never> {
             return Effect.gen(function* () {
               for (const leg of legResults ?? []) {
-                if (leg.status !== "failed") continue;
+                if (leg.status === "converted" || leg.status === "skipped") continue;
                 yield* recordConversionFailure({
                   mint: leg.mint,
                   amountAtomic: leg.amountAtomic,
-                  error: leg.error ?? "conversion failed",
+                  error:
+                    leg.error ??
+                    (leg.status === "unresolved" ? "conversion unresolved" : "conversion failed"),
+                  signature: leg.signature,
+                  outcome: leg.status === "unresolved" ? "unresolved" : "failed",
                 });
               }
             });
@@ -25644,11 +25949,22 @@ export const program = Effect.gen(function* () {
                   .convertClaimedFees(poolAddress, feeDestination, result.netFeeX, result.netFeeY)
                   .pipe(
                     Effect.catch((err) =>
-                      recordConversionFailure({
-                        mint: null,
-                        amountAtomic: null,
-                        error: err instanceof Error ? err.message : String(err),
-                      }).pipe(Effect.as(null)),
+                      Effect.gen(function* () {
+                        // Preserve per-leg evidence: a zero-output conversion
+                        // reports every attempted leg (mint, amount, error,
+                        // signature) instead of one mint-less aggregate.
+                        const legs = err instanceof AdapterError ? (err.legResults ?? []) : [];
+                        if (legs.length > 0) {
+                          yield* recordFailedConversionLegs(legs);
+                        } else {
+                          yield* recordConversionFailure({
+                            mint: null,
+                            amountAtomic: null,
+                            error: err instanceof Error ? err.message : String(err),
+                          });
+                        }
+                        return null;
+                      }),
                     ),
                   )
               : Effect.succeed(null);

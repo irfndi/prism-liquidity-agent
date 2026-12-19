@@ -14,6 +14,7 @@ import {
   Keypair,
   TransactionInstruction,
   TransactionMessage,
+  VersionedTransaction,
 } from "@solana/web3.js";
 import type { JsonValue } from "../engine/types.js";
 import {
@@ -24,6 +25,7 @@ import {
   dynamicPriorityFeeCacheSize,
   estimateDynamicPriorityFeeMicroLamports,
   MAX_TRANSACTION_COMPUTE_UNITS,
+  nextDynamicPriorityFeeRaw,
   prioritizationFeePercentile,
   resolveComputeUnitLimit,
   resolveComputeUnitLimitFromMessage,
@@ -32,9 +34,12 @@ import {
   resolveLastComputeUnitLimitFromMessage,
   scanComputeUnitLimits,
   scanMessageComputeUnitLimits,
+  selectedPriorityFeeInstruction,
   type PriorityFeeRpcFetcher,
   type PriorityFeeRpcRequest,
+  type PriorityFeeSelection,
 } from "../engine/tx-priority.js";
+import { applyVersionedTransactionGuards } from "../engine/compiled-tx-guards.js";
 
 function limitIx(units: number): TransactionInstruction {
   return ComputeBudgetProgram.setComputeUnitLimit({ units });
@@ -385,5 +390,94 @@ describe("dynamic priority-fee estimator", () => {
     expect(method).toBe("getRecentPrioritizationFees");
     expect(estimate.source).toBe("percentile");
     expect(estimate.microLamports).toBe(500);
+  });
+});
+
+describe("dynamic fee cache transitions and application", () => {
+  it("retires the cached estimate on failure or static fallback", () => {
+    expect(nextDynamicPriorityFeeRaw(null)).toBeNull();
+    expect(nextDynamicPriorityFeeRaw(undefined)).toBeNull();
+    expect(
+      nextDynamicPriorityFeeRaw({ source: "static-fallback", rawMicroLamports: 25_000 }),
+    ).toBeNull();
+    expect(nextDynamicPriorityFeeRaw({ source: "percentile", rawMicroLamports: 325 })).toBe(325);
+    // A valid ZERO estimate is a real "pay nothing" print, not a missing one.
+    expect(nextDynamicPriorityFeeRaw({ source: "helius", rawMicroLamports: 0 })).toBe(0);
+    expect(
+      nextDynamicPriorityFeeRaw({ source: "percentile", rawMicroLamports: Number.NaN }),
+    ).toBeNull();
+  });
+
+  const selection = (overrides: Partial<PriorityFeeSelection> = {}): PriorityFeeSelection => ({
+    dynamicMicroLamports: null,
+    microLamports: 0,
+    exitMicroLamports: 0,
+    maxFeeLamports: DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
+    ...overrides,
+  });
+
+  function decodedPrice(data: Uint8Array): number {
+    expect(data[0]).toBe(3);
+    return (
+      ((data[1] ?? 0) | ((data[2] ?? 0) << 8) | ((data[3] ?? 0) << 16) | ((data[4] ?? 0) << 24)) >>>
+      0
+    );
+  }
+
+  it("selects the dynamic price even when both static prices are zero", () => {
+    const instruction = selectedPriorityFeeInstruction(
+      MAX_TRANSACTION_COMPUTE_UNITS,
+      selection({ dynamicMicroLamports: 5_000 }),
+    );
+    expect(instruction).toBeDefined();
+    expect(decodedPrice(instruction!.data)).toBe(5_000);
+  });
+
+  it("keeps the exit-specific static price for closes and adds nothing at zero", () => {
+    const exit = selectedPriorityFeeInstruction(
+      200_000,
+      selection({ microLamports: 1_000, exitMicroLamports: 4_000, isExit: true }),
+    );
+    expect(decodedPrice(exit!.data)).toBe(4_000);
+    expect(selectedPriorityFeeInstruction(200_000, selection())).toBeUndefined();
+    // A zero dynamic estimate means "pay nothing", not "fall back to static".
+    expect(
+      selectedPriorityFeeInstruction(
+        200_000,
+        selection({ dynamicMicroLamports: 0, microLamports: 9_000 }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("applies the dynamic estimate to a compiled versioned transaction", () => {
+    // Regression: the compiled path used the static-only price and returned
+    // early when both statics were zero, so a cached estimate never reached
+    // versioned Jupiter swaps.
+    const message = v0Message([limitIx(400_000)]);
+    const tx = new VersionedTransaction(message);
+    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+      outboundGuardsEnabled: true,
+      jitoDontFrontEnabled: false,
+      priorityFee: selection({ dynamicMicroLamports: 5_000 }),
+    });
+    expect(guarded).not.toBe(tx);
+    const fee = guarded.message.compiledInstructions.find(
+      (instruction) =>
+        guarded.message.staticAccountKeys[instruction.programIdIndex]?.equals(
+          ComputeBudgetProgram.programId,
+        ) === true && instruction.data[0] === 3,
+    );
+    expect(fee).toBeDefined();
+    expect(decodedPrice(fee!.data)).toBe(5_000);
+  });
+
+  it("leaves a versioned transaction untouched when no fee is warranted", () => {
+    const tx = new VersionedTransaction(v0Message([limitIx(400_000)]));
+    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+      outboundGuardsEnabled: true,
+      jitoDontFrontEnabled: false,
+      priorityFee: selection(),
+    });
+    expect(guarded).toBe(tx);
   });
 });

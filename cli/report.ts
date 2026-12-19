@@ -23,6 +23,13 @@ function formatUsd(value: number | null): string {
   return `${sign}$${Math.abs(value).toFixed(2)}`;
 }
 
+/** SOL amounts are small (a $20 ticket is ~0.15 SOL): 2dp would render 0. */
+function formatSol(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "n/a";
+  const sign = value < 0 ? "-" : value > 0 ? "+" : "";
+  return `${sign}${Math.abs(value).toFixed(4)} SOL`;
+}
+
 function formatPct(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "n/a";
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
@@ -70,7 +77,7 @@ function formatCapitalSection(capital: ReportAnalytics["capitalTime"]): string[]
   ];
   if (capital.windowDays > 0) {
     lines.push(
-      `  realized PnL in window ${formatUsd(capital.totalPnlUsd)} (SOL ${formatUsd(capital.totalPnlSol)})`,
+      `  realized PnL in window ${formatUsd(capital.totalPnlUsd)} (${formatSol(capital.totalPnlSol)})`,
     );
   }
   return lines;

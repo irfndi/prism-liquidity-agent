@@ -361,6 +361,92 @@ describe("report aggregates over the full closed ledger", () => {
     // The close itself still counts in the aggregate blocks.
     expect(report.capitalTime.totalPnlUsd).toBeCloseTo(3);
   });
+
+  it("renders SOL PnL in SOL units with SOL precision", async () => {
+    const report = await seedAndBuildReport();
+    const text = formatReportText(report);
+    // `totalPnlSol` is 0.02 SOL; a USD formatter would print `$0.02`.
+    expect(text).toContain("+0.0200 SOL");
+    expect(text).not.toContain("$0.02)");
+    expect(text).toContain("$4.00");
+  });
+
+  it("reserves snapshot capacity for open positions ahead of closed pools", async () => {
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      // 45 closed pools whose references are OUTSIDE the lookback window: they
+      // can contribute no markout and must not take a snapshot slot. Old code
+      // listed closed pools first, so the 40-pool cap starved the open pool.
+      for (let index = 0; index < 45; index += 1) {
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: `ClosedPool${index}1111111111111111111111111111`,
+            positionId: `closed-${index}`,
+            positionPubKey: `closed-${index}`,
+            depositedUsd: 10,
+            currentValueUsd: 10,
+            entryPriceUsd: 150,
+            timestamp: NOW - 20 * 24 * 3_600_000,
+            closedAt: NOW - 19 * 24 * 3_600_000,
+            realizedPnlUsd: 1,
+          }),
+        );
+      }
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: BULK_POOL,
+          positionId: "open-live",
+          depositedUsd: 100,
+          currentValueUsd: 101,
+          entryPriceUsd: 150,
+          timestamp: NOW - 3 * 3_600_000,
+          lowerBinId: 4990,
+          upperBinId: 5010,
+        }),
+      );
+      yield* db.saveSnapshot(snapshot(NOW - 3 * 60_000, 152, BULK_POOL));
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    expect(report.charts.positionRangeBars.some((bar) => bar.poolAddress === BULK_POOL)).toBe(true);
+  }, 30_000);
+
+  it("keeps horizons UNKNOWN when the per-pool row cap discarded their prints", async () => {
+    const layer = DbLive(":memory:");
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      const entryAt = NOW - 3 * 24 * 3_600_000;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: BULK_POOL,
+          positionId: "captrim",
+          positionPubKey: "captrim",
+          depositedUsd: 100,
+          currentValueUsd: 100,
+          entryPriceUsd: 150,
+          timestamp: entryAt,
+          closedAt: entryAt + 5 * 3_600_000,
+          realizedPnlUsd: 2,
+        }),
+      );
+      // 2,001 one-minute snapshots: the oldest (at the entry) is trimmed by the
+      // 2,000-row cap, so the 15m/1h/4h prints no longer exist. Measuring the
+      // first RETAINED print (~33h later) as a "15m" move would fabricate a
+      // huge markout.
+      for (let index = 0; index < 2_001; index += 1) {
+        yield* db.saveSnapshot(
+          snapshot(NOW - (2_001 - index) * 60_000, 150 + index / 1_000, BULK_POOL),
+        );
+      }
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    const cohort = report.markouts.entryCohorts.find((entry) => entry.cohort === "normal");
+    expect(cohort).toBeDefined();
+    for (const horizon of cohort!.horizons) expect(horizon.stats.count).toBe(0);
+    expect(report.markouts.entryRows).toBe(1);
+  }, 60_000);
 });
 
 interface ReportJson {

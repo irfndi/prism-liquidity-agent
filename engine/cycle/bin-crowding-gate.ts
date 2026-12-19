@@ -40,6 +40,14 @@ export interface BinCrowdingGateInput {
   readonly upperBinId: number;
   /** FINALIZED entry size (post risk/allocation caps). */
   readonly positionSizeUsd: number;
+  /**
+   * Bins the fetched window actually covers. `getBinArray` reads a ±20-bin
+   * snapshot around the active bin, so a wider intended range is only PARTLY
+   * observed: absent bins would score as zero incumbent liquidity and inflate
+   * the entrant's share. Null/absent = unknown coverage (fail open).
+   */
+  readonly coverageLowerBinId?: number | null | undefined;
+  readonly coverageUpperBinId?: number | null | undefined;
 }
 
 export interface BinCrowdingGateResult {
@@ -91,16 +99,36 @@ function pass(reason: string): BinCrowdingGateResult {
 }
 
 /**
+ * True when the fetched bin snapshot brackets the WHOLE intended range. Bins
+ * outside a fetched window are indistinguishable from empty bins, so scoring a
+ * partially observed range would understate incumbent liquidity and admit a
+ * crowded entry; the caller treats that as unknown (fail open with a reason).
+ */
+function coverageCoversRange(input: BinCrowdingGateInput): boolean {
+  const coverageLower = input.coverageLowerBinId;
+  const coverageUpper = input.coverageUpperBinId;
+  if (coverageLower == null || coverageUpper == null) return true;
+  if (!Number.isInteger(coverageLower) || !Number.isInteger(coverageUpper)) return false;
+  return coverageLower <= input.lowerBinId && coverageUpper >= input.upperBinId;
+}
+
+/**
  * Evaluate the opt-in crowding gate for one prospective entry.
  *
- * Disabled → allow (`disabled`). Unknown bins or a degenerate range/share →
- * allow with an explanatory reason (fail open). Otherwise the pure verdict
- * decides, and a block carries the human-readable blocker list.
+ * Disabled → allow (`disabled`). Unknown bins, incomplete bin coverage or a
+ * degenerate range/share → allow with an explanatory reason (fail open).
+ * Otherwise the pure verdict decides, and a block carries the human-readable
+ * blocker list.
  */
 export function evaluateBinCrowdingGate(input: BinCrowdingGateInput): BinCrowdingGateResult {
   if (!input.config.enabled) return pass("disabled");
   const bins = input.valuedBins;
   if (bins == null || bins.length === 0) return pass("bin reserves unavailable");
+  if (!coverageCoversRange(input)) {
+    return pass(
+      `bin coverage ${String(input.coverageLowerBinId)}..${String(input.coverageUpperBinId)} does not cover the intended range ${input.lowerBinId}..${input.upperBinId}`,
+    );
+  }
   const metrics = computeBinCrowding(
     bins,
     input.activeBinId,
