@@ -55,9 +55,6 @@ interface DynamicFeeRegimePrint {
 
 const lastPrintByPool = new Map<string, DynamicFeeRegimePrint>();
 
-
-
-
 function rememberRatio(poolAddress: string, ratio: number): ReadonlyArray<number> {
   const prior = ratioHistory.get(poolAddress) ?? [];
   const next = [...prior, ratio].slice(-DYNAMIC_FEE_REGIME_MAX_HISTORY);
@@ -130,9 +127,7 @@ interface ResolvedRegimeConfig {
   readonly feeDeathConfirmTicks: number;
 }
 
-function resolveDynamicFeeRegimeConfig(
-  config: DynamicFeeRegimeConfig,
-): ResolvedRegimeConfig {
+function resolveDynamicFeeRegimeConfig(config: DynamicFeeRegimeConfig): ResolvedRegimeConfig {
   return {
     burstPercentile: config.burstPercentile ?? FEE_BURST_DEFAULT_PERCENTILE,
     burstMinHistory: config.burstMinHistory ?? FEE_BURST_DEFAULT_MIN_HISTORY,

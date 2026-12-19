@@ -1332,7 +1332,10 @@ describe("agent-surface eval root commands", () => {
     // `update` carries `.alias("upgrade")`, so both invoke real root commands.
     expect(commands.has("update")).toBe(true);
     expect(commands.has("upgrade")).toBe(true);
-    for (const nested of ["report", "compact", "show", "migrate", "disable"]) {
+    // `report` became a first-class root command with the v0.8 reporting split
+    // (cli/report.ts); the remaining names stay nested under their parents.
+    expect(commands.has("report")).toBe(true);
+    for (const nested of ["compact", "show", "migrate", "disable"]) {
       expect(commands.has(nested)).toBe(false);
     }
     // Every stub the lazy dispatcher advertises is backed by a real command.

@@ -53,8 +53,6 @@ const SIBLING_VAMP_MAX_HISTORY = 8;
 
 const vampHistoryByPool = new Map<string, SiblingVampTick[]>();
 
-
-
 /**
  * Prior pair observations for one candidate pool, newest first. Callers pass
  * this as `vampHistory` BEFORE recording the current tick, so the current

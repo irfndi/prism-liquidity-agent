@@ -368,7 +368,6 @@ export function expectedProfitRangeHalfWidth(
   return (supportRangePlan.upperBinId - supportRangePlan.lowerBinId) / 2;
 }
 
-
 function supportRangeReasonSuffix(plan: SupportRangePlan): string {
   const support =
     plan.supportLevel === null
@@ -412,7 +411,7 @@ export function applyNormalEntryRangeFields(
 }
 
 /** Build a paper PositionRecord (single + ladder legs share every dip/shape rule). */
-export function makePaperPositionRecord(input: PaperPositionInput): PositionRecord {
+export function buildPaperPositionRecord(input: PaperPositionInput): PositionRecord {
   const { decision, pool } = input;
   const dipEntry = (input.entryDipOffsetBins ?? 0) !== 0;
   const legs = paperEntryLegSplit(input.fullSizeUsd, input.entrySingleSidedSide);
@@ -618,7 +617,7 @@ export function savePaperLadderLeg(
   pairId: string,
 ): Effect.Effect<string, never> {
   return Effect.gen(function* () {
-    const pos = makePaperPositionRecord({
+    const pos = buildPaperPositionRecord({
       decision,
       pool,
       positionId: `paper-${decision.poolAddress}-${randomUUID()}`,
@@ -986,7 +985,9 @@ export interface ShadowHedgeExecConfig {
   readonly allowlistMints: ReadonlySet<string>;
 }
 
-export function shadowHedgeExecConfigFromConfig(config: AppConfig): ShadowHedgeExecConfig | undefined {
+export function shadowHedgeExecConfigFromConfig(
+  config: AppConfig,
+): ShadowHedgeExecConfig | undefined {
   if (!hedgeShadowActive(config.hedgeShadowEnabled, config.paperTrading)) return undefined;
   return {
     config: hedgeShadowConfigFromConfig(config),

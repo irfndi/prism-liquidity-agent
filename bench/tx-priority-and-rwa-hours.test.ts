@@ -90,12 +90,8 @@ describe("tx-priority hard-capped priority fees", () => {
   });
 
   it("uses exitMicroLamports for exits and falls back to the general price otherwise", () => {
-    expect(
-      selectedPrice(100_000, { isExit: true, exitMicroLamports: 50_000 }),
-    ).toBe(50_000);
-    expect(
-      selectedPrice(100_000, { isExit: false, exitMicroLamports: 50_000 }),
-    ).toBeNull();
+    expect(selectedPrice(100_000, { isExit: true, exitMicroLamports: 50_000 })).toBe(50_000);
+    expect(selectedPrice(100_000, { isExit: false, exitMicroLamports: 50_000 })).toBeNull();
     expect(
       selectedPrice(100_000, { isExit: true, exitMicroLamports: 0, microLamports: 25_000 }),
     ).toBe(25_000);

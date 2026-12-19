@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   ComputeBudgetProgram,
   Keypair,
+  PACKET_DATA_SIZE,
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
@@ -37,8 +38,12 @@ import {
   type PriorityFeeRpcFetcher,
   type PriorityFeeRpcRequest,
   type PriorityFeeSelection,
+  JITO_DONTFRONT_PUBKEY,
 } from "../engine/tx-priority.js";
-import { applyVersionedTransactionGuards } from "../engine/compiled-tx-guards.js";
+import {
+  OutboundGuardError,
+  applyVersionedTransactionGuards,
+} from "../engine/compiled-tx-guards.js";
 
 /** Mirrors the module-private DEFAULT_MAX_PRIORITY_FEE_LAMPORTS. */
 const FEE_CEILING_LAMPORTS = 100_000;
@@ -484,5 +489,83 @@ describe("dynamic fee cache transitions and application", () => {
       priorityFee: selection(),
     });
     expect(guarded).toBe(tx);
+  });
+});
+
+describe("compiled outbound guards fail closed on the Jito marker", () => {
+  const fee = (): PriorityFeeSelection => ({
+    dynamicMicroLamports: 5_000,
+    microLamports: 0,
+    exitMicroLamports: 0,
+    maxFeeLamports: 100_000,
+  });
+
+  function packedMessage(keyCount: number, dataLength: number) {
+    const instruction = new TransactionInstruction({
+      programId: Keypair.generate().publicKey,
+      keys: Array.from({ length: keyCount }, () => ({
+        pubkey: Keypair.generate().publicKey,
+        isSigner: false,
+        isWritable: false,
+      })),
+      data: Buffer.alloc(dataLength, 1),
+    });
+    return v0Message([limitIx(400_000), instruction]);
+  }
+
+  /** Data length whose FEE-guarded packet fills the wire exactly. */
+  function exactPacketDataLength(): number {
+    for (let length = 0; length <= 700; length += 1) {
+      const tx = new VersionedTransaction(packedMessage(20, length));
+      const guarded = applyVersionedTransactionGuards(tx, false, false, {
+        outboundGuardsEnabled: true,
+        jitoDontFrontEnabled: false,
+        priorityFee: fee(),
+      });
+      if (guarded.serialize().length === PACKET_DATA_SIZE) return length;
+    }
+    throw new Error("no data length fills the packet exactly");
+  }
+
+  it("refuses a transaction the marker would push over the packet limit", () => {
+    // Regression (review 6426055928 / finding #3): the old guard returned the
+    // ORIGINAL transaction on overflow, so a large swap was signed and sent with
+    // JITO_DONTFRONT_ENABLED on but no marker.
+    const dataLength = exactPacketDataLength();
+    const tx = new VersionedTransaction(packedMessage(20, dataLength));
+    expect(() =>
+      applyVersionedTransactionGuards(tx, false, true, {
+        outboundGuardsEnabled: true,
+        jitoDontFrontEnabled: true,
+        priorityFee: fee(),
+      }),
+    ).toThrow(OutboundGuardError);
+  });
+
+  it("control: a fee-only guard still falls back to the original on overflow", () => {
+    const dataLength = exactPacketDataLength();
+    const tx = new VersionedTransaction(packedMessage(20, dataLength));
+    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+      outboundGuardsEnabled: true,
+      jitoDontFrontEnabled: false,
+      priorityFee: fee(),
+    });
+    expect(guarded.serialize().length).toBe(PACKET_DATA_SIZE);
+  });
+
+  it("refuses a marker that conflicts with an existing writable account", () => {
+    const instruction = new TransactionInstruction({
+      programId: Keypair.generate().publicKey,
+      keys: [{ pubkey: JITO_DONTFRONT_PUBKEY, isSigner: false, isWritable: true }],
+      data: Buffer.alloc(1),
+    });
+    const tx = new VersionedTransaction(v0Message([limitIx(400_000), instruction]));
+    expect(() =>
+      applyVersionedTransactionGuards(tx, false, true, {
+        outboundGuardsEnabled: true,
+        jitoDontFrontEnabled: true,
+        priorityFee: fee(),
+      }),
+    ).toThrow(OutboundGuardError);
   });
 });

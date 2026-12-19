@@ -86,11 +86,8 @@ import {
   type DynamicPriorityFeeEstimate,
   type PriorityFeeSelection,
 } from "./tx-priority.js";
-import { applyVersionedTransactionGuards } from "./compiled-tx-guards.js";
-import {
-  sendAndConfirmWithRebroadcast,
-  TxSendRefusedError,
-} from "./tx-landing.js";
+import { OutboundGuardError, applyVersionedTransactionGuards } from "./compiled-tx-guards.js";
+import { sendAndConfirmWithRebroadcast, TxSendRefusedError } from "./tx-landing.js";
 import {
   buildLandingPorts,
   landingOutcomeToConfirmation,
@@ -3537,8 +3534,6 @@ function buildRewardClaimSlots(
     { mint: rewardInfos[1]?.mint, amountAtomic: pendingTwo },
   ].filter((s) => Number.isFinite(s.amountAtomic) && s.amountAtomic > 0);
 }
-
-
 
 export const makeAdapterLive = (
   createDlmm: DlmmCreate = async (connection, publicKey, options) => {
@@ -7507,10 +7502,25 @@ export const makeAdapterLive = (
               ),
             );
           }
-          const guardedVersioned = applyVersionedTransactionGuards(versioned, false, true, {
-            outboundGuardsEnabled,
-            jitoDontFrontEnabled,
-            priorityFee: priorityFeeSelection(false),
+          const guardedVersioned = yield* Effect.try({
+            try: () =>
+              applyVersionedTransactionGuards(versioned, false, true, {
+                outboundGuardsEnabled,
+                jitoDontFrontEnabled,
+                priorityFee: priorityFeeSelection(false),
+              }),
+            catch: (cause) => {
+              // Fail closed: a transaction that cannot carry the requested Jito
+              // don't-front marker is NEVER signed and submitted unmarked.
+              const message =
+                cause instanceof OutboundGuardError
+                  ? cause.message
+                  : cause instanceof Error
+                    ? cause.message
+                    : "Outbound swap guards failed";
+              logger.error(message, { stage: "prepare" });
+              return swapValidationError("prepare", "malformed_payload", message, cause);
+            },
           });
           guardedVersioned.sign([activeWallet]);
           return {

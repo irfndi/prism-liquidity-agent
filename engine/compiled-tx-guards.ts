@@ -26,6 +26,20 @@ import {
  * skipped the estimate on every v0 message.
  */
 
+/**
+ * Fail-closed outbound guard failure. When the opt-in Jito don't-front marker
+ * was requested and the guarded message cannot carry it (key conflict, or the
+ * extra key/index pushes the packet over the 1232-byte limit), preparation
+ * REFUSES the transaction: signing and submitting one without the marker would
+ * silently bypass the protection the operator enabled.
+ */
+export class OutboundGuardError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OutboundGuardError";
+  }
+}
+
 /** Mutable projection of a `MessageV0` (header/keys/instructions). */
 export interface MutableMessageParts {
   readonly header: {
@@ -165,16 +179,58 @@ function applyCompiledJitoDontFront(
     originalKeyCount,
     JITO_DONTFRONT_PUBKEY,
   );
-  if (jitoIndex === null) return false;
+  if (jitoIndex === null) {
+    throw new OutboundGuardError(
+      "Jito don't-front marker conflicts with an existing signer/writable account — refusing to submit an unmarked transaction",
+    );
+  }
   if (target.accountKeyIndexes.includes(jitoIndex)) return false;
   target.accountKeyIndexes.push(jitoIndex);
   return true;
 }
 
 /**
+ * Wire-size gate for the guarded message. A fee-only guard is an optimization:
+ * an oversize result falls back to the original transaction. The Jito
+ * don't-front marker is a PROTECTION: if it cannot fit (or the message cannot
+ * serialize), preparation fails closed instead of submitting unmarked bytes.
+ */
+function fitGuardedTransaction(
+  original: VersionedTransaction,
+  guarded: VersionedTransaction,
+  jitoApplied: boolean,
+): VersionedTransaction {
+  let size: number;
+  try {
+    size = guarded.serialize().length;
+  } catch (err) {
+    if (jitoApplied) {
+      throw new OutboundGuardError(
+        `Guarded transaction cannot be serialized (${err instanceof Error ? err.message : String(err)}) — refusing to submit without the Jito don't-front marker`,
+      );
+    }
+    return original;
+  }
+  if (size <= PACKET_DATA_SIZE) return guarded;
+  if (jitoApplied) {
+    throw new OutboundGuardError(
+      `Jito don't-front marker pushes the transaction to ${size} bytes (> ${PACKET_DATA_SIZE}) — refusing to submit an unmarked transaction`,
+    );
+  }
+  return original;
+}
+
+/**
  * Apply the outbound guards to a versioned transaction. Returns the original
  * transaction unchanged when guards are disabled, the message is not a `MessageV0`,
- * nothing changed, or the guarded message would exceed the wire-size limit.
+ * nothing changed, or a FEE-ONLY guard would exceed the wire-size limit (the fee
+ * is an optimization, not a protection).
+ *
+ * Fails closed with {@link OutboundGuardError} when the requested Jito
+ * don't-front marker cannot be carried: a key conflict, or the guarded message
+ * (marker key + account index) exceeding `PACKET_DATA_SIZE`. Returning the
+ * unmarked original there would silently bypass the opt-in protection on
+ * exactly the large swaps that need it.
  */
 export function applyVersionedTransactionGuards(
   tx: VersionedTransaction,
@@ -208,10 +264,5 @@ export function applyVersionedTransactionGuards(
       addressTableLookups: message.addressTableLookups,
     }),
   );
-  try {
-    if (guardedTx.serialize().length > PACKET_DATA_SIZE) return tx;
-  } catch {
-    return tx;
-  }
-  return guardedTx;
+  return fitGuardedTransaction(tx, guardedTx, jitoChanged);
 }

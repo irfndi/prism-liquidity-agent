@@ -11,11 +11,7 @@ import {
   type SolBidBandOk,
 } from "../sol-bid-research.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
-import type {
-  AgentDecision,
-  EntrySingleSidedSide,
-  PoolState,
-} from "../types.js";
+import type { AgentDecision, EntrySingleSidedSide, PoolState } from "../types.js";
 import type { StrategyApi } from "../services.js";
 
 /**

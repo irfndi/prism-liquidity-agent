@@ -944,6 +944,7 @@ export class StrategyService extends Context.Service<StrategyService, StrategyAp
 
 export type {
   MeteoraDatapiApi,
+  MeteoraDatapiObservation,
   MeteoraPoolStats,
 } from "./datapi-contract.js";
 import type { MeteoraDatapiApi } from "./datapi-contract.js";

@@ -340,6 +340,7 @@ import {
   AlertService,
   CopySignalService,
   type AdapterApi,
+  type MeteoraDatapiObservation,
   type MeteoraPoolStats,
   type DbApi,
   type FeeConversionLegResult,
@@ -358,6 +359,7 @@ import {
   type JsonValue,
 } from "./services.js";
 import {
+  DATAPI_POOL_STATS_CACHE_TTL_MS,
   MeteoraDatapiLive,
   datapiTokenMetadataHints,
   enrichPoolWithDatapi,
@@ -590,7 +592,7 @@ import {
   clearSolBidFillMarkerIfResearch,
   DecisionExecPool,
   expectedProfitRangeHalfWidth,
-  makePaperPositionRecord,
+  buildPaperPositionRecord,
   normalEntryRangeReasonSuffix,
   paperCloseCostDepsFromConfig,
   paperEntryRealityMetadata,
@@ -652,7 +654,6 @@ const MAX_WARNED_POOLS = 2000;
 const MAX_ENTRY_BACKOFF_ENTRIES = 2000;
 const MAX_CANDIDATE_CACHE_ENTRIES = 5000;
 const MAX_CANDIDATE_POOL_ENTRIES = 2000;
-
 
 /**
  * Read the Prism Cloud API key from the on-disk credentials file. Returns null
@@ -1765,7 +1766,6 @@ export interface RebalanceBenefitEstimate {
   readonly holdingDays: number;
 }
 
-
 function finitePositiveNumber(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
@@ -1852,7 +1852,6 @@ export function estimatePaperRebalanceBenefit(
     holdingDays: args.holdingDays,
   };
 }
-
 
 export interface HarvestGateConfig {
   readonly harvestMinNetUsd?: number;
@@ -1990,7 +1989,6 @@ export function isSafetyBinsSkippable(
   return safetyRejected && positionsForPool(trackedPositions, poolAddress).length === 0;
 }
 
-
 /** Mean age of tracked positions in minutes (0 when none open). */
 export function avgTrackedPositionAgeMin(
   trackedPositions: Map<string, PositionRecord>,
@@ -2082,7 +2080,6 @@ interface IdleRedeployCandidate {
   readonly dynamicFeeRegime: DynamicFeeRegimeVerdict;
   readonly binArray: BinArray | null;
 }
-
 
 function pendingMutationPosition(
   trackedPositions: Map<string, PositionRecord>,
@@ -2866,11 +2863,6 @@ export function buildLayer(cfg?: AppConfig): Layer.Layer<AllServices, never, nev
   return merged17;
 }
 
-
-
-
-
-
 /** Paper ladder ENTER: tight+wide pair under one shared pair id. */
 function executePaperLadderEnter(
   deps: PaperExecDeps,
@@ -2942,7 +2934,7 @@ function finalizePaperEnterPosition(
 ): Effect.Effect<DecisionExecutionResult, never> {
   const { deps, decision, pool, entryStrategySpec, liveExited, recommended } = args;
   return Effect.gen(function* () {
-    const pos = makePaperPositionRecord({
+    const pos = buildPaperPositionRecord({
       decision,
       pool,
       positionId: args.paperPositionId,
@@ -3070,9 +3062,6 @@ function executePaperEnter(
     });
   });
 }
-
-
-
 
 export function executePaper(
   deps: {
@@ -3271,7 +3260,6 @@ function settlementJobsForReceipts(input: {
 /** Live-execution dependency and pool shapes (mirrors executeLive's contract). */
 type LiveExecDeps = Parameters<typeof executeLive>[0];
 type LiveExecPool = Parameters<typeof executeLive>[2];
-
 
 /** Live EXIT result data (adapter withdrawal + sweep accounting). */
 type LiveExitResultData = Effect.Success<ReturnType<AdapterApi["exitPosition"]>>;
@@ -3769,7 +3757,6 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
 }
 
 type EnterPositionResult = Effect.Success<ReturnType<AdapterApi["enterPosition"]>>;
-
 
 /**
  * Adapter ENTER attempt with success/error settlement (never throws: the
@@ -5356,7 +5343,6 @@ function creditExitSweep(
   });
 }
 
-
 /**
  * AX-PERF: persist the signal snapshot for ENTER decisions only. Outcome
  * labelling reaches a snapshot exclusively via an ENTER's
@@ -5571,8 +5557,6 @@ function finalizeLiveExitLedger(
     deps.trackedPositions.delete(pos.positionId);
   });
 }
-
-
 
 /** Harvest-gate cost overrides forwarded from the executor deps (all optional). */
 function harvestGateOverrides(deps: LiveExecDeps) {
@@ -6501,7 +6485,6 @@ function shouldPaperExitGoLive(input: {
     input.paperModeExitLive
   );
 }
-
 
 /** SOL-funded ENTER failing on a funding condition: capacity, not an error. */
 function isCapacityExecutionFailure(
@@ -13067,12 +13050,12 @@ export const program = Effect.gen(function* () {
     }
   }
 
-  function runnerAprMaxGapMs(observedAtMs: number | null): number {
+  function runnerAprMaxGapMs(printIntervalMs: number | null): number {
     const scanIntervalMs = config.scanIntervalMs ?? 600_000;
-    const printIntervalMs =
-      observedAtMs === null ? scanIntervalMs : (config.marketScanRefreshIntervalMs ?? 1_800_000);
     return runnerObservationMaxGapMs(
-      printIntervalMs,
+      // Null = a fresh detail print per scan; otherwise the source's real
+      // print cadence (universe refresh, or the Data API cache TTL).
+      printIntervalMs ?? scanIntervalMs,
       scanIntervalMs,
       config.marketScanRunnerConfirmCycles ?? 2,
     );
@@ -13085,6 +13068,7 @@ export const program = Effect.gen(function* () {
     poolFeeAprPct: number,
     runnerFloorApr: number,
     observedAtMs: number | null,
+    printIntervalMs: number | null,
   ): Effect.Effect<{ readonly consecutiveCount: number; readonly priorAprs: number[] }, never> {
     return Effect.gen(function* () {
       // G1: runner admission + rotation superiority must PERSIST across
@@ -13102,7 +13086,7 @@ export const program = Effect.gen(function* () {
       // Universe prints follow the refresh cadence; detail prints follow the
       // scan cadence. Include scan-cycle jitter across the supported window
       // so four production refreshes can still confirm a runner.
-      const runnerMaxGapMs = runnerAprMaxGapMs(observedAtMs);
+      const runnerMaxGapMs = runnerAprMaxGapMs(printIntervalMs);
       // BR7 dedupe (BR10 review): a universe print served across cycles
       // carries the same observedAtMs — appending it again fakes
       // persistence. Reject ANY already-seen-or-older timestamp, not just
@@ -13154,6 +13138,7 @@ export const program = Effect.gen(function* () {
     tvlUsd: number,
     measured: boolean,
     observedAtMs: number | null,
+    printIntervalMs: number | null,
   ): Effect.Effect<
     { readonly runnerConsecutiveCount: number; readonly runnerAprOutlier: boolean },
     never
@@ -13188,6 +13173,7 @@ export const program = Effect.gen(function* () {
         poolFeeAprPct,
         runnerFloorApr,
         observedAtMs,
+        printIntervalMs,
       );
       // Euphoria damper: CURRENT measured APR spiking vs its OWN recent history
       // suppresses runner classification from admission + rotation superiority.
@@ -13203,24 +13189,47 @@ export const program = Effect.gen(function* () {
     });
   }
 
-  /**
-   * Datapi stats resolution (BR7): positionless universe pools reuse this
-   * refresh's list row (age-bounded by the refresh interval); held pools and
-   * non-universe pools fetch fresh detail. Returns the stats print time for
-   * runner-ring dedupe (null = fetched just now).
-   */
   function shouldPreserveCachedBlacklist(
     entry: { readonly stats: MeteoraPoolStats } | undefined,
   ): boolean {
     return entry !== undefined && entry.stats.isBlacklisted !== false;
   }
 
-  function resolveDatapiStats(
+  /**
+   * One datapi print read with its identity: the observation variant when the
+   * service provides it (cache hits carry the cached print's fetch time), else
+   * the plain read treated as a fresh print (test doubles stay valid).
+   */
+  function readDatapiObservation(
     poolAddress: string,
-  ): Effect.Effect<
-    { readonly stats: MeteoraPoolStats | null; readonly observedAtMs: number | null },
+  ): Effect.Effect<MeteoraDatapiObservation | null, never> {
+    if (meteoraDatapi.getPoolDataObservation !== undefined) {
+      return meteoraDatapi.getPoolDataObservation(poolAddress);
+    }
+    return meteoraDatapi
+      .getPoolData(poolAddress)
+      .pipe(Effect.map((stats) => (stats === null ? null : { stats, observedAtMs: null })));
+  }
+
+  /**
+   * Datapi stats resolution (BR7): positionless universe pools reuse this
+   * refresh's list row (age-bounded by the refresh interval); held pools and
+   * non-universe pools fetch per-pool detail. Returns the stats PRINT time for
+   * the runner-ring and dynamic-fee confirmation rings (null = fetched from the
+   * API this call). The Data API service caches rows for 30s, so a detail read
+   * at a faster scan cadence can re-serve one print — the observation variant
+   * carries that print's fetch time so a cached row never counts as a new tick.
+   */
+  function resolveDatapiStats(poolAddress: string): Effect.Effect<
+    {
+      readonly stats: MeteoraPoolStats | null;
+      readonly observedAtMs: number | null;
+      /** Expected gap between DISTINCT prints of this source (null = scan cadence). */
+      readonly printIntervalMs: number | null;
+    },
     never
   > {
+    // oxlint-disable-next-line complexity -- discovery reuse + blacklist preservation + print-identity read are one ordered stats pipeline.
     return Effect.gen(function* () {
       const hasTrackedPosition = [...trackedPositions.values()].some(
         (pos) => pos.poolAddress === poolAddress,
@@ -13238,9 +13247,18 @@ export const program = Effect.gen(function* () {
         cachedEntry.stats.isBlacklisted === false &&
         cachedEntry.stats.feeTvlRatio24h !== null;
       if (reuseCachedStats) {
-        return { stats: cachedEntry.stats, observedAtMs: cachedEntry.fetchedAtMs };
+        return {
+          stats: cachedEntry.stats,
+          observedAtMs: cachedEntry.fetchedAtMs,
+          printIntervalMs: config.marketScanRefreshIntervalMs ?? 1_800_000,
+        };
       }
-      const stats = yield* meteoraDatapi.getPoolData(poolAddress);
+      // Print identity: a 30s-cached Data API row re-served to several scans is
+      // ONE observation. Without the cached print's fetch time every fast cycle
+      // would append a tick, and one cached low ratio could satisfy a
+      // multi-tick fee-death confirmation on a mature held position.
+      const observation = yield* readDatapiObservation(poolAddress);
+      const stats = observation?.stats ?? null;
       // Failed refresh of a suspicious cached row (blacklist flag true or
       // unknown): preserve the cached verdict entry-blocking instead of
       // failing open to secondary stats. The caller treats cached verdicts
@@ -13248,9 +13266,20 @@ export const program = Effect.gen(function* () {
       // detail response with explicit false clears the restriction. The
       // entry is already inside its source staleness bound (getFresh).
       if (stats === null && shouldPreserveCachedBlacklist(cachedEntry)) {
-        return { stats: cachedEntry!.stats, observedAtMs: cachedEntry!.fetchedAtMs };
+        return {
+          stats: cachedEntry!.stats,
+          observedAtMs: cachedEntry!.fetchedAtMs,
+          printIntervalMs: config.marketScanRefreshIntervalMs ?? 1_800_000,
+        };
       }
-      return { stats, observedAtMs: null };
+      const observedAtMs = observation?.observedAtMs ?? null;
+      return {
+        stats,
+        observedAtMs,
+        // A cache hit is a distinct print every TTL; a fresh fetch follows the
+        // scan cadence (null).
+        printIntervalMs: observedAtMs !== null ? DATAPI_POOL_STATS_CACHE_TTL_MS : null,
+      };
     });
   }
 
@@ -13318,14 +13347,18 @@ export const program = Effect.gen(function* () {
     preResolvedDatapi?: {
       readonly stats: MeteoraPoolStats | null;
       readonly observedAtMs: number | null;
+      readonly printIntervalMs: number | null;
     },
   ): Effect.Effect<PoolStatsOutcome, Error> {
     // oxlint-disable-next-line complexity -- one ordered stats/enrichment pipeline.
     return Effect.gen(function* () {
       // Lazy stats: datapi is cached 30s and hits near-100% on watched pools —
       // check it FIRST so the adapter skips its reserve + price reads entirely.
-      const { stats: datapiStats, observedAtMs: statsObservedAtMs } =
-        preResolvedDatapi ?? (yield* resolveDatapiStats(poolAddress));
+      const {
+        stats: datapiStats,
+        observedAtMs: statsObservedAtMs,
+        printIntervalMs: statsPrintIntervalMs,
+      } = preResolvedDatapi ?? (yield* resolveDatapiStats(poolAddress));
       // BR25b: hydrate the adapter token-metadata cache from the already-
       // fetched Data API row (mint + symbol + decimals) before getPoolState
       // resolves metadata, so known tokens skip DefiLlama/RPC single-mint
@@ -13381,6 +13414,7 @@ export const program = Effect.gen(function* () {
         pool.tvlUsd,
         pool.statsSource === "datapi",
         statsObservedAtMs,
+        statsPrintIntervalMs,
       );
       if (runnerAprOutlier) {
         console.info(
@@ -23324,7 +23358,11 @@ export const program = Effect.gen(function* () {
           // without issuing getPoolState/getBinArray (or any pool RPC).
           const hasHeldPosition = positionsForPool(trackedPositions, poolAddress).length > 0;
           let preResolvedDatapi:
-            | { readonly stats: MeteoraPoolStats | null; readonly observedAtMs: number | null }
+            | {
+                readonly stats: MeteoraPoolStats | null;
+                readonly observedAtMs: number | null;
+                readonly printIntervalMs: number | null;
+              }
             | undefined;
           if (!hasHeldPosition) {
             const preResolved = yield* resolveDatapiStats(poolAddress);

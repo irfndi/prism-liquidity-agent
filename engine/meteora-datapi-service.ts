@@ -5,6 +5,7 @@ import {
   type DiscoveredPool,
   type JsonValue,
   type MeteoraDatapiApi,
+  type MeteoraDatapiObservation,
   type MeteoraPoolStats,
   type TokenMetadataHint,
 } from "./services.js";
@@ -18,6 +19,14 @@ const logger = createLogger("meteora-datapi");
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RETRIES = 2;
 const BATCH_POOLS_PER_REQUEST = 100;
+
+/**
+ * Per-pool detail-row cache TTL. One cached row is ONE Data API print, so this
+ * is also the cadence of distinct detail prints: confirmation rings use it as
+ * the expected gap between real observations (never the scan interval, and
+ * never the much longer universe refresh interval).
+ */
+export const DATAPI_POOL_STATS_CACHE_TTL_MS = 30_000;
 
 // ─── Response validation ─────────────────────────────────────────────────────
 
@@ -406,7 +415,7 @@ export const MeteoraDatapiLive = Layer.effect(
     // duplicates without going stale across cycles. A failed fetch is NOT
     // cached (fail-open retries next read), and the map is opportunistically
     // pruned on insert so dropped pools don't accumulate.
-    const POOL_STATS_CACHE_TTL_MS = 30_000;
+    const POOL_STATS_CACHE_TTL_MS = DATAPI_POOL_STATS_CACHE_TTL_MS;
     const poolStatsCache = new Map<string, { stats: MeteoraPoolStats; fetchedAt: number }>();
     function prunePoolStatsCache(): void {
       const now = Date.now();
@@ -663,7 +672,33 @@ export const MeteoraDatapiLive = Layer.effect(
       );
     };
 
-    const api: MeteoraDatapiApi = { getPoolData, getPoolsData };
+    /**
+     * Print-identity variant of `getPoolData`: a cache hit re-serves the row
+     * with the FETCH TIME of that print, so a confirmation ring can tell three
+     * 10s scans of one 30s-cached print from three real prints. A fresh fetch
+     * reports null (`observedAtMs`) — "fetched just now" is a new print.
+     *
+     * Identity is the cached stats object itself: `getPoolData` returns
+     * `cached.stats` on a hit and a newly parsed object on a fetch, so
+     * comparing the pre-read cache entry's object is exact.
+     */
+    const getPoolDataObservation = (
+      poolAddress: string,
+    ): Effect.Effect<MeteoraDatapiObservation | null, never> => {
+      const prior = poolStatsCache.get(poolAddress);
+      return getPoolData(poolAddress).pipe(
+        Effect.map((stats) =>
+          stats === null
+            ? null
+            : {
+                stats,
+                observedAtMs: prior !== undefined && prior.stats === stats ? prior.fetchedAt : null,
+              },
+        ),
+      );
+    };
+
+    const api: MeteoraDatapiApi = { getPoolData, getPoolDataObservation, getPoolsData };
     return api;
   }),
 );

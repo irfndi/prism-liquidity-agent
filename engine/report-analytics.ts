@@ -46,6 +46,9 @@ import {
  *   anchored to the close-time price observation (never the entry price); a
  *   horizon with no snapshot at/after the target time — or a close with no
  *   observation near `closedAt` — is UNKNOWN, never interpolated. Markout
+ *   coverage: the snapshot read is pooled-capped (REPORT_MAX_SNAPSHOT_POOLS),
+ *   and the block reports indexed/omitted pools + positions so a truncated
+ *   cohort is never presented as the whole ledger;
  *   rows are built from CLOSED ledger rows (the PnL the report attributes),
  *   restricted to references inside the snapshot lookback window: a reference
  *   older than every stored snapshot has no print that describes it, so it
@@ -64,6 +67,27 @@ import {
  * the CLI/MCP surfaces never fail on a long-idle DB.
  */
 
+/**
+ * Snapshot-read coverage for the markout/chart blocks. The report reads
+ * snapshots for at most `REPORT_MAX_SNAPSHOT_POOLS` pools; when the eligible
+ * set is larger, the omitted pools are REPORTED here instead of silently
+ * dropping trades from the cohort summaries (a truncation nobody could see
+ * made recent trades look absent).
+ */
+export interface ReportSnapshotCoverage {
+  /** Pools whose snapshots were read this report. */
+  readonly indexedPools: number;
+  /** Markout-eligible pools the cap omitted (0 = full coverage). */
+  readonly omittedPools: number;
+  /** Closed positions on omitted pools: absent from every cohort summary. */
+  readonly omittedClosedPositions: number;
+  /** Open positions on omitted pools: absent from the range-bar block. */
+  readonly omittedOpenPositions: number;
+  /** The applied pool cap (REPORT_MAX_SNAPSHOT_POOLS). */
+  readonly maxPools: number;
+  /** True when every eligible pool was indexed. */
+  readonly complete: boolean;
+}
 
 export interface ReportMarkoutBlock {
   readonly horizons: ReadonlyArray<{ readonly key: string; readonly horizonMs: number }>;
@@ -72,6 +96,8 @@ export interface ReportMarkoutBlock {
   readonly exitCohorts: ReadonlyArray<CohortMarkoutSummary>;
   readonly entryRows: number;
   readonly exitRows: number;
+  /** Snapshot-read coverage: never silent about an omitted pool. */
+  readonly coverage: ReportSnapshotCoverage;
 }
 
 export interface ReportChartsBlock {
@@ -364,7 +390,6 @@ function capitalIntervals(closed: ReadonlyArray<PositionRecord>): CapitalInterva
   return intervals;
 }
 
-
 function positionRangeBars(
   open: ReadonlyArray<PositionRecord>,
   index: SnapshotIndex,
@@ -429,38 +454,66 @@ function readMeteoraHistory(
   }).pipe(Effect.catch(() => Effect.succeed(NO_METEORA_HISTORY)));
 }
 
+interface SnapshotPoolSelection {
+  readonly pools: string[];
+  readonly coverage: ReportSnapshotCoverage;
+}
+
+/** A close can still contribute a markout reference inside the lookback window. */
+function markoutEligible(position: PositionRecord, windowStartMs: number): boolean {
+  return (
+    insideSnapshotWindow(position.timestamp, windowStartMs) ||
+    insideSnapshotWindow(position.closedAt ?? position.paperExitedAt, windowStartMs)
+  );
+}
+
 /**
- * Which pools get their snapshots read, under `REPORT_MAX_SNAPSHOT_POOLS`.
+ * Which pools get their snapshots read, under `REPORT_MAX_SNAPSHOT_POOLS` — and
+ * what that cap omitted.
  *
  * Open positions come FIRST: a working set whose range bar is the report's
  * live signal must never be starved by a long closed ledger. Remaining
  * capacity goes to closed pools that can still contribute a markout reference
  * (an entry or exit inside the lookback window); closed pools older than the
  * window cannot be measured and never take a slot.
+ *
+ * The full eligible ordering is built before the cap applies, so the caller
+ * can report exactly how many pools/positions were left out instead of
+ * presenting a truncated cohort as the whole ledger.
  */
 function snapshotPoolSelection(
   closed: ReadonlyArray<PositionRecord>,
   open: ReadonlyArray<PositionRecord>,
   windowStartMs: number,
-): string[] {
-  const selected: string[] = [];
+): SnapshotPoolSelection {
+  const ordered: string[] = [];
   const seen = new Set<string>();
-  const push = (poolAddress: string): void => {
-    if (seen.has(poolAddress) || selected.length >= REPORT_MAX_SNAPSHOT_POOLS) return;
+  const consider = (poolAddress: string): void => {
+    if (seen.has(poolAddress)) return;
     seen.add(poolAddress);
-    selected.push(poolAddress);
+    ordered.push(poolAddress);
   };
-  for (const position of open) push(position.poolAddress);
-  for (const position of closed) {
-    const entryInside = insideSnapshotWindow(position.timestamp, windowStartMs);
-    const exitInside = insideSnapshotWindow(
-      position.closedAt ?? position.paperExitedAt,
-      windowStartMs,
-    );
-    if (!entryInside && !exitInside) continue;
-    push(position.poolAddress);
-  }
-  return selected;
+  for (const position of open) consider(position.poolAddress);
+  const eligibleClosed = closed.filter((position) => markoutEligible(position, windowStartMs));
+  for (const position of eligibleClosed) consider(position.poolAddress);
+  const pools = ordered.slice(0, REPORT_MAX_SNAPSHOT_POOLS);
+  const indexed = new Set(pools);
+  const omitted = (poolAddress: string): boolean => !indexed.has(poolAddress);
+  const omittedClosedPositions = eligibleClosed.filter((position) =>
+    omitted(position.poolAddress),
+  ).length;
+  const omittedOpenPositions = open.filter((position) => omitted(position.poolAddress)).length;
+  return {
+    pools,
+    coverage: {
+      indexedPools: pools.length,
+      omittedPools: ordered.length - pools.length,
+      omittedClosedPositions,
+      omittedOpenPositions,
+      maxPools: REPORT_MAX_SNAPSHOT_POOLS,
+      complete: ordered.length === pools.length,
+    },
+  };
 }
 
 /**
@@ -477,8 +530,8 @@ export function buildReportAnalytics(
     const closed = yield* readClosedPositions(input.db);
     const open = yield* readOpenPositions(input.db);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
-    const pools = snapshotPoolSelection(closed, open, windowStartMs);
-    const index = yield* readSnapshots(input.db, pools, windowStartMs, nowMs);
+    const selection = snapshotPoolSelection(closed, open, windowStartMs);
+    const index = yield* readSnapshots(input.db, selection.pools, windowStartMs, nowMs);
     const observations = observationIndex(index);
     const floors = index.observationFloorByPool;
     const entryRows = markoutRowsFor(closed, observations, floors, "entry", windowStartMs);
@@ -500,6 +553,7 @@ export function buildReportAnalytics(
         exitCohorts: summarizeMarkoutsByCohort(exitRows),
         entryRows: entryRows.length,
         exitRows: exitRows.length,
+        coverage: selection.coverage,
       },
       capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed), { nowMs }),
       charts: {

@@ -138,6 +138,35 @@ describe("MeteoraDatapiService", () => {
     expect(stats?.isBlacklisted).toBe(true);
   });
 
+  it("reports a cached print's fetch time and a fresh print as null (30s dedupe)", async () => {
+    // Regression (review 6426055928): the per-pool 30s cache re-serves the SAME
+    // Data API row across fast cycles. Without the print's fetch time every
+    // re-read looked like a new observation, so one cached low fee ratio could
+    // satisfy a multi-tick fee-death confirmation on a held position.
+    const restore = mockFetch(() =>
+      Promise.resolve(new Response(JSON.stringify(SAMPLE_POOL_RESPONSE), { status: 200 })),
+    );
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const datapi = yield* MeteoraDatapiService;
+          const first = yield* datapi.getPoolDataObservation!("PoolABC111");
+          const second = yield* datapi.getPoolDataObservation!("PoolABC111");
+          return { first, second };
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(result.first).not.toBeNull();
+      // A fetch from the API this call is a NEW print.
+      expect(result.first!.observedAtMs).toBeNull();
+      expect(result.second).not.toBeNull();
+      // The cache hit re-serves that print with its original fetch time.
+      expect(result.second!.observedAtMs).toBeTypeOf("number");
+      expect(result.second!.stats).toBe(result.first!.stats);
+    } finally {
+      restore();
+    }
+  });
+
   it("(v) fetch failure → null (fallback), warning logged, no throw", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const restore = mockFetch(() => Promise.reject(new TypeError("fetch failed")));

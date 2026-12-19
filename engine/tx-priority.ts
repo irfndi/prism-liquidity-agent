@@ -761,4 +761,3 @@ export function resolveTxGuardConfig(config: {
       dynamicPriorityFeeEnabled,
   };
 }
-

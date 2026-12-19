@@ -133,6 +133,56 @@ describe("report analytics (seeded ledger)", () => {
     expect(report.meteoraHistory.provenance).toBe("meteora-datapi-gross");
   });
 
+  it("reports the pools the snapshot-pool cap omitted (no silent truncation)", async () => {
+    // Regression (discussion r4989677283): the markout read is capped at 40
+    // pools, but the report used to say nothing about the omission — a cohort
+    // over a subset of the ledger read as complete.
+    const layer = DbLive(":memory:");
+    const poolCount = 45;
+    const effect = Effect.gen(function* () {
+      const db = yield* DbService;
+      for (let index = 0; index < poolCount; index += 1) {
+        const poolAddress = `PoolCoverage${String(index).padStart(3, "0")}`;
+        const closedAt = NOW - 24 * 3_600_000 + index * 60_000;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress,
+            positionId: `coverage-${index}`,
+            positionPubKey: `coverage-${index}`,
+            depositedUsd: 100,
+            currentValueUsd: 100,
+            entryPriceUsd: 150,
+            timestamp: NOW - 30 * 3_600_000,
+            realizedPnlUsd: 1,
+            closedAt,
+          }),
+        );
+        yield* db.saveSnapshot(snapshot(NOW - 30 * 3_600_000 + 20 * 60_000, 153, poolAddress));
+      }
+      return yield* buildReportAnalytics({ db, nowMs: NOW });
+    });
+    const report = await Effect.runPromise(Effect.provide(effect, layer));
+    expect(report.markouts.coverage.indexedPools).toBe(40);
+    expect(report.markouts.coverage.omittedPools).toBe(poolCount - 40);
+    expect(report.markouts.coverage.omittedClosedPositions).toBe(poolCount - 40);
+    expect(report.markouts.coverage.omittedOpenPositions).toBe(0);
+    expect(report.markouts.coverage.maxPools).toBe(40);
+    expect(report.markouts.coverage.complete).toBe(false);
+    // Indexed pools still contribute markouts; omitted ones are absent by design.
+    expect(report.markouts.entryRows).toBe(40);
+    const text = formatReportText(report);
+    expect(text).toContain("coverage: 40/45 eligible pools indexed");
+    expect(text).toContain("5 omitted by the 40-pool cap");
+    expect(text).toContain("5 closed positions");
+  });
+
+  it("marks coverage complete when every eligible pool is indexed", async () => {
+    const report = await seedAndBuildReport();
+    expect(report.markouts.coverage.omittedPools).toBe(0);
+    expect(report.markouts.coverage.complete).toBe(true);
+    expect(formatReportText(report)).not.toContain("coverage:");
+  });
+
   it("renders charts only on request and always labels gross history", async () => {
     const report = await seedAndBuildReport();
     const plain = formatReportText(report);

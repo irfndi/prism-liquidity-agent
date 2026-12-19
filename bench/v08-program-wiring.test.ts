@@ -22,6 +22,7 @@ import {
   DbService,
   type AdapterApi,
   type DiscoveredPool,
+  type MeteoraDatapiApi,
   type MeteoraPoolStats,
 } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -261,6 +262,53 @@ describe("dynamic-fee regime wiring", () => {
       ),
     ).toBe(true);
     expect(outcome.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+  });
+
+  it("counts a cached Data API print ONCE on a held pool (no fee-death inflation)", async () => {
+    // Review 6426055928: a held pool reads per-pool detail, which the Data API
+    // service caches for 30s. Re-serving that print on a faster scan cadence is
+    // ONE observation — never a new fee-death tick.
+    const cachedPool = "PoolV08CachedPrint1111111111111111111111111";
+    const printAt = 1_700_000_000_000;
+    const datapi: MeteoraDatapiApi = {
+      getPoolData: () => Effect.succeed(deadStats()),
+      getPoolDataObservation: () =>
+        Effect.succeed({ stats: runnerStats({ address: cachedPool }), observedAtMs: printAt }),
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [cachedPool]: runnerPool({ address: cachedPool }) }),
+      datapi,
+      configOverrides: runnerConfig({
+        watchlistPools: [cachedPool],
+        dynamicFeeRegimeEnabled: true,
+        minYieldExitAgeMs: 0,
+        dustExitUsd: 0,
+      }),
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(
+        makePosition({
+          poolAddress: cachedPool,
+          timestamp: Date.now() - 3_600_000,
+          depositedUsd: 100,
+          currentValueUsd: 100,
+        }),
+      );
+      yield* runProgramCycle(program);
+      yield* runProgramCycle(program);
+      const audit = yield* AuditService;
+      return { decisions: yield* audit.getRecentDecisions(300) };
+    });
+    const { decisions } = await Effect.runPromise(
+      asOwner<Effect.Effect<{ decisions: ReadonlyArray<DecisionRow> }, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+    // Two scans, one print: tick 1 only, so a 3-tick confirmation is unreachable.
+    const poolDecisions = decisions.filter((d) => d.poolAddress === cachedPool);
+    expect(poolDecisions.some((d) => d.action === "EXIT" && d.executed)).toBe(false);
+    expect(poolDecisions.some((d) => d.reasoning.includes("[fee-death]"))).toBe(false);
   });
 
   it("EXITs a mature held position on a confirmed fee death", async () => {

@@ -51,8 +51,34 @@ function cohortLine(
   return `  ${label}: ${parts.join(" · ")}`;
 }
 
+/**
+ * Coverage line for a pool-capped snapshot read. A truncated cohort must never
+ * read as the whole ledger, so the omitted pools/positions are named.
+ */
+function formatCoverageLine(coverage: ReportAnalytics["markouts"]["coverage"]): string | null {
+  if (coverage.complete) return null;
+  const omitted: string[] = [];
+  if (coverage.omittedClosedPositions > 0) {
+    omitted.push(
+      `${coverage.omittedClosedPositions} closed position${coverage.omittedClosedPositions === 1 ? "" : "s"}`,
+    );
+  }
+  if (coverage.omittedOpenPositions > 0) {
+    omitted.push(
+      `${coverage.omittedOpenPositions} open position${coverage.omittedOpenPositions === 1 ? "" : "s"}`,
+    );
+  }
+  const detail = omitted.length > 0 ? ` (${omitted.join(", ")})` : "";
+  return (
+    `  coverage: ${coverage.indexedPools}/${coverage.indexedPools + coverage.omittedPools} eligible pools indexed — ` +
+    `${coverage.omittedPools} omitted by the ${coverage.maxPools}-pool cap${detail}; cohort summaries understate those trades`
+  );
+}
+
 function formatMarkoutSection(markouts: ReportAnalytics["markouts"]): string[] {
   const lines = [`Markouts (priced rows: entry ${markouts.entryRows}, exit ${markouts.exitRows})`];
+  const coverage = formatCoverageLine(markouts.coverage);
+  if (coverage !== null) lines.push(coverage);
   if (markouts.entryCohorts.length === 0) {
     lines.push("  no entry cohorts with stored snapshot observations");
   }
