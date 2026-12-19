@@ -59,9 +59,11 @@ function referenceAt(
 }
 
 function relativeChange(current: number, reference: number): number | null {
-  // Both sides must be finite positives: a fetch-failure `tvlUsd: 0` (or
-  // volume 0) fallback must never be read as a -100% rug drop.
-  if (!finitePositive(reference) || !finitePositive(current)) return null;
+  // The reference must be a finite positive. The current side may be a
+  // MEASURED zero (a real volume stoppage is exactly the drain signal); the
+  // caller's source-compatibility + positive-TVL guards already exclude
+  // fetch-failure fabrication.
+  if (!finitePositive(reference) || !Number.isFinite(current) || current < 0) return null;
   return (current - reference) / reference;
 }
 

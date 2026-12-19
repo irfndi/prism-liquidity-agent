@@ -43,13 +43,17 @@ import { AdapterService, DbService, type AdapterApi, type MemoryApi } from "../e
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { reconcilePositions } from "../engine/program.js";
-import { processSettlementJobs } from "../engine/autonomous-runtime.js";
+import { processSettlementJobs, sweepOrphanSettlements } from "../engine/autonomous-runtime.js";
 import {
   jupiterFetch,
   resetJupiterGateForTest,
   setJupiterGateForTest,
 } from "../engine/jupiter-client.js";
-import { awaitCycleDrain, runGracefulShutdown } from "../engine/shutdown-drain.js";
+import {
+  awaitCycleDrain,
+  interruptEngineFibers,
+  runGracefulShutdown,
+} from "../engine/shutdown-drain.js";
 import { createHttpTxHistoryChain } from "../engine/tx-history-reconcile.js";
 import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
@@ -253,6 +257,29 @@ describe("unified RPC URL/text redaction", () => {
     );
   });
 
+  it("masks fragment/semicolon creds, refresh tokens and every comma-separated pool leg", () => {
+    expect(redactRpcUrl("https://rpc.example/#token=DEMO")).toBe("https://rpc.example/#token=***");
+    expect(redactRpcUrl("https://rpc.example/v1?network=mainnet;token=DEMO&refresh_token=RT")).toBe(
+      "https://rpc.example/v1?network=mainnet;token=***&refresh_token=***",
+    );
+    expect(redactRpcText("legs https://user:a@one.example,https://user:b@two.example/rpc")).toBe(
+      "legs https://***@one.example,https://***@two.example/rpc",
+    );
+  });
+
+  it("keeps UUID paths public for config refusal but masks them in diagnostics", () => {
+    const feed = "https://feed.example/feeds/123e4567-e89b-12d3-a456-426614174000";
+    expect(configValueContainsSecret(feed)).toBe(false);
+    expect(rpcUrlContainsSecret(feed)).toBe(true);
+    expect(redactRpcUrl(feed)).toBe("https://feed.example/feeds/***");
+  });
+
+  it("masks exact configured URLs before URL normalization lowercases the host", () => {
+    vi.stubEnv("SOLANA_RPC_URL", "https://RPC.example/opaqueletters");
+    const redacted = redactSecrets("boom https://RPC.example/opaqueletters failed");
+    expect(redacted).not.toContain("opaqueletters");
+  });
+
   it("wires the redactor into config display and refuses secret-bearing config.toml values", () => {
     expect(
       redactConfigValue("SOLANA_RPC_URL", "https://rpc.example/?dkey=secret&cluster=mainnet"),
@@ -439,6 +466,51 @@ describe("sticky-primary RPC pool failover + quarantine", () => {
       [PRIMARY, FALLBACK],
       [PRIMARY, FALLBACK],
     ]);
+  });
+
+  it("does not open the endpoint breaker on repeated capability errors", async () => {
+    let calls = 0;
+    vi.spyOn(Connection.prototype, "getAccountInfo").mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 3) {
+        throw Object.assign(new Error("Method not found"), { code: -32601 });
+      }
+      return null;
+    });
+    const layer = makeRpcAdapterLayer({ solanaRpcFallbackUrl: "" });
+    const pubkey = Keypair.generate().publicKey.toBase58();
+
+    await runAdapter(layer, (adapter) =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          yield* adapter.getPositionAccountExists!(pubkey).pipe(Effect.catch(() => Effect.void));
+        }
+        // Three capability failures must not trip the endpoint-wide breaker:
+        // the supported method still reaches the provider.
+        const present = yield* adapter.getPositionAccountExists!(pubkey);
+        expect(present).toBe(false);
+      }),
+    );
+    expect(calls).toBe(4);
+  });
+
+  it("fails a single-endpoint tx-history 401 immediately instead of sleeping the quarantine", async () => {
+    const sleeps: number[] = [];
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://mainnet.helius-rpc.com/?api-key=bad"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      resolvePool: async () => null,
+      fetchImpl: async () => new Response(null, { status: 401 }),
+    });
+    await expect(chain.getSignaturesForAddress("wallet", { limit: 10 })).rejects.toThrow(
+      /HTTP 401/,
+    );
+    expect(sleeps).toEqual([]);
   });
 
   it("tx-history rotates 401/402/403 with a long quarantine", async () => {
@@ -720,6 +792,79 @@ describe("prepared settlement with no signature never double-submits", () => {
   });
 });
 
+describe("orphan settlement revival classification", () => {
+  function terminalJob(error: string): SettlementJobRecord {
+    return {
+      id: "job-terminal",
+      walletAddress: "wallet-1",
+      agentInstanceId: "primary",
+      positionId: "orphan:token-1",
+      poolAddress: "pool-1",
+      tokenMint: "token-1",
+      amountAtomic: "1000000",
+      destinationAsset: "SOL",
+      status: "terminal",
+      attempts: 3,
+      nextRetryAt: null,
+      txSignature: null,
+      confirmedOutputAtomic: null,
+      outputUsd: null,
+      executionCostUsd: null,
+      finalizedAt: null,
+      realizedPnlUsd: null,
+      expiresAt: 100_000,
+      error,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+  }
+
+  function sweepTerminal(error: string) {
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-1",
+        getWalletHoldings: () =>
+          Effect.succeed(new Map([["token-1", { amountAtomic: 1_000_000n, decimals: 6 }]])),
+        getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 100, "token-1": 1 }),
+      },
+    );
+    const db = makeDb({
+      listSettlementJobs: () => Effect.succeed([terminalJob(error)]),
+      getAllPositions: () => Effect.succeed([]),
+      getClosedPositions: () => Effect.succeed([]),
+    });
+    return Effect.runPromise(
+      sweepOrphanSettlements({
+        adapter,
+        db,
+        walletAddress: "wallet-1",
+        agentInstanceId: "primary",
+        settlementMaxPendingMs: 100_000,
+        settlementDustUsd: 0,
+        now: 1_000,
+      }),
+    );
+  }
+
+  it("revives a deterministic terminal failure on the escalating retry schedule, not every cycle", async () => {
+    const jobs = await sweepTerminal("Jupiter quote failed: 400");
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.status).toBe("pending");
+    // `attempts` carries over, so the next attempt is backoff-scheduled —
+    // not eligible immediately on the next sweep.
+    expect(jobs[0]?.attempts).toBe(4);
+    expect(jobs[0]?.nextRetryAt).toBeGreaterThan(1_000);
+  });
+
+  it("revives a transient/outage-expired terminal job", async () => {
+    const jobs = await sweepTerminal("Jupiter quote failed: 429 — expired during outage; terminal");
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.status).toBe("pending");
+  });
+});
+
 describe("Jupiter advisory vs execution breaker split", () => {
   it("does not let an advisory 429 cooldown block execution-lane requests", async () => {
     resetJupiterGateForTest();
@@ -966,6 +1111,30 @@ describe("graceful SIGTERM cycle drain", () => {
     expect(events).toContain("exit:0");
   });
 
+  it("interrupts both the initial-cycle and scheduler fibers on drain", async () => {
+    const events: string[] = [];
+    const initialCycleFiber = Effect.runFork(
+      Effect.never.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            events.push("initial-cycle");
+          }),
+        ),
+      ),
+    );
+    const schedulerFiber = Effect.runFork(
+      Effect.never.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            events.push("scheduler");
+          }),
+        ),
+      ),
+    );
+    await Effect.runPromise(interruptEngineFibers([initialCycleFiber, schedulerFiber]));
+    expect(events.sort()).toEqual(["initial-cycle", "scheduler"]);
+  });
+
   it("registers SIGTERM/SIGINT handlers before the initial scan cycle", () => {
     const source = readFileSync("engine/program.ts", "utf8");
     const handlerIndex = source.indexOf('process.on("SIGTERM"');
@@ -973,5 +1142,8 @@ describe("graceful SIGTERM cycle drain", () => {
     expect(handlerIndex).toBeGreaterThan(-1);
     expect(initialCycleIndex).toBeGreaterThan(-1);
     expect(handlerIndex).toBeLessThan(initialCycleIndex);
+    // The drain callback must include the startup fiber, not only the
+    // scheduler created after the first cycle.
+    expect(source).toContain("interruptEngineFibers([initialCycleFiber, schedulerFiber])");
   });
 });

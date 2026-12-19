@@ -704,7 +704,7 @@ function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: number): nu
 const TRANSIENT_HTTP_STATUS =
   /(?:failed|HTTP):?\s*(408|425|429|5\d{2})\b|HTTP\/\d(?:\.\d)?\s+(408|425|429|5\d{2})\b|status code (408|425|429|5\d{2})\b/i;
 const TRANSIENT_NETWORK =
-  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests/i;
+  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)/i;
 
 export function isTransientSettlementError<T>(error: T): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -2614,7 +2614,10 @@ function reviveOrphanJob(
     attempts: terminal.attempts + 1,
     // Sell what the wallet actually holds now, not the stale row amount.
     amountAtomic: holding.amountAtomic.toString(),
-    nextRetryAt: now,
+    // A revived terminal row reuses the retry schedule's exponential backoff
+    // (attempts carries over), never `now`: a persistent deterministic
+    // failure must not re-quote on every sweep.
+    nextRetryAt: nextSettlementRetryAt(now, terminal.attempts + 1),
     expiresAt: now + settlementMaxPendingMs,
     // A revival is a new attempt generation with a fresh window. Keeping the
     // ORIGINAL createdAt would make the overdue check (`now - createdAt`)

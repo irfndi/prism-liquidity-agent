@@ -188,9 +188,11 @@ const URL_SECRET_PARAM_RE =
   /([?&](?:api[-_]?key|apikey|access[-_]?token|token|secret|key)=)[^&\s"'\\]+/gi;
 
 export function redactSecrets(text: string): string {
-  let out = redactRpcText(text).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
-  out = redactConfiguredSecrets(out, SECRET_ENV_KEYS);
-  return out.replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
+  // Exact configured values first: `redactRpcText` lowercases hostnames, so a
+  // configured `https://RPC.example/opaque` would no longer match verbatim.
+  let out = redactConfiguredSecrets(text, SECRET_ENV_KEYS);
+  out = redactRpcText(out).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
+  return redactConfiguredSecrets(out, SECRET_ENV_KEYS).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
 }
 
 function isStringChunk(chunk: string | Uint8Array): chunk is string {

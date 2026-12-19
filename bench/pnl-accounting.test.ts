@@ -2650,6 +2650,7 @@ describe("live lifecycle PnL accounting", () => {
     mode:
       | "confirm"
       | "swap-fails"
+      | "swap-rate-limited"
       | "unpriced-close-sol"
       | "confirm-priced"
       | "confirm-priced-swap-fails",
@@ -2705,16 +2706,22 @@ describe("live lifecycle PnL accounting", () => {
       getNativeSolBalance: () => Effect.sync(() => nativeLamports),
       quoteSwap: (request) =>
         mode === "swap-fails" || mode === "confirm-priced-swap-fails"
-          ? Effect.fail(new Error("quote unavailable"))
-          : Effect.succeed({
-              request,
-              outAmountAtomic: 152_000_000n,
-              minimumOutAmountAtomic: 150_000_000n,
-              priceImpactBps: 50,
-              quotedAt: 1,
-              route: [{ inputMint: request.inputMint, outputMint: request.outputMint }],
-              rawQuote: {},
-            }),
+          ? // Production-shaped non-transient quote failure (4xx other than
+            // 408/425/429) must terminalize.
+            Effect.fail(new Error("Jupiter quote failed: 400"))
+          : mode === "swap-rate-limited"
+            ? // Production-shaped transient failure: the settlement stays
+              // retryable inside its expiry window.
+              Effect.fail(new Error("Jupiter quote failed: 429"))
+            : Effect.succeed({
+                request,
+                outAmountAtomic: 152_000_000n,
+                minimumOutAmountAtomic: 150_000_000n,
+                priceImpactBps: 50,
+                quotedAt: 1,
+                route: [{ inputMint: request.inputMint, outputMint: request.outputMint }],
+                rawQuote: {},
+              }),
       prepareSwap: (quote) =>
         Effect.succeed({
           quote,
@@ -2841,6 +2848,20 @@ describe("live lifecycle PnL accounting", () => {
     expect(job.status).toBe("terminal");
     expect(job.finalizedAt).toBeNull();
     expect(job.outputUsd).toBeNull();
+  });
+
+  it("keeps a rate-limited settlement retryable instead of terminal (DbLive)", async () => {
+    const outcome = await runAttributedSettlementScenario("swap-rate-limited");
+    expect(outcome.afterExitPosition?.settlementCloseSolProceedsUsd).toBeCloseTo(60, 8);
+    expect(outcome.closed).toHaveLength(1);
+    // The sale never confirmed: no partial realized, but the job retries
+    // within its expiry window rather than terminalizing on a 429.
+    expect(outcome.closed[0]?.realizedPnlUsd).toBeNull();
+    expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
+    const job = outcome.jobsFinal[0]!;
+    expect(job.status).toBe("retryable");
+    expect(job.finalizedAt).toBeNull();
+    expect(job.nextRetryAt).not.toBeNull();
   });
 
   it("keeps realized NULL when the close SOL leg is unpriced, even though the swap confirms (DbLive)", async () => {

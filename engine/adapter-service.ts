@@ -129,6 +129,7 @@ import {
   CircuitBreaker,
   CircuitBreakerOpenError,
   isAuthOrQuotaError,
+  isCircuitBreakerFailure,
   isRateLimitError,
   isRpcNetworkError,
   isSendRpcFailoverError,
@@ -3687,7 +3688,7 @@ export const makeAdapterLive = (
                 ),
               ),
             ),
-            isRpcNetworkError,
+            isCircuitBreakerFailure,
           );
 
         const tried = new Set<RpcEndpoint>();
@@ -3843,7 +3844,7 @@ export const makeAdapterLive = (
               ),
             ),
           ),
-          isSendRpcFailoverError,
+          isCircuitBreakerFailure,
         );
       }
 

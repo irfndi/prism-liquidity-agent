@@ -53,6 +53,16 @@ describe("W15 depeg and liquidity signals", () => {
     expect(result.liquidityDrain).toBeNull();
   });
 
+  it("counts a measured zero current volume as a full drain", () => {
+    const result = detectDepegAndLiquidityDrain(
+      { ...pool, currentPrice: 1, tvlUsd: 800, volume24hUsd: 0 },
+      [snapshot(1000, 1000), snapshot(1000, 1000)],
+      { ...config, liquidityDrainPct: 0.1, liquidityDrainLookbackSnapshots: 2 },
+    );
+    expect(result.liquidityDrain).not.toBeNull();
+    expect(result.liquidityDrain?.volumePct).toBe(-1);
+  });
+
   it("detects a drain only with sufficient TVL and volume history", () => {
     const result = detectDepegAndLiquidityDrain(
       { ...pool, currentPrice: 1 },

@@ -1569,14 +1569,12 @@ function rpcRetryAfterHeader(response: Response): string | null {
   }
 }
 
+function isAuthQuotaHttpStatus(status: number): boolean {
+  return status === 401 || status === 402 || status === 403;
+}
+
 function isRetryableRpcStatus(status: number): boolean {
-  return (
-    status === 429 ||
-    status === 401 ||
-    status === 402 ||
-    status === 403 ||
-    (status >= 500 && status <= 599)
-  );
+  return status === 429 || isAuthQuotaHttpStatus(status) || (status >= 500 && status <= 599);
 }
 
 /**
@@ -1587,7 +1585,7 @@ function isRetryableRpcStatus(status: number): boolean {
  */
 function rpcRetryDelayMs(response: Response | null, round: number): number {
   if (response !== null) {
-    if (response.status === 401 || response.status === 402 || response.status === 403) {
+    if (isAuthQuotaHttpStatus(response.status)) {
       return AUTH_QUOTA_QUARANTINE_MS;
     }
     const retryAfterMs = parseRetryAfterMs(rpcRetryAfterHeader(response));
@@ -1621,10 +1619,24 @@ async function parkFailedEndpoint(args: {
   readonly sleep: TxHistoryRpcSleep;
   readonly virtualNowMs: number;
   readonly context: RpcFailureContext;
+  /** Auth/quota failures: fail the call once no eligible leg remains instead
+   *  of sleeping through the 30-minute quarantine on every retry round. */
+  readonly failFastWhenNoEndpointRemains?: boolean;
 }): Promise<number> {
   const virtualNowMs = Math.max(args.virtualNowMs, Date.now());
   args.failed.parkedUntilMs = virtualNowMs + args.delayMs;
   const endpointIndex = args.pool.endpoints.indexOf(args.failed);
+  if (
+    args.failFastWhenNoEndpointRemains === true &&
+    !hasUnparkedEndpoint(args.pool, virtualNowMs)
+  ) {
+    const status = args.context.status;
+    throw new Error(
+      status === undefined
+        ? `tx-history RPC ${args.method} failed — every endpoint is quarantined`
+        : `tx-history RPC ${args.method} failed with HTTP ${status} — every endpoint is quarantined`,
+    );
+  }
   if (hasUnparkedEndpoint(args.pool, virtualNowMs)) {
     logger.warn("tx-history RPC endpoint failed, rotating to next", {
       method: args.method,
@@ -1852,6 +1864,7 @@ async function postJsonRpcLocked(
     if (!response.ok) {
       if (!isRetryableRpcStatus(response.status) || attempt >= maxAttempts)
         throw new Error(`tx-history RPC ${method} failed with HTTP ${response.status}`);
+      const authOrQuota = isAuthQuotaHttpStatus(response.status);
       virtualNowMs = await parkFailedEndpoint({
         pool,
         failed: endpoint,
@@ -1862,6 +1875,7 @@ async function postJsonRpcLocked(
         sleep,
         virtualNowMs,
         context: { status: response.status },
+        failFastWhenNoEndpointRemains: authOrQuota,
       });
       continue;
     }

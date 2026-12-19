@@ -108,9 +108,9 @@ export function safeErrorMessage<T>(err: T): string {
       /(?<![?&])(["']?(?:api[-_]?key|secret|password|token|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi,
       "$1***",
     );
-  return redactConfiguredSecrets(
-    redactRpcText(message).replace(/(https?:\/\/)[^/@\s]+@/gi, "$1***@"),
-    RPC_SECRET_ENV_KEYS,
+  return redactRpcText(redactConfiguredSecrets(message, RPC_SECRET_ENV_KEYS)).replace(
+    /(https?:\/\/)[^/@\s]+@/gi,
+    "$1***@",
   );
 }
 
@@ -302,6 +302,17 @@ export function isRpcNetworkError<T>(err: T): boolean {
     messageIndicatesEndpointFailure(err) ||
     isFetchNetworkTypeError(err)
   );
+}
+
+/**
+ * Breaker-strike predicate: only transient endpoint failures count toward
+ * the endpoint-wide circuit. Capability errors (an unsupported method) and
+ * auth/quota rejections rotate/quarantine the leg on their own; counting
+ * them as strikes could open the breaker for a healthy endpoint and block a
+ * different method the provider still supports.
+ */
+export function isCircuitBreakerFailure<T>(err: T): boolean {
+  return isRpcNetworkError(err) && !isEndpointCapabilityError(err) && !isAuthOrQuotaError(err);
 }
 
 export interface RetryOptions {

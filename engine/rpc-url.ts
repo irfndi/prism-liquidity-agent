@@ -18,6 +18,8 @@ const SECRET_QUERY_PARAM_NAMES: ReadonlySet<string> = new Set([
   "token",
   "access-token",
   "access_token",
+  "refresh-token",
+  "refresh_token",
   "secret",
   "password",
   "passwd",
@@ -36,7 +38,18 @@ const SECRET_PATH_MARKERS: ReadonlySet<string> = new Set([
 ]);
 
 const URL_PATTERN = /https?:\/\/[^\s"<>`]+/gi;
-const URL_TRAILING_PUNCTUATION = /["'.,;:!?)\]]+$/;
+const URL_TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([
+  '"',
+  "'",
+  ".",
+  ",",
+  ";",
+  ":",
+  "!",
+  "?",
+  ")",
+  "]",
+]);
 
 function safeDecode(value: string): string {
   try {
@@ -52,28 +65,23 @@ export function isSecretQueryParamName(name: string): boolean {
 
 function redactQueryString(search: string): string {
   if (search === "" || search === "?") return search;
-  const prefix = search.startsWith("?") ? "?" : "";
-  const body = prefix === "" ? search : search.slice(1);
-  return (
-    prefix +
-    body
-      .split("&")
-      .map((part) => {
-        const eq = part.indexOf("=");
-        if (eq < 0) return part;
-        const name = part.slice(0, eq);
-        if (!isSecretQueryParamName(name)) return part;
-        return `${name}=***`;
-      })
-      .join("&")
+  // `&`, `;` and `#` all separate query/fragment fields; the delimiter is
+  // preserved so `?network=mainnet;token=DEMO` and `#token=DEMO` mask the
+  // credential instead of folding it into the previous value.
+  return search.replace(
+    /([?&;#]?)([^=?&;#\s]+)=([^&;#\s]*)/g,
+    (match: string, delimiter: string, rawName: string) =>
+      isSecretQueryParamName(rawName) ? `${delimiter}${rawName}=***` : match,
   );
 }
 
-function looksLikeSecretPathToken(segment: string): boolean {
+function looksLikeSecretPathToken(segment: string, allowUuidPaths: boolean): boolean {
   if (segment.length < 16) return false;
   if (/^[0-9a-fA-F]{16,}$/.test(segment)) return true;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment)) {
-    return true;
+    // A UUID can be a public resource id (feed ids, tenant ids). Diagnostics
+    // still mask it, but config-refusal checks can opt out.
+    return !allowUuidPaths;
   }
   return /^[A-Za-z0-9_-]{20,}$/.test(segment) && /\d/.test(segment) && /[A-Za-z]/.test(segment);
 }
@@ -83,22 +91,29 @@ function pathSegmentAction(
   index: number,
   segments: ReadonlyArray<string>,
   alchemy: boolean,
+  allowUuidPaths: boolean,
 ): "keep" | "marker" | "mask" {
   if (segment === "") return "keep";
   const decoded = safeDecode(segment);
   if (SECRET_PATH_MARKERS.has(decoded.toLowerCase())) return "marker";
   const afterAlchemyV2 =
     alchemy && index >= 2 && (segments[index - 1] ?? "").toLowerCase() === "v2";
-  return afterAlchemyV2 || looksLikeSecretPathToken(decoded) ? "mask" : "keep";
+  return afterAlchemyV2 || looksLikeSecretPathToken(decoded, allowUuidPaths) ? "mask" : "keep";
 }
 
-function redactPath(hostname: string, pathname: string): string {
+function redactPath(hostname: string, pathname: string, allowUuidPaths = false): string {
   if (pathname === "" || pathname === "/") return pathname;
   const alchemy = hostname.toLowerCase().includes("alchemy");
   const segments = pathname.split("/");
   let redactNext = false;
   for (let index = 1; index < segments.length; index += 1) {
-    const action = pathSegmentAction(segments[index] ?? "", index, segments, alchemy);
+    const action = pathSegmentAction(
+      segments[index] ?? "",
+      index,
+      segments,
+      alchemy,
+      allowUuidPaths,
+    );
     if (action === "marker") {
       redactNext = true;
       continue;
@@ -130,14 +145,26 @@ export function redactRpcUrl(raw: string): string {
   }
 }
 
-/** True when a URL embeds credentials in userinfo, path or query. */
-export function rpcUrlContainsSecret(raw: string): boolean {
+/**
+ * True when a URL embeds credentials in userinfo, path or query.
+ * `allowUuidPaths` keeps UUID path segments public (config-refusal evidence
+ * should not reject a keyless feed/tenant id); diagnostics always mask them.
+ */
+function urlHasSecretParts(url: URL, allowUuidPaths: boolean): boolean {
+  if (url.username !== "" || url.password !== "") return true;
+  if (redactPath(url.hostname, url.pathname, allowUuidPaths) !== url.pathname) return true;
+  return redactQueryString(url.search) !== url.search;
+}
+
+export function rpcUrlContainsSecret(
+  raw: string,
+  options?: { readonly allowUuidPaths?: boolean },
+): boolean {
+  const allowUuidPaths = options?.allowUuidPaths === true;
   try {
     const url = new URL(raw);
     if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-    if (url.username !== "" || url.password !== "") return true;
-    if (redactPath(url.hostname, url.pathname) !== url.pathname) return true;
-    return redactQueryString(url.search) !== url.search;
+    return urlHasSecretParts(url, allowUuidPaths);
   } catch {
     return (
       /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\s]*@/.test(raw) ||
@@ -161,12 +188,27 @@ function redactTextFallback(text: string): string {
     .replace(/(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi, "$1***");
 }
 
+interface SplitUrlMatch {
+  readonly core: string;
+  readonly trailing: string;
+}
+
+/** Split trailing prose punctuation without a backtracking regex scan. */
+function splitTrailingPunctuation(match: string): SplitUrlMatch {
+  let end = match.length;
+  while (end > 0 && URL_TRAILING_PUNCTUATION.has(match[end - 1] ?? "")) end -= 1;
+  return { core: match.slice(0, end), trailing: match.slice(end) };
+}
+
 /** Redact every URL embedded in arbitrary text (logs, error messages, stacks). */
 export function redactRpcText(text: string): string {
   return text.replace(URL_PATTERN, (match) => {
-    const trailing = URL_TRAILING_PUNCTUATION.exec(match)?.[0] ?? "";
-    const core = trailing === "" ? match : match.slice(0, match.length - trailing.length);
-    return redactRpcUrl(core) + trailing;
+    const { core, trailing } = splitTrailingPunctuation(match);
+    // A comma-separated RPC pool matches as one URL string; redact each leg
+    // independently so a second leg's userinfo is not hidden inside the
+    // first leg's parsed path.
+    const legs = core.split(/,(?=https?:\/\/)/i);
+    return legs.map((leg) => redactRpcUrl(leg)).join(",") + trailing;
   });
 }
 

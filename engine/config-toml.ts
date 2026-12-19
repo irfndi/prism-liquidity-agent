@@ -435,10 +435,15 @@ export function configValueContainsSecret(value: string): boolean {
   }
   if (/api[-_]?key\s*\//i.test(value) || URL_USERINFO_DETECT_RE.test(value)) return true;
   if (value.includes("://")) {
-    return value
-      .split(/[\s,]+/)
-      .filter((part) => part.includes("://"))
-      .some((part) => rpcUrlContainsSecret(part));
+    return (
+      value
+        .split(/[\s,]+/)
+        .filter((part) => part.includes("://"))
+        // UUID path segments can be public feed/tenant ids; config refusal
+        // requires explicit credential evidence (userinfo / secret param /
+        // known provider credential position), unlike diagnostic masking.
+        .some((part) => rpcUrlContainsSecret(part, { allowUuidPaths: true }))
+    );
   }
   return false;
 }

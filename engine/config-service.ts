@@ -2118,6 +2118,7 @@ function isEnvOnlyMigrationKey(name: string): boolean {
     ENV_ONLY_MIGRATION_KEYS.has(name) ||
     isSecretConfigKey(name) ||
     name.endsWith("_URL") ||
+    name.endsWith("_URLS") ||
     name.endsWith("_PATH")
   );
 }

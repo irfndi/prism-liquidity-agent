@@ -140,8 +140,17 @@ function readRpcEnv(): RpcEnv {
   };
 }
 
+const BARE_SECRET_ASSIGNMENT_RE =
+  /\b(api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret)\s*=\s*[^\s,;"']+/gi;
+
 function redactDoctorText(text: string): string {
-  return redactConfiguredSecrets(redactRpcText(text), RPC_SECRET_ENV_KEYS);
+  // Exact configured URLs first (URL normalization lowercases hosts), then
+  // URL-shape masking, then bare provider assignments such as
+  // `invalid api-key=DEMO` that carry no URL for the parser to see.
+  return redactRpcText(redactConfiguredSecrets(text, RPC_SECRET_ENV_KEYS)).replace(
+    BARE_SECRET_ASSIGNMENT_RE,
+    "$1=***",
+  );
 }
 
 export function checkDirectory(name: string, directory: string, fix: boolean): DoctorCheck {

@@ -824,6 +824,63 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
+  it("never re-adopts a Data API row its own direct probe proved absent", () => {
+    const dbLayer = DbLive(":memory:");
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const stale = {
+          ...makePosition("pool1", "stale-pubkey"),
+          closePendingVerificationAt: Date.now(),
+        };
+        yield* db.savePosition(stale);
+        yield* db.markClosePendingVerification("stale-pubkey", stale.closePendingVerificationAt);
+        const adapter = makeMockAdapter({
+          getAllWalletPositions: () => Effect.fail(new Error("RPC 429")),
+          // The Data API still lists the pending row that the direct probe
+          // disproves below (the feed lags); adoption must ignore it.
+          getWalletPositionsFromDatapi: () =>
+            Effect.succeed([
+              {
+                poolAddress: "pool1",
+                positionPubKey: "stale-pubkey",
+                lowerBinId: 4980,
+                upperBinId: 5020,
+              },
+            ]),
+          getPositionAccountExists: () => Effect.succeed(false),
+          getPoolState: () =>
+            Effect.succeed({
+              address: "pool1",
+              tokenX: "SOL",
+              tokenY: "USDC",
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+              apr: 60,
+              activeBinId: 5000,
+              binStep: 10,
+              currentPrice: 150,
+              timestamp: Date.now(),
+            }),
+        });
+        const memory = makeMockMemory();
+        const trackedPositions = new Map<string, PositionRecord>([["stale-pubkey", stale]]);
+
+        const result = yield* reconcilePositions(adapter, db, memory, trackedPositions, ["pool1"]);
+
+        expect(result.succeeded).toBe(true);
+        expect(trackedPositions.has("stale-pubkey")).toBe(false);
+        const all = yield* db.getAllPositions();
+        expect(all.some((position) => position.positionPubKey === "stale-pubkey")).toBe(false);
+      }),
+      dbLayer,
+    );
+  });
+
   it("never removes a tracked position when the Data API omits it (add-only)", () => {
     const dbLayer = DbLive(":memory:");
 

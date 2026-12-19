@@ -3154,7 +3154,8 @@ describe("issue #166 settlement recovery", () => {
       amountAtomic: "15413",
       status: "pending",
       attempts: 1,
-      nextRetryAt: 10_000,
+      // Revival reuses the retry backoff instead of re-quoting immediately.
+      nextRetryAt: 11_000,
       expiresAt: 3_610_000,
       error: null,
     });

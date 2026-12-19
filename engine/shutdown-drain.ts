@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 
 /**
  * Bounded drain deadline for graceful shutdown: an in-flight scan cycle /
@@ -37,6 +37,22 @@ export function awaitCycleDrain(
       drained: !options.isCycleInFlight(),
       waitedMs: Math.max(0, now() - startedAtMs),
     };
+  });
+}
+
+/**
+ * Interrupt every live engine fiber that can hold a cycle / transaction
+ * confirmation. During startup the scheduler does not exist yet, so the
+ * initial cycle fiber must be included or a deadline-expired drain tears
+ * resources down underneath a live scan.
+ */
+export function interruptEngineFibers(
+  fibers: ReadonlyArray<Fiber.Fiber<unknown, unknown> | null>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    for (const fiber of fibers) {
+      if (fiber !== null) yield* Fiber.interrupt(fiber);
+    }
   });
 }
 
