@@ -169,6 +169,43 @@ function enqueueAuditCompression(source: string, archived: string): void {
     });
 }
 
+/** Chronological rank of a staged `.rotating-<timestamp>-<counter>` source. */
+function stagedAuditSourceOrder(name: string): readonly [number, number] {
+  const match = /-(\d+)-(\d+)$/.exec(name);
+  if (match === null) return [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER];
+  return [Number(match[1]), Number(match[2])];
+}
+
+/**
+ * Order staged sources oldest-first by numeric timestamp then counter, so a
+ * recovery followed by a fresh rotation applies archive retention to the
+ * OLDEST lines first (directory enumeration order is not chronological, and a
+ * lexicographic counter sort would put `10` before `2`).
+ */
+export function sortStagedAuditSources(names: ReadonlyArray<string>): ReadonlyArray<string> {
+  return [...names].sort((a, b) => {
+    const [aStamp, aCounter] = stagedAuditSourceOrder(a);
+    const [bStamp, bCounter] = stagedAuditSourceOrder(b);
+    return aStamp - bStamp || aCounter - bCounter;
+  });
+}
+
+/**
+ * Discover staged sources left behind by a previous process. The
+ * `recoveredStagedAuditSources` flag flips only after `readdirSync` succeeds:
+ * a transiently unreadable log dir must not permanently strand staged files
+ * outside archive retention, so a later rotation retries the scan.
+ */
+function recoverStagedAuditSources(auditPathNow: string): void {
+  const dir = path.dirname(auditPathNow);
+  const prefix = `${path.basename(auditPathNow)}.rotating-`;
+  const names = fs.readdirSync(dir).filter((name) => name.startsWith(prefix));
+  recoveredStagedAuditSources = true;
+  for (const name of sortStagedAuditSources(names)) {
+    failedRotationSources.add(path.join(dir, name));
+  }
+}
+
 /**
  * Retry staged sources whose compression failed, and rediscover them after a
  * restart. Callers invoke this at the start of a rotation so the retry runs on
@@ -178,15 +215,10 @@ function enqueueAuditCompression(source: string, archived: string): void {
 function retryStagedAuditSources(): void {
   const auditPathNow = getAuditPath();
   if (!recoveredStagedAuditSources) {
-    recoveredStagedAuditSources = true;
     try {
-      const dir = path.dirname(auditPathNow);
-      const prefix = `${path.basename(auditPathNow)}.rotating-`;
-      for (const name of fs.readdirSync(dir)) {
-        if (name.startsWith(prefix)) failedRotationSources.add(path.join(dir, name));
-      }
+      recoverStagedAuditSources(auditPathNow);
     } catch {
-      // Unreadable log dir: nothing to recover.
+      // Unreadable log dir: nothing to recover; retry discovery next rotation.
     }
   }
   for (const source of Array.from(failedRotationSources)) {

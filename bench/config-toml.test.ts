@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,7 @@ import {
 } from "../engine/config-toml.js";
 
 const dirs: string[] = [];
+const isRoot = process.getuid?.() === 0;
 
 function makeDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "prism-cfg-"));
@@ -515,6 +516,24 @@ describe("loadConfigTomlValues (file)", () => {
     const loaded = loadConfigTomlValues(dir);
     expect(loaded.values.size).toBe(0);
     expect(loaded.warnings).toEqual([]);
+  });
+
+  it.skipIf(isRoot)("reports an unreadable file as parseError instead of absent", () => {
+    const dir = makeDir();
+    writeFileSync(configTomlPath(dir), "SCAN_INTERVAL_MS = 1\n", "utf8");
+    // No search permission: existsSync(path) returns false, but reading raises
+    // EACCES. A reload must keep last-known-good, not drop the TOML layer.
+    chmodSync(dir, 0o600);
+    try {
+      const toml = loadConfigTomlValues(dir);
+      expect(toml.values.size).toBe(0);
+      expect(toml.parseError).toContain("config.toml");
+      const yaml = loadLegacyConfigYamlValues(dir);
+      expect(yaml.values.size).toBe(0);
+      expect(yaml.parseError).toContain("config.yaml");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
   });
 });
 

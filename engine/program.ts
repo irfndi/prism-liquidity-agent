@@ -14,6 +14,7 @@ export {
   resizeEnterToFreeSol,
   type RedeploySolGate,
 } from "./cycle/sol-budget.js";
+import { readPreviousSnapshots } from "./cycle/snapshot-history.js";
 import { estimatePositionValue, quoteAdjustedHodlUsd } from "./cycle/position-mark.js";
 export { estimatePositionValue } from "./cycle/position-mark.js";
 import {
@@ -14921,25 +14922,13 @@ export const program = Effect.gen(function* () {
         64,
         Math.max(2, Math.floor(config.liquidityDrainLookbackSnapshots ?? 2)),
       );
-      const previousSnapshots = yield* db.getSnapshotPriceAnchors !== undefined
-        ? db.getSnapshotPriceAnchors(
-            poolAddress,
-            pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
-            pool.timestamp,
-            anchorLookback,
-          )
-        : db
-            .getLightSnapshots(
-              poolAddress,
-              pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
-              pool.timestamp,
-            )
-            .pipe(
-              Effect.catch(() => {
-                const empty: ReadonlyArray<PoolSnapshot> = [];
-                return Effect.succeed(empty);
-              }),
-            );
+      const previousSnapshots = yield* readPreviousSnapshots(
+        db,
+        poolAddress,
+        pool.timestamp - PREVIOUS_SNAPSHOT_WINDOW_MS,
+        pool.timestamp,
+        anchorLookback,
+      );
       const previousSnapshot =
         previousSnapshots.length > 0 ? previousSnapshots[previousSnapshots.length - 1] : undefined;
       const w15Signals = detectDepegAndLiquidityDrain(pool, previousSnapshots, config);

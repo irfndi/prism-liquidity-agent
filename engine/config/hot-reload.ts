@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { ConfigProvider, Effect } from "effect";
 import type { AppConfig } from "../config-service.js";
 import { reloadConfigSnapshotStrict } from "../config-service.js";
@@ -9,6 +8,7 @@ import {
   admitConfigTomlValues,
   loadConfigTomlValues,
   parseDotEnvText,
+  readConfigFile,
 } from "../config-toml.js";
 import { getPrismConfigDir, getPrismEnvPath } from "../paths.js";
 import { HOT_RELOADABLE_CONFIG_FIELD_NAMES } from "./fields.js";
@@ -64,20 +64,25 @@ export interface HotReloadEnvResolution {
 }
 
 function resolveDotEnvLayer(env: typeof process.env): string | null {
-  try {
-    const envPath = getPrismEnvPath();
-    if (!fs.existsSync(envPath)) return null;
-    for (const [key, value] of parseDotEnvText(fs.readFileSync(envPath, "utf8"))) {
-      if (env[key] === undefined) env[key] = value;
-    }
-    return null;
-  } catch (error) {
-    return `.env could not be resolved (${error instanceof Error ? error.message : String(error)})`;
+  const read = readConfigFile(getPrismEnvPath());
+  if (read.kind === "absent") return null;
+  if (read.kind === "unreadable") {
+    return `.env could not be resolved (${read.message})`;
   }
+  for (const [key, value] of parseDotEnvText(read.text)) {
+    // Ordinary empty env = unset (same rule as TOML/DB precedence and
+    // provenance); INTENTIONAL_EMPTY_KEYS keep "" as the operator's value.
+    if (env[key] === undefined || (env[key] === "" && !INTENTIONAL_EMPTY_KEYS.has(key))) {
+      env[key] = value;
+    }
+  }
+  return null;
 }
 
-export function resolveHotReloadEnv(): HotReloadEnvResolution {
-  const env: typeof process.env = { ...PROCESS_ENV_AT_STARTUP };
+export function resolveHotReloadEnv(
+  baseEnv: typeof process.env = PROCESS_ENV_AT_STARTUP,
+): HotReloadEnvResolution {
+  const env: typeof process.env = { ...baseEnv };
   const dotEnvError = resolveDotEnvLayer(env);
   if (dotEnvError !== null) return { env, error: dotEnvError };
   const tomlLayer = loadConfigTomlValues(getPrismConfigDir());

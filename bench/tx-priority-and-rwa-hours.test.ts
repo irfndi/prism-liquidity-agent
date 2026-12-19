@@ -28,8 +28,8 @@ import {
   isNyseEarlyClose,
   isNyseMarketHoliday,
   isUsEquityMarketOpen,
-  NYSE_EARLY_CLOSE_2026_2028,
-  NYSE_HOLIDAYS_2026_2028,
+  nyseEarlyCloseKeysForYear,
+  nyseHolidayKeysForYear,
 } from "../engine/market-hours.js";
 import {
   applyConfigTomlLayer,
@@ -351,29 +351,100 @@ describe("market-hours guard", () => {
     expect(isUsEquityMarketOpen(Date.UTC(2026, 0, 15, 20, 30), 30)).toBe(false); // 15:30 EST (30m buffer)
   });
 
-  it("closes the 2026-2028 NYSE holiday calendar (observed dates) and keeps adjacent sessions open", () => {
-    // Every listed date is a full-day closure at midday America/New_York.
-    for (const date of NYSE_HOLIDAYS_2026_2028) {
+  it("computes the NYSE full-day calendar algorithmically for arbitrary years", () => {
+    expect(nyseHolidayKeysForYear(2026)).toEqual([
+      "2026-01-01",
+      "2026-01-19",
+      "2026-02-16",
+      "2026-04-03",
+      "2026-05-25",
+      "2026-06-19",
+      "2026-07-03",
+      "2026-09-07",
+      "2026-11-26",
+      "2026-12-25",
+    ]);
+    expect(nyseHolidayKeysForYear(2027)).toEqual([
+      "2027-01-01",
+      "2027-01-18",
+      "2027-02-15",
+      "2027-03-26",
+      "2027-05-31",
+      "2027-06-18",
+      "2027-07-05",
+      "2027-09-06",
+      "2027-11-25",
+      "2027-12-24",
+    ]);
+    expect(nyseHolidayKeysForYear(2028)).toEqual([
+      "2028-01-17",
+      "2028-02-21",
+      "2028-04-14",
+      "2028-05-29",
+      "2028-06-19",
+      "2028-07-04",
+      "2028-09-04",
+      "2028-11-23",
+      "2028-12-25",
+    ]);
+    // Beyond the retired 2026-2028 table: observed weekend rules, Good Friday,
+    // and the Saturday New Year's Day exception all keep computing.
+    expect(nyseHolidayKeysForYear(2029)).toEqual([
+      "2029-01-01",
+      "2029-01-15",
+      "2029-02-19",
+      "2029-03-30",
+      "2029-05-28",
+      "2029-06-19",
+      "2029-07-04",
+      "2029-09-03",
+      "2029-11-22",
+      "2029-12-25",
+    ]);
+    // Jan 1 2033 is a Saturday: NYSE does NOT observe Friday 2032-12-31.
+    expect(nyseHolidayKeysForYear(2033)).not.toContain("2032-12-31");
+    expect(nyseHolidayKeysForYear(2033)).not.toContain("2033-01-01");
+    // Jan 1 2034 is a Sunday: observed Monday Jan 2.
+    expect(nyseHolidayKeysForYear(2034)).toContain("2034-01-02");
+    // Juneteenth became an NYSE holiday in 2022.
+    expect(nyseHolidayKeysForYear(2021)).not.toContain("2021-06-18");
+  });
+
+  it("keeps the algorithmic holiday predicate consistent at midday ET", () => {
+    for (const date of nyseHolidayKeysForYear(2026)) {
       const [yearText, monthText, dayText] = date.split("-");
       const middayUtc = Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText), 15, 0); // 10:00/11:00 ET
       expect(isNyseMarketHoliday(middayUtc), date).toBe(true);
       expect(isUsEquityMarketOpen(middayUtc), date).toBe(false);
     }
     // Unit-test the holiday predicate independently of the weekday guard.
-    // NYSE does not observe a Friday closure when New Year's Day is a Saturday,
-    // so 2027-12-31 is a regular full session.
     expect(isNyseMarketHoliday(Date.UTC(2027, 11, 31, 15, 0))).toBe(false);
     expect(isUsEquityMarketOpen(Date.UTC(2027, 11, 31, 15, 0))).toBe(true);
     expect(isNyseMarketHoliday(Date.UTC(2026, 3, 3, 15, 0))).toBe(true); // Good Friday
     expect(isNyseMarketHoliday(Date.UTC(2026, 3, 6, 15, 0))).toBe(false); // Easter Monday trades
+    // 2029-01-01 is the example from the review: a Monday NYSE closure.
+    expect(isNyseMarketHoliday(Date.UTC(2029, 0, 1, 15, 0))).toBe(true);
+    expect(isUsEquityMarketOpen(Date.UTC(2029, 0, 1, 15, 0))).toBe(false);
     // A regular session around the holidays stays open.
     expect(isUsEquityMarketOpen(Date.UTC(2026, 3, 2, 15, 0))).toBe(true); // Thu before Good Friday
     expect(isUsEquityMarketOpen(Date.UTC(2027, 6, 6, 15, 0))).toBe(true); // Tue after observed July 4
     expect(isUsEquityMarketOpen(Date.UTC(2028, 6, 5, 15, 0))).toBe(true); // Wed before July 4
   });
 
-  it("closes early on the 2026-2028 NYSE half-days and leaves regular Fridays open", () => {
-    for (const date of NYSE_EARLY_CLOSE_2026_2028) {
+  it("computes NYSE 13:00 ET early closes algorithmically for arbitrary years", () => {
+    expect(nyseEarlyCloseKeysForYear(2026)).toEqual(["2026-11-27", "2026-12-24"]);
+    expect(nyseEarlyCloseKeysForYear(2027)).toEqual(["2027-11-26"]);
+    expect(nyseEarlyCloseKeysForYear(2028)).toEqual(["2028-07-03", "2028-11-24"]);
+    // 2029: July 3 (Jul 4 Tue), Black Friday, and Christmas Eve (Christmas Tue).
+    expect(nyseEarlyCloseKeysForYear(2029)).toEqual(["2029-07-03", "2029-11-23", "2029-12-24"]);
+    // 2032: Jul 4 is a Sunday (observed Monday) and Christmas is a Saturday, so
+    // Dec 24 is a FULL closure, never a half-day.
+    expect(nyseEarlyCloseKeysForYear(2032)).not.toContain("2032-07-03");
+    expect(nyseEarlyCloseKeysForYear(2032)).not.toContain("2032-12-24");
+    expect(nyseHolidayKeysForYear(2032)).toContain("2032-12-24");
+    expect(nyseEarlyCloseKeysForYear(2031)).toContain("2031-12-24");
+
+    for (const date of nyseEarlyCloseKeysForYear(2026)) {
       const [yearText, monthText, dayText] = date.split("-");
       const month = Number(monthText);
       // 13:00 ET is UTC-5 in Nov/Dec and UTC-4 in July.

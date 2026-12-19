@@ -302,6 +302,28 @@ describe("parseDbConfigValue", () => {
     );
     expect(dbModelApplied.systemOneModel).toBe("custom-db-model");
   });
+
+  it("keeps an explicit model from the effective reload environment", () => {
+    const base = baseConfig();
+    const explicit = applyDbConfigOverrides(
+      base,
+      new Map([[dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"]]),
+      undefined,
+      { SYSTEMONE_MODEL: "clef-2" },
+    );
+    // The reconstructed reload env names the model explicitly, so it is not
+    // the implicit Cloudflare default and must survive the provider switch.
+    expect(explicit.systemOneProvider).toBe("gemini-decisions");
+    expect(explicit.systemOneModel).toBe("clef-2");
+
+    const implicit = applyDbConfigOverrides(
+      base,
+      new Map([[dbConfigKey("SYSTEMONE_PROVIDER"), "gemini-decisions"]]),
+      undefined,
+      {},
+    );
+    expect(implicit.systemOneModel).toBe("gemini-decision-2");
+  });
 });
 
 describe("readDbConfigOverrides + applyDbConfigOverrides", () => {

@@ -36,7 +36,11 @@ import {
   resolveHotReloadEnv,
 } from "../engine/config/hot-reload.js";
 import { defaultAppConfig } from "./helpers.js";
-import { applyConfigTomlLayer, parseDotEnvText } from "../engine/config-toml.js";
+import {
+  applyConfigTomlLayer,
+  parseDotEnvText,
+  resolveConfigKeySource,
+} from "../engine/config-toml.js";
 import { RiskLiveFromConfig } from "../engine/risk-service.js";
 import { RiskService } from "../engine/services.js";
 import {
@@ -48,6 +52,8 @@ import {
 } from "../engine/db-config.js";
 import { asOwner } from "./helpers.js";
 import type { AppConfig } from "../engine/config-service.js";
+
+const isRoot = process.getuid?.() === 0;
 
 async function loadConfig() {
   return Effect.runPromise(
@@ -704,6 +710,64 @@ describe("SIGHUP hot-reload planning", () => {
     const parsed = parseDotEnvText('CONFIDENCE_THRESHOLD=0.9 # threshold\nNAME="a b"\n');
     expect(parsed.get("CONFIDENCE_THRESHOLD")).toBe("0.9");
     expect(parsed.get("NAME")).toBe("a b");
+  });
+
+  it("merges .env into ordinary empty process values before config.toml", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-reload-precedence-"));
+    const previous = process.env.PRISM_CONFIG_DIR;
+    process.env.PRISM_CONFIG_DIR = dir;
+    try {
+      fs.writeFileSync(
+        path.join(dir, ".env"),
+        "VOLUME_AUTH_THRESHOLD=0.7\nSTABLECOIN_MINTS=from-env-file\n",
+      );
+      fs.writeFileSync(
+        path.join(dir, "config.toml"),
+        'VOLUME_AUTH_THRESHOLD = 0.85\nSTABLECOIN_MINTS = "from-toml"\n',
+      );
+      const resolved = resolveHotReloadEnv({
+        ...process.env,
+        VOLUME_AUTH_THRESHOLD: "",
+        STABLECOIN_MINTS: "",
+      });
+      expect(resolved.error).toBeNull();
+      // Ordinary empty = unset: .env fills it and beats config.toml, matching
+      // what `prism config show` reports for the same layers.
+      expect(resolved.env.VOLUME_AUTH_THRESHOLD).toBe("0.7");
+      // Intentional-empty keys keep the operator's "" in every layer.
+      expect(resolved.env.STABLECOIN_MINTS).toBe("");
+      expect(
+        resolveConfigKeySource("VOLUME_AUTH_THRESHOLD", {
+          rawEnv: { VOLUME_AUTH_THRESHOLD: "" },
+          dotEnv: parseDotEnvText("VOLUME_AUTH_THRESHOLD=0.7\n"),
+          toml: new Map([["VOLUME_AUTH_THRESHOLD", "0.85"]]),
+        }).source,
+      ).toBe(".env");
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_CONFIG_DIR;
+      else process.env.PRISM_CONFIG_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(isRoot)("rejects a reload whose .env is unreadable (EACCES, not absent)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-reload-dotenv-"));
+    const previous = process.env.PRISM_CONFIG_DIR;
+    process.env.PRISM_CONFIG_DIR = dir;
+    try {
+      fs.writeFileSync(path.join(dir, ".env"), "VOLUME_AUTH_THRESHOLD=0.7\n");
+      fs.chmodSync(dir, 0o600);
+      try {
+        const resolved = resolveHotReloadEnv();
+        expect(resolved.error).toContain(".env");
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_CONFIG_DIR;
+      else process.env.PRISM_CONFIG_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("risk gates read the shared config object after a reload", async () => {

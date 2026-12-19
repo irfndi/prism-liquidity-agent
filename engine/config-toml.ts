@@ -232,30 +232,53 @@ export function configYamlPath(configDir: string = getPrismConfigDir()): string 
   return join(configDir, CONFIG_YAML_FILENAME);
 }
 
+/** A config-file read: absent, unreadable, or its text. */
+export type ConfigFileRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "unreadable"; readonly message: string }
+  | { readonly kind: "text"; readonly text: string };
+
+function isErrnoCode(err: Error, code: string): boolean {
+  return "code" in err && err.code === code;
+}
+
+/**
+ * Read a config file, distinguishing "absent" (ENOENT) from "unreadable"
+ * (EACCES/EISDIR/…). `existsSync` returns false when a parent directory lacks
+ * search permission even though the file exists, which would misreport an
+ * unreadable file as absent and let a reload silently drop its settings.
+ */
+export function readConfigFile(path: string): ConfigFileRead {
+  try {
+    return { kind: "text", text: readFileSync(path, "utf8") };
+  } catch (err) {
+    if (err instanceof Error && isErrnoCode(err, "ENOENT")) return { kind: "absent" };
+    return { kind: "unreadable", message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Load `<configDir>/config.toml` if present (fail-open empty layer otherwise). */
 export function loadConfigTomlValues(configDir: string = getPrismConfigDir()): ConfigTomlLayer {
-  const path = configTomlPath(configDir);
-  if (!existsSync(path)) return { values: new Map(), warnings: [], parseError: null };
-  try {
-    return parseConfigTomlText(readFileSync(path, "utf8"));
-  } catch (err) {
-    const message = `config.toml unreadable: ${err instanceof Error ? err.message : String(err)}`;
+  const read = readConfigFile(configTomlPath(configDir));
+  if (read.kind === "absent") return { values: new Map(), warnings: [], parseError: null };
+  if (read.kind === "unreadable") {
+    const message = `config.toml unreadable: ${read.message}`;
     return { values: new Map(), warnings: [message], parseError: message };
   }
+  return parseConfigTomlText(read.text);
 }
 
 /** Load `<configDir>/config.yaml` if present; migration inventory only. */
 export function loadLegacyConfigYamlValues(
   configDir: string = getPrismConfigDir(),
 ): ConfigTomlLayer {
-  const path = configYamlPath(configDir);
-  if (!existsSync(path)) return { values: new Map(), warnings: [], parseError: null };
-  try {
-    return parseLegacyConfigYamlText(readFileSync(path, "utf8"));
-  } catch (err) {
-    const message = `config.yaml unreadable: ${err instanceof Error ? err.message : String(err)}`;
+  const read = readConfigFile(configYamlPath(configDir));
+  if (read.kind === "absent") return { values: new Map(), warnings: [], parseError: null };
+  if (read.kind === "unreadable") {
+    const message = `config.yaml unreadable: ${read.message}`;
     return { values: new Map(), warnings: [message], parseError: message };
   }
+  return parseLegacyConfigYamlText(read.text);
 }
 
 /**

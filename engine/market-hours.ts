@@ -57,67 +57,79 @@ function newYorkClock(nowMs: number): NewYorkClock | null {
   };
 }
 
-/**
- * NYSE full-day closures for 2026-2028 (`YYYY-MM-DD` in America/New_York),
- * with Saturday holidays observed on the preceding Friday and Sunday holidays
- * observed on the following Monday. The 13:00 ET early-close sessions are in
- * `NYSE_EARLY_CLOSE_2026_2028` below.
- *
- * New Year's Day is the documented exception: NYSE does not observe a Friday
- * closure when Jan 1 falls on a Saturday, so 2027-12-31 is a regular session
- * and 2028 has no New Year's Day closure at all.
- */
-export const NYSE_HOLIDAYS_2026_2028: ReadonlyArray<string> = Object.freeze([
-  // 2026
-  "2026-01-01", // New Year's Day (Thu)
-  "2026-01-19", // Martin Luther King Jr. Day
-  "2026-02-16", // Presidents' Day
-  "2026-04-03", // Good Friday
-  "2026-05-25", // Memorial Day
-  "2026-06-19", // Juneteenth (Fri)
-  "2026-07-03", // Independence Day observed (Jul 4 is Sat)
-  "2026-09-07", // Labor Day
-  "2026-11-26", // Thanksgiving
-  "2026-12-25", // Christmas (Fri)
-  // 2027
-  "2027-01-01", // New Year's Day (Fri)
-  "2027-01-18", // Martin Luther King Jr. Day
-  "2027-02-15", // Presidents' Day
-  "2027-03-26", // Good Friday
-  "2027-05-31", // Memorial Day
-  "2027-06-18", // Juneteenth observed (Jun 19 is Sat)
-  "2027-07-05", // Independence Day observed (Jul 4 is Sun)
-  "2027-09-06", // Labor Day
-  "2027-11-25", // Thanksgiving
-  "2027-12-24", // Christmas observed (Dec 25 is Sat)
-  // 2028
-  "2028-01-17", // Martin Luther King Jr. Day
-  "2028-02-21", // Presidents' Day
-  "2028-04-14", // Good Friday
-  "2028-05-29", // Memorial Day
-  "2028-06-19", // Juneteenth (Mon)
-  "2028-07-04", // Independence Day (Tue)
-  "2028-09-04", // Labor Day
-  "2028-11-23", // Thanksgiving
-  "2028-12-25", // Christmas (Mon)
-]);
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-const NYSE_HOLIDAY_SET: ReadonlySet<string> = new Set(NYSE_HOLIDAYS_2026_2028);
+interface CalendarDate {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+}
 
-/**
- * NYSE 13:00 ET early-close sessions for 2026-2028: the Friday after
- * Thanksgiving and Christmas Eve / July 3 when those are regular weekday
- * sessions (an observed full-day closure takes precedence).
- */
-export const NYSE_EARLY_CLOSE_2026_2028: ReadonlyArray<string> = Object.freeze([
-  "2026-11-27", // Friday after Thanksgiving
-  "2026-12-24", // Christmas Eve (Thu; Christmas is Fri)
-  "2027-11-26", // Friday after Thanksgiving
-  "2028-07-03", // Monday before Independence Day (Tue)
-  "2028-11-24", // Friday after Thanksgiving
-]);
+/** Day of week (0=Sunday..6=Saturday, Sakamoto) for a proleptic Gregorian date. */
+function dayOfWeek(year: number, month: number, day: number): number {
+  const offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+  const shiftedYear = month < 3 ? year - 1 : year;
+  return (
+    (shiftedYear +
+      Math.floor(shiftedYear / 4) -
+      Math.floor(shiftedYear / 100) +
+      Math.floor(shiftedYear / 400) +
+      (offsets[month - 1] ?? 0) +
+      day) %
+    7
+  );
+}
 
-const NYSE_EARLY_CLOSE_SET: ReadonlySet<string> = new Set(NYSE_EARLY_CLOSE_2026_2028);
+function shiftDate(date: CalendarDate, days: number): CalendarDate {
+  const shifted = new Date(Date.UTC(date.year, date.month - 1, date.day) + days * MS_PER_DAY);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+  };
+}
+
+function nthWeekdayOfMonth(
+  year: number,
+  month: number,
+  weekday: number,
+  occurrence: number,
+): CalendarDate {
+  const firstDow = dayOfWeek(year, month, 1);
+  return {
+    year,
+    month,
+    day: 1 + ((weekday - firstDow + 7) % 7) + (occurrence - 1) * 7,
+  };
+}
+
+function lastWeekdayOfMonth(year: number, month: number, weekday: number): CalendarDate {
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    year,
+    month,
+    day: lastDay - ((dayOfWeek(year, month, lastDay) - weekday + 7) % 7),
+  };
+}
+
+/** Gregorian Easter Sunday (Meeus/Jones/Butcher). */
+function easterSunday(year: number): CalendarDate {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return { year, month, day };
+}
 
 function nyseDateKey(year: number, month: number, day: number): string {
   return `${year.toString().padStart(4, "0")}-${month.toString().padStart(2, "0")}-${day
@@ -125,20 +137,107 @@ function nyseDateKey(year: number, month: number, day: number): string {
     .padStart(2, "0")}`;
 }
 
-function isNyseDateIn(nowMs: number, dates: ReadonlySet<string>): boolean {
+/**
+ * Add a fixed-date holiday with NYSE weekend observance: a Sunday closure
+ * moves to the following Monday; a Saturday closure moves to the preceding
+ * Friday unless the holiday is New Year's Day (`"none"` — NYSE does not close
+ * on Dec 31 when Jan 1 falls on a Saturday).
+ */
+function pushObservedFixed(
+  keys: string[],
+  date: CalendarDate,
+  saturdayRule: "friday" | "none",
+): void {
+  const weekday = dayOfWeek(date.year, date.month, date.day);
+  if (weekday === 0) {
+    const observed = shiftDate(date, 1);
+    keys.push(nyseDateKey(observed.year, observed.month, observed.day));
+    return;
+  }
+  if (weekday === 6) {
+    if (saturdayRule === "friday") {
+      const observed = shiftDate(date, -1);
+      keys.push(nyseDateKey(observed.year, observed.month, observed.day));
+    }
+    return;
+  }
+  keys.push(nyseDateKey(date.year, date.month, date.day));
+}
+
+/**
+ * NYSE full-day closures for ANY year, computed from the exchange's recurring
+ * rules: fixed-date holidays with weekend observance, nth-Monday holidays,
+ * Good Friday (Gregorian Easter minus two days), Memorial Day (last Monday in
+ * May), Labor Day, and Thanksgiving. Juneteenth is included from 2022 (the
+ * first year NYSE observed it).
+ *
+ * Ad-hoc closures (national days of mourning, weather) are not derivable from
+ * a calendar; an operator can still stop the engine manually. The opt-in RWA
+ * guard is fail-safe away from those except during a session the exchange
+ * unexpectedly closes.
+ */
+export function nyseHolidayKeysForYear(year: number): ReadonlyArray<string> {
+  const keys: string[] = [];
+  pushObservedFixed(keys, { year, month: 1, day: 1 }, "none"); // New Year's Day
+  const mlk = nthWeekdayOfMonth(year, 1, 1, 3);
+  keys.push(nyseDateKey(mlk.year, mlk.month, mlk.day)); // MLK Day (3rd Mon)
+  const presidents = nthWeekdayOfMonth(year, 2, 1, 3);
+  keys.push(nyseDateKey(presidents.year, presidents.month, presidents.day)); // Presidents' Day
+  const goodFriday = shiftDate(easterSunday(year), -2);
+  keys.push(nyseDateKey(goodFriday.year, goodFriday.month, goodFriday.day));
+  const memorial = lastWeekdayOfMonth(year, 5, 1);
+  keys.push(nyseDateKey(memorial.year, memorial.month, memorial.day));
+  if (year >= 2022) pushObservedFixed(keys, { year, month: 6, day: 19 }, "friday"); // Juneteenth
+  pushObservedFixed(keys, { year, month: 7, day: 4 }, "friday"); // Independence Day
+  const labor = nthWeekdayOfMonth(year, 9, 1, 1);
+  keys.push(nyseDateKey(labor.year, labor.month, labor.day));
+  const thanksgiving = nthWeekdayOfMonth(year, 11, 4, 4);
+  keys.push(nyseDateKey(thanksgiving.year, thanksgiving.month, thanksgiving.day));
+  pushObservedFixed(keys, { year, month: 12, day: 25 }, "friday"); // Christmas
+  return keys.sort();
+}
+
+/**
+ * NYSE 13:00 ET early-close sessions for ANY year:
+ * - the Friday after Thanksgiving (always);
+ * - July 3 when Independence Day falls Tue-Fri (a Saturday Jul 4 observes
+ *   Friday Jul 3 as a FULL closure instead, and a Sunday Jul 4 observes the
+ *   following Monday);
+ * - Christmas Eve when Christmas falls Tue-Fri (a Saturday Christmas observes
+ *   Friday Dec 24 as a FULL closure instead).
+ */
+export function nyseEarlyCloseKeysForYear(year: number): ReadonlyArray<string> {
+  const keys: string[] = [];
+  const thanksgiving = nthWeekdayOfMonth(year, 11, 4, 4);
+  const blackFriday = shiftDate(thanksgiving, 1);
+  keys.push(nyseDateKey(blackFriday.year, blackFriday.month, blackFriday.day));
+  const july4Weekday = dayOfWeek(year, 7, 4);
+  if (july4Weekday >= 2 && july4Weekday <= 5) {
+    keys.push(nyseDateKey(year, 7, 3));
+  }
+  const christmasWeekday = dayOfWeek(year, 12, 25);
+  if (christmasWeekday >= 2 && christmasWeekday <= 5) {
+    keys.push(nyseDateKey(year, 12, 24));
+  }
+  return keys.sort();
+}
+
+function isNyseDateIn(nowMs: number, kind: "holiday" | "early-close"): boolean {
   const clock = newYorkClock(nowMs);
   if (clock === null) return false;
-  return dates.has(nyseDateKey(clock.year, clock.month, clock.day));
+  const keys =
+    kind === "holiday" ? nyseHolidayKeysForYear(clock.year) : nyseEarlyCloseKeysForYear(clock.year);
+  return keys.includes(nyseDateKey(clock.year, clock.month, clock.day));
 }
 
 /** True when the America/New_York calendar date is an NYSE full-day holiday. */
 export function isNyseMarketHoliday(nowMs: number): boolean {
-  return isNyseDateIn(nowMs, NYSE_HOLIDAY_SET);
+  return isNyseDateIn(nowMs, "holiday");
 }
 
 /** True when the America/New_York calendar date is an NYSE 13:00 ET early close. */
 export function isNyseEarlyClose(nowMs: number): boolean {
-  return isNyseDateIn(nowMs, NYSE_EARLY_CLOSE_SET);
+  return isNyseDateIn(nowMs, "early-close");
 }
 
 /**
@@ -154,10 +253,10 @@ export function isUsEquityMarketOpen(
 ): boolean {
   const clock = newYorkClock(nowMs);
   if (clock === null || !TRADING_WEEKDAYS.has(clock.weekday)) return false;
-  if (isNyseDateIn(nowMs, NYSE_HOLIDAY_SET)) return false;
+  if (isNyseDateIn(nowMs, "holiday")) return false;
   const buffer =
     Number.isFinite(preCloseBufferMinutes) && preCloseBufferMinutes > 0 ? preCloseBufferMinutes : 0;
-  const closeMinutes = isNyseDateIn(nowMs, NYSE_EARLY_CLOSE_SET)
+  const closeMinutes = isNyseDateIn(nowMs, "early-close")
     ? US_EQUITY_EARLY_CLOSE_MINUTES
     : US_EQUITY_CLOSE_MINUTES;
   const effectiveCloseMinutes = closeMinutes - buffer;

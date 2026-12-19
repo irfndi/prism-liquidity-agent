@@ -1065,8 +1065,8 @@ function normalizeBinStepRange(
   return { ...next, [binMinSpec.field]: binMinNum, [binMaxSpec.field]: binMinNum };
 }
 
-function systemOneModelExplicitInEnv(): boolean {
-  const envModel = process.env.SYSTEMONE_MODEL;
+function systemOneModelExplicitInEnv(env: Readonly<Record<string, string | undefined>>): boolean {
+  const envModel = env.SYSTEMONE_MODEL;
   return envModel !== undefined && envModel.trim() !== "";
 }
 
@@ -1093,13 +1093,14 @@ function resolveSystemOneModelDefault(
   next: AppConfig,
   base: AppConfig,
   overrides: ReadonlyMap<string, string>,
+  env: Readonly<Record<string, string | undefined>>,
 ): AppConfig {
   const hasModelField =
     Object.prototype.hasOwnProperty.call(next, "systemOneModel") ||
     Object.prototype.hasOwnProperty.call(base, "systemOneModel");
   if (!hasModelField) return next;
   if (
-    systemOneModelExplicitInEnv() ||
+    systemOneModelExplicitInEnv(env) ||
     systemOneModelExplicitInOverrides(overrides) ||
     systemOneModelExplicitInBase(base)
   ) {
@@ -1121,7 +1122,12 @@ export function applyDbConfigOverrides(
   for (const spec of DB_CONFIG_KEYS) {
     next = applySingleDbOverride(next, spec, base, overrides, reportWarning, env);
   }
-  return resolveSystemOneModelDefault(normalizeBinStepRange(next, overrides, env), base, overrides);
+  return resolveSystemOneModelDefault(
+    normalizeBinStepRange(next, overrides, env),
+    base,
+    overrides,
+    env,
+  );
 }
 
 /**

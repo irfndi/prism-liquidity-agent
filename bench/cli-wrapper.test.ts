@@ -1,6 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { buildBundleWrapperContent } from "../cli/update.js";
 
 const root = join(import.meta.dirname, "..");
 
@@ -24,5 +27,36 @@ describe("prism launchers disable Bun's implicit .env loading", () => {
     expect(installer).toContain(
       'exec "\\$BUN_BIN" --no-env-file "$INSTALL_DIR/dist/cli/index.mjs" "\\$@"',
     );
+  });
+
+  it("the updater's generated wrapper keeps --no-env-file before the bundle", () => {
+    const content = buildBundleWrapperContent("/synthetic/prism-install");
+    expect(content).toContain(
+      'exec "$BUN_BIN" --no-env-file "/synthetic/prism-install/dist/cli/index.mjs" "$@"',
+    );
+  });
+
+  it("the updater wrapper executes bun with the flag ahead of the bundle", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-updater-wrapper-"));
+    try {
+      const wrapper = join(dir, "prism");
+      writeFileSync(wrapper, buildBundleWrapperContent(dir), { mode: 0o755 });
+      const binDir = join(dir, "bin");
+      mkdirSync(binDir);
+      const fakeBun = join(binDir, "bun");
+      writeFileSync(fakeBun, '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+      const run = spawnSync(wrapper, ["--version"], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      });
+      expect(run.status).toBe(0);
+      expect(run.stdout.trim().split("\n")).toEqual([
+        "--no-env-file",
+        join(dir, "dist", "cli", "index.mjs"),
+        "--version",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

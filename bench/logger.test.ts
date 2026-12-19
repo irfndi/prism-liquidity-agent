@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LoggableData } from "../engine/logger.js";
 
 const ORIGINAL_LOGS_DIR = process.env.PRISM_LOGS_DIR;
+const isRoot = process.getuid?.() === 0;
 const tmpDirs: string[] = [];
 
 function makeTmpDir(): string {
@@ -185,6 +186,92 @@ describe("logger fail-open hardening", () => {
         .join("\n");
       expect(restored).toContain("leftover line");
     } finally {
+      if (previousMaxMb === undefined) delete process.env.PRISM_AUDIT_LOG_MAX_MB;
+      else process.env.PRISM_AUDIT_LOG_MAX_MB = previousMaxMb;
+    }
+  });
+
+  it("orders staged sources numerically by timestamp then counter", async () => {
+    const { sortStagedAuditSources } = await loadLogger(makeTmpDir());
+    const prefix = "audit-trail.jsonl.rotating-";
+    // A lexicographic counter sort would put `-10` before `-2`.
+    expect(
+      sortStagedAuditSources([
+        `${prefix}2000-2`,
+        `${prefix}1000-10`,
+        `${prefix}1000-2`,
+        `${prefix}2000-10`,
+      ]),
+    ).toEqual([`${prefix}1000-2`, `${prefix}1000-10`, `${prefix}2000-2`, `${prefix}2000-10`]);
+  });
+
+  it("applies archive retention to recovered staged sources oldest-first", async () => {
+    const dir = makeTmpDir();
+    const previousMaxMb = process.env.PRISM_AUDIT_LOG_MAX_MB;
+    const previousMaxFiles = process.env.PRISM_AUDIT_LOG_MAX_FILES;
+    process.env.PRISM_AUDIT_LOG_MAX_MB = "0.001";
+    process.env.PRISM_AUDIT_LOG_MAX_FILES = "2";
+    try {
+      const logPath = path.join(dir, "audit-trail.jsonl");
+      const older = `${logPath}.rotating-1000-1`;
+      const newer = `${logPath}.rotating-2000-2`;
+      // Create newer first so a filesystem returning creation order exercises
+      // the sort; the contract is oldest-first regardless of enumeration.
+      fs.writeFileSync(newer, '{"msg":"newer leftover"}\n');
+      fs.writeFileSync(older, '{"msg":"older leftover"}\n');
+      const { createLogger, flushLogRotation } = await loadLogger(dir);
+      const logger = createLogger("test");
+      logger.info(`fresh line ${"z".repeat(2_000)}`);
+      logger.info(`fresh line ${"w".repeat(2_000)}`);
+      await flushLogRotation();
+
+      const newest = gunzipSync(fs.readFileSync(`${logPath}.1.gz`)).toString("utf8");
+      const second = gunzipSync(fs.readFileSync(`${logPath}.2.gz`)).toString("utf8");
+      expect(newest).toContain("fresh line");
+      expect(second).toContain("newer leftover");
+      expect(newest).not.toContain("older leftover");
+      expect(second).not.toContain("older leftover");
+    } finally {
+      if (previousMaxMb === undefined) delete process.env.PRISM_AUDIT_LOG_MAX_MB;
+      else process.env.PRISM_AUDIT_LOG_MAX_MB = previousMaxMb;
+      if (previousMaxFiles === undefined) delete process.env.PRISM_AUDIT_LOG_MAX_FILES;
+      else process.env.PRISM_AUDIT_LOG_MAX_FILES = previousMaxFiles;
+    }
+  });
+
+  it.skipIf(isRoot)("retries staged-source discovery after an unreadable scan", async () => {
+    const dir = makeTmpDir();
+    const previousMaxMb = process.env.PRISM_AUDIT_LOG_MAX_MB;
+    process.env.PRISM_AUDIT_LOG_MAX_MB = "0.001";
+    try {
+      const { createLogger, AUDIT_TRAIL_MAX_BYTES, flushLogRotation } = await loadLogger(dir);
+      const logPath = path.join(dir, "audit-trail.jsonl");
+      fs.writeFileSync(logPath, "");
+      fs.truncateSync(logPath, AUDIT_TRAIL_MAX_BYTES);
+      const logger = createLogger("test");
+
+      // First rotation: discovery cannot read the log dir.
+      fs.chmodSync(dir, 0o300);
+      logger.info(`before recovery ${"x".repeat(2_000)}`);
+      await flushLogRotation();
+      fs.chmodSync(dir, 0o700);
+
+      // A staged source appears; the next rotation must retry discovery
+      // because the failed scan did not mark recovery complete.
+      const leftover = `${logPath}.rotating-1234-1`;
+      fs.writeFileSync(leftover, '{"msg":"late leftover"}\n');
+      logger.info(`after recovery ${"y".repeat(2_000)}`);
+      await flushLogRotation();
+
+      expect(fs.existsSync(leftover)).toBe(false);
+      const archived = fs
+        .readdirSync(dir)
+        .filter((name) => name.startsWith("audit-trail.jsonl.") && name.endsWith(".gz"))
+        .map((name) => gunzipSync(fs.readFileSync(path.join(dir, name))).toString("utf8"))
+        .join("\n");
+      expect(archived).toContain("late leftover");
+    } finally {
+      fs.chmodSync(dir, 0o700);
       if (previousMaxMb === undefined) delete process.env.PRISM_AUDIT_LOG_MAX_MB;
       else process.env.PRISM_AUDIT_LOG_MAX_MB = previousMaxMb;
     }
