@@ -15,14 +15,28 @@
 useDefault = true
 
 [allowlist]
-description = 'Confirmed false positives (public mints, doc placeholders, config key names)'
+description = 'Confirmed false positives (public mints, doc placeholders, synthetic fixtures, config key names)'
 regexes = [
   # Public Solana mint addresses used as pair legs in fixtures/helpers.
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', # USDC
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', # USDT
   'So11111111111111111111111111111111111111112',  # SOL/wSOL
+  '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv', # public meme mint in native/rust fixtures
   # Documentation curl examples use an explicit placeholder token.
   'sk-prism-xxx',
+  # Synthetic test literals: Helius-shaped secrets, a fake send-tx UUID, and a
+  # deliberately unpriceable mint label. These are string fixtures asserted on
+  # by the redaction tests, never credentials. Kept as exact values instead of
+  # a whole-file allowlist so a real key in the same file is still caught.
+  'helius-secret-1234567890',
+  'helius-api-secret-0123456789',
+  'helius-secret-cli-123456',
+  '8f2e1c00-1234-4567-890a-abcdef012345',
+  'key123456789',
+  'unpriceable-1',
+  # `feeTvlRatio1h` is a numeric identifier in the launch helper; the generic
+  # api-key rule reads the camelCase suffix as a key name.
+  'feeTvlRatio1h',
 ]
 paths = [
   'engine/db-config\.ts$',
@@ -31,4 +45,10 @@ paths = [
   'ops/backtest\.ts$',
   'docs/agent-harness\.md$',
   'cloudflare/README\.md$',
+  # Captured public Meteora pool pages: token mints are public on-chain data,
+  # never credentials. The fixture is regenerated from the API, not hand-edited.
+  'native/rust/fixtures/.*\.json$',
+  # Build output (gitignored) can contain bundled SDK strings that trip the
+  # generic key rule; CI's secret-scan job scans the checkout, which has no dist.
+  'dist/.*',
 ]

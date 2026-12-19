@@ -82,6 +82,14 @@ jobs:
       - name: Import boundaries
         run: bun run check:boundaries --quiet
 
+      # Shrink-only ratchets: a new >2,000-line production module or a new
+      # export with no production importer fails here. Caps never move up;
+      # stale allowlist/baseline entries also fail (the ledgers only shrink).
+      - name: File-size ratchet
+        run: bun run check:file-size --quiet
+      - name: Unused-export audit
+        run: bun run check:unused-exports --quiet
+
       - name: Type check + lint
         run: bun run lint
 
@@ -92,6 +100,39 @@ jobs:
       # scripts, env vars, single-source AGENTS.md). Prose cannot drift silently.
       - name: Docs audit
         run: bun run docs:audit --quiet
+
+      # Offline agent contract evals (docs/MCP/CLI parity + safety fixtures).
+      # Deterministic, zero network, < 5 s.
+      - name: Agent evals
+        run: bun run test:evals --quiet
+
+  # Secret scan: directory mode, matching the local gate exactly
+  # (`gitleaks dir . --config .gitleaks.toml`). The binary is pinned by version
+  # AND SHA-256 so a changed release asset cannot silently alter what runs.
+  # Scanning the checked-out tree (not git history) keeps the job fast and
+  # blocks the content a PR actually introduces; .gitleaks.toml allowlists the
+  # confirmed synthetic fixtures and public mint addresses.
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+
+      - name: Scan working tree for secrets
+        run: /tmp/gitleaks dir . --config .gitleaks.toml --redact --verbose
 
   # The coverage gate (istanbul thresholds in vitest.config.ts). Sharding with
   # coverage would need a blob merge for a ~45 s saving; the suite runs whole
